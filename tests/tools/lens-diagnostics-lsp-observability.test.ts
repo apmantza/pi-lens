@@ -86,6 +86,43 @@ describe("lens_diagnostics source=lsp observability (#2860 F11)", () => {
 		}
 	});
 
+	// Recurrence (#6528 review F2): this route's one-file query reached the
+	// language service with no session, so its answer was told a second time.
+	it("names the conversation in a one-file query's touch", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-who-"));
+		const file = path.join(cwd, "good.ts");
+		fs.writeFileSync(file, "const value = 1;\n");
+		const touchFile = vi.fn(async () => undefined);
+		const tool = createLensDiagnosticsTool(
+			makeCacheManager(),
+			() => cwd,
+			() =>
+				({
+					announceCreatedFiles: vi.fn(),
+					sweepDocumentDrift: vi.fn(async () => undefined),
+					touchFile,
+					getDiagnostics: vi.fn(async () => []),
+					getCapabilitySnapshots: vi.fn(async () => []),
+				}) as any,
+		);
+		try {
+			await tool.execute(
+				"diag-who",
+				{ source: "lsp", scope: "paths", path: file },
+				new AbortController().signal,
+				null,
+				{ cwd, sessionManager: { getSessionId: () => "session-a" } },
+			);
+			expect(touchFile).toHaveBeenCalledWith(
+				file,
+				expect.any(String),
+				expect.objectContaining({ sessionId: "session-a" }),
+			);
+		} finally {
+			removeTempDirSync(cwd);
+		}
+	});
+
 	it("records the phase with isError=true on the no-path/paths error path", async () => {
 		const tool = createLensDiagnosticsTool(makeCacheManager(), () => "/proj");
 

@@ -810,7 +810,11 @@ export function createLensDiagnosticsTool(
 					lspParams,
 					signal,
 					onUpdate,
-					ctx.signal ? { cwd, signal: ctx.signal } : { cwd },
+					{
+						cwd,
+						...(ctx.signal && { signal: ctx.signal }),
+						...(ctx.sessionManager && { sessionManager: ctx.sessionManager }),
+					},
 				)) as {
 					content: Array<{ type: "text"; text: string }>;
 					isError?: boolean;

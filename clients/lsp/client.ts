@@ -800,8 +800,9 @@ export interface LSPClientInfo {
 	): Promise<void | PushWaitOutcome>;
 	/** Get all tracked diagnostics with timestamps (for cascade checking). #1095:
 	 *  each entry also carries the stored content `binding` (absent when no
-	 *  version-bearing publish set it). */
-	getAllDiagnostics(): Map<
+	 *  version-bearing publish set it). `onlyKey` (a normalized path) reads one
+	 *  file and leaves the others alone. */
+	getAllDiagnostics(onlyKey?: string): Map<
 		string,
 		{
 			diags: LSPDiagnostic[];
@@ -6865,6 +6866,12 @@ async function handleNotifyOpenOnce(
 		state.openDocuments.has(normalizedPath) ||
 		state.pendingOpens.has(normalizedPath)
 	) {
+		// #6094: an empty answer still in its quiet window withdraws the pushed
+		// findings. Read before the version moves: afterwards it reads superseded.
+		const withdrawn =
+			state.evidence.pendingDiagnostics
+				.get(normalizedPath)
+				?.hasEligibleFinding() === false;
 		const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
 		state.documentVersions.set(normalizedPath, version);
 		noteDocumentSent(state, normalizedPath);
@@ -6883,8 +6890,14 @@ async function handleNotifyOpenOnce(
 			carryUntoldFindings(
 				filePath,
 				state.serverId,
-				getMergedDiagnosticsForPath(state, normalizedPath),
-				diagnosticsPublishedAtForPath(state, normalizedPath),
+				withdrawn
+					? // SAFETY: the readonly view of the same type; the pair only reads.
+						((state.evidence.documentPullDiagnostics.get(normalizedPath) ??
+							[]) as readonly LSPDiagnostic[])
+					: getMergedDiagnosticsForPath(state, normalizedPath),
+				withdrawn
+					? Date.now()
+					: diagnosticsPublishedAtForPath(state, normalizedPath),
 			);
 			clearDiagnosticsForPath(state, normalizedPath);
 		}
@@ -9318,7 +9331,7 @@ export async function createLSPClient(options: {
 			return hasUnwithdrawnPushFinding(state, normalizeMapKey(filePath));
 		},
 
-		getAllDiagnostics() {
+		getAllDiagnostics(onlyKey) {
 			const result = new Map<
 				string,
 				{
@@ -9328,10 +9341,13 @@ export async function createLSPClient(options: {
 					closed?: true;
 				}
 			>();
-			const keys = new Set([
-				...state.evidence.pushDiagnostics.keys(),
-				...state.evidence.documentPullDiagnostics.keys(),
-			]);
+			const keys =
+				onlyKey === undefined
+					? new Set([
+							...state.evidence.pushDiagnostics.keys(),
+							...state.evidence.documentPullDiagnostics.keys(),
+						])
+					: [onlyKey];
 			for (const key of keys) {
 				// #6230 I3: a path is listed only when its reading answers.
 				const reading = readStoredAnswer(state, key);

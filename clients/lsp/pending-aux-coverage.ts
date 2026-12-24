@@ -401,7 +401,8 @@ function evictOnePair(): void {
  * producer supplies one; two sessions collecting the same file/server
  * before the late answer keep separate entries (own baseline, backlog,
  * and re-arm budget) instead of the later mark overwriting the earlier
- * session's ownership. Legacy marks with no session keep the empty partition.
+ * session's ownership. A pair marked with no session has the empty partition,
+ * and exists only while no session holds the file ({@link heldBySessions}).
  */
 function pairKey(
 	filePath: string,
@@ -409,6 +410,25 @@ function pairKey(
 	sessionId?: string,
 ): string {
 	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}\u0000${sessionId ?? ""}`;
+}
+
+/**
+ * #6094: the pairs of this file and server that name a session. A touch with
+ * no session id (a cascade neighbour, a sweep, a sync-only send) speaks for no
+ * conversation: nobody is recorded as told by it. While a session holds the
+ * file it moves that session's pair and makes none of its own, so one finding
+ * has one pair per conversation. With none held it leaves one pair without an
+ * owner; the first session that marks the file takes it over, and until then
+ * the first session to read it is told.
+ */
+function heldBySessions(
+	filePath: string,
+	serverId: string,
+): [string, PendingAuxCoverageEntry][] {
+	const prefix = pairKey(filePath, serverId);
+	return [...pending].filter(
+		([key]) => key !== prefix && key.startsWith(prefix),
+	);
 }
 
 /**
@@ -438,7 +458,36 @@ export function markPendingAuxiliaryCoverage(
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
-		const existing = pending.get(key);
+		const held = sessionId ? [] : heldBySessions(filePath, serverId);
+		if (held.length > 0) {
+			// An answer it received changes nothing for them: the server's
+			// publication is still untold there.
+			if (told) continue;
+			for (const [heldKey, pair] of held) {
+				// An older send than the one that session marked moves nothing.
+				if (markedAtMs <= pair.markedAtMs) continue;
+				const {
+					backlog: _backlog,
+					noAnswerDue: _due,
+					lastRearmedAtMs: _rearmed,
+					rearmCount: _count,
+					deliveredAnswerAtMs: _delivered,
+					...rest
+				} = pair;
+				storeEntry(heldKey, {
+					...rest,
+					markedAtMs,
+					...(backlog && { backlog }),
+					...(noAnswerDue && { noAnswerDue }),
+				});
+			}
+			continue;
+		}
+		const unowned = sessionId
+			? pending.get(pairKey(filePath, serverId))
+			: undefined;
+		if (unowned) pending.delete(pairKey(filePath, serverId));
+		const existing = pending.get(key) ?? unowned;
 		if (existing) {
 			// #2027 review: bump the freshness baseline on producer re-mark. A
 			// newer touch means the auxiliary is scanning a NEWER revision;
@@ -662,7 +711,10 @@ export function hasPendingAuxiliaryCoverage(
 	serverId: string,
 	sessionId?: string,
 ): boolean {
-	return pending.has(pairKey(filePath, serverId, sessionId));
+	return (
+		pending.has(pairKey(filePath, serverId, sessionId)) ||
+		(!sessionId && heldBySessions(filePath, serverId).length > 0)
+	);
 }
 
 /**

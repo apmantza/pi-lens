@@ -120,6 +120,8 @@ export function judgeLateAnswer(args: {
 	quiet?: boolean;
 	/** #6471: the last read a reader makes of this pair, so a primary's findings are judged as the commit gate judges them. */
 	final?: boolean;
+	/** The file's recorded blockers, which the gate and the replay tell (#6094). */
+	recordedBlockers?: () => readonly Diagnostic[] | undefined;
 }): LateAnswerVerdict {
 	const { pair, entry } = args;
 	if (!entry) return { kind: "gone" };
@@ -158,7 +160,9 @@ export function judgeLateAnswer(args: {
  * ({@link PendingAuxCoverageEntry.carried}). Told when no newer answer is due,
  * or at the reader's last read: until then the server may still withdraw them.
  * None is a blocker, so the commit gate records nothing for them, because
- * nothing says they hold for the new text. `undefined`: nothing to tell now.
+ * nothing says they hold for the new text. One that is a recorded blocker was
+ * told by the gate that read it, and is not told again. `undefined`: nothing to
+ * tell now.
  */
 function judgeCarriedFindings(
 	args: Parameters<typeof judgeLateAnswer>[0],
@@ -173,8 +177,9 @@ function judgeCarriedFindings(
 		partial: true,
 	});
 	if (verdict.kind !== "answered") return undefined;
+	const recorded = new Set(args.recordedBlockers?.()?.map(lateFindingKey));
 	const kept = verdict.kept.flatMap((d) =>
-		carried.toldKeys?.has(lateFindingKey(d))
+		carried.toldKeys?.has(lateFindingKey(d)) || recorded.has(lateFindingKey(d))
 			? []
 			: [{ ...d, semantic: "warning" as const }],
 	);
@@ -793,17 +798,6 @@ export async function collectSettledLateAnswers(args: {
 			]);
 			return undefined;
 		};
-		const firstAnswerWaits = new Map<string, boolean>();
-		const waitsForFirstAnswer = (serverId: string): boolean => {
-			const waits =
-				firstAnswerWaits.get(serverId) ??
-				claimPhaseOncePerSession(
-					`late_primary_first_answer:${serverId}`,
-					args.sessionId,
-				);
-			firstAnswerWaits.set(serverId, waits);
-			return waits;
-		};
 		const service = getLSPService();
 		while (waiting.length > 0) {
 			if (!deliveryEnabled())
@@ -871,11 +865,13 @@ export async function collectSettledLateAnswers(args: {
 				if (
 					isPrimaryPair &&
 					pair.deliveredAnswerAtMs !== undefined &&
+					!pair.carried &&
 					(!entry || !hasNewerLatePublication(pair, entry.publishedAt))
 				) {
 					// #6430 C5.1/F3: a kept pair owes no answer, so it is not polled,
 					// raises no gap, and stays kept as it is. A pair told a part of a
-					// running check has no watermark (#6471), so it is polled.
+					// running check has no watermark (#6471), so it is polled. So is
+					// one with a finding an edit carried and nobody was told (#6094).
 					continue;
 				}
 				// A failed probe says nothing about the pair; keep polling it.
@@ -889,19 +885,20 @@ export async function collectSettledLateAnswers(args: {
 					cwd: args.cwd,
 					readContent,
 					final: readsAtWall,
+					recordedBlockers: () =>
+						args.runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 				});
-				// #6094: settle adds no wait for a file that read clean. A server
-				// that never said anything may be cold, or never answer at all, so
-				// it gets one wait a session, not one a run. The pair stays for turn
-				// end and the commit gate.
+				// #6094: settle adds no wait for a file that read clean, nor for a
+				// server that never said anything: it may never answer, and pi
+				// cannot quit while this hook waits. The pair stays for turn end and
+				// the commit gate.
 				if (
 					(pair.noAnswerDue &&
 						verdict.kind !== "clean" &&
 						verdict.kind !== "answered") ||
 					(isPrimaryPair &&
 						verdict.kind === "waiting" &&
-						entry?.hasSpoken === false &&
-						!waitsForFirstAnswer(pair.serverId))
+						entry?.hasSpoken === false)
 				)
 					continue;
 				heldPart.set(pair, verdict.kind === "waiting" && verdict.partial);

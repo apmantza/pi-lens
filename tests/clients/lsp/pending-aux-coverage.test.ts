@@ -85,7 +85,50 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(drained.map((e) => e.serverId)).toEqual(["typos"]);
 	});
 
-	it("partitions has and clear by session and keeps legacy untagged marks in the empty partition (#6427 HKOGK)", () => {
+	// Recurrence (#6528 review F2): a mark with no session made a second pair
+	// beside the conversation's own, and one finding was told twice.
+	it("a mark with no session moves the held pairs and makes none", () => {
+		const mark = (at: number, sessionId?: string, keys?: string[]) =>
+			markPendingLatePrimaryCoverage(
+				"/w/a.ts",
+				["ts"],
+				at,
+				undefined,
+				sessionId,
+				false,
+				keys && { publishedAtMs: at, keys },
+			);
+		mark(1000, "session-x", ["told"]);
+		mark(1000, "session-y", []);
+		mark(2000);
+		const pairs = peekLatePrimaryPairsToSettle();
+		expect(pairs.map((pair) => [pair.sessionId, pair.markedAtMs])).toEqual([
+			["session-x", 2000],
+			["session-y", 2000],
+		]);
+		expect(pairs[0]!.toldKeys).toEqual(new Set(["told"]));
+		expect(pairs[0]!.deliveredAnswerAtMs).toBeUndefined();
+		// An answer it received, and an older send, leave them as they are.
+		mark(3000, undefined, ["other"]);
+		mark(1500);
+		expect(peekLatePrimaryPairsToSettle()).toEqual(pairs);
+	});
+
+	it("the first session that marks a file takes over the pair of no session", () => {
+		markPendingLatePrimaryCoverage("/w/a.ts", ["ts"], 1000);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			"session-x",
+		);
+		expect(
+			peekLatePrimaryPairsToSettle().map((pair) => pair.sessionId),
+		).toEqual(["session-x"]);
+	});
+
+	it("partitions has and clear by session; a reader with no session sees any pair (#6427 HKOGK, #6094)", () => {
 		markPendingAuxiliaryCoverage(
 			"/w/a.ts",
 			["ast-grep"],
@@ -99,7 +142,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(
 			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-x"),
 		).toBe(true);
-		expect(hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep")).toBe(false);
+		expect(hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep")).toBe(true);
 		expect(
 			hasPendingAuxiliaryCoverage("/w/a.ts", "ast-grep", "session-y"),
 		).toBe(false);

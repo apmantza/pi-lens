@@ -589,20 +589,16 @@ The four primary host hooks are:
   next await, consumes
   an auxiliary pair only on hand-off (or a clean settle), leaves a foreign
   session's primary pairs verbatim, never spends a primary pair's re-arm
-  budget, keeps a primary pair with the answer it read, an empty one too,
-  because the server may replace it (a newer publication tells only the rest;
-  it is polled again only while the check that told it runs, and never gapped;
-  that part retires no blocker), resyncs the persisted
-  git-guard record when a clean answer retires a blocker, and records one bounded coverage gap for every remaining fresh
+  budget, resyncs the persisted git-guard record when a clean answer retires a
+  blocker, and records one bounded coverage gap for every remaining fresh
   uncollected pair (`clients/late-answer-drain.ts`). Turn end, settlement and
   the commit gate read one verdict (`judgeLateAnswer`); each keeps its own
-  store writes. Settlement does not poll a pair whose client is gone or
-  demoted, and reads once more when its last sleep reaches the wall, with one
-  100 ms limit for that whole pass. Every edit's touch leaves a pair for each
-  primary. The client moves findings nobody was told onto it when it clears its
-  cache for new text (`carryUntoldFindings`); turn end or settlement tells them
-  once, as a warning that blocks no commit, unless the server publishes anything
-  newer.
+  store writes. Settlement does not poll a pair whose client is gone, demoted
+  or has never spoken, and its last read has one 100 ms limit. Every edit's
+  touch leaves one pair per primary and session, kept after its answer because
+  the server may replace it; a touch with no session makes no second one. An
+  edit moves findings nobody was told onto the pair (`carryUntoldFindings`);
+  they are told once, as a warning, unless the server publishes anything newer.
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

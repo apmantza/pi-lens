@@ -6,18 +6,15 @@
 (* settle path, at the tail of the message stream; the injected transcript *)
 (* prefix is never rewritten. The auxiliary pair resolves as before         *)
 (* (#6369). The settling session's OWN primary pair is read in place and   *)
-(* marked in flight, then delivered on hand-off, kept watermarked only     *)
-(* when it delivers a finding (#6430 interface A, r9 G1, r10 B1): settle   *)
-(* never consumes a primary pair. A publication newer than its floor      *)
-(* delivers what it holds, spending no re-arm budget so a later            *)
-(* re-arm budget so a later publication is still visible to the commit     *)
-(* absorb and turn end: a clean empty answer delivers no part and keeps the *)
-(* pair watermarked at that publication (#6094), visible for a             *)
-(* newer publication; a warning answer delivers a part and keeps it        *)
-(* watermarked at that publication; a blocking answer records a blocker,   *)
-(* delivers a part and keeps it watermarked at that publication. A         *)
-(* standing answer that does not clear the supersede floor never processes *)
-(* the pair.                                                               *)
+(* marked in flight, then delivered on hand-off and kept with the answer   *)
+(* it read (#6430 interface A, r9 G1, r10 B1): settle never consumes a     *)
+(* primary pair, and spends none of its re-arm budget, so the commit       *)
+(* absorb and turn end still see a later publication. A publication newer  *)
+(* than the pair's floor delivers what it holds: a clean empty answer      *)
+(* delivers no part (#6094), a warning answer delivers a part, and a       *)
+(* blocking answer records a blocker and delivers a part. Each keeps the   *)
+(* pair watermarked at that publication. A standing answer that does not   *)
+(* clear the supersede floor never processes the pair.                     *)
 (* The auxiliary has ONE allowance counted from its send: `allowance` is   *)
 (* what is left of it when settle starts, 0 when already spent. A spent    *)
 (* pair is still read once; unanswered it is expired and adds no wait. It  *)
@@ -34,14 +31,14 @@
 (* and delivers no finding twice: a newer same-blocker publication just    *)
 (* reconciles and keeps the watermark, and a newer clean publication       *)
 (* retires the blocker and leaves the pair at its delivered watermark. A   *)
+(* newer publication that ADDS findings (PublishMore, then a second settle *)
+(* round, "kept-more") delivers what it adds: a check publishes in parts.  *)
 (* The "drain" phase is one primary pair at successive turn ends (#6471).   *)
 (* A partial answer retires no blocker, so the pair is the only thing that  *)
 (* can release it: past its bound (charges = Bound) a pair whose server     *)
 (* still has a recorded blocker is kept, uncharged. It leaves when an       *)
 (* new mark replaces it, its client is gone or the store                    *)
 (* evicts it, or the session resets.                                        *)
-(* newer publication that ADDS findings (PublishMore, then a second settle *)
-(* round, "kept-more") delivers what it adds: a check publishes in parts.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 CONSTANT Bound
@@ -145,18 +142,17 @@ PublishMore == /\ phase = "done" /\ live
 \* complete answer without / with the error. "broken": a later answer that
 \* replaces a clean one with an error; the pair a clean answer keeps is what
 \* lets a turn end see it. "nothing": nothing newer, or the probe failed.
-\* Settling writes the pair unless it is spent and unheld.
+\* Settling writes the pair, for one charge, unless it is spent and unheld. The
+\* blocker is asked after the read, so an answer that sets one keeps its pair.
 Spent == charges = Bound
-Settle == IF Spent /\ ~blocker
-          THEN pairKept' = FALSE /\ left' = "bound" /\ UNCHANGED charges
-          ELSE /\ charges' = IF Spent THEN charges ELSE charges + 1
-               /\ UNCHANGED <<pairKept, left>>
+Settle(held) == IF Spent /\ ~held
+                THEN pairKept' = FALSE /\ left' = "bound" /\ UNCHANGED charges
+                ELSE /\ charges' = IF Spent THEN charges ELSE charges + 1
+                     /\ UNCHANGED <<pairKept, left>>
 DrainRead(read) ==
   /\ phase = "drain" /\ pairKept
-  /\ IF read \in {"fixed", "broken"}
-     THEN /\ blocker' = (read = "broken")
-          /\ UNCHANGED <<pairKept, left, charges>>
-     ELSE /\ Settle /\ UNCHANGED blocker
+  /\ blocker' = IF read \in {"fixed", "broken"} THEN read = "broken" ELSE blocker
+  /\ Settle(blocker')
   /\ UNCHANGED <<phase, settleVars>>
 Leave(why) == /\ phase = "drain" /\ pairKept /\ pairKept' = FALSE /\ left' = why
               /\ UNCHANGED <<phase, settleVars, blocker, charges>>

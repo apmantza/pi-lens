@@ -241,6 +241,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
@@ -6453,7 +6454,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
-		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		// #6094: this message's cascade section may already show some of them. The
+		// record keeps them all; the replay part tells the rest.
+		const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+		const shown = new Set(
+			cascade?.formatted
+				? cascade.neighbors
+						.filter((n) => pathsEqual(n.filePath, filePath))
+						.flatMap((n) => n.diagnostics.map(lateFindingKey))
+				: [],
+		);
+		const rest = held?.diagnostics?.filter(
+			(d) => !shown.has(lateFindingKey(d)),
+		);
+		const policy =
+			held && rest?.length !== 0
+				? applyInlineBlockerPolicy({ ...held, diagnostics: rest }, cwd)
+				: undefined;
 		if (held && policy?.body !== undefined) {
 			pushLiveReplayPart(
 				held.filePath,
@@ -6467,6 +6484,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			prunedReplayPaths.add(filePath);
 		}
 	};
+	// The replay parts were rendered before the cascade section. A copy: a
+	// refresh replaces the part it reads.
+	const replayed = Array.from(replayedBlockers.values(), (r) => r.filePath);
+	for (const filePath of replayed) {
+		if (lastObserver.has(normalizeMapKey(filePath)))
+			refreshLatePrimaryReplay(filePath);
+	}
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
@@ -6601,6 +6625,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						readContent: readLateAuxContent,
 						// #6471: past its re-arm bound the pair leaves with this read.
 						final: !canRearmPendingAuxiliary(pair),
+						recordedBlockers: () =>
+							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
 						// No live client for this server any more, or none that this

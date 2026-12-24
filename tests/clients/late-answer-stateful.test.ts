@@ -30,6 +30,7 @@ import {
 } from "vscode-jsonrpc/node";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { formatCascadeNeighborDiagnostics } from "../../clients/cascade-format.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -44,6 +45,7 @@ import {
 } from "../../clients/late-answer-drain.js";
 import { resetOncePerSessionPhases } from "../../clients/latency-logger.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { getStrategy } from "../../clients/lsp/wait-policy/strategies.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import {
@@ -99,7 +101,7 @@ interface PeerRequests {
 
 /** The only simulated part: a language server process, over two pipes. */
 function simSpawn(
-	onText: (peer: Peer, uri: string, text: string) => void,
+	onText: (peer: Peer, uri: string, text: string, version: number) => void,
 	{ onProbe, onCommand, onPull }: PeerRequests = {},
 ) {
 	const peers: Peer[] = [];
@@ -167,10 +169,20 @@ function simSpawn(
 		peer.onRequest("shutdown", () => null);
 		peer.onNotification("exit", exit);
 		peer.onNotification("textDocument/didOpen", (p: any) => {
-			onText(peer, p.textDocument.uri, p.textDocument.text);
+			onText(
+				peer,
+				p.textDocument.uri,
+				p.textDocument.text,
+				p.textDocument.version,
+			);
 		});
 		peer.onNotification("textDocument/didChange", (p: any) => {
-			onText(peer, p.textDocument.uri, p.contentChanges.at(-1).text);
+			onText(
+				peer,
+				p.textDocument.uri,
+				p.contentChanges.at(-1).text,
+				p.textDocument.version,
+			);
 		});
 		peer.listen();
 		peers.push(peer);
@@ -223,6 +235,9 @@ function simulatedDriver(profile: Profile) {
 	let current: CurrentFinding[] = [];
 	let standing: CurrentFinding[] = [];
 	let sentTo: { peer: Peer; uri: string } | undefined;
+	/** Named by a server whose version-less publishes are only its closes. */
+	let version: number | undefined;
+	const versioned = getStrategy(profile).publishesOnClose === true;
 	let openOn: typeof sentTo;
 	let findings = 0;
 	let lastKey = "";
@@ -240,6 +255,9 @@ function simulatedDriver(profile: Profile) {
 	/** Commands asked since the edit; the wait's own confirm asks the first 3. */
 	let commands = 0;
 
+	/** The held publication goes out just ahead of the command's reply. */
+	let pushesFirst = false;
+
 	/** The held answer lands now, before any request that found it is answered. */
 	let gap: Promise<void> | undefined;
 	const publishInGap = async () => {
@@ -254,6 +272,7 @@ function simulatedDriver(profile: Profile) {
 		commands += 1;
 		if (commands > 3) await publishInGap();
 		if (reply !== "command") throw new Error("No Project.");
+		if (pushesFirst) await held?.();
 		standing = current;
 		sentTo = openOn;
 		sentThisEdit = true;
@@ -290,16 +309,18 @@ function simulatedDriver(profile: Profile) {
 		else
 			await peer.sendNotification("textDocument/publishDiagnostics", {
 				uri,
+				...(version !== undefined && { version }),
 				diagnostics: found.map(diagnosticOf),
 			});
 	};
 
-	const onText = (peer: Peer, uri: string, text: string) => {
+	const onText = (peer: Peer, uri: string, text: string, sent: number) => {
 		if (path.resolve(fileURLToPath(uri)) !== path.resolve(file)) return;
 		// The same bytes again are no new work for a push server.
 		if (text === serverHolds) return;
 		serverHolds = text;
 		openOn = { peer, uri };
+		if (versioned) version = sent;
 		const found = current;
 		// Publish-on-change servers say nothing for an unchanged set; an
 		// answer they still owe stays owed.
@@ -322,6 +343,7 @@ function simulatedDriver(profile: Profile) {
 	const closed = new Promise<void>((resolve) => {
 		releasePulls = resolve;
 	});
+	let rootReads = 0;
 	const server = simSpawn(onText, {
 		onProbe: publishInGap,
 		...(profile === "typescript" && { onCommand }),
@@ -345,7 +367,10 @@ function simulatedDriver(profile: Profile) {
 			extensions: [".sim"],
 			idleEviction: "resident" as const,
 			role: "language" as const,
-			root: async () => env.tmpDir,
+			root: async () => {
+				rootReads += 1;
+				return env.tmpDir;
+			},
 			spawn: server.spawn,
 		},
 	]);
@@ -590,8 +615,8 @@ function simulatedDriver(profile: Profile) {
 				sessionId: sessionId ?? undefined,
 				readStamp: 1,
 			}),
-		/** `lsp_diagnostics` on this one file: no edit, no session id. */
-		query: () =>
+		/** `lsp_diagnostics` on this one file: no edit. */
+		query: (sessionId: string | undefined = SESSION) =>
 			service.touchFile(file, fs.readFileSync(file, "utf8"), {
 				diagnostics: "document",
 				collectDiagnostics: true,
@@ -599,7 +624,81 @@ function simulatedDriver(profile: Profile) {
 				source: "lsp_diagnostics",
 				explicitQuery: true,
 				saved: true,
+				sessionId,
 			}),
+		/** A touch that names no conversation, as a cascade neighbour's does. */
+		namelessTouch: () =>
+			service.touchFile(file, fs.readFileSync(file, "utf8"), {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "cascade",
+			}),
+		/** The cascade of an edit elsewhere re-checks this file and shows it. */
+		cascade: async () => {
+			const edited = path.join(env.tmpDir, "exporter.sim");
+			fs.writeFileSync(edited, "exporter\n");
+			const touched = await service.touchFile(
+				file,
+				fs.readFileSync(file, "utf8"),
+				{
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "primary",
+					source: "cascade",
+				},
+			);
+			const neighbors = [
+				{
+					filePath: file,
+					reason: "imports" as const,
+					diagnostics: convertLspDiagnostics(touched?.diags ?? [], file).filter(
+						(d) => d.severity === "error",
+					),
+					lspTouched: true,
+				},
+			];
+			runtime.appendCascadeRun({
+				filePath: edited,
+				observedNeighborPaths: [file],
+				result: {
+					filePath: edited,
+					neighbors,
+					formatted: formatCascadeNeighborDiagnostics(env.tmpDir, neighbors),
+				} as never,
+			} as never);
+		},
+		/** New text goes out and nobody asks for its diagnostics. */
+		syncOnly: async () => {
+			reply = "never";
+			const content = "synced\n".repeat(10);
+			const { atime, mtime } = fs.statSync(file);
+			fs.writeFileSync(file, content);
+			fs.utimesSync(file, atime, mtime);
+			await service.touchFile(file, content, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+				saved: true,
+			});
+		},
+		/** The server sends an empty set; the client has it and not stored it. */
+		withdrawPending: async () => {
+			const client = (await service.getWarmClientForFile(file))!.client;
+			await sentTo!.peer.sendNotification("textDocument/publishDiagnostics", {
+				uri: sentTo!.uri,
+				diagnostics: [],
+			});
+			while (!client.hasPendingPublication!(file))
+				await new Promise((resolve) => setImmediate(resolve));
+		},
+		pushFirst: () => {
+			pushesFirst = true;
+		},
+		rootReads: () => rootReads,
+		runtime,
+		file,
+		service,
 		beginProgress: async () => {
 			await server.beginProgress();
 			await untilEntry((entry) => entry?.hasSpoken === true);
@@ -626,7 +725,8 @@ async function withDriver(
 		touchTurn: () => void,
 		staleTouch: (sessionId?: string | null) => Promise<unknown>,
 		beginProgress: () => Promise<void>,
-		query: () => Promise<unknown>,
+		query: (sessionId?: string) => Promise<unknown>,
+		sim: ReturnType<typeof simulatedDriver>,
 	) => Promise<void>,
 ): Promise<void> {
 	resetPendingAuxiliaryCoverage();
@@ -644,6 +744,7 @@ async function withDriver(
 			sim.staleTouch,
 			sim.beginProgress,
 			sim.query,
+			sim,
 		);
 	} finally {
 		await sim.close();
@@ -1067,32 +1168,19 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		});
 	});
 
-	// Recurrence (#6514 F3): settle waited its whole 3 s, on every run, for a
-	// server that never says anything.
-	it("settle waits once a session for a server that has said nothing", async () => {
+	// Recurrence (#6514 F3, #6528 review F1): settle waited its whole 3 s for a
+	// server that never says anything, and pi could not quit until it was over.
+	it("settle does not wait for a server that has said nothing", async () => {
 		await withDriver("python", async (driver, _model, settleMs) => {
-			await driver.edit("error", "never");
-			await driver.settle();
-			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
-			await driver.edit("error", "never");
+			await driver.edit("error", "late");
 			await driver.settle();
 			expect(settleMs()).toBeLessThan(1_000);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
-			await driver.edit("none", "now");
+			await driver.publish();
+			expect((await driver.commit()).blocked).toBe(true);
+			expect(await driver.turnEnd()).toContain("finding-1");
 			await driver.edit("error", "never");
 			await driver.settle();
 			expect(settleMs()).toBeGreaterThanOrEqual(2_900);
-		});
-	});
-
-	// Recurrence (measured on a cold fsautocomplete with 2 CPUs): the first
-	// answer came 0.5 to 1.2 s after the touch, and settle had not waited.
-	it("settle delivers a cold server's first answer", async () => {
-		await withDriver("python", async (driver) => {
-			await driver.edit("error", "late");
-			const settling = driver.settle();
-			await driver.publish();
-			expect(await settling).toContain("finding-1");
 		});
 	});
 
@@ -1177,6 +1265,39 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 				expect(settleMs()).toBeGreaterThanOrEqual(2_900);
 			},
 		);
+	});
+
+	// Recurrence (#6528 review): this file, edited a turn ago and clean, breaks
+	// when the agent edits a file it imports. The cascade shows the error, and
+	// the kept pair told it again in the same message.
+	it("an error the cascade shows is told once, and blocks the commit", async () => {
+		await withDriver("pull", async (driver, _model, ...rest) => {
+			const sim = rest.at(-1) as ReturnType<typeof simulatedDriver>;
+			await driver.edit("none", "now");
+			expect(await driver.turnEnd()).not.toContain("finding-");
+			sim.runtime.beginTurn();
+			await driver.republish("error");
+			await sim.cascade();
+			const told = await driver.turnEnd();
+			expect(told.split("finding-1")).toHaveLength(2);
+			expect((await driver.commit()).blocked).toBe(true);
+		});
+	});
+
+	// The cascade shows errors only, and only those it read.
+	it("what the cascade does not show is still told", async () => {
+		await withDriver("pull", async (driver, _model, ...rest) => {
+			const sim = rest.at(-1) as ReturnType<typeof simulatedDriver>;
+			await driver.edit("none", "now");
+			await driver.turnEnd();
+			sim.runtime.beginTurn();
+			await driver.republish("error");
+			await sim.cascade();
+			await driver.republish("error");
+			const told = await driver.turnEnd();
+			expect(told.split("finding-1")).toHaveLength(2);
+			expect(told.split("finding-2")).toHaveLength(2);
+		});
 	});
 
 	// Recurrence (#6514 r2): settle waited its whole 3 s for a set marksman does
@@ -1335,6 +1456,153 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 			const told = await driver.turnEnd();
 			expect(told).toContain("before your last edit");
 			expect(told).toContain("finding-1");
+		});
+	});
+
+	const timesTold = (text: string, finding: string) =>
+		text.split(finding).length - 1;
+
+	// Recurrence (#6528 review F2): a one-file query with no session id made a
+	// second pair, and one warning stood twice in one message.
+	it.each([
+		["settle", (driver: LateAnswerDriver) => driver.settle()],
+		["turn end", (driver: LateAnswerDriver) => driver.turnEnd()],
+	] as const)(
+		"%s tells one finding once after a touch with no session",
+		async (_name, read) => {
+			await withDriver("python", async (driver, ...rest) => {
+				const sim = rest[7];
+				await driver.edit("none", "now");
+				await sim.query(undefined);
+				await sim.namelessTouch();
+				expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+				await driver.republish("warning");
+				expect(timesTold(await read(driver), "finding-1")).toBe(1);
+			});
+		},
+	);
+
+	// Recurrence (#6528 review F2): the query returned the warning, and turn end
+	// told it again.
+	it("a finding lsp_diagnostics returned is not told again", async () => {
+		await withDriver("pull", async (driver, ...rest) => {
+			await driver.edit("none", "now");
+			await driver.republish("warning");
+			expect(await rest[6]()).toMatchObject({
+				diags: [{ message: "finding-1" }],
+			});
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			expect(await driver.settle()).toBe("");
+		});
+	});
+
+	// A touch that names no conversation told nobody anything.
+	it("a touch with no session records nothing as told", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			await driver.edit("none", "now");
+			await driver.republish("warning");
+			await rest[7].namelessTouch();
+			expect(await driver.settle()).toContain("finding-1");
+		});
+	});
+
+	it("two sessions on one file are each told", async () => {
+		await withDriver("pull", async (driver, ...rest) => {
+			await driver.edit("none", "now");
+			await rest[6]("other-session");
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(2);
+			await driver.republish("warning");
+			expect(await driver.settle()).toContain("finding-1");
+			const other = peekLatePrimaryPairsToSettle().find(
+				(pair) => pair.sessionId === "other-session",
+			);
+			expect(other?.toldKeys?.size).toBe(0);
+		});
+	});
+
+	// Recurrence (#6528 review F3): the gate told the error, the agent fixed it,
+	// and settle told it again as "found before your last edit".
+	it("an error the commit gate told is not told again after its fix", async () => {
+		await withDriver("python", async (driver) => {
+			await driver.edit("none", "now");
+			await driver.republish("error");
+			expect((await driver.commit()).blocked).toBe(true);
+			await driver.edit("none", "late");
+			const told = (await driver.turnEnd()) + (await driver.settle());
+			expect(told).not.toContain("before your last edit");
+		});
+	});
+
+	// Recurrence (#6528, CodeRabbit): a finding carried onto a pair that settle
+	// had told before was skipped, because nothing newer was published.
+	it("settle tells a carried finding of a pair it told before", async () => {
+		await withDriver("marksman", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			expect(await driver.settle()).toContain("finding-1");
+			await driver.republish("warning");
+			await rest[7].syncOnly();
+			const told = await driver.settle();
+			expect(told).toContain("finding-2");
+			expect(told).not.toContain("finding-1");
+		});
+	});
+
+	// Recurrence (#6528, CodeRabbit): the server took the finding back, and the
+	// next edit cleared that answer before it was stored.
+	it("an empty answer not stored yet withdraws the finding an edit would carry", async () => {
+		await withDriver("marksman", async (driver, ...rest) => {
+			await driver.edit("warning", "late");
+			await driver.publish();
+			await rest[7].withdrawPending();
+			await driver.edit("keep", "never");
+			expect(await driver.turnEnd()).not.toContain("finding-1");
+			expect(await driver.settle()).not.toContain("finding-1");
+		});
+	});
+
+	// Recurrence (#6528 review, 33 ms against 2 ms at 50 files): each pass
+	// resolved every file's root again, from the disk.
+	it("reading a file its server holds resolves no root", async () => {
+		await withDriver("python", async (driver, ...rest) => {
+			const sim = rest[7];
+			await driver.edit("error", "now");
+			const before = sim.rootReads();
+			const read = await sim.service.readCachedDiagnosticsForServers(
+				sim.file,
+				new Set(["python"]),
+			);
+			expect(read.get("python")?.diags).toHaveLength(1);
+			expect(sim.rootReads()).toBe(before);
+		});
+	});
+
+	// Recurrence it prevents: a clean the server itself confirmed read as
+	// inconclusive, because its own publication of that clean is not stored yet.
+	it("a confirmed clean stays clean while its publication is not stored", async () => {
+		await withDriver("typescript", async (driver, ...rest) => {
+			await driver.edit("error", "now");
+			rest[7].pushFirst();
+			expect(await driver.edit("none", "command")).toMatchObject({
+				readClean: true,
+			});
+			const client = (await rest[7].service.getWarmClientForFile(rest[7].file))!
+				.client;
+			expect(client.hasPendingPublication!(rest[7].file)).toBe(true);
+		});
+	});
+
+	// Recurrence (#6471): the touch returned a part of a running check, and
+	// settle took that part for the whole answer.
+	it("settle waits for the rest of a check whose first part was returned", async () => {
+		await withDriver("rust", async (driver, ...rest) => {
+			await driver.edit("warning", "now");
+			await rest[5]();
+			expect(await driver.edit("warning", "now")).toMatchObject({
+				inline: ["finding-2"],
+			});
+			await driver.settle();
+			expect(rest[1]()).toBeGreaterThanOrEqual(2_900);
 		});
 	});
 });

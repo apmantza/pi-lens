@@ -2411,12 +2411,23 @@ export class LSPService {
 		if (this.checkDestroyed() || serverIds.size === 0) return out;
 		for (const server of getServersForFileWithConfig(filePath)) {
 			if (!serverIds.has(server.id) || out.has(server.id)) continue;
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
+			// The one client that holds the document is the one that was sent it.
+			// Resolving the root reads the disk for each file, on every pass (#6094).
+			const holding = [...this.state.clients].filter(
+				([, held]) =>
+					held.serverId === server.id &&
+					held.isAlive() &&
+					documentIsOpenOn(held, filePath),
 			);
-			if (!root) continue;
-			const key = `${server.id}:${normalizeMapKey(root)}`;
+			let key = holding.length === 1 ? holding[0]![0] : undefined;
+			if (key === undefined) {
+				const root = await this.clientRegistry.resolveServerRoot(
+					server,
+					filePath,
+				);
+				if (!root) continue;
+				key = `${server.id}:${normalizeMapKey(root)}`;
+			}
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) {
 				const demotedAt = this.notifyPacer.stallDemotedAt(key);
@@ -2433,7 +2444,8 @@ export class LSPService {
 			// A replacement is live again. The old generation's marker no longer
 			// describes this client and must not make a later absence look transient.
 			this.notifyPacer.clearStallDemotion(key);
-			const entry = client.getAllDiagnostics().get(normalizeMapKey(filePath));
+			const path = normalizeMapKey(filePath);
+			const entry = client.getAllDiagnostics(path).get(path);
 			// #6041: a publication the client could not attribute may be an
 			// earlier send's answer, so it is no answer for the marked bytes: the
 			// pair reads as still waiting (#6060 review F9).
@@ -6322,7 +6334,6 @@ export class LSPService {
 					// check still owes the answer.
 					const owed =
 						inline.diags.length === 0 &&
-						!(syncConfirmed && entry === primaryEntries[0]) &&
 						(missed || strategy.workDoneProgress === true);
 					// Only an edit or a one-file query pairs an answer it received: a
 					// sweep would fill the store.
@@ -6336,13 +6347,13 @@ export class LSPService {
 					// The silence read clean, or the server published findings before
 					// and would have published a change to them inside its measured
 					// window. One it did publish, not stored yet, is still due.
-					const noAnswerDue = owed
-						? missed &&
-							(!diagnosticsUnansweredPrimaryServerIds.includes(serverId) ||
-								(measuredQuietWindowMs(strategy) !== undefined &&
-									entry.client.hasPendingPublication?.(filePath) !== true &&
-									entry.client.hasUnwithdrawnPushFindings?.(filePath) === true))
-						: inline.diags.length === 0 && inline.publishedAt === undefined;
+					const noAnswerDue =
+						owed &&
+						missed &&
+						(!diagnosticsUnansweredPrimaryServerIds.includes(serverId) ||
+							(measuredQuietWindowMs(strategy) !== undefined &&
+								entry.client.hasPendingPublication?.(filePath) !== true &&
+								entry.client.hasUnwithdrawnPushFindings?.(filePath) === true));
 					markPendingLatePrimaryCoverage(
 						filePath,
 						[serverId],
@@ -6350,7 +6361,7 @@ export class LSPService {
 						captureAuxPublicationBacklog(entry.client, filePath),
 						options.sessionId,
 						noAnswerDue,
-						owed || noAnswerDue
+						owed
 							? undefined
 							: {
 									publishedAtMs:
