@@ -1005,7 +1005,7 @@ file-scoped worklist and receives no project-wide scanner output.
     unseen (`SWEEP_HEURISTIC_LIMITS`; live population 0), and the owner value
     itself is a judgment the audit only forces to be stated.
 
-87. **Factory-time read of a host value set later:** pi applies an extension flag's command-line value after every factory has run, so a flag read while the factory runs answers the registered default. Screen: does any flag read run while the factory runs, and does the host test apply the value after the factory, as pi does? Read it in a handler, a command or a tool, or once in `session_start`. Proof: `tests/index-4913-cli-flag-timing.test.ts` (partial: the known flags; a new factory-time read is found in review). Instances and dates: `HISTORY.md`.
+87. **Factory-time read of a host value set later:** pi applies an extension flag's command-line value after every factory has run, so a flag read while the factory runs answers the registered default. Screen: does any flag read run while the factory runs, and does the host test apply the value after the factory, as pi does? Read it in a handler, a command or a tool, or once in `session_start`. Enforcer: `tests/config/factory-flag-read-sweep.test.ts` (partial: a reader handed to a callee that invokes it synchronously is not seen). Instances and dates: `HISTORY.md`.
 
 **Expired successor hand-off:** an expired successor marker may authorize
     its named interrupted successor only for the fixed retention window in
