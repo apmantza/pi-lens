@@ -8,6 +8,7 @@ import {
 	hostVersionRefusal,
 	MIN_SUPPORTED_PI_VERSION,
 } from "../../clients/host-version.js";
+import { _seedProcessSingletonCellForTests } from "../../clients/process-singletons.js";
 
 describe("supported pi host floor (#6362)", () => {
 	afterEach(() => {
@@ -71,6 +72,36 @@ describe("supported pi host floor (#6362)", () => {
 			}
 		},
 	);
+
+	it("re-reads a verdict that 4.8.0 cached under its own floor", () => {
+		// RECURRENCE GUARDED: #6567 C1. 4.8.0 cached "supported" for pi 1.7;
+		// after `/reload` into a build with a higher floor no warning appeared.
+		_seedProcessSingletonCellForTests("host-version-floor", {
+			schema: "pi-lens/process-singleton@1",
+			version: 2,
+			value: {
+				checked: true,
+				refusal: undefined,
+				unreadable: undefined,
+				release: "1.7.9",
+				delivered: false,
+			},
+		});
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-floor-"));
+		try {
+			fs.writeFileSync(
+				path.join(dir, "package.json"),
+				JSON.stringify({
+					name: "@earendil-works/pi-coding-agent",
+					version: "1.7.9",
+				}),
+			);
+			vi.stubEnv("PI_PACKAGE_DIR", dir);
+			expect(checkHostVersionFloor().refusal).toContain("1.7.9");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	it("falls back to the package candidates when process.argv[1] is absent", () => {
 		vi.stubEnv("PI_PACKAGE_DIR", "");

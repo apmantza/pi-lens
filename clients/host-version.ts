@@ -21,7 +21,8 @@ export const MIN_SUPPORTED_PI_VERSION = "1.8.0";
 
 const HOST_PACKAGE_NAME = ["@earendil-works", "pi-coding-agent"].join("/");
 const HOST_FLOOR_FAMILY = "host-version-floor";
-const HOST_FLOOR_VERSION = 2;
+/** Raised with the minimum too: the cell caches a verdict judged against it. */
+const HOST_FLOOR_VERSION = 3;
 
 function parse(reported: unknown): [number, number, number, boolean] | null {
 	if (typeof reported !== "string") return null;

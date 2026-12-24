@@ -1919,6 +1919,11 @@ export type DegradationKind =
 	 */
 	| "orphan-reap-kill-unverified"
 	/**
+	 * `open-blockers-hand-off-capped`: #5905: more open blockers crossed to the
+	 * next session than it restores; the reason says how many were left out.
+	 */
+	| "open-blockers-hand-off-capped"
+	/**
 	 * `own-store-unreadable`: #1741 (first #5983): a file pi-lens writes itself
 	 * could not be read as itself through `readOwnJson`
 	 * (`clients/json-cache-read.ts`): `unreadable` (a read error other than a

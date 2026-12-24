@@ -9,6 +9,10 @@ import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	BLOCKER_LEDGER_CELL,
 	lateAnswerBlockers,
 	openBlockerReminder,
@@ -24,6 +28,7 @@ import {
 	findingMessage,
 	lateFindingsMessage,
 	readTranscript,
+	renderFindingMessage,
 } from "../../clients/transcript-delivery.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -33,6 +38,7 @@ let runtime: RuntimeCoordinator;
 let session: SessionManager;
 
 beforeEach(() => {
+	resetDegradationLedger();
 	env = setupTestEnvironment("pi-lens-5905-open-");
 	runtime = new RuntimeCoordinator();
 	runtime.setTelemetryIdentity({ sessionId: SESSION });
@@ -40,6 +46,12 @@ beforeEach(() => {
 });
 afterEach(() => env.cleanup());
 
+const droppedRows = () =>
+	getDegradationSummary()
+		.filter(({ kind }) => kind === "own-store-unreadable")
+		.flatMap(({ latestReasons, count }) =>
+			latestReasons.map(({ subject }) => ({ subject, count })),
+		);
 const raise = (name: string, summary: string): void => {
 	const file = path.join(env.tmpDir, name);
 	const bytes = "debugger;\n";
@@ -112,6 +124,118 @@ describe("#5905: the hand-off to the next session", () => {
 		expect(carry).toEqual({ itemsIn: 8, itemsKept: 1 });
 		expect(held.map(({ summary }) => summary)).toEqual(["an error"]);
 		expect(adopt({ not: "a list" }).held).toEqual([]);
+	});
+
+	const oneRow = (): Record<string, unknown> => {
+		holdLedger(runtime);
+		raise("a.ts", "an error");
+		const [row] = JSON.parse(
+			JSON.stringify(store.snapshot(runtime.sessionScope)),
+		) as Array<Record<string, unknown>>;
+		return row as Record<string, unknown>;
+	};
+
+	it("drops a blocker with a damaged item in a list it reads, and says so once", () => {
+		// RECURRENCE GUARDED: #6567 R2. `diagnostics: [null]` was restored and
+		// then threw in every hook of the resumed session.
+		const row = oneRow();
+		const good = { filePath: "a.ts", message: "boom" };
+		const damaged = [
+			{ diagnostics: [null] },
+			{ diagnostics: [good, { message: "no file" }] },
+			{ diagnostics: [{ filePath: "a.ts" }] },
+			{ sources: "eslint" },
+			{ sources: [null] },
+			{ lines: 3 },
+			{ lines: ["3"] },
+		].map((part) => ({ ...row, ...part }));
+		const { carry, held } = adopt([...damaged, row]);
+		expect(carry).toEqual({ itemsIn: 8, itemsKept: 1 });
+		expect(held).toHaveLength(1);
+		adopt(damaged);
+		expect(droppedRows()).toEqual([
+			expect.objectContaining({
+				subject: "open-blockers hand-off",
+				count: 1,
+			}),
+		]);
+	});
+
+	it("keeps the newest 64 blockers and says how many it left out", () => {
+		// RECURRENCE GUARDED: #6567 R3. No test failed without the cap, and it
+		// dropped blockers with no record.
+		holdLedger(runtime);
+		for (let index = 0; index < 66; index += 1)
+			raise(`f${index}.ts`, `error ${index}`);
+		const { carry, held } = adopt(store.snapshot(runtime.sessionScope));
+		expect(carry).toEqual({ itemsIn: 66, itemsKept: 64 });
+		expect(held).toHaveLength(64);
+		expect(held[0]?.summary).toBe("error 2");
+		expect(
+			getDegradationSummary().find(
+				({ kind }) => kind === "open-blockers-hand-off-capped",
+			)?.latestReasons[0]?.reason,
+		).toContain("… and 2 more");
+	});
+
+	it("does not carry a stale or a policy-suppressed blocker", () => {
+		// RECURRENCE GUARDED: #6567 R3. A restored row has neither mark, so the
+		// next session would tell a blocker that no longer blocks as a live one.
+		holdLedger(runtime);
+		for (const name of ["stale.ts", "marked.ts", "live.ts"]) raise(name, name);
+		runtime.blockers.markInlineBlockerStale(path.join(env.tmpDir, "stale.ts"));
+		runtime.blockers.applyInlineBlockerPolicyVerdicts([
+			path.join(env.tmpDir, "marked.ts"),
+		]);
+		const { held } = adopt(store.snapshot(runtime.sessionScope));
+		expect(held.map(({ summary }) => summary)).toEqual(["live.ts"]);
+	});
+});
+
+describe("#5905: a stored entry with a damaged row", () => {
+	/** As a session file holds it: pi does not check an extension's details. */
+	const store = (details: unknown): void => {
+		session.appendCustomMessageEntry("pilens:finding", "told", false, details);
+	};
+	const theme = { fg: (_color: string, text: string) => text } as never;
+	const drawn = (details: unknown): string =>
+		renderFindingMessage(
+			{ role: "custom", customType: "pilens:finding", details } as never,
+			{ expanded: false } as never,
+			theme,
+		)
+			?.render(80)
+			.join("\n") ?? "";
+
+	it.each([
+		{ name: "null rows", blockers: [null], resolved: [null] },
+		{ name: "rows of another shape", blockers: [{ file: 1 }], resolved: [1] },
+		{ name: "no list at all", blockers: "a.ts", resolved: {} },
+		{
+			name: "a row with no error count",
+			blockers: [{ file: "a.ts", id: "x" }],
+			resolved: undefined,
+		},
+	])("$name cost the rows alone", ({ blockers, resolved }) => {
+		// RECURRENCE GUARDED: #6567 R1. One null row threw at every turn end and
+		// prompt of the session, and in the renderer.
+		const good = { file: "ok.ts", id: "ok", errors: 2 };
+		const details = {
+			deliveryId: "d",
+			blockers: Array.isArray(blockers) ? [...blockers, good] : blockers,
+			resolved,
+		};
+		store(details);
+		const view = readTranscript(session);
+		expect(view.committed("d")).toBe(true);
+		expect(view.visible("d")).toBe(true);
+		expect(view.showsBlocker("ok.ts", "ok")).toBe(Array.isArray(blockers));
+		expect(drawn(details)).toContain(
+			Array.isArray(blockers) ? "2 errors in ok.ts" : "turn-end findings",
+		);
+		expect(droppedRows()).toEqual([
+			expect.objectContaining({ subject: "pilens:finding entry", count: 1 }),
+		]);
 	});
 });
 

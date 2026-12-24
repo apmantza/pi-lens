@@ -314,6 +314,31 @@ describe("#5905: a transcript that lost the entry gets an open blocker back", ()
 	);
 });
 
+describe("#5905: a damaged row in a stored entry", () => {
+	it(
+		"no hook throws, and the gate still blocks",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6567 R1. One null row threw at every turn end
+			// and prompt of that session.
+			const { handle } = await open("damaged", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...commit(),
+			]);
+			handle.session.sessionManager.appendCustomMessageEntry(
+				"pilens:finding",
+				"told",
+				false,
+				{ deliveryId: "damaged", blockers: [null] },
+			);
+			await handle.prompt("p1");
+			await handle.prompt("p2");
+			expect(gateAnswer(handle)).toBe("blocked");
+			expect(handle.errors).toEqual([]);
+		},
+	);
+});
+
 describe("#5905: an entry pi did not take is not delivered", () => {
 	/** An extension that answers `turn_end` with `result`, a JS expression. */
 	const extension = (name: string, result: string): string => {

@@ -106,13 +106,14 @@ function storePath(cwd: string): string {
 	return path.join(getProjectDataDir(cwd), "cache", "turn-end-deliveries.json");
 }
 
-const isFields = (value: unknown): value is Record<string, unknown> =>
+export const isFields = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isListOf = (value: unknown, admits: (item: unknown) => boolean) =>
+export const isListOf = (value: unknown, admits: (item: unknown) => boolean) =>
 	value === undefined || (Array.isArray(value) && value.every(admits));
 
-const isText = (value: unknown): value is string => typeof value === "string";
+export const isText = (value: unknown): value is string =>
+	typeof value === "string";
 
 /** Every field a reader dereferences; `provenance` has its own total judge. */
 function isStaged(part: unknown): boolean {

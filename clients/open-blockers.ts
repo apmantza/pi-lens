@@ -12,12 +12,14 @@
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import type { BlockerLedger, InlineBlockerRecord } from "./blocker-ledger.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { unconfirmedBlockerNote } from "./finding-delivery-gate.js";
 import {
 	applyInlineBlockerPolicy,
 	type InlineBlockerPolicyOutcome,
 } from "./inline-blocker-dispositions.js";
+import { recordOwnJsonFault } from "./json-cache-read.js";
 import { toDisplayPath } from "./path-utils.js";
 import { blockerReminderContent } from "./runtime-context.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
@@ -32,6 +34,7 @@ import {
 	type ToldBlocker,
 	type TranscriptView,
 } from "./transcript-delivery.js";
+import { isFields, isListOf, isText } from "./turn-end-deliveries.js";
 import { capTurnEndMessage, turnEndKeptChars } from "./turn-end/message-cap.js";
 
 /**
@@ -176,7 +179,10 @@ export function lateAnswerBlockers(
 
 export const BLOCKER_LEDGER_CELL = "blocker-ledger";
 
-/** Files one hand-off carries; the ledger holds the files of one session. */
+/**
+ * Files one hand-off restores, the newest. The cap is applied at the restore,
+ * where the session that lost the others can record how many.
+ */
 const MAX_CARRIED_BLOCKERS = 64;
 
 /** A record with the bytes it judged, which the freshness sweep compares. */
@@ -197,7 +203,13 @@ function isCarried(value: unknown): value is CarriedBlocker {
 		typeof blocker.recordedAtMs === "number" &&
 		typeof blocker.recordedSize === "number" &&
 		typeof blocker.recordedHash === "string" &&
-		Array.isArray(blocker.diagnostics)
+		Array.isArray(blocker.diagnostics) &&
+		blocker.diagnostics.every(
+			(item: unknown) =>
+				isFields(item) && isText(item.filePath) && isText(item.message),
+		) &&
+		isListOf(blocker.sources, isText) &&
+		isListOf(blocker.lines, (line) => typeof line === "number")
 	);
 }
 
@@ -222,14 +234,28 @@ defineSessionStore<CarriedBlocker[]>({
 				(blocker) =>
 					blocker.stale !== true && blocker.policySuppressed !== true,
 			)
-			.filter(isCarried)
-			.slice(-MAX_CARRIED_BLOCKERS) ?? [],
+			.filter(isCarried) ?? [],
 	restore: (scope, payload) => {
 		const carried = Array.isArray(payload) ? payload : [];
 		const ledger = ledgerOf(scope);
+		const readable = carried.filter(isCarried);
+		if (readable.length < carried.length)
+			recordOwnJsonFault(
+				"open-blockers hand-off",
+				"wrong-shape",
+				new TypeError("a carried blocker is damaged"),
+				"the damaged blocker is dropped; every other one is restored",
+			);
+		const omitted = readable.length - MAX_CARRIED_BLOCKERS;
+		if (omitted > 0)
+			recordDegradationOnce({
+				kind: "open-blockers-hand-off-capped",
+				subject: "open-blockers",
+				reason: `the newest ${MAX_CARRIED_BLOCKERS} open blockers were restored … and ${omitted} more were left out of this session's list; the commit gate keeps its own record`,
+			});
 		let itemsKept = 0;
-		for (const blocker of carried.slice(0, MAX_CARRIED_BLOCKERS)) {
-			if (!ledger || !isCarried(blocker)) continue;
+		for (const blocker of readable.slice(-MAX_CARRIED_BLOCKERS)) {
+			if (!ledger) break;
 			ledger.recordInlineBlockers(
 				blocker.filePath,
 				blocker.summary,

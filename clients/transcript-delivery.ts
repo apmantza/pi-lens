@@ -19,7 +19,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "./deps/pi-tui.js";
 import { hashText } from "./finding-identity.js";
+import { recordOwnJsonFault } from "./json-cache-read.js";
 import { fittedLines } from "./tui-fit.js";
+import { isFields, isText } from "./turn-end-deliveries.js";
 
 export const FINDING_CUSTOM_TYPE = "pilens:finding";
 /** The answers that landed as a run settled; the user has always seen these. */
@@ -66,7 +68,44 @@ type SessionReader = Pick<
 	"getBranch" | "buildContextEntries"
 >;
 
-/** `details` comes back from a session file, so its shape is checked. */
+const isTold = (value: unknown): value is ToldBlocker =>
+	isFields(value) &&
+	isText(value.file) &&
+	isText(value.id) &&
+	typeof value.errors === "number";
+
+/**
+ * The one reader of an entry's `details`, which come back from a session file:
+ * a damaged row is dropped alone, so it never takes the hook with it.
+ */
+function readDetails(raw: unknown): FindingDetails | undefined {
+	if (!isFields(raw) || !isText(raw.deliveryId)) return undefined;
+	let damaged = false;
+	const rows = <T>(
+		value: unknown,
+		admits: (item: unknown) => item is T,
+	): T[] => {
+		if (value === undefined) return [];
+		const kept = Array.isArray(value) ? value.filter(admits) : [];
+		damaged ||= !Array.isArray(value) || kept.length !== value.length;
+		return kept;
+	};
+	const details: FindingDetails = {
+		deliveryId: raw.deliveryId,
+		source: raw.source as FindingDetails["source"],
+		blockers: rows(raw.blockers, isTold),
+		resolved: rows(raw.resolved, isText),
+	};
+	if (damaged)
+		recordOwnJsonFault(
+			"pilens:finding entry",
+			"wrong-shape",
+			new TypeError("a row of the entry's details is damaged"),
+			"the damaged row is dropped; the entry's other rows are read",
+		);
+	return details;
+}
+
 function detailsOf(
 	entries: ReturnType<SessionReader["getBranch"]>,
 ): FindingDetails[] {
@@ -77,13 +116,10 @@ function detailsOf(
 				entry.customType !== LATE_FINDINGS_CUSTOM_TYPE)
 		)
 			return [];
-		const details = entry.details as FindingDetails | undefined;
-		return typeof details?.deliveryId === "string" ? [details] : [];
+		const details = readDetails(entry.details);
+		return details ? [details] : [];
 	});
 }
-
-const listOf = <T>(value: T[] | undefined): T[] =>
-	Array.isArray(value) ? value : [];
 
 /** Reads the session on the first question, once: a view lasts one hook. */
 export function readTranscript(session: SessionReader): TranscriptView {
@@ -95,8 +131,8 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		const blockers = new Map<string, string>();
 		for (const details of detailsOf(session.buildContextEntries())) {
 			ids.add(details.deliveryId);
-			for (const file of listOf(details.resolved)) blockers.delete(file);
-			for (const told of listOf(details.blockers))
+			for (const file of details.resolved ?? []) blockers.delete(file);
+			for (const told of details.blockers ?? [])
 				blockers.set(told.file, told.id);
 		}
 		context = { ids, blockers };
@@ -147,8 +183,8 @@ export const lateFindingsMessage = (
 	},
 });
 
-function headline(details: FindingDetails | undefined): string {
-	const blockers = listOf(details?.blockers);
+function headline(raw: unknown): string {
+	const blockers = readDetails(raw)?.blockers ?? [];
 	const [first] = blockers;
 	if (!first) return "turn-end findings";
 	const errors = blockers.reduce((sum, told) => sum + told.errors, 0);

@@ -922,17 +922,21 @@ describe("#5999 S1: a blocker that is gone leaves the waiting message", () => {
 		expect(told()).toBeUndefined();
 	});
 
-	it("keeps the time of a message it edits, so the delivery keeps its id", () => {
-		// RECURRENCE GUARDED: #5905. pi's transcript is asked for the id made from
-		// this time; a new one would tell a message it already holds again.
+	it("keeps the time and the id of a message it edits", () => {
+		// RECURRENCE GUARDED: #5905. pi's transcript is asked for this id; a new
+		// one would tell a message it already holds again.
 		const both = join(HEAD("a.ts"), HEAD("b.ts"));
-		turnEnd(both, { blockerContent: both });
+		turnEnd(both, { blockerContent: both }, { deliveryId: "made-once" });
 		const before = readDeliverySlot(env.tmpDir, "P").staged?.at;
 		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5_000 });
 		recheck("S", "a.ts");
 		const after = readDeliverySlot(env.tmpDir, "P").staged;
 		vi.useRealTimers();
-		expect(after).toMatchObject({ content: HEAD("b.ts"), at: before });
+		expect(after).toMatchObject({
+			content: HEAD("b.ts"),
+			at: before,
+			deliveryId: "made-once",
+		});
 	});
 
 	it("never brings back a message its session took, when the lock was held at the retire", () => {
