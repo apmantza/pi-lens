@@ -68,7 +68,9 @@ describe("Install test always reports and installs only on install paths (#5112)
 			"ubuntu-latest",
 			"windows-latest",
 		]);
-		expect(job.if).toBeUndefined();
+		// #5182: it waits for `changes` as an order only, so a red `changes` (a bad
+		// changelog fragment) must not skip it.
+		expect(job.if).toBe("${{ !cancelled() }}");
 		// #6483: the third leg is its own job, outside CI gate.
 		const macos = ci.jobs["install-test-macos"];
 		expect(macos.name).toBe(job.name);

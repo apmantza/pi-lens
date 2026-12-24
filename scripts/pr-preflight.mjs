@@ -10,7 +10,7 @@ export const GATES = [
 	["build", ["npm", "run", "build"], CI_JOB_NAMES.LINT_AND_TYPECHECK],
 	["self-scan", ["npm", "run", "astgrep:self-scan"], CI_JOB_NAMES.UNIT_TESTS],
 	["lint", ["npm", "run", "lint"], CI_JOB_NAMES.LINT_AND_TYPECHECK],
-	["fmt:check", ["npm", "run", "fmt:check"], "oxfmt format check"],
+	["fmt:check", ["npm", "run", "fmt:check"], CI_JOB_NAMES.LINT_AND_TYPECHECK],
 	["changelog:check", ["npm", "run", "changelog:check"], "Unit tests"],
 	[
 		"check-changelog-fragments",
@@ -20,7 +20,7 @@ export const GATES = [
 			"--base",
 			"origin/master",
 		],
-		CI_JOB_NAMES.CHANGELOG_FRAGMENT,
+		CI_JOB_NAMES.CHANGED_FILES,
 	],
 	[
 		"check:lockfile",
@@ -54,7 +54,11 @@ export const GATES = [
 		CI_JOB_NAMES.UNIT_TESTS,
 	],
 	["ci-verdict", ["tests/scripts/ci-verdict.test.ts"], CI_JOB_NAMES.UNIT_TESTS],
-	["knip", [process.execPath, "scripts/run-knip.mjs"], CI_JOB_NAMES.KNIP],
+	[
+		"knip",
+		[process.execPath, "scripts/run-knip.mjs"],
+		CI_JOB_NAMES.LINT_AND_TYPECHECK,
+	],
 ];
 const TEST_GATE_NAMES = new Set([
 	"tests/config",

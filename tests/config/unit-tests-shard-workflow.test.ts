@@ -114,15 +114,16 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 	});
 
 	// Recurrence: a required check that is SKIPPED (its `needs` failed) counts
-	// as passing in branch protection. An aggregate without `if: always()`
-	// would turn a red shard into a green `Unit tests`.
+	// as passing in branch protection. An aggregate without `always()`
+	// would turn a red shard into a green `Unit tests`. It skips on green shards
+	// only, where `CI gate` reads the shards itself (#5182).
 	// #4672: the verdict itself moved to the shared
 	// `scripts/check-shard-verdict.mjs` seam, which both sharded aggregates
 	// call; what stays pinned here is this aggregate's own inputs (its shard
 	// job's result, its shard-row pattern, its check step) and that no step can
 	// green a red shard. The classification is pinned from fixtures in
 	// tests/scripts/check-shard-verdict.test.ts.
-	it("keeps exactly one check named `Unit tests`: an always() aggregate over the shard job, classified by the shared shard-verdict seam", () => {
+	it("keeps exactly one check named `Unit tests`: an aggregate that starts on every shard set that is not green, classified by the shared shard-verdict seam", () => {
 		const jobs = CI();
 		const named = Object.entries(jobs).filter(
 			([, job]) => job.name === "Unit tests",
@@ -130,7 +131,7 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 		expect(named.map(([id]) => id)).toEqual(["unit-tests"]);
 		const aggregate = jobs["unit-tests"];
 		expect(asList(aggregate.needs)).toEqual(["test"]);
-		expect(aggregate.if).toBe("always()");
+		expect(aggregate.if).toBe("always() && needs.test.result != 'success'");
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.test.result }}");
 		const verdictStep = step(
 			aggregate,
