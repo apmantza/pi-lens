@@ -3841,12 +3841,10 @@ describe("lens_diagnostics mode=full", () => {
 			refreshRunners: "cached",
 		});
 
-		// Give the microtask queue a few turns for the sweep to start and, if the
-		// analyzer fetch were STILL sequential (the #613 bug), for it to be
-		// skipped since the sweep's own promise is deliberately never resolved
-		// in this test until after this assertion.
-		for (let i = 0; i < 5; i++) await Promise.resolve();
-		expect(lspSweepStarted).toBe(true);
+		// The sweep starts after its look at the disk (#6547). Its own promise is
+		// not resolved before the assertions, so an analyzer fetch that waited for
+		// the sweep (the #613 bug) would not have been called.
+		await vi.waitFor(() => expect(lspSweepStarted).toBe(true));
 		expect(freshFetchMocks.fetchFreshProjectDiagnostics).toHaveBeenCalled();
 
 		lspSweepResolve?.();

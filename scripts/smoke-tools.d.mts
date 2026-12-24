@@ -95,6 +95,8 @@ export interface LspFixture {
 	/** #4532 gap 3: the lockfile-less venv install phase the clean gate runs on
 	 *  this fixture once its server is up (`runVenvInstallWitness`). */
 	venvInstall?: VenvInstallWitness;
+	/** #6547: the stored-answer phase the clean gate runs on this fixture. */
+	storedReplay?: StoredReplayWitness;
 	lombokJar?: boolean;
 	expectNoMessageMatch?: string;
 	expectCleanConfirmation?: string;
@@ -295,6 +297,15 @@ export interface VenvInstallWitness {
 	/** A file whose presence makes the witness directory a project root. */
 	rootMarker: string;
 }
+/** A module read through a re-export, and the error once it is broken (#6547). */
+export interface StoredReplayWitness {
+	ext: string;
+	importerText: (name: string) => string;
+	barrelText: (name: string) => string;
+	moduleText: string;
+	brokenText: string;
+	reportsBroken: (text: string) => boolean;
+}
 /** The live client roots relative to the workspace's real path (#5974). */
 export function clientRootsDetail(
 	workspace: string,
@@ -350,6 +361,17 @@ export function runVenvInstallWitness(
 		workspace: string;
 		execute: (...args: never[]) => Promise<unknown>;
 		/** Poll deadline and interval; the defaults are the BORN_AFTER_START_* constants. */
+		deadlineMs?: number;
+		intervalMs?: number;
+	},
+): Promise<SmokeRow[]>;
+/** Break a module behind a re-export from outside once its importer's clean
+ *  answer is stored; one row per change, failing on a clean answer (#6547). */
+export function runStoredReplayWitness(
+	fixture: LspFixture,
+	options: {
+		workspace: string;
+		execute: (...args: never[]) => Promise<unknown>;
 		deadlineMs?: number;
 		intervalMs?: number;
 	},

@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { unchangedStamp } from "../../support/unchanged-cache-context.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import {
 	cacheKeyFor,
@@ -276,16 +277,21 @@ describe("the workspace-diagnostics cache on the new edge (#4346)", () => {
 			scannedAt,
 			scopeKey: "all|",
 			depIndexAtScan: true,
+			diskStamp: "unchanged",
 		};
 		// The cache's own lookup key (`createWorkspaceDiagnosticsCacheContext`).
 		const getImports = (file: string): string[] | undefined =>
 			patched.imports[cacheKeyFor(file)];
-		expect(isEntryFresh(importer, cleanEntry, getImports)).toBe(true);
+		expect(
+			isEntryFresh(importer, cleanEntry, getImports, unchangedStamp(root)),
+		).toBe(true);
 
 		// Then the module breaks the import. The importer's bytes never change.
 		writeTree(root, { "src/b.ts": "export const renamed = 1;\n" });
 		const later = new Date(scannedAt + 60_000);
 		fs.utimesSync(module, later, later);
-		expect(isEntryFresh(importer, cleanEntry, getImports)).toBe(false);
+		expect(
+			isEntryFresh(importer, cleanEntry, getImports, unchangedStamp(root)),
+		).toBe(false);
 	});
 });

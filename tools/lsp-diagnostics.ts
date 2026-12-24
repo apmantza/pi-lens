@@ -67,7 +67,10 @@ import {
 	NO_SERVER_REASON,
 	SKIP_REASON_PHRASE,
 } from "../clients/dispatch/types.js";
-import { lookBeforeAnswer } from "../clients/out-of-band-changes.js";
+import {
+	type AnswerEvidence,
+	lookBeforeAnswer,
+} from "../clients/out-of-band-changes.js";
 import { hasStrictDispositionMarks } from "../clients/diagnostic-dispositions.js";
 import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
 import { recordDegradationOnce } from "../clients/degradation-ledger.js";
@@ -224,6 +227,7 @@ type BatchOptions = {
 	excludeServerIdsForFile?: (file: string) => ReadonlySet<string> | undefined;
 	// #4535: see `lookBeforeAnswer`.
 	mayBeStale?: (file: string) => boolean;
+	diskStamp?: AnswerEvidence["diskStamp"];
 };
 
 /**
@@ -718,7 +722,7 @@ export function createLspDiagnosticsTool(
 			const resolved =
 				typedParams.pathAlreadyResolved === true ||
 				typedParams.pathsAlreadyResolved === true;
-			const mayBeStale = await lookBeforeAnswer(
+			const { mayBeStale, diskStamp } = await lookBeforeAnswer(
 				cwd,
 				named.flatMap((entry) =>
 					typeof entry === "string" && entry.trim().length > 0
@@ -736,8 +740,7 @@ export function createLspDiagnosticsTool(
 			// depends on answered stale on the first call and clean on the second.
 			// The full forced sweep checks every held document and re-pushes each
 			// drifted one before any answer is read; it sends nothing for a held
-			// document whose bytes are unchanged.
-			await lspService.sweepDocumentDrift({ force: true, full: true });
+			// document whose bytes are unchanged. `lookBeforeAnswer` runs it.
 
 			if (Array.isArray(typedParams.paths) && typedParams.paths.length > 0) {
 				if (typedParams.paths.length > MAX_BATCH_FILES) {
@@ -822,6 +825,7 @@ export function createLspDiagnosticsTool(
 						onConfirmedNoBlockers,
 						excludeServerIdsForFile,
 						mayBeStale,
+						diskStamp,
 					},
 					expanded,
 				);
@@ -893,6 +897,7 @@ export function createLspDiagnosticsTool(
 					onConfirmedNoBlockers,
 					excludeServerIdsForFile,
 					mayBeStale,
+					diskStamp,
 				});
 			}
 			return runFileDiagnostics(
@@ -3013,7 +3018,10 @@ async function collectBatchDiagnostics(
 	// this writer's keys apart from the sweep's, whose payload skips
 	// `pi-lens-ignore`.
 	const resolvedCwd = options.cwd ?? process.cwd();
-	const cacheCtx = createWorkspaceDiagnosticsCacheContext(resolvedCwd);
+	const cacheCtx = createWorkspaceDiagnosticsCacheContext(
+		resolvedCwd,
+		options.diskStamp,
+	);
 	const serverScope = options.serverScope ?? "all";
 	// #6418: each file's exclusions and cache scope key come from its target
 	// config when the caller supplies a per-file resolver.
@@ -3036,22 +3044,19 @@ async function collectBatchDiagnostics(
 	// module named only by a file's imports, which nothing reports when it was
 	// created outside pi-lens. So must a Go file's package files, which no
 	// import names; and each resolved file's imports go to the cache. #4532
-	// gap 13: a file a fresh clean entry answers (#4368 r1 F1) is resolved
-	// too, in its own capped call so it displaces none of the others, and an
-	// import of it changed outside pi then refuses the entry it would replay.
-	const servedClean: string[] = [];
-	const unanswered = files.filter((file) => {
-		if (!cacheCtx.servesClean(file, scopeKeyFor(file))) return true;
-		servedClean.push(file);
-		return false;
-	});
+	// gap 13: a file that was clean on these bytes is resolved too, in its own
+	// capped call so it displaces none of the others.
+	const wasClean: string[] = [];
+	const others: string[] = [];
+	for (const file of files)
+		(cacheCtx.wasClean(file, scopeKeyFor(file)) ? wasClean : others).push(file);
 	const noteScope = (file: string, scope: ImportScope) =>
 		cacheCtx.noteImportScope(file, scope);
 	lspService.announceCreatedFiles(
 		[...files, ...goPackageFilesToAnnounce(files)],
 		[
-			...(await importTargetsToAnnounce(resolvedCwd, unanswered, noteScope)),
-			...(await importTargetsToAnnounce(resolvedCwd, servedClean, noteScope)),
+			...(await importTargetsToAnnounce(resolvedCwd, others, noteScope)),
+			...(await importTargetsToAnnounce(resolvedCwd, wasClean, noteScope)),
 		],
 	);
 	const groups = groupFilesByPrimaryServer(files);

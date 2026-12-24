@@ -16,12 +16,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	unchangedCacheContext,
+	unchangedStamp,
+} from "../../support/unchanged-cache-context.js";
+import {
 	buildProbeScopeKey,
 	buildScopeKey,
 	cacheKeyFor,
 	clearAllWorkspaceDiagnosticsCaches,
 	clearWorkspaceDiagnosticsCache,
-	createWorkspaceDiagnosticsCacheContext,
 	isEntryFresh,
 	loadWorkspaceDiagnosticsCache,
 	saveWorkspaceDiagnosticsCache,
@@ -94,6 +97,7 @@ function makeEntry(
 		mtimeMs: 0,
 		scannedAt: Date.now(),
 		scopeKey: "all|",
+		diskStamp: "unchanged",
 		...overrides,
 	};
 }
@@ -133,6 +137,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 						mtimeMs: stat.mtimeMs,
 						scannedAt: Date.now(),
 						scopeKey: "all|",
+						diskStamp: "unchanged",
 						depIndexAtScan: false,
 						sizeBytes: stat.size,
 					},
@@ -143,13 +148,15 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 		const loaded = loadWorkspaceDiagnosticsCache(tmp);
 		const entry = loaded?.entries[key];
 		expect(entry).toBeDefined();
-		expect(isEntryFresh(filePath, entry!, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry!, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("records content and scan freshness without duplicate provenance", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "const a = 1;\n");
-		const context = createWorkspaceDiagnosticsCacheContext(tmp);
+		const context = unchangedCacheContext(tmp);
 		context.record(
 			filePath,
 			buildScopeKey("all"),
@@ -307,6 +314,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 						mtimeMs: stat.mtimeMs,
 						scannedAt: Date.now(),
 						scopeKey: "all|",
+						diskStamp: "unchanged",
 						depIndexAtScan: false,
 						sizeBytes: stat.size,
 					},
@@ -314,9 +322,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 			}),
 		);
 		expect(loadWorkspaceDiagnosticsCache(tmp)).toBeUndefined();
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, "all|"),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(filePath, "all|")).toBeUndefined();
 		const group = getDegradationSummary().find(
 			(entry) => entry.kind === "lsp-workspace-cache-migration",
 		);
@@ -349,6 +355,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 						mtimeMs: stat.mtimeMs,
 						scannedAt: Date.now(),
 						scopeKey: "all|",
+						diskStamp: "unchanged",
 						depIndexAtScan: false,
 						sizeBytes: stat.size,
 					},
@@ -356,9 +363,7 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 			}),
 		);
 		expect(loadWorkspaceDiagnosticsCache(tmp)).toBeUndefined();
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, "all|"),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(filePath, "all|")).toBeUndefined();
 		const group = getDegradationSummary().find(
 			(entry) => entry.kind === "lsp-workspace-cache-migration",
 		);
@@ -377,12 +382,16 @@ describe("isEntryFresh (#671)", () => {
 	it("is fresh when the file's mtime exactly matches the entry and there's no dep graph", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("is stale when the file's mtime has moved since the entry was recorded", () => {
 		const entry = makeEntry({ mtimeMs: 1, scannedAt: Date.now() });
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(false);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(false);
 	});
 
 	// #2300: a same-mtime-bucket external rewrite (coarse mtime granularity;
@@ -395,7 +404,9 @@ describe("isEntryFresh (#671)", () => {
 			sizeBytes: stat.size + 1,
 			scannedAt: Date.now(),
 		});
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(false);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(false);
 	});
 
 	it("stays fresh when both mtime and size match the entry", () => {
@@ -405,7 +416,9 @@ describe("isEntryFresh (#671)", () => {
 			sizeBytes: stat.size,
 			scannedAt: Date.now(),
 		});
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	// #4541: a confirmed cache entry whose bytes are stamped must survive an
@@ -421,7 +434,9 @@ describe("isEntryFresh (#671)", () => {
 		const touchedAt = original.mtimeMs + 1000;
 		fs.utimesSync(filePath, new Date(touchedAt), new Date(touchedAt));
 
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("admits matching stamped touch exactly at the shared hash budget", () => {
@@ -434,7 +449,9 @@ describe("isEntryFresh (#671)", () => {
 			scannedAt: Date.now(),
 		});
 		fs.utimesSync(filePath, 1, (stat.mtimeMs + 1000) / 1000);
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("rejects over-budget stamped touch without reading the file", () => {
@@ -451,7 +468,12 @@ describe("isEntryFresh (#671)", () => {
 		fs.utimesSync(filePath, 1, (original.mtimeMs + 1000) / 1000);
 		contentReads.target = filePath;
 		contentReads.count = 0;
-		const fresh = isEntryFresh(filePath, entry, () => undefined);
+		const fresh = isEntryFresh(
+			filePath,
+			entry,
+			() => undefined,
+			unchangedStamp(tmp),
+		);
 		expect(contentReads.count).toBe(0);
 		expect(fresh).toBe(false);
 		// Control: the counter observes a real read of the same path.
@@ -464,13 +486,20 @@ describe("isEntryFresh (#671)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
 		expect(entry.sizeBytes).toBeUndefined();
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("is stale when the file no longer exists", () => {
 		const entry = makeEntry({ mtimeMs: 1 });
 		expect(
-			isEntryFresh(path.join(tmp, "missing.ts"), entry, () => undefined),
+			isEntryFresh(
+				path.join(tmp, "missing.ts"),
+				entry,
+				() => undefined,
+				unchangedStamp(tmp),
+			),
 		).toBe(false);
 	});
 
@@ -481,7 +510,9 @@ describe("isEntryFresh (#671)", () => {
 		const scannedAt = Date.now() - 10_000; // entry recorded 10s ago
 		const entry = makeEntry({ mtimeMs, scannedAt });
 		// Dependency's current mtime is "now" — after scannedAt.
-		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(false);
+		expect(
+			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
+		).toBe(false);
 	});
 
 	it("stays fresh when every dependency is older than the entry's scannedAt", () => {
@@ -490,7 +521,9 @@ describe("isEntryFresh (#671)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const scannedAt = Date.now() + 10_000; // entry "recorded" after the dep's mtime
 		const entry = makeEntry({ mtimeMs, scannedAt });
-		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	// #1708 sweep: same defect shape as `findingPathFreshness` — a strict
@@ -504,7 +537,9 @@ describe("isEntryFresh (#671)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const scannedAt = fs.statSync(depPath).mtimeMs - MTIME_DRIFT_TOLERANCE_MS;
 		const entry = makeEntry({ mtimeMs, scannedAt });
-		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("is stale when a dependency's mtime lands past MTIME_DRIFT_TOLERANCE_MS of scannedAt", () => {
@@ -514,14 +549,21 @@ describe("isEntryFresh (#671)", () => {
 		const scannedAt =
 			fs.statSync(depPath).mtimeMs - MTIME_DRIFT_TOLERANCE_MS - 1;
 		const entry = makeEntry({ mtimeMs, scannedAt });
-		expect(isEntryFresh(filePath, entry, () => [depPath])).toBe(false);
+		expect(
+			isEntryFresh(filePath, entry, () => [depPath], unchangedStamp(tmp)),
+		).toBe(false);
 	});
 
 	it("is stale when a dependency has been deleted (fail closed)", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
 		expect(
-			isEntryFresh(filePath, entry, () => [path.join(tmp, "gone.ts")]),
+			isEntryFresh(
+				filePath,
+				entry,
+				() => [path.join(tmp, "gone.ts")],
+				unchangedStamp(tmp),
+			),
 		).toBe(false);
 	});
 
@@ -538,7 +580,9 @@ describe("isEntryFresh (#671)", () => {
 			scannedAt: Date.now(),
 			depIndexAtScan: true,
 		});
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(false);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(false);
 	});
 
 	it("keeps failing OPEN to mtime-only when the entry itself was recorded without dependency knowledge (unchanged residual)", () => {
@@ -548,14 +592,18 @@ describe("isEntryFresh (#671)", () => {
 			scannedAt: Date.now(),
 			depIndexAtScan: false,
 		});
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 
 	it("keeps failing OPEN to mtime-only for a legacy entry with no depIndexAtScan field at all", () => {
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		const entry = makeEntry({ mtimeMs, scannedAt: Date.now() });
 		expect(entry.depIndexAtScan).toBeUndefined();
-		expect(isEntryFresh(filePath, entry, () => undefined)).toBe(true);
+		expect(
+			isEntryFresh(filePath, entry, () => undefined, unchangedStamp(tmp)),
+		).toBe(true);
 	});
 });
 
@@ -603,14 +651,14 @@ describe("buildScopeKey / cacheKeyFor (#671)", () => {
 
 describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 	it("lookup misses when nothing has been recorded", () => {
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(path.join(tmp, "a.ts"), "all|")).toBeUndefined();
 	});
 
 	it("record then lookup (same scopeKey) hits within the SAME context instance", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "const a = 1;\n");
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		ctx.record(filePath, "all|", [], mtimeMs);
 		// #1093: lookup surfaces the entry's original `scannedAt` so a cache-hit
@@ -635,7 +683,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 		// can come back as e.g. 1787865854006.999 on ext4.
 		const pinnedMtimeMs = Date.now();
 		fs.utimesSync(filePath, new Date(pinnedMtimeMs), new Date(pinnedMtimeMs));
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		const stat = fs.statSync(filePath);
 		ctx.record(filePath, "all|", [], stat.mtimeMs, undefined, stat.size);
 		expect(ctx.lookup(filePath, "all|")).toBeDefined();
@@ -654,7 +702,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		const original = fs.statSync(filePath);
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(
 			filePath,
 			"all|",
@@ -673,7 +721,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 	it("a lookup under a DIFFERENT scopeKey never sees an entry recorded under another scope", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "const a = 1;\n");
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 		// Recorded under the workspace-sweep scope (excludes opengrep)...
 		ctx.record(filePath, buildScopeKey("all", ["opengrep"]), [], mtimeMs);
@@ -698,11 +746,11 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 			},
 		];
 
-		const first = createWorkspaceDiagnosticsCacheContext(tmp);
+		const first = unchangedCacheContext(tmp);
 		first.record(filePath, "all|", diag, mtimeMs);
 		first.persist();
 
-		const second = createWorkspaceDiagnosticsCacheContext(tmp);
+		const second = unchangedCacheContext(tmp);
 		expect(second.lookup(filePath, "all|")).toMatchObject({
 			diagnostics: diag,
 			count: 1,
@@ -715,7 +763,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 	it("lookup binding is 'unknown' for an entry recorded without a contentHash", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "const a = 1;\n");
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], fs.statSync(filePath).mtimeMs);
 		expect(ctx.lookup(filePath, "all|")?.binding.boundToCurrentDisk).toBe(
 			"unknown",
@@ -726,7 +774,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 		const filePath = path.join(tmp, "a.ts");
 		const content = "const a = 1;\n";
 		fs.writeFileSync(filePath, content);
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(
 			filePath,
 			"all|",
@@ -742,7 +790,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 		const onDisk = "const a = 1;\n";
 		fs.writeFileSync(filePath, onDisk);
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		// Record at the CURRENT mtime (so the exact-mtime freshness gate passes) but
 		// with a fingerprint of DIFFERENT bytes — modelling a file whose content
 		// diverged from what the cached diagnostics were computed against without an
@@ -761,7 +809,7 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 	});
 
 	it("persist() is a no-op (never throws, never writes) when nothing was recorded", () => {
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(() => ctx.persist()).not.toThrow();
 		expect(loadWorkspaceDiagnosticsCache(tmp)).toBeUndefined();
 	});
@@ -772,15 +820,15 @@ describe("WorkspaceDiagnosticsCacheContext (#671)", () => {
 		fs.writeFileSync(fileA, "const a = 1;\n");
 		fs.writeFileSync(fileB, "const b = 1;\n");
 
-		const first = createWorkspaceDiagnosticsCacheContext(tmp);
+		const first = unchangedCacheContext(tmp);
 		first.record(fileA, "all|", [], fs.statSync(fileA).mtimeMs);
 		first.persist();
 
-		const second = createWorkspaceDiagnosticsCacheContext(tmp);
+		const second = unchangedCacheContext(tmp);
 		second.record(fileB, "all|", [], fs.statSync(fileB).mtimeMs);
 		second.persist();
 
-		const third = createWorkspaceDiagnosticsCacheContext(tmp);
+		const third = unchangedCacheContext(tmp);
 		expect(third.lookup(fileA, "all|")).toBeDefined();
 		expect(third.lookup(fileB, "all|")).toBeDefined();
 	});
@@ -848,7 +896,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		seedProjectSnapshotCoveringFile(tmp, filePath);
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], fs.statSync(filePath).mtimeMs);
 		ctx.persist();
 
@@ -866,7 +914,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		seedProjectSnapshotNotCoveringFile(tmp);
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], fs.statSync(filePath).mtimeMs);
 		ctx.persist();
 
@@ -881,7 +929,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		// No project snapshot seeded: this session is cold, same as today.
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], fs.statSync(filePath).mtimeMs);
 		ctx.persist();
 
@@ -907,6 +955,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
@@ -915,7 +964,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 		// This session has no project snapshot: cold, so getImports() is
 		// undefined for every file — the exact state the entry's depIndexAtScan
 		// says it should NOT be trusted to serve through.
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(filePath, "all|")).toBeUndefined();
 	});
 
@@ -932,12 +981,13 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: false,
 				},
 			},
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(filePath, "all|")).toBeDefined();
 	});
 
@@ -966,12 +1016,16 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
 		});
 
-		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(
+			tmp,
+			unchangedStamp(tmp),
+		);
 		ctx.lookup(filePath, "all|");
 		ctx.persist();
 		// A second persist() must not double-report.
@@ -1015,12 +1069,13 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
 		});
 
-		const first = createWorkspaceDiagnosticsCacheContext(tmp);
+		const first = unchangedCacheContext(tmp);
 		expect(first.lookup(filePath, "all|")).toBeUndefined();
 		// The caller's forced re-touch "times out": it never calls record()
 		// for this file, exactly like the `continue` on `result.timedOut` in
@@ -1033,7 +1088,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 		// A second, later cold sweep sees a plain cache miss (genuinely
 		// uncached), not a refusal — same one-touch-per-sweep cost an
 		// always-uncached file already pays, not a compounding cost.
-		const second = createWorkspaceDiagnosticsCacheContext(tmp);
+		const second = unchangedCacheContext(tmp);
 		expect(second.lookup(filePath, "all|")).toBeUndefined();
 	});
 
@@ -1050,12 +1105,13 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(filePath, "all|")).toBeUndefined();
 		// This time the forced re-touch DOES confirm — the caller calls
 		// record() with a fresh result, same as a successful touchFile.
@@ -1069,9 +1125,7 @@ describe("dependency-index availability persisted on the entry (#1793)", () => {
 		expect(persisted?.entries[cacheKeyFor(filePath)]?.depIndexAtScan).toBe(
 			false,
 		);
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, "all|"),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(filePath, "all|")).toBeDefined();
 	});
 });
 
@@ -1124,13 +1178,14 @@ describe("per-file dependency-index coverage in isEntryFresh (#1814)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
 		});
 		seedSnapshotCovering(tmp, cacheKeyFor(path.join(tmp, "other.ts")));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(gPath, "all|")).toBeUndefined();
 	});
 
@@ -1151,13 +1206,14 @@ describe("per-file dependency-index coverage in isEntryFresh (#1814)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
 		});
 		seedSnapshotCovering(tmp, cacheKeyFor(gPath));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(gPath, "all|")).toBeDefined();
 	});
 
@@ -1180,13 +1236,14 @@ describe("per-file dependency-index coverage in isEntryFresh (#1814)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
 		});
 		seedSnapshotCovering(tmp, cacheKeyFor(path.join(tmp, "other.ts")));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(gPath, "all|")).toBeUndefined();
 		ctx.persist();
 
@@ -1222,6 +1279,7 @@ describe("per-file dependency-index coverage in isEntryFresh (#1814)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: "all|",
+					diskStamp: "unchanged",
 					depIndexAtScan: true,
 				},
 			},
@@ -1231,7 +1289,10 @@ describe("per-file dependency-index coverage in isEntryFresh (#1814)", () => {
 			cacheModule.cacheKeyFor(path.join(tmp, "other.ts")),
 		);
 
-		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(
+			tmp,
+			unchangedStamp(tmp),
+		);
 		ctx.lookup(gPath, "all|");
 		ctx.persist();
 
@@ -1355,12 +1416,16 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const service = new LSPService();
 		services.push(service);
 
-		const first = await service.runWorkspaceDiagnostics(tmpSweep);
+		const first = await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		expect(first.length).toBe(3);
 		const callsAfterFirstSweep = waitCalls.length;
 		expect(callsAfterFirstSweep).toBeGreaterThan(0);
 
-		const second = await service.runWorkspaceDiagnostics(tmpSweep);
+		const second = await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		expect(second.length).toBe(3);
 		// No new diagnostics-wait round trips — every file was served from cache.
 		expect(waitCalls.length).toBe(callsAfterFirstSweep);
@@ -1383,7 +1448,9 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const service = new LSPService();
 		services.push(service);
 		fs.writeFileSync(path.join(tmpSweep, "held.ts"), "const held = 1;\n");
-		await service.runWorkspaceDiagnostics(tmpSweep);
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		const shutdown = shutdownServices();
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		expect(shutdownSettled).toBe(false);
@@ -1405,11 +1472,17 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
 		services.push(service);
-		await service.runWorkspaceDiagnostics(tmpSweep, { files: [file] });
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			files: [file],
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		const callsAfterFirstSweep = waitCalls.length;
 		const touchFile = vi.spyOn(service, "touchFile");
 
-		await service.runWorkspaceDiagnostics(tmpSweep, { files: [file] });
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			files: [file],
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 
 		// Python is an LSP-backed language, but this fixture has no import-facts
 		// coverage. The scoped cache entry is therefore ineligible on repeat.
@@ -1421,6 +1494,7 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		);
 	});
 
+	// The file changes after the sweep's disk stamp was read (#6547).
 	it("a changed file still gets a fresh touch on the second sweep; unchanged siblings stay cached", async () => {
 		const names = ["a.ts", "b.ts", "c.ts"];
 		for (const n of names) {
@@ -1437,7 +1511,9 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const service = new LSPService();
 		services.push(service);
 
-		await service.runWorkspaceDiagnostics(tmpSweep);
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		const callsAfterFirstSweep = waitCalls.length;
 
 		// Mutate one file — bump its mtime forward so the cache treats it as
@@ -1447,7 +1523,9 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const future = new Date(Date.now() + 60_000);
 		fs.utimesSync(changed, future, future);
 
-		await service.runWorkspaceDiagnostics(tmpSweep);
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		// Exactly one new wait call (for the single changed file) — the other
 		// two unchanged files were served from cache again.
 		expect(waitCalls.length).toBe(callsAfterFirstSweep + 1);
@@ -1522,6 +1600,7 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 			);
 		}
 		const result = await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
 			files: [importer],
 		});
 		// The requested-file result must not be the stale cached diagnostic.
@@ -1571,6 +1650,7 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 					mtimeMs: stat.mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey: buildScopeKey("all", ["opengrep"]),
+					diskStamp: "unchanged",
 					// The cache entry is otherwise admissible. The missing
 					// `imports[file]` key is the uncovered-facts condition this
 					// guard prevents from being served as a confirmed hit.
@@ -1582,12 +1662,13 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		getServersForFileWithConfig.mockReturnValue([tsServer]);
 		const { client, waitCalls } = makeFakeClient(tmpSweep);
 		createLSPClient.mockResolvedValue(client);
-		const cacheContext = createWorkspaceDiagnosticsCacheContext(tmpSweep);
+		const cacheContext = unchangedCacheContext(tmpSweep);
 		expect(
 			cacheContext.lookup(file, buildScopeKey("all", ["opengrep"])),
 		).toBeDefined();
 		expect(cacheContext.importsFor(file)).toBeUndefined();
 		const result = await new LSPService().runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
 			files: [file],
 		});
 		expect(waitCalls.some((call) => call.filePath === file)).toBe(true);
@@ -1636,7 +1717,9 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const service = new LSPService();
 		services.push(service);
 
-		await service.runWorkspaceDiagnostics(tmpSweep);
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		// The mismatched entry was NOT served — a.ts (the only file) fell through to
 		// a fresh touch. A served cache hit would have produced zero wait calls.
 		expect(waitCalls.length).toBeGreaterThan(0);
@@ -1677,14 +1760,18 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
 		services.push(service);
-		await service.runWorkspaceDiagnostics(tmpSweep);
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 
 		expect(waitCalls.length).toBeGreaterThan(0);
 		const callsAfterMigration = waitCalls.length;
 		expect(loadWorkspaceDiagnosticsCache(tmpSweep)?.version).toBe(
 			WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
 		);
-		await service.runWorkspaceDiagnostics(tmpSweep);
+		await service.runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 		expect(waitCalls.length).toBe(callsAfterMigration);
 	});
 });
@@ -1709,7 +1796,7 @@ describe("persist() write-failure retry (#1239)", () => {
 		);
 		fs.mkdirSync(target, { recursive: true });
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], mtimeMs);
 		// The failure is contained (sweeps never fail on cache writes)...
 		expect(() => ctx.persist()).not.toThrow();
@@ -1725,6 +1812,7 @@ describe("persist() write-failure retry (#1239)", () => {
 		expect(persisted?.entries[cacheKeyFor(filePath)]).toMatchObject({
 			mtimeMs,
 			scopeKey: "all|",
+			diskStamp: "unchanged",
 		});
 	});
 });
@@ -1746,10 +1834,10 @@ describe("clearAllWorkspaceDiagnosticsCaches (#1669 review F1)", () => {
 			// Two independent sweeps, mirroring two projects a single LSP process
 			// might route files through (e.g. two roots resolved by the SAME
 			// language server key in a multi-root workspace).
-			const ctxA = createWorkspaceDiagnosticsCacheContext(projectA);
+			const ctxA = unchangedCacheContext(projectA);
 			ctxA.record(fileA, "all|", [], 1);
 			ctxA.persist();
-			const ctxB = createWorkspaceDiagnosticsCacheContext(projectB);
+			const ctxB = unchangedCacheContext(projectB);
 			ctxB.record(fileB, "all|", [], 1);
 			ctxB.persist();
 
@@ -1791,7 +1879,7 @@ describe("createWorkspaceDiagnosticsCacheContext persist() vs. a mid-sweep clear
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 
 		// A sweep starts and loads the (currently empty) cache.
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		// Mid-sweep, a server-initiated refresh clears the on-disk cache —
 		// e.g. because a project-wide config change made everything the sweep
 		// is about to record stale.
@@ -1814,7 +1902,7 @@ describe("createWorkspaceDiagnosticsCacheContext persist() vs. a mid-sweep clear
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], mtimeMs);
 		ctx.persist();
 

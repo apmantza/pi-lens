@@ -747,6 +747,29 @@ const PY_CREATED_MODULE = {
 };
 
 /**
+ * #6547: an importer that reads `VALUE` through a file that re-exports it, for
+ * `runStoredReplayWitness`. `reportsBroken` reads the server's error on the
+ * importer once the module is gone or no longer has the name.
+ */
+const TS_STORED_REPLAY = {
+	ext: ".ts",
+	importerText: (name) =>
+		`import { VALUE } from "./${name}_mid";\n\nexport const total: number = VALUE;\n`,
+	barrelText: (name) => `export * from "./${name}";\n`,
+	moduleText: "export const VALUE = 1;\n",
+	brokenText: "export const OTHER = 1;\n",
+	reportsBroken: (text) => text.includes("has no exported member 'VALUE'"),
+};
+const PY_STORED_REPLAY = {
+	ext: ".py",
+	importerText: (name) => `from ${name}_mid import VALUE\n\nprint(VALUE)\n`,
+	barrelText: (name) => `from ${name} import *\n`,
+	moduleText: "VALUE = 1\n",
+	brokenText: "OTHER = 1\n",
+	reportsBroken: (text) => text.includes('"VALUE" is unknown import symbol'),
+};
+
+/**
  * LSP handshake fixtures: a file whose extension routes to the LSP server under
  * test, plus the installer tool id for that server (--install). `lang` is the
  * filter key; `serverHint` is shown in the report.
@@ -802,6 +825,7 @@ const LSP_FIXTURES = [
 		// seeded with a type error only the real LSP can see, so a zero primary
 		// bucket means the tool's verdict shaping diverged.
 		lensFull: true,
+		storedReplay: TS_STORED_REPLAY,
 	},
 	{
 		// #2777: the nested package marker must become the LSP root for this file.
@@ -887,6 +911,7 @@ const LSP_FIXTURES = [
 			configText: JSON.stringify({ extraPaths: ["libs"] }),
 			ancestorMarker: "requirements.txt",
 		},
+		storedReplay: PY_STORED_REPLAY,
 		// #4532 gap 3: `runVenvInstallWitness` (a `pip install` into a project
 		// `.venv` with no lockfile wrote nothing the look stamped, so pyright kept
 		// its cached missing import for the server's life).
@@ -4453,6 +4478,101 @@ export async function runVenvInstallWitness(
 }
 
 /**
+ * Stored-answer phase (recurrence: #6547, where a check of several files kept
+ * a file clean after another program broke a module it reads through a
+ * re-export). The importer is checked through the cached route (`paths`) until
+ * it is clean twice, so the second answer can come from the store. Then the
+ * module changes on disk with no tool call and the importer is not touched. An
+ * answer that calls it clean fails the row at once; an unanswered one is asked
+ * again until the deadline. One row per change.
+ */
+export async function runStoredReplayWitness(
+	fx,
+	{
+		workspace,
+		execute,
+		deadlineMs = BORN_AFTER_START_DEADLINE_MS,
+		intervalMs = BORN_AFTER_START_POLL_MS,
+	},
+) {
+	const witness = fx.storedReplay;
+	const tag = `${process.pid}_${Date.now().toString(36)}`;
+	const changes = {
+		deleted: (file) => fs.rmSync(file),
+		renamed: (file) => fs.renameSync(file, `${file}.away`),
+		"export removed": (file) => fs.writeFileSync(file, witness.brokenText),
+	};
+	const rows = [];
+	for (const [index, [label, change]] of Object.entries(changes).entries()) {
+		const name = `witness_kept_${index}_${tag}`;
+		const file = (part) => path.join(workspace, `${name}${part}${witness.ext}`);
+		const row = (state, detail) =>
+			rows.push({
+				lang: fx.lang,
+				runner: `${fx.serverHint} stored answer (module ${label})`,
+				state,
+				detail,
+				diags: state === "pass" ? 0 : 1,
+			});
+		const ask = async () => {
+			const result = await execute(
+				`smoke-lsp-stored-${fx.lang}`,
+				{
+					paths: [file("_user")],
+					waitMs: LSP_DIAGNOSTICS_WAIT_MS,
+					serverScope: "primary",
+				},
+				undefined,
+				null,
+				{ cwd: workspace },
+			);
+			const text = String(result?.content?.[0]?.text ?? "");
+			return { text, clean: /^Outcomes: clean=1,/m.test(text) };
+		};
+		try {
+			fs.writeFileSync(file(""), witness.moduleText);
+			fs.writeFileSync(file("_mid"), witness.barrelText(name));
+			fs.writeFileSync(file("_user"), witness.importerText(name));
+			const stored = await pollUntil(
+				async () => (await ask()).clean && (await ask()).clean,
+				{ deadlineMs, intervalMs },
+			);
+			if (!stored.ok) {
+				row(
+					"fail",
+					`precondition: the importer was not clean twice in ${stored.polls} polls over ${stored.elapsedMs} ms`,
+				);
+				continue;
+			}
+			change(file(""));
+			let answer;
+			const answered = await pollUntil(
+				async () => {
+					answer = await ask();
+					return answer.clean || witness.reportsBroken(answer.text);
+				},
+				{ deadlineMs, intervalMs },
+			);
+			if (answered.ok && !answer.clean)
+				row(
+					"pass",
+					`the importer's error was reported on call ${answered.polls}`,
+				);
+			else
+				row(
+					"fail",
+					answered.ok
+						? `the importer reads clean on call ${answered.polls} after its module changed (#6547)`
+						: `no answer named the importer's error in ${answered.polls} calls over ${answered.elapsedMs} ms`,
+				);
+		} catch (err) {
+			row("fail", `witness error: ${err?.message ?? err}`);
+		}
+	}
+	return rows;
+}
+
+/**
  * Gating LSP layer (#2780): run the real lsp_diagnostics handler against each
  * installed primary fixture and require at least one primary finding. This is
  * intentionally separate from the handshake layer, whose contract is only
@@ -5304,6 +5424,15 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 								workspace,
 								getLSPService?.()?.livePrimaryClientRoots?.() ?? [],
 							),
+						...deps?.createdModulePoll,
+					})),
+				);
+			}
+			if (fx.storedReplay && verdict.state === "pass") {
+				witnessRows.push(
+					...(await runStoredReplayWitness(fx, {
+						workspace,
+						execute: (...args) => createLspDiagnosticsTool().execute(...args),
 						...deps?.createdModulePoll,
 					})),
 				);

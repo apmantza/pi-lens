@@ -752,6 +752,8 @@ function exportsOf(text, dir) {
 }
 
 function checkerDiagnostics(uri) {
+	// #6547: tsserver's shape: no registered watcher, it reads the disk itself.
+	if (process.env.FAKE_LSP_READS_DISK === "1") closedViews.clear();
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
 	const diagnostics = [];

@@ -332,7 +332,12 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 			() => true,
 		);
 		const scannedAt = Math.max(Date.now(), announcedAt + 1);
-		const sweepCache = createWorkspaceDiagnosticsCacheContext(workspace);
+		const { readProjectDiskStamp } =
+			await import("../../clients/project-disk-stamp.js");
+		const sweepCache = createWorkspaceDiagnosticsCacheContext(
+			workspace,
+			await readProjectDiskStamp(workspace),
+		);
 		for (const file of [sweptA, sweptB]) {
 			const stat = fs.statSync(file);
 			sweepCache.record(

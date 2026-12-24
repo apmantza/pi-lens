@@ -61,6 +61,10 @@ import {
 	type PythonVerdictRow,
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
+import {
+	type AnswerEvidence,
+	lookBeforeAnswer,
+} from "../clients/out-of-band-changes.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
 import {
 	crossLaneKey,
@@ -234,6 +238,7 @@ type LSPServiceLike = ReturnType<typeof getLSPService> & {
 			excludeServerIdsForFile?: (
 				filePath: string,
 			) => ReadonlySet<string> | undefined;
+			diskStamp?: AnswerEvidence["diskStamp"];
 		},
 	) => Promise<WorkspaceLspDiagnosticResult[]>;
 };
@@ -2862,18 +2867,30 @@ async function formatFullMode(
 				return ids;
 			}
 		: undefined;
-	const [rawLspResults, projectScan, extracted] = await Promise.all([
-		runWorkspaceDiagnostics.call(lspService, cwd, {
+	// #6547: bring the servers up to date with what other programs changed, and
+	// learn whether the project is still the one the stored answers describe.
+	const lspSweep = async () => {
+		const { diskStamp } = await lookBeforeAnswer(
+			cwd,
+			pathsScope?.existingEntries ?? [cwd],
+			lspService,
+			signal,
+		);
+		return runWorkspaceDiagnostics.call(lspService, cwd, {
 			maxFiles: options.maxLspFiles,
 			signal,
 			onProgress: options.onProgress,
 			onServerReady: options.onServerReady,
 			nextWriteIndex: options.nextWriteIndex,
 			files: explicitFiles,
+			diskStamp,
 			...(excludeServerIdsForFile
 				? { excludeServerIdsForFile }
 				: { excludeServerIds: options.excludeServerIds }),
-		}),
+		});
+	};
+	const [rawLspResults, projectScan, extracted] = await Promise.all([
+		lspSweep(),
 		getProjectDiagnosticsSnapshotForFullMode(cwd, {
 			...options,
 			files: explicitFiles,

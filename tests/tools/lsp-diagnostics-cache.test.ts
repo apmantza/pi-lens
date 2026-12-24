@@ -293,7 +293,9 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 		expect(touchFile).not.toHaveBeenCalled();
 	});
 
-	it("a changed file is touched again; its unchanged sibling is served from cache", async () => {
+	// #6547: the sibling may read the changed file through a re-export, which no
+	// import list here shows, so its stored answer is not served either.
+	it("a changed file and its unchanged sibling are both touched again", async () => {
 		const files = writeFiles(["a.ts", "b.ts"]);
 		await runBatch(files);
 		touchFile.mockClear();
@@ -303,12 +305,7 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 		fs.utimesSync(files[0]!, future, future);
 
 		await runBatch(files);
-		expect(touchFile).toHaveBeenCalledTimes(1);
-		expect(touchFile).toHaveBeenCalledWith(
-			files[0],
-			expect.anything(),
-			expect.anything(),
-		);
+		expect(touchFile.mock.calls.map((call) => call[0]).sort()).toEqual(files);
 	});
 
 	it("never caches an inconclusive (timed-out) touch — the next call still touches it", async () => {
@@ -449,14 +446,12 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 		expect(touchFile).not.toHaveBeenCalled();
 	});
 
-	it("full then partial on a CHANGED file: the stale full entry is not overwritten and stays mtime-ineligible", async () => {
+	it("full then partial on a CHANGED file: the stale full entry is dropped and the partial one is not stored", async () => {
 		const files = writeFiles(["a.ts"]);
 		await runBatch(files);
-		const cachedFull = cacheEntries();
-		expect(Object.keys(cachedFull)).toHaveLength(1);
-		const key = Object.keys(cachedFull)[0]!;
+		expect(Object.keys(cacheEntries())).toHaveLength(1);
 
-		// The file changes, so the cached entry is already mtime-ineligible. The
+		// The file changes, so the cached entry is already ineligible. The
 		// re-touch comes back partially covered.
 		const future = new Date(Date.now() + 60_000);
 		fs.writeFileSync(files[0]!, "x2\n");
@@ -481,12 +476,9 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 		await runBatch(files);
 		expect(touchFile).toHaveBeenCalledTimes(1);
 
-		// The partial answer must not be written over the old entry: the cache
-		// still holds the ORIGINAL scan, whose mtime no longer matches disk.
-		const after = cacheEntries();
-		expect(Object.keys(after)).toEqual([key]);
-		expect(after[key]?.mtimeMs).toBe(cachedFull[key]?.mtimeMs);
-		expect(after[key]?.mtimeMs).not.toBe(fs.statSync(files[0]!).mtimeMs);
+		// The old entry left with the project state it was computed from (#6547),
+		// and the partial answer is not stored in its place.
+		expect(cacheEntries()).toEqual({});
 
 		// So the next sweep still re-touches rather than replaying a snapshot for
 		// bytes nobody scanned.
@@ -619,66 +611,32 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			expect(writtenFor(file!)[0]?.message).toContain(ENVIRONMENT_GAP_MARKER);
 		});
 
-		// Review F5 (shape 6, a cache entry missing one input): the entry used to
-		// store the DEMOTED rows, and the demotion only reads severity-1 rows, so
-		// once an install landed and the package stayed unresolved the replay kept
-		// a real missing-module error at warning authority with nothing to re-promote
-		// it. The entry now holds the server's own rows and the replay demotes them
-		// against the install state of the serve.
-		//
-		// #5005 F1: the install is a PACKAGE-local install (`pkg/node_modules`),
-		// because the answer route's pre-answer look stamps the ROOT's own install
-		// and would (correctly) force a fresh touch there — that behaviour is the
-		// sibling cell below. A package's own install is outside the root's stamp,
-		// so this replay still replays, and the re-promotion rule it pins stays
-		// reachable on the real path.
-		it("re-promotes a cached gap once an install resolves and the package is still missing", async () => {
-			fs.mkdirSync(path.join(tmpDir, "pkg"), { recursive: true });
-			const [file] = writeFiles(["pkg/a.ts"]);
-			await runBatch([file!]);
-			expect(writtenFor(file!)[0]).toMatchObject({ semantic: "warning" });
+		// An install changes what every import resolves to, so the next call touches
+		// again instead of replaying the pre-install entry: at the call's own root
+		// (#4532 gap 5) and in a package below it (#6547).
+		it.each(["", "pkg"])(
+			"touches again once an install lands in '%s'",
+			async (pkg) => {
+				fs.mkdirSync(path.join(tmpDir, pkg), { recursive: true });
+				const [file] = writeFiles([path.join(pkg, "a.ts")]);
+				await runBatch([file!]);
+				expect(writtenFor(file!)[0]).toMatchObject({ semantic: "warning" });
 
-			// The install lands from outside (no project file changes, so the entry
-			// stays fresh) but does not provide `left-pad`.
-			fs.mkdirSync(path.join(tmpDir, "pkg", "node_modules", "other"), {
-				recursive: true,
-			});
-			reconcileScanDiagnostics.mockClear();
-			touchFile.mockClear();
-			await runBatch([file!]);
-			expect(touchFile).not.toHaveBeenCalled();
-			expect(writtenFor(file!)[0]).toMatchObject({ semantic: "blocking" });
-			expect(writtenFor(file!)[0]?.message).not.toContain(
-				ENVIRONMENT_GAP_MARKER,
-			);
-		});
-
-		// #5005 F1: the sibling of the cell above. An install at the call's own
-		// root IS what the answer route's pre-answer look publishes (#4532 gap 5),
-		// so the next call must touch again rather than replay the pre-install
-		// entry — the freshness property the replay cell must not encode as
-		// "never a second touch".
-		it("touches again once an install lands at the call's own root (#4532 gap 5)", async () => {
-			const [file] = writeFiles(["a.ts"]);
-			await runBatch([file!]);
-			expect(writtenFor(file!)[0]).toMatchObject({ semantic: "warning" });
-
-			fs.mkdirSync(path.join(tmpDir, "node_modules", "other"), {
-				recursive: true,
-			});
-			reconcileScanDiagnostics.mockClear();
-			touchFile.mockClear();
-			await runBatch([file!]);
-			// A fresh touch, not a replay: the look published the install and the
-			// cache refused the entry it had scanned before it.
-			expect(touchFile).toHaveBeenCalledTimes(1);
-			// The fresh touch re-applies the environment rule at the current install
-			// state, so the row is blocking again with no install advice.
-			expect(writtenFor(file!)[0]).toMatchObject({ semantic: "blocking" });
-			expect(writtenFor(file!)[0]?.message).not.toContain(
-				ENVIRONMENT_GAP_MARKER,
-			);
-		});
+				fs.mkdirSync(path.join(tmpDir, pkg, "node_modules", "other"), {
+					recursive: true,
+				});
+				reconcileScanDiagnostics.mockClear();
+				touchFile.mockClear();
+				await runBatch([file!]);
+				expect(touchFile).toHaveBeenCalledTimes(1);
+				// The fresh touch re-applies the environment rule at the current install
+				// state, so the row is blocking again with no install advice.
+				expect(writtenFor(file!)[0]).toMatchObject({ semantic: "blocking" });
+				expect(writtenFor(file!)[0]?.message).not.toContain(
+					ENVIRONMENT_GAP_MARKER,
+				);
+			},
+		);
 	});
 
 	// #4532 round 6 (r5 verify NEW-1, shape 6). Round 5 stored the server's rows
@@ -738,11 +696,8 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			rows: unknown[],
 			serve: ProbeAnswer,
 			replay: ProbeAnswer,
-			beforeReplay?: () => void,
-			filePath: string = path.join(tmpDir, "spawn.test.ts"),
 		): Promise<{ fresh: string[]; replayed: string[] }> {
-			const file = filePath;
-			fs.mkdirSync(path.dirname(file), { recursive: true });
+			const file = path.join(tmpDir, "spawn.test.ts");
 			fs.writeFileSync(file, "describe('x', () => {});\n");
 			touchFile.mockResolvedValue({
 				diags: rows.map((row) => ({ ...(row as object) })),
@@ -751,7 +706,6 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			probe.mockResolvedValue(serve);
 			await runBatch([file]);
 			const fresh = semanticsFor(file);
-			beforeReplay?.();
 			probe.mockResolvedValue(replay);
 			reconcileScanDiagnostics.mockClear();
 			touchFile.mockClear();
@@ -800,33 +754,6 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 				expect(replayed).toEqual(["warning"]);
 			},
 		);
-
-		// State table cell 8: an environment gap in an inferred-project file. The
-		// environment rule demotes it first, so the displayed pass never asks for
-		// membership; the entry must still carry the file's membership verdict, or
-		// an install that leaves the package missing turns it blocking on a replay
-		// that cannot ask, though a live fresh touch would answer inferred.
-		//
-		// #5005 F1: the install is a PACKAGE-local one, because the answer route's
-		// pre-answer look stamps the root's own install and correctly forces a
-		// fresh touch there (the root case has its own cell in the environment-gap
-		// suite). This cell's replay is the property under test, so its install
-		// must be one the root's look does not claim.
-		it("keeps an inferred file's gap demoted after an install, when the replay cannot ask", async () => {
-			const file = path.join(tmpDir, "pkg", "spawn.test.ts");
-			const { fresh, replayed } = await serveThenReplay(
-				[declaredGap],
-				inferred,
-				noLiveClient,
-				() =>
-					fs.mkdirSync(path.join(tmpDir, "pkg", "node_modules", "other"), {
-						recursive: true,
-					}),
-				file,
-			);
-			expect(fresh).toEqual(["warning"]);
-			expect(replayed).toEqual(["warning"]);
-		});
 
 		// The replayable form's extra membership pass shares the rendered pass's
 		// identity memo. Without it, every file holding both a gap and another
@@ -1023,7 +950,7 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			});
 
 			/**
-			 * One attached serve, an install landing from outside, one replay. The
+			 * One attached serve, an install landing from outside, a second serve. The
 			 * double serves both processes' calls, so it answers the probe only while
 			 * the incumbent serves, and otherwise reports what an attached process
 			 * always finds: no live client. A reader that probed for itself would see
@@ -1031,15 +958,10 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 			 * file's 50 ms leaves the incumbent no time before its send reserve, and
 			 * then no answer is asked or carried.
 			 *
-			 * #5005 F1: the install lands in the FILE's own package directory, not at
-			 * the root the answer route's pre-answer look stamps. That keeps this
-			 * helper's replay a replay (the root-stamp case is the sibling cell in the
-			 * environment-gap suite) while still exercising the re-promotion rule.
+			 * #6547: an install refuses the stored answer, so the second serve asks
+			 * the incumbent again and its verdict is carried the same way.
 			 */
-			async function serveInstallReplay(
-				file: string,
-				incumbentAnswer: unknown,
-			) {
+			async function serveInstallServe(file: string, incumbentAnswer: unknown) {
 				incumbentProbes = 0;
 				probe.mockImplementation(async () => {
 					if (!incumbentServing)
@@ -1057,25 +979,24 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 				});
 				reconcileScanDiagnostics.mockClear();
 				touchFile.mockClear();
-				await runBatch([file]);
-				// A replay, never a second touch.
-				expect(touchFile).not.toHaveBeenCalled();
-				return { fresh, replayed: writtenFor(file)[0], probeCallsOnServe };
+				await runBatch([file], 15_000);
+				expect(touchFile).toHaveBeenCalledTimes(1);
+				return { fresh, again: writtenFor(file)[0], probeCallsOnServe };
 			}
 
 			it("re-promotes an attached gap row once an install resolves (configured project)", async () => {
 				fs.mkdirSync(path.join(tmpDir, "pkg"), { recursive: true });
 				const [file] = writeFiles(["pkg/a.ts"]);
 
-				const { fresh, replayed, probeCallsOnServe } = await serveInstallReplay(
+				const { fresh, again, probeCallsOnServe } = await serveInstallServe(
 					file!,
 					configured(tmpDir),
 				);
 
 				expect(fresh).toMatchObject({ semantic: "warning" });
 				expect(fresh?.message).toContain(ENVIRONMENT_GAP_MARKER);
-				expect(replayed).toMatchObject({ semantic: "blocking" });
-				expect(replayed?.message).not.toContain(ENVIRONMENT_GAP_MARKER);
+				expect(again).toMatchObject({ semantic: "blocking" });
+				expect(again?.message).not.toContain(ENVIRONMENT_GAP_MARKER);
 				// The incumbent asked once; a reader's own probe finds no live client,
 				// so the verdicts above came from the carried answer.
 				expect(probeCallsOnServe).toBe(1);
@@ -1119,11 +1040,11 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 				expect(incumbentProbes).toBe(1);
 			});
 
-			it("keeps the incumbent's membership verdict on the replay after an install (inferred project)", async () => {
+			it("keeps the incumbent's membership verdict after an install (inferred project)", async () => {
 				fs.mkdirSync(path.join(tmpDir, "pkg"), { recursive: true });
 				const [file] = writeFiles(["pkg/a.ts"]);
 
-				const { fresh, replayed, probeCallsOnServe } = await serveInstallReplay(
+				const { fresh, again, probeCallsOnServe } = await serveInstallServe(
 					file!,
 					inferred,
 				);
@@ -1131,11 +1052,11 @@ describe("lsp_diagnostics batch — workspace-diagnostics cache (#671)", () => {
 				// Environment rule first on the serve, as a local read gives it…
 				expect(fresh?.message).toContain(ENVIRONMENT_GAP_MARKER);
 				expect(fresh?.message).not.toContain(INFERRED_PROJECT_MARKER);
-				// …and the replay keeps the membership verdict it cannot re-ask, with
-				// no stale install advice.
-				expect(replayed).toMatchObject({ semantic: "warning" });
-				expect(replayed?.message).toContain(INFERRED_PROJECT_MARKER);
-				expect(replayed?.message).not.toContain(ENVIRONMENT_GAP_MARKER);
+				// …and after the install the membership verdict, with no stale install
+				// advice.
+				expect(again).toMatchObject({ semantic: "warning" });
+				expect(again?.message).toContain(INFERRED_PROJECT_MARKER);
+				expect(again?.message).not.toContain(ENVIRONMENT_GAP_MARKER);
 				expect(probeCallsOnServe).toBe(1);
 			});
 		},

@@ -84,6 +84,11 @@ import {
 	SERVER_CONFIG_FILE_NAMES,
 } from "./lsp/server-config-files.js";
 import { type LSPService, peekLSPService } from "./lsp/capabilities.js";
+import {
+	INSTALL_MARKERS,
+	type ProjectDiskStamp,
+	readProjectDiskStamp,
+} from "./project-disk-stamp.js";
 import { PROJECT_VENV_DIR_NAMES } from "./python-environment.js";
 import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
@@ -109,13 +114,6 @@ const INSTALL_LOCKFILES = [
 	"pdm.lock",
 	"go.sum",
 	"Cargo.lock",
-];
-/** The install markers, under `node_modules`. */
-const INSTALL_MARKERS = [
-	".package-lock.json",
-	".modules.yaml",
-	".yarn-state.yml",
-	".yarn-integrity",
 ];
 /** The interpreter level of a POSIX venv's `site-packages` directory. */
 const VENV_LIB_DIR = "lib";
@@ -929,10 +927,17 @@ export function lookForOutOfBandChanges(
 	return untilAborted(look, options.signal);
 }
 
+/** What {@link lookBeforeAnswer} learned. */
+export interface AnswerEvidence {
+	mayBeStale: (filePath: string) => boolean;
+	diskStamp: ProjectDiskStamp | undefined;
+}
+
 /** What {@link lookBeforeAnswer} asks of the LSP service. */
 interface AnsweringService {
 	livePrimaryClientRoots?(): Array<{ root: string; spawnedAt: number }>;
 	closedFileWatchers?(): ClosedFileWatcher[];
+	sweepDocumentDrift?: LSPService["sweepDocumentDrift"];
 }
 
 /**
@@ -946,13 +951,20 @@ interface AnsweringService {
  * could tell it of one (past a cap, over a folder it can enter but not list, or
  * failed). Such a file must not read clean. A server that starts after the look
  * reads the disk itself.
+ *
+ * And the project's disk stamp (#6547), which decides if a stored answer may be
+ * replayed. It is read before the look: a change between the two then leaves an
+ * old stamp on the answers recorded now, and they are asked again, while a
+ * stamp read after it would vouch for bytes no server was told of. No stamp
+ * when the view of a server in that project could not be brought up to date.
  */
 export async function lookBeforeAnswer(
 	cwd: string,
 	targets: readonly string[],
 	service: AnsweringService,
 	signal?: AbortSignal,
-): Promise<(filePath: string) => boolean> {
+): Promise<AnswerEvidence> {
+	const stamp = signal?.aborted ? undefined : await readProjectDiskStamp(cwd);
 	const cwdKey = normalizeMapKey(cwd);
 	const targetKeys = targets.map(normalizeMapKey);
 	const asked = (service.livePrimaryClientRoots?.() ?? []).filter(
@@ -994,14 +1006,27 @@ export async function lookBeforeAnswer(
 			subject: "roots",
 			reason: `one diagnostics call covered ${asked.length} live server roots and looked at ${ANSWER_LOOK_MAX_ROOTS}; files under the others read unconfirmed, not clean`,
 		});
+	// #4532 gap 13: the documents a server holds open, whose bytes come from
+	// pi-lens and not the disk; after the look, so a client it restarted gets them.
+	await service.sweepDocumentDrift?.({ force: true, full: true });
 	const unseen = watchers.filter(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);
-	return (filePath) =>
-		unseen.some(
-			(watcher) =>
-				isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
-		);
+	return {
+		mayBeStale: (filePath) =>
+			unseen.some(
+				(watcher) =>
+					isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
+			),
+		diskStamp:
+			stamp &&
+			unseen.some(
+				({ root }) =>
+					isUnderDir(root, stamp.root) || isUnderDir(stamp.root, root),
+			)
+				? undefined
+				: stamp,
+	};
 }
 
 /** The `DiskChange.sources` entry of a server config file change (#4532). */
