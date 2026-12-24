@@ -83,18 +83,22 @@ export function narrowedRecord(
 	};
 }
 
+/** Who speaks: a collect-later runner's run, or one language server's answer. */
+export type RowSource =
+	| { runnerId: string; serverId?: undefined }
+	| { serverId: string; runnerId?: undefined };
+
 /**
- * #6417: whether a row is `sourceId`'s to retire. A collect-later runner and a
- * late primary answer record under their own id (`runnerId`). The `lsp` runner
- * hosts every language server, so an edit's row is `runnerId: "lsp"` and the
- * server that reported it is its `serverId`: that server's answer owns it too.
- * A row with no `serverId` is its runner's alone.
+ * #6417: whether a row is this source's to retire. A server's row names it in
+ * `serverId`, under `runnerId: "lsp"` from an edit and under its own id from a
+ * late answer. A server may be named after a runner (`eslint`), so a run never
+ * owns the row of a server with its name, nor an answer the runner's.
  */
-export function ownsRow(sourceId: string, row: Diagnostic): boolean {
-	return (
-		row.runnerId === sourceId ||
-		(row.runnerId === "lsp" && row.serverId === sourceId)
-	);
+export function ownsRow(source: RowSource, row: Diagnostic): boolean {
+	return source.serverId !== undefined
+		? row.serverId === source.serverId &&
+				(row.runnerId === "lsp" || row.runnerId === source.serverId)
+		: row.runnerId === source.runnerId && row.serverId !== source.runnerId;
 }
 
 /**
@@ -831,8 +835,8 @@ export class BlockerLedger {
 	/**
 	 * #4484 round 2: a settled collect-later run is the observation that can
 	 * retire the blockers its runner left pending while it was in flight. Its
-	 * runner's recorded blockers (`ownsRow`; `runnerId` is a late primary's
-	 * server id) that the run no longer observes leave the
+	 * runner's recorded blockers (`ownsRow`, which also takes a late
+	 * answer's server) that the run no longer observes leave the
 	 * record; blockers from other sources, and from a server the run left
 	 * unconfirmed, stay. A blocker is still observed only at its own line, in
 	 * range or withheld by the run's edit-range gate (#4484 round 3). The run
@@ -846,8 +850,7 @@ export class BlockerLedger {
 	 */
 	retireUnobservedRunnerBlockers(
 		filePath: string,
-		run: {
-			runnerId: string;
+		run: RowSource & {
 			observed: readonly Diagnostic[];
 			markedAtMs: number;
 			sha256: string | undefined;
@@ -877,7 +880,7 @@ export class BlockerLedger {
 			{
 				positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
 				keepUnobserved: (d) =>
-					!ownsRow(run.runnerId, d) ||
+					!ownsRow(run, d) ||
 					(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
 					(run.answeredServerIds !== undefined &&
 						(d.serverId === undefined || !answered.has(d.serverId))),

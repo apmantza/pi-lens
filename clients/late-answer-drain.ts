@@ -515,7 +515,9 @@ export function holdsRecordedRow(
 		.some(
 			(entry) =>
 				pathsEqual(entry.filePath, pair.filePath) &&
-				entry.diagnostics?.some((row) => ownsRow(pair.serverId, row)),
+				entry.diagnostics?.some((row) =>
+					ownsRow({ serverId: pair.serverId }, row),
+				),
 		);
 }
 
@@ -573,7 +575,7 @@ export function reconcileLateAnswer(
 	// recorded — a warning-only repair retires errors it no longer reports
 	// instead of leaving them latched forever.
 	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
-		runnerId: serverId,
+		serverId,
 		observed: kept.flatMap((d) =>
 			d.semantic === "blocking"
 				? [
