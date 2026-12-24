@@ -177,6 +177,7 @@ async function harness(
 				TMPDIR: tmp,
 				PI_LENS_DISABLE_LSP_INSTALL: "1",
 				PI_LENS_DISABLE_TOOL_INSTALL: "1",
+				GITHUB_STEP_SUMMARY: path.join(root, "summary.md"),
 			}),
 		},
 	);
@@ -189,6 +190,11 @@ async function harness(
 	return {
 		status,
 		out,
+		/** What GitHub would show on the job's summary page. */
+		summary() {
+			const file = path.join(root, "summary.md");
+			return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+		},
 		/** `<icon> <detail>` of one report row, or the whole output when absent. */
 		cell(lang: Lang, suffix = "") {
 			const runner = `${SERVERS[lang].runner}${suffix}`.replace(
@@ -231,19 +237,22 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		// The sweep half is a GAP, slice 6 (judge one edit against its budget):
-		// the sweep finds the answer long after its budget and passes.
+		// #6475 slice 5b: the sweep finds the answer long after its budget and
+		// read as a plain pass. Slice 6 still owns judging one edit.
 		it(
-			"budgets: reds a late answer on the edit cell; GAP slice 6: the sweep passes it",
+			"budgets: reds a lost answer on the edit cell, and prints a right but late sweep as late",
 			async () => {
 				const run = await harness("--lsp-budgets", ["cue"], {
 					cue: { ...honest("cue"), delayMs: 4_000 },
 				});
 				expect(run.cell("cue", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
-				const sweep = run.cell("cue", " [sweep]");
-				const taken = /in (\d+)ms \(budget (\d+)ms\)/.exec(sweep);
-				expect(sweep).toMatch(/^✓ /);
-				expect(Number(taken?.[1])).toBeGreaterThan(Number(taken?.[2]));
+				expect(run.cell("cue", " [sweep]")).toMatch(
+					/^◷ .*late: took \d+ms, over the \d+ms budget/,
+				);
+				const table =
+					/late rows: 1\n\n\| ROW \| TOOK \| BUDGET \| ISSUE \|[\s\S]*\[sweep\][^\n]*#6475/;
+				expect(run.out).toMatch(table);
+				expect(run.summary()).toMatch(table);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
@@ -487,6 +496,10 @@ describe.skipIf(process.platform === "win32")(
 				expect(Number(primary)).toBeLessThan(1_000);
 				expect(Number(whole)).toBeGreaterThan(1_100);
 				expect(Number(aux)).toBeGreaterThan(900);
+				// #6475: the agent waits for that auxiliary too, so the edit reads
+				// late, in the table's one phase with no issue.
+				expect(run.cell("typescript", " [edit]")).toMatch(/^◷ .*late: took /);
+				expect(run.out).toMatch(/\[edit\] \| \d+ms \| \d+ms \| no issue \|/);
 			},
 			TEST_TIMEOUT_MS,
 		);
@@ -584,6 +597,18 @@ describe.skipIf(process.platform === "win32")(
 				const suffix = layer === "--lsp" ? "" : " [edit]";
 				expect(run.cell("cmake", suffix)).not.toMatch(/^∅ /);
 				expect(run.status).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+
+		// A declared defect that still reproduces reads ≈, not pass and not fail.
+		it(
+			"gate: prints a declared known defect that reproduces as known",
+			async () => {
+				const run = await harness("--lsp-gate", ["cue"], {
+					cue: { items: honest("cue").items },
+				});
+				expect(run.cell("cue", " confirmedClean")).toMatch(/^≈ .*\(known: /);
 			},
 			TEST_TIMEOUT_MS,
 		);

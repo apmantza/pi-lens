@@ -338,6 +338,7 @@ function printSide(label, side, out, repeat) {
 	for (const [state, count] of [
 		["RED", "failed"],
 		["NOT RUN", "notRun"],
+		["LATE", "late"],
 	]) {
 		const list = rows.filter((row) => row[count] > 0);
 		if (list.length === 0) continue;
@@ -354,7 +355,7 @@ function printSide(label, side, out, repeat) {
 	for (const problem of problems) console.log(`\nNOT RUN  ${problem}`);
 	const count = (name) => rows.filter((row) => row[name] > 0).length;
 	console.log(
-		`\n${rows.length} rows: ${count("failed")} red, ${count("notRun")} not run, ${rows.filter((r) => r.passed === r.total).length} passed every time, ${count("known")} known-defect, ${count("none")} no-diagnostics. Results: ${out}`,
+		`\n${rows.length} rows: ${count("failed")} red, ${count("notRun")} not run, ${rows.filter((r) => r.passed === r.total).length} passed every time, ${count("known")} known-defect, ${count("none")} no-diagnostics, ${count("late")} late. Results: ${out}`,
 	);
 }
 
@@ -408,7 +409,9 @@ async function runNightly(options) {
 		const differences = compare(sides[0], sides[1]);
 		console.log(`\n=== ${sides[0].label} against ${sides[1].label} ===`);
 		for (const row of differences)
-			console.log(`  ${row.key}\n      ${row.a}  against  ${row.b}`);
+			console.log(
+				`  ${row.kind ? `${row.kind.toUpperCase()}  ` : ""}${row.key}\n      ${row.a}  against  ${row.b}`,
+			);
 		console.log(`${differences.length} rows differ`);
 	}
 	return exit;
