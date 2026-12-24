@@ -39,8 +39,12 @@ const git = (...args: string[]) =>
 		encoding: "utf8",
 		stdio: "pipe",
 	}).trim();
-const run = (args: string[], extra: Record<string, string> = {}, input = "") =>
-	gitFixtureSpawnAsync(root, args, { env: extra, input });
+const run = (
+	args: string[],
+	extra: Record<string, string> = {},
+	input = "",
+	cwd = root,
+) => gitFixtureSpawnAsync(cwd, args, { env: extra, input });
 
 beforeEach(() => {
 	env = setupTestEnvironment("untrusted-git-");
@@ -288,14 +292,15 @@ describe("a git command in an untrusted project", () => {
 			const hash = () =>
 				Promise.all(
 					["a.txt", "gone.md"].map((file) =>
-						gitFixtureSpawnAsync(
-							cwd,
+						run(
 							[
 								"hash-object",
 								"--",
 								path.join(cwd === sub ? root : linked, file),
 							],
-							{ input: "" },
+							{},
+							"",
+							cwd,
 						),
 					),
 				);
@@ -389,8 +394,7 @@ describe("a repository that holds a submodule", () => {
 	] as [string, string[], number | null, (() => string)?][])(
 		"%s starts nothing the submodule names",
 		async (_n, args, status, folder) => {
-			const start = () =>
-				gitFixtureSpawnAsync(folder?.() ?? root, args, { input: "" });
+			const start = () => run(args, {}, "", folder?.());
 			setProjectTrustState("trusted");
 			expect(await started(start)).toContain("submodule");
 			git("reset", "-q", "a.txt");
