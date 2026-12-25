@@ -471,8 +471,10 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
 /**
  * #6597: which connections last replied `null` to the tsserver ask. vtsls 0.3.0
  * advertises the command and replies so to every ask, so its publication is all
- * there will be. Written at the one channel every ask goes through; an ask with
- * no reply says nothing and leaves it. Keyed by the client, so a restart or a
+ * there will be. Written by {@link tsserverSyncChannel} only, which carries the
+ * asks of a touch and of {@link LSPService.confirmCachedAnswer}. The ask of
+ * `lsp_diagnostics` goes through {@link LSPService.executeCommand} and is not
+ * recorded. An ask with no reply says nothing and leaves it. Keyed by the client, so a restart or a
  * reconnect starts with none.
  */
 const repliedNullToAsk = new WeakMap<LSPClientInfo, boolean>();
