@@ -150,7 +150,7 @@ describe("repeat-command refuses a limit it cannot use (#6561)", () => {
 				[
 					script,
 					"--repeat=1",
-					`--log-dir=`,
+					"--log-dir=" + env.tmpDir,
 					"--run-timeout-minutes=abc",
 					"--",
 					process.execPath,
