@@ -148,10 +148,6 @@ export const CI_ONLY_PRE_PUSH_TESTS = {
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts":
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
-	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts":
-		ROUTE_MATRIX_COLUMNS_CI_ONLY,
-	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts":
-		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/real-harness/bridge-reload-ts.test.ts": REAL_HARNESS_CI_ONLY,
 	"tests/real-harness/bridge-reload.test.ts": REAL_HARNESS_CI_ONLY,
 	"tests/real-harness/child-exit.test.ts": REAL_HARNESS_CI_ONLY,
