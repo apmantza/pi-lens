@@ -87,44 +87,6 @@ function discardOutputDir(outputDir: string, filePath: string): void {
 	}
 }
 
-/**
- * Run javac into a fresh folder outside the project: without `-d` it writes
- * class files beside the source (#6584). Concurrent checks share nothing and no
- * class file of an earlier check survives. With no folder, javac is not spawned
- * and the answer is a run that never started, which `parseToolRun` records and
- * skips as `did-not-run`.
- */
-async function compile(
-	cmd: string,
-	absPath: string,
-	cwd: string,
-	filePath: string,
-): Promise<Awaited<ReturnType<typeof safeSpawnAsync>>> {
-	let outputDir: string;
-	try {
-		outputDir = fs.mkdtempSync(
-			path.join(scannerReportParentDir(), "pi-lens-javac-"),
-		);
-	} catch (error) {
-		const cause = error instanceof Error ? error.message : String(error);
-		return {
-			error: new Error(`no output folder: ${cause}`),
-			status: null,
-			stdout: "",
-			stderr: "",
-		};
-	}
-	try {
-		return await safeSpawnAsync(
-			cmd,
-			["-Xlint:none", "-proc:none", "-d", outputDir, absPath],
-			{ cwd, timeout: 30000 },
-		);
-	} finally {
-		discardOutputDir(outputDir, filePath);
-	}
-}
-
 const javacRunner: RunnerDefinition = {
 	id: "javac",
 	appliesTo: ["java"],
@@ -160,7 +122,33 @@ const javacRunner: RunnerDefinition = {
 		if (!cmd) {
 			return toolAbsentSkip(cwd, { checker: javac });
 		}
-		const result = await compile(cmd, absPath, cwd, ctx.filePath);
+		// #6584: without `-d`, javac writes class files beside the source. A fresh
+		// folder per run: concurrent checks share nothing and no class file of an
+		// earlier check survives.
+		let outputDir: string | undefined;
+		let noFolder = "";
+		try {
+			outputDir = fs.mkdtempSync(
+				path.join(scannerReportParentDir(), "pi-lens-javac-"),
+			);
+		} catch (error) {
+			noFolder = error instanceof Error ? error.message : String(error);
+		}
+		// With no folder javac is not spawned: the answer is a run that never
+		// started, which `parseToolRun` records and skips as `did-not-run`.
+		const result =
+			outputDir === undefined
+				? {
+						error: new Error(`no output folder: ${noFolder}`),
+						status: null,
+						stdout: "",
+						stderr: "",
+					}
+				: await safeSpawnAsync(
+						cmd,
+						["-Xlint:none", "-proc:none", "-d", outputDir, absPath],
+						{ cwd, timeout: 30000 },
+					).finally(() => discardOutputDir(outputDir, ctx.filePath));
 		const raw = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim();
 
 		const parsed = parseToolRun(
