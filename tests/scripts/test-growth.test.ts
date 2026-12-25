@@ -9,7 +9,10 @@ import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { main, parseNameStatus } from "../../scripts/test-growth.mjs";
-import { rollupTestHistory } from "../../scripts/test-history-rollup.mjs";
+import {
+	rollupTestHistory,
+	runCli,
+} from "../../scripts/test-history-rollup.mjs";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -415,5 +418,24 @@ describe("test-growth: the workflow and the history job", () => {
 			"tests/week-slow.test.ts",
 			"tests/f24.test.ts",
 		]);
+
+		// The list is read in the history job's step summary.
+		const step = path.join(dir, "step.md");
+		vi.stubEnv("GITHUB_STEP_SUMMARY", step);
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const code = runCli([
+			"--history",
+			history,
+			"--summary",
+			path.join(dir, "summary.json"),
+			"--artifact-dir",
+			artifacts,
+		]);
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+		expect(code).toBe(0);
+		expect(fs.readFileSync(step, "utf8")).toContain(
+			"### 20 slowest test files\n\nMean seconds per run over the newest 7 day lines.\n\n- 500.0 s `tests/week-slow.test.ts`\n- 25.0 s `tests/f24.test.ts`\n",
+		);
 	});
 });
