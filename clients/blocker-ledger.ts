@@ -102,6 +102,28 @@ export function ownsRow(source: RowSource, row: Diagnostic): boolean {
 }
 
 /**
+ * #6560: who can say whether a recorded row still stands after an import
+ * changed: a language server, for the row it raised, or the runner to run
+ * again. The record does not hold which rule reads imports, so every runner's
+ * row counts. An auxiliary server's row (opengrep, ast-grep; its tool is not
+ * `lsp`) reads its own file only, and a row with no runner has nobody to ask.
+ */
+export function importReaderOf(
+	row: Diagnostic,
+):
+	| { serverId: string; runnerId?: undefined }
+	| { runnerId: string; serverId?: undefined }
+	| undefined {
+	if (inlineBlockerSourceOf(row) === "lsp")
+		return { serverId: row.serverId ?? "lsp" };
+	return row.runnerId === undefined ||
+		row.runnerId === "lsp" ||
+		!ownsRow({ runnerId: row.runnerId }, row)
+		? undefined
+		: { runnerId: row.runnerId };
+}
+
+/**
  * #5932: an inline-blocker record kept because pi-lens cannot tell whether its
  * file changed (a stat error other than a missing path, or no read stamp).
  * Both the snapshot's reconcile and the outside-change judge ask on every
@@ -365,6 +387,13 @@ export interface InlineBlockerRecord {
 	 * the verdict's: the import axis orders the dependencies against it.
 	 */
 	rewrittenAtMs?: number;
+	/**
+	 * #6560: when an import change last sent this record's runners to check the
+	 * unchanged file again (`markImportsChanged`). The next import change is
+	 * measured from here, so one change costs one run, and a run marked before
+	 * it read the older import, so it retires none of the rows.
+	 */
+	importsCheckedAtMs?: number;
 	/**
 	 * #1641: the 1-based cited lines of the diagnostics behind `summary`,
 	 * captured at write time (`dispatchResult.blockers[].line` in
@@ -897,7 +926,8 @@ export class BlockerLedger {
 			run.sha256 === undefined ||
 			existing.recordedHash !== run.sha256 ||
 			existing.recordedAtMs === undefined ||
-			run.markedAtMs < (existing.rewrittenAtMs ?? existing.recordedAtMs)
+			run.markedAtMs < (existing.rewrittenAtMs ?? existing.recordedAtMs) ||
+			run.markedAtMs < (existing.importsCheckedAtMs ?? 0)
 		)
 			return 0;
 		const unconfirmed = new Set(run.unconfirmedServerIds);
@@ -905,19 +935,34 @@ export class BlockerLedger {
 		// #4484 round 3: the run is about the recorded bytes, so a recorded
 		// blocker's position is its own line. #4509 (N3): except a stale one,
 		// whose line is from older bytes; it matches its identity anywhere.
+		const unanswered = (d: Diagnostic) =>
+			!ownsRow(run, d) ||
+			(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
+			(run.answeredServerIds !== undefined &&
+				(d.serverId === undefined || !answered.has(d.serverId)));
 		const { kept, retired } = retainRecordedFindings(
 			existing.diagnostics,
 			run.observed,
 			{
 				positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
-				keepUnobserved: (d) =>
-					!ownsRow(run, d) ||
-					(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
-					(run.answeredServerIds !== undefined &&
-						(d.serverId === undefined || !answered.has(d.serverId))),
+				keepUnobserved: unanswered,
 			},
 		);
-		if (retired.length === 0) return 0;
+		if (retired.length === 0) {
+			// #6560: every row still stands, and one the run answered for is
+			// checked now. The recorded row stays: a late server's copy names
+			// another tool, and would no longer read as the server's own.
+			if (existing.diagnostics.some((d) => d.unconfirmedBy && !unanswered(d)))
+				this._pendingInlineBlockers.set(key, {
+					...existing,
+					diagnostics: existing.diagnostics.map((d) => {
+						if (unanswered(d)) return d;
+						const { unconfirmedBy: _by, recheckRunning: _run, ...row } = d;
+						return row;
+					}),
+				});
+			return 0;
+		}
 		if (kept.length === 0) {
 			this.noteResolvedBlockerFile(existing, undefined, false);
 			this._pendingInlineBlockers.delete(key);
@@ -928,6 +973,67 @@ export class BlockerLedger {
 			narrowedRecord(existing, kept, this.ctx.projectRoot()),
 		);
 		return retired.length;
+	}
+
+	/**
+	 * #6560: an import of the file changed after these verdicts and the file did
+	 * not. Each row whose verdict may read the import is marked "not checked"
+	 * (`Diagnostic.unconfirmedBy`), with its runner's new check named as running;
+	 * it stays a blocker until an answer retires it. A language server's row is
+	 * marked in a mixed record too, as a record of nothing else is demoted
+	 * (`sweepInlineBlockerFreshness`). A row of an auxiliary server, or one with
+	 * no known runner, reads its own file and keeps its verdict.
+	 *
+	 * `checkedAtMs` is absent when no check was started, so the next turn end
+	 * asks again.
+	 */
+	markImportsChanged(
+		filePath: string,
+		check: { running: ReadonlySet<string>; checkedAtMs?: number },
+	): void {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (!existing?.diagnostics) return;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			...(check.checkedAtMs !== undefined && {
+				importsCheckedAtMs: check.checkedAtMs,
+			}),
+			diagnostics: existing.diagnostics.map((d) => {
+				const source = importReaderOf(d);
+				if (source === undefined) return d;
+				const { recheckRunning: _earlier, ...row } = d;
+				return {
+					...row,
+					unconfirmedBy: source.serverId ?? source.runnerId,
+					...(source.serverId === undefined &&
+						check.running.has(source.runnerId) && {
+							recheckRunning: true as const,
+						}),
+				};
+			}),
+		});
+	}
+
+	/**
+	 * #6560: `runnerId`'s check of the file ended with no verdict. Its rows stay
+	 * blockers and stay "not checked"; the check is no longer running.
+	 */
+	endRecheckWithoutVerdict(filePath: string, runnerId: string): void {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (
+			!existing?.diagnostics?.some(
+				(d) => d.recheckRunning && ownsRow({ runnerId }, d),
+			)
+		)
+			return;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			diagnostics: existing.diagnostics.map((d) => {
+				if (!ownsRow({ runnerId }, d)) return d;
+				const { recheckRunning: _ended, ...row } = d;
+				return row;
+			}),
+		});
 	}
 
 	/**

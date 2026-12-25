@@ -260,6 +260,13 @@ export type DegradationKind =
 	 */
 	| "blocker-clear-refused"
 	/**
+	 * `blocker-import-recheck-failed`: #6560: an import of an unchanged file with a recorded blocker
+	 * changed, and its runners could not be started to check it again. The rows
+	 * stay blockers and read "not checked". Subject is the file's map key; once
+	 * per file per session.
+	 */
+	| "blocker-import-recheck-failed"
+	/**
 	 * `blocker-position-unaligned`: #4484 round 3: a write could not align its bytes to the bytes the file's
 	 * recorded blockers were read from (no stored line hashes, a file over the
 	 * alignment caps, or a rewrite past `MAX_ALIGNMENT_EDITS`). Each recorded

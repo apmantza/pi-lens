@@ -2433,6 +2433,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/agent-delete.ts",
 	"clients/ast-grep-client.ts",
 	"clients/blocker-freshness.ts",
+	"clients/blocker-recheck.ts",
 	"clients/bootstrap.ts",
 	"clients/cache-manager.ts",
 	"clients/cooperative-budget.ts",
@@ -3031,6 +3032,13 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"wall-clock only. Either way the wall budget is live: the hook's " +
 			"HOOK_WALL_BUDGET_MS.turn_end caps the whole pass and composes with the " +
 			"pass's own internal deadline (3s) and the per-touch floor.",
+	},
+	"call:clients/runtime-turn.ts#handleTurnEnd:87d282e4~3c1dbdc5": {
+		work: "outlives:pending runner store (a linter run still going settles there, for a later turn end or the commit gate; its blockers stay recorded)",
+		signal:
+			"`recheckSignal` is the live turn_end abort signal from " +
+			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
+			"where the 1.5 s wall half still bounds the #6560 import re-check.",
 	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:9256e1fe~67c7ff0d": {
 		work: "outlives:parked cascade computes (taken at the call, written back fenced)",

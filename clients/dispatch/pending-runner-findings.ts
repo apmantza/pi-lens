@@ -290,6 +290,26 @@ export function isRunnerRecheckQueued(
 	);
 }
 
+/**
+ * #6560: resolves once the store's answers for `runs` have settled. The store
+ * attached its own handler first, so a drain after this finds them settled.
+ */
+export async function whenRunnersSettle(
+	runs: readonly { filePath: string; runnerId: string }[],
+): Promise<void> {
+	await Promise.allSettled(
+		pending.flatMap((entry) =>
+			runs.some(
+				(run) =>
+					run.runnerId === entry.runnerId &&
+					pathsEqual(run.filePath, entry.filePath),
+			)
+				? [entry.promise]
+				: [],
+		),
+	);
+}
+
 /** Drop a stale answer and record the lost re-run coverage. */
 export function dropStaleRunnerFindings(entry: PendingRunnerFindings): void {
 	if (!entry.result) return;

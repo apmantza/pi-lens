@@ -1379,6 +1379,79 @@ export function runnerDispatchContext(
 }
 
 /**
+ * #6560: what an import re-check of the context's file answers. A blocker the
+ * file held before its first edit this session is not news: the pre-edit seed
+ * tells it, as it does at a write. It stays observed, which keeps a recorded
+ * copy, and is not recorded anew. Every other blocker is, one that went away
+ * and came back too. The delta baseline cannot tell those apart: it holds what
+ * the last write saw, recorded or not. A finding that blocks nothing was told
+ * at its write.
+ *
+ * The seed and the bytes are read here, when the run starts, because a write
+ * may replace both before it answers. Only a write shrinks the seed, and with
+ * `--no-delta` there is none.
+ */
+function importRecheckAnswer(
+	ctx: DispatchContext,
+	runnerId: string,
+): (result: RunnerResult) => RunnerResult {
+	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
+		preEditSeedFactKey(ctx.filePath),
+	);
+	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
+	return (result) => {
+		const found = result.diagnostics.map((d) => ({
+			...d,
+			runnerId: d.runnerId ?? runnerId,
+		}));
+		const blocking = found.filter((d) => d.semantic === "blocking");
+		const old = new Set<Diagnostic>(
+			seed && content !== undefined
+				? classifyPreExisting(seed, blocking, content, new Set([runnerId]))
+						.preExisting
+				: [],
+		);
+		const isNews = (d: Diagnostic) => d.semantic === "blocking" && !old.has(d);
+		return {
+			...result,
+			diagnostics: found.filter(isNews),
+			outOfEditScope: [
+				...(result.outOfEditScope ?? []),
+				...found.filter((d) => !isNews(d)),
+			],
+		};
+	};
+}
+
+/**
+ * #6560: run `runnerIds` again over the context's unchanged file and hand each
+ * answer to the turn-end drain. It writes no delta baseline and renders
+ * nothing. A runner outside `groups`, or one the root refuses (an adopted root
+ * never runs a project's own tool), is not started.
+ *
+ * @returns the runners whose answer is on its way.
+ */
+export async function recheckRunners(
+	ctx: DispatchContext & { readonly importRecheck: true },
+	groups: readonly RunnerGroup[],
+	runnerIds: ReadonlySet<string>,
+	registry: RunnerRegistryContract,
+): Promise<string[]> {
+	const admitted =
+		ctx.analysisRootMode === "adopted"
+			? filterGroupsForAdoptedRoot(groups)
+			: groups;
+	const owned = admitted.flatMap((group): RunnerGroup[] => {
+		const ids = group.runnerIds.filter((id) => runnerIds.has(id));
+		return ids.length > 0 ? [{ ...group, mode: "all", runnerIds: ids }] : [];
+	});
+	const results = await Promise.all(
+		owned.map((group) => runGroup(ctx, group, registry)),
+	);
+	return results.flatMap((result) => result.collectLaterRunnerIds);
+}
+
+/**
  * Execute all runners in a single group.
  *
  * - mode "fallback": run runners sequentially and stop at the first
@@ -1617,9 +1690,11 @@ async function runGroup(
 		// #4484 round 3: this runner's range, with the lines owed to it.
 		const runnerCtx = runnerDispatchContext(laneCtx, runner.id);
 		// Only post-write dispatches participate. Project scans and direct API
-		// callers must retain their existing synchronous semantics.
-		const observedTier =
-			ctx.writeIndex === undefined
+		// callers must retain their existing synchronous semantics. An import
+		// re-check (#6560) has no write to answer: it always settles later.
+		const observedTier = ctx.importRecheck
+			? "collect-later"
+			: ctx.writeIndex === undefined
 				? "inline"
 				: classifyObservedRunner(projectRoot, runner.id, ctx);
 		if (observedTier === "collect-later") {
@@ -1653,6 +1728,7 @@ async function runGroup(
 					metadata: {
 						tier: "collect-later",
 						delivered: "turn_end",
+						...(ctx.importRecheck && { importRecheck: true }),
 						...failureRowMetadata(result),
 					},
 				});
@@ -1671,7 +1747,11 @@ async function runGroup(
 				runnerId: runner.id,
 				markedAtMs,
 				writeIndex: ctx.writeIndex,
-				promise: deferred,
+				// On this entry alone: a write's own run of the file may share the
+				// answer, and it delivers all of it.
+				promise: ctx.importRecheck
+					? deferred.then(importRecheckAnswer(ctx, runner.id))
+					: deferred,
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
 			});
@@ -1702,6 +1782,7 @@ async function runGroup(
 				metadata: {
 					tier: "collect-later",
 					delivered: "turn_end",
+					...(ctx.importRecheck && { importRecheck: true }),
 					...(coalesced && { coalesced: true }),
 				},
 			});

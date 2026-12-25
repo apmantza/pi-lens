@@ -1685,6 +1685,13 @@
       "exec:getconf via tests/support/pi-session.ts:1266"
     ]
   },
+  "index-6560-import-recheck.test.ts": {
+    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. The case's verdict is whether a real `git commit` tool call is refused or reaches the shell, so a mocked child would not show it.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1298",
+      "spawn:bash via tests/support/pi-session.ts:1298"
+    ]
+  },
   "index-project-code-admission.test.ts": {
     "reason": "the claim is that a project's own config never runs in an untrusted project; only a real child that loads the config can leave the marker the test reads, and a mocked spawn would show the argv and not the effect.",
     "routes": [
