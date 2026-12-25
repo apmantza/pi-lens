@@ -355,6 +355,49 @@ describe("reuse of a pull request run on a push to master (#3801)", () => {
 		expect(summary).toContain(reason);
 	});
 
+	// Recurrence: a later edit of `MAY_SKIP` drops a job that a green pull
+	// request run skips, so every push runs the full suite again with no signal.
+	it.each(["Unit tests", "TLA+ models", "Reuse a pull request run"])(
+		"relies on a run whose %s job was skipped",
+		async (name) => {
+			const { output } = await decide((s) => {
+				let row = s.listing.jobs.find((job) => job.name === name);
+				if (!row) {
+					row = { name, conclusion: null, steps: [] };
+					s.listing.jobs.push(row);
+					s.listing.total_count += 1;
+				}
+				Object.assign(row, { status: "completed", conclusion: "skipped" });
+			});
+			expect(output).toBe("run_id=77\nfull_ci=false\n");
+		},
+	);
+
+	// Recurrence: a stalled job read waited for the 10 minute job cap.
+	it("runs the full CI when the job read stalls past its 10 s limit", async () => {
+		// The limit has already run out, so no case waits on a real clock.
+		const timeout = vi
+			.spyOn(AbortSignal, "timeout")
+			.mockImplementation(() =>
+				AbortSignal.abort(new Error("the read timed out")),
+			);
+		const served = serve(github());
+		const summary = join(dir, "summary");
+		await main(
+			{ ...process.env, GITHUB_SHA: PUSHED, GITHUB_STEP_SUMMARY: summary },
+			async (input, init) => {
+				if (!String(input).includes("/jobs")) return served(input, init);
+				return new Promise<Response>((_resolve, reject) => {
+					const signal = init?.signal;
+					if (signal?.aborted) reject(signal.reason);
+					signal?.addEventListener("abort", () => reject(signal.reason));
+				});
+			},
+		);
+		expect(readFileSync(summary, "utf8")).toContain("the read timed out");
+		expect(timeout).toHaveBeenLastCalledWith(10_000);
+	});
+
 	it("runs the full CI when the network fails", async () => {
 		const summary = join(dir, "summary");
 		await main(
