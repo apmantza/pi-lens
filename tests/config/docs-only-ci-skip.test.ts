@@ -555,6 +555,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		expect(changes).toEqual({
 			code: "false",
 			formal: "false",
+			formal_dirs: "all",
 			smoke: "false",
 			hotpath: "false",
 			install: "false",
@@ -775,6 +776,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		expect(changes).toEqual({
 			code: "true",
 			formal: "true",
+			formal_dirs: "all",
 			smoke: "true",
 			hotpath: "true",
 			install: "true",
@@ -807,6 +809,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 				expect(changes).toEqual({
 					code: "true",
 					formal: "false",
+					formal_dirs: "all",
 					smoke: "true",
 					hotpath,
 					install: "true",
