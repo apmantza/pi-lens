@@ -1103,7 +1103,6 @@ export class LSPService {
 	private readonly recentTouches = new Map<
 		string,
 		{
-			filePath: string;
 			touchedAt: number;
 			client: WeakRef<LSPClientInfo>;
 		}
@@ -1513,8 +1512,9 @@ export class LSPService {
 	}
 
 	/**
-	 * #6582: was `client` sent a new text of another touched file at or after
-	 * `at`? A server that takes no `didSave` leaves no save to read.
+	 * #6582: was `client` sent a new text of another open file at or after
+	 * `at`, by any sender? A server that takes no `didSave` leaves no save to
+	 * read. Open paths are map keys already.
 	 */
 	private otherTextChangedSince(
 		client: LSPClientInfo,
@@ -1522,16 +1522,11 @@ export class LSPService {
 		at: number,
 	): boolean {
 		const ownKey = normalizeMapKey(filePath);
-		for (const touch of this.recentTouches.values()) {
-			const changedAt = client.getSentContent?.(touch.filePath)?.changedAtMs;
-			if (
-				changedAt !== undefined &&
-				changedAt >= at &&
-				normalizeMapKey(touch.filePath) !== ownKey
-			)
-				return true;
-		}
-		return false;
+		return (client.openDocumentPaths?.() ?? []).some(
+			(openPath) =>
+				openPath !== ownKey &&
+				(client.getSentContent?.(openPath)?.changedAtMs ?? 0) >= at,
+		);
 	}
 
 	/**
@@ -1628,7 +1623,6 @@ export class LSPService {
 		// while its entry is the freshest.
 		this.recentTouches.delete(key);
 		this.recentTouches.set(key, {
-			filePath,
 			touchedAt: Date.now(),
 			client: new WeakRef(client),
 		});
@@ -3682,7 +3676,11 @@ export class LSPService {
 					return (
 						this.documentDrift.peek(filePath)?.fingerprint ===
 							fingerprintDocumentContent(content) ||
-						this.everyHolderHas(filePath, this.hashContent(content))
+						this.everyHolderHas(
+							filePath,
+							this.hashContent(content),
+							saved === true,
+						)
 					);
 				},
 				// #4503: the tracker's own `holdsDocument` answers this same question
@@ -3806,16 +3804,23 @@ export class LSPService {
 		);
 	}
 
-	/** #6582: was this text the last one sent to every live client that holds
-	 *  the document, with its save where the server takes saves? */
-	private everyHolderHas(filePath: string, contentHash: string): boolean {
+	/** #6582: does every live client that holds the document end on this text,
+	 *  with no other send on its way, and with the save if the caller asked for
+	 *  one and the server takes saves? */
+	private everyHolderHas(
+		filePath: string,
+		contentHash: string,
+		saved: boolean,
+	): boolean {
 		const holders = this.liveHolders(filePath);
 		return (
 			holders.length > 0 &&
 			holders.every(
 				(client) =>
 					client.getSentContent?.(filePath)?.hash === contentHash &&
-					(client.getSaveOptions?.() === undefined ||
+					client.hasNotifyInFlight?.(filePath) === false &&
+					(!saved ||
+						client.getSaveOptions?.() === undefined ||
 						lastPushSavedOn(client, filePath)),
 			)
 		);

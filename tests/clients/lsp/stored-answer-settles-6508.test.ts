@@ -93,7 +93,8 @@ afterAll(() => {
 });
 
 async function arm(
-	traits: Pick<LSPServerInfo, "resendRecheck" | "deviations"> = {},
+	traits: Pick<LSPServerInfo, "resendRecheck" | "deviations"> &
+		Partial<Pick<LSPServerInfo, "role">> = {},
 	root = env.tmpDir,
 	takesSaves = true,
 ) {
@@ -1626,7 +1627,7 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 			await server.sync(server.file, CLEAN);
 			await server.publish([FINDING]);
 			await advance(5000);
-			await service.openFile(server.file, CLEAN);
+			for (let n = 0; n < 25; n++) await service.openFile(server.file, CLEAN);
 			await server.drained();
 			expect(server.client.getDiagnostics(server.file)).toHaveLength(1);
 			expect(edits(server.received)).toEqual(["didOpen a.stub"]);
@@ -1680,6 +1681,116 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 			}).toEqual({ sent: ["didChange a.stub"], found: after.length });
 		},
 	);
+
+	// Recurrence #6600: only a touch of the other file was seen, so its change
+	// through any other sender left the answer from before it.
+	it.each<[string, (file: string, text: string) => Promise<unknown>]>([
+		["openFile", (file, text) => service.openFile(file, text)],
+		["updateFile", (file, text) => service.updateFile(file, text)],
+		[
+			"a drift pass",
+			(file, text) => {
+				fs.writeFileSync(file, text);
+				return service.sweepDocumentDrift({ force: true });
+			},
+		],
+	])(
+		"opens again after another file changed through %s",
+		async (_name, send) => {
+			const server = await armUnsaved();
+			fs.writeFileSync(server.other, "b: 1\n");
+			await service.openFile(server.other, "b: 1\n");
+			await advance(1000);
+			await server.sync(server.file, CLEAN);
+			await server.publish([]);
+			await advance(5000);
+			let ended = false;
+			void send(server.other, "b: 2 // changed\n").then(() => {
+				ended = true;
+			});
+			await runClock(() => ended);
+			await server.drained();
+			expect(server.received).toContain("didChange b.stub");
+			server.received.length = 0;
+
+			await service.openFile(server.file, CLEAN);
+			await server.drained();
+			expect(edits(server.received)).toEqual(["didChange a.stub"]);
+		},
+	);
+
+	// Recurrence #6600: disk went back to the text the server had, while another
+	// text was still on its way. The scanner's turn was taken, so the pass sent it
+	// nothing, read a heal, and the other text was the last one it got.
+	it("keeps a drift recovery while another text is on its way", async () => {
+		const server = await arm({ role: "auxiliary" }, undefined, false);
+		const { connection } = server.client;
+		const send = connection.sendNotification.bind(connection) as (
+			...args: unknown[]
+		) => Promise<void>;
+		const texts: string[] = [];
+		let gate = Promise.resolve();
+		vi.spyOn(connection, "sendNotification").mockImplementation((async (
+			...args: any[]
+		) => {
+			await gate;
+			await send(...args);
+			const params = args[1];
+			const text =
+				params?.contentChanges?.[0].text ?? params?.textDocument?.text;
+			if (text !== undefined) texts.push(text);
+		}) as never);
+		const hold = () => {
+			let release = () => {};
+			gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return release;
+		};
+		const run = async <T>(work: Promise<T>): Promise<T> => {
+			let ended = false;
+			void work.then(() => {
+				ended = true;
+			});
+			await runClock(() => ended);
+			return work;
+		};
+		const touch = (text: string) => {
+			fs.writeFileSync(server.file, text);
+			return run(
+				service.touchFile(server.file, text, {
+					diagnostics: "none",
+					clientScope: "all",
+				}),
+			);
+		};
+		const sweep = () => run(service.sweepDocumentDrift({ force: true }));
+
+		await touch("a: 0 // first\n");
+		await advance(1000);
+		// Lands past its budget, so the drift record keeps the first text.
+		const landed = hold();
+		await touch(CLEAN);
+		landed();
+		await advance(50);
+		const blocked = hold();
+		await touch(FIXED);
+		fs.writeFileSync(server.file, CLEAN);
+		const whileBlocked = await sweep();
+		blocked();
+		await advance(50);
+		const after = await sweep();
+
+		expect({
+			whileBlocked: whileBlocked?.failed,
+			after: after?.failed,
+			texts,
+		}).toEqual({
+			whileBlocked: 1,
+			after: 0,
+			texts: ["a: 0 // first\n", CLEAN, FIXED, CLEAN],
+		});
+	});
 
 	// Recurrence #6600: a drift pass read the text on the server as a full heal,
 	// so the save that failed was never sent again.
