@@ -2959,9 +2959,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	let servers: ReturnType<typeof simReplayServer>[] = [];
 	/** `push-only` only publishes; a server under any other id can be asked. */
 	let serverId: string;
+	let offersCommand: boolean;
 
 	beforeEach(() => {
 		serverId = "typescript";
+		offersCommand = true;
 		_setServersForFileForTests(getServersForFileWithConfig);
 		env = setupTestEnvironment("pi-lens-6417-");
 		service = new LSPService();
@@ -2992,7 +2994,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	function serve(steps: ReplayStep[], versionless = false) {
 		const sim = simReplayServer(steps, {
 			versionless,
-			syncCommand: versionless && serverId !== "push-only",
+			syncCommand: versionless && offersCommand && serverId !== "push-only",
 		});
 		servers.push(sim);
 		const server = {
@@ -3531,6 +3533,17 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		},
 		40_000,
 	);
+
+	// Recurrence (#6534 review 2, F6): a typescript-language-server too old to
+	// offer the command publishes its syntax verdict first all the same.
+	it("the built-in server without the command: an empty publication drops no row", async () => {
+		offersCommand = false;
+		await errorThenLateAnswer([], true);
+		await published();
+		await turnEnd();
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(await commitBlocked()).toBe(true);
+	}, 30_000);
 
 	// vtsls 0.3.0 offers the command and replies `null` to every ask, so its
 	// publication is all there will be (#6597). The built-in id runs it through

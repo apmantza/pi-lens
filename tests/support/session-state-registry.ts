@@ -2828,7 +2828,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6369: 15 -> 11. The wait-pressure, fast-answer, demotion and budget
 	// containers are deleted; slow auxiliaries keep their collect-later pairs.
 	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
-	"lsp/index.ts": 12,
+	// #6597 added `repliedNullToAsk` (12 → 13): a fact about one connection, not
+	// about a session, so nothing resets it. A weak map: it goes with its client.
+	"lsp/index.ts": 13,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

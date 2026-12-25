@@ -1070,7 +1070,6 @@ export async function collectSettledLateAnswers(args: {
 				if (
 					(pair.noAnswerDue &&
 						verdict.kind !== "clean" &&
-						verdict.kind !== "unconfirmed" &&
 						verdict.kind !== "answered") ||
 					(isPrimaryPair &&
 						verdict.kind === "waiting" &&
