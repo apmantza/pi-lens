@@ -1302,6 +1302,8 @@ describe("#6625 late linter rows obey delta", () => {
 		expect(out).not.toContain("[SC2086]");
 		expect(out).not.toContain("cannot tell");
 		await s.end();
+		const late = (await rows(tmpDir, "late_runner_findings")).at(-1);
+		expect(late?.metadata).toMatchObject({ deltaOld: 1, deltaUnknown: 0 });
 	});
 
 	it("whole-file write of an existing file: lists nothing as new", async () => {

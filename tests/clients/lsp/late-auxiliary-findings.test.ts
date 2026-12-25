@@ -3811,6 +3811,10 @@ describe("#6625 a late scanner answer obeys delta at turn end", () => {
 		expect(text).not.toContain("reported before");
 		expect(text).not.toContain("from july");
 		expect(text).toContain("cannot tell whether 1 more note is new");
+		expect(lateAuxRecord()?.metadata).toMatchObject({
+			deltaOld: 1,
+			deltaUnknown: 1,
+		});
 	});
 
 	it("says nothing when only old warnings are left", async () => {
