@@ -88,15 +88,9 @@ export type ColumnId =
 	| "--no-opengrep"
 	| "opengrep.enabled=false"
 	| "--no-ast-grep"
-	| "astGrep.enabled=false"
 	| "--no-typos"
-	| "typos.enabled=false"
 	| "--no-zizmor"
-	| "zizmor.enabled=false"
-	| "project opengrep.enabled=false"
-	| "project astGrep.enabled=false"
-	| "project typos.enabled=false"
-	| "project zizmor.enabled=false";
+	| "project opengrep.enabled=false";
 
 /** The auxiliary servers an operator switch turns off, and the flag naming each. */
 export type SwitchedServer = "opengrep" | "ast-grep" | "typos" | "zizmor";
@@ -187,8 +181,12 @@ export const column = (
 /**
  * The state table's six columns (the primary present, disabled in config, or
  * missing, each with and without an auxiliary), the disabled primary whose
- * fallback cannot start, then the two switches that turn Opengrep off, which
- * must change nothing but the servers started.
+ * fallback cannot start, then the switches, which must change nothing but the
+ * servers started. Each server runs its CLI flag, because the factory registers
+ * each flag by itself (#4944, #4946). One server runs the global and project
+ * config spellings: all four resolve through one registry lookup, and
+ * `tests/clients/lens-config.test.ts` and `project-lens-config.test.ts` hold
+ * the key of each.
  */
 export const COLUMNS: readonly Column[] = [
 	column("present", "fake", true),
@@ -204,41 +202,17 @@ export const COLUMNS: readonly Column[] = [
 		viaConfig: true,
 	}),
 	column("--no-ast-grep", "fake", true, { switchedOff: "ast-grep" }),
-	column("astGrep.enabled=false", "fake", true, {
-		switchedOff: "ast-grep",
-		viaConfig: true,
-	}),
 	column("--no-typos", "fake", true, { switchedOff: "typos" }),
-	column("typos.enabled=false", "fake", true, {
-		switchedOff: "typos",
-		viaConfig: true,
-	}),
 	column("--no-zizmor", "fake", true, { switchedOff: "zizmor" }),
-	column("zizmor.enabled=false", "fake", true, {
-		switchedOff: "zizmor",
-		viaConfig: true,
-	}),
 	column("project opengrep.enabled=false", "fake", true, {
 		switchedOff: "opengrep",
-		viaProject: true,
-	}),
-	column("project astGrep.enabled=false", "fake", true, {
-		switchedOff: "ast-grep",
-		viaProject: true,
-	}),
-	column("project typos.enabled=false", "fake", true, {
-		switchedOff: "typos",
-		viaProject: true,
-	}),
-	column("project zizmor.enabled=false", "fake", true, {
-		switchedOff: "zizmor",
 		viaProject: true,
 	}),
 ];
 
 /** Columns per `diagnostics-route-switch-matrix-cols-N` file, and the file count. */
 export const COLUMNS_PER_FILE = 3;
-export const COLUMN_FILE_COUNT = 7;
+export const COLUMN_FILE_COUNT = 5;
 
 /** The slice of {@link COLUMNS} file `fileNumber` (1-based) runs. */
 export function columnsOfFile(fileNumber: number): readonly Column[] {

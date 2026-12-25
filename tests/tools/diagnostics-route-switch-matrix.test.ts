@@ -1047,7 +1047,7 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 		});
 	});
 
-	// Recurrence this guards (#3801): the 15 columns were split over five files
+	// Recurrence this guards (#3801): the 13 columns are split over five files
 	// (`COLUMNS_PER_FILE` each) so the sequencer can balance them. A sixth
 	// file's worth of columns, or a file that goes missing, would drop columns
 	// silently, because each file only runs its own slice. A file that calls
@@ -1453,7 +1453,7 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 			const projectColumns = COLUMNS.filter((column) =>
 				column.id.startsWith("project "),
 			);
-			expect(projectColumns.length).toBe(4);
+			expect(projectColumns.length).toBe(1);
 			for (const column of projectColumns) {
 				expect(column.flag, column.id).toBeUndefined();
 				expect(column.projectConfig, column.id).toBeDefined();

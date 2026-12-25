@@ -430,15 +430,13 @@ const lspSpawnHeavyInclude = [
 	// pi's hooks and tools, plus a real MCP server child per column; waits on
 	// real handshakes and pull rounds like #4320's. The MCP bin receives the
 	// fixture path, so the marker census cannot see that half; stated here by
-	// hand like analyze-cli above. #3801: the 19 columns run from seven
+	// hand like analyze-cli above. #3801: the 13 columns run from five
 	// `-cols-N` files so the sequencer can balance them; the route scan stays here.
 	"tests/tools/diagnostics-route-switch-matrix-cols-1.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-2.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-3.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts",
-	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts",
-	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts",
 	"tests/tools/diagnostics-route-switch-matrix.test.ts",
 	// #5123: launches the fake server THROUGH the production built-in
 	// `GroovyServer` (a PATH shim) and waits on a real initialize handshake plus
