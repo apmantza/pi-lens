@@ -91,3 +91,7 @@ export function createEditDriver(deps: {
 }): DriveEdit;
 
 export function loadEditDriver(repoRoot: string, lsp: any): Promise<DriveEdit>;
+
+export function loadDeleteDriver(
+	repoRoot: string,
+): Promise<(file: string, cwd: string) => Promise<void>>;

@@ -992,6 +992,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a killed real madge child and the cache write that must not follow it have no event to await; a bounded poll observes both",
 	},
+	// #6541: what a delete leaves on disk is the command's own doing.
+	"real-process-spawn:clients/agent-delete-6541.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"each delete route runs its real rm, git rm or mv between the bash hooks; a stub cannot prove what the command leaves on disk",
+	},
 	"real-process-spawn:clients/analysis-root-writers.test.ts": {
 		detector: "real-process-spawn",
 		reason:

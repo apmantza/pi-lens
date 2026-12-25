@@ -43,7 +43,8 @@ vi.mock("../../clients/lsp/wait-policy/index.js", () => ({
 
 const reconcileScanDiagnosticsMock = vi.fn().mockReturnValue(true);
 
-vi.mock("../../clients/widget-state.js", () => ({
+vi.mock("../../clients/widget-state.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/widget-state.js")>()),
 	reconcileScanDiagnostics: (...args: unknown[]) =>
 		reconcileScanDiagnosticsMock(...args),
 	retireWidgetCitedRows: () => 0,

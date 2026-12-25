@@ -317,7 +317,8 @@
    }
   },
   "finding": [
-   "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
+   "`a deleted module is still declared${detail ? ` (${detail})` : \"\"}, and the compiler leaves out the errors that follow from it; remove its \\`mod\\` line or restore the file`",
+    "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
    "\"error\"",
    "\"warning\"",
    "`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
@@ -529,6 +530,7 @@
    "`dynamic tool set restore failed: ${toolSetErr}`"
   ],
   "neutral": [
+   "\"bridge-delete\"",
    "\"<pi-lens>\"",
    "\"session_start\"",
    "\"dispatch\"",
@@ -1687,7 +1689,6 @@
    "\"lsp-client-root-look-failed\"",
    "`the install look at a live client root failed: ${cause instanceof Error ? cause.message : String(cause)}`",
    "`git-change LSP resync failed: ${err}`",
-   "`tool_result: external-delete notify failed for ${dp}: ${err}`",
    "`tool_result: observation for \"${event.toolName}\" did not settle: ${observed.reason}`",
    "`tool_result: pipeline analysis crashed for the observed mutation on ${observedPath}; the recorded edit stands, analysis did not run this turn`",
    "`tool_result: the observational settle already recorded ${observedReplayed} mutation(s) for \"${event.toolName}\"; kept the applied-edit records, mutation receipt, cachedExports refresh, and ran the pipeline dispatch (#2464); skipped the bridge-covered staleness stamp / turn-state ranges / change-log receipt / deferred autofix+format`",
@@ -1734,6 +1735,8 @@
    "\"resynced\"",
    "\"deferred\"",
    "\"bash-recovery\"",
+   "\"bash-delete\"",
+   "\"agent-delete-publish\"",
    "\"recovered\"",
    "\"settled-sweep\"",
    "\"observed\"",

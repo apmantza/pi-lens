@@ -2811,12 +2811,12 @@ export function extractWrittenPathsFromCommand(
  * covered by `extractWrittenPathsFromCommand` — including for `git mv`,
  * #1668 review F2).
  *
- * Deliberately narrow: only commands naming an explicit file target are
- * handled. A bare directory op (`rm -rf dir/`, `git clean`) is skipped —
- * resolving what vanished inside a directory would mean listing it before
- * and after, the "stat the world" cost this module exists to avoid. The
- * caller confirms each candidate by checking it no longer exists on disk;
- * this function only proposes what the command named.
+ * Only an explicit operand is read, a file or a folder (`rm -r dir`, #6541);
+ * `git clean` names none and is skipped, and a glob is not expanded. What
+ * vanished inside a folder is answered from what pi-lens knew under it
+ * (`clients/agent-delete.ts`), never by listing it. The caller confirms each
+ * candidate is gone from disk; this function only proposes what the command
+ * named.
  */
 export function extractDeletedPathsFromCommand(
 	command: string,
@@ -2824,7 +2824,7 @@ export function extractDeletedPathsFromCommand(
 ): string[] {
 	const out = new Set<string>();
 	const add = (token: ShellOperand) => {
-		const abs = resolveCandidate(token, cwd);
+		const abs = operandPath(token, cwd);
 		if (abs) out.add(abs);
 	};
 	// mv SRC... DEST / mv -t DIR SRC... / git mv — every moved operand vanishes

@@ -69,6 +69,10 @@ const UNHELD_BY_LSP_CONSUMER =
 	"the LSP consumer's held-document phase (resyncHeldDocuments) sends the publish's paths no server holds as exact-URI watched-files events, so a closed module reaches a live primary (#4742)";
 const OWN_FILE_PULL =
 	"the session read and the commit gate retire a record whose own file's mtime moved past its read and whose bytes changed (#5932)";
+const IMPORTERS_MARKED =
+	"the delete's publisher marks every importer of what is gone, before it returns (`markImportersOfGone`, #6541)";
+const DELETE_SEQUENCE =
+	"the delete's publish allocates the sequence for each path the agent named (#6541)";
 const INSTALL_ALLOCATES_NOTHING =
 	"a dependency install is unenumerable and allocates no sequence";
 const SEQUENCE_BY_PUBLISHER =
@@ -101,6 +105,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"drift-heartbeat": na(
 				"the heartbeat is the LSP service's own resync of the drifted document",
 			),
+			"agent-delete": subscriber,
 		},
 	},
 	{
@@ -117,6 +122,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"head-move": subscriber,
 			"settled-sweep": subscriber,
 			"drift-heartbeat": subscriber,
+			"agent-delete": subscriber,
 		},
 	},
 	{
@@ -135,6 +141,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"settled-sweep": fed(UNHELD_BY_LSP_CONSUMER),
 			"drift-heartbeat": na(
 				"the heartbeat resyncs the held document it found drifted and has no unheld population",
+			),
+			"agent-delete": fed(
+				"the LSP consumer sends every file the delete took, held or not (`deletedLsp`, #6541)",
 			),
 		},
 	},
@@ -179,6 +188,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: no dispatch runs for a swept file, so the baseline is not rewritten`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": na(
+				"the deleted file is dispatched no more; a finding its importer gains is new",
+			),
 		},
 	},
 	{
@@ -198,6 +210,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			),
 			"settled-sweep": pending(`${REMAINDER}: demoted at turn end only`),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": fed(IMPORTERS_MARKED),
 		},
 	},
 	{
@@ -217,6 +230,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"head-move": pull(OWN_FILE_PULL),
 			"settled-sweep": pull(OWN_FILE_PULL),
 			"drift-heartbeat": pull(OWN_FILE_PULL),
+			"agent-delete": na(
+				"a record whose own file is gone is the snapshot's reconcile, not a change to its bytes",
+			),
 		},
 	},
 	{
@@ -238,6 +254,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: the carried line positions are not re-aligned after a swept change (#4529)`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": na("a delete moves no line of another file"),
 		},
 	},
 	{
@@ -263,6 +280,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"drift-heartbeat": pull(
 				"the render-time mtime check sheds a rewritten file's rows",
 			),
+			"agent-delete": fed(IMPORTERS_MARKED),
 		},
 	},
 	{
@@ -282,6 +300,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: demotion waits for the next read of mode=all`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": fed(IMPORTERS_MARKED),
 		},
 	},
 	{
@@ -307,6 +326,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"drift-heartbeat": pull(
 				"the provenance hash and the cache reconcile (project-diagnostics/cache.ts) re-read the file",
 			),
+			"agent-delete": pull(
+				"the provenance hash and the cache reconcile (project-diagnostics/cache.ts) re-read the file",
+			),
 		},
 	},
 	{
@@ -326,6 +348,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: ${NO_SWEEP_SEQUENCE}, so a fileSeq compares equal`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": fed(DELETE_SEQUENCE),
 		},
 	},
 	{
@@ -342,6 +365,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: ${NO_SWEEP_SEQUENCE}, so a carried cascade run is never superseded`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": fed(DELETE_SEQUENCE),
 		},
 	},
 	{
@@ -359,6 +383,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: swept at the next edit cascade only`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": pending(
+				`${REMAINDER}: swept at the next edit cascade only`,
+			),
 		},
 	},
 	{
@@ -380,6 +407,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: an answer carries no note after a swept change`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": pending(
+				`${REMAINDER}: an answer carries no note after a delete`,
+			),
 		},
 	},
 	{
@@ -395,6 +425,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"head-move": pending(`${REMAINDER}: refreshed at session start only`),
 			"settled-sweep": pending(`${REMAINDER}: refreshed at session start only`),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": pending(`${REMAINDER}: refreshed at session start only`),
 		},
 	},
 	{
@@ -416,6 +447,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: ${NO_SWEEP_SEQUENCE}, so a snapshot stamp reads fresh`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": fed(DELETE_SEQUENCE),
 		},
 	},
 	{
@@ -430,6 +462,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 			"head-move": pending(`${REMAINDER}: built at session start only`),
 			"settled-sweep": pending(`${REMAINDER}: built at session start only`),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": pending(`${REMAINDER}: built at session start only`),
 		},
 	},
 	{
@@ -448,6 +481,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: ${NO_SWEEP_SEQUENCE}, and the memo revalidates package.json and the knip config only`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": fed(DELETE_SEQUENCE),
 		},
 	},
 	{
@@ -466,6 +500,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				`${REMAINDER}: a swept config file leaves the cached detection`,
 			),
 			"drift-heartbeat": pending(NO_HEARTBEAT_PUBLISH),
+			"agent-delete": pending(
+				`${REMAINDER}: a deleted config file leaves the cached detection`,
+			),
 		},
 	},
 	{
@@ -489,6 +526,9 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 				"only a dependency install changes the module graph or tool availability",
 			),
 			"drift-heartbeat": na(
+				"only a dependency install changes the module graph or tool availability",
+			),
+			"agent-delete": na(
 				"only a dependency install changes the module graph or tool availability",
 			),
 		},

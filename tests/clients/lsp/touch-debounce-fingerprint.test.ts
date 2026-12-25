@@ -18,6 +18,8 @@ import fs from "node:fs";
 import * as fc from "fast-check";
 import path from "node:path";
 import * as clientModule from "../../../clients/lsp/client.js";
+import { ensureDiskChangeSubscribers } from "../../../clients/disk-change-subscribers.js";
+import { publishDiskChange } from "../../../clients/disk-changes.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { fingerprintDocumentContent } from "../../../clients/lsp/document-drift.js";
@@ -30,6 +32,7 @@ import { TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL } from "../../../clients/lsp/sync-k
 import { flushAllNdjsonWriters } from "../../../clients/ndjson-logger.js";
 import { getGlobalPiLensLogDir } from "../../../clients/probe-home-state.js";
 import { waitFor } from "../interleaving-kit.js";
+import { setupTestEnvironment } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 
@@ -120,16 +123,18 @@ async function setup(
 		reportRecord?: boolean;
 		reportQueue?: boolean;
 		serverId?: string;
+		root?: string;
 	} = {},
 ) {
 	const serverId = options.serverId ?? "typescript";
-	const state = createMockState({ root: ROOT, serverId });
+	const root = options.root ?? ROOT;
+	const state = createMockState({ root, serverId });
 	// The server declared `save`, so a standalone `notify.save` reaches the wire
 	// and the save mark means something (#3405).
 	state.saveOptions = { includeText: false };
 	const client = {
 		serverId,
-		root: ROOT,
+		root,
 		customServer: false,
 		isAlive: () => true,
 		wasShutdownIntentional: () => true,
@@ -200,7 +205,7 @@ async function setup(
 			name: "typescript",
 			extensions: [".ts"],
 			idleEviction: "resident",
-			root: async () => ROOT,
+			root: async () => root,
 			spawn: vi.fn(async () => ({ process: {}, source: "test" })),
 		},
 	]);
@@ -252,6 +257,37 @@ describe("#3480 — touch debounce fingerprint covers the whole document", () =>
 		await service.touchFile(FILE, B, { diagnostics: "none", source: "test" });
 
 		expect(texts()).toEqual([`didOpen:${A}`, `didChange:${B}`]);
+	});
+
+	// #6541: a disk change is recorded under the normalized root, and the gate
+	// compared it with the client's spelled root, so on Windows (backslashes) and
+	// behind a link no record matched and the server was never asked again.
+	it("pushes again after a disk change under a client root spelled another way", async () => {
+		const env = setupTestEnvironment("pi-lens-6541-root-");
+		try {
+			fs.mkdirSync(path.join(env.tmpDir, "real"));
+			const root = path.join(env.tmpDir, "link");
+			fs.symlinkSync(path.join(env.tmpDir, "real"), root, "junction");
+			const file = path.join(root, "long.ts");
+			fs.writeFileSync(file, A);
+			const { service, texts } = await setup({ root });
+			const touch = { diagnostics: "none" as const, source: "test" };
+			await service.touchFile(file, A, touch);
+
+			ensureDiskChangeSubscribers();
+			await publishDiskChange({
+				root,
+				origin: "agent-delete",
+				sources: ["test"],
+				kind: "observed",
+				paths: [path.join(root, "gone.ts")],
+			});
+			await service.touchFile(file, A, touch);
+
+			expect(texts()).toEqual([`didOpen:${A}`, `didChange:${A}`]);
+		} finally {
+			env.cleanup();
+		}
 	});
 
 	// #3480 round 1 N1: one whole-content hash per touch, not one per debounce

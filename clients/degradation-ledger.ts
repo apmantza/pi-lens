@@ -98,6 +98,12 @@ export type DegradationKind =
 	 */
 	| "agent-advisory-dropped"
 	/**
+	 * `agent-delete-publish-failed`: #6541: a delete the agent made did not reach every store
+	 * (`clients/agent-delete.ts`), so a file that imported it may keep its old
+	 * answer. Subject: the route.
+	 */
+	| "agent-delete-publish-failed"
+	/**
 	 * `analyzer-bootstrap-latched`: The analyzer bootstrap stopped rebuilding after
 	 * `BOOTSTRAP_FAILURE_STRIKE_LIMIT` consecutive failed loads (#2467 review).
 	 * Recorded ONCE per session, because that is exactly what it reports: a
@@ -752,6 +758,12 @@ export type DegradationKind =
 	 * `probe-home-state.ts`'s doc comment.
 	 */
 	| "global-dir-probe-redirect"
+	/**
+	 * `gone-importers-incomplete`: #6541: the importers of a deleted path were not all read within
+	 * the bound (`clients/gone-importers.ts`). Each one not read shows as not
+	 * checked, and a blocker in one stays. Subject: the root.
+	 */
+	| "gone-importers-incomplete"
 	/**
 	 * `gradle-ktlint-scan-budget-exceeded`: #3071: the Gradle build-logic ownership scan (`tool-policy.ts`) exceeded
 	 * its entry budget, so ownership could not be established and ktlint

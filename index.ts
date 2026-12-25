@@ -1503,14 +1503,18 @@ function activateExtension(
 			isExternalOrVendorFile(filePath, runtime.projectRoot),
 		isPathIgnoredByProject: (filePath: string) =>
 			isPathIgnoredByProject(filePath, runtime.projectRoot, false),
-		// #3654: resolved lazily through the live LSP client seam, so a test mock
-		// of `clients/lsp/capabilities.js` that predates this bridge (and so omits the
-		// named export) cannot break the delete path. This is exactly what the
-		// module-level `notifyExternalFileChange` does
-		// (`getLSPService().notifyExternalFileChange(...)`), so the real path is
-		// unchanged.
-		notifyExternalFileChange: (filePath: string, type: number) =>
-			getLSPService().notifyExternalFileChange(filePath, type),
+		// #6541: the bridge's delete is the agent's, as `rm` is.
+		publishDelete: (filePath: string, lsp: boolean) =>
+			import("./clients/agent-delete.js").then(({ publishAgentDeletes }) =>
+				publishAgentDeletes({
+					root: runtime.projectRoot,
+					gone: [filePath],
+					source: "bridge-delete",
+					runtime,
+					readGuard: runtime.readGuard,
+					lsp,
+				}),
+			),
 		nodeFs: { existsSync: nodeFs.existsSync, statSync: nodeFs.statSync },
 	};
 

@@ -45,7 +45,20 @@ function isWithin(cwd: string, p: string): boolean {
 	return isUnderDir(path.resolve(p), path.resolve(cwd));
 }
 
+/**
+ * #6541: files {@link importWouldResolveTo} asks about as if they were still
+ * on disk, by key, and their names. Set only for the length of one synchronous
+ * resolve.
+ */
+let assumed: { names: Set<string>; keys: Set<string> } | undefined;
+
 function isFile(p: string): boolean {
+	// The name first: the key costs a realpath.
+	if (
+		assumed?.names.has(path.basename(p).toLowerCase()) &&
+		assumed.keys.has(normalizeMapKey(p))
+	)
+		return true;
 	try {
 		return fs.statSync(p).isFile();
 	} catch {
@@ -830,6 +843,32 @@ export function fileAnswerNames(file: string): string[] {
 		path.basename(file).split(".")[0] ?? "",
 		path.basename(path.dirname(file)),
 	].flatMap((name) => (name.length > 0 ? [name] : []));
+}
+
+/**
+ * #6541: which of `gone`, files deleted from disk, the import `source` would
+ * resolve to if it were back. The one proof that an import broke because of
+ * that delete: the resolver's own rules (aliases, index files, package
+ * entries) name the path, so a file that shares only a name is never it.
+ */
+export function importWouldResolveTo(
+	cwd: string,
+	filePath: string,
+	languageId: string,
+	source: string,
+	gone: readonly string[],
+): string | undefined {
+	assumed = {
+		names: new Set(gone.map((file) => path.basename(file).toLowerCase())),
+		keys: new Set(gone.map(normalizeMapKey)),
+	};
+	try {
+		const [target] = resolveImportToFiles(cwd, filePath, languageId, source);
+		if (target === undefined) return undefined;
+		return gone.find((file) => normalizeMapKey(file) === target);
+	} finally {
+		assumed = undefined;
+	}
 }
 
 /**

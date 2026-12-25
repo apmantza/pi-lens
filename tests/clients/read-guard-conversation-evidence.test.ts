@@ -482,7 +482,7 @@ function wireReadBridge(): void {
 		getFlag: () => undefined,
 		isExternalOrVendorFile: unused,
 		isPathIgnoredByProject: unused,
-		notifyExternalFileChange: unused,
+		publishDelete: unused,
 		nodeFs: { existsSync: fs.existsSync, statSync: fs.statSync },
 	};
 	registerReadBridge({
