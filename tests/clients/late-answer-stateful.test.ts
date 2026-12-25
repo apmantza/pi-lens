@@ -143,6 +143,8 @@ function simulatedDriver(profile: Profile) {
 	const publishOnChange = profile === "marksman" || profile === "lua";
 	let serverHolds: string | undefined;
 	let held: (() => Promise<void>) | undefined;
+	/** The held answer for the text before, as it reads when it goes out. */
+	let heldFound: CurrentFinding[] = [];
 	let sentThisEdit = false;
 	let answered = false;
 	let dead = false;
@@ -223,6 +225,27 @@ function simulatedDriver(profile: Profile) {
 		openOn = { peer, uri };
 		if (versioned) version = sent;
 		const found = current;
+		if (reply === "overdue" && held && profile !== "pull") {
+			const older = heldFound.map(diagnosticOf);
+			unsaid = found;
+			// In the middle of the wait, and its own answer after it.
+			setTimeout(
+				() => {
+					void peer.sendNotification("textDocument/publishDiagnostics", {
+						uri,
+						...(version !== undefined && { version: version - 1 }),
+						diagnostics: older,
+					});
+				},
+				Number(WAIT_MS) / 2,
+			);
+			heldFound = found;
+			held = async () => {
+				unsaid = [];
+				await answer(peer, uri, found);
+			};
+			return;
+		}
 		// Publish-on-change servers say nothing for an unchanged set; an
 		// answer they still owe stays owed.
 		if (publishOnChange && keyOf(found) === lastKey) {
@@ -237,7 +260,10 @@ function simulatedDriver(profile: Profile) {
 		if (byCommand && found.length === 0 && lastKey === "") return;
 		if (reply === "now" || (reply === "command" && !byCommand))
 			void answer(peer, uri, found);
-		else if (reply !== "never") held = () => answer(peer, uri, found);
+		else if (reply !== "never") {
+			heldFound = found;
+			held = () => answer(peer, uri, found);
+		}
 	};
 	/** A pull the server does not answer is held until the driver closes. */
 	let releasePulls = () => {};
@@ -336,9 +362,11 @@ function simulatedDriver(profile: Profile) {
 		untilEntry((entry) =>
 			dead
 				? entry === undefined
-				: (entry?.publishedAt ?? 0) > after &&
-					entry?.publishPending === false &&
-					entry?.diags.length === standing.length,
+				: // Held, and not proven to be about the current text.
+					(entry?.unattributed === true && standing.length === 0) ||
+					((entry?.publishedAt ?? 0) > after &&
+						entry?.publishPending === false &&
+						entry?.diags.length === standing.length),
 		);
 
 	/**
@@ -1016,6 +1044,14 @@ const PINNED: Record<string, ReturnType<typeof edit>[]> = {
 		republish("none"),
 		settle(),
 		turnEnd(),
+	],
+	// #6549: the clean answer to the first edit read as clean for the second.
+	"an error in the text whose wait got the older clean answer": [
+		edit("none", "late"),
+		edit("error", "overdue"),
+		commit(),
+		publish(),
+		commit(),
 	],
 	"a settle, then a turn end, tell a warning once": [
 		edit("warning", "late"),

@@ -122,6 +122,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	checkDestroyed: STATUS,
 	getOpenDocumentPaths: STATUS,
 	getTrackedContent: STATUS,
+	getHeldSend: STATUS,
 	getClientForFile:
 		"returns one primary client; a diagnostics read on it is a member access the scan reads as its own site",
 	getWarmClientForFile:

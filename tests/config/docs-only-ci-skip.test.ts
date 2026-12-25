@@ -172,8 +172,16 @@ function declaredOutputs(
 // "$AFTER"`, pinned below); `files` is what `git diff -z` would list for it.
 const PUSH_RANGE = ["--before", "a".repeat(40), "--after", "b".repeat(40)];
 
-/** Run the job graph for one event and diff; every job that runs succeeds. */
-function simulate(event: string, files: string[], changesFails = false) {
+/**
+ * Run the job graph for one event and diff. A job that runs succeeds, unless
+ * `forced` names its result.
+ */
+function simulate(
+	event: string,
+	files: string[],
+	changesFails = false,
+	forced: Record<string, string> = {},
+) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-docs-skip-"));
 	const output = path.join(dir, "output");
 	try {
@@ -228,7 +236,7 @@ function simulate(event: string, files: string[], changesFails = false) {
 					? implicitSuccess
 					: (hasStatusFunction(job.if) || implicitSuccess) &&
 						evaluate(job.if, ctx);
-			results[id] = runs ? "success" : "skipped";
+			results[id] = runs ? (forced[id] ?? "success") : "skipped";
 		}
 		return { changes, results };
 	} finally {
@@ -269,14 +277,11 @@ function stepsRun(
 const REQUIRED_FROM_CI: Record<string, string> = {
 	"CI gate": "ci-gate",
 	"Hot-path latency": "latency",
-	"oxfmt format check": "oxfmt",
-	knip: "knip",
 	"Lint & type-check": "lint-and-typecheck",
-	"Unit tests": "unit-tests",
+	"Unit tests (shard 1/8)": "test",
 	"Install test (ubuntu-latest)": "install-test",
 	"Install test (windows-latest)": "install-test",
 	"Install test (macos-latest)": "install-test-macos",
-	"TLA+ models": "tla-models",
 	"Unit tests Windows": "unit-tests-windows",
 };
 
@@ -288,38 +293,41 @@ const DOCS_ONLY = [
 // Every test-running job: a docs edit can red these (review r1 F2), so a
 // docs-only diff runs ALL of them. `tla-shards` is the exception (#5082): its
 // four matrix jobs model-check formal/, which a diff that leaves formal/ and
-// the checker alone cannot change, so they skip at job level; the required
-// `tla-models` aggregate still runs and reports.
+// the checker alone cannot change, so they skip at job level. The two shard
+// aggregates start only on a shard set that is not green (#5182).
 const TEST_JOBS = [
 	"test",
-	"unit-tests",
 	"unit-tests-windows",
 	"install-test",
 	"install-test-macos",
 	"prod-install-build",
 	"changed-tests-shuffled",
 	"lint-and-typecheck",
-	"tla-models",
 ];
+const AGGREGATES = ["unit-tests", "tla-models"];
 const TLA_SHARDS = "tla-shards";
 
 describe("CI gate (#5505)", () => {
 	const inputs = [
 		"actionlint-markdownlint",
-		"changelog-fragment-fastfail",
 		"changes",
 		"install-test",
-		"knip",
 		"latency",
 		"lint-and-typecheck",
-		"oxfmt",
 		"prod-install-build",
+		"test",
 		"tla-models",
+		"tla-shards",
 		"unit-tests",
 		"unit-tests-windows",
 	];
 	const gate = CI["ci-gate"];
-	const green = Object.fromEntries(inputs.map((id) => [id, "success"]));
+	// Each shard set and its aggregate are one input to the verdict.
+	const shardSets = ["test", "unit-tests", "tla-shards", "tla-models"];
+	const single = inputs.filter((id) => !shardSets.includes(id));
+	const green = Object.fromEntries(
+		inputs.map((id) => [id, AGGREGATES.includes(id) ? "skipped" : "success"]),
+	);
 	const passes = (results: Ctx["results"], formal: string) =>
 		evaluate(String(gate.env?.PASSED), {
 			event: "pull_request",
@@ -361,41 +369,89 @@ describe("CI gate (#5505)", () => {
 			const { results, changes } = simulate(event, DOCS_ONLY);
 			expect(results["ci-gate"]).toBe("success");
 			expect(passes(results, changes.formal)).toBe(true);
-			const steps = stepsRun(
-				"changelog-fragment-fastfail",
-				event,
-				changes,
-				results,
-			)["-"];
-			if (event === "pull_request")
-				expect(steps).toContain("Validate changelog fragments");
-			else expect(steps).toEqual(["No pull request diff to validate"]);
+			const steps = stepsRun("changes", event, changes, results)["-"];
+			expect(steps.includes("Validate changelog fragments")).toBe(
+				event === "pull_request",
+			);
 		},
 	);
 
-	it.each(inputs)(
-		"rejects a failed, absent, unknown, cancelled, or unjustified skipped %s",
+	it.each(single)(
+		"rejects a failed, absent, unknown, cancelled, or skipped %s",
 		(id) => {
 			const missing = { ...green };
 			delete missing[id];
 			expect(passes(missing, "false")).toBe(false);
-			for (const result of ["failure", "cancelled", "unknown", "skipped"]) {
-				for (const formal of ["true", "", "false"]) {
+			for (const result of ["failure", "cancelled", "unknown", "skipped"])
+				for (const formal of ["true", "", "false"])
 					expect(
 						passes({ ...green, [id]: result }, formal),
 						`${result}/${formal}`,
-					).toBe(
-						id === "tla-models" && result === "skipped" && formal === "false",
-					);
+					).toBe(false);
+		},
+	);
+
+	// #5182: the gate reads the shards itself, so an aggregate that only repeats
+	// "all green" does not queue for a runner. Recurrence: #3753, a red shard
+	// whose aggregate was skipped read as green.
+	const STATES = ["success", "failure", "cancelled", "skipped", "unknown", ""];
+	it.each([
+		["test", "unit-tests"],
+		["tla-shards", "tla-models"],
+	])("passes %s only on green shards or a green %s", (shards, aggregate) => {
+		for (const shard of STATES)
+			for (const verdict of STATES)
+				for (const formal of ["true", "", "false"]) {
+					const unneeded =
+						shards === "tla-shards" &&
+						shard === "skipped" &&
+						formal === "false";
+					expect(
+						passes({ ...green, [shards]: shard, [aggregate]: verdict }, formal),
+						`${shard}/${verdict}/${formal}`,
+					).toBe(shard === "success" || verdict === "success" || unneeded);
 				}
-			}
+	});
+
+	it.each([
+		["test", "unit-tests"],
+		[TLA_SHARDS, "tla-models"],
+	])("starts the aggregate of a %s set that is not green", (shards, id) => {
+		const files = ["formal/file-locks/FileLock.tla"];
+		const run = (forced: Record<string, string>) =>
+			simulate("pull_request", files, false, forced).results;
+		const quiet = run({});
+		expect([quiet[shards], quiet[id], quiet["ci-gate"]]).toEqual([
+			"success",
+			"skipped",
+			"success",
+		]);
+		for (const result of ["failure", "cancelled"])
+			expect(run({ [shards]: result })[id], result).toBe("success");
+	});
+
+	// #5182: the advisory jobs held runners that the gating jobs of other PRs
+	// waited for. Recurrence of the opposite defect: an implicit success() reads
+	// the skipped aggregates and skips them on every PR.
+	it.each(["changed-tests-shuffled", "diff-coverage", "prove-diff"])(
+		"starts %s after a green gate only, whichever ancestor skipped",
+		(id) => {
+			expect(asList(CI[id].needs)).toEqual(["ci-gate"]);
+			const run = (event: string, gateResult: string) =>
+				simulate(event, ["clients/index.ts"], false, { "ci-gate": gateResult })
+					.results[id];
+			expect(run("pull_request", "success")).toBe("success");
+			expect(run("pull_request", "failure")).toBe("skipped");
+			expect(run("pull_request", "cancelled")).toBe("skipped");
+			expect(run("push", "success")).toBe("skipped");
+			expect(ancestorsOf("ci-gate").has(id)).toBe(false);
 		},
 	);
 
 	it("rejects a failed classifier even if the models report a skip", () => {
 		expect(
 			passes(
-				{ ...green, changes: "failure", "tla-models": "skipped" },
+				{ ...green, changes: "failure", "tla-shards": "skipped" },
 				"false",
 			),
 		).toBe(false);
@@ -417,12 +473,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		// Recurrence (#5082): the four shard jobs of a diff that cannot change
 		// formal/ held a runner slot each (72 of 73 audited pull requests).
 		expect(results[TLA_SHARDS]).toBe("skipped");
-		for (const id of [
-			"changes",
-			"lint-and-typecheck",
-			"changelog-fragment-fastfail",
-			...TEST_JOBS,
-		]) {
+		for (const id of ["changes", "lint-and-typecheck", ...TEST_JOBS]) {
 			expect(results[id], id).toBe("success");
 		}
 	});
@@ -436,7 +487,6 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 	it("keeps the Unit shards on a docs-only diff: no `if`, no `changes` need, no replacement lane", () => {
 		const { results } = simulate("pull_request", DOCS_ONLY);
 		expect(results.test).toBe("success");
-		expect(results["unit-tests"]).toBe("success");
 		expect(CI.test.if).toBeUndefined();
 		expect(asList(CI.test.needs)).not.toContain("changes");
 		expect(asList(CI["unit-tests"].needs)).toEqual(["test"]);
@@ -692,13 +742,10 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			expect(results[TLA_SHARDS]).toBe("success");
 		});
 
-		it("reports the aggregate without a verdict when the shards were not needed", () => {
-			const sim = simulate("push", ["clients/index.ts"]);
-			expect(
-				stepsRun("tla-models", "push", sim.changes, sim.results)["-"],
-			).toEqual([
-				"Report that no TLA+ model job was needed (formal/ unchanged)",
-			]);
+		it("starts no aggregate when the shards were not needed", () => {
+			const { results } = simulate("push", ["clients/index.ts"]);
+			expect(results["tla-models"]).toBe("skipped");
+			expect(results["ci-gate"]).toBe("success");
 		});
 
 		// Recurrence: an empty range reading as "no model moved".
@@ -755,138 +802,80 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 	// job), or skipping when formal/ or its checker changed. #5082: and the
 	// four shard jobs starting a runner each on a diff that cannot change formal/
 	// (the step-level skip they used before held a slot for ~3 s each, queued
-	// p50 96 s). The required `TLA+ models` aggregate is the only TLA+ job that
-	// starts there, and it reports success without reading a verdict.
+	// p50 96 s).
 	it("starts the TLA+ shard jobs only when formal/ or what runs it changed, and always on dispatch", () => {
-		const ran = (event: string, files: string[]) => {
-			const sim = simulate(event, files);
-			return {
-				shards: sim.results[TLA_SHARDS],
-				aggregate: sim.results["tla-models"],
-				steps: stepsRun("tla-models", event, sim.changes, sim.results)["-"],
-			};
-		};
-		const REPORT =
-			"Report that no TLA+ model job was needed (formal/ unchanged)";
-		const VERDICT = "Require every TLA+ models shard to succeed";
+		const shards = (event: string, files: string[]) =>
+			simulate(event, files).results[TLA_SHARDS];
 		for (const files of [
 			["clients/index.ts"],
 			DOCS_ONLY,
 			// #5182: maps the PR body check reads; the checker opens neither.
 			["formal/coverage-map.json", "formal/switch-pins.json"],
-		]) {
-			const quiet = ran("pull_request", files);
-			expect(quiet.shards).toBe("skipped");
-			expect(quiet.aggregate).toBe("success");
-			expect(quiet.steps).toEqual([REPORT]);
-		}
+		])
+			expect(shards("pull_request", files), files[0]).toBe("skipped");
 		for (const files of [
 			["formal/file-locks/FileLock.tla"],
 			["formal/a-new-root-file.json"],
 			["scripts/check-tla-models.mjs"],
 			["scripts/tla-model-costs.json"],
 			[".github/workflows/ci.yml"],
-		]) {
-			const loud = ran("pull_request", files);
-			expect(loud.shards).toBe("success");
-			expect(loud.steps).toContain(VERDICT);
-			expect(loud.steps).not.toContain(REPORT);
-		}
+		])
+			expect(shards("pull_request", files), files[0]).toBe("success");
 		// #3878: master model-checks on the same condition; the nightly runs the rest.
-		const master = ran("push", ["clients/index.ts"]);
-		expect(master.shards).toBe("skipped");
-		expect(master.steps).toEqual([REPORT]);
-		const dispatched = ran("workflow_dispatch", ["clients/index.ts"]);
-		expect(dispatched.shards).toBe("success");
-		expect(dispatched.steps).toContain(VERDICT);
+		expect(shards("push", ["clients/index.ts"])).toBe("skipped");
+		expect(shards("workflow_dispatch", ["clients/index.ts"])).toBe("success");
 	});
 
 	// Recurrence: a FAILED classification reading as docs-only or as code. The
-	// test jobs never depended on `changes` and still run. `TLA+ models` is REQUIRED and is the exception that must
-	// not skip (verify r2 V1): GitHub reads a needs-skipped required check as
-	// passing, so it starts anyway, and with no `formal` output its steps run the
-	// FULL model check (an empty output is not 'false').
+	// test jobs do not read `changes` and still run. An empty `formal` output is
+	// not 'false', so the shards run the FULL model check (verify r2 V1).
 	it("never reads a failed classification as docs-only: test jobs still run, TLA+ runs in full", () => {
-		const { changes, results } = simulate("pull_request", DOCS_ONLY, true);
+		const { results } = simulate("pull_request", DOCS_ONLY, true);
 		expect(results.changes).toBe("failure");
 		for (const id of [
 			"test",
-			"unit-tests",
+			"latency",
 			"install-test",
-			"tla-shards",
-			"tla-models",
+			"prod-install-build",
+			TLA_SHARDS,
 		])
 			expect(results[id], id).toBe("success");
-		// the shards START (an empty `formal` is not 'false') and the aggregate
-		// reads their verdict instead of reporting "nothing needed"
-		const steps = stepsRun("tla-models", "pull_request", changes, results)["-"];
-		expect(steps).toContain("Require every TLA+ models shard to succeed");
-		expect(steps).not.toContain(
-			"Report that no TLA+ model job was needed (formal/ unchanged)",
-		);
 	});
 
-	// Recurrence (#5082, fail closed): the aggregate's "nothing needed" report
-	// must need BOTH proofs. A shard job that did not run under a formal change
-	// (a cancelled run), or a shard that ran under `formal=false`, must go to
-	// the verdict seam, never to the green report.
-	it("reports `no TLA+ job needed` only when formal is proven false AND the shard job was skipped", () => {
+	// Recurrence (#5082, fail closed): "nothing needed" must need BOTH proofs. A
+	// shard job that did not run under a formal change (a cancelled run) must go
+	// to the verdict script, never to a quiet skip.
+	it("skips the TLA+ aggregate only on green shards, or on skipped shards with formal proven false", () => {
 		const aggregate = CI["tla-models"];
-		const report = aggregate.steps?.find((step) =>
-			String(step.name).startsWith("Report that no TLA+ model job was needed"),
-		);
-		const verdict = aggregate.steps?.find(
-			(step) => step.name === "Require every TLA+ models shard to succeed",
-		);
-		// the checkout the verdict seam needs is skipped under the same proof
-		const checkout = aggregate.steps?.find((step) =>
-			String(step.uses).startsWith("actions/checkout@"),
-		);
-		expect(checkout?.if).toBe(verdict?.if);
-		const base: Ctx = {
-			event: "pull_request",
-			changes: { code: "true", formal: "false" },
-			results: {},
-			outputs: {},
-		};
-		const decide = (formal: string, shards: string) => {
-			const ctx: Ctx = {
-				...base,
+		for (const step of aggregate.steps ?? [])
+			expect(step.if, step.name ?? step.uses).toBeUndefined();
+		const starts = (formal: string, shards: string) =>
+			evaluate(String(aggregate.if), {
+				event: "pull_request",
 				changes: { code: "true", formal },
 				results: { changes: "success", "tla-shards": shards },
 				outputs: { changes: { formal } },
-			};
-			return {
-				report: evaluate(String(report?.if), ctx),
-				verdict: evaluate(String(verdict?.if), ctx),
-			};
-		};
-		expect(decide("false", "skipped")).toEqual({
-			report: true,
-			verdict: false,
-		});
-		for (const [formal, shards] of [
-			["false", "success"],
-			["false", "failure"],
-			["false", "cancelled"],
-			["true", "skipped"],
-			["true", "success"],
-			["true", "failure"],
-			["", "skipped"],
-			["", "success"],
-		]) {
-			expect(decide(formal, shards), `${formal}/${shards}`).toEqual({
-				report: false,
-				verdict: true,
 			});
-		}
+		for (const [formal, shards, expected] of [
+			["false", "skipped", false],
+			["false", "success", false],
+			["true", "success", false],
+			["", "success", false],
+			["false", "failure", true],
+			["false", "cancelled", true],
+			["true", "skipped", true],
+			["true", "failure", true],
+			["true", "cancelled", true],
+			["", "skipped", true],
+			["", "failure", true],
+		] as const)
+			expect(starts(formal, shards), `${formal}/${shards}`).toBe(expected);
 	});
 
 	// Recurrence: a new job gated on `changes` without being a TLA+ job would
-	// reintroduce a docs-only skip of tests. The TLA+ aggregate
-	// reads `changes` only to tell "nothing needed" from "a shard is missing"
-	// (#5082); it still runs on every event (`if: always()`).
-	it("limits changed-file dependencies to the gate, models, and timing", () => {
+	// reintroduce a docs-only skip of tests. The install jobs name
+	// `changes` as an order only: the Unit shards ask for runners first (#5182).
+	it("limits changed-file dependencies to the gate, models, timing, and install order", () => {
 		const dependents = Object.entries(CI)
 			.filter(
 				([id, job]) =>
@@ -896,10 +885,13 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			.sort(byCodeUnit);
 		expect(dependents).toEqual([
 			"ci-gate",
+			"install-test",
 			"latency",
+			"prod-install-build",
 			"tla-models",
 			"tla-shards",
 		]);
-		expect(CI["tla-models"].if).toBe("always()");
+		for (const id of ["install-test", "latency", "prod-install-build"])
+			expect(CI[id].if, id).toBe("${{ !cancelled() }}");
 	});
 });

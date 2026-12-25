@@ -2870,17 +2870,25 @@ interface ReplayStep {
 
 /**
  * A one-document server that plays `steps`. With `syncCommand` it also answers
- * tsserver's sync command, no earlier than the step publishes, or `sync.atMs`.
+ * tsserver's sync command, right after the step publishes, or at `sync.atMs`.
+ * After it, not at the same time: of two timers for one moment a stall can end
+ * the sync's first, and then an edit is over before its publication arrives. The
+ * next edit reads that one as its own answer (#6549).
  */
 function simReplayServer(
 	steps: ReplayStep[],
 	{ versionless, syncCommand }: { versionless: boolean; syncCommand: boolean },
 ) {
-	let open: { text: string; at: number } | undefined;
+	let open: { text: string; at: number; published: Promise<void> } | undefined;
 	const stepFor = (text: string) =>
 		steps.find((step) => text.includes(step.when));
 	const onText = (peer: Peer, uri: string, text: string, version: number) => {
-		open = { text, at: Date.now() };
+		let published = () => {};
+		open = {
+			text,
+			at: Date.now(),
+			published: new Promise((resolve) => (published = resolve)),
+		};
 		const step = stepFor(text);
 		if (!step) return;
 		setTimeout(() => {
@@ -2898,15 +2906,15 @@ function simReplayServer(
 					},
 				})),
 			});
+			published();
 		}, step.atMs);
 	};
 	const onCommand = async (sub: string) => {
 		if (!open || sub === "projectInfo") throw new Error("No Project.");
 		const step =
 			sub === "semanticDiagnosticsSync" ? stepFor(open.text) : undefined;
-		const waitMs = step
-			? open.at + (step.sync?.atMs ?? step.atMs) - Date.now()
-			: 0;
+		if (step && step.sync?.atMs === undefined) await open.published;
+		const waitMs = step?.sync?.atMs ? open.at + step.sync.atMs - Date.now() : 0;
 		if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
 		const messages = step?.sync?.messages ?? step?.messages ?? [];
 		return {
@@ -3136,7 +3144,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				file,
 				new Set([serverId]),
 			);
-			publishedAt = cached.get(serverId)?.publishedAt ?? 0;
+			const entry = cached.get(serverId);
+			publishedAt = entry?.publishedAt ?? 0;
+			// Held, and not proven to be about the latest text.
+			if (entry?.unattributed === true) publishedAt = Date.now();
 		};
 		expect(
 			await clocked(
@@ -3355,7 +3366,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 					source: "lsp_sync",
 				});
 			const OTHER = "export const a: number = 3;\n";
-			const commands = client.getAdvertisedCommands.bind(client);
+			const request = client.executeReadOnlyCommand.bind(client);
 			let sent: Promise<unknown> = Promise.resolve();
 			if (when === "before") {
 				const confirm = service.confirmCachedAnswer.bind(service);
@@ -3375,15 +3386,15 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 					},
 				);
 			} else {
-				// The ask has read what was sent; its requests are not out yet.
-				vi.spyOn(client, "getAdvertisedCommands").mockImplementationOnce(
-					(async () => {
+				// The ask has read what is held; its requests are not out yet.
+				vi.spyOn(client, "executeReadOnlyCommand").mockImplementationOnce(
+					(async (...args: Parameters<typeof request>) => {
 						await send(OTHER);
 						if (when === "and back")
 							sent = new Promise((r) => setTimeout(r, 50)).then(() =>
 								send(FIXED),
 							);
-						return commands();
+						return request(...args);
 					}) as never,
 				);
 			}
@@ -3393,7 +3404,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			if (when !== "and back") return;
 			// The next reader asks about the text on disk, and gets its error once the
 			// server has checked that text again.
-			await clocked(new Promise((r) => setTimeout(r, LATE_MS)));
+			await clocked(new Promise((r) => setTimeout(r, LATE_MS + 100)));
 			expect(await commitBlocked()).toBe(true);
 			expect(rows()).toEqual(["typescript/typescript: ERR-TYPE"]);
 		},
@@ -3450,7 +3461,112 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(await commitBlocked()).toBe(false);
 	}, 40_000);
 
-	it("one answer for two edits: the row stays, and the next edit drops it", async () => {
+	// #6549. Recurrence: the answer to one edit arrived in the wait of the next
+	// one, and read as clean for a text the server had not judged.
+	describe("an answer counts as clean only for the edit it belongs to", () => {
+		const NEXT = "export const a: number = 'y';\n";
+		/** The late clean answer lands `inMs` into the wait of the next edit. */
+		async function lateCleanLandsInTheNextWait(errorAtMs: number, inMs = 300) {
+			await errorThenLateAnswer([], true, [
+				{ when: "'y'", atMs: errorAtMs, messages: ["ERR-TWO"] },
+			]);
+			const sentAt = (await clocked(service.getClientForFile(file)))!.client
+				.getSentContent!(file)!.sentAtMs!;
+			await vi.advanceTimersByTimeAsync(
+				sentAt + LATE_MS - inMs - MTIME_DRIFT_TOLERANCE_MS - 10 - Date.now(),
+			);
+			return edit(NEXT);
+		}
+
+		it.each(["typescript", "push-only"])(
+			"%s: the next edit is not clean, and the gate blocks on its error",
+			async (id) => {
+				serverId = id;
+				const text = await lateCleanLandsInTheNextWait(6_000);
+				expect(text).not.toContain("clean ·");
+				expect(rows()).toEqual(["lsp/" + id + ": ERR-ONE"]);
+				expect(await commitBlocked()).toBe(true);
+				await clocked(new Promise((r) => setTimeout(r, 7_000)));
+				const told = await turnEnd();
+				expect(told).toContain("ERR-TWO");
+				expect(await commitBlocked()).toBe(true);
+			},
+			40_000,
+		);
+
+		it("push-only: the edit's own answer in the same wait decides", async () => {
+			serverId = "push-only";
+			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
+			expect(await lateCleanLandsInTheNextWait(600)).toContain("ERR-TWO");
+		}, 40_000);
+
+		/** The verdict on `BROKEN` with `FIXED` sent `afterMs` behind it. The
+		 *  touch of `BROKEN` goes on `sendTakesMs` after its text went out, as
+		 *  when another server's send is slow. */
+		async function overlapping(
+			afterMs: number,
+			syncAtMs: number,
+			sendTakesMs = 0,
+		) {
+			serve(
+				[
+					{
+						when: "'x'",
+						atMs: 600_000,
+						messages: ["ERR-ONE"],
+						sync: { atMs: syncAtMs, messages: ["ERR-ONE"] },
+					},
+					{ when: "= 2", atMs: 50, messages: [] },
+				],
+				true,
+			);
+			const notify = (await service.getClientForFile(file))!.client.notify;
+			fakeClock();
+			const touch = (content: string) =>
+				service.touchFile(file, content, {
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "primary",
+					source: "dispatch",
+				});
+			// Its first check, so neither touch below is a cold one.
+			await clocked(touch("export const a: number = 2; // warm\n"));
+			const open = notify.open;
+			vi.spyOn(notify, "open").mockImplementation(async (...args) => {
+				const sent = await open(...args);
+				if (sendTakesMs && args[1] === BROKEN)
+					await new Promise((r) => setTimeout(r, sendTakesMs));
+				return sent;
+			});
+			const broken = touch(BROKEN);
+			const fixed =
+				afterMs === 0
+					? touch(FIXED)
+					: new Promise((r) => setTimeout(r, afterMs)).then(() => touch(FIXED));
+			const [first] = await clocked(Promise.all([broken, fixed]));
+			return first?.inconclusive === true
+				? "unconfirmed"
+				: first?.diags.map((d) => d.message);
+		}
+
+		it("the ask beside the wait takes no answer about a text sent with it", async () => {
+			expect(await overlapping(0, 50)).toBe("unconfirmed");
+		}, 40_000);
+
+		it("the ask beside the wait takes no answer about a text sent before it", async () => {
+			expect(await overlapping(100, 50, 300)).toBe("unconfirmed");
+		}, 40_000);
+
+		it("the ask at the end of the wait takes no answer about a later text", async () => {
+			expect(await overlapping(500, 5_000)).toBe("unconfirmed");
+		}, 40_000);
+
+		it("the ask beside the wait answers for its own text", async () => {
+			expect(await overlapping(500, 50)).toEqual(["ERR-ONE"]);
+		}, 40_000);
+	});
+
+	it("one answer for two edits: the row stays, and the next edit drops it once the server was quiet", async () => {
 		serverId = "push-only";
 		await errorThenLateAnswer([], true, [
 			{ when: "= 3", atMs: 600_000, messages: [] },
@@ -3459,6 +3575,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		await edit("export const a: number = 3;\n");
 		await published();
 		expect(await commitBlocked()).toBe(true);
+		await vi.advanceTimersByTimeAsync(10_000);
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "15000");
 		await edit("export const a: number = 4;\n");
 		vi.unstubAllEnvs();

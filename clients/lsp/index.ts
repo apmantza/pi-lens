@@ -250,7 +250,10 @@ import {
 	summarizeWorkspaceEdit,
 	validateWorkspaceEdit,
 } from "./edits.js";
-import { attemptTsserverSyncDiagnostics } from "./tsserver-sync.js";
+import {
+	attemptTsserverSyncDiagnostics,
+	type TsserverHeldSend,
+} from "./tsserver-sync.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
 
 function destinationUriPreservingSpelling(
@@ -476,6 +479,9 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
  * #6015 r3 (CodeRabbit CMzPW): the channel names the settings this client
  * sent, so the sync answer leaves out what the operator excluded, as the
  * publication it replaces did (#6043: the seam applies them).
+ *
+ * #6549: and the send this client holds, so the seam refuses an answer for
+ * another text.
  */
 function tsserverSyncChannel(
 	client: LSPClientInfo,
@@ -500,7 +506,26 @@ function tsserverSyncChannel(
 			});
 		},
 		getSentSettings: () => client.getSentSettings?.(),
+		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
 	};
+}
+
+/**
+ * #6549: the send whose text `client`'s server holds for the file. The ordinal
+ * moves before the write and the hash after it, so the two name one send only
+ * while none is in flight; `undefined` then, and from a client that cannot say.
+ */
+function heldSendOn(
+	client: LSPClientInfo | undefined,
+	filePath: string,
+): TsserverHeldSend | undefined {
+	const hash = client?.getSentContent?.(filePath)?.hash;
+	const ordinal = client?.getPublicationCountsForPath?.(filePath).sent;
+	return hash !== undefined &&
+		ordinal !== undefined &&
+		client?.hasNotifyInFlight?.(filePath) === false
+		? { hash, ordinal }
+		: undefined;
 }
 
 /**
@@ -2504,7 +2529,6 @@ export class LSPService {
 			// earlier send's answer, so it is no answer for the marked bytes: the
 			// pair reads as still waiting (#6060 review F9).
 			const backlog = client.getAnswerBacklogForPath?.(filePath);
-			const unattributed = backlog?.unattributed === true;
 			const sent = client.hasNotifyInFlight?.(filePath)
 				? undefined
 				: client.getSentContent?.(filePath);
@@ -2513,9 +2537,14 @@ export class LSPService {
 			// semantic one and names neither, so a count proves nothing there.
 			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
 			const confirmable = namedHash === undefined && server.id === "typescript";
+			// #6549: a server that can be asked settles an unattributed answer by
+			// the ask, so its reader has to see there is one to ask about.
+			const unattributed = backlog?.unattributed === true && !confirmable;
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
-				publishedAt: unattributed ? undefined : entry?.ts,
+				publishedAt: unattributed
+					? undefined
+					: (entry?.ts ?? (confirmable ? backlog?.unattributedAt : undefined)),
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
@@ -2561,8 +2590,7 @@ export class LSPService {
 	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
 	 * where its publication names neither the bytes nor what was checked.
 	 * `undefined` when it did not answer, or when the text it holds may have
-	 * changed around the ask: a reply names no bytes, so it counts only with the
-	 * same send in place before and after. The caller compares `aboutHash` with
+	 * changed around the ask. The caller compares `aboutHash` with
 	 * the disk after this returns, so a file that changed meanwhile keeps its
 	 * rows. Never spawns, never sends the document.
 	 */
@@ -2580,25 +2608,14 @@ export class LSPService {
 	> {
 		if (this.checkDestroyed()) return undefined;
 		const client = this.clientHolding(filePath, serverId)?.[1];
-		// The send's ordinal, not its hash: the same text may be sent again. The
-		// ordinal moves before the write and the hash after it, so none in flight.
-		const heldSend = () => {
-			const hash = client?.getSentContent?.(filePath)?.hash;
-			const ordinal = client?.getPublicationCountsForPath?.(filePath).sent;
-			return hash !== undefined &&
-				ordinal !== undefined &&
-				client?.hasNotifyInFlight?.(filePath) === false
-				? { hash, ordinal }
-				: undefined;
-		};
-		const asked = heldSend();
-		if (!client || !asked) return undefined;
+		const aboutHash = heldSendOn(client, filePath)?.hash;
+		if (!client || aboutHash === undefined) return undefined;
 		const diags = await attemptTsserverSyncDiagnostics(
 			filePath,
 			tsserverSyncChannel(client, deadlineAt, abortSignal),
+			aboutHash,
 		);
-		if (!diags || heldSend()?.ordinal !== asked.ordinal) return undefined;
-		return { diags, aboutHash: asked.hash };
+		return diags && { diags, aboutHash };
 	}
 
 	/**
@@ -5534,12 +5551,12 @@ export class LSPService {
 							// #6015 r2, the identity rule: the sync's answer is the raced
 							// primary's whenever the sync answers, and the push decides only
 							// after the sync failed. The request is sent after this touch's
-							// didChange on the one ordered channel, so its answer is for these
-							// bytes or newer. A publish carries no version, and tsserver's
-							// publish for an earlier edit can land after this touch's
-							// didChange (the sync answered that edit and cancelled its wait,
-							// so nothing consumed it): it settled this push wait as the
-							// answer, a dirty edit read clean and a clean edit read the old
+							// didChange on the one ordered channel, and the seam refuses the
+							// answer once another text was sent (#6549). A publish carries
+							// no version, and tsserver's publish for an earlier edit can
+							// land after this touch's didChange (the sync answered that
+							// edit and cancelled its wait, so nothing consumed it): it
+							// settled this push wait as the answer, a dirty edit read clean and a clean edit read the old
 							// error. So the push no longer wins a race.
 							//
 							// #6175: so the request goes out at once, right behind the
@@ -5581,6 +5598,7 @@ export class LSPService {
 														: Math.min(primaryDeadlineAt, syncDeadlineAt),
 													touchAbortSignal,
 												),
+												contentHash,
 											);
 								if (answer === undefined) {
 									// Unavailable, failed, cut at the deadline or aborted: the push
@@ -6509,6 +6527,7 @@ export class LSPService {
 					const syncResult = await attemptTsserverSyncDiagnostics(
 						filePath,
 						tsserverSyncChannel(syncClient, syncDeadlineAt, touchAbortSignal),
+						contentHash,
 					);
 					if (syncResult !== undefined) {
 						// #6094: the command answered; nothing later is owed.
@@ -8100,6 +8119,15 @@ export class LSPService {
 			NAV_CLIENT_WAIT_TIMEOUT_MS,
 		);
 		return spawned?.client.getSentSettings?.();
+	}
+
+	/** #6549: the send the file's own server holds ({@link heldSendOn}). */
+	async getHeldSend(filePath: string): Promise<TsserverHeldSend | undefined> {
+		const spawned = await this.getClientForFile(
+			filePath,
+			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		);
+		return heldSendOn(spawned?.client, filePath);
 	}
 
 	/**

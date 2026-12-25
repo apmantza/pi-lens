@@ -18,6 +18,7 @@ type Step = {
 type Job = {
 	name?: string;
 	if?: string;
+	needs?: string | string[];
 	"continue-on-error"?: boolean;
 	"timeout-minutes"?: number;
 	steps?: Step[];
@@ -52,7 +53,11 @@ describe("ci.yml diff-coverage job (#5857)", () => {
 		const job = diffCoverageJob();
 		expect(job?.name).toBe("Diff coverage (advisory)");
 		expect(job?.["continue-on-error"]).toBe(true);
-		expect(job?.if).toBe("github.event_name == 'pull_request'");
+		// #5182: after a green gate, so it holds no runner a gating job waits for.
+		expect(job?.needs).toBe("ci-gate");
+		expect(job?.if).toBe(
+			"${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}",
+		);
 	});
 
 	// Recurrence (#4456 shape): a self-bound at or above its step cap ends the
