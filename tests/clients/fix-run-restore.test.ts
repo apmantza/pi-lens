@@ -558,8 +558,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 
 	/**
 	 * #6543: a restore puts a file back only inside the session's writable roots,
-	 * the rule every other writer of source files already follows. A folder can
-	 * move while the fixer runs, so the rule is asked right before the write.
+	 * the rule every other writer of source files already follows.
 	 */
 	describe("the workspace rule for a restored edit (#6543)", () => {
 		let outsideDir: string;
@@ -584,7 +583,14 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		async function editDuringRun(
 			file: string,
 			during: () => void,
-			{ target, sessionRoot } = { target: mainRs, sessionRoot: tmpDir },
+			{
+				target,
+				sessionRoot,
+				cwd,
+			}: { target: string; sessionRoot: string; cwd?: string } = {
+				target: mainRs,
+				sessionRoot: tmpDir,
+			},
 		) {
 			const started = gate();
 			const proceed = gate();
@@ -596,7 +602,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			const run = runPipelineSettled(
 				{
 					...pipelineContext(target),
-					cwd: sessionRoot,
+					cwd: cwd ?? sessionRoot,
 					projectRoot: sessionRoot,
 				},
 				pipelineDeps(),
@@ -704,6 +710,47 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 				expect(fs.readFileSync(sibling, "utf-8")).toBe(TOOL_FIXED);
 				expect(noticeText()).toContain(path.basename(sibling));
 				expect(refusals()).toEqual(["fix-run-restore"]);
+			},
+		);
+
+		/**
+		 * The fence is the session root, not the run's cwd: a package below the
+		 * session holds a file that moved out of it and stayed in the session.
+		 * Passing `cwd` where `sessionRoot` belongs refuses this restore (#6543 r2).
+		 */
+		it.skipIf(process.platform === "win32").each([
+			["crate", "Cargo.toml", "rs"],
+			["Dart package", "pubspec.yaml", "dart"],
+		])(
+			"restores a %s file into a folder that moved out of its package but stayed in the session",
+			async (_label, manifest, extension) => {
+				const pkgDir = path.join(tmpDir, "pkg");
+				const libDir = path.join(pkgDir, "lib");
+				fs.mkdirSync(libDir, { recursive: true });
+				fs.writeFileSync(path.join(pkgDir, manifest), "name: pkg\n");
+				const target = path.join(libDir, `main.${extension}`);
+				fs.writeFileSync(target, ORIGINAL);
+				const partDir = path.join(libDir, "part");
+				fs.mkdirSync(partDir);
+				const file = path.join(partDir, `c.${extension}`);
+				fs.writeFileSync(file, ORIGINAL);
+				const moved = path.join(tmpDir, "shared");
+
+				await editDuringRun(
+					file,
+					() => {
+						fs.renameSync(partDir, moved);
+						fs.symlinkSync(moved, partDir);
+						fs.writeFileSync(path.join(moved, `c.${extension}`), TOOL_FIXED);
+					},
+					{ target, sessionRoot: tmpDir, cwd: pkgDir },
+				);
+
+				expect(
+					fs.readFileSync(path.join(moved, `c.${extension}`), "utf-8"),
+				).toBe("let AGENT = 1;\n");
+				expect(noticeText()).toBe("");
+				expect(refusals()).toEqual([]);
 			},
 		);
 	});

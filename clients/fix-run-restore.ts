@@ -41,9 +41,9 @@
  * | otherwise (the tool rewrote it after)       | capture written back        |
  *
  * The writable-root row is `refuseOutOfRootWrites`, the rule every other writer
- * of source files follows (#6543). It is asked right before the write, because
- * a folder can move while the tool runs, and it also covers a package whose
- * root is above the session's.
+ * of source files follows (#6543). It is asked right before the write. In a
+ * session opened below the package root, a file above the session is not
+ * restored.
  *
  * ## Lock order (#3830)
  *
