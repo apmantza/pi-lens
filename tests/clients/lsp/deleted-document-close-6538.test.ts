@@ -32,6 +32,7 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { useFakeWindowsDisk } from "../../support/fake-windows-disk.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
 
 useTrackedTempDirs("pi-lens-6538-");
@@ -275,6 +276,71 @@ describe("a deleted file's open document is closed (#6538)", () => {
 			.match(/(?<=did(?:Open|Close) ).+/g);
 		expect(uris).toEqual([uris![0], uris![0]]);
 		expect(client!.isDocumentOpen(file)).toBe(false);
+	});
+
+	it("has the importer report a deleted file with a capital missing", async () => {
+		await startClient({
+			FAKE_LSP_CLOSED_FILE_CACHE: "1",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		const module = write("Dep.ts");
+		const text = 'import { value } from "./Dep";\n';
+		const importer = write("imp.ts", text);
+		await open(module);
+		const opened = client!.diagnosticsVersion;
+		await open(importer, text);
+		await client!.waitForDiagnostics(importer, 5_000, { minVersion: opened });
+		expect(client!.getDiagnostics(importer)).toEqual([]);
+
+		const before = client!.diagnosticsVersion;
+		remove(module);
+
+		await client!.waitForDiagnostics(importer, 5_000, { minVersion: before });
+		expect(client!.getDiagnostics(importer)).toMatchObject([{ code: 2307 }]);
+	});
+
+	describe("with Windows path keys (#6629)", () => {
+		let disk: ReturnType<typeof useFakeWindowsDisk> | undefined;
+		afterEach(() => {
+			disk?.restore();
+			disk = undefined;
+		});
+		const startOnWindows = async (file: string) => {
+			await startClient();
+			disk = useFakeWindowsDisk([file]);
+			await open(file);
+			return disk;
+		};
+
+		it.each([
+			["a file", "C:\\p\\a\\Dep.ts", "C:\\p\\a\\Dep.ts"],
+			["a file of a deleted folder", "C:\\p\\b\\Lib\\Dep.ts", "C:\\p\\b\\Lib"],
+		])("closes %s under the URI it was opened with", async (_, file, gone) => {
+			const windows = await startOnWindows(file);
+
+			windows.drop(gone);
+			client!.notify.watchedFileChange(file, DELETED);
+
+			await waitForWire("Dep.ts", ["didOpen", "didClose"]);
+			const uris = fs
+				.readFileSync(trace, "utf8")
+				.match(/(?<=did(?:Open|Close) ).+/g);
+			expect(uris).toEqual([uris![0], uris![0]]);
+			expect(client!.isDocumentOpen(file)).toBe(false);
+		});
+
+		it("closes the old name of a case-only rename, not the new one", async () => {
+			const windows = await startOnWindows("C:\\p\\c\\Dep.ts");
+			windows.drop("C:\\p\\c\\Dep.ts");
+			windows.add("C:\\p\\c\\dep.ts");
+			await open("C:\\p\\c\\dep.ts");
+
+			client!.notify.watchedFileChange("C:\\p\\c\\Dep.ts", DELETED);
+
+			await waitForWire("Dep.ts", ["didOpen", "didClose"]);
+			expect(wire("dep.ts")).toEqual(["didOpen"]);
+			expect(client!.isDocumentOpen("C:\\p\\c\\dep.ts")).toBe(true);
+		});
 	});
 
 	it("sends no didClose for a path it never opened", async () => {

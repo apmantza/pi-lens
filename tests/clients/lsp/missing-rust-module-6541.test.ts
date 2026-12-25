@@ -15,6 +15,7 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { findMissingRustModule } from "../../../clients/lsp/missing-modules.js";
 import { getSharedTreeSitterClient } from "../../../clients/tree-sitter-shared.js";
+import { withPlatform } from "../../support/platform-stub.js";
 import { simSpawn } from "../../support/sim-lsp-server.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
@@ -107,6 +108,14 @@ describe("a deleted Rust module that is still declared", () => {
 		expect(await findMissingRustModule([at("src/live.rs")])).toBeUndefined();
 	});
 
+	it("is found on Windows under a lowercased name (#6629)", async () => {
+		write("src/main.rs", "cfg_if! { if #[cfg(x)] { mod Live; } }\n");
+		const gone = [at("src/live.rs")];
+		expect(await withPlatform("win32", () => findMissingRustModule(gone))).toBe(
+			gone[0],
+		);
+	});
+
 	it("reads as declared when the files that could hold the line cannot be read", async () => {
 		write("src/main.rs", "live();\n");
 		vi.spyOn(getSharedTreeSitterClient()!, "init").mockResolvedValue(false);
@@ -192,7 +201,7 @@ describe("the empty answer for another file of the crate", () => {
 				inconclusive: true,
 				inconclusiveServerIds: ["rust"],
 				inconclusiveReason: "missing-module",
-				inconclusiveDetail: "src/live.rs",
+				inconclusiveDetail: path.join("src", "live.rs"),
 			});
 			expect(after?.confirmation).toBeUndefined();
 

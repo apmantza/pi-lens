@@ -14,7 +14,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { normalizeMapKey } from "../path-utils.js";
+import { normalizeEphemeralMapKey, normalizeMapKey } from "../path-utils.js";
 import type { TreeSitterNode } from "../tree-sitter-post-filters.js";
 import { withTreeSitterRoot } from "../tree-sitter-shared.js";
 
@@ -38,6 +38,17 @@ function isFile(filePath: string): boolean {
 interface GoneModule {
 	key: string;
 	name: string;
+}
+
+/**
+ * Whether `text` may spell the module's name, compared as path keys fold it.
+ * On Windows a file deleted before pi-lens resolved it has a lowercased key,
+ * and `mod Live;` still declares it (#6629).
+ */
+function spells(text: string, name: string): boolean {
+	return normalizeEphemeralMapKey(text).includes(
+		normalizeEphemeralMapKey(name),
+	);
 }
 
 /** The text of a `#[path = "..."]` value, or `undefined` for another one. */
@@ -75,12 +86,12 @@ function holdsModDeclaration(
 	let named: string | undefined;
 	for (const node of scope.children ?? []) {
 		if (node.type === "macro_invocation" || node.type === "ERROR") {
-			if (node.text.includes(gone.name)) return true;
+			if (spells(node.text, gone.name)) return true;
 		} else if (node.type === "expression_statement") {
 			if (holdsModDeclaration(node, gone, dirs, beside)) return true;
 		} else if (node.type === "attribute_item") {
 			named = pathAttribute(node) ?? named;
-			if (node.text.includes("cfg_attr") && node.text.includes(gone.name))
+			if (node.text.includes("cfg_attr") && spells(node.text, gone.name))
 				return true;
 		} else if (node.type === "mod_item") {
 			const file = named;
@@ -118,7 +129,7 @@ async function declaresModule(
 	const { dir, name: stem } = path.parse(file);
 	const folder = path.join(dir, stem);
 	// The file that owns a gone folder need not spell the folder's name.
-	if (!content.includes(gone.name) && normalizeMapKey(folder) !== gone.key)
+	if (!spells(content, gone.name) && normalizeMapKey(folder) !== gone.key)
 		return false;
 	// Any other file may be a crate root of its own (`src/bin/tool.rs`).
 	const dirs = ["mod", "lib", "main"].includes(stem) ? [dir] : [dir, folder];

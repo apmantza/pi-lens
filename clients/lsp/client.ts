@@ -83,7 +83,7 @@ import {
 	normalizeWorkspaceEditToUtf16,
 } from "./edits.js";
 import type { LSPProcess } from "./launch.js";
-import { normalizeMapKey, uriToPath } from "./path-utils.js";
+import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
 import {
 	lspLineTextAt,
 	scanDocumentContent,
@@ -6534,10 +6534,12 @@ export function handleNotifyExternalChange(
 	type: number,
 ): void {
 	if (!isClientAlive(state)) return;
-	const normalizedPath = normalizeMapKey(filePath);
+	const normalizedPath =
+		type === FILE_DELETED ? deletedMapKey(filePath) : normalizeMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
 	enqueueWatchedChange(state, normalizedPath, uri, type);
-	if (type === FILE_DELETED) closeDeletedDocument(state, filePath);
+	if (type === FILE_DELETED)
+		closeDeletedDocument(state, filePath, normalizedPath);
 }
 
 /**
@@ -6547,8 +6549,11 @@ export function handleNotifyExternalChange(
  * cannot be replaced by a later touch of the path: a file written again gets
  * the close, then a didOpen.
  */
-function closeDeletedDocument(state: LSPClientState, filePath: string): void {
-	const normalizedPath = normalizeMapKey(filePath);
+function closeDeletedDocument(
+	state: LSPClientState,
+	filePath: string,
+	normalizedPath: string,
+): void {
 	if (
 		!state.openDocuments.has(normalizedPath) &&
 		!state.notifyChangeQueues.has(normalizedPath)
