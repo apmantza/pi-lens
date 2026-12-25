@@ -5692,6 +5692,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6060 review F6: the drift sweep resent the edited bytes, then the
 	// lsp_diagnostics touch read the same bytes while that send was owed. Any
 	// answer to it describes these bytes, so it is this touch's answer.
+	// #6582: those bytes go out once, so the answer is that send's.
 	it("an owed send of the same bytes still answers the touch", async () => {
 		stopFastClock();
 		const { last, auxMessages, lastAuxRow } = await touches(
@@ -5701,8 +5702,37 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 2) publish([AUX_FINDING]);
 			},
 		);
-		// #6230 L2: byte identity is no identity; the answer names no send and
-		// stays unattributed while an older send is owed.
+		expect(auxMessages).toEqual(["eval is dangerous"]);
+		expect(last?.unconfirmedServerIds).toBeUndefined();
+		// The row counts what was owed when the touch began: that one send.
+		expect(lastAuxRow).toMatchObject({ outcome: "answered", owedSends: 1 });
+	});
+
+	// #6230 L2: byte identity is no identity. A file created in between sends the
+	// same bytes again; the answer names no send and stays unattributed while the
+	// older one is owed.
+	it("an answer to one of two sends of the same bytes names neither", async () => {
+		stopFastClock();
+		const { last, auxMessages, lastAuxRow } = await touches(
+			"with-auxiliary",
+			[DIRTY, DIRTY],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING]);
+			},
+			() => false,
+			{
+				beforeTouch: async (touch) => {
+					if (touch !== 2) return;
+					const path = await import("node:path");
+					const root = path.resolve(ROOT);
+					const { noteWorkspaceFileCreated } =
+						await import("../../../clients/lsp/workspace-diagnostics-session.js");
+					noteWorkspaceFileCreated("opengrep-aux", root, [
+						path.join(root, "other.ts"),
+					]);
+				},
+			},
+		);
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 		expect(lastAuxRow).toMatchObject({ outcome: "cut_off", owedSends: 1 });

@@ -30,14 +30,21 @@ vi.hoisted(() => {
 	process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS = "60000";
 });
 
+import { resyncDocumentOnPastEof } from "../../../clients/diagnostic-line-freshness.js";
+import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import {
 	_setServersForFileForTests,
 	resetLSPConfigStateForTests,
 } from "../../../clients/lsp/config.js";
-import { LSPService } from "../../../clients/lsp/index.js";
+import {
+	getLSPService,
+	LSPService,
+	resetLSPService,
+} from "../../../clients/lsp/index.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import { GroovyServer } from "../../../clients/lsp/servers/jvm.js";
+import { MarksmanServer } from "../../../clients/lsp/servers/simple.js";
 import {
 	MAX_FILE_CREATIONS,
 	noteWorkspaceDependenciesChanged,
@@ -86,8 +93,10 @@ afterAll(() => {
 });
 
 async function arm(
-	traits: Pick<LSPServerInfo, "resendRecheck" | "deviations"> = {},
+	traits: Pick<LSPServerInfo, "resendRecheck" | "deviations"> &
+		Partial<Pick<LSPServerInfo, "role">> = {},
 	root = env.tmpDir,
+	takesSaves = true,
 ) {
 	const server = {
 		id: "stub-6508",
@@ -122,7 +131,11 @@ async function arm(
 		note(method);
 	peer.onRequest("initialize", () => ({
 		capabilities: {
-			textDocumentSync: { openClose: true, change: 1, save: {} },
+			textDocumentSync: {
+				openClose: true,
+				change: 1,
+				...(takesSaves && { save: {} }),
+			},
 		},
 	}));
 	peer.onRequest("shutdown", () => null);
@@ -781,7 +794,8 @@ describe("#6508 two writers with the same text send it once", () => {
 	// Recurrence: a touch that did not send these bytes before sends them for an
 	// answer of its own; an older send of theirs brings none.
 	it("sends text another path had opened earlier", async () => {
-		const server = await openedClean();
+		// Never touched: a touch of this file would have marked it (#6582).
+		const server = await arm();
 		fs.writeFileSync(server.file, NEXT);
 		await service.openFile(server.file, NEXT);
 		await advance(5000);
@@ -1204,5 +1218,539 @@ describe("#6574 a closed file changes under a clean file", () => {
 		expect(kept?.confirmation).toBe("confirmed");
 		expect(one.received).toEqual([]);
 		await expectAskedAgain(two);
+	});
+});
+
+describe("#6582 the same text is not sent twice for nothing", () => {
+	/** A server that takes no `didSave`: a saved push excuses a Created record. */
+	const armUnsaved = () => arm({}, undefined, false);
+	const edits = (received: string[]) => sends(received, "did(Open|Change)");
+	const FIXED = "a: 2 // fixed\n";
+
+	// Recurrence #6582, marksman: the first open's own Created notice asked for
+	// the same text again. The server says nothing to a text whose findings did
+	// not change, so its clean answer to the next edit read as the owed one.
+	it("confirms the fix of a new file after its own Created notice", async () => {
+		const server = await armUnsaved();
+		await server.watchStubs();
+		await server.sync(server.file, CLEAN);
+		await server.publish([FINDING]);
+		await advance(1000);
+		expect(server.received).toContain("didChangeWatchedFiles a.stub");
+		const dirty = server.ask();
+		await runClock(() => dirty.settled);
+
+		fs.writeFileSync(server.file, FIXED);
+		const fixed = server.ask(FIXED);
+		await advance(100);
+		await server.publish([]);
+		await runClock(() => fixed.settled);
+		await advance(3000);
+		const again = server.ask(FIXED);
+		await runClock(() => again.settled);
+
+		expect({
+			dirty: (await dirty.result)?.diags.length,
+			fixed: (await again.result)?.confirmation,
+			sent: edits(server.received),
+		}).toEqual({
+			dirty: 1,
+			fixed: "confirmed",
+			sent: ["didOpen a.stub", "didChange a.stub"],
+		});
+	});
+
+	// Recurrence: a record of the file itself is no reason, but it must not hide
+	// one of another file that came with it (#4320).
+	it("sends again when another file was created with this one", async () => {
+		const server = await armUnsaved();
+		await server.sync(server.file, CLEAN);
+		await server.publish([]);
+		await advance(5000);
+		noteWorkspaceFileCreated("stub-6508", env.tmpDir, [
+			server.other,
+			server.file,
+		]);
+		await server.sync(server.file, CLEAN);
+		await server.drained();
+		expect(edits(server.received)).toHaveLength(2);
+	});
+
+	const MARKSMAN = { deviations: MarksmanServer.deviations };
+
+	/** A neighbour's creation sends the text again; the server's result is
+	 *  unchanged, so it says nothing. The edit after it is answered empty. */
+	async function editAfterSilentResend(traits: Parameters<typeof arm>[0]) {
+		const server = await arm(traits, undefined, false);
+		await server.sync(server.file, CLEAN);
+		await server.publish([FINDING]);
+		await advance(5000);
+		noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
+		await server.sync(server.file, CLEAN);
+		await server.drained();
+		expect(edits(server.received)).toHaveLength(2);
+		await advance(3000);
+		fs.writeFileSync(server.file, FIXED);
+		await server.sync(server.file, FIXED);
+		await advance(100);
+		await server.publish([]);
+		return server;
+	}
+	async function verdict(server: Awaited<ReturnType<typeof arm>>) {
+		const touch = server.ask(FIXED);
+		await runClock(() => touch.settled);
+		const result = await touch.result;
+		return [result?.diags.length, result?.confirmation];
+	}
+
+	// Recurrence: the send for a changed neighbour is needed, and marksman never
+	// answers it, so the next edit's clean answer stayed unconfirmed for good.
+	it("confirms an edit after a needed re-send marksman skipped", async () => {
+		const server = await editAfterSilentResend(MARKSMAN);
+		expect(await verdict(server)).toEqual([0, undefined]);
+		await advance(10_000);
+		expect(await verdict(server)).toEqual([0, "confirmed"]);
+		expect(edits(server.received)).toHaveLength(3);
+	});
+
+	// The empty answer was the older send's: marksman took up to 4 s for a large
+	// file, so nothing may read clean before the edit's own finding came.
+	it("reads no clean answer before the edit's own late finding", async () => {
+		const server = await editAfterSilentResend(MARKSMAN);
+		await advance(6000);
+		expect(await verdict(server)).toEqual([0, undefined]);
+		await server.publish([FINDING]);
+		await advance(500);
+		expect((await verdict(server))[0]).toBe(1);
+		await advance(10_000);
+		expect((await verdict(server))[0]).toBe(1);
+	});
+
+	// Recurrence: a scan was measured in minutes, so a quiet auxiliary may still
+	// owe the finding that the empty set would hide.
+	it("does not read an auxiliary's silence as a skip", () => {
+		const rules = (role: "auxiliary" | "language") =>
+			answerRulesFor("stub-6508", undefined, MARKSMAN.deviations, role);
+		expect(rules("auxiliary").skipsUnchanged).toBe(false);
+		expect(rules("language").skipsUnchanged).toBe(true);
+	});
+
+	// A server that declares nothing owes the answer: time proves nothing.
+	it("keeps the edit unconfirmed for a server that declares no skip", async () => {
+		const server = await editAfterSilentResend({});
+		await advance(20_000);
+		expect(await verdict(server)).toEqual([0, undefined]);
+	});
+
+	/** Holds each `didSave` until `release`: its text is then on record while the
+	 *  send is not finished, which a slow pipe does for some milliseconds. */
+	function holdSaves(server: Awaited<ReturnType<typeof arm>>) {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { connection } = server.client;
+		const send = connection.sendNotification.bind(connection) as (
+			...args: unknown[]
+		) => Promise<void>;
+		vi.spyOn(connection, "sendNotification").mockImplementation((async (
+			...args: unknown[]
+		) => {
+			await send(...args);
+			if (args[0] === "textDocument/didSave") await gate;
+		}) as never);
+		const open = vi.spyOn(server.client.notify, "open");
+		return { release, open };
+	}
+
+	// Recurrence #6582, ocamllsp: a drift pass found the edit on disk and sent it
+	// again while the touch's own send was not finished. One answer without a
+	// version came for the two, and the file stayed unconfirmed. The other order
+	// is the touch that finds the pass's.
+	it.each([
+		["a drift pass behind a touch", false],
+		["a touch behind a drift pass", true],
+	])("sends one didChange for %s", async (_name, driftFirst) => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([FINDING]);
+		await advance(20_000);
+		// The pass is not due: the touch below starts none of its own.
+		await service.sweepDocumentDrift({ force: true });
+		server.received.length = 0;
+		const { release, open } = holdSaves(server);
+		fs.writeFileSync(server.file, FIXED);
+		const drift = () => void service.sweepDocumentDrift({ force: true });
+		let touch!: ReturnType<typeof server.ask>;
+		const steps = [() => (touch = server.ask(FIXED)), drift];
+		if (driftFirst) steps.reverse();
+		steps[0]!();
+		await runClock(() => server.received.includes("didSave a.stub"));
+		await advance(5);
+		steps[1]!();
+		await runClock(() => open.mock.calls.length === 2);
+		await advance(5);
+		release();
+		await server.drained();
+		await server.publish([]);
+		await runClock(() => touch.settled);
+		await advance(3000);
+		const again = server.ask(FIXED);
+		await runClock(() => again.settled);
+
+		expect({
+			confirmation: (await again.result)?.confirmation,
+			sent: edits(server.received),
+		}).toEqual({ confirmation: "confirmed", sent: ["didChange a.stub"] });
+	});
+
+	// Recurrence: a write that lands past its budget leaves no touch mark, so
+	// every later pass sent the text again or reported a failed heal.
+	it.each([
+		["a touch", false],
+		["the code-action pass", true],
+	])("leaves a late edit alone after %s opened it", async (_name, opened) => {
+		const server = await armUnsaved();
+		if (opened) {
+			fs.writeFileSync(server.file, CLEAN);
+			await service.openFile(server.file, CLEAN);
+		} else await server.sync(server.file, CLEAN);
+		await advance(20_000);
+		const { connection } = server.client;
+		const send = connection.sendNotification.bind(connection) as (
+			...args: unknown[]
+		) => Promise<void>;
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.spyOn(connection, "sendNotification").mockImplementation((async (
+			...args: unknown[]
+		) => {
+			await gate;
+			await send(...args);
+		}) as never);
+		const late = server.sync(server.file, FIXED);
+		let ended = false;
+		void late.then(() => {
+			ended = true;
+		});
+		await runClock(() => ended);
+		release();
+		await advance(50);
+		await server.drained();
+		server.received.length = 0;
+
+		const pass = service.sweepDocumentDrift({ force: true });
+		let swept = false;
+		void pass.then(() => {
+			swept = true;
+		});
+		await runClock(() => swept);
+		await server.drained();
+		expect(await pass).toMatchObject({ failed: 0 });
+		expect(edits(server.received)).toEqual([]);
+	});
+
+	// The reasons to send the same text again that stay (#4320, #6541).
+	it.each([
+		[
+			"another file is created",
+			(server: Awaited<ReturnType<typeof arm>>) => {
+				noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
+			},
+		],
+		[
+			"a dependency install changed the root",
+			() => {
+				noteWorkspaceDependenciesChanged();
+			},
+		],
+	])("still sends the same text again after %s", async (_name, change) => {
+		const server = await armUnsaved();
+		await server.sync(server.file, CLEAN);
+		await server.publish([]);
+		await advance(5000);
+		change(server);
+		await server.sync(server.file, CLEAN);
+		await server.drained();
+		expect(edits(server.received)).toEqual([
+			"didOpen a.stub",
+			"didChange a.stub",
+		]);
+	});
+
+	it("sends a file that was deleted and written again with the same text", async () => {
+		const server = await armUnsaved();
+		await server.sync(server.file, CLEAN);
+		await server.publish([]);
+		await advance(5000);
+		fs.rmSync(server.file);
+		server.client.notify.watchedFileChange(server.file, 3);
+		await server.drained();
+		await advance(500);
+		await server.sync(server.file, CLEAN);
+		await server.drained();
+		expect(edits(server.received)).toEqual([
+			"didOpen a.stub",
+			"didOpen a.stub",
+		]);
+	});
+
+	// Recurrence: the code-action pass opens a file the touch has just sent.
+	it.each([
+		["takes no didSave", false],
+		["takes didSave", true],
+	])(
+		"does not send again to open a file a server holds that %s",
+		async (_name, takesSaves) => {
+			const server = await arm({}, undefined, takesSaves);
+			// Changed before this file was sent, so no reason to send it again.
+			await server.sync(server.other, "b: 1\n");
+			await advance(1000);
+			server.received.length = 0;
+			await server.sync(server.file, CLEAN);
+			await server.publish([FINDING]);
+			await advance(5000);
+			for (let n = 0; n < 25; n++) await service.openFile(server.file, CLEAN);
+			await server.drained();
+			expect(server.client.getDiagnostics(server.file)).toHaveLength(1);
+			expect(edits(server.received)).toEqual(["didOpen a.stub"]);
+
+			await advance(1000);
+			noteWorkspaceFileCreated("stub-6508", env.tmpDir, [
+				path.join(server.root, "c.stub"),
+			]);
+			await service.openFile(server.file, CLEAN);
+			await server.drained();
+			expect(edits(server.received)).toHaveLength(2);
+		},
+	);
+
+	// Recurrence #6600: the skipped open kept the answer from before another file
+	// was saved, so a file with a new error read clean, and a fixed one did not.
+	// The last two rows leave one trace each: a save of a text sent before, and a
+	// text to a server that takes no save.
+	it.each([
+		["clean, now an error", true, "b: 1\n", [], [FINDING]],
+		["an error, now clean", true, "b: 1\n", [FINDING], []],
+		["the save alone", true, "b: 2\n", [], [FINDING]],
+		["the text alone", false, "b: 1\n", [], [FINDING]],
+	])(
+		"opens again after another file was saved: %s",
+		async (_name, takesSaves, sentBefore, before, after) => {
+			const server = await arm({}, undefined, takesSaves);
+			await server.sync(server.other, sentBefore, false);
+			await advance(1000);
+			await server.sync(server.file, CLEAN);
+			await server.publish(before);
+			await advance(5000);
+			await server.sync(server.other, "b: 2\n");
+			await server.drained();
+			server.received.length = 0;
+
+			await service.openFile(server.file, CLEAN);
+			await server.drained();
+			const read = service.getDiagnostics(server.file);
+			let ended = false;
+			void read.then(() => {
+				ended = true;
+			});
+			await advance(400);
+			// This server answers only a send.
+			if (edits(server.received).length > 0) await server.publish(after);
+			await runClock(() => ended);
+			expect({
+				sent: edits(server.received),
+				found: (await read).length,
+			}).toEqual({ sent: ["didChange a.stub"], found: after.length });
+		},
+	);
+
+	// Recurrence #6600: only a touch of the other file was seen, so its change
+	// through any other sender left the answer from before it.
+	it.each<[string, (file: string, text: string) => Promise<unknown>]>([
+		["openFile", (file, text) => service.openFile(file, text)],
+		["updateFile", (file, text) => service.updateFile(file, text)],
+		[
+			"a drift pass",
+			(file, text) => {
+				fs.writeFileSync(file, text);
+				return service.sweepDocumentDrift({ force: true });
+			},
+		],
+	])(
+		"opens again after another file changed through %s",
+		async (_name, send) => {
+			const server = await armUnsaved();
+			fs.writeFileSync(server.other, "b: 1\n");
+			await service.openFile(server.other, "b: 1\n");
+			await advance(1000);
+			await server.sync(server.file, CLEAN);
+			await server.publish([]);
+			await advance(5000);
+			let ended = false;
+			void send(server.other, "b: 2 // changed\n").then(() => {
+				ended = true;
+			});
+			await runClock(() => ended);
+			await server.drained();
+			expect(server.received).toContain("didChange b.stub");
+			server.received.length = 0;
+
+			await service.openFile(server.file, CLEAN);
+			await server.drained();
+			expect(edits(server.received)).toEqual(["didChange a.stub"]);
+		},
+	);
+
+	// Recurrence #6600: disk went back to the text the server had, while another
+	// text was still on its way. The scanner's turn was taken, so the pass sent it
+	// nothing, read a heal, and the other text was the last one it got.
+	it("keeps a drift recovery while another text is on its way", async () => {
+		const server = await arm({ role: "auxiliary" }, undefined, false);
+		const { connection } = server.client;
+		const send = connection.sendNotification.bind(connection) as (
+			...args: unknown[]
+		) => Promise<void>;
+		const texts: string[] = [];
+		let gate = Promise.resolve();
+		vi.spyOn(connection, "sendNotification").mockImplementation((async (
+			...args: any[]
+		) => {
+			await gate;
+			await send(...args);
+			const params = args[1];
+			const text =
+				params?.contentChanges?.[0].text ?? params?.textDocument?.text;
+			if (text !== undefined) texts.push(text);
+		}) as never);
+		const hold = () => {
+			let release = () => {};
+			gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return release;
+		};
+		const run = async <T>(work: Promise<T>): Promise<T> => {
+			let ended = false;
+			void work.then(() => {
+				ended = true;
+			});
+			await runClock(() => ended);
+			return work;
+		};
+		const touch = (text: string) => {
+			fs.writeFileSync(server.file, text);
+			return run(
+				service.touchFile(server.file, text, {
+					diagnostics: "none",
+					clientScope: "all",
+				}),
+			);
+		};
+		const sweep = () => run(service.sweepDocumentDrift({ force: true }));
+
+		await touch("a: 0 // first\n");
+		await advance(1000);
+		// Lands past its budget, so the drift record keeps the first text.
+		const landed = hold();
+		await touch(CLEAN);
+		landed();
+		await advance(50);
+		const blocked = hold();
+		await touch(FIXED);
+		fs.writeFileSync(server.file, CLEAN);
+		const whileBlocked = await sweep();
+		blocked();
+		await advance(50);
+		const after = await sweep();
+
+		expect({
+			whileBlocked: whileBlocked?.failed,
+			after: after?.failed,
+			texts,
+		}).toEqual({
+			whileBlocked: 1,
+			after: 0,
+			texts: ["a: 0 // first\n", CLEAN, FIXED, CLEAN],
+		});
+	});
+
+	// Recurrence #6600: a drift pass read the text on the server as a full heal,
+	// so the save that failed was never sent again.
+	it("keeps a drift recovery until the save it owes has landed", async () => {
+		const server = await arm();
+		await server.sync(server.file, CLEAN);
+		await server.publish([]);
+		await advance(20_000);
+		server.received.length = 0;
+		const { connection } = server.client;
+		const send = connection.sendNotification.bind(connection) as (
+			...args: unknown[]
+		) => Promise<void>;
+		let failing = true;
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.spyOn(connection, "sendNotification").mockImplementation((async (
+			...args: unknown[]
+		) => {
+			await gate;
+			if (failing && args[0] === "textDocument/didSave")
+				throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+			await send(...args);
+		}) as never);
+		// The write lands past its budget, so nothing records the edit as synced.
+		const late = server.sync(server.file, FIXED);
+		let ended = false;
+		void late.then(() => {
+			ended = true;
+		});
+		await runClock(() => ended);
+		release();
+		await advance(50);
+		await server.drained();
+		const sweep = async () => {
+			const pass = service.sweepDocumentDrift({ force: true });
+			let swept = false;
+			void pass.then(() => {
+				swept = true;
+			});
+			await runClock(() => swept);
+			await advance(50);
+			await server.drained();
+			return (await pass)?.failed;
+		};
+
+		const whileFailing = [await sweep(), await sweep()];
+		expect(server.received).not.toContain("didSave a.stub");
+		failing = false;
+		await sweep();
+		const afterRetry = await sweep();
+		expect({
+			whileFailing,
+			afterRetry,
+			saves: server.received.filter((m) => m === "didSave a.stub"),
+			sent: edits(server.received),
+		}).toEqual({
+			whileFailing: [1, 1],
+			afterRetry: 0,
+			saves: ["didSave a.stub"],
+			sent: ["didChange a.stub"],
+		});
+	});
+
+	// Recurrence #1641: findings past the end of the file are healed by sending
+	// the text again, also when the server was sent these bytes before.
+	it("sends again to heal findings past the end of the file", async () => {
+		service = getLSPService();
+		const server = await armUnsaved();
+		await server.sync(server.file, CLEAN);
+		await server.publish([FINDING]);
+		resyncDocumentOnPastEof(server.file);
+		await runClock(() => edits(server.received).length === 2);
+		resetLSPService();
 	});
 });
