@@ -10,10 +10,6 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.hoisted(() => {
-	process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS = "60000";
-});
-
 import {
 	createLSPClient,
 	killProcessTree,

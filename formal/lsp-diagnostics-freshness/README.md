@@ -666,3 +666,27 @@ Its constant is `Mutant`, classified `notCodeChoice` in
 TLC 1.7.4, `-workers 1`, 0.6 s each. Not modelled: freshness of an answer,
 the bytes a server holds, crash and respawn, and a disabled TypeScript
 (R1 in the #5957 PR body).
+
+## A pushed finding beside empty pulls (`StandingFinding`, #6592)
+
+One document of a server that answers every pull with an empty set and pushes
+its finding only after a save (rust-analyzer's `cargo check`). Each send clears
+the stored push. The client remembers whether the server's last publish carried
+a finding (`notePublishedSet`, `clients/lsp/diagnostic-evidence.ts`).
+
+- `NoFalseClean`: a clean verdict means the text has no finding.
+- `Settles`: with the server idle and every publish read, the verdict is not
+  `unconfirmed`.
+
+`Mutant` is classified `notCodeChoice` in `formal/switch-pins.json`. Tests:
+`tests/clients/lsp/pull-empty-standing-finding-6592.test.ts`.
+
+| Config | Expect | Distinct states |
+|---|---|---|
+| `StandingFinding` | pass | 90 |
+| `StandingMutNoRecord` | violated `NoFalseClean` (the empty pull reads clean, the shipped defect) | 2 |
+| `StandingMutStoredOnly` | violated `Settles` (a dropped withdrawal is forgotten) | 17 |
+| `StandingMutNoSave` | violated `Settles` (the send that cleared the finding asks for no new check) | 2 |
+
+Not modelled: a finding dropped at receipt, text the disk does not hold, and a
+finding the server never pushed.

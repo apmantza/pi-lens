@@ -110,7 +110,8 @@ const DEFERRED_COUNT = 147;
 // `MaxGen` (a scenario bound) and `MaxWaiters` (the waiter cap at model scale).
 // #5905: +1, session-lifecycle `Host` (whether pi or an MCP host reads the
 // message, environment).
-const NOT_CODE_CHOICE_COUNT = 284;
+// #6592: +1, lsp-diagnostics-freshness `MaxSends` (a scenario bound).
+const NOT_CODE_CHOICE_COUNT = 285;
 
 interface PinTest {
 	test: string;

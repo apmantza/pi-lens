@@ -1307,6 +1307,7 @@
 						"SkippedWait",
 						"Preserve",
 						"MaxPubs",
+						"MaxSends",
 						"MaxClears",
 						"StaleClean",
 						"MaxEdits",

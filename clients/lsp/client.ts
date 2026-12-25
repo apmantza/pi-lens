@@ -11,10 +11,11 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, type Stats } from "node:fs";
-import { access, lstat, readFile, stat } from "node:fs/promises";
+import { access, lstat, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
+import { readTextFileOrUndefined } from "../cargo-manifest.js";
 import {
 	combineAbortSignals,
 	untilAborted,
@@ -7117,17 +7118,9 @@ async function sendSaveAfterContent(
 	if (
 		saved ||
 		(pushedFindingMissing(state, normalizedPath) &&
-			(await isOnDisk(uriToPath(uri), content)))
+			(await readTextFileOrUndefined(uriToPath(uri))) === content)
 	)
 		await sendDidSave(state, normalizedPath, uri, content);
-}
-
-async function isOnDisk(filePath: string, content: string): Promise<boolean> {
-	try {
-		return (await readFile(filePath, "utf8")) === content;
-	} catch {
-		return false;
-	}
 }
 
 /**

@@ -441,7 +441,7 @@
   "clients/lsp/pull-empty-standing-finding-6592.test.ts": {
     "reason": "the empty pull, the save-triggered push and the re-send that drops it are ordered by a real server process over stdio; a mocked connection would script the order the test asserts",
     "routes": [
-      "spawn:node via tests/clients/lsp/pull-empty-standing-finding-6592.test.ts:63"
+      "spawn:node via tests/clients/lsp/pull-empty-standing-finding-6592.test.ts:59"
     ]
   },
   "clients/lsp/pyright-settings-effect-4758.integration.test.ts": {
