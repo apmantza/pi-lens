@@ -83,6 +83,8 @@ const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
 		"scripts/local-nightly.mjs dies on a signal that lands between its engine start and its handlers; a busy host widens that gap (#3801)",
 	"tests/scripts/mutate.test.ts":
 		"rewrites compiled modules of this checkout, which a file beside it may import",
+	"tests/scripts/pre-push-lock-admission.test.ts":
+		"its cases take 1.6 s alone and passed their 5 s limit beside two files on a busy host",
 	"tests/scripts/pre-push-targeted-tests.test.ts":
 		"its cases take 2.8 s alone and passed their 5 s limit beside two files on a busy host",
 	"tests/scripts/prove-diff.test.ts":

@@ -773,7 +773,8 @@ export const wallClockBudgetInclude = [
 	// Not timing: it rewrites compiled modules of this checkout, which any file
 	// that runs beside it may import.
 	"tests/scripts/mutate.test.ts",
-	// Not timing: the same limit as check-pr-body, over real git and hook runs.
+	// Not timing: the same limit as check-pr-body, over real git and hook runs (both).
+	"tests/scripts/pre-push-lock-admission.test.ts",
 	"tests/scripts/pre-push-targeted-tests.test.ts",
 	"tests/scripts/prove-diff.test.ts",
 	"tests/scripts/red-on-base.test.ts",

@@ -31,6 +31,7 @@ import {
 	piSessionFixture,
 	startPiSession,
 } from "./support/pi-session.js";
+import { scaledTestTimeout } from "./support/test-timeout-scale.js";
 
 const fixture = piSessionFixture();
 beforeAll(() => warmGuardedSession(fixture.root));
@@ -201,7 +202,12 @@ const HELD = "Unsafe call of value";
 /** How a blocker nothing re-checked reads (`unconfirmedBlockerNote`). */
 const NOT_CHECKED = "oxlint gave no verdict";
 
-describe("a blocker whose import changed (#6560)", () => {
+// A case runs up to six real pi turns, and each edit starts a linter and a knip
+// process (knip took 0.4 to 0.8 s of each turn). Nothing in it is a fixed wait:
+// 3.9 s on a green CI run and 5.06 s on a red one, over the default 5 s (#3801).
+const PI_TURNS = { timeout: scaledTestTimeout(15_000) };
+
+describe("a blocker whose import changed (#6560)", PI_TURNS, () => {
 	it("goes away on every surface once its linter answers clean", async () => {
 		const run = await fixInImport("fixed", "ok");
 		expect(run.commits[0]).toContain(GATE_BLOCK);
