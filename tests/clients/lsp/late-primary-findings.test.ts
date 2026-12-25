@@ -3507,6 +3507,20 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		40_000,
 	);
 
+	// Recurrence (#6094): a read answer that left no mark was told as missing.
+	it("settle marks an unconfirmed answer as read, and keeps the pair", async () => {
+		serverId = "my-tsls";
+		serve([{ when: "= 2", atMs: LATE_MS, messages: [] }], true);
+		await clocked(service.getClientForFile(file));
+		await warmPipeline();
+		fakeClock();
+		await edit(FIXED);
+		await published();
+		expect(await settle()).toBeUndefined();
+		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
+		expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+	}, 30_000);
+
 	// Recurrence (#6597): the file was broken before and still is. Its empty
 	// early publication said "Resolved" and opened the commit gate.
 	it.each(["typescript", "my-tsls"])(
@@ -3567,27 +3581,34 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			30_000,
 		);
 
-		it("a first null at turn end lets the same read take the publication", async () => {
-			serverId = "vtsls";
-			// Too slow for the touch to hear it, as while a project loads.
-			const sync = { ...asVtsls, atMs: 600_000 };
-			await errorThenLateAnswer([], true, [], sync);
-			await published();
-			sync.atMs = 0;
-			const ask = vi.spyOn(service, "confirmCachedAnswer");
-			await turnEnd();
-			expect(rows()).toEqual([]);
-			expect(ask).toHaveBeenCalledTimes(1);
-		}, 30_000);
+		// Without the second look one commit of a fixed file is refused.
+		it.each([
+			["the commit gate", commitBlocked],
+			["turn end", turnEnd],
+			["settle", settle],
+		])(
+			"a first null, heard by %s, lets that same read take the publication",
+			async (_reader, read) => {
+				serverId = "vtsls";
+				// Too slow for the touch to hear it, as while a project loads.
+				const sync = { ...asVtsls, atMs: 600_000 };
+				await errorThenLateAnswer([], true, [], sync);
+				await published();
+				sync.atMs = 0;
+				const ask = vi.spyOn(service, "confirmCachedAnswer");
+				await read();
+				expect(rows()).toEqual([]);
+				expect(ask).toHaveBeenCalledTimes(1);
+			},
+			30_000,
+		);
 
 		const confirmable = async () =>
 			(
 				await service.readCachedDiagnosticsForServers(file, new Set([serverId]))
 			).get(serverId)?.confirmable === true;
-		const askAgain = (budgetMs = 1000) =>
-			clocked(
-				service.confirmCachedAnswer(file, serverId, Date.now() + budgetMs),
-			);
+		const askAgain = () =>
+			clocked(service.confirmCachedAnswer(file, serverId, Date.now() + 1000));
 
 		it("an ask with no reply keeps what the last reply showed, and a response replaces it", async () => {
 			serverId = "vtsls";
@@ -3595,8 +3616,10 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			await errorThenLateAnswer([], true, [], sync);
 			await published();
 			expect(await confirmable()).toBe(false);
-			expect(await askAgain(0)).toBeUndefined();
+			sync.atMs = 600_000;
+			expect(await askAgain()).toBeUndefined();
 			expect(await confirmable()).toBe(false);
+			sync.atMs = 0;
 			sync.asVtsls = false;
 			expect(await askAgain()).toMatchObject({ diags: [] });
 			expect(await confirmable()).toBe(true);
