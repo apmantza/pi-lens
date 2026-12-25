@@ -3279,6 +3279,11 @@ function activateExtension(
 						keepSharedLsp: hasLiveSessionInProcess(startingMember),
 						getFlag: (name: string) => getLensFlag(name),
 						notify: (msg, level) => notifyUi(ctx, msg, level),
+						// #6568: print and json mode show nothing, so the once-only
+						// notice waits for a session that can.
+						tellOnce: suppressesUserNotify(readExtensionMode(ctx))
+							? null
+							: undefined,
 						dbg,
 						log,
 						runtime,

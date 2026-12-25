@@ -117,6 +117,7 @@ import {
 	turnEndReply,
 	withMcpLspIdleWindow,
 } from "../clients/mcp/session.js";
+import { takeLegacyDataNotice } from "../clients/runtime-session.js";
 import { isUnderDir, walkUpDirs } from "../clients/path-utils.js";
 import { loadPiLensGlobalConfig } from "../clients/lens-config.js";
 import { loadPiLensProjectConfig } from "../clients/project-lens-config.js";
@@ -1751,6 +1752,8 @@ async function callTool(
 		const outcome = await runSessionStart(cwd);
 		// The session start cleared the ledger; a held endpoint outlives it.
 		recordWarmSocketHeld();
+		// #6568: claimed here, after the wall, in the reply that carries it.
+		const notice = takeLegacyDataNotice(cwd);
 		const lines = [
 			`Session started for ${cwd}.`,
 			`LSP: ${outcome.aliveLspClients} alive client(s) (warming continues in background).`,
@@ -1758,6 +1761,7 @@ async function callTool(
 				? `Error-debt baseline: tests ${outcome.errorDebtBaseline.testsPassed ? "pass" : "FAIL"}, build ${outcome.errorDebtBaseline.buildPassed ? "pass" : "FAIL"}.`
 				: "Error-debt baseline: computing in background.",
 			"knip/jscpd/type-coverage/dep scans run in background — query pilens_diagnostics shortly.",
+			notice ? `\n${notice}` : "",
 			outcome.guidance ? `\n${outcome.guidance}` : "",
 		];
 		return toolText(lines.filter(Boolean).join("\n"), outcome);

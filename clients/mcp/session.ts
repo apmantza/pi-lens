@@ -328,6 +328,9 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 			startupModeOverride: "full",
 			getFlag: host.getFlag,
 			notify: noop,
+			// #6568: this run may be automatic or cut by its wall, so the
+			// explicit `pilens_session_start` reply claims the notice itself.
+			tellOnce: null,
 			dbg: noop,
 			log: noop,
 			runtime: ctx.runtime,
@@ -353,18 +356,19 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 	);
 
 	const baseline = ctx.runtime.errorDebtBaseline;
-	return {
-		guidance: joinMessages(
-			consumeSessionStartGuidance(
-				ctx.cacheManager,
-				cwd,
-				{
-					sessionId: ctx.runtime.telemetrySessionId,
-					coordinatorId: ctx.runtime.telemetrySessionId,
-				},
-				"mcp",
-			),
+	const consumed = joinMessages(
+		consumeSessionStartGuidance(
+			ctx.cacheManager,
+			cwd,
+			{
+				sessionId: ctx.runtime.telemetrySessionId,
+				coordinatorId: ctx.runtime.telemetrySessionId,
+			},
+			"mcp",
 		),
+	);
+	return {
+		guidance: consumed,
 		errorDebtBaseline: baseline
 			? { testsPassed: baseline.testsPassed, buildPassed: baseline.buildPassed }
 			: undefined,

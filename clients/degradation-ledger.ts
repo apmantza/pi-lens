@@ -1093,6 +1093,12 @@ export type DegradationKind =
 	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
 	 */
 	| "late-primary-probe-failed"
+	/**
+	 * `legacy-data-dir-ignored`: #6568: the project's own `.pi-lens` folder
+	 * holds data from an earlier version, which is no longer read. Recorded
+	 * once per project, with the one notice the user gets.
+	 */
+	| "legacy-data-dir-ignored"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"
@@ -3469,6 +3475,8 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	// #2874: a successful legacy-directory migration is an upgrade tally, not
 	// a call to action. The hash-only subject avoids exposing the project path.
 	"data_dir_migrated",
+	// #6568: the user already got the notice this row records.
+	"legacy-data-dir-ignored",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
 	"instance-registry-child-removal-deferred",

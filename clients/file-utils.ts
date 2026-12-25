@@ -25,6 +25,7 @@ import {
 	isWithinPathForm,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
+	normalizeMapKey,
 	normalizePathSpelling,
 	realpathOrResolve,
 	relativeInside,
@@ -58,8 +59,9 @@ import { machineStateDir } from "./probe-home-state.js";
  * Return the directory where pi-lens stores project-specific data
  * (caches, indexes, worklogs, etc.).
  *
- * Default: reuse <project>/.pi-lens if it already exists, otherwise use
- * ~/.pi-lens/projects/<project-slug>
+ * Default: ~/.pi-lens/projects/<project-slug>, for every project (#6568). A
+ * project's own `.pi-lens` folder holds configuration only; data found there
+ * is neither read, copied nor deleted ({@link claimLegacyDataNotice}).
  *
  * Override: set PILENS_DATA_DIR=/some/path — each project gets its own
  * subdirectory named after a sanitized form of its absolute path, e.g.
@@ -80,20 +82,12 @@ import { machineStateDir } from "./probe-home-state.js";
  * exit hook removes it and the session-start sweep reaps a dead process's.
  * A leading dot keeps the name out of the slug namespace. Either answer is
  * settled once per process per (base, cwd).
- *
- * This keeps project folders clean and avoids creating .pi-lens folders
- * inside user projects.
  */
 export function getProjectDataDir(cwd: string): string {
-	const legacyProjectDir = path.join(cwd, ".pi-lens");
-	const configuredBase = process.env.PILENS_DATA_DIR?.trim();
 	const resolvedBase = projectDataBase();
 	const memoKey = `${resolvedBase}\0${path.resolve(cwd)}`;
 	const cached = settledDataDirs.get(memoKey);
 	if (cached !== undefined) return cached;
-	if (!configuredBase && fs.existsSync(legacyProjectDir)) {
-		return legacyProjectDir;
-	}
 	const canonical = dataDirCanonicalRoot(cwd);
 	const readable = projectDataDirReadableSlug(canonical.root);
 	const hash = projectDataDirRootHash(canonical.root);
@@ -124,6 +118,49 @@ export function getProjectDataDir(cwd: string): string {
 }
 
 /**
+ * The files pi-lens wrote at the top of a data directory. Their presence in a
+ * project's own `.pi-lens` marks it as holding data, not only configuration.
+ */
+const OLD_DATA_NAMES = [
+	"cache",
+	"sessions",
+	"turn-state.json",
+	"worklog.jsonl",
+	"diagnostic-dispositions.json",
+	"actionable-warnings.jsonl",
+	"change-log.jsonl",
+	"code-quality-warnings.jsonl",
+	"recent-touches.json",
+	"observed-mutating-tools.json",
+	"metrics-history.json",
+];
+
+/**
+ * Claim the once-per-project notice that data in `<cwd>/.pi-lens` is no longer
+ * used (#6568): true for the first caller only, across sessions. False when
+ * the folder holds no data, is pi-lens's own machine directory (a project at
+ * the home folder), or `PILENS_DATA_DIR` already kept data elsewhere. A marker
+ * that cannot be written claims anyway, and two sessions starting at once may
+ * both claim: telling twice beats never telling.
+ * Never reads, copies or deletes anything in the old folder.
+ */
+export function claimLegacyDataNotice(cwd: string): boolean {
+	if (process.env.PILENS_DATA_DIR?.trim()) return false;
+	const old = path.join(path.resolve(cwd), ".pi-lens");
+	const oldKey = normalizeMapKey(old);
+	const machine = [getGlobalPiLensDir(), path.join(os.homedir(), ".pi-lens")];
+	if (machine.some((dir) => normalizeMapKey(dir) === oldKey)) return false;
+	if (!OLD_DATA_NAMES.some((name) => fs.existsSync(path.join(old, name)))) {
+		return false;
+	}
+	const marker = path.join(getProjectDataDir(cwd), OLD_DATA_NOTICE_MARKER);
+	if (fs.existsSync(marker)) return false;
+	// A marker that cannot be written only means the user hears it again.
+	markAdopted(marker);
+	return true;
+}
+
+/**
  * Entries (files and the directories entered) one source's walk visits at
  * most; the rest stay in the old directory (#4689 r6: directories count, so
  * a tree of empty directories cannot walk without bound).
@@ -136,6 +173,9 @@ const ADOPT_MAX_ENTRIES = 4096;
  * inherits another source's marker.
  */
 const ADOPTED_MARKER_PREFIX = ".adopted-";
+
+/** Marker in the data directory: this project's user has been told. */
+const OLD_DATA_NOTICE_MARKER = `${ADOPTED_MARKER_PREFIX}project-folder-notice`;
 
 /**
  * #4689 round 4: before this change the directory was named from the
@@ -753,11 +793,9 @@ export function _resetProjectDataDirMemoForTests(): void {
  * {@link getProjectDataDir} owns.
  *
  * #2521: the turn-end actionable-warnings advisory told the agent to read a
- * hardcoded `.pi-lens/cache/actionable-warnings.json`, but that spelling is
- * only correct in the LEGACY arm of `getProjectDataDir` — a project with no
- * `.pi-lens/` directory (the common case) stores the report under
- * `~/.pi-lens/projects/<slug>/cache/`, and a `PILENS_DATA_DIR` project stores
- * it somewhere else again. Agents followed the advisory literally and got
+ * hardcoded `.pi-lens/cache/actionable-warnings.json`, but the report is
+ * stored under `~/.pi-lens/projects/<slug>/cache/`, and a `PILENS_DATA_DIR`
+ * project stores it somewhere else again. Agents followed the advisory literally and got
  * `cat: .pi-lens/cache/actionable-warnings.json: No such file or directory`.
  *
  * Any instructional string that NAMES a project-data location must be built
@@ -766,9 +804,8 @@ export function _resetProjectDataDirMemoForTests(): void {
  *
  * Two output shapes, matching `toRunnerDisplayPath`'s convention
  * (`clients/dispatch/runner-context.ts`) so one advisory never mixes styles:
- *   - under `cwd` → a `/`-separated path relative to it
- *     (`.pi-lens/cache/actionable-warnings.json`), which is what the legacy
- *     arm produces and what an agent can paste straight into a shell.
+ *   - under `cwd` (a `PILENS_DATA_DIR` inside the project) → a `/`-separated
+ *     path relative to it, which an agent can paste straight into a shell.
  *   - anywhere else → absolute, `/`-separated, and `~`-folded via
  *     {@link homeRelativePath} so the default `~/.pi-lens/projects/...` store
  *     does not leak the account name into agent context (#2440 F5).
@@ -806,7 +843,7 @@ export function displayProjectDataPath(
 	// agent context (#2440 F5). Posix-ify BEFORE the fold: `homeRelativePath`
 	// deliberately returns a path that is not under `$HOME` unchanged,
 	// separators included, so a `PILENS_DATA_DIR=D:\lens-data` store would
-	// otherwise render with backslashes while the legacy arm above renders
+	// otherwise render with backslashes while the relative arm above renders
 	// with forward ones — `absolutePosix` is already folded, so this is a
 	// no-op fold, not a second one.
 	return homeRelativePath(absolutePosix);

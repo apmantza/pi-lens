@@ -2361,10 +2361,8 @@ export async function applyConservativeActionableWarningFixes(args: {
  *
  * `cwd` is REQUIRED (#2521): the advisory names where the report lives, and
  * that location is `getProjectDataDir(cwd)`-resolved, not a constant. It was a
- * hardcoded `.pi-lens/cache/actionable-warnings.json` — correct only for a
- * project that already had a legacy `.pi-lens/` directory — so in every other
- * project the agent's `cat` of the advised path failed while the report sat
- * unread under `~/.pi-lens/projects/<slug>/cache/`. An OPTIONAL `cwd` would
+ * hardcoded `.pi-lens/cache/actionable-warnings.json`, so the agent's `cat` of
+ * the advised path failed while the report sat unread under `~/.pi-lens/projects/<slug>/cache/`. An OPTIONAL `cwd` would
  * have kept that bug alive behind a default, so callers must pass it.
  */
 export function formatActionableWarningsAdvisory(
