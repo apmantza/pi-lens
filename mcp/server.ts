@@ -24,6 +24,7 @@ import {
 	testOnlyNonNegativeIntEnv,
 } from "../clients/env-utils.js";
 import { setProjectTrustState } from "../clients/project-trust.js";
+import { declareNoPiHost } from "../clients/host-version.js";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -738,6 +739,7 @@ function graphStalenessNote(
 
 // #4300: this process runs outside pi; its caller owns workspace trust.
 setProjectTrustState("trusted");
+declareNoPiHost();
 logExtension({
 	subsystem: "project-trust",
 	level: "debug",

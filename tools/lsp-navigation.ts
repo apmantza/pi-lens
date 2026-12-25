@@ -21,12 +21,12 @@ import {
 import {
 	decodeFileUri,
 	pathToUri,
-	resolveHostToolPath,
 	toDisplayPath,
 	toPosix,
 	uriKey,
 	uriToPath,
 } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { escapeRegExp } from "../clients/string-utils.js";
 import { isRecordableProjectPath } from "../clients/file-utils.js";
 import {
@@ -1323,8 +1323,8 @@ export function createLspNavigationTool(
 			}
 
 			// #4577 M2: `path` is a host-supplied tool path, so it resolves
-			// through the shared host resolver (`~`/`~/` expansion, `file://`,
-			// `@` prefix, unicode spaces). The bare join pinned `~/x` under the
+			// through the shared host resolver (it follows the running pi version).
+			// The bare join pinned `~/x` under the
 			// cwd — a path that cannot exist — and the LSP then answered for a
 			// document nothing had opened (#4576).
 			const filePath = rawPath
@@ -1917,9 +1917,9 @@ export function createLspNavigationTool(
 							);
 						}
 						// #4578: the destination is a WRITE target, so it resolves through
-						// the same host-path seam pi's own write tool uses — `~` expands to
-						// `$HOME`, a leading `@` mention prefix drops, and pi's unicode
-						// space class folds (defect shape 74: a bare `path.resolve(cwd,
+						// the same host-path seam pi's own write tool uses: `~` expands to
+						// `$HOME`, and a leading `@` or a unicode space is kept or rewritten
+						// as the running pi does (defect shape 74: a bare `path.resolve(cwd,
 						// `~/x`)` names `<cwd>/~/x`, a path that cannot exist).
 						const resolvedNewFilePath = resolveHostToolPath(
 							newFilePath,

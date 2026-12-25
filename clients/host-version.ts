@@ -221,6 +221,18 @@ export function isHostAtLeast(minimum: string): boolean {
 }
 
 /**
+ * Declare that no pi runs this process (the MCP server, its worker, the CLIs),
+ * so a pi package installed near pi-lens never answers for a host.
+ */
+export function declareNoPiHost(): void {
+	const state = hostVersionFloorState();
+	state.checked = true;
+	state.release = undefined;
+	state.refusal = undefined;
+	state.unreadable = "no pi host runs this process";
+}
+
+/**
  * Claim the process's one UI warning for a below-floor host. Returns the
  * refusal text on the first claim and undefined after; the per-session ledger
  * record uses `checkHostVersionFloor`'s cached verdict instead.

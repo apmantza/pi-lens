@@ -139,11 +139,8 @@ import {
 	rebindableProcessBridgeDeps,
 	type BridgeActivation,
 } from "./clients/process-bridge.js";
-import {
-	isExternalOrVendorFile,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./clients/path-utils.js";
+import { isExternalOrVendorFile, toPosix } from "./clients/path-utils.js";
+import { resolveTypedFilePath } from "./clients/host-tool-path.js";
 import {
 	isPathIgnoredByProject,
 	isRecordableProjectPath,
@@ -2309,18 +2306,16 @@ function activateExtension(
 			"Allow one edit to a file without a prior read. Usage: /lens-allow-edit <path>",
 		handler: async (args, ctx) => {
 			const [rawTarget] = normalizeCommandArgs(args);
-			// Shape 74: the exemption is keyed like the edit's own tool call, so the
-			// path resolves through the same host seam (`~`, `@`, `file://`).
-			const target = resolveToolCallFilePath(
+			// Shape 74: the exemption is keyed like the edit's own tool call.
+			const targetPath = resolveTypedFilePath(
 				rawTarget,
 				ctx.cwd,
 				runtime.projectRoot,
 			);
-			if (!target) {
+			if (!targetPath) {
 				notifyUi(ctx, "Usage: /lens-allow-edit <path>", "warning");
 				return;
 			}
-			const targetPath = target.path;
 			runtime.readGuardFor(getStableSessionId(ctx)).addExemption(targetPath);
 			notifyUi(
 				ctx,
