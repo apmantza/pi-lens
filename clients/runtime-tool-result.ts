@@ -5274,12 +5274,9 @@ export async function handleToolResult(
 	// --- The ONE decision about a changed write target (#1590) ---
 	// The notice, the telemetry row and the nudge suppression all read it.
 	const postMutation = result.postMutation;
-	// #6599: only a `write` sends the whole text. A bash write has no `content`
-	// here, and an edit's autofix waits for the end of the run.
-	const written =
-		mutation.kind === "write"
-			? (event.input as { content?: unknown }).content
-			: undefined;
+	// #6599: only a `write` has the whole text as `content`: a bash write has
+	// none, and an edit's autofix waits for the end of the run.
+	const written = (event.input as { content?: unknown } | undefined)?.content;
 	const change =
 		postMutation && typeof written === "string"
 			? briefChange(written, postMutation.content)
