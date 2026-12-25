@@ -132,6 +132,7 @@ const javacRunner: RunnerDefinition = {
 				path.join(scannerReportParentDir(), "pi-lens-javac-"),
 			);
 		} catch (error) {
+			// none: `parseToolRun` below records this as the not-run reason
 			noFolder = error instanceof Error ? error.message : String(error);
 		}
 		// With no folder javac is not spawned: the answer is a run that never
