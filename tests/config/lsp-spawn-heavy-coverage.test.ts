@@ -149,11 +149,11 @@ const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 	"tests/clients/lsp/late-primary-findings.test.ts":
 		"#5100: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
 	"tests/clients/lsp/empty-until-refresh-6503.test.ts":
-		"#6503: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
+		"#6503: runs in the waiting project (three at a time), not lsp-spawn-heavy; cannot run in two projects.",
 	"tests/clients/lsp/server-status-readiness-5487.test.ts":
-		"#5100: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
+		"#5100: runs in the waiting project (three at a time), not lsp-spawn-heavy; cannot run in two projects.",
 	"tests/clients/lsp/request-sender-5097.test.ts":
-		"#5097: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
+		"#5097: runs in the waiting project (three at a time), not lsp-spawn-heavy; cannot run in two projects.",
 	"tests/clients/lsp/clangd-lazy-indexing.test.ts":
 		"launches a real clangd child only when the binary is present (skipped otherwise); asserts lazy-indexing flags, not a contended diagnostics budget",
 	"tests/clients/lsp/partial-message-timer.test.ts":

@@ -379,6 +379,11 @@ const lspSpawnHeavyInclude = [
 	// first is SIGKILLed), each through a real initialize handshake, then a
 	// first-diagnostics wait on the replacement — the #1022/#2332 shape.
 	"tests/clients/lsp/crash-respawn-debounce-wire.test.ts",
+	// #5835: the live twin of created-module-project-refresh-5835 over a real
+	// classic TypeScript server (opt-in, PI_LENS_INTEGRATION=1); its rows wait on
+	// the wrapper's tsserver answers, the same contention class as the cascade and
+	// cross-file twins in this list.
+	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
 	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
 	// #4322: the production LSPService over two real stdio fake-server children
 	// (a JSON primary and a typos auxiliary); waits on real handshakes and a
@@ -434,6 +439,11 @@ const lspSpawnHeavyInclude = [
 	// diagnostics wait of up to 30 s per case — the #1022/#2332 shape of its
 	// lane siblings.
 	"tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts",
+	// #5978: a real pyright-langserver child behind the real LSPService and a real
+	// python3 venv (skipped, with a named reason, when either is missing); the
+	// import verdict waits on pyright's own diagnostics, the same #1022/#2332 shape
+	// as the pyright sibling above.
+	"tests/clients/lsp/python-root-config-5978.integration.test.ts",
 	"tests/clients/lsp/refresh-and-sync-kind.test.ts",
 	"tests/clients/lsp/service-notify-inflight-throttle-real-stream.test.ts",
 	// #4248: the unknown-trust project-local binary witness resolves a real
@@ -457,6 +467,11 @@ const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/touch-debounce-content-gate.test.ts",
 	// #4299: real wrapper compiler-resolution security witness.
 	"tests/clients/lsp/tsserver-project-trust-wire.test.ts",
+	// #4742 / #4535 slice 3b: a real pyright-langserver child behind the production
+	// LSPService, after a HEAD move in a real git checkout (skipped, with a named
+	// reason, when no pyright-langserver exists); the same #1022/#2332 shape as its
+	// lane siblings.
+	"tests/clients/lsp/unheld-module-pyright-4742.integration.test.ts",
 	// #4320: the watched-files wire frames only exist on a real stdio connection
 	// to a real fake-server child; the handshake is the same #1022/#2332 shape as
 	// its lane siblings.
