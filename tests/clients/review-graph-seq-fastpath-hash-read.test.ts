@@ -312,6 +312,126 @@ describe("review-graph: a file's hash and imports come from one read (#6617)", (
 		}
 	});
 
+	const PY_IMPORTER = "from pkg.m import f\nx = f()\n";
+	const unreadable = () => {
+		throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+	};
+
+	/**
+	 * A file whose read failed keeps its mtime when the lock or permission goes
+	 * away. It must be read again by the next build all the same.
+	 */
+	it.each([
+		["JS, seq fast path", "ts", "seq"],
+		["JS, sweep", "ts", "sweep"],
+		["JS, reload from disk", "ts", "disk"],
+		["non-JS, seq fast path", "py", "seq"],
+		["non-JS, sweep", "py", "sweep"],
+		["non-JS, reload from disk", "py", "disk"],
+	] as const)(
+		"an unreadable file gets its import back: %s",
+		async (_name, lang, path_) => {
+			const env = setupTestEnvironment("pi-lens-graph-unread-6617-");
+			try {
+				const write = (file: string, text: string) =>
+					createTempFile(env.tmpDir, file, text);
+				const [target, user] =
+					lang === "ts"
+						? [write("src/target.ts", TARGET), write("src/user.ts", IMPORTER)]
+						: [
+								write("pkg/m.py", "def f():\n    return 1\n"),
+								write("pkg/n.py", PY_IMPORTER),
+							];
+				if (lang === "py") write("pkg/__init__.py", "");
+				const facts = new FactStore();
+				const hint = makeSeqHint();
+				const build = (changed: string[] = []) =>
+					buildOrUpdateGraph(
+						env.tmpDir,
+						changed,
+						facts,
+						path_ === "seq" ? hint : undefined,
+					);
+				clearGraphCache();
+				await build();
+				fs.appendFileSync(user, lang === "ts" ? "// x\n" : "# x\n");
+				hint.bump(user);
+				gate.nth = {
+					file: normalizeMapKey(user),
+					n: 2, // 1 is the change check
+					before: unreadable,
+				};
+				const lost = await build([user]);
+				expect(gate.nth).toBeUndefined();
+				expect(hasImport(lost, user, target)).toBe(false);
+
+				// Still unreadable: checked again, parsed again by no build.
+				gate.nth = { file: normalizeMapKey(user), n: 1, before: unreadable };
+				await build();
+				expect(gate.nth).toBeUndefined();
+				expect(getLastGraphBuildInfo().graphChanged).toBe(false);
+
+				if (path_ === "disk") {
+					flushReviewGraphPersistsForTests();
+					await waitForReviewGraphPersistsForTests();
+					clearReviewGraphWorkspaceCache();
+				}
+				const graph = await build();
+				expect(hasImport(graph, user, target)).toBe(true);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	it("a deleted file that was never read is not looked for again", async () => {
+		const { env, user, build } = await project();
+		try {
+			fs.appendFileSync(user, "// changed\n");
+			gate.nth = {
+				file: normalizeMapKey(user),
+				n: 2,
+				before: unreadable,
+			};
+			await build(user);
+			fs.rmSync(user);
+			const graph = await build(user);
+			expect(graph.fileNodes.has(normalizeMapKey(user))).toBe(false);
+			// A kept stamp would send every later build back to the sweep.
+			await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo().mode).toBe("cached");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("an update lets other work run between two files", async () => {
+		const { env, target, user } = await project();
+		try {
+			const facts = new FactStore();
+			fs.appendFileSync(target, "// changed\n");
+			fs.appendFileSync(user, "// changed\n");
+			const order: string[] = [];
+			gate.nth = {
+				file: normalizeMapKey(target),
+				n: 2,
+				before: () => {
+					setImmediate(() => order.push("macrotask"));
+					gate.nth = {
+						file: normalizeMapKey(user),
+						n: 1,
+						before: () => order.push("second file"),
+					};
+				},
+			};
+			await buildOrUpdateGraph(env.tmpDir, [target, user], facts);
+			expect(getLastGraphBuildInfo().mode).toBe("incremental");
+			expect(order).toEqual(["macrotask", "second file"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("a v10 graph on disk, which may lack the import, is rebuilt", async () => {
 		const { env, target, user } = await project();
 		try {

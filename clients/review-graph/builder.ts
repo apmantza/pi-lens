@@ -430,16 +430,37 @@ function stampWasmTrapped(
 	return stamped ?? entries;
 }
 
-function stampWasmTrappedFiles<
+/**
+ * #6617: give each file that was never read a signature no stat equals, so the
+ * sweep and the exact-signature tiers check it again. Its "missing" hash
+ * already differs from any later read, and keeps a still-unreadable file from
+ * being parsed again.
+ */
+function stampUnread(
+	signatures: Map<string, string>,
+	hashes: Map<string, string> | undefined,
+): Map<string, string> {
+	let stamped: Map<string, string> | undefined;
+	for (const [file, hash] of hashes ?? []) {
+		if (hash === "missing" && signatures.has(file)) {
+			stamped ??= new Map(signatures);
+			stamped.set(file, "unread");
+		}
+	}
+	return stamped ?? signatures;
+}
+
+/** Stamp what the next build must look at again (#3605, #6617). */
+function stampRetryFiles<
 	T extends {
 		signature: string;
 		fileSignatures: Map<string, string>;
 		fileHashes?: Map<string, string> | undefined;
 	},
 >(stored: T, includeCharged: boolean): T {
-	const fileSignatures = stampWasmTrapped(
-		stored.fileSignatures,
-		includeCharged,
+	const fileSignatures = stampUnread(
+		stampWasmTrapped(stored.fileSignatures, includeCharged),
+		stored.fileHashes,
 	);
 	if (fileSignatures === stored.fileSignatures) return stored;
 	return {
@@ -483,7 +504,7 @@ function setWorkspaceGraph(
 	// over-budget repo never accumulates an unbounded graph across the process.
 	const boundedGraph = retainedGraph(key, entry.graph);
 	const resident: WorkspaceGraphCacheEntry = {
-		...stampWasmTrappedFiles(entry, false),
+		...stampRetryFiles(entry, false),
 		graph: boundedGraph,
 		lastUsedAt: Date.now(),
 	};
@@ -3048,7 +3069,7 @@ function persistGraph(
 		cacheDir,
 		cachePath,
 		// #3605: a restart re-extracts every trapped file.
-		...stampWasmTrappedFiles({ signature, fileSignatures, fileHashes }, true),
+		...stampRetryFiles({ signature, fileSignatures, fileHashes }, true),
 		graph: persistedGraph,
 		gitStamp,
 		elementCount,
@@ -5156,6 +5177,8 @@ async function updateGraphFiles(
 		const { content, hash } = readHashedContent(file);
 		hashes.set(file, hash);
 		await addFileToGraph(graph, cwd, file, ignoredIds, content);
+		// The sync read and a warm parse never leave the microtask queue.
+		await yieldToLoop();
 	};
 	// #2074: index ONCE, up front, then keep the indexes live through the update.
 	// This is the same single O(graph) pass the terminal `rebuildIndexes` used to
@@ -5578,6 +5601,10 @@ async function trySeqFastpath(
 	for (const file of _wasmTrappedFiles.keys()) {
 		if (cached.fileSignatures.has(file)) changedSet.add(file);
 	}
+	// #6617: so is a file that was never read; its mtime may not move again.
+	for (const [file, hash] of cached.fileHashes ?? []) {
+		if (hash === "missing") changedSet.add(file);
+	}
 	const changed = [...changedSet];
 	if (changed.length > SEQ_FASTPATH_MAX_CHANGES) {
 		return { fallback: "too-many-changes" };
@@ -5641,8 +5668,9 @@ async function trySeqFastpath(
 		for (const [file, stat] of candidateStats) {
 			nextSignatures.set(file, stat);
 		}
-		cached.signature = sourceSignatureFromMap(nextSignatures);
-		cached.fileSignatures = nextSignatures;
+		const stored = stampUnread(nextSignatures, hashes);
+		cached.signature = sourceSignatureFromMap(stored);
+		cached.fileSignatures = stored;
 		cached.fileHashes = hashes;
 		cached.builtAtProjectSeq = seqAtBuildStart;
 		cached.fastPathSinceVerify = sinceVerify + 1;
