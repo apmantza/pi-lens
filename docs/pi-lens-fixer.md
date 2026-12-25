@@ -174,6 +174,12 @@ registry; other doubles only as `AGENTS.md` admits them.
   sample, a file or test cap, a file with no covering test, a report field the
   tool does not know), and a `zero_mutants`, `incomplete` or `partial` status,
   says what it did not cover, and the hand rows carry those guards.
+- A regression test is a new row in the file that already drives that seam. A new
+  file named after an issue needs a line in the PR body that names the setup no
+  existing file has. A case that waits on a real clock or starts a process
+  states its seconds, and uses a fake clock or an in-process call unless the
+  real one is the point. A new census names the fix it would have caught, costs
+  under 2 s, and deletes one that never fired.
 - For parsers, path keys, config merging and any round-trip or invariant code,
   prefer a `fast-check` property (a dev dependency; see
   `tests/clients/dispatch/rule-policy-merge-properties.test.ts`) over

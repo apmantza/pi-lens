@@ -1944,7 +1944,7 @@ describe("spawn sites outside the dispatch runners (#5308)", () => {
 	const FLAGGED_FLOOR = 70;
 
 	// Every census below walks two whole subtrees, so each carries the shared
-	// tree-walk budget (`tests/config/tree-census-timeout.test.ts` #4828).
+	// tree-walk budget (#4828).
 	it(
 		"censuses every source file under both roots (#5308)",
 		() => {

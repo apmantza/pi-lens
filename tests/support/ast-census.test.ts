@@ -12,9 +12,7 @@
  * - `tests/clients/socket-error-listener-sweep.test.ts` and
  *   `tests/support/silent-catch-scan.ts` are further folds of the same walk
  *   (#4603, #4596);
- * - `tests/support/worker-message-scan.ts` folds it too (#4402);
- * - `tests/config/runner-group-id-census.test.ts` resolves literal runner ids
- *   against the live registry (#4312).
+ * - `tests/support/worker-message-scan.ts` folds it too (#4402).
  *
  * Each sweep keeps its own root list; they share the seam and nothing else.
  * The tests below are the properties that make that sharing real rather than
@@ -84,8 +82,6 @@ const CONSUMERS = [
 	"tests/clients/socket-error-listener-sweep.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
 	"tests/config/bounded-eviction-idiom-sweep.test.ts",
-	// #5410: counts every client-owned binary-lookup primitive by AST leaf.
-	"tests/config/client-ladder-census.test.ts",
 	// #6166: classifies every numeric coercion of environment text by AST.
 	"tests/config/env-knob-parse-census.test.ts",
 	"tests/config/flag-read-registry-sweep.test.ts",
@@ -97,9 +93,7 @@ const CONSUMERS = [
 	// clients/dispatch/runners, so a CLI probe that is not a literal call, a
 	// plain import or the bound command-spec form reaches the census as unclassified.
 	"tests/config/registry-parity.test.ts",
-	"tests/config/runner-group-id-census.test.ts",
 	"tests/config/spawn-chokepoint-sweep.test.ts",
-	"tests/config/tree-census-timeout.test.ts",
 	"tests/support/eviction-programs.ts",
 	"tests/support/factory-flag-read-scan.ts",
 	"tests/support/flag-read-scan.ts",
@@ -276,61 +270,6 @@ const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
 		text: '(value.field("arguments")?.namedChildren().length ?? 0) >= 2',
 		count: 1,
 		reason: "measures a call's argument count; nothing is visited",
-	},
-	{
-		file: "tests/config/tree-census-timeout.test.ts",
-		text: "const named = args.children().filter((node) => node.isNamed());",
-		count: 1,
-		reason:
-			"enumerates one call's direct argument nodes to find its callback and budget; no recursive traversal",
-	},
-	{
-		file: "tests/config/tree-census-timeout.test.ts",
-		text: "for (const parameter of holder.children())",
-		count: 1,
-		reason:
-			"`bindingScopes` reads one parameter list's direct children for the names they bind; one level, no recursive traversal",
-	},
-	{
-		file: "tests/config/tree-census-timeout.test.ts",
-		text: 'const pairs = second.children().filter((node) => node.kind() === "pair");',
-		count: 1,
-		reason:
-			"`bodyAndBudget` reads one options object's direct pairs for its `timeout`; one level, no recursive traversal",
-	},
-	{
-		file: "tests/config/tree-census-timeout.test.ts",
-		text: "for (const child of node.children()) {",
-		count: 1,
-		reason:
-			"`declarationNames` reads a declaration's direct children for its `variable_declarator`s; one level, no recursive traversal",
-	},
-	{
-		file: "tests/config/tree-census-timeout.test.ts",
-		text: "for (const child of pattern.children())",
-		count: 1,
-		reason:
-			"`boundNames` recurses a destructuring pattern's own parts to the names it binds; bounded by the pattern, no file traversal",
-	},
-	{
-		file: "tests/config/tree-census-timeout.test.ts",
-		text: "for (const statement of root.children()) {",
-		count: 1,
-		reason:
-			"`readShape` enumerates a module's top-level statements, one level, to seed its shape table",
-	},
-	{
-		file: "tests/config/runner-group-id-census.test.ts",
-		text: "? raw.children().find((node) => node.isNamed())",
-		count: 1,
-		reason: "unwraps one computed property key; no recursive traversal",
-	},
-	{
-		file: "tests/config/runner-group-id-census.test.ts",
-		text: "const elements = value.children().filter((node) => node.isNamed());",
-		count: 1,
-		reason:
-			"enumerates one runnerIds array's direct elements for classification",
 	},
 	{
 		file: "tests/support/silent-catch-scan.ts",
