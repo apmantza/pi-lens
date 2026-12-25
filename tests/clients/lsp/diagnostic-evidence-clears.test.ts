@@ -85,6 +85,8 @@ const ROWS: Readonly<Record<string, Row>> = {
 	ownNoticeEchoes: { ...K, resync: "drop" },
 	// #5775: a resync clears the cache, not what the server has not withdrawn.
 	unwithdrawnPushFindings: K,
+	// #6592: nor does any clear end what the server's last publish said.
+	standingPushFindings: K,
 	answeredUnder: K,
 	documentPullDiagnostics: { ...K, resync: "drop", refresh: "drop" },
 	documentPullDiagnosticTimestamps: { ...K, resync: "drop", refresh: "drop" },
@@ -168,6 +170,7 @@ function seed(options: { openQ: boolean }): Seeded {
 			sawNonEmpty: false,
 		});
 		(evidence.unwithdrawnPushFindings ??= new Set()).add(p);
+		(evidence.standingPushFindings ??= new Set()).add(p);
 		(evidence.answeredUnder ??= new WeakMap()).set(push, 1);
 		evidence.documentPullDiagnostics.set(p, pull);
 		evidence.documentPullDiagnosticTimestamps.set(p, 100);

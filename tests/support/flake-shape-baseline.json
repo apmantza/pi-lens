@@ -460,6 +460,7 @@
     "clients/lsp/deleted-document-close-6538.test.ts": 5,
     "clients/lsp/kill-process-tree-real-child.test.ts": 6,
     "clients/lsp/open-document-budget-5700.test.ts": 2,
+    "clients/lsp/pull-empty-standing-finding-6592.test.ts": 2,
     "clients/lsp/refresh-and-sync-kind.test.ts": 3,
     "clients/lsp/request-sender-5097.test.ts": 7,
     "clients/lsp/service-document-drift.test.ts": 1,

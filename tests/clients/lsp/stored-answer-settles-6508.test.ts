@@ -1313,6 +1313,121 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 		expect(edits(server.received)).toHaveLength(3);
 	});
 
+	// Recurrence: a wait that starts after the empty answer came, and before it
+	// counts, had no event left to wake it, so it ran its whole budget (30 s).
+	describe("a wait that starts before the stored answer counts", () => {
+		/** The answer came 200 ms before, and counts 10 s after it came. */
+		const COUNTS_IN = 9_800;
+		const wait = (
+			server: Awaited<ReturnType<typeof arm>>,
+			options: Parameters<typeof server.client.waitForDiagnostics>[2] = {},
+		) => {
+			const state = {
+				settled: false,
+				result: server.client.waitForDiagnostics(server.file, 30_000, options),
+			};
+			void state.result.then(() => {
+				state.settled = true;
+			});
+			return state;
+		};
+		const endOf = async (waiting: ReturnType<typeof wait>) => {
+			const from = Date.now();
+			await runClock(() => waiting.settled);
+			return [await waiting.result, Date.now() - from];
+		};
+
+		it.each([
+			["has no check of the held documents", undefined],
+			["checked the held documents", async () => true],
+		])("ends when it counts, for a caller that %s", async (_name, look) => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			expect(
+				await endOf(wait(server, look && { syncHeldDocuments: look })),
+			).toEqual(["answered", COUNTS_IN]);
+		});
+
+		it("runs its whole budget when a held document could not be checked", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			expect(
+				await endOf(wait(server, { syncHeldDocuments: async () => false })),
+			).toEqual(["answered", 30_000]);
+		});
+
+		it("runs its whole budget when the check sent another file", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			const look = async () => {
+				await server.sync(server.other, CLEAN);
+				return true;
+			};
+			expect(await endOf(wait(server, { syncHeldDocuments: look }))).toEqual([
+				"answered",
+				30_000,
+			]);
+		});
+
+		it("runs its whole budget when another file was sent after the answer", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			await server.sync(server.other, CLEAN);
+			await server.drained();
+			expect(await endOf(wait(server))).toEqual(["answered", 30_000]);
+		});
+
+		// Recurrence #6508: an answer that counts already is no new one.
+		it("does not end at once on an answer that counts already", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			await advance(COUNTS_IN);
+			expect(await endOf(wait(server))).toEqual(["answered", 30_000]);
+		});
+
+		it("leaves no timer when the caller left during the check", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			let looked = (_ok: boolean) => {};
+			const caller = new AbortController();
+			const timers = vi.getTimerCount();
+			const waiting = wait(server, {
+				abortSignal: caller.signal,
+				syncHeldDocuments: () =>
+					new Promise((resolve) => {
+						looked = resolve;
+					}),
+			});
+			await advance(5);
+			caller.abort();
+			await runClock(() => waiting.settled);
+			looked(true);
+			await advance(5);
+			expect(vi.getTimerCount()).toBe(timers);
+		});
+
+		it("takes the finding that comes before it counts", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			const waiting = wait(server);
+			await advance(COUNTS_IN - 100);
+			await server.publishUnsettled([FINDING], undefined);
+			await runClock(() => waiting.settled);
+			expect(await waiting.result).toBe("answered");
+			expect(server.client.getDiagnostics(server.file)).toHaveLength(1);
+		});
+
+		it("keeps the caller's abort and the deadline", async () => {
+			const server = await editAfterSilentResend(MARKSMAN);
+			const caller = new AbortController();
+			const waiting = wait(server, { abortSignal: caller.signal });
+			await advance(50);
+			caller.abort();
+			await runClock(() => waiting.settled);
+			expect(await waiting.result).toBe("aborted");
+			const short = server.client.waitForDiagnostics(server.file, 500);
+			let ended = false;
+			void short.then(() => {
+				ended = true;
+			});
+			await runClock(() => ended);
+			expect(await short).toBe("deadline-expired");
+		});
+	});
+
 	// The empty answer was the older send's: marksman took up to 4 s for a large
 	// file, so nothing may read clean before the edit's own finding came.
 	it("reads no clean answer before the edit's own late finding", async () => {

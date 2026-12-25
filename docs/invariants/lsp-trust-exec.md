@@ -371,7 +371,11 @@
   the touch a save — the post-write sync, the explicit `lsp_diagnostics` query
   and the MCP analysis's first touch (`analyzeFile`, the MCP hosts' post-write
   route) and the dispatch runner's judged edit touch
-  (`clients/dispatch/runners/lsp.ts`), never a sweep warm-up, cascade or sweep touch. The touch debounce
+  (`clients/dispatch/runners/lsp.ts`), never a sweep warm-up, cascade or sweep touch. One send
+  adds a save its caller did not declare: one that dropped a pushed finding of a
+  pull server (`pushedFindingMissing`), when the text is what the disk holds
+  (`sendSaveAfterContent`, #6592); only a save makes rust-analyzer push it again.
+  The touch debounce
   reads one rule: skip only when the bytes the server will hold once the path's
   notify queue drains are this touch's content. The evidence is the client's
   own sent-content record (`getSentContent`) AND `hasNotifyInFlight`, because

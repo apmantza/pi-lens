@@ -471,8 +471,10 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
 /**
  * #6597: which connections last replied `null` to the tsserver ask. vtsls 0.3.0
  * advertises the command and replies so to every ask, so its publication is all
- * there will be. Written at the one channel every ask goes through; an ask with
- * no reply says nothing and leaves it. Keyed by the client, so a restart or a
+ * there will be. Written by {@link tsserverSyncChannel} only, which carries the
+ * asks of a touch and of {@link LSPService.confirmCachedAnswer}. The ask of
+ * `lsp_diagnostics` goes through {@link LSPService.executeCommand} and is not
+ * recorded. An ask with no reply says nothing and leaves it. Keyed by the client, so a restart or a
  * reconnect starts with none.
  */
 const repliedNullToAsk = new WeakMap<LSPClientInfo, boolean>();
@@ -6978,6 +6980,10 @@ export class LSPService {
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						return false;
 					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6592: the server pushed a finding for this file, a send
+					// dropped it, and the empty pull does not speak for it.
+					if (entry.client.missesPushedFinding?.(filePath) === true)
+						return true;
 					// #6094 r13 (state table P3): the check published and ended
 					// its progress, but the client has not stored the publish yet
 					// (rust: 150 ms quiet window); the empty answer read here is

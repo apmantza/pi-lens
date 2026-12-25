@@ -438,6 +438,12 @@
       "spawn:opengrep via tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts:346"
     ]
   },
+  "clients/lsp/pull-empty-standing-finding-6592.test.ts": {
+    "reason": "the empty pull, the save-triggered push and the re-send that drops it are ordered by a real server process over stdio; a mocked connection would script the order the test asserts",
+    "routes": [
+      "spawn:node via tests/clients/lsp/pull-empty-standing-finding-6592.test.ts:60"
+    ]
+  },
   "clients/lsp/pyright-settings-effect-4758.integration.test.ts": {
     "reason": "real pyright-langserver child through launchLSP at tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts:149: the #4758 claim is that an initializationOptions setting changes what the server reports, which only the real server can answer. Lane: lsp-spawn-heavy (#4758 added the file after the census was cut; it reaches spawn through launchLSP, not a named child_process import).",
     "routes": [

@@ -110,6 +110,10 @@ export function classifySeededPath(obs: {
 	budgetMs: number;
 }): BudgetRowVerdict;
 
+export function classifyRecheck(
+	answers: readonly ("found" | "unconfirmed" | "empty")[],
+): BudgetRowVerdict;
+
 export function classifyTurnEndCell(obs: {
 	inlineFound: boolean;
 	pendingCollected: boolean;
