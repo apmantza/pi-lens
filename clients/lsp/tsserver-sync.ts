@@ -433,8 +433,9 @@ function tsserverSyncDiagnosticToLsp(
  * `executeCommand`. Returns the raw diagnostic array from the response body,
  * or `undefined` if: the service has no `executeCommand`, the command wasn't
  * executed, the response envelope isn't `{success:true, body:[...]}`, or
- * any error is thrown. `"unreadable"` (#6581): the server replied with no
- * tsserver envelope at all, as vtsls 0.3.0 does (`result: null`).
+ * any error is thrown. `"unreadable"` (#6581): the reply is exactly `null`,
+ * as measured on vtsls 0.3.0. Every other reply, `undefined` (a cancelled
+ * request) and `{type:"cancelled"}` included, leaves the ask unanswered.
  */
 async function runTsserverSyncCommand(
 	svc: TsserverSyncCapableService,
@@ -454,10 +455,8 @@ async function runTsserverSyncCommand(
 		| { success?: unknown; body?: unknown }
 		| null
 		| undefined;
-	if (result?.success === false) return undefined;
-	if (result?.success !== true || !Array.isArray(result.body)) {
-		return "unreadable";
-	}
+	if (result === null) return "unreadable";
+	if (result?.success !== true || !Array.isArray(result.body)) return undefined;
 	return result.body.filter(isTsserverSyncRawDiagnostic);
 }
 
@@ -536,7 +535,7 @@ export async function attemptTsserverSyncDiagnostics(
 	svc: TsserverSyncCapableService &
 		Required<Pick<TsserverSyncCapableService, "getAdvertisedCommands">>,
 	aboutHash?: string,
-	/** #6581: the server replies in a shape this module does not read. */
+	/** #6581: the server replied `null`, no tsserver response. */
 	onUnreadableReply?: () => void,
 ): Promise<LSPDiagnostic[] | undefined> {
 	try {

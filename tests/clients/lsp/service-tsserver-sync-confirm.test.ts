@@ -750,6 +750,42 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		).toBe(true);
 	});
 
+	// Recurrence (#6594 review F1): every reply without `success` read as
+	// vtsls's `null`, so tsserver's cancelled or failed ask let an empty
+	// publish confirm a file that has an error.
+	it.each([
+		["an undefined result (ServerCancelled, ContentModified)", undefined],
+		["a cancelled response", { type: "cancelled" }],
+	])("does not confirm on %s", async (_n, reply) => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: reply });
+		const { result } = await touchSilentPrimary(
+			"typescript",
+			{
+				executeReadOnlyCommand,
+				waitForDiagnostics: vi.fn().mockResolvedValue("answered"),
+				getAllDiagnostics: () => new Map([[normalizeMapKey(FILE), {}]]),
+			},
+			30_000,
+		);
+
+		expect(result?.inconclusive).toBe(true);
+		// An unanswered ask is asked once more at the end of the wait.
+		expect(syncAsks(executeReadOnlyCommand)).toBe(6);
+	});
+
+	// Recurrence (#6594 review F3): a lapsed wait asked a server that had just
+	// replied `null` the same three commands again.
+	it("does not ask again after a reply with no tsserver response", async () => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: null });
+		await touchSilentPrimary("my-vtsls", { executeReadOnlyCommand });
+
+		expect(syncAsks(executeReadOnlyCommand)).toBe(3);
+	});
+
 	// Recurrence (#6581): the warm-attach membership probe asked the file's first
 	// live client. A custom server's row comes after the auxiliaries, so an
 	// auxiliary refused the command and a file outside every tsconfig kept its

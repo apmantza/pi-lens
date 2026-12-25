@@ -1697,9 +1697,8 @@ export type DegradationKind =
 	| "lsp-stale-launch-kill-failed"
 	/**
 	 * `lsp-tsserver-reply-unreadable`: #6581: a server that advertises
-	 * `typescript.tsserverRequest` replied without a tsserver response (vtsls
-	 * returns `null`), so its publications decide as for a server that cannot
-	 * be asked.
+	 * `typescript.tsserverRequest` replied `null`, as vtsls does, so its
+	 * publications decide as for a server that cannot be asked.
 	 */
 	| "lsp-tsserver-reply-unreadable"
 	/**

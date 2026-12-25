@@ -4770,6 +4770,8 @@ export class LSPService {
 			// (undefined = the race didn't produce an answer; the end-of-wait
 			// fallback below may still fill it in on a timed-out empty result).
 			let tsserverSyncEligible = false;
+			// #6581: the raced ask got vtsls's `null`; not asked again.
+			let unreadableReply = false;
 			// #1639/#3187: `ensureWarmForSweep`'s readiness probe (`source:
 			// "lsp_sweep_warmup"`) is the one touch that is single-server,
 			// `clientScope: "primary"` and NON-collecting at the same time. Both
@@ -5723,7 +5725,6 @@ export class LSPService {
 									: undefined;
 								const primaryDeadlineAt =
 									waitArmedAt + Math.max(primaryBudgetMs, coldSyncBoundMs ?? 0);
-								let unreadableReply = false;
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined
@@ -6666,6 +6667,7 @@ export class LSPService {
 			if (
 				diagnosticsTimedOut &&
 				tsserverSyncEligible &&
+				!unreadableReply &&
 				// #5895 r11 (Greptile ALH-f): after the caller's abort no new wait
 				// starts on this touch: an Escape must not buy a second wait. A
 				// death still asks: the dead client refuses at once.
