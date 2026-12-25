@@ -21,10 +21,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { snapshotAdvisoryProvenance } from "../clients/advisory-provenance.js";
 import { CacheManager } from "../clients/cache-manager.js";
 import { flushAllNdjsonWriters } from "../clients/ndjson-logger.js";
-import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import {
 	fauxAssistantMessage,
 	type PiProviderRequest,
@@ -46,22 +44,18 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-/** Stage the turn-end finding the next request consumes, once. */
-function seedFinding(cwd: string, marker: string): void {
-	const file = path.join(cwd, `unchanged-${marker}.ts`);
-	fs.writeFileSync(file, "export const unchanged = true;\n");
+/**
+ * Stage the text the next request consumes, once. It is session guidance: the
+ * turn findings are transcript entries since #5905 and are not retained here.
+ */
+function seedFinding(handle: PiSession, marker: string): void {
 	new CacheManager().writeCache(
-		"turn-end-findings",
+		"session-start-guidance",
 		{
-			content: `${marker} blocking finding`,
-			provenance: snapshotAdvisoryProvenance({
-				cwd,
-				runtime: new RuntimeCoordinator(),
-				generation: 1,
-				files: [{ path: file, role: "affected" }],
-			}),
+			content: marker + " guidance",
+			sessionId: handle.session.sessionManager.getSessionId(),
 		},
-		cwd,
+		handle.cwd,
 	);
 }
 
@@ -109,7 +103,7 @@ async function injectThenQuiet(
 	handle: PiSession,
 ): Promise<{ injecting: PiProviderRequest; quiet: PiProviderRequest }> {
 	await handle.prompt("first question");
-	seedFinding(handle.cwd, MARKER);
+	seedFinding(handle, MARKER);
 	await handle.prompt("second question");
 	await handle.prompt("third question");
 	const [, injecting, quiet] = handle.requests;
@@ -271,7 +265,7 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 		});
 		try {
 			await handle.prompt("first question");
-			seedFinding(handle.cwd, MARKER);
+			seedFinding(handle, MARKER);
 			await handle.prompt("second question");
 			await handle.prompt("third question");
 			// Control: the claude-bridge session repeats the finding.
@@ -338,7 +332,7 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 		const handle = await start("switch-away", { api: ANTHROPIC, prompts: 4 });
 		try {
 			await handle.prompt("first question");
-			seedFinding(handle.cwd, MARKER);
+			seedFinding(handle, MARKER);
 			await handle.prompt("second question");
 			await handle.prompt("third question");
 			// Control: the anthropic session repeats the finding.
@@ -357,7 +351,7 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 		const handle = await start("switch-toward", { api: OPENAI, prompts: 5 });
 		try {
 			await handle.prompt("first question");
-			seedFinding(handle.cwd, MARKER);
+			seedFinding(handle, MARKER);
 			await handle.prompt("second question");
 			// Control: on openai the finding reached its one request only.
 			await handle.prompt("third question");
@@ -365,7 +359,7 @@ describe("#5770 contextInjection.retain defaults by the request's API", () => {
 
 			await handle.switchModel({}, ANTHROPIC);
 			const later = "RETAIN_DEFAULT_5770_AFTER_SWITCH";
-			seedFinding(handle.cwd, later);
+			seedFinding(handle, later);
 			await handle.prompt("fourth question");
 			await handle.prompt("fifth question");
 			expect(count(handle.requests[3], later)).toBe(1);

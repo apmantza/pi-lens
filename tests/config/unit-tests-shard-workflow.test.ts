@@ -46,7 +46,7 @@ const step = (job: Job, name: string) => {
 describe("#3753 sharded Unit tests workflow contract", () => {
 	it("keeps shard setup local and cache-only", () => {
 		const shard = CI().test;
-		expect(asList(shard.needs)).toEqual([]);
+		expect(asList(shard.needs)).toEqual(["reuse-pr-run"]);
 		expect(step(shard, "Install dependencies").run).toContain("npm install");
 		expect(step(shard, "Build").run).toBe("npm run build");
 		const cache = step(shard, "Cache npm cache");
@@ -131,8 +131,10 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 		);
 		expect(named.map(([id]) => id)).toEqual(["unit-tests"]);
 		const aggregate = jobs["unit-tests"];
-		expect(asList(aggregate.needs)).toEqual(["test"]);
-		expect(aggregate.if).toBe("always() && needs.test.result != 'success'");
+		expect(asList(aggregate.needs)).toEqual(["reuse-pr-run", "test"]);
+		expect(aggregate.if).toBe(
+			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'",
+		);
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.test.result }}");
 		const verdictStep = step(
 			aggregate,

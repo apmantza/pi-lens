@@ -30,11 +30,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { snapshotAdvisoryProvenance } from "../clients/advisory-provenance.js";
 import { CacheManager } from "../clients/cache-manager.js";
 import { isLocalEndpoint } from "../clients/context-injection-ledger.js";
 import { flushAllNdjsonWriters } from "../clients/ndjson-logger.js";
-import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import {
 	fauxAssistantMessage,
 	type PiProviderRequest,
@@ -53,22 +51,18 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-/** Stage the turn-end finding the next request consumes, once. */
-function seedFinding(cwd: string, marker: string): void {
-	const file = path.join(cwd, `unchanged-${marker}.ts`);
-	fs.writeFileSync(file, "export const unchanged = true;\n");
+/**
+ * Stage the text the next request consumes, once. It is session guidance: the
+ * turn findings are transcript entries since #5905 and are not retained here.
+ */
+function seedFinding(handle: PiSession, marker: string): void {
 	new CacheManager().writeCache(
-		"turn-end-findings",
+		"session-start-guidance",
 		{
-			content: `${marker} blocking finding`,
-			provenance: snapshotAdvisoryProvenance({
-				cwd,
-				runtime: new RuntimeCoordinator(),
-				generation: 1,
-				files: [{ path: file, role: "affected" }],
-			}),
+			content: marker + " guidance",
+			sessionId: handle.session.sessionManager.getSessionId(),
 		},
-		cwd,
+		handle.cwd,
 	);
 }
 
@@ -117,7 +111,7 @@ async function injectThenQuiet(
 	handle: PiSession,
 ): Promise<{ injecting: PiProviderRequest; quiet: PiProviderRequest }> {
 	await handle.prompt("first question");
-	seedFinding(handle.cwd, MARKER);
+	seedFinding(handle, MARKER);
 	await handle.prompt("second question");
 	await handle.prompt("third question");
 	const [, injecting, quiet] = handle.requests;
@@ -285,7 +279,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 		});
 		try {
 			await handle.prompt("first question");
-			seedFinding(handle.cwd, MARKER);
+			seedFinding(handle, MARKER);
 			await handle.prompt("second question");
 			// Control: on the remote endpoint the finding reached its one request.
 			await handle.prompt("third question");
@@ -293,7 +287,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 
 			await handle.switchModel({}, OPENAI, "http://127.0.0.1:8081/v1");
 			const later = "RETAIN_DEFAULT_5852_AFTER_SWITCH";
-			seedFinding(handle.cwd, later);
+			seedFinding(handle, later);
 			await handle.prompt("fourth question");
 			await handle.prompt("fifth question");
 			expect(count(handle.requests[3], later)).toBe(1);
@@ -312,7 +306,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 		});
 		try {
 			await handle.prompt("first question");
-			seedFinding(handle.cwd, MARKER);
+			seedFinding(handle, MARKER);
 			await handle.prompt("second question");
 			// Control: on the local endpoint the finding is retained into the next request.
 			await handle.prompt("third question");
@@ -320,7 +314,7 @@ describe("#5852 contextInjection.retain defaults on for a locally served model",
 
 			await handle.switchModel({}, OPENAI, "https://api.example.com/v1");
 			const later = "RETAIN_DEFAULT_5852_AFTER_SWITCH_AWAY";
-			seedFinding(handle.cwd, later);
+			seedFinding(handle, later);
 			await handle.prompt("fourth question");
 			await handle.prompt("fifth question");
 			expect(count(handle.requests[3], later)).toBe(1);

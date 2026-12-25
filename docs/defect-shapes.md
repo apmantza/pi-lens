@@ -208,7 +208,7 @@ fixes its members says so instead of quoting a before and after.
 </important>
 
 <important if="a delivery surface or lane">
-<!-- trigger: { "paths": ["index.ts", "tools/**/*.ts", "mcp/**/*.ts", "clients/mcp/**/*.ts", "clients/runtime-*.ts", "clients/finding-delivery-gate.ts", "clients/ephemeral-root.ts", "clients/dispatch/types.ts", "clients/turn-end/**/*.ts", "clients/*render*.ts", "clients/test-runner-delivery.ts", "clients/config-core/**/*.ts", "scripts/hooks/guard-bash.mjs", "clients/agent-behavior-client.ts", "clients/agent-nudge.ts", "clients/cascade-format.ts", "clients/dispatch/integration.ts", "clients/git-guard.ts", "clients/lens-engine.ts", "clients/lsp/index.ts", "clients/mutating-tool.ts", "clients/pipeline.ts", "clients/read-guard-tool-lines.ts", "clients/shared-checkout-guard.ts", "clients/staged-delta.ts", "clients/widget-state.ts"], "diff": "DELIVERY_SURFACES|fallbackFor|cleanVerdict|checkedVerdict|RUNNER_SKIP_REASONS|positionStale|unansweredPrimaries|findDeny" } -->
+<!-- trigger: { "paths": ["index.ts", "tools/**/*.ts", "mcp/**/*.ts", "clients/mcp/**/*.ts", "clients/runtime-*.ts", "clients/finding-delivery-gate.ts", "clients/ephemeral-root.ts", "clients/dispatch/types.ts", "clients/turn-end/**/*.ts", "clients/*render*.ts", "clients/test-runner-delivery.ts", "clients/config-core/**/*.ts", "scripts/hooks/guard-bash.mjs", "clients/agent-behavior-client.ts", "clients/agent-nudge.ts", "clients/cascade-format.ts", "clients/dispatch/integration.ts", "clients/git-guard.ts", "clients/lens-engine.ts", "clients/lsp/index.ts", "clients/mutating-tool.ts", "clients/open-blockers.ts", "clients/pipeline.ts", "clients/read-guard-tool-lines.ts", "clients/shared-checkout-guard.ts", "clients/staged-delta.ts", "clients/transcript-delivery.ts", "clients/turn-finding-entries.ts", "clients/widget-state.ts"], "diff": "DELIVERY_SURFACES|fallbackFor|cleanVerdict|checkedVerdict|RUNNER_SKIP_REASONS|positionStale|unansweredPrimaries|findDeny" } -->
 
 ### a delivery surface or lane
 
@@ -801,32 +801,12 @@ file-scoped worklist and receives no project-wide scanner output.
     whole-tree walker, a `git ls-files` spawn, a recursive directory walk, or a
     suite-level population it reads) keeps vitest's 5 s default, and a walk that
     costs 0.7 s on Linux costs several times that on the Windows unit leg and
-    times out there. The gate enforces that the third argument is an identifier
-    named `TREE_WALK_TIMEOUT_MS` (the shared constant, read by name, not by
-    binding) or a `scaledTestTimeout(...)` call (the reason goes in a comment the
-    gate does not read); in vitest's `it(title, { timeout }, fn)` form the
-    `timeout` pair is the budget. A raw number or a file-local constant does not follow
-    the lane's timeout scale and is refused; a same-named local constant is
-    admitted and an import alias of the shared one is refused (no live member
-    either way). Screen: does this case call a walker or read a binding one
-    produced, and is its budget one of those two forms? Census: 399
-    under `tests/` (158 in `tests/config`, 241 outside it), all budgeted, with no baseline to
-    excuse one. Enforcer:
-    `tests/config/tree-census-timeout.test.ts` (it derives the declaration
-    callee from the file's vitest imports, resolves walker aliases, reads a walk
-    reached through a helper module under `tests/` — its verdict derived from
-    source to a fixed point over the helper graph, an unresolvable call failing
-    closed as a walk — and counts a test-shaped call it cannot trace as a
-    census).
-    It does not read a walker reached through runtime source outside `tests/`,
-    through a wrapper the test file itself declares, as a variable-bound
-    arrow-function walker, through an enclosing `describe.each` or loop, or
-    through an indirect form (a dynamic `import()`, an object, array, callback or
-    `.call` reference, a class or object-literal member, a helper's own alias of
-    an imported walker; no live member); a
-    helper's own walk behind an `unknown`-verdict call reaches the census as a
-    member, not as its own reason record (`tests/` source always parses; the
-    fail-closed branch itself is planted). `Unit tests Windows` is the
+    times out there. Pass
+    `TREE_WALK_TIMEOUT_MS` (`tests/support/test-timeout-scale.ts`), or
+    `scaledTestTimeout(...)` with the reason in a comment, as the case's budget; a
+    raw number does not follow the lane's timeout scale. Screen: does this case
+    call a walker or read a binding one produced, and is its budget one of those
+    two forms? `Unit tests Windows` is the
     backstop. Instances and dates: `HISTORY.md`.
 
 86. **Turn-count wait for real I/O:** a test waits for a file write, a child
@@ -934,19 +914,11 @@ file-scoped worklist and receives no project-wide scanner output.
 25. **Module-scope uniqueness assumption:** process evaluation can create
     multiple copies; process-wide registries and latches use `getProcessSingleton`.
     Enforced by `tests/config/module-instance-coverage.test.ts` (partial: the
-    test-side duplicate-instance half) and by
-    `tests/config/process-slot-sweep.test.ts` (every `globalThis`, `Symbol.for`,
-    `process` member write or `console` patch in `clients/`, `tools/`, `mcp/` and
-    `index.ts` outside the seam is a reasoned baseline row; shrink-only; partial:
-    a `process.env.<name>` write is admitted, and a module-level `let` latch
-    that guards a per-evaluation exit hook is not a slot). Census:
-    `PI_LENS_PRINT_PINS=1 npx vitest run tests/config/process-slot-sweep.test.ts`
-    prints one `ROW` per site (27 on master after the fold).
-    Consolidation verdict: folded onto `getProcessSingleton` for the four
+    test-side duplicate-instance half). Consolidation verdict: folded onto `getProcessSingleton` for the four
     hand-rolled slots that adopted any value under their key (spawn-timeout
     cooldown, opaque baseline store, probe-home memo, safe-spawn lifetime
     registry), which now share the seam's family version and its one bounded
-    reset record. The rest stay distributed, each with its reason in the sweep:
+    reset record. The rest stay distributed:
     the cross-build bridges (the key is the API), the NDJSON logger (its own
     legacy-adopting protocol), the background-write-drain registry (a test reset
     must not drop a loaded copy's registration), class brands, platform reads and

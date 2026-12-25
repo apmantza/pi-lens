@@ -222,6 +222,11 @@ export interface PiLensGlobalConfig {
 		 */
 		requirePreExistingFixes?: boolean;
 		/**
+		 * #5905: whether the terminal draws the findings pi-lens gives the agent,
+		 * one line each. Defaults false. The agent reads the same text either way.
+		 */
+		show?: boolean;
+		/**
 		 * #5770: caps on what `contextInjection.retain` keeps. Whole numbers; `0`
 		 * means no cap. Defaults: 64 entries and 256 KiB per session, 32 sessions.
 		 * Past a cap a new injection reaches one request only.
@@ -596,19 +601,19 @@ export function loadPiLensGlobalConfig(
 			}
 		}
 
-		// #2967: a config-only sibling of `contextInjection.enabled` (no CLI
+		// #2967, #5905: config-only siblings of `contextInjection.enabled` (no CLI
 		// flag), parsed here the way `actionableWarnings.autoFix.maxFixes` is.
 		// The section is already recognized through the flag registry.
 		const contextInjection = asConfigObject(raw.contextInjection);
-		if (contextInjection && "requirePreExistingFixes" in contextInjection) {
-			if (typeof contextInjection.requirePreExistingFixes === "boolean") {
+		for (const key of ["requirePreExistingFixes", "show"] as const) {
+			if (!contextInjection || !(key in contextInjection)) continue;
+			const value = contextInjection[key];
+			if (typeof value === "boolean") {
 				config.contextInjection ??= {};
-				(
-					config.contextInjection as Record<string, unknown>
-				).requirePreExistingFixes = contextInjection.requirePreExistingFixes;
+				(config.contextInjection as Record<string, unknown>)[key] = value;
 			} else {
 				warnInvalid(
-					"contextInjection.requirePreExistingFixes must be a boolean",
+					`contextInjection.${key} must be a boolean`,
 					"PILENS_CFG_0005",
 				);
 			}
