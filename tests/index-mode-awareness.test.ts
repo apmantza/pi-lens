@@ -100,7 +100,7 @@ describe("the once-only session notice is mode-derived (#6568)", () => {
 				{ reason: "startup" },
 				makeCtx({ cwd: tmpProject(), mode }),
 			);
-			await vi.waitFor(() => expect(handleSessionStart).toHaveBeenCalled());
+			expect(handleSessionStart).toHaveBeenCalledTimes(1);
 			expect(handleSessionStart.mock.calls[0][0].tellOnce).toBe(expected);
 		});
 	}
