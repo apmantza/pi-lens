@@ -1376,4 +1376,24 @@ def accessible_lessons(session: Session):
 			await ssrfRun(literal + "other = req.q;\nfetch(userUrl);\n"),
 		).toEqual({ findings: 0, walks: 1 });
 	});
+
+	// #6586: the per-file lookup must refuse the same names the per-name walk
+	// refused, and resolve the same imports.
+	it("keeps refusing shadowed, reassigned and duplicate names (#6586)", async () => {
+		const fixed = 'const userUrl = "https://a.example";\n';
+		for (const other of [
+			"function f() { let userUrl = req.q; }\n",
+			"userUrl = req.q;\n",
+			'function f() { const userUrl = "b"; }\n',
+		]) {
+			expect(await ssrfRun(fixed + other + "fetch(userUrl);\n")).toMatchObject({
+				findings: 1,
+			});
+		}
+		expect(
+			await ssrfRun(
+				'import * as ORIGIN from "c";\nconst u = new URL("/a", ORIGIN);\nfetch(u.href);\n',
+			),
+		).toMatchObject({ findings: 0 });
+	});
 });
