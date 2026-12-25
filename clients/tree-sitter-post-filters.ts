@@ -125,9 +125,7 @@ const DESCRIPTOR_WORDS = new Set([
 
 /** Whether a variable name means a secret, judged on its words (#6608). */
 function isSecretName(name: string): boolean {
-	const words = splitIdentifierWords(name)
-		.map((word) => word.toLowerCase())
-		.filter((word) => !/^\d+$/.test(word));
+	const words = splitIdentifierWords(name).map((word) => word.toLowerCase());
 	if (DESCRIPTOR_WORDS.has(words.at(-1) ?? "")) return false;
 	return words.some(
 		(word, i) =>
