@@ -22,19 +22,17 @@ import { windowsExe } from "./lib/process-scan.mjs";
 
 /**
  * Run `runOnce(i)` for i = 1..repeat. It returns
- * `{ status, output, error?, timedOut? }`; a run passes only when it exited zero
+ * `{ status, error?, timedOut? }`; a run passes only when it exited zero
  * without a spawn error or a timeout. A failing run does not stop the loop: the
  * point is the rate over all `repeat` runs. A timed-out run does.
  */
 export async function repeatRuns({ repeat, runOnce, label = "command" }) {
 	const lines = [];
-	const logs = [];
 	let passed = 0;
 	let failed = 0;
 	for (let i = 1; i <= repeat; i++) {
-		const { status, output, error, timedOut } = await runOnce(i);
+		const { status, error, timedOut } = await runOnce(i);
 		const failedRun = status !== 0 || Boolean(error) || Boolean(timedOut);
-		logs.push(output);
 		if (!failedRun) {
 			passed++;
 			lines.push(`run ${i}/${repeat}: PASS`);
@@ -49,7 +47,7 @@ export async function repeatRuns({ repeat, runOnce, label = "command" }) {
 		}
 	}
 	lines.push(`${label}: passed=${passed} failed=${failed} of ${repeat}`);
-	return { passed, failed, lines, logs };
+	return { passed, failed, lines };
 }
 
 /** Kill `child` and everything it started. */
@@ -73,45 +71,47 @@ function killTree(child) {
 }
 
 /**
- * Run `command` once, writing its output to `logPath` as it arrives, and kill
- * its process tree when it has not ended after `timeoutMs`.
+ * Run `command` once with its output going straight to `logPath`, and kill its
+ * process tree when it has not ended after `timeoutMs` or when this process is
+ * told to stop: the child's own group gets no Ctrl-C from the terminal.
  */
 export function runCommand({ command, logPath, timeoutMs }) {
 	return new Promise((resolve) => {
-		let output = "";
 		let timedOut = false;
 		let error;
-		fs.writeFileSync(logPath, "");
-		const keep = (text) => {
-			output += text;
-			fs.appendFileSync(logPath, text);
-		};
+		const log = fs.openSync(logPath, "a");
 		const child = spawn(command[0], command.slice(1), {
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: ["ignore", log, log],
 			detached: process.platform !== "win32",
 		});
-		for (const stream of [child.stdout, child.stderr]) {
-			stream.setEncoding("utf8");
-			stream.on("data", keep);
-		}
 		const timer = setTimeout(() => {
 			timedOut = true;
-			keep(`\nrepeat-command: no end after ${timeoutMs} ms, killed\n`);
 			killTree(child);
-			// A process that left the tree can hold the pipes open.
-			child.stdout.destroy();
-			child.stderr.destroy();
+			fs.writeSync(
+				log,
+				`\nrepeat-command: no end after ${timeoutMs} ms, killed\n`,
+			);
 		}, timeoutMs);
+		const stop = () => {
+			killTree(child);
+			process.exit(130);
+		};
+		process.once("SIGINT", stop).once("SIGTERM", stop);
 		child.on("error", (err) => {
 			error = err;
-			keep(`\n${err.message}\n`);
+			fs.writeSync(log, `\n${err.message}\n`);
 		});
 		child.on("close", (status) => {
 			clearTimeout(timer);
-			resolve({ status, output, error, timedOut });
+			process.off("SIGINT", stop).off("SIGTERM", stop);
+			fs.closeSync(log);
+			resolve({ status, error, timedOut });
 		});
 	});
 }
+
+/** The longest delay a Node timer takes; a longer one fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 function parse(argv) {
 	const split = argv.indexOf("--");
@@ -137,7 +137,7 @@ async function main() {
 		repeat < 1 ||
 		!logDir ||
 		!command.length ||
-		!(timeoutMs > 0)
+		!(timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS)
 	) {
 		console.error(
 			"usage: repeat-command.mjs --repeat=<n> --log-dir=<dir> [--label=<text>] [--run-timeout-minutes=<n>] -- <command> [args...]",

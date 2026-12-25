@@ -695,7 +695,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "40",
-				FAKE_LSP_LOADING_AFTER_PULL_MS: "20",
+				// With a gap, a last pull that ends inside it at the deadline is
+				// accepted before the notice comes (Windows, #4909).
+				FAKE_LSP_LOADING_AFTER_PULL_MS: "0",
 				FAKE_LSP_LOADING_AFTER_EVERY_PULL: "1",
 			});
 			const result = await touch(filePath, DIRTY);

@@ -8,7 +8,7 @@
 // processes: only a real tree shows that the kill reaches a grandchild.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { repeatRuns, runCommand } from "../../scripts/repeat-command.mjs";
@@ -17,13 +17,17 @@ import {
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
 
+const SCRIPT = fileURLToPath(
+	new URL("../../scripts/repeat-command.mjs", import.meta.url),
+);
+
 function scripted(statuses: Array<number | null>) {
 	const calls: number[] = [];
 	return {
 		calls,
 		runOnce(i: number) {
 			calls.push(i);
-			return { status: statuses[i - 1], output: `log of run ${i}` };
+			return { status: statuses[i - 1] };
 		},
 	};
 }
@@ -48,7 +52,6 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 			"run 5/5: FAIL (exit 1)",
 			"f: passed=3 failed=2 of 5",
 		]);
-		expect(result.logs).toHaveLength(5);
 	});
 
 	// Recurrence: a signal death or a spawn failure reads `status: null`; it
@@ -62,15 +65,13 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 		expect(result.lines[0]).toBe("run 1/2: FAIL (exit null)");
 	});
 
-	// Recurrence: maxBuffer can produce an error while the child reports status
-	// zero; that interrupted capture is not a successful probe result.
+	// Recurrence: a capture limit once produced an error beside status zero; a
+	// run with an error is not a successful probe result.
 	it("counts a zero-status run with a spawn error as a failure", async () => {
 		const result = await repeatRuns({
 			repeat: 2,
 			runOnce: (i) =>
-				i === 1
-					? { status: 0, error: new Error("ENOBUFS"), output: "truncated" }
-					: { status: 0, output: "ok" },
+				i === 1 ? { status: 0, error: new Error("ENOBUFS") } : { status: 0 },
 		});
 		expect(result.passed).toBe(1);
 		expect(result.failed).toBe(1);
@@ -136,35 +137,92 @@ setInterval(() => {}, 1000);
 	}, 30_000);
 });
 
-// Recurrence: a mistyped limit reads as NaN, and a NaN timer fires at once,
-// so every run of the probe would be reported as hung.
-describe("repeat-command refuses a limit it cannot use (#6561)", () => {
-	it("prints the usage and runs nothing", () => {
-		const script = fileURLToPath(
-			new URL("../../scripts/repeat-command.mjs", import.meta.url),
-		);
-		const env = setupTestEnvironment("pi-lens-repeat-usage-");
-		try {
-			const run = spawnSync(
+describe("repeat-command stops what it started (#6561)", () => {
+	// Recurrence: the command leads its own group, so Ctrl-C ended the script
+	// and left the command running with no limit.
+	it.skipIf(process.platform === "win32")(
+		"kills the command when it is interrupted",
+		async () => {
+			const env = setupTestEnvironment("pi-lens-repeat-stop-");
+			const logPath = path.join(env.tmpDir, "run-1.log");
+			const pidOf = () =>
+				fs.existsSync(logPath) ? Number(fs.readFileSync(logPath, "utf8")) : 0;
+			const cli = spawn(
 				process.execPath,
 				[
-					script,
+					SCRIPT,
 					"--repeat=1",
 					"--log-dir=" + env.tmpDir,
-					"--run-timeout-minutes=abc",
 					"--",
 					process.execPath,
 					"-e",
-					"",
+					"console.log(process.pid); setInterval(() => {}, 1000)",
 				],
-				{ encoding: "utf8", timeout: 20_000 },
+				{ stdio: "ignore" },
 			);
-			expect(run.status).toBe(2);
-			expect(fs.readdirSync(env.tmpDir)).not.toContain("run-1.log");
+			try {
+				await expect.poll(pidOf, { timeout: 10_000 }).toBeGreaterThan(0);
+				cli.kill("SIGINT");
+				await expect
+					.poll(() => alive(pidOf()), { timeout: 10_000 })
+					.toBe(false);
+			} finally {
+				cli.kill("SIGKILL");
+				const pid = pidOf();
+				if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+				removeTempDirSync(env.tmpDir);
+			}
+		},
+		30_000,
+	);
+
+	it("records a command that cannot start as a failed run", async () => {
+		const env = setupTestEnvironment("pi-lens-repeat-enoent-");
+		try {
+			const logPath = path.join(env.tmpDir, "run-1.log");
+			const run = await runCommand({
+				command: [path.join(env.tmpDir, "absent")],
+				logPath,
+				timeoutMs: 10_000,
+			});
+			expect(run.error).toBeDefined();
+			expect(fs.readFileSync(logPath, "utf8")).toContain("ENOENT");
 		} finally {
 			removeTempDirSync(env.tmpDir);
 		}
-	}, 30_000);
+	});
+});
+
+// Recurrence: a mistyped limit reads as NaN, and a timer fires at once for NaN
+// or a delay past 2^31 ms, so every run would be reported as hung.
+describe("repeat-command refuses a limit it cannot use (#6561)", () => {
+	it.each(["abc", "Infinity", "36000"])(
+		"refuses %s",
+		(limit) => {
+			const env = setupTestEnvironment("pi-lens-repeat-usage-");
+			try {
+				const run = spawnSync(
+					process.execPath,
+					[
+						SCRIPT,
+						"--repeat=1",
+						"--log-dir=" + env.tmpDir,
+						"--run-timeout-minutes=" + limit,
+						"--",
+						process.execPath,
+						"-e",
+						"",
+					],
+					{ encoding: "utf8", timeout: 20_000 },
+				);
+				expect(run.status).toBe(2);
+				expect(fs.readdirSync(env.tmpDir)).not.toContain("run-1.log");
+			} finally {
+				removeTempDirSync(env.tmpDir);
+			}
+		},
+		30_000,
+	);
 });
 
 function alive(pid: number): boolean {

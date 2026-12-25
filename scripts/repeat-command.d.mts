@@ -2,7 +2,6 @@
 
 export interface RunResult {
 	status: number | null;
-	output: string;
 	error?: unknown;
 	timedOut?: boolean;
 }
@@ -15,7 +14,6 @@ export function repeatRuns(options: {
 	passed: number;
 	failed: number;
 	lines: string[];
-	logs: string[];
 }>;
 
 export function runCommand(options: {
