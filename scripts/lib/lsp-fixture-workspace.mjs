@@ -186,7 +186,8 @@ const FIXTURE_AGE_MS = 60 * 60 * 1000;
  * Date every file of a fixture copy in the past (#6475). A copy is made just
  * before its server starts, inside the slack of production's first look, which
  * then reports the manifest as changed: the rust-borrow sweep re-sent the same
- * bytes and read unconfirmed. A user's project files are older than the server.
+ * bytes and read unconfirmed. A user can meet that too, after a checkout or an
+ * install; the rust-borrow `[recheck]` row covers it with a manifest dated now.
  * A file a cell writes afterwards is still new.
  */
 export function ageFixtureCopy(dir) {
