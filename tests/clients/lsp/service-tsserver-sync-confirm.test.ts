@@ -661,10 +661,11 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 	// "check timed out".
 	// Only the diagnostics asks: the warm-attach membership probe sends
 	// `projectInfo` over the same command, at a time the case does not control.
-	const syncAsks = (command: Mock) =>
-		command.mock.calls.filter(([, args]) =>
-			String((args as unknown[])[0]).endsWith("DiagnosticsSync"),
-		).length;
+	const syncQuestions = (command: Mock) =>
+		command.mock.calls
+			.map(([, args]) => String((args as unknown[])[0]))
+			.filter((question) => question.endsWith("DiagnosticsSync"));
+	const syncAsks = (command: Mock) => syncQuestions(command).length;
 
 	async function touchSilentPrimary(
 		serverId: string,
@@ -687,7 +688,8 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			maxDiagnosticsWaitMs: waitMs,
 			source: "test-6581",
 		});
-		return { result, asked: syncAsks(executeReadOnlyCommand as Mock) };
+		const questions = syncQuestions(executeReadOnlyCommand as Mock);
+		return { result, asked: questions.length, questions };
 	}
 
 	// The push wait answers at once with an empty publication.
@@ -701,11 +703,19 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		["a custom server id", "my-tsls", undefined],
 		["an overridden command", "typescript", "override"],
 	])("asks %s that advertises the command (#6581)", async (_n, id, variant) => {
-		const { result, asked } = await touchSilentPrimary(id, {
+		const { result, questions } = await touchSilentPrimary(id, {
 			getLaunchVariant: () => variant,
 		});
 
-		expect(asked).toBe(3);
+		// #4909: which questions, not how many. The 1 ms budget can lapse between
+		// two sends on a loaded host, and the end-of-wait fallback then asks again.
+		expect(new Set(questions)).toEqual(
+			new Set([
+				"semanticDiagnosticsSync",
+				"syntacticDiagnosticsSync",
+				"suggestionDiagnosticsSync",
+			]),
+		);
 		expect(result?.inconclusive).toBeFalsy();
 		expect(result?.diags).toEqual([]);
 	});
@@ -5692,6 +5702,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6060 review F6: the drift sweep resent the edited bytes, then the
 	// lsp_diagnostics touch read the same bytes while that send was owed. Any
 	// answer to it describes these bytes, so it is this touch's answer.
+	// #6582: those bytes go out once, so the answer is that send's.
 	it("an owed send of the same bytes still answers the touch", async () => {
 		stopFastClock();
 		const { last, auxMessages, lastAuxRow } = await touches(
@@ -5701,8 +5712,37 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 2) publish([AUX_FINDING]);
 			},
 		);
-		// #6230 L2: byte identity is no identity; the answer names no send and
-		// stays unattributed while an older send is owed.
+		expect(auxMessages).toEqual(["eval is dangerous"]);
+		expect(last?.unconfirmedServerIds).toBeUndefined();
+		// The row counts what was owed when the touch began: that one send.
+		expect(lastAuxRow).toMatchObject({ outcome: "answered", owedSends: 1 });
+	});
+
+	// #6230 L2: byte identity is no identity. A file created in between sends the
+	// same bytes again; the answer names no send and stays unattributed while the
+	// older one is owed.
+	it("an answer to one of two sends of the same bytes names neither", async () => {
+		stopFastClock();
+		const { last, auxMessages, lastAuxRow } = await touches(
+			"with-auxiliary",
+			[DIRTY, DIRTY],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING]);
+			},
+			() => false,
+			{
+				beforeTouch: async (touch) => {
+					if (touch !== 2) return;
+					const path = await import("node:path");
+					const root = path.resolve(ROOT);
+					const { noteWorkspaceFileCreated } =
+						await import("../../../clients/lsp/workspace-diagnostics-session.js");
+					noteWorkspaceFileCreated("opengrep-aux", root, [
+						path.join(root, "other.ts"),
+					]);
+				},
+			},
+		);
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 		expect(lastAuxRow).toMatchObject({ outcome: "cut_off", owedSends: 1 });

@@ -108,7 +108,13 @@ export function classifySeededPath(obs: {
 	found: boolean;
 	elapsedMs: number;
 	budgetMs: number;
+	from?: string;
+	unconfirmed?: boolean;
 }): BudgetRowVerdict;
+
+export function classifyRecheck(
+	answers: readonly ("found" | "unconfirmed" | "empty")[],
+): BudgetRowVerdict;
 
 export function classifyTurnEndCell(obs: {
 	inlineFound: boolean;

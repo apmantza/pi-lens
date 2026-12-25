@@ -232,6 +232,8 @@ import { parseVitestSummary } from "./lib/vitest-summary.mjs";
 import {
 	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
 	CAPACITY_LEGS,
+	FINAL_CHECKS_LABEL,
+	finalChecksWithoutResult,
 	INSTALL_MATRIX_SIBLINGS,
 	INSTALL_TEST_MACOS,
 	isAdvisoryCheck,
@@ -1284,6 +1286,17 @@ export function formatUntestedLines(rows) {
 			.map((row) => `Untested on macOS: ${row.name} (${row.untested})`),
 		...(missing ? ["Untested on macOS (no check ran)"] : []),
 	];
+}
+
+/**
+ * #5182: the final checks that gave this pull request head no result, or null. A
+ * green `CI gate` says nothing about them, so the report does.
+ */
+export function formatFinalChecksLine(rows) {
+	const missing = finalChecksWithoutResult(rows);
+	return missing.length === 0
+		? null
+		: `No result on this head (not a pass; the label ${FINAL_CHECKS_LABEL} starts them): ${missing.join(", ")}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -3634,6 +3647,9 @@ export async function run({
 		}
 		for (const line of formatTriggerAdvisoryLines(verdict.rows)) stdout(line);
 		for (const line of formatUntestedLines(verdict.rows)) stdout(line);
+		const finalChecks =
+			isPrNumber(target) && formatFinalChecksLine(verdict.rows);
+		if (finalChecks) stdout(finalChecks);
 		if (triggerScopeNote) stdout(triggerScopeNote);
 		for (const line of formatFailureLines(verdict)) stdout(line);
 		// #3920 item 3: a non-gating runtime-vs-cap report over the same

@@ -1307,6 +1307,7 @@
 						"SkippedWait",
 						"Preserve",
 						"MaxPubs",
+						"MaxSends",
 						"MaxClears",
 						"StaleClean",
 						"MaxEdits",
@@ -2167,7 +2168,7 @@
 				"KeepFailed": {
 					"value": "TRUE",
 					"test": "tests/clients/turn-end-deliveries.test.ts",
-					"title": "takes the record's text while the lock is held, never the older slot after, and counts it once",
+					"title": "takes the record's text while the lock is held, never the older slot after",
 					"also": [
 						{
 							"test": "tests/clients/turn-end-deliveries.test.ts",

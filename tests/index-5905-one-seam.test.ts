@@ -34,6 +34,7 @@ import {
 	toolResults,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
 	entriesWith,
@@ -112,8 +113,13 @@ async function open(
 		cwd: proj,
 		flags: new Map(GUARDED_FLAGS),
 		responses: build(proj),
-		extraExtensions: { after: [toucher()] },
 		...options,
+		extraExtensions: {
+			after: [
+				stripToolTexts(fixture.root),
+				...(options.extraExtensions?.after ?? [toucher()]),
+			],
+		},
 	});
 	return { handle, proj, target };
 }

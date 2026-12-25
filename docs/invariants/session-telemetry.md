@@ -176,6 +176,31 @@
   | host died between draft and commit | the finding at the next turn end or prompt | the later entry |
   | context injection off | older entries only | nothing; the message waits, 30 minutes at most |
 
+  A tool result counts as well (#6599). `details` of the result name the
+  blockers its text shows, the lines it gives them and a hash of the text, so a
+  result another extension rewrote counts for nothing. The record is made from
+  the text as sent (`toldBlocker`): a row the message cap cut, a finding past
+  the rows a block prints, and a new line past the five places of the short
+  line are not told, and come with the next text. An entry never repeats
+  what the next request would replay; what it says then depends on what is held:
+
+  | The next request replays | The agent is told |
+  | --- | --- |
+  | nothing of this blocker | file, line and reason in full |
+  | some of the file's blockers | the others in full, and one line for the told ones |
+  | an older version (other message, tool or rule, or one more of the same) | the new one in full |
+  | the same blocker at the same line, and nothing else is new | nothing; the commit gate still gets its record |
+  | the same blocker at the same line, beside other news | one line with file, line and rule |
+  | the same blocker at a line pi-lens itself moved | one line with the new line |
+  | the same blocker, resolved since and back | full again |
+  | the same failing test result, told last of the results with these failing names | the header and the failing names |
+  | the same reason a check did not run, told last for this language | one line that still says `unconfirmed` |
+  | the same old linter errors, told last for this file | one line with their count |
+  | any of these three with a different one told since (A, B, then A) | full again |
+
+  The MCP host and a nested call have no transcript to read, so they always get
+  the full text.
+
   Accepted gap (`Open5905CrashRetells`): a slot write refused under a held lock
   and a crash before the next hook can tell one finding twice.
 - Every session-scope hand-off decision leaves one `latency.log` row per

@@ -49,6 +49,8 @@ export function rollupTestHistory(options: {
 	/** The newest ingested `recordedAt`: the next ingest's watermark. */
 	ingestedThrough: string | null;
 	dayCount: number;
+	/** The slowest files of the newest day lines, slowest first. */
+	slowestFiles: Array<{ file: string; meanDurationMs: number }>;
 	/** Bytes of the published day lines. */
 	bytes: number;
 	ingestedParts: number;

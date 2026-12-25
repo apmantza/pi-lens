@@ -165,6 +165,26 @@ describe("classifySeededPath", () => {
 	});
 });
 
+// Recurrence: #6475, an unconfirmed sweep answer has its own verdict, never a
+// pass, and a finding that did arrive still passes.
+describe("classifySeededPath with an unconfirmed answer", () => {
+	const seen = {
+		pathCell: "sweep",
+		elapsedMs: 10,
+		budgetMs: 1500,
+		unconfirmed: true,
+	};
+	it("fails as unconfirmed when the finding is missing", () => {
+		expect(classifySeededPath({ ...seen, found: false })).toMatchObject({
+			state: "fail",
+			verdict: "unconfirmed",
+		});
+	});
+	it("passes when the finding is there", () => {
+		expect(classifySeededPath({ ...seen, found: true }).state).toBe("pass");
+	});
+});
+
 describe("classifyTurnEndCell", () => {
 	it("passes when the finding was delivered inline (nothing to collect)", () => {
 		const row = classifyTurnEndCell({
@@ -1155,6 +1175,49 @@ const DIRTY = [
 ];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
 
+// #6592: rust-analyzer lost its cargo check finding when the manifest got a new
+// date, and the second check of the unchanged file was confirmed empty.
+describe("the recheck cell", () => {
+	const recheck = async (answers: unknown[]) => {
+		let asked = 0;
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, recheckManifest: MARKS_FX.file },
+			touches: [],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			answer: (sent, options) => {
+				if (!sent.includes("missing")) return confirmed([]);
+				return "saved" in options && options.saved === false
+					? answers[Math.min(asked++, answers.length - 1)]
+					: confirmed(DIRTY);
+			},
+		});
+		return { failures, asked, row: text.match(/^.*\[recheck\].*$/m)?.[0] };
+	};
+	const unconfirmed = {
+		diags: [],
+		inconclusive: true,
+		confirmation: "unconfirmed",
+	};
+
+	it("fails on a confirmed empty answer to a later check", async () => {
+		const { failures, row } = await recheck([unconfirmed, confirmed([])]);
+		expect(failures).toBeGreaterThan(0);
+		expect(row).toMatch(/^✗ .*\(unconfirmed empty empty.*\(false-clean\)/);
+	});
+
+	it("fails when no check finds the finding again", async () => {
+		const { row, asked } = await recheck([unconfirmed]);
+		expect(row).toMatch(/^✗ .*\(never-settled\)/);
+		expect(asked).toBe(8);
+	});
+
+	it("passes when an unconfirmed check is followed by the finding", async () => {
+		const { row, asked } = await recheck([unconfirmed, confirmed(DIRTY)]);
+		expect(row).toMatch(/^✓ .*\(unconfirmed found\)/);
+		expect(asked).toBe(2);
+	});
+});
+
 // #6475 slice 5b: go's sweep found its finding after 13649 ms of a 1500 ms
 // budget (run 51444950914) and the row passed.
 describe("a late seeded finding is never a plain pass (#6475)", () => {
@@ -1251,6 +1314,36 @@ describe("a late seeded finding is never a plain pass (#6475)", () => {
 			isOptInAuxiliaryServerId,
 		});
 		expect(row(text, "sweep")).toMatch(/^✗ .*lost-path/);
+		expect(failures).toBe(1);
+	});
+
+	// Recurrence: #6475, a mode=full answer that said "1 unconfirmed" read as
+	// lost-path on rust-borrow, a product fault nobody had.
+	it.each([
+		["the file unconfirmed", { lspFilesUnconfirmed: 1 }],
+		["the finding's lane silent", { unconfirmedLspServerIds: ["marksman"] }],
+	])("fails a sweep with %s as unconfirmed", async (_, sweepDetails) => {
+		const { text, failures } = await run(100, {
+			sweepExecute: async () => ({ details: sweepDetails, content: [] }),
+		});
+		expect(row(text, "sweep")).toMatch(/^✗ .*\(unconfirmed\)/);
+		expect(row(text, "sweep")).not.toContain("lost-path");
+		expect(failures).toBe(1);
+	});
+
+	// Recurrence: an incomplete lane of another server must not excuse a
+	// finding missing from the primary's complete answer (a false clean).
+	it("keeps lost-path when only another server's lane was silent", async () => {
+		const { text, failures } = await run(100, {
+			sweepExecute: async () => ({
+				details: {
+					lspFilesUnconfirmed: 0,
+					unconfirmedLspServerIds: ["typos"],
+				},
+				content: [],
+			}),
+		});
+		expect(row(text, "sweep")).toMatch(/^✗ .*\(lost-path\)/);
 		expect(failures).toBe(1);
 	});
 

@@ -280,8 +280,8 @@ stored answer reads current only while that ordinal equals the latest send
 answer unattributed. Since #6549 an empty answer that arrives while an older
 send may still be owed one (`overtaken`) is unattributed too, until the receipts
 have caught up with the sends; `ans` mirrors the ledger's `answered`. The
-declared `ambiguous`/`lapsed` marks (out-of-order or republishing servers, not
-modelled here) also keep a fresh receipt unattributed. An unattributed finding is listed (I1) but settles no wait, and
+declared `ambiguous` mark (out-of-order servers, not modelled here) also keeps a
+fresh receipt unattributed. An unattributed finding is listed (I1) but settles no wait, and
 an empty answer that does not stand disarms the quiet window (the code's
 timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
 `pair` mirror the send ordinal and the stored receipt's paired send.
@@ -318,9 +318,10 @@ timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
   The model's other configs keep that server, so their verdicts are
   unchanged. An unfenced server's one empty answer to a burst settles nothing
   (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "does not take one
-  empty answer to a burst from a server with no fence"). The in-order lapse
-  (`owedLapsesAfterMs`) and the quiet spell that writes off an owed answer
-  (`owedAnswerQuietMs`, #6549) are timing rules and are not modelled.
+  empty answer to a burst from a server with no fence"). The quiet spells that
+  write off an owed answer (`owedAnswerQuietMs`, #6549) and that let an empty
+  answer from a declared skipper count (`skipsUnchanged`, #6582) are timing
+  rules and are not modelled.
 
 
 Not modelled:
@@ -665,3 +666,27 @@ Its constant is `Mutant`, classified `notCodeChoice` in
 TLC 1.7.4, `-workers 1`, 0.6 s each. Not modelled: freshness of an answer,
 the bytes a server holds, crash and respawn, and a disabled TypeScript
 (R1 in the #5957 PR body).
+
+## A pushed finding beside empty pulls (`StandingFinding`, #6592)
+
+One document of a server that answers every pull with an empty set and pushes
+its finding only after a save (rust-analyzer's `cargo check`). Each send clears
+the stored push. The client remembers whether the server's last publish carried
+a finding (`notePublishedSet`, `clients/lsp/diagnostic-evidence.ts`).
+
+- `NoFalseClean`: a clean verdict means the text has no finding.
+- `Settles`: with the server idle and every publish read, the verdict is not
+  `unconfirmed`.
+
+`Mutant` is classified `notCodeChoice` in `formal/switch-pins.json`. Tests:
+`tests/clients/lsp/pull-empty-standing-finding-6592.test.ts`.
+
+| Config | Expect | Distinct states |
+|---|---|---|
+| `StandingFinding` | pass | 90 |
+| `StandingMutNoRecord` | violated `NoFalseClean` (the empty pull reads clean, the shipped defect) | 2 |
+| `StandingMutStoredOnly` | violated `Settles` (a dropped withdrawal is forgotten) | 17 |
+| `StandingMutNoSave` | violated `Settles` (the send that cleared the finding asks for no new check) | 2 |
+
+Not modelled: a finding dropped at receipt, text the disk does not hold, and a
+finding the server never pushed.

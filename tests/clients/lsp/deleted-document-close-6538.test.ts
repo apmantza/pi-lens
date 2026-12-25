@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of didClose against the didOpen that follows it is read off the real stdio wire of the fake server
-// flake-shape: ungoverned-wait-for — the server's receipt and publication are real child I/O with no client event; vi.waitFor ends on the trace, under the serialized lane
+// flake-shape: ungoverned-wait-for — the server's receipt and publication are real child I/O with no client event; vi.waitFor ends on the trace
 /**
  * #6538: a `Deleted` sent for a document this client holds open left it open,
  * so the server went on answering from the old text: a false clean on an

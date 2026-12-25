@@ -275,15 +275,6 @@ export type DegradationKind =
 	 */
 	| "blocker-position-unaligned"
 	/**
-	 * `blocker-repeat-capped`: #5532: a live inline blocker the session did not clear was delivered in full
-	 * `BLOCKER_FULL_DELIVERY_CAP` times, so later deliveries get a one-line
-	 * pointer instead (`consumeTurnEndFindings`). The blocker stays in
-	 * `lens_diagnostics` and the commit gate. Subject is
-	 * `inline-blocker-repeat:<file>`; counted, written on the blocker's first
-	 * delivered pointer only.
-	 */
-	| "blocker-repeat-capped"
-	/**
 	 * `blocker-replay-suppressed`: #5784: a per-write blocker line (the withheld line, `Still unfixed`)
 	 * whose blockers were all carried without a verdict, and which this
 	 * session already delivered for the same file, surface and blocker set, was
@@ -2321,6 +2312,12 @@ export type DegradationKind =
 	 * because the count is the backpressure signal.
 	 */
 	| "resource-sampler-tick-overlapped"
+	/**
+	 * `review-graph-file-unreadable`: a graph build could not read a file that is
+	 * not simply gone, so the file is in the graph without its imports. Subject
+	 * is the file; the reason names the error code.
+	 */
+	| "review-graph-file-unreadable"
 	/**
 	 * `review-graph-memory-cap`: #3071: the live review graph exceeded its element/byte cap
 	 * (`clients/review-graph/builder.ts`) and centrality selection had to trim

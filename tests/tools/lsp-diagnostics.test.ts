@@ -754,7 +754,10 @@ describe("lsp_diagnostics tool", () => {
 					null,
 					{ cwd: process.cwd() },
 				);
-				await vi.waitFor(() => expect(touchFile).toHaveBeenCalled());
+				// #4909: the check can take over the default 1 s to start on a loaded host.
+				await vi.waitFor(() => expect(touchFile).toHaveBeenCalled(), {
+					timeout: 5_000,
+				});
 				await vi.advanceTimersByTimeAsync(15_000);
 				const result = (await pending) as any;
 				expect(result.details?.outcomes?.[0]?.reason).toBe(

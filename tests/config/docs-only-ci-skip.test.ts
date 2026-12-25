@@ -313,7 +313,6 @@ const TEST_JOBS = [
 	"install-test",
 	"install-test-macos",
 	"prod-install-build",
-	"changed-tests-shuffled",
 	"lint-and-typecheck",
 ];
 const AGGREGATES = ["unit-tests", "tla-models"];
@@ -452,24 +451,6 @@ describe("CI gate (#5505)", () => {
 		for (const result of ["failure", "cancelled"])
 			expect(run({ [shards]: result })[id], result).toBe("success");
 	});
-
-	// #5182: the advisory jobs held runners that the gating jobs of other PRs
-	// waited for. Recurrence of the opposite defect: an implicit success() reads
-	// the skipped aggregates and skips them on every PR.
-	it.each(["changed-tests-shuffled", "diff-coverage", "prove-diff"])(
-		"starts %s after a green gate only, whichever ancestor skipped",
-		(id) => {
-			expect(asList(CI[id].needs)).toEqual(["ci-gate"]);
-			const run = (event: string, gateResult: string) =>
-				simulate(event, ["clients/index.ts"], false, { "ci-gate": gateResult })
-					.results[id];
-			expect(run("pull_request", "success")).toBe("success");
-			expect(run("pull_request", "failure")).toBe("skipped");
-			expect(run("pull_request", "cancelled")).toBe("skipped");
-			expect(run("push", "success")).toBe("skipped");
-			expect(ancestorsOf("ci-gate").has(id)).toBe(false);
-		},
-	);
 
 	// #3801: a master push that relies on a pull request run skips the jobs that
 	// run passed. Recurrence: a green gate over tests nobody ran.
@@ -798,13 +779,9 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			posix: "true",
 			trust: "true",
 		});
-		for (const id of [
-			...TEST_JOBS.filter((id) => id !== "changed-tests-shuffled"),
-			TLA_SHARDS,
-		]) {
+		for (const id of [...TEST_JOBS, TLA_SHARDS]) {
 			expect(results[id], id).toBe("success");
 		}
-		expect(results["changed-tests-shuffled"]).toBe("skipped");
 	});
 
 	// Recurrence (#3878): full TLC on every master push was 63% of 13,800 TLC
@@ -832,11 +809,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 					trust: "true",
 				});
 				expect(results[TLA_SHARDS]).toBe("skipped");
-				for (const id of TEST_JOBS.filter(
-					(id) => id !== "changed-tests-shuffled",
-				))
-					expect(results[id], id).toBe("success");
-				expect(results["changed-tests-shuffled"]).toBe("skipped");
+				for (const id of TEST_JOBS) expect(results[id], id).toBe("success");
 			},
 		);
 

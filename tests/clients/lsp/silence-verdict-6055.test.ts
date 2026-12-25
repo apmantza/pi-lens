@@ -1,4 +1,4 @@
-// flake-shape: real-process-spawn — the defect is what a real client records from a real publish stream: a silent-on-clean server publishes a finding once and then stays silent while it stands, which only a JSON-RPC child can show; lsp-spawn-heavy serializes it.
+// flake-shape: real-process-spawn — the defect is what a real client records from a real publish stream: a silent-on-clean server publishes a finding once and then stays silent while it stands, which only a JSON-RPC child can show.
 /**
  * #6055: a silent-on-clean server's silence reads clean while the error it
  * reported is still in the file.

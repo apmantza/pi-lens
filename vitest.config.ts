@@ -172,7 +172,22 @@ const sharedMaxWorkers = testBudget.maxWorkers;
 // flattened the config — `execArgv` is a direct `test` field (the v3
 // `poolOptions.forks.execArgv` nesting no longer exists and is silently
 // ignored).
-const sharedExecArgv = [`--max-old-space-size=${testBudget.heapMb}`];
+//
+// #6553: on Node 22 `AsyncLocalStorage` runs on a promise hook, and each storage a
+// `vi.resetModules()` leaves enabled taxes every later promise. The flag gives the
+// workers the implementation Node 24 uses by default. Only Node 22 gets it: Node 24
+// does not register the flag. The two differ where a storage is disabled or exited,
+// and production on Node 22 runs without the flag, so three set
+// PI_LENS_TEST_ASYNC_HOOKS=1 and run as users do: `unit-tests-windows` (its files, on
+// every pull request), the daily sonar-coverage.yml and the weekly
+// unit-windows-nightly.yml (the full suite each).
+const useAsyncContextFrame =
+	process.versions.node.split(".")[0] === "22" &&
+	process.env.PI_LENS_TEST_ASYNC_HOOKS !== "1";
+const sharedExecArgv = [
+	`--max-old-space-size=${testBudget.heapMb}`,
+	...(useAsyncContextFrame ? ["--experimental-async-context-frame"] : []),
+];
 
 // Tier 1 fix (#902): these files all transitively drive real tree-sitter
 // grammar parses (via clients/review-graph/builder.js or the project-diagnostics
@@ -201,11 +216,10 @@ const grammarHeavyInclude = [
 	// swift/cpp/kotlin/csharp four) for the call-graph fixture matrices —
 	// the exact #255/#902 contention shape this project exists to bound.
 	"tests/clients/tree-sitter-call-graph.test.ts",
-	// #2074: builds several synthetic TypeScript projects end-to-end through the
-	// review-graph extractor. Measured peak RSS 1,417 MB — the same class as its
-	// review-graph siblings above (1,394-1,396 MB) — and the CI unit job was
-	// killed at exit 137 the first time this file ran as a default-project
-	// co-resident.
+	// #3801: 1.3 GB peak RSS, and two concurrent tsc processes of 2.0 GB each. A
+	// file of 1.4 GB in the default project got the CI job killed (#2074, exit 137).
+	"tests/config/lsp-method-census.test.ts",
+	"tests/config/strictness-ratchet.test.ts",
 ];
 
 // Tier 2 fix (#902): event-loop *occupancy* guards (measureMaxSyncBlockMs —
@@ -319,7 +333,7 @@ const timingSensitiveInclude = [
 // found" assertion failure (confirmed via 2026-08-01 repro: solo run green
 // every time, full-suite run intermittently red on exactly this case).
 // Same fix shape as grammar-heavy/timing-sensitive above: phase this file
-// into its own low-concurrency, last-running project so its real-LSP-spawn
+// into its own low-concurrency, later project so its real-LSP-spawn
 // budget window never has to compete with the rest of the suite's fork
 // storm for CPU turns. This removes the CONTENTION rather than just
 // widening the timeout (see the companion budget-alignment fix in the test
@@ -341,6 +355,9 @@ const lspSpawnHeavyInclude = [
 	// server (opt-in, PI_LENS_INTEGRATION=1); three cascades each wait on
 	// the wrapper's tsserver answers.
 	"tests/clients/cascade-classic-ts-live.test.ts",
+	// #5675: a real jdtls-shaped stdio server behind the production LSPService
+	// and cascade; the re-ask is read off the wire (flake-shape admission).
+	"tests/clients/cascade-retouch-push-only-5675.test.ts",
 	// #4403 round 4: the cascade line through pi's turn path. Real fake-LSP
 	// children (typescript, typos, Opengrep stand-ins) behind project command
 	// overrides, one of them held 8 s before it answers; same contention
@@ -352,11 +369,42 @@ const lspSpawnHeavyInclude = [
 	// diagnostics publish, one didChange round trip). Real child + real wire,
 	// same #1022/#2332 contention class as its lane siblings.
 	"tests/clients/dispatch/runners/shuck-lsp-smoke.test.ts",
+	// #4476, #4493, #4507 and the sibling-worktree case (#3801: 4476 and 4507 were
+	// split out of 4493): real git repositories and real fake-LSP children
+	// driven through the tool_call/tool_result seams (flake-shape admission). All
+	// four build their repositories and servers through
+	// tests/support/head-move-resync-kit.ts, which starts a real fake-LSP child.
+	"tests/clients/head-move-resync-4476.test.ts",
+	"tests/clients/head-move-resync-4493.test.ts",
+	"tests/clients/head-move-resync-4507.test.ts",
+	"tests/clients/head-move-resync-sibling-worktree.test.ts",
+	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
+	"tests/clients/late-answer-drain-real-child.test.ts",
 	// #5559: a real rust-analyzer child (skipped, with a named reason, when none
 	// is runnable) loads a Cargo workspace, answers a control references call
 	// (up to 90 s) and then the graph-position call — the #1022/#2332 shape of
 	// its lane siblings.
 	"tests/clients/lsp/cascade-rust-references-position-5559.integration.test.ts",
+	"tests/clients/lsp/client-crash-logging.test.ts",
+	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
+	"tests/clients/lsp/client-retention-process-scope.test.ts",
+	// #5258: a codeAction the real fake-server child never answers (exit, ContentModified, a non-list), observed through the client and the re-verify verdict (flake-shape admission).
+	"tests/clients/lsp/code-action-unanswered-5258.test.ts",
+	// #4758: the production LSPService over a real stdio fake-server child that
+	// pulls `workspace/configuration` after `initialized`; waits on a real
+	// handshake and the answer's trace line, the same #1022/#2332 shape as its
+	// lane siblings.
+	"tests/clients/lsp/config-section-answers-4758.test.ts",
+	// #3501: two real fake-server children (the second a respawn after the
+	// first is SIGKILLed), each through a real initialize handshake, then a
+	// first-diagnostics wait on the replacement — the #1022/#2332 shape.
+	"tests/clients/lsp/crash-respawn-debounce-wire.test.ts",
+	// #5835: the live twin of created-module-project-refresh-5835 over a real
+	// classic TypeScript server (opt-in, PI_LENS_INTEGRATION=1); its rows wait on
+	// the wrapper's tsserver answers, the same contention class as the cascade and
+	// cross-file twins in this list.
+	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
+	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
 	// #4322: the production LSPService over two real stdio fake-server children
 	// (a JSON primary and a typos auxiliary); waits on real handshakes and a
 	// diagnostics round, the same #1022/#2332 shape as its lane siblings.
@@ -365,20 +413,72 @@ const lspSpawnHeavyInclude = [
 	// wrapper's handshake, its willRenameFiles answer and one diagnostics round
 	// trip, the same contention class as the cascade twin above.
 	"tests/clients/lsp/crossfile-classic-ts-live.test.ts",
+	// #6538: a real fake-server child per case; the wire order is the subject.
+	"tests/clients/lsp/deleted-document-close-6538.test.ts",
 	"tests/clients/lsp/diagnostics-health-unavailable-primary-4322.test.ts",
+	// #3405: its last describe spawns two real fake-server children through
+	// `spawnFakeLspServer` and waits on a real initialize handshake before
+	// asserting which notifications reached the server — the same #1022/#2332
+	// contention class as its lane siblings.
+	"tests/clients/lsp/did-save-notification.test.ts",
+	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
+	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
+	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
+	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
+	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
+	"tests/clients/lsp/integration.test.ts",
+	"tests/clients/lsp/lean-real-smoke.test.ts",
+	"tests/clients/lsp/liveness-probe-capability-gate.test.ts",
+	"tests/clients/lsp/navigation-timeout.integration.test.ts",
+	// #5700: one real fake-server child through the real LSPService; the
+	// open-document cap is read off the server's trace of didOpen/didClose
+	// (flake-shape admission).
+	"tests/clients/lsp/open-document-budget-5700.test.ts",
+	// #4786: a real `createLSPClient` over stdio fake-server children that publish
+	// a finding then an unversioned empty; waits on real handshakes and debounce
+	// windows, the same #1022/#2332 contention class as its siblings.
+	"tests/clients/lsp/opengrep-late-empty-4786.test.ts",
+	// #4787: a real fake-server child gates its first diagnostic on the
+	// production didCreateFiles-before-didOpen ordering.
+	"tests/clients/lsp/opengrep-new-file-4787.test.ts",
+	// #4764: the production LSPService touch and a real `createLSPClient` over
+	// stdio fake-server children that report a failed rule download
+	// (`window/showMessage`) and then publish; waits on real handshakes and
+	// debounce windows, the same #1022/#2332 contention class as its siblings.
+	"tests/clients/lsp/opengrep-offline-config-failure.test.ts",
 	// #4765: the live twin over the real Opengrep binary with the network cut
 	// (skipped, with a named reason, when none is installed). It has no
 	// launchLSP/getServerById marker, so the census cannot derive it (its known
 	// marker gap); membership is by hand.
 	"tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts",
+	// #5151: the bytes of a PowerShell BOM file over a real fixture-server stdio
+	// stream; the same #1022/#2332 handshake contention class as its lane siblings.
+	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts",
+	// #6592: a real fake-server child per case; its late push is the subject.
+	"tests/clients/lsp/pull-empty-standing-finding-6592.test.ts",
 	// #4758: a real pyright-langserver child (skipped, with a named reason, when
 	// none is installed) behind a real initialize handshake, then a first-
 	// diagnostics wait of up to 30 s per case — the #1022/#2332 shape of its
 	// lane siblings.
 	"tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts",
+	// #5978: a real pyright-langserver child behind the real LSPService and a real
+	// python3 venv (skipped, with a named reason, when either is missing); the
+	// import verdict waits on pyright's own diagnostics, the same #1022/#2332 shape
+	// as the pyright sibling above.
+	"tests/clients/lsp/python-root-config-5978.integration.test.ts",
+	"tests/clients/lsp/refresh-and-sync-kind.test.ts",
+	"tests/clients/lsp/service-notify-inflight-throttle-real-stream.test.ts",
 	// #4248: the unknown-trust project-local binary witness resolves a real
 	// PATH entry through launchLSP; keep that child-spawn boundary phased here.
 	"tests/clients/lsp/service-project-trust.test.ts",
+	"tests/clients/lsp/service-rename-file.test.ts",
+	// #6055: the clean-confirm gates read the client's push-finding record after a real publish stream (flake-shape admission).
+	"tests/clients/lsp/silence-verdict-6055.test.ts",
+	// #2556: spawns the fake server with a `--config` argument and reads the
+	// client's registry row for that child (flake-shape admission,
+	// real-process-spawn; the row is in flake-shape-baseline.json).
+	"tests/clients/lsp/spawn-marker-containment-2556.test.ts",
+	"tests/clients/lsp/teardown-logging.test.ts",
 	// #4755: a real terraform-ls child (skipped when the binary is absent) behind
 	// a real initialize handshake, then a first-diagnostics wait of up to 15 s per
 	// case — the #1022/#2332 shape of its lane siblings.
@@ -389,7 +489,28 @@ const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/touch-debounce-content-gate.test.ts",
 	// #4299: real wrapper compiler-resolution security witness.
 	"tests/clients/lsp/tsserver-project-trust-wire.test.ts",
+	// #4742 / #4535 slice 3b: a real pyright-langserver child behind the production
+	// LSPService, after a HEAD move in a real git checkout (skipped, with a named
+	// reason, when no pyright-langserver exists); the same #1022/#2332 shape as its
+	// lane siblings.
+	"tests/clients/lsp/unheld-module-pyright-4742.integration.test.ts",
+	// #4320: the watched-files wire frames only exist on a real stdio connection
+	// to a real fake-server child; the handshake is the same #1022/#2332 shape as
+	// its lane siblings.
+	// #5131: the recompile-on-notice clear exists only on a real stdio wire to a
+	// real fake-server child; the handshake is the same #1022/#2332 shape as its
+	// lane siblings.
+	// #6524: one file's clear caused by another file's send exists only on a real
+	// stdio wire to the fake-server child.
+	"tests/clients/lsp/unsent-clear-6524.test.ts",
+	"tests/clients/lsp/vue-primary-5957.test.ts",
+	"tests/clients/lsp/watched-clear-5131.test.ts",
+	"tests/clients/lsp/watched-files-created-4320.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-language-neutral.test.ts",
+	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
+	"tests/clients/memory-sampler-root-discriminator.test.ts",
+	"tests/clients/memory-sampler.test.ts",
+	"tests/clients/opaque-mutation-scan.test.ts",
 	// #4765: `OpengrepServer.spawn` cases launch a real PATH stub that only stays
 	// alive; no launchLSP/getServerById marker, so membership is by hand.
 	"tests/clients/opengrep-rule-pack-4765.test.ts",
@@ -405,11 +526,22 @@ const lspSpawnHeavyInclude = [
 	// same project overrides, one held 8 s; the session adds pi's own turn loop
 	// on top of the wait.
 	"tests/index-4632-s7-turn-end-ordering.test.ts",
+	// #4913: the marker project's TypeScript server is a real fake-LSP child the
+	// extension spawns (tests/support/marker-lsp-project.ts), read off the marker
+	// file; the census misses it because the test names no spawn seam itself.
+	"tests/index-4913-no-lens-spawn.test.ts",
 	// #5248: lsp_navigation rename, rename_file and executeCommand through a REAL
 	// pi AgentSession over a real fake-LSP child; the commit gate reads the
 	// verdicts the multi-file dispatch publishes.
 	"tests/index-5248-lsp-navigation-apply-dispatch.test.ts",
+	// #5552: real tool_result/dispatcher LSP wire traffic for mtime-preserving
+	// shell writes.
+	"tests/index-5552-lsp-resync-wire.test.ts",
 	"tests/mcp/analyze-cli.test.ts",
+	// #5700: the MCP child's language server is released on its own idle timer;
+	// the read polls the server's trace on a real-clock deadline (shape 86,
+	// flake-shape admission).
+	"tests/mcp/lsp-resident-budget-5700.smoke.test.ts",
 	// #5487: pilens_diagnostics through a real MCP child over a fake-LSP rust
 	// server that announces loading and a failed workspace load.
 	"tests/mcp/server.readiness-5487.test.ts",
@@ -425,6 +557,7 @@ const lspSpawnHeavyInclude = [
 	// LSPService, with fake-server children for the official Docker server and
 	// typos; waits on real handshakes like its lane siblings.
 	"tests/scripts/touch-result.test.ts",
+	"tests/support/fake-lsp-server.test.ts",
 	// #4403: the diagnostics route matrix. Real fake-LSP children (the JSON
 	// server, typos and an Opengrep stand-in, project command overrides) behind
 	// pi's hooks and tools, plus a real MCP server child per column; waits on
@@ -531,6 +664,11 @@ const lspSpawnHeavyInclude = [
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
 	"tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
+	// #3827: drives `lsp_navigation rename` over a REAL `createLSPClient` on the
+	// fake server (a real initialize handshake per case), so the client's own
+	// first-send stamp reaches the capture; the same #1022/#2332 contention
+	// class as its lane siblings.
+	"tests/tools/lsp-navigation-rename-first-open.test.ts",
 	// #6547: both production diagnostics tools and LSPService over real stdio
 	// fake-server children, restarted between checks.
 	"tests/tools/stored-clean-replay-6547.test.ts",
@@ -548,7 +686,6 @@ export const realHarnessInclude = [
 	"tests/real-harness/scenario-1.test.ts",
 	"tests/real-harness/scenario-3.test.ts",
 	"tests/real-harness/negative.test.ts",
-	"tests/real-harness/child-exit.test.ts",
 	"tests/real-harness/tools-enabled.test.ts",
 	"tests/real-harness/bridge-reload.test.ts",
 	"tests/real-harness/bridge-reload-ts.test.ts",
@@ -584,286 +721,60 @@ export const realHarnessInclude = [
 // way under the default project's fork storm: the budget ends up measuring
 // scheduler contention, not code speed (startup-overhead measured 659–2321ms
 // against a 500ms budget under load, green solo every time). Same cure, one
-// phase later: fully serial, dead last, so each budget window gets a quiet
-// host. Sweep coverage for other members lives in this list; new entries must
-// carry a wall-clock budget assertion, not just slowness.
+// phase later: fully serial, so each budget window gets a quiet host.
+//
+// #3801: a member that measures nothing costs its full seconds on every head and
+// buys nothing. tests/config/timing-sensitive-coverage.test.ts therefore wants a
+// detected clock read or a written reason for each row. Changing files that other
+// tests load is a reason too, and so is a case that repeat runs beside other files
+// took past its limit. A real child, a timer or a slow case is not: such a
+// file goes to the default project (or, with a language server, to lsp-spawn-heavy).
 export const wallClockBudgetInclude = [
-	// #6541: each delete route runs its real command between the two hooks
-	// (flake-shape admission).
+	// The product answers "not checked" for an importer it did not read in 300 ms.
 	"tests/clients/agent-delete-6541.test.ts",
-	// #4257: the HOME ceiling witness uses a real child process to isolate the
-	// os.homedir boundary (flake-shape admission).
-	"tests/clients/analysis-root-writers.test.ts",
-	"tests/clients/ast-grep-replace-descendant-kind.e2e.test.ts",
 	// #4148: a 199K-blank-line rule is a real event-loop occupancy witness for
 	// validateRule's synchronous language extraction, so it runs serialized.
 	"tests/clients/ast-grep-rule-regex-budget.test.ts",
-	"tests/clients/ast-grep-rule-sources.test.ts",
-	// #5545: the scan-root exclude defect lives in how the real `ast-grep` CLI
-	// relativizes candidates, so the witness is a real spawn per cell (flake-shape
-	// admission); the file pins its own match lists, which bounds the cost.
+	// Not timing: beside two files a case took 4.2 to 5.0 s of its 5 s limit.
 	"tests/clients/ast-grep-scan-ancestor-exclude.test.ts",
-	// #4713 R11, R12: real `bash -c` is the oracle for 2 625 generated cd,
-	// empty-word and redirect-target spellings (flake-shape admission); about
-	// 5 s of serial spawns. No wall-clock budget assertion: the file pins its
-	// exact row count, one spawn per row, which bounds the cost without a
-	// clock that a loaded host would make flake.
-	"tests/clients/bash-word-composition.test.ts",
-	"tests/clients/biome-config-decorator-metadata.test.ts",
-	"tests/clients/build-identity.test.ts",
 	// #4046: the impact-cascade and reverse-dependency cases assert a t(4N)/t(N)
 	// scaling ratio of real clock deltas (flake-shape admission); the yield-count
 	// cases ride along. No sampler, so it does not belong in the timing-sensitive lane.
 	"tests/clients/cascade-graph-occupancy.test.ts",
-	// #5675: a real jdtls-shaped stdio server behind the production LSPService
-	// and cascade; the re-ask is read off the wire (flake-shape admission), so the
-	// child rides in the serialized lane.
-	"tests/clients/cascade-retouch-push-only-5675.test.ts",
 	"tests/clients/cascade-turn-merge.test.ts",
-	"tests/clients/config-diagnostic-codes.test.ts",
-	// #4990: the inline_blocker_policy row goes through logLatency; turn_end logs
-	// more phases after it than the five-phase ring keeps, and test mode skips the
-	// file sink, so the passed-through spy is the only reader (flake-shape
-	// admission). Serialized with the other clock-sensitive files.
-	"tests/clients/demoted-finding-4990.test.ts",
-	// #4535 slice 2: the HEAD look and the bash write path drive a real git
-	// repository through their real entry points (flake-shape admission).
-	"tests/clients/disk-change-detectors-4535.test.ts",
-	// #5413: a real child uses up its own spawn budget to arm the runner
-	// cooldown (flake-shape admission).
-	"tests/clients/dispatch/runner-spawn-timeout-cooldown.test.ts",
-	"tests/clients/dispatch/runners/ast-grep-playground-verify.test.ts",
-	"tests/clients/dispatch/runners/ast-grep-rule-ignores.test.ts",
-	// #5621: given bytes reach the real ruff and eslint through stdin, and the
-	// real biome and oxlint CLIs are asked whether they do (flake-shape admission).
-	"tests/clients/dispatch/seed-content-mode-5621.test.ts",
-	// #4522: the git-ignored census reads git's own tracked-versus-ignored
-	// answer through a real `git ls-files` child (flake-shape admission).
-	"tests/clients/dispatch/smoke-fixture-coverage.test.ts",
 	// #6166: a 64000-space refused value read through the numeric knob rule; the
 	// defect was regex backtracking, so only the real synchronous cost shows it.
 	"tests/clients/env-knob-text-nonbacktracking-6166.test.ts",
-	// #4321: the real Biome binary's 80-column wrapping is the subject (flake-shape admission).
-	"tests/clients/format-service-tab-width-real-biome.test.ts",
-	// #5549: the real formatter shim must remain alive while concurrent calls
-	// are admitted or skipped; the test has a bounded child-flight budget.
-	"tests/clients/formatters-live-flight.test.ts",
-	// #4739: real `bash -c` is the oracle for about 4 400 spellings of git and its
-	// verbs, bare and inside subshells, groups, `eval` strings and launchers (flake-shape
-	// admission); one spawn per row, about 11 s serial. No wall-clock assertion: the file pins its
-	// exact row count, which bounds the cost.
-	"tests/clients/git-guard-decoded-word.test.ts",
-	// #4930: real git and a real child are the observers of the index write and
-	// the inherited environment (flake-shape admission).
-	"tests/clients/git-optional-locks-4930.test.ts",
-	"tests/clients/git-tracked-ignore.test.ts",
-	// #4493: real git repositories and fake-LSP children driven through the
-	// tool_call/tool_result seams (flake-shape admission); the fake-server
-	// handshake rides along in this fully serialized lane. #3801: the three
-	// describes run from three files over tests/support/head-move-resync-kit.ts.
-	"tests/clients/head-move-resync-4476.test.ts",
-	"tests/clients/head-move-resync-4493.test.ts",
-	"tests/clients/head-move-resync-4507.test.ts",
-	"tests/clients/head-move-resync-sibling-worktree.test.ts",
 	// #2557 review round 3: a real 30s deadline margin is the subject of an abort-vs-deadline precedence assertion (flake-shape admission).
 	"tests/clients/hook-await-fold-bounds.test.ts",
-	"tests/clients/installer/pip-pep668.test.ts",
-	// #5827: the real installer against executable fake python/pipx boundaries
-	// proves the venv rung's create, probe, remove and re-probe (flake-shape
-	// admission); one child per case, no wall-clock assertion.
-	"tests/clients/installer/pip-venv-no-pip-5827.test.ts",
-	"tests/clients/installer/posix-group-kill.test.ts",
 	"tests/clients/installer/verify-binary-semantics.test.ts",
-	// #3538/#3539: real children stand for the pids the reaper judges and
-	// kills (flake-shape admission).
-	"tests/clients/instance-reaper-pid-reuse.test.ts",
-	// #4046 interim: six real Node writers rendezvous on an OS barrier and
-	// contend through the production cross-process registry lock. Keep this
-	// real-spawn race in the fully serialized phase so it cannot overlap the
-	// timing-sensitive occupancy sampler; the investigation estimates ~4 s
-	// of serial cost.
 	// #6081: physical exit and referenced timer liveness need real child processes.
 	"tests/clients/instance-registry-quit.test.ts",
-	"tests/clients/instance-registry-race.test.ts",
-	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
-	"tests/clients/late-answer-drain-real-child.test.ts",
-	"tests/clients/lsp/client-crash-logging.test.ts",
-	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
-	"tests/clients/lsp/client-retention-process-scope.test.ts",
-	// #5258: a codeAction the real fake-server child never answers (exit, ContentModified, a non-list), observed through the client and the re-verify verdict (flake-shape admission).
-	"tests/clients/lsp/code-action-unanswered-5258.test.ts",
-	// #4758: the production LSPService over a real stdio fake-server child that
-	// pulls `workspace/configuration` after `initialized`; waits on a real
-	// handshake and the answer's trace line, the same #1022/#2332 shape as its
-	// lane siblings.
-	"tests/clients/lsp/config-section-answers-4758.test.ts",
-	// #3501: two real fake-server children (the second a respawn after the
-	// first is SIGKILLed), each through a real initialize handshake, then a
-	// first-diagnostics wait on the replacement — the #1022/#2332 shape.
-	"tests/clients/lsp/crash-respawn-debounce-wire.test.ts",
-	// #5835: the live rows over a real classic TypeScript server (opt-in,
-	// PI_LENS_INTEGRATION=1) and their fake-server twin; each case waits on a
-	// real child's handshake and diagnostics rounds.
-	"tests/clients/lsp/created-module-classic-ts-live.test.ts",
-	"tests/clients/lsp/created-module-project-refresh-5835.test.ts",
-	// #6538: a real fake-server child per case; the wire order is the subject.
-	"tests/clients/lsp/deleted-document-close-6538.test.ts",
-	// #3405: its last describe spawns two real fake-server children through
-	// `spawnFakeLspServer` and waits on a real initialize handshake before
-	// asserting which notifications reached the server — the same #1022/#2332
-	// contention class as its lane siblings.
-	"tests/clients/lsp/did-save-notification.test.ts",
 	// #5961: the close-time empty and the reopen's publish need a real wire.
 	"tests/clients/lsp/docker-official-reopen-5961.test.ts",
-	// #5504: real effect-tsgo stub + fake-LSP native child through ClientRegistry.spawnClient (real-process-spawn admission); waits on two initialize handshakes.
-	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts",
 	// #6503: the empty pull and the refresh request come from a real fixture-server child over stdio (flake-shape admission).
 	"tests/clients/lsp/empty-until-refresh-6503.test.ts",
-	"tests/clients/lsp/fake-lsp-server-parent-watchdog.test.ts",
-	// #6104: a real client stores a real fixture server's publish, and the prune reads the keys it stored (flake-shape admission).
-	"tests/clients/lsp/get-all-diagnostics-prune.test.ts",
-	// #2507: a real headless child whose own exit decision is the subject — it
-	// must not drain mid `lsp_diagnostics`, and must still exit by itself
-	// afterwards. Real child spawn (flake-shape admission), and it also spawns a
-	// real LSP child inside itself, so it wants the same quiet, serialized phase
-	// its lsp-spawn-heavy siblings get.
-	"tests/clients/lsp/headless-tool-call-keepalive.test.ts",
-	"tests/clients/lsp/initialize-timeout-backstop.test.ts",
-	"tests/clients/lsp/integration.test.ts",
-	// #2042/#3091 F2: a real, live direct child is the only pid whose /proc PPid
-	// is this process, so the Linux ownership arm of the kill-by-pid predicate
-	// cannot be observed through any double (flake-shape admission).
-	"tests/clients/lsp/kill-process-tree-real-child.test.ts",
-	// #4119: real Lake/elan process plus a pushed Lean diagnostic; phase after
-	// lsp-spawn-heavy to satisfy the flake-shape serialized-wall-clock admission.
 	// #6094: the progress/publish order arrives over a real fixture-server stdio stream; the same handshake contention class as its lane siblings.
 	"tests/clients/lsp/late-primary-findings.test.ts",
-	"tests/clients/lsp/lean-real-smoke.test.ts",
-	"tests/clients/lsp/liveness-probe-capability-gate.test.ts",
-	"tests/clients/lsp/navigation-timeout.integration.test.ts",
-	// #5700: one real fake-server child through the real LSPService; the
-	// open-document cap is read off the server's trace of didOpen/didClose
-	// (flake-shape admission).
-	"tests/clients/lsp/open-document-budget-5700.test.ts",
-	// #4786: a real `createLSPClient` over stdio fake-server children that publish
-	// a finding then an unversioned empty; waits on real handshakes and debounce
-	// windows, the same #1022/#2332 contention class as its siblings.
-	"tests/clients/lsp/opengrep-late-empty-4786.test.ts",
-	// #4787: a real fake-server child gates its first diagnostic on the
-	// production didCreateFiles-before-didOpen ordering.
-	"tests/clients/lsp/opengrep-new-file-4787.test.ts",
-	// #4764: the production LSPService touch and a real `createLSPClient` over
-	// stdio fake-server children that report a failed rule download
-	// (`window/showMessage`) and then publish; waits on real handshakes and
-	// debounce windows, the same #1022/#2332 contention class as its siblings.
-	"tests/clients/lsp/opengrep-offline-config-failure.test.ts",
 	// #5169: natural Node exit after a real LSP partial message needs a serialized host.
 	"tests/clients/lsp/partial-message-timer.test.ts",
-	// #5151: the bytes of a PowerShell BOM file over a real fixture-server stdio
-	// stream; the same #1022/#2332 handshake contention class as its lane siblings.
-	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts",
-	// #2703 review r1: the push-wait settle guard drains one real setImmediate tick so Node can deliver `unhandledRejection` (flake-shape admission).
-	"tests/clients/lsp/push-wait-settle-rejection.test.ts",
-	// #5978: a real python3 venv and a real pyright-langserver child (skipped,
-	// with a named reason, when none is installed); each case waits on the
-	// handshake and one diagnostics round of up to 30 s, in the serialized lane
-	// (flake-shape admission).
-	"tests/clients/lsp/python-root-config-5978.integration.test.ts",
-	"tests/clients/lsp/refresh-and-sync-kind.test.ts",
 	// #5097: a real fake-server child that hangs one method, read through the wire trace and the busy count; the 500 ms abort bound is a wall-clock assertion (flake-shape admission).
 	"tests/clients/lsp/request-sender-5097.test.ts",
 	// #5487: the readiness notice, the empty pull and the empty publish of a loading server arrive over a real fixture-server stdio stream; the same #1022/#2332 handshake contention class as its lane siblings.
 	"tests/clients/lsp/server-status-readiness-5487.test.ts",
-	// #2765 round 3: fake timers exercise the live hook remainder after delayed
-	// pre-snapshot work; keep the admission beside the timer-based regression.
-	"tests/clients/lsp/service-inconclusive-per-server.test.ts",
 	// #2358: the flat-server discriminator asserts the real outstanding wedge
 	// window. Keep child-process CPU sampling and this wall-clock lower bound in
 	// the fully serialized, dead-last phase.
 	"tests/clients/lsp/service-notify-cpu-liveness.test.ts",
-	"tests/clients/lsp/service-notify-inflight-throttle-real-stream.test.ts",
-	"tests/clients/lsp/service-rename-file.test.ts",
 	"tests/clients/lsp/shutdown-live-wedged-process.test.ts",
-	// #6055: the clean-confirm gates read the client's push-finding record after a real publish stream (flake-shape admission).
-	"tests/clients/lsp/silence-verdict-6055.test.ts",
-	// #5775: client doubles sleep their own 50 ms diagnostics budget (flake-shape
-	// admission, raw-timer-wait).
-	"tests/clients/lsp/silent-clean-auxiliary.test.ts",
-	// #2556: spawns the fake server with a `--config` argument and reads the
-	// client's registry row for that child (flake-shape admission,
-	// real-process-spawn; the row is in flake-shape-baseline.json).
-	"tests/clients/lsp/spawn-marker-containment-2556.test.ts",
-	"tests/clients/lsp/teardown-logging.test.ts",
-	// #4742: a real git checkout and a real pyright-langserver child (skipped,
-	// with a named reason, when none is installed): the stale bytes live only in
-	// the server, so the handshake and two diagnostics waits of up to 30 s run
-	// in the serialized lane (flake-shape admission).
-	"tests/clients/lsp/unheld-module-pyright-4742.integration.test.ts",
-	// #4320: the watched-files wire frames only exist on a real stdio connection
-	// to a real fake-server child; the handshake is the same #1022/#2332 shape as
-	// its lane siblings.
-	// #5131: the recompile-on-notice clear exists only on a real stdio wire to a
-	// real fake-server child; the handshake is the same #1022/#2332 shape as its
-	// lane siblings.
-	// #6524: one file's clear caused by another file's send exists only on a real
-	// stdio wire to the fake-server child.
-	"tests/clients/lsp/unsent-clear-6524.test.ts",
-	"tests/clients/lsp/vue-primary-5957.test.ts",
-	"tests/clients/lsp/watched-clear-5131.test.ts",
-	"tests/clients/lsp/watched-files-created-4320.test.ts",
-	// #2776: the real fake-server wire is the only way to reproduce the
-	// custom-primary handler verdict after pull diagnostics are ignored and a
-	// server-authored diagnostic is pushed; keep that handshake in this lane.
-	// #2344: npm test leaves this real-child integration suite in the default
-	// project unless it is explicitly phased here. `test:integration` still
-	// selects the same file positionally, while `test:unit` excludes it below.
-	// #5694: a real host process dies (killed, or the processExiting teardown)
-	// and the case watches whether its language server outlives it on Windows;
-	// real host, real cmd.exe and libuv job, so it runs serialized.
-	"tests/clients/lsp/windows-server-containment-5694.test.ts",
-	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
-	// #6162: the no-republish double's wait never settles and the touch budget ends it (flake-shape admission).
-	"tests/clients/lsp/workspace-diagnostics-sweep-preopen-skip-6162.test.ts",
 	// #5119: the no-fix wrapper child is killed, crashed and re-imported for real (flake-shape admission).
 	"tests/clients/markdownlint-api.test.ts",
-	// #5119: a lint pass's bytes are measured through the real markdownlint-cli2 module (flake-shape admission).
-	"tests/clients/markdownlint-no-fix-real.test.ts",
-	// #4709 slice 3b: the resolver verdict `runRebuild` acts on comes from the
-	// real package-manager lookup spawning executable stand-in managers on PATH
-	// (flake-shape admission).
-	"tests/clients/mcp/review-rebuild.test.ts",
-	"tests/clients/memory-sampler-root-discriminator.test.ts",
-	"tests/clients/memory-sampler.test.ts",
-	"tests/clients/metrics-history-stderr.test.ts",
-	// #5087: a real git read of the default branch (flake-shape admission).
-	"tests/clients/metrics/complexity-baseline.test.ts",
-	// #4268 MED-8: a real `npx` child is the observation (the spawned process's
-	// own environment), so it runs in the quiet serialized phase (flake-shape
-	// admission).
-	"tests/clients/npx-child-env-isolation.test.ts",
-	// #4732: the per-call cost under test is the real `git status` children a
-	// captured tool call spawns, counted at the spawn boundary (flake-shape
-	// admission).
-	"tests/clients/opaque-any-tool-4732.test.ts",
-	// #4534: the read-guard-off recovery witness drives the real LSP service
-	// on the shared fake-server child to observe the recovered bytes arrive.
-	// #5973: a real `git ls-files --stage` over a conflicted repo is the subject
-	// (flake-shape admission).
-	"tests/clients/opaque-mutation-index-key.test.ts",
-	"tests/clients/opaque-mutation-scan.test.ts",
-	// #6550: real children that record their own start (flake-shape admission).
-	"tests/clients/per-edit-project-code-admission.test.ts",
 	// #2886 round 2: the /lens-perf occupancy row keeps its real-clock
 	// sampler assertion (a yield count is O(input) and cannot see per-chunk
 	// block growth), so the file runs here, fully serialized (flake-shape
 	// admission).
 	"tests/clients/performance-report-occupancy.test.ts",
-	"tests/clients/persistent-reverify.test.ts",
 	"tests/clients/pipeline-lsp-sync.test.ts",
-	"tests/clients/project-data-dir-slug.test.ts",
-	// #3510: a real sibling node process with its own pid shares the project
-	// snapshot cache dir (flake-shape admission).
-	"tests/clients/project-snapshot-cross-process.test.ts",
 	// #4148: pytest traceback and go.mod regex budgets (100K blank lines, a
 	// 100K-character rule); a real event-loop occupancy witness, so it runs
 	// serialized.
@@ -873,496 +784,61 @@ export const wallClockBudgetInclude = [
 	// backtracking against a long non-matching path; the test measures the real
 	// synchronous matcher cost and belongs in the quiet serialized phase.
 	"tests/clients/read-guard-glob-nonbacktracking.test.ts",
-	// #195 review: one real `mkfifo` proves the head read never blocks on a
-	// named pipe (flake-shape admission).
-	"tests/clients/read-regular-file-head-fifo.test.ts",
-	// #4638: the fix passes are measured through the real ruff binary (flake-shape admission).
-	"tests/clients/ruff-target-version-real.test.ts",
-	// #4780 R3 review: the reload-timer case asserts a negative (a cancelled timer
-	// fetched nothing), so it waits a bounded real window; serialized here like its
-	// flake-shape peers (admission header + baseline row in the same change).
-	"tests/clients/runtime-session-opengrep-refresh-timer-4780.test.ts",
-	"tests/clients/runtime-session-scan-cache.test.ts",
-	// #4126: the first-session warmup has no awaitable completion signal; keep
-	// its real deferred-notification ordering in the serialized phase.
-	"tests/clients/runtime-session-warm-skip-notify.test.ts",
-	// #5702: the deferred retention sweep joins no awaitable from the hook (a
-	// setImmediate plus an async sweep), so the wiring pin joins it with
-	// real-time waits (flake-shape admission).
-	"tests/clients/runtime-session.test.ts",
-	// #3872: real `git worktree add` children are the fixture (flake-shape admission).
-	"tests/clients/runtime-turn-knip-checkout-root.test.ts",
-	// #2528: the bounded batch helper tests race a real wall-clock budget against settle latency (flake-shape admission).
-	"tests/clients/runtime-turn-test-runner-bounds.test.ts",
-	// #3871: real `git worktree add` / `git submodule add` children are the fixture (flake-shape admission).
-	"tests/clients/runtime-turn-test-worktree-root.test.ts",
-	"tests/clients/safe-spawn-ambient-signal.test.ts",
-	"tests/clients/safe-spawn-failure-taxonomy.test.ts",
-	// #5985 L2-L4: real host processes, a runner group that outlives its
-	// leader, and a next host's start-time sweep; the member's death is polled
-	// on real time (flake-shape admission).
-	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
-	"tests/clients/safe-spawn-input.test.ts",
-	// #5064: a real node child is started through vi.importActual beside the
-	// same file's child_process mock (flake-shape admission).
-	"tests/clients/safe-spawn-kill-ownership.test.ts",
-	"tests/clients/safe-spawn-resource-usage.test.ts",
+	// The child must install its SIGTERM handler inside the 250 ms before the teardown.
 	"tests/clients/safe-spawn-timeout-teardown.test.ts",
-	"tests/clients/safe-spawn-windows-command.test.ts",
-	// #4530: planted executables write marker files through the real spawn
-	// seam, PATH lookup and package-manager query (flake-shape admission).
-	"tests/clients/session-repository-trust-4530.test.ts",
 	// #3403: real scratch-tree rotation performs cold-disk filesystem work;
 	// measured p95 is 3.63s under six workers and eight CPU hogs, so the 10s
 	// assertion/budget leaves bounded CI scheduling headroom.
 	"tests/clients/sgconfig-scratch-bound.test.ts",
-	"tests/clients/shared-checkout-guard.test.ts",
 	"tests/clients/startup-overhead.test.ts",
-	// #5064: a real node child is started through vi.importActual beside the
-	// same file's child_process mock, and taskkill's pid is that child (flake-shape
-	// admission).
-	"tests/clients/system32-exe-seam-fold.test.ts",
 	// #3871: runner-location regex budget (depth-30 paths, 100K blank runs
 	// and tokens); a real event-loop occupancy witness, so it runs serialized.
 	"tests/clients/test-runner-location-regex-budget.test.ts",
-	// #4709 slice 3b: the global-bin and fallback arms of resolveExec run the real
-	// package-manager lookup against executable stand-in managers (flake-shape
-	// admission).
-	"tests/clients/test-runner-resolve-exec.test.ts",
-	// #6550: real git is the observer of which programs a repository's settings
-	// start (flake-shape admission).
-	"tests/clients/untrusted-git-programs.test.ts",
-	// #3511 review round 3: the quick-mode warmup witness joins session_start's
-	// background save with vi.waitFor (flake-shape admission).
-	"tests/clients/word-index-lifecycle.test.ts",
-	// #4583: the cold build is fire-and-forget (`triggerBackgroundWordIndexBuild`
-	// returns a status, not a joinable), so the witness joins the snapshot it
-	// publishes with a real-time vi.waitFor (flake-shape admission).
-	"tests/clients/word-index.test.ts",
-	// #4789: a real child process is the only observer of the HOME and XDG
-	// directories a spawned tool inherits from the worker (flake-shape
-	// admission).
-	"tests/clients/worker-home-pin-hermeticity.test.ts",
 	// #2603 (was #2591 review round 2, F1): the workspace-member matcher's
 	// budget asserts a real elapsed-time bound through detectPythonEnvironment;
 	// the defect it pins is wall-clock (2^N regex backtracking on an interleaved
 	// `**` chain), so a fake clock measures nothing.
 	"tests/clients/workspace-glob-nonbacktracking-budget.test.ts",
-	// #5072: the baseline census reads its population from a real `git ls-files`
-	// child, so dot-files and every extension are in it (flake-shape admission).
-	"tests/config/agents-governance.test.ts",
-	"tests/config/baseline-owner-governance.test.ts",
-	// #6291: the #6230 I4 owner census starts the real TypeScript checker
-	// process twice: once for the tree, once for all plants (flake-shape
-	// admission).
-	"tests/config/diagnostic-evidence-write-census.test.ts",
-	"tests/config/gitignore-tracked-shadow.test.ts",
-	// #6128: real Git status decides whether the redirected logs are untracked.
-	"tests/config/global-dir-probe-redirect.test.ts",
-	// #3926: the real `Record Windows Vitest outcome` bash block is executed at
-	// its true process boundary under GitHub's bash flags (a fixture Node
-	// program runs under the real `node`; no PATH/delimiter/executable mock),
-	// and the ref-deleted Git mechanism runs through git-fixture-env
-	// (flake-shape admission).
-	"tests/config/heavy-advisory-gate-workflow.test.ts",
-	// #5676: the census tracker's clean verdict is judged by running the real
-	// workflow step's bash (`bash -c` over its run text) with gh and the tracker
-	// script stubbed at the host boundary (flake-shape admission).
-	"tests/config/lsp-capability-refresh-workflow.test.ts",
-	// #6247: the LSP method census starts the real TypeScript checker process
-	// for the tree and for each in-memory plant (flake-shape admission).
-	"tests/config/lsp-method-census.test.ts",
-	// #3244: the advisory floor must observe the real oxlint --print-config and
-	// counter process; an in-process double would only restate the expected rule map.
-	"tests/config/oxlint-advisory-rule-floor-gate.test.ts",
-	// #5159: the census polls the real MCP child's background review-graph
-	// build before classifying the project_report JSON cell (flake-shape
-	// admission); a fake clock cannot advance that child's build.
-	"tests/config/result-contract-governance.test.ts",
-	// #2697: the strictness ratchet spawns two real tsc processes and waits for
-	// their wall-clock completion; keep its 120s budget in the quiet phase.
-	"tests/config/strictness-ratchet.test.ts",
-	"tests/config/tracked-control-bytes.test.ts",
 	"tests/config/workflow-writers-governance.test.ts",
-	// #2050: the same real-worktree admission, driven through a real pi session
-	// and pi's own `bash` tool, so the child shells and git processes ride along
-	// in the serialized lane too.
-	"tests/index-2050-worktree-bash-dispatch-witness.test.ts",
-	// #5146: the shared session teardown (tests/support/mock-session-teardown.ts)
-	// polls /proc with vi.waitFor for an ast-grep child that the fast POSIX
-	// shutdown is still exiting (flake-shape admission, lane proof for the
-	// helper through this importer).
-	"tests/index-3748-advisory-scope-witness.test.ts",
-	// #4316: the session-start LSP warm is fire-and-forget inside the loaded
-	// extension copy, so the witness joins its log record with vi.waitFor
-	// (flake-shape admission).
-	"tests/index-4316-lsp-warm-record.test.ts",
-	// #4504: a real linked worktree (`git worktree add`) and the real
-	// tool_call/tool_result seams that key the opaque prescan (flake-shape
-	// admission); the git children ride along in the serialized lane.
-	"tests/index-4504-opaque-prescan-root-witness.test.ts",
-	// #4732: the same real-checkout recovery, for a tool that is not bash,
-	// through a real pi session; the git children ride in the serialized lane.
-	"tests/index-4732-opaque-any-tool-witness.test.ts",
-	// #4913: the witness reads a real language-server child process (a marker
-	// file the spawned server writes) over a bounded wall-clock window, through
-	// the helper in tests/support/marker-lsp-project.ts (flake-shape admission).
-	"tests/index-4913-no-lens-spawn.test.ts",
-	// #4943: a collect-later runner's answer settles inside the loaded
-	// extension copy, so the witness joins the latency row the dispatcher logs
-	// with vi.waitFor; the fake shellcheck's first run sleeps past the 5 s
-	// collect-later threshold (flake-shape admission).
-	"tests/index-4943-telemetry-session-stamp.test.ts",
-	// #5087: the witness's real git repository and read (flake-shape admission).
-	"tests/index-5087-complexity-delta-witness.test.ts",
-	// #5108: a real bash write plus a handler held past the live 500 ms bound
-	// (flake-shape admission); the git children ride in the serialized lane.
-	"tests/index-5108-opaque-blocker-disclosure-witness.test.ts",
-	// #5552: real tool_result/dispatcher LSP wire traffic for mtime-preserving
-	// shell writes; serialized with the other child-process witnesses.
-	"tests/index-5552-lsp-resync-wire.test.ts",
-	// #5552: a real `mv`, `rsync` and `tar` write old-mtime files into a real git
-	// checkout behind a real pi session (flake-shape admission); the child
-	// processes ride in the serialized lane.
-	"tests/index-5552-shell-write-forms.test.ts",
-	// #5553: the commit gate's own `git` reads and the real tree-sitter and
-	// ast-grep lanes behind a real pi session (flake-shape admission); the git
-	// children ride in the serialized lane.
-	"tests/index-5553-staged-delta-gate.test.ts",
-	// #5553: real `sed`, ast-grep, git and fake-LSP children behind a real pi
-	// session; the gate reads the writers' baselines (flake-shape admission).
 	"tests/index-5553-writer-baselines.test.ts",
-	// #6585: the warm-file read runs inside the session-start warm promise
-	// (flake-shape admission).
-	"tests/index-6585-start-read-limits.test.ts",
-	// The start-up scan of a real pi session settles inside the loaded extension
-	// copy; the witness joins its marker or log row with vi.waitFor
-	// (flake-shape admission).
-	"tests/index-project-code-admission.test.ts",
-	// #5150 R2: the parity smoke polls the real MCP child's background
-	// review-graph build on a scaled real-clock deadline (shape 86) before
-	// comparing the two surfaces' text (flake-shape admission); serializing it
-	// removes the contention that makes that race likely.
-	// #5699: a real MCP child launches a rust server that ignores EOF and
-	// SIGTERM; the host ends by stdin end, SIGTERM and SIGKILL, and a second
-	// MCP child's start reaps what the SIGKILLed one left. The deaths are
-	// polled on real time (flake-shape admission), so it runs serialized.
-	"tests/mcp/lsp-host-exit-5699.test.ts",
-	// #5700: the MCP child's language server is released on its own idle timer;
-	// the read polls the server's trace on a real-clock deadline (shape 86,
-	// flake-shape admission).
-	"tests/mcp/lsp-resident-budget-5700.smoke.test.ts",
-	"tests/mcp/project-report-text-parity.smoke.test.ts",
-	"tests/mcp/session-end.smoke.test.ts",
-	// #5159: the stale-cell smoke bumps the stamp file's mtime and settles
-	// before the next tools/call (flake-shape admission); serializing it removes
-	// the contention that makes that mtime race likely.
-	"tests/mcp/stale-json-advisory.smoke.test.ts",
-	// published-manifest guard runs the real `npm pack` (flake-shape admission).
+	// Not timing: its `npm pack` rewrites this checkout's package.json for a moment.
 	"tests/packaging-pack-manifest.test.ts",
-	// tests/real-harness/fixture-shape.test.ts (#4133) and outside-root.test.ts
-	// (#4218/#4230) are NOT listed here: they belong to the serialized
-	// real-harness project (realHarnessInclude, maxWorkers 1). Listing a file in
-	// both include lists made vitest collect and run it once per project.
-	// #3870: every detector test drives the analyzer's real CLI entry point
-	// (a real node subprocess) over redacted fixture logs (flake-shape admission).
-	"tests/scripts/analyze-pi-lens-logs-detectors.test.ts",
-	// #3684: the wrapper's advisory scope is a real `git diff` against a real
-	// fixture repo, spawned through the real CLI (flake-shape admission).
-	"tests/scripts/astgrep-self-scan.test.ts",
-	// #5860: the brief-catalog selector's CLI runs real `git diff` against a
-	// fixture repo; argv, stdout and exit code are the boundary under test
-	// (flake-shape admission).
-	"tests/scripts/brief-catalog.test.ts",
-	// #5351: the `--duplicates` and `--summary` CLIs run as real children; argv
-	// wiring and the exit code the release roll acts on are the boundary under
-	// test (flake-shape admission).
-	"tests/scripts/changelog-cli.test.ts",
-	// #3795: the one-fragment-per-PR check diffs a real fixture repo through
-	// real `git` (`git diff` + `git ls-files --others`), which is the boundary
-	// under test (flake-shape admission).
-	"tests/scripts/changelog-entries.test.ts",
-	// #2807 review F1/F4: the checker must be exercised through its real local
-	// CLI and a real shallow clone, not an in-process substitute.
-	// #1185: the committed checker CLI (exit code, report, cwd contract) is the
-	// subject; an in-process call of the pure policy cannot prove that boundary.
-	"tests/scripts/check-allow-scripts.test.ts",
-	// #4691: the nightly CLI runs as a real child process, with PATH at a gh
-	// stand-in serving recorded master runs (flake-shape admission).
-	"tests/scripts/check-ci-job-p90.test.ts",
-	// #5207: the libc drift guard reads HEAD's committed lock through a real git
-	// child in a fixture repository (flake-shape admission).
-	"tests/scripts/check-lockfile-sync.test.ts",
+	"tests/real-harness/child-exit.test.ts",
+	// Not timing: its cases passed their 5 s limit beside two files on a busy host.
 	"tests/scripts/check-pr-body.test.ts",
-	// #5558: the `--comment` CLI (argv wiring, exit code, stderr) is the boundary a
-	// posting role relies on (flake-shape admission).
-	"tests/scripts/check-prose.test.ts",
-	// #4397: the changed-test shuffle job's exit code is the contract; only a
-	// real vitest start reorders cases under `--sequence.shuffle`.
-	"tests/scripts/ci-shuffle-changed-tests-spawn.test.ts",
-	// #4072 review F2: the CLI's real exit status is the contract; an
-	// in-process main() call cannot prove the executable entry point.
-	"tests/scripts/ci-test-diff.test.ts",
-	// #3883 F3: the final `ci-verdict: exit` line is emitted by the real
-	// `main()` process; the spawn is the only faithful proof of that boundary.
-	"tests/scripts/ci-verdict.test.ts",
-	// #2668 review F2: two real `node --import <fetch-stub>` child-process
-	// spawns of scripts/classify-ci-failure.mjs, asserting exit code and argv
-	// wiring the library-level suite (in-process) cannot see.
-	"tests/scripts/classify-ci-failure-cli.test.ts",
-	// #4076 D2: the dispatch-safety CLI's main-module guard, stdout/stderr split
-	// and exit code are what a dispatch decision reads; an in-process call of
-	// runCli cannot prove the entry wiring (flake-shape admission).
-	"tests/scripts/dispatch-safety.test.ts",
-	// #4030: the real `gh` process boundary is the subject of the retry test;
-	// serialize it with other child-process admissions.
-	"tests/scripts/download-test-history-artifacts.test.ts",
-	// #5409: the fetch-verified helper's fetch step runs under a real bash with
-	// a fake curl on PATH; no in-process stand-in can show the verify-before-move order.
-	"tests/scripts/fetch-verified-action.test.ts",
-	// #4518: the evaluated-floor steps are shell text; only a real bash running
-	// the extracted `run:` shows the exit-code mapping, `set +e` and pipefail.
-	"tests/scripts/floor-steps-executed.test.ts",
-	"tests/scripts/git-fixture-env.test.ts",
-	// #2699: the subject is the guard's own stdin/exit-code/stderr contract --
-	// what Claude Code actually invokes for a PreToolUse hook. No in-process
-	// call to the exported classify functions can see a drift in that
-	// contract (flake-shape admission).
-	"tests/scripts/guard-bash-hook.test.ts",
-	// #4071: the probe's real hook stdin/exit-code contract and ref diff are
-	// unobservable through an in-process classifier call.
 	"tests/scripts/guard-bash-probe.test.ts",
-	// #4291: the install-smoke handshake and report steps are shell text; only
-	// a real bash running the extracted `run:` shows pipefail and the crash line.
-	"tests/scripts/install-smoke-handshake-steps.test.ts",
-	// #2698: real `git init`/`add`/`commit`/`ls-files` calls against a
-	// throwaway fixture repo — gitignore/tracked-vs-untracked resolution is
-	// the exact mechanism under test, which no mock reproduces faithfully.
-	// No wall-clock budget assertion (a handful of `git` calls on a
-	// two-file fixture has none worth pinning); membership here is solely
-	// to satisfy flake-shape-ratchet.test.ts's real-process-spawn admission
-	// gate, which requires it for any newly admitted real spawn regardless
-	// of this list's own "carries a budget assertion" charter above.
-	"tests/scripts/knip-sibling-purge.test.ts",
-	// #4047: `npm run lane:check` against real Git fixtures, the real pre-push
-	// selector, red-on-base and vitest (real child processes, flake-shape
-	// admission).
-	// #3801: lane-check.test.ts split over three files; the shared fixture is
-	// tests/support/lane-check-kit.ts.
-	"tests/scripts/lane-check-lock.test.ts",
 	"tests/scripts/lane-check-secondary.test.ts",
 	"tests/scripts/lane-check.test.ts",
-	// #2700: the gating/advisory subset test resolves oxlint's real
-	// --print-config for both npm scripts (real child process, flake-shape
-	// admission).
-	"tests/scripts/lint-js.test.ts",
-	// #5249: the Lint prose selection and its run block read real git diffs of
-	// fixture repos and real bash/node exit statuses (flake-shape admission).
-	"tests/scripts/lint-prose-files.test.ts",
 	"tests/scripts/local-nightly-process.test.ts",
-	"tests/scripts/lockfile-completeness.test.ts",
-	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
-	// backtracking) is wall-clock only; a fake clock measures nothing.
-	// #6424: the conformance driver's retained artifacts and exception
-	// sanitization run through a real CLI child process (flake-shape admission).
-	"tests/scripts/lsp-conformance-error-artifacts.test.ts",
 	"tests/scripts/lsp-conformance-glob-budget.test.ts",
-	"tests/scripts/lsp-idle-eviction-promote.test.ts",
-	// #4717: the lexer-seam entry points run in a fresh node over a scripts
-	// copy with no node_modules (real child process, flake-shape admission).
-	"tests/scripts/markdown-lexer-entry-points.test.ts",
-	// #4048: the mutation helper's real child and SIGINT restoration witness
-	// require a quiet serialized phase; its bounded timer and never-settling
-	// fixture are the process boundary under test (flake-shape admission).
-	"tests/scripts/mutate-fixture.test.ts",
+	// Not timing: it rewrites compiled modules of this checkout, which any file
+	// that runs beside it may import.
 	"tests/scripts/mutate.test.ts",
-	// #3531: the mutation-report CLI smoke test spawns a real node child to
-	// prove its own argv parsing (--report/--out), not just the exported
-	// render function (flake-shape admission).
-	"tests/scripts/mutation-report-render.test.ts",
-	// #2613 review S2/T3: the drift-notifier CLI's --dry-run env-reading and
-	// report-building wiring is the subject; no in-process double is faithful.
-	"tests/scripts/notify-install-smoke-drift.test.ts",
-	// #2723: mirrors notify-install-smoke-drift.test.ts's own admission --
-	// this second, independent drift-notifier CLI's --dry-run env-reading and
-	// real (stubbed) `gh` wiring are the subject; no in-process double is
-	// faithful to the real subcommands it invokes.
-	"tests/scripts/notify-tool-smoke-red.test.ts",
-	// #2613 review S3a: the retry wrapper's real exit code and distinct
-	// `::error::infra:` label on exhaustion are the subject under test.
-	"tests/scripts/npm-retry.test.ts",
-	// #3723: the open/close CLI's own process entry against a real git
-	// fixture -- the worktree registry, the on-disk node_modules symlink, the
-	// #3173 unlink-before-remove ordering, and the exit code are the subject;
-	// no in-process double exposes those command boundaries (flake-shape
-	// admission).
-	"tests/scripts/pr-worktree.test.ts",
-	// #3451: runs the real pre-commit hook through git and xargs (flake-shape
-	// admission).
-	"tests/scripts/pre-commit-hook.test.ts",
-	// #3661: the pre-push hook's own stdin parsing and deletion-only early exit
-	// are the subject; the union witness runs the real script over a real git
-	// fixture (flake-shape admission).
-	// #3801: the lock-admission cases of the pre-push hook, split out of the
-	// selection file; the same real hook chain over a git fixture.
+	// Not timing: the same limit as check-pr-body, over real git and hook runs (both).
 	"tests/scripts/pre-push-lock-admission.test.ts",
 	"tests/scripts/pre-push-targeted-tests.test.ts",
-	// #5348: the probe's --write-matrix gate is observed by running the real
-	// script and reading the doc it leaves (flake-shape admission).
-	"tests/scripts/probe-matrix-write-gate.test.ts",
-	// #5854: prove-diff cuts real detached worktrees and runs a real build and
-	// vitest in them (flake-shape admission).
 	"tests/scripts/prove-diff.test.ts",
-	// #6498: runs the shared install recipe's bash with stubbed binaries
-	// (flake-shape admission); serial spawns, bounded.
-	"tests/scripts/provision-lsp-servers.test.ts",
-	"tests/scripts/prune-agent-worktrees.test.ts",
 	"tests/scripts/red-on-base.test.ts",
-	// #2619 review F1: the release-QA hermeticity canary spawns a REAL child
-	// under scratchEnv() and reads back what that child resolved. The defect it
-	// pins is a child inheriting the ambient environment, which an in-process
-	// assertion on the env object cannot see (it passed while npm() ignored the
-	// env entirely).
-	"tests/scripts/release-qa.test.ts",
-	// #6561: the probe's per-run limit kills a real process tree (flake-shape
-	// admission).
-	"tests/scripts/repeat-command.test.ts",
-	// #2613: the resolver CLI's real exit code (2 vs. 4) and GITHUB_OUTPUT
-	// write are the subject under test; no in-process double is faithful.
-	"tests/scripts/resolve-newest-in-range-host.test.ts",
-	// #4401: the RPC session smoke's exit code is the contract; only a real
-	// child process (a stand-in pi) can exit or write a signal to turn it red.
 	"tests/scripts/rpc-load-check-spawn.test.ts",
-	// #4789: the child-report cases spawn REAL `node -e` children under the
-	// scratch home pin and read back the HOME and XDG dirs each one inherited.
-	"tests/scripts/scratch-home-env.test.ts",
-	// #4096 fold: every script's entry gate, started for real, linked, and
-	// imported (real node children; flake-shape admission).
-	"tests/scripts/script-entry-gate-cells.test.ts",
-	// #3401: the seed script's default git path (depth-2 fetch, refspec, blob
-	// specs) against real throwaway repos and a depth-1 clone (flake-shape
-	// admission).
-	"tests/scripts/seed-matrix-from-bot-branch-real-git.test.ts",
-	// #3674: real git worktrees and the real hook script (flake-shape admission).
-	"tests/scripts/setup-git-hooks.test.ts",
-	// #6129 F7: the handshake phase's one-named-failed-row contract lives in
-	// the CLI's own exit code, report and census write; only a real child
-	// process is the script under test (flake-shape admission).
-	"tests/scripts/smoke-tools-handshake-per-row.test.ts",
-	// #2369: the fixture-ordering defect lives in the CLI's own module-load
-	// order; only a real child process is the script under test.
-	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",
 	// #6475: the harness's own CLI against a fake server; its exit code and
 	// report are the subject (flake-shape admission).
 	"tests/scripts/smoke-tools-self-test.test.ts",
-	"tests/scripts/smoke-tools-settle.test.ts",
-	// #3322: the Sonar gate CLI's exit codes and rendered stdout/stderr are the
-	// process-boundary contract; keep its real child out of the fork storm.
-	"tests/scripts/sonar-master-gate.test.ts",
-	// #3592 round 2 F1: the driver's own temporal-dead-zone regression only
-	// exists in its real top-level execution order; a real child process
-	// against a throwaway git fixture is the only thing that reproduces it.
 	"tests/scripts/stryker-diff.test.ts",
-	// #2586 review F1: proves the ACTUAL stdout bytes supply-host-provided-deps.mjs
-	// prints (real child process, flake-shape admission).
-	"tests/scripts/supply-host-provided-deps.test.ts",
-	// #5856: each case commits a planted test file to a throwaway git repo and
-	// runs the real check CLI (node + ast-grep children), so the rule YAML,
-	// the merge-base diff and the added-line filter all run for real (flake
-	// shape admission).
-	"tests/scripts/test-smells-check.test.ts",
-	// #5311: the CLI's advisory exit code is the CI step's own contract, so one
-	// witness spawns the committed script and reads the process status; runCli's
-	// return value cannot show what the step sees (flake-shape admission).
-	"tests/scripts/test-timeout-headroom.test.ts",
-	// #2628: the warm-loader's install-log home resolution spawns a real child
-	// under a fully pinned env; the child's own os.homedir() fallback decides
-	// where the record lands and is unobservable in-process (flake-shape
-	// admission).
-	// #2042 2026-09-15: the sample-tail wiring is proven by spawning the real
-	// wrapper (its own real setInterval sampling loop cannot be faked from the
-	// test process) and, in one case, killing the wrapper's real process mid-run
-	// -- the exact "wrapper is the kill's victim" shape the diagnosis found on
-	// master 1701d01. A poll loop (real setTimeout) waits for the file's first
-	// write rather than a fixed sleep (flake-shape admission).
-	"tests/scripts/with-memory-watch.test.ts",
-	// #5111: the worktree-removal helper's decision over a real git fixture --
-	// the registry, the node_modules symlink-or-directory state and the
-	// unlink-before-remove ordering (flake-shape admission).
-	"tests/scripts/worktree-remove.test.ts",
-	// #5528: the dead-owner census is witnessed over real managed processes and
-	// a real `ps`, one scan per case (flake-shape admission); the decoys are
-	// sleeping children, so the cost is the `ps` walk, serialized.
-	"tests/support/dead-owner-census-real-process.test.ts",
-	"tests/support/fake-lsp-server.test.ts",
 	"tests/support/fault-injection.test.ts",
-	"tests/support/git-config-guard.test.ts",
-	"tests/support/git-fixture-env.test.ts",
-	// #4709 slice 3b: the PATH-probe stub's fidelity is observable only through a
-	// real child (flake-shape admission).
-	"tests/support/path-probe-stub.test.ts",
-	// #5146: the root afterEach's failing exit status is only observable from a
-	// separate Vitest process that deliberately leaks a session (flake-shape admission).
-	"tests/support/pi-mock.test.ts",
-	// #5100: the run-time spawn gate's own test. It calls the patched real
-	// `child_process` exports and drives a child Vitest run over its fixtures, so
-	// the gate's teardown red is produced by a real fork (flake-shape admission).
-	"tests/support/real-spawn-observer.test.ts",
-	// #3179: the guard's #3179 fix's one real, cross-process reproduction. A
-	// separately spawned process races node's own recursive-watch readdirSync
-	// against a directory removal — the same race PR #3178 hit in CI — which
-	// no in-process stand-in can occupy the other side of (flake-shape
-	// admission).
-	"tests/support/tests-tree-write-guard-race.test.ts",
-	// #3082: the tests-tree write guard's one real-watcher case. A recursive
-	// `fs.watch` delivers on the kernel's schedule, so the case retries the
-	// create/remove and polls the guard's own report (real setTimeout, bounded)
-	// rather than sleeping a guessed settle time (flake-shape admission).
-	"tests/support/tests-tree-write-guard.test.ts",
-	// #2912: a child Vitest run through the real shared setup, so a real test
-	// timeout, a worker SIGTERM and a write landing after the file's afterAll are
-	// what the file observes (flake-shape admission).
-	"tests/support/tmp-root-teardown.test.ts",
-	// #3617 / #3703 round 2: a child Vitest run through the real shared setup,
-	// so the pool's SIGTERM of each fixture fork and a real hook timeout are
-	// what the file observes (flake-shape admission).
-	"tests/support/vitest-setup-registry-teardown.test.ts",
-	// #5071 round 3: the 60-file outline case drives the real ast-grep CLI
-	// through AstGrepClient, so its ordering and byte ratio are measured on real
-	// child output (flake-shape admission).
-	"tests/tools/ast-grep-outline.test.ts",
-	// #5097 r2: a real madge child killed by lens_diagnostics' abort, polled
-	// until gone, then the cache row polled for a write (flake-shape admission).
-	"tests/tools/lens-diagnostics-abort-5097.test.ts",
-	// #3827: drives `lsp_navigation rename` over a REAL `createLSPClient` on the
-	// fake server (a real initialize handshake per case), so the client's own
-	// first-send stamp reaches the capture; the same #1022/#2332 contention
-	// class as its lane siblings.
-	"tests/tools/lsp-navigation-rename-first-open.test.ts",
-	// #5371 r2 F5: the cold-vs-warm tracked-index cell needs a repository Git
-	// itself wrote, so it runs real `git` (flake-shape admission).
-	"tests/tools/path-glob-5371-tracked-index.test.ts",
-	// #4583: same fire-and-forget cold build as its clients sibling above; the
-	// pi-tool witness joins it with a real-time vi.waitFor (flake-shape
-	// admission).
-	"tests/tools/symbol-search.test.ts",
-	// #5097: a real ast-grep child (through a wrapper) parked, killed and left
-	// writing per phase of a tool call (flake-shape admission).
-	"tests/tools/tool-abort-scope-5097.test.ts",
 ];
 
 // #5182: files that mostly WAIT. They sit on a server's settle window, a timeout
 // or a child's exit, so in the serialized lanes they hold a runner that is doing
 // nothing. The "waiting" project runs them three at a time.
 //
-// Admission: a file keeps its row in its own serialized registry above (the lane
-// tests read that row) and is also listed here. It qualifies when it takes 5 s or
-// more and its process tree uses at most half a core: run it alone under
+// Admission: a file that launches a language server or asserts elapsed time also
+// keeps its row in the registry whose rule asks for it. It qualifies when it
+// takes 5 s or more and its process tree uses at most half a core: run it alone under
 // `/usr/bin/time -v`, take off 2.3 s (user + system) for the vitest start, and
 // divide by the file's seconds. Three such files leave more than half of a 4-core
-// runner idle, which is why this differs from two workers for a whole lane: that
-// was tried and flaked, because it paired files that need a core each. A file
-// that flakes here goes back to its serialized lane by deleting its row.
+// runner idle. A file that flakes here moves to `wallClockBudgetInclude`, with a
+// written reason there. Deleting its row is not the fix: the file would then run
+// in the parallel `default` project.
 export const waitingInclude = [
 	"tests/clients/cascade-retouch-push-only-5675.test.ts",
 	"tests/clients/dispatch/runner-spawn-timeout-cooldown.test.ts",
@@ -1450,6 +926,7 @@ export default defineConfig({
 						...timingSensitiveInclude,
 						...lspSpawnHeavyInclude,
 						...wallClockBudgetInclude,
+						...waitingInclude,
 						...tmpFixtureHygieneInclude,
 					],
 					globalSetup: sharedGlobalSetup,
@@ -1549,15 +1026,10 @@ export default defineConfig({
 					globalSetup: sharedGlobalSetup,
 					setupFiles: sharedSetupFiles,
 					execArgv: sharedExecArgv,
-					// Full serialization, not just a cap: five files, but the point
-					// is to guarantee zero overlap with the "default" project's
-					// fork storm (the actual contention source, see #1022/#2332
-					// above), not to bound intra-project concurrency.
-					maxWorkers: 1,
-					// Last phase: by the time this runs, "default", "grammar-heavy",
-					// and "timing-sensitive" have all fully drained, so the real
-					// ast-grep LSP spawn's initialize/diagnostics budget window gets
-					// a quiet host instead of racing the rest of the suite.
+					// Three at a time (#3801): what #1022/#2332 needed was no overlap
+					// with the default project's files, which its own phase gives. The
+					// members wait on their children for most of their time.
+					maxWorkers: 3,
 					sequence: { groupOrder: 3 },
 					// Real LSP process spawn + rule-set compile can legitimately use
 					// most of its declared ~15s budget twice over (initialize, then
@@ -1574,7 +1046,9 @@ export default defineConfig({
 					globalSetup: sharedGlobalSetup,
 					setupFiles: sharedSetupFiles,
 					execArgv: sharedExecArgv,
-					maxWorkers: 1,
+					// Two at a time (#3801): a pi start uses more than one core, and each
+					// scenario has a 60 s wall budget.
+					maxWorkers: 2,
 					sequence: { groupOrder: 5 },
 					hookTimeout: 60_000,
 				},
@@ -1589,8 +1063,7 @@ export default defineConfig({
 					execArgv: sharedExecArgv,
 					// Fully serialized (#1920): these files' budgets measure real
 					// elapsed time around awaited work, so even ONE concurrent
-					// sibling can inflate them. One at a time, after every other
-					// project has drained.
+					// sibling can inflate them. One at a time.
 					maxWorkers: 1,
 					sequence: { groupOrder: 4 },
 					hookTimeout: 60_000,

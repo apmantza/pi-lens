@@ -23,7 +23,6 @@ import {
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
 	admitBlockerReplay,
-	BLOCKER_FULL_DELIVERY_CAP,
 	commitBlockerReplay,
 	DEPENDENCY_DRIFT_MAX_DELIVERIES,
 	resetBlockerReplayState,
@@ -147,13 +146,6 @@ describe("admitBlockerReplay commits only on delivery (#5788 review F4)", () => 
 });
 
 describe("admitBlockerReplay turn-end caps (#5788 review F3)", () => {
-	it("collapses the turn-end replay once the full section reached the cap", () => {
-		const at = (fullDeliveries: number) =>
-			admitBlockerReplay({ surface: "turn-end-replay", fullDeliveries }).shown;
-		expect(at(BLOCKER_FULL_DELIVERY_CAP - 1)).toBe("deliver");
-		expect(at(BLOCKER_FULL_DELIVERY_CAP)).toBe("collapse");
-	});
-
 	it("adds the retirement note on the delivery that reaches each drift cap", () => {
 		const at = (
 			axis: "dependency-drift" | "self-drift",

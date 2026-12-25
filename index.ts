@@ -263,6 +263,8 @@ import {
 	isModelAnswer,
 	lateFindingsMessage,
 	readTranscript,
+	type ToldText,
+	withToldTexts,
 	renderFindingMessage,
 } from "./clients/transcript-delivery.js";
 import {
@@ -3626,8 +3628,11 @@ function activateExtension(
 			const budgetMs = editClass
 				? HOOK_WALL_BUDGET_MS.tool_result_edit
 				: HOOK_WALL_BUDGET_MS.tool_result_read_only;
+			const toldTexts: ToldText[] = [];
 			const work = handleToolResult({
 				signal: ctx.signal,
+				transcript: readTranscript(ctx.sessionManager),
+				toldTexts,
 				event: event as any,
 				getFlag: (name: string, filePath?: string) =>
 					getLensFlag(name, filePath),
@@ -3720,7 +3725,10 @@ function activateExtension(
 					},
 				);
 			}
-			return result;
+			if (result?.content === undefined) return result;
+			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
+			const details = withToldTexts((event as any).details, toldTexts);
+			return details ? { ...result, details } : result;
 		} finally {
 			setAmbientAbortSignal(undefined);
 		}
@@ -4536,7 +4544,7 @@ function activateExtension(
 						...event.entries,
 						{
 							type: "custom_message" as const,
-							...lateFindingsMessage(content, toldBy()),
+							...lateFindingsMessage(content, toldBy(content)),
 						},
 					],
 					continue: true,

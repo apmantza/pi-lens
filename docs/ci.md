@@ -20,11 +20,8 @@ requests a CI run for a same-repository PR; like `ci-infra-kill-rerun.yml`,
 it runs on `workflow_run`, so it posts no skipped check on a fork PR.
 
 CI cost gates (#3801). `Prove diff`, `Changed tests shuffled` and `Diff
-coverage`, all advisory, start only after a green `CI gate` (#5182), so they
-hold no runner that a gating job waits for. On a red gate they do not run; fix
-the gate, and they report on the next head. Read them before a merge: a green
-gate no longer means they have reported. They wait through plain `needs`. The
-old `heavy-gate` job, which polled for the gate, is retired (an older head's
+coverage`, all advisory, run only on the head that is ready to merge (#5182; see
+"The final checks"). The old `heavy-gate` job, which polled for the gate, is retired (an older head's
 `Heavy advisory gate (advisory)` row still classifies as advisory by its suffix
 and never gates). CodeQL runs only in `codeql.yml`, once a day on a
 schedule and on dispatch, with no master-push or pull-request run, so a new
@@ -134,8 +131,7 @@ failed read, runs the full CI:
 - `CI gate` is green, so each job that the push would skip passed. Every other
   job is green too. `Unit tests`, `TLA+ models` and `TLA+ checks` may be skipped,
   as on any green run.
-- The run may still be open: advisory jobs and the macOS leg are not read. No
-  push skips them.
+- The run may still be open: the macOS leg is not read. No push skips it.
 - The run recorded the commit it tested, and that commit has the pushed tree.
 
 GitHub's run object names only the pull request's head, not the merge commit
@@ -158,10 +154,32 @@ Read them from the run it names: its `Reuse a pull request run` job has a step
 does this. The nightly test history already collects the artifacts of pull
 request runs. To force the full suite on `master`, dispatch `ci.yml`.
 
+## The final checks
+
+`final-checks.yml` holds `Prove diff`, `Changed tests shuffled` and `Diff
+coverage` (#5182). They judge a finished diff, so they run once, not on every
+push. The label `ci:final` starts them on the current head. The label can stay on
+the PR: a push does not start them, and to start them again you remove it and add
+it. The land tooling does this after a green `CI gate`. By hand:
+
+```sh
+gh pr edit <n> --remove-label ci:final
+gh pr edit <n> --add-label ci:final
+```
+
+On a fork PR the run can need an approval, like each run of a fork. The checks
+test the merge commit of that moment and are listed on the PR head.
+
+A head without a result has not passed. The rows can be absent, or `skipped`,
+`cancelled` or `timed_out`; `ci-verdict.mjs` names each such check on its `No
+result on this head` line. The exit code does not change, because the checks are
+advisory. Any other label also starts the workflow, but then its jobs are
+skipped and are listed under a raw name, `${{ matrix.check }} (advisory)`.
+
 ## The 15-minute limit
 
 A PR run reaches `CI gate` within 15 minutes when runners are free (#5182). The
-three advisory jobs that wait for the gate end up to 14 minutes later. Each job has a
+final checks start after that and take up to 14 minutes. Each job has a
 cap of 14 minutes, or 13 when `CI gate` waits for it. A job that reaches its cap
 is cancelled, and `CI gate` reads that as a failure, not as a pass, unless every
 gating step of that Unit or TLA+ shard had already succeeded (#4672).
@@ -240,7 +258,16 @@ shards' uploaded `vitest-results.json` (`--run <dir>`) or the nightly journal
 data/test-history`, then `git show FETCH_HEAD:history/test-daily.ndjson`).
 A file the snapshot does not know costs the median of its own Vitest project.
 Files that mostly wait run three at a time in the `waiting` project; the rule for
-adding one is at `waitingInclude` in `vitest.config.ts`.
+adding one is at `waitingInclude` in `vitest.config.ts`. A file runs alone, in
+`wall-clock-budget`, for one of four reasons: a real clock decides its verdict, its
+children fill the runner, it changes files that other tests load, or repeat runs
+beside other files took a case past its limit. A slow test or a real child alone is
+no reason; that file goes to `default`, or to `lsp-spawn-heavy` with a language
+server. The roster and each reason are in `wallClockBudgetInclude` in
+`vitest.config.ts`, and `tests/config/timing-sensitive-coverage.test.ts` checks them.
+Since #3801, `lsp-spawn-heavy` (three files at once) and `real-harness` (two) run
+several files at a time; the other lanes did not change. `grammar-heavy` and
+`tmp-fixture-hygiene` also have one worker, next to `wall-clock-budget`.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
 A push that relied on a pull request run has no shard artifacts: download those of
 the run it names.

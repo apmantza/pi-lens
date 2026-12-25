@@ -93,8 +93,8 @@ interface AccumulatedFile {
 	reasons: Set<FilesTouchedPayload["reason"]>;
 	origin: AccumulatedFileOrigin;
 	/**
-	 * #1464: the write that produced this touch also handed the agent the full
-	 * post-fix bytes in its OWN tool result, so a "re-read before editing"
+	 * #1464: the write that produced this touch also showed the agent the
+	 * change in its OWN tool result, so a "re-read before editing"
 	 * nudge would be telling the agent to re-fetch what it already holds. Set
 	 * by `noteAuthoritativeContentAttachment`; cleared by every later touch of
 	 * the same path, because the delivered bytes are stale the moment the file
@@ -525,16 +525,9 @@ export function recordCrossProcessTouches(
  * Record the write path's authoritative-content attachment outcome for one
  * path (#1464).
  *
- * `attached` is the SAME boolean that drove the attachment in
- * `handleToolResult` (clients/runtime-tool-result.ts) — this module never
- * re-derives it from config, byte counts, or the aggregate budget. `true`
- * means the post-fix bytes went out in the write's own tool result and the
- * agent already holds them, so "re-read before editing" is noise. `false` is
- * the size cap and the per-command aggregate budget degrading an attachment
- * to a re-read warning: there the nudge is the whole signal, and calling this
- * with `false` re-arms a path an earlier per-file decision had suppressed
- * (the bash multi-file case, where the outer budget loop overrides the inner
- * per-file "attached").
+ * `attached` is the verdict `handleToolResult` rendered: `true` means the
+ * write's own tool result showed what autofix changed, so the agent holds the
+ * file and "re-read before editing" is noise. With `false` the nudge stays.
  *
  * Marks an EXISTING accumulator entry only. `publishFilesTouched` fires
  * synchronously inside the `runPipeline` call this decision belongs to (pi's

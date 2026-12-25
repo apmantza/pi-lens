@@ -321,6 +321,7 @@ async function witnessTurn(
 		},
 		makeCtx({ cwd: tmpDir, isProjectTrusted: true }),
 	)) as { content?: Array<{ text?: string }> } | undefined;
+	pi.forgetToolResults();
 	await pi.emit(
 		"turn_end",
 		{},
@@ -624,6 +625,7 @@ async function openSession(name: string) {
 			return v.block === true;
 		},
 		async endTurn(): Promise<string> {
+			pi.forgetToolResults();
 			await pi.emit("turn_end", {}, ctx());
 			const injected = (await pi.emit(
 				"context_with_system",

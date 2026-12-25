@@ -3441,8 +3441,9 @@ export class TestRunnerClient {
 			return `[Tests] ✓ ${result.passed}/${total} passed${durationStr} — ${result.runner}`;
 		}
 
-		// Has failures
-		let output = `[Tests] ✗ ${result.failed}/${total} failed, ${result.passed} passed${durationStr} — ${result.runner}\n`;
+		// Has failures. No duration here: an unchanged batch then reads the same,
+		// and the transcript does not take its details twice (#6599).
+		let output = `[Tests] ✗ ${result.failed}/${total} failed, ${result.passed} passed — ${result.runner}\n`;
 
 		for (const failure of result.failures.slice(0, 5)) {
 			output += `  ✗ ${failure.name}\n`;

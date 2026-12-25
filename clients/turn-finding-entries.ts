@@ -44,6 +44,7 @@ import {
 	type FindingMessage,
 	findingMessage,
 	type ToldBlocker,
+	type ToldTopic,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import { deliveryId } from "./turn-end-deliveries.js";
@@ -61,7 +62,26 @@ interface Text {
 	content: string;
 	blockers?: ToldBlocker[] | undefined;
 	resolved?: string[] | undefined;
+	sections?: string[] | undefined;
+	topics?: ToldTopic[] | undefined;
 }
+
+/**
+ * #6599: a test batch the transcript still shows, in short: every line except
+ * the reason and the place under a failure, so a run that did not finish still
+ * says so.
+ */
+const repeatedBatch = (batch: string): string =>
+	[
+		"Same test result as reported earlier:",
+		...batch.split("\n").filter((line) => !/^( {4}| {2}→)/.test(line)),
+	].join("\n");
+
+/** A batch is the same as before only if the last one with its short form was. */
+const batchTopic = (batch: string): ToldTopic => ({
+	topic: `tests ${hashText(repeatedBatch(batch))}`,
+	id: hashText(batch),
+});
 
 /** One text a source has for this session. Only `settle` changes its record. */
 interface Waiting extends EntryDelivery {
@@ -165,9 +185,11 @@ export function createTranscriptEntries(host: {
 						: {
 								content,
 								blockers: blockerDeliveries?.flatMap(
-									({ shown, file, id, errors }) =>
-										shown === "full" && file !== undefined && id !== undefined
-											? [{ file, id, errors: errors ?? 1 }]
+									({ shown, file, id, errors, still }) =>
+										file !== undefined &&
+										id !== undefined &&
+										(shown === "full" || still !== undefined)
+											? [{ file, id, errors: errors ?? 1, still }]
 											: [],
 								),
 								resolved: resolvedFiles,
@@ -199,7 +221,13 @@ export function createTranscriptEntries(host: {
 				needsAnswer: true,
 				render: () => {
 					const content = tests.render();
-					return content === undefined ? undefined : { content };
+					const batch = publishedTestBatch(cacheManager, cwd)?.content;
+					if (content === undefined || batch === undefined)
+						return content === undefined ? undefined : { content };
+					const told = batchTopic(batch);
+					return transcript.showsLast(told)
+						? { content: content.replace(batch, () => repeatedBatch(batch)) }
+						: { content, topics: [told] };
 				},
 				settle: tests.settle,
 			});
@@ -251,14 +279,18 @@ export function createTranscriptEntries(host: {
 		if (!batch || !turnEnd.content.includes(batch.content)) return parts;
 		return [
 			...parts.filter(({ id }) => id !== batch.id),
-			{ id: batch.id, source: "test-findings", content: "" },
+			{
+				id: batch.id,
+				source: "test-findings",
+				content: "",
+				topics: [batchTopic(batch.content)],
+			},
 		];
 	};
 
 	const compose = (
 		reader: EntryReader,
 		taken: Part[],
-		sections: readonly string[] = [],
 	): FindingMessage | undefined => {
 		const parts = foldTestBatch(reader, taken).sort(
 			(a, b) =>
@@ -295,7 +327,13 @@ export function createTranscriptEntries(host: {
 				deliveries: parts.map(({ id, source }) => ({ id, source })),
 				blockers: parts.flatMap((part) => part.blockers ?? []),
 				resolved: parts.flatMap((part) => part.resolved ?? []),
-				sections: [...new Set([...sections, ...shown])],
+				sections: [
+					...new Set([
+						...parts.flatMap((part) => part.sections ?? []),
+						...shown,
+					]),
+				],
+				topics: parts.flatMap((part) => part.topics ?? []),
 			},
 			host.isShown(),
 		);
@@ -323,13 +361,12 @@ export function createTranscriptEntries(host: {
 				}),
 			);
 			if (!reminder) return compose(reader, parts);
-			const { sections, ...text } = reminder;
 			parts.push({
 				id: deliveryId(sessionId, Date.now()),
 				source: "reminder",
-				...text,
+				...reminder,
 			});
-			return compose(reader, parts, sections);
+			return compose(reader, parts);
 		},
 	};
 }

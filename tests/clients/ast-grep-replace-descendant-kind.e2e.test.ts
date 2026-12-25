@@ -11,13 +11,18 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
 import { synthesizeReplaceRule } from "../../clients/ast-grep-yaml-synth.js";
 
 describe("ast_grep_replace hasDescendantKind — real ast-grep CLI behavioral proof (#1423)", () => {
 	let tmpDir: string;
 	let filePath: string;
+	// One client for the cases: finding the CLI is setup, not part of a case's 5 s.
+	const client = new AstGrepClient();
+	beforeAll(async () => {
+		expect(await client.ensureAvailable()).toBe(true);
+	});
 
 	beforeEach(() => {
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-hdk-"));
@@ -43,8 +48,6 @@ describe("ast_grep_replace hasDescendantKind — real ast-grep CLI behavioral pr
 	});
 
 	it("hasKind (immediate child) does NOT match a deep descendant", async () => {
-		const client = new AstGrepClient();
-		expect(await client.ensureAvailable()).toBe(true);
 		const ruleYaml = synthesizeReplaceRule({
 			pattern: "async function $NAME() { $$$BODY }",
 			lang: "typescript",
@@ -57,8 +60,6 @@ describe("ast_grep_replace hasDescendantKind — real ast-grep CLI behavioral pr
 	});
 
 	it("hasDescendantKind (recursive) DOES match the same deep descendant", async () => {
-		const client = new AstGrepClient();
-		expect(await client.ensureAvailable()).toBe(true);
 		const ruleYaml = synthesizeReplaceRule({
 			pattern: "async function $NAME() { $$$BODY }",
 			lang: "typescript",

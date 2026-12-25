@@ -772,12 +772,13 @@ The build, packaging, and release rules live in
   with the harness, so a setup step that throws before the call site's
   `finally` cannot hand the next case a fixture directory.
 
-Every logic change has relevant tests. New tests use fake clocks and
+Every logic change has relevant tests. Extend an existing test file before you
+add one. A test waits for the event where it can, not for a fixed time. New tests use fake clocks and
 `tests/clients/interleaving-kit.ts` before real time, raw sleeps, or real child
 processes. Real elapsed-time assertions belong in the serialized
-`wallClockBudgetInclude` lane. Real LSP child tests belong in
-`lsp-spawn-heavy`. Any admitted real spawn or timer carries the flake-shape
-header, baseline row, and lane membership. Real `node:child_process` children are
+`wallClockBudgetInclude` lane; a slow test does not. Real LSP child tests
+belong in `lsp-spawn-heavy`. Any admitted real spawn or timer carries the
+flake-shape header and baseline row. Real `node:child_process` children are
 also caught at run time, not by name: `tests/support/real-spawn-observer.ts`,
 installed by `tests/support/vitest-setup.ts`, wraps every process-starting entry
 point and charges the child to the file whose call chain holds a `tests/` frame,
@@ -880,7 +881,7 @@ Test authoring screens:
 - Restore env, timers, cwd, and module state; run the case in isolation.
 - A case never reads state a sibling case or file wrote (a file, a latch, a
   once-per-session claim). `Changed tests shuffled (advisory)` runs a PR's added
-  or changed test files alone and under two fixed shuffle seeds
+  or changed test files on its final head, alone and under two fixed shuffle seeds
   (`scripts/ci-shuffle-changed-tests.mjs`); the untouched tree is measured
   nightly by `scripts/ci-shuffle-census.mjs` (`shuffle-census-nightly.yml`;
   needs `npm run build` and `npm run build:dist` first). Its known members sit
