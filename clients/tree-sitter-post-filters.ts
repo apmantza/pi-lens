@@ -18,7 +18,7 @@ import {
 	PYTHON_SQLALCHEMY_RECEIVER_NAMES,
 	PYTHON_SQLALCHEMY_STATEMENT_BUILDERS,
 } from "./python-provenance.js";
-import { escapeRegExp } from "./string-utils.js";
+import { escapeRegExp, splitIdentifierWords } from "./string-utils.js";
 import type { TreeSitterNavigator } from "./tree-sitter-navigator.js";
 
 // Keep post-filter tree walks bounded. A malformed or unexpectedly huge tree
@@ -93,6 +93,66 @@ export interface PostFilterEnv {
 	reportMissing(postFilter: string): void;
 	/** Classify a thrown value; true when the wasm runtime is dead (#3605). */
 	reportWasmAbort(thrown: unknown): boolean;
+}
+
+// A word that names a secret, alone or closing a joined lower-case name
+// (`dbpassword`, `authtoken`, `secretkey`). Anchored at the word's end, so
+// `tokenizer`, `secretary` and `passwordless` do not match.
+const SECRET_WORD =
+	/(?:password|passwd|secret|token|apikey|privatekey|credentials)s?(?:(?:access)?key|value|str|string|hash)?$/;
+const AUTH_WORD =
+	/^(?:(?:basic|proxy|http|o)?auth(?:key|pass|pwd)?|authorization)$/;
+// A name ending in one of these holds the secret's type, name or location.
+const DESCRIPTOR_WORDS = new Set([
+	"type",
+	"name",
+	"field",
+	"url",
+	"uri",
+	"path",
+	"file",
+	"dir",
+	"label",
+	"regex",
+	"pattern",
+	"column",
+	"endpoint",
+	"method",
+	"mode",
+	"scheme",
+	"kind",
+]);
+
+/** Whether a variable name means a secret, judged on its words (#6608). */
+function isSecretName(name: string): boolean {
+	const words = splitIdentifierWords(name)
+		.map((word) => word.toLowerCase())
+		.filter((word) => !/^\d+$/.test(word));
+	if (DESCRIPTOR_WORDS.has(words.at(-1) ?? "")) return false;
+	return words.some(
+		(word, i) =>
+			SECRET_WORD.test(word) ||
+			AUTH_WORD.test(word) ||
+			// `api_key`, `privateKey`: the pair reads as one word.
+			(/^(?:api|private)$/.test(word) && /^keys?$/.test(words[i + 1] ?? "")),
+	);
+}
+
+/**
+ * Whether a string node holds literal text other than whitespace. Its first and
+ * last children are the delimiters in every grammar these rules use.
+ */
+function hasLiteralText(node: TreeSitterNode | undefined): boolean {
+	const children = node?.children ?? [];
+	if (!node || children.length < 2) return true;
+	let text = node.text.slice(
+		children[0].text.length,
+		-children[children.length - 1].text.length,
+	);
+	for (const child of children) {
+		if (child.type === "interpolation") text = text.replace(child.text, "");
+	}
+	return text.trim().length > 0;
 }
 
 function hasChildToken(node: TreeSitterNode, token: string): boolean {
@@ -1665,28 +1725,16 @@ export function evaluatePostFilter(
 		}
 		case "check_secret_pattern": {
 			const varName = captures.VARNAME?.text ?? "";
-			const varNameLower = varName.toLowerCase();
 			// Skip UPPER_CASE constants — they're module-level constants
 			// (e.g. `GITHUB_TYPE_FOR_PERSONAL_API_KEY = "..."`), not secrets.
 			// A constant has no lowercase letters in its name.
 			if (varName === varName.toUpperCase() && /[A-Z]/.test(varName)) {
 				return false;
 			}
-			return [
-				/api[_-]?key/,
-				/api[_-]?secret/,
-				/password/,
-				/passwd/,
-				/secret/,
-				/token/,
-				/auth/,
-				/private[_-]?key/,
-				/access[_-]?token/,
-				/credentials/,
-				/aws[_-]?secret/,
-				/github[_-]?token/,
-				/client[_-]?secret/,
-			].some((p) => p.test(varNameLower));
+			return (
+				isSecretName(varName) &&
+				hasLiteralText(captures.VALUE ?? captures.SECRET)
+			);
 		}
 		case "returns_error": {
 			const first = Object.values(captures)[0];

@@ -1,0 +1,198 @@
+// Recurrence: #6608. `check_secret_pattern` tested substrings of a variable
+// name, so the blocking rule flagged `author: str = ""`.
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	type TreeSitterQuery,
+	TreeSitterQueryLoader,
+} from "../../clients/tree-sitter-query-loader.js";
+import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
+import { removeTempDirSync } from "./test-utils.js";
+
+const RULES = {
+	python: {
+		id: "python-hardcoded-secrets",
+		ext: "py",
+		source: (name: string, value: string) => `${name} = ${value}\n`,
+	},
+	go: {
+		id: "go-hardcoded-secrets",
+		ext: "go",
+		source: (name: string, value: string) =>
+			`package m\nfunc f() {\n\t${name} := ${value}\n}\n`,
+	},
+	ruby: {
+		id: "ruby-hardcoded-secrets",
+		ext: "rb",
+		source: (name: string, value: string) => `${name} = ${value}\n`,
+	},
+	c: {
+		id: "c-hardcoded-secrets",
+		ext: "c",
+		source: (name: string, value: string) =>
+			`const char *${name} = ${value};\n`,
+	},
+} as const;
+type Lang = keyof typeof RULES;
+const LANGS = Object.keys(RULES) as Lang[];
+
+let dir: string;
+let seq = 0;
+let loaded: Map<string, TreeSitterQuery[]>;
+beforeAll(async () => {
+	dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-secrets-"));
+	loaded = await new TreeSitterQueryLoader().loadQueries(process.cwd());
+});
+afterAll(() => removeTempDirSync(dir));
+
+async function flagged(lang: Lang, source: string): Promise<string[]> {
+	const rule = RULES[lang];
+	const query = loaded.get(lang)?.find((q) => q.id === rule.id);
+	expect(query, `missing query ${rule.id}`).toBeTruthy();
+	const file = path.join(dir, `s${seq++}.${rule.ext}`);
+	fs.writeFileSync(file, source, "utf-8");
+	const matches = await getSharedTreeSitterClient()!.runQueryOnFile(
+		query!,
+		file,
+		lang,
+	);
+	return matches.map((m) => m.captures.VARNAME);
+}
+
+// One file per name: the client caps matches per file.
+async function flaggedNames(
+	lang: Lang,
+	names: string[],
+	value = '"hunter2x"',
+): Promise<string[]> {
+	const out: string[] = [];
+	for (const name of names) {
+		out.push(...(await flagged(lang, RULES[lang].source(name, value))));
+	}
+	return out;
+}
+
+const QUIET = [
+	"author",
+	"author_name",
+	"authority",
+	"authored_by",
+	"authenticate_url",
+	"authorName",
+	"tokenizer",
+	"tokenize",
+	"tokenizerName",
+	"secretary",
+	"passwordless",
+	"auth_type",
+	"auth_url",
+	"auth_method",
+	"token_type",
+	"token_url",
+	"password_field",
+	"password_file",
+	"secret_name",
+	"secret_path",
+	"token_pattern",
+];
+const FIRE = [
+	"password",
+	"db_password",
+	"dbPassword",
+	"passwd",
+	"rootpasswd",
+	"api_key",
+	"apikey",
+	"apiKey",
+	"APIKey",
+	"api_secret",
+	"apisecret",
+	"client_secret",
+	"clientsecret",
+	"private_key",
+	"privatekey",
+	"privateKey",
+	"access_token",
+	"accesstoken",
+	"auth_token",
+	"authtoken",
+	"authToken",
+	"github_token",
+	"githubToken2",
+	"credentials",
+	"secretkey",
+	"secret_key",
+	"aws_secretaccesskey",
+	"passwordHash",
+	"api_keys",
+	"tokens",
+	"auth",
+	"basic_auth",
+	"basicauth",
+	"OAuth",
+	"authorization",
+	"authkey",
+	"auth_header",
+];
+
+describe("hardcoded-secrets rules (#6608)", () => {
+	it("stays quiet on the reporter's class body", async () => {
+		expect(
+			await flagged("python", 'class Book:\n    author: str = ""\n'),
+		).toEqual([]);
+	});
+
+	it.each(LANGS)(
+		"%s: a name that only contains a secret word is quiet",
+		async (lang) => {
+			expect(await flaggedNames(lang, QUIET)).toEqual([]);
+		},
+	);
+
+	it.each(LANGS)("%s: a secret name still fires", async (lang) => {
+		// Ruby parses a capitalized name as `constant`, which the query skips.
+		const names =
+			lang === "ruby" ? FIRE.filter((n) => !/^[A-Z]/.test(n)) : FIRE;
+		expect(await flaggedNames(lang, names)).toEqual(names);
+	});
+
+	it.each([
+		["python", '""'],
+		["python", '"   "'],
+		["python", "''"],
+		["python", 'b""'],
+		["python", '""""""'],
+		["python", 'f"{user}{suffix!r}"'],
+		["python", 'f"{user} {suffix}"'],
+		["go", '""'],
+		["go", '"  "'],
+		["ruby", "''"],
+		["ruby", "%q{ }"],
+		["ruby", '"#{user}#{suffix}"'],
+		["c", '""'],
+		["c", 'L"  "'],
+	] as [Lang, string][])(
+		"%s: a value with no literal text (%s) is quiet",
+		async (lang, value) => {
+			expect(await flaggedNames(lang, ["password"], value)).toEqual([]);
+		},
+	);
+
+	it.each([
+		["python", 'f"Bearer {user}"'],
+		["python", 'rb"""x"""'],
+		["python", '"{{}}"'],
+		["go", '"\\n"'],
+		["ruby", '"a#{user}"'],
+		["c", 'L"x"'],
+	] as [Lang, string][])(
+		"%s: a value with literal text (%s) fires",
+		async (lang, value) => {
+			expect(await flaggedNames(lang, ["password"], value)).toEqual([
+				"password",
+			]);
+		},
+	);
+});
