@@ -214,7 +214,7 @@ describe("#6599: the blockers a tool result told", () => {
 		expect(withToldTexts({ diff: "+x" }, [{ text: "t" }])).toMatchObject({
 			diff: "+x",
 		});
-		expect(withToldTexts("text", [{ text: "t" }])).toBe("text");
+		expect(withToldTexts("text", [{ text: "t" }])).toBeUndefined();
 		expect(withToldTexts(undefined, [])).toBeUndefined();
 	});
 });

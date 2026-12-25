@@ -235,15 +235,16 @@ export interface ToldText extends Pick<
 
 /**
  * A tool result's `details` with the record of what its pi-lens texts tell. pi
- * stores `details` with the result and never sends them to the model. Details
- * that are no plain object stay as they are: the turn end then tells it again.
+ * stores `details` with the result and never sends them to the model. Undefined
+ * leaves them as they are: nothing was told, or they are no plain object, and
+ * the turn end then tells it again.
  */
 export function withToldTexts(
 	details: unknown,
 	told: readonly ToldText[],
-): unknown {
+): Record<string, unknown> | undefined {
 	if (told.length === 0 || (details !== undefined && !isFields(details)))
-		return details;
+		return undefined;
 	const rows: FindingDetails[] = told.map(({ text, ...rest }) => ({
 		deliveries: [{ id: hashText(text), source: "tool-result" }],
 		...rest,

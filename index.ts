@@ -3717,13 +3717,10 @@ function activateExtension(
 					},
 				);
 			}
-			return result?.content === undefined
-				? result
-				: {
-						...result,
-						// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
-						details: withToldTexts((event as any).details, toldTexts),
-					};
+			if (result?.content === undefined) return result;
+			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
+			const details = withToldTexts((event as any).details, toldTexts);
+			return details ? { ...result, details } : result;
 		} finally {
 			setAmbientAbortSignal(undefined);
 		}
