@@ -6,40 +6,111 @@
  * names the counts of all of them, and the exit code is 1 when any failed.
  *
  *   node scripts/repeat-command.mjs --repeat=20 --log-dir=<dir> --label=<text> \
- *     -- <command> [args...]
+ *     [--run-timeout-minutes=15] -- <command> [args...]
  *
  * Each run's output goes to `<log-dir>/run-<i>.log`; the summary goes to
  * `<log-dir>/summary.txt`, to stdout, and to `$GITHUB_STEP_SUMMARY` when set.
+ *
+ * A run past the per-run limit is a FAIL, has its process tree killed and ends
+ * the repeats: a hung run left the job no log at all (#6561).
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { windowsExe } from "./lib/process-scan.mjs";
 
 /**
- * Run `runOnce(i)` for i = 1..repeat. It returns `{ status, output, error? }`; a
- * run passes only when it exited zero without a spawn error. Never stops early:
- * the whole point is the rate over all `repeat` runs.
+ * Run `runOnce(i)` for i = 1..repeat. It returns
+ * `{ status, output, error?, timedOut? }`; a run passes only when it exited zero
+ * without a spawn error or a timeout. A failing run does not stop the loop: the
+ * point is the rate over all `repeat` runs. A timed-out run does.
  */
-export function repeatRuns({ repeat, runOnce, label = "command" }) {
+export async function repeatRuns({ repeat, runOnce, label = "command" }) {
 	const lines = [];
 	const logs = [];
 	let passed = 0;
 	let failed = 0;
 	for (let i = 1; i <= repeat; i++) {
-		const { status, output, error } = runOnce(i);
-		const failedRun = status !== 0 || Boolean(error);
+		const { status, output, error, timedOut } = await runOnce(i);
+		const failedRun = status !== 0 || Boolean(error) || Boolean(timedOut);
 		logs.push(output);
 		if (!failedRun) {
 			passed++;
 			lines.push(`run ${i}/${repeat}: PASS`);
 		} else {
 			failed++;
-			lines.push(`run ${i}/${repeat}: FAIL (exit ${status})`);
+			const why = timedOut ? "no end within the limit" : `exit ${status}`;
+			lines.push(`run ${i}/${repeat}: FAIL (${why})`);
+		}
+		if (timedOut) {
+			lines.push(`stopped after run ${i}: a hung run ends the repeats`);
+			break;
 		}
 	}
 	lines.push(`${label}: passed=${passed} failed=${failed} of ${repeat}`);
 	return { passed, failed, lines, logs };
+}
+
+/** Kill `child` and everything it started. */
+function killTree(child) {
+	if (process.platform === "win32") {
+		spawnSync(
+			windowsExe("taskkill.exe"),
+			["/F", "/T", "/PID", `${child.pid}`],
+			{
+				windowsHide: true,
+			},
+		);
+		return;
+	}
+	try {
+		// The child leads its own group (`detached` below).
+		process.kill(-child.pid, "SIGKILL");
+	} catch {
+		// The group is already gone.
+	}
+}
+
+/**
+ * Run `command` once, writing its output to `logPath` as it arrives, and kill
+ * its process tree when it has not ended after `timeoutMs`.
+ */
+export function runCommand({ command, logPath, timeoutMs }) {
+	return new Promise((resolve) => {
+		let output = "";
+		let timedOut = false;
+		let error;
+		fs.writeFileSync(logPath, "");
+		const keep = (text) => {
+			output += text;
+			fs.appendFileSync(logPath, text);
+		};
+		const child = spawn(command[0], command.slice(1), {
+			stdio: ["ignore", "pipe", "pipe"],
+			detached: process.platform !== "win32",
+		});
+		for (const stream of [child.stdout, child.stderr]) {
+			stream.setEncoding("utf8");
+			stream.on("data", keep);
+		}
+		const timer = setTimeout(() => {
+			timedOut = true;
+			keep(`\nrepeat-command: no end after ${timeoutMs} ms, killed\n`);
+			killTree(child);
+			// A process that left the tree can hold the pipes open.
+			child.stdout.destroy();
+			child.stderr.destroy();
+		}, timeoutMs);
+		child.on("error", (err) => {
+			error = err;
+			keep(`\n${err.message}\n`);
+		});
+		child.on("close", (status) => {
+			clearTimeout(timer);
+			resolve({ status, output, error, timedOut });
+		});
+	});
 }
 
 function parse(argv) {
@@ -52,33 +123,41 @@ function parse(argv) {
 		repeat: Number(flag("repeat")),
 		logDir: flag("log-dir"),
 		label: flag("label") ?? command.join(" "),
+		timeoutMs: Number(flag("run-timeout-minutes") ?? 15) * 60_000,
 		command,
 	};
 }
 
-function main() {
-	const { repeat, logDir, label, command } = parse(process.argv.slice(2));
-	if (!Number.isInteger(repeat) || repeat < 1 || !logDir || !command.length) {
+async function main() {
+	const { repeat, logDir, label, command, timeoutMs } = parse(
+		process.argv.slice(2),
+	);
+	if (
+		!Number.isInteger(repeat) ||
+		repeat < 1 ||
+		!logDir ||
+		!command.length ||
+		!(timeoutMs > 0)
+	) {
 		console.error(
-			"usage: repeat-command.mjs --repeat=<n> --log-dir=<dir> [--label=<text>] -- <command> [args...]",
+			"usage: repeat-command.mjs --repeat=<n> --log-dir=<dir> [--label=<text>] [--run-timeout-minutes=<n>] -- <command> [args...]",
 		);
 		process.exit(2);
 	}
 	fs.mkdirSync(logDir, { recursive: true });
-	const result = repeatRuns({
+	const result = await repeatRuns({
 		repeat,
 		label,
-		runOnce(i) {
-			const run = spawnSync(command[0], command.slice(1), {
-				encoding: "utf8",
-				maxBuffer: 64 * 1024 * 1024,
+		async runOnce(i) {
+			const run = await runCommand({
+				command,
+				logPath: path.join(logDir, `run-${i}.log`),
+				timeoutMs,
 			});
-			const output = `${run.stdout ?? ""}${run.stderr ?? ""}${run.error ? `\n${run.error.message}\n` : ""}`;
-			fs.writeFileSync(path.join(logDir, `run-${i}.log`), output);
 			// Live progress: a long probe must not be silent until the end.
-			const failed = run.status !== 0 || Boolean(run.error);
+			const failed = run.status !== 0 || Boolean(run.error) || run.timedOut;
 			console.log(`run ${i}/${repeat}: ${failed ? "FAIL" : "PASS"}`);
-			return { status: run.status, output, error: run.error };
+			return run;
 		},
 	});
 	const summary = `${result.lines.join("\n")}\n`;
@@ -92,4 +171,4 @@ function main() {
 	process.exit(result.failed > 0 ? 1 : 0);
 }
 
-if (isMainModule(import.meta.url)) main();
+if (isMainModule(import.meta.url)) await main();

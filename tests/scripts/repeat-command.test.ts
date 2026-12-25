@@ -3,9 +3,16 @@
 // first failing run ended the step: the remaining runs never happened and the
 // summary with the counts was never written. `scripts/repeat-command.mjs` owns
 // the loop now; these cases judge it through its exported seam, with the
-// command replaced by a function (no process is spawned here).
+// command replaced by a function. The hung-run case (#6561) spawns real Node
+// processes: only a real tree shows that the kill reaches a grandchild.
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { repeatRuns } from "../../scripts/repeat-command.mjs";
+import { repeatRuns, runCommand } from "../../scripts/repeat-command.mjs";
+import {
+	removeTempDirSync,
+	setupTestEnvironment,
+} from "../clients/test-utils.js";
 
 function scripted(statuses: Array<number | null>) {
 	const calls: number[] = [];
@@ -20,9 +27,13 @@ function scripted(statuses: Array<number | null>) {
 
 describe("repeat-command runs every repeat and counts all of them (#5944)", () => {
 	// Recurrence: the probe stopped at the first red run and printed no count.
-	it("keeps running after a failing run and reports every run", () => {
+	it("keeps running after a failing run and reports every run", async () => {
 		const run = scripted([0, 1, 0, 0, 1]);
-		const result = repeatRuns({ repeat: 5, runOnce: run.runOnce, label: "f" });
+		const result = await repeatRuns({
+			repeat: 5,
+			runOnce: run.runOnce,
+			label: "f",
+		});
 		expect(run.calls).toEqual([1, 2, 3, 4, 5]);
 		expect(result.passed).toBe(3);
 		expect(result.failed).toBe(2);
@@ -39,8 +50,8 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 
 	// Recurrence: a signal death or a spawn failure reads `status: null`; it
 	// must count as a failure, never as a pass.
-	it("counts a run killed by a signal as a failure", () => {
-		const result = repeatRuns({
+	it("counts a run killed by a signal as a failure", async () => {
+		const result = await repeatRuns({
 			repeat: 2,
 			runOnce: scripted([null, 0]).runOnce,
 		});
@@ -50,8 +61,8 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 
 	// Recurrence: maxBuffer can produce an error while the child reports status
 	// zero; that interrupted capture is not a successful probe result.
-	it("counts a zero-status run with a spawn error as a failure", () => {
-		const result = repeatRuns({
+	it("counts a zero-status run with a spawn error as a failure", async () => {
+		const result = await repeatRuns({
 			repeat: 2,
 			runOnce: (i) =>
 				i === 1
@@ -63,8 +74,8 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 		expect(result.lines[0]).toBe("run 1/2: FAIL (exit 0)");
 	});
 
-	it("reports no failure when every run passes", () => {
-		const result = repeatRuns({
+	it("reports no failure when every run passes", async () => {
+		const result = await repeatRuns({
 			repeat: 3,
 			runOnce: scripted([0, 0, 0]).runOnce,
 			label: "g",
@@ -73,3 +84,60 @@ describe("repeat-command runs every repeat and counts all of them (#5944)", () =
 		expect(result.lines.at(-1)).toBe("g: passed=3 failed=0 of 3");
 	});
 });
+
+describe("repeat-command ends a run that does not end (#6561)", () => {
+	// Recurrence: run 51691290681 hung in repeat 1 for 2 h 49 min and left no
+	// log; a kill of the direct child alone leaves its workers running.
+	it("fails the run, keeps its output, kills the tree and stops", async () => {
+		const env = setupTestEnvironment("pi-lens-repeat-hang-");
+		let pid = 0;
+		try {
+			const script = path.join(env.tmpDir, "hang.cjs");
+			const pidFile = path.join(env.tmpDir, "grandchild.pid");
+			fs.writeFileSync(
+				script,
+				`const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+console.log("started");
+setInterval(() => {}, 1000);
+`,
+			);
+			const logPath = path.join(env.tmpDir, "run-1.log");
+			const runs: number[] = [];
+			const result = await repeatRuns({
+				repeat: 3,
+				runOnce(i: number) {
+					runs.push(i);
+					return runCommand({
+						command: [process.execPath, script],
+						logPath,
+						timeoutMs: 3_000,
+					});
+				},
+			});
+			expect(runs).toEqual([1]);
+			expect(result.failed).toBe(1);
+			expect(result.lines.slice(0, 2)).toEqual([
+				"run 1/3: FAIL (no end within the limit)",
+				"stopped after run 1: a hung run ends the repeats",
+			]);
+			expect(fs.readFileSync(logPath, "utf8")).toMatch(/^started\n/);
+			pid = Number(fs.readFileSync(pidFile, "utf8"));
+			await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false);
+		} finally {
+			// A red run must not leave the grandchild behind.
+			if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+			removeTempDirSync(env.tmpDir);
+		}
+	}, 30_000);
+});
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
