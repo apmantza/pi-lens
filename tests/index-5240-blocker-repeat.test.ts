@@ -474,12 +474,13 @@ export default (pi) => pi.events.on("pi-lens/turn-findings", () => appendFileSyn
 				root: fixture.root,
 				cwd: proj,
 				flags: new Map(GUARDED_FLAGS),
-				responses: listen(4),
+				responses: listen(5),
 			});
 			const batches = [
 				failing("sum", "expected 3 to be 4"),
 				failing("sum", "expected 3 to be 4"),
 				failing("sum", "expected 3 to be 5"),
+				failing("sum", "expected 3 to be 4"),
 			];
 			for (const [turn, batch] of batches.entries()) {
 				await handle.prompt(`p${turn}`);
@@ -489,12 +490,14 @@ export default (pi) => pi.events.on("pi-lens/turn-findings", () => appendFileSyn
 			const told = entriesWith(handle, "test-findings").map(
 				(row) => row.content,
 			);
-			expect(told).toHaveLength(3);
+			expect(told).toHaveLength(4);
 			expect(told[0]).toContain("expected 3 to be 4");
 			expect(told[1]).toContain("Same test result as reported earlier:");
 			expect(told[1]).toContain("✗ sum");
 			expect(told[1]).not.toContain("expected 3");
 			expect(told[2]).toContain("expected 3 to be 5");
+			// The first reason again: the short form would read as the one just told.
+			expect(told[3]).toContain("expected 3 to be 4");
 			expect(handle.errors).toEqual([]);
 		},
 		CASE_TIMEOUT_MS,

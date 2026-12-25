@@ -51,6 +51,7 @@ import { getDiagnosticLogger } from "./diagnostic-logger.js";
 import { getDiagnosticTracker } from "./diagnostic-tracker.js";
 import {
 	ANY_POSITION,
+	hashText,
 	recordedFindingsStillReported,
 	retainRecordedFindings,
 } from "./finding-identity.js";
@@ -58,7 +59,12 @@ import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
-import { sectionId, type TranscriptView } from "./transcript-delivery.js";
+import {
+	findingIds,
+	sectionId,
+	type ToldTopic,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import {
 	type AvailabilityLatch,
 	classifyProbeFailure,
@@ -279,7 +285,7 @@ export interface PipelineContext {
 	/** Root classification is carried from the single analysis-root seam. */
 	analysisRootMode?: AnalysisRootMode;
 	/** #6599: what the session's transcript still shows. Absent: tell in full. */
-	transcript?: Pick<TranscriptView, "showsSection"> | undefined;
+	transcript?: Pick<TranscriptView, "showsSection" | "showsLast"> | undefined;
 	/** Live tool_result signal for aggregate formatter and dispatch bounds. */
 	signal?: AbortSignal;
 	filePath: string;
@@ -463,6 +469,7 @@ export interface PipelineResult {
 	 */
 	told?: {
 		sections: string[];
+		topics: ToldTopic[];
 		findings?: { shown: Diagnostic[]; still: Diagnostic[] };
 	};
 	/** Blocking-only formatted output for turn_end re-surfacing if agent didn't fix */
@@ -1902,8 +1909,15 @@ type DispatchResult = Awaited<
 		(typeof import("./dispatch/integration.js"))["dispatchLintWithResult"]
 	>
 >;
-/** `text`, or `short` while the transcript still shows `text` (#6599). */
-type OnceText = (text: string, short: string) => string;
+/**
+ * `text`, or `short` while the transcript still shows `text` (#6599). A `short`
+ * that points back at `text` names its topic, and `facts` that `text` leaves out.
+ */
+type OnceText = (
+	text: string,
+	short: string,
+	about?: { topic: string; facts?: string },
+) => string;
 
 /**
  * The line a write with nothing else to say ends with. #4403: "clean" only
@@ -1931,6 +1945,7 @@ function buildAllClearOutput(
 		: tellOnce(
 				`\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`,
 				`\u26a0 ${langLabel} unconfirmed, for the same reason as before.`,
+				{ topic: `unconfirmed ${langLabel}` },
 			);
 }
 
@@ -1985,12 +2000,18 @@ function formatPreExistingLine(
 	findings: readonly Diagnostic[],
 	filePath: string,
 	display: string,
+	owner: RenderedFor,
 	tellOnce: OnceText,
 ): string {
 	const count = `${findings.length} linter error${findings.length === 1 ? "" : "s"}`;
 	return tellOnce(
 		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
 		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
+		{
+			topic: `pre-existing ${display}`,
+			// The line and rule can be equal where the message is not.
+			facts: findingIds(findings, owner).join(" "),
+		},
 	);
 }
 
@@ -2972,7 +2993,17 @@ async function analysePipeline(
 	// #4484 round 3 (F4): a promoted held-back blocker opens the STOP block too.
 	const rendersStop = newBlockers.size > 0;
 	const sections: string[] = [];
-	const tellOnce: OnceText = (text, short) => {
+	const topics: ToldTopic[] = [];
+	const tellOnce: OnceText = (text, short, about) => {
+		if (about) {
+			const told = {
+				topic: about.topic,
+				id: hashText(`${text}\0${about.facts ?? ""}`),
+			};
+			if (ctx.transcript?.showsLast(told)) return short;
+			topics.push(told);
+			return text;
+		}
 		const id = sectionId(text);
 		if (sections.includes(id) || ctx.transcript?.showsSection(id)) return short;
 		sections.push(id);
@@ -3039,7 +3070,7 @@ async function analysePipeline(
 		output += `\n\n${stillUnfixedLine(stillUnfixed, filePath, unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)))}`;
 	}
 	if (preExisting.length > 0) {
-		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), tellOnce)}`;
+		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
 	}
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below
@@ -3198,6 +3229,7 @@ async function analysePipeline(
 		output,
 		told: {
 			sections,
+			topics,
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||
 					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {

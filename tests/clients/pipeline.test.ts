@@ -10,6 +10,7 @@
 
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -34,6 +35,10 @@ import {
 	type PipelineDeps,
 	runPipeline,
 } from "../../clients/pipeline.js";
+import {
+	readTranscript,
+	withToldTexts,
+} from "../../clients/transcript-delivery.js";
 import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
@@ -1967,6 +1972,41 @@ describe("Pipeline", () => {
 				unconfirmed: ["⚠ JavaScript/TypeScript unconfirmed", false],
 				unknown: [false, false],
 			});
+		});
+
+		it("shortens a reason only when it is the last one told", async () => {
+			// RECURRENCE GUARDED: #6599: with reasons A, B, then A again, "for the
+			// same reason as before" followed B's text and named the wrong reason.
+			const filePath = createTempFile(tmpDir, "app.ts", "const x = 1;");
+			const session = SessionManager.inMemory(tmpDir);
+			const lines: string[] = [];
+			for (const reason of ["A", "A", "B", "A"]) {
+				vi.mocked(dispatchLintWithResult).mockResolvedValue(
+					cleanDispatch({ unconfirmedStatus: reason }),
+				);
+				const { output, told } = await runPipeline(
+					createMockContext(filePath, { transcript: readTranscript(session) }),
+					createMockDeps(),
+				);
+				lines.push(output.split("unconfirmed")[1] ?? output);
+				session.appendMessage({
+					role: "toolResult",
+					toolCallId: "call",
+					toolName: "write",
+					content: [{ type: "text", text: output }],
+					details: withToldTexts(undefined, [
+						{ text: output, topics: told?.topics },
+					]),
+					isError: false,
+					timestamp: 0,
+				} as never);
+			}
+			expect(lines).toEqual([
+				" — A",
+				", for the same reason as before.",
+				" — B",
+				" — A",
+			]);
 		});
 
 		// Rows of the #5258 r2 state table (kind x primary x surface), read through

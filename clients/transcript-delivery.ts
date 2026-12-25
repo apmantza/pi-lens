@@ -51,6 +51,18 @@ export interface ToldBlocker {
 	lines?: string | undefined;
 }
 
+/**
+ * #6599: a full text whose short form says "the same as before". The reader
+ * takes that for the last one, so only the last text on a topic counts: with
+ * A, B and A again, the third is told in full.
+ */
+export interface ToldTopic {
+	/** What the short form leaves open: a file, a language, a batch's failures. */
+	topic: string;
+	/** `hashText` of all that must be equal. */
+	id: string;
+}
+
 export type DeliverySource =
 	| "session-guidance"
 	| "turn-end"
@@ -72,6 +84,7 @@ interface FindingDetails {
 	resolved?: string[] | undefined;
 	/** `sectionId` of each paragraph of the commit gate's record, and of each general text, in the text. */
 	sections?: string[] | undefined;
+	topics?: ToldTopic[] | undefined;
 }
 
 export interface FindingMessage {
@@ -160,6 +173,8 @@ export interface TranscriptView {
 	showsLines(file: string, lines: string | undefined): boolean;
 	/** The next request replays this paragraph or general text. */
 	showsSection(id: string): boolean;
+	/** The last text on `topic` that the next request replays is this one. */
+	showsLast(told: ToldTopic): boolean;
 }
 
 type SessionReader = Pick<
@@ -174,6 +189,9 @@ const isTold = (value: unknown): value is ToldBlocker =>
 	typeof value.errors === "number" &&
 	(value.still === undefined || isText(value.still)) &&
 	(value.lines === undefined || isText(value.lines));
+
+const isTopic = (value: unknown): value is ToldTopic =>
+	isFields(value) && isText(value.topic) && isText(value.id);
 
 const isDelivery = (
 	value: unknown,
@@ -211,6 +229,7 @@ function readDetails(raw: unknown): FindingDetails | undefined {
 		blockers: rows(raw.blockers, isTold),
 		resolved: rows(raw.resolved, isText),
 		sections: rows(raw.sections, isText),
+		topics: rows(raw.topics, isTopic),
 	};
 	if (damaged)
 		recordOwnJsonFault(
@@ -228,7 +247,7 @@ const TOOL_RESULT_KEY = "pi-lens";
 /** #6599: a text pi-lens adds to a tool result, and what it tells. */
 export interface ToldText extends Pick<
 	FindingDetails,
-	"blockers" | "sections"
+	"blockers" | "sections" | "topics"
 > {
 	text: string;
 }
@@ -312,6 +331,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 				blockers: Map<string, Set<string>>;
 				lines: Map<string, string | undefined>;
 				sections: Set<string>;
+				topics: Map<string, string>;
 		  }
 		| undefined;
 	const replayed = () => {
@@ -320,9 +340,11 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		const blockers = new Map<string, Set<string>>();
 		const lines = new Map<string, string | undefined>();
 		const sections = new Set<string>();
+		const topics = new Map<string, string>();
 		for (const details of detailsOf(session.buildContextEntries())) {
 			for (const { id } of details.deliveries) ids.add(id);
 			for (const id of details.sections ?? []) sections.add(id);
+			for (const { topic, id } of details.topics ?? []) topics.set(topic, id);
 			for (const file of details.resolved ?? []) blockers.delete(file);
 			// A later text about a file states what is open there: a finding it
 			// names in neither form is over, so its return is news.
@@ -333,7 +355,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 				lines.set(file, at);
 			}
 		}
-		context = { ids, blockers, lines, sections };
+		context = { ids, blockers, lines, sections, topics };
 		return context;
 	};
 	return {
@@ -355,6 +377,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		showsLines: (file, lines) =>
 			lines !== undefined && replayed().lines.get(file) === lines,
 		showsSection: (id) => replayed().sections.has(id),
+		showsLast: ({ topic, id }) => replayed().topics.get(topic) === id,
 	};
 }
 

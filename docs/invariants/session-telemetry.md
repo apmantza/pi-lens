@@ -189,8 +189,10 @@
   | the same blocker at the same line, beside other news | one line with file, line and rule |
   | the same blocker at a line pi-lens itself moved | one line with the new line |
   | the same blocker, resolved since and back | full again |
-  | the same failing test result | the header and the failing names |
-  | the same reason a check did not run | one line that still says `unconfirmed` |
+  | the same failing test result, told last of the results with these failing names | the header and the failing names |
+  | the same reason a check did not run, told last for this language | one line that still says `unconfirmed` |
+  | the same old linter errors, told last for this file | one line with their count |
+  | any of these three with a different one told since (A, B, then A) | full again |
 
   The MCP host and a nested call have no transcript to read, so they always get
   the full text.

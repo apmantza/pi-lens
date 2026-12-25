@@ -43,8 +43,8 @@ import {
 	type EntryDelivery,
 	type FindingMessage,
 	findingMessage,
-	sectionId,
 	type ToldBlocker,
+	type ToldTopic,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import { deliveryId } from "./turn-end-deliveries.js";
@@ -63,6 +63,7 @@ interface Text {
 	blockers?: ToldBlocker[] | undefined;
 	resolved?: string[] | undefined;
 	sections?: string[] | undefined;
+	topics?: ToldTopic[] | undefined;
 }
 
 /**
@@ -75,6 +76,12 @@ const repeatedBatch = (batch: string): string =>
 		"Same test result as reported earlier:",
 		...batch.split("\n").filter((line) => !/^( {4}| {2}→)/.test(line)),
 	].join("\n");
+
+/** A batch is the same as before only if the last one with its short form was. */
+const batchTopic = (batch: string): ToldTopic => ({
+	topic: `tests ${hashText(repeatedBatch(batch))}`,
+	id: hashText(batch),
+});
 
 /** One text a source has for this session. Only `settle` changes its record. */
 interface Waiting extends EntryDelivery {
@@ -217,10 +224,10 @@ export function createTranscriptEntries(host: {
 					const batch = publishedTestBatch(cacheManager, cwd)?.content;
 					if (content === undefined || batch === undefined)
 						return content === undefined ? undefined : { content };
-					const section = sectionId(batch);
-					return transcript.showsSection(section)
+					const told = batchTopic(batch);
+					return transcript.showsLast(told)
 						? { content: content.replace(batch, () => repeatedBatch(batch)) }
-						: { content, sections: [section] };
+						: { content, topics: [told] };
 				},
 				settle: tests.settle,
 			});
@@ -276,7 +283,7 @@ export function createTranscriptEntries(host: {
 				id: batch.id,
 				source: "test-findings",
 				content: "",
-				sections: [sectionId(batch.content)],
+				topics: [batchTopic(batch.content)],
 			},
 		];
 	};
@@ -326,6 +333,7 @@ export function createTranscriptEntries(host: {
 						...shown,
 					]),
 				],
+				topics: parts.flatMap((part) => part.topics ?? []),
 			},
 			host.isShown(),
 		);

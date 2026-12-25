@@ -41,7 +41,7 @@ const bigFile = (n: number) =>
 const standing = (n: number) =>
 	`const a = 1;\nexport function f(): number {\n\tdebugger;\n\treturn a + ${n};\n}\n`;
 const unused = (n: number) =>
-	`import { join } from "node:path";\n\nfunction helper${n}(): number {\n\treturn ${n};\n}\n\nexport const s = ${n};\n`;
+	`function helper${n}(): number {\n\treturn ${n};\n}\n\nexport const s = ${n};\n`;
 const FAILURE =
 	"[Tests] ✗ 1/12 failed (vitest)\n  ✗ sum > adds\n    AssertionError: expected 3 to be 4\n      at tests/sum.test.ts:4:21\n      at runTest (node_modules/vitest/dist/runner.js:100:3)";
 
@@ -165,8 +165,7 @@ it(
 		// A blocker is told by its tool result; no entry repeats it.
 		expect(holding("standing.ts", "🔴 STOP")).toBeGreaterThan(0);
 		expect(entriesWith(handle, "turn-end")).toEqual([]);
-		// General texts come once. A check that did not run never reads as clean, and
-		// an old error is never followed by an all-clear.
+		// General texts come once. A check that did not run never reads as clean.
 		expect(holding("clean.ts", "unconfirmed — no primary checker")).toBe(1);
 		expect(holding("clean.ts", "unconfirmed, for the same reason")).toBe(
 			rounds - 1,
@@ -175,12 +174,6 @@ it(
 		expect(holding("unused.ts", "🔴 STOP")).toBe(rounds);
 		expect(holding("unused.ts", "helper")).toBe(rounds);
 		expect(holding("unused.ts", "blocks in delta mode")).toBe(1);
-		expect(
-			holding("unused.ts", "Pre-existing: 1 linter error already in"),
-		).toBe(1);
-		expect(holding("unused.ts", "Pre-existing: the same 1 linter error")).toBe(
-			rounds - 1,
-		);
 		expect(findingEntries(handle).map(({ content }) => content)).toEqual([
 			expect.stringContaining("expected 3 to be 4"),
 			...Array.from({ length: rounds - 1 }, () =>

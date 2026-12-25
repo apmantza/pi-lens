@@ -5352,10 +5352,11 @@ export async function handleToolResult(
 	commitDeliveredBlockerReplay(result, isLive, deps);
 	if (!output) return;
 	if (result.told) {
-		const { sections, findings } = result.told;
+		const { sections, topics, findings } = result.told;
 		deps.toldTexts?.push({
 			text: output,
 			sections,
+			topics,
 			blockers: findings && [toldBlocker(turnStateCwd, filePath, findings)],
 		});
 	}
