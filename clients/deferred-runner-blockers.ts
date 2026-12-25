@@ -376,13 +376,31 @@ export function retireSettledRunnerBlockers(
 			verdict,
 			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
 		);
-	if (!obs.mayRetire) return 0;
+	if (!obs.mayRetire) {
+		// #6560: a run that failed answered nothing, and nothing runs any more.
+		if (!obs.recheckStillQueued)
+			runtime.blockers.endRecheckWithoutVerdict(
+				pending.filePath,
+				pending.runnerId,
+			);
+		return 0;
+	}
 	const bytes = readBytes(pending.filePath);
 	const retired = runtime.blockers.retireUnobservedRunnerBlockers(
 		pending.filePath,
 		{
 			runnerId: pending.runnerId,
-			observed: obs.observed,
+			// The observed copy replaces the recorded row, so it names its runner and
+			// its line's text as a recorded one does: a row that lost them could
+			// never be checked again (#6560).
+			observed: stampLineHashes(
+				obs.observed.map((d) => ({
+					...d,
+					runnerId: d.runnerId ?? pending.runnerId,
+				})),
+				bytes?.toString("utf-8"),
+				(d) => !d.filePath || pathsEqual(d.filePath, pending.filePath),
+			),
 			markedAtMs: pending.markedAtMs,
 			sha256: bytes ? hashContentBytes(bytes) : undefined,
 			...(obs.answeredServerIds !== undefined && {
