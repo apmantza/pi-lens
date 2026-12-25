@@ -1428,7 +1428,9 @@ export class LSPService {
 	 * #4320: a Created this client sent since `at` can change the answer
 	 * for the same bytes (an import that failed now resolves), and the stored
 	 * diagnostics predate it. Push again so the server re-checks the file.
-	 * Two records are not such a change. A holders record (`FileCreation.
+	 * Three records are not such a change. One of `filePath` itself (#6582): a
+	 * document's own first open queues a Created for it, and the bytes the server
+	 * was sent then are the ones it has. A holders record (`FileCreation.
 	 * sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
 	 * counting it re-sent every held file in the root and cleared each
 	 * client's answer; or a landed save's). And a record of a path whose
@@ -1463,15 +1465,33 @@ export class LSPService {
 		// client's own record as the client spells it. Both are this root.
 		// Spelled only for a record that the client's own spelling does not match.
 		let rootKey: string | undefined;
+		const ownKey = normalizeMapKey(filePath);
 		return (
 			workspaceFileCreatedAtFor(
 				(id) => id === serverId,
 				(held) => held === root || held === (rootKey ??= normalizeMapKey(root)),
 				(creation) =>
+					creation.path !== ownKey &&
 					creation.sentTo !== "holders" &&
 					!lastPushSavedOn(client, creation.path) &&
 					!(silentClean && checkedByServer(creation)),
 			) >= at
+		);
+	}
+
+	/**
+	 * #6508, #6582: does the send of these same bytes at `sentAtMs` still stand,
+	 * so that they need not go again? It does unless the server owes the file a
+	 * re-check or something else changed after it.
+	 */
+	private heldSendStands(
+		client: LSPClientInfo,
+		filePath: string,
+		sentAtMs: number,
+	): boolean {
+		return (
+			!client.owesRecheck?.(filePath) &&
+			!this.createdSince(client, filePath, sentAtMs)
 		);
 	}
 
@@ -3616,9 +3636,12 @@ export class LSPService {
 					// whether the heal landed. The drift record is stamped in exactly
 					// one place — recordFullyCoveredSync, and only on full coverage —
 					// so "did the record advance to this content" IS the answer.
+					// #6582: a touch that had nothing to send stamps nothing, so the
+					// servers' own records answer for it.
 					return (
 						this.documentDrift.peek(filePath)?.fingerprint ===
-						fingerprintDocumentContent(content)
+							fingerprintDocumentContent(content) ||
+						this.everyHolderHas(filePath, this.hashContent(content))
 					);
 				},
 				// #4503: the tracker's own `holdsDocument` answers this same question
@@ -3733,11 +3756,25 @@ export class LSPService {
 	 * backstop can never spawn a server just to correct a view nobody has.
 	 */
 	private hasLiveClientHoldingDocument(filePath: string): boolean {
-		for (const client of this.state.clients.values()) {
-			if (!client.isAlive()) continue;
-			if (documentIsOpenOn(client, filePath)) return true;
-		}
-		return false;
+		return this.liveHolders(filePath).length > 0;
+	}
+
+	private liveHolders(filePath: string): LSPClientInfo[] {
+		return [...this.state.clients.values()].filter(
+			(client) => client.isAlive() && documentIsOpenOn(client, filePath),
+		);
+	}
+
+	/** #6582: was this text the last one sent to every live client that holds
+	 *  the document? */
+	private everyHolderHas(filePath: string, contentHash: string): boolean {
+		const holders = this.liveHolders(filePath);
+		return (
+			holders.length > 0 &&
+			holders.every(
+				(client) => client.getSentContent?.(filePath)?.hash === contentHash,
+			)
+		);
 	}
 
 	/**
@@ -3808,12 +3845,18 @@ export class LSPService {
 	}
 
 	/**
-	 * Open a file in LSP (sends textDocument/didOpen)
+	 * Open a file in LSP (sends textDocument/didOpen). Text the server already
+	 * holds is not sent again (#6582), unless `resendUnchanged` asks for it to
+	 * make the server check again.
 	 */
 	async openFile(
 		filePath: string,
 		content: string,
-		options?: { preserveDiagnostics?: boolean; spawnBudgetMs?: number },
+		options?: {
+			preserveDiagnostics?: boolean;
+			spawnBudgetMs?: number;
+			resendUnchanged?: boolean;
+		},
 	): Promise<void> {
 		if (this.checkDestroyed()) return;
 		// #1783: anchored before the client acquisition, for the same reason
@@ -3830,6 +3873,13 @@ export class LSPService {
 					content,
 					languageId,
 					options?.preserveDiagnostics,
+					undefined,
+					undefined,
+					undefined,
+					this.hashContent(content),
+					(sentAtMs) =>
+						options?.resendUnchanged !== true &&
+						this.heldSendStands(spawned.client, filePath, sentAtMs),
 				);
 				// #1783: openFile is a real sync path — actionable-warnings and the
 				// diagnostic-freshness callers reach a server through here and never
@@ -4239,6 +4289,11 @@ export class LSPService {
 			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
 				options.resendUnchanged === true &&
 				serverTraits(entry.info).resendRecheck === "rechecks";
+			const sendsUnderWay = new Set(
+				spawned
+					.map((entry) => entry.client)
+					.filter((client) => client.hasNotifyInFlight?.(filePath) === true),
+			);
 			const notifySkippedServerIds = new Set(
 				spawned
 					.filter(
@@ -4556,11 +4611,15 @@ export class LSPService {
 										// #6508: a drift sweep or another touch may land the same
 										// bytes first; its send stands unless a file was created since
 										// or the caller wants these bytes sent again.
+										// #6582: so does a send this touch found under way. An older
+										// one stands for the drift pass alone: it wants the server to
+										// hold the disk's bytes, not an answer of its own.
 										(sentAtMs) =>
 											!wantsResend(entry) &&
-											sentAtMs >= sendDecidedAt &&
-											!entry.client.owesRecheck?.(filePath) &&
-											!this.createdSince(entry.client, filePath, sentAtMs),
+											(sentAtMs >= sendDecidedAt ||
+												sendsUnderWay.has(entry.client) ||
+												source === "drift_resync") &&
+											this.heldSendStands(entry.client, filePath, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);
