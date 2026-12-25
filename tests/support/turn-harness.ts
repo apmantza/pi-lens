@@ -196,6 +196,18 @@ interface TurnHarness {
 	 */
 	edit(relative: string, content: string): string;
 
+	/**
+	 * Write `content(i)` to each of `count` files and register them all as edits
+	 * of this turn, in one turn-state write. `edit` per file rewrites the growing
+	 * state file each time: 256 of them took 24.9 s on a slow runner disk
+	 * (#4909, run 48257935918). Returns the absolute paths.
+	 */
+	editMany(
+		count: number,
+		relative: (index: number) => string,
+		content: (index: number) => string,
+	): string[];
+
 	/** Delete a file (the #1460 existence-gate shape). */
 	remove(relative: string): void;
 
@@ -355,6 +367,26 @@ function createTurnHarness(options: TurnHarnessOptions = {}): {
 				sessionId,
 			);
 			return absolute;
+		},
+		editMany(count, relative, content) {
+			const files = Array.from({ length: count }, (_, i) =>
+				writeAt(relative(i), content(i)),
+			);
+			// Production registers the first; the rest copy the entry it made.
+			const state = cacheManager.addModifiedRange(
+				files[0] as string,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				sessionId,
+			);
+			const entry = state.files[relative(0)];
+			if (!entry) throw new Error("the first edit was not registered");
+			for (let i = 1; i < count; i += 1) {
+				state.files[relative(i)] = structuredClone(entry);
+			}
+			cacheManager.writeTurnState(state, env.tmpDir);
+			return files;
 		},
 		remove(relative) {
 			fs.rmSync(pathOf(relative), { force: true });

@@ -12,6 +12,7 @@
  */
 import { type Mock, vi } from "vitest";
 import type { LSPClientInfo } from "../../clients/lsp/client.js";
+import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
 
 type ClientNotify = LSPClientInfo["notify"];
 
@@ -30,5 +31,20 @@ export function makeClientNotifyDouble(
 		flushWatched: vi.fn<NonNullable<ClientNotify["flushWatched"]>>(),
 		announceCreated: vi.fn<NonNullable<ClientNotify["announceCreated"]>>(),
 		...overrides,
+	};
+}
+
+/**
+ * What a client says of the document it last sent, read from its own `open`
+ * mock. The sync ask (#6549) takes no answer from a client that cannot say.
+ */
+export function heldSendDouble(client: () => { notify: { open: Mock } }) {
+	const sends = () => client().notify.open.mock.calls;
+	return {
+		getSentContent: () => ({
+			hash: hashDiagnosticContent(String(sends().at(-1)?.[1])),
+		}),
+		getPublicationCountsForPath: () => ({ sent: sends().length, published: 0 }),
+		hasNotifyInFlight: () => false,
 	};
 }

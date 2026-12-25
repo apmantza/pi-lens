@@ -422,7 +422,12 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 					],
 				};
 				const { restoring } = await runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [file] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [file],
+						sessionRoot: env.tmpDir,
+					},
 					async () => {
 						await createEditTool(env.tmpDir).execute(
 							"call-6167",
@@ -454,7 +459,12 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 				const file = createTempFile(env.tmpDir, "a.rs", "fn a() {}\n");
 				const content = ["fn b() {", "    work();", "}", ""].join(eol);
 				const { restoring } = await runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [file] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [file],
+						sessionRoot: env.tmpDir,
+					},
 					async () => {
 						fs.writeFileSync(file, content);
 						noteAgentMutation(file, { content });
@@ -701,7 +711,12 @@ describe("an own edit's stated text folds like the host's on a lone-CR file (#61
 		const stated2 = { edits: [scenario.edit2] };
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("f4-1", sibling, stated1);
 					noteAgentCallStart("f4-2", sibling, stated2);

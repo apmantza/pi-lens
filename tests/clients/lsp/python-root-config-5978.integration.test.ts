@@ -82,7 +82,10 @@ const PYTHON3 =
 const CAN_RUN = PYRIGHT !== undefined && PYTHON3 !== undefined;
 
 const PACKAGE = "pilens_fixture_pkg";
+// An edit touch reads the wait below as a ceiling over pyright's own 1.5 s budget,
+// which a loaded host outlasts; an explicit query waits it out (#3801).
 const COLLECT = {
+	explicitQuery: true,
 	diagnostics: "document",
 	collectDiagnostics: true,
 	clientScope: "primary",
@@ -196,7 +199,7 @@ async function diagnosticsOf(file: string) {
 	// A server that never answered reads as clean: pin that it did.
 	expect(result).toBeDefined();
 	expect(result?.skipReason).toBeUndefined();
-	expect(result?.inconclusive).toBeFalsy();
+	expect(result?.inconclusive, JSON.stringify(result)).toBeFalsy();
 	return result?.diags ?? [];
 }
 

@@ -25,14 +25,14 @@ import {
 	compactRenderResult,
 	JSON_CELL_DETAILS_KEY,
 } from "./render-compact.js";
-import { resolveHostToolPath } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
 
 /**
  * A `path` argument is a host-supplied tool path, so it resolves through the
  * shared host resolver: `~` and `~/` expand to the home directory, a
- * `file://` URL and an `@` file-mention prefix resolve to the file they name,
- * and unicode spaces fold (#4577 M2). A bare join left `~/x` under the cwd, a
- * path that cannot exist.
+ * `file://` URL resolves to the file it names, and a leading `@` or a unicode
+ * space is kept or rewritten as the running pi does (#4577 M2, #6579). A bare
+ * join left `~/x` under the cwd, a path that cannot exist.
  */
 function resolveFile(filePath: string, cwd: string | undefined): string {
 	return resolveHostToolPath(filePath, cwd || ".");

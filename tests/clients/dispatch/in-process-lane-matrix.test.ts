@@ -89,7 +89,7 @@ interface Cell {
  * providers read it, or after them and before the lane does.
  */
 async function dispatchLane(
-	lane: "tree-sitter" | "fact-rules" | "lsp",
+	lane: "tree-sitter" | "fact-rules" | "lsp" | "ast-grep-napi",
 	file: string,
 	content: string,
 	options: {
@@ -97,6 +97,8 @@ async function dispatchLane(
 		/** Fact values overwritten after the providers ran. */
 		spoil?: Record<string, unknown>;
 		vanish?: "before-providers" | "before-dispatch";
+		/** A blocking pass over these edited lines only. */
+		editedLines?: { start: number; end: number };
 	} = {},
 ): Promise<Cell> {
 	const filePath = path.join(env.tmpDir, file);
@@ -107,10 +109,11 @@ async function dispatchLane(
 	const ctx = createDispatchContext(
 		filePath,
 		env.tmpDir,
-		{ getFlag: () => undefined },
+		// The ast-grep server is retired, so napi is the only ast-grep surface.
+		{ getFlag: (flag) => (flag === "no-ast-grep" ? true : undefined) },
 		new FactStore(),
-		false,
-		undefined,
+		options.editedLines !== undefined,
+		options.editedLines ? [options.editedLines] : undefined,
 		env.tmpDir,
 	);
 	if (options.vanish === "before-providers") fs.rmSync(filePath);
@@ -496,5 +499,86 @@ describe("language server lane", () => {
 		expect(cell.outcome?.unconfirmedServerIds).toEqual(["opengrep"]);
 		expect(cell.noVerdict).toBe(false);
 		expect(cell.result.verdict.checked).toBe(false);
+	});
+});
+
+describe("ast-grep-napi lane", () => {
+	const projectRule = (id: string, kind: string) => {
+		const dir = path.join(env.tmpDir, "rules", "ast-grep-rules", "rules");
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(
+			path.join(dir, `${id}.yml`),
+			`id: ${id}\nlanguage: TypeScript\nseverity: error\nmessage: probe\nrule:\n  kind: ${kind}\n`,
+		);
+	};
+
+	it("completed clean: succeeded with no finding", async () => {
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.noVerdict).toBe(false);
+	});
+
+	// Recurrence: the lane swallowed a rule the engine rejected and answered
+	// through `cleanResult`, so a file that rule never checked read clean.
+	it("error: a rule the engine rejected is not a clean file", async () => {
+		projectRule("probe-bad", "no_such_kind");
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	it("partial: a finding beside a rejected rule is kept and inconclusive", async () => {
+		projectRule("probe-bad", "no_such_kind");
+		projectRule("probe-good", "function_declaration");
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.diagnostics.map((d) => d.rule)).toContain(
+			"probe-good",
+		);
+		expect(cell.outcome?.inconclusive).toBe(true);
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: #6530 C1, the unchecked result dropped the blocker the edit
+	// gate withheld, so a recorded blocker read as no longer observed.
+	it("error: an unchecked run still carries the blocker outside the edit", async () => {
+		projectRule("probe-bad", "no_such_kind");
+		projectRule("probe-good", "debugger_statement");
+		const cell = await dispatchLane(
+			"ast-grep-napi",
+			"a.ts",
+			`const a = 1;\n\n\n\n${DEBUGGER_TS}`,
+			{ editedLines: { start: 1, end: 1 } },
+		);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.outOfEditScope?.map((d) => d.rule)).toContain(
+			"probe-good",
+		);
+	});
+
+	// Recurrence: a duplicated rule id ends the pass early, so later rules
+	// never ran while the duplicate report read as the whole answer.
+	it("partial: duplicated rule ids leave the run inconclusive", async () => {
+		const dir = path.join(env.tmpDir, "rules", "ast-grep-rules", "rules");
+		fs.mkdirSync(dir, { recursive: true });
+		const rule =
+			"id: probe-dup\nlanguage: TypeScript\nseverity: error\nmessage: probe\nrule:\n  kind: function_declaration\n";
+		fs.writeFileSync(path.join(dir, "one.yml"), rule);
+		fs.writeFileSync(path.join(dir, "two.yml"), rule);
+		const cell = await dispatchLane("ast-grep-napi", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.diagnostics.length).toBeGreaterThan(0);
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: script bodies past the evaluation budget were never checked
+	// and the HTML file read clean.
+	it("partial: HTML script bodies past the budget are not a clean file", async () => {
+		const html = [
+			"<html>",
+			...Array(65).fill("<script>var a = 1;</script>"),
+			"</html>",
+		].join("\n");
+		const cell = await dispatchLane("ast-grep-napi", "a.html", html);
+		expect(cell.noVerdict).toBe(true);
 	});
 });

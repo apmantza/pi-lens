@@ -29,6 +29,8 @@ const DECLARED_HANDLERS = [
 	"turn_start",
 	"agent_end",
 	"turn_end",
+	// #5905: a waiting finding or a due reminder, right after the prompt.
+	"before_agent_start",
 	"agent_before_settle",
 	"agent_settled",
 	"session_shutdown",
@@ -90,6 +92,7 @@ const DECLARED_FLAGS = [
 const DECLARED_COMMANDS = [
 	"lens-toggle",
 	"lens-context-toggle",
+	"lens-context-show-toggle",
 	"lens-widget-toggle",
 	"lens-tdi",
 	"lens-health",

@@ -57,6 +57,9 @@ env:
   # same number of shards; tests/config/windows-nightly-workflow.test.ts reds
   # when the two drift apart.
   NIGHTLY_SHARDS: 6
+  # #6553: Node 22 workers keep the hook-based async context that users run
+  # (vitest.config.ts).
+  PI_LENS_TEST_ASYNC_HOOKS: '1'
 
 jobs:
   windows-suite:

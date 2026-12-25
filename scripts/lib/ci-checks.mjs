@@ -17,9 +17,9 @@
 export const BRANCH_PROTECTION_CONTEXTS = Object.freeze(["CI gate"]);
 
 export const CI_JOB_NAMES = Object.freeze({
-	CHANGELOG_FRAGMENT: "Changelog fragment (fast-fail)",
+	CHANGED_FILES: "Changed files",
+	REUSE_PR_RUN: "Reuse a pull request run",
 	LINT_AND_TYPECHECK: "Lint & type-check",
-	KNIP: "knip",
 	UNIT_TESTS: "Unit tests",
 	TLA_CHECKS: "TLA+ checks",
 });
@@ -128,6 +128,35 @@ const BLOCKING_CONCLUSIONS = new Set([
 	"STARTUP_FAILURE",
 	"STALE",
 ]);
+
+// #5182: the checks of final-checks.yml. They run once, on the head whose label
+// starts them, so on every other head they are absent or `skipped`. Neither is a
+// pass: a reader names the ones without a result (`formatFinalChecksLine` in
+// ci-verdict.mjs, and the merge script).
+export const FINAL_CHECKS_LABEL = "ci:final";
+export const FINAL_CHECKS = Object.freeze([
+	"Changed tests shuffled (advisory)",
+	"Diff coverage (advisory)",
+	"Prove diff (advisory)",
+]);
+
+// The conclusions that carry an answer. `cancelled`, `skipped`, `neutral`,
+// `timed_out` and any value not listed here are no answer.
+const ANSWERED_CONCLUSIONS = new Set(["success", "failure"]);
+
+/** The final checks with neither an answer nor a run in progress. */
+export function finalChecksWithoutResult(rows) {
+	return FINAL_CHECKS.filter(
+		(name) =>
+			!rows.some(
+				(row) =>
+					row.name === name &&
+					row.present &&
+					(row.status !== "completed" ||
+						ANSWERED_CONCLUSIONS.has(row.conclusion)),
+			),
+	);
+}
 
 export function isBlockingConclusion(conclusion) {
 	return BLOCKING_CONCLUSIONS.has(String(conclusion ?? "").toUpperCase());

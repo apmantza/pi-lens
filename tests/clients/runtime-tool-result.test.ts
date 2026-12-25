@@ -32,10 +32,8 @@ import {
 	AgentBehaviorClient,
 	type BehaviorWarning,
 } from "../../clients/agent-behavior-client.js";
-import {
-	_resetAgentNudgeForTests,
-	consumeAgentNudge,
-} from "../../clients/agent-nudge.js";
+import { _resetAgentNudgeForTests } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { PI_LENS_SYNTHETIC_MUTATION_FIELD } from "../../clients/mutating-tool.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import {
@@ -82,8 +80,8 @@ import {
 import {
 	normalizeFilePath,
 	normalizeMapKey,
-	resolveHostToolPath,
 } from "../../clients/path-utils.js";
+import { resolveHostToolPath } from "../../clients/host-tool-path.js";
 import { pinFixtureHome, writeLinkedWorktree } from "./test-utils.js";
 import {
 	captureFileStats,
@@ -157,7 +155,9 @@ vi.mock("../../clients/pipeline.js", () => ({
 	runPipeline: vi.fn(),
 }));
 
-const notifyExternalFileChange = vi.hoisted(() => vi.fn(async () => undefined));
+const notifyExternalFileChange = vi.hoisted(() =>
+	vi.fn(async (_filePath: string, _type: number) => undefined),
+);
 const readdirMock = vi.mocked(fsp.readdir);
 const realReaddir = readdirMock.getMockImplementation()!;
 
@@ -223,7 +223,13 @@ beforeEach(async () => {
 	// `notifyExternalFileChange` is the spy above: the double answers it for the
 	// production export. The install is not eager, so `peekLSPService()` stays
 	// undefined until a case builds a service (#4504 r1 builds one below).
-	await installLspServiceDouble({ notifyExternalFileChange });
+	await installLspServiceDouble({
+		notifyExternalFileChange,
+		// A delete goes out as one batch (#6541); the spy sees each file of it.
+		sendDeletedFiles: (files: string[]) => {
+			for (const file of files) void notifyExternalFileChange(file, 3);
+		},
+	});
 	requestBootstrapClients.mockClear();
 	readdirMock.mockImplementation(realReaddir);
 	readdirMock.mockClear();
@@ -271,14 +277,12 @@ it("notices once when an edit is outside the session root (#4218)", async () => 
 				(entry) => entry.kind === "tool-result-outside-project-root",
 			),
 		).toHaveLength(1);
-		expect(
-			consumeAgentNudge(undefined, runtime.sessionScope)?.messages,
-		).toEqual([
+		expect(takeAgentNudge(runtime.sessionScope)?.messages).toEqual([
 			expect.objectContaining({
 				content: expect.stringContaining(outsidePath),
 			}),
 		]);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	} finally {
 		env.cleanup();
 		fs.rmSync(captureRoot, { recursive: true, force: true });
@@ -316,7 +320,7 @@ it("keeps intended vendor skips silent (#4218)", async () => {
 				(entry) => entry.kind === "tool-result-outside-project-root",
 			),
 		).toBe(false);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	} finally {
 		env.cleanup();
 	}
@@ -440,16 +444,12 @@ it(
 			).toEqual([1]);
 			// The run produced nothing, so silence would be ambiguous: the agent is
 			// told the analysis RAN and found nothing.
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope)?.messages,
-			).toEqual([
+			expect(takeAgentNudge(runtime.sessionScope)?.messages).toEqual([
 				expect.objectContaining({
 					content: expect.stringContaining(path.basename(worktree)),
 				}),
 			]);
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 
 			// Bounded: a second silent run in the same worktree is covered by the
 			// first row and advisory, not by a second pair. Each later edit writes
@@ -468,9 +468,7 @@ it(
 					(entry) => entry.kind === "tool-result-linked-worktree",
 				),
 			).toHaveLength(1);
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 
 			// The same clean line from a run that recorded a warning, or that no
 			// language server answered, states nothing: the line is not the verdict.
@@ -481,9 +479,7 @@ it(
 			fs.writeFileSync(worktreeFile, "export const value = 3;\n");
 			await handleToolResult(editResult());
 			expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 3);
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		} finally {
 			vi.mocked(runPipeline).mockReset();
 			env.cleanup();
@@ -523,9 +519,9 @@ it("states nothing for a linked-worktree format-only change whose primary did no
 				.map((entry) => entry.kind),
 		).toEqual(["tool-result-linked-worktree"]);
 		expect(
-			(
-				consumeAgentNudge(undefined, runtime.sessionScope)?.messages ?? []
-			).filter((message) => String(message.content).includes("found nothing")),
+			(takeAgentNudge(runtime.sessionScope)?.messages ?? []).filter((message) =>
+				String(message.content).includes("found nothing"),
+			),
 		).toEqual([]);
 	} finally {
 		vi.mocked(runPipeline).mockReset();
@@ -602,8 +598,8 @@ describe("tool_result advisories follow the caller's advisory scope (#5108 F1)",
 				advisoryScope: secondary.capture(),
 			} as never);
 			return {
-				secondary: consumeAgentNudge(undefined, secondary)?.messages ?? [],
-				primary: consumeAgentNudge(undefined, runtime.sessionScope),
+				secondary: takeAgentNudge(secondary)?.messages ?? [],
+				primary: takeAgentNudge(runtime.sessionScope),
 			};
 		} finally {
 			vi.mocked(runPipeline).mockReset();
@@ -704,7 +700,7 @@ it("a linked-worktree result settling after a replacement records nothing in the
 				.filter((entry) => entry.kind.startsWith("tool-result-linked-worktree"))
 				.map((entry) => entry.kind),
 		).toEqual([]);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	} finally {
 		vi.mocked(runPipeline).mockReset();
 		env.cleanup();
@@ -844,7 +840,7 @@ it("classifies outside-root path families through the real tool-result seam (#42
 				(entry) => entry.kind === "tool-result-outside-project-root",
 			);
 			expect(notified, label).toBe(shouldNotify);
-			const advisory = consumeAgentNudge(undefined, runtime.sessionScope);
+			const advisory = takeAgentNudge(runtime.sessionScope);
 			if (shouldNotify) expect(advisory).toBeDefined();
 			else expect(advisory).toBeUndefined();
 		}
@@ -2762,6 +2758,8 @@ describe("bash grep searchReads registration", () => {
 describe("bash external-delete detection (#1668)", () => {
 	beforeEach(() => {
 		notifyExternalFileChange.mockClear();
+		// `peekLSPService` answers only for a service something has built.
+		getLSPService();
 	});
 
 	function makeBase(
@@ -2864,25 +2862,29 @@ describe("bash external-delete detection (#1668)", () => {
 		}
 	});
 
-	it("a failed bash tool result is NOT treated as a real delete", async () => {
+	it("a failed bash command that deleted nothing tells no server, and one that deleted a file does (#6541)", async () => {
 		const env = setupTestEnvironment("pi-lens-bash-rm-failed-");
 		try {
 			const filePath = path.join(env.tmpDir, "gone.ts");
 			fs.writeFileSync(filePath, "export const x = 1;\n");
-			fs.rmSync(filePath);
 			const base = makeBase(env);
+			const failed = () =>
+				handleToolResult({
+					...base,
+					event: {
+						toolName: "bash",
+						isError: true,
+						input: { command: `rm ${filePath} && false` },
+						content: [{ type: "text", text: "exit 1" }],
+					},
+				});
 
-			await handleToolResult({
-				...base,
-				event: {
-					toolName: "bash",
-					isError: true,
-					input: { command: `rm ${filePath}` },
-					content: [{ type: "text", text: "rm: permission denied" }],
-				},
-			});
-
+			await failed();
 			expect(notifyExternalFileChange).not.toHaveBeenCalled();
+
+			fs.rmSync(filePath);
+			await failed();
+			expect(notifyExternalFileChange).toHaveBeenCalledTimes(1);
 		} finally {
 			env.cleanup();
 		}
@@ -4129,7 +4131,9 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 	});
 	it(
 		"a dispatch settling after the 10 s inner bound queues its withheld line for the calling scope while that session lives, and for no one after a replacement (#5108)",
-		{ timeout: 40_000 },
+		{
+			timeout: 40_000,
+		},
 		async () => {
 			// RECURRENCE GUARDED: #5108 remainder. The bound abandons the dispatch, and
 			// the continuation that hands its withheld line to the agent runs after an
@@ -4261,11 +4265,8 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 								filePath: "edit",
 								metadata: { notices: 1, late: "inner-bound" },
 							});
-							expect(
-								consumeAgentNudge(undefined, runtime.sessionScope),
-							).toBeUndefined();
-							const delivered =
-								consumeAgentNudge(undefined, secondary)?.messages ?? [];
+							expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+							const delivered = takeAgentNudge(secondary)?.messages ?? [];
 							expect(delivered).toEqual([
 								expect.objectContaining({
 									content: expect.stringMatching(
@@ -4283,9 +4284,7 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 							settle.get("gone.ts")?.resolve();
 							await new Promise((resolve) => setImmediate(resolve));
 							expect(lateRows()).toHaveLength(1);
-							expect(
-								consumeAgentNudge(undefined, runtime.sessionScope),
-							).toBeUndefined();
+							expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 						} finally {
 							retireScope(secondary, "shutdown");
 						}
@@ -5327,60 +5326,6 @@ describe("runtime-tool-result inline behavior warnings", () => {
 		}
 	});
 
-	it("returns authoritative full content after immediate write autofix", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-runtime-tool-post-mutation-");
-		try {
-			const filePath = createTempFile(
-				env.tmpDir,
-				"src/app.ts",
-				"const value = 1;\n",
-			);
-			vi.mocked(runPipeline).mockResolvedValue({
-				output: "",
-				hasBlockers: false,
-				isError: false,
-				fileModified: true,
-				checkedClean: false,
-				changedFiles: [filePath],
-				postMutation: {
-					filePath,
-					content: fs.readFileSync(filePath, "utf-8"),
-					source: "autofix",
-				},
-			});
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const returned = await handleToolResult({
-				event: {
-					toolName: "write",
-					input: { path: filePath },
-					content: [{ type: "text", text: "base" }],
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			// #1590: the attachment block carries the bytes and the trailing
-			// notice block states the authority — one sentence, one author.
-			const attachment = returned?.content.find((part) =>
-				part.text?.startsWith("pi-lens applied autofix to"),
-			);
-			expect(attachment?.text).toContain(fs.readFileSync(filePath, "utf-8"));
-			expect(returned?.content.at(-1)?.text).toContain(
-				"is authoritative after autofix",
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	it("does not stamp an ambiguous side-effect write as the target identity (#2499 HIGH)", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const env = setupTestEnvironment("pi-lens-2499-ambiguous-write-");
@@ -6010,7 +5955,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 		},
 	);
 
-	it("runs bash synthetic writes immediately and returns authoritative content", async () => {
+	it("runs bash synthetic writes immediately and says to re-read", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const env = setupTestEnvironment("pi-lens-runtime-tool-bash-write-");
 		try {
@@ -6057,7 +6002,9 @@ describe("runtime-tool-result inline behavior warnings", () => {
 				"immediate",
 			);
 			expect(
-				returned?.content.some((part) => part.text?.includes("authoritative")),
+				returned?.content.some((part) =>
+					part.text?.includes("Re-read it before you edit it again."),
+				),
 			).toBe(true);
 		} finally {
 			env.cleanup();
@@ -6289,61 +6236,6 @@ describe("runtime-tool-result inline behavior warnings", () => {
 		}
 	});
 
-	it("shares one authoritative-content budget across a multi-file bash write", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-runtime-tool-bash-budget-");
-		try {
-			// Each file's post-fix content fits the per-attachment cap (2 MiB) on
-			// its own, but the pair exceeds it — the second attachment must
-			// degrade to the re-read warning instead of inflating the aggregate
-			// tool result without bound.
-			const bigContent = "x".repeat(1.5 * 1024 * 1024);
-			const fileA = createTempFile(env.tmpDir, "budget-a.ts", bigContent);
-			const fileB = createTempFile(env.tmpDir, "budget-b.ts", bigContent);
-			vi.mocked(runPipeline).mockImplementation(async (ctx) => ({
-				output: "",
-				hasBlockers: false,
-				isError: false,
-				fileModified: true,
-				checkedClean: false,
-				changedFiles: [ctx.filePath],
-				postMutation: {
-					filePath: ctx.filePath,
-					content: bigContent,
-					source: "autofix",
-				},
-			}));
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const returned = await handleToolResult({
-				event: {
-					toolName: "bash",
-					input: { command: `echo x > "${fileA}"; echo x > "${fileB}"` },
-					content: [],
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			const authoritative = returned?.content.filter((part) =>
-				part.text?.startsWith("pi-lens applied autofix to"),
-			);
-			const warnings = returned?.content.filter((part) =>
-				part.text?.includes("aggregate authoritative content"),
-			);
-			expect(authoritative).toHaveLength(1);
-			expect(warnings).toHaveLength(1);
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	it("demotes a bash write followed by an edit through the handler", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const formatEventsPublish =
@@ -6566,100 +6458,6 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			} as any);
 			expect(runtime.consumeDeferredFormatFiles()[0].kinds).toEqual(
 				new Set(["autofix", "format"]),
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("does not attach authoritative content above the LSP byte limit", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-runtime-tool-large-content-");
-		try {
-			logLatency.mockClear();
-			const boundaryPath = createTempFile(env.tmpDir, "boundary.ts", "x\n");
-			const filePath = createTempFile(env.tmpDir, "large.ts", "x\n");
-			const boundaryContent = "x".repeat(2 * 1024 * 1024);
-			const content = `${boundaryContent}x`;
-			vi.mocked(runPipeline)
-				.mockResolvedValueOnce({
-					output: "",
-					hasBlockers: false,
-					isError: false,
-					fileModified: true,
-					checkedClean: false,
-					changedFiles: [boundaryPath],
-					postMutation: {
-						filePath: boundaryPath,
-						content: boundaryContent,
-						source: "autofix",
-					},
-				})
-				.mockResolvedValueOnce({
-					output: "",
-					hasBlockers: false,
-					isError: false,
-					fileModified: true,
-					checkedClean: false,
-					changedFiles: [filePath],
-					postMutation: { filePath, content, source: "autofix" },
-				});
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const boundaryReturned = await handleToolResult({
-				event: {
-					toolName: "write",
-					input: { path: boundaryPath },
-					content: [],
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			const returned = await handleToolResult({
-				event: { toolName: "write", input: { path: filePath }, content: [] },
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			expect(
-				boundaryReturned?.content.some((part) =>
-					part.text?.includes(boundaryContent),
-				),
-			).toBe(true);
-			expect(
-				returned?.content.some((part) => part.text?.includes(content)),
-			).toBe(false);
-			expect(returned?.content.at(-1)?.text).toContain("too large to attach");
-			expect(logLatency).toHaveBeenCalledWith(
-				expect.objectContaining({
-					phase: "authoritative_content_attachment_decision",
-					metadata: expect.objectContaining({
-						bytes: boundaryContent.length,
-						decision: "attached",
-					}),
-				}),
-			);
-			expect(logLatency).toHaveBeenCalledWith(
-				expect.objectContaining({
-					phase: "authoritative_content_attachment_decision",
-					metadata: expect.objectContaining({
-						bytes: content.length,
-						decision: "size-capped",
-					}),
-				}),
 			);
 		} finally {
 			env.cleanup();

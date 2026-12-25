@@ -74,6 +74,8 @@ import {
 import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
+	heldWorkspaces,
+	unexpectedServerExits,
 	FIXTURE_COPY,
 	launchVariantMismatch,
 	withScratchHome,
@@ -97,7 +99,11 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
-import { describeReadiness, loadEditDriver } from "./lib/drive-edit.mjs";
+import {
+	describeReadiness,
+	loadDeleteDriver,
+	loadEditDriver,
+} from "./lib/drive-edit.mjs";
 import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	classifyDirtyTailRow,
@@ -118,7 +124,9 @@ import {
 	classifyLandingUnconfirmed,
 	primaryConfirmed,
 	unconfirmedHelpers,
+	classifyRecheck,
 	classifySeededPath,
+	isValidTiming,
 	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
@@ -720,6 +728,63 @@ const TS_CREATED_MODULE = {
 };
 
 /**
+ * #6541: the deleted-module kits: a module, a file that uses it, and the text
+ * the server reports in that file once the module is gone. Paths
+ * are relative to the row's own file.
+ */
+const TS_DELETED_MODULE = {
+	module: { file: "gate_gone.ts", text: TS_CREATED_MODULE.moduleText },
+	importer: {
+		file: "gate_user.ts",
+		text: TS_CREATED_MODULE.importerText("gate_gone"),
+	},
+	reportsMissing: (text) => TS_CREATED_MODULE.reportsMissing(text, "gate_gone"),
+};
+// The Swift files are in the fixture too: SwiftPM compiles only the sources its
+// manifest lists. gopls answers "No packages found" for a file written after its
+// start, so the Go pair is a module of its own (`gate/go.mod` in the fixture)
+// whose client starts at this phase. Its files are not in the fixture: any other
+// Go file there moves a 6.5 s gopls wait into `repeatWriteSilent`.
+const GO_DELETED_MODULE = {
+	module: {
+		file: "gate/gone.go",
+		text: "package gate\n\nfunc gateGone() int { return 1 }\n",
+	},
+	importer: {
+		file: "gate/user.go",
+		text: "package gate\n\nfunc init() { println(gateGone()) }\n",
+	},
+	reportsMissing: (text) => text.includes("undefined: gateGone"),
+};
+const SWIFT_DELETED_MODULE = {
+	module: {
+		file: "GateGone.swift",
+		text: "func gateGone() -> Int { return 1 }\n",
+	},
+	importer: {
+		file: "GateUser.swift",
+		text: "func gateUser() -> Int { return gateGone() }\n",
+	},
+	reportsMissing: (text) => text.includes("Cannot find 'gateGone' in scope"),
+};
+// rust-analyzer and rustc report the missing file where `mod` declares it and
+// say nothing in a file that uses it, on any event (measured for #6541), so
+// the right answer for the user file is an unconfirmed one.
+const RUST_DELETED_MODULE = {
+	module: {
+		file: "gate_gone.rs",
+		text: "pub fn value() -> i32 {\n    1\n}\n",
+	},
+	importer: {
+		file: "gate_user.rs",
+		text: "use crate::gate_gone::value;\n\npub fn total() -> i32 {\n    value()\n}\n",
+	},
+	declaredBy:
+		'mod gate_gone;\nmod gate_user;\n\nfn main() {\n    println!("{}", gate_user::total());\n}\n',
+	reportsMissing: (text) => text.includes("a deleted module is still declared"),
+};
+
+/**
  * The Deno created-module kit: Deno resolves only a spelled-out extension and
  * names the missing file in its "Module not found" message.
  */
@@ -741,6 +806,29 @@ const PY_CREATED_MODULE = {
 	moduleText: "VALUE = 1\n",
 	reportsMissing: (text, name) =>
 		text.includes(`Import "${name}" could not be resolved`),
+};
+
+/**
+ * #6547: an importer that reads `VALUE` through a file that re-exports it, for
+ * `runStoredReplayWitness`. `reportsBroken` reads the server's error on the
+ * importer once the module is gone or no longer has the name.
+ */
+const TS_STORED_REPLAY = {
+	ext: ".ts",
+	importerText: (name) =>
+		`import { VALUE } from "./${name}_mid";\n\nexport const total: number = VALUE;\n`,
+	barrelText: (name) => `export * from "./${name}";\n`,
+	moduleText: "export const VALUE = 1;\n",
+	brokenText: "export const OTHER = 1;\n",
+	reportsBroken: (text) => text.includes("has no exported member 'VALUE'"),
+};
+const PY_STORED_REPLAY = {
+	ext: ".py",
+	importerText: (name) => `from ${name}_mid import VALUE\n\nprint(VALUE)\n`,
+	barrelText: (name) => `from ${name} import *\n`,
+	moduleText: "VALUE = 1\n",
+	brokenText: "OTHER = 1\n",
+	reportsBroken: (text) => text.includes('"VALUE" is unknown import symbol'),
 };
 
 /**
@@ -778,6 +866,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -785,6 +874,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		serverId: "typescript",
 		dir: "tests/fixtures/tool-smoke/typescript",
@@ -799,6 +889,7 @@ const LSP_FIXTURES = [
 		// seeded with a type error only the real LSP can see, so a zero primary
 		// bucket means the tool's verdict shaping diverged.
 		lensFull: true,
+		storedReplay: TS_STORED_REPLAY,
 	},
 	{
 		// #2777: the nested package marker must become the LSP root for this file.
@@ -813,12 +904,14 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: "export const count: number = 1;\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/typescript-nested-root-markers",
@@ -854,6 +947,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -884,6 +978,7 @@ const LSP_FIXTURES = [
 			configText: JSON.stringify({ extraPaths: ["libs"] }),
 			ancestorMarker: "requirements.txt",
 		},
+		storedReplay: PY_STORED_REPLAY,
 		// #4532 gap 3: `runVenvInstallWitness` (a `pip install` into a project
 		// `.venv` with no lockfile wrote nothing the look stamped, so pyright kept
 		// its cached missing import for the server's life).
@@ -934,6 +1029,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: RUN,
 		},
@@ -1026,6 +1122,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1033,6 +1130,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/typescript7",
@@ -1073,6 +1171,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1080,6 +1179,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
+			deletedModule: TS_DELETED_MODULE,
 		},
 		lspGateMarker: '"not a number"',
 		dir: "tests/fixtures/tool-smoke/effect-tsgo",
@@ -1102,6 +1202,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1126,6 +1227,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1150,6 +1252,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1174,6 +1277,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1204,6 +1308,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1228,6 +1333,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1253,6 +1359,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1278,19 +1385,11 @@ const LSP_FIXTURES = [
 		},
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
-			},
-			repeatWriteSilent: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				knownRed:
-					"the fixed file answers check timed out and the record keeps the finding #5961",
-			},
+			deletedModule: NOT_BUILT,
+			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
@@ -1317,6 +1416,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1341,6 +1441,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1378,6 +1479,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1409,6 +1511,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1436,6 +1539,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: PRISMA_NESTED,
 			confirmedClean: PRISMA_NESTED,
 		},
@@ -1461,6 +1565,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1498,12 +1603,14 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText:
 				'fn main() {\n    let v: Vec<i32> = Vec::new();\n    println!("{}", v.len());\n}\n',
+			deletedModule: RUST_DELETED_MODULE,
 		},
 		// The lane-C runner measurement found a rustup proxy on PATH that never
 		// completed initialize (#3311). #5949 re-measured the real binary on
@@ -1531,6 +1638,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1544,6 +1652,7 @@ const LSP_FIXTURES = [
 		dir: "tests/fixtures/tool-smoke/rust-borrow",
 		file: "src/main.rs",
 		serverHint: "rust-analyzer (cargo check)",
+		recheckManifest: "Cargo.toml",
 		tools: ["rust-analyzer"],
 	},
 	{
@@ -1564,6 +1673,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -1604,11 +1714,13 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: "package main\n\nfunc main() {}\n",
+			deletedModule: GO_DELETED_MODULE,
 		},
 		lspGateMarker: 'var gateSeed int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/go",
@@ -1628,6 +1740,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
@@ -1657,6 +1770,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1689,6 +1803,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1722,6 +1837,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1730,6 +1846,8 @@ const LSP_FIXTURES = [
 				"class Greeter {\n    String greet(String name) {\n        return 'Hello, ' + name\n    }\n}\n",
 		},
 		lspGateMarker: "MissingTemplate template",
+		noCleanAnswer:
+			"groovy-language-server publishes nothing for a clean file (INV 2026-12-23, #6475)",
 		dir: "tests/fixtures/tool-smoke/groovy",
 		file: "src/main/groovy/Greeter.groovy",
 		serverHint: "groovy-language-server",
@@ -1754,6 +1872,7 @@ const LSP_FIXTURES = [
 					"intermittent: timed out on run 48305883202, confirmed clean on runs 48269691860 and 48265220584 #5961",
 			},
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
@@ -1800,6 +1919,7 @@ const LSP_FIXTURES = [
 					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
 			},
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1826,6 +1946,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1867,6 +1988,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1909,6 +2031,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -1933,11 +2056,13 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
 			cleanText: 'print("hi")\n',
+			deletedModule: SWIFT_DELETED_MODULE,
 		},
 		lspGateMarker: 'let gateSeed: Int = "not a number"',
 		dir: "tests/fixtures/tool-smoke/swift",
@@ -1958,6 +2083,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1985,6 +2111,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2009,6 +2136,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2044,6 +2172,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2068,6 +2197,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2092,13 +2222,18 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
-			cleanText: "module Main where\nmain :: IO ()\nmain = return ()\n",
+			// `main` leads the file: the liveness hover reads line 1, and HLS
+			// answers none on the `module` keyword.
+			cleanText: "main :: IO ()\nmain = return ()\n",
 		},
 		lspGateMarker: 'gateSeed = "not a number"',
+		noCleanAnswer:
+			"haskell-language-server publishes nothing while the set stays empty (INV 2026-12-23, #6475)",
 		// HLS refuses a module the enclosing package's cabal file does not list.
 		confirmedCleanProjectBoundary: true,
 		dir: "tests/fixtures/tool-smoke/haskell",
@@ -2121,6 +2256,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2169,6 +2305,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2197,19 +2334,11 @@ const LSP_FIXTURES = [
 		},
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				exempt:
-					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
-			},
-			repeatWriteSilent: {
-				exempt:
-					"intermittent: timed out on run 48260700687, confirmed clean in 471 ms on run 48265220584 #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
-			secondProject: {
-				exempt:
-					"intermittent: the nested fix timed out on run 48269691860, confirmed clean on the two before #5961",
-			},
+			deletedModule: NOT_BUILT,
+			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
 					"a never-dirty file answers check timed out at every call #5960",
@@ -2238,6 +2367,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2282,6 +2412,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2306,6 +2437,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2330,6 +2462,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2357,6 +2490,7 @@ const LSP_FIXTURES = [
 			fixToClean: NOT_BUILT,
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2383,6 +2517,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2407,6 +2542,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2434,6 +2570,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2604,6 +2741,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2633,6 +2771,7 @@ const LSP_FIXTURES = [
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
+			deletedModule: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -3134,6 +3273,8 @@ const AUX_TOUCH_ATTEMPTS = 3;
 const AUX_RETRY_SETTLE_MS =
 	(Number.parseInt(process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS ?? "1500", 10) ||
 		1500) + 250;
+/** #6592: checks of the unchanged file before its finding counts as lost. */
+const RECHECK_LIMIT = 8;
 // Total bounds for the budget layer's own polls (run 49394921505: the
 // r3 landing poll and the instant-unconfirmed re-touch loops had no
 // wall-clock ceiling — the re-touch loop counted only touch time toward
@@ -3881,6 +4022,8 @@ const ICON = {
 	fail: "✗",
 	skip: "⚠",
 	"known-defect": "≈",
+	// The answer is right and over its budget (#6475).
+	late: "◷",
 	"setup-failed": "✗",
 	// The server reports no diagnostics, so there is no finding to judge (#6475).
 	"no-diagnostics": "∅",
@@ -3888,7 +4031,7 @@ const ICON = {
 
 const pad = (s, n) => String(s).padEnd(n);
 const formatRow = (r) =>
-	`${ICON[r.state]}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
+	`${ICON[r.state] ?? ICON.fail}  ${pad(r.lang, 12)} ${pad(r.runner, 28)} ${pad(r.diags, 5)} ${r.detail}`;
 
 /**
  * A row list that prints each row as it is pushed (#6475), in the table's own
@@ -3957,6 +4100,7 @@ export function report(
 		`${pad("", 2)} ${pad("LANG", 12)} ${pad("RUNNER/SERVER", 28)} ${pad("DIAG", 5)} DETAIL`,
 	);
 	for (const r of rows) console.log(formatRow(r));
+	lateRows.push(...rows.filter((r) => r.state === "late"));
 	const counts = {
 		pass: 0,
 		fail: 0,
@@ -3964,20 +4108,24 @@ export function report(
 		"known-defect": 0,
 		"setup-failed": 0,
 		"no-diagnostics": 0,
+		late: 0,
 	};
-	for (const r of rows) counts[r.state]++;
+	// A state this summary does not know is a failure (#6475).
+	for (const r of rows)
+		counts[Object.hasOwn(counts, r.state) ? r.state : "fail"]++;
 	// The known-defect clause trails the line `tool-smoke-drift.mjs` parses, and
 	// appears only when a row has that state (#1712).
-	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (the server reports none, not a pass)` : ""}`;
+	const summary = `${counts.pass} passed · ${counts.fail} failed · ${counts["setup-failed"]} setup-failed · ${counts.skip} skipped (tool/config unavailable)${counts["known-defect"] ? ` · ${counts["known-defect"]} known-defect (declared, not a pass)` : ""}${counts["no-diagnostics"] ? ` · ${counts["no-diagnostics"]} no-diagnostics (nothing to judge, not a pass)` : ""}${counts.late ? ` · ${counts.late} late (over budget, not a pass)` : ""}`;
 	const skippedOnly =
 		counts.pass === 0 &&
 		counts.fail === 0 &&
 		counts["setup-failed"] === 0 &&
 		counts["known-defect"] === 0 &&
+		counts.late === 0 &&
 		counts.skip > 0;
 	console.log(`\n${skippedOnly ? "SKIPPED: " : ""}${summary}`);
 	console.log(
-		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}\n`,
+		`Legend: ✓ ok  ✗ failure/setup-failed  ⚠ unavailable (not a failure)${counts["known-defect"] ? "  ≈ known defect (declared, not a failure)" : ""}${counts.late ? "  ◷ late (not a pass, not a failure)" : ""}\n`,
 	);
 	return failOnSkipOnly && skippedOnly
 		? 1
@@ -4446,6 +4594,101 @@ export async function runVenvInstallWitness(
 }
 
 /**
+ * Stored-answer phase (recurrence: #6547, where a check of several files kept
+ * a file clean after another program broke a module it reads through a
+ * re-export). The importer is checked through the cached route (`paths`) until
+ * it is clean twice, so the second answer can come from the store. Then the
+ * module changes on disk with no tool call and the importer is not touched. An
+ * answer that calls it clean fails the row at once; an unanswered one is asked
+ * again until the deadline. One row per change.
+ */
+export async function runStoredReplayWitness(
+	fx,
+	{
+		workspace,
+		execute,
+		deadlineMs = BORN_AFTER_START_DEADLINE_MS,
+		intervalMs = BORN_AFTER_START_POLL_MS,
+	},
+) {
+	const witness = fx.storedReplay;
+	const tag = `${process.pid}_${Date.now().toString(36)}`;
+	const changes = {
+		deleted: (file) => fs.rmSync(file),
+		renamed: (file) => fs.renameSync(file, `${file}.away`),
+		"export removed": (file) => fs.writeFileSync(file, witness.brokenText),
+	};
+	const rows = [];
+	for (const [index, [label, change]] of Object.entries(changes).entries()) {
+		const name = `witness_kept_${index}_${tag}`;
+		const file = (part) => path.join(workspace, `${name}${part}${witness.ext}`);
+		const row = (state, detail) =>
+			rows.push({
+				lang: fx.lang,
+				runner: `${fx.serverHint} stored answer (module ${label})`,
+				state,
+				detail,
+				diags: state === "pass" ? 0 : 1,
+			});
+		const ask = async () => {
+			const result = await execute(
+				`smoke-lsp-stored-${fx.lang}`,
+				{
+					paths: [file("_user")],
+					waitMs: LSP_DIAGNOSTICS_WAIT_MS,
+					serverScope: "primary",
+				},
+				undefined,
+				null,
+				{ cwd: workspace },
+			);
+			const text = String(result?.content?.[0]?.text ?? "");
+			return { text, clean: /^Outcomes: clean=1,/m.test(text) };
+		};
+		try {
+			fs.writeFileSync(file(""), witness.moduleText);
+			fs.writeFileSync(file("_mid"), witness.barrelText(name));
+			fs.writeFileSync(file("_user"), witness.importerText(name));
+			const stored = await pollUntil(
+				async () => (await ask()).clean && (await ask()).clean,
+				{ deadlineMs, intervalMs },
+			);
+			if (!stored.ok) {
+				row(
+					"fail",
+					`precondition: the importer was not clean twice in ${stored.polls} polls over ${stored.elapsedMs} ms`,
+				);
+				continue;
+			}
+			change(file(""));
+			let answer;
+			const answered = await pollUntil(
+				async () => {
+					answer = await ask();
+					return answer.clean || witness.reportsBroken(answer.text);
+				},
+				{ deadlineMs, intervalMs },
+			);
+			if (answered.ok && !answer.clean)
+				row(
+					"pass",
+					`the importer's error was reported on call ${answered.polls}`,
+				);
+			else
+				row(
+					"fail",
+					answered.ok
+						? `the importer reads clean on call ${answered.polls} after its module changed (#6547)`
+						: `no answer named the importer's error in ${answered.polls} calls over ${answered.elapsedMs} ms`,
+				);
+		} catch (err) {
+			row("fail", `witness error: ${err?.message ?? err}`);
+		}
+	}
+	return rows;
+}
+
+/**
  * Gating LSP layer (#2780): run the real lsp_diagnostics handler against each
  * installed primary fixture and require at least one primary finding. This is
  * intentionally separate from the handshake layer, whose contract is only
@@ -4465,6 +4708,8 @@ function phaseAnswer(result) {
 		isError,
 		confirmedClean:
 			!isError && primary === 0 && CONFIRMED_CLEAN_ANSWER.test(text),
+		// The tool's own record of a check no server answered in time.
+		noAnswer: primary === 0 && result?.details?.timedOut === true,
 		summary: isError
 			? "an error result"
 			: primary > 0
@@ -4570,6 +4815,76 @@ export function evaluateFirstCleanBudget({
 	};
 }
 
+/** The grid cells whose answer is also timed (#6475). */
+const TIMED_GRID_PHASES = new Set([
+	"fixToClean",
+	"repeatWriteSilent",
+	"secondProject",
+]);
+
+/**
+ * The issue a late row of each phase belongs to (#6475); by phase, not by
+ * server. A phase without one prints "no issue".
+ */
+const LATE_ISSUES = {
+	fixToClean: "#6508",
+	repeatWriteSilent: "#6508",
+	secondProject: "#6508",
+	sweep: "#6475",
+};
+
+/**
+ * #6475: a right answer over its production budget is `late`, never a plain
+ * pass and never a failure. A time that cannot be compared fails.
+ */
+export function judgeLatency({ tookMs, budgetMs }) {
+	if (!isValidTiming(tookMs, budgetMs))
+		return {
+			state: "fail",
+			detail: `latency cannot be judged (took=${tookMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+		};
+	if (tookMs <= budgetMs) return { state: "pass" };
+	return {
+		state: "late",
+		detail: `late: took ${tookMs}ms, over the ${budgetMs}ms budget`,
+	};
+}
+
+/** Every late row `report()` printed in this process. */
+const lateRows = [];
+
+/** The run's last table (#6475): its late rows, on stdout and the job summary. */
+function printLateRows() {
+	if (lateRows.length === 0) return;
+	const head = ["ROW", "TOOK", "BUDGET", "ISSUE"];
+	const table = [
+		head,
+		head.map(() => "---"),
+		...lateRows.map((r) => [
+			`${r.lang} ${r.runner}`,
+			`${r.tookMs}ms`,
+			`${r.budgetMs}ms`,
+			LATE_ISSUES[r.phase] ?? "no issue",
+		]),
+	]
+		.map((cells) => `| ${cells.join(" | ")} |`)
+		.join("\n");
+	// `tool-smoke-drift.mjs` counts from the `late rows:` line.
+	const text = `late rows: ${lateRows.length}\n\n${table}\n`;
+	console.log(text);
+	if (process.env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+}
+
+/** The identity of the client that answers `file`, as the wait policy keys it. */
+async function answeringClient(lsp, file) {
+	const warm = await lsp.getWarmClientForFile?.(file);
+	return {
+		id: warm?.info?.id,
+		variant: warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant,
+	};
+}
+
 /**
  * The grid phases after `appears` (#5949), each a real `lsp_diagnostics`
  * answer in the server lifetime the `appears` call started. Each returns
@@ -4591,12 +4906,14 @@ const GRID_PHASE_RUNNERS = {
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
 		// `ctx.retired` is empty here: this is the row's first grid call.
+		const startedAt = Date.now();
 		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		const hooked = ctx.retired.has(pathIdentity(ctx.absFile));
 		return {
 			ok: clean.ok && after === 0 && hooked,
+			tookMs: Date.now() - startedAt,
 			detail: `${clean.detail}; record ${before} → ${after} row(s); retire hook ${hooked ? "fired" : "did not fire"}`,
 		};
 	},
@@ -4607,11 +4924,13 @@ const GRID_PHASE_RUNNERS = {
 	// line comes from the post-write pipeline over the session's inline-blocker
 	// record, which this harness does not host (review 5966 B4).
 	async repeatWriteSilent(fx, ctx) {
+		const startedAt = Date.now();
 		await ctx.edit(ctx.absFile, fx.kit.cleanText);
 		const clean = await ctx.untilClean(ctx.absFile);
 		const after = ctx.recorded(ctx.absFile).length;
 		return {
 			ok: clean.ok && after === 0,
+			tookMs: Date.now() - startedAt,
 			detail: `after an identical rewrite, ${clean.detail}; record holds ${after} row(s)`,
 		};
 	},
@@ -4632,6 +4951,46 @@ const GRID_PHASE_RUNNERS = {
 				.join("; "),
 		};
 	},
+	// #6541 (#6538): the agent deletes a module, and a file that uses it, clean
+	// until then, is asked again. No answer after the delete may read confirmed
+	// clean, and one must say the module is missing.
+	async deletedModule(fx, ctx) {
+		const kit = fx.kit.deletedModule;
+		const dir = path.dirname(ctx.absFile);
+		const module = path.join(dir, kit.module.file);
+		const importer = path.join(dir, kit.importer.file);
+		try {
+			// Both are on disk before the first edit starts a server for them.
+			fs.writeFileSync(module, kit.module.text);
+			fs.writeFileSync(importer, kit.importer.text);
+			await ctx.edit(module, kit.module.text);
+			await ctx.edit(importer, kit.importer.text);
+			if (kit.declaredBy) await ctx.edit(ctx.absFile, kit.declaredBy);
+			const before = await ctx.untilClean(importer);
+			if (!before.ok)
+				return {
+					ok: false,
+					detail: `precondition: the importer with its module there: ${before.detail}`,
+				};
+			await ctx.remove(module);
+			let last;
+			let falseClean = 0;
+			const told = await pollUntil(async () => {
+				last = phaseAnswer(await ctx.check(importer));
+				if (last.confirmedClean) falseClean += 1;
+				return !last.isError && kit.reportsMissing(last.text);
+			}, ctx.poll);
+			return {
+				ok: told.ok && falseClean === 0,
+				detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${falseClean} answer(s) read confirmed clean`,
+			};
+		} finally {
+			// The rest of the row reads the project whole again.
+			for (const left of [importer, module])
+				if (fs.existsSync(left)) fs.unlinkSync(left);
+			await ctx.edit(ctx.absFile, fx.kit.cleanText);
+		}
+	},
 	// #5937: a second project in the same session gets a client of its own,
 	// its seeded finding appears on first touch, and its fix confirms clean.
 	// The copy is a nested Git checkout: `.git` is a project boundary for
@@ -4649,6 +5008,7 @@ const GRID_PHASE_RUNNERS = {
 		);
 		ctx.initRepo(project);
 		let found;
+		const startedAt = Date.now();
 		const appeared = await pollUntil(async () => {
 			const answer = await ctx.check(file);
 			found = phaseAnswer(answer);
@@ -4677,6 +5037,8 @@ const GRID_PHASE_RUNNERS = {
 		const clean = await ctx.untilClean(file);
 		return {
 			ok: clean.ok,
+			// The first appearance counts too: the agent waits for it.
+			tookMs: Date.now() - startedAt,
 			detail: `finding appeared on call ${appeared.polls} from its own client at ${named(own).join(", ")}; fix: ${clean.detail}`,
 		};
 	},
@@ -4695,7 +5057,7 @@ const GRID_PHASE_RUNNERS = {
 			ctx.initRepo,
 		);
 		fs.writeFileSync(file, fx.kit.cleanText);
-		return ctx.untilClean(file);
+		return { file, ...(await ctx.untilClean(file)) };
 	},
 };
 
@@ -4769,14 +5131,49 @@ export async function runGridPhases(
 				result = { ok: false, detail: `${budget.detail}; ${result.detail}` };
 			}
 		}
-		rows.push({
-			lang: fx.lang,
-			runner,
-			...cellVerdict(cell, result.ok, result.detail),
-			diags: 0,
-		});
+		let verdict =
+			phase === "confirmedClean" && fx.noCleanAnswer
+				? await noCleanAnswerVerdict(fx, result, ctx)
+				: cellVerdict(cell, result.ok, result.detail);
+		let timing;
+		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
+			const budgetMs = await ctx.budgetMs?.(ctx.absFile);
+			const latency = judgeLatency({ tookMs: result.tookMs, budgetMs });
+			timing = { phase, tookMs: result.tookMs, budgetMs };
+			if (latency.state !== "pass")
+				verdict = {
+					state: latency.state,
+					detail: `${latency.detail}; ${verdict.detail}`,
+				};
+		}
+		rows.push({ lang: fx.lang, runner, ...verdict, ...timing, diags: 0 });
 	}
 	return rows;
+}
+
+/**
+ * A row declared `noCleanAnswer` (#6475) has one good outcome for its never
+ * dirty file: the server got it, still answers a hover, published nothing, and
+ * pi-lens says it got no answer. Anything else fails.
+ */
+async function noCleanAnswerVerdict(fx, result, ctx) {
+	const fail = (why) => ({
+		state: "fail",
+		detail: `${why} (${fx.noCleanAnswer}): ${result.detail}`,
+	});
+	if (!result.noAnswer) return fail("pi-lens did not report a missing answer");
+	const lsp = ctx.getLSPService();
+	const fault = await silentServerFault(lsp, result.file, [], ctx.wait);
+	if (fault) return fail(fault);
+	const active = await lsp.getWarmClientForFile(result.file);
+	const counts = active?.client.getPublicationCountsForPath?.(result.file);
+	if (!(counts?.sent > 0)) return fail("the server was never sent the file");
+	if (counts.published !== 0)
+		return fail(`the server published for a clean file (${counts.published})`);
+	return {
+		state: "no-diagnostics",
+		detail: `${fx.noCleanAnswer}: ${result.detail}`,
+	};
 }
 
 /**
@@ -4906,10 +5303,11 @@ export async function runOpengrepEditWitness({ install, deps } = {}) {
 			skipped,
 		);
 	} finally {
-		await (deps ?? (await load("clients", "lsp", "index.js")))
-			.getLSPService()
-			.shutdown();
-		fs.rmSync(workspace, { recursive: true, force: true });
+		const owned = heldWorkspaces();
+		owned.hold(() => fs.rmSync(workspace, { recursive: true, force: true }));
+		await owned.release(
+			(deps ?? (await load("clients", "lsp", "index.js"))).getLSPService(),
+		);
 	}
 	return failed;
 }
@@ -4987,6 +5385,7 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 		console.log(`No opted-in LSP gate fixtures matched: ${langs.join(", ")}`);
 		return 1;
 	}
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const witnessRows = liveRows();
 	const gridRows = [];
@@ -5185,6 +5584,15 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 					})),
 				);
 			}
+			if (fx.storedReplay && verdict.state === "pass") {
+				witnessRows.push(
+					...(await runStoredReplayWitness(fx, {
+						workspace,
+						execute: (...args) => createLspDiagnosticsTool().execute(...args),
+						...deps?.createdModulePoll,
+					})),
+				);
+			}
 			if (fx.venvInstall && verdict.state === "pass") {
 				witnessRows.push(
 					...(await runVenvInstallWitness(fx, {
@@ -5217,9 +5625,10 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 				diags: 0,
 			});
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
+	await workspaces.release(await layerLspService(deps));
 	const failures = report(
 		rows,
 		"LSP clean-gate (lsp_diagnostics primary findings)",
@@ -5259,6 +5668,13 @@ export async function runLspGate({ langs = [], install, verbose, deps } = {}) {
 	return (
 		total + report(witnessRows, "LSP created-module witness (#4320/#4346)")
 	);
+}
+
+/** The service a layer's end shuts down; a test's `deps` names its own. */
+async function layerLspService(deps) {
+	if (deps) return deps.getLSPService?.();
+	const entry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
+	return (await import(pathToFileURL(entry).href)).getLSPService();
 }
 
 /**
@@ -5311,13 +5727,29 @@ async function gridPhaseContext(
 		).getLSPService;
 	const driveEdit =
 		deps?.driveEdit ?? (await loadEditDriver(repoRoot, service()));
+	let budgets;
 	return {
 		workspace,
 		absFile,
 		execute,
 		check,
+		/** The production wait of the client that answers `file` (#6475). */
+		async budgetMs(file) {
+			if (deps) return deps.budgetForFile?.(file);
+			const { id, variant } = await answeringClient(service(), file);
+			if (!id) return undefined;
+			budgets ??= await loadProductionBudgets();
+			return budgets.budgetForIdentity(id, variant);
+		},
+		wait: deps?.sleep ?? sleep,
 		/** A write as the agent's tool makes it (#6475). */
 		edit: (file, content) => driveEdit(file, content, { cwd: workspace }),
+		/** A delete as the agent's bash call makes it (#6541). */
+		remove: async (file) =>
+			(deps?.driveDelete ?? (await loadDeleteDriver(repoRoot)))(
+				file,
+				workspace,
+			),
 		retired,
 		poll,
 		getLSPService: service,
@@ -5348,6 +5780,7 @@ async function gridPhaseContext(
 				// recorded baseline instead of reading the rendered string.
 				elapsedMs: result.elapsedMs,
 				polls: result.polls,
+				noAnswer: last?.noAnswer === true,
 				detail: result.ok
 					? `confirmed clean on call ${result.polls} (${result.elapsedMs} ms)`
 					: `never confirmed clean: ${last?.summary} after ${result.polls} calls over ${result.elapsedMs} ms`,
@@ -5587,6 +6020,7 @@ export async function runLspCascade({
 		maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 		source: "smoke-lsp-cascade",
 	};
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const measurements = {};
 	let seq = 0;
@@ -5777,14 +6211,10 @@ export async function runLspCascade({
 		} catch (err) {
 			push("fail", `cascade error: ${err?.message ?? err}`);
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
-	try {
-		await lsp.shutdown();
-	} catch {
-		// best-effort teardown
-	}
+	await workspaces.release(lsp);
 	const failures = report(
 		rows,
 		"LSP cascade (edit the exporter → importers conclude)",
@@ -5903,6 +6333,7 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 		);
 		return 1;
 	}
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	let handshakeCensus = {};
 	const censusPath = process.env.PI_LENS_HOME
@@ -5990,9 +6421,10 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 				diags: 0,
 			});
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
+	await workspaces.release(await layerLspService(deps));
 	const failures = report(
 		rows,
 		"lens_diagnostics mode=full (LSP primary findings)",
@@ -6148,6 +6580,8 @@ export async function runLspBudgets({
 	let ensureTool = deps?.ensureTool;
 	let getInstallAttempt = deps?.getInstallAttempt;
 	let drainPending = deps?.drainPendingAuxiliaryCoverage;
+	// A double that names no opt-in server exempts none.
+	let isOptInServer = deps?.isOptInAuxiliaryServerId ?? (() => false);
 	let backlogPublished = deps?.isAuxBacklogPublished;
 	let classifyDeps = deps?.classifyDeps ?? {
 		toolsById: new Map(),
@@ -6155,6 +6589,8 @@ export async function runLspBudgets({
 		pipCandidates: [],
 	};
 	let budgets;
+	let collectSettled = deps?.collectSettledLateAnswers;
+	let settleRuntime;
 	let latency = deps?.latency;
 	let setLspWireTap = deps?.setLspWireTap;
 	let onWire;
@@ -6216,7 +6652,23 @@ export async function runLspBudgets({
 				),
 			).href
 		));
+		({ isOptInAuxiliaryServerId: isOptInServer } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "dispatch", "auxiliary-lsp.js"),
+			).href
+		));
 		budgets = await loadProductionBudgets();
+		({ collectSettledLateAnswers: collectSettled } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "late-answer-drain.js"),
+			).href
+		));
+		const { RuntimeCoordinator } = await import(
+			pathToFileURL(
+				path.join(repoRoot, "dist", "clients", "runtime-coordinator.js"),
+			).href
+		);
+		settleRuntime = new RuntimeCoordinator();
 		const logger = await import(
 			pathToFileURL(path.join(repoRoot, "dist", "clients", "latency-logger.js"))
 				.href
@@ -6299,6 +6751,8 @@ export async function runLspBudgets({
 	const doSleep = deps?.sleep ?? sleep;
 	// #6475: what the current fixture's warm-up waited for, on its warm row.
 	let warmReadiness;
+	let warmUpMs;
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
 	// #6475: the auxiliary that owns the current fixture's finding is not
@@ -6334,10 +6788,22 @@ export async function runLspBudgets({
 				`${EDIT_TIMING_PREFIX}${JSON.stringify({ fixture: fx.lang, launch: fx.serverHint, cell, primaryMs, wholeMs, auxMs, unreadable, attempts })}`,
 			);
 		}
-		const applied = applyBudgetBaseline(
+		let applied = applyBudgetBaseline(
 			judged,
 			knownRedBaseline[`${fx.serverHint}|${cell}`],
 		);
+		let timedRow;
+		if (applied.state === "pass" && verdict.tookMs !== undefined) {
+			const { tookMs, budgetMs } = verdict;
+			const latency = judgeLatency({ tookMs, budgetMs });
+			timedRow = { phase: cell, tookMs, budgetMs };
+			if (latency.state !== "pass")
+				applied = {
+					state: latency.state,
+					verdict: latency.state === "late" ? "late" : "late-refused",
+					detail: `${latency.detail}; ${applied.detail}`,
+				};
+		}
 		rows.push({
 			lang: fx.lang,
 			runner: `${fx.serverHint} [${cell}]`,
@@ -6346,7 +6812,8 @@ export async function runLspBudgets({
 				cell === "warm-clean" && warmReadiness
 					? ` warm-up-readiness=${describeReadiness(warmReadiness)}`
 					: ""
-			}${evidence}`,
+			}${cell === "edit" ? ` warm-up=${warmUpMs}ms` : ""}${evidence}`,
+			...timedRow,
 			diags,
 		});
 	};
@@ -6386,7 +6853,30 @@ export async function runLspBudgets({
 		const sentVersions = new Map();
 		const pendingPulls = new Map();
 		const pullFailures = [];
+		// The last messages of the servers on the judged file, for a landing
+		// that fails only on a runner (CUE).
+		const wireTail = [];
+		const keepWire = (client, record) => {
+			const message = record?.message;
+			const params = message?.params;
+			const uri = params?.textDocument?.uri ?? params?.uri;
+			if (uri && !judgedUris.includes(uri)) return;
+			const text =
+				message?.error?.message ?? params?.message ?? params?.value?.kind;
+			wireTail.push({
+				at: Date.now(),
+				server: client.serverId,
+				type: record?.type,
+				method: message?.method,
+				id: message?.id,
+				version: params?.textDocument?.version ?? params?.version,
+				diagnostics: params?.diagnostics?.length,
+				...(text && { text: String(text).slice(0, 200) }),
+			});
+			if (wireTail.length > 40) wireTail.shift();
+		};
 		const openJudgedWindow = () => {
+			wireTail.length = 0;
 			pendingPulls.clear();
 			pullFailures.length = 0;
 		};
@@ -6439,6 +6929,7 @@ export async function runLspBudgets({
 		};
 		onWireServerInfo = (client, record) => {
 			recordEditWire(client, record);
+			keepWire(client, record);
 			const message = record?.message;
 			const doc = message?.params?.textDocument;
 			const key = JSON.stringify([client.serverId, client.root, message?.id]);
@@ -6752,7 +7243,7 @@ export async function runLspBudgets({
 			// server-ceiling instead of spending more of the step.
 			const landingCeilingMs = deps?.landingCeilingMs ?? LANDING_CEILING_MS;
 			const serverCeilingMs = deps?.serverCeilingMs ?? SERVER_TOTAL_CEILING_MS;
-			const serverStartedAt = Date.now();
+			let serverStartedAt = Date.now();
 			let countedSettleMs = 0;
 			const countedSleep = async (ms) => {
 				countedSettleMs += ms;
@@ -6760,12 +7251,13 @@ export async function runLspBudgets({
 			};
 			const serverWallMs = () => Date.now() - serverStartedAt + countedSettleMs;
 			const serverExhausted = () => serverWallMs() >= serverCeilingMs;
-			const pushCeiling = (cell) =>
+			const pushCeiling = (cell, started = false) =>
 				pushCell(
 					fx,
 					cell,
 					classifyServerCeiling({
 						cell,
+						started,
 						elapsedMs: serverWallMs(),
 						ceilingMs: serverCeilingMs,
 					}),
@@ -6860,10 +7352,10 @@ export async function runLspBudgets({
 			// expectLaunchVariant that the answering client violates is a
 			// fail row here too, not only in the clean gate.
 			if (budgetSpec?.budgetForIdentity) {
-				const warm = await lsp.getWarmClientForFile?.(absFile);
-				const liveId = warm?.info?.id;
-				const liveVariant =
-					warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant;
+				const { id: liveId, variant: liveVariant } = await answeringClient(
+					lsp,
+					absFile,
+				);
 				if (liveId) {
 					spec = {
 						...spec,
@@ -6887,6 +7379,28 @@ export async function runLspBudgets({
 					}
 				}
 			}
+			// The ceiling times measurement: a warm-up installs and cold-starts
+			// the server (gopls took about 55 s of 90, run 51373132456), so it
+			// is bounded on its own, by the same ceiling.
+			warmUpMs = serverWallMs();
+			if (warmUpMs > serverCeilingMs) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [warm-up]`,
+					state: "fail",
+					detail: `warm-up: took ${warmUpMs}ms, over its ${serverCeilingMs}ms bound`,
+					diags: 0,
+				});
+			}
+			serverStartedAt = Date.now();
+			countedSettleMs = 0;
+			// A server's own arrival, from its write: the earlier attempts in
+			// full, then the last one up to its answer.
+			const ownArrivalMs = (sum, serverId) =>
+				sum.primaryMs +
+				sum.auxMs -
+				(lastTiming.auxMs ?? 0) +
+				(lastTiming.auxArrivalMs[serverId] - lastTiming.primaryMs);
 			const helperNote = (touched) => {
 				const ids = unconfirmedHelpers(touched, helperIds);
 				return ids.length ? ` helper-unconfirmed=${ids.join("+")}` : "";
@@ -6909,10 +7423,13 @@ export async function runLspBudgets({
 					timing.add(judged, lastTiming, wireAttempt(touched));
 					const diags = touchAnsweredDiagnostics(touched, judgedOptions, lsp);
 					const last = { timing, touched, diags };
-					if (settled(touched, diags) || wallMs >= cellCeilingMs) return last;
+					if (settled(touched, diags) || wallMs >= cellCeilingMs)
+						return { ...last, wallMs };
+					const settleFrom = budgetNow();
 					await countedSleep(AUX_RETRY_SETTLE_MS);
-					wallMs += AUX_RETRY_SETTLE_MS;
-					if (wallMs >= cellCeilingMs) return last;
+					// The elapsed settle; a sleep double returns early.
+					wallMs += Math.max(AUX_RETRY_SETTLE_MS, budgetNow() - settleFrom);
+					if (wallMs >= cellCeilingMs) return { ...last, wallMs };
 				}
 			};
 			// (a) Warm clean edit at production budget. The judged touch is
@@ -6973,6 +7490,9 @@ export async function runLspBudgets({
 					if (landingWallMs >= landingCeilingMs) break;
 				}
 				if (!landedClean) {
+					console.log(
+						`LSP_LANDING_WIRE ${fx.lang} ${JSON.stringify(wireTail)}`,
+					);
 					const verdict = classifyLandingUnconfirmed({
 						elapsedMs: landingWallMs,
 						ceilingMs: landingCeilingMs,
@@ -7003,9 +7523,18 @@ export async function runLspBudgets({
 						(answer, found) =>
 							primaryConfirmed(answer, helperIds) && (found?.length ?? 0) === 0,
 					);
+					// A fixture that tests an auxiliary is judged on that server's
+					// answer, not on the primary's wait (typos under marksman).
+					const own = auxList.find(
+						(aux) =>
+							aux.id === fx.finding?.server &&
+							lastTiming.auxArrivalMs?.[aux.id] !== undefined,
+					);
 					const verdict = classifyWarmClean({
-						elapsedMs: timing.sum.primaryMs,
-						budgetMs: spec.primaryMs,
+						elapsedMs: own
+							? ownArrivalMs(timing.sum, own.id)
+							: timing.sum.primaryMs,
+						budgetMs: own ? own.budgetMs : spec.primaryMs,
 						confirmed: primaryConfirmed(touched, helperIds),
 						diagCount: diags?.length ?? 0,
 					});
@@ -7016,7 +7545,7 @@ export async function runLspBudgets({
 						verdict,
 						diags?.length ?? 0,
 						timing.sum,
-						helperNote(touched) + leftoverEvidence(verdict, touched, diags),
+						`${own ? ` own=${own.id}` : ""}${helperNote(touched)}${leftoverEvidence(verdict, touched, diags)}`,
 					);
 				}
 			}
@@ -7029,7 +7558,7 @@ export async function runLspBudgets({
 				pushCeiling("edit");
 			} else {
 				await countedSleep(AUX_RETRY_SETTLE_MS);
-				const { timing, touched, diags } = await judgedEdit(
+				const { timing, touched, diags, wallMs } = await judgedEdit(
 					dirtyText,
 					(answer, found) =>
 						seededIn(found) || primaryConfirmed(answer, helperIds),
@@ -7047,20 +7576,22 @@ export async function runLspBudgets({
 				pushCell(
 					fx,
 					"edit",
-					classifySeededPath({
-						pathCell: "edit",
-						found: editFound,
-						// Earlier attempts in full, then this one up to the answer.
-						elapsedMs:
-							timing.sum.primaryMs +
-							timing.sum.auxMs -
-							(lastTiming.auxMs ?? 0) +
-							(arrived
-								? lastTiming.auxArrivalMs[arrived] - lastTiming.primaryMs
-								: 0),
+					{
+						...classifySeededPath({
+							pathCell: "edit",
+							found: editFound,
+							// Earlier attempts in full, then this one up to the answer.
+							elapsedMs: arrived
+								? ownArrivalMs(timing.sum, arrived)
+								: timing.sum.primaryMs +
+									timing.sum.auxMs -
+									(lastTiming.auxMs ?? 0),
+							budgetMs: spec.primaryMs,
+							from: arrived,
+						}),
+						tookMs: wallMs,
 						budgetMs: spec.primaryMs,
-						from: arrived,
-					}),
+					},
 					editDiags?.length ?? 0,
 					timing.sum,
 					helperNote(touched),
@@ -7109,9 +7640,20 @@ export async function runLspBudgets({
 				} finally {
 					clearTimeout(sweepTimer);
 				}
-				if (sweepTimedOut) pushCeiling("sweep");
+				if (sweepTimedOut) pushCeiling("sweep", true);
 			}
-			if (!sweepTimedOut) {
+			// #6475: the sweep never asks an opt-in server, so its finding is not
+			// the sweep's to return (#6537 may show one stored by the edit cell).
+			const unasked = fx.finding?.server;
+			if (!sweepTimedOut && unasked && isOptInServer(unasked)) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [sweep]`,
+					state: "no-diagnostics",
+					detail: `sweep: exempt — ${unasked} is opt-in and mode=full does not ask it`,
+					diags: 0,
+				});
+			} else if (!sweepTimedOut) {
 				const sDetails = sweep.value?.details ?? {};
 				const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
 				const sweepFound = sweepTextHasFinding(sweepText, fx, {
@@ -7120,12 +7662,25 @@ export async function runLspBudgets({
 				pushCell(
 					fx,
 					"sweep",
-					classifySeededPath({
-						pathCell: "sweep",
-						found: sweepFound,
-						elapsedMs: sweep.elapsedMs,
+					{
+						...classifySeededPath({
+							pathCell: "sweep",
+							found: sweepFound,
+							elapsedMs: sweep.elapsedMs,
+							budgetMs: spec.primaryMs,
+							// #6475: the answer's own word that it is incomplete, for
+							// the file or for the finding's own auxiliary lane.
+							unconfirmed:
+								sDetails.lspFilesUnconfirmed > 0 ||
+								Boolean(
+									sDetails.unconfirmedLspServerIds?.includes(
+										fx.finding?.server,
+									),
+								),
+						}),
+						tookMs: sweep.elapsedMs,
 						budgetMs: spec.primaryMs,
-					}),
+					},
 					Number(sDetails.lspPrimaryDiagnosticsCount ?? 0),
 				);
 			}
@@ -7135,9 +7690,38 @@ export async function runLspBudgets({
 			// with no outstanding backlog. No second touch: a new scan's
 			// finding is not evidence the drained entry was collectable.
 			let pendingCollected = false;
+			let settleNote = "";
+			let collectionStarted = false;
+			// Production's own wait for a late answer (`agent_before_settle`),
+			// before the drain that would empty its pairs.
+			if (!editFound && collectSettled && !serverExhausted()) {
+				try {
+					collectionStarted = true;
+					const late = await collectSettled({
+						cwd: workspace,
+						sessionId: "smoke-lsp-budgets",
+						signal: undefined,
+						isCurrent: () => true,
+						runtime: settleRuntime,
+						cacheManager: new CacheManager(false),
+						lensGuardEnabled: false,
+					});
+					pendingCollected = sweepTextHasFinding(late, fx, {
+						lineShift: shiftOf(heldText),
+						at: (line) => `${path.basename(absFile)}:${line}:`,
+					});
+				} catch (err) {
+					settleNote = ` settle-failed=${err?.message ?? err}`;
+				}
+			}
 			const drained = drainPending?.() ?? [];
 			const drainedPairs = drained.filter((e) => e.filePath === absFile);
-			if (!editFound && drainedPairs.length && !serverExhausted()) {
+			if (
+				!editFound &&
+				!pendingCollected &&
+				drainedPairs.length &&
+				!serverExhausted()
+			) {
 				try {
 					const cached = await lsp.readCachedDiagnosticsForServers?.(
 						absFile,
@@ -7162,7 +7746,7 @@ export async function runLspBudgets({
 				}
 			}
 			if (!editFound && serverExhausted()) {
-				pushCeiling("turn-end");
+				pushCeiling("turn-end", collectionStarted);
 			} else {
 				pushCell(
 					fx,
@@ -7172,7 +7756,43 @@ export async function runLspBudgets({
 						pendingCollected,
 					}),
 					editDiags?.length ?? 0,
+					undefined,
+					settleNote,
 				);
+			}
+			// #6592: the full check's touch, repeated on the unchanged broken file
+			// after its manifest got a new date, as a build or a checkout does.
+			// The touch is judged and not the tool's text, which also prints a
+			// finding an earlier check stored. Keep the fixture copy fresh: its new
+			// date is what makes the server read the manifest again.
+			if (fx.recheckManifest) {
+				if (serverExhausted()) {
+					pushCeiling("recheck");
+				} else {
+					const now = new Date();
+					fs.utimesSync(path.join(workspace, fx.recheckManifest), now, now);
+					const answers = [];
+					const recheckOptions = { ...judgedOptions, saved: false };
+					for (;;) {
+						const answer = await lsp.touchFile(
+							absFile,
+							heldText,
+							recheckOptions,
+						);
+						answers.push(
+							seededIn(touchAnsweredDiagnostics(answer, recheckOptions, lsp))
+								? "found"
+								: answer?.inconclusive
+									? "unconfirmed"
+									: "empty",
+						);
+						if (answers.length >= RECHECK_LIMIT || serverExhausted()) break;
+						if (answers.length < 2) continue;
+						if (answers.at(-1) === "found") break;
+						await countedSleep(AUX_RETRY_SETTLE_MS);
+					}
+					pushCell(fx, "recheck", classifyRecheck(answers));
+				}
 			}
 			// (c) Auxiliary: ONE production touch, no retries. An auxiliary
 			// whose tool never installed is a skip/fail by its own install
@@ -7219,8 +7839,10 @@ export async function runLspBudgets({
 				timing.add(auxTouch, lastTiming, wireAttempt(auxTouch.value));
 				const verdict = classifyAuxiliaryPublish({
 					found: seededIn(auxDiags),
-					// The whole edit: this budget is the auxiliary's own.
-					elapsedMs: auxTouch.elapsedMs,
+					// This server's own answer: another auxiliary's wait is in the
+					// whole edit (opengrep on fallow's row, run 51373132456). With
+					// no arrival read, the whole edit, the longer time.
+					elapsedMs: lastTiming.auxArrivalMs?.[aux.id] ?? auxTouch.elapsedMs,
 					budgetMs: aux.budgetMs,
 				});
 				const sent = sentTexts.filter((s) => s.server === aux.id);
@@ -7309,13 +7931,11 @@ export async function runLspBudgets({
 				emitDirtyTail([], dirtyTailSkipReason ?? "not-measured");
 			onWire = undefined;
 			onWireServerInfo = undefined;
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
 	setLspWireTap?.(undefined);
-	try {
-		await lsp.shutdown?.();
-	} catch {}
+	await workspaces.release(lsp);
 	return report(rows, "LSP production budgets (#6163)", {
 		expected: asked(langs, selected, population),
 	});
@@ -7391,6 +8011,7 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 	}
 
 	const lsp = getLSPService();
+	const workspaces = heldWorkspaces();
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
 		// #6117: a fixture's `serverOverrides` may name a binary this row's
@@ -7781,15 +8402,11 @@ async function runLspHandshake({ langs, install, verbose, minPass = null }) {
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
 		} finally {
-			cleanup?.();
+			workspaces.hold(cleanup);
 		}
 	}
 
-	try {
-		await lsp.shutdown();
-	} catch {
-		// best-effort teardown
-	}
+	await workspaces.release(lsp);
 	if (process.env.PI_LENS_HOME) {
 		fs.writeFileSync(
 			path.join(process.env.PI_LENS_HOME, "lsp-handshake-census.json"),
@@ -8785,7 +9402,40 @@ async function main() {
 // smoke-fixture-coverage guard imports the fixture arrays below).
 const invokedDirectly = isMainModule(import.meta.url);
 if (invokedDirectly) {
-	runUntilSettled("smoke-tools", main);
+	const startedMs = Date.now();
+	runUntilSettled("smoke-tools", async () => {
+		const code = await main();
+		printLateRows();
+		// Registered after `dist/` loaded, so the latency log's own exit flush
+		// runs before this reads it.
+		process.on("exit", () => printUnexpectedExits(startedMs));
+		return code;
+	});
+}
+
+/** #6475: name each server that died on its own, beside the layer's rows. */
+function printUnexpectedExits(sinceMs) {
+	const home = process.env.PI_LENS_HOME;
+	if (!home) return;
+	const layer =
+		process.argv.slice(2).find((a) => a.startsWith("--")) ?? "tools";
+	const exits = unexpectedServerExits(path.join(home, "latency.log"), sinceMs);
+	if (exits.length === 0) return;
+	const lines = exits.map(
+		(e) =>
+			`UNEXPECTED EXIT ${layer} ${e.serverId} code=${e.exitCode} signal=${e.exitSignal} root=${e.root}`,
+	);
+	console.log(lines.join("\n"));
+	if (process.env.PI_LENS_SMOKE_ROWS)
+		fs.appendFileSync(
+			process.env.PI_LENS_SMOKE_ROWS,
+			`${JSON.stringify({ title: "", rows: [], unexpectedExits: lines })}\n`,
+		);
+	if (process.env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(
+			process.env.GITHUB_STEP_SUMMARY,
+			`${lines.map((l) => `- ${l}`).join("\n")}\n`,
+		);
 }
 
 export {

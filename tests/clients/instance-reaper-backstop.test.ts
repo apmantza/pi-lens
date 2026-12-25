@@ -55,6 +55,8 @@ const h = vi.hoisted(() => {
 		spawnError: boolean;
 		/** when set, the child never settles (exercises the scan timeout). */
 		hang: boolean;
+		/** when set, the scanner has exited (Node reaped it) with its pipes open. */
+		reaped: boolean;
 		/** pids the fake `process.kill(pid, 0)` probe reports as alive. */
 		alivePids: Set<number>;
 		/** pids handed to every enumeration ("scanner") child spawned. */
@@ -79,6 +81,7 @@ const h = vi.hoisted(() => {
 		stdout: "",
 		spawnError: false,
 		hang: false,
+		reaped: false,
 		alivePids: new Set<number>(),
 		scannerPids: [],
 		bareKills: [],
@@ -105,6 +108,8 @@ const h = vi.hoisted(() => {
 		if (isEnumeration) state.scannerPids.push(pid);
 		const child = {
 			pid,
+			exitCode: isEnumeration && state.reaped ? 0 : null,
+			signalCode: null,
 			stdout,
 			stderr: null,
 			stdin: null,
@@ -359,6 +364,7 @@ beforeEach(() => {
 	h.state.stdout = "";
 	h.state.spawnError = false;
 	h.state.hang = false;
+	h.state.reaped = false;
 	h.state.alivePids = new Set<number>();
 	h.state.scannerPids.length = 0;
 	h.state.bareKills.length = 0;
@@ -936,6 +942,25 @@ describe("#1864 review F3: the timeout bounds the CHILD, not just the caller", (
 		expect(reasons).toHaveLength(1);
 		expect(reasons[0].subject).toContain(String(h.state.scannerPids[0]));
 		expect(reasons[0].reason).toContain("gone");
+	});
+
+	// #4909: a busy event loop ran this timeout after the scanner had exited but
+	// before its pipes closed, and the sweep SIGKILLed the group of a pid that
+	// was no longer its own (runs 42886406009, 48894811416).
+	it("never signals the pid of a scanner Node has already reaped", async () => {
+		h.state.hang = true;
+		h.state.reaped = true;
+
+		await sweepUntrackedOrphans({ ...FAST, scanTimeoutMs: 20 });
+
+		const signalled = vi
+			.mocked(process.kill)
+			.mock.calls.map(([pid]) => Math.abs(pid));
+		expect(signalled).not.toContain(h.state.scannerPids[0]);
+		expect(h.spawns.map((spawn) => spawn.command).join()).not.toContain(
+			"taskkill",
+		);
+		expect(backstopMetadata().scannerKill).toBe("gone");
 	});
 
 	it("reports a scanner that SURVIVED its escalation, rather than claiming success", async () => {

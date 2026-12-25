@@ -124,14 +124,15 @@ review-graph, install-choices, etc.).
 **Default resolution order:**
 
 1. `$PILENS_DATA_DIR/<sanitized-cwd-slug>-<8-hex-hash>/` (if `PILENS_DATA_DIR` is set)
-2. `<cwd>/.pi-lens/` (legacy — only if it already exists in the project)
-3. `~/.pi-lens/projects/<sanitized-cwd-slug>-<8-hex-hash>/` (current default)
+2. `~/.pi-lens/projects/<sanitized-cwd-slug>-<8-hex-hash>/` (default)
 
-**When to set it:** running pi with a local model server (llama.cpp,
-Ollama, etc.) that monitors the project directory — cache-file churn
-inside the workspace can disrupt the model's context scoring. Point
-`PILENS_DATA_DIR` at e.g. `~/.cache/pi-lens` to keep all per-project state
-out of the workspace.
+A project's own `.pi-lens/` folder holds configuration such as `lsp.json`, never
+data. pi-lens before 4.9.0 kept data there when the folder already existed. That
+data is no longer read, copied or deleted, and pi-lens says so once per project.
+Marks saved there (dismissed or suppressed findings) no longer apply.
+
+**When to set it:** keeping per-project state on another disk, or somewhere
+other than the default, for example `~/.cache/pi-lens`.
 
 **What is NOT moved by this variable:** tool binaries always live in
 `~/.pi-lens/bin/` regardless (and are reused across projects); the
@@ -180,6 +181,8 @@ config value and **above** the built-in default: a `.pi-lens.json`
 Override the review graph's own file budget. This wins **outright** over both the
 config `reviewGraph.maxFiles` value and the adaptive taper derived from
 `maxProjectFiles` — it is checked at the call site before any derivation.
+The budget counts only files the graph keeps: test files and files over
+`PI_LENS_REVIEW_GRAPH_MAX_FILE_BYTES` do not use it up.
 
 ### `PI_LENS_STARTUP_SCAN_MAX_ENTRIES`
 
@@ -241,7 +244,8 @@ Set to `1` to skip auto-installing managed tools (formatters, linters,
 scanners). Off by default. It stops three things: the managed installer,
 govulncheck's `go install`, and any `npx` package-runner spawn, which runs
 offline (`npm_config_offline=true`): it uses npm's cache or fails, and never
-downloads. A refused govulncheck install records one `install-disabled`
+downloads. A govulncheck already on `PATH`, in `$GOBIN`, `$GOPATH/bin`
+or `~/go/bin` still runs. A refused govulncheck install records one `install-disabled`
 degradation row per session. It does not cover `bunx` (which ignores
 that variable; pi-lens never spawns it) or language-server installs (see
 `PI_LENS_DISABLE_LSP_INSTALL`).
@@ -254,8 +258,9 @@ Set to `1` to disable automatic context injection (equivalent to
 `--no-lens-context` or `contextInjection.enabled: false` in
 `~/.pi-lens/config.json`). Tools, LSP, read-guard, and formatting stay
 active; findings are still cached for `lens_diagnostics` and
-`/lens-health`. Useful when prompt-cache invalidation from injected
-messages is hurting throughput in long, cache-sensitive sessions.
+`/lens-health`. Useful when the model must read nothing that you or it did
+not write. The turn summary (`--lens-turn-summary`) has its own switch and
+still writes its entry.
 
 This variable is bound into the flag registry, where **the env tier is highest**:
 `PI_LENS_NO_CONTEXT_INJECTION=1` outranks the `--no-lens-context` CLI flag and the
@@ -304,6 +309,23 @@ passes its own environment to a child keeps its value. Language servers are
 launched separately and inherit your environment unchanged. On a checkout whose
 index is stat-dirty, each status read re-hashes the dirty files until one of
 your own git commands refreshes the index.
+
+### `GIT_CONFIG_COUNT`
+
+pi-lens adds one entry to the git settings it passes to those children, with
+`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`:
+`core.fsmonitor=false`. git then starts no monitor program for a read by
+pi-lens. Entries you already export stay in place, and your own git commands
+are unaffected. A value that git inherits through `GIT_CONFIG_PARAMETERS`, as it
+does when pi runs inside a `git -c` command, still wins over this entry.
+
+In a project pi has not trusted, pi-lens adds more entries: they turn off git
+hooks and every filter, diff driver and other program that the repository's own
+settings name. It also sets `GIT_ALLOW_PROTOCOL=none`, so git fetches nothing.
+Filters from your own git settings, such as git-lfs, keep working. git-lfs is
+off when the repository's own settings hold an `lfs.` key other than the ones
+git-lfs writes by itself: `lfs.repositoryformatversion`,
+`lfs.<url>.locksverify` and `lfs.<url>.access`.
 
 ## Language-specific
 

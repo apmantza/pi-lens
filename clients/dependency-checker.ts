@@ -1105,13 +1105,15 @@ export class DependencyChecker {
 			circular: CircularDep[];
 			count: number;
 			scannedAt?: string;
+			/** No top-level source file madge reads: nothing to run here. */
+			notApplicable?: true;
 		} & AnalysedRootSignal
 	> {
 		const projectRoot = path.resolve(cwd || process.cwd());
 
 		// Return early for non-existent or empty directories before probing/installing.
 		if (!fs.existsSync(projectRoot)) {
-			return { circular: [], count: 0 };
+			return { circular: [], count: 0, notApplicable: true };
 		}
 		const entries = fs.readdirSync(projectRoot);
 		// #5446: admit exactly the extensions madge reads (`MADGE_EXTENSIONS`);
@@ -1123,7 +1125,7 @@ export class DependencyChecker {
 				) && !isDeclarationFile(e),
 		);
 		if (!hasSourceFiles) {
-			return { circular: [], count: 0 };
+			return { circular: [], count: 0, notApplicable: true };
 		}
 
 		if (!(await this.ensureAvailable(projectRoot))) {

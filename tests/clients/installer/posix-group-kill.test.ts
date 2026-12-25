@@ -9,7 +9,7 @@
  * taskkill /T (covered by the installer suites' .cmd shims).
  *
  * No platform mocks, no fake children, no fake timers: budgets are generous
- * (300ms kill budget, 1s built-in escalation, multi-second polling windows)
+ * (1.5s kill budget, 1s built-in escalation, multi-second polling windows)
  * so the assertions hold under scheduler noise while still discriminating
  * tree-kill from direct-child-only kill within a few seconds.
  */
@@ -22,12 +22,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { safeSpawnAsync } from "../../../clients/safe-spawn.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { waitFor } from "../interleaving-kit.js";
+import { isGone } from "../../support/pid-gone.js";
 import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 
 const d = it.skipIf(process.platform === "win32");
 
-/** How long the "no marker may appear" window runs, in ms (hardy writer marks at +6 s). */
-const NEGATIVE_WINDOW_MS = 8_000;
+/** The writer marks at 2.5 s, after the 1 s escalation a spurious kill needs. */
+const MARK_AFTER_MS = 2_500;
+/** The timeout case's mark: past any loaded kill, never waited for. */
+const NEVER_REACHED_MS = 20_000;
 
 let repoDir = "";
 
@@ -39,13 +42,15 @@ afterEach(() => {
 	removeTempDirSync(repoDir);
 });
 
-/** Real grandchild: node writer that ignores SIGTERM and marks at +6s. */
-function writeHardyWriter(marker: string): string {
+/** Real grandchild: a node writer that ignores SIGTERM, records its pid, and
+ *  marks after `markAfterMs`. */
+function writeHardyWriter(marker: string, markAfterMs: number): string {
 	const writer = path.join(repoDir, "writer.cjs");
 	fs.writeFileSync(
 		writer,
 		`process.on('SIGTERM', () => {});` +
-			`setTimeout(() => require('fs').writeFileSync(${JSON.stringify(marker)}, 'survived'), 6000);`,
+			`require('fs').writeFileSync(${JSON.stringify(`${marker}.pid`)}, String(process.pid));` +
+			`setTimeout(() => require('fs').writeFileSync(${JSON.stringify(marker)}, 'survived'), ${markAfterMs});`,
 		"utf8",
 	);
 	return writer;
@@ -56,7 +61,7 @@ describe("safeSpawnAsync POSIX process-group kill (#2026/#2027)", () => {
 		"timeout kill reaches a SIGTERM-hardy grandchild through the group",
 		async () => {
 			const marker = path.join(repoDir, "grandchild-survived.marker");
-			const writer = writeHardyWriter(marker);
+			const writer = writeHardyWriter(marker, NEVER_REACHED_MS);
 			const script = path.join(repoDir, "tree.sh");
 			// sh spawns node (grandchild) in the background, then holds past
 			// the kill budget so the timeout fires mid-tree.
@@ -68,25 +73,19 @@ describe("safeSpawnAsync POSIX process-group kill (#2026/#2027)", () => {
 			fs.chmodSync(script, 0o755);
 
 			const result = await safeSpawnAsync(script, ["--version"], {
-				timeout: 300,
+				timeout: 1_500,
 			});
 
 			expect(result.status === null || result.signal !== undefined).toBe(true);
 
-			// Negative window past the writer's scheduled mark (+6s): the group
-			// kill must have taken out the hardy grandchild too. `waitFor` cannot
-			// express this -- its predicate is already true at the first poll -- so
-			// the wait is a real-clock deadline loop (#4865, shape 86): the same
-			// 8 s span, asserted on every poll, and the loop ends on the clock
-			// instead of a turn count the sleeps had to survive.
-			const windowEndsAt = Date.now() + NEGATIVE_WINDOW_MS;
-			while (Date.now() < windowEndsAt) {
-				await new Promise((r) => setTimeout(r, 250));
-				expect(
-					fs.existsSync(marker),
-					`hardy grandchild wrote ${marker} after the group kill`,
-				).toBe(false);
-			}
+			// The group kill must take out the hardy grandchild too: its pid goes
+			// long before its mark is due.
+			const writerPid = Number(fs.readFileSync(`${marker}.pid`, "utf8"));
+			await waitFor(() => isGone(writerPid), Boolean, {
+				timeoutMs: 10_000,
+				intervalMs: 50,
+			});
+			expect(fs.existsSync(marker)).toBe(false);
 		},
 		20_000,
 	);
@@ -95,7 +94,7 @@ describe("safeSpawnAsync POSIX process-group kill (#2026/#2027)", () => {
 		"a direct child that exits normally triggers no kill on its live group",
 		async () => {
 			const marker = path.join(repoDir, "hardy-grandchild.marker");
-			const writer = writeHardyWriter(marker);
+			const writer = writeHardyWriter(marker, MARK_AFTER_MS);
 			const script = path.join(repoDir, "exiter.sh");
 			// Direct child exits INSTANTLY (before the 1s escalation), leaving
 			// the hardy grandchild holding the group. The escalation must probe

@@ -1,7 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
 import {
 	failedTestIds,
 	HEAD_GREEN_MESSAGE,
@@ -10,6 +11,7 @@ import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { gitExecFileSync, gitFixtureEnv } from "../support/git-fixture-env.js";
 import { acquireTestLock, getLockPath } from "../../scripts/lib/suite-lock.mjs";
+import { spawnResult } from "../support/spawn-result.js";
 
 // flake-shape: real-process-spawn — the real CLI, Git worktree lifecycle,
 // signal delivery and child-process cleanup ordering are the contract;
@@ -67,7 +69,7 @@ type Scenario = {
 type Repo = ReturnType<typeof makeRepo>;
 
 const cleanups: (() => void)[] = [];
-afterEach(() => {
+afterAll(() => {
 	for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -198,9 +200,8 @@ function run(
 	argv: string[],
 	extraEnv: Record<string, string> = {},
 ) {
-	return spawnSync(process.execPath, [CLI, ...argv, "--test-command", FAKE], {
+	return spawnResult(process.execPath, [CLI, ...argv, "--test-command", FAKE], {
 		cwd: repo.root,
-		encoding: "utf8",
 		timeout: 120_000,
 		env: childEnv(repo, extraEnv),
 	});
@@ -261,15 +262,15 @@ describe("red-on-base report parsing", () => {
 	});
 });
 
-describe("red-on-base CLI verdicts", () => {
+describe.concurrent("red-on-base CLI verdicts", () => {
 	it.skipIf(process.platform === "win32")(
 		"CAUSED-BY-CHANGE: red on HEAD, green on base, exit 1, both SHAs and both builds",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(red("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toContain(
 				`HEAD ${git(repo.root, "rev-parse", "HEAD")}`,
@@ -291,12 +292,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"RED-ON-BASE: red on both sides, exit 0",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(red("t")) } },
 				{ files: { [A]: file(red("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain(`RED-ON-BASE  ${A} > t`);
 			expect(verdictLine(result.stdout)).toBe("VERDICT: RED-ON-BASE");
@@ -306,12 +307,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"per test, not per file: a base-red test does not hide a change-broken sibling",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(red("X pre-existing"), pass("Y")) } },
 				{ files: { [A]: file(red("X pre-existing"), red("Y")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toContain(`RED-ON-BASE  ${A} > X pre-existing`);
 			expect(result.stdout).toContain(`CAUSED-BY-CHANGE  ${A} > Y`);
@@ -321,13 +322,13 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a test file the change adds is CAUSED-BY-CHANGE, not red on a base that lacks it",
-		() => {
+		async () => {
 			const B = "tests/new.test.mjs";
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")), [B]: file(red("new feature")) } },
 			);
-			const result = run(repo, [A, B, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, B, "--base", "HEAD~1"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toContain(`CAUSED-BY-CHANGE  ${B} > new feature`);
 			// Base is only asked about the file it has.
@@ -337,13 +338,13 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a run over only new test files never runs the base tests and is CAUSED-BY-CHANGE",
-		() => {
+		async () => {
 			const B = "tests/new.test.mjs";
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")), [B]: file(red("new feature")) } },
 			);
-			const result = run(repo, [B, "--base", "HEAD~1"]);
+			const result = await run(repo, [B, "--base", "HEAD~1"]);
 			expect(result.status).toBe(1);
 			expect(verdictLine(result.stdout)).toBe("VERDICT: CAUSED-BY-CHANGE");
 			expect(baseTests(repo)).toEqual([]);
@@ -353,12 +354,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a suite that fails to load is a red with its own id, compared across sides",
-		() => {
+		async () => {
 			const caused = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: { suiteFailure: true } } },
 			);
-			const causedResult = run(caused, [A, "--base", "HEAD~1"]);
+			const causedResult = await run(caused, [A, "--base", "HEAD~1"]);
 			expect(causedResult.status).toBe(1);
 			expect(causedResult.stdout).toContain(
 				`CAUSED-BY-CHANGE  ${A} > (suite failed to run)`,
@@ -367,7 +368,7 @@ describe("red-on-base CLI verdicts", () => {
 				{ files: { [A]: { suiteFailure: true } } },
 				{ files: { [A]: { suiteFailure: true } } },
 			);
-			const onBaseResult = run(onBase, [A, "--base", "HEAD~1"]);
+			const onBaseResult = await run(onBase, [A, "--base", "HEAD~1"]);
 			expect(onBaseResult.status).toBe(0);
 			expect(onBaseResult.stdout).toContain(
 				`RED-ON-BASE  ${A} > (suite failed to run)`,
@@ -377,14 +378,14 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"INCONCLUSIVE: a suite that fails to load on both sides with different causes is not red-on-base",
-		() => {
+		async () => {
 			// The verifier's probe (verify-3729-r2 6a): base cannot load the file for
 			// cause A, HEAD for cause B; one id per file made that RED-ON-BASE, exit 0.
 			const repo = makeRepo(
 				{ files: { [A]: { suiteFailure: "Cannot find module './a'" } } },
 				{ files: { [A]: { suiteFailure: "SyntaxError: cause B" } } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(3);
 			expect(result.stdout).toContain(
 				`INCONCLUSIVE  ${A} > (suite failed to run) (suite failed to load on both sides with different errors)`,
@@ -400,7 +401,7 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"INCONCLUSIVE: mixed load failure and flaky test print both applicable messages",
-		() => {
+		async () => {
 			// #3748 F1: a load failure must not suppress the concurrency hint for a
 			// separate flaky test in the same CLI run.
 			const B = "tests/b.test.mjs";
@@ -418,7 +419,14 @@ describe("red-on-base CLI verdicts", () => {
 					},
 				},
 			);
-			const result = run(repo, [A, B, "--base", "HEAD~1", "--repeat", "3"]);
+			const result = await run(repo, [
+				A,
+				B,
+				"--base",
+				"HEAD~1",
+				"--repeat",
+				"3",
+			]);
 			expect(result.status).toBe(3);
 			expect(result.stdout).toContain(
 				"The suite failed to load on both HEAD and base with different errors. Not evidence of unrelated.",
@@ -430,14 +438,14 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a suite load error that differs only by the tree path is the same cause: RED-ON-BASE",
-		() => {
+		async () => {
 			const message =
 				"Cannot find module './x' imported from %CWD%/tests/a.test.mjs";
 			const repo = makeRepo(
 				{ files: { [A]: { suiteFailure: message } } },
 				{ files: { [A]: { suiteFailure: message } } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(0);
 			expect(verdictLine(result.stdout)).toBe("VERDICT: RED-ON-BASE");
 		},
@@ -445,12 +453,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"ALL-GREEN: nothing fails anywhere, exit 0, and says it is not evidence of unrelated",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(0);
 			expect(verdictLine(result.stdout)).toBe("VERDICT: ALL-GREEN");
 			expect(result.stdout).toContain("Not evidence of unrelated");
@@ -459,12 +467,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"INCONCLUSIVE: a test red in some HEAD runs but not all, with counts (--repeat)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("flaky")) } },
 				{ files: { [A]: file(red("flaky", [1])) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1", "--repeat", "3"]);
+			const result = await run(repo, [A, "--base", "HEAD~1", "--repeat", "3"]);
 			expect(result.status).toBe(3);
 			expect(result.stdout).toContain(
 				`INCONCLUSIVE  ${A} > flaky (red in 1/3 HEAD runs)`,
@@ -479,12 +487,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"INCONCLUSIVE: HEAD green while base is red is not a HEAD verdict",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(red("t")) } },
 				{ files: { [A]: file(pass("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(3);
 			expect(verdictLine(result.stdout)).toBe("VERDICT: INCONCLUSIVE");
 		},
@@ -492,12 +500,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"CAUSED-BY-CHANGE outranks INCONCLUSIVE when a run has both a flaky and a broken test",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("flaky"), pass("Y")) } },
 				{ files: { [A]: file(red("flaky", [1]), red("Y")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1", "--repeat", "3"]);
+			const result = await run(repo, [A, "--base", "HEAD~1", "--repeat", "3"]);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toContain(`INCONCLUSIVE  ${A} > flaky`);
 			expect(result.stdout).toContain(`CAUSED-BY-CHANGE  ${A} > Y`);
@@ -507,12 +515,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"INCONCLUSIVE: a nonzero exit whose report names no failing test is not attributable",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")) }, failExit: true },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(3);
 			expect(result.stdout).toContain("HEAD run 1: no per-test report");
 			expect(verdictLine(result.stdout)).toBe("VERDICT: INCONCLUSIVE");
@@ -521,12 +529,12 @@ describe("red-on-base CLI verdicts", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"INCONCLUSIVE: a run with no per-test report is never counted as red",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")) }, noReport: true },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(3);
 			expect(result.stdout).toContain("HEAD run 1: no per-test report");
 			expect(verdictLine(result.stdout)).toBe("VERDICT: INCONCLUSIVE");
@@ -534,13 +542,13 @@ describe("red-on-base CLI verdicts", () => {
 	);
 });
 
-describe("red-on-base usage and build failures", () => {
-	it("a typo'd test path is a usage error (exit 2), builds nothing and prints no verdict", () => {
+describe.concurrent("red-on-base usage and build failures", () => {
+	it("a typo'd test path is a usage error (exit 2), builds nothing and prints no verdict", async () => {
 		const repo = makeRepo(
 			{ files: { [A]: file(pass("t")) } },
 			{ files: { [A]: file(pass("t")) } },
 		);
-		const result = run(repo, ["tests/typo.test.mjs", "--base", "HEAD~1"]);
+		const result = await run(repo, ["tests/typo.test.mjs", "--base", "HEAD~1"]);
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("tests/typo.test.mjs does not exist");
 		expect(result.stdout).not.toContain("VERDICT");
@@ -553,35 +561,35 @@ describe("red-on-base usage and build failures", () => {
 		[[A, "--bogus"], "unknown flag --bogus"],
 	])(
 		"bad arguments %j are a usage error (exit 2) before anything runs",
-		(argv, message) => {
+		async (argv, message) => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")) } },
 			);
-			const result = run(repo, argv);
+			const result = await run(repo, argv);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain(message);
 			expect(probes(repo)).toEqual([]);
 		},
 	);
 
-	it("a --base that is not a commit is a usage error (exit 2)", () => {
+	it("a --base that is not a commit is a usage error (exit 2)", async () => {
 		const repo = makeRepo(
 			{ files: { [A]: file(pass("t")) } },
 			{ files: { [A]: file(pass("t")) } },
 		);
-		const result = run(repo, [A, "--base", "no-such-ref"]);
+		const result = await run(repo, [A, "--base", "no-such-ref"]);
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("--base no-such-ref is not a commit");
 		expect(probes(repo)).toEqual([]);
 	});
 
-	it("a HEAD build failure is exit 4 before any test runs", () => {
+	it("a HEAD build failure is exit 4 before any test runs", async () => {
 		const repo = makeRepo(
 			{ files: { [A]: file(pass("t")) } },
 			{ files: { [A]: file(red("t")) }, buildExit: 1 },
 		);
-		const result = run(repo, [A, "--base", "HEAD~1"]);
+		const result = await run(repo, [A, "--base", "HEAD~1"]);
 		expect(result.status).toBe(4);
 		expect(result.stderr).toContain("HEAD build failed");
 		expect(result.stdout).not.toContain("VERDICT");
@@ -593,12 +601,12 @@ describe("red-on-base usage and build failures", () => {
 	// every comparison was INCONCLUSIVE and the gate above read it as success.
 	it.skipIf(process.platform === "win32")(
 		"a lane that refuses `git worktree add` still gets a real verdict from an archive base tree",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(red("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				FAIL_WORKTREE_ADD: "1",
 			});
 			expect(result.status).toBe(1);
@@ -615,14 +623,14 @@ describe("red-on-base usage and build failures", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"the archive base tree is a Git index, or a Git-reading governance test reds on base and masks a real red",
-		() => {
+		async () => {
 			// The review measured 5 false reds in 4 governance files on a bare
 			// archive tree; each would have read RED-ON-BASE (unrelated) for a head red.
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) }, needsGitIndex: true },
 				{ files: { [A]: file(red("t")) }, needsGitIndex: true },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				FAIL_WORKTREE_ADD: "1",
 			});
 			expect(result.status).toBe(1);
@@ -635,12 +643,12 @@ describe("red-on-base usage and build failures", () => {
 	// only by luck; a tar that drops a file left all 33 tests green.
 	it.skipIf(process.platform === "win32")(
 		"an archive base tree whose Git tree differs from the base's is exit 3 naming both tree ids, never a verdict",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(red("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				FAIL_WORKTREE_ADD: "1",
 				DROP_GITATTRIBUTES: "1",
 			});
@@ -658,12 +666,12 @@ describe("red-on-base usage and build failures", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a lane that refuses both `git worktree add` and `git archive` is exit 3, never 0, with no verdict",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				FAIL_WORKTREE_ADD: "1",
 				FAIL_ARCHIVE: "1",
 			});
@@ -679,12 +687,12 @@ describe("red-on-base usage and build failures", () => {
 	// while HEAD, the caller's own checkout, ran it. HEAD keeps its own dist/.
 	it.skipIf(process.platform === "win32")(
 		"builds dist/ in the base tree after its build, and leaves the HEAD checkout's alone (#6062)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) }, distBuild: true },
 				{ files: { [A]: file(red("t")) }, distBuild: true },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(1);
 			expect(
 				probes(repo)
@@ -700,12 +708,12 @@ describe("red-on-base usage and build failures", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a base dist build failure is exit 4 like a base build failure: no verdict, no test (#6062)",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) }, distBuild: true, distExit: 1 },
 				{ files: { [A]: file(red("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(4);
 			expect(result.stderr).toContain("base build failed");
 			expect(result.stdout).not.toContain("VERDICT");
@@ -716,12 +724,12 @@ describe("red-on-base usage and build failures", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a base build failure is exit 4, no verdict, and the worktree is unlinked then removed",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) }, buildExit: 1 },
 				{ files: { [A]: file(red("t")) } },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.status).toBe(4);
 			expect(result.stderr).toContain("base build failed");
 			expect(result.stdout).not.toContain("VERDICT");
@@ -735,14 +743,16 @@ describe("red-on-base usage and build failures", () => {
 describe("red-on-base hygiene pins", () => {
 	it.skipIf(process.platform === "win32")(
 		"pins TMPDIR, a separate PI_LENS_HOME and PILENS_DATA_DIR for every HEAD and base child",
-		() => {
+		async () => {
 			const repo = makeRepo(
 				{ files: { [A]: file(pass("t")) } },
 				{ files: { [A]: file(pass("t")) } },
 			);
 			// An ambient data dir must not reach a child (#5870 T3).
 			const ambientData = path.join(repo.tmp, "ambient-data");
-			run(repo, [A, "--base", "HEAD~1"], { PILENS_DATA_DIR: ambientData });
+			await run(repo, [A, "--base", "HEAD~1"], {
+				PILENS_DATA_DIR: ambientData,
+			});
 			const log = probes(repo);
 			expect(log).toHaveLength(4); // head build, base build, head test, base test
 			const scratchRoot = fs.realpathSync(
@@ -771,19 +781,19 @@ describe("red-on-base hygiene pins", () => {
 	);
 });
 
-describe("red-on-base per-side TMPDIR (#5884)", () => {
+describe.concurrent("red-on-base per-side TMPDIR (#5884)", () => {
 	// Recurrence: red-on-base split home and data per side but shared one
 	// TMPDIR, so a change that leaked a file there reddened the base run too and
 	// the verdict read RED-ON-BASE (exit 0) for a regression the change caused.
 	it.skipIf(process.platform === "win32")(
 		"a file HEAD leaves in its TMPDIR does not red the base run: CAUSED-BY-CHANGE, exit 1",
-		() => {
+		async () => {
 			const tests = file(pass("scratch is empty"));
 			const repo = makeRepo(
 				{ files: { [A]: tests }, needsEmptyTmp: true },
 				{ files: { [A]: tests }, needsEmptyTmp: true, leaksTmp: true },
 			);
-			const result = run(repo, [A, "--base", "HEAD~1"]);
+			const result = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(result.stdout).toContain(
 				["CAUSED-BY-CHANGE ", A, "> scratch is empty"].join(" "),
 			);
@@ -794,7 +804,7 @@ describe("red-on-base per-side TMPDIR (#5884)", () => {
 	);
 });
 
-describe("red-on-base interruption", () => {
+describe.concurrent("red-on-base interruption", () => {
 	const interrupted = { files: { [A]: file(pass("t")) }, signalParent: true };
 	const green = { files: { [A]: file(pass("t")) } };
 
@@ -803,9 +813,9 @@ describe("red-on-base interruption", () => {
 		["SIGTERM", 143],
 	])(
 		"%s mid base-run kills the child, cleans up, exits %i and prints no verdict",
-		(signal, code) => {
+		async (signal, code) => {
 			const repo = makeRepo(interrupted, green);
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				FAKE_SIGNAL_PARENT: signal,
 			});
 			expect(result.signal).toBeNull();
@@ -825,9 +835,9 @@ describe("red-on-base interruption", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a runner that ignores SIGTERM is SIGKILLed rather than waited out",
-		() => {
+		async () => {
 			const repo = makeRepo(interrupted, green);
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				FAKE_SIGNAL_PARENT: "SIGTERM",
 				FAKE_IGNORE_SIGTERM: "1",
 			});
@@ -840,9 +850,9 @@ describe("red-on-base interruption", () => {
 
 	it.skipIf(process.platform === "win32")(
 		"a SIGKILLed run leaves a worktree that the next run reaps, unlinking first",
-		() => {
+		async () => {
 			const repo = makeRepo(interrupted, green);
-			const killed = run(repo, [A, "--base", "HEAD~1"], {
+			const killed = await run(repo, [A, "--base", "HEAD~1"], {
 				FAKE_SIGNAL_PARENT: "SIGKILL",
 			});
 			expect(killed.signal).toBe("SIGKILL");
@@ -854,7 +864,7 @@ describe("red-on-base interruption", () => {
 			).toBe(true);
 			expect(cleanupLines(repo)).toEqual([]);
 
-			const next = run(repo, [A, "--base", "HEAD~1"]);
+			const next = await run(repo, [A, "--base", "HEAD~1"]);
 			expect(next.status).toBe(0);
 			expectCleanedUp(repo);
 			expect(fs.existsSync(stranded.cwd)).toBe(false);
@@ -871,9 +881,9 @@ describe("red-on-base interruption", () => {
 	// must still unlink the shared node_modules before deleting the directory.
 	it.skipIf(process.platform === "win32")(
 		"a SIGKILLed archive-tree run is reaped by the next run without a git worktree remove",
-		() => {
+		async () => {
 			const repo = makeRepo(interrupted, green);
-			const killed = run(repo, [A, "--base", "HEAD~1"], {
+			const killed = await run(repo, [A, "--base", "HEAD~1"], {
 				FAKE_SIGNAL_PARENT: "SIGKILL",
 				FAIL_WORKTREE_ADD: "1",
 			});
@@ -884,7 +894,7 @@ describe("red-on-base interruption", () => {
 				fs.lstatSync(path.join(stranded.cwd, "node_modules")).isSymbolicLink(),
 			).toBe(true);
 
-			const next = run(repo, [A, "--base", "HEAD~1"], {
+			const next = await run(repo, [A, "--base", "HEAD~1"], {
 				FAIL_WORKTREE_ADD: "1",
 			});
 			expect(next.status).toBe(0);
@@ -917,7 +927,7 @@ describe("shared test-suite slot (#3853)", () => {
 			heartbeatIntervalMs: 5_000,
 		});
 		try {
-			const result = run(repo, [A, "--base", "HEAD~1"], {
+			const result = await run(repo, [A, "--base", "HEAD~1"], {
 				PI_LENS_TEST_LOCK_TIMEOUT_MS: "250",
 			});
 			expect(result.status).toBe(3);

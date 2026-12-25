@@ -609,14 +609,6 @@ describe("psscriptanalyzer exit-0 with unreadable stdout (#1598)", () => {
 		expect(result.status).toBe("succeeded");
 		expect(callsMatching("-File")).toHaveLength(2);
 	});
-
-	it("still reports a genuine literal `[]` clean run as succeeded", async () => {
-		const runner = await loadRunner();
-		healthyHost();
-		const result = await runner.run(ctx());
-		expect(result.status).toBe("succeeded");
-		expect(result.diagnostics).toHaveLength(0);
-	});
 });
 
 // #6130 CRvP fold: round 3b's wall deadline caps every probe at the

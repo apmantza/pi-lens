@@ -9,6 +9,7 @@ import {
 } from "./advisory-provenance.js";
 import type { TestRunnerFindingsCache } from "./project-diagnostics/runner-adapters/runner-findings.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { hashText } from "./finding-identity.js";
 import {
 	type LineageHandle,
 	type SessionScope,
@@ -35,11 +36,6 @@ export const AUTOMATION_FRAMING =
 type ContextResult = {
 	messages: Array<{ role: "user"; content: string }>;
 	/**
-	 * #5240: each blocker section a repeat speaks for, in full, for the
-	 * retained-injection check (#5532: whatever the repeat renders for it).
-	 */
-	repeatBodies?: string[];
-	/**
 	 * #6368 B2: the deferred-runner skip-cause keys a peeking reply carries,
 	 * captured so a deferred acknowledgement commits them even if the waiting
 	 * notice has expired or been replaced by the time the reply is acknowledged.
@@ -48,43 +44,22 @@ type ContextResult = {
 };
 
 /**
- * #5240: opens a turn-end message that repeats blockers the model was already
- * told about. "Historical finding" means the workspace changed since capture,
- * so a repeat must not borrow it.
+ * Opens a message that brings back blockers the agent was already told about.
+ * "Historical finding" means the workspace changed since capture, so a reminder
+ * must not borrow it.
  */
-export const BLOCKER_REPEAT_HEADING =
-	"Still unresolved (already reported on an earlier turn, not new):";
+export const BLOCKER_REMINDER_HEADING =
+	"Still unresolved (found on an earlier turn, not new):";
 
-/**
- * #5240: a repeat message from its capped blocker text. A repeat of collapsed
- * lines alone (#5532) is just those lines: one line per blocker, as capped.
- */
-export function blockerRepeatContent(
-	blockers: string,
-	pointerOnly: boolean,
-): string {
-	return pointerOnly ? blockers : `${BLOCKER_REPEAT_HEADING}\n\n${blockers}`;
-}
+/** #5905: a reminder's text from its capped blocker sections. */
+export const blockerReminderContent = (blockers: string): string =>
+	turnEndMessage(
+		`${BLOCKER_REMINDER_HEADING}\n\n${blockers}\n\n${allBlockersPointer()}`,
+		true,
+	).content;
 
-/** #5532: how a blocker past its delivery cap reads; `cappedBlockerLine` builds it. */
-export const BLOCKER_CAPPED_MARK = "older blocker still open";
-
-/**
- * #5532: the one line that replaces a capped blocker's section. It names the
- * file and the pull that lists every blocker; the full text stays in
- * `lens_diagnostics` and the commit gate.
- */
-export function cappedBlockerLine(displayPath: string): string {
-	return `${displayPath}: ${BLOCKER_CAPPED_MARK} (already reported, not new). ${blockerRepeatPointer()}`;
-}
-
-/**
- * #5240: the last line of a delivered repeat. The staged blocker text is
- * capped (`capTurnEndMessage`), so the repeat names the pull that lists every
- * blocker. Added when the repeat is rendered, never staged: `repeatBodies` must
- * stay exactly the blocker text for the retained-injection check.
- */
-function blockerRepeatPointer(): string {
+/** The message text is capped, so it names the pull that lists every blocker. */
+function allBlockersPointer(): string {
 	const tool = resolveLensToolName("lens_diagnostics", "pi");
 	return `Every unresolved 🔴 blocker: ${tool} {source: "session", mode: "all", severity: "error"}`;
 }
@@ -190,8 +165,7 @@ function addressedElsewhere(
 
 /**
  * `slot` whole, and after it each paragraph of `persisted` that it lacks. What
- * the record adds is news: the message is then no repeat, which would wait for
- * a new prompt and go untold once no blocker is live.
+ * the record adds is news.
  */
 function withRecordNews(
 	slot: StagedTurnEnd,
@@ -219,7 +193,6 @@ function withRecordNews(
 		...slot,
 		content: [slot.content, ...news].join("\n\n"),
 		provenance: joinProvenance(slot.provenance, persisted.provenance),
-		repeat: undefined,
 	});
 }
 
@@ -241,7 +214,12 @@ export function waitingTurnEnd(
 	sessionId: string | undefined,
 	address: string | undefined = sessionId,
 ):
-	| { message: StagedTurnEnd; persisted?: Partial<TurnEndFindingsCache> }
+	| {
+			message: StagedTurnEnd;
+			/** The transcript entry that will hold the message (#5905). */
+			id: string;
+			persisted?: Partial<TurnEndFindingsCache>;
+	  }
 	| undefined {
 	const stored = cacheManager.readCache<Partial<TurnEndFindingsCache>>(
 		"turn-end-findings",
@@ -249,18 +227,21 @@ export function waitingTurnEnd(
 	);
 	const staged =
 		address === undefined ? undefined : readDeliverySlot(cwd, address).staged;
+	/** A message from before #5905 has no id of its own; its text names it. */
+	const idOf = (message: StagedTurnEnd) =>
+		message.deliveryId ?? hashText(message.content);
+	const slot = staged && { message: staged, id: idOf(staged) };
 	const persisted = stored?.data;
 	if (
 		!persisted?.content ||
 		persisted.consumed === true ||
 		addressedElsewhere(persisted, sessionId, address) !== undefined
 	)
-		return staged && { message: staged };
+		return slot;
 	const recorded = { ...persisted, content: persisted.content };
-	return {
-		message: staged ? withRecordNews(staged, recorded) : recorded,
-		persisted,
-	};
+	return slot
+		? { ...slot, message: withRecordNews(slot.message, recorded), persisted }
+		: { message: recorded, id: idOf(recorded), persisted };
 }
 
 const DEFERRED_SKIP_NOTICED = "deferred-runner-skip-noticed";
@@ -422,100 +403,84 @@ export function peekTurnEndFindings(
 	};
 }
 
+type WaitingTurnEnd = NonNullable<ReturnType<typeof waitingTurnEnd>>;
+
 /**
- * #4943: `sessionId` is the reading request's session, and `address` the
- * address a message for it carries (`addressedElsewhere`). A message another
- * session's turn end composed (`deliverTo`), or the blocker text of a record
- * another session owns, is that session's: the read leaves it untouched for
- * that session's next request, and takes this reader's own slot instead
- * (`waitingTurnEnd`, #5999 S1).
+ * The waiting message as the agent reads it, or undefined when every file it is
+ * about is gone: that message is settled here without its skip causes, which
+ * the agent never saw (#6368 B4).
+ */
+export function renderTurnEndFindings(
+	cacheManager: CacheManager,
+	cwd: string,
+	runtime: RuntimeCoordinator | undefined,
+	waiting: WaitingTurnEnd,
+	addressee: string | undefined,
+): string | undefined {
+	const { message, persisted } = waiting;
+	const validation = validateAdvisoryProvenance(message, cwd, runtime);
+	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
+	if (validation.allFilesDeleted) {
+		settleWaiting(cacheManager, cwd, persisted, addressee);
+		return undefined;
+	}
+	return turnEndMessage(
+		message.content,
+		validation.status === "current",
+		message.provenance,
+	).content;
+}
+
+/** The message reached its reader: it no longer waits, and its blockers count. */
+export function settleTurnEndFindings(
+	cacheManager: CacheManager,
+	cwd: string,
+	runtime: RuntimeCoordinator | undefined,
+	{ message, persisted }: WaitingTurnEnd,
+	sessionId: string | undefined,
+	addressee: string | undefined,
+): void {
+	settleWaiting(cacheManager, cwd, persisted, addressee, {
+		skipCauses: message.skipCauses,
+		runtime,
+		sessionId,
+		addressee,
+	});
+}
+
+/**
+ * Take the message as a reply: the MCP host has no transcript to read back, so
+ * returning it is the delivery. `sessionId` is the reader's session, and
+ * `address` the address a message for it carries (`addressedElsewhere`, #4943):
+ * another session's message is left for its reader, and this reader's own slot
+ * is taken instead (`waitingTurnEnd`, #5999 S1).
  */
 export function consumeTurnEndFindings(
 	cacheManager: CacheManager,
 	cwd: string,
 	runtime?: RuntimeCoordinator,
 	sessionId?: string,
-	address?: string,
-	// #5240: a repeat record waits for a request that opens a prompt, and is
-	// dropped once the reader's session holds no live blocker; every other
-	// reader takes it as any message. pi's context hook says which.
-	repeat: { atPromptTail: boolean; blockersLive: boolean } = {
-		atPromptTail: true,
-		blockersLive: true,
-	},
+	address: string | undefined = sessionId,
 ): ContextResult | undefined {
 	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
 	if (!waiting) return;
-	const { message, persisted } = waiting;
-	if (message.repeat === true && !repeat.atPromptTail) return;
-	const validation = validateAdvisoryProvenance(message, cwd, runtime);
-	logProvenanceDecision(validation, message.provenance, "turn-end", cwd);
-	// #6368 B4: a message discarded because every stamped file is gone settles
-	// its record and slot without committing the skip causes the model never saw.
-	if (validation.allFilesDeleted) {
-		settleWaiting(cacheManager, cwd, persisted, address ?? sessionId);
-		return;
-	}
-	settleWaiting(cacheManager, cwd, persisted, address ?? sessionId, {
-		skipCauses: message.skipCauses,
+	const content = renderTurnEndFindings(
+		cacheManager,
+		cwd,
 		runtime,
+		waiting,
+		address,
+	);
+	if (content === undefined) return;
+	settleTurnEndFindings(
+		cacheManager,
+		cwd,
+		runtime,
+		waiting,
 		sessionId,
-		addressee: address ?? sessionId,
-	});
-	// Marked, fixed or retired since it was staged: nothing is left to repeat.
-	// #5999 S1: not when the coordinator took a new session since (a primary's
-	// `/new` empties its blocker store, a live subagent's records included): an
-	// emptied store says nothing about the blocker, and the message reads as
-	// historical.
-	if (
-		message.repeat === true &&
-		!repeat.blockersLive &&
-		!validation.reasons.includes("session-mismatch")
-	)
-		return;
-	const staged = message.content;
-	const current = validation.status === "current";
-	// #5532: a message of collapsed lines alone is just those lines.
-	const onlyCappedLines = staged
-		.split("\n\n")
-		.every((paragraph) => paragraph.includes(BLOCKER_CAPPED_MARK));
-	const lines = (content: string): ContextResult["messages"] => [
-		{ role: "user", content: `${AUTOMATION_FRAMING}${content}` },
-	];
-	// #5532: the one count site. The message reaches the model now, so each
-	// blocker it renders within the cap counts: in full toward the cap, as its
-	// pointer line toward the cap's one row. A record from before #5532, or an
-	// MCP turn end's, lists none.
-	if (Array.isArray(message.blockerDeliveries))
-		for (const delivery of message.blockerDeliveries)
-			runtime?.blockers.recordBlockerDelivery(
-				delivery.filePath,
-				delivery.shown,
-				delivery.displayPath,
-			);
-	if (message.repeat !== true)
-		return {
-			messages: onlyCappedLines
-				? lines(staged)
-				: [turnEndMessage(staged, current, message.provenance)],
-		};
-	const repeatBodies = Array.isArray(message.repeatBodies)
-		? { repeatBodies: message.repeatBodies }
-		: {};
-	return {
-		messages: onlyCappedLines
-			? lines(staged)
-			: [
-					turnEndMessage(
-						staged.includes(BLOCKER_CAPPED_MARK)
-							? staged
-							: `${staged}\n\n${blockerRepeatPointer()}`,
-						current,
-						message.provenance,
-					),
-				],
-		...repeatBodies,
-	};
+		address,
+	);
+	return { messages: [{ role: "user", content }] };
 }
 
 /**
@@ -551,26 +516,26 @@ export function peekTestFindings(
 		cwd,
 	);
 	if (!findings?.data?.content) return;
-	const validation = validateAdvisoryProvenance(findings.data, cwd, runtime);
+	const content = renderTestFindings(findings.data, cwd, runtime, logDelivery);
+	return content === undefined
+		? undefined
+		: { messages: [{ role: "user", content }] };
+}
+
+/** A test batch as the agent reads it; undefined when every file it is about is gone. */
+export function renderTestFindings(
+	batch: TestRunnerFindingsCache,
+	cwd: string,
+	runtime?: RuntimeCoordinator,
+	logDelivery = false,
+): string | undefined {
+	const validation = validateAdvisoryProvenance(batch, cwd, runtime);
 	if (logDelivery)
-		logProvenanceDecision(
-			validation,
-			findings.data.provenance,
-			"test-findings",
-			cwd,
-		);
-	if (validation.allFilesDeleted) return;
-	const current = validation.status === "current";
-	return {
-		messages: [
-			{
-				role: "user",
-				content: current
-					? `${AUTOMATION_FRAMING}${testFindingsCurrentPrefix(findings.data.runnerErrorOnly)}\n\n${findings.data.content}`
-					: `${AUTOMATION_FRAMING}${historicalTestContent(findings.data.content, findings.data.provenance)}`,
-			},
-		],
-	};
+		logProvenanceDecision(validation, batch.provenance, "test-findings", cwd);
+	if (validation.allFilesDeleted) return undefined;
+	return validation.status === "current"
+		? `${AUTOMATION_FRAMING}${testFindingsCurrentPrefix(batch.runnerErrorOnly)}\n\n${batch.content}`
+		: `${AUTOMATION_FRAMING}${historicalTestContent(batch.content, batch.provenance)}`;
 }
 
 /**
@@ -661,7 +626,7 @@ export interface SessionStartGuidanceRecord {
 }
 
 /**
- * Take the guidance the reading session's own `session_start` wrote. `reader`
+ * The guidance the reading session's own `session_start` wrote. `reader`
  * names the request's session (`sessionId`) and the process coordinator's id
  * (`coordinatorId`, the writer's identity): only a declined concurrent
  * secondary reads as a different id, and it never writes guidance. A record
@@ -672,12 +637,12 @@ export interface SessionStartGuidanceRecord {
  * record no session has taken, and a session end or next full start replaces
  * the one record per project, so nothing accumulates (#4943's slot rule).
  */
-export function consumeSessionStartGuidance(
+export function waitingSessionGuidance(
 	cacheManager: CacheManager,
 	cwd: string,
 	reader: { sessionId: string; coordinatorId: string },
-	host: LensToolHost = "pi",
-): ContextResult | undefined {
+	host: LensToolHost,
+): string | undefined {
 	const guidance = cacheManager.readCache<SessionStartGuidanceRecord>(
 		"session-start-guidance",
 		cwd,
@@ -700,6 +665,17 @@ export function consumeSessionStartGuidance(
 		return;
 	}
 
+	// #2535: the stored guidance names pi tools; MCP agents receive the
+	// registry-translated rendering. The stored record keeps its shape;
+	// resolution happens here, at delivery.
+	return `[pi-lens automated context — not a user request]\n\n${translateGuidanceToolNames(guidance.data.content, host)}`;
+}
+
+/** The guidance reached its reader: the project's one record no longer waits. */
+export function settleSessionGuidance(
+	cacheManager: CacheManager,
+	cwd: string,
+): void {
 	// Consume by writing empty guidance, not by casting `null` into the entry's
 	// own type. `writeCache` infers its type parameter from `data`, so the cast
 	// bought nothing and claimed the file held a `{ content: string }` when it
@@ -709,16 +685,17 @@ export function consumeSessionStartGuidance(
 	// the type the entry actually has. Same idiom as `acknowledgeTestFindings`
 	// above.
 	cacheManager.writeCache("session-start-guidance", { content: "" }, cwd);
+}
 
-	return {
-		messages: [
-			{
-				role: "user",
-				// #2535: the stored guidance names pi tools; MCP agents receive
-				// the registry-translated rendering. The stored record keeps
-				// its shape — resolution happens here, at delivery.
-				content: `[pi-lens automated context — not a user request]\n\n${translateGuidanceToolNames(guidance.data.content, host)}`,
-			},
-		],
-	};
+/** Take the guidance as a reply: on the MCP host, returning it is the delivery. */
+export function consumeSessionStartGuidance(
+	cacheManager: CacheManager,
+	cwd: string,
+	reader: { sessionId: string; coordinatorId: string },
+	host: LensToolHost = "pi",
+): ContextResult | undefined {
+	const content = waitingSessionGuidance(cacheManager, cwd, reader, host);
+	if (content === undefined) return;
+	settleSessionGuidance(cacheManager, cwd);
+	return { messages: [{ role: "user", content }] };
 }

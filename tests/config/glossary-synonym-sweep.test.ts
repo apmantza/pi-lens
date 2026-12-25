@@ -539,8 +539,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `turn-end-findings` row. 65 -> 67 (#4750): the top partition's write
 		// stamp and its shape check read the same row. 67 -> 69 (#5790 r3): the
 		// own-session remedy and the final refusal pass the same row to
-		// `unattributedRecordRemedy`.
-		"clients/git-guard.ts": 69,
+		// `unattributedRecordRemedy`. 69 -> 76 (#5905): `recordedBlockerText`
+		// reads the same row for the blocker reminder.
+		"clients/git-guard.ts": 76,
 		"clients/govulncheck-client.ts": 4,
 		"clients/inline-blocker-dispositions.ts": 3,
 		// #3654: the unified bridge's own `record()` API (RFC §3) — a method
@@ -591,7 +592,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 8 -> 9 (#4990): the demoted channel names the mark's demoted record.
 		// 9 -> 7 (#6208): the turn-end writer's `record` parameter moved to the
 		// record owner, clients/test-run-record.ts, as `base`.
-		"clients/runtime-turn.ts": 7,
+		// 7 -> 8 (#5905): a live replay hands its ledger entry on whole.
+		"clients/runtime-turn.ts": 9, // +1 (#5905): the same row, handed to its settle
 		"clients/search-read-registration.ts": 1,
 		"clients/test-runner-client.ts": 4,
 		// 15 -> 16 (#5259): the stage-time idle read writes its failure through
@@ -614,7 +616,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/agent-nudge.ts": 2,
 		"clients/dispatch/runners/tree-sitter.ts": 5,
 		"clients/file-utils.ts": 3,
-		"clients/lens-engine.ts": 11,
+		"clients/lens-engine.ts": 12,
 		// 2 -> 3 (#4485): the command-pull tier reads the primary's capability
 		// `snapshot` for the tsserver request command.
 		"clients/lsp/cascade-tier.ts": 3,
@@ -624,9 +626,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/metrics-history.ts": 11,
 		"clients/observed-mutation.ts": 7,
 		"clients/opaque-mutation-scan.ts": 8,
+		// #5905: the open-blockers store's `snapshot` field.
+		"clients/open-blockers.ts": 1,
 		"clients/pipeline.ts": 6,
 		"clients/project-diagnostics/cache.ts": 16,
-		"clients/project-diagnostics/scanner.ts": 10,
+		"clients/project-diagnostics/scanner.ts": 11,
 		"clients/project-report.ts": 3,
 		// #4129 adds the word-index splice and worker heap slot's snapshot uses.
 		"clients/project-snapshot.ts": 130,
@@ -647,7 +651,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"tools/lsp-navigation.ts": 9,
 		// 22 -> 23 (#1634): `pilens_project_scan` reads the policy's suppressed
 		// count off the scan result its handler already names `snapshot`.
-		"mcp/server.ts": 23,
+		"mcp/server.ts": 25,
 	},
 	telemetry: {
 		"clients/lsp-mutation.ts": 11,
@@ -736,7 +740,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// family's shape version, not a monotonic generation.
 		"clients/process-bridge.ts": 6,
 		"clients/process-singletons.ts": 10,
-		"clients/project-diagnostics/cache.ts": 2,
+		// #5258: the stored snapshot field is named `version`.
+		"clients/project-diagnostics/cache.ts": 3,
 		"clients/project-diagnostics/runner-adapters/trivy.ts": 2,
 		"clients/project-diagnostics/scanner.ts": 2,
 		"clients/project-diagnostics/types.ts": 2,

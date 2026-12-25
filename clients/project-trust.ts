@@ -32,19 +32,27 @@
  *     executable fields fail closed at the compiler; an unknown caller must
  *     not silently run repository commands.
  *
- * Process-wide singleton on purpose: `ensureTool()` and the LSP service sit
+ * One answer for the process on purpose: `ensureTool()` and the LSP service sit
  * many layers below any `ctx`, and threading trust through every call site
  * would be a far larger and more fragile change than a single latched state
  * refreshed on each `session_start` and `turn_start`.
+ *
+ * Whose answer it is: the PRIMARY activation's, the session whose project is
+ * this process's cwd. pi can run more sessions in the process (an in-process
+ * subagent), and it starts those as trusted by default. Such an activation
+ * never writes the answer, so it cannot switch an untrusted project's code
+ * back on. Its own answer can only take away: while pi refuses it, its own
+ * events run inside {@link withProjectTrustRefused} and read `untrusted`,
+ * and the primary's events do not. The cell is a process singleton because pi
+ * evaluates this module again for each session it loads.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { bounded } from "./deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 import { logExtension } from "./extension-log.js";
-import {
-	recordDegradation,
-	recordDegradationOnce,
-} from "./degradation-ledger.js";
+import { getProcessSingleton } from "./process-singletons.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 
 export type ProjectTrustState = "trusted" | "untrusted" | "unknown";
 
@@ -53,35 +61,62 @@ export type ProjectTrustState = "trusted" | "untrusted" | "unknown";
  * (`ui.notify`) and the model (the session-start guidance) are told once per
  * session start. Each clause is what a real untrusted session showed: the
  * registry refuses every language server not admitted from the user's own
- * config, a binary inside the project is refused and every install is blocked.
+ * config, a binary inside the project is refused, every install is blocked, and
+ * `project-code-admission.ts` starts no analyzer or test run that can load the
+ * project's own code.
  * The built-in tree-sitter, ast-grep and fact-rule checks are NOT a trust
  * decision: a flag (`--no-ast-grep`) or the dispatch config can switch one
  * off, so the notice says only that they MAY still run (#6098 round 3 F8).
  */
 export const UNTRUSTED_PROJECT_NOTICE =
-	"pi-lens: pi has not trusted this project, so some checks are off: language servers (no type errors), the project's own linters and formatters, and tool installs. The built-in tree-sitter and ast-grep checks may still run, unless you turned one off. A file reported as unchecked is not clean. Run /trust, or start a headless run with --approve.";
+	"pi-lens: pi has not trusted this project, so some checks are off: language servers (no type errors), the project's own linters and formatters, tool installs, and the project-wide checks that can run its code (unused code, duplicates, import cycles, vulnerabilities, and tests). The built-in tree-sitter and ast-grep checks may still run, unless you turned one off. A file reported as unchecked is not clean. Run /trust and restart pi, or start a headless run with --approve.";
 
-let trustState: ProjectTrustState = "unknown";
+/**
+ * Why a tool, an analyzer or a test run did not start in a refused project.
+ * The spawn seam and `project-code-admission.ts` both report this sentence.
+ */
+export const PROJECT_CODE_REFUSED =
+	"pi has not trusted this project, and this check can run the project's own code";
+
 const installRefusalWarnings = new Set<string>();
 // Bounded (#1363 review): dynamic contexts (per-formatter/per-server strings)
 // must not grow without limit across a long untrusted session. Clearing on
 // overflow trades an occasional repeat warning for bounded memory.
 const INSTALL_REFUSAL_WARNING_CAP = 200;
-// Monotonic transition counter (#1363 review): consumers needing
-// clear-on-transition semantics compare this lazily at use time instead of
-// registering callbacks -- a per-instance listener with no teardown path
+// `generation` is a monotonic transition counter (#1363 review): consumers
+// needing clear-on-transition semantics compare it lazily at use time instead
+// of registering callbacks -- a per-instance listener with no teardown path
 // strongly retains every instance ever constructed.
-let trustGeneration = 0;
+const answer = () =>
+	getProcessSingleton("project-trust", 1, () => ({
+		state: "unknown" as ProjectTrustState,
+		generation: 0,
+	}));
 
+/** Built on first use: an active store taxes every promise in the process. */
+let refusedScope: AsyncLocalStorage<true> | undefined;
+
+/**
+ * Run `run`, and all it starts, as a session that pi refuses. For the events
+ * of an activation that is not the primary; see the module header.
+ */
+export function withProjectTrustRefused<T>(run: () => T): T {
+	refusedScope ??= new AsyncLocalStorage<true>();
+	return refusedScope.run(true, run);
+}
+
+/** Negative inside a refused scope, so a memo never crosses the two answers. */
 export function getProjectTrustGeneration(): number {
-	return trustGeneration;
+	const { generation } = answer();
+	return refusedScope?.getStore() ? -1 - generation : generation;
 }
 
 function latchProjectTrustState(next: ProjectTrustState): void {
-	if (next === trustState) return;
-	trustState = next;
+	const latched = answer();
+	if (next === latched.state) return;
+	latched.state = next;
 	installRefusalWarnings.clear();
-	trustGeneration += 1;
+	latched.generation += 1;
 }
 
 /**
@@ -115,7 +150,7 @@ export function readProjectTrustFromContext(ctx: unknown): ProjectTrustState {
 
 /** Latch a trust state directly (tests, and the ctx adoption path below). */
 export function setProjectTrustState(next: ProjectTrustState): void {
-	const previous = trustState;
+	const previous = answer().state;
 	latchProjectTrustState(next);
 	if (previous !== next) {
 		logExtension({
@@ -134,7 +169,7 @@ export function setProjectTrustState(next: ProjectTrustState): void {
  */
 export function adoptProjectTrustFromContext(ctx: unknown): ProjectTrustState {
 	const next = readProjectTrustFromContext(ctx);
-	const previous = trustState;
+	const previous = answer().state;
 	latchProjectTrustState(next);
 	if (previous !== next) {
 		logExtension({
@@ -147,17 +182,23 @@ export function adoptProjectTrustFromContext(ctx: unknown): ProjectTrustState {
 	return next;
 }
 
-/** Adopt through the canonical host capability boundary. */
+/**
+ * Adopt through the canonical host capability boundary, and return the answer
+ * that holds for this activation's session. Only the primary's is adopted; any
+ * other activation gets its own answer, or the primary's when pi trusts it.
+ */
 export function adoptProjectTrustFromPorts(
 	ports: import("./host-ports.js").HostPorts,
+	primary: boolean,
 ): ProjectTrustState {
 	const next = ports.trust.isProjectTrusted();
-	setProjectTrustState(next);
+	if (primary) setProjectTrustState(next);
+	else if (next === "trusted") return getProjectTrustState();
 	return next;
 }
 
 export function getProjectTrustState(): ProjectTrustState {
-	return trustState;
+	return refusedScope?.getStore() ? "untrusted" : answer().state;
 }
 
 /** Test/teardown-only: back to the fail-open default. */
@@ -171,13 +212,13 @@ export function resetProjectTrust(): void {
  * (download + execute), never plain discovery of an already-present binary.
  */
 export function isToolInstallAllowedByTrust(): boolean {
-	return trustState !== "untrusted";
+	return getProjectTrustState() !== "untrusted";
 }
 
 /** Central gate for operations that may download or install executable content. */
 export function assertInstallAllowed(context: string): boolean {
 	if (isToolInstallAllowedByTrust()) return true;
-	recordDegradation({
+	recordDegradationOnce({
 		kind: "trust-refusal",
 		subject: context,
 		reason: projectTrustDenialReason(),
@@ -191,7 +232,7 @@ export function assertInstallAllowed(context: string): boolean {
 			subsystem: "project-trust",
 			level: "warn",
 			message: `install/materialization blocked: ${context}`,
-			metadata: { context, trustState },
+			metadata: { context, trustState: getProjectTrustState() },
 		});
 	}
 	return false;
@@ -204,12 +245,12 @@ export function assertInstallAllowed(context: string): boolean {
  * CLI, tests).
  */
 export function isLspSpawnAllowedByTrust(): boolean {
-	return trustState !== "untrusted";
+	return getProjectTrustState() !== "untrusted";
 }
 
 /** Human/log-readable reason, or undefined when nothing is being blocked. */
 export function projectTrustDenialReason(): string | undefined {
-	return trustState === "untrusted"
+	return getProjectTrustState() === "untrusted"
 		? "project is not trusted (host isProjectTrusted() === false)"
 		: undefined;
 }
@@ -237,10 +278,15 @@ export function setHostProjectTrustLoader(
 	loadProjectTrustSdk = loader;
 }
 
-/** Read pi's decision for a foreign cwd without answering or remembering a prompt. */
+/**
+ * Read pi's decision for a foreign cwd without answering or remembering a
+ * prompt. `insideTrustedProject` answers for a root pi saved nothing about when
+ * it lies inside a project this session was allowed to run.
+ */
 export async function readAdoptedProjectTrust(
 	root: string,
 	shutdownSignal?: AbortSignal,
+	insideTrustedProject = false,
 ): Promise<ProjectTrustState> {
 	if (!loadProjectTrustSdk) return getProjectTrustState();
 	try {
@@ -261,12 +307,13 @@ export async function readAdoptedProjectTrust(
 		}
 		const agentDir = sdk.getAgentDir();
 		const saved = new sdk.ProjectTrustStore(agentDir).get(root);
-		const trusted = !sdk.hasTrustRequiringProjectResources(root)
-			? (saved ?? true)
-			: (saved ??
-				sdk.SettingsManager.create(agentDir, agentDir, {
-					projectTrusted: false,
-				}).getGlobalSettings().defaultProjectTrust === "always");
+		const trusted =
+			insideTrustedProject || !sdk.hasTrustRequiringProjectResources(root)
+				? (saved ?? true)
+				: (saved ??
+					sdk.SettingsManager.create(agentDir, agentDir, {
+						projectTrusted: false,
+					}).getGlobalSettings().defaultProjectTrust === "always");
 		return trusted ? "trusted" : "untrusted";
 	} catch (trustErr) {
 		recordDegradationOnce({

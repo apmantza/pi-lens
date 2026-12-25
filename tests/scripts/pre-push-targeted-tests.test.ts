@@ -1253,7 +1253,6 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/clients/project-root-agreement-6086.test.ts",
 			"tests/clients/session-state-conformance.test.ts",
 			"tests/config/glossary-synonym-sweep.test.ts",
-			"tests/config/runner-group-id-census.test.ts",
 			// #5418: walks clients/dispatch/runners for every CLI a runner probes,
 			// and docs for the dispatch-runner tables and the autofix list.
 			"tests/config/registry-parity.test.ts",
@@ -1282,8 +1281,6 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/clients/abort-listener-release-sweep.test.ts",
 			"tests/clients/single-flight-ratchet.test.ts",
 			"tests/config/bounded-container-guard.test.ts",
-			// #5410: walks clients/, tools/ and mcp/ for client-owned binary lookups.
-			"tests/config/client-ladder-census.test.ts",
 			"tests/scripts/dist-freshness.test.ts",
 			// #277: reads the clients/lsp/servers/ definition modules.
 			"tests/scripts/lsp-idle-eviction-promote.test.ts",
@@ -1304,8 +1301,6 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",
-			// Shape 25 (#2146): walks the four production roots for process-wide slots.
-			"tests/config/process-slot-sweep.test.ts",
 			// #4590: walks both trees, so both change kinds must arm it.
 			"tests/config/env-path-key-composition-sweep.test.ts",
 			"tests/config/git-fixture-governance.test.ts",
@@ -1380,7 +1375,6 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/agents-governance.test.ts",
 			"tests/config/real-home-reader-registry.test.ts",
 			"tests/config/test-env-restore-sweep.test.ts",
-			"tests/config/test-server-teardown-sweep.test.ts",
 			"tests/config/module-instance-coverage.test.ts",
 			"tests/config/nightly-evaluated-floors.test.ts",
 			"tests/config/tmp-fixture-hygiene.test.ts",

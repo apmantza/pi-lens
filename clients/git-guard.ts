@@ -38,7 +38,13 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { absorbSettledRunnerBlockers } from "./deferred-runner-blockers.js";
+import {
+	GIT_GLOBAL_OPTIONS_WITH_INLINE_VALUE,
+	GIT_GLOBAL_OPTIONS_WITH_VALUE,
+	gitVerbIndex,
+} from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
+import type { ToldBlocker } from "./transcript-delivery.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import {
@@ -71,31 +77,24 @@ export interface TurnEndFindingsCache {
 	/** Context has consumed the message, but the guard still owns the state. */
 	consumed?: boolean;
 	/**
-	 * #5240: `content` is the repeat of blockers the model was already told
-	 * about (`blockerRepeatContent`), staged by a duplicate turn end. A pi
-	 * request takes it only as the first request of a prompt; any other request
-	 * leaves it staged. Absent on every record released before #5240.
-	 */
-	repeat?: boolean | undefined;
-	/**
-	 * #5532: each blocker section behind a repeat, in full, for the retained-
-	 * injection check, whatever the repeat renders (a collapsed blocker is a
-	 * pointer line, not its text). Absent on every record released before #5532.
-	 */
-	repeatBodies?: string[] | undefined;
-	/**
-	 * #5532: how `content` renders each inline blocker it carries within the
-	 * turn-end cap, written by a pi turn end only. The request that takes the
-	 * message counts these (`consumeTurnEndFindings`), the one count site.
-	 * Absent on every record released before #5532: such a record counts nothing.
+	 * #5905: how `content` tells each inline blocker it carries within the
+	 * turn-end cap, for the transcript entry; written by a pi turn end only.
+	 * Absent on every record released before #5532, and without `id` on every one
+	 * before #5905. A `collapsed` row of a record from before #6599 has no `still`
+	 * and tells the entry nothing.
 	 */
 	blockerDeliveries?:
-		| Array<{
-				filePath: string;
-				displayPath: string;
-				shown: "full" | "collapsed";
-		  }>
+		| Array<
+				{ filePath: string; shown: "full" | "collapsed" } & Partial<ToldBlocker>
+		  >
 		| undefined;
+	/**
+	 * #5905: names the transcript entry that will hold `content`; the slot's copy
+	 * carries the same id. Absent on every record released before #5905.
+	 */
+	deliveryId?: string | undefined;
+	/** #5905: files whose blocker `content` calls resolved. */
+	resolvedFiles?: string[] | undefined;
 	/**
 	 * #6145 / #6368 T6: deferred-runner skip cause keys (`runnerId` NUL cause)
 	 * the staged message rendered. The request that takes the message commits
@@ -592,34 +591,6 @@ function namesGuardedVerb(command: string, matcher: GitVerbMatcher): boolean {
 	return words.some((word) => matcher.matchesVerb(word, words));
 }
 
-/** Git global options that consume the following token as their value. */
-const GIT_GLOBAL_OPTIONS_WITH_VALUE = new Set([
-	"-C",
-	"-c",
-	"--config-env",
-	"--git-dir",
-	"--work-tree",
-	"--exec-path",
-	"--namespace",
-]);
-
-const GIT_GLOBAL_OPTIONS_WITH_INLINE_VALUE = [
-	"--config-env",
-	"--git-dir",
-	"--work-tree",
-	"--exec-path",
-	"--namespace",
-];
-
-/**
- * Index of git's subcommand token in `gitTokens` (which starts at the `git`
- * executable), after skipping global options and their values. Returns
- * `undefined` when the invocation has no subcommand at all — `git --help`,
- * `git --version`, or a trailing option with no verb behind it.
- *
- * Shared by the direct and indirect paths so both ask the same question about
- * the same position (#2007).
- */
 /** #5553: the commit half of {@link COMMIT_PUSH_MATCHER}, for the staged-delta read. */
 const COMMIT_ONLY_MATCHER: GitVerbMatcher = {
 	id: "commit",
@@ -635,35 +606,6 @@ const COMMIT_ONLY_MATCHER: GitVerbMatcher = {
  */
 export function mayRunGitCommit(toolName: string, input: unknown): boolean {
 	return detectGuardedGitVerb(toolName, input, COMMIT_ONLY_MATCHER);
-}
-
-function gitVerbIndex(gitTokens: string[]): number | undefined {
-	let i = 1;
-	while (i < gitTokens.length && gitTokens[i].startsWith("-")) {
-		const option = gitTokens[i];
-		if (["--help", "-h", "--version", "-v", "-V"].includes(option)) {
-			return undefined;
-		}
-		if (option === "--") return i + 1 < gitTokens.length ? i + 1 : undefined;
-		if (
-			["-C", "-c"].some(
-				(prefix) => option.startsWith(prefix) && option.length > prefix.length,
-			)
-		) {
-			i += 1;
-			continue;
-		}
-		if (
-			GIT_GLOBAL_OPTIONS_WITH_INLINE_VALUE.some((prefix) =>
-				option.startsWith(`${prefix}=`),
-			)
-		) {
-			i += 1;
-			continue;
-		}
-		i += GIT_GLOBAL_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
-	}
-	return i < gitTokens.length ? i : undefined;
 }
 
 /**
@@ -2115,7 +2057,8 @@ function carriedTurnEndBlockers(
  * The only fields a record that makes NO claim carries (#4733 r1 F3): what the
  * `--lens-guard`-off turn-end writer stores for delivery
  * (`clients/runtime-turn.ts`, the `else` branch), and 3.8.74's `{ content }`.
- * `deliverTo` (#4943) addresses the content; it claims nothing.
+ * `deliverTo` (#4943) addresses the content, and `deliveryId` and
+ * `resolvedFiles` (#5905) describe its transcript entry; they claim nothing.
  */
 const NO_CLAIM_FIELDS = [
 	"content",
@@ -2123,6 +2066,8 @@ const NO_CLAIM_FIELDS = [
 	"affectedFilesTruncated",
 	"provenance",
 	"deliverTo",
+	"deliveryId",
+	"resolvedFiles",
 ] as const;
 
 /**
@@ -2206,14 +2151,10 @@ function withoutGone(
 			.join("\n\n");
 	const content = live(message.content);
 	if (content === message.content) return message;
-	const repeatBodies = message.repeatBodies?.map(live).filter(Boolean);
-	// A repeat holds blockers only, under a heading of its own.
-	if (!content || (message.repeat === true && !repeatBodies?.length))
-		return undefined;
+	if (!content) return undefined;
 	return {
 		...message,
 		content,
-		repeatBodies,
 		blockerDeliveries: message.blockerDeliveries?.filter(
 			({ filePath }) => !gone.files.has(guardPathKey(filePath, cwd)),
 		),
@@ -3105,6 +3046,56 @@ export function mergeGitGuardTestFailure(
 	});
 }
 
+/**
+ * #5905: the paragraphs of the record that this session's commit is refused
+ * for, past its inline blockers (`inlineFiles`): a cascade's blocker in a file
+ * that uses the edited one, a lane's report, a test failure. The blocker
+ * reminder names them, so it reads the record by the gate's own rule: a record
+ * whose files changed since names no blocker there either.
+ */
+export function recordedBlockerText(
+	cacheManager: CacheManager,
+	cwd: string,
+	sessionId: string,
+	inlineFiles: readonly string[],
+): string[] {
+	const record = cacheRecord(cacheManager, cwd);
+	if (
+		record?.hasBlockers !== true ||
+		cacheManager.inspectCacheDetail("turn-end-findings", cwd).inspection !==
+			"fresh"
+	)
+		return [];
+	const inline = new Set(inlineFiles.map((file) => guardPathKey(file, cwd)));
+	const text = [
+		recordPartitions(record).find((part) => part.sessionId === sessionId)
+			?.blockerContent,
+		record.sessionId === sessionId ? record.testFailureContent : undefined,
+	]
+		.flatMap((content) => content?.split("\n\n") ?? [])
+		.map((paragraph) => {
+			const lines = attributedLines(paragraph, cwd);
+			return lines
+				? lines
+						.filter(({ key }) => !inline.has(key))
+						.map(({ line }) => line)
+						.join("\n")
+				: paragraph;
+		})
+		.filter((paragraph) => paragraph.trim() !== "");
+	if (text.length === 0) return [];
+	const current = record.affectedFiles
+		.map((file) => ({
+			recorded: record.fileContentHashes[guardPathKey(file, cwd)],
+			now: currentFileFingerprint(resolveGuardPath(file, cwd)),
+		}))
+		.filter(({ now }) => now !== "missing");
+	return current.length > 0 &&
+		current.every(({ recorded, now }) => recorded === now)
+		? text
+		: [];
+}
+
 /** A passing test run resolves only its own previous test failures. */
 export function clearGitGuardTestFailure(
 	cacheManager: CacheManager,
@@ -3222,6 +3213,21 @@ function firstExpiredSuppressionVerdict(
 	return undefined;
 }
 
+/**
+ * #6541: whether every change since `seq` left its file missing from disk. A
+ * step this session has no receipt of (a sibling process's) is not known to be a
+ * delete.
+ */
+function onlyDeletesSince(runtime: RuntimeCoordinator, seq: number): boolean {
+	const steps = runtime.getMutationsSince(seq);
+	return (
+		steps.length === runtime.projectSeq - seq &&
+		steps.every(
+			({ filePath }) => currentFileFingerprint(filePath) === "missing",
+		)
+	);
+}
+
 export function evaluateGitGuard(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
@@ -3262,7 +3268,10 @@ export function evaluateGitGuard(
 		? `Run ${diagnosticsTool} mode=all for full details, then commit again.`
 		: "Inspect the full diagnostics, then commit again.";
 	/** #5999 D1: files whose record this gate keeps for one refusal. */
-	let outsideChanged: string[] = [];
+	let outsideChanged: Array<{
+		filePath: string;
+		goneImport?: string | undefined;
+	}> = [];
 	// #3814: a collect-later runner's answer that settled since the last turn
 	// end has not been drained yet, so the latch below cannot know it. Feeding it
 	// into the blocker map first makes the latch the one verdict. A failure here
@@ -3347,13 +3356,20 @@ export function evaluateGitGuard(
 		});
 		const shown = outsideChanged
 			.slice(0, 3)
-			.map((file) => shownLatchFile(file, cwd))
+			.map(
+				({ filePath, goneImport }) =>
+					`${shownLatchFile(filePath, cwd)} ${
+						goneImport === undefined
+							? "changed outside pi-lens"
+							: `imports ${shownLatchFile(goneImport, cwd)}, which was deleted`
+					}`,
+			)
 			.join(", ");
 		// Only a write re-arms the record from what it finds: the LSP probe
 		// reaches the store on a confirmed clean alone (#6200 F2).
 		return {
 			block: true,
-			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} changed outside pi-lens after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
+			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
 		};
 	}
 	const held = runtime.gitGuardStatus(inScope);
@@ -3461,6 +3477,24 @@ export function evaluateGitGuard(
 	if (record.sessionId !== me || record.carriedBlockers !== undefined) {
 		return unknown(cwd, "session_mismatch", {}, recordRemedy());
 	}
+	// #6541: asked before the sequence, which the delete itself moves: a refusal
+	// for it told the agent to write a deleted file again. Only a delete is let
+	// past the sequence: after a rename the blocked bytes are at a path the
+	// record does not name.
+	const { affectedFiles, projectSeqEnd } = record;
+	if (
+		affectedFiles.length > 0 &&
+		onlyDeletesSince(runtime, projectSeqEnd) &&
+		affectedFiles.every(
+			(file) =>
+				currentFileFingerprint(resolveGuardPath(file, cwd)) === "missing",
+		)
+	) {
+		logDecision(cwd, "allowed", "affected_files_resolved", {
+			projectSeq: projectSeqEnd,
+		});
+		return { block: false };
+	}
 	if (record.projectSeqEnd !== runtime.projectSeq) {
 		// #5790 review F1: these record checks name the record's own steps too.
 		return unknown(
@@ -3516,16 +3550,12 @@ export function evaluateGitGuard(
 			return unknown(cwd, "file_unreadable", { file: resolved });
 		}
 	}
-	if (record.hasBlockers && record.affectedFiles.length === 0) {
+	if (record.affectedFiles.length === 0) {
 		return unknown(cwd, "blocker_without_affected_file");
 	}
 	// A deleted/ignored affected file has been resolved; no stale blocker is
 	// allowed to survive solely because its old path remains in the record.
-	if (
-		record.hasBlockers &&
-		liveFiles.length === 0 &&
-		record.affectedFiles.length > 0
-	) {
+	if (liveFiles.length === 0) {
 		logDecision(cwd, "allowed", "affected_files_resolved", {
 			projectSeq: record.projectSeqEnd,
 		});

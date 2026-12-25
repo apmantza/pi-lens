@@ -86,17 +86,21 @@ beforeEach(async () => {
 	runtime.projectRoot = tmp;
 	resetDegradationLedger();
 	resetWorkspaceDiagnosticsCacheSession(0);
-	notified = [];
-	restarted = [];
+	// Each case's double keeps that case's own lists: the look of a case that
+	// timed out went on and notified into the next one (#6158, run 49304150578).
+	const ownNotified: typeof notified = [];
+	const ownRestarted: string[] = [];
+	notified = ownNotified;
+	restarted = ownRestarted;
 	await installLspServiceDouble({
 		restartPrimaryClientsUnder: async (root: string) => {
-			restarted.push(root);
+			ownRestarted.push(root);
 			return [root];
 		},
 		notifyOutOfBandFileChanges: (
 			events: ReadonlyArray<{ filePath: string; type: number }>,
 		) => {
-			notified.push(...events);
+			ownNotified.push(...events);
 		},
 	});
 	getLSPService();

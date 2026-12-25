@@ -64,16 +64,23 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 	// own result, hands it to the seam, and the seam is the only thing that can
 	// exit 0. The classification itself is pinned from fixtures in
 	// tests/scripts/check-shard-verdict.test.ts.
-	it("keeps exactly one check named `TLA+ models`: an always() aggregate over the shard job, classified by the shared shard-verdict seam", () => {
+	it("keeps exactly one check named `TLA+ models`: an aggregate that starts on every shard set that is not green, classified by the shared shard-verdict seam", () => {
 		const named = Object.entries(JOBS).filter(
 			([, job]) => job.name === "TLA+ models",
 		);
 		expect(named.map(([id]) => id)).toEqual(["tla-models"]);
 		const aggregate = JOBS["tla-models"];
 		// #5082: `changes` joins so the aggregate can tell "formal/ proven
-		// unchanged, no shard started" from "a shard is missing".
-		expect(asList(aggregate.needs)).toEqual(["changes", "tla-shards"]);
-		expect(aggregate.if).toBe("always()");
+		// unchanged, no shard started" from "a shard is missing". The state table
+		// is in tests/config/docs-only-ci-skip.test.ts.
+		expect(asList(aggregate.needs)).toEqual([
+			"changes",
+			"reuse-pr-run",
+			"tla-shards",
+		]);
+		expect(aggregate.if).toBe(
+			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' && (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')",
+		);
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.tla-shards.result }}");
 		const step = aggregate.steps?.find(
 			(entry) => entry.name === "Require every TLA+ models shard to succeed",
@@ -156,10 +163,14 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 			entry.run?.includes("check-tla-models.mjs"),
 		);
 		expect(step?.env?.SHARD).toBe("${{ matrix.shard }}");
+		// #5182: unwired, the empty variable checks every model again.
+		expect(step?.env?.FORMAL_DIRS).toBe(
+			"${{ needs.changes.outputs.formal_dirs }}",
+		);
 		expect(step?.run?.trim().split("\n")).toEqual([
 			"java -version",
 			'test "${SHARD##*/}" = "${{ strategy.job-total }}"',
-			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }"',
+			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }" --dirs "$FORMAL_DIRS"',
 		]);
 	});
 
@@ -272,52 +283,32 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		assertNonEmptyScan("model cost rows", Object.keys(table.files).length, 100);
 	});
 
-	// #4672 cap sizing: the old 12-minute cap sat AT the measured maximum (735 s
+	// Recurrence (#4672): the 12-minute cap sat AT the measured maximum (735 s
 	// against 720 s on run 39380875926), so a slower runner turned finished work
-	// into `cancelled`. The cap is the second mechanism behind the partition, and
-	// it must keep the margin the file records.
-	it("sizes the shard cap from the measured worst shard, with margin", () => {
+	// into `cancelled`. Judged from the cost table, so models that grow past the
+	// margin red here and ask for a shard, not for a cap over 15 minutes (#5182).
+	it("sizes the shard cap from the costliest shard, with margin", () => {
 		const shard = JOBS["tla-shards"];
 		const cap = Number(
 			(shard as Job & { "timeout-minutes"?: number })["timeout-minutes"],
 		);
-		// The projected worst shard after the cost-weighted partition is ~505 s
-		// (1538 s of TLC work at the measured 3.05 s work per second of wall);
-		// the worst shard ever observed at the old partition was 735 s -- the
-		// attempt the 720 s cap CUT SHORT, not the 724 s the p90 table's maximum
-		// shows, because that table cannot contain a censored attempt (F6).
-		expect(cap).toBe(20);
-		expect(cap * 60).toBeGreaterThanOrEqual(1.5 * 735);
-		const file = readFileSync(
-			resolve(ROOT, ".github/workflows/ci.yml"),
-			"utf8",
+		const total = shard.strategy?.matrix?.shard?.length ?? 0;
+		const table = loadModelCosts(ROOT);
+		const heaviest = Math.max(
+			...Array.from({ length: total }, (_, index) =>
+				selectConfigs(["--shard", `${index + 1}/${total}`], ROOT).reduce(
+					(sum, config) =>
+						sum + (table.files[modelCostId(ROOT, config)] ?? table.max),
+					0,
+				),
+			),
 		);
-		const block = file.slice(
-			file.indexOf("#4672 cap sizing"),
-			file.indexOf("#4672 cap sizing") + 2400,
-		);
-		// The comment carries the measured tail and the margin, not a guess: both
-		// cancellations (attempt 1 at 735 s, attempt 2 at 726 s, each against the
-		// 720 s cap) and the per-shard-position p90 the cap was sized from.
-		const whole = readFileSync(
-			resolve(ROOT, ".github/workflows/ci.yml"),
-			"utf8",
-		);
-		expect(whole).toContain("735 s and then 726 s against 720 s");
-		expect(whole).toContain("118491126416");
-		expect(whole).toContain("118632989721");
-		expect(block).toContain("700 s (shard 4)");
-		// F6: the p90 table excludes the two attempts the cap censored, so its
-		// 724 s maximum is NOT the worst shard ever observed; the margin is
-		// stated against 735 s (1200/735 = 1.63x), and the table's window says
-		// what it leaves out. The comment is wrapped, so collapse it before
-		// matching a phrase that spans lines.
-		const prose = block.replace(/^[ \t]*#/gm, "").replace(/\s+/g, " ");
-		expect(prose).toContain(
-			"excludes the two attempts the 720 s cap cut short",
-		);
-		expect(prose).toContain("1.63x the worst shard ever observed (735 s)");
-		expect(prose).not.toContain("1.6x the worst shard ever observed (724 s)");
+		// The slowest shard measured in 2026-12 did 2.3 s of TLC work per second
+		// of wall; setup takes about 45 s.
+		const projectedWorst = heaviest / 2.3 + 45;
+		expect(heaviest).toBeGreaterThan(100);
+		expect(cap).toBeLessThan(15);
+		expect(cap * 60).toBeGreaterThanOrEqual(1.3 * projectedWorst);
 	});
 
 	// The balance line is the shard's own record of the split; without it a

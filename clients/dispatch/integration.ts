@@ -28,6 +28,7 @@ import {
 	formatLatencyReport,
 	getLatencyReports,
 	isPromotableWarning,
+	recheckRunners,
 	type RunnerLatency,
 	RunnerRegistry,
 	type RunnerResultSink,
@@ -1657,8 +1658,8 @@ export async function computeCascadeForFile(
 						: graphBuildInfo.mode === "skipped"
 							? graphBuildInfo.skipReason === "too_many_files"
 								? graphBuildInfo.sourceFileCountTruncated
-									? `review graph disabled — more than ${graphBuildInfo.maxFileCount ?? "?"} files (cap ${graphBuildInfo.maxFileCount ?? "?"})`
-									: `review graph disabled — ${graphBuildInfo.sourceFileCount ?? "?"} files over the ${graphBuildInfo.maxFileCount ?? "?"} cap`
+									? `review graph disabled — more than ${graphBuildInfo.maxFileCount ?? "?"} non-test source files (cap ${graphBuildInfo.maxFileCount ?? "?"})`
+									: `review graph disabled — ${graphBuildInfo.sourceFileCount ?? "?"} non-test source files over the ${graphBuildInfo.maxFileCount ?? "?"} cap`
 								: graphBuildInfo.skipReason === "unsafe_root"
 									? "review graph skipped — workspace root is at/above home dir"
 									: `review graph unavailable (${graphBuildInfo.skipReason ?? "skipped"})`
@@ -3696,6 +3697,60 @@ export async function dispatchLintWithResult(
 		}
 
 		return result;
+	} finally {
+		sessionFacts.endDispatchFor(ctx.filePath);
+	}
+}
+
+/**
+ * #6560: run the recorded blockers' own runners again over `filePath`, whose
+ * bytes did not change while an import of it did. The answers settle in the
+ * turn-end drain like any late runner's. `ranges` are the recorded blockers'
+ * lines, so a runner that judges only an edit looks at those.
+ *
+ * @returns the runners that were started; the rest will not answer.
+ */
+export async function recheckRecordedRunners(
+	filePath: string,
+	workspaceRoot: string,
+	pi: PiAgentAPI,
+	options: {
+		runnerIds: ReadonlySet<string>;
+		ranges: ModifiedRange[] | undefined;
+		analysisRootMode: AnalysisRootMode;
+		sessionGeneration: GenerationHandle;
+		sessionId: string | undefined;
+	},
+): Promise<string[]> {
+	const ctx = {
+		...createDispatchContext(
+			filePath,
+			resolveLanguageRootForFile(filePath, workspaceRoot),
+			pi,
+			sessionFacts,
+			true,
+			options.ranges,
+			nodePath.resolve(workspaceRoot),
+			undefined,
+			undefined,
+			undefined,
+			options.sessionGeneration,
+			options.sessionId,
+			options.analysisRootMode,
+		),
+		recordedRunnerIds: options.runnerIds,
+		importRecheck: true as const,
+	};
+	if (!ctx.kind) return [];
+	sessionFacts.clearFileFactsFor(ctx.filePath);
+	try {
+		await runProviders(ctx);
+		return await recheckRunners(
+			ctx,
+			withSpotbugsGroup(ctx.kind, getDispatchGroupsForKind(ctx.kind, pi), ctx),
+			options.runnerIds,
+			sessionRunnerRegistry,
+		);
 	} finally {
 		sessionFacts.endDispatchFor(ctx.filePath);
 	}

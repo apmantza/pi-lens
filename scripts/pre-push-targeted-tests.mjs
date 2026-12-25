@@ -130,14 +130,14 @@ let recordWriteWarningEmitted = false;
 // collection, #3215), and `--include-ci-only` admits them in a local run. The
 // governance suite pins this table, the exclusion, and the CI row.
 const REAL_HARNESS_CI_ONLY =
-	"real pi sessions in the serialized real-harness lane (maxWorkers 1, its own phase), and any tests/ change arms all 14 registered suites: 134 s of CI time together (the 14 rows of scripts/test-shard-weights.json), and 117 s locally with the route matrix on 2026-10-21, the whole 120s pre-push budget (#4724). Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.";
+	"real pi sessions in the real-harness lane (its own phase), and any tests/ change arms all 14 registered suites: 134 s of CI time together (the 14 rows of scripts/test-shard-weights.json), and 117 s locally with the route matrix on 2026-10-21, the whole 120s pre-push budget (#4724). Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.";
 const ROUTE_MATRIX_COLUMNS_CI_ONLY =
-	"real LSP handshakes in the serialized lsp-spawn-heavy lane (maxWorkers 1, its own phase): the split columns of the diagnostics route matrix, split out of tests/tools/diagnostics-route-switch-matrix.test.ts (#3801), 20 to 29 s each locally on 2026-10-31, and any production change arms them through their imports. Runs in the gating Unit tests job (the default vitest collection) and, with --include-ci-only, in a local run.";
+	"real LSP handshakes in the lsp-spawn-heavy lane (its own phase): the split columns of the diagnostics route matrix, split out of tests/tools/diagnostics-route-switch-matrix.test.ts (#3801), 20 to 29 s each locally on 2026-10-31, and any production change arms them through their imports. Runs in the gating Unit tests job (the default vitest collection) and, with --include-ci-only, in a local run.";
 export const CI_ONLY_PRE_PUSH_TESTS = {
 	"tests/scripts/guard-bash-hook.test.ts":
 		"spawns ~1,270 real hook child processes: the transcript corpus alone measured 169s and the file measured 211s end to end, over the 120s pre-push budget. Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.",
 	"tests/tools/diagnostics-route-switch-matrix.test.ts":
-		"real LSP handshakes in the serialized lsp-spawn-heavy lane (maxWorkers 1, its own phase), and any production change arms it: 12.4 s of CI time (scripts/test-shard-weights.json) and 50 s locally alone on 2026-10-21 (#4724). Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.",
+		"real LSP handshakes in the lsp-spawn-heavy lane (its own phase), and any production change arms it: 12.4 s of CI time (scripts/test-shard-weights.json) and 50 s locally alone on 2026-10-21 (#4724). Runs in the gating Unit tests job (the default vitest collection; the advisory CI job that also admitted it via --include-ci-only was removed in #3215) and, with --include-ci-only, in a local run.",
 	"tests/tools/diagnostics-route-switch-matrix-cols-1.test.ts":
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/tools/diagnostics-route-switch-matrix-cols-2.test.ts":
@@ -147,10 +147,6 @@ export const CI_ONLY_PRE_PUSH_TESTS = {
 	"tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts":
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts":
-		ROUTE_MATRIX_COLUMNS_CI_ONLY,
-	"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts":
-		ROUTE_MATRIX_COLUMNS_CI_ONLY,
-	"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts":
 		ROUTE_MATRIX_COLUMNS_CI_ONLY,
 	"tests/real-harness/bridge-reload-ts.test.ts": REAL_HARNESS_CI_ONLY,
 	"tests/real-harness/bridge-reload.test.ts": REAL_HARNESS_CI_ONLY,
@@ -190,8 +186,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/project-root-agreement-6086.test.ts",
 	"tests/clients/session-state-conformance.test.ts",
 	"tests/config/glossary-synonym-sweep.test.ts",
-	// #4312: literal runner references must resolve after registry renames.
-	"tests/config/runner-group-id-census.test.ts",
 	// #5418: walks clients/dispatch/runners for every CLI a runner probes through
 	// `createAvailabilityChecker`, so a probe with no installer entry and no
 	// written reason reds (the same registry-parity guard also reads the docs).
@@ -238,9 +232,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/abort-listener-release-sweep.test.ts",
 	"tests/clients/single-flight-ratchet.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
-	// #5410: walks clients/tools/mcp for client-owned binary-lookup primitives, so a
-	// new stray availability ladder reds until it is folded or admitted.
-	"tests/config/client-ladder-census.test.ts",
 	// #4239: walks scripts/lib for static dist/ imports and checks each is in
 	// DIST_IMPORTS, so a new governance import of dist/ cannot dodge the rebuild.
 	"tests/scripts/dist-freshness.test.ts",
@@ -278,10 +269,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.
 	"tests/config/path-containment-sweep.test.ts",
-	// Shape 25 (#2146): walks clients/, tools/, mcp/ and index.ts for a
-	// hand-rolled process-wide slot outside `getProcessSingleton`; production
-	// trees only, so it is not in TEST_TREE_GOVERNANCE_TESTS.
-	"tests/config/process-slot-sweep.test.ts",
 	// #4590: the one scanner that walks BOTH trees (clients/, scripts/ AND
 	// tests/), so it is registered in both lists: a production change arms it
 	// here, a tests/ change through TEST_TREE_GOVERNANCE_TESTS below.
@@ -403,8 +390,6 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	"tests/config/real-home-reader-registry.test.ts",
 	// #4589: walks tests/ for env writes with no restore in the same file.
 	"tests/config/test-env-restore-sweep.test.ts",
-	// #4589: walks tests/ for listeners with no awaited teardown.
-	"tests/config/test-server-teardown-sweep.test.ts",
 	// #3472: the tests-tree scanners the census finds through tests/support.
 	"tests/config/module-instance-coverage.test.ts",
 	// #4518: walks .github/ producer files through

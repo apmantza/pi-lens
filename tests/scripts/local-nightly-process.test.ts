@@ -202,7 +202,7 @@ child.on("close", () => process.stdout.write(seen));`,
 			'cat >/dev/null; echo {} >"$3/package-lock.json"',
 		);
 		executable(join(stubs, "npm"), "[ $1 != ci ] || mkdir node_modules");
-		const fixtures = ["passes", "known", "half", "skipped", "silent"];
+		const fixtures = ["passes", "known", "half", "skipped", "silent", "nodiag"];
 		const row = (lang: string, state: string) => ({ lang, state });
 		const rows = [
 			row("passes", "pass"),
@@ -210,6 +210,8 @@ child.on("close", () => process.stdout.write(seen));`,
 			row("half", "pass"),
 			row("half", "fail"),
 			row("skipped", "skip"),
+			// cmake's server reports no diagnostics: installed, never "passed".
+			row("nodiag", "no-diagnostics"),
 		];
 		executable(
 			join(stubs, "node"),
@@ -231,6 +233,7 @@ esac`,
 		expect(result.status, result.stdout + result.stderr).toBe(0);
 		expect(readdirSync(join(root, "cache/installed")).sort()).toEqual([
 			"known",
+			"nodiag",
 			"passes",
 		]);
 	});

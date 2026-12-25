@@ -11,16 +11,19 @@ a test, that test is its enforcer. Bot-opened pull requests are in
 The seven advisory lint tools are steps of one `Lint (advisory)` job, and the PR
 title and close-keyword checks are steps of one gating `PR metadata` job.
 `actionlint` and `markdownlint` share one gating `actionlint & markdownlint` job,
-and `Lint & type-check` also runs `depcruise:check`. Both feed `CI gate`.
+and `Lint & type-check` also runs the format check, knip and
+`depcruise:check`. Both feed `CI gate`. The changelog check is a step of
+`Changed files`.
 `ci-infra-kill-rerun.yml` has no `pull_request` trigger, so its jobs post no
 skipped rows on a PR. `ci-verdict-labels.yml` clears stale labels when GitHub
 requests a CI run for a same-repository PR; like `ci-infra-kill-rerun.yml`,
 it runs on `workflow_run`, so it posts no skipped check on a fork PR.
 
-CI cost gates (#3801). ci.yml has no heavy-advisory gate: its `heavy-gate` job
-and ci-verdict's deferred-row list are retired (an older head's
-`Heavy advisory gate (advisory)` row still classifies as advisory by its
-suffix and never gates). CodeQL runs only in `codeql.yml`, once a day on a
+CI cost gates (#3801). `Prove diff`, `Changed tests shuffled` and `Diff
+coverage`, all advisory, run only on the head that is ready to merge (#5182; see
+"The final checks"). The old `heavy-gate` job, which polled for the gate, is retired (an older head's
+`Heavy advisory gate (advisory)` row still classifies as advisory by its suffix
+and never gates). CodeQL runs only in `codeql.yml`, once a day on a
 schedule and on dispatch, with no master-push or pull-request run, so a new
 alert surfaces on master up to a day after its change, not on its PR. A
 docs-only pull request (root `*.md`, `docs/**`, `.changelog/**` and
@@ -66,25 +69,40 @@ non-advisory row: absent on a pull request, and a manual dispatch on a branch
 reads as advisory unless the PR author is a bot (#4090, #5062).
 
 On a pull request, `TLA+ models`
-model-checks only when `formal/` (or its checker or ci.yml) changed: its shards
-skip at job level as `TLA+ checks` and the aggregate still reports. A master
-push model-checks only when its own range changes `formal/` or what runs it (`changes` passes
-`--before` and `--after`, #3878); `tla-nightly.yml` runs every model nightly
-and reports note-only drift. Every other event, and a push whose range cannot be
-read, model-checks (`changes` sets `formal=true`). A REQUIRED job never skips at
-job level: ci-verdict and the merge train demand a literal `success`. Implicit
-`success()` reads every ancestor, so a job behind a skippable ancestor skips even
-when its direct needs are green.
+model-checks only when `formal/` (or its checker, the classifier, the shard
+packer or ci.yml) changed, but not for
+`formal/coverage-map.json` or `formal/switch-pins.json`, which it never reads:
+its shards skip at job level as `TLA+ checks`. The shards check only the
+`formal/<folder>/` folders the diff moves (`formal_dirs`,
+`check-tla-models.mjs --dirs`). A cost-table change adds the folders of its
+added, removed or changed `files` and `states` rows; an unreadable side or a
+change outside those rows (`sources`, the run ids, excepted) checks every
+model. A change to the checker, the classifier, the shard packer, ci.yml, or any
+other kind of file under `formal/` also checks every model (#5182). A master push model-checks only when its own range changes `formal/` or what runs
+it (`changes` passes `--before` and `--after`, #3878); `tla-nightly.yml` runs
+every model nightly and reports note-only drift. Every other event, and a push
+whose range cannot be read, model-checks (`changes` sets `formal=true`). A
+REQUIRED job never skips at job level: ci-verdict and the merge train demand a
+literal `success`. Implicit `success()` reads every ancestor, so a job behind a
+skippable ancestor skips even when its direct needs are green.
+
+`Unit tests` and `TLA+ models` are the shard aggregates. Each starts only when
+its shards are not all green, and then its verdict decides (#5182). On green
+shards it skips and `CI gate` reads the shards itself. Neither is a required
+check.
 
 ## One required check (#5505)
 
 `CI gate` in `ci.yml` always runs, even after a failed or skipped dependency.
 It checks the classifier, changelog, linters, format, knip, latency, production
-build, install matrix, Windows tests, and Unit and TLA+ aggregates. The only
-skip it accepts is `TLA+ models` when classification succeeds with `formal=false`.
-The aggregates judge their own shards. The nightly p90 report follows the same
+build, install matrix, Windows tests, and the Unit and TLA+ shards. A shard set
+passes when it is green or its aggregate is green. The only shard set that may
+be missing is TLA+, when classification succeeds with `formal=false`. On a push
+to `master` that relies on a pull request run, it checks only the jobs that still
+run (next section). The nightly p90 report follows the same
 `needs` graph to measure each job against its own timeout. It names each job,
-matrix leg, or shard that had no timing sample.
+matrix leg, or shard that had no timing sample, except an aggregate that
+skipped on measured shards.
 
 `Hot-path latency` replaces `Hot-path latency (advisory)`. It reports success
 without timing only when `changes` reports `hotpath=false` for a PR or push.
@@ -98,13 +116,92 @@ PRs against the new workflow before merging. `BRANCH_PROTECTION_CONTEXTS`
 change. `ci-verdict` checks live protection and the PR rollup. It also checks
 non-advisory rows outside CI, including PR metadata and install smoke.
 
+## A push to master that a pull request already tested
+
+A push to `master` does not repeat the tests when a pull request run passed on
+the same code (#3801). The job `reuse-pr-run` decides with
+`scripts/reuse-pr-run.mjs`. The code is the same only when the two git tree ids
+are equal. A run counts only when all of this holds; anything else, and every
+failed read, runs the full CI:
+
+- The pushed commit is a merge, and the run is a `ci.yml` run of the merged head.
+- The event is `pull_request`, and the branch is in this repository. A fork's
+  run and a dispatched run never count.
+- The run is on its first attempt. A rerun never counts, finished or not.
+- `CI gate` is green, so each job that the push would skip passed. Every other
+  job is green too. `Unit tests`, `TLA+ models` and `TLA+ checks` may be skipped,
+  as on any green run.
+- The run may still be open: the macOS leg is not read. No push skips it.
+- The run recorded the commit it tested, and that commit has the pushed tree.
+
+GitHub's run object names only the pull request's head, not the merge commit
+that the run tested. So `Changed files` has a step named `Tested commit <sha>`.
+No checkout in `ci.yml` sets `ref`, so every job tests that commit. A rerun of a
+pull request run therefore tests the old merge commit; push, or update the
+branch, to test against the new base. Equal trees also mean equal workflow
+files, because a `pull_request` run takes `ci.yml` from its merge commit.
+
+A push that relies on a run still runs `Changed files`, `actionlint &
+markdownlint`, all three `Install test` legs and `CI gate`. The install legs do
+their full work on a push, on a manual run, and on a pull request that changes
+an install path (`INSTALL_PATHS` in `scripts/ci-changed-files.mjs`), and `actionlint & markdownlint` saves the cache
+that pull requests restore. `reuse-pr-run` itself fills the npm cache of the
+Unit shards after a lockfile change. The job summary names the run and links it.
+
+Such a master run has no Unit, Windows, TLA+, lint or build result of its own.
+Read them from the run it names: its `Reuse a pull request run` job has a step
+`Reused run <id>`, and `reusedRunId` reads it. `scripts/check-ci-job-p90.mjs`
+does this. The nightly test history already collects the artifacts of pull
+request runs. To force the full suite on `master`, dispatch `ci.yml`.
+
+## The final checks
+
+`final-checks.yml` holds `Prove diff`, `Changed tests shuffled` and `Diff
+coverage` (#5182). They judge a finished diff, so they run once, not on every
+push. The label `ci:final` starts them on the current head. The label can stay on
+the PR: a push does not start them, and to start them again you remove it and add
+it. The land tooling does this after a green `CI gate`. By hand:
+
+```sh
+gh pr edit <n> --remove-label ci:final
+gh pr edit <n> --add-label ci:final
+```
+
+On a fork PR the run can need an approval, like each run of a fork. The checks
+test the merge commit of that moment and are listed on the PR head.
+
+A head without a result has not passed. The rows can be absent, or `skipped`,
+`cancelled` or `timed_out`; `ci-verdict.mjs` names each such check on its `No
+result on this head` line. The exit code does not change, because the checks are
+advisory. Any other label also starts the workflow, but then its jobs are
+skipped and are listed under a raw name, `${{ matrix.check }} (advisory)`.
+
+## The 15-minute limit
+
+A PR run reaches `CI gate` within 15 minutes when runners are free (#5182). The
+final checks start after that and take up to 14 minutes. Each job has a
+cap of 14 minutes, or 13 when `CI gate` waits for it. A job that reaches its cap
+is cancelled, and `CI gate` reads that as a failure, not as a pass, unless every
+gating step of that Unit or TLA+ shard had already succeeded (#4672).
+`tests/config/pr-ci-time-cap.test.ts` checks the caps in every workflow a pull
+request starts. When a job comes near its cap, split it or cut its work.
+
+The limit does not cover time in the runner queue, and it adds up only while the
+short jobs before and after the shards (`changes`, `CI gate`) take seconds, as
+they do now. The account runs 20 jobs at once, and `ci.yml` asks for 13 at the
+start. The queue model of #5182 puts two simultaneous runs at a median of 12
+minutes and three at 13, with one in three of those over 15. The Unit shards are
+about four fifths of the gating work, so only a shorter suite moves that.
+`prod-install-build` and the `install-test` legs wait for `changes` for this
+reason alone: the shards then ask for runners first.
+
 ## The Windows unit leg
 
 The Windows unit leg (`Unit tests Windows`, job key `unit-tests-windows`) GATES
 by maintainer decision on 2026-10-17: it runs the real `win32` gates, and
 advisory reds were waved through (the incidents are in `HISTORY.md`). It
-therefore starts on every event like the Unit shards and never skips at job
-level. `CI gate` requires it. Its population is every `process.platform`
+therefore starts on every event like the Unit shards, and skips only on a push
+to `master` that relies on a pull request run. `CI gate` requires it. Its population is every `process.platform`
 Windows gate, `tool-cwd`, the `tests/config/*` files that mention `win32` or
 `process.platform`, and the shrink-only `WINDOWS_LANE_ADMISSIONS` rows
 (`scripts/lib/win32-gate-population.mjs`). The admissions keep the install-policy
@@ -146,9 +243,10 @@ caught.
 ## Smoke paths and shard weights
 
 The same script's `smoke` output (`PR_SMOKE_PATHS`: RPC, install, LSP launch,
-trust) makes `install-smoke.yml` run all four pi-load cells and an advisory LSP
-handshake job on a pull request; any other PR that reaches that workflow keeps
-the one pnpm-global cell (`tests/config/pr-smoke-paths.test.ts`).
+trust) makes `install-smoke.yml` run all four pi-load cells on a pull request;
+any other PR that reaches that workflow keeps the one pnpm-global cell
+(`tests/config/pr-smoke-paths.test.ts`). Its advisory LSP handshake job runs on
+a dispatch only; the tool-smoke nightly runs the same command (#5182).
 `strict-install.yml` runs the install drift check nightly and on dispatch.
 Only a scheduled run or a dispatch on `master` updates the tracking issue.
 The Unit shards are packed by the per-file seconds in
@@ -158,13 +256,24 @@ files unknown, with `node scripts/gen-test-shard-weights.mjs` from either the
 shards' uploaded `vitest-results.json` (`--run <dir>`) or the nightly journal
 (`--journal <file> [--days 5]`, no GitHub API: `git fetch <remote>
 data/test-history`, then `git show FETCH_HEAD:history/test-daily.ndjson`).
+A file the snapshot does not know costs the median of its own Vitest project.
+Files that mostly wait run three at a time in the `waiting` project; the rule for
+adding one is at `waitingInclude` in `vitest.config.ts`. A file runs alone, in
+`wall-clock-budget`, for one of four reasons: a real clock decides its verdict, its
+children fill the runner, it changes files that other tests load, or repeat runs
+beside other files took a case past its limit. A slow test or a real child alone is
+no reason; that file goes to `default`, or to `lsp-spawn-heavy` with a language
+server. The roster and each reason are in `wallClockBudgetInclude` in
+`vitest.config.ts`, and `tests/config/timing-sensitive-coverage.test.ts` checks them.
+Since #3801, `lsp-spawn-heavy` (three files at once) and `real-harness` (two) run
+several files at a time; the other lanes did not change. `grammar-heavy` and
+`tmp-fixture-hygiene` also have one worker, next to `wall-clock-budget`.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
+A push that relied on a pull request run has no shard artifacts: download those of
+the run it names.
 The journal's five-day median held a regressed file (`tool-state-matrix`, 302 s
-against 60 s once fixed) for days after its fix. With the previous weights,
-shard max-minus-mean was 62 s p50 over 15 runs of 2026-11-13 (measured, #3801).
-The refreshed weights model 16 s with no run noise. With run noise added, the
-model gives about 32 s p50 and 68 s p90, so the #3801 bar of a gap under 30 s
-is probably not met (modelled).
+against 60 s once fixed) for days after its fix. The shard count
+and the figures behind it are in the comment above the `test` job in `ci.yml`.
 
 ## Actions cache
 

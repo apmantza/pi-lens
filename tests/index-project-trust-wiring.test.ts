@@ -36,6 +36,7 @@ vi.mock("../clients/bootstrap.js", async () => {
 				issues: [],
 			}),
 		},
+		deadCodeClients: [],
 		jscpdClient: { isAvailable: () => false },
 		depChecker: { isAvailable: () => false },
 		testRunnerClient: { detectRunner: () => null },
@@ -145,12 +146,11 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
 
-		await pi.emit(
-			"session_start",
-			{},
-			makeCtx({ cwd: tmpProject(), isProjectTrusted: false }),
-		);
+		const denied = makeCtx({ cwd: tmpProject(), isProjectTrusted: false });
+		await pi.emit("session_start", {}, denied);
 		expect(getProjectTrustState()).toBe("untrusted");
+		// pi ends a session before it starts the next one in its place.
+		await pi.emit("session_shutdown", { reason: "new" }, denied);
 
 		await pi.emit(
 			"session_start",
@@ -177,6 +177,87 @@ describe("session_start project-trust adoption (#1334 S5)", () => {
 		);
 		expect(getProjectTrustState()).toBe("trusted");
 	});
+
+	// The user can also take trust away, or give it, in the middle of either
+	// session: each reads pi again, and neither changes the other's answer.
+	it("follows a change in the first session, and in a second one", async () => {
+		let first = true;
+		let second = true;
+		const seen: unknown[] = [];
+		const session = (trusted: () => boolean) => {
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+			ctx.isProjectTrusted = trusted;
+			return { pi, ctx };
+		};
+		const one = session(() => first);
+		const two = session(() => second);
+		await one.pi.emit("session_start", {}, one.ctx);
+		await two.pi.emit("session_start", {}, two.ctx);
+		const folder = tmpProject();
+		const read = async () => {
+			await one.pi.emit("turn_start", {}, one.ctx);
+			const own = getProjectTrustState();
+			// The turn reads its folder from the ctx, inside its own handler.
+			let theirs: unknown;
+			Object.defineProperty(two.ctx, "cwd", {
+				configurable: true,
+				get: () => {
+					theirs = getProjectTrustState();
+					return folder;
+				},
+			});
+			await two.pi.emit("turn_start", {}, two.ctx);
+			seen.push([own, theirs, getProjectTrustState()]);
+		};
+		await read();
+		second = false;
+		await read();
+		first = false;
+		second = true;
+		await read();
+		first = true;
+		await read();
+		expect(seen).toEqual([
+			["trusted", "trusted", "trusted"],
+			["trusted", "untrusted", "trusted"],
+			["untrusted", "untrusted", "untrusted"],
+			["trusted", "trusted", "trusted"],
+		]);
+	});
+
+	// Only a second session has to show an answer of its own per call: pi also
+	// calls in without a session ctx, and the first session's checks stay on.
+	it.each([
+		["the first session", 1, "trusted"],
+		["a second session", 2, "untrusted"],
+	] as const)(
+		"a call without an answer, in %s of %i, reads %s",
+		async (_name, sessions, expected) => {
+			let last = createPiMock();
+			for (let n = 0; n < sessions; n++) {
+				last = createPiMock();
+				extension(last.asExtensionAPI());
+				await last.emit(
+					"session_start",
+					{},
+					makeCtx({ cwd: tmpProject(), isProjectTrusted: true }),
+				);
+			}
+			const seen = new Set<string>();
+			const ctx = makeCtx({ cwd: tmpProject(), isProjectTrusted: true });
+			Reflect.deleteProperty(ctx, "isProjectTrusted");
+			Object.defineProperty(ctx, "cwd", {
+				get: () => {
+					seen.add(getProjectTrustState());
+					return process.cwd();
+				},
+			});
+			await last.emit("turn_end", {}, ctx);
+			expect([...seen]).toEqual([expected]);
+		},
+	);
 
 	// #6098: the user hears about a refusal once per session start, and only
 	// when pi said no. Recurrence: nothing told the user why their language
@@ -241,8 +322,8 @@ describe("host-floor warning (#6362)", () => {
 		return ctx.notifications.filter(
 			(n) =>
 				n.type === "warning" &&
-				n.message.includes("1.5.0") &&
-				n.message.includes("1.4.9"),
+				n.message.includes("1.8.0") &&
+				n.message.includes("1.7.9"),
 		);
 	}
 
@@ -293,13 +374,13 @@ describe("host-floor warning (#6362)", () => {
 	it.each(["tui", "rpc"] as const)(
 		"delivers one version-naming warning per process and records the ledger row per session in %s mode",
 		async (mode) => {
-			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.4.9"));
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.7.9"));
 			const first = await startSession(mode);
 
 			expect(warningNotices(first)).toHaveLength(1);
 			expect(unsupportedRows()).toHaveLength(1);
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.8.0");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.7.9");
 
 			const second = await startSession(mode);
 
@@ -311,13 +392,13 @@ describe("host-floor warning (#6362)", () => {
 	it.each(["print", "json"] as const)(
 		"records the refusal text once per session without a UI notice in %s mode",
 		async (mode) => {
-			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.4.9"));
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.7.9"));
 			const first = await startSession(mode);
 
 			expect(warningNotices(first)).toEqual([]);
 			expect(unsupportedRows()).toHaveLength(1);
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.8.0");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.7.9");
 
 			const second = await startSession(mode);
 
@@ -326,7 +407,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["not-a-version", "1.5.0garbage", "1.4.9garbage"])(
+	it.each(["not-a-version", "1.8.0garbage", "1.7.9garbage"])(
 		"records a malformed manifest version %s as unreadable once per session",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -345,7 +426,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["1.5.0", "1.5.0+build.7", "1.6.0-rc.1", "v1.5.0"])(
+	it.each(["1.8.0", "1.8.0+build.7", "1.9.0-rc.1", "v1.8.0"])(
 		"accepts the valid supported release %s",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -357,7 +438,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["1.5.0-rc.1", "1.5.0-alpha"])(
+	it.each(["1.8.0-rc.1", "1.8.0-alpha"])(
 		"warns on the prerelease %s of the floor and records pi-host-unsupported",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -378,7 +459,7 @@ describe("host-floor warning (#6362)", () => {
 		const dir = tmpProject();
 		fs.writeFileSync(
 			path.join(dir, "package.json"),
-			JSON.stringify({ name: "not-the-host", version: "1.4.9" }),
+			JSON.stringify({ name: "not-the-host", version: "1.7.9" }),
 		);
 		vi.stubEnv("PI_PACKAGE_DIR", dir);
 		const ctx = await startSession();

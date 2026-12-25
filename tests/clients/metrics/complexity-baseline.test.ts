@@ -577,7 +577,10 @@ describe("the default-branch baseline in a real repository (#5087)", () => {
 			session: writes,
 			thresholds: THRESHOLDS,
 		});
-		expect(spawnProbe.calls.map((c) => c[0])).toEqual(["for-each-ref", "show"]);
+		expect(spawnProbe.calls.map((c) => c[0])).toEqual([
+			"for-each-ref",
+			"cat-file",
+		]);
 		fs.writeFileSync(file, fn("handle", 18));
 		await adviseOnEdit({
 			filePath: file,
@@ -585,7 +588,10 @@ describe("the default-branch baseline in a real repository (#5087)", () => {
 			session: writes,
 			thresholds: THRESHOLDS,
 		});
-		expect(spawnProbe.calls.map((c) => c[0])).toEqual(["for-each-ref", "show"]);
+		expect(spawnProbe.calls.map((c) => c[0])).toEqual([
+			"for-each-ref",
+			"cat-file",
+		]);
 	});
 
 	// #5087 F7: the table cap, as a literal. 513 functions keep 512, in
@@ -677,7 +683,7 @@ describe("the default-branch baseline in a real repository (#5087)", () => {
 			reason: "git-timeout",
 		});
 		spawnProbe.answer = (args) =>
-			args[0] === "show" ? answer("spawn")() : undefined;
+			args[0] === "cat-file" ? answer("spawn")() : undefined;
 		expect(await readAtDefaultBranch(file)).toEqual({
 			kind: "unavailable",
 			reason: "git-spawn",

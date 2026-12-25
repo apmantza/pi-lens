@@ -88,7 +88,7 @@ export type DegradationKind =
 	| "actionable-warnings-quickfix-uncredited"
 	/** `adopted-root-binary-refused`: #4309: a resolved executable belongs to the adopted or session project. */
 	| "adopted-root-binary-refused"
-	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit or `lens_diagnostic_mark`) is refused. */
+	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit, `lens_diagnostic_mark` or a restored edit) is refused. */
 	| "adopted-root-writer-skipped"
 	/**
 	 * `agent-advisory-dropped`: #3748: a model-facing advisory (`clients/agent-nudge.ts`'s queue) never
@@ -97,6 +97,12 @@ export type DegradationKind =
 	 * ended first, so no later call belongs to it. Counted.
 	 */
 	| "agent-advisory-dropped"
+	/**
+	 * `agent-delete-publish-failed`: #6541: a delete the agent made did not reach every store
+	 * (`clients/agent-delete.ts`), so a file that imported it may keep its old
+	 * answer. Subject: the route.
+	 */
+	| "agent-delete-publish-failed"
 	/**
 	 * `analyzer-bootstrap-latched`: The analyzer bootstrap stopped rebuilding after
 	 * `BOOTSTRAP_FAILURE_STRIKE_LIMIT` consecutive failed loads (#2467 review).
@@ -254,6 +260,13 @@ export type DegradationKind =
 	 */
 	| "blocker-clear-refused"
 	/**
+	 * `blocker-import-recheck-failed`: #6560: an import of an unchanged file with a recorded blocker
+	 * changed, and its runners could not be started to check it again. The rows
+	 * stay blockers and read "not checked". Subject is the file's map key; once
+	 * per file per session.
+	 */
+	| "blocker-import-recheck-failed"
+	/**
 	 * `blocker-position-unaligned`: #4484 round 3: a write could not align its bytes to the bytes the file's
 	 * recorded blockers were read from (no stored line hashes, a file over the
 	 * alignment caps, or a rewrite past `MAX_ALIGNMENT_EDITS`). Each recorded
@@ -261,15 +274,6 @@ export type DegradationKind =
 	 * per session.
 	 */
 	| "blocker-position-unaligned"
-	/**
-	 * `blocker-repeat-capped`: #5532: a live inline blocker the session did not clear was delivered in full
-	 * `BLOCKER_FULL_DELIVERY_CAP` times, so later deliveries get a one-line
-	 * pointer instead (`consumeTurnEndFindings`). The blocker stays in
-	 * `lens_diagnostics` and the commit gate. Subject is
-	 * `inline-blocker-repeat:<file>`; counted, written on the blocker's first
-	 * delivered pointer only.
-	 */
-	| "blocker-repeat-capped"
 	/**
 	 * `blocker-replay-suppressed`: #5784: a per-write blocker line (the withheld line, `Still unfixed`)
 	 * whose blockers were all carried without a verdict, and which this
@@ -360,7 +364,8 @@ export type DegradationKind =
 	 * stays answerable from the ledger without subtracting deprecations out of
 	 * it. Same producer and same `<file>\0<key>` subject as `config-ignored`,
 	 * one row per `(file, key)` per session, carrying `PILENS_CFG_0002`
-	 * (deprecated key) or `PILENS_CFG_0003` (deprecated file location).
+	 * (deprecated key), `PILENS_CFG_0003` (deprecated file location) or
+	 * `PILENS_CFG_0011` (retired key: accepted, and nothing reads it, #5905).
 	 */
 	| "config-deprecated"
 	/**
@@ -408,15 +413,6 @@ export type DegradationKind =
 	 * long list. One row per file per session.
 	 */
 	| "config-notice-suppressed"
-	/**
-	 * `context-injection-retain-declined`: #4743: with `--lens-retain-injections` on, a context injection was not
-	 * kept for later requests (`entry-cap`, `byte-cap`, `no-session-id`), or the
-	 * transcript could not be hashed so nothing retained was re-sent
-	 * (`transcript-not-hashable`). The injection still reached its one request.
-	 * Subject is `<reason>:<session id>`; once per session and reason
-	 * (`clients/context-injection-ledger.ts`).
-	 */
-	| "context-injection-retain-declined"
 	/**
 	 * `cross-file-row-retired`: #5020: a row of an inline-blocker record that names ANOTHER file (a
 	 * chart-wide or import-following runner reports one against the written
@@ -690,6 +686,13 @@ export type DegradationKind =
 	 */
 	| "generation-lock-legacy-held"
 	/**
+	 * `generation-lock-release-unmarked`: a generation-lock holder could not create its release marker:
+	 * the directory refused the create (the generation stays held until its
+	 * owner exits or the lease runs out), or an entry that is not a plain file
+	 * is at the marker's name. Subject is the generation directory.
+	 */
+	| "generation-lock-release-unmarked"
+	/**
 	 * `generation-lock-stale-takeover`: #3476: a generation-lock acquisition (the bounded, quarantine or
 	 * installer lock) took over a generation whose holder was dead or past the
 	 * lock's lease. Subject is the generation directory.
@@ -753,6 +756,12 @@ export type DegradationKind =
 	 * `probe-home-state.ts`'s doc comment.
 	 */
 	| "global-dir-probe-redirect"
+	/**
+	 * `gone-importers-incomplete`: #6541: the importers of a deleted path were not all read within
+	 * the bound (`clients/gone-importers.ts`). Each one not read shows as not
+	 * checked, and a blocker in one stays. Subject: the root.
+	 */
+	| "gone-importers-incomplete"
 	/**
 	 * `gradle-ktlint-scan-budget-exceeded`: #3071: the Gradle build-logic ownership scan (`tool-policy.ts`) exceeded
 	 * its entry budget, so ownership could not be established and ktlint
@@ -833,6 +842,12 @@ export type DegradationKind =
 	 * process.
 	 */
 	| "host-file-mutation-queue-unavailable"
+	/**
+	 * `host-path-probe-failed`: #6579: looking up a spelling of a pi tool's path
+	 * failed with something other than "no such file". pi stops on that spelling,
+	 * so pi-lens does too. Once per error code.
+	 */
+	| "host-path-probe-failed"
 	/**
 	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
 	 * store, and the commit gate with it, because its own file changed on disk
@@ -1053,6 +1068,12 @@ export type DegradationKind =
 	 */
 	| "kill-ownership-unverifiable"
 	/**
+	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
+	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
+	 * file per session; subject is `<serverId>:<normalized path>`.
+	 */
+	| "late-answer-unconfirmed"
+	/**
 	 * `late-auxiliary-held-dropped`: #3813: a late auxiliary pair whose findings the turn-end cap cut was past
 	 * its re-arm TTL or ceiling, so it was NOT put back for the next turn (a pair
 	 * within its bound is re-armed and counted under `turn-end-sections-held`).
@@ -1068,7 +1089,7 @@ export type DegradationKind =
 	| "late-auxiliary-recovery-failed"
 	/**
 	 * `late-primary-pair-evicted`: #6094: the late-answer pair cap evicted a
-	 * primary that still owed an answer, so its late findings are not collected.
+	 * primary that still owed an answer, or held an untold finding, so it is not collected.
 	 * Counted; subject is `late-primary:<serverId>`.
 	 */
 	| "late-primary-pair-evicted"
@@ -1080,6 +1101,12 @@ export type DegradationKind =
 	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
 	 */
 	| "late-primary-probe-failed"
+	/**
+	 * `legacy-data-dir-ignored`: #6568: the project's own `.pi-lens` folder
+	 * holds data from an earlier version, which is no longer read. Recorded
+	 * once per project, with the one notice the user gets.
+	 */
+	| "legacy-data-dir-ignored"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"
@@ -1220,6 +1247,8 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
+	/** `lsp-deleted-document-close-failed`: #6538: the `didClose` of a deleted file failed, so the server may keep its old text. */
+	| "lsp-deleted-document-close-failed"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"
@@ -1468,6 +1497,13 @@ export type DegradationKind =
 	 */
 	| "lsp-project-refresh-retries-exhausted"
 	/**
+	 * `lsp-project-stamp-unknown`: #6547: the disk stamp of a project could not
+	 * be read (over its file cap, an unreadable folder, or the home folder), so
+	 * no stored diagnostics are replayed for it and each full check asks its
+	 * servers again. Subject is the walked root, once per session.
+	 */
+	| "lsp-project-stamp-unknown"
+	/**
 	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every
 	 * pull timeout emits a detailed `lsp_pull_diagnostic_timeout` latency.log
@@ -1634,12 +1670,26 @@ export type DegradationKind =
 	 */
 	| "lsp-silence-refused"
 	/**
+	 * `lsp-source-look-capped`: #4535: the look for source files another
+	 * program changed passed its directory or file cap under a root whose server
+	 * watches them, or one diagnostics call covered more live server roots than
+	 * it looks at (subject `roots`). A change there may reach no server, so the
+	 * files read unconfirmed. Once per root.
+	 */
+	| "lsp-source-look-capped"
+	/**
 	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
 	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
 	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own
 	 * handle and its group is left to the host-exit kill. Once per server id.
 	 */
 	| "lsp-stale-launch-kill-failed"
+	/**
+	 * `lsp-tsserver-reply-unreadable`: #6581: a server that advertises
+	 * `typescript.tsserverRequest` replied `null`, as vtsls does, so its
+	 * publications decide as for a server that cannot be asked.
+	 */
+	| "lsp-tsserver-reply-unreadable"
 	/**
 	 * `lsp-unheld-dependency-unreadable`: #4532 gap 13: a module a diagnostics call's target imports, open in no
 	 * server, could not be read to compare its bytes with the ones last seen
@@ -1648,6 +1698,13 @@ export type DegradationKind =
 	 * Once per path per session.
 	 */
 	| "lsp-unheld-dependency-unreadable"
+	/**
+	 * `lsp-unsent-clear-held`: #6524: a server that clears files nobody sent
+	 * (a declared deviation, groovy) published an empty version-less set no send
+	 * of the file explains. It was not taken as clean; the file's next check
+	 * sends it again. Subject is the server id; counted per publish.
+	 */
+	| "lsp-unsent-clear-held"
 	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).
@@ -1848,6 +1905,11 @@ export type DegradationKind =
 	 * because the root is not a linked worktree of the session's repository.
 	 */
 	| "opaque-recovery-root-refused"
+	/**
+	 * `open-blockers-hand-off-capped`: #5905: more open blockers crossed to the
+	 * next session than it restores; the reason says how many were left out.
+	 */
+	| "open-blockers-hand-off-capped"
 	/** `opengrep-partial-scan`: Opengrep completed with partial parsing warnings (#2943). */
 	| "opengrep-partial-scan"
 	/** `opengrep-scan-refused`: Opengrep refused the requested root or reported a scan error (#2943). */
@@ -1940,14 +2002,14 @@ export type DegradationKind =
 	| "persist-worker-message-contained"
 	/**
 	 * `pi-host-unsupported`: #6362: pi-lens loaded on a pi host below the
-	 * 1.5.0 floor; the recorded reason names the supported floor and the host
+	 * 1.8.0 floor; the recorded reason names the supported floor and the host
 	 * release string found. Emitted once per session from the cached manifest
 	 * verdict, after each session reset.
 	 */
 	| "pi-host-unsupported"
 	/**
 	 * `pi-host-version-unreadable`: #6362: the host package manifest was
-	 * missing, malformed or not a version while checking the 1.5.0 floor. The
+	 * missing, malformed or not a version while checking the 1.8.0 floor. The
 	 * recorded reason carries that failure and no version; emitted once per
 	 * session from the cached verdict, after each session reset.
 	 */
@@ -2058,6 +2120,16 @@ export type DegradationKind =
 	 */
 	| "project-delta-generatedat-unparseable"
 	/**
+	 * `project-file-unreadable`: #6585: a file of the project (a manifest, a
+	 * tsconfig, `.gitignore`, a TypeScript build cache, ...) exists but
+	 * `clients/bounded-file-read.ts` did not read it: `too-large`,
+	 * `not-regular` (a directory, a named pipe, a device) or `unreadable` (a
+	 * read error such as EACCES), in `metadata.fault`. What the file declares
+	 * does not apply. Once per file per session; subject is the file path. A
+	 * settings file or a lockfile is reported by its own reader instead.
+	 */
+	| "project-file-unreadable"
+	/**
 	 * `project-json-unreadable-encoding`: #5980: a JSON file the user owns
 	 * (`tsconfig.json`, `package.json`, `.pi-lens.json`, ...) is UTF-16, which
 	 * Windows PowerShell 5.1 writes for a `>` redirect. pi-lens reads UTF-8
@@ -2112,13 +2184,6 @@ export type DegradationKind =
 	 * project root; the reason names the interpreter and the failure.
 	 */
 	| "python-project-launch-failed"
-	/**
-	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
-	 * `pyproject.toml` through the same reader (#5978). Subject is
-	 * the manifest path; reason carries the error message.
-	 */
-	| "python-target-version-unreadable"
 	| "query-predicates-invalid"
 	/** `read-guard-authorship-cap`: Counted authorship-cap evictions; read-guard.log is rising-edge only. */
 	| "read-guard-authorship-cap"
@@ -2247,6 +2312,12 @@ export type DegradationKind =
 	 * because the count is the backpressure signal.
 	 */
 	| "resource-sampler-tick-overlapped"
+	/**
+	 * `review-graph-file-unreadable`: a graph build could not read a file that is
+	 * not simply gone, so the file is in the graph without its imports. Subject
+	 * is the file; the reason names the error code.
+	 */
+	| "review-graph-file-unreadable"
 	/**
 	 * `review-graph-memory-cap`: #3071: the live review graph exceeded its element/byte cap
 	 * (`clients/review-graph/builder.ts`) and centrality selection had to trim
@@ -2670,6 +2741,13 @@ export type DegradationKind =
 	| "tool-result-outside-project-root"
 	/** `tool-set-scope-unavailable`: #3612: a lazy-tool activation arrived before its activation's session scope began. */
 	| "tool-set-scope-unavailable"
+	/**
+	 * `transcript-delivery-refused`: #5905: pi did not take the finding entry a
+	 * handler returned: another extension replaced the list, or pi could not
+	 * validate it. The finding stays due and is offered again. Subject is the
+	 * session id, once per session.
+	 */
+	| "transcript-delivery-refused"
 	/**
 	 * `tree-sitter-queries-dir-missing`: #2636: the bundled `rules/tree-sitter-queries` root — read identically
 	 * by `clients/cache/rule-cache.ts` (`BUNDLED_RULES_ROOT`, to classify a
@@ -3433,6 +3511,8 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	// #2874: a successful legacy-directory migration is an upgrade tally, not
 	// a call to action. The hash-only subject avoids exposing the project path.
 	"data_dir_migrated",
+	// #6568: the user already got the notice this row records.
+	"legacy-data-dir-ignored",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
 	"instance-registry-child-removal-deferred",

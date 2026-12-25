@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
+import type { Worker } from "node:worker_threads";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	MAX_TIMER_DELAY_MS,
@@ -16,6 +16,8 @@ import { incrementDegradationCount } from "./degradation-ledger.js";
 import {
 	readGzipStageWorkerResult,
 	reapStageFile,
+	startGzipStageWorker,
+	stopGzipStageWorker,
 } from "./gzip-stage-write.js";
 import { withGenerationLockSync } from "./generation-lock.js";
 import { isStaleStageFile } from "./instance-reaper.js";
@@ -2111,7 +2113,7 @@ function getSnapshotPersistWorker(): Worker | undefined {
 			);
 			return undefined;
 		}
-		const worker = new Worker(workerPath);
+		const worker = startGzipStageWorker(workerPath);
 		// The ForTests promotion seam wraps ONLY when set — the production path
 		// binds the sync handler directly, so scheduling is byte-identical when
 		// no test seam is installed (the async-handler variant of this shifted
@@ -2228,7 +2230,7 @@ function flushSnapshotPersistsAtExit(): void {
 	for (const pending of latestByKey.values()) {
 		writeSnapshotBodyOnMainThread(pending, "exit_hook");
 	}
-	void _snapshotPersistWorker?.terminate();
+	if (_snapshotPersistWorker) void stopGzipStageWorker(_snapshotPersistWorker);
 }
 
 let _snapshotExitHookInstalled = false;
@@ -2432,7 +2434,7 @@ export function flushProjectSnapshotPersistsForTests(): void {
 /** Test-only: exercise the degraded worker-death path. */
 export async function terminateProjectSnapshotPersistWorkerForTests(): Promise<void> {
 	const worker = _snapshotPersistWorker;
-	if (worker) await worker.terminate();
+	if (worker) await stopGzipStageWorker(worker);
 }
 
 /** Test-only: restore worker creation + clear generation state after a deliberate death. */

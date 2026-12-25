@@ -823,7 +823,7 @@ export async function projectReport(
 			return {
 				available: false,
 				hint:
-					`review graph disabled: project has more than ${sizeSkip.maxFileCount} files ` +
+					`review graph disabled: project has more than ${sizeSkip.maxFileCount} non-test source files ` +
 					`(cap ${sizeSkip.maxFileCount}) — raise maxProjectFiles in .pi-lens.json ` +
 					"or set PI_LENS_REVIEW_GRAPH_MAX_FILES; for CI/cron, run " +
 					"npx pi-lens build-graph after configuring the cap",

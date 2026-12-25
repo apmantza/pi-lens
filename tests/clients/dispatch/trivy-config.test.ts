@@ -3,13 +3,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { suppressTrivyConfigDockerOverlap } from "../../../clients/dispatch/dispatcher.js";
 import {
 	looksLikeCloudFormationTemplate,
 	looksLikeKubernetesManifest,
 	parseTrivyConfigOutput,
 } from "../../../clients/dispatch/runners/trivy-config.js";
-import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { makeRunnerCtx } from "../../support/runner-ctx.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
 import { readEntries } from "../../support/runner-double.js";
@@ -541,49 +539,5 @@ describe("parseTrivyConfigOutput", () => {
 				parseTrivyConfigOutput(o, "f", process.cwd(), s),
 			),
 		).toBeNull();
-	});
-});
-
-// ── Dockerfile overlap dedup vs hadolint (#131 Mode 2 acceptance gate) ─────────
-
-describe("suppressTrivyConfigDockerOverlap", () => {
-	function diag(tool: string, line: number, rule: string): Diagnostic {
-		return {
-			id: `${tool}-${rule}-${line}`,
-			message: `${rule} at ${line}`,
-			filePath: "Dockerfile",
-			line,
-			column: 1,
-			severity: "warning",
-			semantic: "warning",
-			tool,
-			rule,
-			fixable: false,
-		};
-	}
-
-	it("drops the trivy-config finding where hadolint already flags the same line", () => {
-		const out = suppressTrivyConfigDockerOverlap([
-			diag("hadolint", 7, "DL3007"), // :latest
-			diag("trivy-config", 7, "DS001"), // :latest — overlap, dropped
-			diag("trivy-config", 12, "DS026"), // net-new security check, kept
-		]);
-		expect(out.map((d) => `${d.tool}:${d.line}`)).toEqual([
-			"hadolint:7",
-			"trivy-config:12",
-		]);
-	});
-
-	it("keeps Kubernetes findings (no hadolint diagnostics for YAML)", () => {
-		const k8s = [
-			{ ...diag("trivy-config", 5, "KSV017"), filePath: "deploy.yaml" },
-			{ ...diag("trivy-config", 9, "KSV001"), filePath: "deploy.yaml" },
-		];
-		expect(suppressTrivyConfigDockerOverlap(k8s)).toHaveLength(2);
-	});
-
-	it("is a no-op when no hadolint diagnostics are present", () => {
-		const only = [diag("trivy-config", 1, "DS002")];
-		expect(suppressTrivyConfigDockerOverlap(only)).toEqual(only);
 	});
 });

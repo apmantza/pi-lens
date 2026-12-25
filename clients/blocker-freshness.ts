@@ -29,9 +29,11 @@
  * Scope (#1631 review F4): an inline blocker is not always LSP-only —
  * `dispatcher.ts` builds it from every `semantic === "blocking"` diagnostic across
  * all runners, so an eslint, biome-check, or ast-grep security-rule (hardcoded
- * secret, CVE) finding can land here too. Only a language-server verdict is
- * actually invalidated by an IMPORT changing; an ast-grep secret match doesn't stop
- * being true because a file it imports was edited.
+ * secret, CVE) finding can land here too. An ast-grep secret match doesn't stop
+ * being true because a file it imports was edited, so an import change never
+ * demotes one. A type-aware linter's row can stop being true that way, and the
+ * record cannot say which rule reads imports (#6560): `clients/blocker-recheck.ts`
+ * runs the row's own runner again and its answer decides.
  *
  * Self-drift axis (#1561 remainder). That reasoning covers the import axis and
  * nothing else, but the original gate discarded BOTH axes for a non-LSP record:
@@ -930,8 +932,8 @@ export interface ForwardImportMtimes {
  * Resolve `filePath`'s forward imports and stat each, returning the imports that
  * exist together with their mtime. Shared by the inline-blocker sweep and the
  * widget-store dependency reconcile so both gates weigh drift identically. A path
- * that cannot be stat'ed (deleted/unreadable) is omitted — a deleted dependency is
- * not a content drift this gate reports.
+ * that cannot be stat'ed (deleted/unreadable) is omitted: a delete pi-lens saw
+ * marks the importers itself (`gone-importers.ts`, #6541).
  */
 export async function collectForwardImportMtimes(
 	cwd: string,
@@ -963,8 +965,9 @@ export async function collectForwardImportMtimes(
  * Detect drift for one blocker entry. Returns the set of paths (the file itself plus
  * any forward import) whose mtime is strictly newer than the verdict baseline. A
  * missing/unstat-able path contributes nothing here — a DELETED blocker file is
- * already dropped by `reconcileInlineBlockers`, and a deleted dependency is not a
- * content drift this gate is responsible for.
+ * already dropped by `reconcileInlineBlockers`, and the
+ * importers of a deleted dependency are marked by the delete itself
+ * (`gone-importers.ts`, #6541).
  *
  * +50ms tolerance. The verdict baseline is `Date.now()`, but on Windows a file's
  * mtime can LEAD `Date.now()` by a measurable margin — not just sub-millisecond
@@ -1023,6 +1026,33 @@ async function detectDrift(
 	const implicit = implicitScope(filePath, recordedAtMs);
 	drifted.push(...implicit.drifted);
 	return { drifted, truncated: truncated || implicit.truncated };
+}
+
+/**
+ * #6560: the import axis alone, for a verdict whose own file did not change:
+ * did a file it reads (a forward import, or a peer in its implicit scope)
+ * change after `sinceMs`? The sweep's own check, for the caller that runs a
+ * non-LSP blocker's runner again (`clients/blocker-recheck.ts`). One
+ * check per turn end: the implicit-scope budget is shared by its files.
+ */
+export function createImportDriftCheck(
+	runtime: RuntimeCoordinator,
+	cwd: string,
+): (filePath: string, sinceMs: number) => Promise<boolean> {
+	const implicitScope = createImplicitScopeCheck(runtime, cwd);
+	const turnIndex = runtime.turnIndex;
+	return async (filePath, sinceMs) => {
+		const { drifted } = await detectDrift(
+			cwd,
+			filePath,
+			sinceMs,
+			extractForwardImportPaths,
+			turnIndex,
+			implicitScope,
+			true,
+		);
+		return drifted.length > 0;
+	};
 }
 
 /**

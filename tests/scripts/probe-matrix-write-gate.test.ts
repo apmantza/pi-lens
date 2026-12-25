@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { childClock } from "../support/fast-clock.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
@@ -191,6 +192,7 @@ describe.skipIf(process.platform === "win32")(
 				PI_LENS_DISABLE_LSP_INSTALL: "1",
 				PI_LENS_TEST_MODE: "0",
 				PILENS_PUB_DEBUG: "1",
+				NODE_OPTIONS: childClock(),
 				TMPDIR: path.join(scratch, "tmp"),
 			};
 			delete env.VITEST;

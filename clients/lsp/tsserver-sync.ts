@@ -35,7 +35,8 @@
  */
 
 import type { LSPDiagnostic } from "./client.js";
-import type { LspLaunchVariant } from "./server-traits.js";
+import { isTsgoLaunchVariant, type LspLaunchVariant } from "./server-traits.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import { type FileUri, normalizeMapKey, pathToUri } from "../path-utils.js";
 
@@ -85,6 +86,21 @@ export interface TsserverSyncCapableService {
 		| Readonly<Record<string, unknown>>
 		| undefined
 		| Promise<Readonly<Record<string, unknown>> | undefined>;
+	/**
+	 * #6549: the send whose text the server holds for `file` (`heldSendOn`).
+	 * A sync reply names no text, so an ask without this answers nothing.
+	 */
+	getHeldSend?: (
+		file: string,
+	) => TsserverHeldSend | undefined | Promise<TsserverHeldSend | undefined>;
+}
+
+/** #6549: one send of a document: its text's hash, and its place among the
+ *  file's sends. The same text may be sent again, so the hash alone does not
+ *  say that nothing was sent in between. */
+export interface TsserverHeldSend {
+	readonly hash: string;
+	readonly ordinal: number;
 }
 
 /**
@@ -105,6 +121,22 @@ export type TsserverFileRequestArgs = [
 
 /** The command only `typescript-language-server`-shaped servers advertise. */
 export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
+
+/**
+ * #6581: whether this server can be asked for a file's diagnostics. Decided by
+ * what it advertises, never by its id: a custom `servers.<id>` or a
+ * `serverOverrides.typescript.command` launch runs the same server under a name
+ * or a launch variant no id test admits. The native TS7 server is left out.
+ */
+export function canAskTsserver(
+	advertisedCommands: readonly string[] | undefined,
+	launchVariant: LspLaunchVariant | undefined,
+): boolean {
+	return (
+		advertisedCommands?.includes(TSSERVER_REQUEST_COMMAND) === true &&
+		!isTsgoLaunchVariant(launchVariant)
+	);
+}
 
 export interface TsserverProjectIdentityCommandChannel {
 	executeCommand?: (
@@ -401,7 +433,9 @@ function tsserverSyncDiagnosticToLsp(
  * `executeCommand`. Returns the raw diagnostic array from the response body,
  * or `undefined` if: the service has no `executeCommand`, the command wasn't
  * executed, the response envelope isn't `{success:true, body:[...]}`, or
- * any error is thrown.
+ * any error is thrown. `"unreadable"` (#6581): the reply is exactly `null`,
+ * as measured on vtsls 0.3.0. Every other reply, `undefined` (a cancelled
+ * request) and `{type:"cancelled"}` included, leaves the ask unanswered.
  */
 async function runTsserverSyncCommand(
 	svc: TsserverSyncCapableService,
@@ -410,7 +444,7 @@ async function runTsserverSyncCommand(
 		| "semanticDiagnosticsSync"
 		| "syntacticDiagnosticsSync"
 		| "suggestionDiagnosticsSync",
-): Promise<TsserverSyncRawDiagnostic[] | undefined> {
+): Promise<TsserverSyncRawDiagnostic[] | "unreadable" | undefined> {
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
 		command,
@@ -418,11 +452,11 @@ async function runTsserverSyncCommand(
 	]);
 	if (!outcome.executed) return undefined;
 	const result = outcome.result as
-		| { success?: boolean; body?: unknown }
+		| { success?: unknown; body?: unknown }
+		| null
 		| undefined;
-	if (!result || result.success !== true || !Array.isArray(result.body)) {
-		return undefined;
-	}
+	if (result === null) return "unreadable";
+	if (result?.success !== true || !Array.isArray(result.body)) return undefined;
 	return result.body.filter(isTsserverSyncRawDiagnostic);
 }
 
@@ -465,9 +499,14 @@ function tsserverIgnoredDiagnosticCodes(
  * server and its settings. Any one of the three requests failing is
  * `undefined`: a partial answer does not certify the file.
  *
+ * #6549: the reply names no text, so it counts only when the server held the
+ * same send before and after the three requests, and, when the caller names the
+ * bytes it asks about (`aboutHash`), when that send carried them.
+ *
  * Returns `undefined` (never throws, never hangs beyond the existing
  * `executeCommand` anti-deadlock backstop) when: the command isn't advertised
- * by this server (older/different server/config), `executeCommand` throws
+ * by this server (older/different server/config), the held text is unknown or
+ * changed around the ask, `executeCommand` throws
  * (live-verified case: tsserver rejects with a `ResponseError` — "No
  * Project." — for a file outside any tsconfig project) or times out, or the
  * response shape isn't the expected `{success:true, body:[...]}` envelope.
@@ -495,10 +534,16 @@ export async function attemptTsserverSyncDiagnostics(
 	file: string,
 	svc: TsserverSyncCapableService &
 		Required<Pick<TsserverSyncCapableService, "getAdvertisedCommands">>,
+	aboutHash?: string,
+	/** #6581: the server replied `null`, no tsserver response. */
+	onUnreadableReply?: () => void,
 ): Promise<LSPDiagnostic[] | undefined> {
 	try {
 		const advertised = await svc.getAdvertisedCommands(file);
 		if (!advertised.includes(TSSERVER_REQUEST_COMMAND)) return undefined;
+		const asked = await svc.getHeldSend?.(file);
+		if (!asked || (aboutHash !== undefined && asked.hash !== aboutHash))
+			return undefined;
 
 		const [semantic, syntactic, suggestion] = await Promise.all([
 			runTsserverSyncCommand(svc, file, "semanticDiagnosticsSync"),
@@ -506,12 +551,28 @@ export async function attemptTsserverSyncDiagnostics(
 			runTsserverSyncCommand(svc, file, "suggestionDiagnosticsSync"),
 		]);
 		if (
+			semantic === "unreadable" ||
+			syntactic === "unreadable" ||
+			suggestion === "unreadable"
+		) {
+			// One record a session: the subject is the command, not the file.
+			recordDegradationOnce({
+				kind: "lsp-tsserver-reply-unreadable",
+				subject: TSSERVER_REQUEST_COMMAND,
+				reason: `replied without a tsserver response for ${file}; the publication decides`,
+			});
+			onUnreadableReply?.();
+			return undefined;
+		}
+		if (
 			semantic === undefined ||
 			syntactic === undefined ||
 			suggestion === undefined
 		) {
 			return undefined;
 		}
+		const held = await svc.getHeldSend?.(file);
+		if (held?.ordinal !== asked.ordinal) return undefined;
 
 		const ignored = tsserverIgnoredDiagnosticCodes(
 			await svc.getSentSettings?.(file),

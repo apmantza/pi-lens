@@ -31,8 +31,7 @@
  * `LSPClientInfo` and `LSPService` and then had to add it by hand to doubles
  * in 40 test files: every in-process double is a copy of an interface that
  * the next interface change must find. Their admission is the header and the
- * `ADMITTED_AFTER_BASELINE` entry; a mock adds no contention, so they need no
- * serialized lane (`MOCK_DETECTORS`).
+ * `ADMITTED_AFTER_BASELINE` entry (`MOCK_DETECTORS`).
  *
  * `FLAKE_SHAPE_BASELINE` (`tests/support/flake-shape-baseline.json`) is
  * today's population, content-keyed as `file → count` per detector. Each count
@@ -55,10 +54,12 @@
  * Admission of a genuinely NEW entry (a new file, or a risen count in an
  * existing one) is a two-part gate, both required: the file carries a
  * `// flake-shape: <detector> — <reason>` header naming why a mock is not
- * faithful, AND the file is listed in `vitest.config.ts`'s
- * `wallClockBudgetInclude` project (so it runs in the fully serialized
- * lane). `ADMITTED_AFTER_BASELINE` below is the running list of entries
- * admitted this way since the baseline was minted.
+ * faithful, AND the `ADMITTED_AFTER_BASELINE` entry below. An
+ * `elapsed-time-assertion` also needs the `wall-clock-budget` lane, which runs
+ * one file at a time. The other detectors do not: a real child or a timer adds
+ * wall time, not a verdict that a busy host changes. That rule used to cover
+ * every detector, and filled the serialized lane with 200 files that measure no
+ * time (#3801).
  *
  * #1767's `tests/clients/runtime-session.test.ts` (a real recurring flake,
  * fixed with `vi.waitFor` timeouts and a wider `describe`/`it` budget, not a
@@ -76,7 +77,7 @@ import * as path from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import vitestConfig, { realHarnessInclude } from "../../vitest.config.ts";
+import { wallClockBudgetInclude } from "../../vitest.config.ts";
 import {
 	AST_GREP_SPAWN_EXEMPTIONS,
 	admissionHeader,
@@ -103,8 +104,6 @@ import {
 	SERVICE_SURFACES,
 	surfaceMembers,
 } from "../support/flake-shape-scan.js";
-import { testSourceFiles as allTestSourceFiles } from "../support/module-instance-scan.js";
-import { localImportTargets } from "../support/hook-await-scan.js";
 import { assertSortedRegistry } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 import {
@@ -134,8 +133,8 @@ const FLAKE_SHAPE_BASELINE: Baseline = JSON.parse(
 // `flake-shape-baseline-frozen.json` is the baseline as round 1 of #4383
 // shipped it, written once. A baseline row the mint does not cover (a new
 // key, or a count above the minted count) must have an ADMITTED entry, and
-// the existing admission test then demands its header (and, for a timing or
-// spawn detector, its serialized lane). The mint is digest-pinned so growing
+// the existing admission test then demands its header (and, for an elapsed-time
+// assertion, its serialized lane). The mint is digest-pinned so growing
 // it is a reviewed code change here, never a quiet data edit. CI's unit jobs
 // check out shallow, so the mint cannot be a git-history diff.
 
@@ -239,6 +238,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
 	},
 
+	"elapsed-time-assertion:clients/lsp/docker-official-reopen-5961.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#5961: a floor on the scripted answer delay tells the close-time empty from the reopen's answer",
+	},
+	"elapsed-time-assertion:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6503: a touch after the hold's bound must return without the wait; a fake clock cannot time the child's replies",
+	},
 	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -611,6 +620,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Native path semantics are the tested host boundary: `path.relative` answers the Windows backslash spelling on every host, so a Linux cell reproduces the git-index key defect (#5973, shape 35).",
 	},
+	// 2026-12-24 (#5258): a parser that does not load, or throws, is only
+	// reachable by replacing the native addon's loader.
+	"in-process-mock:clients/project-diagnostics/scanner-partial-run.test.ts::clients/deps/ast-grep-napi":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the @ast-grep/napi loader is the native-addon boundary: no real input makes the shipped addon fail to load or its parser throw; the scanner, the other lanes and the store are real",
+		},
 	// 2026-10-20 (#4638): tool availability is resolved so the spawn seam records the
 	// real argv (cwd + config args) without probing or installing ruff; only that
 	// resolver is doubled, and resolveToolCwd, ruffConfigArgs, safe-spawn stay real.
@@ -705,15 +722,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a pass-through wrapper holds the real handler open past the host bound and records its return value; dispatch, pipeline, advisory queue and the pi session stay real (precedent: index-2939-tool-result-budget-witness.test.ts)",
 		},
-	// 2026-11-27 (#5770 F5): the retained-injection ledger is private to its
-	// activation, so the wrapper hands the test the REAL ledger each activation
-	// creates and reads its `size()`; no behaviour is replaced.
-	"in-process-mock:index-5770-disposed-member-ledger.test.ts::clients/context-injection-ledger":
-		{
-			detector: "in-process-mock",
-			reason:
-				"a pass-through of createInjectionLedger that records the real ledger each activation builds, so the test reads how many entries a disposed session still holds; the ledger, the dispose route and the session lifecycle are real",
-		},
 	// 2026-10-21 (#4675 r2): the format smoke runs the REAL FormatService and
 	// formatter selection; installation is the network boundary, so the stub
 	// answers `ensureTool`/`getToolPath` and the child process is doubled below
@@ -732,6 +740,27 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"the wrapper spreads the actual module and only counts calls to the declaration resolver, which is the behaviour under test (zero I/O for a file without jedi's row)",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"constructs the real analyzer clients that only the stubbed fetch would use",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/fresh-fetch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the heavyweight analyzers are spawned tools; the stub returns an empty fetch and the store, scanner and report stay real",
+		},
+	// 2026-12-24 (#6536): see the file header.
+	"in-process-mock:tools/lens-diagnostics-unasked-server-rows-6536.test.ts::clients/project-diagnostics/scanner":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the wrapper spreads the real module and only lowers the entry cap of the real walk, so a truncated scan is produced by the real scanner over a few files",
 		},
 	// 2026-11-05 (#5306): the explicit single-file query's wait is resolved per
 	// server inside the real touchFile, and the subject is that a server needing
@@ -811,7 +840,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"raw-timer-wait:clients/lsp/late-primary-findings.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
-			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces.",
+			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
@@ -842,6 +871,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the client doubles stand for a server that stays silent through the diagnostics wait, so their wait sleeps its own budget (50 ms here); an immediate undefined reads as a different outcome and the gate is never reached (#5775)",
 	},
+	"raw-timer-wait:clients/lsp/watched-files-created-4320.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#5961: a real file birth later than the client start needs real time; birthtime cannot be faked",
+	},
 	"raw-timer-wait:clients/persistent-reverify.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -865,14 +899,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "raw-timer-wait",
 		reason:
 			"the census polls the real MCP child's background review-graph build before classifying the project_report JSON cell; a fake clock cannot advance that child's build",
-	},
-	// 2026-11-12 (#5267): the sweep's window is the loaded copy's real 30 s arm
-	// delay and real 60 s spawn grace; no fake clock can advance another
-	// process's timer.
-	"raw-timer-wait:index-3917-orphan-sweep-scope.test.ts": {
-		detector: "raw-timer-wait",
-		reason:
-			"the witness times the extension copy's OWN setTimeout, which a fake clock in the harness graph cannot move; the observation window is the production arm delay plus the spawn grace",
 	},
 	// 2026-10-31 (#5108): the read-only bound is a live wall deadline.
 	"raw-timer-wait:index-5108-opaque-blocker-disclosure-witness.test.ts": {
@@ -964,6 +990,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "raw-timer-wait",
 		reason:
 			"a killed real madge child and the cache write that must not follow it have no event to await; a bounded poll observes both",
+	},
+	// #6541: what a delete leaves on disk is the command's own doing.
+	"real-process-spawn:clients/agent-delete-6541.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"each delete route runs its real rm, git rm or mv between the bash hooks; a stub cannot prove what the command leaves on disk",
 	},
 	"real-process-spawn:clients/analysis-root-writers.test.ts": {
 		detector: "real-process-spawn",
@@ -1209,6 +1241,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the order of the reload request against the next document send is read off the real stdio wire of the fake server; a client double would assume it",
 		},
+	"real-process-spawn:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6538: the order of didClose and the next didOpen is the wire behaviour under test; a client double would restate the implementation.",
+	},
 	"real-process-spawn:clients/lsp/did-save-notification.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1220,6 +1257,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"#5504: only a real child that exits after the launcher's startup window and before initialize answers reaches the registry's initialize fallback; a launcher double never exits that way.",
 		},
+	"real-process-spawn:clients/lsp/empty-until-refresh-6503.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6503: the order of the empty pull and the server's refresh request is the subject; a process stub cannot send it.",
+	},
 	["real-process-spawn:clients/lsp/fake-lsp-" +
 	"server-parent-watchdog.test.ts"]: {
 		detector: "real-process-spawn",
@@ -1259,7 +1301,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/lsp/lean-real-smoke.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"real Lean elaboration and diagnostic publication require Lake and elan across the child-process boundary; the serialized wall-clock lane isolates the handshake and diagnostic wait",
+			"real Lean elaboration and diagnostic publication require Lake and elan across the child-process boundary",
 	},
 	"real-process-spawn:clients/lsp/liveness-probe-capability-gate.test.ts": {
 		detector: "real-process-spawn",
@@ -1369,10 +1411,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a clean-tree HEAD move needs a real git checkout and a closed module's stale bytes live only in a real pyright-langserver child; no double reproduces what the server kept",
 		},
+	"real-process-spawn:clients/lsp/unsent-clear-6524.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6524: the server's clear of one file must arrive because another file was sent; only a real child on the wire shows which send a publish follows",
+	},
 	"real-process-spawn:clients/lsp/vue-primary-5957.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"#5957 requires real service acquisition, initialize and didOpen wire; the fake server replaces only the external process, in the serialized LSP lane",
+			"#5957 requires real service acquisition, initialize and didOpen wire; the fake server replaces only the external process",
 	},
 	"real-process-spawn:clients/lsp/watched-clear-5131.test.ts": {
 		detector: "real-process-spawn",
@@ -1398,7 +1445,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// 2026-10-31 (#5119): markdownlint-cli2's own directory-config merge and fix
 	// pass are the behaviour under test (`"fix": true` made a lint run write the
 	// file); the real module's bytes are the witness and its CLI is the parity
-	// reference; serialized in the wall-clock lane.
+	// reference.
 	// 2026-11-01 (#5119 review r1): the no-fix wrapper runs cli2's `main` in a
 	// child so the spawn budget can kill a spinning rule; the kill, the late-throw
 	// exit and the fresh import of an edited config are properties of a real
@@ -1456,6 +1503,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	"real-process-spawn:clients/per-edit-project-code-admission.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the claim is that no tool starts in an untrusted project; only a real child that records its own start shows what the spawn gate let through",
+	},
 	"real-process-spawn:clients/project-data-dir-slug.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1475,7 +1527,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	},
 	// 2026-10-20 (#4638): ruff's own config discovery and target-gated fixes are the
 	// behaviour under test, so the case runs the real binary and its outcome
-	// (fixed/changed) is the witness; it is serialized in the wall-clock lane.
+	// (fixed/changed) is the witness.
 	"real-process-spawn:clients/ruff-target-version-real.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1485,6 +1537,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"real children receive ambient abort signals through the OS boundary, not an in-process double; #3375 adds two more - the default output cap needs a real pipe delivering tens of megabytes, and killTree's POSIX group arm is selected by /proc verifying that a REAL pid is this process's child, which no fabricated pid can satisfy; #5097 adds two more - an install spawn inside an aborted tool-call scope, and a single flight's spawn started from one, must each run a real child to exit",
+	},
+	"real-process-spawn:clients/safe-spawn-blocked-loop.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"libuv hands over a real child's exit before its pipe data only when both are pending in a blocked loop; a fake child cannot show that order",
 	},
 	"real-process-spawn:clients/safe-spawn-failure-taxonomy.test.ts": {
 		detector: "real-process-spawn",
@@ -1550,6 +1607,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	},
 	// 2026-10-23 (#4789): a child process is the only observer of the HOME and
 	// XDG directories a spawned tool inherits from the worker.
+	"real-process-spawn:clients/untrusted-git-programs.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"which programs git starts from a repository's own settings is git's behaviour; a stub starts none",
+	},
 	"real-process-spawn:clients/worker-home-pin-hermeticity.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1634,17 +1696,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is what a real bash command does to a real linked worktree, detected by git's own status; a stubbed shell or git answers neither",
 	},
-	// 2026-11-12 (#5267): the candidate rule reads the real OS process table, so
-	// the population must be real processes with a real dead owner and a real OS
-	// start spelling; a fabricated table would only test the mock.
-	"real-process-spawn:index-3917-orphan-sweep-scope.test.ts": {
-		detector: "real-process-spawn",
-		reason:
-			"the backstop's candidate rule is " +
-			"managed-binary + dead-owner-tag + older-than-grace over the real " +
-			"process table, and the #2042 guard only records a violation at a pid " +
-			"it can prove unowned; a stubbed snapshot answers both with what it was told",
-	},
 	"real-process-spawn:index-4504-opaque-prescan-root-witness.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1693,7 +1744,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:index-5553-staged-delta-gate.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the subject is whether bytes nobody authored reach git's own commit judged on the staged delta, read by the gate's real git children and the real tree-sitter and ast-grep lanes; a stub answers only what it was told",
+			"the subject is whether bytes nobody authored reach git's own commit judged on the staged delta, read by the gate's real git children and the real tree-sitter and ast-grep lanes; a stub answers only what it was told, and the #6621 case needs a real child's exit-before-data order",
 	},
 	// 2026-11-14 (#5553): every writer that names a path must reach the commit
 	// gate with the inherited blocker already in its baseline; the writers are
@@ -1787,7 +1838,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:real-harness/negative.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary",
+			"real pi must surface provider exhaustion and malformed tool arguments across the process boundary; #4909: only a real pi refuses a prompt during a run and orders its events, which the harness must relay (2 -> 4)",
 	},
 	"real-process-spawn:real-harness/npm-commands-6480.test.ts": {
 		detector: "real-process-spawn",
@@ -2183,6 +2234,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"npm ignoring a handed env, a child's own os.homedir(), and main()'s CLI pack call site and exit code are each unobservable in-process",
 	},
+	// #6561: a probe run that hung left no log and no end; the per-run limit must
+	// kill the whole tree, which only a real child and grandchild show.
+	"real-process-spawn:scripts/repeat-command.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the per-run limit must kill a real child and its grandchild and keep the log; a double cannot prove a process tree died",
+	},
 	// 2026-09-07 (#2613): the CLI's real exit code (2 vs. 4) and its
 	// GITHUB_OUTPUT write are the subject under test; header on the file
 	// states why.
@@ -2513,6 +2571,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 				"a language-server client is a spawned process; the straddle needs it silent through the cascade's bounded wait so the touch is recorded outstanding",
 		},
 	// 2026-11-05 (#5306): see the in-process-mock entry for this file.
+	"service-double:scripts/smoke-tools-phase-grid.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the verdict is driven by what it received and published and whether it is alive, which a real server cannot be told to do on demand",
+	},
 	"service-double:tools/lsp-diagnostics-explicit-query-limit-5306.test.ts::LSPClientInfo":
 		{
 			detector: "service-double",
@@ -2542,17 +2605,22 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:clients/lsp/created-module-classic-ts-live.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"the real tsserver publication has no client event a test can await; the wait ends on the stored diagnostic, under the serialized lane",
+			"the real tsserver publication has no client event a test can await; the wait ends on the stored diagnostic",
 	},
 	// 2026-12-01 (#5835): the classic-TypeScript project reload.
 	"ungoverned-wait-for:clients/lsp/created-module-project-refresh-5835.test.ts":
 		{
 			detector: "ungoverned-wait-for",
 			reason:
-				"the refresh row is written when a real child answers; the wait ends on the row, under the serialized lane",
+				"the refresh row is written when a real child answers; the wait ends on the row",
 		},
 	// 2026-11-22 (#5733 F1): a descendant in a language server's group is no
 	// child of the test, and only its pid file and /proc show its life.
+	"ungoverned-wait-for:clients/lsp/deleted-document-close-6538.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6538: the server's receipt is real child I/O with no client event to await.",
+	},
 	"ungoverned-wait-for:clients/lsp/kill-process-tree-real-child.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
@@ -2566,6 +2634,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "ungoverned-wait-for",
 		reason:
 			"#5737: the late pull must be on the server before the cap closes the document, and only the server's own trace shows that; the poll is bounded by its own timeout",
+	},
+	"ungoverned-wait-for:clients/lsp/pull-empty-standing-finding-6592.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6592: the server's late push resolves no awaitable the test holds; the test asks again until the answer changes, bounded by its own timeout",
 	},
 	"ungoverned-wait-for:clients/lsp/request-sender-5097.test.ts": {
 		detector: "ungoverned-wait-for",
@@ -2632,6 +2705,18 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a collect-later runner answer settles inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the latency row the dispatcher logs when it lands",
 	},
+	// 2026-12-25 (#6585): the warm-file read runs inside that same promise.
+	"ungoverned-wait-for:index-6585-start-read-limits.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the session-start warm is a fire-and-forget promise inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the record it writes",
+	},
+	// 2026-12-24: the start-up scan's project-code admission.
+	"ungoverned-wait-for:index-project-code-admission.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the start-up scan is fire-and-forget inside the loaded extension copy; its marker line or its log row is the only sign that it settled, once for each of the two scans the test joins",
+	},
 	// 2026-11-01 (#5146): the fast POSIX shutdown returns before its ast-grep
 	// child exits, and that exit exposes no awaitable, so the shared session
 	// teardown polls /proc.
@@ -2665,91 +2750,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"the cold build's completion exposes no awaitable, so the tool witness joins the snapshot it publishes with vi.waitFor",
 	},
 };
-
-/** The `wallClockBudgetInclude` project's `include` list, read from the live config — not a hand-copied mirror of it (single-source-of-truth). */
-function wallClockBudgetInclude(): string[] {
-	const projects: unknown = (vitestConfig as { test?: { projects?: unknown } })
-		.test?.projects;
-	if (!Array.isArray(projects)) {
-		throw new Error(
-			"vitest.config.ts default export has no test.projects array",
-		);
-	}
-	const project = projects
-		.map(
-			(entry) =>
-				(entry as { test?: { name?: unknown; include?: unknown } })?.test,
-		)
-		.find((test) => test?.name === "wall-clock-budget");
-	if (!project) {
-		throw new Error(
-			'vitest.config.ts has no project named "wall-clock-budget"',
-		);
-	}
-	const include = project.include;
-	if (!Array.isArray(include)) {
-		throw new Error('"wall-clock-budget" project has no include list');
-	}
-	return include.map(String);
-}
-
-// #3546: `supportHelperHasLaneProof` re-walks the whole `tests/**/*.test.ts`
-// import graph, from scratch, once per admitted/pinned `support/` entry the
-// caller asks about — and `localImportTargets` (hook-await-scan.mjs:291) has
-// no cache of its own, so every candidate file it touches is re-read and
-// re-parsed on every call. Same shape as #3514/PR #3542: a per-file walk's
-// shared cost, billed to a single test's own budget instead of a budget
-// sized for the walk. `cachedTestFiles`/`importTargetsCache` memoize the two
-// per-file costs (the file list, and each file's import targets) across
-// every call this test file makes, keyed by absolute path, so the second
-// admitted entry (and any repeated BFS visit inside one entry's own walk)
-// pays nothing beyond a Map lookup.
-let cachedTestFiles: string[] | undefined;
-function cachedAllTestFiles(): string[] {
-	if (cachedTestFiles === undefined) {
-		cachedTestFiles = allTestSourceFiles().filter((file) =>
-			file.endsWith(".test.ts"),
-		);
-	}
-	return cachedTestFiles;
-}
-
-const importTargetsCache = new Map<string, string[]>();
-function cachedLocalImportTargets(absolute: string): string[] {
-	let targets = importTargetsCache.get(absolute);
-	if (targets === undefined) {
-		targets = localImportTargets(absolute);
-		importTargetsCache.set(absolute, targets);
-	}
-	return targets;
-}
-
-/** Support helpers inherit the serialized lane from an importing test. */
-function supportHelperHasLaneProof(
-	relativePath: string,
-	included: ReadonlySet<string>,
-): boolean {
-	const target = path.join(repoRoot, "tests", relativePath);
-	const files = cachedAllTestFiles();
-	const visited = new Set<string>();
-	const walk = (absolute: string): boolean => {
-		if (visited.has(absolute)) return false;
-		visited.add(absolute);
-		const relative = path
-			.relative(repoRoot, absolute)
-			.replaceAll(path.sep, "/");
-		if (absolute.endsWith(".test.ts") && included.has(relative)) return true;
-		return files.some(
-			(candidate) =>
-				cachedLocalImportTargets(candidate).includes(absolute) &&
-				walk(candidate),
-		);
-	};
-	return files.some(
-		(candidate) =>
-			cachedLocalImportTargets(candidate).includes(target) && walk(candidate),
-	);
-}
 
 interface RatchetProblem {
 	file: string;
@@ -2822,9 +2822,10 @@ function describeProblem(p: RatchetProblem): string {
 				"the real seam or the shared double factory; to admit it, add a " +
 				"`// flake-shape: <detector> — <reason>` header, an " +
 				"ADMITTED_AFTER_BASELINE entry and the baseline row"
-			: " — admit it with a `// flake-shape: <detector> — <reason>` header " +
-				"and add the file to vitest.config.ts's wallClockBudgetInclude, or " +
-				"remove the real spawn / wall-clock assertion / raw timer wait";
+			: " — admit it with a `// flake-shape: <detector> — <reason>` header, " +
+				"an ADMITTED_AFTER_BASELINE entry and, for an elapsed-time " +
+				"assertion, vitest.config.ts's wallClockBudgetInclude, or remove " +
+				"the real spawn / wall-clock assertion / raw timer wait";
 	if (p.kind === "new-file") {
 		return `${p.detector}: NEW flagged file ${p.file} (${p.after} hit(s))${admittedNote}`;
 	}
@@ -2866,7 +2867,7 @@ describe("flake-shape ratchet (#2547)", () => {
 			"ADMITTED_AFTER_BASELINE",
 			Object.keys(ADMITTED_AFTER_BASELINE),
 		);
-		assertSortedRegistry("wallClockBudgetInclude", wallClockBudgetInclude());
+		assertSortedRegistry("wallClockBudgetInclude", wallClockBudgetInclude);
 	});
 	it.each(DETECTOR_NAMES)(
 		"detector %s: no new files, no risen counts vs. the baseline",
@@ -3070,11 +3071,11 @@ describe("flake-shape ratchet — the compare function", () => {
 });
 
 /**
- * Both admission-gate requirements for one `ADMITTED_AFTER_BASELINE` entry:
- * the file's own `// flake-shape: <detector> — <reason>` header, AND the
- * file's membership in `vitest.config.ts`'s `wallClockBudgetInclude`
- * project. Pulled out as its own function so it is unit-testable against
- * fixtures directly — the attack cases below keep this logic mutation-sensitive
+ * The admission-gate requirements for one `ADMITTED_AFTER_BASELINE` entry: the
+ * file's own `// flake-shape: <detector> — <reason>` header, and, for an
+ * elapsed-time assertion, a row in `wallClockBudgetInclude`. A helper under
+ * `tests/support/` has no lane, so an elapsed-time assertion there is refused:
+ * the test file asserts it. Pulled out so the attack cases below can drive it
  * even when the admission map is empty in a later steady state.
  */
 function validateAdmission(
@@ -3103,14 +3104,12 @@ function validateAdmission(
 	} else if (header.reason.length < 15) {
 		problems.push(`${key}: header reason too short to be real`);
 	}
-	const laneProof =
-		MOCK_DETECTORS.has(entry.detector) ||
-		serializedLaneIncluded.has(`tests/${relativeTestsPath}`) ||
-		(relativeTestsPath.startsWith("support/") &&
-			supportHelperHasLaneProof(relativeTestsPath, serializedLaneIncluded));
-	if (!laneProof) {
+	if (
+		entry.detector === "elapsed-time-assertion" &&
+		!serializedLaneIncluded.has(`tests/${relativeTestsPath}`)
+	) {
 		problems.push(
-			`${key}: not listed in vitest.config.ts wallClockBudgetInclude or real-harness lane`,
+			`${key}: asserts elapsed time outside vitest.config.ts wallClockBudgetInclude`,
 		);
 	}
 	if (entry.reason.trim().length < 15) {
@@ -3119,28 +3118,13 @@ function validateAdmission(
 	return problems;
 }
 
-// #3546: the import-graph walk `supportHelperHasLaneProof` drives (see its
-// own comment above) is billed to this describe block's single 30s `it`
-// budget even though it is a whole-tests-tree walk, not that test's own
-// work. Pre-warm the shared cache here, under its own measured timeout,
-// decoupled from the `it` below the same way `WALK_TIMEOUT_MS` decouples
-// `countsByDetector`'s pre-warm from each `detector %s` case's 30s budget.
-const SUPPORT_LANE_WALK_TIMEOUT_MS = 180_000;
-
 describe("flake-shape ratchet — admission gate", () => {
-	beforeAll(() => {
-		for (const file of cachedAllTestFiles()) cachedLocalImportTargets(file);
-	}, SUPPORT_LANE_WALK_TIMEOUT_MS);
-
 	// #2857: the admission sweep reads every admitted file's source and timed
 	// out at vitest's 5 s default under full-suite load; give it a real budget.
 	it(
-		"ADMITTED_AFTER_BASELINE entries carry the header and wallClockBudgetInclude membership",
+		"ADMITTED_AFTER_BASELINE entries carry the header, and an elapsed-time assertion the serialized lane",
 		() => {
-			const included = new Set([
-				...wallClockBudgetInclude(),
-				...realHarnessInclude,
-			]);
+			const included = new Set(wallClockBudgetInclude);
 			const problems: string[] = [];
 			for (const [key, entry] of Object.entries(ADMITTED_AFTER_BASELINE)) {
 				const file = key
@@ -3173,81 +3157,6 @@ describe("flake-shape ratchet — admission gate", () => {
 				}
 			}
 			expect(problems).toEqual([]);
-		},
-		TREE_WALK_TIMEOUT_MS,
-	);
-
-	// #3546: the caching above is a behaviour-preserving refactor — every
-	// value it returns must equal what the uncached production calls
-	// (`allTestSourceFiles`, `localImportTargets`) return for the same
-	// input. Old-vs-new probe through the real seam, not a re-derived copy
-	// of the caching logic, per the behaviour-preserving-refactor proof
-	// shape.
-	it(
-		"(#3546) the cached file list and import targets equal the uncached scan",
-		() => {
-			const uncachedFiles = allTestSourceFiles().filter((file) =>
-				file.endsWith(".test.ts"),
-			);
-			expect(cachedAllTestFiles()).toEqual(uncachedFiles);
-			for (const file of uncachedFiles) {
-				expect(cachedLocalImportTargets(file)).toEqual(
-					localImportTargets(file),
-				);
-			}
-		},
-		TREE_WALK_TIMEOUT_MS,
-	);
-
-	// #3546 MUTATION: the cache must be load-bearing, not dead code — poison
-	// it and show `supportHelperHasLaneProof`'s answer for a REAL admitted
-	// entry flips, then show it flips back once the cache is restored. This
-	// is the guard's own red-on-neuter proof (docs/engineering-principles.md "Mutation output is quoted, not ticked").
-	it(
-		"MUTATION (#3546): a poisoned import-targets cache flips supportHelperHasLaneProof's answer",
-		() => {
-			const included = new Set([
-				...wallClockBudgetInclude(),
-				...realHarnessInclude,
-			]);
-			expect(
-				supportHelperHasLaneProof("support/fault-injection.ts", included),
-			).toBe(true);
-
-			const saved = new Map(importTargetsCache);
-			for (const key of importTargetsCache.keys())
-				importTargetsCache.set(key, []);
-			try {
-				expect(
-					supportHelperHasLaneProof("support/fault-injection.ts", included),
-				).toBe(false);
-			} finally {
-				importTargetsCache.clear();
-				for (const [key, value] of saved) importTargetsCache.set(key, value);
-			}
-			expect(
-				supportHelperHasLaneProof("support/fault-injection.ts", included),
-			).toBe(true);
-		},
-		TREE_WALK_TIMEOUT_MS,
-	);
-
-	// #3546 planted offender: a target nothing imports must be flagged
-	// (no lane proof) — same conclusion the uncached walk would reach, since
-	// the equivalence test above proves the cache returns identical data.
-	it(
-		"ATTACK (#3546): a support/ target no test imports has no lane proof — planted offender",
-		() => {
-			const included = new Set([
-				...wallClockBudgetInclude(),
-				...realHarnessInclude,
-			]);
-			expect(
-				supportHelperHasLaneProof(
-					"support/__3546-planted-offender-never-imported.ts",
-					included,
-				),
-			).toBe(false);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
@@ -3316,21 +3225,33 @@ describe("flake-shape ratchet — admission gate", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	it(
-		"ATTACK: missing wallClockBudgetInclude membership is caught even with a good header",
-		() => {
-			const problems = validateAdmission(
-				"real-process-spawn:clients/some-admitted-fixture.test.ts",
-				GOOD_ENTRY,
-				GOOD_SOURCE,
-				new Set<string>(), // empty: file is not in the include list
-				"clients/some-admitted-fixture.test.ts",
-			);
-			expect(problems).toEqual([
-				expect.stringContaining("wallClockBudgetInclude"),
-			]);
+	// Recurrence (#3801): this rule asked every spawn, timer and wait for the
+	// serialized lane, so 27 of 69 runner minutes went to files that measure no
+	// time. Only a clock read that decides the verdict needs a quiet host.
+	it.each([
+		[
+			"elapsed-time-assertion",
+			[expect.stringContaining("asserts elapsed time")],
+		],
+		["real-process-spawn", []],
+		["raw-timer-wait", []],
+		["ungoverned-wait-for", []],
+		["never-settling-wait", []],
+	] as const)(
+		"ATTACK: %s outside the serialized lane",
+		(detector, expected) => {
+			const file = "clients/some-admitted-fixture.test.ts";
+			const run = (included: ReadonlySet<string>) =>
+				validateAdmission(
+					`${detector}:${file}`,
+					{ detector, reason: "the real clock is the subject under test" },
+					`// flake-shape: ${detector} — the real clock is the subject\n`,
+					included,
+					file,
+				);
+			expect(run(new Set())).toEqual(expected);
+			expect(run(INCLUDED)).toEqual([]);
 		},
-		TREE_WALK_TIMEOUT_MS,
 	);
 
 	it(
@@ -4431,7 +4352,7 @@ describe("flake-shape ratchet — in-process mocks and doubles (#4362)", () => {
 	});
 
 	it(
-		"ATTACK: a mock admission needs its header but no serialized lane",
+		"ATTACK: a mock admission needs its header",
 		() => {
 			const key = `in-process-mock:${MOCK_FIXTURE}::clients/latency-logger`;
 			const entry = {
@@ -4441,7 +4362,7 @@ describe("flake-shape ratchet — in-process mocks and doubles (#4362)", () => {
 			const header =
 				"// flake-shape: in-process-mock — the logger's own flush order is under test\n";
 			const body = 'vi.mock("../../clients/latency-logger.js");\n';
-			// Good header, no lane: admitted (a mock adds no contention).
+			// Good header: admitted.
 			expect(
 				validateAdmission(key, entry, header + body, new Set(), MOCK_FIXTURE),
 			).toEqual([]);

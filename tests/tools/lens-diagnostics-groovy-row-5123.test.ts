@@ -41,6 +41,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -134,10 +135,12 @@ function serve(compileMs?: string): void {
 
 describe("#5123 the built-in Groovy row through lens_diagnostics source=lsp", () => {
 	let service: { shutdown: () => Promise<void> } | undefined;
+	let stopFastClock: () => void;
 
 	beforeAll(async () => {
 		// Host-boundary stub: the row executes project code (Gradle import), so
 		// it is admitted as a trusted project.
+		stopFastClock = startFastClock(REAL_CHILD_SPEED);
 		setProjectTrustState("trusted");
 		writeShim("groovy-language-server");
 		process.env.PATH = `${shimDir}${path.delimiter}${originalPath ?? ""}`;
@@ -153,6 +156,7 @@ describe("#5123 the built-in Groovy row through lens_diagnostics source=lsp", ()
 		await cleanupTestEnvironmentsDrained("pi-lens-5123-diag-", {
 			beforeDrain: async () => {
 				await service?.shutdown();
+				stopFastClock();
 			},
 		});
 	});
@@ -168,12 +172,13 @@ describe("#5123 the built-in Groovy row through lens_diagnostics source=lsp", ()
 		expect(result.content.map((part) => part.text).join("\n")).toContain(
 			ERROR_CODE,
 		);
-		// Bounded observability: the held empty publish is one counted row.
+		// #6524: the built-in row is not told of its own open, so there is no
+		// echo to hold.
 		expect(
-			getDegradationSummary().find(
+			getDegradationSummary().filter(
 				(group) => group.kind === "lsp-watched-echo-held",
-			)?.count,
-		).toBe(1);
+			),
+		).toEqual([]);
 	}, 30_000);
 
 	it("reads a file the server never published for as inconclusive, never clean or unsupported", async () => {

@@ -476,7 +476,7 @@ describe("detectPythonTargetVersion reductions", () => {
 			file: project("pyproject.toml"),
 		});
 		const rows = getDegradationSummary().filter(
-			(entry) => entry.kind === "python-target-version-unreadable",
+			(entry) => entry.kind === "project-file-unreadable",
 		);
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.latestReasons[0]?.subject).toBe(
@@ -548,12 +548,12 @@ describe("detectPythonTargetVersion reductions", () => {
 	});
 
 	it("records one degradation and stays absent when a manifest cannot be read", async () => {
-		// A directory where the manifest belongs makes the real `readFile` throw
-		// EISDIR on every platform, so the failure path is not a mock.
+		// A directory where the manifest belongs makes the real read fail
+		// on every platform, so the failure path is not a mock.
 		fs.mkdirSync(project("pyproject.toml"), { recursive: true });
 		await expect(resolveFor()).resolves.toBeUndefined();
 		const rows = getDegradationSummary().filter(
-			(entry) => entry.kind === "python-target-version-unreadable",
+			(entry) => entry.kind === "project-file-unreadable",
 		);
 		expect(rows).toHaveLength(1);
 	});

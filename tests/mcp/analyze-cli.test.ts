@@ -250,6 +250,33 @@ describe("pi-lens-analyze bin", { retry: 2 }, () => {
 		);
 	}, 45_000);
 
+	// Recurrence prevented (#6579): a pi installed beside pi-lens answered for
+	// the MCP processes, so an older one dropped the `@` of a real folder.
+	it("reads an @ path as written, whatever pi is installed beside it (#6579)", async () => {
+		const hostDir = path.join(tmpDir, "old-pi");
+		fs.mkdirSync(path.join(tmpDir, "@scope"), { recursive: true });
+		fs.mkdirSync(hostDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(hostDir, "package.json"),
+			JSON.stringify({
+				name: "@earendil-works/pi-coding-agent",
+				version: "1.10.0",
+			}),
+		);
+		fs.writeFileSync(path.join(tmpDir, "@scope", "scoped.ts"), SMELLY);
+		vi.stubEnv("PI_PACKAGE_DIR", hostDir);
+		try {
+			const { stdout, code } = await runBin([
+				"--file=@scope/scoped.ts",
+				`--cwd=${tmpDir}`,
+			]);
+			expect(code).toBe(0);
+			expect(stdout).toMatch(/deep-nesting|console-statement/);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	}, 45_000);
+
 	// #1271: `main()` used to await the stdin read BEFORE looking at `--file`,
 	// with no timeout and only an `isTTY` guard — so any spawner holding the pipe
 	// open hung the bin forever. As a Stop hook that is a 60 s stall every turn.

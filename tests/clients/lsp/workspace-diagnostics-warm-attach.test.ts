@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "../test-utils.js";
+import { unchangedStamp } from "../../support/unchanged-cache-context.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -540,6 +541,7 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 					mtimeMs: fs.statSync(file).mtimeMs,
 					scannedAt: Date.now() - 60_000,
 					scopeKey: cache.buildScopeKey("all", ["opengrep"]),
+					diskStamp: unchangedStamp(tmp).digest,
 				},
 			},
 		});
@@ -551,7 +553,9 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 
 		// No `files` option: a scoped sweep has no dependency claim for the entry.
 		// The control: the same exclusion set is served from the cache.
-		const [on] = await new LSPService().runWorkspaceDiagnostics(tmp);
+		const [on] = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 		expect(on?.diagnostics.map((d) => d.message)).toEqual([
 			"cached ast-grep finding",
 		]);
@@ -559,6 +563,7 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 
 		const [off] = await new LSPService().runWorkspaceDiagnostics(tmp, {
 			excludeServerIds: new Set(["ast-grep"]),
+			diskStamp: unchangedStamp(tmp),
 		});
 		expect(tryWarmAttachedDiagnostics).toHaveBeenCalledTimes(1);
 		expect(off?.diagnostics).toEqual([]);

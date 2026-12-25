@@ -109,23 +109,29 @@ describe("sgconfig scratch bound", () => {
 		const old = new Date(Date.now() - 60 * 60 * 1000);
 		fs.utimesSync(oldConfig, old, old);
 		fs.utimesSync(oldRules, old, old);
+		const newer: string[] = [];
 		try {
-			for (let i = 0; i < ROOTS_OVER_CAP; i++) {
-				const root = fs.mkdtempSync(
-					path.join(os.tmpdir(), "pi-lens-sgcap-new-"),
+			// Fill the scratch dir with small newer entries: 20 real baselines
+			// copy every bundled rule 20 times, 6.1 s on a slow runner disk
+			// (#4909, run 50158002178). One real resolve then trips the cap.
+			for (let i = 0; i < 24; i++) {
+				const config = path.join(
+					dir,
+					"baseline-" + (999_900 + i) + ".sgconfig.yml",
 				);
-				try {
-					_resetBaselineSgconfigForTests();
-					expect(resolveBaselineSgconfig(root)).toBeDefined();
-				} finally {
-					removeTempDirSync(root);
-				}
+				fs.writeFileSync(config, "ruleDirs: []\n");
+				newer.push(config);
 			}
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sgcap-new-"));
+			roots.push(root);
+			const newest = resolveBaselineSgconfig(root) as string;
+			expect(fs.existsSync(newest)).toBe(true);
 			expect(fs.existsSync(oldConfig)).toBe(false);
 			expect(fs.existsSync(oldRules)).toBe(false);
 			expect(fs.readdirSync(dir).length).toBeLessThanOrEqual(24);
 		} finally {
-			fs.rmSync(oldConfig, { force: true });
+			for (const file of [oldConfig, ...newer])
+				fs.rmSync(file, { force: true });
 			fs.rmSync(oldRules, { recursive: true, force: true });
 		}
 	});

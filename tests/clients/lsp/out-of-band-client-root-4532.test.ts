@@ -647,6 +647,24 @@ describe("the session root's and the MCP cwd's first look (#5501)", () => {
 		expect(forwarded).toEqual([{ filePath: manifest, type: 2 }]);
 	});
 
+	// Recurrence: #4535. The record that keeps the two looks from sending one
+	// change twice must not hold back the next change to the same manifest.
+	it("forwards every later change to that manifest, once each", async () => {
+		const workspace = path.join(env.tmpDir, "mcp-workspace");
+		const cwd = path.join(workspace, "crates", "a");
+		const manifest = writeManifest(cwd);
+		clientRoots = [{ root: workspace, spawnedAt: Date.now() - 10_000 }];
+		installService();
+		await diagnoseAt(cwd);
+
+		for (const text of ["# later\n", "# later still\n"]) {
+			fs.writeFileSync(manifest, text);
+			forwarded.length = 0;
+			await diagnoseAt(cwd);
+			expect(forwarded).toEqual([{ filePath: manifest, type: 2 }]);
+		}
+	});
+
 	// A client that spawned after the fix read it; one that spawned before did
 	// not, and the event must reach it: the earliest launch decides.
 	it("names the earliest launch among the clients overlapping the MCP cwd", async () => {

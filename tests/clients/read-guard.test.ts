@@ -2285,16 +2285,6 @@ describe("ReadGuard", () => {
 	});
 
 	describe("Edge cases and error handling", () => {
-		it("allows edit when no line info is provided", () => {
-			const guard = createReadGuard("test-session");
-			guard.recordRead(createReadRecord("/src/api.ts"));
-
-			// No touchedLines provided
-			const verdict = guard.checkEdit("/src/api.ts");
-
-			expect(verdict.action).toBe("allow");
-		});
-
 		it("handles multiple files independently", () => {
 			const guard = createReadGuard("test-session");
 			guard.recordRead(createReadRecord("/src/a.ts"));

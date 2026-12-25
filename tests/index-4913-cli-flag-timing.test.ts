@@ -27,6 +27,7 @@ import {
 	toolResults,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
 	type PiFauxReply,
@@ -109,6 +110,18 @@ describe("#4913: --no-lens reaches the lens decision pi makes after the factory"
 			.slice(after);
 	}
 
+	/** The auxiliary and fallback servers this session tried to launch. */
+	async function launchedTools(handle: PiSession): Promise<unknown[]> {
+		const { rows } = await handle.latencyRows();
+		return rows
+			.filter(
+				(row) =>
+					row.phase === "lsp_launch_candidate_attempt" &&
+					String(row.filePath).startsWith(handle.cwd),
+			)
+			.map((row) => (row.metadata as { tool?: string }).tool);
+	}
+
 	/** The text the model received as the result of its `write`. */
 	function writeResult(handle: PiSession): string {
 		return toolResults(handle.requests.at(-1) ?? [], "write")
@@ -144,6 +157,9 @@ describe("#4913: --no-lens reaches the lens decision pi makes after the factory"
 		expect(handle.errors).toEqual([]);
 		expect(rows).toEqual(expect.arrayContaining(LENS_WORK_PHASES));
 		expect(writeResult(handle)).toContain(BLOCKER_TEXT);
+		// #4909: the LSP service another evaluation of the extension built did
+		// not see this session's `disabledServers`, and launched all of them.
+		expect(await launchedTools(handle)).toEqual([]);
 	});
 
 	it("starts no language server and runs no write-time runner on a read or an edit under --no-lens", async () => {
@@ -223,6 +239,7 @@ describe("#4913: --no-lens-context reaches the context hook", () => {
 			root: fixture.root,
 			cwd: proj,
 			responses: script(path.join(proj, "b.ts")),
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 		});
 		await handle.prompt("write b.ts");
 		expect(injectedSince(handle, 0)).toContain(FINDING);
@@ -235,6 +252,7 @@ describe("#4913: --no-lens-context reaches the context hook", () => {
 			cwd: proj,
 			flags: new Map<string, boolean>([["no-lens-context", true]]),
 			responses: script(path.join(proj, "b.ts")),
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 		});
 		await handle.prompt("write b.ts");
 		expect(handle.requests.length, "turn 1 made its requests").toBeGreaterThan(

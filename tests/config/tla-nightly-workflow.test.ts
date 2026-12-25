@@ -119,7 +119,7 @@ describe("tla-nightly.yml triggers (#3878)", () => {
 
 	// Recurrence: #3085, a new workflow cannot be dispatched until it reaches
 	// master, so a pull request exercises it. The trigger must stay limited to the
-	// workflow's own file or every pull request carries four TLC shards.
+	// workflow's own file or every pull request carries the TLC shards.
 	it("runs on a pull request only when the workflow itself changes", () => {
 		expect(workflow.on.pull_request?.paths).toEqual([WORKFLOW]);
 	});

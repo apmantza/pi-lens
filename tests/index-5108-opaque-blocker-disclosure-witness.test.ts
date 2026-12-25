@@ -1,7 +1,7 @@
 // flake-shape: real-process-spawn — the subject is what a REAL bash tool call writes into a REAL git checkout and what the model receives for it; the detector is git's own `status --porcelain` and a stubbed shell could not say whether the write was seen.
-// flake-shape: raw-timer-wait — the 500 ms read-only bound is a live wall deadline racing a handler that this file holds open for 700 ms; a fake clock would settle the race instantly and the abandonment under test would never happen. The 10 s inner pipeline bound is the same kind of live deadline: the pipeline is held past it for 11.5 s, and no fake clock can move it.
+// flake-shape: raw-timer-wait — the 500 ms read-only bound is a live wall deadline racing a handler that this file holds open for 700 ms; a fake clock would settle the race instantly and the abandonment under test would never happen. The inner pipeline bound is the same kind of live deadline; the slow cases lower it to 400 ms and hold the pipeline for 1.2 s.
 // flake-shape: in-process-mock — the wrapper around `handleToolResult` is the only way to hold the real handler open past the host bound and to read its return value; the dispatch, the pipeline, the advisory queue and the pi session are real.
-// flake-shape: in-process-mock — the wrapper around `runPipeline` only delays the REAL pipeline (a cold analyzer stand-in) so a dispatch outlives the inner 10 s bound; it runs the real pipeline after the hold.
+// flake-shape: in-process-mock — the wrapper around `runPipeline` only delays the REAL pipeline (a cold analyzer stand-in) so a dispatch outlives the inner bound; it runs the real pipeline after the hold.
 /**
  * #5108 witness: a blocker on a file the agent wrote through a script (a
  * heredoc that is not a recognised write) is delivered or disclosed as
@@ -26,9 +26,11 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type } from "../clients/deps/typebox.js";
+import { HOOK_WALL_BUDGET_MS } from "../clients/hook-budgets.js";
 import { getDiagnosticLogger } from "../clients/diagnostic-logger.js";
 import { getGlobalPiLensLogDir } from "../clients/probe-home-state.js";
 import { describe, expect, it, vi } from "vitest";
+import { waitFor } from "./clients/interleaving-kit.js";
 
 /**
  * `holdMs` delays the real handler for a bash event so the host's 500 ms
@@ -43,7 +45,7 @@ const gate = vi.hoisted(() => ({
 	/**
 	 * #5108 remainder: a stand-in for a cold analyzer. The real `runPipeline`
 	 * for a file named in `pipelineHoldFile` starts only after `pipelineHoldMs`
-	 * (a live wall delay, because the 10 s inner bound is the subject) and after
+	 * (a live wall delay, because the inner bound is the subject) and after
 	 * `pipelineLatch` settles. `pipelines` settle when each held run has finished.
 	 */
 	pipelineHoldMs: 0,
@@ -137,6 +139,7 @@ import {
 import { normalizeMapKey } from "../clients/path-utils.js";
 import { getProjectChangeLogPath } from "../clients/project-changes.js";
 import { execFileSync } from "./support/git-fixture-env.js";
+import { shortenTimer } from "./support/shorten-timer.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 import {
 	BLOCKING_FILE,
@@ -209,14 +212,18 @@ async function innerBoundRows(label = "pipeline-analysis"): Promise<number> {
 	).length;
 }
 
+/** The `withheld_blocker_late_advisory` rows on disk now; a poll may meet a half-written line. */
+function loggedLateAdvisories(): number {
+	return readNdjsonRows(getLatencyLogPath()).rows.filter(
+		(row) => row.phase === "withheld_blocker_late_advisory",
+	).length;
+}
+
 /** How many `withheld_blocker_late_advisory` rows the fixture's log holds. */
 async function lateAdvisoryRows(): Promise<number> {
 	await flushLatencyLog();
-	const read = readNdjsonRows(getLatencyLogPath());
-	expect(read.skipped).toBe(0);
-	return read.rows.filter(
-		(row) => row.phase === "withheld_blocker_late_advisory",
-	).length;
+	expect(readNdjsonRows(getLatencyLogPath()).skipped).toBe(0);
+	return loggedLateAdvisories();
 }
 
 /** How many late REJECTION disclosures the fixture's log holds (#5165 F3). */
@@ -607,11 +614,27 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 		// empty array. The line then reached no channel (r2 probe case B:
 		// `[0,0,0,0,0,0,0,0]` requests carried it). Defect shape 10.
 		const SETTLE_TAIL_MS = 1_000;
+		/** The inner bound in these cases, and a hold that outlives it. */
+		const LOWERED_BOUND_MS = 400;
+		const PAST_BOUND_MS = 1_200;
+		/** Past the host's 500 ms wall, inside the unlowered 10 s bound. */
+		const PAST_HOST_WALL_MS = 1_100;
 
-		/** The held run has finished; give the dispatch tail a moment to queue. */
-		async function afterPipelines(): Promise<void> {
+		/**
+		 * The held run has finished. A case that expects a late advisory passes
+		 * the row count from before the write and waits for its row, which follows
+		 * the queued text; a case that expects none waits the whole tail.
+		 */
+		async function afterPipelines(rowsBefore?: number): Promise<void> {
 			await Promise.all(gate.pipelines);
-			await new Promise((resolve) => setTimeout(resolve, SETTLE_TAIL_MS));
+			if (rowsBefore === undefined) {
+				await new Promise((resolve) => setTimeout(resolve, SETTLE_TAIL_MS));
+				return;
+			}
+			await waitFor(loggedLateAdvisories, (rows) => rows > rowsBefore, {
+				timeoutMs: 20_000,
+				intervalMs: 25,
+			});
 		}
 
 		/** Occurrences, not messages: the drain may join advisories into one message. */
@@ -624,12 +647,16 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 		function hold(file: string, ms: number): void {
 			gate.pipelineHoldFile = file;
 			gate.pipelineHoldMs = ms;
+			// The host-wall holds must settle INSIDE the bound, so they keep 10 s.
+			if (ms !== PAST_HOST_WALL_MS)
+				shortenTimer(HOOK_WALL_BUDGET_MS.tool_result_edit, LOWERED_BOUND_MS);
 			gate.pipelines.length = 0;
 			gate.pipelineStartedAt.length = 0;
 		}
 		function release(): void {
 			gate.pipelineHoldFile = "";
 			gate.pipelineHoldMs = 0;
+			vi.restoreAllMocks();
 			gate.pipelineLatch = undefined;
 			gate.pipelineReject = false;
 		}
@@ -640,7 +667,8 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 			async (member) => {
 				// Recurrence: both authored dispatch callers abandoned their verdict
 				// after 10 s, leaving a real blocker with an open commit gate.
-				hold("authored.ts", 11_500);
+				const rowsBefore = await lateAdvisoryRows();
+				hold("authored.ts", PAST_BOUND_MS);
 				try {
 					const repo = initRepo(`5165-${member}`);
 					const target = path.join(repo, "authored.ts");
@@ -678,7 +706,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 						],
 					});
 					await handle.prompt("change the module");
-					await afterPipelines();
+					await afterPipelines(rowsBefore);
 					await flushLatencyLog();
 					const boundLabel =
 						member === "classified"
@@ -731,7 +759,8 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 			async (member, state) => {
 				// Recurrence: a late failed analysis must be disclosed; a replaced
 				// session's late verdict must never gate or message its replacement.
-				hold("authored.ts", 11_500);
+				const rowsBefore = await lateAdvisoryRows();
+				hold("authored.ts", PAST_BOUND_MS);
 				let open = () => {};
 				if (state === "replaced")
 					gate.pipelineLatch = new Promise<void>((resolve) => {
@@ -788,7 +817,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 								])
 							: handle;
 					open();
-					await afterPipelines();
+					await afterPipelines(state === "rejected" ? rowsBefore : undefined);
 					await live.prompt("commit it");
 					const commit = toolResults(live.requests.at(-1) ?? [], "bash").at(-1);
 					if (state === "replaced") {
@@ -829,7 +858,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 			"delivers the withheld line once at the next context when the dispatch outlives the bound, and leaves the commit gate open",
 			{ timeout: 90_000 },
 			async () => {
-				hold("opaque.ts", 11_500);
+				hold("opaque.ts", PAST_BOUND_MS);
 				try {
 					const repo = initRepo("slow-pipeline", ["opaque.ts"]);
 					const rowsBefore = await lateAdvisoryRows();
@@ -849,7 +878,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 					await handle.prompt("write the file with a script");
 					const [write] = toolResults(handle.requests.at(-1) ?? [], "bash");
 					expect(write?.text).not.toContain("opaque.ts");
-					await afterPipelines();
+					await afterPipelines(rowsBefore);
 					await handle.prompt("anything else?");
 
 					const surface = everyText(handle.requests);
@@ -887,7 +916,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 			async () => {
 				// Two writers can carry the line (#5114's work.then and the inner-bound
 				// continuation); exactly one of them has the notice for a given call.
-				hold("opaque.ts", 2_000);
+				hold("opaque.ts", PAST_HOST_WALL_MS);
 				try {
 					const repo = initRepo("mid-pipeline", ["opaque.ts"]);
 					const rowsBefore = await lateAdvisoryRows();
@@ -903,7 +932,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 						],
 					});
 					await handle.prompt("write the file with a script");
-					await afterPipelines();
+					await afterPipelines(rowsBefore);
 					await handle.prompt("anything else?");
 
 					expect(everyText(handle.requests)).toContain("withheld");
@@ -926,7 +955,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 				// that settles at 2 s logged `shownInline: true` for text the model
 				// never saw, so every opaque bash write and third-party write sat in a
 				// band of false rows up to 9.5 s wide. Defect shape 10.
-				hold("authored.ts", 2_000);
+				hold("authored.ts", PAST_HOST_WALL_MS);
 				try {
 					const observedBoundRowsBefore = await innerBoundRows(
 						"observed-tool-result-analysis",
@@ -1006,7 +1035,7 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 			"queues nothing for a clean file whose dispatch outlives the bound",
 			{ timeout: 90_000 },
 			async () => {
-				hold("tidy.ts", 11_500);
+				hold("tidy.ts", PAST_BOUND_MS);
 				try {
 					const repo = initRepo("slow-clean");
 					const rowsBefore = await lateAdvisoryRows();
@@ -1062,13 +1091,16 @@ describe("#5108: a blocker on a script-written file is never rendered clean", ()
 						],
 					});
 					await first.prompt("write the file with a script");
-					// Let the 10 s inner bound fire (a live deadline, so a live wait),
+					// Let the inner bound fire (a live deadline, so a live wait),
 					// with a margin: its timer was armed after the dispatch started.
 					const [startedAt] = gate.pipelineStartedAt;
 					await new Promise((resolve) =>
 						setTimeout(
 							resolve,
-							Math.max(0, (startedAt ?? Date.now()) + 10_800 - Date.now()),
+							Math.max(
+								0,
+								(startedAt ?? Date.now()) + LOWERED_BOUND_MS + 400 - Date.now(),
+							),
 						),
 					);
 					const next = await first.restart({ reason: "new" }, [

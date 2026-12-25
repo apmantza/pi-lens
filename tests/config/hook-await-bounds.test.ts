@@ -738,7 +738,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#igniteDominantLanguageWarm:8e313ae2~75f282db": {
+	"clients/runtime-session.ts#igniteDominantLanguageWarm:89bb48d4~29288f8c": {
+		family: "hook-await",
+		site: "session_start",
+		reason:
+			"LSP warm ignition on session_start (`igniteWarmFiles` / " +
+			"`igniteDominantLanguageWarm`): file collection, dynamic " +
+			"imports and per-file `touchFile` calls, none bounded above " +
+			"their leaves.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-session.ts#igniteDominantLanguageWarm:8e313ae2~487630d2": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -749,16 +759,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-session.ts#igniteDominantLanguageWarm:bd07d2d4~f4ffd883": {
-		family: "hook-await",
-		site: "session_start",
-		reason:
-			"LSP warm ignition on session_start (`igniteWarmFiles` / " +
-			"`igniteDominantLanguageWarm`): file collection, dynamic " +
-			"imports and per-file `touchFile` calls, none bounded above " +
-			"their leaves.",
-		owner: "#2523 slice 2",
-	},
-	"clients/runtime-session.ts#igniteDominantLanguageWarm:fe862775~29288f8c": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -788,7 +788,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#igniteWarmFiles:f243aec9~ea3bd76b": {
+	"clients/runtime-session.ts#igniteWarmFiles:f243aec9~487630d2": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -949,6 +949,14 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 				"has a spawn-level timeout at the leaf and none has a wall " +
 				"bound above it; together they are session_start's 5000ms " +
 				"budget many times over.",
+			owner: "#2523 slice 2",
+		},
+	"clients/runtime-session.ts#scheduleStartupScansWithClients:461c0d64~065b5322":
+		{
+			family: "hook-await",
+			site: "session_start",
+			reason:
+				"The background task: the project-code admission, whose one wait is bounded in `readAdoptedProjectTrust` (500 ms), then the admitted analyzer. session_start does not await it.",
 			owner: "#2523 slice 2",
 		},
 	"clients/runtime-session.ts#scheduleStartupScansWithClients:498f59ca~b262f927":
@@ -1667,12 +1675,18 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"The shared recovery drain bounds its one notify send against the same turn-end deadline and deps.signal; its registered bounded call replaces the inline recovery bound.",
 		owner: "#6369",
 	},
-	"clients/runtime-turn.ts#handleTurnEnd:756411f6~249e7096": {
+	"clients/runtime-turn.ts#handleTurnEnd:4b360198~b0076c55": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"`readCachedDiagnosticsForServers` — #2523's turn_end list " +
-			"(runtime-turn.ts:2882).",
+			"The dead-code lane's ask for the project-code admission; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#handleTurnEnd:90a691f2~137053f0": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"`readLateAnswers`: the cached read, as before, plus #6417's asks, which share one LATE_CONFIRM_BUDGET_MS deadline for the whole drain and deps.signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:9167ea7d~7f6889da": {
@@ -1695,6 +1709,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// round: the occurrence key's trailing hash moved `360b2af5` → `e4101d9d`
 	// because the govulncheck lane's `collect` now precedes this await; the
 	// site, the bound and the reason are unchanged.)
+	"clients/runtime-turn.ts#handleTurnEnd:a059a1db~00288db1": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The knip lane's project-code admission. Its one wait, the host SDK load in `readAdoptedProjectTrust`, is under bounded() there (500 ms, registered in BOUNDED_CALL_SITES, refused when it fires), and the turn keeps the answer, so a root is asked once.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:bfc0f48e~e4101d9d": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1708,6 +1729,20 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// #3274: the composer's OWN trivy read, for the CVE/license tiers and the
 	// age label. It awaits the same memo the secrets lane does — one read, one
 	// TTL boundary, one budget for the store both tiers report on.
+	"clients/runtime-turn.ts#handleTurnEnd:d7f21afb~ba7eb18b": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The test lane's ask for an edited file's target; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#handleTurnEnd:d868b137~fdfe12c9": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The madge lane's ask for the project-code admission; same inner bound as the knip lane's.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-turn.ts#handleTurnEnd:ddb4eaee~e99d3bf9": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1727,6 +1762,13 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"madge dependency-check on turn_end behind a flag: " +
 			"`ensureAvailable` and the batch check are both unbounded above " +
 			"their spawns.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-turn.ts#handleTurnEnd:fd19ba91~432fd3b0": {
+		family: "hook-await",
+		site: "turn_end",
+		reason:
+			"The test lane's ask for a carried target; same inner bound as the knip lane's.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#handleTurnEnd:fde4167d~c3e1d7c1": {
@@ -1815,6 +1857,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"walking reachability.",
 		owner: "#2523 slice 2",
 	},
+	"index.ts#activateExtension:3465a224~27004a95": {
+		family: "hook-await",
+		site: "before_agent_start",
+		reason:
+			"`draftForPrompt` awaits one thing, the blocker reminder, and only " +
+			"through the `bounded()` this same call hands it; the rest is " +
+			"synchronous, and what already waits is told when the bound ends.",
+		owner: "#5905",
+	},
 	"index.ts#activateExtension:38efb539~455b59f1": {
 		family: "hook-await",
 		site: "agent_settled",
@@ -1897,7 +1948,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"agent_end's measured p90 is 10043ms against a 1000ms budget.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:69dd02da~fa7a23dd": {
+	"index.ts#activateExtension:69dd02da~a84dc9db": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2388,9 +2439,12 @@ const HELPER_EXEMPTION_REASON =
  */
 const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/actionable-warnings.ts",
+	"clients/agent-delete.ts",
 	"clients/ast-grep-client.ts",
 	"clients/blocker-freshness.ts",
+	"clients/blocker-recheck.ts",
 	"clients/bootstrap.ts",
+	"clients/bounded-file-read.ts",
 	"clients/cache-manager.ts",
 	"clients/cooperative-budget.ts",
 	"clients/dead-code-client.ts",
@@ -2429,12 +2483,14 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/ndjson-logger.ts",
 	"clients/observed-mutation.ts",
 	"clients/opaque-mutation-scan.ts",
+	"clients/open-blockers.ts",
 	"clients/out-of-band-changes.ts",
 	"clients/package-manager.ts",
 	"clients/path-utils.ts",
 	"clients/performance-report.ts",
 	"clients/pipeline.ts",
 	"clients/project-changes.ts",
+	"clients/project-code-admission.ts",
 	"clients/project-snapshot.ts",
 	"clients/quiet-window.ts",
 	"clients/read-expansion.ts",
@@ -2454,6 +2510,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/trivy-client.ts",
 	"clients/turn-end/lanes/govulncheck.ts",
 	"clients/turn-end/lanes/secrets.ts",
+	"clients/turn-finding-entries.ts",
 	"clients/warm-attach.ts",
 	"clients/widget-state.ts",
 	"clients/word-index.ts",
@@ -2623,11 +2680,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			signal:
 				"`undefined` is intentional: pi quit has no caller abort signal. This join spends only the shared shutdown deadline; expiry retains recovery evidence and records the abandoned wait.",
 		},
-	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~f0e22806":
+	"call:clients/late-answer-drain.ts#collectSettledLateAnswers:df18bffa~6296d202":
 		{
 			work: "pure-read",
 			signal:
-				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts on Escape or hook deadline. Standalone unit tests pass undefined and retain the measured inner deadline.",
+				"args.signal is the thunk signal of the agent_before_settle outer bounded call; it aborts at the hook deadline (pi 1.10.0 has no live ctx.signal there, so Escape and quit do not reach it). Standalone unit tests pass undefined and retain the measured inner deadline.",
 		},
 	"call:clients/late-answer-drain.ts#recoverLateAnswer:df18bffa~1c5be765": {
 		work: "outlives:client notify queue; the original pending pair remains bounded by its caller",
@@ -2878,6 +2935,12 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"Observed duplicate-claim joins use the same ToolResultDeps.signal and " +
 			"edit budget; the local alias keeps this call site distinct for the sweep.",
 	},
+	"call:clients/runtime-tool-result.ts#handleToolResult:54f2f05e~b4f8a98d": {
+		work: "outlives:publishAgentDeletes store writes (a cut publish still marks the importers, #6541)",
+		signal:
+			"ToolResultDeps.signal and the edit budget, as the bash-write primary " +
+			"phase does; a missing signal is an explicit standalone-harness case.",
+	},
 	"call:clients/runtime-tool-result.ts#handleToolResult:861069ce~b4f8a98d": {
 		work: "outlives:resyncHeadMove head record (the record update lives inside the work)",
 		signal:
@@ -2980,6 +3043,13 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"HOOK_WALL_BUDGET_MS.turn_end caps the whole pass and composes with the " +
 			"pass's own internal deadline (3s) and the per-touch floor.",
 	},
+	"call:clients/runtime-turn.ts#handleTurnEnd:87d282e4~3c1dbdc5": {
+		work: "outlives:pending runner store (a linter run still going settles there, for a later turn end or the commit gate; its blockers stay recorded)",
+		signal:
+			"`recheckSignal` is the live turn_end abort signal from " +
+			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
+			"where the 1.5 s wall half still bounds the #6560 import re-check.",
+	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:9256e1fe~67c7ff0d": {
 		work: "outlives:parked cascade computes (taken at the call, written back fenced)",
 		signal:
@@ -3056,6 +3126,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"reasons use the zero session_shutdown budget to preserve successor " +
 			"ordering, and a wedged quit sink records one hook-await-exceeded row.",
 	},
+	"call:index.ts#activateExtension:c06d5cf4~9aff879d": {
+		work: "threaded",
+		signal:
+			"before_agent_start (#5905): pi has no live ctx.signal there yet, so the deadline aborts. The thunk passes its signal to the freshness sweep of the reminder, and an answer past it is refused.",
+	},
 	"call:index.ts#activateExtension:c06d5cf4~a7f40027": {
 		work: "outlives:handleToolResult late advisory (withheldNotices queues it, #5108)",
 		signal:
@@ -3078,7 +3153,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 	"call:index.ts#activateExtension:c06d5cf4~ef3dc985": {
 		work: "threaded",
 		signal:
-			"ctx.signal is the live pi agent_before_settle signal. The bounded thunk passes its child signal to the shared drain so deadline and Escape cancel polling and refuse later delivery.",
+			"pi 1.10.0 has cleared ctx.signal by agent_before_settle, so only the deadline aborts. The bounded thunk passes its child signal to the shared drain so the deadline cancels polling and refuses later delivery.",
 	},
 };
 

@@ -894,6 +894,20 @@ describe("notify-tool-smoke-red.mjs against a real (stubbed) gh (#2723)", () => 
 		expect(calls.some((c) => c[0] === "issue" && c[1] === "close")).toBe(true);
 	});
 
+	it("names the late rows in the closing comment (#6475)", () => {
+		const root = mkTempDir("pi-lens-tool-smoke-gh-late-");
+		const logDir = mkTempDir("pi-lens-tool-smoke-logs-");
+		const env: Record<string, string> = GREEN_ENV(logDir);
+		fs.appendFileSync(env.LSP_GATE_LOG, "\nlate rows: 2\n");
+		const { binDir, logFile } = stubGh(root, {
+			number: 4343,
+			title: "tool-smoke: nightly Live tool + LSP smoke job is red",
+		});
+		runReal(binDir, env);
+		const close = readGhCalls(logFile).find((c) => c[1] === "close");
+		expect(close?.join(" ")).toContain("with 2 late row(s)");
+	});
+
 	// #6298 review F3 / CodeRabbit O1: a failed job with all tracked layers green
 	// must refresh the existing tracker, never close it.
 	it("a failed job with all tracked layers green refreshes an existing open tracker instead of closing it (#6298 F3)", () => {

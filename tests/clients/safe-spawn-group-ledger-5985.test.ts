@@ -47,8 +47,8 @@ import {
 	deregisterInstance,
 	registerInstance,
 } from "../../clients/instance-registry.js";
-import { realIsPidAlive } from "../../clients/pid-liveness.js";
 import { holdOwnChildPid, safeSpawnAsync } from "../../clients/safe-spawn.js";
+import { isGone } from "../support/pid-gone.js";
 import { waitFor } from "./interleaving-kit.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -88,6 +88,9 @@ const HOST = fileURLToPath(
 /** A SIGKILL from the host's exit handler lands at once; the margin is a
  *  loaded box. */
 const DEATH_WAIT_MS = 10_000;
+/** A host that has exited sends no more signals, so a member it wrongly killed
+ *  is already dying: no need to wait out a timer. */
+const AFTER_EXIT_MS = 500;
 
 const hosts: ChildProcess[] = [];
 const members: number[] = [];
@@ -172,19 +175,6 @@ async function ready(ws: Workspace): Promise<Record<string, unknown>> {
 		() => JSON.parse(fs.readFileSync(path.join(ws.run, "ready"), "utf8")),
 		{ timeout: 20_000, interval: 25 },
 	);
-}
-
-/** Gone, or a zombie nobody will run again. Linux reads `/proc`; macOS has
- *  none, and every pid asked here is an orphan launchd reaps or a child of a
- *  host that has exited, so a pid `kill(pid, 0)` cannot reach is gone. */
-function isGone(pid: number): boolean {
-	if (process.platform !== "linux") return !realIsPidAlive(pid);
-	try {
-		const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-		return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
-	} catch {
-		return true;
-	}
 }
 
 /** Whether `pid` is still running after `waitMs`. */
@@ -354,7 +344,7 @@ describe.skipIf(process.platform !== "linux")(
 
 			expect({
 				result: await ready(ws),
-				memberSurvives: await survives(member, 3_000),
+				memberSurvives: await survives(member, AFTER_EXIT_MS),
 				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({
 				result: { host: host.pid, status: 0, failure: null },
@@ -638,7 +628,7 @@ describe("a group signal past a dead leader is refused or recorded (#5985)", () 
 		expect({
 			result,
 			hostExit: host.exitCode,
-			memberSurvives: await survives(member, 3_000),
+			memberSurvives: await survives(member, AFTER_EXIT_MS),
 			entryKept: entryPids(ws).includes(host.pid as number),
 		}).toEqual({
 			result: {
@@ -676,7 +666,7 @@ describe("a group signal past a dead leader is refused or recorded (#5985)", () 
 
 			expect({
 				end: { code: host.exitCode, signal: host.signalCode },
-				memberSurvives: await survives(member, 3_000),
+				memberSurvives: await survives(member, AFTER_EXIT_MS),
 				serverSurvives: await survives(server, DEATH_WAIT_MS),
 				entryKept: entryPids(ws).includes(host.pid as number),
 			}).toEqual({

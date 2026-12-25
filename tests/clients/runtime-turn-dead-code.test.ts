@@ -11,11 +11,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import "../support/trusted-project.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import type {
 	DeadCodeIssue,
 	DeadCodeResult,
 } from "../../clients/dead-code-client.js";
+import { setProjectTrustState } from "../../clients/project-trust.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
@@ -158,6 +160,19 @@ describe("turn_end dead-code delta", () => {
 		expect(advisory).not.toContain("stale");
 		// Filtered to the edited files.
 		expect(advisory).not.toContain("elsewhere");
+	});
+
+	it("does not start the scan in a project pi does not trust", async () => {
+		// Recurrence: `python -m vulture` ran a `vulture/` package of the project.
+		setProjectTrustState("untrusted");
+		const { analyzeCalls, cached } = await runTurn({
+			previous: scan([issue("stale", 3)]),
+			current: scan([]),
+			edited: ["mod.py"],
+		});
+		expect(analyzeCalls).toBe(0);
+		// The earlier result is not replaced by a clean one.
+		expect(cached?.unusedExports).toEqual([issue("stale", 3)]);
 	});
 
 	it("skips the re-scan entirely when the turn touched no file it owns", async () => {

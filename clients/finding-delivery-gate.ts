@@ -418,13 +418,6 @@ export function admitSessionAllClear(
 }
 
 /**
- * #5532: a live blocker's full turn-end section is delivered at most this many
- * times (the first delivery included); later deliveries render a one-line
- * pointer. The count is the coordinator's (`fullDeliveryCount`).
- */
-export const BLOCKER_FULL_DELIVERY_CAP = 3;
-
-/**
  * #1950: deliveries a `"dependency-drift"` demotion may re-serve before it
  * retires (`clients/blocker-freshness.ts` module doc, "Delivery cap"). Moved
  * here with the decision that reads it (#5784).
@@ -488,26 +481,19 @@ function replayIdentity(d: Diagnostic): string {
  *   an identical replay is held back and counted
  *   (`blocker-replay-suppressed`). The suppression is of the LINE only: the
  *   record, the commit gate, the widget and `lens_diagnostics` still hold it.
- * - `turn-end-replay` (#5532): the coordinator's count of full deliveries;
- *   at {@link BLOCKER_FULL_DELIVERY_CAP} the section collapses to a pointer.
  * - `turn-end-demoted` (#1950, #4990): the drift axis and the coordinator's
  *   count of deliveries so far; the delivery that reaches the axis's cap
  *   carries the retirement note.
  *
  * Every count is committed only once the line reached the agent: the
  * per-write latch by {@link commitBlockerReplay} from the tool result's
- * delivered return, the turn-end counts by the coordinator's own delivery
- * hooks (`recordBlockerDelivery`, the drift hold's `onDelivered`).
+ * delivered return, the turn-end count by the drift hold's `onDelivered`.
  */
 export function admitBlockerReplay(args: {
 	surface: PerWriteSurface;
 	filePath: string;
 	blockers: readonly Diagnostic[];
 }): { shown: "deliver" | "suppress"; commit?: BlockerReplayCommit };
-export function admitBlockerReplay(args: {
-	surface: "turn-end-replay";
-	fullDeliveries: number;
-}): { shown: "deliver" | "collapse" };
 export function admitBlockerReplay(args: {
 	surface: "turn-end-demoted";
 	axis: "dependency-drift" | "self-drift";
@@ -520,23 +506,15 @@ export function admitBlockerReplay(
 				filePath: string;
 				blockers: readonly Diagnostic[];
 		  }
-		| { surface: "turn-end-replay"; fullDeliveries: number }
 		| {
 				surface: "turn-end-demoted";
 				axis: "dependency-drift" | "self-drift";
 				staleDeliveries: number;
 		  },
 ): {
-	shown: "deliver" | "collapse" | "suppress" | "retire-note";
+	shown: "deliver" | "suppress" | "retire-note";
 	commit?: BlockerReplayCommit;
 } {
-	if (args.surface === "turn-end-replay")
-		return {
-			shown:
-				args.fullDeliveries >= BLOCKER_FULL_DELIVERY_CAP
-					? "collapse"
-					: "deliver",
-		};
 	if (args.surface === "turn-end-demoted") {
 		const cap =
 			args.axis === "self-drift"
@@ -1086,14 +1064,14 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"clients/widget-state.ts",
 		"TUI footer blocking/error/warning tally.",
 		["reconcileStaleWidgetFiles", "isBlocking"],
-		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles()"],
+		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles(undefined, getFlag)"],
 	),
-	"agent-nudge:context-message": labeled(
+	"agent-nudge:transcript-entry": labeled(
 		"clients/agent-nudge.ts",
-		"Post-edit file-touch nudge injected via `context`.",
+		"Post-edit file-touch nudge in a transcript entry.",
 		"Not a scanner finding store: no severity, no cited line, no cache — the " +
-			"accumulator is drained and cleared at the moment of injection, so the " +
-			"content IS the current state by construction.",
+			"line says that files changed and asks for a fresh read, which stays " +
+			"true for the reader of an entry that is told later.",
 		"live",
 	),
 	"test-runner-delivery:custom-entry": labeled(
@@ -1129,7 +1107,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"`lsp_diagnostics` batch/directory sweep results. Cache hits replay through " +
 			"the shared workspace-diagnostics cache: createWorkspaceDiagnosticsCacheContext " +
 			"is the tool's entry, and its lookup() applies the #671/#672 freshness stack " +
-			"(own-file mtime + reverse-dependency mtimes via isEntryFresh) plus the " +
+			"(the #6547 project disk stamp, own-file mtime and reverse-dependency mtimes, via isEntryFresh) plus the " +
 			"#1095 content binding. #3088: every route out of this tool — fresh, " +
 			"cache replay, single file, directory — also passes applyProbeFindingPolicy, " +
 			"the stored-disposition / .pi-lens.json rule-policy / inline pi-lens-ignore " +
@@ -1141,7 +1119,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"applyProbeFindingPolicy",
 		],
 		[
-			"createWorkspaceDiagnosticsCacheContext(resolvedCwd)",
+			"createWorkspaceDiagnosticsCacheContext(",
 			"cacheCtx.lookup(file, scopeKey)",
 			"applyProbeFindingPolicy(",
 		],
@@ -1240,9 +1218,15 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"Persisted turn-end and test-runner findings replayed into the next " +
 			"context message, the MCP turn_end tool and the Stop hook.",
 		["validateAdvisoryProvenance"],
-		// peekTurnEndFindings, consumeTurnEndFindings, peekTestFindings.
+		// peekTurnEndFindings, renderTurnEndFindings, peekTestFindings.
 		["validateAdvisoryProvenance("],
 		{ evidenceMin: 3 },
+	),
+	"open-blockers:reminder": gated(
+		"clients/open-blockers.ts",
+		"Open inline blockers the transcript no longer shows, told again with the next prompt.",
+		["sweepInlineBlockerFreshness"],
+		["sweepInlineBlockerFreshness(runtime, cwd, {"],
 	),
 	"index:settle-late-auxiliary": gated(
 		"index.ts",

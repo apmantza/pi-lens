@@ -197,13 +197,13 @@ describe("tsServerOutcome", () => {
 describe("startBudgetFailures (#6473)", () => {
 	// Recurrence: #6486 F11. Only the first start was asserted, so judging it
 	// alone stayed green.
-	it("fails a slow second start", () => {
+	it.each([
+		["first", { first: 3001, second: 100 }],
+		["second", { first: 100, second: 3001 }],
+	])("fails a slow %s start", (kind, starts) => {
 		expect(
-			startBudgetFailures(
-				[{ first: 100, second: 3001, cachedBytes: 2000 }],
-				3000,
-			),
-		).toEqual(["second start took 3001 ms, budget 3000 ms"]);
+			startBudgetFailures([{ ...starts, cachedBytes: 2000 }], 3000),
+		).toEqual([`${kind} start took 3001 ms, budget 3000 ms`]);
 	});
 
 	it("fails when no loader cache was found", () => {

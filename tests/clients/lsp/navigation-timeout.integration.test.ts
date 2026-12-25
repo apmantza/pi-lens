@@ -1,7 +1,7 @@
-// flake-shape: real-process-spawn — the real JSON-RPC deadline and cross-evaluation service delivery require a real LSP child; lsp-spawn-heavy serializes it.
+// flake-shape: real-process-spawn — the real JSON-RPC deadline and cross-evaluation service delivery require a real LSP child.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const previousTimeout = vi.hoisted(() => {
 	const previous = process.env.PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS;
@@ -23,6 +23,13 @@ import {
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
+
+let stopFastClock: () => void;
+beforeEach(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
+});
 
 beforeEach(() => {
 	vi.stubEnv("PI_LENS_TEST_MODE", "0");
@@ -145,6 +152,8 @@ it.each([
 ])(
 	"definition timeout fallback $outcome (#5214 F4)",
 	async ({ outcome, token, hangSymbols }) => {
+		// 150 ms to answer: 37 real ms on the fast clock.
+		if (outcome === "hit") stopFastClock();
 		const fixture = setupTestEnvironment("pi-lens-definition-timeout-");
 		const filePath = path.join(fixture.tmpDir, "definition.ts");
 		const content = `function ${token}() {}\n`;
@@ -242,6 +251,7 @@ it.each([
 ])(
 	"real aggregate answer classification %s",
 	async (mode) => {
+		if (mode === "push-empty" || mode === "push-stale") stopFastClock();
 		const fixture = setupTestEnvironment("pi-lens-silent-push-");
 		const filePath = path.join(fixture.tmpDir, "silent.ts");
 		fs.writeFileSync(filePath, "const x = 1;");
@@ -399,6 +409,19 @@ it.each([false, true])(
 				for (const client of clients)
 					await client.notify.change(filePath, "fake-lsp-clean");
 			}
+			await service.getDiagnostics(filePath);
+			expect(service.getDiagnosticsHealth(filePath)?.failureKind).toBe(
+				empty ? "ok_empty" : "success",
+			);
+			expect(service.getDiagnosticsHealth(filePath)?.partialTimeout).toBe(true);
+			expect(await lastAggregateMetadata(filePath)).toMatchObject({
+				failureKind: empty ? "ok_empty" : "success",
+				partialTimeout: true,
+			});
+			if (empty)
+				expect(
+					service.getLastKnownDiagnostics(filePath)?.length,
+				).toBeGreaterThan(0);
 			installLspService(service);
 			const result = await createLspNavigationTool(
 				(flag) => flag === "lens-lsp",
@@ -409,27 +432,16 @@ it.each([false, true])(
 				null,
 				{ cwd: fixture.tmpDir },
 			);
-			expect(service.getDiagnosticsHealth(filePath)?.failureKind).toBe(
-				empty ? "ok_empty" : "success",
-			);
-			expect(service.getDiagnosticsHealth(filePath)?.partialTimeout).toBe(true);
-			expect(await lastAggregateMetadata(filePath)).toMatchObject({
-				failureKind: empty ? "ok_empty" : "success",
-				partialTimeout: true,
-			});
 			expect(result.isError).not.toBe(true);
 			if (empty) {
 				expect(result.details?.resultCount).toBe(0);
-				expect(
-					service.getLastKnownDiagnostics(filePath)?.length,
-				).toBeGreaterThan(0);
 			} else {
 				expect(String(result.content[0]?.text)).toContain(
 					"real aggregate diagnostic",
 				);
 			}
 			expect(String(result.content[0]?.text)).toContain(
-				"LSP diagnostics timed out",
+				"Primary LSP (typescript): unconfirmed",
 			);
 		} finally {
 			_setServersForFileForTests(undefined);

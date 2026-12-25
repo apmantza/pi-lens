@@ -39,6 +39,15 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
+
+// One clock for the whole file: its cases share a service, and time stamps in
+// it must never lie in the future of a later case.
+let stopFastClock: () => void;
+beforeAll(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+});
+afterAll(() => stopFastClock());
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -332,7 +341,12 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 			() => true,
 		);
 		const scannedAt = Math.max(Date.now(), announcedAt + 1);
-		const sweepCache = createWorkspaceDiagnosticsCacheContext(workspace);
+		const { readProjectDiskStamp } =
+			await import("../../clients/project-disk-stamp.js");
+		const sweepCache = createWorkspaceDiagnosticsCacheContext(
+			workspace,
+			await readProjectDiskStamp(workspace),
+		);
 		for (const file of [sweptA, sweptB]) {
 			const stat = fs.statSync(file);
 			sweepCache.record(

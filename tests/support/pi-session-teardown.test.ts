@@ -8,7 +8,7 @@
  * in flight when the helper removed the root, and landed afterwards. A sweep
  * of the 45 tier-2 files at the same head found four more roots that came back
  * within 600 ms (the installer's debounced probe-cache flush in `index-4687`,
- * `index-4723` and `index-4732`; NDJSON rows in `context-append-to-last-user`).
+ * `index-4723` and `index-4732`; NDJSON rows in a file since removed).
  *
  * The real writers are covered across module copies in
  * `tests/clients/background-write-drains.test.ts`. This case pins the wiring

@@ -157,7 +157,7 @@ describe("#4833 — every LSPServerInfo trait has an override-copy decision", ()
 	});
 
 	// #4833 review F1/F2: the first cut reset the whole row, which turned
-	// opengrep's reopenOnResync and emptyUntilRulesRefreshed workarounds into a
+	// opengrep's reopenOnResync and emptyUntilRefreshed workarounds into a
 	// false "confirmed clean" and pinned that regression with a whole-row
 	// equality. Each field now has a direction; this applies it to every row.
 	it("applies each field's decision to every catalog row, field by field", () => {
@@ -200,7 +200,9 @@ describe("#4833 — every LSPServerInfo trait has an override-copy decision", ()
 		const kept = (id: string) => getStrategy(id, "override");
 		expect(kept("opengrep").reopenOnResync).toBe(true);
 		expect(kept("opengrep").rescansOnSave).toBe(true);
-		expect(kept("opengrep").emptyUntilRulesRefreshed).toBe(true);
+		expect(kept("opengrep").emptyUntilRefreshed).toEqual({
+			notice: "semgrep/rulesRefreshed",
+		});
 		expect(kept("opengrep").aggregateWaitMs).toBeGreaterThanOrEqual(3500);
 		expect(kept("typos").publishesOnClose).toBe(true);
 		expect(kept("php").emptyFirstPublish).toBe("indexing");

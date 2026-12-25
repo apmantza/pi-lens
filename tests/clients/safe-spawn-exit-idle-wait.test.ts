@@ -188,6 +188,69 @@ describe("safeSpawnAsync post-exit pipe-idle wait (#1656)", () => {
 		expect(settled).toBe(true);
 	});
 
+	// #6621: the grace (or cap) timer expired while the event loop was blocked,
+	// before the poll that held the child's `data`, and the call settled empty
+	// with status 0. Here a fake clock step is the block and a real
+	// `setImmediate`, queued first, is the poll: the same order on every OS.
+	/** A real check-phase turn: what was queued before it has run. */
+	const turn = () => new Promise<void>((done) => setImmediate(done));
+	const exitThenBlock = async (blockMs: number) => {
+		vi.useRealTimers();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const child = makeFakeChild(4242);
+		spawnMock.mockReturnValue(child);
+		const call = { settled: false };
+		const result = safeSpawnAsync("fake-cmd", [], { timeout: 30_000 });
+		void result.then(() => {
+			call.settled = true;
+		});
+		await turn();
+		child.emit("exit", 0, null);
+		await turn(); // the idle wait has armed its timers
+		setImmediate(() => child.stdout.emit("data", "late"));
+		vi.advanceTimersByTime(blockMs);
+		await turn();
+		return { child, call, result };
+	};
+
+	it("keeps output still unread when the grace expired in a blocked loop, and waits for more (#6621)", async () => {
+		const { child, call, result } = await exitThenBlock(100);
+		expect(call.settled).toBe(false);
+		child.stdout.emit("data", "-more");
+		vi.advanceTimersByTime(100);
+		await turn();
+		expect((await result).stdout).toBe("late-more");
+	});
+
+	it("keeps output still unread when the cap expired in a blocked loop, and data does not extend the cap (#6621)", async () => {
+		const { call, result } = await exitThenBlock(2_000);
+		expect(call.settled).toBe(true);
+		expect((await result).stdout).toBe("late");
+	});
+
+	it.each([
+		["grace", 0],
+		["cap", 33],
+	])(
+		"leaves no pending settle behind when close beats the %s timer (#6621)",
+		async (_timer, chunks) => {
+			const child = makeFakeChild(4242);
+			spawnMock.mockReturnValue(child);
+			const result = safeSpawnAsync("fake-cmd", [], { timeout: 30_000 });
+			child.emit("exit", 0, null);
+			await vi.advanceTimersByTimeAsync(0);
+			// Chunks every 60 ms hold the grace off, so only the cap can expire.
+			for (let i = 0; i < chunks; i++) {
+				await vi.advanceTimersByTimeAsync(60);
+				child.stdout.emit("data", "x");
+			}
+			await vi.advanceTimersByTimeAsync(chunks ? 20 : 100);
+			child.emit("close", 0, null);
+			await result;
+			expect(vi.getTimerCount()).toBe(0);
+		},
+	);
+
 	it("stops sampling at child exit instead of letting a pipe-drain tick run (#6358 review)", async () => {
 		const child = makeFakeChild(2_147_000_000);
 		spawnMock.mockReturnValue(child);
@@ -221,7 +284,9 @@ describe("safeSpawnAsync post-exit pipe-idle wait (#1656)", () => {
 			// full 100ms idle-grace window before finalize logs the row.
 			await vi.advanceTimersByTimeAsync(700);
 			child.emit("exit", 0, null);
-			await vi.advanceTimersByTimeAsync(100);
+			// 101, not 100: the grace expiry now settles one `setImmediate`
+			// later (#6621), which a fake clock stopped at 100 never runs.
+			await vi.advanceTimersByTimeAsync(101);
 			const result = await resultPromise;
 			expect(result.status).toBe(0);
 

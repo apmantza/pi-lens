@@ -143,6 +143,9 @@ export declare function readUntestedLeg(
 ): { untested: "queued" | "no-runner" | null; note: string | null };
 
 export declare function formatUntestedLines(rows: VerdictRow[]): string[];
+export declare function formatFinalChecksLine(
+	rows: VerdictRow[],
+): string | null;
 
 export declare function formatVerdictTable(rows: VerdictRow[]): string;
 

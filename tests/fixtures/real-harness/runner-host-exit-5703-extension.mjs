@@ -34,6 +34,8 @@ export default function runnerHostExit5703(pi) {
 			void safeSpawnAsync(process.execPath, ["-e", script, pidFile, ownerFile], {
 				timeout: 600_000,
 				resourceLabel: "real-harness-runner-5703",
+				// The harness project is untrusted, and this script is the test's own.
+				runsProjectCode: false,
 			});
 		},
 	});

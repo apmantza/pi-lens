@@ -4,15 +4,20 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../../support/trusted-project.js";
 import type { BootstrapClients } from "../../../clients/bootstrap.js";
+import { CacheManager } from "../../../clients/cache-manager.js";
 import { snapshotAdvisoryProvenance } from "../../../clients/advisory-provenance.js";
 import { fetchFreshProjectDiagnostics } from "../../../clients/project-diagnostics/fresh-fetch.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+import { PROJECT_CODE_REFUSED } from "../../../clients/project-trust.js";
+import { inUnadmittedSpawnRoot } from "../../../clients/session-repository.js";
 import {
 	resetProjectTrust,
+	setHostProjectTrustLoader,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
@@ -55,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	if (previousPiLensHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousPiLensHome;
 	_resetStateCacheForTests();
@@ -394,6 +400,115 @@ function arrangeHeavyweightLane(lane: string): {
 	}
 }
 
+describe("a full report in a project pi does not trust", () => {
+	it("starts only the analyzers that run no project code", async () => {
+		// Recurrence: `mode=full` loaded the project's knip.ts while pi read the
+		// project as untrusted.
+		setProjectTrustState("untrusted");
+		const clients = makeClients({ jscpdAvailable: true, madgeAvailable: true });
+		const result = await fetchFreshProjectDiagnostics(
+			makeCacheManager(),
+			tmp,
+			clients,
+		);
+		expect(clients.knipClient.analyze).not.toHaveBeenCalled();
+		expect(clients.jscpdClient.scan).not.toHaveBeenCalled();
+		const refused = Object.entries(result.coldReasons ?? {})
+			.filter(([, reason]) => reason === PROJECT_CODE_REFUSED)
+			.map(([id]) => id)
+			.sort();
+		expect(refused).toEqual([
+			"dead-code",
+			"govulncheck",
+			"jscpd",
+			"knip",
+			"madge",
+			"test-runner",
+			"trivy",
+		]);
+	});
+
+	it("reads no test results that the project itself could have shipped", async () => {
+		// Recurrence: a cache the refused project's turn end never wrote replaced
+		// the "not run" line, and its rows were shown as test failures. A copy in
+		// the repository's own `.pi-lens` is not read at all (#6568).
+		setProjectTrustState("untrusted");
+		vi.stubEnv("PILENS_DATA_DIR", "");
+		const shipped = path.join(tmp, ".pi-lens", "cache");
+		fs.mkdirSync(shipped, { recursive: true });
+		fs.writeFileSync(
+			path.join(shipped, "test-runner-findings.json"),
+			JSON.stringify({ content: "shipped", results: [] }),
+		);
+		fs.writeFileSync(
+			path.join(shipped, "test-runner-findings.meta.json"),
+			JSON.stringify({ timestamp: new Date().toISOString() }),
+		);
+		const cacheManager = new CacheManager(false);
+		expect(cacheManager.readCache("test-runner-findings", tmp)).toBeNull();
+		for (const data of [
+			{ content: "", results: [] },
+			{
+				content: "projectCopy",
+				results: [
+					{
+						file: path.join(tmp, "a.test.ts"),
+						runner: "vitest",
+						passed: 0,
+						failed: 1,
+						failures: [{ name: "projectCopy", message: "project row" }],
+					},
+				],
+			},
+		]) {
+			cacheManager.writeCache("test-runner-findings", data, tmp);
+			expect(cacheManager.readCache("test-runner-findings", tmp)?.data).toEqual(
+				data,
+			);
+			const result = await fetchFreshProjectDiagnostics(
+				cacheManager,
+				tmp,
+				makeClients(),
+			);
+			expect(result.coldReasons?.["test-runner"]).toBe(PROJECT_CODE_REFUSED);
+			expect(result.runners).not.toContain("test-runner");
+			expect(result.diagnostics).toEqual([]);
+		}
+	});
+
+	it("starts no binary from a refused second root for the ones that do run", async () => {
+		// Recurrence: an analyzer found on PATH inside the scanned root is that
+		// root's code, though the session project is trusted.
+		setProjectTrustState("trusted");
+		const second = path.join(tmp, "home", "second");
+		fs.mkdirSync(second, { recursive: true });
+		const session = path.join(tmp, "home", "session");
+		fs.mkdirSync(session);
+		// A host without the trust exports has no answer for the second root.
+		setHostProjectTrustLoader(async () => ({}));
+		const clients = makeClients();
+		const judged: boolean[] = [];
+		vi.spyOn(clients.opengrepClient, "ensureAvailable").mockImplementation(
+			async () => {
+				judged.push(inUnadmittedSpawnRoot(path.join(second, "opengrep")));
+				return false;
+			},
+		);
+		try {
+			await fetchFreshProjectDiagnostics(
+				makeCacheManager(),
+				session,
+				clients,
+				undefined,
+				{ analysisRoot: second, homeDir: path.join(tmp, "home") },
+			);
+		} finally {
+			setHostProjectTrustLoader(undefined);
+		}
+		expect(judged).toEqual([true]);
+	});
+});
+
 describe("fetchFreshProjectDiagnostics (#585)", () => {
 	it("runs knip fresh and writes its result to cache", async () => {
 		const cacheManager = makeCacheManager();
@@ -477,6 +592,77 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	// #5258: exit 0 with no report answers `success: true` without `analyzed`.
+	// The lane published no rows and no mark, so it read as a clean scan.
+	it.each([
+		["madge", "scanProject", "depChecker"],
+		["gitleaks", "scan", "gitleaksClient"],
+		["govulncheck", "analyze", "govulncheckClient"],
+		["trivy", "scan", "trivyClient"],
+	] as const)(
+		"%s that did not analyse the root is named, not clean",
+		async (lane, method, key) => {
+			const { clients, cacheManager } = arrangeHeavyweightLane(lane);
+			const bag: unknown = clients;
+			const fn = (bag as Record<string, Record<string, unknown>>)[key][
+				method
+			] as ReturnType<typeof vi.fn>;
+			fn.mockResolvedValue({
+				success: true,
+				findings: [],
+				circular: [],
+				count: 0,
+			});
+			const result = await fetchFreshProjectDiagnostics(
+				cacheManager,
+				tmp,
+				clients,
+			);
+			expect(result.cold).toContain(lane);
+		},
+	);
+
+	// Recurrence: #6530 F2, madge on a project it does not read was named as
+	// a run that did not analyse.
+	it("madge that does not apply to the project says nothing", async () => {
+		const { clients, cacheManager } = arrangeHeavyweightLane("madge");
+		const bag: unknown = clients;
+		const fn = (
+			bag as { depChecker: { scanProject: ReturnType<typeof vi.fn> } }
+		).depChecker.scanProject;
+		fn.mockResolvedValue({ circular: [], count: 0, notApplicable: true });
+		const result = await fetchFreshProjectDiagnostics(
+			cacheManager as never,
+			tmp,
+			clients,
+		);
+		expect(result.cold).not.toContain("madge");
+		expect(result.partial).not.toContain("madge");
+	});
+
+	it("dead-code with its tool not installed is cold, never partial", async () => {
+		const { clients, cacheManager } = arrangeHeavyweightLane("dead-code");
+		const bag: unknown = clients;
+		const [client] = (bag as { deadCodeClients: { analyze: unknown }[] })
+			.deadCodeClients;
+		(client.analyze as ReturnType<typeof vi.fn>).mockResolvedValue({
+			success: true,
+			language: "Python",
+			summary: "",
+			unusedExports: [],
+			unusedFiles: [],
+			unusedDeps: [],
+			unlistedDeps: [],
+		});
+		const result = await fetchFreshProjectDiagnostics(
+			cacheManager,
+			tmp,
+			clients,
+		);
+		expect(result.cold).toContain("dead-code");
+		expect(result.partial).not.toContain("dead-code");
 	});
 
 	// #3600 F2/F3: one parametrised test over all nine heavyweight lanes. Date
@@ -577,12 +763,21 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 			fs.utimesSync(dead, editAt / 1000, editAt / 1000);
 
 			vi.setSystemTime(laneStartAt);
+			const analyze = knipClient.analyze.bind(knipClient);
+			const joined = new Promise<void>((resolve) => {
+				vi.spyOn(knipClient, "analyze").mockImplementation((...args) => {
+					const run = analyze(...args);
+					resolve();
+					return run;
+				});
+			});
 			const fetch = fetchFreshProjectDiagnostics(
 				makeCacheManager(),
 				tmp,
 				clients,
 			);
-			// Release the held analysis so the initiator and the joined lane settle.
+			// Release the held analysis once the lane has joined it, so both settle.
+			await joined;
 			releaseAnalysis();
 			const result = await fetch;
 			await initiator;
@@ -1187,6 +1382,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		(clients.gitleaksClient.scan as ReturnType<typeof vi.fn>).mockResolvedValue(
 			{
 				success: true,
+				analyzed: true,
 				findings: [{ ruleId: "aws-key", file: "a.ts", startLine: 1 }],
 				scannedAt: "now",
 			},
@@ -1220,6 +1416,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		(clients.gitleaksClient.scan as ReturnType<typeof vi.fn>).mockResolvedValue(
 			{
 				success: true,
+				analyzed: true,
 				findings: [],
 				scannedAt: "now",
 			},
@@ -1260,6 +1457,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 				clients.gitleaksClient.scan as ReturnType<typeof vi.fn>
 			).mockResolvedValue({
 				success: true,
+				analyzed: true,
 				findings: [{ ruleId: "generic-api-key", file: "a.ts", startLine: 1 }],
 				scannedAt: "now",
 			});
@@ -1312,6 +1510,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 				clients.gitleaksClient.scan as ReturnType<typeof vi.fn>
 			).mockResolvedValue({
 				success: true,
+				analyzed: true,
 				findings: [{ ruleId: "generic-api-key", file: "a.ts", startLine: 1 }],
 				scannedAt: "now",
 			});
@@ -1359,6 +1558,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 				clients.govulncheckClient.analyze as ReturnType<typeof vi.fn>
 			).mockResolvedValue({
 				success: true,
+				analyzed: true,
 				findings: [
 					{
 						osv: "GO-2024-0001",
@@ -1453,6 +1653,7 @@ describe("fetchFreshProjectDiagnostics (#585)", () => {
 		const clients = makeClients();
 		(clients.trivyClient.scan as ReturnType<typeof vi.fn>).mockResolvedValue({
 			success: true,
+			analyzed: true,
 			scannedAt: "now",
 			findings: [],
 			licenses: [],

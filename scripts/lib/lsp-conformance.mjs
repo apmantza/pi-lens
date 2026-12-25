@@ -7381,10 +7381,15 @@ export const FLAG_RULES = [
 		subject: {
 			field: "answers",
 			// Only once the last change was answered, as the cell reads it.
-			read: (raw) =>
-				raw.lastAnswered !== true || typeof raw.answers !== "number"
+			// #6574: the probe re-sends the text with the finding, and `silent` is
+			// about a clean one. `when-forced` declares silence, so there silence
+			// is the match.
+			read: (raw, value) =>
+				raw.lastAnswered !== true ||
+				typeof raw.answers !== "number" ||
+				value === "silent"
 					? null
-					: raw.answers > 0
+					: raw.answers > 0 === (value !== "when-forced")
 						? "yes"
 						: "no",
 		},
@@ -7512,10 +7517,10 @@ export const FLAG_RULES = [
 		},
 	},
 	{
-		flag: "emptyUntilRulesRefreshed",
+		flag: "emptyUntilRefreshed",
 		rules: ["RULES_REFRESHED"],
 		measures:
-			"the document's publishes around semgrep/rulesRefreshed (`notice`): findings before it depart, a settled answer after it holds",
+			"the document's publishes around semgrep/rulesRefreshed (`notice`): findings before it depart, a settled answer after it holds; the `workspace/diagnostic/refresh` carrier has no probe here (#6503)",
 		subject: {
 			field: "notice",
 			read: (raw) =>

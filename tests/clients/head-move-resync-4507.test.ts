@@ -7,7 +7,7 @@
  */
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	primaryOrdering,
 	primaryResend,
@@ -28,6 +28,7 @@ import {
 	TYPES_B,
 	useHeadMoveHarness,
 } from "../support/head-move-resync-kit.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 
 useHeadMoveHarness();
 
@@ -340,6 +341,7 @@ describe("a bash command's writes reach the primaries before its dispatches (#45
 	// still publishing a.ts checked against z.ts's old bytes. The phase ends
 	// with a request each server answers only after the sends before it.
 	it("checks a dependent against its rewritten dependency while the primary is still working through the command's sends", async () => {
+		onTestFinished(startFastClock(REAL_CHILD_SPEED));
 		const fillers = Array.from(
 			{ length: 8 },
 			(_, i) => `g${String(i).padStart(2, "0")}.ts`,

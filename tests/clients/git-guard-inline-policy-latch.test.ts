@@ -1238,13 +1238,16 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			// #5532 adds one: how `content` renders each blocker, which the request
 			// that takes it counts. The same reader rule holds; the gate never reads it.
 			const V5532_KEYS = ["blockerDeliveries"];
+			// #5905 adds one: the id of the transcript entry. Same reader rule.
+			const V5905_KEYS = ["deliveryId"];
 			expect(
 				Object.keys(after).filter(
 					(key) =>
 						!V4_2_1_KEYS.includes(key) &&
 						!V4750_KEYS.includes(key) &&
 						!V4943_KEYS.includes(key) &&
-						!V5532_KEYS.includes(key),
+						!V5532_KEYS.includes(key) &&
+						!V5905_KEYS.includes(key),
 				),
 			).toEqual([]);
 		} finally {

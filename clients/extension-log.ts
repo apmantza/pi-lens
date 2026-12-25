@@ -243,6 +243,9 @@ export function runInConsoleCaptureWindow<T>(fn: () => T): T {
 	return storage.run(true, fn);
 }
 
+/** A rule put around every function pi-lens hands to the host. */
+export type EntryPointWrapper = (fn: ConsoleFn) => ConsoleFn;
+
 function inCaptureWindow<T extends ConsoleFn | ((...args: never[]) => unknown)>(
 	fn: T,
 ): T {
@@ -359,9 +362,9 @@ function isCallableSchema(value: unknown): boolean {
  * shape 5), and these definitions are pi-lens's own, built just above the
  * register call.
  */
-function wrapFunctionsInPlace<T>(value: T): T {
+function wrapFunctionsInPlace<T>(value: T, enter: EntryPointWrapper): T {
 	if (typeof value === "function") {
-		return inCaptureWindow(value as ConsoleFn) as T;
+		return inCaptureWindow(enter(value as ConsoleFn)) as T;
 	}
 	if (value === null || typeof value !== "object" || Array.isArray(value)) {
 		return value;
@@ -370,7 +373,7 @@ function wrapFunctionsInPlace<T>(value: T): T {
 	for (const key of Object.keys(obj)) {
 		const propValue = obj[key];
 		if (typeof propValue === "function" && !isCallableSchema(propValue)) {
-			assignWrapped(obj, key, propValue as ConsoleFn);
+			assignWrapped(obj, key, enter(propValue as ConsoleFn));
 		}
 	}
 	return value;
@@ -427,8 +430,14 @@ function assignWrapped(
  * `proxy.on === proxy.on` — code that compares handler identity, or a test
  * asserting a mock was called with a specific function reference across two
  * reads of the same property, sees a stable value.
+ *
+ * `enter` wraps each entry point once more, inside its window: the activation's
+ * own rule for every call pi makes into it.
  */
-export function withConsoleCaptureWindows<T extends object>(api: T): T {
+export function withConsoleCaptureWindows<T extends object>(
+	api: T,
+	enter: EntryPointWrapper = (fn) => fn,
+): T {
 	const wrapperCache = new Map<PropertyKey, unknown>();
 	const proxy: T = new Proxy(api, {
 		get(target, prop) {
@@ -465,7 +474,7 @@ export function withConsoleCaptureWindows<T extends object>(api: T): T {
 			// live to whatever `target[prop]` currently is.
 			const wrapper = isCaptureSeam(prop)
 				? (...args: unknown[]) => {
-						const wrapped = args.map((arg) => wrapFunctionsInPlace(arg));
+						const wrapped = args.map((arg) => wrapFunctionsInPlace(arg, enter));
 						return keepProxy(method.apply(target, wrapped));
 					}
 				: (...args: unknown[]) => {

@@ -18,7 +18,9 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../support/trusted-project.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
@@ -62,11 +64,7 @@ import {
 	pendingAuxiliaryCoverageSize,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
-import {
-	admitBlockerReplay,
-	BLOCKER_FULL_DELIVERY_CAP,
-	DEPENDENCY_DRIFT_MAX_DELIVERIES,
-} from "../../clients/finding-delivery-gate.js";
+import { DEPENDENCY_DRIFT_MAX_DELIVERIES } from "../../clients/finding-delivery-gate.js";
 import {
 	_resetStateCacheForTests,
 	markDisposition,
@@ -79,23 +77,33 @@ import {
 	writeGitGuardRecord,
 } from "../../clients/git-guard.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
-import { readDeliverySlot } from "../../clients/turn-end-deliveries.js";
 import {
-	AUTOMATION_FRAMING,
-	BLOCKER_CAPPED_MARK,
+	readDeliverySlot,
+	updateDeliverySlot,
+} from "../../clients/turn-end-deliveries.js";
+import {
 	acknowledgeTurnEndFindings,
-	BLOCKER_REPEAT_HEADING,
 	consumeTurnEndFindings,
 	hasDeferredSkipNoticed,
 	peekTurnEndFindings,
+	waitingTurnEnd,
 } from "../../clients/runtime-context.js";
-import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { beginScope, retireScope } from "../../clients/session-scope.js";
 import {
 	cancelLSPIdleReset,
 	handleTurnEnd,
 } from "../../clients/runtime-turn.js";
+import {
+	type FindingMessage,
+	readTranscript,
+	type TranscriptView,
+} from "../../clients/transcript-delivery.js";
+import {
+	beginTurnDeferrals,
+	commitTestRunRecord,
+} from "../../clients/test-run-record.js";
+import { createTranscriptEntries } from "../../clients/turn-finding-entries.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "session-3813";
@@ -2650,9 +2658,13 @@ describe("#4943: the composer addresses its message to its own session", () => {
 	});
 });
 
-describe("#5240: a duplicate turn end stages a repeat of its live blockers", () => {
+describe("a duplicate turn end tells nothing twice and loses nothing untold", () => {
 	/** A read-only turn: no write, the blocker still held. */
-	async function readOnlyTurn(rig: Rig, deliveryAddress?: string) {
+	async function readOnlyTurn(
+		rig: Rig,
+		deliveryAddress?: string,
+		transcript?: TranscriptView,
+	) {
 		rig.runtime.beginTurn();
 		await handleTurnEnd({
 			...makeDeps(
@@ -2663,6 +2675,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				rig.lensGuard,
 			),
 			...(deliveryAddress === undefined ? {} : { deliveryAddress }),
+			...(transcript === undefined ? {} : { transcript }),
 		});
 	}
 	/** The next request of one named session (and address), as production reads. */
@@ -2674,80 +2687,34 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			session,
 			address,
 		)?.messages[0]?.content;
-	const take = (rig: Rig, atPromptTail: boolean, blockersLive = true) =>
-		consumeTurnEndFindings(
-			rig.cacheManager,
-			rig.cwd,
-			rig.runtime,
-			undefined,
-			undefined,
-			{ atPromptTail, blockersLive },
-		)?.messages[0]?.content;
-
-	for (const lensGuard of [false, true]) {
-		it(`waits for a request that opens a prompt, gives it once, and stages it again next turn (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
-			// RECURRENCE GUARDED: #5240. The repeat must not ride a mid-run request
-			// (#4921's one delivery per set inside a prompt), nor be consumed by one.
-			const rig = makeRig("pi-lens-5240-stage-");
-			rig.lensGuard = lensGuard;
-			try {
-				fillerBlocker(rig, 300);
-				expect(await endTurn(rig)).toContain("filler.ts");
-				await readOnlyTurn(rig);
-				expect(take(rig, false)).toBeUndefined();
-				const repeat = take(rig, true);
-				// One blank line under the heading (#5532 review r2 N5: it had two).
-				expect(repeat).toContain(
-					`${BLOCKER_REPEAT_HEADING}\n\nUnresolved from this turn — filler.ts`,
-				);
-				// The wording of "the workspace changed" is not borrowed.
-				expect(repeat).not.toContain("Historical finding");
-				expect(take(rig, true)).toBeUndefined();
-				await readOnlyTurn(rig);
-				expect(take(rig, true)).toContain(BLOCKER_REPEAT_HEADING);
-			} finally {
-				rig.cleanup();
-			}
-		});
-	}
-
-	it("counts a delivery only for a blocker the turn end showed, not one it held back", async () => {
-		// RECURRENCE GUARDED: #5532 count site. A blocker cut whole by the turn-end
-		// cap was counted as delivered, so a blocker the model never saw collapsed
-		// to a pointer the first turn it had room.
+	it("lists as told only a blocker the turn end showed in full, not one it held back", async () => {
+		// RECURRENCE GUARDED: #5532. A blocker cut whole by the turn-end cap was
+		// recorded as told, so the agent got one line for a text it never saw.
 		const rig = makeRig("pi-lens-5532-held-");
 		try {
-			fillerBlocker(rig, 1000);
+			const filler = fillerBlocker(rig, 1000);
 			linesBlocker(rig, "second.ts", 400, 4);
-			const texts: string[] = [];
-			for (let turn = 1; turn <= 4; turn++) {
-				if (turn > 1) nextTurn(rig, turn);
-				texts.push(await endTurn(rig));
-			}
-			// The filler fills the cap: the second blocker is held for 3 turns.
-			for (const text of texts.slice(0, 3))
-				expect(text).not.toContain("second.ts");
-			// The filler collapses after its 3rd delivery; the second is now shown in
-			// full, its own count never having moved.
-			expect(texts[3]).toContain("Unresolved from this turn — second.ts");
-			expect(texts[3]).toContain(`filler.ts: ${BLOCKER_CAPPED_MARK}`);
+			await readOnlyTurn(rig);
+			const stored = rig.cacheManager.readCache<{
+				blockerDeliveries?: { filePath: string }[];
+			}>("turn-end-findings", rig.cwd, Number.POSITIVE_INFINITY)?.data;
+			expect(stored?.blockerDeliveries?.map((row) => row.filePath)).toEqual([
+				filler,
+			]);
 		} finally {
 			rig.cleanup();
 		}
 	});
 
-	const freshTurnEnds = async (mcp: boolean): Promise<void> => {
-		// RECURRENCE GUARDED: #5532 review r1 F1. A fresh turn end (the set
-		// changed) re-sent every live blocker in full, so the cap on the repeat
-		// alone left a stuck blocker at 28 full deliveries in 21 prompts. The MCP
-		// host (`deliveryAddress`) keeps its blockers whole, as for repeats.
+	it("keeps a blocker whole on every fresh turn end under the MCP address", async () => {
+		// RECURRENCE GUARDED: #5532 review r1 F1, #6599. The MCP host has no
+		// transcript that says what the agent still holds, so a short line there
+		// could point at a text the agent lost.
 		const rig = makeRig("pi-lens-5532-fresh-");
 		try {
 			fillerBlocker(rig, 300);
-			const delivered: string[] = [];
-			for (let turn = 1; turn <= 5; turn++) {
-				// A different side blocker each turn changes the set, so the turn end
-				// is fresh, never a duplicate.
+			for (let turn = 1; turn <= 4; turn++) {
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
 				const side = touch(rig, `side-${turn}.ts`);
 				rig.runtime.blockers.recordInlineBlockers(
 					side,
@@ -2756,50 +2723,20 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 					["eslint"],
 					[1],
 				);
-				rig.runtime.beginTurn();
-				await handleTurnEnd({
-					...makeDeps(
-						rig.runtime,
-						rig.cacheManager,
-						rig.cwd,
-						undefined,
-						rig.lensGuard,
-					),
-					...(mcp ? { deliveryAddress: "host-address" } : {}),
-				});
-				delivered.push(
+				await readOnlyTurn(rig, "host-address");
+				expect(
 					consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
-						?.messages?.[0]?.content ?? "",
-				);
+						?.messages[0]?.content,
+				).toContain("Unresolved from this turn — filler.ts");
 				rig.runtime.blockers.clearInlineBlockers(
 					side,
 					rig.runtime.nextWriteIndex(),
 				);
 			}
-			// A turn end can stay silent (it dedupes against the last one); judge
-			// the deliveries that reached the agent.
-			const reached = delivered.flatMap((text) => (text === "" ? [] : [text]));
-			expect(reached.length).toBeGreaterThanOrEqual(4);
-			const full = reached.map((text) =>
-				text.includes("Unresolved from this turn — filler.ts"),
-			);
-			const collapsed = reached.map((text) =>
-				text.includes(BLOCKER_CAPPED_MARK),
-			);
-			expect(full.slice(0, 4)).toEqual(
-				mcp ? [true, true, true, true] : [true, true, true, false],
-			);
-			expect(collapsed.slice(0, 4)).toEqual(
-				mcp ? [false, false, false, false] : [false, false, false, true],
-			);
 		} finally {
 			rig.cleanup();
 		}
-	};
-	it("collapses a blocker delivered in full 3 times by a fresh turn end", () =>
-		freshTurnEnds(false));
-	it("keeps a blocker whole on a fresh turn end under the MCP address", () =>
-		freshTurnEnds(true));
+	});
 
 	/** A live blocker whose section is `Unresolved from this turn — <name>:\n<body>`, its body unique. */
 	function namedBlocker(rig: Rig, name: string, chars: number) {
@@ -2816,80 +2753,9 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 		return { file, section: `${prefix}${body}` };
 	}
 
-	const cappedRepeat = async (count: number): Promise<void> => {
-		// RECURRENCE GUARDED: #5532 review r2 N1. The repeat joined the pointer
-		// lines of collapsed blockers outside `capTurnEndMessage`: 12 stuck
-		// blockers made a 2016-char repeat and 300 a 49,736-char one, on every
-		// prompt (master's repeat: 1000 chars).
-		const rig = makeRig("pi-lens-5532-n1-");
-		try {
-			for (let index = 0; index < count; index++) {
-				const name = `stuck-${index}.ts`;
-				const { file } = namedBlocker(rig, name, 120);
-				for (let n = 0; n < BLOCKER_FULL_DELIVERY_CAP; n++)
-					rig.runtime.blockers.recordBlockerDelivery(file, "full", name);
-			}
-			await endTurn(rig);
-			await readOnlyTurn(rig);
-			const repeat = take(rig, true) ?? "";
-			expect(repeat).toContain(`stuck-0.ts: ${BLOCKER_CAPPED_MARK}`);
-			const text = repeat.slice(AUTOMATION_FRAMING.length);
-			const { maxChars, maxLines } = RUNTIME_CONFIG.turnEnd;
-			expect(text.length).toBeLessThanOrEqual(
-				maxChars + "\n... (truncated)".length,
-			);
-			expect(text.split("\n").length).toBeLessThanOrEqual(maxLines + 1);
-		} finally {
-			rig.cleanup();
-		}
-	};
-	it("caps a repeat of 12 collapsed blockers like any turn-end message", () =>
-		cappedRepeat(12));
-	it("caps a repeat of 300 collapsed blockers like any turn-end message", () =>
-		cappedRepeat(300));
-
-	it("counts a repeat only for the blockers its text carried in full", async () => {
-		// RECURRENCE GUARDED: #5532 review r2 N2. The repeat's consume counted
-		// every live blocker of the session, so with 12 stuck blockers the ones
-		// the capped text never carried reached the cap unseen and read "already
-		// reported".
-		const rig = makeRig("pi-lens-5532-n2-");
-		try {
-			const blockers = Array.from({ length: 12 }, (_, index) =>
-				namedBlocker(rig, `stuck-${index}.ts`, 150),
-			);
-			const texts = [await endTurn(rig)];
-			for (let prompt = 0; prompt < 5; prompt++) {
-				await readOnlyTurn(rig);
-				texts.push(take(rig, true) ?? "");
-			}
-			for (const [index, { file, section }] of blockers.entries()) {
-				let shown = 0;
-				for (const text of texts) {
-					// A pointer only after its 3 full deliveries.
-					if (text.includes(`stuck-${index}.ts: ${BLOCKER_CAPPED_MARK}`))
-						expect(shown, `stuck-${index}.ts`).toBe(BLOCKER_FULL_DELIVERY_CAP);
-					if (text.includes(section)) shown += 1;
-				}
-				expect(
-					admitBlockerReplay({
-						surface: "turn-end-replay",
-						fullDeliveries:
-							rig.runtime.blockers.peekBlockerFullDeliveryCount(file),
-					}).shown === "collapse",
-				).toBe(shown >= BLOCKER_FULL_DELIVERY_CAP);
-			}
-			// The cap freed room: the blockers the first deliveries cut were shown.
-			expect(texts.at(-1)).toContain(blockers[11]?.section);
-		} finally {
-			rig.cleanup();
-		}
-	});
-
-	it("stages no repeat for a duplicate turn that holds no blocker", async () => {
+	it("stages nothing for a duplicate turn that holds no blocker", async () => {
 		// RECURRENCE GUARDED: #5240. A drift-demoted blocker is an advisory, not a
-		// blocker part; its identical re-serve is suppressed as before, and a
-		// repeat for it would carry the heading and nothing under it.
+		// blocker part; its identical re-serve is suppressed.
 		const rig = makeRig("pi-lens-5240-advisory-");
 		try {
 			const consumer = touch(
@@ -2930,27 +2796,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				.map(([entry]) => entry)
 				.find((entry) => entry.toolName === "turn_end" && entry.result);
 			expect(row?.metadata?.deliverySuppressed).toBe("duplicate");
-			expect(take(rig, true)).toBeUndefined();
-		} finally {
-			rig.cleanup();
-		}
-	});
-
-	it("drops a staged repeat once no blocker is live, and keeps it while one is", async () => {
-		// RECURRENCE GUARDED: #5240. A mark silences the blocker with no resolved
-		// line to overwrite the staged repeat; delivered, it names a dismissed
-		// blocker at the next prompt. The latch is recomputed from the post-policy
-		// survivors at every turn end.
-		const rig = makeRig("pi-lens-5240-live-");
-		try {
-			fillerBlocker(rig, 300);
-			await endTurn(rig);
-			await readOnlyTurn(rig);
-			expect(take(rig, true, false)).toBeUndefined();
-			// Dropped, not held: the next prompt finds nothing staged.
-			expect(take(rig, true, true)).toBeUndefined();
-			await readOnlyTurn(rig);
-			expect(take(rig, true, true)).toContain(BLOCKER_REPEAT_HEADING);
+			expect(takeAs(rig, SESSION)).toBeUndefined();
 		} finally {
 			rig.cleanup();
 		}
@@ -2959,7 +2805,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 	for (const lensGuard of [false, true]) {
 		it(`leaves the MCP host's duplicate turn suppressed (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
 			// RECURRENCE GUARDED: #5240. The MCP Stop hook re-prompts on whatever is
-			// staged for it; an identical repeat each stop would loop the agent.
+			// staged for it; an identical message each stop would loop the agent.
 			const rig = makeRig("pi-lens-5240-mcp-");
 			rig.lensGuard = lensGuard;
 			try {
@@ -2995,8 +2841,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 		it(`keeps a first delivery no request took across a duplicate turn (--lens-guard ${lensGuard ? "on" : "off"})`, async () => {
 			// RECURRENCE GUARDED: #5999 S1. Under `--lens-guard` the duplicate turn
 			// end marks the project's record consumed, so a first delivery no
-			// request had taken reached nobody; a repeat staged over it would drop
-			// its one-shot parts.
+			// request had taken reached nobody.
 			const rig = makeRig("pi-lens-5999-untaken-");
 			rig.lensGuard = lensGuard;
 			try {
@@ -3006,7 +2851,6 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				await readOnlyTurn(rig);
 				const taken = takeAs(rig, SESSION);
 				expect(taken).toContain("Unresolved from this turn — filler.ts");
-				expect(taken).not.toContain(BLOCKER_REPEAT_HEADING);
 			} finally {
 				rig.cleanup();
 			}
@@ -3051,42 +2895,207 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 		});
 	}
 
-	it("leaves the last full delivery's key and time alone when it stages a repeat", async () => {
-		// RECURRENCE GUARDED: the duplicate check reads `last` for 30 minutes
-		// after a full delivery. Renewed by each repeat, a blocker's one-line
-		// repeats would go on for a whole session and its full text never again.
-		const rig = makeRig("pi-lens-5999-repeat-key-");
+	it("names one delivery by one id in the slot and in the record", async () => {
+		// RECURRENCE GUARDED: #5905. With an id per copy, a gate that retired the
+		// slot's copy and could not write the record left a record whose id the
+		// branch did not hold, and the agent was told twice
+		// (`formal/session-lifecycle/Mut5905IdPerCopy.cfg`).
+		const rig = makeRig("pi-lens-5905-one-id-");
 		try {
 			fillerBlocker(rig, 300);
-			await endTurn(rig);
-			const told = readDeliverySlot(rig.cwd, SESSION).last;
-			expect(told?.signature).toContain("filler.ts");
-			vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
 			await readOnlyTurn(rig);
-			const after = readDeliverySlot(rig.cwd, SESSION);
-			expect(after.staged?.repeat).toBe(true);
-			expect(after.last).toEqual(told);
+			const both = waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION);
+			updateDeliverySlot(rig.cwd, SESSION, { staged: undefined });
+			const recordAlone = waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION);
+			expect(recordAlone?.message.deliveryId).toBeTruthy();
+			expect(recordAlone?.id).toBe(recordAlone?.message.deliveryId);
+			expect(recordAlone?.id).toBe(both?.id);
 		} finally {
-			vi.useRealTimers();
 			rig.cleanup();
 		}
 	});
 
-	it("stages its repeat while another session's first delivery waits in the record", async () => {
-		// RECURRENCE GUARDED: #5999 N3. The duplicate turn end asked whether ANY
-		// message waited, so another session's unread one held back this
-		// session's repeat and its blocker was not composed for the next prompt.
-		const rig = makeRig("pi-lens-5999-other-waits-");
+	/** The pi host's hooks around one rig, against pi's own session manager. */
+	const piHost = (rig: Rig) => {
+		const entries = createTranscriptEntries({
+			runtime: rig.runtime,
+			cacheManager: rig.cacheManager,
+			testRunnerOwnerId: "owner-3813",
+			isShown: () => false,
+		});
+		let session = SessionManager.inMemory(rig.cwd);
+		const reader = () => ({
+			cwd: rig.cwd,
+			sessionId: SESSION,
+			scope: rig.runtime.sessionScope,
+			transcript: readTranscript(session),
+		});
+		const commit = (entry: FindingMessage | undefined) => {
+			if (entry)
+				session.appendCustomMessageEntry(
+					entry.customType,
+					entry.content,
+					entry.display,
+					entry.details,
+				);
+			return entry;
+		};
+		return {
+			reader,
+			entries,
+			commit,
+			/** A compaction in the middle of a run: the entries are not replayed. */
+			lose: () => {
+				session = SessionManager.inMemory(rig.cwd);
+			},
+			/** One turn end, whose entry pi commits. */
+			turnEnd: async () => {
+				await readOnlyTurn(rig, undefined, readTranscript(session));
+				return commit(entries.draft(reader()));
+			},
+		};
+	};
+
+	it("names a blocker the transcript shows in one line, and in full once the transcript lost it", async () => {
+		// RECURRENCE GUARDED: #5905, #6599. The line needs a full text to point at,
+		// and an entry that holds the line alone does not show the blocker.
+		const rig = makeRig("pi-lens-5905-pointer-");
 		try {
-			fillerBlocker(rig, 300);
-			await endTurn(rig);
-			rig.cacheManager.writeCache(
-				"turn-end-findings",
-				{ content: "OTHER-SESSION-BLOCKER", deliverTo: "other-session" },
-				rig.cwd,
+			const host = piHost(rig);
+			fillerBlocker(rig, 200);
+			const told: Array<string[] | undefined> = [];
+			const FULL = "STOP — filler blocker";
+			for (const name of ["one.ts", "two.ts", "three.ts", "four.ts"]) {
+				// A turn end past the cycle limit composes nothing; this is not one.
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+				linesBlocker(rig, name, 80, 1);
+				const entry = await host.turnEnd();
+				host.entries.settle(host.reader());
+				told.push(
+					entry?.details.blockers?.flatMap(({ file, id }) =>
+						id ? [file] : [],
+					),
+				);
+				expect(entry?.content.includes(FULL)).toBe(name === "one.ts");
+				expect(entry?.content).toContain("filler.ts");
+			}
+			expect(told).toEqual([
+				["filler.ts", "one.ts"],
+				["two.ts"],
+				["three.ts"],
+				["four.ts"],
+			]);
+			host.lose();
+			rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+			touch(rig, "other.ts");
+			const back = await host.turnEnd();
+			expect(back?.content).toContain(FULL);
+			expect(back?.details.blockers?.map(({ file }) => file)).toContain(
+				"filler.ts",
 			);
-			await readOnlyTurn(rig);
-			expect(takeAs(rig, SESSION)).toContain(BLOCKER_REPEAT_HEADING);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells the same message again once the transcript lost it, and not before", async () => {
+		// RECURRENCE GUARDED: #5905. Judged by its signature alone, a message
+		// compacted away in the middle of a run read as told for 30 minutes.
+		const rig = makeRig("pi-lens-5905-lost-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 300);
+			const first = await host.turnEnd();
+			host.entries.settle(host.reader());
+			touch(rig, "filler.ts");
+			expect(await host.turnEnd()).toBeUndefined();
+			host.lose();
+			touch(rig, "filler.ts");
+			const again = await host.turnEnd();
+			expect(again?.content).toBe(first?.content);
+			expect(again?.details.deliveries).not.toEqual(first?.details.deliveries);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("drafts nothing for a prompt that stopped waiting, and keeps it due", async () => {
+		// RECURRENCE GUARDED: #5905. A draft past the hook's budget reaches nobody,
+		// and the next hook would record an entry that pi refused.
+		const rig = makeRig("pi-lens-5905-late-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 300);
+			const prompt = (inTime: boolean) =>
+				host.entries.draftForPrompt(host.reader(), async (work) => {
+					const answer = await work(undefined);
+					return inTime ? answer : undefined;
+				});
+			expect(await prompt(false)).toBeUndefined();
+			expect((await prompt(true))?.details.blockers).toHaveLength(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("does not tell a message again after a host died before it settled", async () => {
+		// RECURRENCE GUARDED: #5905. The branch held the entry and the slot still
+		// held the message, so the next process's first prompt told it twice.
+		const rig = makeRig("pi-lens-5905-died-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, 300);
+			expect(await host.turnEnd()).toBeDefined();
+			expect(waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION)).toBeDefined();
+			// Not even a draft that no settle ran before tells it twice.
+			expect(host.entries.draft(host.reader())).toBeUndefined();
+			const prompt = () =>
+				host.entries.draftForPrompt(host.reader(), (work) => work(undefined));
+			expect(await prompt()).toBeUndefined();
+			expect(
+				waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION),
+			).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells a failed batch once when the commit gate's record repeats it", async () => {
+		// RECURRENCE GUARDED: #5905. With `--lens-guard` the turn-end message
+		// carries the record, so the batch came again as its own test finding.
+		const rig = makeRig("pi-lens-5905-gate-batch-");
+		rig.lensGuard = true;
+		const FAILED = "FAIL tests/sum.test.ts > adds";
+		try {
+			const host = piHost(rig);
+			mergeGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, FAILED, [
+				path.join(rig.cwd, "filler.ts"),
+			]);
+			commitTestRunRecord(rig.cacheManager, rig.cwd, {
+				kind: "publish",
+				turn: beginTurnDeferrals({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					prior: undefined,
+					dbg: () => undefined,
+				}),
+				cut: [],
+				fields: { content: FAILED, testRunGeneration: 1 },
+			});
+			fillerBlocker(rig, 300);
+			const entry = await host.turnEnd();
+			expect(entry?.content.split(FAILED)).toHaveLength(2);
+			commitTestRunRecord(rig.cacheManager, rig.cwd, {
+				kind: "mark-eligible",
+				sessionId: SESSION,
+				generation: 1,
+				eligibleAt: Date.now(),
+			});
+			expect(
+				await host.entries.draftForPrompt(host.reader(), (work) =>
+					work(undefined),
+				),
+			).toBeUndefined();
 		} finally {
 			rig.cleanup();
 		}
@@ -3380,39 +3389,10 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				rig.cleanup();
 			}
 		});
-
-		it("gives a failing run to any request, with the repeat it was added to", async () => {
-			// A repeat waits for a request that opens a prompt and goes untold once
-			// no blocker is live; a failure is news and does neither.
-			const rig = makeRig("pi-lens-5999-repeat-news-");
-			rig.lensGuard = true;
-			try {
-				namedBlocker(rig, "a.ts", 60);
-				await endTurn(rig);
-				await readOnlyTurn(rig);
-				const midPrompt = (blockersLive: boolean) =>
-					consumeTurnEndFindings(
-						rig.cacheManager,
-						rig.cwd,
-						rig.runtime,
-						SESSION,
-						SESSION,
-						{ atPromptTail: false, blockersLive },
-					)?.messages[0]?.content;
-				expect(midPrompt(true)).toBeUndefined();
-				fails(rig);
-				const told = midPrompt(false);
-				expect(told).toContain(BLOCKER_REPEAT_HEADING);
-				expect(parts(told)).toEqual(["a.ts", "failure"]);
-			} finally {
-				rig.cleanup();
-			}
-		});
 	});
 
 	it("reads a record a release before #5240 wrote as an ordinary message", () => {
-		// RECURRENCE GUARDED: #5240 adds `repeat` to the durable record. A record
-		// without it (every shape released before) must be taken by any request.
+		// RECURRENCE GUARDED: a record of any released shape must still be read.
 		const rig = makeRig("pi-lens-5240-old-");
 		try {
 			const old = JSON.parse(
@@ -3428,7 +3408,6 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				blockingFiles: string[];
 				provenance?: { files: Array<{ path: string }> };
 			};
-			expect(old).not.toHaveProperty("repeat");
 			// The 4.4.8 writer stamps absolute paths; this project stands in for
 			// the one it ran in, holding the bytes the stamp captured.
 			const file = touch(rig, "a.ts");
@@ -3436,7 +3415,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			old.blockingFiles = [file];
 			for (const stamped of old.provenance?.files ?? []) stamped.path = file;
 			rig.cacheManager.writeCache("turn-end-findings", old, rig.cwd);
-			const taken = take(rig, false);
+			const taken = takeAs(rig, SESSION);
 			expect(taken).toContain("OLD-RECORD-BLOCKER");
 			// #5254 r1 F7: the old record's provenance is validated, not skipped:
 			// it matches the file, so the message is not labelled historical.

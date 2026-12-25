@@ -52,6 +52,8 @@ const RUNNERS_ROOT = path.join(REPO_ROOT, "clients/dispatch/runners");
  * for a future runner that cannot move at once.
  */
 const MEMBERS: Readonly<Record<string, string>> = {
+	"javac.ts":
+		"not config: creates and removes the compile output folder under the scanner temp root (#6584); its descriptor question stays on the seam",
 	"lsp.ts":
 		"not config: readFileContent of the edited file; detectPythonTargetVersion reads the target version, not a tool's config",
 	"ast-grep-napi.ts": "not config: reads the edited file's content and stat",
@@ -126,7 +128,6 @@ describe("runner config-read census (#5408)", () => {
 			"biome-check.ts",
 			"eslint.ts",
 			"golangci-lint.ts",
-			"javac.ts",
 			"markdownlint.ts",
 			"mypy.ts",
 			"oxlint.ts",

@@ -1557,10 +1557,13 @@ async function main(argv) {
 		startedAt + Math.max(0, budgetMs - scanReserveMs(budgetMs, scanTimeoutMs));
 	const enrichBudget = () => boundedTo(enrichDeadline - Date.now());
 
+	// Without the list there is no run at all, so a manual run whose budget is
+	// already spent still gives it the ordinary git bound: 250 ms was less than
+	// one slow git spawn on Windows (#4909). A hook keeps its budget.
 	const porcelain = git(
 		["worktree", "list", "--porcelain"],
 		REPO_ROOT,
-		enrichBudget(),
+		options.hook ? enrichBudget() : DEFAULT_GIT_TIMEOUT_MS,
 	);
 	if (porcelain === null) {
 		console.error("[hygiene] `git worktree list` failed; nothing to do");

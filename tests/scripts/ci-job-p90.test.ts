@@ -68,11 +68,11 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 	it("warns on jobs at or over 70% of their cap and stays silent below it", () => {
 		const names = report().warnings.map((w) => w.name);
 		expect(names).toEqual([
-			"Unit tests Windows", // 1500 s of 1500 s
-			"TLA+ models (shard 2/4)", // 1000 s of 1200 s
+			"TLA+ models (shard 2/4)", // 1000 s of 780 s
+			"Unit tests Windows", // 780 s of 780 s
 			"Lint & type-check", // 450 s of 600 s
 		]);
-		// Unit tests shards run at 1080 s of 1800 s (60%), Install tests far below.
+		// Unit tests shards run at 468 s of 780 s (60%), Install tests far below.
 		expect(names.some((n) => n.startsWith("Unit tests ("))).toBe(false);
 	});
 
@@ -155,7 +155,7 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		// caller names it.
 		expect(measured).not.toContain("Install test (macos-latest)");
 		// A job outside the passed required set is not measured: Unit tests
-		// Windows sits at 1500 s of 1500 s and stays silent when not required.
+		// Windows sits at 780 s of 780 s and stays silent when not required.
 		const narrow = report(fixture.runs, ["Lint & type-check", "Unit tests"]);
 		expect(narrow.warnings.map((w) => w.name)).toEqual(["Lint & type-check"]);
 		expect(narrow.measuredContexts).not.toContain("Unit tests Windows");
@@ -252,7 +252,7 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		expect(missing.unmeasuredProducers).not.toContain(
 			"Install test (macos-latest)",
 		);
-		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 5/5)");
+		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 8/8)");
 		expect(missing.unmeasuredProducers).not.toContain(
 			"Install test (ubuntu-latest)",
 		);
@@ -289,6 +289,23 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		);
 		expect(gateOnly.unmeasuredProducers).toEqual(
 			expect.arrayContaining([name, "Install test (ubuntu-latest)"]),
+		);
+	});
+
+	// Recurrence: #5182 skips an aggregate on green shards, so a green window has
+	// no sample of it and the nightly would warn about a producer it measured.
+	it("reads a skipped aggregate as measured through its shards, and only then", () => {
+		const window = (keep: (name: string) => boolean) =>
+			report(
+				fixture.runs.map((run) => ({
+					...run,
+					jobs: run.jobs.filter((job) => keep(String(job.name))),
+				})),
+				["CI gate"],
+			).unmeasuredProducers;
+		expect(window((name) => name !== "Unit tests")).not.toContain("Unit tests");
+		expect(window((name) => !/^Unit tests( \(|$)/.test(name))).toContain(
+			"Unit tests",
 		);
 	});
 

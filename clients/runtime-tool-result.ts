@@ -37,8 +37,8 @@ import {
 	isUnderDir,
 	normalizeMapKey,
 	realpathOrResolve,
-	resolveToolCallFilePath,
 } from "./path-utils.js";
+import { resolveToolCallFilePath } from "./host-tool-path.js";
 import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
@@ -46,7 +46,6 @@ import { commitBlockerReplay } from "./finding-delivery-gate.js";
 import { isSessionBookkeepingRoot } from "./analysis-root.js";
 import {
 	extractReadPathsFromCommand,
-	extractDeletedPathsFromCommand,
 	extractGrepSearchReadsFromOutput,
 	scanShellWriteScopes,
 	decodeShellCommand,
@@ -65,7 +64,7 @@ import {
 } from "./file-utils.js";
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
-import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { publishAgentDeletes, takeDeletedOperands } from "./agent-delete.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
 import {
 	deliveredLineEvidence,
@@ -127,10 +126,7 @@ import type { PartialApplyPending } from "./partial-edit-apply.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import type { EditToolDetails } from "@earendil-works/pi-coding-agent";
 import type { LSPShutdownOptions } from "./lsp/client.js";
-import {
-	notifyExternalFileChange,
-	peekLSPService,
-} from "./lsp/capabilities.js";
+import { peekLSPService } from "./lsp/capabilities.js";
 import {
 	type PipelineResult,
 	runPipeline,
@@ -138,7 +134,8 @@ import {
 } from "./pipeline.js";
 import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import {
-	type AuthoritativeAttachmentDecision,
+	briefChange,
+	type PostAutofixDecision,
 	renderPostAutofixNotice,
 } from "./post-autofix-notice.js";
 import { type ProjectChangeSource } from "./project-changes.js";
@@ -159,8 +156,12 @@ import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { hashFileBytes } from "./content-stamp.js";
 import { scheduleWordIndexPersist } from "./word-index.js";
-import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
+import {
+	toldBlocker,
+	type ToldText,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import {
 	type LineageHandle,
 	sessionFencedFixedThisTurn,
@@ -195,10 +196,12 @@ import {
 	rulePolicyMapFromResolution,
 	ruleThresholdFromResolution,
 } from "./dispatch/rule-policy.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	adviseOnEdit,
 	type Thresholds,
 } from "./metrics/complexity-baseline.js";
+import { errorClassName } from "./error-class.js";
 import { captureWriterSeeds } from "./pre-edit-capture.js";
 import { isComplexitySupportedFile } from "./tree-sitter-shared.js";
 import {
@@ -211,8 +214,6 @@ import {
 	resolveAnalysisRoot,
 	type AnalysisRootMode,
 } from "./analysis-root.js";
-
-const AUTHORITATIVE_CONTENT_MAX_BYTES = RUNTIME_CONFIG.pipeline.lspMaxFileBytes;
 
 // Keep same-turn analysis below the observed-directory capture bound so one
 // opaque codemod cannot monopolize the hook or analyzer fleet.
@@ -786,6 +787,13 @@ interface ToolResultDeps {
 	) => unknown[];
 	formatBehaviorWarnings: (warnings: unknown[]) => string;
 	readGuard?: ReadGuard;
+	/** #6599: what the session's transcript still shows. Absent (MCP): nothing. */
+	transcript?: TranscriptView;
+	/**
+	 * #6599: collects each text this call adds and what it tells; the caller
+	 * stores them with the tool result (`withToldTexts`).
+	 */
+	toldTexts?: ToldText[];
 	/**
 	 * The STABLE pi session id for the ctx this tool_result fired on
 	 * (`ctx.sessionManager.getSessionId()`), when the host supplies one.
@@ -848,17 +856,6 @@ interface ToolResultDeps {
 	_telemetryParticipantTotal?: number;
 	/** Receipt-time decision preserved across debounce replacement. */
 	_autofixMode?: "immediate" | "deferred";
-	/**
-	 * Internal: authoritative-content bytes still available to this tool result.
-	 *
-	 * A multi-file bash write drives one synthetic `handleToolResult` call per
-	 * written path, and all of those attachments land in ONE tool result. The
-	 * outer call therefore hands every synthetic call the same mutable budget
-	 * object so the attachment decision below reads the per-file cap and the
-	 * shared budget in one expression (#1590). Absent means "no shared budget"
-	 * — a direct write, bounded by the per-file cap alone.
-	 */
-	_attachmentBudget?: { remaining: number };
 	/** Internal test seam for making missing observation evidence reachable. */
 	_opaqueCaptureOptions?: Pick<CaptureOptions, "forcedUnknownReason">;
 	/**
@@ -1633,6 +1630,7 @@ function publishInlineVerdict(args: {
 							// still holds a blocker.
 							{
 								authored,
+								answered: result.verdictRunnerIds,
 								sha256: result.inlineBlockerFileContent?.sha256,
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
@@ -1901,6 +1899,7 @@ async function dispatchPipelineAnalysis(args: {
 			modifiedRanges,
 			// #4484 r2: read when the dispatch returns, so a collect-later answer
 			// absorbed meanwhile is part of what the run carries forward.
+			transcript: deps.transcript,
 			priorInlineBlockers: () =>
 				runtime.blockers.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
@@ -2781,8 +2780,12 @@ export async function handleToolResult(
 		? undefined
 		: rawFilePath && deps._pathAlreadyResolved
 			? rawFilePath
-			: resolveToolCallFilePath(rawFilePath, resolutionBasis, workspaceRoot)
-					?.path;
+			: resolveToolCallFilePath(
+					rawFilePath,
+					resolutionBasis,
+					workspaceRoot,
+					classifyMutatingTool(event)?.kind,
+				)?.path;
 	// The class and its root, answered once: the rows below name the root the
 	// class served, never a second rule's answer (#4734 Sourcery thread 3).
 	const analysisRoot = classifyAnalysisRoot(filePath ?? "", workspaceRoot);
@@ -2886,12 +2889,6 @@ export async function handleToolResult(
 				})
 			: undefined;
 	const syntheticWriteContent: Array<{ type: string; text?: string }> = [];
-	// #1590: one shared authoritative-content budget for every path this bash
-	// command wrote. It is handed DOWN to each synthetic call so the single
-	// attachment decision there sees both limits; nothing re-decides out here.
-	const syntheticAttachmentBudget = {
-		remaining: AUTHORITATIVE_CONTENT_MAX_BYTES,
-	};
 
 	// Bash writes (redirects, tee, sed -i, cp/mv, touch, git checkout/restore) —
 	// these change file content but never go through the edit tool, so bash
@@ -3687,6 +3684,44 @@ export async function handleToolResult(
 			// lapsed names no file, so it withholds nothing.
 			for (const wp of unseeded ?? []) scriptCredited.delete(wp);
 		}
+		// #1668, #6541: bash-deleted files never go through the edit tool, so the
+		// delete is published here, for every store that holds something about the
+		// path or about a file that imported it. Only a path the command named is
+		// asked about, and only one that is gone now and was on disk before the
+		// command, or was read or written this session. A command that failed
+		// after its `rm` deleted the file all the same. Before the dispatches below,
+		// so a blocker carried to its file's new path is settled by that check.
+		const deleted = takeDeletedOperands(
+			toolCallId,
+			command,
+			scanRoot,
+			{
+				isExternalOrVendorFile: (p) => isExternalOrVendorFile(p, workspaceRoot),
+				isPathIgnoredByProject: (p) =>
+					isPathIgnoredByProject(p, workspaceRoot, false),
+			},
+			getFlag("no-read-guard") ? undefined : deps.readGuard,
+		);
+		if (deleted.length > 0) {
+			const deleteSignal = deps.signal ?? undefined;
+			await bounded(
+				publishAgentDeletes({
+					root: workspaceRoot,
+					gone: deleted,
+					arrived: written,
+					source: "bash-delete",
+					runtime,
+					readGuard: deps.readGuard,
+					lsp: !getFlag("no-lsp"),
+				}),
+				{
+					ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
+					signal: deleteSignal,
+					hook: "tool_result_edit",
+					label: "agent-delete-publish",
+				},
+			);
+		}
 		for (const wp of written) {
 			// #3525: a parser-recognized bash write is whole-file authorship only
 			// after the tool_call preflight proved no foreign writer intervened.
@@ -3738,7 +3773,6 @@ export async function handleToolResult(
 				// gate below asks the root that admitted the write.
 				_ownerRoot: ownerRootOf(wp),
 				_autofixMode: autofixMode,
-				_attachmentBudget: syntheticAttachmentBudget,
 				_mutationSourceOverride: isOpaque ? "opaque-script" : undefined,
 				// #5616: a credited script write is authored for the blocker channel
 				// and the gate, but no pre-write check covered its bytes, so the read
@@ -3767,10 +3801,8 @@ export async function handleToolResult(
 				_dispatchCapped: cappedWriteSet.has(wp),
 			});
 			if (syntheticResult) {
-				// #1590: forward verbatim. The synthetic call already charged the
-				// shared budget above and phrased its own notice from the decision
-				// it made, so a second verdict out here could only contradict it —
-				// which is exactly the defect this shape produced before.
+				// #1590: forward verbatim. The synthetic call phrased its own notice,
+				// so a second verdict out here could only contradict it.
 				syntheticWriteContent.push(
 					...syntheticResult.content.slice(event.content.length),
 				);
@@ -3868,42 +3900,6 @@ export async function handleToolResult(
 					...(readEvidenceToolCallId !== undefined && {
 						toolCallId: readEvidenceToolCallId,
 					}),
-				});
-			}
-		}
-
-		// #1668: bash-deleted files never go through the edit tool, so nothing
-		// else tells an LSP server one of its watched files is gone — the ONLY
-		// existing enqueue site fires on first open and can only emit type 1/2.
-		// Extract the command's likely delete targets, confirm each by existence
-		// (never scan the workspace — only the paths the command named), and only
-		// act on paths pi-lens already knows about (a read or a write this
-		// session) so an `rm` on something pi-lens never touched is not treated
-		// as a signal. Each match is routed to already-active LSP clients as a
-		// type-3 watched-files event through the same #271 coalescing queue a
-		// burst of deletes still flushes as one notification per server.
-		const readGuard = deps.readGuard;
-		if (
-			event.isError !== true &&
-			readGuard !== undefined &&
-			!getFlag("no-lsp") &&
-			!getFlag("no-read-guard")
-		) {
-			for (const dp of extractDeletedPathsFromCommand(command, workspaceRoot)) {
-				// The four gates (and the #1668 F4 confirm) are shared with the v2
-				// bridge's delete facet; every verdict but `confirmed` is skipped.
-				const verdict = judgeConfirmedDelete(dp, {
-					isExternalOrVendorFile: (p) =>
-						isExternalOrVendorFile(p, workspaceRoot),
-					isPathIgnoredByProject: (p) =>
-						isPathIgnoredByProject(p, workspaceRoot, false),
-					hasKnownPath: (p) => readGuard.hasKnownPath(p),
-					existsSync: (p) => nodeFs.existsSync(p),
-				});
-				if (verdict !== "confirmed") continue;
-				readGuard.forgetPath(dp);
-				void notifyExternalFileChange(dp, 3).catch((err) => {
-					dbg(`tool_result: external-delete notify failed for ${dp}: ${err}`);
 				});
 			}
 		}
@@ -5247,7 +5243,7 @@ export async function handleToolResult(
 						kind: "complexity-delta-failed",
 						subject: filePath,
 						// The error name only: a parser message can quote file text (shape 27).
-						reason: `the complexity delta threw ${err instanceof Error ? err.name : typeof err}`,
+						reason: `the complexity delta threw ${errorClassName(err)}`,
 					});
 					return undefined;
 				}),
@@ -5276,48 +5272,29 @@ export async function handleToolResult(
 
 	runtime.recordReportedThisTurn(filePath, advisoryScope);
 
-	// --- The ONE authoritative-attachment decision (#1590) ---
-	// Everything downstream — the attached block, the telemetry row, the nudge
-	// suppression, and the notice sentence — reads this single verdict. It is
-	// the only place that sees both limits: the per-file cap and the shared
-	// per-command budget a multi-file bash write threads in.
+	// --- The ONE decision about a changed write target (#1590) ---
+	// The notice, the telemetry row and the nudge suppression all read it.
 	const postMutation = result.postMutation;
-	const attachmentText = postMutation
-		? `pi-lens applied autofix to ${postMutation.filePath}. The following full content is authoritative for subsequent edits:\n\n${postMutation.content}`
-		: "";
-	const contentBytes = postMutation
-		? Buffer.byteLength(postMutation.content, "utf-8")
-		: 0;
-	const withinPerFileCap = contentBytes <= AUTHORITATIVE_CONTENT_MAX_BYTES;
-	const budget = deps._attachmentBudget;
-	const withinSharedBudget =
-		!budget || Buffer.byteLength(attachmentText, "utf-8") <= budget.remaining;
-	const attachAuthoritativeContent =
-		postMutation !== undefined && withinPerFileCap && withinSharedBudget;
-	const attachmentDecision: AuthoritativeAttachmentDecision = !postMutation
+	// #6599: only a `write` has the whole text as `content`: a bash write has
+	// none, and an edit's autofix waits for the end of the run.
+	const written = (event.input as { content?: unknown } | undefined)?.content;
+	const change =
+		postMutation && typeof written === "string"
+			? briefChange(written, postMutation.content)
+			: undefined;
+	const decision: PostAutofixDecision = !postMutation
 		? "none"
-		: attachAuthoritativeContent
-			? "attached"
-			: withinPerFileCap
-				? "aggregate-budget-degraded"
-				: "size-capped";
-	// #1590: the pipeline hands up the changed-file data and this layer renders
-	// the sentence, so a size-capped write can no longer carry both "attached
-	// content is authoritative" and "too large to attach". The fallback covers
-	// a post-mutation with no notice data, which must still say re-read.
+		: change === undefined
+			? "re-read"
+			: "shown";
 	const notice =
 		result.postAutofixNotice ??
 		(postMutation
 			? { targetPath: postMutation.filePath, changedFiles: [] }
 			: undefined);
-	if (postMutation && attachAuthoritativeContent && budget) {
-		budget.remaining -= Buffer.byteLength(attachmentText, "utf-8");
-	}
-	// #1590 review F1: every mutation that produced a notice logs a row,
-	// INCLUDING the `none` decision a format-only change makes. Gating the row
-	// on `postMutation` made a legitimate "nothing was attachable here" verdict
-	// indistinguishable from missing instrumentation, which is the same
-	// empty-vs-errored confusion the read paths already guard against.
+	// #1590 review F1: every mutation that produced a notice logs a row, the
+	// `none` of a format-only change too. Without it, "nothing to show" reads
+	// like missing instrumentation.
 	if (postMutation || notice) {
 		logLatency({
 			type: "phase",
@@ -5326,24 +5303,25 @@ export async function handleToolResult(
 			durationMs: 0,
 			metadata: {
 				path: postMutation?.filePath ?? filePath,
-				bytes: contentBytes,
-				decision: attachmentDecision,
+				bytes: postMutation
+					? Buffer.byteLength(postMutation.content, "utf-8")
+					: 0,
+				chars: change?.length ?? 0,
+				decision,
 			},
 		});
 	}
 	if (postMutation) {
-		// #1464: the nudge suppresses exactly the paths this decision
-		// delivered. Same boolean the attachment below reads — the nudge layer
-		// never re-derives the cap or the budget for itself.
+		// #1464: the nudge skips exactly the paths this decision showed.
 		noteAuthoritativeContentAttachment(
 			postMutation.filePath,
-			attachAuthoritativeContent,
+			change !== undefined,
+			advisoryScope,
 		);
-		// #3519: the attached bytes are "authoritative for subsequent edits",
-		// so they are the agent's whole-file view: hashed from the attachment,
-		// not from a disk another writer may have moved since the pipeline read
-		// it. Only when delivered: without it the agent's view is its own write.
-		if (attachAuthoritativeContent && !getFlag("no-read-guard")) {
+		// #3519: the agent's own text plus the change is its whole-file view,
+		// hashed from the bytes the change was taken from, not from a disk another
+		// writer may have moved since. Not shown: its view is its own write.
+		if (change !== undefined && !getFlag("no-read-guard")) {
 			const evidence = deliveredLineEvidence(postMutation.content, 1);
 			deps.readGuard?.recordRead(
 				{
@@ -5369,20 +5347,28 @@ export async function handleToolResult(
 			);
 		}
 	}
-	const returnedContent = attachAuthoritativeContent
-		? [...event.content, { type: "text", text: attachmentText }]
-		: event.content;
-	if (notice) {
-		output = `${output ? `${output}\n\n` : ""}${renderPostAutofixNotice(notice, attachmentDecision)}`;
-	}
+	const told = notice && renderPostAutofixNotice(notice, change);
+	if (told) output = output ? `${output}\n\n${told}` : told;
 
 	commitDeliveredBlockerReplay(result, isLive, deps);
-	if (!output && !result.postMutation) return;
+	if (!output) return;
+	if (result.told) {
+		const { sections, topics, findings } = result.told;
+		deps.toldTexts?.push({
+			text: output,
+			sections,
+			topics,
+			blockers: findings && [
+				toldBlocker(output, {
+					file: toRunnerDisplayPath(turnStateCwd, filePath),
+					...findings,
+				}),
+			],
+		});
+	}
 
 	return {
-		content: output
-			? [...returnedContent, { type: "text", text: output }]
-			: returnedContent,
+		content: [...event.content, { type: "text", text: output }],
 		structuredContent: event.structuredContent,
 	};
 }

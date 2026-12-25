@@ -208,7 +208,8 @@ export class OpengrepClient extends SecurityScanClient<OpengrepResult> {
 						// `cwd` below is the root, so `.` is the same tree.
 						".",
 					],
-					{ cwd, timeout: SCAN_TIMEOUT_MS },
+					// Its rules are YAML and it refuses `pattern-where-python`.
+					{ cwd, timeout: SCAN_TIMEOUT_MS, runsProjectCode: false },
 				),
 			// The report's own content is the verdict, whatever the exit status
 			// (#5411: the policy `runReportScan` gives gitleaks and trivy): opengrep

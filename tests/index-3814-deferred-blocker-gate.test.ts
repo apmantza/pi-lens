@@ -90,7 +90,6 @@ import {
 	saveProjectSnapshot,
 } from "../clients/project-snapshot.js";
 import type { ProjectSnapshot } from "../clients/project-snapshot.js";
-import { BLOCKER_REPEAT_HEADING } from "../clients/runtime-context.js";
 import {
 	clearLatencyLog,
 	flushLatencyLog,
@@ -660,20 +659,18 @@ describe("#3814: deferred blocking findings gate the commit", () => {
 		await settle();
 		expect((await host.gate()).block).toBe(true);
 		const delivered = await host.turnEnd();
-		// #4921: the merged set reaches the agent once as a delivery. #5240: the
-		// next prompt names the unchanged set once more, as a repeat of the
-		// blockers alone (never a second delivery), and the gate still holds it.
-		const replay = await (async () => {
-			await host.turnStart();
-			return await host.turnEnd();
-		})();
+		// #4921: the merged set reaches the agent once; the next turn end has
+		// nothing to add while the transcript replays it, and the gate holds it.
+		await host.turnStart();
+		const replay = await host.turnEnd();
 
-		expect(delivered).toContain("inline finding on beta");
-		expect(delivered).toContain("alpha is not a function");
-		expect(delivered).not.toContain(BLOCKER_REPEAT_HEADING);
-		expect(replay).toContain(BLOCKER_REPEAT_HEADING);
-		expect(replay.split("alpha is not a function")).toHaveLength(2);
-		expect(replay.split("inline finding on beta")).toHaveLength(2);
+		for (const finding of [
+			"alpha is not a function",
+			"inline finding on beta",
+		]) {
+			expect(delivered.split(finding)).toHaveLength(2);
+			expect(replay).not.toContain(finding);
+		}
 		expect((await host.gate()).block).toBe(true);
 	});
 
@@ -864,9 +861,18 @@ describe("#3814: deferred blocking findings gate the commit", () => {
 	// deferred tier, so it is produced by a real bundled rule and read through
 	// pi's own replacement, where the model-visible refusal and the tool not
 	// running are both observable. What stays here is the deferred half.
-	for (const reason of ["new", "resume", "fork", "reload"] as const) {
+	//
+	// #5905: a fork and a reload hand the open blockers on, so their gate names
+	// this one; a new session and a resume of another one still hold a record
+	// they cannot confirm.
+	for (const [reason, named] of [
+		["new", "session_mismatch"],
+		["resume", "session_mismatch"],
+		["fork", "alpha is not a function"],
+		["reload", "alpha is not a function"],
+	] as const) {
 		for (const order of ["gate-first", "turn-end-first"] as const) {
-			it(`blocks the ${reason} session as an unknown record, deferred blocker, ${order}`, async () => {
+			it(`blocks the ${reason} session, deferred blocker, ${order}`, async () => {
 				runnerAnswer = answersBlocking("succeeded");
 				const host = await startSession();
 				await host.turnStart();
@@ -888,7 +894,7 @@ describe("#3814: deferred blocking findings gate the commit", () => {
 				const verdict = await host.gate();
 
 				expect(verdict.block).toBe(true);
-				expect(verdict.reason).toContain("session_mismatch");
+				expect(verdict.reason).toContain(named);
 			});
 		}
 	}

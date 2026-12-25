@@ -43,12 +43,16 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// primary a delivered line named, and cleared at session_start.
 	"clients/cascade-format.ts#cascadeCarrySuffix:369e7dcc":
 		"keys are LSP server ids from the server catalog (finite, ~60), one per primary whose line was delivered this session; cleared by resetDispatchBaselines",
+	"clients/gzip-stage-write.ts#GATE_WAIT_MS:e4ae7214":
+		"#6448: WeakMap keyed by live Worker objects, at most one per cache kind at a time; an entry is reclaimed with its worker",
 	// #2372: one adapter per live LSPService identity; WeakMap keys are the
 	// bounded process-local service population and entries die with the service.
 	// #6506: one entry per private-copy folder on disk, dropped when the folder
 	// is removed; the machine LSP budget bounds the live servers that make them.
 	"clients/lsp/opengrep-private-root.ts#SESSION_DIR:b8f2c2f2":
 		"one folder per live server process, removed with it; the exit sweep must never evict a folder that still exists",
+	"clients/lsp/index.ts#documentIsOpenOn:fd70f423":
+		"#6597: WeakMap keyed by live LSP client objects, one boolean each; an entry is reclaimed with its client, so it cannot grow with files, paths or sessions",
 	"clients/lsp/capabilities.ts#1e3511a9":
 		"adapter cache is keyed by live LSPService objects and reclaimed with them; it cannot retain path or user-key growth",
 	// #6322: the wire observer's per-method outcome counters. The class caps
@@ -60,6 +64,9 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// the scan so a cache-hit lookup compares strings.
 	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
 		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
+	// #6586: FILE_BINDINGS (the key borrows the preceding declaration name).
+	"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_IMPORTS:f629e1db":
+		"WeakMap keyed by one parsed tree's root node object; an entry is reclaimed with the root, so it cannot grow with files, paths or sessions",
 	// #4496: one literal requirement per loaded ast-grep rule object.
 	"clients/dispatch/runners/ast-grep-literal-anchors.ts#satisfied:c607e2fd":
 		"WeakMap keyed by the YamlRule objects the rule loaders cache; entries are reclaimed with those objects, so it cannot grow with files, paths or sessions",
@@ -512,7 +519,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_KNOWN_PACKAGES:95dcb590",
 		"clients/widget-state.ts#wireWidgetDispositionSubscriber:d8f1770a",
 		"clients/widget-state.ts#classifyDeferredCoverage:a2265554",
-		"clients/agent-nudge.ts#MAX_NAMES_SHOWN:9593fa6b",
+		"clients/agent-nudge.ts#MAX_NAMES_SHOWN:566f74cc",
 		"clients/live-bus-emitter.ts#writer:f959fedf",
 		"clients/config-warn.ts#DEPRECATION_NOUN_BY_CODE:6b858980",
 		"clients/degradation-ledger.ts#OVERFLOW_KIND:8cf106dd",
@@ -543,6 +550,8 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/installer/index.ts#_peekEnsureInFlightForTesting:79f5f4d2",
 		"clients/latency-logger.ts#_setRecentPhasesForTest:b45c37e8",
 		"clients/latency-logger.ts#resetCurrentPhaseForSession:9d04beac",
+		// #6508: WeakMap keyed by the live connection, one number each.
+		"clients/lsp/client.ts#noteReadinessGate:d6cc54b7",
 		"clients/lsp/client.ts#safeSendNotification:63295a96",
 		"clients/lsp/server-roots.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
 		"clients/lsp/server-roots.ts#loggedRootCeilingClamps:3e9d9204",

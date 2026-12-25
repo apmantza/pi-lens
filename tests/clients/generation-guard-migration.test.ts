@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { unchangedCacheContext } from "../support/unchanged-cache-context.js";
 
 import {
 	getDegradationSummary,
@@ -23,7 +24,6 @@ import {
 } from "../../clients/degradation-ledger.js";
 import {
 	clearWorkspaceDiagnosticsCache,
-	createWorkspaceDiagnosticsCacheContext,
 	loadWorkspaceDiagnosticsCache,
 } from "../../clients/lsp/workspace-diagnostics-cache.js";
 import { listDeclaredGenerationSources } from "../../clients/generation-guard.js";
@@ -53,7 +53,7 @@ describe("workspace-diagnostics-cache epochs on the shared primitive", () => {
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		clearWorkspaceDiagnosticsCache(tmp);
 		ctx.record(filePath, "all|", [], mtimeMs);
 		ctx.persist();
@@ -74,7 +74,7 @@ describe("workspace-diagnostics-cache epochs on the shared primitive", () => {
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], mtimeMs);
 		ctx.persist();
 
@@ -89,7 +89,7 @@ describe("workspace-diagnostics-cache epochs on the shared primitive", () => {
 			fs.writeFileSync(filePath, "const a = 1;\n");
 			const mtimeMs = fs.statSync(filePath).mtimeMs;
 
-			const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+			const ctx = unchangedCacheContext(tmp);
 			clearWorkspaceDiagnosticsCache(other);
 			ctx.record(filePath, "all|", [], mtimeMs);
 			ctx.persist();
@@ -108,7 +108,7 @@ describe("workspace-diagnostics-cache epochs on the shared primitive", () => {
 		fs.writeFileSync(filePath, "const a = 1;\n");
 		const mtimeMs = fs.statSync(filePath).mtimeMs;
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.record(filePath, "all|", [], mtimeMs);
 		expect(ctx.lookup(filePath, "all|")).toBeDefined();
 

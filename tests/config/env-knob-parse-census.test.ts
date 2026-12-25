@@ -148,6 +148,12 @@ interface Admission {
  * `nonNegativeIntEnv`/`positiveIntEnv`.
  */
 const ADMITTED: Readonly<Record<string, Admission>> = {
+	"clients/safe-spawn.ts": {
+		hits: ["Number(env.GIT_CONFIG_COUNT ?? 0)", "Number.isInteger(count)"],
+		binding: "count = Number(env.GIT_CONFIG_COUNT ?? 0)",
+		reason:
+			"GIT_CONFIG_COUNT is git's own variable (not a PI_LENS_* knob), read from the environment built for one child; a value that is not a count is left for git to refuse, where a default-bearing reader would overwrite the caller's entries",
+	},
 	"clients/subagent-mode.ts": {
 		hits: ["Number(parentPidRaw)"],
 		binding: "parentPidRaw = process.env.PI_SUBAGENT_PARENT_PID || undefined",

@@ -63,6 +63,7 @@ import {
 	findNearestMarkerRootDetailed,
 	walkUpDirs,
 } from "../../clients/path-utils.js";
+import { readProjectDiskStamp } from "../../clients/project-disk-stamp.js";
 import {
 	loadPiLensProjectConfig,
 	resetProjectLensConfigCache,
@@ -542,6 +543,13 @@ const WALKERS: readonly Walker[] = [
 				{ filePath: start },
 			)[0]?.severity,
 		expected: () => 2,
+	},
+	{
+		id: "readProjectDiskStamp",
+		files: ["clients/project-disk-stamp.ts"],
+		input: "dir",
+		markers: { ".git/HEAD": GIT_HEAD },
+		run: async (start) => (await readProjectDiskStamp(start))?.root,
 	},
 ];
 

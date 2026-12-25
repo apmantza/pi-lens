@@ -1,5 +1,5 @@
 /**
- * #3968 — builtin `shuck` LSP smoke, serialized `lsp-spawn-heavy` lane.
+ * #3968 — builtin `shuck` LSP smoke, `lsp-spawn-heavy` lane.
  *
  * A real `shuck server` child is the subject (defect shape 16: test vectors
  * generated from the real binary at the pinned provenance

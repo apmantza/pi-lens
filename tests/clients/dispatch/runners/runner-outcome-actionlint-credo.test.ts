@@ -32,8 +32,12 @@ type SpawnResult = {
 	stderr: string;
 };
 
-async function dispatchOutcome(tool: Tool, result: SpawnResult) {
-	vi.resetModules();
+async function dispatchOutcome(
+	tool: Tool,
+	result: SpawnResult,
+	freshModules = true,
+) {
+	if (freshModules) vi.resetModules();
 	const env = setupTestEnvironment(`pi-lens-${tool}-outcome-`);
 	try {
 		const filePath = path.join(
@@ -421,12 +425,12 @@ describe("actionlint and credo shared runner outcome seam (#1816)", () => {
 	it.each(credoBitmaskStatusCells)(
 		"credo admits bitmask status $status as a completed analysis",
 		async ({ status }) => {
-			const observed = await dispatchOutcome("credo", {
-				error: null,
-				status,
-				stdout: findings.credo,
-				stderr: "",
-			});
+			// The rows differ only in the status, so they share one module graph.
+			const observed = await dispatchOutcome(
+				"credo",
+				{ error: null, status, stdout: findings.credo, stderr: "" },
+				false,
+			);
 			expect(observed.status).toBe("failed");
 		},
 	);

@@ -41,6 +41,9 @@ const PRINT_OPTIONAL_LOCKS = [
 	"process.stdout.write(String(process.env.GIT_OPTIONAL_LOCKS))",
 ];
 
+const PRINT_GIT_CONFIG =
+	"const e = Object.entries(process.env).filter(([k]) => /^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)); process.stdout.write(JSON.stringify(Object.fromEntries(e)))";
+
 let savedAmbient: string | undefined;
 
 beforeEach(() => {
@@ -178,5 +181,70 @@ describe("git status through the seam leaves a stat-dirty index alone (#4930)", 
 		const recovered = await recoverOpaqueChangesViaGit(repo, startedAt);
 		expect(recovered.verdict).toBe("recovered");
 		expect([...recovered.paths].sort()).toEqual(expected);
+	});
+});
+
+describe("git through the seam never starts the project's fsmonitor", () => {
+	// Recurrence guarded: `.git/config` names a program, and git started it for
+	// each `ls-files` and `status` pi-lens ran, trusted project or not.
+	let repo = "";
+	const marker = () => path.join(repo, ".git", "ran");
+	const ran = () => fs.existsSync(marker());
+
+	beforeEach(() => {
+		repo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-fsmonitor-"));
+		const git = (...args: string[]) =>
+			execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+		git("init", "-q");
+		fs.writeFileSync(path.join(repo, "a.ts"), "a\n");
+		git("add", "a.ts");
+		const hook = path.join(repo, ".git", "monitor.sh");
+		fs.writeFileSync(hook, "#!/bin/sh\n: > .git/ran\n", { mode: 0o755 });
+		git("config", "core.fsmonitor", ".git/monitor.sh");
+	});
+
+	afterEach(() => removeTempDirSync(repo));
+
+	const STATUS = ["status", "--porcelain"];
+
+	it("is a live witness: git alone starts it", () => {
+		execFileSync("git", STATUS, { cwd: repo, stdio: "ignore" });
+		expect(ran()).toBe(true);
+	});
+
+	it("does not start it from either spawn function or the status read", async () => {
+		const options = { cwd: repo, timeout: 20_000 };
+		expect((await gitFixtureSpawnAsync(repo, STATUS, options)).status).toBe(0);
+		expect(safeSpawn("git", STATUS, options).status).toBe(0);
+		await expect(captureGitDirtyPaths(repo)).resolves.not.toBeUndefined();
+		expect(ran()).toBe(false);
+	});
+
+	// Recurrence: Windows reads names without case, so a count in another case
+	// was missed, and the caller's first entry was overwritten.
+	it.each([
+		"GIT_CONFIG_COUNT",
+		...(process.platform === "win32" ? ["git_config_count"] : []),
+	])("keeps the git settings the caller already passes in %s", async (name) => {
+		const result = await safeSpawnAsync(
+			process.execPath,
+			["-e", PRINT_GIT_CONFIG],
+			{
+				cwd: repo,
+				timeout: 20_000,
+				env: {
+					[name]: "1",
+					GIT_CONFIG_KEY_0: "lens.kept",
+					GIT_CONFIG_VALUE_0: "yes",
+				},
+			},
+		);
+		expect(JSON.parse(result.stdout)).toEqual({
+			GIT_CONFIG_COUNT: "2",
+			GIT_CONFIG_KEY_0: "lens.kept",
+			GIT_CONFIG_KEY_1: "core.fsmonitor",
+			GIT_CONFIG_VALUE_0: "yes",
+			GIT_CONFIG_VALUE_1: "false",
+		});
 	});
 });

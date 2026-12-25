@@ -186,8 +186,8 @@ VARIABLES
     pw,         \* [Neighbours -> PiWrites] pi wrote the neighbour this turn, after the read
     pq,         \* [Neighbours -> PiWrites] such a write of an earlier turn that is still on
                 \* the turn's worklist. A turn_end with no blocker clears the worklist; one
-                \* that delivered a blocker keeps it (fresh content) or clears it (a repeat,
-                \* a suppressed duplicate, or the max-cycles turn_end after it)
+                \* that delivered a blocker keeps it (fresh content) or clears it (a
+                \* suppressed duplicate, or the max-cycles turn_end after it)
     wr,         \* [Neighbours -> BOOLEAN] the record holds errors of a file pi wrote with no answer
     piDrop      \* some turn_end forgot such an error with no newer clean observation
 
@@ -595,7 +595,7 @@ TurnEnd ==
                     ELSE unconf(n)]
        \* the worklist (turn state, runtime-turn.ts): a turn_end with no blocker
        \* clears it; one that delivered a blocker keeps it for fresh content and
-       \* clears it on a repeat, a suppressed duplicate or the forced max-cycles
+       \* clears it on a suppressed duplicate or the forced max-cycles
        \* turn_end next (#5812 verify F4), so either may follow
        /\ pw' = [n \in Neighbours |-> "none"]
        /\ \E keep \in BOOLEAN:

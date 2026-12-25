@@ -42,12 +42,12 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
+import { faultSkip, spanOverlapsModifiedRanges } from "../types.js";
 import {
-	cleanResult,
-	findingsResult,
-	hasEntries,
-	spanOverlapsModifiedRanges,
-} from "../types.js";
+	checkCompleted,
+	checkUnchecked,
+	finishLaneRun,
+} from "./utils/tool-failure.js";
 import { ruleCanMatchText } from "./ast-grep-literal-anchors.js";
 import {
 	calculateRuleComplexity,
@@ -562,6 +562,12 @@ export interface AstGrepEvaluateOptions {
 	 */
 	outOfEditScope?: Diagnostic[];
 	/**
+	 * #5258: sink for what this evaluation did not check: a rule the engine
+	 * rejected or that threw, an empty catalog, lost `<script>` coverage.
+	 * Non-empty means zero diagnostics is not a clean file.
+	 */
+	unevaluated?: string[];
+	/**
 	 * Optional sink for a rule that napi's native engine rejected outright
 	 * (malformed shape, unresolved `matches: <name>` reference, invalid kind,
 	 * …). Without this, a rule failure is swallowed as "zero diagnostics"
@@ -1002,6 +1008,13 @@ export function evaluateAstGrepRules(
 				};
 	const htmlInjections = htmlCollection.injections;
 	emitHtmlScriptDegradations(filePath, htmlCollection);
+	if (
+		htmlCollection.missingJsGrammar ||
+		htmlCollection.htmlScanFailure ||
+		htmlCollection.parseFailures > 0 ||
+		htmlCollection.truncatedBodies > 0
+	)
+		options.unevaluated?.push("embedded-script");
 	// UTF-16 code-unit index of each line start in the ORIGINAL file, used to
 	// translate an injected match's body-relative UTF-16 index back to file
 	// line/column. The unit matters: napi positions are UTF-16, so a UTF-8 byte
@@ -1073,9 +1086,12 @@ export function evaluateAstGrepRules(
 	// after #3046 shipped them as two independently-drifting copies.
 	const ignoreRoot = options.projectRoot ?? cwd;
 	const catalog = buildEffectiveAstGrepCatalog(ignoreRoot);
+	if (catalog.effectiveRules.size === 0) options.unevaluated?.push("no-rules");
 
 	for (const { source, rules } of catalog.sources) {
 		const duplicates = duplicateRuleIds(rules);
+		// A duplicated id runs under neither document.
+		if (duplicates.length > 0) options.unevaluated?.push("duplicate-rules");
 		if (
 			appendDuplicateRuleDiagnostics(
 				diagnostics,
@@ -1287,6 +1303,7 @@ export function evaluateAstGrepRules(
 					try {
 						found = scope.root.findAll(nativeConfig);
 					} catch (err) {
+						options.unevaluated?.push(rule.id);
 						if (!rejectLogged) {
 							rejectLogged = true;
 							log?.(
@@ -1367,7 +1384,7 @@ export function evaluateAstGrepRules(
 
 				if (diagnostics.length >= maxTotalDiagnostics) break;
 			} catch {
-				// Rule failed, skip
+				options.unevaluated?.push(rule.id);
 			}
 		}
 	}
@@ -1567,6 +1584,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 		// retired ast-grep with `no-ast-grep`. Paying the cost only when napi is
 		// the sole ast-grep surface buys coverage that nothing else provides.
 		const outOfEditScope: Diagnostic[] = [];
+		const unevaluated: string[] = [];
 		const diagnostics = evaluateAstGrepRules(
 			ctx.filePath,
 			rootNode,
@@ -1581,6 +1599,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 				// STOPs the write in either role.
 				modifiedRanges: ctx.blockingOnly ? ctx.modifiedRanges : undefined,
 				outOfEditScope,
+				unevaluated,
 				log: (message: string) => ctx.log(message),
 				content,
 				sgModule,
@@ -1612,22 +1631,19 @@ const astGrepNapiRunner: RunnerDefinition = {
 			});
 		}
 
-		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
-		const fields = {
-			...(outOfEditScope.length > 0 && { outOfEditScope }),
-			...(coveredByServer && {
-				coveredBy: { runnerId: "lsp", serverId: "ast-grep" },
-			}),
-		};
-		if (!hasEntries(diagnostics)) return cleanResult(fields);
-		return findingsResult(
-			diagnostics,
-			{
-				status: hasBlocking ? "failed" : "succeeded",
-				semantic: hasBlocking ? "blocking" : "warning",
+		return finishLaneRun({
+			findings: diagnostics,
+			check:
+				unevaluated.length > 0
+					? checkUnchecked(faultSkip("did-not-run"))
+					: checkCompleted(),
+			fields: {
+				...(outOfEditScope.length > 0 && { outOfEditScope }),
+				...(coveredByServer && {
+					coveredBy: { runnerId: "lsp", serverId: "ast-grep" },
+				}),
 			},
-			fields,
-		);
+		});
 	},
 };
 

@@ -45,9 +45,10 @@ import { readEnvAuxGraceMs } from "../../clients/lsp/auxiliary-lifecycle.js";
 import { readLateAuxRearmTtlMs } from "../../clients/lsp/pending-aux-coverage.js";
 import {
 	_resetAgentNudgeForTests,
-	consumeAgentNudge,
 	recordCrossProcessTouches,
 } from "../../clients/agent-nudge.js";
+import { beginScope } from "../../clients/session-scope.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import {
 	_resetProjectDataDirMemoForTests,
 	getProjectDataDir,
@@ -340,7 +341,7 @@ describe("PI_LENS_AGENT_NUDGE is one memoized switch (#6166)", () => {
 	// environment. Both now ask `isAgentNudgeEnabled` in env-utils. The cells
 	// drive the production producer (`appendRecentTouches`, which writes the
 	// cross-process record) and consumer (`recordCrossProcessTouches` then
-	// `consumeAgentNudge`), never the shared function alone: a private memo put
+	// `takeAgentNudge`), never the shared function alone: a private memo put
 	// back in either module reds the cell that resets the OTHER module.
 	const CWD = "/fake/project";
 	let dataDir: string;
@@ -377,10 +378,12 @@ describe("PI_LENS_AGENT_NUDGE is one memoized switch (#6166)", () => {
 
 	/** Whether the consumer accumulated `name` and would inject a nudge for it. */
 	function consumerNudges(name: string): boolean {
-		recordCrossProcessTouches([
-			{ path: `/fake/project/${name}`, reason: "autofix" },
-		]);
-		return consumeAgentNudge() !== undefined;
+		const scope = beginScope({ role: "primary" });
+		recordCrossProcessTouches(
+			[{ path: `/fake/project/${name}`, reason: "autofix" }],
+			scope.capture(),
+		);
+		return takeAgentNudge(scope) !== undefined;
 	}
 
 	it("answers from the first read until a reset, in the producer and the consumer alike", async () => {

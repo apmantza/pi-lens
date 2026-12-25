@@ -59,6 +59,7 @@ export type HookBudgetKey =
 	| "tool_result_edit"
 	| "session_shutdown"
 	| "session_shutdown_quit"
+	| "before_agent_start"
 	| "context"
 	| "session_before_fork";
 
@@ -91,6 +92,8 @@ export const HOOK_WALL_BUDGET_MS: Readonly<Record<HookBudgetKey, number>> =
 		session_shutdown: 0,
 		/** The maintainer amendment permits quit-only sink draining before process exit (#2523). */
 		session_shutdown_quit: 500,
+		/** Re-checks open blockers the transcript lost (#5905); most prompts owe none. */
+		before_agent_start: 1000,
 		/** Synchronous message contribution; the host is blocked on the answer. */
 		context: 0,
 		/** Fork bookkeeping; the session is being replaced under it. */

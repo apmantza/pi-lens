@@ -58,7 +58,6 @@
  */
 
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
@@ -97,6 +96,7 @@ import {
 	type SourceTier,
 } from "./config-core/provenance.js";
 import { PI_LENS_CONFIG_SCHEMA } from "./config-schema.js";
+import { readBoundedFile } from "./bounded-file-read.js";
 import { parseProjectJsonBytes } from "./json-cache-read.js";
 import {
 	type IgnoredConfigSubsystem,
@@ -120,8 +120,8 @@ export type ConfigReadOutcome =
 			readonly error: unknown;
 			/**
 			 * The text that was actually read, when a `JSON.parse` failure is what
-			 * produced this outcome (#2451) — never set for an `fs.readFileSync`
-			 * failure, since nothing was ever read then. Lets `normalizeParseErrorReason`
+			 * produced this outcome (#2451) — never set for a failed
+			 * read, since nothing was ever read then. Lets `normalizeParseErrorReason`
 			 * locate a position-free `SyntaxError` in the source it came from,
 			 * instead of losing all locality the way #2431's own fix did.
 			 */
@@ -133,26 +133,18 @@ export type ConfigReadOutcome =
 export const MAX_CONFIG_BYTES = 1_048_576;
 
 function readRawConfigBytes(file: string): Buffer | ConfigReadOutcome {
-	try {
-		const stat = fs.statSync(file);
-		if (!stat.isDirectory() && stat.size > MAX_CONFIG_BYTES) {
-			throw new Error(
-				`config file exceeds maximum size of ${MAX_CONFIG_BYTES} bytes (${stat.size} bytes)`,
-			);
-		}
-		const bytes = fs.readFileSync(file);
-		if (bytes.byteLength > MAX_CONFIG_BYTES) {
-			throw new Error(
-				`config file exceeds maximum size of ${MAX_CONFIG_BYTES} bytes (${bytes.byteLength} bytes)`,
-			);
-		}
-		return bytes;
-	} catch (error) {
-		if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-			return { status: "missing" };
-		}
-		return { status: "error", error };
+	// The loaders report a failure as `config-ignored`, so the reader leaves no
+	// second record.
+	const read = readBoundedFile(file, {
+		maxBytes: MAX_CONFIG_BYTES,
+		ownRecord: true,
+	});
+	if (read.kind === "ok") return read.bytes;
+	const { error } = read;
+	if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+		return { status: "missing" };
 	}
+	return { status: "error", error };
 }
 
 /**

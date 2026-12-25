@@ -40,12 +40,16 @@ import {
 	describe,
 	expect,
 	it,
+	type Mock,
 	onTestFinished,
 	vi,
 } from "vitest";
 import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { startFastClock } from "../../support/fast-clock.js";
 import { gatedPromise } from "../../support/fault-injection.js";
+import { heldSendDouble } from "../../support/lsp-client-notify-double.js";
 import { waitFor } from "../interleaving-kit.js";
 
 // --- Module-level mocks set up BEFORE any imports of the tested module ---
@@ -139,7 +143,8 @@ function makeSyncResponse(
 /** A minimal fake LSP client shape that satisfies LSPService's needs for the
  * primary-scope touchFile path. Callers can override individual methods. */
 function makeClient(overrides: Record<string, unknown> = {}) {
-	return {
+	const client = {
+		...heldSendDouble(() => client),
 		serverId: "typescript",
 		root: "C:/repo",
 		isAlive: () => true,
@@ -149,7 +154,9 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 			mode: "push-only" as const,
 			diagnosticProviderKind: "none",
 		}),
-		getOperationSupport: () => ({}),
+		getOperationSupport: () => ({ documentSymbol: true }),
+		hasUnwithdrawnPushFindings: () => false,
+		pingLiveness: async () => true,
 		getAdvertisedCommands: () => ["typescript.tsserverRequest"],
 		getLaunchVariant: () => undefined, // classic (not native-ts7)
 		getRawCapabilityKeys: () => [],
@@ -164,7 +171,11 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 		getDiagnostics: vi.fn(() => []),
 		getAllDiagnostics: () => new Map(),
 		...overrides,
+	} as Record<string, unknown> & {
+		notify: { open: Mock };
+		waitForDiagnostics: Mock;
 	};
+	return client;
 }
 
 /**
@@ -642,6 +653,188 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		if (result !== undefined) {
 			expect(result?.inconclusive).toBe(true);
 		}
+	});
+
+	// Recurrence (#6581): the question was gated on the id `typescript` and its
+	// row's `silentOnClean`, so a custom `servers.<id>` or an overridden command
+	// running the same server was never asked and every clean re-check read
+	// "check timed out".
+	// Only the diagnostics asks: the warm-attach membership probe sends
+	// `projectInfo` over the same command, at a time the case does not control.
+	const syncQuestions = (command: Mock) =>
+		command.mock.calls
+			.map(([, args]) => String((args as unknown[])[0]))
+			.filter((question) => question.endsWith("DiagnosticsSync"));
+	const syncAsks = (command: Mock) => syncQuestions(command).length;
+
+	async function touchSilentPrimary(
+		serverId: string,
+		overrides: Record<string, unknown> = {},
+		waitMs = 1,
+	) {
+		const executeReadOnlyCommand = makeSyncResponse({});
+		const client = makeClient({
+			serverId,
+			executeReadOnlyCommand,
+			...overrides,
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer(serverId)]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const result = await new LSPService().touchFile(FILE, "const x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: waitMs,
+			source: "test-6581",
+		});
+		const questions = syncQuestions(executeReadOnlyCommand as Mock);
+		return { result, asked: questions.length, questions };
+	}
+
+	// The push wait answers at once with an empty publication.
+	const publishedEmpty = (executeReadOnlyCommand: Mock) => ({
+		executeReadOnlyCommand,
+		waitForDiagnostics: vi.fn().mockResolvedValue("answered"),
+		getAllDiagnostics: () => new Map([[normalizeMapKey(FILE), {}]]),
+	});
+
+	it.each([
+		["a custom server id", "my-tsls", undefined],
+		["an overridden command", "typescript", "override"],
+	])("asks %s that advertises the command (#6581)", async (_n, id, variant) => {
+		const { result, questions } = await touchSilentPrimary(id, {
+			getLaunchVariant: () => variant,
+		});
+
+		// #4909: which questions, not how many. The 1 ms budget can lapse between
+		// two sends on a loaded host, and the end-of-wait fallback then asks again.
+		expect(new Set(questions)).toEqual(
+			new Set([
+				"semanticDiagnosticsSync",
+				"syntacticDiagnosticsSync",
+				"suggestionDiagnosticsSync",
+			]),
+		);
+		expect(result?.inconclusive).toBeFalsy();
+		expect(result?.diags).toEqual([]);
+	});
+
+	it.each([
+		["a native TS7 launch", { getLaunchVariant: () => "native-ts7" }],
+		[
+			"a pull server, which answers by its pull",
+			{
+				getWorkspaceDiagnosticsSupport: () => ({
+					advertised: true,
+					mode: "pull" as const,
+					diagnosticProviderKind: "object",
+				}),
+			},
+		],
+	])("does not ask %s (#6581)", async (_n, overrides) => {
+		const { asked } = await touchSilentPrimary("my-tsls", overrides);
+
+		expect(asked).toBe(0);
+	});
+
+	// vtsls 0.3.0 advertises the command and replies `null`. Read as an unanswered
+	// ask (#6547), the empty publish that confirmed a fix before #6581 would
+	// become "check timed out".
+	it("a reply with no tsserver response leaves the publication to decide (#6581)", async () => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: null });
+		// The wait answers at once: a lapsed budget would name the touch itself.
+		const { result } = await touchSilentPrimary(
+			"my-vtsls",
+			publishedEmpty(executeReadOnlyCommand),
+			30_000,
+		);
+
+		expect(syncAsks(executeReadOnlyCommand)).toBe(3);
+		expect(result?.inconclusive).toBeFalsy();
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		expect(
+			getDegradationSummary().some(
+				(group) => group.kind === "lsp-tsserver-reply-unreadable",
+			),
+		).toBe(true);
+	});
+
+	// Recurrence (#6594 review F1): every reply without `success` read as
+	// vtsls's `null`, so tsserver's cancelled or failed ask let an empty
+	// publish confirm a file that has an error.
+	it.each([
+		["an undefined result (ServerCancelled, ContentModified)", undefined],
+		["a cancelled response", { type: "cancelled" }],
+	])("does not confirm on %s", async (_n, reply) => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: reply });
+		const { result } = await touchSilentPrimary(
+			"typescript",
+			publishedEmpty(executeReadOnlyCommand),
+			30_000,
+		);
+
+		expect(result?.inconclusive).toBe(true);
+		// An unanswered ask is asked once more at the end of the wait.
+		expect(syncAsks(executeReadOnlyCommand)).toBe(6);
+	});
+
+	// Recurrence (#6594 review F3): a lapsed wait asked a server that had just
+	// replied `null` the same three commands again.
+	it("does not ask again after a reply with no tsserver response", async () => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: null });
+		await touchSilentPrimary("my-vtsls", { executeReadOnlyCommand });
+
+		expect(syncAsks(executeReadOnlyCommand)).toBe(3);
+	});
+
+	// Recurrence (#6581): the warm-attach membership probe asked the file's first
+	// live client. A custom server's row comes after the auxiliaries, so an
+	// auxiliary refused the command and a file outside every tsconfig kept its
+	// finding at error.
+	it("a read-only command goes to the live client that advertises it (#6581)", async () => {
+		const double = (
+			serverId: string,
+			executeReadOnlyCommand: Mock,
+			commands: string[],
+		) =>
+			makeClient({
+				serverId,
+				executeReadOnlyCommand,
+				getAdvertisedCommands: () => commands,
+			});
+		const auxiliary = double("ast-grep", vi.fn(), []);
+		const primary = double("my-tsls", makeSyncResponse({}), [
+			"typescript.tsserverRequest",
+		]);
+		createLSPClient.mockImplementation(async (o: { serverId: string }) =>
+			o.serverId === "ast-grep" ? auxiliary : primary,
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("ast-grep", [".ts"], "auxiliary"),
+			makeServer("my-tsls"),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.touchFile(FILE, "const x = 1;\n", {
+			clientScope: "all",
+			diagnostics: "none",
+		});
+		const outcome = await service.executeReadOnlyCommandOnLiveClient(
+			FILE,
+			"typescript.tsserverRequest",
+			["projectInfo", {}],
+		);
+
+		expect(outcome.executed).toBe(true);
+		expect(auxiliary.executeReadOnlyCommand).not.toHaveBeenCalled();
 	});
 
 	// #6043 (CR7b of #6026 verify round 4): on a raced edit the sync decides, so
@@ -1515,6 +1708,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			file = FILE,
 			content = "export const a: number = 1;\n",
 			advanceMs = 5_000,
+			clientScope: "with-auxiliary" | "all" = "with-auxiliary",
 		) {
 			createLSPClient.mockImplementation(
 				async (options: { serverId: string }) =>
@@ -1527,8 +1721,10 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
 			const touch = service.touchFile(file, content, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
+				clientScope,
+				...(clientScope === "with-auxiliary" && {
+					auxiliaryServerIds: ["typos"],
+				}),
 				collectDiagnostics: true,
 				diagnostics: "document",
 				source,
@@ -1575,6 +1771,219 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(result?.diags.map((d) => d.message)).toEqual(["aux finding"]);
 			expect(result?.inconclusive).toBeFalsy();
 			expect(result?.confirmation).toBe("confirmed");
+		});
+
+		// #6547: the full sweep touches with `clientScope: "all"`. The race left
+		// that scope out, so each clean file read 1000 ms of silence as its
+		// answer and a full check of 597 files took 435 s.
+		describe("#6547: the sync confirm on the all scope", () => {
+			const touchAll = (
+				primary: ReturnType<typeof makeClient>,
+				aux: ReturnType<typeof makeClient>,
+				source: string,
+			) =>
+				touchWithAuxiliary(
+					primary,
+					aux,
+					source,
+					FILE,
+					"export const a: number = 1;\n",
+					5_000,
+					"all",
+				);
+
+			it("asks the server at once, and still awaits the auxiliary past that answer", async () => {
+				const rows = captureRows([
+					"lsp_tsserver_sync_confirm",
+					"lsp_silent_clean_confirm",
+				]);
+				const auxSignals: AbortSignal[] = [];
+				const primary = tsPrimary(
+					lapsingWait([]),
+					makeSyncResponse({ semanticDiagnosticsSync: [SYNC_FINDING] }),
+				);
+				// Publishes after the server's answer: a touch that ended with the
+				// answer would lose it.
+				const aux = typosAux(auxSignals, 400);
+
+				const result = await touchAll(primary, aux, "test-6547-all-answer");
+
+				expect(rows.map((row) => row.metadata)).toEqual([
+					expect.objectContaining({ clientScope: "all", mode: "race" }),
+				]);
+				expect(rows[0]!.metadata.savedVsBudgetMs).toBeGreaterThan(0);
+				expect(auxSignals.some((signal) => signal.aborted)).toBe(false);
+				expect(result?.diags.map((d) => d.message).sort()).toEqual([
+					"Type 'string' is not assignable to type 'number'.",
+					"aux finding",
+				]);
+				expect(result?.confirmation).toBe("confirmed");
+			});
+
+			/** A client a first touch started, so its silence would otherwise
+			 * pass every check of the aggregate silence gate. */
+			async function touchHeldSilent(
+				executeReadOnlyCommand: (
+					command: string,
+					args: unknown[],
+				) => Promise<unknown>,
+				advertised: string[] = ["typescript.tsserverRequest"],
+			) {
+				const rows = captureRows([
+					"lsp_tsserver_sync_confirm",
+					"lsp_silent_clean_confirm",
+				]);
+				const primary = tsPrimary(lapsingWait([]), executeReadOnlyCommand);
+				primary.getAdvertisedCommands = () => advertised;
+				createLSPClient.mockResolvedValue(primary);
+				getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+				const { LSPService } = await import("../../../clients/lsp/index.js");
+				const service = new LSPService();
+				const touch = async (content: string) => {
+					const done = service.touchFile(FILE, content, {
+						clientScope: "all",
+						collectDiagnostics: true,
+						diagnostics: "document",
+						source: "test-6547-all-silence",
+					});
+					await vi.advanceTimersByTimeAsync(20_000);
+					return done;
+				};
+				await touch("export const a: number = 1;\n");
+				rows.length = 0;
+				return { result: await touch("export const a: number = 2;\n"), rows };
+			}
+
+			// 112 errors in 12 large files read clean this way (a 597-file
+			// project against `tsc`): the check outlasted the silence budget.
+			it("a server that can be asked and does not answer is never read clean from its silence", async () => {
+				const { result, rows } = await touchHeldSilent(
+					vi.fn(async () => {
+						throw new Error("tsserver busy");
+					}),
+				);
+				expect(rows).toEqual([]);
+				expect(result?.inconclusive).toBe(true);
+				expect(result?.confirmation).toBeUndefined();
+			});
+
+			it("an answer that outlasts the race is taken from the request at the end of the wait", async () => {
+				const answer = makeSyncResponse({
+					semanticDiagnosticsSync: [SYNC_FINDING],
+				});
+				let asked = 0;
+				const { result, rows } = await touchHeldSilent(
+					vi.fn(async (command: string, args: unknown[]) => {
+						// Each touch asks three commands per request; only the second
+						// touch's end-of-wait request answers.
+						if (++asked <= 9) throw new Error("tsserver busy");
+						return answer(command, args);
+					}),
+				);
+				expect(rows.map((row) => row.metadata.mode)).toEqual(["end-of-wait"]);
+				expect(result?.diags.map((d) => d.message)).toEqual([
+					"Type 'string' is not assignable to type 'number'.",
+				]);
+				expect(result?.inconclusive).toBeFalsy();
+			});
+
+			it("a server without the command is still read from its silence", async () => {
+				const { result, rows } = await touchHeldSilent(
+					vi.fn(async () => ({ executed: false })),
+					[],
+				);
+				expect(rows.map((row) => row.phase)).toEqual([
+					"lsp_silent_clean_confirm",
+				]);
+				expect(result?.inconclusive).toBeFalsy();
+				expect(result?.diags).toEqual([]);
+			});
+
+			// Recurrence: #6566 review F1. tsserver publishes its syntax verdict
+			// first. That empty set settled the wait inside the budget, so a file
+			// `tsc` rejects read clean and was stored.
+			const HINT = 4;
+			const ERROR = 1;
+			it.each([
+				["empty, no answer", [], "none", "all", { inconclusive: true }],
+				["empty, no answer", [], "none", "primary", { inconclusive: true }],
+				["hints, no answer", [HINT], "none", "all", { inconclusive: true }],
+				["an error, no answer", [ERROR], "none", "all", { confirmed: true }],
+				// The protocol leaves a missing severity to the client: it is an error.
+				[
+					"no severity, no answer",
+					[undefined],
+					"none",
+					"all",
+					{ confirmed: true },
+				],
+				["empty, a late answer", [], "late", "all", { asked: true }],
+				["hints, a late answer", [HINT], "late", "all", { asked: true }],
+				["empty, no command", [], "no-command", "all", { confirmed: true }],
+				// A warm-up asks no second time; a server that published is not cold.
+				["empty, a warm-up", [], "none", "primary", { warmUp: true }],
+			] as const)(
+				"a server that published at once: %s (%s, %s, scope %s)",
+				async (_name, severities, ask, clientScope, expected) => {
+					const published = severities.map((severity) => ({
+						severity,
+						message: `published ${severity}`,
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+					}));
+					const rows = captureRows(["lsp_touch_file"]);
+					const answer = makeSyncResponse({
+						semanticDiagnosticsSync: [SYNC_FINDING],
+					});
+					let asked = 0;
+					let version = 0;
+					const primary = tsPrimary(
+						vi.fn(async () => {
+							version += 1;
+							return "answered";
+						}),
+						async (command: string, args: unknown[]) => {
+							if (ask !== "late" || ++asked <= 3)
+								throw new Error("tsserver busy");
+							return answer(command, args);
+						},
+					);
+					if (ask === "no-command") primary.getAdvertisedCommands = () => [];
+					primary.getDiagnosticsVersionForPath = () => version;
+					primary.getDiagnostics = () => published;
+					createLSPClient.mockResolvedValue(primary);
+					getServersForFileWithConfig.mockReturnValue([
+						makeServer("typescript"),
+					]);
+					const { LSPService } = await import("../../../clients/lsp/index.js");
+					const done = new LSPService().touchFile(FILE, "const a = 1;\n", {
+						clientScope,
+						collectDiagnostics: !("warmUp" in expected),
+						diagnostics: "document",
+						maxDiagnosticsWaitMs: 5_000,
+						source:
+							"warmUp" in expected
+								? "lsp_sweep_warmup"
+								: "test-6547-first-publish",
+					});
+					await vi.advanceTimersByTimeAsync(20_000);
+					const result = await done;
+
+					expect(rows.map((row) => row.metadata.inconclusive)).toEqual([
+						"inconclusive" in expected,
+					]);
+					expect(result?.inconclusive === true).toBe(
+						"inconclusive" in expected,
+					);
+					expect(result?.diags.map((d) => d.message)).toEqual(
+						"asked" in expected
+							? [SYNC_FINDING.message]
+							: published.map((d) => d.message),
+					);
+				},
+			);
 		});
 
 		// #1095 (P3-b) on the new scope: the confirm answers for the buffer, not
@@ -3163,6 +3572,12 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		diagnosticProvider: { interFileDependencies: false },
 	};
 
+	let stopFastClock: () => void;
+	beforeEach(() => {
+		stopFastClock = startFastClock();
+		onTestFinished(stopFastClock);
+	});
+
 	beforeEach(async () => {
 		vi.resetModules();
 		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
@@ -3467,6 +3882,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	] as const)(
 		"a sharer whose file is unpublished when the probe answers keeps its own wait (%s, #5940 A1)",
 		async (sharerFile) => {
+			stopFastClock();
 			// A cut sharer's own budget outlives its hook's 1000 ms.
 			const budgetMs = sharerFile === "is cut by its hook" ? 5000 : 1000;
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", String(budgetMs));
@@ -3603,6 +4019,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// publication for it. A declined latch now answers for the server, and
 	// each reader runs its own per-file check (round 3 rule 1).
 	it("a sharer stays unconfirmed when only a third file publishes during the probe (#5940 F18)", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
@@ -3722,6 +4139,8 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// published. It now ends with its own record, its touch reads it
 	// unmeasured, and it latches nothing.
 	it("a superseded first-contact probe latches nothing at its deadline (#5940 P1)", async () => {
+		// The server must answer inside 300 ms: 30 real ms on the fast clock.
+		stopFastClock();
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
 		const latency = await import("../../../clients/latency-logger.js");
@@ -3813,6 +4232,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	it.each(["first pull in flight", "retry sleep"] as const)(
 		"an Escape after readiness stops the readiness retry loop (%s)",
 		async (when) => {
+			stopFastClock();
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
 			const path = await import("node:path");
 			const root = path.resolve(ROOT);
@@ -3889,6 +4309,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	it.each(["readiness wait", "retry sleep"] as const)(
 		"a touch with no captured signal ignores another hook's Escape in a %s (#5940 S1)",
 		async (where) => {
+			stopFastClock();
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
 			const path = await import("node:path");
 			const root = path.resolve(ROOT);
@@ -4953,6 +5374,12 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			'Raised at Scan_helpers.scan_file.get_diagnostics.(fun) in file "src/osemgrep/language_server/scan_helpers/Scan_helpers.ml", lines 231-250, characters 6-79\nRe-raised at Scan_helpers.scan_file.(fun) in file "src/osemgrep/language_server/scan_helpers/Scan_helpers.ml", lines 261-262, characters 6-53\n',
 	};
 
+	let stopFastClock: () => void;
+	beforeEach(() => {
+		stopFastClock = startFastClock();
+		onTestFinished(stopFastClock);
+	});
+
 	beforeEach(async () => {
 		vi.resetModules();
 		vi.stubEnv("PI_LENS_INSTANCE_REGISTRY", "0");
@@ -5157,6 +5584,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	it.each(["with-auxiliary", "all"] as const)(
 		"a late publication for touch 1 does not confirm touch 2 (%s)",
 		async (clientScope) => {
+			stopFastClock();
 			const { first, last, auxMessages, lastAuxRow } = await touches(
 				clientScope,
 				[DIRTY, CLEAN],
@@ -5179,6 +5607,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	);
 
 	it("touch 2's own answer then touch 1's late findings, inside one debounce", async () => {
+		stopFastClock();
 		const { last, auxMessages } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5194,6 +5623,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 
 	// Controls: the rule voids only an unbound answer that follows a backlog.
 	it("with nothing owed, a version-less publication still answers its touch", async () => {
+		stopFastClock();
 		const { last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5206,6 +5636,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	});
 
 	it("with a backlog, a publication bound to touch 2's version still answers it", async () => {
+		stopFastClock();
 		const { service, file, last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5231,6 +5662,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6369: repeated cutoffs no longer demote the auxiliary. Five cut touches
 	// keep it collected, and touch 6 still cuts off while touch 1's answer lands.
 	it("a late publication for an earlier send does not cover touch 6 after five cutoffs", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
 		const { service, file, results, last, auxMessages, lastAuxRow } =
 			await touches(
@@ -5270,7 +5702,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6060 review F6: the drift sweep resent the edited bytes, then the
 	// lsp_diagnostics touch read the same bytes while that send was owed. Any
 	// answer to it describes these bytes, so it is this touch's answer.
+	// #6582: those bytes go out once, so the answer is that send's.
 	it("an owed send of the same bytes still answers the touch", async () => {
+		stopFastClock();
 		const { last, auxMessages, lastAuxRow } = await touches(
 			"with-auxiliary",
 			[DIRTY, DIRTY],
@@ -5278,8 +5712,37 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 2) publish([AUX_FINDING]);
 			},
 		);
-		// #6230 L2: byte identity is no identity; the answer names no send and
-		// stays unattributed while an older send is owed.
+		expect(auxMessages).toEqual(["eval is dangerous"]);
+		expect(last?.unconfirmedServerIds).toBeUndefined();
+		// The row counts what was owed when the touch began: that one send.
+		expect(lastAuxRow).toMatchObject({ outcome: "answered", owedSends: 1 });
+	});
+
+	// #6230 L2: byte identity is no identity. A file created in between sends the
+	// same bytes again; the answer names no send and stays unattributed while the
+	// older one is owed.
+	it("an answer to one of two sends of the same bytes names neither", async () => {
+		stopFastClock();
+		const { last, auxMessages, lastAuxRow } = await touches(
+			"with-auxiliary",
+			[DIRTY, DIRTY],
+			(touch, publish) => {
+				if (touch === 2) publish([AUX_FINDING]);
+			},
+			() => false,
+			{
+				beforeTouch: async (touch) => {
+					if (touch !== 2) return;
+					const path = await import("node:path");
+					const root = path.resolve(ROOT);
+					const { noteWorkspaceFileCreated } =
+						await import("../../../clients/lsp/workspace-diagnostics-session.js");
+					noteWorkspaceFileCreated("opengrep-aux", root, [
+						path.join(root, "other.ts"),
+					]);
+				},
+			},
+		);
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 		expect(lastAuxRow).toMatchObject({ outcome: "cut_off", owedSends: 1 });
@@ -5291,6 +5754,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// one after it, whose predecessor answered while the lost send stays
 	// counted.
 	it("a send never answered stops binding once older than the re-arm TTL", async () => {
+		stopFastClock();
 		vi.useFakeTimers({ toFake: ["Date"] });
 		onTestFinished(() => {
 			vi.useRealTimers();
@@ -5329,6 +5793,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// touch owes nothing. Overwriting the count leaves one owed, and touch 4
 	// reads its own answer as unattributable.
 	it("each quiet gap presumes its own lost sends", async () => {
+		stopFastClock();
 		vi.useFakeTimers({ toFake: ["Date"] });
 		onTestFinished(() => {
 			vi.useRealTimers();
@@ -5360,6 +5825,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// no credit behind. Touch 3 is then cut, and its late clean answer lands in
 	// touch 4, whose bytes are dirty: still owed, so not touch 4's answer.
 	it("a presumed-lost send that answers late leaves no credit", async () => {
+		stopFastClock();
 		vi.useFakeTimers({ toFake: ["Date"] });
 		onTestFinished(() => {
 			vi.useRealTimers();
@@ -5391,6 +5857,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	});
 
 	it("a send owed for less than the re-arm TTL is still owed", async () => {
+		stopFastClock();
 		vi.useFakeTimers({ toFake: ["Date"] });
 		onTestFinished(() => {
 			vi.useRealTimers();
@@ -5416,6 +5883,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// version-less ones too: its client marks them unattributed, and a finding
 	// stands whatever PUBLISH_VERSION says (#6230 I1).
 	it("a primary behind one unanswered send keeps its findings", async () => {
+		stopFastClock();
 		const { primaryMessages } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5438,6 +5906,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	it.each(["before", "after"] as const)(
 		"after a reported lost send, a touch every 20 s takes its own findings (report %s touch 2's send)",
 		async (when) => {
+			stopFastClock();
 			// The faked clock still runs, so waitFor's deadline passes.
 			vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
 			onTestFinished(() => {
@@ -5490,6 +5959,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6060 review F7: each touch's late answer lands in the next touch. Touch
 	// 3 is dirty, and touch 2's late clean answer must not confirm it clean.
 	it("a chain of late answers confirms none of the later touches", async () => {
+		stopFastClock();
 		const { results, auxRows } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN, "eval(w);\n"],
@@ -5615,6 +6085,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// await. The merge then drops the auxiliary's findings; the result must name
 	// it unconfirmed, not claim it confirmed with the findings missing.
 	it("a publication that turns unattributed before the merge leaves the auxiliary unconfirmed", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
 		const { last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",

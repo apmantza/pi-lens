@@ -320,7 +320,7 @@ export function renderDriftBody(
 			notes: [
 				"- CI replays the new bytes through each runner's parser. A red replay is the tool's output drifting from what the parser reads: fix the parser (a user would hit it next). A green replay means the parser already reads the new bytes, and merging only refreshes the corpus.",
 				`- ${drifted.length} of ${total - otherPlatform.length} comparable fixture(s) differ from the committed bytes; a fixture that differs only by its capture date is not listed. ${otherPlatform.length} fixture(s) were committed from another platform and are not compared.`,
-				"- The bot pushed this draft with the repository `GITHUB_TOKEN`, so the nightly dispatches the required checks on its head (#5062). Nothing arms auto-merge; a maintainer merges it.",
+				"- The bot pushed this draft with the repository `GITHUB_TOKEN`, so its required checks have not started (#5062). Close and reopen it to start them. Nothing arms auto-merge; a maintainer merges it.",
 			],
 			outline: [
 				`- \`${FIXTURE_ROOT}/*/*.captured.json\`: ${drifted.length} re-captured fixture(s), one row each below.`,

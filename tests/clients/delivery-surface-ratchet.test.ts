@@ -108,6 +108,8 @@ const EXEMPT: Record<string, string> = {
 	// classifies this file as delivering that surface.
 	"runtime-tool-result.ts":
 		"wraps read-guard-tool-lines:preflight-errors (registered) on the edit result",
+	"inline-blocker-fields.ts":
+		"the one-line blocker text that pipeline.ts, runtime-turn.ts and open-blockers.ts (registered) deliver",
 	"format-utils.ts":
 		"shared emoji lookup table consumed by registered render paths",
 	// #1892, the same shape as actionable-warnings.ts and
@@ -357,6 +359,8 @@ const CENSUS_EXEMPT: Record<string, string> = {
 	"clients/lens-engine.ts":
 		"project-scan findings and query misses (`No files matched`)",
 	"clients/mutating-tool.ts": "adapter preflight refusals only",
+	"clients/open-blockers.ts":
+		"brings back open blockers; with none open it renders nothing",
 	"clients/read-guard-tool-lines.ts":
 		"edit preflight lines; its ✅ marks an edit already applied, not a check",
 	"clients/runtime-context.ts": "frames the registered persisted findings",

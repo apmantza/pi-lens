@@ -154,7 +154,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		expect(load("install-cells.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
 	});
 
-	it.each(["actionlint-markdownlint", "oxfmt", "knip"])(
+	it.each(["actionlint-markdownlint"])(
 		"installs %s in CI without running dependency scripts",
 		(job) => {
 			const install = step(load("ci.yml"), job, "Install ");

@@ -625,6 +625,7 @@ describe("bookkeepLspMutation — direct path and bridge fallback are equivalent
 			tool: "g6-probe",
 			extension: ".ts",
 			candidates: [directFile, bridgeFile],
+			sessionRoot: dirDirect,
 		});
 		for (const filePath of [directFile, bridgeFile])
 			fs.appendFileSync(filePath, "const lspEdit = 9;\n");

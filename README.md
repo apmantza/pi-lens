@@ -20,7 +20,7 @@ pi install npm:pi-lens
 
 Or from git: `pi install git:github.com/apmantza/pi-lens`.
 
-Requirements: Node.js >=22.19.0 and a pi host of 1.5.0 or newer. On an older pi host, pi-lens warns in interactive modes (`tui` and `rpc`) with a message naming the version it found, records `pi-host-unsupported` once per session, and gives `print` and `json` modes no warning. A host whose package manifest or version cannot be read records `pi-host-version-unreadable` once per session without naming a version. [Release QA baseline](docs/release-qa-baseline.md) lists the certified hosts. See [Troubleshooting](#troubleshooting) for npm v12, Android, and skills-manifest notes.
+Requirements: Node.js >=22.19.0 and a pi host of 1.8.0 or newer. An older pi drops the findings pi-lens gives the agent at the end of a turn. There, pi-lens warns in interactive modes (`tui` and `rpc`) with a message naming the version it found, records `pi-host-unsupported` once per session, and gives `print` and `json` modes no warning. A host whose package manifest or version cannot be read records `pi-host-version-unreadable` once per session without naming a version. [Release QA baseline](docs/release-qa-baseline.md) lists the certified hosts. See [Troubleshooting](#troubleshooting) for npm v12, Android, and skills-manifest notes.
 
 Install it and start a session. The language servers and many linters start with no setup. Some tools need your project's config, and a few are opt-in. See [What runs by default](#what-runs-by-default) and [Settings](docs/settings.md).
 
@@ -70,7 +70,7 @@ pi-lens runs tools in three tiers. The [per-tool table](docs/language-coverage.m
 - **Your project's config.** ESLint, golangci-lint, mypy, phpstan, and vale skip a project that lacks their config. detekt needs a detekt config file, credo needs `mix.exs`, and the taplo and clang-format formatters wait for config.
 - **Opt-in.** trivy (`trivy.enabled`), SpotBugs (`--lens-spotbugs`), Helm render validation (`helm.renderValidation.enabled`), the commit guard (`--lens-guard`), and warnings as errors (`--lens-warnings-as-errors`) stay off until you enable them.
 
-Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, run only when pi trusts the project.
+Project-local binaries, such as `node_modules/.bin/eslint` or `.venv/bin/ruff`, run only when pi trusts the project. The same holds for project-wide checks that can load your code, such as knip, jscpd, madge, vulture, govulncheck and trivy, and for tests at the end of a turn.
 
 ## Commands you'll use
 

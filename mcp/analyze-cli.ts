@@ -34,6 +34,7 @@
  */
 
 import { setProjectTrustState } from "../clients/project-trust.js";
+import { declareNoPiHost } from "../clients/host-version.js";
 import { withBudget } from "../clients/deadline-utils.js";
 import * as path from "node:path";
 import { flushExtensionLog, logExtension } from "../clients/extension-log.js";
@@ -280,6 +281,7 @@ function writeReport(report: string, hookMode: boolean): Promise<void> {
 async function main(): Promise<void> {
 	// #4300: this process runs outside pi; its caller owns workspace trust.
 	setProjectTrustState("trusted");
+	declareNoPiHost();
 	logExtension({
 		subsystem: "project-trust",
 		level: "debug",

@@ -284,7 +284,7 @@ const REFUSED_PROGRAMS: Readonly<
 		count: 2,
 	},
 	"line-window rendering, runtime line budget": {
-		file: "clients/runtime-turn.ts",
+		file: "clients/turn-end/message-cap.ts",
 		// The assignment that owns the slice, not the guard above it: a runtime
 		// recognizer would report `statementOf(sliceCall)`, which is this line.
 		// The string argument is left out of the anchor because `liveAnchorLines`

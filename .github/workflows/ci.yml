@@ -5,10 +5,8 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
-  # #5062: a PR a workflow opens with GITHUB_TOKEN starts no `pull_request` run.
-  # The opening job dispatches this workflow on the bot branch instead; the run
-  # reports the same required check names on the branch head and takes the
-  # push-shaped full-suite path (docs/ci-bot-pr-checks.md).
+  # By hand, on any branch: the push-shaped full suite. A dispatched run never
+  # satisfies a PR's required check (docs/ci-bot-pr-checks.md).
   workflow_dispatch:
 
 concurrency:
@@ -36,10 +34,13 @@ jobs:
   # every other event keeps formal=true. Every doubt (unreadable or empty file
   # list, API cap) resolves to the full suite too.
   #
-  # `TLA+ models` always reports to CI gate. The four `tla-shards` jobs
-  # skip at job level when `formal` is proven 'false' (#5082): a skipped job
-  # takes no runner, where the step-level skip they used before held one of the
-  # 20 concurrent slots for each of four jobs on 72 of 73 pull requests.
+  # The `tla-shards` jobs skip at job level when `formal` is proven 'false'
+  # (#5082): a skipped job takes no runner, where the step-level skip they used
+  # before held one of the 20 concurrent slots for each of four jobs on 72 of 73
+  # pull requests.
+  #
+  # The changelog check runs here because this job already has the full history
+  # (#5182). As its own job (#1844) it spent 50 of its 60 seconds on two fetches.
   changes:
     name: Changed files
     runs-on: ubuntu-latest
@@ -51,18 +52,32 @@ jobs:
       pull-requests: read
     outputs:
       formal: ${{ steps.classify.outputs.formal }}
+      formal_dirs: ${{ steps.classify.outputs.formal_dirs }}
       hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
+      # #3801: no checkout in this file sets `ref`. Each job then tests the commit
+      # this run was started for, `github.sha`. A ref can move or go while a job
+      # waits for a runner (`refs/pull/<n>/merge`, or master on a push), and then
+      # the jobs of one run fail or test different code (#3926).
+      # tests/config/heavy-advisory-gate-workflow.test.ts checks every checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          # The Git wrapper the changelog check uses reads that one fixture.
           sparse-checkout: |
-            scripts
+            /scripts/
+            /.changelog/
+            /tests/fixtures/git-fixture-global.gitconfig
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
           node-version: '22'
+      # `reuse-pr-run` reads the commit from this name, through the jobs API: the
+      # run object names only the pull request's head.
+      - name: Tested commit ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Classify the changed files
         id: classify
         env:
@@ -74,46 +89,68 @@ jobs:
           AFTER: ${{ github.sha }}
         run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --before "$BEFORE" --after "$AFTER"
 
-  # #1844: the changelog-fragment format error hit four PRs in one day, each
-  # costing a full ~4-minute Unit-tests lap to discover. This job runs ONLY
-  # the fragment parser (no `npm install`, no `npm run build` -- it is pure
-  # Node against .changelog/*.md) so a bad fragment fails in seconds. It is
-  # additive early signal, not a replacement for the Unit-tests job below,
-  # which still runs the full changelog-entries.test.ts as part of the suite.
-  changelog-fragment-fastfail:
-    name: Changelog fragment (fast-fail)
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. This job runs
-    # on pull_request so --branch master matched no runs; measured max over 6
-    # successful runs regardless of branch: 10s; timeout = floor of 10 min.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: No pull request diff to validate
-        if: github.event_name != 'pull_request'
-        run: echo 'Changelog fragments need a pull request base and head.'
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: github.event_name == 'pull_request'
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Fetch the PR base for the fragment-diff check
-        if: github.event_name == 'pull_request'
-        run: git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
-
-      - name: Fetch the PR head for the fragment-diff check
-        if: github.event_name == 'pull_request'
-        run: git fetch --no-tags origin "${{ github.event.pull_request.head.sha }}"
-
       # Compare the PR head with the event base. The merge ref also contains
       # master commits made after a stale PR base; diffing it would count those
       # master-only fragments as additions by this PR (#4033).
       - name: Validate changelog fragments
         if: github.event_name == 'pull_request'
-        run: node scripts/check-changelog-fragments.mjs --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-changelog-fragments.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  # #3801: a push to master whose exact code a pull request run already passed
+  # does not test it again. `scripts/reuse-pr-run.mjs` has the rules, and only its
+  # `full_ci=false` skips a job. The output is empty on every doubt, and on every
+  # other event, where this job is skipped. Still run on every push: `changes`,
+  # `actionlint-markdownlint` (it saves the actionlint cache) and the install
+  # legs, which a pull request may pass without installing.
+  reuse-pr-run:
+    name: Reuse a pull request run
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The CI runs of the merged head and their jobs.
+      actions: read
+    outputs:
+      full_ci: ${{ steps.decide.outputs.full_ci }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '22'
+
+      # A pull request can restore only a cache that master saved, and the Unit
+      # shards that save this one may be skipped. So a new lockfile fills it here,
+      # before the decision: if this fails, the full CI runs.
+      - name: Look up the npm cache of the Unit shards
+        id: npm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node-22-${{ hashFiles('package-lock.json') }}
+          lookup-only: true
+      - name: Fill the npm cache
+        if: steps.npm-cache.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Find the pull request run
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/reuse-pr-run.mjs
+
+      # The scripts that read master runs as a baseline take the run from this
+      # name (`reusedRunId`).
+      - name: Reused run ${{ steps.decide.outputs.run_id }}
+        if: steps.decide.outputs.run_id != ''
+        run: echo "The job summary has the link."
 
   # Keep both linters reporting when one fails (#5002).
   actionlint-markdownlint:
@@ -125,7 +162,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Download and verify actionlint v1.7.12 (linux_amd64)
@@ -162,64 +198,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./node_modules/.bin/markdownlint-cli2
 
-  oxfmt:
-    name: oxfmt format check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      - name: Install oxfmt (version pinned by the devDependency)
-        run: |
-          set -eu
-          version=$(node -p "require('./package.json').devDependencies.oxfmt")
-          npm install --no-save --no-audit --no-fund --ignore-scripts "oxfmt@${version}"
-
-      - name: Check formatting
-        run: npm run fmt:check
-
-  knip:
-    name: knip
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      - name: Install knip (version pinned by the devDependency)
-        run: |
-          set -eu
-          version=$(node -p "require('./package.json').devDependencies.knip")
-          npm install --no-save --no-audit --no-fund --ignore-scripts "knip@${version}"
-
-      - name: Run knip
-        run: node scripts/run-knip.mjs
-
   latency:
     name: Hot-path latency
-    needs: changes
+    needs: [changes, reuse-pr-run]
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
-    # The sampler's own budget is ten minutes (#4363).
-    timeout-minutes: 20
+    # The sampler's own budget is six minutes (#4363), so a slow runner still
+    # gets its report. The longest of 139 runs in 2026-12 took 2.4 (#5182).
+    timeout-minutes: 13
     permissions:
       contents: read
     steps:
@@ -270,7 +256,10 @@ jobs:
             --scratch "$RUNNER_TEMP/hot-path-scratch" \
             --json "$RUNNER_TEMP/hot-path-latency.json"
 
-  # The shard aggregates own teardown-race decisions. A failed dependency must not skip this job.
+  # A failed dependency must not skip this job. Green shards pass here directly.
+  # An aggregate runs only when its shards are not all green, and then its
+  # teardown-race decision is the answer. On a green run it was one more job in
+  # the runner queue between the shards and this gate (#5182).
   # #6483: `install-test-macos` is deliberately absent from `needs`: macOS runner
   # capacity must not hold a PR. scripts/ci-verdict.mjs judges that leg.
   ci-gate:
@@ -278,35 +267,34 @@ jobs:
     if: always()
     needs:
       - changes
-      - changelog-fragment-fastfail
+      - reuse-pr-run
       - actionlint-markdownlint
-      - oxfmt
-      - knip
       - latency
       - lint-and-typecheck
+      - test
       - unit-tests
       - unit-tests-windows
       - prod-install-build
       - install-test
+      - tla-shards
       - tla-models
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}
     env:
+      # A reused run already passed the jobs in the inner group (#3801).
       PASSED: >-
         ${{ needs.changes.result == 'success' &&
-            needs.changelog-fragment-fastfail.result == 'success' &&
             needs.actionlint-markdownlint.result == 'success' &&
-            needs.oxfmt.result == 'success' &&
-            needs.knip.result == 'success' &&
-            needs.latency.result == 'success' &&
-            needs.lint-and-typecheck.result == 'success' &&
-            needs.unit-tests.result == 'success' &&
-            needs.unit-tests-windows.result == 'success' &&
-            needs.prod-install-build.result == 'success' &&
             needs.install-test.result == 'success' &&
-            (needs.tla-models.result == 'success' ||
-             (needs.tla-models.result == 'skipped' && needs.changes.outputs.formal == 'false')) }}
+            (needs.reuse-pr-run.outputs.full_ci == 'false' ||
+             (needs.latency.result == 'success' &&
+              needs.lint-and-typecheck.result == 'success' &&
+              (needs.test.result == 'success' || needs.unit-tests.result == 'success') &&
+              needs.unit-tests-windows.result == 'success' &&
+              needs.prod-install-build.result == 'success' &&
+              (needs.tla-shards.result == 'success' || needs.tla-models.result == 'success' ||
+               (needs.tla-shards.result == 'skipped' && needs.changes.outputs.formal == 'false')))) }}
     steps:
       - name: Require passing checks
         run: test "$PASSED" = true
@@ -333,54 +321,38 @@ jobs:
   # summed work per shard: 1538 s / 1539 s / 1538 s / 1538 s (1.00x).
   # tests/config/tla-models-shard-workflow.test.ts pins that every config lands
   # in exactly one shard and that the measured split stays balanced.
-  # Measured per-shard WALL time over 15 model-checking runs (master pushes and
-  # PR heads, 2026-10-20; `started_at` -> `completed_at` of each
-  # `TLA+ models (shard k/N)` job): per-shard-position p50/p90 465/510 s
-  # (shard 1), 334/357 s (shard 2), 337/348 s (shard 3), 685/700 s (shard 4).
-  # The balanced partition's projected worst shard is 1538 s of TLC work, which
-  # is 505 s at that run's measured 3.05 s-of-work-per-second-of-wall. The
-  # first CI run on this change observes it (a ci.yml or checker edit is a
-  # `formal` trigger).
   tla-shards:
     # GitHub appends the axis value on a run but prints the raw name on skip.
     name: TLA+ checks
-    needs: changes
+    needs: [changes, reuse-pr-run]
     # #3801 (verify r2 V1): failed classification must not skip the model
     # shards. Empty `formal` output runs every config; only a proven 'false'
-    # skips them. #5082: the skip is at JOB level so the four shards start no
+    # skips them. #5082: the skip is at JOB level so the shards start no
     # runner when formal/ is unchanged; the `tla-models` aggregate below reports
     # the required check either way and reds when a shard that ran is red.
-    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       # One red shard must not cancel its siblings: the log of every red shard
       # then names its own mismatched models.
       fail-fast: false
       matrix:
-        shard: [shard 1/4, shard 2/4, shard 3/4, shard 4/4]
+        shard: [shard 1/5, shard 2/5, shard 3/5, shard 4/5, shard 5/5]
     # refs #3572, #3517: each shard runs its configs through the CPU-sized
     # concurrency pool in scripts/check-tla-models.mjs, one TLC worker per
     # config (deterministic first violation).
     #
-    # #4672 cap sizing (the #3123 rule: measured maximum plus margin). The
-    # 12-minute cap was AT the measured maximum, so a slower runner turned
-    # finished work into `cancelled`: 735 s and then 726 s against 720 s on run
-    # 39380875926, with every step `success` both times, and 20 minutes is the
-    # floor of the next whole step above that tail (the way #3591 raised the
-    # pre-shard job 10 -> 20). Measured over 15 model-checking runs
-    # (2026-10-20, both master pushes and PR heads): per-shard-position p90
-    # 510 s (shard 1), 357 s (shard 2), 348 s (shard 3), 700 s (shard 4) --
-    # that window excludes the two attempts the 720 s cap cut short, so its
-    # 724 s maximum is not the worst shard ever observed: the censored 735 s
-    # attempt named above is. The tail is shard 4 because the old partition packed
-    # it by count while its configs cost 2.9x the others. After the
-    # cost-weighted partition the projected worst shard is 505 s of wall, so
-    # 20 min is 2.4x the projected worst and 1.63x the worst shard ever
-    # observed (735 s), the `test` job's
-    # documented measured-max x2 rule (#3111). The cap is the SECOND mechanism:
-    # the partition removes the tail, the cap and the cancelled-shard verdict
-    # keep a slow runner's teardown race from reddening a required check.
-    timeout-minutes: 20
+    # #4672 cap sizing: a cap AT the measured maximum turns finished work into
+    # `cancelled` (735 s and then 726 s against 720 s on run 39380875926, with
+    # every step `success` both times). Five shards carry about 1166 s of TLC work
+    # each. The slowest shard of 2026-12 (672 s, 1457 s of work at four shards) did
+    # 2.3 s of work per second of wall, so the projected worst was about 550 s. A
+    # five-shard run measured 596 s, and 13 min is 1.3x that. The number is checked against the cost table in
+    # tests/config/tla-models-shard-workflow.test.ts. 13 also keeps a run inside
+    # 15 minutes (#5182). The cost-weighted partition is what removes the tail; the
+    # cap and the cancelled-shard verdict only keep a slow runner's teardown race
+    # from reddening a required check.
+    timeout-minutes: 13
     permissions:
       contents: read
 
@@ -391,7 +363,6 @@ jobs:
       # formal/ skips; an unreadable classification runs the full check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -416,14 +387,17 @@ jobs:
       - name: Model-check formal/ against each config's expected verdict
         env:
           SHARD: ${{ matrix.shard }}
+          # #5182: the folders a pull request moves; empty or `all` is every
+          # model. The nightly (tla-nightly.yml) passes none.
+          FORMAL_DIRS: ${{ needs.changes.outputs.formal_dirs }}
         run: |
           java -version
           test "${SHARD##*/}" = "${{ strategy.job-total }}"
-          node scripts/check-tla-models.mjs --shard "${SHARD#shard }"
+          node scripts/check-tla-models.mjs --shard "${SHARD#shard }" --dirs "$FORMAL_DIRS"
 
   # #3918: `TLA+ models` judges the shards for CI gate.
   # A job whose `needs` failed is SKIPPED by default, and
-  # GitHub counts a skipped required check as passing, so `if: always()` is
+  # GitHub counts a skipped required check as passing, so `always()` is
   # what makes a red shard red here instead of green-by-skip.
   #
   # #4672: the verdict itself is `scripts/check-shard-verdict.mjs`, the ONE
@@ -436,18 +410,18 @@ jobs:
   # cancelled BEFORE its model-check step finished stays red, and unreadable
   # evidence fails closed. The reasoning is in the script's header.
   #
-  # #5082: when `changes` proved formal/ unchanged, the `tla-shards` jobs are
-  # skipped at job level and this aggregate is the ONLY TLA+ job that starts.
-  # It reports success without a checkout or a verdict read, but only when BOTH
-  # facts hold (`formal` is the literal 'false' AND the shard job's result is
-  # `skipped`). Any other pairing -- a shard that ran and failed, an empty
-  # classification, a skipped shard job under a formal change -- reads the
-  # verdict seam, and `skipped` rows without a proven-unchanged formal/ fail
-  # there ("a shard row is missing from the evidence").
+  # #5182: it runs only when it has something to judge. It skips when every shard
+  # is green, or when `changes` proved formal/ unchanged AND the shard job was
+  # `skipped`; `CI gate` reads the same facts itself. Any other pairing -- a shard
+  # that ran and failed, an empty classification, a skipped shard job under a
+  # formal change -- starts this job, and `skipped` rows fail in the script
+  # ("a shard row is missing from the evidence").
   tla-models:
     name: TLA+ models
-    needs: [changes, tla-shards]
-    if: always()
+    needs: [changes, reuse-pr-run, tla-shards]
+    if: >-
+      always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' &&
+      (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')
     runs-on: ubuntu-latest
     # Runs a checkout, one `node` and one API read; 10 min is the repo's floor
     # (refs #3123).
@@ -461,17 +435,11 @@ jobs:
     env:
       SHARDS_RESULT: ${{ needs.tla-shards.result }}
     steps:
-      - name: Report that no TLA+ model job was needed (formal/ unchanged)
-        if: needs.changes.outputs.formal == 'false' && needs.tla-shards.result == 'skipped'
-        run: echo "formal/ and scripts/check-tla-models.mjs are unchanged in this diff; the TLA+ shard jobs were not started (they run on model/tooling changes and nightly)"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: needs.changes.outputs.formal != 'false' || needs.tla-shards.result != 'skipped'
         with:
           persist-credentials: false
 
       - name: Require every TLA+ models shard to succeed
-        if: needs.changes.outputs.formal != 'false' || needs.tla-shards.result != 'skipped'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -491,6 +459,8 @@ jobs:
 
   lint-and-typecheck:
     name: Lint & type-check
+    needs: reuse-pr-run
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 32s; timeout = floor of
@@ -502,7 +472,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -564,6 +533,16 @@ jobs:
       - name: ast-grep rule pair audit
         run: npm run audit:astgrep-rule-pairs
 
+      # Each was a job of its own that spent most of its time on setup (#5182).
+      # `!cancelled()` keeps them reporting after a lint red, as those jobs did.
+      - name: Check formatting
+        if: ${{ !cancelled() }}
+        run: npm run fmt:check
+
+      - name: Run knip
+        if: ${{ !cancelled() }}
+        run: node scripts/run-knip.mjs
+
       # #5002: was its own `Dependency boundaries` row. `!cancelled()` keeps it
       # reporting after a lint red, as the separate job did.
       - name: Build compiled clients
@@ -574,186 +553,27 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm run depcruise:check
 
-  # #4397: a test file that depends on case order or on a sibling file passes
-  # in CI's file order and reds on a reorder or a shard split (#4390, #4391).
-  # Run the test files this PR adds or changes under two fixed shuffle seeds,
-  # and each alone. Nothing else reorders a PR's own tests before merge. This
-  # job is what remained of `Targeted tests (advisory)` (#3215): its selection
-  # step caught the failing file on 26.7% of real Unit reds (50 of 187 heads,
-  # measured 2026-10-31) and was removed; the CI-only suites it admitted run in
-  # the gating `Unit tests` shards too. Advisory: `continue-on-error` keeps a
-  # red from gating, and the step still reds so the job row shows it. Flip
-  # plan: when 20 consecutive PR runs show no false red, drop the
-  # `continue-on-error` below, drop `(advisory)` from the name, and add
-  # `Changed tests shuffled` to the required set. The script bounds itself to
-  # 7 min (BUDGET_MS), 1 min under the step's cap; setup measured 23-43 s over
-  # 23 PR runs (2026-10-31), so the 10 min job cap holds the 8 min step plus
-  # setup with margin. Files the PR adds run alone first; the time budget is
-  # the only bound (#4456). The SHAs reach the script through `env`, never the
-  # `run:` text.
-  changed-tests-shuffled:
-    name: Changed tests shuffled (advisory)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 10
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: '22'
-
-      # Lockfile-locked and script-free (SonarCloud githubactions:S8543 /
-      # S6505 flagged the copied `npm install` here); the one piece of
-      # `prepare` the changed vitest files need is the grammar download, run
-      # explicitly below. The Unit job keeps `npm install` because its
-      # lockfile-in-sync check depends on it.
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-
-      - name: Download core grammars
-        run: node scripts/download-grammars.js --core --dest grammars
-
-      - name: Build
-        run: npm run build
-
-      # #4003: `--ignore-scripts` above skips `prepare`, so nothing here builds
-      # dist/; a changed LSP fixture file imports it and fails with a named
-      # "run npm run build:dist first" precondition without it.
-      - name: Build dist
-        run: npm run build:dist
-
-      - name: Changed test files, alone and shuffled
-        timeout-minutes: 8
+      # #3684: the advisory registry-subset rule reports only in files the PR
+      # changed. The checkout is the PR merge commit at depth 1, so fetch the
+      # base tip; the wrapper diffs the working tree against origin/<base ref>
+      # (GITHUB_BASE_REF is set on pull_request runs). Advisory never gates.
+      - name: Fetch PR base for advisory self-scan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          # The interleaving kit's waitFor budget scales by this (#4437).
-          PI_LENS_TEST_TIMEOUT_SCALE: '3'
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci-shuffle-changed-tests.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
 
-  # #5857: lists the executable lines a PR adds that no test runs, in the job
-  # summary. Advisory: it never gates (continue-on-error, a "(advisory)" name,
-  # not in any required set). It runs the tests that change or reference the
-  # PR's sources once under V8 coverage (scripts/ci-diff-coverage.mjs), so its
-  # cost is one vitest start over at most the PR's own tests plus 25 importers.
-  # The tree is GitHub's merge of the head into the base tip, so the diff base
-  # is its first parent (HEAD^1) and the added line numbers are the tree's own.
-  # The build emits source maps (tsconfig.mutation.json) so coverage of the
-  # compiled `.js` comes back as `.ts` lines. Cost: the coverage start took 14,
-  # 45, 88 and 272 s on four merged PRs (#5821, #5820, #5848, #5815; 29 to 64
-  # test files, four cores; tests/support/diff-coverage-job-measurements.json),
-  # plus about 40 s of setup. The script's 6 min budget keeps 25% over the
-  # slowest, sits 2 min under the step's cap, and the step's cap 4 min under the
-  # job's; a run past it ends as exit 3 (unproven) with no report, and the
-  # check row reads failure (advisory red; continue-on-error keeps the PR green).
-  diff-coverage:
-    name: Diff coverage (advisory)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 12
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-
-      - name: Download core grammars
-        run: node scripts/download-grammars.js --core --dest grammars
-
-      # A superset of `npm run build` that also writes the `.js.map` files the
-      # coverage remap needs.
-      - name: Build with source maps
-        run: node_modules/.bin/tsc --project tsconfig.mutation.json
-
-      # A selected test that imports dist/ fails without it (see the shuffled
-      # job's Build dist step).
-      - name: Build dist
-        run: npm run build:dist
-
-      - name: Report the added lines no selected test runs
-        timeout-minutes: 8
-        env:
-          # The interleaving kit's waitFor budget scales by this (#4437); V8
-          # coverage slows every test.
-          PI_LENS_TEST_TIMEOUT_SCALE: '3'
-        run: node scripts/ci-diff-coverage.mjs --base HEAD^1 --head HEAD
-
-  # #5854: runs red-first verification and diff-scoped mutation over every pull
-  # request (scripts/prove-diff.mjs). Advisory at first: not in branch
-  # protection, named "(advisory)" (ci-verdict reads the suffix), and
-  # continue-on-error so a red stays visible without gating merges. Red-first
-  # is judged only for a bug fix (#6254): the script reads the PR's title, body
-  # and closing-issue labels (the event payload, then the API, so it needs the
-  # read scopes and token below) and prints `not judged` for any other PR. The
-  # tree is GitHub's merge of the head into the base tip, so HEAD^1 is the diff
-  # base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
-  # MUTATE_SLACK_MINUTES (15) = 75 min driver backstop; step cap 85 min leaves
-  # 10 min for the revert and HEAD builds/tests, and job cap 90 min stays 30 min
-  # above MUTATION_BUDGET_MINUTES (at least 20 min, pinned in
-  # tests/config/prove-diff-workflow.test.ts).
-  prove-diff:
-    name: Prove diff (advisory)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      # #6254: the PR's live body and the labels of the issues it closes, as
-      # the `PR body (advisory)` job reads them (pr-metadata.yml). An unreadable
-      # PR is judged, never skipped.
-      issues: read
-      pull-requests: read
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-
-      - name: Build
-        run: npm run build
-
-      - name: Prove diff (red-first and diff mutation)
-        timeout-minutes: 85
-        env:
-          # The interleaving kit's waitFor budget scales by this (#4437).
-          PI_LENS_TEST_TIMEOUT_SCALE: '3'
-          # #6254: read-only, for the PR metadata. The script drops it before
-          # it runs any of the PR's own code.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
-          node scripts/prove-diff.mjs --base HEAD^1
+      # #1718: dogfoods the pi-lens-self-scan ast-grep rule subset (recurring
+      # AI-authorship defect shapes from #1158) against pi-lens's own
+      # clients/ + tests/ trees. ~3.5s on 1073 files — cheap enough for every
+      # PR rather than nightly. Fails on any finding not already triaged into
+      # the committed rules/ast-grep-rules/self-scan-baseline.json. The
+      # registered-or-fail proof that this scan mechanism actually executes
+      # lives in tests/scripts/astgrep-self-scan.test.ts (the Unit shards). It
+      # runs here once (#5182): each Unit shard used to run the same scan.
+      - name: Ast-grep self-scan
+        if: ${{ !cancelled() }}
+        run: npm run astgrep:self-scan
 
   # #3753: the suite runs as parallel `vitest --shard=k/N` jobs, N being the
   # matrix length (`strategy.job-total`, so the count has ONE source). This job
@@ -764,61 +584,57 @@ jobs:
   #
   # Why five, and why balanced (#3771, #3801): vitest's own `--shard` assigns
   # files by sha1 of the path in equal COUNTS, not equal duration, and the
-  # serialized projects (wall-clock-budget, real-harness, lsp-spawn-heavy) are a
-  # per-shard floor, so #3756's five shards ran `Run tests` from 107 s to 252 s
+  # then serialized projects (wall-clock-budget, real-harness, lsp-spawn-heavy) were
+  # a per-shard floor, so #3756's five shards ran `Run tests` from 107 s to 252 s
   # (max/mean 1.4). vitest.config.ts now installs a sequencer that packs the
   # files by recorded per-file seconds (scripts/test-shard-weights.json,
   # scripts/lib/test-shard-assignment.mjs).
   #
-  # The count is chosen from a model fitted to 15 green master pushes (#3801,
-  # 2026-11-14). Source: the per-file `vitest-results.json` of those pushes
-  # (2026-11-13). The model re-packs each file at N shards with the sequencer's
-  # own LPT pack and costs a shard as `Run tests` = 25 s + 1.21 x planned load
-  # (r = 0.94 over the 75 measured shard jobs), plus 41 s of per-job setup.
-  # The fit is in-sample: it reproduces the runs it was fitted on (slowest
-  # shard job 690 s modelled against 694 s measured; 51.3 against 51.1
-  # runner-min). That is calibration, not validation.
+  # Why eight (#5182): a shard job costs about 41 s of setup plus 25 s plus 1.21 x
+  # its planned load (the #3801 fit over 75 shard jobs, r = 0.94). At five shards
+  # the plan had grown to 772 s and the job to 15.4 min at the median, 20.5 at the
+  # worst (41 PR runs, 2026-12). Running the waiting files three at a time
+  # (`waitingInclude` in vitest.config.ts) took the planned total from 3861 s to
+  # 3030 s. The slowest shard of that plan, the job time the fit gives, and that
+  # time on a slow runner (1.33 x, the worst over the median above):
   #
-  # Rows below are modelled, not measured. Each row packs each run with weights
-  # from the other 14 runs and judges it held out. The rows leave out run noise.
-  # Slowest shard job p50 / max-minus-mean p50 (noise-free) / runner-min p50:
+  #   N=6  505 s  11.3 min  15.0 min
+  #   N=7  433 s   9.8 min  13.0 min   (measured 8.8 to 11.4, run 51609478666)
+  #   N=8  379 s   8.7 min  11.6 min   (measured: 597 to 661 s, 10.8 min at the
+  #                                   median of five runs)
   #
-  #   N=3  1014 s  20 s  49.1 min
-  #   N=4   782 s  24 s  50.2 min
-  #   N=5   646 s  16 s  51.3 min
-  #   N=6   559 s  32 s  52.4 min
+  # Since #3801 `lsp-spawn-heavy` (three files at once) and `real-harness` (two)
+  # run several files at a time; the other lanes did not change. Only
+  # wall-clock-budget, grammar-heavy and tmp-fixture-hygiene run one file at a
+  # time (the reasons are in docs/ci.md). Measured on CI run 51803424203, the eight
+  # shards took 479, 461, 347, 430, 377, 334, 450 and 450 s: 55.5 min in sum, the
+  # slowest 479 s. Six recent PR runs without this change summed to 58.0 to 67.8
+  # min (median 61), the slowest 568 to 622 s. Measure the shards again before
+  # you change the count.
   #
-  # Run noise adds to the gap. With the fit's residuals resampled, the modelled
-  # N=5 gap is about 32 s p50 and 68 s p90. The measured gap on the previous
-  # weights was 62 s p50. The #3801 bar is a slowest-minus-mean gap under 30 s
-  # over 10 ci.yml runs, so that bar is probably not met at N=5.
-  #
-  # The target is the measured slowest shard job at N=5 on the previous weights
-  # (694 s p50), so N=5 meets it by construction. The model puts N=4 88 s over
-  # it, and five is the fewest count that meets it. The N=3, 4 and 6 figures
-  # are modelled only; no measured run at those counts exists. The model says
-  # each shard added past four buys about 1.1 runner-min for 87 to 136 s, at a
-  # pool that sits near the 20-concurrent-job cap. The <=6-minute
-  # required-check target (#3753) is out of reach at any count the model
-  # supports (it puts N=7 at 490 s). The lever is the cost of the serialized
-  # lanes (about 76% of the worker-divided cost, 1728 of 2284 s), not the
-  # matrix length.
+  # Before that, the measured median was 83% of the 13-minute cap, so about 3 in 100 runs were
+  # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There
+  # is no ninth shard: more jobs wait longer for a runner. Each
+  # shard costs about 1.1 runner-min and one of the 20 concurrent-job slots, so
+  # take shards away again when the suite gets faster: the plan is one
+  # `[shard-balance]` line in every shard's log.
   test:
     name: Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: reuse-pr-run
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       # One red shard must not cancel its siblings: ci-verdict then names the
       # failing tests of every red shard, not just the first to finish.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     # Bounds the job so a reader that is alive but never drains (e.g. an
     # unbounded stdout stall in the mem-watch wrapper, #3106) cannot hold the
-    # runner for GitHub's 360-minute default. Sized at measured-max x2 plus margin
-    # headroom: the longest Unit job over 9 successful master runs
-    # (2026-09-15/16) was 12m42s; 26m would sit exactly on a 2x-slow runner, so 30m (refs #3111).
-    # A shard runs a fraction of that suite, so this is looser than before.
-    timeout-minutes: 30
+    # runner for GitHub's 360-minute default. 13 min plus the short jobs around it
+    # keeps a run inside 15 (#5182). A shard cut here is red, not proven, unless
+    # its gating steps had already succeeded (#4672).
+    timeout-minutes: 13
     permissions:
       contents: read
     env:
@@ -831,7 +647,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       # #5082: this job restored ~/.npm twice. setup-node auto-caches npm
@@ -861,26 +676,6 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      # #3684: the advisory registry-subset rule reports only in files the PR
-      # changed. The checkout is the PR merge commit at depth 1, so fetch the
-      # base tip; the wrapper diffs the working tree against origin/<base ref>
-      # (GITHUB_BASE_REF is set on pull_request runs). Advisory never gates.
-      - name: Fetch PR base for advisory self-scan
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
-
-      # #1718: dogfoods the pi-lens-self-scan ast-grep rule subset (recurring
-      # AI-authorship defect shapes from #1158) against pi-lens's own
-      # clients/ + tests/ trees. ~3.5s on 1073 files — cheap enough for every
-      # PR rather than nightly. Fails on any finding not already triaged into
-      # the committed rules/ast-grep-rules/self-scan-baseline.json. The
-      # registered-or-fail proof that this scan mechanism actually executes
-      # lives in tests/support/astgrep-self-scan.test.ts (Run tests, below).
-      - name: Ast-grep self-scan
-        run: npm run astgrep:self-scan
 
       # #2042: the size of the box the fork pool is budgeted against. The suite
       # was OOM-killed here repeatedly and no log line said how much memory the
@@ -933,7 +728,8 @@ jobs:
           # in `git status` and is cleaned up with the rest of the job's scratch
           # space regardless of how the job ends.
           PI_LENS_MEM_WATCH_SAMPLE_FILE: ${{ runner.temp }}/pi-lens-mem-watch-samples.log
-          # #5528: shard 5 alone leaves dead-owner ast-grep processes behind.
+          # #5528: samples one shard for dead-owner ast-grep processes. Shard 5 is
+          # an arbitrary eighth of the files since the eight-way split (#5182).
           # Each worker names its file here and prints `[dead-owner-census]`
           # lines at teardown (tests/support/dead-owner-census.ts); empty on
           # every other shard, which turns the census off.
@@ -1129,8 +925,9 @@ jobs:
 
   # #3753: CI gate and ci-verdict read the `Unit tests` aggregate. A job
   # whose `needs` failed is SKIPPED by default, and GitHub
-  # counts a skipped required check as passing, so `if: always()` is what
-  # makes a red shard red here instead of green-by-skip.
+  # counts a skipped required check as passing, so `always()` is what
+  # makes a red shard red here instead of green-by-skip. When every shard is
+  # green there is nothing to judge: it skips, and `CI gate` reads `test` (#5182).
   #
   # #4672: same verdict seam as `tla-models` above
   # (`scripts/check-shard-verdict.mjs`), with this aggregate's own shard-job
@@ -1139,8 +936,8 @@ jobs:
   # (#3753) moves the matrix and nothing here.
   unit-tests:
     name: Unit tests
-    needs: test
-    if: always()
+    needs: [reuse-pr-run, test]
+    if: always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'
     runs-on: ubuntu-latest
     # Runs a checkout, one `node` and one API read; 10 min is the repo's floor
     # (refs #3123).
@@ -1173,6 +970,8 @@ jobs:
           # this list -- tests/config/unit-tests-shard-workflow.test.ts reds
           # until it is, because it reads the job's own step order.
           SHARD_TRAILING_CHECK_STEP: 'Tmp-fixture hygiene owner'
+          # `Skip census` runs under `always()` and still gates (#5182).
+          SHARD_CENSUS_CHECK_STEP: 'Skip census'
         run: |
           echo "Unit tests shard jobs (test): ${SHARDS_RESULT}"
           node scripts/check-shard-verdict.mjs \
@@ -1181,29 +980,79 @@ jobs:
             --shard-pattern "${SHARD_JOB_PATTERN}" \
             --check-step "${SHARD_CHECK_STEP}" \
             --check-step "${SHARD_TRAILING_CHECK_STEP}" \
+            --check-step "${SHARD_CENSUS_CHECK_STEP}" \
             --repository "${GITHUB_REPOSITORY}" \
             --run "${GITHUB_RUN_ID}"
 
+  # #6614: the test time a pull request adds, from the shard artifacts. It runs
+  # no test. A mark never blocks: the job is not in `CI gate`. A crash reds the
+  # row, and an advisory red is read before the merge. PR file names reach the
+  # script through a file.
+  test-growth:
+    name: Test growth (advisory)
+    needs: test
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    # A checkout, two downloads and one `node`; 10 min is the repo's floor.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Depth 2: the merge commit and its base parent.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+      # A pull request that touches no test file ends here.
+      - name: List the changed test files
+        id: list
+        run: |
+          git diff --name-status -z -M HEAD^1 HEAD -- 'tests/*.test.*' ':!tests/fixtures' > "$RUNNER_TEMP/test-changes"
+          if [ -s "$RUNNER_TEMP/test-changes" ]; then echo "touched=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.list.outputs.touched == 'true'
+        with:
+          package-manager-cache: false
+          node-version: '22'
+      # A failed download reds this job, and the report still says "not measured".
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.list.outputs.touched == 'true'
+        with:
+          pattern: unit-test-results-linux-shard-*
+          path: ${{ runner.temp }}/shards
+      - name: Read the test history
+        if: ${{ !cancelled() && steps.list.outputs.touched == 'true' }}
+        run: |
+          git fetch --depth=1 origin data/test-history &&
+            git show FETCH_HEAD:history/test-daily.ndjson > "$RUNNER_TEMP/test-daily.ndjson" ||
+            echo "::warning::test history unreadable"
+      - name: Report the added test time
+        if: ${{ !cancelled() && steps.list.outputs.touched == 'true' }}
+        run: >-
+          node scripts/test-growth.mjs --changes "$RUNNER_TEMP/test-changes"
+          --artifacts "$RUNNER_TEMP/shards" --shards 8
+          --journal "$RUNNER_TEMP/test-daily.ndjson"
+
   # GATING since #4518 (maintainer decision, 2026-10-17): the Windows unit leg
   # runs the real `win32` gates, and advisory reds were waved through (#4566
-  # r14's `.cmd` branch, #4551). It therefore starts on every event like the
-  # Unit shards, and it is not named `(advisory)` any more, so
-  # both CI gate and ci-verdict check its result.
+  # r14's `.cmd` branch, #4551). It therefore starts whenever the Unit shards do,
+  # and it is not named `(advisory)` any more, so both CI gate and ci-verdict check its result.
   unit-tests-windows:
     name: Unit tests Windows
+    needs: reuse-pr-run
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: windows-latest
     outputs:
       windows_vitest: ${{ steps.windows-vitest.outcome }}
-    timeout-minutes: 25
+    # The longest of 139 runs in 2026-12 took 6.8 minutes (#5182).
+    timeout-minutes: 13
     permissions:
       contents: read
 
     steps:
-      # #3926: leave `ref` unset. The pinned action then fetches the captured
-      # commit (`github.sha`, the validated test-merge tree), so this checkout
-      # survives a merge that deletes the mutable `refs/pull/<n>/merge` while
-      # the lane is queued.
-      # Do not restore `ref: ${{ github.ref }}`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -1242,6 +1091,9 @@ jobs:
         shell: bash
         env:
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
+          # #6553: the one pull request job whose Node 22 workers keep the hook-based async
+          # context that users run (vitest.config.ts).
+          PI_LENS_TEST_ASYNC_HOOKS: '1'
         run: |
           set -euo pipefail
           mapfile -t FILES < "$RUNNER_TEMP/windows-vitest-files.txt"
@@ -1310,8 +1162,13 @@ jobs:
   # dev-only @types/node ABSENT. That's the path that broke with TS2688 (#193)
   # and that the tarball-based install-test never exercises (#194) — the tarball
   # ships pre-built dist/, so it never re-runs the build under --omit=dev.
+  #
+  # `needs: changes` here and in `install-test` is an order, not a data need: the
+  # Unit shards, which take longest, ask for a runner first (#5182).
   prod-install-build:
     name: Production install build (--omit=dev, from source)
+    needs: [changes, reuse-pr-run]
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 72s; timeout = floor of
@@ -1323,7 +1180,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1455,8 +1311,7 @@ jobs:
 
       # publint is a devDependency, but this job installed --omit=dev above
       # (the shape under test), so it is fetched here as a single pinned
-      # binary -- same pattern as the oxfmt job: version read from the
-      # devDependency pin (single source of truth), --no-save keeps it off
+      # binary: version read from the devDependency pin, --no-save keeps it off
       # package.json/package-lock.json, --ignore-scripts blocks lifecycle
       # script execution (SonarCloud S6505, the #1923 posture).
       - name: Install publint (version pinned by the devDependency)
@@ -1487,6 +1342,8 @@ jobs:
 
   install-test:
     name: Install test (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max leg over last 10 successful master runs (30 matrix legs,
@@ -1494,7 +1351,7 @@ jobs:
     # refs #3098: that 272s PREDATES the macOS-only build + Vitest step below,
     # which is not covered by the measurement above. The value is left alone
     # and re-measured from the first green macOS legs before it is resized.
-    timeout-minutes: 15
+    timeout-minutes: 13
     # #3801: Install no longer waits for `lint-and-typecheck` or the Unit shards.
     # That `needs:` was a cost gate, not a data dependency (the legs pack and
     # install the repo's own tarball), and it made Install the LAST required
@@ -1526,7 +1383,6 @@ jobs:
     steps: &install-test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1964,7 +1820,7 @@ jobs:
   install-test-macos:
     name: Install test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 13
     permissions: *install-test-permissions
     strategy:
       fail-fast: false

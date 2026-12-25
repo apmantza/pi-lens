@@ -164,9 +164,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :71, :92, :218 (#5932: `statFindingPath` moved to the kernel, with a `none:` line)
 	"clients/agent-nudge.ts": {
 		silent: 3,
-		sites: "fdfd1f788e476be6",
+		sites: "539b07ee3a06fd20",
 		reason: PRE_RULE,
-	}, // :427, :431, :615
+	}, // :579, :583, :636
 	"clients/analysis-root.ts": {
 		silent: 1,
 		sites: "982e4bf7cbf8077f",
@@ -252,11 +252,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "02050d1a4123b5fa",
 		reason: PRE_RULE,
 	}, // :728, :1122
-	"clients/cargo-manifest.ts": {
-		silent: 1,
-		sites: "a20c996a9fada895",
-		reason: PRE_RULE,
-	}, // :56
 	"clients/child-unref.ts": {
 		silent: 4,
 		sites: "5b3e0cc2b4626e61",
@@ -302,11 +297,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "a65a2fc73147ea76",
 		reason: PRE_RULE,
 	}, // :292, :379
-	"clients/config-resolve.ts": {
-		silent: 1,
-		sites: "33a9e0b274f62942",
-		reason: PRE_RULE,
-	}, // :150
 	"clients/dead-code-client.ts": {
 		silent: 2,
 		sites: "f840b5b2c186908a",
@@ -496,8 +486,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :168 (2 -> 1, #5120: the write lock's swallow went with withLock)
 	"clients/file-utils.ts": {
-		silent: 9,
-		sites: "705c2aa32c1d05db",
+		silent: 8,
+		sites: "b805f463286e06e4",
 		reason: PRE_RULE,
 	}, // :341, :361, :379, :383, :386, :513, :1010, :1455, :1764 (#4689 batch 8: dataDirCanonicalRoot's realpath-probe catch is gone with the probe; the adoption's handlers declare their none; 10 -> 9 #5417: detectFileChangedAfterCommand's read-back declares its none)
 	"clients/fix-run-restore.ts": {
@@ -546,10 +536,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :164, :274, :303, :325, :506
 	"clients/govulncheck-client.ts": {
-		silent: 5,
-		sites: "2e6899d472f2c0e8",
+		silent: 4,
+		sites: "c77d04675e7b8bc9",
 		reason: PRE_RULE,
-	}, // :124, :382, :535, :663, :706
+	}, // :132, :535, :663, :706
 	"clients/grammar-source.ts": {
 		silent: 5,
 		sites: "e0661a6c65e4f11e",
@@ -575,6 +565,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "0e5bdc0ac8a00dd4",
 		reason: PRE_RULE,
 	}, // :63, :176
+	"clients/host-tool-path.ts": {
+		silent: 1,
+		sites: "df65e19fbd8c254f",
+		reason:
+			"#6579 pi's lstat probe: the failure code is the answer (ENOENT is absent, any other stops on this spelling)",
+	}, // namesEntry
 	"clients/installer/download.ts": {
 		silent: 2,
 		sites: "d4d39028d4446f87",
@@ -612,10 +608,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :261, :385, :400, :420, :1844
 	"clients/io-bridge.ts": {
-		silent: 5,
-		sites: "35c59d6798760d0b",
+		silent: 3,
+		sites: "4a8e7e7b55930893",
 		reason: PRE_RULE,
-	}, // :362, :477, :521, :528, :611
+	}, // :359, :474, :596 (5 -> 3, #6541: the delete facet's two went with its hand-written notification)
 	"clients/json-cache-read.ts": {
 		silent: 4,
 		sites: "d5778b4b63af3c2e",
@@ -737,9 +733,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// below).
 	// 20 (#6236): the workspace sweep's ten pre-existing silent catches moved,
 	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
+	// 21 (#4535): `isGone` answers false for a path it cannot stat, so a file
+	// this process cannot read is never sent to a server as deleted.
 	"clients/lsp/index.ts": {
-		silent: 20,
-		sites: "e2a9d299911ff19c",
+		silent: 21,
+		sites: "1fd3a6706374f259",
 		reason: SHARP_DID_SAVE,
 	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
@@ -766,6 +764,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "7595faa34a90381e",
 		reason: PRE_RULE,
 	}, // :18, :28, :81, :100, :124, :132
+	"clients/lsp/missing-modules.ts": {
+		silent: 1,
+		sites: "4e3deff8c7f9f4e5",
+		reason:
+			"#6541: a Rust file that cannot be read may hold the `mod` line, so the module reads as declared and the answer as unconfirmed; the touch reports that with the module's path.",
+	}, // :87
 	"clients/lsp/ruby-drive-dirs.ts": {
 		silent: 2,
 		sites: "c6b6f7c48f5f1b86",
@@ -783,11 +787,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "d78f45e527c157b9",
 		reason: PRE_RULE,
 	}, // :168, :359, :751, :773
-	"clients/lsp/servers/jvm.ts": {
-		silent: 1,
-		sites: "f13730d0ac6ea89f",
-		reason: PRE_RULE,
-	}, // :47
 	"clients/lsp/servers/typescript.ts": {
 		silent: 10,
 		sites: "20b23741bcaea555",
@@ -968,8 +967,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :101, :171, :492 (9 -> 3, #5984; one moved from readProjectChanges into readLogRows)
 	"clients/project-conventions.ts": {
-		silent: 4,
-		sites: "1193fe101af3d248",
+		silent: 3,
+		sites: "ddaf5c83d4466f0a",
 		reason: PRE_RULE,
 	}, // :50, :60, :167, :178
 	"clients/project-diagnostics/cache.ts": {
@@ -1008,8 +1007,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :520, :532, :573, :701, :1085, :1430, :1460, :1907, :1970, :2007, :2043, :2049, :2083, :2551, :2588
 	"clients/python-environment.ts": {
-		silent: 2,
-		sites: "fdb37e43ccea75d0",
+		silent: 1,
+		sites: "1121db07e56e2852",
 		reason: PRE_RULE,
 	}, // :86, :338
 	"clients/quiet-window.ts": {
@@ -1056,18 +1055,18 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :306, :343
 	"clients/review-graph/builder.ts": {
-		silent: 19,
-		sites: "7bf6367a781b7000",
+		silent: 18,
+		sites: "6b1a428d06869970",
 		reason: PRE_RULE,
-	}, // :1254, :1303, :1399, :1989, :2019, :2025, :2040, :2046, :2138, :2503, :2601, :2727, :2769, :3200, :4676, :5529, :5608, :6031, :6363
+	}, // :1282, :1329, :1346, :1438, :2028, :2058, :2064, :2079, :2085, :2177, :2542, :2640, :2766, :2808, :3241, :5586, :5666, :6412 (#6617 removed a fallback read's handler)
 	"clients/review-graph/git-identity.ts": {
 		silent: 9,
 		sites: "aa9bd11c27a7a5d4",
 		reason: PRE_RULE,
 	}, // :68, :88, :117, :132, :216, :229, :259, :273, :304
 	"clients/review-graph/import-resolvers.ts": {
-		silent: 4,
-		sites: "51ab9149e19aae27",
+		silent: 3,
+		sites: "bb6f98ea8f08ba13",
 		reason: PRE_RULE,
 	}, // :50, :58, :80, :454
 	"clients/review-graph/tsconfig-paths.ts": {
@@ -1076,8 +1075,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :126, :227, :266
 	"clients/review-graph/workspace-modules.ts": {
-		silent: 10,
-		sites: "a42f1d7b6df1cfb9",
+		silent: 4,
+		sites: "69d1c247a33673d0",
 		reason: PRE_RULE,
 	}, // :98, :142, :224, :250, :264, :285, :297, :461, :496, :507
 	"clients/ruff-client.ts": {
@@ -1106,10 +1105,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 8,
-		sites: "ae99a96ae3865af0",
+		silent: 7,
+		sites: "7e87862df80a8a1e",
 		reason: SHARP_TOOL_RESULT,
-	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
+	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes)
 	"clients/runtime-turn.ts": {
 		silent: 20,
 		sites: "cf090aac0d2d543c",
@@ -1175,8 +1174,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :48, :73
 	"clients/test-runner-client.ts": {
-		silent: 11,
-		sites: "b25abeef8efcdc57",
+		silent: 10,
+		sites: "066df2aee4998038",
 		reason: PRE_RULE,
 	}, // :361, :1167, :1255, :1300, :1399, :1602, :2016, :2097, :2364, :3526, :3535
 	"clients/test-runner-delivery.ts": {
@@ -1191,8 +1190,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :123, :130
 	"clients/tool-agreement.ts": {
-		silent: 4,
-		sites: "e017bc50f4862a65",
+		silent: 2,
+		sites: "d235136c03bcf314",
 		reason: PRE_RULE,
 	}, // :496, :502, :569, :694
 	"clients/tool-cwd.ts": {
@@ -1285,7 +1284,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :196, :204, :228, :333, :572
 	"index.ts": {
 		silent: 47,
-		sites: "a74df071abd990e7",
+		sites: "907c895d5c9bd8c0",
 		reason: SHARP_HOST,
 	},
 	"mcp/analyze-cli.ts": {
@@ -1411,7 +1410,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
 // 1111 -> 1109 (#6425): direct message_end/agent_settled registration removed
 // two silent handlers.
-const PINNED_TOTAL = 1109;
+const PINNED_TOTAL = 1107;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

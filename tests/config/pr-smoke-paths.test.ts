@@ -65,6 +65,8 @@ describe("PR_SMOKE_PATHS entries (#4291)", () => {
 				".github/workflows/install-smoke.yml",
 				"clients/bootstrap.ts",
 				"clients/gzip-stage-write.ts",
+				"clients/host-tool-path.ts",
+				"clients/host-version.ts",
 				"clients/installer/**",
 				"clients/lsp-lazy.ts",
 				"clients/lsp/client-registry.ts",
@@ -96,6 +98,7 @@ describe("PR_SMOKE_PATHS entries (#4291)", () => {
 				"scripts/lib/touch-result.mjs",
 				"scripts/rpc-load-check.mjs",
 				"scripts/smoke-tools.mjs",
+				"tests/clients/pi-host-contract.test.ts",
 				"tests/fixtures/rpc-load-check/**",
 			].sort(),
 		);

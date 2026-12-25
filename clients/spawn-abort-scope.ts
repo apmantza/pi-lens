@@ -45,6 +45,11 @@ export interface SpawnCooldownIdentity {
 	 * means the run's session is gone: arm no cooldown in its successor.
 	 */
 	onTimeout?: () => boolean;
+	/**
+	 * Set by the spawn seam when it refused to start this runner's tool, so the
+	 * dispatcher reports the runner as not run whatever the runner made of it.
+	 */
+	startRefused?: boolean;
 }
 
 /**

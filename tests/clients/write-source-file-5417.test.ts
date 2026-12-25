@@ -188,6 +188,60 @@ describe("ast_grep_replace apply honors the session's writable roots (#5417)", (
 		expect(recorded).toEqual([]);
 	});
 
+	// Recurrence prevented: the judged path had its separators converted first,
+	// so a POSIX name that holds a backslash was judged as a different file from
+	// the one ast-grep opens.
+	it.skipIf(process.platform === "win32").each([
+		["pattern", {}],
+		["structural", { insideKind: "program" }],
+	])(
+		"judges a match by its name as the file system reads it (%s apply)",
+		async (_name, extra) => {
+			const file = path.join(sibling, "b.ts");
+			fs.writeFileSync(file, "var b = 1;\n");
+			fs.symlinkSync(sibling, path.join(sessionRoot, "p\\q"));
+			const spelled = path.join(sessionRoot, "p\\q", "b.ts");
+			const { client, exec } = clientWithExec([match(spelled)]);
+			const withFix = vi.fn(async () => ({ matches: [match(spelled)] }));
+			Object.assign((client as unknown as { runner: object }).runner, {
+				tempScanDetailedAsync: async () => ({
+					matches: [match(spelled)],
+					status: 0,
+				}),
+				tempScanWithFixAsync: withFix,
+			});
+
+			const result = await applyTool(
+				createAstGrepReplaceTool(client),
+				[spelled],
+				extra,
+			);
+
+			expect(result.isError).toBe(true);
+			expect(result.content[0]?.text).toContain("writable roots");
+			expect(wroteUpdateAll(exec)).toBe(false);
+			expect(withFix).not.toHaveBeenCalled();
+			expect(refusalSubjects()).toEqual([`${file}:ast_grep_replace`]);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"applies to and records a session file whose name holds a backslash",
+		async () => {
+			const file = path.join(sessionRoot, "c\\d.ts");
+			fs.writeFileSync(file, "var c = 1;\n");
+			const { client } = clientWithExec([match(file)], () => {
+				fs.writeFileSync(file, "let c = 1;\n");
+				return {};
+			});
+
+			const result = await applyTool(createAstGrepReplaceTool(client), [file]);
+
+			expect(result.isError).toBeFalsy();
+			expect(recorded.map((entry) => entry.filePath)).toEqual([file]);
+		},
+	);
+
 	it("refuses a structural apply whose match is in a sibling repo", async () => {
 		const file = path.join(sibling, "b.ts");
 		fs.writeFileSync(file, "var b = 1;\n");
@@ -381,6 +435,45 @@ describe("applyWorkspaceEdit honors the session's writable roots (#5417)", () =>
 			observe: false,
 		});
 	});
+
+	// Recurrence prevented: the writable roots were read once, before the first
+	// operation, so an edit that moved a link was judged where the link used to
+	// lead.
+	it.skipIf(process.platform === "win32")(
+		"judges the writable roots again after an edit moved a link",
+		async () => {
+			const app = path.join(sibling, "app");
+			fs.mkdirSync(path.join(app, "a"), { recursive: true });
+			for (const dir of [app, sibling]) {
+				fs.mkdirSync(path.join(dir, "lib"));
+				fs.writeFileSync(path.join(dir, "lib", "f.ts"), "value = 1;\n");
+			}
+			for (const dir of [app, path.join(sibling, "lib")])
+				fs.writeFileSync(path.join(dir, "package.json"), "{}\n");
+			fs.symlinkSync("../lib/f.ts", path.join(app, "a", "l.ts"));
+			const uri = (rel: string) => pathToFileURL(path.join(app, rel)).href;
+			const other = path.join(sibling, "lib", "f.ts");
+
+			await expect(
+				applyWorkspaceEdit(
+					{
+						documentChanges: [
+							{ kind: "rename", oldUri: uri("a/l.ts"), newUri: uri("l.ts") },
+							{
+								textDocument: { uri: uri("l.ts"), version: null },
+								edits: edit(other).changes[pathToFileURL(other).href],
+							},
+						],
+					},
+					sibling,
+					{ sessionRoot: app },
+				),
+			).rejects.toThrow(/writable roots/);
+
+			expect(fs.readFileSync(other, "utf8")).toBe("value = 1;\n");
+			expect(refusalSubjects()).toEqual([`${other}:lsp-edit`]);
+		},
+	);
 
 	it("applies the same edit to a file inside the session", async () => {
 		const file = path.join(sessionRoot, "lib.ts");

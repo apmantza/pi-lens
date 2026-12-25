@@ -91,6 +91,7 @@ const setConfigPath = useConfigPath();
  * scan looking for a name nothing calls.
  */
 const DIAGNOSTICS_ENTRY_MEMBERS = [
+	"confirmCachedAnswer",
 	"getAllDiagnostics",
 	"getAuxiliaryClientsForFile",
 	"getClientsForFile",
@@ -121,6 +122,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	checkDestroyed: STATUS,
 	getOpenDocumentPaths: STATUS,
 	getTrackedContent: STATUS,
+	getHeldSend: STATUS,
 	getClientForFile:
 		"returns one primary client; a diagnostics read on it is a member access the scan reads as its own site",
 	getWarmClientForFile:
@@ -129,8 +131,13 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	recoverUnattributedAnswer:
 		"a document recovery sync: after an ambiguous version-less burst it resends one file's content through the notify seam and returns whether that send went out, never diagnostics rows",
 	notifyExternalFileChange: SYNC,
+	sendDeletedFiles: SYNC,
 	notifyOutOfBandFileChanges: SYNC,
 	announceCreatedFiles: SYNC,
+	closedFileWatchers: STATUS,
+	liveClients: STATUS,
+	sendGoneDocuments: SYNC,
+	syncClosedFiles: SYNC,
 	resyncGitChangedFiles: SYNC,
 	resyncHeldPrimaries: SYNC,
 	sweepDocumentDrift: SYNC,
@@ -153,6 +160,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	// #6043: the settings tree a file's client sent its server, read so a sync
 	// reply is filtered as the server filters its publications.
 	getSentSettings: STATUS,
+	getStampedPaths: STATUS,
 	getOperationSupport: STATUS,
 	getCapabilitySnapshots: STATUS,
 	getWorkspaceDiagnosticsSupport: STATUS,
@@ -225,6 +233,11 @@ const LSP_DIAGNOSTICS_TOOL_ROUTES: readonly RouteId[] = [
 	"lsp_diagnostics primary-only",
 	"MCP pilens_diagnostics",
 ];
+/** #6592: `checkFile` answers `lsp_navigation workspaceDiagnostics` too. */
+const CHECK_ROUTES: readonly RouteId[] = [
+	...LSP_DIAGNOSTICS_TOOL_ROUTES,
+	"lsp_navigation workspaceDiagnostics",
+];
 
 /**
  * Every derived site: the matrix routes that reach it, or why none does. The
@@ -240,11 +253,15 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	"clients/actionable-warnings.ts#enrichFileFromLsp:getDiagnostics": {
 		routes: ["turn-end actionable warnings"],
 	},
-	"clients/late-answer-drain.ts#absorbLatePrimaryBlockers:readCachedDiagnosticsForServers":
+	"clients/late-answer-drain.ts#readLateAnswers:readCachedDiagnosticsForServers":
 		{
 			exempt:
-				"#6094: a read-only cache probe of already-spawned primary clients for the pairs a touch marked; it creates no client, starts no switched-off server, and gives no verdict itself (the freshness + policy verdict in the same module records the blocker)",
+				"#6094, #6369, #6417: the one read-only cache probe of the commit gate, turn end and the final settle, for the servers an edit's touch already named; it creates no client, starts no switched-off server, and gives no verdict itself. Pinned by tests/clients/late-answer-drain.test.ts",
 		},
+	"clients/late-answer-drain.ts#readLateAnswers:confirmCachedAnswer": {
+		exempt:
+			"#6417: asks only a running client that already holds the file open, and only after that probe found its answer; it starts no server. Pinned by tests/clients/lsp/late-primary-findings.test.ts",
+	},
 	"clients/dispatch/integration.ts#computeCascadeForFile:getAllDiagnostics": {
 		exempt:
 			"the cascade's snapshot of running clients' rows for import neighbours of a written file; it starts no server",
@@ -328,15 +345,6 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	},
 	'clients/pipeline.ts#resyncLspFile:touchFile{clientScope: "primary", diagnostics: "none"}':
 		{ routes: ["write-time dispatch"] },
-	"clients/runtime-turn.ts#handleTurnEnd:readCachedDiagnosticsForServers": {
-		exempt:
-			"turn-end late coverage reads cached rows of the server ids the dispatch already named; it starts no server",
-	},
-	"clients/late-answer-drain.ts#collectSettledLateAnswers:readCachedDiagnosticsForServers":
-		{
-			exempt:
-				"#6369: the final settlement's read-only cached-diagnostics probe for the auxiliary servers the edit's deferred sends already named; it creates no client, starts no switched-off server, and gives no verdict itself (the shared drain's freshness and policy verdict decides delivery). Pinned by tests/clients/late-answer-drain.test.ts and tests/clients/prompt-cache-prefix-writers.test.ts",
-		},
 	'clients/runtime-session.ts#igniteDominantLanguageWarm:touchFile{clientScope: "primary", diagnostics: "none"}':
 		{
 			exempt:
@@ -361,19 +369,19 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		routes: ["lens_diagnostics mode=full"],
 	},
 	"tools/lsp-diagnostics.ts#collectDiagnosticsForFile:getDiagnostics": {
-		routes: LSP_DIAGNOSTICS_TOOL_ROUTES,
+		routes: CHECK_ROUTES,
 	},
 	'tools/lsp-diagnostics.ts#collectDiagnosticsForFile:touchFile{clientScope: serverScope, diagnostics: "document"}':
-		{ routes: LSP_DIAGNOSTICS_TOOL_ROUTES },
+		{ routes: CHECK_ROUTES },
 	"tools/lsp-navigation.ts#createLspNavigationTool:getAllDiagnostics": {
 		exempt:
 			"the path-less workspaceDiagnostics snapshot starts no server and claims no verdict; a switched-off server's rows are pinned out by tests/tools/lsp-diagnostics-opengrep-disabled-4323.test.ts 'leaves a running Opengrep's rows out of the path-less lsp_navigation snapshot'",
 	},
-	"tools/lsp-navigation.ts#createLspNavigationTool:getDiagnostics": {
-		routes: ["lsp_navigation workspaceDiagnostics"],
-	},
 	'tools/lsp-navigation.ts#openFileBestEffort:touchFile{clientScope: waitForDiagnostics ? "all" : "primary", diagnostics: waitForDiagnostics ? "document" : "none"}':
-		{ routes: ["lsp_navigation workspaceDiagnostics"] },
+		{
+			exempt:
+				"opens the file for a position request, or again after an empty answer to one; its result is not read, so it claims no verdict",
+		},
 };
 
 interface SourceFile {
@@ -1044,7 +1052,7 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 		});
 	});
 
-	// Recurrence this guards (#3801): the 15 columns were split over five files
+	// Recurrence this guards (#3801): the 13 columns are split over five files
 	// (`COLUMNS_PER_FILE` each) so the sequencer can balance them. A sixth
 	// file's worth of columns, or a file that goes missing, would drop columns
 	// silently, because each file only runs its own slice. A file that calls
@@ -1450,7 +1458,7 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 			const projectColumns = COLUMNS.filter((column) =>
 				column.id.startsWith("project "),
 			);
-			expect(projectColumns.length).toBe(4);
+			expect(projectColumns.length).toBe(1);
 			for (const column of projectColumns) {
 				expect(column.flag, column.id).toBeUndefined();
 				expect(column.projectConfig, column.id).toBeDefined();

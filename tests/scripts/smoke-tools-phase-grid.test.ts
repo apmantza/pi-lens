@@ -1,3 +1,4 @@
+// flake-shape: service-double — #6475: the no-clean-answer verdict reads what the server's own process received and published; a real server cannot be told to stay silent, die or publish on demand
 // #5949: the phase grid's verdicts, through the real gate entry
 // (`runLspGate`) on the real `typescript` row (its cells and kit), the real
 // fixture copies and the real in-process record (`clients/widget-state.ts`).
@@ -28,6 +29,9 @@ type Fault =
 	| "noRetire"
 	| "repeatReplays"
 	| "createdStale"
+	| "deletedStale"
+	| "deletedStaleOnce"
+	| "importerBroken"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -36,7 +40,12 @@ type Fault =
 	| "secondShared"
 	| "noRecord"
 	| "errorClean"
-	| "throws";
+	| "throws"
+	| "findings"
+	| "unavailable"
+	| "dies"
+	| "publishes"
+	| "unsent";
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const SEED = '"not a number"';
@@ -68,6 +77,7 @@ function scriptedTool(
 	calls: string[],
 ) {
 	let cleanAnswers = 0;
+	let afterDelete = 0;
 	return (
 		_nextWriteIndex: unknown,
 		onConfirmedNoBlockers?: (info: { filePath: string }) => void,
@@ -97,8 +107,15 @@ function scriptedTool(
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
 			const missing =
 				imported !== undefined &&
-				(faults.has("createdStale") ||
+				((imported !== "gate_gone" && faults.has("createdStale")) ||
+					(imported === "gate_gone" && faults.has("importerBroken")) ||
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
+			// #6541: the server that goes on answering from the deleted text.
+			const falseClean =
+				missing &&
+				imported === "gate_gone" &&
+				(faults.has("deletedStale") ||
+					(faults.has("deletedStaleOnce") && afterDelete++ === 0));
 			// `normalizeMapKey` answers forward slashes on every platform
 			// (clients/path-utils.ts win32 arm: `replace(/\\/g, "/")`), so the
 			// predicates on `file` and `second` use `/`, not `path.sep`, which
@@ -112,7 +129,7 @@ function scriptedTool(
 			if (content.includes(SEED) && !faults.has("noFinding")) {
 				if (!(faults.has("secondSilent") && nested("second-project")))
 					message = "Type 'string' is not assignable to type 'number'.";
-			} else if (missing) {
+			} else if (missing && !falseClean) {
 				message = `Cannot find module './${imported}' or its corresponding type declarations.`;
 			} else if (isMain && faults.has("fixStale")) {
 				message = "Type 'string' is not assignable to type 'number'.";
@@ -158,6 +175,16 @@ function scriptedTool(
 					details: { primaryDiagnosticsCount: 0, totalDiagnostics: 0 },
 				};
 			}
+			// The tool's three answers that are not a confirmed clean.
+			if (faults.has("unavailable") && nested("clean-project")) {
+				return {
+					content: [{ text: "Primary LSP (typescript): not available" }],
+					details: {
+						primaryDiagnosticsCount: 0,
+						primaryUnavailable: "not available",
+					},
+				};
+			}
 			if (faults.has("neverConfirm") && nested("clean-project")) {
 				return {
 					content: [
@@ -165,7 +192,11 @@ function scriptedTool(
 							text: "Primary LSP (typescript): unconfirmed — the server is silent on a clean re-check. NOT the same as 0 diagnostics.",
 						},
 					],
-					details: { primaryDiagnosticsCount: 0, totalDiagnostics: 0 },
+					details: {
+						primaryDiagnosticsCount: faults.has("findings") ? 2 : 0,
+						totalDiagnostics: 0,
+						timedOut: true,
+					},
 				};
 			}
 			if (isMain) cleanAnswers += 1;
@@ -194,6 +225,34 @@ function scriptedTool(
 	});
 }
 
+/** The clock moves instead of a timer: `pollUntil` reads Date.now. */
+function fakeClock() {
+	let skewMs = 0;
+	const now = Date.now.bind(Date);
+	vi.spyOn(Date, "now").mockImplementation(() => now() + skewMs);
+	return (ms: number) => {
+		skewMs += ms;
+	};
+}
+
+function lagged<T extends (...args: never[]) => unknown>(
+	create: T,
+	lag: () => void,
+): T {
+	return ((...args: never[]) => {
+		const tool = create(...args) as {
+			execute: (...a: unknown[]) => Promise<unknown>;
+		};
+		return {
+			...tool,
+			execute: async (...a: unknown[]) => {
+				lag();
+				return tool.execute(...a);
+			},
+		};
+	}) as unknown as T;
+}
+
 async function runRow(
 	faults: Fault[] = [],
 	phases: Record<string, unknown> = typescript.phases!,
@@ -201,7 +260,16 @@ async function runRow(
 		file = typescript.file,
 		handshake = "pass",
 		spelling = "real",
+		noCleanAnswer,
+		budgetMs = 60_000,
+		lagMs = 0,
+		editLagMs = 0,
 	}: {
+		/** #6475: the production wait, and the tool's and the edit's lag. */
+		budgetMs?: number;
+		lagMs?: number;
+		editLagMs?: number;
+		noCleanAnswer?: string;
 		file?: string;
 		handshake?: string;
 		/** `link` spells the workspace through a symlink (#5971). */
@@ -234,9 +302,25 @@ async function runRow(
 		fs.mkdirSync(path.dirname(absFile), { recursive: true });
 		fs.renameSync(path.join(workspace, typescript.file), absFile);
 	}
-	const row = { ...typescript, file, phases };
+	// The grid only: the stored-answer witness (#6547) has its own tests.
+	const row = {
+		...typescript,
+		file,
+		phases,
+		noCleanAnswer,
+		storedReplay: undefined,
+	};
 	const roots = new Set<string>();
 	const calls: string[] = [];
+	const advance = lagMs || editLagMs ? fakeClock() : () => {};
+	const edit = editDriverDouble(() => makeLspServiceDouble());
+	const driveEdit = Object.assign(
+		async (...args: unknown[]) => {
+			advance(editLagMs);
+			return edit(...args);
+		},
+		{ auxiliaryIds: edit.auxiliaryIds },
+	);
 	const output: string[] = [];
 	vi.spyOn(console, "log").mockImplementation((...args) =>
 		output.push(args.join(" ")),
@@ -256,19 +340,33 @@ async function runRow(
 				absFile,
 				cleanup: vi.fn(),
 			})),
-			createLspDiagnosticsTool: scriptedTool(
-				new Set(faults),
-				() => absFile,
-				workspace,
-				roots,
-				calls,
+			createLspDiagnosticsTool: lagged(
+				scriptedTool(new Set(faults), () => absFile, workspace, roots, calls),
+				() => advance(lagMs),
 			),
+			budgetForFile: () => budgetMs,
+			sleep: vi.fn(async () => undefined),
 			adoptProjectTrustFromContext: vi.fn(),
-			driveEdit: editDriverDouble(() => makeLspServiceDouble()),
+			driveEdit,
+			driveDelete: async (deleted: string) => fs.unlinkSync(deleted),
 			getLSPService: () =>
 				makeLspServiceDouble({
 					livePrimaryClientRoots: () =>
 						[...roots].map((root) => ({ root, spawnedAt: 0 })),
+					getWarmClientForFile: vi.fn(async () =>
+						faults.includes("dies")
+							? undefined
+							: {
+									client: {
+										getDiagnostics: () => [],
+										hover: async () => ({ contents: "x" }),
+										getPublicationCountsForPath: () => ({
+											sent: faults.includes("unsent") ? 0 : 1,
+											published: faults.includes("publishes") ? 1 : 0,
+										}),
+									},
+								},
+					) as never,
 				}),
 			createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
 			// git is the process boundary; a `.git` directory is what the
@@ -287,10 +385,63 @@ async function runRow(
 	return { failures, text, state, calls, workspace };
 }
 
+const TIMED = ["fixToClean", "repeatWriteSilent", "secondProject"] as const;
+
+// #6475 slice 5b: run 51444950914 passed rows whose clean answer took 8 s of a
+// 1 s production wait; the cell printed the time and judged only the answer.
+describe("a late clean answer is never a plain pass (#6475)", () => {
+	it("prints every timed phase as late and fails nothing", async () => {
+		const { failures, state, text } = await runRow([], undefined, {
+			budgetMs: 1,
+			lagMs: 20,
+		});
+		expect(TIMED.map(state)).toEqual(["◷", "◷", "◷"]);
+		expect(text).toMatch(/ fixToClean .*late: took \d+ms, over the 1ms budget/);
+		expect(text).toContain("3 late (over budget");
+		expect(failures, text).toBe(0);
+	});
+
+	// Round 1 timed only the polls, so the edit's own wait was never judged.
+	it("counts the edit's wait in every timed phase", async () => {
+		const { state } = await runRow([], undefined, {
+			budgetMs: 10_000,
+			editLagMs: 60_000,
+		});
+		expect(TIMED.map(state)).toEqual(["◷", "◷", "◷"]);
+	});
+
+	// The second project's first answer waits for its own client to start.
+	it("counts the first appearance in secondProject's wait", async () => {
+		const { state } = await runRow([], undefined, {
+			budgetMs: 15_000,
+			lagMs: 10_000,
+		});
+		expect(state("secondProject")).toBe("◷");
+		expect(state("fixToClean")).toBe("✓");
+	});
+
+	it("fails a late row whose production budget is unknown", async () => {
+		const { text, failures } = await runRow([], undefined, {
+			budgetMs: Number.NaN,
+		});
+		expect(text).toContain("(invalid-timing)");
+		expect(failures).toBeGreaterThan(0);
+	});
+
+	it("fails a wrong answer however slow", async () => {
+		const { state } = await runRow(["secondOther"], undefined, {
+			budgetMs: 1,
+			lagMs: 20,
+		});
+		expect(state("secondProject")).toBe("✗");
+	});
+});
+
 const PHASES = [
 	"fixToClean",
 	"repeatWriteSilent",
 	"createdModule",
+	"deletedModule",
 	"secondProject",
 	"confirmedClean",
 ] as const;
@@ -298,10 +449,10 @@ const PHASES = [
 describe("LSP phase grid phases (#5949)", () => {
 	it("passes every phase of the typescript row against a server that answers each correctly", async () => {
 		const { failures, state, text } = await runRow();
-		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓"]);
+		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓", "✓"]);
 		expect(failures).toBe(0);
-		expect(text).toContain("LSP phase grid: 1 rows, cells run 6");
-		expect(text).toContain("phases reached 5 of 5");
+		expect(text).toContain("LSP phase grid: 1 rows, cells run 7");
+		expect(text).toContain("phases reached 6 of 6");
 		expect(text).toContain("from its own client at second-project");
 	});
 
@@ -409,7 +560,7 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { text } = await runRow([], typescript.phases, {
 			handshake: "fail",
 		});
-		expect(text).toContain("phases reached 0 of 5");
+		expect(text).toContain("phases reached 0 of 6");
 	});
 
 	// #5932: a fixed file that keeps its finding never retires.
@@ -456,12 +607,54 @@ describe("LSP phase grid phases (#5949)", () => {
 	});
 
 	// #5937: the second project's file is answered from the wrong project.
+	// #6541, recurrence #6538: the importer of a deleted module read clean from
+	// the server's old document. One such answer is the defect, also when a
+	// later one is right.
+	it.each([
+		["deletedStale", "never read"],
+		["deletedStaleOnce", "1 answer(s) read confirmed clean"],
+		["importerBroken", "precondition: the importer with its module there"],
+	] as const)("reds deletedModule on %s", async (fault, detail) => {
+		const { state, text } = await runRow([fault]);
+		expect(state("deletedModule")).toBe("✗");
+		expect(text).toContain(detail);
+		expect(state("secondProject")).toBe("✓");
+	});
+
 	it("reds secondProject when the second project's finding never appears", async () => {
 		const { state, text } = await runRow(["secondSilent"]);
 		expect(state("secondProject")).toBe("✗");
 		expect(text).toContain(
 			"the second project's seeded finding never appeared",
 		);
+	});
+
+	// Recurrence (#6475): a server that says nothing about a clean file read as a
+	// red row every night, and a cell listing the bad outcomes passed findings
+	// and a dead server (review of #6526).
+	it("passes a row with no clean answer on that outcome alone", async () => {
+		const read = async (faults: Fault[]) => {
+			widgetState.clearWidgetState();
+			vi.restoreAllMocks();
+			const run = await runRow(faults, typescript.phases!, {
+				noCleanAnswer: "publishes nothing for a clean file (#6475)",
+			});
+			return { state: run.state("confirmedClean"), text: run.text };
+		};
+		const quiet = await read(["neverConfirm"]);
+		expect(quiet.state).toBe("∅");
+		for (const [faults, why] of [
+			[["neverConfirm", "findings"], "did not report a missing answer"],
+			[["unavailable"], "did not report a missing answer"],
+			[[], "did not report a missing answer"],
+			[["neverConfirm", "dies"], "no live client after didOpen"],
+			[["neverConfirm", "publishes"], "published for a clean file (1)"],
+			[["neverConfirm", "unsent"], "never sent the file"],
+		] as [Fault[], string][]) {
+			const bad = await read(faults);
+			expect(bad.state, faults.join("+")).toBe("✗");
+			expect(bad.text, faults.join("+")).toContain(why);
+		}
 	});
 
 	// #5943: a clean file that only ever answers unconfirmed.
@@ -531,6 +724,7 @@ describe("LSP phase grid phases (#5949)", () => {
 						livePrimaryClientRoots: () =>
 							[...roots].map((root) => ({ root, spawnedAt: 0 })),
 					}),
+				budgetForFile: () => 60_000,
 				createdModulePoll: { deadlineMs: 60, intervalMs: 2 },
 				initRepo: (dir: string) => {
 					initRepoCalls.push(dir);
@@ -545,7 +739,7 @@ describe("LSP phase grid phases (#5949)", () => {
 
 	it("reports every later phase as not reached when appears fails, and counts only appears", async () => {
 		const { state, failures } = await runRow(["noFinding"]);
-		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
 		expect(failures).toBe(1);
 	});
 
@@ -583,7 +777,7 @@ describe("LSP phase grid phases (#5949)", () => {
 			...known,
 		});
 		expect(failing.text).toContain("(known: the server never publishes");
-		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
 		expect(failing.failures).toBe(0);
 		const passing = await runRow([], { ...typescript.phases, ...known });
 		expect(passing.text).toContain("the knownRed cell is stale");

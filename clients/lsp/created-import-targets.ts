@@ -166,7 +166,10 @@ function holdsReexport(text: string): boolean {
  * match in a non-JS/TS file only makes the scope incomplete (fails closed).
  * Memoized per call in `seen`.
  */
-function reexportsFrom(target: string, seen: Map<string, boolean>): boolean {
+export function reexportsFrom(
+	target: string,
+	seen: Map<string, boolean>,
+): boolean {
 	let answer = seen.get(target);
 	if (answer === undefined) {
 		try {

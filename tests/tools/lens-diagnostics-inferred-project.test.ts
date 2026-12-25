@@ -64,6 +64,7 @@ vi.mock(
 				typeof import("../../clients/project-diagnostics/cache.js")
 			>()
 		).PROJECT_DIAGNOSTICS_CACHE_VERSION,
+		hasOutdatedProjectDiagnosticsSnapshot: () => false,
 		loadProjectDiagnosticsSnapshot: vi.fn(),
 		loadProjectDiagnosticsDeltaReport: vi.fn(),
 		reconcileProjectDiagnosticsSnapshot: (snapshot: unknown) => ({

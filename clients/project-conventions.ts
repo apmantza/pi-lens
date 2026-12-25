@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readBoundedFile } from "./bounded-file-read.js";
 import { readProjectJson } from "./json-cache-read.js";
 
 type FrameworkConfidence = "high" | "medium" | "low";
@@ -160,13 +161,9 @@ function summarizeAgentDocs(cwd: string): AgentDocSummary[] {
 	const docs: AgentDocSummary[] = [];
 	for (const candidate of AGENT_DOC_CANDIDATES) {
 		const abs = path.join(cwd, candidate);
-		try {
-			const raw = fs.readFileSync(abs, "utf-8");
-			const lineCount = raw.split(/\r?\n/).length;
-			docs.push({ filePath: candidate, lineCount });
-		} catch {
-			// candidate not present
-		}
+		const { text } = readBoundedFile(abs);
+		if (text === undefined) continue;
+		docs.push({ filePath: candidate, lineCount: text.split(/\r?\n/).length });
 	}
 	return docs;
 }

@@ -5,8 +5,8 @@
  * `refuseOutOfRootWrites` is the guard. A file outside the session's writable
  * roots (an adopted sibling project, a vendor path, a path no project owns) is
  * refused, and the refusal is recorded once. The formatter, `ast_grep_replace`,
- * `lens_diagnostic_mark` and `applyWorkspaceEdit` call it at the point each
- * can still refuse before its first write.
+ * `lens_diagnostic_mark`, `applyWorkspaceEdit` and the fix-run restore call it
+ * at the point each can still refuse before its first write.
  *
  * `writeSourceFile` is the wrapper. The writer's read-modify-write runs inside
  * pi's per-file mutation queue (an agent edit cannot land between its read and

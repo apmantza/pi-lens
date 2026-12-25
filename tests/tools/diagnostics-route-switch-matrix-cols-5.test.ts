@@ -1,5 +1,5 @@
 /**
- * #4403 (split for #3801): columns 13 to 15 of the diagnostics
+ * #4403 (split for #3801): column 13 of the diagnostics
  * route/switch matrix. Every route runs under each column and shows the state
  * table's row for it. The columns, the fixture and the expected rows live in
  * `tests/support/diagnostics-route-matrix-kit.ts`; the code-derived route scan

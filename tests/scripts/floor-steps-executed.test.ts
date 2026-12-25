@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the subject is the shell text of the evaluated-floor steps in grammar-health.yml, ci.yml and lint.yml (exit-code mapping, `set +e`, a step output read by a later step, `| tee` under pipefail); only a real bash running the extracted `run:` shows that a swallowed status or a renamed step id reds the night. The one stand-in is a fake `node` on PATH at the process boundary for the producer being floored; the shell, tee and the real scripts/assert-evaluated.mjs are the real ones.
-// lane: wall-clock-budget (serialized); no wall-clock assertion, each case is a
+// No wall-clock assertion: each case is a
 // few-millisecond shell run plus one short node start.
 /**
  * Recurrence #4518 (review r1 F1): the Swift and APFS floor steps were pinned

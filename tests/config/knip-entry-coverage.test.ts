@@ -144,52 +144,6 @@ const LANE_ALREADY_REACHED: Readonly<Record<string, string>> = {
 	"tests/support/fault-injection.test.ts":
 		"already reached through the Vitest config's default project graph; " +
 		"Knip reports an explicit entry as redundant",
-	"tests/support/git-config-guard.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	"tests/support/git-fixture-env.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	// #3082: verified, not assumed — `npm run knip` with
-	// "tests/support/tests-tree-write-guard.test.ts" added to knip.jsonc's
-	// entry list reported "Remove redundant entry pattern" for exactly that
-	// line, and without it knip reports no unused file.
-	// #3179: verified the same way as its sibling below — `npm run knip` with
-	// "tests/support/tests-tree-write-guard-race.test.ts" added to
-	// knip.jsonc's entry list reported "Remove redundant entry pattern" for
-	// exactly that line.
-	"tests/support/tests-tree-write-guard-race.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	"tests/support/tests-tree-write-guard.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	// #4709: verified the same way — `npm run knip` with this file added to
-	// knip.jsonc's entry list reported "Remove redundant entry pattern" for it.
-	"tests/support/path-probe-stub.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	// #3703: verified the same way — `npm run knip` with this file added to
-	// knip.jsonc's entry list reported "Remove redundant entry pattern" for it.
-	"tests/support/vitest-setup-registry-teardown.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	// #2912: verified the same way — `npm run knip` with this file added to
-	// knip.jsonc's entry list reported "Remove redundant entry pattern" for it.
-	"tests/support/tmp-root-teardown.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	// #4504: verified the same way — `npm run knip` with this file added to
-	// knip.jsonc's entry list reported "Remove redundant entry pattern" for it.
-	"tests/index-4504-opaque-prescan-root-witness.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
-	// #5150: verified the same way — `npm run knip` with this file added to
-	// knip.jsonc's entry list reported "Remove redundant entry pattern" for
-	// exactly that line, and without it knip reports no unused file.
-	"tests/mcp/project-report-text-parity.smoke.test.ts":
-		"already reached through the Vitest config's default project graph; " +
-		"Knip reports an explicit entry as redundant",
 };
 
 describe("knip entry coverage (#2698)", () => {

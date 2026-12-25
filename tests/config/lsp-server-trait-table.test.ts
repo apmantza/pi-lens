@@ -224,6 +224,15 @@ describe("#1756 stage 1 — declared server trait table", () => {
 			30,
 		);
 		expect(rechecks).toEqual(["fsharp", "java", "python", "typescript"]);
+		// #6574: `silent` keeps a stored clean with no new send, and `when-forced`
+		// adds clangd's own fields to a didChange. Either on a server not measured
+		// for it is a false clean or an unknown field.
+		const having = (value: string) =>
+			LSP_SERVERS.filter(
+				(server) => serverTraits(server).resendRecheck === value,
+			).map((server) => server.id);
+		expect(having("silent")).toEqual(["cue"]);
+		expect(having("when-forced")).toEqual(["cpp"]);
 		// #4829 verify r3 F5: the re-send's model (DependencyResend.cfg) sets
 		// `Drain = FALSE` because the phase drains only `single-task-ordered`
 		// clients. A re-checking row that turned ordered would drain, and the

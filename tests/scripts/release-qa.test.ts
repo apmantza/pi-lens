@@ -495,6 +495,7 @@ describe("release-QA RPC capture carries the extension log (#4316)", () => {
 				env: { ...process.env, PI_LENS_HOME: home, FAKE_PI_MODE: mode },
 				timeoutMs: options.timeoutMs,
 				warmWaitMs: options.warmWaitMs ?? 900,
+				askAfterMs: 500,
 			});
 		} finally {
 			toIsoSpy?.mockRestore();
@@ -537,12 +538,13 @@ describe("release-QA RPC capture carries the extension log (#4316)", () => {
 
 	// Recurrence (review F3): the response deadline kept running through the
 	// warm wait, so a slow registration plus the wait read as "no get_commands
-	// response". get_commands goes out at 3 s and the answer lands just after;
-	// the 3.6 s deadline would expire mid-wait if the response did not clear it.
+	// response". get_commands goes out at 0.5 s here; the fake pi has 2 s to
+	// answer, and the 2.5 s deadline would expire mid-wait (the wait ends 3 s in
+	// at the earliest) if the response did not clear it.
 	it("does not let the response deadline expire during the warm wait", async () => {
 		const result = await capture("silent", {
-			timeoutMs: 3600,
-			warmWaitMs: 1500,
+			timeoutMs: 2500,
+			warmWaitMs: 2500,
 		});
 		expect(result.ok).toBe(true);
 	}, 20_000);
@@ -572,6 +574,7 @@ describe("release-QA RPC capture carries the extension log (#4316)", () => {
 				cwd: dir,
 				env: { ...process.env, PI_LENS_HOME: home, FAKE_PI_MODE: "healthy" },
 				awaitWarm: false,
+				askAfterMs: 500,
 			});
 			expect(result).toMatchObject({ ok: true, extensionLog: "" });
 		} finally {
@@ -2319,8 +2322,15 @@ describe("release-QA --mode call site (#6239 review F1)", () => {
 				fakePi,
 				[
 					"#!/usr/bin/env node",
+					'import fs from "node:fs";',
+					'import path from "node:path";',
 					"const args = process.argv.slice(2);",
 					'if (args[0] === "install") process.exit(0);',
+					// A failed warm ends the runner's 10 s watch of the log at once; no
+					// row of this baseline judges the warm.
+					"const home = process.env.PI_LENS_HOME;",
+					"fs.mkdirSync(home, { recursive: true });",
+					'fs.appendFileSync(path.join(home, "extension.log"), JSON.stringify({ ts: new Date().toISOString(), message: "warm failed" }) + "\\n");',
 					'process.stdin.setEncoding("utf8");',
 					'let buf = "";',
 					'process.stdin.on("data", (chunk) => {',

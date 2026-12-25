@@ -88,7 +88,7 @@
 import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readTextFileOrUndefined } from "./cargo-manifest.js";
+import { readBoundedFileAsync } from "./bounded-file-read.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import { logExtension } from "./extension-log.js";
 import { realpathOrResolve, walkUpDirs } from "./path-utils.js";
@@ -322,9 +322,9 @@ async function stylesForGradleDir(
 	gradleDir: string,
 ): Promise<GradleKtfmtStyles> {
 	for (const gradleFile of KTFMT_GRADLE_ROOT_FILES) {
-		const content = await readTextFileOrUndefined(
-			path.join(gradleDir, gradleFile),
-		);
+		const content = (
+			await readBoundedFileAsync(path.join(gradleDir, gradleFile))
+		).text;
 		if (content === undefined) continue;
 		const styles = stylesFromGradleContent(content);
 		if (styles.own || styles.descendants) return styles;

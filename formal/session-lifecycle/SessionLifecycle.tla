@@ -1459,7 +1459,7 @@ Activate ==
                    ownDrop, recorded, resets, dupDone, landed, reads, predOf,
                    adV, steps, used>>
 
-\* A context call of a live scope (consumeAgentNudge): under #3757 it prunes
+\* A live scope's entry that pi took (settleAgentNudge): under #3757 it prunes
 \* the retired scopes' advisories and takes its own; without it, it takes
 \* every queued advisory.
 Context ==

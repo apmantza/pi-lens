@@ -61,6 +61,10 @@ import {
 	type PythonVerdictRow,
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
+import {
+	type AnswerEvidence,
+	lookBeforeAnswer,
+} from "../clients/out-of-band-changes.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
 import {
 	crossLaneKey,
@@ -104,6 +108,8 @@ import {
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import type { LSPWorkspaceUnconfirmedReason } from "../clients/lsp/capabilities.js";
 import { getFullScanWallClockMs } from "../clients/lsp/workspace-sweep-hold.js";
+import { WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS } from "../clients/lsp/workspace-sweep.js";
+import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
 	hashDiagnosticContent,
@@ -113,6 +119,7 @@ import {
 import type { CacheManager } from "../clients/cache-manager.js";
 import {
 	loadProjectDiagnosticsDeltaReport,
+	hasOutdatedProjectDiagnosticsSnapshot,
 	loadProjectDiagnosticsSnapshot,
 	PROJECT_DIAGNOSTICS_CACHE_VERSION,
 	reconcileProjectDiagnosticsSnapshot,
@@ -231,6 +238,7 @@ type LSPServiceLike = ReturnType<typeof getLSPService> & {
 			excludeServerIdsForFile?: (
 				filePath: string,
 			) => ReadonlySet<string> | undefined;
+			diskStamp?: AnswerEvidence["diskStamp"];
 		},
 	) => Promise<WorkspaceLspDiagnosticResult[]>;
 };
@@ -810,7 +818,11 @@ export function createLensDiagnosticsTool(
 					lspParams,
 					signal,
 					onUpdate,
-					ctx.signal ? { cwd, signal: ctx.signal } : { cwd },
+					{
+						cwd,
+						...(ctx.signal && { signal: ctx.signal }),
+						...(ctx.sessionManager && { sessionManager: ctx.sessionManager }),
+					},
 				)) as {
 					content: Array<{ type: "text"; text: string }>;
 					isError?: boolean;
@@ -881,7 +893,7 @@ export function createLensDiagnosticsTool(
 			// edits). Together these stop fixed-this-session findings from lingering.
 			await flushPending();
 			const stalePaths: string[] = [];
-			await reconcileStaleWidgetFiles((file) => stalePaths.push(file));
+			await reconcileStaleWidgetFiles((file) => stalePaths.push(file), getFlag);
 			// #5932: the inline-blocker records of this session, by the same rule:
 			// a record whose own file changed on disk after its verdict read it
 			// leaves the store and the commit gate before the all-clear reads it.
@@ -2330,6 +2342,8 @@ function mergeDiagnosticsWithWidgetSummaries(
 	authoritativeLspFiles?: ReadonlySet<string>,
 	authoritativeRunnerIds?: ReadonlySet<string>,
 	authoritativeRunnerCoverage?: readonly ProjectRunnerCoverage[],
+	/** #6536: servers the sweep did not ask; it is not authoritative for them. */
+	unaskedFor?: (filePath: string) => ReadonlySet<string>,
 ): FileDiagnosticSummary[] {
 	const byFile = new Map<string, FileDiagnosticSummary>();
 	// Every row the merge may list, in the order the sources come, collected
@@ -2381,8 +2395,14 @@ function mergeDiagnosticsWithWidgetSummaries(
 		// diagnostic via convertLspDiagnostics, so identity is stable in
 		// practice; inline pi-lens-ignore comments are the primary
 		// suppression mechanism.
-		if (authoritativeLspFiles?.has(fileKey)) continue;
-		const retained = summary.diagnostics ?? [];
+		let retained = summary.diagnostics ?? [];
+		if (authoritativeLspFiles?.has(fileKey)) {
+			const unasked = unaskedFor?.(filePath);
+			retained = retained.filter(
+				(d) => d.serverId !== undefined && unasked?.has(d.serverId),
+			);
+			if (retained.length === 0) continue;
+		}
 		const diagnostics = retained
 			.filter(
 				(diagnostic) =>
@@ -2415,7 +2435,7 @@ function mergeDiagnosticsWithWidgetSummaries(
 			// diagnostics that are no longer delivered — full mode rendered
 			// `main.go 1W … 1 warning` with no row under it. Recompute from what
 			// survived, and only then (an untouched file keeps its own counts).
-			diagnostics.length === retained.length
+			diagnostics.length === (summary.diagnostics ?? []).length
 				? { ...summary, filePath, diagnostics }
 				: summarizeDiagnostics(
 						filePath,
@@ -2663,9 +2683,20 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 		files?: string[];
 		includeGenerated?: boolean;
 	},
-): Promise<ProjectDiagnosticsSnapshot | undefined> {
+): Promise<
+	{ result: ProjectDiagnosticsSnapshot; scannedNow: boolean } | undefined
+> {
 	let loaded: ProjectDiagnosticsSnapshot | undefined;
-	if (shouldRefreshProjectDiagnostics(options.refreshRunners)) {
+	let rescan = shouldRefreshProjectDiagnostics(options.refreshRunners);
+	if (!rescan && shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
+		// The cached snapshot is a cross-session cache; drop diagnostics for files
+		// edited/deleted since the scan so a stale entry isn't replayed (#298).
+		loaded = loadProjectDiagnosticsSnapshot(cwd);
+		// #5258: a scan stored by an older version is scanned again, once: the
+		// new scan is saved in the current version.
+		rescan = !loaded && hasOutdatedProjectDiagnosticsSnapshot(cwd);
+	}
+	if (rescan) {
 		loaded = await scanProjectDiagnostics({
 			cwd,
 			tier: "cheap",
@@ -2674,10 +2705,6 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 			files: options.files,
 			includeGenerated: options.includeGenerated,
 		});
-	} else if (shouldUseCachedProjectDiagnostics(options.refreshRunners)) {
-		// The cached snapshot is a cross-session cache; drop diagnostics for files
-		// edited/deleted since the scan so a stale entry isn't replayed (#298).
-		loaded = loadProjectDiagnosticsSnapshot(cwd);
 	}
 	if (!loaded) return undefined;
 	// #3573: a fresh scan is reconciled too. Its `scannedAt` is taken after the
@@ -2705,13 +2732,11 @@ async function getProjectDiagnosticsSnapshotForFullMode(
 					loaded.diagnostics.length - reconciled.snapshot.diagnostics.length,
 				scannedAt: loaded.scannedAt,
 				// #3573: which arm retired them, now that both are reconciled.
-				arm: shouldRefreshProjectDiagnostics(options.refreshRunners)
-					? "fresh"
-					: "cached",
+				arm: rescan ? "fresh" : "cached",
 			},
 		});
 	}
-	return reconciled.snapshot;
+	return { result: reconciled.snapshot, scannedNow: rescan };
 }
 
 // @delivery-surface: lens-diagnostics:mode-full
@@ -2785,6 +2810,16 @@ async function formatFullMode(
 		pathsScope && !pathsScope.hasDirectoryEntries
 			? pathsScope.existingEntries
 			: undefined;
+	// #6547: bring the servers up to date with what other programs changed, and
+	// learn whether the project is still the one the stored answers describe.
+	// Before the scans below start: their CPU work would delay the sweep's first
+	// request while this look waits for the disk.
+	const { diskStamp } = await lookBeforeAnswer(
+		cwd,
+		pathsScope?.existingEntries ?? [cwd],
+		lspService,
+		signal,
+	);
 	// #613: the heavyweight-analyzer fresh-fetch (below) used to be `await`ed
 	// AFTER this Promise.all had already fully resolved — sequentially eating
 	// into the SAME wall-clock ceiling (`FULL_SCAN_WALL_CLOCK_MS`) the LSP sweep
@@ -2842,7 +2877,7 @@ async function formatFullMode(
 				return ids;
 			}
 		: undefined;
-	const [rawLspResults, rawProjectSnapshot, extracted] = await Promise.all([
+	const [rawLspResults, projectScan, extracted] = await Promise.all([
 		runWorkspaceDiagnostics.call(lspService, cwd, {
 			maxFiles: options.maxLspFiles,
 			signal,
@@ -2850,6 +2885,7 @@ async function formatFullMode(
 			onServerReady: options.onServerReady,
 			nextWriteIndex: options.nextWriteIndex,
 			files: explicitFiles,
+			diskStamp,
 			...(excludeServerIdsForFile
 				? { excludeServerIdsForFile }
 				: { excludeServerIds: options.excludeServerIds }),
@@ -2860,6 +2896,7 @@ async function formatFullMode(
 		}),
 		analyzersPromise,
 	]);
+	const rawProjectSnapshot = projectScan?.result;
 	if (extracted.analysisRootError) {
 		return {
 			content: [{ type: "text" as const, text: extracted.analysisRootError }],
@@ -2968,6 +3005,12 @@ async function formatFullMode(
 	// (defensive, matches the `applyInlineSuppressionsToSummaries` read-error
 	// discipline).
 	const policyMap = loadProjectRulePolicy(cwd);
+	const unaskedFor = (filePath: string): ReadonlySet<string> =>
+		unaskedServerIds(
+			filePath,
+			options.excludeServerIdsForFile?.(filePath) ?? options.excludeServerIds,
+			WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS,
+		);
 	// #571: reconcile this scan's fresh, CONFIRMED per-file results into the
 	// footer cache. A footer write is never allowed to fail the tool call, so
 	// any unexpected throw is swallowed.
@@ -3034,6 +3077,8 @@ async function formatFullMode(
 				// screen by re-arming the mtime gate. #3573: for a fresh result it
 				// is the sweep's read of the file.
 				result.observedAt,
+				false,
+				unaskedFor(result.filePath),
 			);
 			// A result rejected by the shared ordering guard is not authoritative
 			// for delivery. Otherwise full mode hides the old widget row while
@@ -3211,6 +3256,7 @@ async function formatFullMode(
 			authoritativeLspFiles,
 			authoritativeRunnerIds,
 			authoritativeRunnerCoverage,
+			unaskedFor,
 		),
 		cwd,
 		policyMap,
@@ -3304,8 +3350,11 @@ async function formatFullMode(
 			incompleteLanes: [
 				...(extracted.failed ?? []).map((item) => item.id),
 				...(extracted.partial ?? []),
+				...Object.keys(projectSnapshot?.partialRunners ?? {}),
 				...(extracted.abortedIds ?? []),
 				...(extracted.aborted ? ["aborted"] : []),
+				// #6536: a capped project scan never looked at the rest.
+				...(projectSnapshot?.scanTruncated ? ["scan-truncated"] : []),
 			],
 		},
 		blockerRecordsFor(options.runtime?.blockers, {
@@ -3394,6 +3443,25 @@ async function formatFullMode(
 	const auxiliaryCoverageNote =
 		uncoveredScannerIds.length > 0
 			? `\n\n⚠ Auxiliary coverage incomplete: ${uncoveredScannerIds.join(", ")} did not answer for ${partiallyCoveredLspResults.length} file(s). Findings from answering servers are included; this is not a clean verdict for the named scanner lane(s).`
+			: "";
+	const keptIds = new Set<string>();
+	let keptRows = 0;
+	const sweptKeys = new Set(
+		lspResults.map((result) => normalizeMapKey(result.filePath)),
+	);
+	for (const summary of summaries) {
+		if (!sweptKeys.has(normalizeMapKey(summary.filePath))) continue;
+		const unasked = unaskedFor(path.resolve(summary.filePath));
+		for (const d of summary.diagnostics) {
+			if (d.serverId === undefined || !unasked.has(d.serverId)) continue;
+			if (!matchesSeverity(d, severity)) continue;
+			keptIds.add(d.serverId);
+			keptRows++;
+		}
+	}
+	const keptNote =
+		keptRows > 0
+			? `\n\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(", ")}, shown from an earlier check.`
 			: "";
 	// #4944: an auxiliary the operator turned off was never asked, so it is in
 	// neither list above; say so, as `lsp_diagnostics` does ("Switched off, not
@@ -3591,12 +3659,14 @@ async function formatFullMode(
 	const cheapScanStatusNote = !projectRunnersRequested
 		? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run this call (${notRequestedReason(host)}).`
 		: options.refreshRunners === "cached"
-			? cheapScanScannedAtMs !== undefined &&
-				Number.isFinite(cheapScanScannedAtMs)
-				? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): served from cache, ${formatCacheAgeOld(
-						Date.now() - cheapScanScannedAtMs,
-					)} — not re-run this call.`
-				: `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`
+			? projectScan?.scannedNow
+				? "\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): run this call — the stored scan came from another pi-lens version."
+				: cheapScanScannedAtMs !== undefined &&
+					  Number.isFinite(cheapScanScannedAtMs)
+					? `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): served from cache, ${formatCacheAgeOld(
+							Date.now() - cheapScanScannedAtMs,
+						)} — not re-run this call.`
+					: `\n\ncheap project scan (tree-sitter/fact-rules/ast-grep): not run (no cached scan; refresh with refreshRunners=cheap/all to populate).`
 			: "";
 	const abortedNote =
 		abortedIds.size > 0
@@ -3643,7 +3713,12 @@ async function formatFullMode(
 		details: {
 			...result.details,
 			coldRunners: extracted.cold,
-			partialRunners: partialIds,
+			partialRunners: [
+				...new Set([
+					...partialIds,
+					...Object.keys(projectSnapshot?.partialRunners ?? {}),
+				]),
+			],
 			// #1623: the specific reason each cold id was skipped (single source
 			// of truth: extractors.ts's `formatNotRunEntry` renders the same map
 			// into the text note above) — lets a caller check WHY without parsing
@@ -3735,6 +3810,7 @@ async function formatFullMode(
 						note +
 						unconfirmedLspNote +
 						auxiliaryCoverageNote +
+						keptNote +
 						switchedOffNote +
 						lspPrimaryVsAuxiliaryNote +
 						partialNote +
@@ -3769,6 +3845,7 @@ async function formatFullMode(
 		cheapScanStatusNote ||
 		unconfirmedLspNote ||
 		auxiliaryCoverageNote ||
+		keptNote ||
 		switchedOffNote ||
 		lspPrimaryVsAuxiliaryNote
 	) {
@@ -3780,6 +3857,7 @@ async function formatFullMode(
 						result.content[0].text +
 						unconfirmedLspNote +
 						auxiliaryCoverageNote +
+						keptNote +
 						switchedOffNote +
 						lspPrimaryVsAuxiliaryNote +
 						partialNote +
@@ -4038,13 +4116,16 @@ async function formatAllMode(
 			: "");
 
 	// Filter to files with actual issues. A file whose only findings were
-	// demoted by the #1641 past-EOF gate has blocking/errors/warnings at 0 —
-	// counting it as "issue-free" would tell the agent the file is CLEAN when
-	// it actually has an unconfirmed finding waiting on a rescan. Surface it
-	// under `severity: "all"` (the gate's own advisory tier) so it stays
-	// visible; a narrower `error`/`warning` filter still excludes it, matching
-	// how those filters already treat any other non-matching severity.
+	// demoted by the #1641 past-EOF gate, or left by a changed file (#6536), has
+	// blocking/errors/warnings at 0 — counting it as "issue-free" would tell the
+	// agent the file is CLEAN when it actually has an unconfirmed finding waiting
+	// on a rescan. It is listed under the severities its own row matches, which
+	// is what the "not checked again … shown" line counts.
 	const withIssues = visibleSummaries.filter((s) => {
+		if (
+			(s.diagnostics ?? []).some((d) => d.stale && matchesSeverity(d, severity))
+		)
+			return true;
 		if (severity === "error") return s.blocking > 0 || s.errors > 0;
 		// #2414: a "warning" filter must not admit hint/info — that is exactly
 		// the "present hints as warnings" defect this issue exists to close.
@@ -4054,13 +4135,7 @@ async function formatAllMode(
 		// warnings === 0) must still surface here, or the #2414 fix that stops
 		// hints inflating `warnings` would silently drop that file from the
 		// detailed listing instead of just from the compact warning tally.
-		return (
-			s.blocking > 0 ||
-			s.errors > 0 ||
-			s.warnings > 0 ||
-			s.advisories > 0 ||
-			(s.diagnostics ?? []).some((d) => d.stale)
-		);
+		return s.blocking > 0 || s.errors > 0 || s.warnings > 0 || s.advisories > 0;
 	});
 
 	// #5287: the files no check completed on are not part of "No issues".

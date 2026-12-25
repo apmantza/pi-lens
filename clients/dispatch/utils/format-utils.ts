@@ -102,13 +102,16 @@ export function formatPromotionNotes(diagnostics: Diagnostic[]): string {
 	return [...notes].map((note) => `  ℹ️ ${note}\n`).join("");
 }
 
+/** How many findings one block shows; the rest are a count. */
+export const MAX_SHOWN_FINDINGS = 10;
+
 /**
  * Format a group of diagnostics with semantic header
  */
 export function formatDiagnostics(
 	diagnostics: Diagnostic[],
 	semantic: OutputSemantic | string,
-	maxDisplay = 10,
+	maxDisplay = MAX_SHOWN_FINDINGS,
 	/** The file the block is rendered for; rows citing another file name it. */
 	renderedFor?: RenderedFor,
 ): string {

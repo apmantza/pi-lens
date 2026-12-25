@@ -71,7 +71,7 @@ import {
 	resolveSearchPathCommand,
 	trustScopedEnvironment,
 } from "../../../safe-spawn.js";
-import { probeToolAsync } from "../../../tool-probe.js";
+import { probeToolAsync, untrustedProbeOptions } from "../../../tool-probe.js";
 import { compareOrdinal } from "../../../string-utils.js";
 import {
 	getToolCommandSpec,
@@ -1721,6 +1721,7 @@ export function createAvailabilityChecker(
 										cwd: resolvedCwd,
 										env,
 										input: "",
+										...untrustedProbeOptions(),
 									});
 							return { result, budgetMs: remainingMs, deadlineAt };
 						},

@@ -399,6 +399,7 @@ export function captureGetCommands(opts: {
 	timeoutMs?: number;
 	awaitWarm?: boolean;
 	warmWaitMs?: number;
+	askAfterMs?: number;
 }): Promise<RpcCapture>;
 
 /** Every variable `scratchEnv` pins inside the scratch root. */

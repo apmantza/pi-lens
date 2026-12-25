@@ -10,11 +10,13 @@
 
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	PROJECT_CODE_REFUSED,
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
@@ -33,6 +35,10 @@ import {
 	type PipelineDeps,
 	runPipeline,
 } from "../../clients/pipeline.js";
+import {
+	readTranscript,
+	withToldTexts,
+} from "../../clients/transcript-delivery.js";
 import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
@@ -791,18 +797,15 @@ describe("Pipeline", () => {
 
 			expect(result.fileModified).toBe(true);
 			// #1590: the pipeline hands up the notice DATA and renders no sentence
-			// of its own — it cannot see whether the authoritative bytes shipped.
-			// `handleToolResult` renders it; the neutral wording is what a
-			// format-only change (no attachment) produces there.
-			expect(result.output).not.toContain(
-				"File was modified by auto-format/fix",
-			);
+			// of its own — it does not know the text the agent sent.
+			// `handleToolResult` renders it; a format-only change says re-read.
+			expect(result.output).not.toContain("Auto-format/fix changed");
 			expect(result.postAutofixNotice?.changedFiles).toContain(
 				path.basename(filePath),
 			);
 			expect(
-				renderPostAutofixNotice(result.postAutofixNotice as never, "none"),
-			).toContain("File was modified by auto-format/fix");
+				renderPostAutofixNotice(result.postAutofixNotice as never),
+			).toContain("Re-read it before you edit it again.");
 			// #1590 review F2: a run that changed the file must NOT also report
 			// itself clean. The notice moved a layer up, so the all-clear gate now
 			// has to account for it; without that, `output` falls through to
@@ -1971,6 +1974,41 @@ describe("Pipeline", () => {
 			});
 		});
 
+		it("shortens a reason only when it is the last one told", async () => {
+			// RECURRENCE GUARDED: #6599: with reasons A, B, then A again, "for the
+			// same reason as before" followed B's text and named the wrong reason.
+			const filePath = createTempFile(tmpDir, "app.ts", "const x = 1;");
+			const session = SessionManager.inMemory(tmpDir);
+			const lines: string[] = [];
+			for (const reason of ["A", "A", "B", "A"]) {
+				vi.mocked(dispatchLintWithResult).mockResolvedValue(
+					cleanDispatch({ unconfirmedStatus: reason }),
+				);
+				const { output, told } = await runPipeline(
+					createMockContext(filePath, { transcript: readTranscript(session) }),
+					createMockDeps(),
+				);
+				lines.push(output.split("unconfirmed")[1] ?? output);
+				session.appendMessage({
+					role: "toolResult",
+					toolCallId: "call",
+					toolName: "write",
+					content: [{ type: "text", text: output }],
+					details: withToldTexts(undefined, [
+						{ text: output, topics: told?.topics },
+					]),
+					isError: false,
+					timestamp: 0,
+				} as never);
+			}
+			expect(lines).toEqual([
+				" — A",
+				", for the same reason as before.",
+				" — B",
+				" — A",
+			]);
+		});
+
 		// Rows of the #5258 r2 state table (kind x primary x surface), read through
 		// the widget store the footer and the sidecar render from. The record is
 		// keyed by `normalizeMapKey`, not the host path (Windows, #5285 review F1).
@@ -2188,6 +2226,41 @@ describe("Pipeline", () => {
 			expect(formatFile).toHaveBeenCalled();
 			expect(result.output).toBe("");
 			expect(result.postAutofixNotice).toBeDefined();
+			expect(result.checkedClean).toBe(false);
+		});
+
+		// Recurrence: #6535, a refused formatter left the clean verdict standing,
+		// so a linked-worktree edit read "full LSP, formatting ... found nothing".
+		it("reports no checked clean verdict when a formatter was refused", async () => {
+			const filePath = createTempFile(tmpDir, "refused.ts", "const x=1;\n");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				cleanDispatch(answered),
+			);
+			const formatFile = vi.fn(async (fp: string) => ({
+				filePath: fp,
+				formatters: [
+					{
+						name: "biome",
+						success: true,
+						changed: false,
+						outcome: "unavailable" as const,
+						error: PROJECT_CODE_REFUSED,
+					},
+				],
+				anyChanged: false,
+				allSucceeded: true,
+			}));
+
+			const result = await runPipeline(
+				createMockContext(filePath, {
+					getFlag: (name) => name === "immediate-format",
+				}),
+				createMockDeps({
+					getFormatService: () => ({ recordRead: vi.fn(), formatFile }) as any,
+				}),
+			);
+
+			expect(result.output).toContain("Auto-format not run: biome");
 			expect(result.checkedClean).toBe(false);
 		});
 	});

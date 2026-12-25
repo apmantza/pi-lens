@@ -10,7 +10,7 @@
  * owner and no files) and refuses every other, so the cells below pin the
  * admitted forms by what the primary's next write does, and two refused forms
  * by the envelope they leave untouched. The newSession path end to end
- * is `tests/index-4751-newsession-turn-end-scope.test.ts`.
+ * is `tests/index-two-session-blockers.test.ts`.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";

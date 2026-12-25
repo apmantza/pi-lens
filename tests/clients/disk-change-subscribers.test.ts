@@ -387,11 +387,13 @@ describe("the diagnostics cache hears every detector", () => {
 			ensureDiskChangeSubscribers();
 			const changed = path.join(tmp, "src", "changed.ts");
 			const key = normalizeMapKey(changed);
+			// A gone path resolves to nothing, so a delete names its root (#6541).
+			const refused = origin === "agent-delete" ? normalizeMapKey(tmp) : key;
 			const pathRefusedAt = () =>
 				workspaceFileCreatedAtFor(
 					() => false,
 					() => true,
-					(creation) => creation.path === key,
+					(creation) => creation.path === refused,
 				);
 			expect(pathRefusedAt()).toBe(0);
 

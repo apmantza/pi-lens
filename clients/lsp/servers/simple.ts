@@ -39,7 +39,7 @@ export const GoServer: LSPServerInfo = launchedServer({
 	// `go install` dropped there resolves even when it isn't on PATH —
 	// which is also the retry target after the runtimeInstall below.
 	launch: {
-		candidates: () => goBinCandidates("gopls"),
+		candidates: (_root, refusals) => goBinCandidates("gopls", refusals),
 		args: [],
 		runtimeInstall: { runtimeCommand: "go", install: tryGoInstallGopls },
 		initialization: () => ({ ui: { semanticTokens: true } }),
@@ -293,6 +293,10 @@ export const LuaServer: LSPServerInfo = createTreeBinaryServer({
 export const CppServer: LSPServerInfo = createTreeBinaryServer({
 	id: "cpp",
 	idleEviction: "transparent",
+	// #6574: clangd 22.1.0 over raw JSON-RPC, a didChange of the same text and a
+	// didSave: no publish 4/4 with no header changed, a publish 2/2 with one
+	// changed. With both fields: a publish 6/6, about 120 ms after the send.
+	resendRecheck: "when-forced",
 	name: "clangd",
 	extensions: KIND_EXTENSIONS["cxx"],
 	root: serverRoot("cpp"),
@@ -407,6 +411,20 @@ export const MarksmanServer: LSPServerInfo = launchedServer({
 	id: "marksman",
 	idleEviction: "transparent",
 	role: "language",
+	deviations: {
+		REPUBLISH_ON_CHANGE: {
+			rule: "REPUBLISH_ON_CHANGE",
+			observed:
+				"marksman 2026-02-08 publishes nothing for a changed text whose diagnostics equal the last set",
+			measuredIn: {
+				probe: "republish-on-change",
+				server: "marksman 2026-02-08",
+				asOf: "2026-12-16",
+				evidence:
+					"tests/fixtures/lsp-conformance/marksman-2026-02-08.jsonl: v2 sent at 6946 ms and silent for 6 s, v3 answered in 209 ms",
+			},
+		},
+	},
 	name: "Marksman",
 	extensions: KIND_EXTENSIONS["markdown"],
 	// Index at the workspace root so cross-file checks (broken intra-repo links,
@@ -455,6 +473,11 @@ export const CueServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["cue"], images: ["cue.exe"] },
 	id: "cue",
 	idleEviction: "unmeasured",
+	// #6574: cue 0.18.1 over raw JSON-RPC: a clean text sent again got no publish
+	// in 38 of 38 sends. A change of the module's language version was published
+	// for the open file after the watched-file event: a new finding after 600 ms,
+	// a cleared one after 2 ms.
+	resendRecheck: "silent",
 	role: "language",
 	name: "CUE Language Server",
 	extensions: KIND_EXTENSIONS["cue"],

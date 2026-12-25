@@ -22,7 +22,9 @@ This document defines the user-visible inline contract for pi-lens.
 4) Turn-End Findings Are Deferred and One-Shot
 
 - Turn-end blockers are cached and injected in the next context message.
-- Findings are consumed once and not replayed repeatedly.
+- A blocker a tool result in the conversation already shows is not told again.
+- An unchanged blocker is one line that names its file, line and rule.
+- A blocker the conversation no longer holds is told in full again.
 
 Verification Tests
 

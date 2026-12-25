@@ -40,6 +40,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 
 const fakeServer = fileURLToPath(
@@ -350,10 +351,11 @@ describe("the born-after-start phase over a real language-server wire (#4521)", 
 	// - NOT the same as 0 diagnostics", which carries no finding. The poll read
 	// that as cleared, so a regressed product on a slow runner went green.
 	it("reds when the server goes silent after it reports the missing import", async () => {
+		const stopFastClock = startFastClock(REAL_CHILD_SPEED);
 		const rows = await phase(silentAfterReportFixture, {
 			deadlineMs: 3_000,
 			intervalMs: 100,
-		});
+		}).finally(stopFastClock);
 		expect(rows.map((row) => row.state)).toEqual(["fail", "fail"]);
 		for (const row of rows)
 			expect(row.detail).toContain("answers inconclusively");

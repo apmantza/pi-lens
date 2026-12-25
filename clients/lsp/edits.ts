@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import {
 	type BigIntStats,
 	type Stats,
+	existsSync,
 	readFileSync,
 	realpathSync,
 	statSync,
@@ -15,6 +16,7 @@ import {
 	normalizeMapKey,
 	pathsEqual,
 	realpathOrResolveAsync,
+	relativeInside,
 	uriToDiskPath,
 	uriToPath,
 } from "./path-utils.js";
@@ -115,8 +117,9 @@ export interface AppliedWorkspaceEdit {
 
 /**
  * #5417: the edit names a path outside the session's writable roots (an
- * adopted sibling project, a vendor path). Thrown before the first write; the
- * refusal itself is recorded by `refuseOutOfRootWrites`.
+ * adopted sibling project, a vendor path). Thrown before the first write, or
+ * before the operation whose path an earlier one led there; the refusal itself
+ * is recorded by `refuseOutOfRootWrites`.
  */
 export class WorkspaceEditRefusedError extends Error {
 	constructor(readonly paths: readonly string[]) {
@@ -1595,11 +1598,49 @@ async function requireKernelIdentity(
 	return identity.identity;
 }
 
+/**
+ * What an operation acts on: `file` follows the path to the file it opens
+ * (text, create); `entry` is the directory entry itself (both ends of a rename,
+ * a delete), whose parent is resolved and whose own name is not followed.
+ */
+type WorkspaceEditTarget = "file" | "entry";
+
+/**
+ * The kernel-real path an operation on `diskPath` acts on now, or a throw when
+ * it is outside `cwd`. The decoded on-disk path is what is judged, because that
+ * is the path the write opens. Both operands are kernel-real, so the test is
+ * the lexical one: a link outside the workspace is outside it, wherever it
+ * leads.
+ */
+async function createWorkspaceConfiner(
+	cwd: string,
+): Promise<
+	(
+		diskPath: string,
+		target: WorkspaceEditTarget,
+		subject: string,
+	) => Promise<string>
+> {
+	const root = await requireKernelIdentity(cwd, cwd);
+	return async (diskPath, target, subject) => {
+		const resolved =
+			target === "file"
+				? await requireKernelIdentity(diskPath, subject)
+				: path.join(
+						await requireKernelIdentity(path.dirname(diskPath), subject),
+						path.basename(diskPath),
+					);
+		if (relativeInside(root, resolved) === undefined)
+			throw new Error(`workspace edit path escapes workspace: ${subject}`);
+		return resolved;
+	};
+}
+
 async function createWorkspaceUriConfiner(
 	cwd: string,
-): Promise<(uri: string) => Promise<string>> {
-	const root = await requireKernelIdentity(cwd, cwd);
-	return async (uri: string): Promise<string> => {
+): Promise<(uri: string, target: WorkspaceEditTarget) => Promise<string>> {
+	const confine = await createWorkspaceConfiner(cwd);
+	return async (uri, target): Promise<string> => {
 		let filePath = "";
 		try {
 			const parsed = new URL(uri);
@@ -1617,9 +1658,9 @@ async function createWorkspaceUriConfiner(
 		}
 		if (!path.isAbsolute(filePath))
 			throw new Error(`workspace edit path escapes workspace: ${uri}`);
-		const resolved = await requireKernelIdentity(filePath, uri);
-		if (!isUnderDir(resolved, root))
-			throw new Error(`workspace edit path escapes workspace: ${uri}`);
+		const diskPath = uriToDiskPath(uri);
+		await confine(diskPath, "file", uri);
+		if (target === "entry") await confine(diskPath, "entry", uri);
 		return filePath;
 	};
 }
@@ -1754,7 +1795,7 @@ async function preflightWorkspaceEdit(
 	for (const op of planned) {
 		if (cursor) cursor.index = op.index;
 		if (op.kind === "text") {
-			const filePath = await confine(op.uri);
+			const filePath = await confine(op.uri, "file");
 			const state = await stateFor(filePath);
 			if (op.version !== undefined && op.version !== null) {
 				const current = options.documentVersions?.get(
@@ -1794,7 +1835,7 @@ async function preflightWorkspaceEdit(
 			continue;
 		}
 		if (op.kind === "create") {
-			const filePath = await confine(op.uri);
+			const filePath = await confine(op.uri, "file");
 			const state = await stateFor(filePath);
 			await assertParentIsUsable(filePath, stateFor);
 			if (state.exists) {
@@ -1824,8 +1865,8 @@ async function preflightWorkspaceEdit(
 			continue;
 		}
 		if (op.kind === "rename") {
-			const oldPath = await confine(op.oldUri);
-			const newPath = await confine(op.newUri);
+			const oldPath = await confine(op.oldUri, "entry");
+			const newPath = await confine(op.newUri, "entry");
 			// "Must differ" is a property of the on-disk target, not the case-folded
 			// map key. A case-only rename (foo.txt → Foo.txt) is a legitimate refactor
 			// whose decoded paths differ even though they collapse to a single key on a
@@ -1934,7 +1975,7 @@ async function preflightWorkspaceEdit(
 			}
 			continue;
 		}
-		const filePath = await confine(op.uri);
+		const filePath = await confine(op.uri, "entry");
 		const state = await stateFor(filePath);
 		if (!state.exists) {
 			if (op.options?.ignoreIfNotExists) ignored.add(op);
@@ -1961,10 +2002,32 @@ async function preflightWorkspaceEdit(
 async function announceResourceOperations(
 	changes: ReadonlyArray<{ filePath: string; type: number }>,
 	sink: WatchedFileSink | undefined,
+	/** The session root and the runtime whose stores a delete reaches. */
+	scope: { root: string; context: LspMutationContext | undefined },
 ): Promise<void> {
+	if (changes.length === 0) return;
+	// #6541: a path that is gone now is a delete whatever the edit did to it on
+	// the way, and the publish tells the servers with every other store.
+	const gone = new Set<string>();
+	for (const { filePath } of changes)
+		if (!existsSync(filePath)) gone.add(filePath);
+	if (gone.size > 0) {
+		// Lazy: the publish reaches the LSP service, which imports this module.
+		const { publishAgentDeletes } = await import("../agent-delete.js");
+		await publishAgentDeletes({
+			root: scope.root,
+			gone: [...gone],
+			arrived: changes.flatMap(({ filePath }) =>
+				gone.has(filePath) ? [] : [filePath],
+			),
+			source: "workspace-edit",
+			runtime: scope.context?.runtime,
+		});
+	}
 	const target = sink ?? peekOwnedLspService<WatchedFileSink>();
 	if (!target) return;
 	for (const change of changes) {
+		if (gone.has(change.filePath)) continue;
 		await target.notifyExternalFileChange(change.filePath, change.type);
 	}
 }
@@ -2003,8 +2066,10 @@ export interface ApplyWorkspaceEditAnswer {
  * `changes`. A validation failure applied none of the changes; a write
  * failure after the preflight leaves exactly the changes before the named one
  * on disk, because the writes follow the edit's order (#6247
- * RESOURCE_OPERATION_ORDER). A failure that belongs to no single change (a
- * malformed edit, a path outside the writable roots) carries the reason only.
+ * RESOURCE_OPERATION_ORDER). A change whose path an earlier one led out of the
+ * workspace or its writable roots is such a write failure. A failure that
+ * belongs to no single change (a malformed edit, a path outside the writable
+ * roots before any write) carries the reason only.
  */
 export async function answerWorkspaceEdit(
 	edit: { changes?: Record<string, unknown[]>; documentChanges?: unknown[] },
@@ -2022,6 +2087,14 @@ export async function answerWorkspaceEdit(
 			? { applied: false, failureReason }
 			: { applied: false, failureReason, failedChange };
 	}
+}
+
+function assertInsideWritableRoots(
+	paths: readonly string[],
+	sessionRoot: string,
+): void {
+	const refused = refuseOutOfRootWrites(paths, sessionRoot, "lsp-edit");
+	if (refused.length > 0) throw new WorkspaceEditRefusedError(refused);
 }
 
 async function applyPlannedWorkspaceEdit(
@@ -2071,12 +2144,15 @@ async function applyPlannedWorkspaceEdit(
 	// the session's writable roots refuses the whole edit before its first
 	// write, and the edit's bookkeeping is recorded on every exit of it.
 	const queuePaths = plannedDiskPaths(planned);
+	const sessionRoot =
+		options.sessionRoot ?? options.mutationContext?.runtime?.projectRoot ?? cwd;
 	const target = {
 		filePaths: queuePaths,
 		record: async (exit: SourceWriteExit<void>): Promise<void> => {
 			await announceResourceOperations(
 				resourceChanges,
 				options.watchedFileSink,
+				{ root: sessionRoot, context: options.mutationContext },
 			);
 			if (options.mutationContext && options.observe !== false) {
 				recordLspMutation(options.mutationContext, {
@@ -2104,14 +2180,21 @@ async function applyPlannedWorkspaceEdit(
 			// The paths are judged after the preflight confined them to the
 			// workspace and before the first write, so a workspace-escaping path
 			// keeps its own refusal and nothing is half-applied (#5417).
-			const refused = refuseOutOfRootWrites(
-				queuePaths,
-				options.sessionRoot ??
-					options.mutationContext?.runtime?.projectRoot ??
-					cwd,
-				"lsp-edit",
-			);
-			if (refused.length > 0) throw new WorkspaceEditRefusedError(refused);
+			assertInsideWritableRoots(queuePaths, sessionRoot);
+			// An operation can change where a later path leads (a moved link, or a
+			// moved folder that holds one), and the preflight judged every path
+			// before the first of them. Each operation is therefore judged again
+			// right before its own I/O, on the file system the earlier ones left,
+			// and acts on the path that answer names.
+			const confine = await createWorkspaceConfiner(cwd);
+			const authorize = async (
+				uri: string,
+				kind: WorkspaceEditTarget,
+			): Promise<string> => {
+				const resolved = await confine(uriToDiskPath(uri), kind, uri);
+				assertInsideWritableRoots([resolved], sessionRoot);
+				return resolved;
+			};
 			for (const op of planned) {
 				const size = operationSize(op);
 				if (op.kind === "text") operationCounts.textEdits += size;
@@ -2138,10 +2221,10 @@ async function applyPlannedWorkspaceEdit(
 				}
 				if (op.kind === "text") {
 					// Report/key on the normalized path (forward-slash, realpath-canonical),
-					// but read/write the decoded on-disk path so the URI's casing is honored
-					// on win32 (see uriToDiskPath).
+					// but read/write the authorized on-disk path so the URI's casing is
+					// honored on win32 (see uriToDiskPath).
 					const filePath = uriToPath(op.uri);
-					const diskPath = uriToDiskPath(op.uri);
+					const diskPath = await authorize(op.uri, "file");
 					const written = textWrites.get(op);
 					const base = written?.base ?? (await fs.readFile(diskPath, "utf-8"));
 					const all = normalizeTextEditsForContent(
@@ -2201,9 +2284,10 @@ async function applyPlannedWorkspaceEdit(
 					// report/key on the normalized path.
 					const filePath = uriToPath(op.uri);
 					const diskPath = uriToDiskPath(op.uri);
-					await fs.mkdir(path.dirname(diskPath), { recursive: true });
-					if (op.options?.overwrite) await fs.writeFile(diskPath, "", "utf-8");
-					else await fs.writeFile(diskPath, "", { flag: "wx" });
+					const file = await authorize(op.uri, "file");
+					await fs.mkdir(path.dirname(file), { recursive: true });
+					if (op.options?.overwrite) await fs.writeFile(file, "", "utf-8");
+					else await fs.writeFile(file, "", { flag: "wx" });
 					resourceChanges.push({ filePath: diskPath, type: FILE_CREATED });
 					touchedFiles.add(filePath);
 					fileDetails.push({
@@ -2221,10 +2305,12 @@ async function applyPlannedWorkspaceEdit(
 					const newPath = uriToPath(op.newUri);
 					const oldDisk = uriToDiskPath(op.oldUri);
 					const newDisk = uriToDiskPath(op.newUri);
-					await fs.mkdir(path.dirname(newDisk), { recursive: true });
+					const from = await authorize(op.oldUri, "entry");
+					const to = await authorize(op.newUri, "entry");
+					await fs.mkdir(path.dirname(to), { recursive: true });
 					if (op.options?.overwrite && !prepared.aliased.has(op))
-						await fs.rm(newDisk, { recursive: true, force: true });
-					await fs.rename(oldDisk, newDisk);
+						await fs.rm(to, { recursive: true, force: true });
+					await fs.rename(from, to);
 					resourceChanges.push(
 						{ filePath: oldDisk, type: FILE_DELETED },
 						{ filePath: newDisk, type: FILE_CREATED },
@@ -2252,7 +2338,7 @@ async function applyPlannedWorkspaceEdit(
 				} else {
 					const filePath = uriToPath(op.uri);
 					const diskPath = uriToDiskPath(op.uri);
-					await fs.rm(diskPath, {
+					await fs.rm(await authorize(op.uri, "entry"), {
 						recursive: op.options?.recursive === true,
 						force: false,
 					});

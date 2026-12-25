@@ -868,3 +868,55 @@ describe("readMeasuredDiagnosticMode (#6014 review r1 F1, F2, F7)", () => {
 		expect(polls).toEqual([]);
 	});
 });
+
+describe("a layer's workspaces at its end (#6475)", () => {
+	let heldWorkspaces: typeof import("../../scripts/lib/lsp-fixture-workspace.mjs").heldWorkspaces;
+	let unexpectedServerExits: typeof import("../../scripts/lib/lsp-fixture-workspace.mjs").unexpectedServerExits;
+	beforeAll(async () => {
+		({ heldWorkspaces, unexpectedServerExits } =
+			await import("../../scripts/lib/lsp-fixture-workspace.mjs"));
+	});
+
+	// Recurrence: the gate removed a workspace under a live sourcekit-lsp, whose
+	// next diagnostic pull aborted it (INV 2026-12-23).
+	it("removes a held workspace only after the servers have shut down", async () => {
+		const workspace = freshTmpDir("held");
+		const seen: boolean[] = [];
+		const held = heldWorkspaces();
+		held.hold(() => fs.rmSync(workspace, { recursive: true, force: true }));
+		await held.release({
+			shutdown: async () => {
+				await new Promise((resolve) => setImmediate(resolve));
+				seen.push(fs.existsSync(workspace));
+			},
+		});
+		expect(seen).toEqual([true]);
+		expect(fs.existsSync(workspace)).toBe(false);
+	});
+
+	// Recurrence: a server that died after its row was judged showed in no row.
+	it("names the servers that died on their own since the run began", () => {
+		const log = path.join(freshTmpDir("exits"), "latency.log");
+		const entry = (ts: string, phase: string) =>
+			JSON.stringify({
+				ts,
+				phase,
+				filePath: "/ws",
+				metadata: { serverId: "swift", exitCode: null, exitSignal: "SIGABRT" },
+			});
+		fs.writeFileSync(
+			log,
+			[
+				entry("2026-01-01T00:00:00.000Z", "lsp_server_unexpected_exit"),
+				entry("2026-01-03T00:00:00.000Z", "lsp_server_unexpected_exit"),
+				entry("2026-01-03T00:00:00.000Z", "lsp_server_spawn"),
+				"{torn",
+			].join("\n"),
+		);
+		expect(
+			unexpectedServerExits(log, Date.parse("2026-01-02T00:00:00.000Z")),
+		).toEqual([
+			{ serverId: "swift", exitCode: null, exitSignal: "SIGABRT", root: "/ws" },
+		]);
+	});
+});

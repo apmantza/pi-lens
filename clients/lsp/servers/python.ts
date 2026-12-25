@@ -1,5 +1,6 @@
 /** Python server definitions (#277 step 1, split from server.ts). */
 
+import { readBoundedFileAsync } from "../../bounded-file-read.js";
 import { hasTomlTable } from "../../cargo-manifest.js";
 import { recordDegradationOnce } from "../../degradation-ledger.js";
 import { KIND_EXTENSIONS } from "../../file-kinds.js";
@@ -10,7 +11,6 @@ import {
 	detectPythonEnvironment,
 	hasProjectVenv,
 	pythonEnvironmentToolCandidates,
-	readDeclarationFile,
 } from "../../python-environment.js";
 import {
 	canInstall,
@@ -56,7 +56,7 @@ export function pyrightInitialization(
 
 /** Does `dir/pyproject.toml` carry a table one of the Python checkers reads? */
 async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
-	const text = await readDeclarationFile(path.join(dir, "pyproject.toml"));
+	const { text } = await readBoundedFileAsync(path.join(dir, "pyproject.toml"));
 	return (
 		text !== undefined &&
 		(hasTomlTable(text, PYTHON_CHECKER_PYPROJECT_TABLE) ||

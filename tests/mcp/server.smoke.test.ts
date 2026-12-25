@@ -509,6 +509,41 @@ describe("pi-lens MCP server (stdio smoke)", { retry: 2 }, () => {
 		}
 	}, 60_000);
 
+	it("pilens_project_scan names a runner that checked only part (#5258)", async () => {
+		// #6530 recurrence: the partial run reached this tool as text only, so a
+		// caller that reads the fields saw a complete scan with no findings.
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-mcp-partial-"));
+		const rules = path.join(cwd, "rules", "ast-grep-rules", "rules");
+		fs.mkdirSync(rules, { recursive: true });
+		fs.writeFileSync(
+			path.join(rules, "bad.yml"),
+			"id: probe-bad\nlanguage: TypeScript\nseverity: error\nmessage: probe\nrule:\n  kind: no_such_kind\n",
+		);
+		fs.writeFileSync(path.join(cwd, "a.ts"), "export const v = 1;\n");
+		const isolated = new McpHarness({ cwd });
+		try {
+			await isolated.request(54, "initialize", {
+				protocolVersion: "2025-06-18",
+				capabilities: {},
+				clientInfo: { name: "partial-test", version: "0" },
+			});
+			const response = await isolated.request(55, "tools/call", {
+				name: "pilens_project_scan",
+				arguments: { cwd },
+			});
+			const result = response.result as {
+				isError?: boolean;
+				content: { text: string }[];
+			};
+			expect(result.isError).toBeFalsy();
+			const text = result.content.map((part) => part.text).join("\n");
+			expect(text).toMatch(/"partialRunners": \{\s*"ast-grep-napi": 1\s*\}/);
+		} finally {
+			isolated.dispose();
+			fs.rmSync(cwd, { recursive: true, force: true });
+		}
+	}, 60_000);
+
 	it("pilens_project_scan drops a marked finding and states the count (#1634)", async () => {
 		// #1634 recurrence: this tool rendered the raw cheap scan, so a finding
 		// marked false-positive through lens_diagnostic_mark came back here

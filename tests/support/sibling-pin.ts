@@ -11,7 +11,7 @@ type JobsWithSteps = Record<string, { steps?: Array<{ uses?: string }> }>;
 export function siblingPin(
 	jobs: JobsWithSteps,
 	action: string,
-	exceptJob: string,
+	exceptJob = "none",
 ): string {
 	const pins = new Set(
 		Object.entries(jobs)

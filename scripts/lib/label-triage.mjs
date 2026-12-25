@@ -10,10 +10,9 @@
  *
  * TYPE_LABELS is DERIVED from `.github/labels.yml`'s own "# Type labels"
  * section rather than hand-copied (single-source-of-truth rule): that
- * manifest is the label set GitHub actually carries -- the syncer
- * (`.github/workflows/labels.yml`) runs with `prune: true` and DELETES any
- * live label absent from it (#2553) -- so it is the one place a TYPE label
- * can be added or removed without a second list silently drifting from it.
+ * manifest is the label set the syncer (`.github/workflows/labels.yml`)
+ * creates and updates, so it is the one place a TYPE label is declared and
+ * no second list can drift from it.
  */
 
 import { readFileSync } from "node:fs";

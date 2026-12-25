@@ -13,12 +13,12 @@ import { TREE_WALK_TIMEOUT_MS } from "../../support/test-timeout-scale.js";
 const toolNotFound = (message = "ENOENT: command not found") =>
 	Object.assign(new Error(message), { kind: "tool-not-found" as const });
 
-const observedReadFileSync = vi.hoisted(() => vi.fn());
+const observedOpenSync = vi.hoisted(() => vi.fn());
 const logSessionStart = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
-	observedReadFileSync.mockImplementation(actual.readFileSync);
-	return { ...actual, readFileSync: observedReadFileSync };
+	observedOpenSync.mockImplementation(actual.openSync);
+	return { ...actual, openSync: observedOpenSync };
 });
 
 // Set test mode to isolate logging from production logs
@@ -140,7 +140,7 @@ afterEach(() => {
 	delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
 	ensureTool.mockReset();
 	launchLSP.mockReset();
-	observedReadFileSync.mockClear();
+	observedOpenSync.mockClear();
 	logSessionStart.mockClear();
 	vi.resetModules();
 });
@@ -1137,7 +1137,7 @@ describe("lsp server policy", () => {
 		// Warm the independent authoritative matcher, then count only the cheap
 		// positive-glob precheck used by root resolution.
 		isPathIgnoredByProject(path.join(tmp, "warmup"), tmp, true);
-		observedReadFileSync.mockClear();
+		observedOpenSync.mockClear();
 		for (const name of ["one", "two", "three"]) {
 			const project = path.join(tmp, name);
 			const file = path.join(project, "index.ts");
@@ -1147,7 +1147,7 @@ describe("lsp server policy", () => {
 			await NearestRoot(["package.json"])(file);
 		}
 		const gitignoreReads = () =>
-			observedReadFileSync.mock.calls.filter(
+			observedOpenSync.mock.calls.filter(
 				([file]) => path.resolve(String(file)) === gitignore,
 			).length;
 		expect(gitignoreReads()).toBe(1);
@@ -1178,7 +1178,7 @@ describe("lsp server policy", () => {
 		expect(getProjectIgnoreGlobs(tmp)).toEqual([]);
 		expect(getProjectIgnoreGlobs(tmp)).toEqual([]);
 		expect(
-			observedReadFileSync.mock.calls.filter(
+			observedOpenSync.mock.calls.filter(
 				([file]) => path.resolve(String(file)) === gitignore,
 			),
 		).toHaveLength(1);

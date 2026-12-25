@@ -14,12 +14,12 @@ name: SonarCloud coverage scan (nightly, advisory)
 # runs on the nightly master analysis.
 #
 # Shape:
-#   coverage  five shards of the Unit suite (the same `--shard=k/5` split as
-#             ci.yml) under vitest.coverage.config.ts, each uploading its lcov
+#   coverage  eight shards of the Unit suite (the same `--shard=k/8` split
+#             as ci.yml) under vitest.coverage.config.ts, each uploading its lcov
 #             report. The config writes the report even when a test fails
 #             (`reportOnFailure`), so one timeout costs that test's coverage, not
 #             the night's figure; the report job says so.
-#   report    merges the five reports (scripts/merge-lcov.mjs, which refuses a
+#   report    merges the eight reports (scripts/merge-lcov.mjs, which refuses a
 #             missing, repeated or re-counted shard and any record the checkout
 #             cannot back), prints the figure on the run page, runs the pinned
 #             scan action, and waits for SonarCloud to process the report
@@ -60,8 +60,8 @@ jobs:
       # A red shard must not cancel its siblings: their reports are still wanted.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
-    # The Unit shards take 12 to 17 minutes plain; V8 coverage measured 1.0x to
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    # The Unit shards take 7 to 11 minutes plain; V8 coverage measured 1.0x to
     # 2.1x on single files, and the slowest shard job of the forced run was 18
     # minutes (run 49847578499). 45 leaves room for a 2x-slow runner.
     timeout-minutes: 45
@@ -74,6 +74,9 @@ jobs:
       # widened in vitest.coverage.config.ts.
       PI_LENS_TEST_TIMEOUT_SCALE: "6"
       PI_LENS_TEST_NO_LOCK: "1"
+      # #6553: the full suite on the hook-based async context Node 22 users have;
+      # the pull request shards run without it (vitest.config.ts).
+      PI_LENS_TEST_ASYNC_HOOKS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

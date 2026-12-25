@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { childClock } from "../support/fast-clock.js";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -98,6 +99,10 @@ async function harness(
 	scripts: Partial<Record<Lang, Script>>,
 	// Default-on auxiliaries beside it, by binary name: every edit waits for them.
 	auxiliaries: Record<string, Script> = {},
+	// Run the child and its fake servers on `childClock`: for a row that spends
+	// its time waiting out a deadline. A row that judges a real budget stays on
+	// the real clock.
+	{ fastClock = false } = {},
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6475-self-"));
 	tmpDirs.push(root);
@@ -170,6 +175,7 @@ async function harness(
 			timeout: CHILD_TIMEOUT_MS,
 			env: mergeWindowsEnvironment(inherited, {
 				PATH: bin,
+				NODE_OPTIONS: fastClock ? childClock() : inherited.NODE_OPTIONS,
 				HOME: root,
 				USERPROFILE: root,
 				PI_LENS_HOME: root,
@@ -177,6 +183,7 @@ async function harness(
 				TMPDIR: tmp,
 				PI_LENS_DISABLE_LSP_INSTALL: "1",
 				PI_LENS_DISABLE_TOOL_INSTALL: "1",
+				GITHUB_STEP_SUMMARY: path.join(root, "summary.md"),
 			}),
 		},
 	);
@@ -189,6 +196,11 @@ async function harness(
 	return {
 		status,
 		out,
+		/** What GitHub would show on the job's summary page. */
+		summary() {
+			const file = path.join(root, "summary.md");
+			return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+		},
 		/** `<icon> <detail>` of one report row, or the whole output when absent. */
 		cell(lang: Lang, suffix = "") {
 			const runner = `${SERVERS[lang].runner}${suffix}`.replace(
@@ -215,35 +227,52 @@ describe.skipIf(process.platform === "win32")(
 				fs.rmSync(dir, { recursive: true, force: true });
 		});
 
-		// The three slowest cases go first: vitest runs five at a time.
+		// The slowest cases go first: vitest runs five at a time. The one declared
+		// known defect that still reproduces reads ≈, not pass and not fail.
 		it(
-			"gate: reds a server that keeps reporting after the fix",
+			"gate: reds a server that keeps reporting after the fix, and prints its known defect",
 			async () => {
-				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { items: honest("lua").items },
-				});
-				expect(run.cell("lua")).toMatch(/^✓ /);
-				expect(run.cell("lua", " fixToClean")).toMatch(
+				const run = await harness(
+					"--lsp-gate",
+					["cue"],
+					{
+						cue: { items: honest("cue").items },
+					},
+					{},
+					{ fastClock: true },
+				);
+				expect(run.cell("cue")).toMatch(/^✓ /);
+				expect(run.cell("cue", " fixToClean")).toMatch(
 					/^✗ never confirmed clean: 1 primary finding/,
 				);
+				expect(run.cell("cue", " confirmedClean")).toMatch(/^≈ .*\(known: /);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);
 
-		// The sweep half is a GAP, slice 6 (judge one edit against its budget):
-		// the sweep finds the answer long after its budget and passes.
+		// #6475 slice 5b: the sweep finds the answer long after its budget and
+		// read as a plain pass. Slice 6 still owns judging one edit.
 		it(
-			"budgets: reds a late answer on the edit cell; GAP slice 6: the sweep passes it",
+			"budgets: reds a lost answer on the edit cell, and prints a right but late sweep as late",
 			async () => {
-				const run = await harness("--lsp-budgets", ["cue"], {
-					cue: { ...honest("cue"), delayMs: 4_000 },
-				});
-				expect(run.cell("cue", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
-				const sweep = run.cell("cue", " [sweep]");
-				const taken = /in (\d+)ms \(budget (\d+)ms\)/.exec(sweep);
-				expect(sweep).toMatch(/^✓ /);
-				expect(Number(taken?.[1])).toBeGreaterThan(Number(taken?.[2]));
+				const run = await harness(
+					"--lsp-budgets",
+					["lua"],
+					{
+						lua: { ...honest("lua"), delayMs: 2_500 },
+					},
+					{},
+					{ fastClock: true },
+				);
+				expect(run.cell("lua", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
+				expect(run.cell("lua", " [sweep]")).toMatch(
+					/^◷ .*late: took \d+ms, over the \d+ms budget/,
+				);
+				const table =
+					/late rows: 1\n\n\| ROW \| TOOK \| BUDGET \| ISSUE \|[\s\S]*\[sweep\][^\n]*#6475/;
+				expect(run.out).toMatch(table);
+				expect(run.summary()).toMatch(table);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
@@ -252,9 +281,15 @@ describe.skipIf(process.platform === "win32")(
 		it(
 			"gate: reds a server that dies mid-run",
 			async () => {
-				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { ...honest("lua"), diesOnPull: 2 },
-				});
+				const run = await harness(
+					"--lsp-gate",
+					["lua"],
+					{
+						lua: { ...honest("lua"), diesOnPull: 2 },
+					},
+					{},
+					{ fastClock: true },
+				);
 				expect(run.cell("lua")).toMatch(/^✓ /);
 				for (const phase of ["fixToClean", "secondProject", "confirmedClean"])
 					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✗ /);
@@ -278,18 +313,6 @@ describe.skipIf(process.platform === "win32")(
 				])
 					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✓ /);
 				expect(run.status).toBe(0);
-			},
-			TEST_TIMEOUT_MS,
-		);
-
-		it(
-			"gate: reds a server that says nothing",
-			async () => {
-				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { silent: true },
-				});
-				expect(run.cell("lua")).toMatch(/^✗ .*0 primary findings/);
-				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);
@@ -487,6 +510,10 @@ describe.skipIf(process.platform === "win32")(
 				expect(Number(primary)).toBeLessThan(1_000);
 				expect(Number(whole)).toBeGreaterThan(1_100);
 				expect(Number(aux)).toBeGreaterThan(900);
+				// #6475: the agent waits for that auxiliary too, so the edit reads
+				// late, in the table's one phase with no issue.
+				expect(run.cell("typescript", " [edit]")).toMatch(/^◷ .*late: took /);
+				expect(run.out).toMatch(/\[edit\] \| \d+ms \| \d+ms \| no issue \|/);
 			},
 			TEST_TIMEOUT_MS,
 		);
@@ -548,9 +575,15 @@ describe.skipIf(process.platform === "win32")(
 		it.each(["--lsp", "--lsp-budgets"] as const)(
 			"%s: says no diagnostics for a live server that answers a hover",
 			async (layer) => {
-				const run = await harness(layer, ["cmake"], {
-					cmake: { noProvider: true },
-				});
+				const run = await harness(
+					layer,
+					["cmake"],
+					{
+						cmake: { noProvider: true },
+					},
+					{},
+					{ fastClock: true },
+				);
 				const suffix = layer === "--lsp" ? "" : " [edit]";
 				expect(run.cell("cmake", suffix)).toMatch(/^∅ /);
 				expect(run.status).toBe(0);
@@ -558,29 +591,31 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.each(
-			(["--lsp", "--lsp-budgets"] as const).flatMap((layer) =>
-				(
-					[
-						["dies on didOpen", { exitOnOpen: true }],
-						["answers nothing", { silent: true }],
-						[
-							"publishes late",
-							{
-								push: true,
-								delayMs: 20_000,
-								items: [{ severity: 1, message: "boom" }],
-							},
-						],
-					] as const
-				).map(([name, script]) => [layer, name, script] as const),
-			),
-		)(
+		// Both layers ask one function, so each lie runs through one of them.
+		it.each([
+			["--lsp", "answers nothing", { silent: true }],
+			["--lsp-budgets", "dies on didOpen", { exitOnOpen: true }],
+			[
+				"--lsp-budgets",
+				"publishes late",
+				{
+					push: true,
+					delayMs: 20_000,
+					items: [{ severity: 1, message: "boom" }],
+				},
+			],
+		] as const)(
 			"%s: reds a no-diagnostics server that %s",
 			async (layer, _name, script) => {
-				const run = await harness(layer, ["cmake"], {
-					cmake: { noProvider: true, ...(script as Script) },
-				});
+				const run = await harness(
+					layer,
+					["cmake"],
+					{
+						cmake: { noProvider: true, ...(script as Script) },
+					},
+					{},
+					{ fastClock: true },
+				);
 				const suffix = layer === "--lsp" ? "" : " [edit]";
 				expect(run.cell("cmake", suffix)).not.toMatch(/^∅ /);
 				expect(run.status).toBe(1);

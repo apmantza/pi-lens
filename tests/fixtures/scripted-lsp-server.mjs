@@ -20,11 +20,24 @@
 // `delayMs` after each open or change. With `importers` (URIs), a push that
 // found `items` publishes them for those documents too, the way a server
 // reports an importer it was never sent again (#6500).
+// `onSetChange` with `push` is docker-language-server as measured (#5961): a
+// `didChange` publishes only when the finding set differs from the last one
+// published, and `didClose` publishes a version-less empty set.
+// `noVersion` with `push` leaves the version out (lua-language-server), and
+// `silentClean` publishes an empty set only to withdraw a finding and answers a
+// hover (marksman). `sync` answers typescript-language-server's
+// `typescript.tsserverRequest` from the open text.
+// `checkOnSave` is rust-analyzer as measured (#6592): every pull answers an
+// empty set, `items` (under `whenText`) are only pushed, `delayMs` after a
+// `didSave`, a set that stays empty is not pushed again, and an open or change
+// pushes nothing.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
 const documents = new Map();
 const saved = new Set();
+const published = new Map();
+const versions = new Map();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
@@ -56,26 +69,57 @@ function diagnostic({ severity, message, line = 0 }) {
 	};
 }
 
-function publish(uri, version) {
-	const { push, delayMs, whenText, items = [], importers = [] } = control();
-	if (!push) return;
+function publish(uri, version, onlyIfChanged) {
+	const script = control();
+	const { push, delayMs, whenText, items = [], importers = [] } = script;
+	if (!push || script.silent) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
-	const notify = (target, targetVersion, diagnostics) =>
+	const diagnostics = found ? items.map(diagnostic) : [];
+	const set = JSON.stringify(diagnostics);
+	if (onlyIfChanged && published.get(uri) === set) return;
+	if (script.silentClean && set === (published.get(uri) ?? "[]") && !found)
+		return;
+	published.set(uri, set);
+	const notify = (target, targetVersion) =>
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
 			params: { uri: target, version: targetVersion, diagnostics },
 		});
 	setTimeout(() => {
-		notify(uri, version, found ? items.map(diagnostic) : []);
+		notify(uri, script.noVersion ? undefined : version);
 		if (!found) return;
-		for (const importer of importers)
-			notify(importer, undefined, items.map(diagnostic));
+		for (const importer of importers) notify(importer, undefined);
+	}, delayMs ?? 0);
+}
+
+function checkSaved(uri) {
+	const { delayMs, whenText, items = [], importers = [] } = control();
+	const found =
+		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
+	const diagnostics = found ? items.map(diagnostic) : [];
+	const version = versions.get(uri);
+	setTimeout(() => {
+		for (const target of [uri, ...importers]) {
+			if (diagnostics.length === 0 && !published.get(target)) continue;
+			published.set(target, diagnostics.length > 0);
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: target,
+					...(target === uri && { version }),
+					diagnostics,
+				},
+			});
+		}
 	}, delayMs ?? 0);
 }
 
 function handle(message) {
+	const doc = message.params?.textDocument;
+	if (doc?.version !== undefined) versions.set(doc.uri, doc.version);
 	if (message.method === "initialize") {
 		const { initDelayMs, exitOnInit, noProvider } = control();
 		if (exitOnInit) process.exit(1);
@@ -84,10 +128,15 @@ function handle(message) {
 			id: message.id,
 			result: {
 				capabilities: {
-					textDocumentSync: control().saveOnly
+					textDocumentSync: control().saveOnly || control().checkOnSave
 						? { openClose: true, change: 1, save: true }
 						: 1,
-					...(noProvider && { hoverProvider: true }),
+					...((noProvider || control().silentClean) && { hoverProvider: true }),
+					...(control().sync && {
+						executeCommandProvider: {
+							commands: ["typescript.tsserverRequest"],
+						},
+					}),
 					...(!control().push && !noProvider && {
 						diagnosticProvider: {
 							identifier: "scripted",
@@ -110,6 +159,7 @@ function handle(message) {
 		publish(uri, version);
 	} else if (message.method === "textDocument/didSave") {
 		saved.add(message.params.textDocument.uri);
+		if (control().checkOnSave) checkSaved(message.params.textDocument.uri);
 	} else if (message.method === "textDocument/didChange") {
 		saved.delete(message.params.textDocument.uri);
 		documents.set(
@@ -119,7 +169,15 @@ function handle(message) {
 		publish(
 			message.params.textDocument.uri,
 			message.params.textDocument.version,
+			control().onSetChange,
 		);
+	} else if (message.method === "textDocument/didClose") {
+		if (control().onSetChange)
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: { uri: message.params.textDocument.uri, diagnostics: [] },
+			});
 	} else if (message.method === "textDocument/diagnostic") {
 		const script = control();
 		const { delayMs, whenText, silent, diesOnPull } = script;
@@ -132,7 +190,9 @@ function handle(message) {
 		const published =
 			!script.saveOnly || saved.has(message.params.textDocument.uri);
 		const items =
-			published && (whenText === undefined || text.includes(whenText))
+			!script.checkOnSave &&
+			published &&
+			(whenText === undefined || text.includes(whenText))
 				? script.items
 				: [];
 		setTimeout(
@@ -142,8 +202,22 @@ function handle(message) {
 					id: message.id,
 					result: { kind: "full", items: items.map(diagnostic) },
 				}),
-			delayMs ?? 0,
+			script.checkOnSave ? 0 : (delayMs ?? 0),
 		);
+	} else if (message.method === "workspace/executeCommand" && control().sync) {
+		const [command, { file }] = message.params.arguments;
+		const { whenText, items = [] } = control();
+		const found =
+			command === "semanticDiagnosticsSync" &&
+			(documents.get(file) ?? "").includes(whenText);
+		const body = (found ? items : []).map(({ message: text }) => ({
+			message: text,
+			category: "error",
+			code: 1,
+			startLocation: { line: 1, offset: 1 },
+			endLocation: { line: 1, offset: 2 },
+		}));
+		send({ jsonrpc: "2.0", id: message.id, result: { success: true, body } });
 	} else if (message.method === "textDocument/hover") {
 		if (!control().silent)
 			send({ jsonrpc: "2.0", id: message.id, result: { contents: "doc" } });

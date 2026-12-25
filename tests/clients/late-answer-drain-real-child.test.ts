@@ -2,7 +2,16 @@
 // flake-shape: ungoverned-wait-for — the publication comes from that child process; no fake clock delivers it
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import {
 	collectSettledLateAnswers,
 	LATE_AUX_SETTLE_BOUND_MS,
@@ -21,6 +30,7 @@ import { LSPService } from "../../clients/lsp/index.js";
 import type { LSPProcess } from "../../clients/lsp/launch.js";
 import {
 	hasPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
@@ -71,6 +81,10 @@ async function gaps() {
 			String((r.metadata as any)?.source).startsWith("late-"),
 	);
 }
+
+beforeEach(() => {
+	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+});
 
 describe("a real send's auxiliary allowance (#6369)", () => {
 	let service: LSPService | undefined;
@@ -156,6 +170,16 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		vi.setSystemTime(Date.now() + ms);
 	}
 
+	/** The file's language server has a pair too, read once and not waited for (#6094). */
+	const readsOfOpengrep = (probe: {
+		mock: { calls: [string, ReadonlySet<string>][] };
+	}): number =>
+		probe.mock.calls.filter(([, servers]) => servers.has("opengrep")).length;
+
+	const realSetTimeout = setTimeout;
+	const pause = (timer: typeof setTimeout, ms: number) =>
+		new Promise((resolve) => timer(resolve, ms));
+
 	/** Drain real IO and any poll timer until the settle resolves. */
 	async function runToEnd<T>(run: Promise<T>): Promise<T> {
 		let done = false;
@@ -163,8 +187,8 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 			done = true;
 		});
 		while (!done) {
-			await new Promise((resolve) => setImmediate(resolve));
-			await vi.advanceTimersToNextTimerAsync();
+			await pause(realSetTimeout, 10);
+			if (!done) await vi.advanceTimersToNextTimerAsync();
 		}
 		return run;
 	}
@@ -183,7 +207,7 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 		const probe = vi.spyOn(service, "readCachedDiagnosticsForServers");
 		expect(await runToEnd(collectSettledLateAnswers(args))).toBeUndefined();
 		// Read once; a renewed clock would poll again.
-		expect(probe).toHaveBeenCalledTimes(1);
+		expect(readsOfOpengrep(probe)).toBe(1);
 		expect(await reasons(args.file)).toEqual([
 			"late-auxiliary-send-allowance-spent-at-settle",
 		]);
@@ -265,8 +289,44 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 	) {
 		const probe = vi.spyOn(real, "readCachedDiagnosticsForServers");
 		await collectSettledLateAnswers(args);
-		return probe.mock.calls.length;
+		return readsOfOpengrep(probe);
 	}
+
+	// Recurrence (#6514 review): the pass past the wall gave each pair its own
+	// 100 ms, so 40 slow reads held the host's hook past its 3.5 s limit.
+	it("bounds the pass past the wall as a whole, however many pairs it reads", async () => {
+		const args = fixture();
+		service = installLspService(new LSPService());
+		_setServersForFileForTests(() => [
+			{
+				id: "slow-root",
+				name: "slow-root",
+				extensions: [".py"],
+				role: "language" as const,
+				idleEviction: "resident" as const,
+				root: async () => {
+					await new Promise((resolve) => setTimeout(resolve, 150));
+					return args.cwd;
+				},
+				spawn: async () => undefined,
+			},
+		]);
+		for (let n = 0; n < 40; n += 1)
+			markPendingLatePrimaryCoverage(
+				path.join(args.cwd, `slow-${n}.py`),
+				["slow-root"],
+				Date.now() - 2_000,
+				undefined,
+				args.sessionId,
+			);
+		passTime(0);
+		let hostLimit = false;
+		setTimeout(() => {
+			hostLimit = true;
+		}, 3_500);
+		await runToEnd(collectSettledLateAnswers(args));
+		expect(hostLimit).toBe(false);
+	});
 
 	it("waits for a new send of changed content", async () => {
 		const { args, touch, service } = await realAux(

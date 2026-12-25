@@ -192,6 +192,8 @@ export function classifyFrame(
 	) {
 		return "child_process";
 	}
+	// A timer the fast clock fires has no caller, like a real one.
+	if (/[\\/]fast-clock\.[cm]?[jt]s:\d+:\d+/.test(frame)) return "other";
 	// Matched by module basename, not substring: the observer's own test file
 	// (`real-spawn-observer.test.ts`) is a spawner like any other.
 	if (INSTRUMENT_MODULE.test(frame)) return "instrument";

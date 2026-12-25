@@ -41,11 +41,8 @@ import { getGlobalPiLensDir } from "../file-utils.js";
 import { resetFormatService } from "../format-service.js";
 import { getPiLensGlobalConfigPath } from "../lens-config.js";
 import { getLSPService, resetLSPService } from "../lsp/capabilities.js";
-import {
-	normalizeMapKey,
-	realpathOrResolve,
-	resolveHostToolPath,
-} from "../path-utils.js";
+import { normalizeMapKey, realpathOrResolve } from "../path-utils.js";
+import { resolveHostToolPath } from "../host-tool-path.js";
 import {
 	acknowledgeTestFindings,
 	acknowledgeTurnEndFindings,
@@ -328,6 +325,9 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 			startupModeOverride: "full",
 			getFlag: host.getFlag,
 			notify: noop,
+			// #6568: this run may be automatic or cut by its wall, so the
+			// explicit `pilens_session_start` reply claims the notice itself.
+			tellOnce: null,
 			dbg: noop,
 			log: noop,
 			runtime: ctx.runtime,
@@ -353,18 +353,19 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 	);
 
 	const baseline = ctx.runtime.errorDebtBaseline;
-	return {
-		guidance: joinMessages(
-			consumeSessionStartGuidance(
-				ctx.cacheManager,
-				cwd,
-				{
-					sessionId: ctx.runtime.telemetrySessionId,
-					coordinatorId: ctx.runtime.telemetrySessionId,
-				},
-				"mcp",
-			),
+	const consumed = joinMessages(
+		consumeSessionStartGuidance(
+			ctx.cacheManager,
+			cwd,
+			{
+				sessionId: ctx.runtime.telemetrySessionId,
+				coordinatorId: ctx.runtime.telemetrySessionId,
+			},
+			"mcp",
 		),
+	);
+	return {
+		guidance: consumed,
 		errorDebtBaseline: baseline
 			? { testsPassed: baseline.testsPassed, buildPassed: baseline.buildPassed }
 			: undefined,
@@ -579,7 +580,7 @@ async function runTurnEndNowImpl(
 
 	let registered = 0;
 	for (const file of files) {
-		// Shape 74: `file` is a host tool argument (`~`, `@`, `file://`).
+		// Shape 74: `file` is a tool argument (`~`, `file://`).
 		const abs = resolveHostToolPath(file, cwd);
 		let lineCount = 1;
 		try {

@@ -290,6 +290,11 @@ describe("noteSessionShutdown", () => {
 		expect(noteSessionShutdown(ownCtx, undefined)).toBe("primary");
 	});
 
+	// Accepted fail-safe trade: a REAL secondary with unknown ids classifies
+	// primary — its teardown runs and hurts the parent, same as pre-#473
+	// behavior (a conservative miss). Uncertainty must never classify
+	// secondary, because the false-secondary direction skips the primary's
+	// own teardown on every clean exit.
 	it("primary's own shutdown with BOTH ids undefined and a per-emit FRESH ctx -> primary (unknown-id guard)", () => {
 		// pi's ExtensionRunner.emit() builds a fresh ctx object per emit, so
 		// the shutdown ctx normally differs from the registered one — the
@@ -312,16 +317,6 @@ describe("noteSessionShutdown", () => {
 	it("primary's id unknown while the shutdown id is known -> primary (never secondary on uncertainty)", () => {
 		registerPrimarySession(activeCtx(), undefined);
 		expect(noteSessionShutdown(activeCtx(), "session-b")).toBe("primary");
-	});
-
-	// Accepted fail-safe trade: a REAL secondary with unknown ids classifies
-	// primary — its teardown runs and hurts the parent, same as pre-#473
-	// behavior (a conservative miss). Uncertainty must never classify
-	// secondary, because the false-secondary direction skips the primary's
-	// own teardown on every clean exit.
-	it("both ids undefined + DIFFERENT ctx + primary probes active -> primary (conservative miss, by design)", () => {
-		registerPrimarySession(activeCtx(), undefined);
-		expect(noteSessionShutdown(activeCtx(), undefined)).toBe("primary");
 	});
 });
 

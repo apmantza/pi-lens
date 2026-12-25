@@ -67,6 +67,7 @@ import {
 	toolResults,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
 	type PiFauxReply,
@@ -197,17 +198,22 @@ function raiseThenMark(target: string): PiFauxReply[] {
 describe("#4632 s4: a blocked tool_call reaches the model (git guard)", () => {
 	it("shows the model the blocker and blocks the commit, then lets it through once the blocker is fixed", async () => {
 		const { proj, target } = seed(fixture.root, "gate-golden", CLEAN_FILE);
-		const handle = await openGuardedSession(fixture.root, proj, [
-			// Turn 1: raise the blockers, then try to commit them.
-			step(readTarget(target), "reading"),
-			step(writeTarget(target, BLOCKING_FILE), "writing"),
-			step(commitAttempt(), "committing"),
-			endTurn("turn 1 done"),
-			// Turn 2: fix the file the blockers named, then commit again.
-			step(editTarget(target, "\tdebugger;\n", ""), "fixing"),
-			step(commitAttempt(), "committing again"),
-			endTurn("turn 2 done"),
-		]);
+		const handle = await openGuardedSession(
+			fixture.root,
+			proj,
+			[
+				// Turn 1: raise the blockers, then try to commit them.
+				step(readTarget(target), "reading"),
+				step(writeTarget(target, BLOCKING_FILE), "writing"),
+				step(commitAttempt(), "committing"),
+				endTurn("turn 1 done"),
+				// Turn 2: fix the file the blockers named, then commit again.
+				step(editTarget(target, "\tdebugger;\n", ""), "fixing"),
+				step(commitAttempt(), "committing again"),
+				endTurn("turn 2 done"),
+			],
+			[stripToolTexts(fixture.root)],
+		);
 
 		await handle.prompt("write the file and commit it");
 		const turnTwoStarts = handle.requests.length;
@@ -293,15 +299,20 @@ describe("#4632 s4: a blocked tool_call reaches the model (git guard)", () => {
 			"write the notes and commit",
 			"edit the notes and commit again",
 		];
-		const handle = await openGuardedSession(fixture.root, proj, [
-			...raiseThenMark(target),
-			step(writeTarget(notes, "export const note = 1;\n"), "writing notes"),
-			step(commitAttempt(), "committing"),
-			endTurn("turn 3 done"),
-			step(editTarget(notes, "note = 1", "note = 2"), "editing notes"),
-			step(commitAttempt(), "committing again"),
-			endTurn("turn 4 done"),
-		]);
+		const handle = await openGuardedSession(
+			fixture.root,
+			proj,
+			[
+				...raiseThenMark(target),
+				step(writeTarget(notes, "export const note = 1;\n"), "writing notes"),
+				step(commitAttempt(), "committing"),
+				endTurn("turn 3 done"),
+				step(editTarget(notes, "note = 1", "note = 2"), "editing notes"),
+				step(commitAttempt(), "committing again"),
+				endTurn("turn 4 done"),
+			],
+			[stripToolTexts(fixture.root)],
+		);
 		// The request index each prompt starts at: an injection rides only the
 		// request pi built it for, so a turn's banner is read from that turn's
 		// own requests, never from the final transcript.
@@ -453,6 +464,8 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		expect(second.requests[0]?.map((message) => message.role)).toEqual([
 			"system",
 			"user",
+			// The new session's own guidance.
+			"user",
 		]);
 		// The record names the session that wrote it, and that is not this one.
 		expectRefused(bashResults(second.requests).at(-1), "session_mismatch");
@@ -485,7 +498,7 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		expect(second.errors).toEqual([]);
 	});
 
-	it("refuses the commit of a fork that carries the blocker's turn as a session_mismatch", async () => {
+	it("refuses the commit of a fork that carries the blocker's turn, naming the blocker", async () => {
 		const { proj, target } = seed(fixture.root, "replace-fork", CLEAN_FILE);
 		const first = await openGuardedSession(fixture.root, proj, raise(target));
 		await first.prompt("write the file");
@@ -503,11 +516,12 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		expect(second.session.sessionManager.getSessionId()).not.toBe(firstId);
 		const [write] = toolResults(second.requests[0] ?? [], "write");
 		expect(write?.text).toContain("Debugger statement");
-		expectRefused(bashResults(second.requests).at(-1), "session_mismatch");
+		// #5905: the fork carries the parent's open blocker, so the gate names it.
+		expectRefused(bashResults(second.requests).at(-1), LATCH_LIST);
 		expect(second.errors).toEqual([]);
 	});
 
-	it("refuses the commit after a reload from the record the reloaded copy still reads", async () => {
+	it("refuses the commit after a reload from the blocker the reloaded copy carries", async () => {
 		const { proj, target } = seed(fixture.root, "replace-reload", CLEAN_FILE);
 		const first = await openGuardedSession(fixture.root, proj, raise(target));
 		await first.prompt("write the file");
@@ -521,12 +535,9 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		const second = await first.restart({ reason: "reload" }, commitThenEnd());
 		await second.prompt("commit it");
 
-		// pi's `reload`: the same session and id. The reloaded copy's own latch is
-		// empty (nothing raised in IT), so the answer is the persisted record
-		// (`clients/git-guard.ts:1457`, `cache_blockers`): the session identity
-		// and the file sequence still match, so the record refuses. That is why
-		// the latch's sentence alone cannot pin this cell — the latch branch
-		// appends the blocker list (`:1358`), and this answer carries none.
+		// pi's `reload`: the same session and id. The reloaded copy took the open
+		// blocker from the session store (#5905), so the gate lists it as it did
+		// before the reload.
 		expect(second).toBe(first);
 		expect(second.session.sessionManager.getSessionId()).toBe(firstId);
 		// Compared as a boolean: vitest prints an `AgentSession` by reading pi's
@@ -536,7 +547,7 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		expect(runnerChanged).toBe(true);
 		const verdict = bashResults(second.requests).at(-1);
 		expectRefused(verdict, GATE_PHRASE);
-		expect(verdict?.text).not.toContain(LATCH_LIST);
+		expect(verdict?.text).toContain(LATCH_LIST);
 		expect(verdict?.text).not.toContain("session_mismatch");
 		expect(second.errors).toEqual([]);
 	});

@@ -163,6 +163,15 @@ describe("DependencyChecker madge resolution (#766)", () => {
 		expect(result.analyzedFiles).toBeUndefined();
 	});
 
+	// #6530 F2: a root with no file madge reads is not a run that failed.
+	it("says a root with no source file madge reads does not apply", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		const result = await new DependencyChecker().scanProject(tmp);
+		expect(result).toMatchObject({ notApplicable: true });
+		expect(result.analyzed).toBeUndefined();
+	});
+
 	it("keeps a project-pinned binary winning (#375), without consulting the installer", async () => {
 		const { DependencyChecker } =
 			await import("../../clients/dependency-checker.js");

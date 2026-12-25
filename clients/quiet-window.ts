@@ -37,7 +37,7 @@ import {
 } from "./instance-registry.js";
 import { withBudget } from "./deadline-utils.js";
 import { logLatency } from "./latency-logger.js";
-import { sampleProcesses } from "./resource-sampler.js";
+import { type ProcessUsage, sampleProcesses } from "./resource-sampler.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import { liveSessionScopes, type SessionScope } from "./session-scope.js";
@@ -301,16 +301,26 @@ async function buildHeartbeatResourcePatch(): Promise<HeartbeatPatch> {
 		> = {};
 		for (const pid of childPids) {
 			const sample = usage.get(pid);
-			if (sample) childUsage[pid] = sample;
+			if (sample) childUsage[pid] = measuredUsage(sample);
 		}
 
+		const host = usage.get(process.pid);
 		return {
-			cpuPercent: usage.get(process.pid)?.cpuPercent,
+			cpuPercent: host && measuredUsage(host).cpuPercent,
 			childUsage,
 		};
 	} catch {
 		return {};
 	}
+}
+
+/** A baseline-only row's CPU is unknown, not 0%, so it is left out (#6156). */
+function measuredUsage(sample: ProcessUsage): {
+	rssBytes: number;
+	cpuPercent?: number;
+} {
+	const { rssBytes, cpuPercent, cpuBaseline } = sample;
+	return cpuBaseline ? { rssBytes } : { rssBytes, cpuPercent };
 }
 
 /** Test-only: undo registerBuiltinQuietWindowTasks' idempotency guard. */

@@ -1,5 +1,17 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withPlatform } from "../support/platform-stub.js";
 import { observeTimerRelease } from "../support/timer-release.js";
+import { removeTempDirSync } from "./test-utils.js";
+import {
+	readInstanceRegistry,
+	recordLspChild,
+	registerInstance,
+	updateHeartbeat,
+} from "../../clients/instance-registry.js";
+import { __resetCpuHistoryForTests } from "../../clients/resource-sampler.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
 	_resetBuiltinQuietWindowRegistrationForTests,
@@ -12,11 +24,32 @@ import {
 	runQuietWindow,
 } from "../../clients/quiet-window.js";
 
+/** When set, answers the sampler's `/proc/<pid>/stat` reads. */
+let fakeCpuTicks: (() => number) | undefined;
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...actual,
+		readFile: async (...args: Parameters<typeof actual.readFile>) => {
+			const pid = /^\/proc\/(\d+)\/stat$/.exec(String(args[0]))?.[1];
+			if (!fakeCpuTicks || !pid) return actual.readFile(...args);
+			// Fields after `comm`: utime is the 12th, starttime the 20th, rss the 22nd.
+			return `${pid} (server) S ${"0 ".repeat(10)}${fakeCpuTicks()} 0 0 0 0 0 0 0 100 0 2`;
+		},
+	};
+});
+
 describe("quiet-window", () => {
 	const originalEnabledEnv = process.env.PI_LENS_QUIET_WINDOW;
 	const originalWaitEnv = process.env.PI_LENS_QUIET_WINDOW_WAIT_MS;
+	let home: string;
+	let previousHome: string | undefined;
 
 	beforeEach(() => {
+		// The heartbeat task writes the instance registry under this home.
+		home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-quiet-"));
+		previousHome = process.env.PI_LENS_HOME;
+		process.env.PI_LENS_HOME = home;
 		_resetQuietWindowTasksForTests();
 		_resetQuietWindowEnabledForTests();
 		_resetBuiltinQuietWindowRegistrationForTests();
@@ -25,6 +58,9 @@ describe("quiet-window", () => {
 	});
 
 	afterEach(() => {
+		if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+		else process.env.PI_LENS_HOME = previousHome;
+		removeTempDirSync(home);
 		if (originalEnabledEnv === undefined) {
 			delete process.env.PI_LENS_QUIET_WINDOW;
 		} else {
@@ -227,6 +263,52 @@ describe("quiet-window", () => {
 				expect(observer.unreleased()).toEqual([]);
 			} finally {
 				observer.restore();
+			}
+		});
+
+		// #6156: a baseline-only row has no rate; writing its 0 would show a busy
+		// server as idle.
+		it("keeps the recorded CPU when the heartbeat only seeds a baseline, then records the next rate", async () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			__resetCpuHistoryForTests();
+			let ticks = 100;
+			fakeCpuTicks = () => ticks;
+			try {
+				await registerInstance(home);
+				await recordLspChild({
+					pid: 4001,
+					serverId: "typescript",
+					command: "tsserver",
+				});
+				await updateHeartbeat({
+					cpuPercent: 20,
+					childUsage: { 4001: { rssBytes: 1, cpuPercent: 8 } },
+				});
+				const runtime = new RuntimeCoordinator();
+				registerBuiltinQuietWindowTasks(() => runtime);
+				const heartbeat = async () => {
+					await withPlatform("linux", () =>
+						runQuietWindow({ runtime, dbg: vi.fn() }),
+					);
+					const [self] = await readInstanceRegistry();
+					return { host: self.cpuPercent, child: self.lspChildren[0] };
+				};
+
+				const seeded = await heartbeat();
+				expect(seeded.host).toBe(20);
+				expect(seeded.child.cpuPercent).toBe(8);
+				// The row's memory is real, so it is still recorded.
+				expect(seeded.child.rssBytes).toBeGreaterThan(1);
+
+				vi.setSystemTime(Date.now() + 1_000);
+				ticks += 50;
+				const rated = await heartbeat();
+				expect(rated.host).toBeCloseTo(50);
+				expect(rated.child.cpuPercent).toBeCloseTo(50);
+			} finally {
+				fakeCpuTicks = undefined;
+				__resetCpuHistoryForTests();
+				vi.useRealTimers();
 			}
 		});
 	});

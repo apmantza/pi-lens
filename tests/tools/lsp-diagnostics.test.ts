@@ -43,7 +43,8 @@ vi.mock("../../clients/lsp/wait-policy/index.js", () => ({
 
 const reconcileScanDiagnosticsMock = vi.fn().mockReturnValue(true);
 
-vi.mock("../../clients/widget-state.js", () => ({
+vi.mock("../../clients/widget-state.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/widget-state.js")>()),
 	reconcileScanDiagnostics: (...args: unknown[]) =>
 		reconcileScanDiagnosticsMock(...args),
 	retireWidgetCitedRows: () => 0,
@@ -463,6 +464,38 @@ describe("lsp_diagnostics tool", () => {
 		}
 	});
 
+	// Recurrence (#6528 review F2): the query's touch named no session, so the
+	// late answer was told to that conversation a second time.
+	it("names the conversation in a one-file query's touch, not in a sweep's", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-who-"));
+		const file = path.join(tmpDir, "good.ts");
+		fs.writeFileSync(file, "const value = 1;\n");
+		const touchFile = (
+			mocked.service as { touchFile: ReturnType<typeof vi.fn> }
+		).touchFile;
+		const run = (params: Record<string, unknown>) =>
+			createLspDiagnosticsTool().execute(
+				"diag-who",
+				{ severity: "all", ...params },
+				new AbortController().signal,
+				null,
+				{ cwd: ".", sessionManager: { getSessionId: () => "session-a" } },
+			);
+		try {
+			await run({ path: file });
+			expect(touchFile.mock.calls.at(-1)?.[2]).toMatchObject({
+				explicitQuery: true,
+				sessionId: "session-a",
+			});
+			touchFile.mockClear();
+			await run({ paths: [file, file] });
+			expect(touchFile).toHaveBeenCalled();
+			expect(touchFile.mock.calls.at(-1)?.[2]).not.toHaveProperty("sessionId");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	// #3405: the explicit query reads the file from disk, so the bytes it pushes
 	// ARE the file's saved state — it declares the touch a save. Recurrence it
 	// prevents: for a save-triggered server (Expert publishes only after a
@@ -721,7 +754,10 @@ describe("lsp_diagnostics tool", () => {
 					null,
 					{ cwd: process.cwd() },
 				);
-				await vi.waitFor(() => expect(touchFile).toHaveBeenCalled());
+				// #4909: the check can take over the default 1 s to start on a loaded host.
+				await vi.waitFor(() => expect(touchFile).toHaveBeenCalled(), {
+					timeout: 5_000,
+				});
 				await vi.advanceTimersByTimeAsync(15_000);
 				const result = (await pending) as any;
 				expect(result.details?.outcomes?.[0]?.reason).toBe(

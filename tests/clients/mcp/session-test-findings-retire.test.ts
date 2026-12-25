@@ -20,7 +20,7 @@
  * turn-end slot as the MCP host, its one delivery address plus its own
  * coordinator id, so it neither delivers nor acknowledges a pi session's
  * staged message. `handleTurnEnd` stays mocked here; the real composer beside
- * a real pi session is `tests/index-4943-turn-end-delivery-slot.test.ts`.
+ * a real pi session is `tests/index-two-session-blockers.test.ts`.
  */
 
 import * as fs from "node:fs";

@@ -27,6 +27,7 @@ import {
 	primaryServerId,
 	resolveLspCwdForFile,
 } from "../clients/lsp/config.js";
+import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import {
 	describeRootFallback,
 	type LspRootFallback,
@@ -66,7 +67,10 @@ import {
 	NO_SERVER_REASON,
 	SKIP_REASON_PHRASE,
 } from "../clients/dispatch/types.js";
-import { lookForOutOfBandChanges } from "../clients/out-of-band-changes.js";
+import {
+	type AnswerEvidence,
+	lookBeforeAnswer,
+} from "../clients/out-of-band-changes.js";
 import { hasStrictDispositionMarks } from "../clients/diagnostic-dispositions.js";
 import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
 import { recordDegradationOnce } from "../clients/degradation-ledger.js";
@@ -92,11 +96,8 @@ import {
 } from "../clients/lsp/tsserver-sync.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
-import {
-	normalizeMapKey,
-	resolveHostToolPath,
-	toDisplayPath,
-} from "../clients/path-utils.js";
+import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
@@ -221,6 +222,9 @@ type BatchOptions = {
 	// #6418: per-target-file exclusions, so a nested project's switch decides
 	// that file rather than the caller's cwd.
 	excludeServerIdsForFile?: (file: string) => ReadonlySet<string> | undefined;
+	// #4535: see `lookBeforeAnswer`.
+	mayBeStale?: (file: string) => boolean;
+	diskStamp?: AnswerEvidence["diskStamp"];
 };
 
 /**
@@ -331,6 +335,8 @@ type FileDiagnosticResult = {
 	primaryUnavailableCause?: PrimaryUnavailableCause;
 	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
 	skipReason?: "outside-project-root";
+	/** #4535: its server may hold older bytes of a file it reads. */
+	staleRisk?: true;
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
 	noClientAnswered?: true;
 	/**
@@ -618,7 +624,11 @@ export function createLspDiagnosticsTool(
 			params: Record<string, unknown>,
 			_signal: AbortSignal | undefined,
 			onUpdate: unknown,
-			ctx: { cwd?: string; signal?: AbortSignal },
+			ctx: {
+				cwd?: string;
+				signal?: AbortSignal;
+				sessionManager?: { getSessionId?: () => string };
+			},
 		) {
 			// Escape aborts the turn via ctx.signal; honor both it and the tool-call
 			// signal so a batch/directory scan cancels rather than grinding on.
@@ -688,36 +698,9 @@ export function createLspDiagnosticsTool(
 				};
 			}
 
-			// #4532 gap 5: the `tool_call` look walks at most once per
-			// `PI_LENS_DECLARATION_LOOK_MS` (2 s), so a declaration file created
-			// inside that window reached no server before this answer: the importer
-			// kept `Cannot find name` on call 1 and cleared only after a later bash
-			// result's walk. This is the extension route's half of the gap-13 rule,
-			// and it rides the same pre-answer seam as the sweep below. `"always"`
-			// walks on this look whatever the interval says; the walk is bounded per
-			// root (`DECLARATION_WALK_MAX_DIRS`/`_FILES`), and it runs before the
-			// sweep so a client a publish restarts receives the re-push that follows.
-			// #5005 F3: the caller's signal rides along, so an abandoned answer is
-			// neither held by this walk nor paying for it.
-			// #5501: an MCP hover may have spawned a server before this cwd's first
-			// look, so the look names the live clients' epoch for the config files
-			// it finds; without it a manifest fixed in between was only recorded.
-			await lookForOutOfBandChanges(cwd, "tool_call", undefined, {
-				walk: "always",
-				signal,
-				liveClients: () => lspService.livePrimaryClientRoots?.() ?? [],
-			});
-
-			// #4532 gap 13: a document the server already holds may have changed
-			// outside pi (a `cp`, a bash write) since pi last synced it. The touch
-			// below re-syncs only the files this call names, and its own drift
-			// sweep is rate-limited and not awaited, so a held file the named file
-			// depends on answered stale on the first call and clean on the second.
-			// The full forced sweep checks every held document and re-pushes each
-			// drifted one before any answer is read; it sends nothing for a held
-			// document whose bytes are unchanged.
-			await lspService.sweepDocumentDrift({ force: true, full: true });
-
+			// #6541: a batch the call refuses asks no server anything, so it is
+			// refused before the look below, which may send events and closes.
+			let rawPaths: string[] = [];
 			if (Array.isArray(typedParams.paths) && typedParams.paths.length > 0) {
 				if (typedParams.paths.length > MAX_BATCH_FILES) {
 					return {
@@ -731,7 +714,7 @@ export function createLspDiagnosticsTool(
 						details: { mode: "batch", filesChecked: 0 },
 					};
 				}
-				const rawPaths = typedParams.paths.filter(
+				rawPaths = typedParams.paths.filter(
 					(entry): entry is string =>
 						typeof entry === "string" && entry.trim().length > 0,
 				);
@@ -747,6 +730,50 @@ export function createLspDiagnosticsTool(
 						details: { mode: "batch", filesChecked: 0 },
 					};
 				}
+			}
+
+			// #4532 gap 5: the `tool_call` look walks at most once per
+			// `PI_LENS_DECLARATION_LOOK_MS` (2 s), so a declaration file created
+			// inside that window reached no server before this answer: the importer
+			// kept `Cannot find name` on call 1 and cleared only after a later bash
+			// result's walk. This is the extension route's half of the gap-13 rule,
+			// and it rides the same pre-answer seam as the sweep below. `"always"`
+			// walks on this look whatever the interval says; the walk is bounded per
+			// root (`DECLARATION_WALK_MAX_DIRS`/`_FILES`), and it runs before the
+			// sweep so a client a publish restarts receives the re-push that follows.
+			// #5005 F3: the caller's signal rides along, so an abandoned answer is
+			// neither held by this walk nor paying for it.
+			// #5501: an MCP hover may have spawned a server before this cwd's first
+			// look, so the look names the live clients' epoch for the config files
+			// it finds; without it a manifest fixed in between was only recorded.
+			// #4535: and it runs at the asked files' own server roots too.
+			const named = Array.isArray(typedParams.paths)
+				? typedParams.paths
+				: [typedParams.path];
+			const resolved =
+				typedParams.pathAlreadyResolved === true ||
+				typedParams.pathsAlreadyResolved === true;
+			const { mayBeStale, diskStamp } = await lookBeforeAnswer(
+				cwd,
+				named.flatMap((entry) =>
+					typeof entry === "string" && entry.trim().length > 0
+						? [resolved ? entry : resolveHostToolPath(entry, cwd)]
+						: [],
+				),
+				lspService,
+				signal,
+			);
+
+			// #4532 gap 13: a document the server already holds may have changed
+			// outside pi (a `cp`, a bash write) since pi last synced it. The touch
+			// below re-syncs only the files this call names, and its own drift
+			// sweep is rate-limited and not awaited, so a held file the named file
+			// depends on answered stale on the first call and clean on the second.
+			// The full forced sweep checks every held document and re-pushes each
+			// drifted one before any answer is read; it sends nothing for a held
+			// document whose bytes are unchanged. `lookBeforeAnswer` runs it.
+
+			if (rawPaths.length > 0) {
 				// Preserve input order (including duplicate entries); normalize each
 				// path before grouping so Windows separators and dot segments cannot
 				// change cache/group identity. `paths` is documented as "Files or
@@ -756,8 +783,8 @@ export function createLspDiagnosticsTool(
 				// directory and silently dropped its whole subtree.
 				// #4577 M2: each entry is a host-supplied tool path, so the
 				// relative→absolute step is the shared host resolver
-				// (`resolveHostToolPath`: `~`/`~/`, `file://`, `@` prefix, unicode
-				// spaces), which also ignores `cwd` whenever the entry is already
+				// (`resolveHostToolPath`, which follows the
+				// running pi version), which also ignores `cwd` whenever the entry is already
 				// absolute. `normalizeMapKey` still needs it — it never resolves
 				// against `cwd` (a cwd fold there broke every monorepo, #2490) — and
 				// then adopts on-disk CASING so an agent-typed, possibly mis-cased
@@ -800,6 +827,8 @@ export function createLspDiagnosticsTool(
 						cwd,
 						onConfirmedNoBlockers,
 						excludeServerIdsForFile,
+						mayBeStale,
+						diskStamp,
 					},
 					expanded,
 				);
@@ -824,8 +853,8 @@ export function createLspDiagnosticsTool(
 			// derivation folds neither dot segments nor casing. Same expression as
 			// :444 so both modes of this tool write under ONE key per file.
 			// #4577 M2: the entry is a host-supplied tool path like any other, so it
-			// resolves through the shared host resolver (`~`/`~/` expansion,
-			// `file://`, `@` prefix, unicode spaces). `normalizeMapKey` then adopts
+			// resolves through the shared host resolver (it follows the running pi
+			// version). `normalizeMapKey` then adopts
 			// on-disk CASING where the path exists — an agent-typed, possibly
 			// mis-cased `path` entry must key `reconcileScanDiagnostics`'s
 			// widget-state write the same way a canonical writer
@@ -870,6 +899,8 @@ export function createLspDiagnosticsTool(
 					cwd,
 					onConfirmedNoBlockers,
 					excludeServerIdsForFile,
+					mayBeStale,
+					diskStamp,
 				});
 			}
 			return runFileDiagnostics(
@@ -882,6 +913,8 @@ export function createLspDiagnosticsTool(
 				cwd,
 				onConfirmedNoBlockers,
 				excludeServerIdsForFile?.(absPath),
+				mayBeStale(absPath),
+				ctx.sessionManager?.getSessionId?.(),
 			);
 		},
 	};
@@ -893,7 +926,7 @@ export function createLspDiagnosticsTool(
  * load, the server's message.
  */
 type ServerNotReady = {
-	reason: "server-loading" | "server-load-failed";
+	reason: "server-loading" | "server-load-failed" | "missing-module";
 	detail?: string;
 };
 
@@ -902,7 +935,11 @@ function serverNotReadyOf(
 ): ServerNotReady | undefined {
 	// Only an inconclusive touch carries a reason.
 	const reason = touched?.inconclusiveReason;
-	if (reason !== "server-loading" && reason !== "server-load-failed") {
+	if (
+		reason !== "server-loading" &&
+		reason !== "server-load-failed" &&
+		reason !== "missing-module"
+	) {
 		return undefined;
 	}
 	return {
@@ -911,6 +948,15 @@ function serverNotReadyOf(
 			detail: touched.inconclusiveDetail,
 		}),
 	};
+}
+
+function touchWaitLapsed(touched: TouchFileResult | undefined): boolean {
+	const reason = touched?.inconclusiveReason;
+	return (
+		reason === "diagnostics-wait" ||
+		reason === "notify-write" ||
+		reason === "mixed"
+	);
 }
 
 /**
@@ -922,6 +968,9 @@ function serverNotReadyText(notReady: ServerNotReady): string {
 		return "server still loading the workspace; retry shortly";
 	}
 	const detail = notReady.detail;
+	if (notReady.reason === "missing-module") {
+		return `a deleted module is still declared${detail ? ` (${detail})` : ""}, and the compiler leaves out the errors that follow from it; remove its \`mod\` line or restore the file`;
+	}
 	return `workspace failed to load${detail ? ` (${detail})` : ""}; fix the project manifest`;
 }
 
@@ -948,6 +997,18 @@ type PrimaryAnswer = "none" | "trusted" | "aggregate";
 const NO_ANSWER_REASON =
 	"no language server answer for this file's current content arrived";
 
+function primaryNoAnswerLine(primaryId: string | undefined): string {
+	return (
+		`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
+		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
+		"the next edit."
+	);
+}
+
+/** #4535: the reason a file `lookBeforeAnswer` could not vouch for names. */
+const STALE_RISK_REASON =
+	"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)";
+
 type DiagnosticsCollectionResult = {
 	diagnostics: LSPDiagnostic[];
 	tooLargeReason?: string;
@@ -961,6 +1022,8 @@ type DiagnosticsCollectionResult = {
 	 * bare 0.
 	 */
 	timedOut: boolean;
+	/** #6592: `timedOut` is a deadline that passed, not a server still at work. */
+	waitLapsed?: boolean;
 	/** #5487: see {@link FileDiagnosticResult.serverNotReady}. */
 	serverNotReady?: ServerNotReady;
 	/**
@@ -1056,8 +1119,10 @@ async function collectDiagnosticsForFile(
 	 * It takes the global `lsp.queryMaxFileLines` line limit and lets an explicit
 	 * `waitMs` exceed the per-server aggregate wait. Batch, directory and sweep
 	 * callers leave it unset and keep the shared 5000-line bound and budgets.
+	 * It names the conversation that gets the answer (#6094) and the tool that
+	 * asked.
 	 */
-	explicitQuery = false,
+	explicitQuery?: { sessionId: string | undefined; source: string },
 ): Promise<DiagnosticsCollectionResult> {
 	let timedOut = false;
 	let serverNotReady: ServerNotReady | undefined;
@@ -1185,13 +1250,16 @@ async function collectDiagnosticsForFile(
 			diagnostics: "document",
 			collectDiagnostics: true,
 			maxClientWaitMs: waitMs,
-			...(explicitQuery && { explicitQuery }),
+			...(explicitQuery && {
+				explicitQuery: true,
+				sessionId: explicitQuery.sessionId,
+			}),
 			// #6094 r5: every route waits out a trait primary's
 			// progress-begin window inside its wait budget (#6094 r4);
 			// the #5306 `explicitQuery` wait floor above stays
 			// single-file only, so a batch `waitMs` never widens its touch.
 			waitOutProgressBeginWindow: true,
-			source: "lsp_diagnostics",
+			source: explicitQuery?.source ?? "lsp_diagnostics",
 			clientScope: serverScope,
 			excludeServerIds,
 			// #3405: the caller asked whether THIS file is clean right now, and the
@@ -1278,6 +1346,7 @@ async function collectDiagnosticsForFile(
 	return {
 		diagnostics: filtered,
 		timedOut,
+		...(timedOut && { waitLapsed: touchWaitLapsed(touched) }),
 		...(serverNotReady !== undefined && { serverNotReady }),
 		skipReason: touched?.skipReason,
 		answer,
@@ -1511,6 +1580,46 @@ async function resolvePrimaryVerdict(
 		default:
 			return assertNever("primary answer", collected.answer);
 	}
+}
+
+/**
+ * The verdict both routes report: {@link resolvePrimaryVerdict}, lowered by
+ * what makes an answer unfit to rest on. One place, so neither route can read a
+ * lowered answer as proven.
+ */
+async function settlePrimaryVerdict(
+	file: string,
+	severity: string,
+	cwd: string,
+	collected: DiagnosticsCollectionResult,
+	lspService: NonNullable<ReturnType<typeof getLSPService>>,
+	/** #4535: see `lookBeforeAnswer`. */
+	mayBeStale: boolean,
+) {
+	const verdict = await resolvePrimaryVerdict(
+		file,
+		severity,
+		collected,
+		lspService,
+	);
+	let confirmation = verdict.confirmation;
+	// #1095: a result whose content binding demonstrably mismatches disk is
+	// demoted to "unconfirmed": it must neither confirm the footer nor be cached
+	// as clean, regardless of how many diagnostics it carries (the #1092
+	// re-cementing path). "unknown"/true bindings leave the verdict untouched.
+	const boundMismatch = collected.binding?.boundToCurrentDisk === false;
+	if (boundMismatch) confirmation = "unconfirmed";
+	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
+	const rootFallback =
+		confirmation === "clean" || collected.primaryUnavailable !== undefined
+			? await primaryRootFallback(file, cwd)
+			: undefined;
+	if (rootFallback) confirmation = "unconfirmed";
+	// #4535: findings do not prove the answer either: with an auxiliary's alone
+	// the primary still read clean, and the primary's own may lack the new one.
+	const staleRisk = mayBeStale && confirmation !== "unconfirmed";
+	if (staleRisk) confirmation = "unconfirmed";
+	return { ...verdict, confirmation, boundMismatch, rootFallback, staleRisk };
 }
 
 /**
@@ -1825,6 +1934,12 @@ function reconcileWidgetFromLspResult(
 	// (`coveredSourcesForCheck` would claim `lsp`). Same verdict as #1095's
 	// stale view: not confirmed, still blocking.
 	auxiliariesOnly = false,
+	// #6536: what this check asked, so it replaces only those servers' rows.
+	check: {
+		serverScope: "primary" | "all";
+		excludeServerIds?: ReadonlySet<string> | undefined;
+		unconfirmedServerIds?: readonly string[];
+	} = { serverScope: "all" },
 ): LspReconcileVerdict {
 	// A stale view adds nothing either: its rows are not the content's.
 	if (auxiliariesOnly || boundMismatch) {
@@ -1845,6 +1960,22 @@ function reconcileWidgetFromLspResult(
 			content ?? "",
 			{ cwd, fileRole: detectFileRole(file, content) },
 		);
+		// `primary` asks no helper. A server that was asked and never answered
+		// keeps its rows too, unless this answer carries rows of its own.
+		const keep = new Set([
+			...unaskedServerIds(
+				file,
+				check.excludeServerIds,
+				check.serverScope === "primary"
+					? getServersForFileWithConfig(file)
+							.filter(isAuxiliary)
+							.map((server) => server.id)
+					: [],
+			),
+			...(check.unconfirmedServerIds ?? []).filter(
+				(id) => !retagged.some((d) => d.serverId === id),
+			),
+		]);
 		const reconciled = reconcileScanDiagnostics(
 			file,
 			retagged,
@@ -1852,6 +1983,7 @@ function reconcileWidgetFromLspResult(
 			writeIndex,
 			observedAt,
 			incomplete,
+			keep,
 		);
 		// An incomplete check adds rows and is never the answer (`false`).
 		if (!reconciled) return { confirmed: false, blocking: true };
@@ -1892,6 +2024,8 @@ async function collectFileDiagnosticResult(
 	onConfirmedNoBlockers?: (info: ConfirmedNoBlockersInfo) => void,
 	// #4323: see `BatchOptions.excludeServerIds`.
 	excludeServerIds?: ReadonlySet<string>,
+	/** #4535: see `lookBeforeAnswer`. */
+	mayBeStale = false,
 ): Promise<FileDiagnosticResult> {
 	// Reserve the ordering token when this diagnostic operation starts, not when
 	// its LSP promise settles. A slower old result must not receive a newer token
@@ -1923,7 +2057,7 @@ async function collectFileDiagnosticResult(
 	// cached observation. A non-Python path short-circuits inside the resolver.
 	const pythonCompileTarget = await detectPythonTargetVersion(file);
 
-	if (cacheCtx && scopeKey !== undefined) {
+	if (cacheCtx && scopeKey !== undefined && !mayBeStale) {
 		const cached = cacheCtx.lookup(file, scopeKey);
 		// #1095: a cached entry whose content binding demonstrably mismatches disk
 		// (bytes changed without the mtime bump the freshness gate would catch) is
@@ -1979,6 +2113,8 @@ async function collectFileDiagnosticResult(
 				// the cache entry's original scan time.
 				false,
 				cached.scannedAt,
+				false,
+				{ serverScope, excludeServerIds },
 			);
 			return {
 				file,
@@ -2010,7 +2146,6 @@ async function collectFileDiagnosticResult(
 		primaryAnswered,
 		primaryDiagnosticsUnsupported,
 		content: collectedContent,
-		binding,
 		tooLargeReason,
 		skipReason,
 		primaryUnavailable,
@@ -2026,27 +2161,17 @@ async function collectFileDiagnosticResult(
 		| undefined;
 	// #5258: one predicate decides whether a server answered for this
 	// content (`resolvePrimaryVerdict`); the demotions below only lower it.
-	const primaryVerdict = await resolvePrimaryVerdict(
+	const primaryVerdict = await settlePrimaryVerdict(
 		file,
 		severity,
+		cwd,
 		collected,
 		lspService,
+		mayBeStale,
 	);
+	const { boundMismatch, rootFallback, staleRisk } = primaryVerdict;
 	let effectiveRawDiags = primaryVerdict.diagnostics;
 	let confirmation = primaryVerdict.confirmation;
-	// #1095: a result whose content binding demonstrably mismatches disk is
-	// demoted to "unconfirmed" — it must neither confirm the footer nor be cached
-	// as clean, regardless of how many diagnostics it carries (the #1092
-	// re-cementing path). "unknown"/true bindings leave the verdict untouched.
-	const boundMismatch = binding?.boundToCurrentDisk === false;
-	if (boundMismatch) confirmation = "unconfirmed";
-	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
-	// Before the aux-gap demotion below so the primary's reason is the one named.
-	const rootFallback =
-		confirmation === "clean" || primaryUnavailable !== undefined
-			? await primaryRootFallback(file, cwd)
-			: undefined;
-	if (rootFallback) confirmation = "unconfirmed";
 	// #1470/#1493: an auxiliary that never reported — cut off by the aux grace timer,
 	// or silent with nothing published for this content — contributed no evidence
 	// about this file, so a "clean" verdict computed from the merged result would
@@ -2098,6 +2223,7 @@ async function collectFileDiagnosticResult(
 		scannedAt,
 		// #5258: an unanswered read is not the file's current view either.
 		primaryUnavailable !== undefined || primaryVerdict.unanswered,
+		{ serverScope, excludeServerIds, unconfirmedServerIds },
 	);
 	if (verdict.confirmed && !verdict.blocking) {
 		onConfirmedNoBlockers?.({
@@ -2177,6 +2303,10 @@ async function collectFileDiagnosticResult(
 			unanswered: true as const,
 			inconclusiveReason: NO_ANSWER_REASON,
 		}),
+		...(staleRisk && {
+			staleRisk: true as const,
+			inconclusiveReason: STALE_RISK_REASON,
+		}),
 		...(rootFallback && { rootFallback }),
 		...(auxiliaryUnconfirmedOnly && {
 			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
@@ -2197,6 +2327,171 @@ async function collectFileDiagnosticResult(
 	};
 }
 
+/** What one explicit read of a file learned. */
+export type FileCheck = {
+	/** The primary's own verdict: no auxiliary's silence lowers it. */
+	verdict: Awaited<ReturnType<typeof settlePrimaryVerdict>>;
+	collected: DiagnosticsCollectionResult;
+	/** #4638: the declaration this file's project makes, if any. */
+	pythonCompileTarget: Awaited<ReturnType<typeof detectPythonTargetVersion>>;
+	/** #3505 r2: read before the touch, not after it. */
+	observedAt: number;
+};
+
+/**
+ * #6592: the one reading of a single file, for `lsp_diagnostics` and
+ * `lsp_navigation workspaceDiagnostics`. The verdict is `touchFile`'s, which
+ * holds the rules for a server that is silent on a clean file or answers only
+ * the sync request; a tool that reads the stored rows instead does not know them.
+ */
+export async function checkFile(
+	absPath: string,
+	lspService: NonNullable<ReturnType<typeof getLSPService>>,
+	options: {
+		cwd: string;
+		severity: string;
+		source: "lsp_diagnostics" | "lsp_navigation";
+		sessionId: string | undefined;
+		waitMs?: number | undefined;
+		serverScope?: "primary" | "all";
+		/** #4323: see `BatchOptions.excludeServerIds`. */
+		excludeServerIds?: ReadonlySet<string> | undefined;
+		/** #4535: see `lookBeforeAnswer`. */
+		mayBeStale?: boolean;
+	},
+): Promise<FileCheck> {
+	// Resolved once, before the touch, so the policy seam stays synchronous.
+	const pythonCompileTarget = await detectPythonTargetVersion(absPath);
+	// #4346: a module this file imports, created outside pi-lens, reaches its
+	// servers before the touch (the batch path gates this on cached findings;
+	// one file needs no gate), and so do a Go file's package files.
+	lspService.announceCreatedFiles(
+		goPackageFilesToAnnounce([absPath]),
+		await importTargetsToAnnounce(options.cwd, [absPath]),
+	);
+	const observedAt = Date.now();
+	const collected = await collectDiagnosticsForFile(
+		absPath,
+		lspService,
+		options.cwd,
+		options.waitMs,
+		options.serverScope,
+		options.excludeServerIds,
+		{ sessionId: options.sessionId, source: options.source },
+	);
+	const verdict = await settlePrimaryVerdict(
+		absPath,
+		options.severity,
+		options.cwd,
+		collected,
+		lspService,
+		options.mayBeStale ?? false,
+	);
+	return { verdict, collected, pythonCompileTarget, observedAt };
+}
+
+/**
+ * The primary's own line for one read, the same in both tools.
+ */
+export function primaryVerdictLine(
+	absPath: string,
+	{ verdict, collected }: FileCheck,
+	/** The rows the caller shows; only a confirmed or stale line counts them. */
+	primaryRows: readonly LSPDiagnostic[],
+	/** False where the tool has no `waitMs` parameter to point at. */
+	takesWaitMs = true,
+): string {
+	const primaryId = primaryServerId(absPath);
+	const { rootFallback, staleRisk } = verdict;
+	const {
+		timedOut,
+		serverNotReady,
+		primaryDiagnosticsUnsupported,
+		skipReason,
+		primaryUnavailable,
+	} = collected;
+	const noAnswerLine = primaryNoAnswerLine(primaryId);
+	// #1470: an auxiliary that was cut off does not lower this; the coverage
+	// line names what is missing.
+	const unconfirmed = verdict.confirmation === "unconfirmed";
+	// #4322: the language server never answered, so neither "timed out" nor
+	// "silent-on-clean" describes it.
+	// #4806: no client ran, so the root verdict is the durable cause (a
+	// project-less directory), which the start-problem wording cannot name.
+	if (primaryUnavailable !== undefined) {
+		const why = describeUnavailableReason(primaryId, rootFallback);
+		return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
+	}
+	// #6105: nothing was asked, so no server-shaped cause fits.
+	if (skipReason !== undefined) {
+		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
+	}
+	if (primaryDiagnosticsUnsupported) {
+		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
+	}
+	// #5487: the server said why it gave no verdict; it did not time out.
+	if (timedOut && serverNotReady !== undefined) {
+		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${serverNotReadyText(serverNotReady)}. NOT the same as 0 diagnostics.`;
+	}
+	if (timedOut) {
+		return (
+			"Primary LSP: check timed out — NOT the same as 0 diagnostics; the " +
+			"file may still have errors that just hadn't been reported yet. " +
+			`Re-check after the server settles${takesWaitMs ? `, or pass a larger waitMs (this single-file query honours it up to ${RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs} ms)` : ""}.`
+		);
+	}
+	if (rootFallback) {
+		return (
+			`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
+			`${describeRootFallback(rootFallback)}. NOT the same as 0 diagnostics; ` +
+			"check the file from inside its project and re-run."
+		);
+	}
+	// #5258 (#5658 review F1): no recognized confirmation arrived, so nothing
+	// answered for this content; the silent-on-clean wording would name a
+	// cause this file does not have.
+	if (verdict.unanswered) return noAnswerLine;
+	if (staleRisk) {
+		const listed =
+			primaryRows.length > 0
+				? `${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}, `
+				: "";
+		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`;
+	}
+	// #5258: the clean line reads the predicate's proof, never the absence
+	// of an unconfirmed marker.
+	const primaryClean = cleanVerdict({
+		// A file no primary handles has no primary verdict to prove.
+		scope: primaryId ? 1 : 0,
+		proven: unconfirmed ? 0 : 1,
+		findings: primaryRows.length,
+	});
+	const notCleanLine = unconfirmed
+		? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
+			"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
+			"typescript-language-server never publishes on a clean re-check). " +
+			`NOT the same as 0 diagnostics; re-check after an edit${takesWaitMs ? ", or use waitMs to wait longer" : ""}.`
+		: primaryRows.length > 0
+			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}.`
+			: noAnswerLine;
+	return primaryClean
+		? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`
+		: notCleanLine;
+}
+
+/**
+ * #1470: names the auxiliaries a read does not speak for, so "no auxiliary
+ * findings" can never be read as "the security scanners found nothing".
+ */
+export function auxiliaryCoverageLine(
+	unconfirmedServerIds: readonly string[],
+	takesWaitMs = true,
+): string | undefined {
+	return unconfirmedServerIds.length > 0
+		? `Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(", ")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? "its findings are" : "their findings are"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? "that scanner" : "those scanners"}; re-check after the next edit.${takesWaitMs ? " waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner." : ""}`
+		: undefined;
+}
+
 async function runFileDiagnostics(
 	absPath: string,
 	severity: string,
@@ -2210,38 +2505,33 @@ async function runFileDiagnostics(
 	onConfirmedNoBlockers?: (info: ConfirmedNoBlockersInfo) => void,
 	// #4323: see `BatchOptions.excludeServerIds`.
 	excludeServerIds?: ReadonlySet<string>,
+	/** #4535: see `lookBeforeAnswer`. */
+	mayBeStale = false,
+	sessionId?: string,
 ) {
 	// Reserve the token before awaiting this file's LSP result. The direct-file
 	// path performs its own confirmation/reconciliation below (#1198).
 	const writeIndex = nextWriteIndex?.();
-	// #4638: the declaration this file's project makes, if any. Resolved once,
-	// before the touch, so the seam below stays synchronous and fails open.
-	const pythonCompileTarget = await detectPythonTargetVersion(absPath);
-	// #4346: a module this file imports, created outside pi-lens, reaches its
-	// servers before the touch (the batch path gates this on cached findings;
-	// one file needs no gate), and so do a Go file's package files.
-	lspService.announceCreatedFiles(
-		goPackageFilesToAnnounce([absPath]),
-		await importTargetsToAnnounce(cwd, [absPath]),
-	);
-	// #3505 r2: the widget row is observed at the read, not after the touch.
-	const observedAt = Date.now();
-	const collected = await collectDiagnosticsForFile(
-		absPath,
-		lspService,
+	const check = await checkFile(absPath, lspService, {
 		cwd,
+		severity,
+		source: "lsp_diagnostics",
+		sessionId,
 		waitMs,
 		serverScope,
 		excludeServerIds,
-		true,
-	);
+		mayBeStale,
+	});
+	const {
+		collected,
+		verdict: primaryVerdict,
+		pythonCompileTarget,
+		observedAt,
+	} = check;
 	const {
 		timedOut,
-		serverNotReady,
 		unconfirmedServerIds,
-		primaryDiagnosticsUnsupported,
 		content: collectedContent,
-		binding,
 		tooLargeReason,
 		skipReason,
 		primaryUnavailable,
@@ -2266,29 +2556,10 @@ async function runFileDiagnostics(
 		| LspHealthLike
 		| undefined;
 	const unavailable = lspUnavailableMessage(absPath, lspHealth);
-	// #533/#570/#611/#5258: one predicate decides whether a server answered
-	// for this content (`resolvePrimaryVerdict`); the demotions below only
-	// lower it.
-	const primaryVerdict = await resolvePrimaryVerdict(
-		absPath,
-		severity,
-		collected,
-		lspService,
-	);
+	// The demotions below only lower the shared verdict.
+	const { boundMismatch, rootFallback } = primaryVerdict;
 	let effectiveRawDiags = primaryVerdict.diagnostics;
 	let confirmation = primaryVerdict.confirmation;
-	// #1095: demote a result whose content binding mismatches disk to
-	// "unconfirmed" (the #1092 re-cementing path) — a non-empty stale result is no
-	// longer "definitionally confirmed". "unknown"/true bindings are unchanged.
-	const boundMismatch = binding?.boundToCurrentDisk === false;
-	if (boundMismatch) confirmation = "unconfirmed";
-	// #3750: a clean verdict from a server whose root fell back is unconfirmed.
-	// Before the aux-gap narrowing below so the primary's reason is the one named.
-	const rootFallback =
-		confirmation === "clean" || primaryUnavailable !== undefined
-			? await primaryRootFallback(absPath, cwd)
-			: undefined;
-	if (rootFallback) confirmation = "unconfirmed";
 	// #1470/#1493: NARROWED, not collapsed. An auxiliary that never reported — the aux
 	// grace timer cut it off, or it stayed silent with nothing published for this
 	// content — makes the FILE-level verdict unconfirmed. The merged result is missing
@@ -2348,6 +2619,7 @@ async function runFileDiagnostics(
 		observedAt,
 		// #5258: an unanswered read is not the file's current view either.
 		primaryUnavailable !== undefined || primaryVerdict.unanswered,
+		{ serverScope, excludeServerIds, unconfirmedServerIds },
 	);
 	// #1561: a confirmed current view with nothing at the blocking tier retires
 	// this file's stale inline blocker — the store #571 corrected the footer for
@@ -2368,84 +2640,12 @@ async function runFileDiagnostics(
 		});
 	}
 
-	const noAnswerLine =
-		`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
-		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
-		"the next edit.";
-
 	// Primary confirmation is always its own line, independent of how many
 	// auxiliary findings exist — a wall of ast-grep/opengrep noise must never
 	// bury whether the actual language server confirmed the file clean.
-	const primaryLine = (() => {
-		// #4322: the language server never answered, so neither "timed out" nor
-		// "silent-on-clean" describes it.
-		// #4806: no client ran, so the root verdict is the durable cause (a
-		// project-less directory), which the start-problem wording cannot name.
-		if (primaryUnavailable !== undefined) {
-			const why = describeUnavailableReason(primaryId, rootFallback);
-			return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
-		}
-		// #6105: nothing was asked, so no server-shaped cause fits.
-		if (skipReason !== undefined) {
-			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
-		}
-		if (primaryDiagnosticsUnsupported) {
-			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
-		}
-		// #5487: the server said why it gave no verdict; it did not time out.
-		if (timedOut && serverNotReady !== undefined) {
-			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${serverNotReadyText(serverNotReady)}. NOT the same as 0 diagnostics.`;
-		}
-		if (timedOut) {
-			return (
-				"Primary LSP: check timed out — NOT the same as 0 diagnostics; the " +
-				"file may still have errors that just hadn't been reported yet. " +
-				`Re-check after the server settles, or pass a larger waitMs (this single-file query honours it up to ${RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs} ms).`
-			);
-		}
-		if (rootFallback) {
-			return (
-				`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
-				`${describeRootFallback(rootFallback)}. NOT the same as 0 diagnostics; ` +
-				"check the file from inside its project and re-run."
-			);
-		}
-		// #5258 (#5658 review F1): no recognized confirmation arrived, so nothing
-		// answered for this content; the silent-on-clean wording would name a
-		// cause this file does not have.
-		if (primaryVerdict.unanswered) return noAnswerLine;
-		// #5258: the clean line reads the predicate's proof, never the absence
-		// of an unconfirmed marker. #1470: a file demoted ONLY because an
-		// auxiliary was cut off keeps its primary's proof; the coverage line
-		// below names what is actually missing.
-		const primaryClean = cleanVerdict({
-			// A file no primary handles has no primary verdict to prove.
-			scope: primaryId ? 1 : 0,
-			proven: !unconfirmed || primaryCoverageGapOnly ? 1 : 0,
-			findings: primaryRows.length,
-		});
-		const notCleanLine =
-			unconfirmed && !primaryCoverageGapOnly
-				? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
-					"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
-					"typescript-language-server never publishes on a clean re-check). " +
-					"NOT the same as 0 diagnostics; re-check after an edit, or use " +
-					"waitMs to wait longer."
-				: primaryRows.length > 0
-					? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}.`
-					: noAnswerLine;
-		return primaryClean
-			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`
-			: notCleanLine;
-	})();
+	const primaryLine = primaryVerdictLine(absPath, check, primaryRows);
 
-	// #1470: this is the narrowing made readable. It states exactly which servers
-	// this result does NOT speak for, so "no auxiliary findings" can never be read
-	// as "the security scanners found nothing".
-	const coverageLine =
-		unconfirmedServerIds.length > 0
-			? `Auxiliary coverage INCOMPLETE — ${[...unconfirmedServerIds].join(", ")} did not answer within the wait budget, so ${unconfirmedServerIds.length === 1 ? "its findings are" : "their findings are"} NOT included here. This is not a clean bill of health for ${unconfirmedServerIds.length === 1 ? "that scanner" : "those scanners"}; re-check after the next edit. waitMs can extend an ordinary wait, but it cannot override a session-demoted scanner.`
-			: undefined;
+	const coverageLine = auxiliaryCoverageLine(unconfirmedServerIds);
 
 	// #3088: the #1616 suppressed-bucket rule on this lane — a policy drop is
 	// stated as a count, never left to read as "nothing was wrong here"
@@ -2621,6 +2821,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 			if (result.serverNotReady)
 				notChecked.push(serverNotReadyText(result.serverNotReady));
 			else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
+			else if (result.staleRisk) notChecked.push(STALE_RISK_REASON);
 			else if (result.skipReason)
 				notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
 			else if (result.timedOut) timedOut += 1;
@@ -2917,7 +3118,10 @@ async function collectBatchDiagnostics(
 	// this writer's keys apart from the sweep's, whose payload skips
 	// `pi-lens-ignore`.
 	const resolvedCwd = options.cwd ?? process.cwd();
-	const cacheCtx = createWorkspaceDiagnosticsCacheContext(resolvedCwd);
+	const cacheCtx = createWorkspaceDiagnosticsCacheContext(
+		resolvedCwd,
+		options.diskStamp,
+	);
 	const serverScope = options.serverScope ?? "all";
 	// #6418: each file's exclusions and cache scope key come from its target
 	// config when the caller supplies a per-file resolver.
@@ -2940,22 +3144,19 @@ async function collectBatchDiagnostics(
 	// module named only by a file's imports, which nothing reports when it was
 	// created outside pi-lens. So must a Go file's package files, which no
 	// import names; and each resolved file's imports go to the cache. #4532
-	// gap 13: a file a fresh clean entry answers (#4368 r1 F1) is resolved
-	// too, in its own capped call so it displaces none of the others, and an
-	// import of it changed outside pi then refuses the entry it would replay.
-	const servedClean: string[] = [];
-	const unanswered = files.filter((file) => {
-		if (!cacheCtx.servesClean(file, scopeKeyFor(file))) return true;
-		servedClean.push(file);
-		return false;
-	});
+	// gap 13: a file that was clean on these bytes is resolved too, in its own
+	// capped call so it displaces none of the others.
+	const wasClean: string[] = [];
+	const others: string[] = [];
+	for (const file of files)
+		(cacheCtx.wasClean(file, scopeKeyFor(file)) ? wasClean : others).push(file);
 	const noteScope = (file: string, scope: ImportScope) =>
 		cacheCtx.noteImportScope(file, scope);
 	lspService.announceCreatedFiles(
 		[...files, ...goPackageFilesToAnnounce(files)],
 		[
-			...(await importTargetsToAnnounce(resolvedCwd, unanswered, noteScope)),
-			...(await importTargetsToAnnounce(resolvedCwd, servedClean, noteScope)),
+			...(await importTargetsToAnnounce(resolvedCwd, others, noteScope)),
+			...(await importTargetsToAnnounce(resolvedCwd, wasClean, noteScope)),
 		],
 	);
 	const groups = groupFilesByPrimaryServer(files);
@@ -2994,6 +3195,7 @@ async function collectBatchDiagnostics(
 						resolvedCwd,
 						options.onConfirmedNoBlockers,
 						excludeForFile(file),
+						options.mayBeStale?.(file),
 					);
 					const bounded = withDeadline(work, {
 						ms: batchFileDeadlineMs(),

@@ -429,9 +429,13 @@ export function resyncDocumentOnPastEof(filePath: string): void {
 				openFile: (
 					filePath: string,
 					content: string,
-					options: { preserveDiagnostics: boolean },
+					options: { preserveDiagnostics: boolean; resendUnchanged: boolean },
 				) => Promise<unknown>;
-			}>().openFile(filePath, content, { preserveDiagnostics: false });
+			}>().openFile(filePath, content, {
+				preserveDiagnostics: false,
+				// Its stored findings lie past the end of this very text.
+				resendUnchanged: true,
+			});
 		} catch {
 			// Best-effort heal only.
 		}

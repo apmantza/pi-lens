@@ -1,6 +1,6 @@
 import type { LSPServerInfo } from "./server.js";
 import { isOptInAuxiliaryServerId } from "../dispatch/auxiliary-lsp.js";
-import { getServersForFileWithConfig } from "./config.js";
+import { getServersForFileWithConfig, isServerDisabled } from "./config.js";
 
 /**
  * #4929: the servers the aggregate `clientScope: "all"` door may start for a
@@ -15,6 +15,28 @@ import { getServersForFileWithConfig } from "./config.js";
 export function aggregateServersForFile(filePath: string): LSPServerInfo[] {
 	return getServersForFileWithConfig(filePath).flatMap((s) =>
 		isOptInAuxiliaryServerId(s.id) ? [] : [s],
+	);
+}
+
+/**
+ * #6536: the servers that may hold stored rows for `filePath` and that a check
+ * does not ask: the enabled opt-in ones in `excluded`
+ * (`auxiliaryServersNotRun`), which no aggregate door starts, and
+ * `skippedByCheck`. A server the operator turned off is not one, so the check's
+ * answer still retires its rows.
+ */
+export function unaskedServerIds(
+	filePath: string,
+	excluded: ReadonlySet<string> | undefined,
+	skippedByCheck: Iterable<string>,
+): ReadonlySet<string> {
+	return new Set(
+		[
+			...[...(excluded ?? [])].filter(isOptInAuxiliaryServerId),
+			...[...skippedByCheck].filter(
+				(id) => !excluded?.has(id) && !isOptInAuxiliaryServerId(id),
+			),
+		].filter((id) => !isServerDisabled(id, filePath)),
 	);
 }
 

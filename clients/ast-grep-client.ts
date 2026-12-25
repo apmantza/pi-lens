@@ -28,7 +28,7 @@ import { hashFileBytes } from "./content-stamp.js";
 import { getMutationBridge } from "./mutation-bridge.js";
 import { refuseOutOfRootWrites, writeSourceFile } from "./write-source-file.js";
 import type { LineageHandle } from "./session-scope.js";
-import { normalizeFilePath, realpathOrResolve } from "./path-utils.js";
+import { realpathOrResolve } from "./path-utils.js";
 import { resolvePackagePath } from "./package-root.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
 import {
@@ -84,11 +84,14 @@ function reportAstGrepRulesHealth(
 
 /**
  * The identity of a file ast-grep reported. It echoes the spelling passed to
- * its CLI, so the tool-relative spelling resolves at the producer boundary and
- * then through the existing canonical path seam (#4140).
+ * its CLI, so the tool-relative spelling resolves here, at the producer
+ * boundary (#4140). The spelling reaches the kernel as reported: the root
+ * guard, the mutation queue, the hashes and the bridge record all name the file
+ * the CLI opens, also when a name holds a character another platform reads as
+ * a separator.
  */
 function matchedFilePath(file: string): string {
-	return normalizeFilePath(path.resolve(process.cwd(), file));
+	return realpathOrResolve(file);
 }
 
 /**

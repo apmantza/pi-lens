@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
@@ -259,6 +259,134 @@ describe("javac build-descriptor gate (#1877)", () => {
 			expect(result.diagnostics[0]?.line).toBe(3);
 		} finally {
 			env.cleanup();
+		}
+	});
+});
+
+// #6584: javac writes class files beside the source unless `-d` names another
+// folder. The check must leave the project as it found it.
+describe("javac output folder (#6584)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let filePath: string;
+	let parent: string;
+	const clean = { error: null, status: 0, stdout: "", stderr: "" };
+	const outputDirOf = (call: unknown[]) => {
+		const args = call[1] as string[];
+		return args[args.indexOf("-d") + 1] as string;
+	};
+
+	beforeEach(() => {
+		vi.resetModules();
+		safeSpawn.mockReset();
+		safeSpawnAsync.mockReset();
+		env = setupTestEnvironment("pi-lens-javac-outdir-");
+		parent = path.join(env.tmpDir, "scratch");
+		fs.mkdirSync(parent);
+		const project = path.join(env.tmpDir, "project");
+		fs.mkdirSync(project);
+		filePath = path.join(project, "App.java");
+		fs.writeFileSync(filePath, "class App {}\n");
+		vi.stubEnv("PI_LENS_TEST_SCANNER_TMPDIR", parent);
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		env.cleanup();
+	});
+
+	it("gives each run its own folder outside the project and removes it", async () => {
+		const seen: { dir: string; existed: boolean }[] = [];
+		safeSpawnAsync.mockImplementation(async (...args: unknown[]) => {
+			const dir = outputDirOf(args);
+			seen.push({ dir, existed: fs.existsSync(dir) });
+			return clean;
+		});
+
+		const project = path.dirname(filePath);
+		await Promise.all([
+			runJavac(filePath, project),
+			runJavac(filePath, project),
+		]);
+
+		expect(seen.map((run) => run.existed)).toEqual([true, true]);
+		expect(seen[0]?.dir).not.toBe(seen[1]?.dir);
+		expect(seen.map((run) => path.dirname(run.dir))).toEqual([parent, parent]);
+		expect(fs.readdirSync(parent)).toEqual([]);
+		expect(fs.readdirSync(project)).toEqual(["App.java"]);
+	});
+
+	it.each([
+		[
+			"a timed-out compile",
+			() =>
+				Promise.resolve({
+					error: new Error("timed out"),
+					status: null,
+					signal: "SIGTERM",
+					stdout: "",
+					stderr: "",
+				}),
+		],
+		["a spawn that rejects", () => Promise.reject(new Error("aborted"))],
+	])("removes the folder, with its class files, after %s", async (_n, end) => {
+		let outputDir = "";
+		safeSpawnAsync.mockImplementation((...args: unknown[]) => {
+			outputDir = outputDirOf(args);
+			if (path.dirname(outputDir) === parent)
+				fs.writeFileSync(path.join(outputDir, "App.class"), "x");
+			return end();
+		});
+
+		await runJavac(filePath, path.dirname(filePath)).catch(() => undefined);
+
+		expect(path.dirname(outputDir)).toBe(parent);
+		expect(fs.readdirSync(parent)).toEqual([]);
+	});
+
+	it("reads as not run, never clean, when no folder can be created", async () => {
+		vi.stubEnv("PI_LENS_TEST_SCANNER_TMPDIR", path.join(parent, "absent"));
+		safeSpawnAsync.mockResolvedValue(clean);
+		const { getDegradationSummary, resetDegradationLedger } =
+			await import("../../../../clients/degradation-ledger.js");
+		resetDegradationLedger();
+
+		const result = await runJavac(filePath, path.dirname(filePath));
+
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("did-not-run");
+		expect(safeSpawnAsync).not.toHaveBeenCalled();
+		const recorded = JSON.stringify(getDegradationSummary());
+		expect(recorded).toContain("no output folder: ENOENT");
+	});
+
+	// Root ignores directory permissions, and Windows has no such mode.
+	it("keeps the verdict and records the folder it could not remove", async ({
+		skip,
+	}) => {
+		skip(process.platform === "win32" || process.getuid?.() === 0);
+		safeSpawnAsync.mockImplementation(async (...args: unknown[]) => {
+			fs.writeFileSync(path.join(outputDirOf(args), "App.class"), "x");
+			fs.chmodSync(parent, 0o500);
+			return {
+				error: null,
+				status: 1,
+				stdout: "",
+				stderr: `${filePath}:1: error: cannot find symbol`,
+			};
+		});
+		const latency = await import("../../../../clients/latency-logger.js");
+		const logged = vi.spyOn(latency, "logLatency");
+		try {
+			const result = await runJavac(filePath, path.dirname(filePath));
+
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics[0]?.line).toBe(1);
+			expect(logged).toHaveBeenCalledWith(
+				expect.objectContaining({ phase: "javac_scratch_leak" }),
+			);
+		} finally {
+			fs.chmodSync(parent, 0o700);
+			logged.mockRestore();
 		}
 	});
 });

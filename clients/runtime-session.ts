@@ -2,6 +2,7 @@ import * as nodeFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AstGrepClient } from "./ast-grep-client.js";
+import { readBoundedFile, readBoundedFileAsync } from "./bounded-file-read.js";
 import { resetBoundedTelemetry } from "./bounded-telemetry.js";
 import { rotateMessageEndAttribution } from "./message-end-attribution.js";
 import type { CacheManager } from "./cache-manager.js";
@@ -36,6 +37,8 @@ import {
 	sweepDeadEphemeralDataDirs,
 	getGlobalPiLensDir,
 	getKnipIgnorePatterns,
+	claimLegacyDataNotice,
+	displayProjectDataPath,
 	getProjectDataDir,
 	resetProjectDataDirSessionState,
 } from "./file-utils.js";
@@ -94,6 +97,7 @@ import {
 	saveRuntimeProjectSnapshot,
 } from "./project-snapshot.js";
 import { scanProjectRules } from "./rules-scanner.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import type { SessionStartGuidanceRecord } from "./runtime-context.js";
 import type {
 	RuntimeCoordinator,
@@ -174,6 +178,12 @@ interface SessionStartDeps {
 	globalConfig?: PiLensGlobalConfig;
 	projectConfig?: PiLensProjectConfig;
 	notify: (msg: string, level: "info" | "warning" | "error") => void;
+	/**
+	 * Where a notice told once per project goes (#6568): `notify` when absent.
+	 * `null` leaves the notice unclaimed: this host shows its user nothing, or
+	 * claims it itself where it builds its reply (MCP).
+	 */
+	tellOnce?: ((msg: string) => void) | null;
 	projectTrustNotice?: string;
 	dbg: (msg: string) => void;
 	log: (msg: string) => void;
@@ -1095,7 +1105,9 @@ async function igniteWarmFiles(
 				continue;
 			}
 			try {
-				const content = nodeFs.readFileSync(filePath, "utf-8");
+				const read = readBoundedFile(filePath);
+				if (read.kind !== "ok") throw read.error;
+				const content = read.text;
 				await lspService.touchFile(filePath, content, {
 					diagnostics: "none",
 					source: "startup-warm",
@@ -1182,8 +1194,10 @@ async function igniteDominantLanguageWarm(
 				(f) => detectFileKind(f) === kind && lspService.supportsLSP(f),
 			);
 			if (!sample) continue;
-			const content = await nodeFs.promises.readFile(sample, "utf-8");
+			const read = await readBoundedFileAsync(sample);
 			if (!runtime.isCurrentSession(sessionGeneration)) return;
+			if (read.kind !== "ok") throw read.error;
+			const content = read.text;
 			await lspService.touchFile(sample, content, {
 				diagnostics: "none",
 				source: "startup-warm-dominant",
@@ -1843,6 +1857,8 @@ function scheduleStartupScansWithClients(
 	// search / word-index.
 	const isSubagent = isSubagentSession();
 	const skipHeavyweightScans = isSlowFs(analysisRoot) || isSubagent;
+	// The analysis root can lie above the session cwd, so it has its own answer.
+	const admission = projectCodeAdmission(deps.ctxCwd ?? process.cwd());
 	const runHeavyweightTask = (
 		name: StartupTaskName,
 		task: () => Promise<void>,
@@ -1858,7 +1874,10 @@ function scheduleStartupScansWithClients(
 			return;
 		}
 		if (skipHeavyweightScans) return;
-		void runTask(name, task);
+		void runTask(name, async () => {
+			if (await admission.run(name, analysisRoot, task))
+				dbg(`session_start ${name}: not run (project not trusted)`);
+		});
 	};
 	if (skipHeavyweightScans) {
 		dbg(
@@ -2655,6 +2674,24 @@ export function renderSessionStartGuidance(
 /** The all-enabled default: byte-identical to the pre-#2967 constant. */
 export const SESSION_START_GUIDANCE: string[] = renderSessionStartGuidance();
 
+/**
+ * The once-per-project notice that the project's `.pi-lens` folder no longer
+ * holds data (#6568): claims it, records it and returns its text, or nothing.
+ * Call it only where the returned text reaches a user.
+ */
+export function takeLegacyDataNotice(cwd: string): string | undefined {
+	// A subagent session shares the parent's project; the notice is for the
+	// session a user reads.
+	if (isSubagentSession() || !claimLegacyDataNotice(cwd)) return undefined;
+	recordDegradationOnce({
+		kind: "legacy-data-dir-ignored",
+		subject: getProjectDataDir(cwd).match(/([0-9a-f]{8})$/)?.[1] ?? "unknown",
+		reason:
+			"data in the project's own .pi-lens folder is no longer used; marks saved there no longer apply",
+	});
+	return `pi-lens no longer uses the project's .pi-lens folder for data. It now lives in ${displayProjectDataPath(cwd)}. Marks saved in the old folder (dismissed or suppressed findings) no longer apply. You can delete the old data; keep lsp.json and other configuration files.`;
+}
+
 export async function handleSessionStart(
 	deps: SessionStartDeps,
 ): Promise<void> {
@@ -3195,6 +3232,14 @@ export async function handleSessionStart(
 									: "using resolved directory after realpath fallback",
 		});
 	}
+	const tellOnce =
+		deps.tellOnce === undefined
+			? (msg: string) => notify(msg, "warning")
+			: deps.tellOnce;
+	if (tellOnce) {
+		const message = takeLegacyDataNotice(cwd);
+		if (message) tellOnce(message);
+	}
 	// #1609 review F1: sweepOwnStagingFiles does not recurse, so the installer's
 	// bin/ and tools/ subdirectories (clients/installer/index.ts's
 	// GITHUB_BIN_DIR / TOOLS_DIR, now atomic-write.js writers too) need their
@@ -3569,7 +3614,8 @@ export async function handleSessionStart(
 				content: agentStartupGuidance.join("\n"),
 				sessionId: runtime.telemetrySessionId,
 			},
-			analysisRoot,
+			// The folder pi runs in, which its reader asks for; not the project's root.
+			cwd,
 		);
 	}
 

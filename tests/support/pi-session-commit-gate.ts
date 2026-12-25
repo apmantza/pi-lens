@@ -205,17 +205,35 @@ export function raise(target: string, content = BLOCKING_FILE): PiFauxReply[] {
 	];
 }
 
+/**
+ * #6599: an extension that takes the pi-lens text out of every write and edit
+ * result, as any extension may. The turn end then tells a blocker in full, so
+ * a test of the ENTRY has one; load it with `extraExtensions.after`. `times`:
+ * only the first so many results lose theirs.
+ */
+export function stripToolTexts(root: string, times = Infinity): string {
+	const file = path.join(root, `strip-${times}-tool-texts.mjs`);
+	fs.writeFileSync(
+		file,
+		`export default (pi, left = ${times}) => pi.on("tool_result", ({ toolName, content }) => ["write", "edit"].includes(toolName) && left-- > 0 ? { content: content.slice(0, 1) } : undefined);\n`,
+	);
+	return file;
+}
+
 /** Start one guarded session under the file's own fixture root. */
 export async function openGuardedSession(
 	root: string,
 	proj: string,
 	responses: readonly PiFauxReply[],
+	/** Extensions loaded after pi-lens. */
+	after: string[] = [],
 ): Promise<PiSession> {
 	return startPiSession({
 		root,
 		cwd: proj,
 		flags: new Map(GUARDED_FLAGS),
 		responses,
+		extraExtensions: { after },
 	});
 }
 

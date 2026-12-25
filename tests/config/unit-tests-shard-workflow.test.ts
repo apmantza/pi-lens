@@ -1,3 +1,4 @@
+import { classifyShardJob } from "../../scripts/check-shard-verdict.mjs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -45,7 +46,7 @@ const step = (job: Job, name: string) => {
 describe("#3753 sharded Unit tests workflow contract", () => {
 	it("keeps shard setup local and cache-only", () => {
 		const shard = CI().test;
-		expect(asList(shard.needs)).toEqual([]);
+		expect(asList(shard.needs)).toEqual(["reuse-pr-run"]);
 		expect(step(shard, "Install dependencies").run).toContain("npm install");
 		expect(step(shard, "Build").run).toBe("npm run build");
 		const cache = step(shard, "Cache npm cache");
@@ -114,23 +115,26 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 	});
 
 	// Recurrence: a required check that is SKIPPED (its `needs` failed) counts
-	// as passing in branch protection. An aggregate without `if: always()`
-	// would turn a red shard into a green `Unit tests`.
+	// as passing in branch protection. An aggregate without `always()`
+	// would turn a red shard into a green `Unit tests`. It skips on green shards
+	// only, where `CI gate` reads the shards itself (#5182).
 	// #4672: the verdict itself moved to the shared
 	// `scripts/check-shard-verdict.mjs` seam, which both sharded aggregates
 	// call; what stays pinned here is this aggregate's own inputs (its shard
 	// job's result, its shard-row pattern, its check step) and that no step can
 	// green a red shard. The classification is pinned from fixtures in
 	// tests/scripts/check-shard-verdict.test.ts.
-	it("keeps exactly one check named `Unit tests`: an always() aggregate over the shard job, classified by the shared shard-verdict seam", () => {
+	it("keeps exactly one check named `Unit tests`: an aggregate that starts on every shard set that is not green, classified by the shared shard-verdict seam", () => {
 		const jobs = CI();
 		const named = Object.entries(jobs).filter(
 			([, job]) => job.name === "Unit tests",
 		);
 		expect(named.map(([id]) => id)).toEqual(["unit-tests"]);
 		const aggregate = jobs["unit-tests"];
-		expect(asList(aggregate.needs)).toEqual(["test"]);
-		expect(aggregate.if).toBe("always()");
+		expect(asList(aggregate.needs)).toEqual(["reuse-pr-run", "test"]);
+		expect(aggregate.if).toBe(
+			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'",
+		);
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.test.result }}");
 		const verdictStep = step(
 			aggregate,
@@ -152,6 +156,8 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 		);
 		expect(run).toContain('--check-step "${SHARD_CHECK_STEP}"');
 		expect(run).toContain('--check-step "${SHARD_TRAILING_CHECK_STEP}"');
+		expect(verdictStep.env?.SHARD_CENSUS_CHECK_STEP).toBe("Skip census");
+		expect(run).toContain('--check-step "${SHARD_CENSUS_CHECK_STEP}"');
 		expect(run).not.toMatch(/exit 0/);
 		// The shard count is not baked into the pattern's semantics: it matches
 		// `shard k/N` for any N, so the #3753 re-shard moves the matrix alone.
@@ -197,10 +203,38 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 			...run.matchAll(/--check-step "\$\{(SHARD_[A-Z_]+)\}"/g),
 		].map((match) => String(verdictStep.env?.[match[1]]));
 		expect(required[0]).toBe("Run tests");
-		expect(required).toEqual(["Run tests", ...gatingAfter]);
+		// `Skip census` runs under `always()` and still gates.
+		expect(required).toEqual(["Run tests", ...gatingAfter, "Skip census"]);
 		// The names are real steps of the shard job, not typos: a renamed step
 		// would otherwise leave the seam requiring a name nothing can report.
 		for (const name of required) expect(names).toContain(name);
+	});
+
+	// Recurrence (#5182): a shard cancelled between the hygiene gate and `Skip
+	// census` read as a warning, so a skipped-test gate that never ran passed.
+	it("stays red for a shard cancelled before `Skip census` finished", () => {
+		const verdictStep = step(
+			CI()["unit-tests"],
+			"Require every Unit tests shard to succeed",
+		);
+		const required = [
+			...String(verdictStep.run).matchAll(
+				/--check-step "\$\{(SHARD_[A-Z_]+)\}"/g,
+			),
+		].map((match) => String(verdictStep.env?.[match[1]]));
+		const verdict = classifyShardJob(
+			{
+				name: "Unit tests (shard 3/8)",
+				conclusion: "cancelled",
+				steps: [
+					{ name: "Run tests", conclusion: "success" },
+					{ name: "Tmp-fixture hygiene owner", conclusion: "success" },
+					{ name: "Skip census", conclusion: "cancelled" },
+				],
+			},
+			required,
+		);
+		expect(verdict.outcome).toBe("fail");
 	});
 
 	// Recurrence: a literal shard count beside a matrix edit (`--shard=k/3` with
@@ -214,7 +248,7 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 			Array.from({ length: shards.length }, (_, index) => index + 1),
 		);
 		expect(shards.length).toBeGreaterThan(1);
-		expect(shards.length).toBe(5);
+		expect(shards.length).toBe(8);
 		expect(shard.strategy?.["fail-fast"]).toBe(false);
 		expect(shard.name).toBe(
 			"Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})",

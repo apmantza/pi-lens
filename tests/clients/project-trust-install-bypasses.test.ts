@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnv } from "../support/with-env.js";
 import {
+	PROJECT_CODE_REFUSED,
 	setProjectTrustState,
 	resetProjectTrust,
 } from "../../clients/project-trust.js";
@@ -76,13 +77,13 @@ describe("central project-trust install gate (#1334 review)", () => {
 				},
 			};
 			setProjectTrustState("untrusted");
-			// #2413: a trust-gated npx refusal is a `skipped` outcome, NOT
-			// `unavailable` — the tool is not proven absent; npx could install it
-			// once the project is trusted, so this may converge next turn.
+			// A refused formatter did not look at the file, so it says why it did
+			// not run. A bare `skipped` read as a style decision.
 			expect(await formatFile(file, formatter)).toEqual({
 				success: true,
 				changed: false,
-				outcome: "skipped",
+				outcome: "unavailable",
+				error: PROJECT_CODE_REFUSED,
 			});
 			// #1366 review: ONE ledger entry per user-visible degradation — the
 			// trust seam records it (with the formatter context); the formatter

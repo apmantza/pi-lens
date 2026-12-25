@@ -134,10 +134,12 @@ import {
 	resetTreeSitterClientLoadState,
 } from "../../clients/tree-sitter-shared.js";
 import {
+	noteWatchedEventSent,
 	noteWorkspaceFileCreated,
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceDiagnosticsCacheSessionStart,
 	workspaceFileCreatedAtFor,
+	watchedEventSentAt,
 } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	noteAtomicReplace,
@@ -360,6 +362,12 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		state: "a per-scope Set of the lazy tools the conversation activated",
 		ownerKey: "session",
 	},
+	"open-blockers": {
+		module: "open-blockers.ts",
+		state:
+			"the open inline blockers of the BlockerLedger bound to the scope (RuntimeCoordinator.blockers), told again where the transcript lost them (#5905)",
+		ownerKey: "session",
+	},
 	"read-guard": {
 		module: "read-guard-branch.ts",
 		state:
@@ -396,13 +404,20 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   pending computes, write/edit turn state, reported files and cut-advisory
  *   lanes; two uses: the scope cell read/write helper and the secondary carry
  *   in `beginTurn`, #6296)
- * - `read-guard`, `lazy-tool-memory`, `dead-code-late-scans`,
+ * - `open-blockers-omitted`: `clients/open-blockers.ts` (how many blockers the
+ *   session's restore left out; two uses, the write and the reminder's read)
+ * - `read-guard`, `blocker-ledger`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
+	"clients/open-blockers.ts": [
+		"blocker-ledger",
+		"open-blockers-omitted",
+		"open-blockers-omitted",
+	],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-context.ts": [
 		"deferred-runner-skip-noticed",
@@ -416,7 +431,7 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	],
 	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
-	"index.ts": ["ident:READ_GUARD_CELL"],
+	"index.ts": ["ident:BLOCKER_LEDGER_CELL", "ident:READ_GUARD_CELL"],
 };
 
 export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
@@ -1153,6 +1168,24 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			reset: () => resetWorkspaceDiagnosticsCacheSession(),
 		},
 	},
+	{
+		id: "lsp-workspace-diagnostics-cache:watchedEventsSent",
+		module: "lsp/workspace-diagnostics-session.ts",
+		state: "_watchedEventsSent",
+		policy: "session_start",
+		ownerKey:
+			"process-wide: shared LSP pool: the latest landed watched-file event per client, root and path",
+		resetName: "resetWorkspaceDiagnosticsCacheSession",
+		reason:
+			"#6574: proof that a silent server was told of a change recorded in `_fileCreations`; it goes with the changes it is about.",
+		probe: {
+			arm: () =>
+				noteWatchedEventSent("probe-server", "/", ["/probe-told.cue"], 1),
+			isArmed: () =>
+				watchedEventSentAt("probe-server", "/", "/probe-told.cue") === 0,
+			reset: () => resetWorkspaceDiagnosticsCacheSession(),
+		},
+	},
 	// ── #2026 pending auxiliary coverage baselines ──────────────────────
 	{
 		id: "lsp:pending-aux-coverage",
@@ -1784,10 +1817,16 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"tool history and edit counts of the agent's recent calls, held on one process-wide client",
 	},
+	"agent-delete.ts": {
+		ownerKey:
+			"process-wide: keyed by the host's tool call id, which no two calls share",
+		reason:
+			"operandsBefore: the delete operands one bash call found on disk, set at its tool_call and taken at its tool_result; bounded, and a call id is never used again (#6541)",
+	},
 	"agent-nudge.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"the module Map _touched accumulates the agent's touched files and is keyed by path alone, so a second live session reads and clears the first one's entries; it is cleared only inside consumeAgentNudge",
+			"the module Map _touched accumulates the agent's touched files and is keyed by session scope, so a second live session keeps its own (#5905); a scope's entries become its waiting line at its next draft (freezeTouchedNudge)",
 		reason:
 			"the nudge accumulator deliberately spans runs by design (see its own doc comment)",
 	},
@@ -2033,10 +2072,22 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"the blocker sections are a durable turn-end record on disk, partitioned by owning session id (#4738, #4921), not a process container, and a scope cell does not outlive a restart; the writer passes its own session id and keeps only its own partition",
 		reason: "git-guard turn state, cleared on the turn path",
 	},
+	"git-own-programs.ts": {
+		ownerKey:
+			"process-wide: compile-time literal table declared at module initialisation",
+		reason:
+			"git's global-option table, an import-time lookup that nothing writes (SWEEP_HEURISTIC_LIMITS item 5)",
+	},
 	"git-tracked-ignore.ts": {
 		ownerKey: "repository",
 		reason:
 			"git tracked/ignored sets, invalidated by their own mtime checks rather than by the session boundary",
+	},
+	"gzip-stage-write.ts": {
+		ownerKey:
+			"process-wide: the stream gate of each live cache worker of this process",
+		reason:
+			"one gate per live worker, dropped with the worker (WeakMap); a session boundary must not forget the gate of a worker that still runs, or stopping it could abort the process (#6448)",
 	},
 	"hard-failure-summary.ts": {
 		ownerKey: "project",
@@ -2233,7 +2284,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"out-of-band-changes.ts": {
 		ownerKey: "project",
-		reason: "root records and owed walks are keyed by project root",
+		reason:
+			"root records and owed walks are keyed by project root; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
 	},
 	"package-root.ts": {
 		ownerKey: "project",
@@ -2435,9 +2487,9 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"tree-sitter-post-filters.ts": {
 		ownerKey:
-			"process-wide: a WeakMap of parsed-root import sets, keyed by the root node and collected with the tree",
+			"process-wide: WeakMaps of parsed-root import sets and file bindings, keyed by the root node and collected with the tree",
 		reason:
-			"a memo of one parsed file's TypeScript import specifiers, keyed by its root node; the entry dies with the tree and no value outlives it",
+			"memos of one parsed file's TypeScript import specifiers and const/import bindings, keyed by its root node; each entry dies with the tree and no value outlives it",
 	},
 	"tree-sitter-query-loader.ts": {
 		ownerKey:
@@ -2528,6 +2580,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
  */
 export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"agent-behavior-client.ts": 3,
+	"agent-delete.ts": 1,
 	"agent-nudge.ts": 1,
 	"ast-grep-client.ts": 2,
 	"blocker-freshness.ts": 4,
@@ -2577,7 +2630,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"diagnostic-line-freshness.ts": 1,
 	"diagnostics-publish.ts": 1,
 	"disk-changes.ts": 0,
-	"dispatch/auxiliary-lsp.ts": 1,
+	// #6536: 1 -> 2. `WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS` moved here from
+	// workspace-sweep.ts, an import-time constant no writer touches.
+	"dispatch/auxiliary-lsp.ts": 2,
 	// #5413: 1 -> 2. `flights`, the collect-later run in flight per (project,
 	// runner), is cleared by the same resetObservedRunnerLatency as
 	// `slowRunners`; runner-collect-later.test.ts "a session reset drops the
@@ -2684,10 +2739,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"generated-artifacts.ts": 1,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
-	// #2007 hoisted git's global-option table to a module-level `new Set`
-	// (1 → 2). It is an import-time frozen lookup with no session lifetime —
-	// SWEEP_HEURISTIC_LIMITS item 5, not state that must re-arm.
 	"git-guard.ts": 0,
+	// git's global-option table (#2007): an import-time lookup, exempted above.
+	"git-own-programs.ts": 1,
 	"git-tracked-ignore.ts": 3,
 	// #2455 fix round 4, F2: `go-client.ts` now owns the process's ONE
 	// `GoClient` (`export const goClient = new GoClient()`) and the
@@ -2700,6 +2754,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// without that widening this fix would have moved the state OUT of the
 	// sweep's view.
 	"go-client.ts": 1,
+	// #6448: `hostGates`, exempted above.
+	"gzip-stage-write.ts": 1,
 	"hard-failure-summary.ts": 1,
 	"hashline-anchor.ts": 1,
 	// #5699: the provider cell rides getProcessSingleton, so the scan sees no
@@ -2743,7 +2799,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// container here. The state did not disappear — it moved UP, from one copy
 	// per module evaluation to one per process — and it stays exempt from a
 	// session_start reset for exactly the reason recorded above.
-	"lsp/client.ts": 1,
+	// #6508: 1 -> 2 for `lastToldAtMs`, one number per live connection; it
+	// describes the shared connection, so a session_start keeps it.
+	"lsp/client.ts": 2,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
 	// #2427 review round 2 took this to 3 for a `silentInFlight` set; round 3
@@ -2769,7 +2827,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `WorkspaceSweep` itself holds only its host reference and no mutable state.
 	// #6369: 15 -> 11. The wait-pressure, fast-answer, demotion and budget
 	// containers are deleted; slow auxiliaries keep their collect-later pairs.
-	"lsp/index.ts": 11,
+	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
+	// #6597 added `repliedNullToAsk` (12 → 13): a fact about one connection, not
+	// about a session, so nothing resets it. A weak map: it goes with its client.
+	"lsp/index.ts": 13,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
@@ -2786,7 +2847,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
-	"lsp/session-roots.ts": 1,
+	// #4909: 1 -> 0. The registry moved behind `getProcessSingleton`, one per
+	// process like the LSP service that reads it. Registered above, same policy.
+	"lsp/session-roots.ts": 0,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
 	// #6322: per-connection observer WeakMap and bounded pending maps; see
@@ -2797,7 +2860,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/workspace-diagnostics-cache.ts": 1,
 	// #4320 r2: `_fileCreations`, the bounded Created markers (per server,
 	// root and path since #4346), registered above with `_allFilesChangedAt`.
-	"lsp/workspace-diagnostics-session.ts": 1,
+	// 1 -> 2, #6574: `_watchedEventsSent`, registered above.
+	"lsp/workspace-diagnostics-session.ts": 2,
 	"lsp/workspace-sweep-hold.ts": 0,
 	// #2455 fix round 2: `warmGraphFacts` (`new FactStore("mcp-analyze")`) is now
 	// counted (1 → 2) under the widened "declared in clients/" predicate. See
@@ -2840,7 +2904,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4905: 7 -> 8, `overCapRootMemo`, in the entry above and cleared by
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
-	"out-of-band-changes.ts": 2,
+	// #4535: 2 -> 3, `forwardedEvents`, in the entry above.
+	"out-of-band-changes.ts": 3,
 	// #1602 added `globalBinDirCache` (1 → 2), cleared by the same
 	// `_resetPackageManagerCache` the registry entry above names.
 	"package-manager.ts": 2,
@@ -2988,7 +3053,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// report set) was missed by the blanked-source scan until this file changed.
 	"tree-sitter-client.ts": 27,
 	// #277: the WeakMap of parsed-root import sets moved here with the post-filters.
-	"tree-sitter-post-filters.ts": 1,
+	// #6586: 1 to 2 with the file-bindings memo.
+	"tree-sitter-post-filters.ts": 2,
 	// #2636 review F6: getBundledQueriesRootHealth's memo (a bare module-scope
 	// `let`) plus its `_resetBundledQueriesRootHealthForTests` export (the
 	// scan's reset-signal detector) — see this file's EXEMPT_SESSION_STATE_FILES

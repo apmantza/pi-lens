@@ -20,6 +20,7 @@ import {
 	it,
 	vi,
 } from "vitest";
+import "../support/trusted-project.js";
 
 // The latency writer captures its path through these production imports.
 // Own it before import, independently of the per-case project homes.
@@ -48,10 +49,10 @@ import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { beginScope } from "../../clients/session-scope.js";
 import {
 	_resetTestRunnerDeliveryForTests,
-	consumeStagedTestRunnerFindings,
 	deliverStagedTestRunnerFindings,
 	stageTestRunnerDelivery,
 } from "../../clients/test-runner-delivery.js";
+import { takeStagedTestFindings } from "../support/staged-test-findings.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -323,7 +324,7 @@ async function twoGenerations(second: SecondOutcome) {
 		},
 		/** The next prompt's context hook. */
 		consume: () =>
-			consumeStagedTestRunnerFindings({
+			takeStagedTestFindings({
 				cwd,
 				sessionId,
 				ownerId,

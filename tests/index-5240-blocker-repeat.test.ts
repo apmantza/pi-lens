@@ -1,50 +1,52 @@
 /**
- * #5240: a 🔴 blocker the model was told about once and has not fixed names
- * itself again at the first request of each later prompt.
+ * #5240, #5532, #5905: how often the agent is told about a blocker it has not
+ * fixed.
  *
- * Recurrence prevented: the turn-end check reaches the model in one provider
- * request only, and pi rebuilds the next prompt's request from its transcript.
- * A nested write's STOP note never enters that transcript (the codemode
- * script drops it), so after one unheeded request nothing showed the blocker
- * again until a commit attempt or a `lens_diagnostics` pull (#5236 item 4).
- * #4921's dedupe (one delivery per blocker set) stays for the requests inside
- * one prompt.
+ * Recurrence prevented: a stuck blocker came in full at every later prompt
+ * (28 full deliveries in 21 prompts, #5532), and the turn end repeated what the
+ * tool result beside it had just said (#6599). The transcript replays both, so
+ * a blocker it shows comes back only inside a message that other news makes, as
+ * one line. The first two blocks take the tool results' text away
+ * (`stripToolTexts`), so the entries tell; the last one leaves it.
+ * `index-5905-findings-in-transcript.test.ts` holds the replay and return rows.
  *
  * Tier 2 (#4632): the BUILT extension in a real pi `AgentSession`, the model
- * scripted at the provider boundary. What the model received is read from the
- * provider requests; no store, cache or composer is replaced.
+ * scripted at the provider boundary; no store, cache or composer is replaced.
  *
  * Lane: ubuntu Unit tests.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { toPosix } from "../clients/path-utils.js";
-import { MAX_RETAINED_ENTRIES } from "../clients/context-injection-ledger.js";
+import { CacheManager } from "../clients/cache-manager.js";
+import type { TurnEndFindingsCache } from "../clients/git-guard.js";
+import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
-	AUTOMATION_FRAMING,
-	BLOCKER_REPEAT_HEADING,
-} from "../clients/runtime-context.js";
-import {
+	activateMarkTool,
 	BLOCKING_FILE,
 	CLEAN_FILE,
+	commitAttempt,
+	endTurn,
 	GATE_BLOCK,
 	GUARDED_FLAGS,
 	MARKED_FILE,
-	RAN_MARKER,
-	activateMarkTool,
-	commitAttempt,
-	endTurn,
 	markFalsePositive,
-	openGuardedSession,
 	seed,
 	step,
-	textBlocks,
 	toolResults,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
-	type PiFauxReply,
+	entriesWith,
+	findingEntries,
+	stageTestBatch,
+	toldIn,
+} from "./support/pi-session-findings.js";
+import {
+	fauxAssistantMessage,
 	fauxToolCall,
+	type PiFauxReply,
 	type PiProviderRequest,
 	type PiSession,
 	piSessionFixture,
@@ -52,747 +54,679 @@ import {
 } from "./support/pi-session.js";
 
 const fixture = piSessionFixture();
+const CASE_TIMEOUT_MS = 120_000;
 
-const LONG_SESSION_TIMEOUT_MS = 120_000;
+/** Past pi's `keepRecentTokens`, so a compaction summarizes what came before. */
+const LONG_PROMPT = "word ".repeat(20_000);
+/** Two debuggers: the same file with other blocking content than `BLOCKING_FILE`. */
+const CHANGED_BLOCKING_FILE =
+	"const a = 1;\nexport function f() {\n\tdebugger;\n\tdebugger;\n\treturn a;\n}\n";
+/** More debugger statements than one turn-end message has lines for. */
+const LONG_BLOCKING_FILE = `export function f() {\n${"\tdebugger;\n".repeat(30)}}\n`;
 
-/** The header of one blocker section of a turn-end delivery. */
-const SECTION = "Unresolved from this turn — ";
+/**
+ * A project whose blockers only the bundled rules report. A linter found on
+ * PATH would report each debugger statement once more, on some machines only.
+ */
+function project(name: string): { proj: string } {
+	const { proj } = seed(fixture.root, name, CLEAN_FILE);
+	fs.writeFileSync(
+		path.join(proj, ".pi-lens.json"),
+		JSON.stringify({
+			dispatch: { disabledRunners: ["biome-check-json", "eslint", "oxlint"] },
+		}),
+	);
+	return { proj };
+}
 
-const UNGUARDED_FLAGS: ReadonlyArray<[string, boolean]> = GUARDED_FLAGS.filter(
-	([name]) => name !== "lens-guard",
-);
-
-function write(
+const write = (
 	proj: string,
 	name: string,
-	content = CLEAN_FILE,
-): PiFauxReply[] {
-	return [
-		step(writeTarget(path.join(proj, "src", name), content), "writing"),
-		endTurn("turn done"),
-	];
-}
+	content = BLOCKING_FILE,
+): PiFauxReply[] => [
+	step(writeTarget(path.join(proj, "src", name), content), "writing"),
+	endTurn("turn done"),
+];
+const listen = (times = 1): PiFauxReply[] =>
+	Array.from({ length: times }, () => endTurn("listening"));
 
-const listen = (): PiFauxReply[] => [endTurn("listening")];
-
-/** Every injected pi-lens text of one request, in order. */
-function injections(request: PiProviderRequest): string[] {
-	return request.flatMap((message) =>
-		textBlocks(message).filter((text) => text.includes(AUTOMATION_FRAMING)),
-	);
-}
-
-/** The requests that carry a repeat, by the heading it opens with. */
-function repeats(handle: PiSession): PiProviderRequest[] {
-	return handle.requests.filter((request) =>
-		injections(request).some((text) => text.includes(BLOCKER_REPEAT_HEADING)),
-	);
-}
-
-/** The text of the prompt that opened this request (the last plain user text). */
-function openedBy(request: PiProviderRequest): string {
-	const last = request[request.length - 1];
-	return last?.role === "user" ? textBlocks(last).join("\n") : "<mid-run>";
-}
-
-/** Requests whose injections name `needle`. */
-function naming(handle: PiSession, needle: string): number {
-	return handle.requests.filter((request) =>
-		injections(request).some((text) => text.includes(needle)),
-	).length;
-}
-
-async function openCell(
+async function open(
 	name: string,
-	flags: ReadonlyArray<[string, boolean]> | undefined,
 	build: (proj: string) => PiFauxReply[],
-): Promise<{ handle: PiSession; proj: string }> {
-	const { proj } = seed(fixture.root, name, CLEAN_FILE);
-	const responses = build(proj);
-	const handle =
-		flags === undefined
-			? await openGuardedSession(fixture.root, proj, responses)
-			: await startPiSession({
-					root: fixture.root,
-					cwd: proj,
-					flags: new Map(flags),
-					responses,
-				});
-	return { handle, proj };
+	flags = GUARDED_FLAGS,
+): Promise<PiSession> {
+	const { proj } = project(name);
+	return startPiSession({
+		root: fixture.root,
+		cwd: proj,
+		flags: new Map(flags),
+		responses: build(proj),
+		extraExtensions: { after: [stripToolTexts(fixture.root)] },
+	});
 }
 
 async function run(handle: PiSession, prompts: number): Promise<void> {
 	for (let turn = 1; turn <= prompts; turn++) await handle.prompt(`p${turn}`);
 }
 
-describe.each([
-	{ tag: "guard", flags: undefined },
-	{ tag: "plain", flags: UNGUARDED_FLAGS },
-])(
-	"#5240: an unresolved blocker repeats once per prompt ($tag)",
-	({ tag, flags }) => {
-		it(
-			"names the blocker at the first request of each later prompt and nowhere else",
-			async () => {
-				// RECURRENCE GUARDED: #5240 (#5236 item 4): prompt 2's request carried no
-				// blocker text. Prompt 3 has a mid-run write step, so a repeat on every
-				// request (rather than the prompt's first) would show up twice there.
-				const { handle } = await openCell(`repeat-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...listen(),
-					...write(proj, "clean.ts"),
-					...listen(),
-				]);
-				await run(handle, 4);
-				const found = repeats(handle);
-				// p1 delivers the blocker itself (its 1st full delivery); p2 and p3
-				// repeat it (the 2nd and 3rd, #5532's cap); p4 gets only the pointer.
-				expect(found.map(openedBy)).toEqual([
-					expect.stringContaining("p2"),
-					expect.stringContaining("p3"),
-				]);
-				expect(pointers(handle).map(openedBy)).toEqual([
-					expect.stringContaining("p4"),
-				]);
-				for (const request of found) {
-					const repeat = injections(request).filter((text) =>
-						text.includes(BLOCKER_REPEAT_HEADING),
-					);
-					expect(repeat).toHaveLength(1);
-					expect(repeat[0]).toContain(
-						`${SECTION}${path.join("src", "bad.ts")}`,
-					);
-					// "Historical finding" means the workspace changed; this did not.
-					expect(repeat[0]).not.toContain("Historical finding");
-					// The repeat is capped, so its last line says where the full list is.
-					expect(repeat[0]?.trimEnd().split("\n").at(-1)).toContain(
-						'lens_diagnostics {source: "session", mode: "all", severity: "error"}',
-					);
-				}
-				// The blocker's own delivery is not a repeat: exactly one request names
-				// the section without the heading.
-				expect(
-					handle.requests.filter((request) =>
-						injections(request).some(
-							(text) =>
-								text.includes(`${SECTION}${path.join("src", "bad.ts")}`) &&
-								!text.includes(BLOCKER_REPEAT_HEADING),
-						),
-					),
-				).toHaveLength(1);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"stops repeating once the blocker is fixed",
-			async () => {
-				// RECURRENCE GUARDED: a repeat that outlives its blocker pressures the
-				// model about a file it already fixed (the resolved direction of #5240).
-				const { handle } = await openCell(`resolved-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...listen(),
-					...write(proj, "bad.ts", CLEAN_FILE),
-					...listen(),
-					...listen(),
-				]);
-				await run(handle, 5);
-				// p2 and p3 open before the fix lands (p3 writes it). p4 and p5 follow
-				// the fix and repeat nothing.
-				expect(repeats(handle).map(openedBy)).toEqual([
-					expect.stringContaining("p2"),
-					expect.stringContaining("p3"),
-				]);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-	},
-);
-
-describe.each([
-	{ tag: "guard", flags: undefined },
-	{ tag: "plain", flags: UNGUARDED_FLAGS },
-])(
-	"#5240: a repeat staged for the next prompt dies with its blocker ($tag)",
-	({ tag, flags }) => {
-		it(
-			"is not delivered after the model marks the blocker false-positive",
-			async () => {
-				// RECURRENCE GUARDED: #5240. A read-only turn now stages a repeat, and a
-				// mark silences the blocker with no resolved line to overwrite it. A
-				// repeat left staged would name a blocker the model just dismissed.
-				const { handle } = await openCell(`marked-${tag}`, flags, (proj) => [
-					step(
-						writeTarget(path.join(proj, "src", "target.ts"), MARKED_FILE),
-						"writing",
-					),
-					endTurn("turn done"),
-					step(activateMarkTool()),
-					step(markFalsePositive(path.join(proj, "src", "target.ts"))),
-					endTurn("marked"),
-					endTurn("listening"),
-				]);
-				await run(handle, 3);
-				// Only p2's first request repeats; the mark lands after it.
-				expect(repeats(handle).map(openedBy)).toEqual([
-					expect.stringContaining("p2"),
-				]);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"is not delivered after the mark while another session holds a blocker",
-			async () => {
-				// RECURRENCE GUARDED: #5254 review r1 F1. The consume-time check asked
-				// whether ANY session held a blocker (the commit-gate latch), so the
-				// primary's live blocker let the secondary's staged repeat of the
-				// blocker it had just marked through at its next prompt.
-				const proj = seed(fixture.root, `marked-two-${tag}`, CLEAN_FILE).proj;
-				const sessionFlags = new Map(flags ?? GUARDED_FLAGS);
-				const theirs = path.join(proj, "src", "theirs.ts");
-				const primary = await startPiSession({
-					root: fixture.root,
-					cwd: proj,
-					flags: sessionFlags,
-					responses: [...write(proj, "mine.ts", BLOCKING_FILE), ...listen()],
-				});
-				const secondary = await startPiSession({
-					root: fixture.root,
-					cwd: proj,
-					flags: sessionFlags,
-					responses: [
-						step(writeTarget(theirs, MARKED_FILE), "writing"),
-						endTurn("turn done"),
-						...listen(),
-						step(activateMarkTool()),
-						step(markFalsePositive(theirs)),
-						endTurn("marked"),
-						...listen(),
-						...listen(),
-					],
-				});
-				try {
-					await primary.prompt("p1");
-					await run(secondary, 5);
-					// p2 and p3 open before the mark lands (p3 makes it); p4 and p5
-					// follow it and repeat nothing, though mine.ts is still live.
-					expect(repeats(secondary).map(openedBy)).toEqual([
-						expect.stringContaining("p2"),
-						expect.stringContaining("p3"),
-					]);
-					expect(naming(primary, "mine.ts")).toBeGreaterThan(0);
-					expect(primary.errors).toEqual([]);
-					expect(secondary.errors).toEqual([]);
-				} finally {
-					await secondary.dispose();
-					await primary.dispose();
-				}
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"keeps telling the model about the unmarked blocker after the other one is marked",
-			async () => {
-				// RECURRENCE GUARDED: #5240. A mark changes the surviving set on a
-				// read-only turn; a turn end that stages nothing for a changed set
-				// would end the repeat of the blocker the model has not dismissed.
-				const { handle } = await openCell(`partial-${tag}`, flags, (proj) => [
-					step(
-						writeTarget(path.join(proj, "src", "target.ts"), MARKED_FILE),
-						"writing",
-					),
-					endTurn("turn done"),
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					step(activateMarkTool()),
-					step(markFalsePositive(path.join(proj, "src", "target.ts"))),
-					endTurn("marked"),
-					...listen(),
-					...listen(),
-				]);
-				await run(handle, 5);
-				const target = `${SECTION}${path.join("src", "target.ts")}`;
-				const later = handle.requests.filter((request) =>
-					/p4|p5/.test(openedBy(request)),
-				);
-				// The mark (in p3) changes the set, so bad.ts is delivered afresh in p3
-				// (its 3rd full delivery); p4 and p5 carry its pointer and never target.ts.
-				expect(later).toHaveLength(2);
-				for (const request of later) {
-					const text = injections(request).join("\n");
-					expect(text).toContain(`${path.join("src", "bad.ts")}: ${POINTER}`);
-					expect(text).not.toContain(BLOCKER_REPEAT_HEADING);
-					expect(text).not.toContain(target);
-				}
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-	},
-);
-
-/** What a capped blocker says in place of its full section. */
-const POINTER = "older blocker still open";
-
-/** Two debuggers: the same file with other blocking content than `BLOCKING_FILE`. */
-const CHANGED_BLOCKING_FILE =
-	"const a = 1;\nexport function f() {\n\tdebugger;\n\tdebugger;\n\treturn a;\n}\n";
-
-/** Requests whose injections carry the capped pointer. */
-function pointers(handle: PiSession): PiProviderRequest[] {
-	return handle.requests.filter((request) =>
-		injections(request).some((text) => text.includes(POINTER)),
+const section = (name: string): string =>
+	`Unresolved from this turn — ${path.join("src", name)}`;
+const pointer = (name: string): string =>
+	`Still unfixed in ${path.join("src", name)}: `;
+/** For each finding entry that names `src/<name>`: how it renders it. */
+const rendered = (handle: PiSession, name: string): string[] =>
+	findingEntries(handle).flatMap(({ content }) =>
+		content.includes(section(name))
+			? ["full"]
+			: content.includes(pointer(name))
+				? ["pointer"]
+				: [],
 	);
-}
+const lastRequest = (handle: PiSession): PiProviderRequest =>
+	handle.requests.at(-1) as PiProviderRequest;
 
-/** Requests that deliver `src/<name>`'s blocker section in full (heading or not). */
-function fullDeliveries(handle: PiSession, name: string): PiProviderRequest[] {
-	const section = `${SECTION}${path.join("src", name)}`;
-	return handle.requests.filter((request) =>
-		injections(request).some((text) => text.includes(section)),
-	);
-}
-
-/**
- * The `blocker-repeat-capped` `degradation_ledger` rows, as their metadata.
- * The latency log is shared by every case of this file, so a case reads the
- * rows it added: those after the `before` it took ahead of its first prompt.
- */
-async function cappedRows(
-	handle: PiSession,
-	before = 0,
-): Promise<Array<Record<string, unknown>>> {
-	const read = await handle.latencyRows();
-	expect(read.skipped).toBe(0);
-	return read.rows
-		.filter((row) => row.phase === "degradation_ledger")
-		.map((row) => row.metadata as Record<string, unknown>)
-		.filter((metadata) => metadata.kind === "blocker-repeat-capped")
-		.slice(before);
-}
-
-const prompted = (...prompts: number[]) =>
-	prompts.map((prompt) => expect.stringContaining(`p${prompt}`));
-
-describe.each([
-	{ tag: "guard", flags: undefined },
-	{ tag: "plain", flags: UNGUARDED_FLAGS },
-])(
-	"#5532: a blocker the session cannot clear is delivered in full at most 3 times ($tag)",
-	({ tag, flags }) => {
-		it(
-			"turns the 4th and later deliveries into a one-line pointer, keeping the blocker in lens_diagnostics and the commit gate",
-			async () => {
-				// RECURRENCE GUARDED: #5532. A blocker raised in a worktree the session
-				// cannot write to (pi-dev-flow) repeated in full at 8 of 9 later prompts.
-				// p6 pulls lens_diagnostics and attempts a commit AFTER the cap.
-				const { handle } = await openCell(`cap-${tag}`, flags, (root) => [
-					...write(root, "bad.ts", BLOCKING_FILE),
-					...Array.from({ length: 4 }, listen).flat(),
-					step(
-						fauxToolCall("lens_diagnostics", {
-							source: "session",
-							mode: "all",
-							severity: "error",
-						}),
-						"listing",
-					),
-					step(commitAttempt(), "committing"),
-					endTurn("p6 done"),
-					...Array.from({ length: 3 }, listen).flat(),
-				]);
-				const rowsBefore = (await cappedRows(handle)).length;
-				await run(handle, 9);
-				// p1 delivers it (1st), p2 and p3 repeat it in full (2nd, 3rd); every
-				// later prompt gets the pointer.
-				expect(repeats(handle).map(openedBy)).toEqual(prompted(2, 3));
-				expect(fullDeliveries(handle, "bad.ts")).toHaveLength(3);
-				const pointed = pointers(handle);
-				expect(pointed.map(openedBy)).toEqual(prompted(4, 5, 6, 7, 8, 9));
-				for (const request of pointed) {
-					const texts = injections(request);
-					expect(texts).toHaveLength(1);
-					const pointer = texts[0] as string;
-					expect(pointer).toContain(POINTER);
-					expect(pointer).toContain(path.join("src", "bad.ts"));
-					expect(pointer).toContain("lens_diagnostics");
-					// One line, and none of the blocker's own text.
-					expect(pointer.trim().split("\n")).toHaveLength(1);
-					expect(pointer).not.toContain(BLOCKER_REPEAT_HEADING);
-					expect(pointer).not.toContain("Debugger statement");
-				}
-				// The blocker itself stands after the cap: the pull still lists it ...
-				const last = handle.requests.at(-1) ?? [];
-				const [listed] = toolResults(last, "lens_diagnostics");
-				expect(listed?.text).toContain("bad.ts");
-				expect(listed?.text).toContain("[debugger-statement]");
-				// ... and the commit gate still holds it (the plain cell never gates).
-				const [commit] = toolResults(last, "bash");
-				if (tag === "guard") {
-					expect(commit?.text).toContain(GATE_BLOCK);
-					expect(commit?.text).not.toContain(RAN_MARKER);
-				} else {
-					expect(commit?.text).toContain(RAN_MARKER);
-				}
-				// Retiring a full delivery leaves ONE counted row, not one per prompt.
-				const rows = await cappedRows(handle, rowsBefore);
-				expect(rows).toHaveLength(1);
-				expect(rows[0]?.count).toBe(1);
-				expect(String(rows[0]?.subject)).toContain(
-					toPosix(path.join("src", "bad.ts")),
-				);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"keeps a stuck blocker collapsed while the session raises and fixes other blockers",
-			async () => {
-				// RECURRENCE GUARDED: #5532 review r1 F1. The cap sat on the repeat only,
-				// so every set change re-sent the stuck blocker in full: 28 full
-				// deliveries in 21 prompts (8 write-and-fix cycles of a transient one).
-				const { handle } = await openCell(`cycles-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...Array.from({ length: 8 }, () => [
-						...write(proj, "a.ts", BLOCKING_FILE),
-						...write(proj, "a.ts", CLEAN_FILE),
-					]).flat(),
-					...Array.from({ length: 4 }, listen).flat(),
-				]);
-				await run(handle, 21);
-				expect(fullDeliveries(handle, "bad.ts")).toHaveLength(3);
-				expect(pointers(handle).length).toBeGreaterThan(8);
-				// The transient blocker is its own count: in full on every raise.
-				expect(fullDeliveries(handle, "a.ts").length).toBeGreaterThanOrEqual(8);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"shows an unrelated new blocker in full without restarting the capped one",
-			async () => {
-				// RECURRENCE GUARDED: #5532 review r1 Q1. A per-set count let a joiner
-				// lift the cap from the blocker the model had been told 3 times.
-				const { handle } = await openCell(`joiner-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...Array.from({ length: 4 }, listen).flat(),
-					...write(proj, "second.ts", BLOCKING_FILE),
-					...Array.from({ length: 4 }, listen).flat(),
-				]);
-				await run(handle, 10);
-				// bad.ts: 3 full in all. second.ts: its own 3 (raised p6, repeats p7, p8).
-				expect(fullDeliveries(handle, "bad.ts")).toHaveLength(3);
-				expect(fullDeliveries(handle, "second.ts")).toHaveLength(3);
-				expect(repeats(handle).map(openedBy)).toEqual(prompted(2, 3, 7, 8));
-				// RECURRENCE GUARDED: #5532 review r2 N3 (v13, v13b). The repeats at p7
-				// and p8 carry second.ts in full beside bad.ts's pointer line: framed as
-				// blockers to address, and the pull named once (the line carries it).
-				for (const request of repeats(handle).slice(2)) {
-					const [text] = injections(request).filter((injected) =>
-						injected.includes(BLOCKER_REPEAT_HEADING),
-					);
-					expect(text).toContain("Address 🔴 blockers before continuing");
-					expect(text).toContain(`${path.join("src", "bad.ts")}: ${POINTER}`);
-					expect(text?.split("lens_diagnostics {").length).toBe(2);
-				}
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"restarts the count when the blocker is re-raised with changed content",
-			async () => {
-				// RECURRENCE GUARDED: #5532. A cap that outlived its blocker's content
-				// would pointer a NEW blocker the model has never been told about.
-				const { handle } = await openCell(`restart-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...Array.from({ length: 5 }, listen).flat(),
-					...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
-					...Array.from({ length: 4 }, listen).flat(),
-				]);
-				const rowsBefore = (await cappedRows(handle)).length;
-				await run(handle, 11);
-				// p2, p3 repeat; p4-p6 and p7 (which re-raises) open on the pointer; the
-				// changed content is delivered in-run at p7 and repeats at p8 and p9,
-				// then the pointer returns.
-				expect(repeats(handle).map(openedBy)).toEqual(prompted(2, 3, 8, 9));
-				expect(pointers(handle).map(openedBy)).toEqual(
-					prompted(4, 5, 6, 7, 10, 11),
-				);
-				// Each blocker's cap is its own event: two rows, counted 1 then 2.
-				const rows = await cappedRows(handle, rowsBefore);
-				expect(rows.map((row) => row.count)).toEqual([1, 2]);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"stops the pointer at once when the blocker is fixed after the cap",
-			async () => {
-				// RECURRENCE GUARDED: #5532. A pointer that outlived the fix would
-				// tell the model about a blocker it already cleared.
-				const { handle } = await openCell(`fixed-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...Array.from({ length: 4 }, listen).flat(),
-					...write(proj, "bad.ts", CLEAN_FILE),
-					...Array.from({ length: 2 }, listen).flat(),
-				]);
-				await run(handle, 8);
-				// p4, p5 and p6 (which fixes it) open on the pointer; p7 and p8 say nothing.
-				expect(pointers(handle).map(openedBy)).toEqual(prompted(4, 5, 6));
-				for (const request of handle.requests.filter((r) =>
-					/p7|p8/.test(openedBy(r)),
-				))
-					expect(injections(request)).toEqual([]);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"writes the cap row once per blocker, though another blocker leaves before its own cap",
-			async () => {
-				// RECURRENCE GUARDED: #5532 review r1 F2. The set-level row was skipped
-				// when the lowest-count member left; each blocker now writes its own.
-				const { handle } = await openCell(`rows-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...Array.from({ length: 2 }, listen).flat(),
-					...write(proj, "second.ts", BLOCKING_FILE),
-					...listen(),
-					...write(proj, "second.ts", CLEAN_FILE),
-					...Array.from({ length: 4 }, listen).flat(),
-				]);
-				const rowsBefore = (await cappedRows(handle)).length;
-				await run(handle, 10);
-				const rows = await cappedRows(handle, rowsBefore);
-				expect(rows).toHaveLength(1);
-				expect(String(rows[0]?.subject)).toContain(
-					toPosix(path.join("src", "bad.ts")),
-				);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"names each capped blocker and drops one the model marks",
-			async () => {
-				// RECURRENCE GUARDED: #5532 review r1 F3 (survivors). A pointer that
-				// miscounted files, or kept naming a marked blocker, goes unnoticed.
-				const bad = path.join("src", "bad.ts");
-				const target = path.join("src", "target.ts");
-				const { handle } = await openCell(`capmark-${tag}`, flags, (proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					step(
-						writeTarget(path.join(proj, "src", "target.ts"), MARKED_FILE),
-						"writing",
-					),
-					endTurn("turn done"),
-					...Array.from({ length: 3 }, listen).flat(),
-					step(activateMarkTool()),
-					step(markFalsePositive(path.join(proj, "src", "target.ts"))),
-					endTurn("marked"),
-					...listen(),
-					...listen(),
-				]);
-				await run(handle, 8);
-				// p5 and p6 carry both capped blockers; p7 and p8 follow the mark.
-				for (const request of handle.requests.filter((r) =>
-					/p5|p6/.test(openedBy(r)),
-				)) {
-					const text = injections(request).join("\n");
-					expect(text).toContain(`${bad}: ${POINTER}`);
-					expect(text).toContain(`${target}: ${POINTER}`);
-				}
-				for (const request of handle.requests.filter((r) =>
-					/p7|p8/.test(openedBy(r)),
-				)) {
-					const text = injections(request).join("\n");
-					expect(text).toContain(`${bad}: ${POINTER}`);
-					expect(text).not.toContain(target);
-				}
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-
-		it(
-			"writes no cap row for a blocker the model marks at its cap",
-			async () => {
-				// RECURRENCE GUARDED: the consume loop that counts a repeat read every
-				// record of the session, so a marked blocker (policy-suppressed) at its
-				// 3rd delivery was counted collapsed and wrote a cap row for a blocker
-				// the agent is no longer told about.
-				const bad = toPosix(path.join("src", "bad.ts"));
-				const { handle } = await openCell(
-					`capmarkrow-${tag}`,
-					flags,
-					(proj) => [
-						...write(proj, "bad.ts", BLOCKING_FILE),
-						step(
-							writeTarget(path.join(proj, "src", "target.ts"), MARKED_FILE),
-							"writing",
-						),
-						endTurn("turn done"),
-						...listen(),
-						step(activateMarkTool()),
-						step(markFalsePositive(path.join(proj, "src", "target.ts"))),
-						endTurn("marked"),
-						...listen(),
-						...listen(),
-					],
-				);
-				const rowsBefore = (await cappedRows(handle)).length;
-				await run(handle, 7);
-				const rows = await cappedRows(handle, rowsBefore);
-				expect(rows.map((row) => row.subject)).toEqual([
-					`inline-blocker-repeat:${bad}`,
-				]);
-				expect(handle.errors).toEqual([]);
-			},
-			LONG_SESSION_TIMEOUT_MS,
-		);
-	},
-);
-
-describe("#5240: retained injections (--lens-retain-injections)", () => {
-	const RETAIN: ReadonlyArray<[string, boolean]> = [
-		...UNGUARDED_FLAGS,
-		["lens-retain-injections", true],
-	];
-	/** Past MAX_RETAINED_ENTRIES (64): one retained repeat per prompt would hit it. */
-	const LISTENING_PROMPTS = MAX_RETAINED_ENTRIES + 6;
-
+describe("#5532, #6599: a stuck blocker comes in full once", () => {
 	it(
-		"repeats nothing while the blocker is retained, spends none of the cap, and re-injects when the set changes",
+		"while the session raises and fixes others, and stays held by the tools",
 		async () => {
-			// RECURRENCE GUARDED: #5240's retain clause. A per-prompt repeat would be
-			// retained as a new entry each time, reach the 64-entry cap, and record
-			// `context-injection-retain-declined`.
-			const { handle } = await openCell("retain", RETAIN, (proj) => [
-				...write(proj, "bad.ts", BLOCKING_FILE),
-				...Array.from({ length: LISTENING_PROMPTS }, listen).flat(),
-				...write(proj, "second.ts", BLOCKING_FILE),
-				...listen(),
+			// RECURRENCE GUARDED: #5532 review r1 F1, F2. Every change of the set sent
+			// the stuck blocker in full again.
+			const handle = await open("cycles", (proj) => [
+				...write(proj, "bad.ts"),
+				...Array.from({ length: 4 }, () => [
+					...write(proj, "a.ts"),
+					...write(proj, "a.ts", CLEAN_FILE),
+				]).flat(),
+				step(
+					fauxToolCall("lens_diagnostics", {
+						source: "session",
+						mode: "all",
+						severity: "error",
+					}),
+					"listing",
+				),
+				step(commitAttempt(), "committing"),
+				endTurn("done"),
 			]);
-			await run(handle, LISTENING_PROMPTS + 3);
-			expect(repeats(handle)).toHaveLength(0);
-			const bad = `${SECTION}${path.join("src", "bad.ts")}`;
-			const second = `${SECTION}${path.join("src", "second.ts")}`;
-			const rows = await handle.latencyRows();
-			expect(rows.skipped).toBe(0);
-			expect(JSON.stringify(rows.rows)).not.toContain(
-				"context-injection-retain-declined",
+			await run(handle, 10);
+			const bad = rendered(handle, "bad.ts");
+			expect(bad[0]).toBe("full");
+			expect(new Set(bad.slice(1))).toEqual(new Set(["pointer"]));
+			// The transient blocker is its own: a fix ends it, its return is news.
+			expect(rendered(handle, "a.ts")).toEqual([
+				"full",
+				"full",
+				"full",
+				"full",
+			]);
+			const last = lastRequest(handle);
+			expect(toolResults(last, "lens_diagnostics")[0]?.text).toContain(
+				"bad.ts",
 			);
-			// Retained, the original delivery is re-sent unchanged, once per request.
-			const request = handle.requests[LISTENING_PROMPTS] as PiProviderRequest;
-			const requestText = injections(request).join("\n");
-			expect(requestText.split(bad).length - 1).toBe(1);
-			// A new blocker is a changed set: delivered, and carried by the last
-			// request alongside the first.
-			expect(naming(handle, second)).toBeGreaterThan(0);
-			const last = handle.requests.at(-1) as PiProviderRequest;
-			const lastText = injections(last).join("\n");
-			expect(lastText).toContain(second);
-			expect(lastText).toContain(bad);
+			expect(toolResults(last, "bash")[0]?.text).toContain(GATE_BLOCK);
 			expect(handle.errors).toEqual([]);
 		},
-		LONG_SESSION_TIMEOUT_MS,
+		CASE_TIMEOUT_MS,
 	);
 
 	it(
-		"repeats a blocker the retained entries hold only cut short",
+		"each blocker alone, and in full again when its content changed",
 		async () => {
-			// RECURRENCE GUARDED: #5532 review r2 N3 (v14). A retain check that let
-			// ANY retained blocker section stand for the repeat would skip one whose
-			// blocker the turn-end cap cut from every delivery, so nothing ever
-			// showed that blocker again.
-			const { handle } = await openCell("retain-part", RETAIN, (proj) => [
-				step(
-					writeTarget(path.join(proj, "src", "bad.ts"), BLOCKING_FILE),
-					"writing",
-				),
+			// RECURRENCE GUARDED: #5532 review r1 Q1: a joiner brought the other
+			// blocker back in full; a line that outlived the blocker's content would
+			// point at a text the agent was never given.
+			const handle = await open("alone", (proj) => [
+				...write(proj, "bad.ts"),
+				...write(proj, "b.ts"),
+				...write(proj, "c.ts"),
+				...write(proj, "d.ts"),
+				...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
+			]);
+			await run(handle, 5);
+			expect(rendered(handle, "bad.ts")).toEqual([
+				"full",
+				"pointer",
+				"pointer",
+				"pointer",
+				"full",
+			]);
+			expect(rendered(handle, "d.ts")[0]).toBe("full");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"and in full, not as a pointer, once pi compacted the texts away",
+		async () => {
+			// RECURRENCE GUARDED: #5905: a pointer to a text the request no longer
+			// holds tells the agent nothing.
+			const handle = await open("compacted", (proj) => [
+				...write(proj, "bad.ts"),
+				...write(proj, "b.ts"),
+				...write(proj, "c.ts"),
+				...write(proj, "d.ts"),
+				...listen(),
+				endTurn("summary"),
+				...listen(),
+			]);
+			await run(handle, 4);
+			expect(rendered(handle, "bad.ts").at(-1)).toBe("pointer");
+			await handle.prompt(LONG_PROMPT);
+			await handle.compact();
+			await handle.prompt("p6");
+			const [back] = toldIn(lastRequest(handle));
+			expect(back?.text).toContain(BLOCKER_REMINDER_HEADING);
+			expect(back?.text).toContain(section("bad.ts"));
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"tells nothing while /lens-context-toggle holds the findings back",
+		async () => {
+			// RECURRENCE GUARDED: #5532 review r3: a turn end counted its blockers
+			// when it staged them, so the first message after the toggle carried only
+			// a pointer.
+			const handle = await open(
+				"toggle-off",
+				(proj) => [
+					...write(proj, "bad.ts"),
+					...write(proj, "a.ts"),
+					...write(proj, "a.ts", CLEAN_FILE),
+					...write(proj, "a.ts"),
+					...write(proj, "a.ts", CLEAN_FILE),
+					...listen(),
+				],
+				[...GUARDED_FLAGS, ["no-lens-context", true]],
+			);
+			await run(handle, 5);
+			expect(findingEntries(handle)).toEqual([]);
+			await handle.prompt("/lens-context-toggle");
+			await handle.prompt("p6");
+			expect(rendered(handle, "bad.ts")).toEqual(["full"]);
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+});
+
+describe("#5905: what the transcript does not show comes with the next prompt", () => {
+	it(
+		"a blocker the message cap cut",
+		async () => {
+			// RECURRENCE GUARDED: #5532 review r2 N3: a blocker that the cap cut from
+			// every message was never shown.
+			const handle = await open("cut", (proj) => [
 				step(
 					writeTarget(path.join(proj, "src", "long.ts"), LONG_BLOCKING_FILE),
 					"writing",
 				),
+				step(
+					writeTarget(path.join(proj, "src", "zlast.ts"), BLOCKING_FILE),
+					"writing",
+				),
 				endTurn("turn done"),
+				...listen(3),
+			]);
+			await run(handle, 1);
+			expect(findingEntries(handle)[0]?.content).not.toContain(
+				section("zlast.ts"),
+			);
+			await handle.prompt("p2");
+			await handle.prompt("p3");
+			const entries = findingEntries(handle).length;
+			await handle.prompt("p4");
+			expect(rendered(handle, "zlast.ts")).toEqual(["full"]);
+			expect(findingEntries(handle)).toHaveLength(entries);
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"but not one the agent marked, though another session holds a blocker",
+		async () => {
+			// RECURRENCE GUARDED: #5254 review r1 F1: the check asked whether ANY
+			// session held a blocker, so the primary's let the marked one through.
+			const { proj } = project("marked");
+			const session = (responses: PiFauxReply[]) =>
+				startPiSession({
+					root: fixture.root,
+					cwd: proj,
+					flags: new Map(GUARDED_FLAGS),
+					responses,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
+				});
+			const theirs = path.join(proj, "src", "theirs.ts");
+			const primary = await session(write(proj, "mine.ts"));
+			const secondary = await session([
+				step(writeTarget(theirs, MARKED_FILE), "writing"),
+				endTurn("turn done"),
+				step(activateMarkTool()),
+				step(markFalsePositive(theirs)),
+				endTurn("marked"),
+				...listen(),
+				endTurn("summary"),
 				...listen(),
 			]);
-			await run(handle, 2);
-			expect(repeats(handle).map(openedBy)).toEqual(prompted(2));
-			expect(handle.errors).toEqual([]);
+			try {
+				await primary.prompt("p1");
+				await run(secondary, 2);
+				expect(rendered(secondary, "theirs.ts")).toEqual(["full"]);
+				await secondary.prompt(LONG_PROMPT);
+				await secondary.compact();
+				await secondary.prompt("p4");
+				expect(toldIn(lastRequest(secondary))).toEqual([]);
+				expect(rendered(primary, "mine.ts")).toEqual(["full"]);
+				expect(primary.errors).toEqual([]);
+				expect(secondary.errors).toEqual([]);
+			} finally {
+				await secondary.dispose();
+				await primary.dispose();
+			}
 		},
-		LONG_SESSION_TIMEOUT_MS,
+		CASE_TIMEOUT_MS,
 	);
 });
 
-/** A file with more debugger statements than one turn-end message has lines for. */
-const LONG_BLOCKING_FILE = `export function f() {\n${"\tdebugger;\n".repeat(30)}}\n`;
+describe("#6599 review F1, F4: only what a text prints counts as told", () => {
+	/** Lines named with their message, in every text that reached the model. */
+	const toldLines = (texts: readonly string[]): number[] =>
+		texts.flatMap((text) =>
+			[...text.matchAll(/^ {2}L(\d+): Debugger statement .*$/gm)].map((row) =>
+				Number(row[1]),
+			),
+		);
+	const linesFrom = (first: number, count: number) =>
+		Array.from({ length: count }, (_, i) => first + i);
 
-describe("#5532: context injection toggled off", () => {
-	it(
-		"counts no delivery while /lens-context-toggle holds the findings back",
-		async () => {
-			// RECURRENCE GUARDED: #5532 review r2 hypothesis, reproduced in r3. A
-			// fresh turn end counted its blockers when it staged them, so with
-			// injection off three set changes capped a blocker the model never saw,
-			// and the first request after the toggle carried only its pointer.
-			const { handle } = await openCell(
-				"toggle-off",
-				[...UNGUARDED_FLAGS, ["no-lens-context", true]],
-				(proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...write(proj, "a.ts", BLOCKING_FILE),
-					...write(proj, "a.ts", CLEAN_FILE),
-					...write(proj, "a.ts", BLOCKING_FILE),
-					...write(proj, "a.ts", CLEAN_FILE),
-					...listen(),
+	it.each([
+		["the entries tell", [stripToolTexts]],
+		["the tool result tells first", []],
+	] as const)(
+		"ten blockers in one file: each is told once, whatever the cap cut (%s)",
+		async (_name, after) => {
+			// RECURRENCE GUARDED: the cap of the message, and the cap of ten rows, cut
+			// findings that were then "reported earlier": the agent never saw them.
+			const { proj } = project(`ten-${after.length}`);
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					...write(proj, "long.ts", LONG_BLOCKING_FILE),
+					...listen(3),
 				],
-			);
-			await run(handle, 5);
-			const before = handle.requests.length;
-			await handle.prompt("/lens-context-toggle");
-			await handle.prompt("p6");
-			const after = handle.requests.slice(before).flatMap(injections);
-			expect(after.join("\n")).toContain(
-				`${SECTION}${path.join("src", "bad.ts")}`,
-			);
-			expect(after.join("\n")).not.toContain(POINTER);
+				extraExtensions: { after: after.map((make) => make(fixture.root)) },
+			});
+			await run(handle, 4);
+			const texts = [
+				...toolResults(lastRequest(handle), "write").map(({ text }) => text),
+				...findingEntries(handle).map(({ content }) => content),
+			];
+			// The runner reports ten rows of a file at most.
+			expect(toldLines(texts)).toEqual(linesFrom(2, 10));
+			// A count of "reported earlier" never passes what earlier texts printed.
+			for (const [index, text] of texts.entries()) {
+				const said = /(\d+) blockers? reported earlier/.exec(text)?.[1];
+				expect(Number(said ?? 0)).toBeLessThanOrEqual(
+					toldLines(texts.slice(0, index)).length,
+				);
+			}
 			expect(handle.errors).toEqual([]);
 		},
-		LONG_SESSION_TIMEOUT_MS,
+		CASE_TIMEOUT_MS,
 	);
-});
 
-describe("#5240: context injection off", () => {
 	it(
-		"repeats nothing when contextInjection is disabled",
+		"the rest of a cut message comes with the next turn of the same prompt",
 		async () => {
-			// RECURRENCE GUARDED: `contextInjection.enabled: false` (`--no-lens-context`)
-			// must stay byte-silent; the repeat is an injection like the others.
-			const { handle } = await openCell(
-				"disabled",
-				[...UNGUARDED_FLAGS, ["no-lens-context", true]],
-				(proj) => [
-					...write(proj, "bad.ts", BLOCKING_FILE),
-					...listen(),
+			// RECURRENCE GUARDED: a turn with the same files and blockers says
+			// nothing, and the part the cap cut waited for the next prompt.
+			const { proj } = project("same-prompt");
+			const [first = endTurn()] = write(proj, "long.ts", LONG_BLOCKING_FILE);
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [first, first, endTurn()],
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
+			});
+			await run(handle, 1);
+			expect(
+				toldLines(findingEntries(handle).map(({ content }) => content)),
+			).toEqual(linesFrom(2, 10));
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"an edit elsewhere does not call a blocker reported that no text printed",
+		async () => {
+			// RECURRENCE GUARDED: the edit counted the row the cap had cut among
+			// "10 blockers reported earlier".
+			const { proj } = project("held");
+			const file = path.join(proj, "src", "long.ts");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					step(writeTarget(file, LONG_BLOCKING_FILE)),
+					step(
+						fauxToolCall("edit", {
+							path: file,
+							edits: [{ oldText: "f() {", newText: "g() {" }],
+						}),
+					),
+					endTurn(),
+				],
+				extraExtensions: { after: [stripToolTexts(fixture.root, 1)] },
+			});
+			await run(handle, 1);
+			const [edited] = toolResults(lastRequest(handle), "edit");
+			expect(edited?.text).toContain(
+				"Still unfixed: 10 blockers, 1 not told in full yet (",
+			);
+			expect(
+				toldLines(findingEntries(handle).map(({ content }) => content)),
+			).toEqual(linesFrom(2, 10));
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"a write tells in full a blocker it saw again that no text printed",
+		async () => {
+			// RECURRENCE GUARDED: the write held the row back as already seen, and
+			// counted it among "10 blockers reported earlier".
+			const { proj } = project("seen-again");
+			const file = path.join(proj, "src", "long.ts");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				// The delta holds a row back only without `no-delta`.
+				flags: new Map([...GUARDED_FLAGS, ["no-delta", false]]),
+				responses: [
+					step(writeTarget(file, LONG_BLOCKING_FILE)),
+					step(writeTarget(file, `${LONG_BLOCKING_FILE}export const z = 1;\n`)),
+					endTurn(),
+				],
+				extraExtensions: { after: [stripToolTexts(fixture.root, 1)] },
+			});
+			await run(handle, 1);
+			const written = toolResults(lastRequest(handle), "write").at(-1)?.text;
+			expect(toldLines([written ?? ""])).toEqual([11]);
+			expect(written).toContain("Still unfixed: 9 blockers reported earlier");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"a moved blocker past the fifth place is named at its new line",
+		async () => {
+			// RECURRENCE GUARDED: the short line prints five places, and the ones it
+			// left to "+3 more" counted as told at their new lines.
+			const { proj } = project("moved");
+			const file = path.join(proj, "src", "many.ts");
+			const spaced = `export function f() {\n${"\tdebugger;\n".repeat(5)}\tf();\n${"\tdebugger;\n".repeat(3)}}\n`;
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					...write(proj, "many.ts", spaced),
+					step(
+						fauxToolCall("edit", {
+							path: file,
+							edits: [{ oldText: "\tf();\n", newText: "\tf();\n\tf();\n" }],
+						}),
+					),
+					endTurn(),
 					...listen(),
 				],
-			);
+			});
 			await run(handle, 3);
-			for (const request of handle.requests)
-				expect(injections(request)).toEqual([]);
+			const texts = [
+				...toolResults(lastRequest(handle), "write"),
+				...toolResults(lastRequest(handle), "edit"),
+				...findingEntries(handle).map(({ content }) => ({ text: content })),
+			];
+			for (const line of [2, 3, 4, 5, 6, 9, 10, 11])
+				expect(texts.map(({ text }) => text).join("\n")).toMatch(
+					new RegExp(`\\bL${line}\\b`),
+				);
 			expect(handle.errors).toEqual([]);
 		},
-		LONG_SESSION_TIMEOUT_MS,
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"two parallel calls that name one blocker leave it told, and no entry repeats it",
+		async () => {
+			// RECURRENCE GUARDED: neither call sees the other's text, and the later
+			// result decides what the transcript shows of the file.
+			const { proj } = project("parallel");
+			const file = path.join(proj, "src", "bad.ts");
+			const edit = (oldText: string, newText: string) =>
+				fauxToolCall("edit", { path: file, edits: [{ oldText, newText }] });
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					step(writeTarget(file, CLEAN_FILE)),
+					fauxAssistantMessage(
+						[
+							edit("return a;", "debugger;\n\treturn a;"),
+							edit("const a = 1;", "const a = 2;"),
+						],
+						{ stopReason: "toolUse" },
+					),
+					endTurn(),
+					...listen(2),
+				],
+			});
+			await run(handle, 3);
+			const results = toolResults(lastRequest(handle), "edit");
+			expect(results).toHaveLength(2);
+			expect(
+				results.filter(({ text }) => text.includes("must be fixed")),
+			).not.toEqual([]);
+			// A late linter answer may make an entry; no entry repeats the blocker.
+			expect(rendered(handle, "bad.ts")).not.toContain("full");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+});
+
+describe("#6599: a blocker its tool result shows makes no entry beside it", () => {
+	/** A session whose tool results keep the pi-lens text. */
+	const openWhole = (
+		name: string,
+		build: (proj: string) => PiFauxReply[],
+		after: string[] = [],
+	): Promise<PiSession> => {
+		const { proj } = project(name);
+		return startPiSession({
+			root: fixture.root,
+			cwd: proj,
+			flags: new Map(GUARDED_FLAGS),
+			responses: build(proj),
+			extraExtensions: { after },
+		});
+	};
+	const commit = (): PiFauxReply[] => [
+		step(commitAttempt(), "committing"),
+		endTurn("commit done"),
+	];
+	const FULL = "issue(s) must be fixed";
+	/** How often the last request states a blocker in full. */
+	const timesTold = (handle: PiSession): number =>
+		toolResults(lastRequest(handle), "write").filter(({ text }) =>
+			text.includes(FULL),
+		).length +
+		toldIn(lastRequest(handle)).filter(({ text }) =>
+			text.includes(section("bad.ts")),
+		).length;
+
+	it(
+		"told once, held by the gate, and told again only when its content changed",
+		async () => {
+			// RECURRENCE GUARDED: #6599: the turn end repeated each STOP block beside
+			// the tool result that held it. The gate's record holds it all the same:
+			// it is what another process, or a restart, refuses the commit from.
+			// Other extensions still hear of the turn's findings, once per change.
+			const heard = path.join(fixture.root, "heard.txt");
+			const listener = path.join(fixture.root, "listener.mjs");
+			fs.writeFileSync(
+				listener,
+				`import { appendFileSync } from "node:fs";
+export default (pi) => pi.events.on("pi-lens/turn-findings", () => appendFileSync(@@, "x"));
+`.replace("@@", JSON.stringify(heard)),
+			);
+			const handle = await openWhole(
+				"whole",
+				(proj) => [
+					...write(proj, "bad.ts"),
+					...commit(),
+					...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
+					...listen(),
+				],
+				[listener],
+			);
+			await run(handle, 2);
+			expect(timesTold(handle)).toBe(1);
+			expect(toolResults(lastRequest(handle), "bash")[0]?.text).toContain(
+				GATE_BLOCK,
+			);
+			const record = new CacheManager(false).readCache<TurnEndFindingsCache>(
+				"turn-end-findings",
+				path.join(fixture.root, "whole", "proj"),
+			)?.data;
+			expect(record?.blockerContent).toContain(section("bad.ts"));
+			expect(record?.hasBlockers).toBe(true);
+			await run(handle, 2);
+			expect(timesTold(handle)).toBe(2);
+			expect(findingEntries(handle)).toEqual([]);
+			expect(fs.readFileSync(heard, "utf8")).toBe("xx");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it.each(["compaction", "tree"] as const)(
+		"%s took the tool result away: the next prompt tells it in full, once",
+		async (how) => {
+			// RECURRENCE GUARDED: #6599 acceptance 3: with no entry, only the replayed
+			// tool result shows the blocker; a record that outlived it would leave the
+			// agent with a refused commit and no reason.
+			const handle = await openWhole(`lost-${how}`, (proj) => [
+				...write(proj, "bad.ts"),
+				...listen(),
+				...(how === "compaction" ? [endTurn("summary")] : []),
+				...listen(2),
+			]);
+			await handle.prompt("p1");
+			if (how === "compaction") {
+				await handle.prompt(LONG_PROMPT);
+				await handle.compact();
+			} else {
+				await handle.prompt("p2");
+				const first = handle.session.sessionManager
+					.getBranch()
+					.find(
+						(entry) =>
+							entry.type === "message" && entry.message.role === "user",
+					);
+				await handle.session.navigateTree(first?.id as string);
+			}
+			await handle.prompt("p3");
+			await handle.prompt("p4");
+			const told = toldIn(lastRequest(handle)).filter(({ text }) =>
+				text.includes(section("bad.ts")),
+			);
+			expect(told).toHaveLength(1);
+			expect(told[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
+			expect(told[0]?.text).toContain("L3");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it.each(["a failed request", "a resume"] as const)(
+		"%s keeps the tool result: the next request holds it, and nothing repeats it",
+		async (how) => {
+			// RECURRENCE GUARDED: #6599: told means the next request replays it, not
+			// that an answer came. An entry here would be the repeat again.
+			const handle = await openWhole(`kept-${how.slice(2, 4)}`, (proj) => [
+				step(
+					writeTarget(path.join(proj, "src", "bad.ts"), BLOCKING_FILE),
+					"writing",
+				),
+				how === "a resume"
+					? endTurn("turn done")
+					: fauxAssistantMessage("", {
+							stopReason: "error",
+							errorMessage: "invalid request",
+						}),
+				...listen(),
+			]);
+			await handle.prompt("p1");
+			const next = how === "a resume" ? await handle.resume(listen()) : handle;
+			await next.prompt("p2");
+			expect(timesTold(next)).toBe(1);
+			expect(findingEntries(next)).toEqual([]);
+			expect(next.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"a failing test batch is told in full once, then by its failed tests",
+		async () => {
+			// RECURRENCE GUARDED: #6599: an unchanged failing batch came whole at
+			// every prompt. A changed one is news, and the short form keeps the name
+			// of every failed test.
+			const failing = (name: string, reason: string) =>
+				`[Tests] ✗ 1/12 failed, 11 passed — vitest\n  ✗ ${name}\n    ${reason}\n    at sum.test.ts:4:21\n  → Fix failing tests before proceeding`;
+			const { proj } = project("batch");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: listen(5),
+			});
+			const batches = [
+				failing("sum", "expected 3 to be 4"),
+				failing("sum", "expected 3 to be 4"),
+				failing("sum", "expected 3 to be 5"),
+				failing("sum", "expected 3 to be 4"),
+			];
+			for (const [turn, batch] of batches.entries()) {
+				await handle.prompt(`p${turn}`);
+				stageTestBatch(handle, proj, batch);
+			}
+			await handle.prompt("last");
+			const told = entriesWith(handle, "test-findings").map(
+				(row) => row.content,
+			);
+			expect(told).toHaveLength(4);
+			expect(told[0]).toContain("expected 3 to be 4");
+			expect(told[1]).toContain("Same test result as reported earlier:");
+			expect(told[1]).toContain("✗ sum");
+			expect(told[1]).not.toContain("expected 3");
+			expect(told[2]).toContain("expected 3 to be 5");
+			// The first reason again: the short form would read as the one just told.
+			expect(told[3]).toContain("expected 3 to be 4");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
 	);
 });

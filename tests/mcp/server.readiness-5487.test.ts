@@ -18,6 +18,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { childClock } from "../support/fast-clock.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { McpHarness } from "./harness.js";
 
@@ -98,6 +99,8 @@ async function bothRoutes(
 			// The paths route's default budget holds a loading server about 23 s;
 			// the cap keeps the case short and changes no wording.
 			PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS: "2000",
+			// Only the never-ready servers wait out budgets; the other case races one.
+			...(mixed ? { NODE_OPTIONS: childClock(2) } : {}),
 		},
 	});
 	try {

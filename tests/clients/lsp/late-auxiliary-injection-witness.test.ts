@@ -5,8 +5,8 @@
  * Drives the production turn-end drain (real `handleTurnEnd` + real
  * `markPendingAuxiliaryCoverage` + the LSP singleton seam) into the real built
  * extension loaded by a tier-2 `AgentSession` (#4632). The late auxiliary
- * finding reaches the NEXT request as a tail-only injection, and with
- * `--lens-retain-injections` the already-injected block stays byte-identical.
+ * finding reaches the NEXT request at its tail, and the request after that
+ * holds the same bytes at the same place (#5905).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -123,9 +123,8 @@ afterEach(() => {
 	resetPendingAuxiliaryCoverage();
 });
 
-describe("#6369 slow auxiliary findings reach the next request at the tail only", () => {
-	it("injects a slow auxiliary's finding at the tail, and retains the earlier block byte-identically", async () => {
-		// Flag off: the next request appends the finding only to its last message.
+describe("#6369 slow auxiliary findings reach the next request at the tail", () => {
+	it("tells a slow auxiliary's finding at the tail, and keeps it byte-identical", async () => {
 		const cwd = path.join(fixture.root, "late-aux-tail", "proj");
 		fs.mkdirSync(cwd, { recursive: true });
 		const handle = await startPiSession({
@@ -135,6 +134,7 @@ describe("#6369 slow auxiliary findings reach the next request at the tail only"
 			responses: [
 				fauxAssistantMessage("first answer"),
 				fauxAssistantMessage("second answer"),
+				fauxAssistantMessage("third answer"),
 			],
 		});
 		await handle.prompt("first question");
@@ -153,7 +153,7 @@ describe("#6369 slow auxiliary findings reach the next request at the tail only"
 		expect(JSON.stringify(second.slice(0, first.length))).toBe(
 			JSON.stringify(first),
 		);
-		// The finding sits only at the tail (the new user prompt), not mid-list.
+		// The finding sits only at the tail (after the new user prompt), not mid-list.
 		const carriers = second.flatMap((message, index) =>
 			JSON.stringify(message).includes(MARKER) ? [index] : [],
 		);
@@ -161,40 +161,17 @@ describe("#6369 slow auxiliary findings reach the next request at the tail only"
 		expect(JSON.stringify(second.at(-1))).toContain(
 			"Late auxiliary diagnostics",
 		);
-		await handle.dispose();
 
-		// Retain flag on: request N+1 repeats request N byte for byte, including
-		// the earlier injected block it carries.
-		const retainedCwd = path.join(fixture.root, "late-aux-retained", "proj");
-		fs.mkdirSync(retainedCwd, { recursive: true });
-		const retained = await startPiSession({
-			root: fixture.root,
-			cwd: retainedCwd,
-			startupMode: "quick",
-			flags: new Map([["lens-retain-injections", true]]),
-			responses: [
-				fauxAssistantMessage("first answer"),
-				fauxAssistantMessage("second answer"),
-				fauxAssistantMessage("third answer"),
-			],
-		});
-		await retained.prompt("first question");
-		await deliverSlowAuxiliaryFinding(
-			retained.cwd,
-			retained.session.sessionManager.getSessionId(),
+		await handle.prompt("third question");
+		const third = handle.requests[2];
+		if (!third) throw new Error("third request missing");
+		expect(JSON.stringify(third.slice(0, second.length))).toBe(
+			JSON.stringify(second),
 		);
-		await retained.prompt("second question");
-		await retained.prompt("third question");
-		const [n, next] = retained.requests.slice(1);
-		if (!n || !next) throw new Error("retained requests missing");
-		expect(JSON.stringify(next.slice(0, n.length))).toBe(JSON.stringify(n));
-		const retainedCarriers = next.flatMap((message, index) =>
-			JSON.stringify(message).includes(MARKER) ? [index] : [],
-		);
-		expect(retainedCarriers).toEqual([
-			n.flatMap((message, index) =>
+		expect(
+			third.flatMap((message, index) =>
 				JSON.stringify(message).includes(MARKER) ? [index] : [],
-			)[0],
-		]);
+			),
+		).toEqual(carriers);
 	});
 });

@@ -38,8 +38,8 @@
  * `// lsp-double: <reason>` header in the file itself. One of the three is
  * source-reviewed prose in the admitted file, so a data edit alone admits
  * nothing. Same shape as `tests/clients/flake-shape-ratchet.test.ts`'s
- * admission gate (header + `wallClockBudgetInclude` membership), reused rather
- * than re-derived.
+ * admission gate (header + `ADMITTED_AFTER_BASELINE` entry), reused rather than
+ * re-derived.
  *
  * Round 3 tried to spare the seventeen inherited files by exempting an
  * `ORIGINAL_POPULATION` Set, and the verifier walked straight through it: a

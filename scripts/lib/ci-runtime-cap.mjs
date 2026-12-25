@@ -389,10 +389,15 @@ export function p90CapReport({
 			right.p90Seconds / right.capSeconds - left.p90Seconds / left.capSeconds ||
 			left.name.localeCompare(right.name),
 	);
+	const measuredAggregates = new Set(
+		[...byName.keys()].map((name) => shardAggregateName(name)),
+	);
 	return {
 		warnings,
 		unmeasuredProducers: [...producerNames]
-			.filter((name) => !byName.has(name))
+			// A shard aggregate skips when its shards are green (#5182): their
+			// samples are the measurement.
+			.filter((name) => !byName.has(name) && !measuredAggregates.has(name))
 			.sort((a, b) =>
 				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
 			),

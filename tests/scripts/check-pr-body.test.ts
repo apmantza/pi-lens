@@ -15,6 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { beforeEach, describe, expect, it, afterEach, vi } from "vitest";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { parseDefectShapes } from "../../scripts/lib/defect-shapes.mjs";
 import { gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import {
@@ -3371,11 +3372,31 @@ describe("PR body lint (#1844)", () => {
 		}
 	});
 
+	/**
+	 * The environment of a real CLI run whose refs title makes it ask `gh` for
+	 * the issue. #4909: the runs asked GitHub itself, so a slow answer timed the
+	 * case out. A stub in `directory` answers instead (POSIX only: Windows does
+	 * not execute a shebang script).
+	 */
+	function ghStubEnv(directory: string): NodeJS.ProcessEnv {
+		const binDir = join(directory, "bin");
+		mkdirSync(binDir);
+		writeFileSync(
+			join(binDir, "gh"),
+			`#!/bin/sh\necho '{"labels":[],"state":"open"}'\n`,
+			{ mode: 0o755 },
+		);
+		return mergeWindowsEnvironment(process.env, {
+			PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+		});
+	}
+
 	it("accepts the exact preflight --lint-local command and the title form", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "pi-lens-pr-body-cli-"));
 		const bodyPath = join(directory, "PR_BODY.md");
 		const titlePath = join(directory, "COMMIT_MSG.txt");
 		const checker = resolve(repositoryRoot, "scripts/check-pr-body.mjs");
+		const env = ghStubEnv(directory);
 		// One subprocess per distinct input, and all five in flight at once.
 		// Every argv form below is a different input and the only witness for its
 		// command boundary, so the count is already minimal; what cost the case
@@ -3394,6 +3415,7 @@ describe("PR body lint (#1844)", () => {
 			new Promise<{ code: number | null; stderr: string }>((settled) => {
 				const child = spawn(process.execPath, [checker, ...args], {
 					cwd: fixtureCwd,
+					env,
 					stdio: ["ignore", "ignore", "pipe"],
 				});
 				let stderr = "";
@@ -3510,10 +3532,12 @@ describe("PR body lint (#1844)", () => {
 		const bodyPath = join(directory, "PR_BODY.md");
 		const checker = resolve(repositoryRoot, "scripts/check-pr-body.mjs");
 		const refactorTitle = "refactor(test): verify local body lint (refs #2807)";
+		const env = ghStubEnv(directory);
 		const run = (args: string[]) =>
 			spawnSync(process.execPath, [checker, ...args], {
 				cwd: fixtureCwd,
 				encoding: "utf8",
+				env,
 			});
 		try {
 			writeFileSync(

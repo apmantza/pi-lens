@@ -4,7 +4,7 @@
 // is made from the real `process.argv[1]` and the real module URL of a real
 // node process; an in-process call of `isMainModule` cannot show that a script
 // routes through it.
-// lane: wall-clock-budget (serialized); no wall-clock assertion. The runs go
+// No wall-clock assertion. The runs go
 // through a width-8 pool in beforeAll and each case asserts its own settled run.
 /**
  * Fold of AGENTS.md shape 44 (entry-module detection) onto
@@ -149,6 +149,9 @@ const CELLS: Record<string, Cell> = {
 	"release-qa.mjs": {},
 	"repeat-command.mjs": {},
 	"resolve-newest-in-range-host.mjs": {},
+	// No summary file: it prints its answer first and never adds to the summary of
+	// the CI job that runs this test.
+	"reuse-pr-run.mjs": { env: { GITHUB_STEP_SUMMARY: "" } },
 	"rollup-changelog.mjs": {},
 	"runner-capture-drift.mjs": {},
 	"smoke-sg-no-bash.mjs": { env: { MSYSTEM: "MINGW64" } },
@@ -156,6 +159,8 @@ const CELLS: Record<string, Cell> = {
 	"tool-smoke-windows-rows.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
+	// No arguments: the usage error, no file read.
+	"test-growth.mjs": { args: [] },
 	"test-history-rollup.mjs": {},
 	"test-smells/check-test-smells.mjs": {},
 	"update-contributors.mjs": {},

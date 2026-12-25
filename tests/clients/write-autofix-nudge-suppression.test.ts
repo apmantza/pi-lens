@@ -1,17 +1,16 @@
 /**
  * #1464: the write path and the context nudge double-informed the agent.
  *
- * Since #1414 a `write` whose immediate autofix changed the file gets the full
- * post-fix bytes attached to its OWN tool result, and the nudge still told the
+ * A `write` whose immediate autofix changed the file gets the change (#6599)
+ * in its OWN tool result, and the nudge still told the
  * next turn to re-read that same file. These tests bind the three-way contract
  * end to end — write path decision in `handleToolResult`, bus publish in
- * `publishFilesTouched`, drain in `consumeAgentNudge` — rather than only at the
+ * `publishFilesTouched`, drain in the nudge queue — rather than only at the
  * nudge module's own seam (tests/clients/agent-nudge.test.ts):
  *
- *   1. attached           ⇒ no nudge entry for that path
- *   2. size-capped        ⇒ still nudges (the inversion guard)
- *   3. aggregate-degraded ⇒ still nudges for the degraded path only
- *   4. deferred autofix   ⇒ nudges unchanged (that path attaches nothing)
+ *   1. change shown       ⇒ no nudge entry for that path
+ *   2. change too long    ⇒ still nudges (the inversion guard)
+ *   3. deferred autofix   ⇒ nudges unchanged (that path shows nothing)
  */
 
 import * as fs from "node:fs";
@@ -19,9 +18,10 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	_resetAgentNudgeForTests,
-	consumeAgentNudge,
 	wireAgentNudgeSubscriber,
 } from "../../clients/agent-nudge.js";
+import { beginScope } from "../../clients/session-scope.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import {
 	_resetForTests as resetBusPublish,
 	publishFilesTouched,
@@ -39,6 +39,8 @@ vi.mock("../../clients/pipeline.js", () => ({ runPipeline: vi.fn() }));
 vi.mock("../../clients/recent-touches.js", () => ({
 	appendRecentTouches: vi.fn().mockResolvedValue(undefined),
 }));
+
+const NUDGE_SCOPE = beginScope({ role: "primary" });
 
 /**
  * Every path is "relevant" here. The read/edit-history filter is the nudge
@@ -65,7 +67,9 @@ function wireBus() {
 	};
 	wireAgentNudgeSubscriber({
 		events: bus,
-		getReadGuard: () => alwaysRelevantGuard,
+		getReaders: () => [
+			{ scope: NUDGE_SCOPE.capture(), readGuard: alwaysRelevantGuard },
+		],
 	});
 	wireBusEmitter((channel, data) => {
 		bus.emit(channel, data);
@@ -84,6 +88,7 @@ function toolDeps(runtime: RuntimeCoordinator) {
 		agentBehaviorRecord: () => [],
 		formatBehaviorWarnings: () => "",
 		readGuard: alwaysRelevantGuard,
+		advisoryScope: NUDGE_SCOPE.capture(),
 	} as unknown as Parameters<typeof handleToolResult>[0];
 }
 
@@ -129,7 +134,7 @@ describe("#1464 write-path autofix nudge suppression", () => {
 		resetBusPublish();
 	});
 
-	it("a write whose post-fix content was attached produces no nudge entry for that path", async () => {
+	it("a write whose change was shown produces no nudge entry for that path", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const env = setupTestEnvironment("pi-lens-1464-attached-");
 		try {
@@ -148,21 +153,25 @@ describe("#1464 write-path autofix nudge suppression", () => {
 
 			const returned = await handleToolResult({
 				...toolDeps(runtime),
-				event: { toolName: "write", input: { path: filePath }, content: [] },
+				event: {
+					toolName: "write",
+					input: { path: filePath, content: "const a=1;\n" },
+					content: [],
+				},
 			} as never);
 
 			expect(
 				returned?.content.some((part) =>
-					part.text?.startsWith("pi-lens applied autofix to"),
+					part.text?.includes("-const a=1;\n+const a = 1;"),
 				),
 			).toBe(true);
-			expect(consumeAgentNudge()).toBeUndefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}
 	});
 
-	it("a write whose attachment was size-capped still nudges", async () => {
+	it("a write whose change was too long to show still nudges", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const env = setupTestEnvironment("pi-lens-1464-size-capped-");
 		try {
@@ -176,53 +185,19 @@ describe("#1464 write-path autofix nudge suppression", () => {
 
 			const returned = await handleToolResult({
 				...toolDeps(runtime),
-				event: { toolName: "write", input: { path: filePath }, content: [] },
-			} as never);
-
-			expect(returned?.content.at(-1)?.text).toContain("too large to attach");
-			const nudge = consumeAgentNudge();
-			expect(nudge).toBeDefined();
-			expect(nudge?.messages[0].content).toContain("big.ts");
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("a multi-file bash write nudges only for the path the aggregate budget degraded", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-1464-aggregate-");
-		try {
-			// Each file fits the 2 MiB per-attachment cap alone; the pair does not,
-			// so the second degrades to the re-read warning and must keep nudging
-			// even though its own per-file decision said "attached".
-			const bigContent = "x".repeat(1.5 * 1024 * 1024);
-			const fileA = createTempFile(env.tmpDir, "agg-a.ts", "x\n");
-			const fileB = createTempFile(env.tmpDir, "agg-b.ts", "x\n");
-			vi.mocked(runPipeline).mockImplementation(
-				mockPipelineAutofix(env.tmpDir, () => bigContent) as never,
-			);
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-
-			const returned = await handleToolResult({
-				...toolDeps(runtime),
 				event: {
-					toolName: "bash",
-					input: { command: `echo x > "${fileA}"; echo x > "${fileB}"` },
+					toolName: "write",
+					input: { path: filePath, content: "const a=1;\n" },
 					content: [],
 				},
 			} as never);
 
-			expect(
-				returned?.content.filter((part) =>
-					part.text?.startsWith("pi-lens applied autofix to"),
-				),
-			).toHaveLength(1);
-			const nudge = consumeAgentNudge();
+			expect(returned?.content.at(-1)?.text).toContain(
+				"Re-read it before you edit it again.",
+			);
+			const nudge = takeAgentNudge(NUDGE_SCOPE);
 			expect(nudge).toBeDefined();
-			expect(nudge?.messages[0].content).toContain("1 file(s)");
-			expect(nudge?.messages[0].content).toContain("agg-b.ts");
-			expect(nudge?.messages[0].content).not.toContain("agg-a.ts");
+			expect(nudge?.messages[0].content).toContain("big.ts");
 		} finally {
 			env.cleanup();
 		}
@@ -252,7 +227,7 @@ describe("#1464 write-path autofix nudge suppression", () => {
 			);
 			expect(
 				returned?.content?.some((part) =>
-					part.text?.startsWith("pi-lens applied autofix to"),
+					part.text?.includes("-const a=1;\n+const a = 1;"),
 				) ?? false,
 			).toBe(false);
 
@@ -264,7 +239,7 @@ describe("#1464 write-path autofix nudge suppression", () => {
 				cwd: env.tmpDir,
 			});
 
-			const nudge = consumeAgentNudge();
+			const nudge = takeAgentNudge(NUDGE_SCOPE);
 			expect(nudge).toBeDefined();
 			expect(nudge?.messages[0].content).toContain("later.ts");
 			expect(nudge?.messages[0].content).toContain("re-read before editing");

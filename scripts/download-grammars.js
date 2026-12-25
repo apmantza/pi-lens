@@ -191,15 +191,18 @@ function grammarUrl(version, filename) {
  * pins the two together (#4425).
  */
 export const GRAMMAR_STALL_MS = 15_000;
-async function fetchGrammar(version, filename, stallMs = GRAMMAR_STALL_MS) {
+/** The pause before the one retry of a failed fetch. */
+const RETRY_PAUSE_MS = 1_000;
+async function fetchGrammarOnce(version, filename, stallMs) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), stallMs);
     try {
         const res = await fetch(grammarUrl(version, filename), {
             signal: controller.signal,
         });
-        if (!res.ok)
-            throw new Error(`HTTP ${res.status} fetching ${filename}`);
+        if (!res.ok) {
+            throw Object.assign(new Error(`HTTP ${res.status} fetching ${filename}`), { retryable: res.status === 429 || res.status >= 500 });
+        }
         const reader = res.body?.getReader();
         if (!reader)
             return Buffer.from(await res.arrayBuffer());
@@ -220,6 +223,25 @@ async function fetchGrammar(version, filename, stallMs = GRAMMAR_STALL_MS) {
     }
     finally {
         clearTimeout(timer);
+    }
+}
+/**
+ * Fetch one grammar, trying once more after a network error, a stall, a 429 or
+ * a 5xx (#4909). Any other status is the CDN's answer and is not asked again.
+ * With nothing arriving, a file costs at most two stall bounds and the pause
+ * (31 s).
+ */
+async function fetchGrammar(version, filename, stallMs = GRAMMAR_STALL_MS) {
+    try {
+        return await fetchGrammarOnce(version, filename, stallMs);
+    }
+    catch (err) {
+        const { message, retryable } = err;
+        if (retryable === false)
+            throw err;
+        console.error(`  retry ${filename}: ${message}`);
+        await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS));
+        return fetchGrammarOnce(version, filename, stallMs);
     }
 }
 /**

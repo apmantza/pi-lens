@@ -7,6 +7,7 @@ import { Type } from "../clients/deps/typebox.js";
 import { toProjectRelativePath } from "../clients/path-utils.js";
 import { compactRenderResult } from "./render-compact.js";
 import {
+	withSgconfigNotice,
 	MAX_PATHS_ENTRIES,
 	PATHS_GLOB_CLAUSE,
 	readAstGrepLang,
@@ -48,7 +49,7 @@ function errorResult(text: string) {
 }
 
 export function createAstGrepOutlineTool(astGrepClient: AstGrepClient) {
-	return {
+	return withSgconfigNotice({
 		name: "ast_grep_outline" as const,
 		label: "AST-Grep Outline",
 		description:
@@ -225,5 +226,5 @@ export function createAstGrepOutlineTool(astGrepClient: AstGrepClient) {
 				},
 			};
 		},
-	};
+	});
 }

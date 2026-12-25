@@ -103,7 +103,7 @@
 		},
 		{
 			"file": "tests/clients/prompt-cache-prefix-writers.test.ts",
-			"test": "#4687 prefix writers keep the provider's cached head > blocker repeat: the repeat rides the new prompt's tail and neither head moves (#5240)",
+			"test": "#4687 prefix writers keep the provider's cached head > open blocker: it stays at its place for the next prompt and neither head moves (#5905)",
 			"capStatus": "resolved",
 			"capMs": 5000,
 			"durationMs": 3179.082812

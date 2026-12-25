@@ -423,11 +423,12 @@ owner to call and extend even where its concern also appears under
 
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
-| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`) | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
+| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`); a pi tool's path argument: `clients/host-tool-path.ts` (`resolveToolCallFilePath`, `resolveHostToolPath`) | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
 | Analysis-root classification | `clients/analysis-root.ts` (`classifyAnalysisRoot`, `resolveSessionConfigRoot`) | A second classifier for session, linked-worktree, adopted, or none files. |
 | Data directories | `clients/file-utils.ts` (`getProjectDataDir`, `getGlobalPiLensDir`) | A spelled-out project-data or machine-state path. |
 | Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |
 | File-kind extensions | `clients/file-kinds.ts` (`KIND_EXTENSIONS`) | A private extension-to-kind or extension-to-language map beside this table. |
+| Read of a whole project file, with a type check and a size limit | `clients/bounded-file-read.ts` (`readBoundedFile`, `readBoundedFileAsync`) | A bare `readFileSync` of a file the project supplies, or a `stat` size gate before one. |
 | Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
 | Line-ending fold to LF (CRLF and lone CR), and the read guard's line numbering | `clients/host-edit-normalize.ts` (`normalizeToLF`); `clients/read-guard.ts` (`splitLines`, `scanFileLines`) | A `.replace(/\r\n/g, "\n")` copy or any other CR literal beside the owner; a site that needs a different answer is a row in `tests/config/line-ending-owner-census.test.ts` with its reason. |
 
@@ -450,7 +451,8 @@ owner to call and extend even where its concern also appears under
 | Project and own-store JSON read | `clients/json-cache-read.ts` (`readProjectJson`, `readProjectJsonAsync`, `readOwnJson`) | A private try/parse/catch that reads a broken own store as absent. |
 | NDJSON logging | `clients/ndjson-logger.ts` (`createNdjsonLogger`) | A bespoke synchronous append logger on a hot path. |
 | Bounded in-memory caches | `clients/bounded-cache.ts` (`BoundedFifoMap`, `BoundedLruCache`, `BoundedSet`) | An unbounded module-level Map or Set beside a bounded container. |
-| Disk-change publication | `clients/disk-changes.ts` (`publishDiskChange`, `subscribeDiskChange`) | A change detector hand-wiring the consumers it remembers. |
+| Disk-change publication | `clients/disk-changes.ts` (`publishDiskChange`, `subscribeDiskChange`); `clients/agent-delete.ts` (`publishAgentDeletes`) for a delete the agent made | A change detector hand-wiring the consumers it remembers. |
+| Whether a file depends on one that appeared or went | `clients/lsp/dependency-scope.ts` (`judgeDependencyScope`) | A second match of import text to file names. |
 | Writer-route recording | `clients/mutation-bridge.ts` (`recordMutationOutcome`); `clients/writers.ts` (`WRITERS`) | A file-writing route that records nothing or through its own recorder. |
 | The turn-end test-run record (`test-runner-findings`) | `clients/test-run-record.ts` (`commitTestRunRecord`, `beginTurnDeferrals`) | A write of the record outside the owner (`tests/config/test-run-record-census.test.ts` refuses it). A snapshot spread through a publish is not a census hit; `tests/clients/runtime-turn-test-record-6208.test.ts` holds it. |
 
@@ -460,14 +462,15 @@ owner to call and extend even where its concern also appears under
 | --- | --- | --- |
 | Finding freshness verdict and path-freshness gate | `clients/freshness.ts` (`freshnessFromMtime`, `statFindingPath`); `clients/advisory-provenance.ts` (`gateFindingsByPathFreshness`, `findingPathFreshness`) | A second mtime/content freshness stamp or verdict, or a per-surface stale-drop loop beside the gate. |
 | Finding delivery and surfaces | `clients/finding-delivery-gate.ts` (`DELIVERY_SURFACES`, `assertNoDeliveryBypass`) | A rendering path that bypasses the delivery-surface registry. |
+| What pi-lens tells the agent on its own: the transcript entry (its text, `display`, whether the branch holds it) and what waits for one | `clients/transcript-delivery.ts` (`findingMessage`, `readTranscript`); `clients/turn-finding-entries.ts` (`createTranscriptEntries`) | A message to the model with no session entry, a changed request, or a second record of what the transcript already holds. |
 | Finding policy | `clients/dispatch/finding-policy.ts` (`applyPushedFindingPolicy`, `applyFindingPolicy`, `applyLspFindingPolicy`) | An inline-ignore, disposition, or policy filter re-derived at a consumer. |
 | Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
 | Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
 | Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale. |
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
-| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
+| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, ast-grep-napi, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
-| Inline-blocker records and their rules (BlockerLedger, owned by `RuntimeCoordinator` as `runtime.blockers`) | `clients/blocker-ledger.ts` (`BlockerLedger`, `gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or a new own-file changed-on-disk judge outside `outsideChangeOf` (two remain for the freshness slice to fold: `firstExpiredSuppressionVerdict` in `clients/git-guard.ts` and `detectSelfDrift` in `clients/blocker-freshness.ts`). |
+| Inline-blocker records and their rules (BlockerLedger, owned by `RuntimeCoordinator` as `runtime.blockers`) | `clients/blocker-ledger.ts` (`BlockerLedger`, `gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or a new own-file changed-on-disk judge outside `outsideChangeOf` (two remain for the freshness slice to fold: `firstExpiredSuppressionVerdict` in `clients/git-guard.ts` and `detectSelfDrift` in `clients/blocker-freshness.ts`). Whether a row outlives a change to an import of its file is `importReaderOf`'s answer, and `clients/blocker-recheck.ts` runs its linter again: never a second "is this row a language server's" test that retires or keeps a non-LSP row. |
 
 ### LSP
 
@@ -479,7 +482,7 @@ owner to call and extend even where its concern also appears under
 | Auxiliary servers switched off by config | `clients/dispatch/auxiliary-lsp.ts` (`configDisabledAuxiliaryLspServerIds`, `AUXILIARY_LSP_PROFILES`) | A second read of which auxiliaries the operator configuration disables. |
 | LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
 | LSP diagnostic evidence (`state.evidence`, `DiagnosticEvidence`) | `clients/lsp/diagnostic-evidence.ts` (`storePushAnswer`, `clearDiagnosticsForPath`, `clearPullStateOnRefresh`, `retainFindingsOnClose`, `retractUnscannedEmptyPublications`) | A write to an evidence field outside the module (the mutable fields are module-private and `state.evidence` is a read-only view, so `tsc` refuses it), or a hand-written clear beside the named ones (`tests/clients/lsp/diagnostic-evidence-clears.test.ts`). |
-| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `withPendingPairClaimsAtSettle`, `consumeSettledPendingPair`, `keepSettledPrimaryPair`, `releaseClaimedSettledPairs`, `hasNewerLatePublication`, `clearPendingAuxiliaryPairIfSame`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
+| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `withPendingPairClaimsAtSettle`, `consumeSettledPendingPair`, `keepSettledPrimaryPair`, `releaseClaimedSettledPairs`, `carryUntoldFindings`, `hasNewerLatePublication`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
 | LSP readiness decision and gate notice | `clients/lsp/client.ts` (`noteReadinessGate` records the gate notice, while pullDiagnosticsWhenReady waits in waitForQuiescence for the readiness decision) | A second readiness-decision wait beside pullDiagnosticsWhenReady or waitForQuiescence, or a gate-notice record beside the owner. |
 | LSP spec rules and per-server deviations | `clients/lsp/spec-contract.ts` (`SPEC_RULES`, `RULE_IDS`, `deviationFor`) | A new per-server behaviour flag that names no rule id, or a deviation read outside `deviationFor`. |
 
@@ -504,7 +507,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
-| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`) | A trust read, latch, or install/spawn refusal of your own. |
+| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`); whether a root may run its own code: `clients/project-code-admission.ts` (`projectCodeAdmission`) | A trust read, latch, or install/spawn refusal of your own. |
 | Generations | `clients/generation-guard.ts` (`createGenerationSource`, `createGenerationMap`, `GenerationHandle`) | A hand-rolled epoch or counter that rejects late work. |
 | Session role decision | `clients/session-lifecycle.ts` (`decideSessionStart`) | A per-host re-derivation of primary, replacement, or secondary. |
 | MCP rendezvous and IPC paths | `clients/mcp/ipc.ts` (`ipcPathForCwd`, `diagnosticsIpcPathForCwd`) | A spelled-out socket path or a second rendezvous derivation. |
@@ -542,7 +545,7 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
 - Tool-binary resolution for LSP launch: the launch ladder (`resolveAndLaunch`) and `SgRunner` still pick their own binary beside the runner resolver; the covering-lane gate reads whether the lane answered in the same dispatch group, not any ladder, and the direct-command negative cache rides the availability latch (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
-- Clean verdicts: competing claims; the CLI-runner exit-0 half (`finishParsedRun`) and the in-process lanes (`finishLaneRun`: language server, tree-sitter, fact rules) are owned and censused (`clean-exit-census`), but ast-grep-napi (a fourth in-process lane, still on `cleanResult`), the scanners that read an absent report after a clean exit as nothing to report, and the project scanner's flat `runQueriesOnFile`/`evaluateRules`, still decide clean locally (audit-seams).
+- Clean verdicts: competing claims; the CLI-runner exit-0 half (`finishParsedRun`) and the in-process lanes (`finishLaneRun`: language server, tree-sitter, fact rules, ast-grep-napi) are owned and censused (`clean-exit-census`); the project scan (`partialRunners`) and the `mode=full` analyzers mark a run they did not complete, but each decides that locally (audit-seams).
 - Disk-change and writer-route fan-out: competing recorders; the classified chain still runs the fix-run capture, handled mark, own-write stamp and deferral for a call's own write (nine tool-result routes) beside the writer recorder, and spawned writers have no census (audit-seams, audit-writer-route).
 - Commit-gate verdict: the staged read does not cover the record (a commit that does not carry the blocked file, an error at an unchanged line, a line equal to HEAD's), so both stay; the inline records' view is the BlockerLedger's, and what is still open is the store move, session identity and scanner entries (compensating-audit).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
@@ -586,17 +589,19 @@ The four primary host hooks are:
   pairs as well as auxiliary pairs in place and marks them in flight through
   weak object membership without a separate cap; release never inserts an
   evicted or replaced object. It reconciles each primary answer before the
-  next await and consumes
-  them only on hand-off (or a clean settle), leaves a foreign session's primary
-  pairs verbatim, never spends a primary pair's re-arm budget, keeps a
-  primary pair that told a finding with what it told (a newer publication
-  tells only the rest; it is polled again only while the check that told it
-  runs, and never gapped; that part retires no blocker), resyncs the persisted
-  git-guard record when a clean answer retires a blocker, and records one bounded coverage gap for every remaining fresh
+  next await, consumes
+  an auxiliary pair only on hand-off (or a clean settle), leaves a foreign
+  session's primary pairs verbatim, never spends a primary pair's re-arm
+  budget, resyncs the persisted git-guard record when a clean answer retires a
+  blocker, and records one bounded coverage gap for every remaining fresh
   uncollected pair (`clients/late-answer-drain.ts`). Turn end, settlement and
   the commit gate read one verdict (`judgeLateAnswer`); each keeps its own
-  store writes. Settlement does not poll a pair whose client is gone or
-  demoted, and reads once more when its last sleep reaches the wall.
+  store writes. Settlement does not poll a pair whose client is gone, demoted
+  or has never spoken, and its last read has one 100 ms limit. Every edit's
+  touch leaves one pair per primary and session, kept after its answer because
+  the server may replace it; a touch with no session makes no second one. An
+  edit moves findings nobody was told onto the pair (`carryUntoldFindings`);
+  they are told once, as a warning, unless the server publishes anything newer.
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.
@@ -767,12 +772,13 @@ The build, packaging, and release rules live in
   with the harness, so a setup step that throws before the call site's
   `finally` cannot hand the next case a fixture directory.
 
-Every logic change has relevant tests. New tests use fake clocks and
+Every logic change has relevant tests. Extend an existing test file before you
+add one. A test waits for the event where it can, not for a fixed time. New tests use fake clocks and
 `tests/clients/interleaving-kit.ts` before real time, raw sleeps, or real child
 processes. Real elapsed-time assertions belong in the serialized
-`wallClockBudgetInclude` lane. Real LSP child tests belong in
-`lsp-spawn-heavy`. Any admitted real spawn or timer carries the flake-shape
-header, baseline row, and lane membership. Real `node:child_process` children are
+`wallClockBudgetInclude` lane; a slow test does not. Real LSP child tests
+belong in `lsp-spawn-heavy`. Any admitted real spawn or timer carries the
+flake-shape header and baseline row. Real `node:child_process` children are
 also caught at run time, not by name: `tests/support/real-spawn-observer.ts`,
 installed by `tests/support/vitest-setup.ts`, wraps every process-starting entry
 point and charges the child to the file whose call chain holds a `tests/` frame,
@@ -875,7 +881,7 @@ Test authoring screens:
 - Restore env, timers, cwd, and module state; run the case in isolation.
 - A case never reads state a sibling case or file wrote (a file, a latch, a
   once-per-session claim). `Changed tests shuffled (advisory)` runs a PR's added
-  or changed test files alone and under two fixed shuffle seeds
+  or changed test files on its final head, alone and under two fixed shuffle seeds
   (`scripts/ci-shuffle-changed-tests.mjs`); the untouched tree is measured
   nightly by `scripts/ci-shuffle-census.mjs` (`shuffle-census-nightly.yml`;
   needs `npm run build` and `npm run build:dist` first). Its known members sit

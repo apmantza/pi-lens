@@ -40,6 +40,7 @@ import {
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { unchangedStamp } from "../../support/unchanged-cache-context.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -110,6 +111,7 @@ describe("a clean re-answer evicts a cache-served entry (#1782 defect C)", () =>
 					mtimeMs: fs.statSync(ghost).mtimeMs,
 					scannedAt: Date.now() - 60_000,
 					scopeKey: SWEEP_SCOPE,
+					diskStamp: unchangedStamp(tmp).digest,
 				},
 			},
 		});
@@ -160,7 +162,9 @@ describe("a clean re-answer evicts a cache-served entry (#1782 defect C)", () =>
 		await seedGhostEntry();
 		mockCleanPull([ghost, other]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		await new LSPService().runWorkspaceDiagnostics(tmp);
+		await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const entry =
 			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(ghost)];
@@ -175,7 +179,9 @@ describe("a clean re-answer evicts a cache-served entry (#1782 defect C)", () =>
 		await seedGhostEntry();
 		mockCleanPull([ghost, other]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const results = await new LSPService().runWorkspaceDiagnostics(tmp);
+		const results = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const forGhost = results.filter(
 			(r) => cacheKeyFor(r.filePath) === cacheKeyFor(ghost),
@@ -201,7 +207,9 @@ describe("a clean re-answer evicts a cache-served entry (#1782 defect C)", () =>
 		await seedGhostEntry();
 		mockCleanPull([ghost, other]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const results = await new LSPService().runWorkspaceDiagnostics(tmp);
+		const results = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		// The footer reconcile in `tools/lens-diagnostics.ts` feeds every confirmed
 		// result through `reconcileScanDiagnostics`; replay that here over the
@@ -228,7 +236,9 @@ describe("a clean re-answer evicts a cache-served entry (#1782 defect C)", () =>
 		await seedGhostEntry();
 		mockCleanPull([other]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		await new LSPService().runWorkspaceDiagnostics(tmp);
+		await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const entry =
 			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(ghost)];
@@ -276,7 +286,9 @@ describe("a clean re-answer evicts a cache-served entry (#1782 defect C)", () =>
 		});
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		await new LSPService().runWorkspaceDiagnostics(tmp);
+		await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const entry =
 			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(ghost)];
@@ -346,6 +358,7 @@ describe("duplicate and unrelated report entries (#1786 review F2/F3)", () => {
 					mtimeMs: fs.statSync(ghost).mtimeMs,
 					scannedAt: Date.now() - 60_000,
 					scopeKey: SWEEP_SCOPE,
+					diskStamp: unchangedStamp(tmp).digest,
 				},
 			},
 		});
@@ -392,7 +405,9 @@ describe("duplicate and unrelated report entries (#1786 review F2/F3)", () => {
 			{ filePath: ghost, diagnostics: [] },
 		]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		await new LSPService().runWorkspaceDiagnostics(tmp);
+		await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const entry =
 			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(ghost)];
@@ -407,7 +422,9 @@ describe("duplicate and unrelated report entries (#1786 review F2/F3)", () => {
 			{ filePath: ghost, diagnostics: [ghostDiagnostic()] },
 		]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		await new LSPService().runWorkspaceDiagnostics(tmp);
+		await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const entry =
 			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(ghost)];
@@ -422,7 +439,9 @@ describe("duplicate and unrelated report entries (#1786 review F2/F3)", () => {
 			{ filePath: ghost, diagnostics: [] },
 		]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const results = await new LSPService().runWorkspaceDiagnostics(tmp);
+		const results = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		const forGhost = results.filter(
 			(r) => cacheKeyFor(r.filePath) === cacheKeyFor(ghost),
@@ -439,7 +458,9 @@ describe("duplicate and unrelated report entries (#1786 review F2/F3)", () => {
 			{ filePath: stranger, diagnostics: [] },
 		]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const results = await new LSPService().runWorkspaceDiagnostics(tmp);
+		const results = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			diskStamp: unchangedStamp(tmp),
+		});
 
 		expect(
 			results.some((r) => cacheKeyFor(r.filePath) === cacheKeyFor(stranger)),

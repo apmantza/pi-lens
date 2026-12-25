@@ -119,6 +119,10 @@ const HANG_PROJECT_INFO = ["1", "cancel"].includes(
 // #5943: advertise typescript.tsserverRequest and resolve its file argument
 // the way typescript-language-server 5.3.0's toOpenDocument does (URI-parsed).
 const TSSERVER_SYNC = process.env.FAKE_LSP_TSSERVER_SYNC === "1";
+// #6547: how long it takes to answer a sync diagnostics request (a large file).
+const TSSERVER_SYNC_DELAY_MS = Number(
+	process.env.FAKE_LSP_TSSERVER_SYNC_DELAY_MS ?? "0",
+);
 // #5097: "FAKE_LSP_HANG_METHODS=a,b" accepts those request methods and never
 // answers them, and ignores a `$/cancelRequest` for them, like a wedged server.
 // The trace file shows what arrived. Empty by default.
@@ -739,7 +743,21 @@ function importsFile(uri, savedUri) {
 	);
 }
 
+/** The names a module's text exports, `export * from "./x"` followed. */
+function exportsOf(text, dir) {
+	const names = [
+		...text.matchAll(
+			/export\s+(?:declare\s+)?(?:function|const|let|type|interface|class)\s+(\w+)/g,
+		),
+	].map((m) => m[1]);
+	for (const [, spec] of text.matchAll(/export\s*\*\s*from\s*"(\.[^"]+)"/g))
+		names.push(...exportsOf(viewOf(path.join(dir, `${spec}.ts`)) ?? "", dir));
+	return new Set(names);
+}
+
 function checkerDiagnostics(uri) {
+	// #6547: tsserver's shape: no registered watcher, it reads the disk itself.
+	if (process.env.FAKE_LSP_READS_DISK === "1") closedViews.clear();
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
 	const diagnostics = [];
@@ -758,13 +776,7 @@ function checkerDiagnostics(uri) {
 			report(2307, `Cannot find module '${spec}'.`);
 			continue;
 		}
-		const exported = new Set(
-			[
-				...view.matchAll(
-					/export\s+(?:declare\s+)?(?:function|const|let|type|interface|class)\s+(\w+)/g,
-				),
-			].map((m) => m[1]),
-		);
+		const exported = exportsOf(view, dir);
 		for (const name of match[1]
 			.split(",")
 			.map((part) => part.trim())
@@ -918,6 +930,13 @@ let sequenceRefreshed = false;
 // read; `FAKE_LSP_RECOMPILE_NO_WATCHED_CLEAR=1` leaves the notice unanswered;
 // `FAKE_LSP_RECOMPILE_MARK_PUBLISHES=1` follows each publish with a
 // `$/test/publishSent` notification (a `FAKE_LSP_PUBLISH_SEQUENCE` publish too).
+// #6524: `FAKE_LSP_RECOMPILE_SIBLINGS=1` adds what the same server does to the
+// OTHER files. Each compile publishes `[]` for every file that had an error in
+// the last publish and is not the file just sent, whether or not that error is
+// fixed (measured: A broken, then a didOpen or didChange of B, gives `[]` for
+// A; a re-send of A gives the error again). A clean file that had no error
+// gets no publish at all. `Foo` resolves once an open document holds
+// `class Foo`.
 const RECOMPILE_CLEARS_MS = Number(
 	process.env.FAKE_LSP_RECOMPILE_CLEARS_MS ?? "-1",
 );
@@ -926,6 +945,9 @@ const RECOMPILE_NO_WATCHED_CLEAR =
 	process.env.FAKE_LSP_RECOMPILE_NO_WATCHED_CLEAR === "1";
 const RECOMPILE_MARK_PUBLISHES =
 	process.env.FAKE_LSP_RECOMPILE_MARK_PUBLISHES === "1";
+const RECOMPILE_SIBLINGS = process.env.FAKE_LSP_RECOMPILE_SIBLINGS === "1";
+const recompileTexts = new Map();
+const recompileDirty = new Set();
 const recompileVersions = new Map();
 let recompileBusyUntil = 0;
 function recompilePublish(uri, diagnostics, compileMs = 0) {
@@ -953,10 +975,29 @@ function recompilePublish(uri, diagnostics, compileMs = 0) {
 	}, at - Date.now());
 	timer.unref?.();
 }
+function recompileClearDirty(uris, compileMs = 0) {
+	for (const uri of uris)
+		if (recompileDirty.delete(uri)) recompilePublish(uri, [], compileMs);
+}
 function recompileCompile(uri, text, compileMs) {
+	let broken = text.includes("Foo");
+	if (RECOMPILE_SIBLINGS) {
+		recompileTexts.set(uri, text);
+		if ([...recompileTexts.values()].some((t) => t.includes("class Foo")))
+			broken = false;
+		recompileClearDirty(
+			[...recompileDirty].filter((other) => other !== uri),
+			compileMs,
+		);
+		if (!broken) {
+			recompileClearDirty([uri], compileMs);
+			return;
+		}
+		recompileDirty.add(uri);
+	}
 	recompilePublish(
 		uri,
-		text.includes("Foo")
+		broken
 			? [
 					{
 						severity: 1,
@@ -1240,6 +1281,42 @@ function send(msg) {
 	process.stdout.write(encode(msg));
 }
 
+// #6503: sourcekit-lsp answers an empty pull while it prepares the package and
+// says so with `workspace/diagnostic/refresh`. `FAKE_LSP_REFRESH_GATE_MS=N`
+// gates every pull after `initialized`, and the pulls of each file first opened
+// or Created since, and sends the refresh N ms after the first gated pull was
+// answered, so a slow client cannot miss the gate; `never` sends none. A new
+// file draws its refresh, and is ungated by one, only once its Created arrived.
+// One whose name starts `Outside` is in no target: it stays gated and draws no
+// refresh. Text with `fake-lsp-foreign-refresh` sends one at the file's open,
+// as if about another file.
+const REFRESH_GATE = process.env.FAKE_LSP_REFRESH_GATE_MS;
+const REFRESH_GATE_ID = "fake-gate-refresh";
+let startGated = false;
+/** Gated file -> has its Created arrived, was an empty pull answered. */
+const gatedFiles = new Map();
+const openedUnderGate = new Set();
+let refreshGateTimer;
+const isOutsideTarget = (uri) => uri.split("/").pop().startsWith("Outside");
+const sendGateRefresh = () =>
+	send({ jsonrpc: "2.0", id: REFRESH_GATE_ID, method: "workspace/diagnostic/refresh" });
+function gateFile(uri, change) {
+	const gate = { created: false, answered: false, ...gatedFiles.get(uri), ...change };
+	gatedFiles.set(uri, gate);
+	const drawsRefresh = gate.created && gate.answered && !isOutsideTarget(uri);
+	if (REFRESH_GATE !== "never" && drawsRefresh) scheduleGateRefresh();
+}
+function scheduleGateRefresh() {
+	refreshGateTimer ??= setTimeout(() => {
+		refreshGateTimer = undefined;
+		startGated = false;
+		for (const [uri, { created }] of gatedFiles) {
+			if (created && !isOutsideTarget(uri)) gatedFiles.delete(uri);
+		}
+		sendGateRefresh();
+	}, Number.parseInt(REFRESH_GATE, 10));
+}
+
 // #5487: rust-analyzer's cold start. `FAKE_LSP_LOADING_MS=N` models a server that
 // is still loading its workspace for N ms after `initialized`: every pull is
 // answered with an EMPTY authoritative report (whatever the document holds),
@@ -1272,7 +1349,8 @@ function send(msg) {
 // `FAKE_LSP_LOADING_AFTER_PULL_MS=N` (#6073): the server is silent until it has
 // answered a pull. It answers that one EMPTY, then starts the loading phase
 // above N ms later, so the client already holds the empty answer when
-// `quiescent:false` arrives. `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
+// `quiescent:false` arrives; with 0 the notice travels with the answer.
+// `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
 // every pull and never finds anything: a server that never settles.
 // `FAKE_LSP_LOADING_PUBLISH_BEFORE_START=1` publishes an empty set right before
 // the notice: still in the client's quiet window when loading is announced.
@@ -1317,7 +1395,7 @@ function loadAfterPull(uri) {
 	if (LOADING_AFTER_PULL_MS < 0) return;
 	if (loadingAfterPullSpent && !LOADING_AFTER_EVERY_PULL) return;
 	loadingAfterPullSpent = true;
-	setTimeout(() => {
+	const start = () => {
 		if (process.env.FAKE_LSP_LOADING_PUBLISH_BEFORE_START === "1") {
 			send({
 				jsonrpc: "2.0",
@@ -1326,7 +1404,9 @@ function loadAfterPull(uri) {
 			});
 		}
 		startLoading();
-	}, LOADING_AFTER_PULL_MS).unref?.();
+	};
+	if (LOADING_AFTER_PULL_MS === 0) start();
+	else setTimeout(start, LOADING_AFTER_PULL_MS).unref?.();
 }
 function startLoading() {
 	if (!(LOADING_MS > 0)) return;
@@ -1527,6 +1607,7 @@ const WORKSPACE_FOLDERS_ID = "fake-workspace-folders";
 // registers `textDocument/diagnostic` after `initialized` only when the client
 // declared `dynamicRegistration` (pyright 1.1.414). Off by default.
 const REGISTER_PULL_ID = "fake-register-pull";
+const REGISTER_WATCH_ID = "fake-register-watch";
 let clientDeclaresPull = false;
 let clientRegistersPullDynamically = false;
 // #6073: csharp-ls registers its pull about 50 ms after `initialize`, while the
@@ -1591,7 +1672,9 @@ function handle(raw) {
 	}
 	// The client's reply to our loading-time refresh request: nothing to answer.
 	if (
-		(data.id === LOADING_REFRESH_ID || data.id === OPEN_REFRESH_ID) &&
+		(data.id === LOADING_REFRESH_ID ||
+			data.id === OPEN_REFRESH_ID ||
+			data.id === REFRESH_GATE_ID) &&
 		data.method === undefined
 	)
 		return;
@@ -1965,6 +2048,16 @@ function handle(raw) {
 		return;
 	}
 
+	// #6538: a publication the test chooses, for a document it never opened.
+	if (data.method === "$/test/publish") {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: data.params,
+		});
+		return;
+	}
+
 	if (data.method === "$/test/registerPull") {
 		if (clientRegistersPullDynamically) registerPull();
 		return;
@@ -1977,6 +2070,7 @@ function handle(raw) {
 
 	// Ignore notifications without id
 	if (data.method === "initialized") {
+		startGated = REFRESH_GATE !== undefined;
 		if (FOLDER_SCAN && PUBLISH_SEQUENCE.includes("refreshed")) {
 			setTimeout(() => {
 				sequenceRefreshed = true;
@@ -1991,6 +2085,28 @@ function handle(raw) {
 			clientRegistersPullDynamically
 		) {
 			registerPull();
+		}
+		// #4535: comma-separated globs the server asks to be told of, as pyright
+		// (`**`), gopls and rust-analyzer do.
+		if (process.env.FAKE_LSP_WATCH_GLOBS) {
+			send({
+				jsonrpc: "2.0",
+				id: REGISTER_WATCH_ID,
+				method: "client/registerCapability",
+				params: {
+					registrations: [
+						{
+							id: "fake-watch-registration",
+							method: "workspace/didChangeWatchedFiles",
+							registerOptions: {
+								watchers: process.env.FAKE_LSP_WATCH_GLOBS.split(",").map(
+									(globPattern) => ({ globPattern }),
+								),
+							},
+						},
+					],
+				},
+			});
 		}
 		if (process.env.FAKE_LSP_ASK_WORKSPACE_FOLDERS === "1") {
 			send({
@@ -2083,6 +2199,12 @@ function handle(raw) {
 		return;
 	}
 	if (data.method === "textDocument/didOpen") {
+		const opened = data.params.textDocument;
+		if (REFRESH_GATE !== undefined && !startGated && !openedUnderGate.has(opened.uri)) {
+			gateFile(opened.uri, {});
+			if (opened.text.includes("fake-lsp-foreign-refresh")) sendGateRefresh();
+		}
+		openedUnderGate.add(opened.uri);
 		if (process.env.FAKE_LSP_DID_CREATE_REQUIRED === "1") {
 			const uri = data.params?.textDocument?.uri;
 			send({
@@ -2419,8 +2541,21 @@ function handle(raw) {
 		}
 		return;
 	}
+	// #4535: a closed module is read from disk again, by its importers too.
+	if (data.method === "textDocument/didClose" && CLOSED_FILE_CACHE) {
+		const uri = data.params?.textDocument?.uri;
+		openDocuments.delete(uri);
+		closedViews.delete(fileURLToPath(uri));
+		if (!DEPENDENTS_ON_SAVE) checkEveryOpenDocument();
+		return;
+	}
 	if (data.method === "workspace/didChangeConfiguration") return;
 	if (data.method === "workspace/didChangeWatchedFiles") {
+		for (const change of data.params?.changes ?? []) {
+			if (REFRESH_GATE !== undefined && change.type === 1) {
+				gateFile(change.uri, { created: true });
+			}
+		}
 		// #271 smoke: echo each received batch back so an integration test can
 		// assert the client coalesced N file opens into ONE wire frame. Off by
 		// default (the bulk of tests neither send nor care about watched-files).
@@ -2456,7 +2591,9 @@ function handle(raw) {
 		}
 		if (RECOMPILE_CLEARS_MS >= 0 && !RECOMPILE_NO_WATCHED_CLEAR) {
 			for (const change of data.params?.changes ?? [])
-				if (openDocuments.has(change.uri)) recompilePublish(change.uri, []);
+				if (RECOMPILE_SIBLINGS) recompileClearDirty([change.uri]);
+				else if (openDocuments.has(change.uri))
+					recompilePublish(change.uri, []);
 		}
 		if (process.env.FAKE_LSP_ECHO_WATCHED_FILES) {
 			send({
@@ -2635,6 +2772,13 @@ function handle(raw) {
 				id: data.id,
 				error: { code: -32802, message: "server cancelled the request (retriggerRequest)" },
 			});
+			return;
+		}
+		const pulled = data.params.textDocument.uri;
+		if (startGated || gatedFiles.has(pulled)) {
+			if (gatedFiles.has(pulled)) gateFile(pulled, { answered: true });
+			else if (REFRESH_GATE !== "never" && !isOutsideTarget(pulled)) scheduleGateRefresh();
+			send({ jsonrpc: "2.0", id: data.id, result: { kind: "full", items: text.includes("fake-lsp-early-finding") ? [{ severity: 1, code: "EARLY1", message: "early", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] : [] } });
 			return;
 		}
 		const flipped = flipAroundPull();
@@ -3061,18 +3205,22 @@ function handle(raw) {
 					sub === "syntacticDiagnosticsSync" ||
 					sub === "suggestionDiagnosticsSync"
 				) {
-					send({
-						jsonrpc: "2.0",
-						id: data.id,
-						result: {
-							seq: 0,
-							type: "response",
-							command: sub,
-							request_seq: 1,
-							success: true,
-							body: [],
-						},
-					});
+					const answer = () =>
+						send({
+							jsonrpc: "2.0",
+							id: data.id,
+							result: {
+								seq: 0,
+								type: "response",
+								command: sub,
+								request_seq: 1,
+								success: true,
+								body: [],
+							},
+						});
+					if (TSSERVER_SYNC_DELAY_MS > 0)
+						setTimeout(answer, TSSERVER_SYNC_DELAY_MS);
+					else answer();
 					return;
 				}
 				if (sub === "projectInfo") {

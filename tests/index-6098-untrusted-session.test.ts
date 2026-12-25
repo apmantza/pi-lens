@@ -31,8 +31,12 @@ import {
 } from "./support/untrusted-session-kit.js";
 
 describe("#6098 an untrusted project says why its checks are off", () => {
-	// The model's copy rides the first request's context message; later
-	// requests of the same session do not repeat it.
+	// The model's copy is one entry after the first prompt; pi replays it in
+	// every later request, and no request holds it twice (#5905).
+	const perRequest = (handle: Parameters<typeof notices>[0]) =>
+		handle.requests.map((request) =>
+			sentToModel({ requests: [request] }, UNTRUSTED_PROJECT_NOTICE),
+		);
 	async function toldOnce(startupMode: "full" | "quick") {
 		const run = await drive(`notice-${startupMode}`, {
 			trusted: false,
@@ -41,10 +45,7 @@ describe("#6098 an untrusted project says why its checks are off", () => {
 		try {
 			expect(notices(run.handle)).toHaveLength(1);
 			expect(notices(run.handle)[0]?.type).toBe("warning");
-			expect(sentToModel(run.handle, UNTRUSTED_PROJECT_NOTICE)).toBe(1);
-			expect(JSON.stringify(run.handle.requests[0])).toContain(
-				UNTRUSTED_PROJECT_NOTICE,
-			);
+			expect(new Set(perRequest(run.handle))).toEqual(new Set([1]));
 			// A full start renders the notice beside the orientation, so the
 			// orientation is not displaced.
 			if (startupMode === "full")
@@ -77,7 +78,7 @@ describe("#6098 an untrusted project says why its checks are off", () => {
 				try {
 					await next.prompt("again");
 					expect(notices(next)).toHaveLength(2);
-					expect(sentToModel(next, UNTRUSTED_PROJECT_NOTICE)).toBe(1);
+					expect(new Set(perRequest(next))).toEqual(new Set([1]));
 				} finally {
 					await next.dispose();
 				}
@@ -102,16 +103,9 @@ describe("#6098 an untrusted project says why its checks are off", () => {
 				try {
 					await resumed.prompt("continue");
 					expect(notices(resumed)).toHaveLength(2);
-					// #6102: earlier messages can replay the previous session's
-					// notice. New guidance is appended to this prompt's user message;
-					// count that message alone so two new copies cannot pass.
-					const prompt = resumed.requests[0]
-						?.filter((message) => message.role === "user")
-						.at(-1);
-					expect(JSON.stringify(prompt)).toContain("continue");
-					expect(
-						JSON.stringify(prompt).split(UNTRUSTED_PROJECT_NOTICE).length - 1,
-					).toBe(1);
+					// #6102, #5905: the first run's entry is replayed at its place, so
+					// the resumed session tells the same notice no second time.
+					expect(new Set(perRequest(resumed))).toEqual(new Set([1]));
 				} finally {
 					await resumed.dispose();
 				}

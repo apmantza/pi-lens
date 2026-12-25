@@ -1,14 +1,14 @@
 /**
  * #2521 — no agent-facing string may hardcode a `.pi-lens/` project-data path.
  *
- * `getProjectDataDir(cwd)` picks the store at runtime: `<cwd>/.pi-lens` only
- * when that legacy directory already exists, otherwise
- * `~/.pi-lens/projects/<slug>` or a `PILENS_DATA_DIR` location. Any string
+ * `getProjectDataDir(cwd)` picks the store at runtime:
+ * `~/.pi-lens/projects/<slug>` or a `PILENS_DATA_DIR` location, never the
+ * project folder, which holds settings only (#6568). Any string
  * that TELLS an agent (or a human reading the transcript) where a file lives
  * must therefore be built by `displayProjectDataPath` — a literal is a claim
  * the resolver is free to contradict, and did: two turn-end advisories shipped
- * `Details written to .pi-lens/cache/<name>.json`, which in a project with no
- * legacy directory names a path that does not exist. @Stark-X reported the
+ * `Details written to .pi-lens/cache/<name>.json`, which names a path that does
+ * not exist. @Stark-X reported the
  * resulting `cat: ...: No such file or directory` from a live session.
  *
  * The inventory is DERIVED from the source at test-run time — every shipped
@@ -181,8 +181,8 @@ describe("project-data display-path sweep (#2521)", () => {
 				minFlagged: 2,
 				minReasonLength: 40,
 				remediation:
-					"A project's data directory is resolved by getProjectDataDir(cwd) — it " +
-					"is only `<cwd>/.pi-lens` when that legacy directory already exists. " +
+					"A project's data directory is resolved by getProjectDataDir(cwd): " +
+					"~/.pi-lens/projects/<slug> or PILENS_DATA_DIR, never the project folder. " +
 					"Build the displayed path with displayProjectDataPath(cwd, ...segments) " +
 					"from clients/file-utils.ts, or add a reasoned EXEMPT entry here if the " +
 					"literal genuinely names a fixed config file rather than project data.",

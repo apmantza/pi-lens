@@ -7,13 +7,13 @@ base
   L4: templates/deployment.yaml:4: nil pointer evaluating interface {}.image
       → replicas: {{ .Values.replicas }}
 --- turn_end context message ---
-keep working
-
 [pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
 
 Unresolved from this turn — charts/retracted/templates/deployment.yaml:
 🔴 STOP — 1 issue(s) must be fixed:
   L4: templates/deployment.yaml:4: nil pointer evaluating interface {}.image
+
+keep working
 
 === cell 2: the same two blockers; every cited file exists ===
 --- tool_result delivered to the agent ---
@@ -25,11 +25,15 @@ base
   L4: templates/deployment.yaml:4: nil pointer evaluating interface {}.image
       → replicas: {{ .Values.replicas }}
 --- turn_end context message ---
-keep working
-
 [pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
+
+Unresolved from this turn — charts/retracted/templates/deployment.yaml:
+🔴 STOP — 1 issue(s) must be fixed:
+  L4: templates/deployment.yaml:4: nil pointer evaluating interface {}.image
 
 Unresolved from this turn — charts/intact/templates/deployment.yaml:
 🔴 STOP — 2 issue(s) must be fixed:
   <PROJECT>/charts/intact/values.yaml L1: values.yaml:1: replicas must be an integer, got string
   L4: templates/deployment.yaml:4: nil pointer evaluating interface {}.image
+
+keep working

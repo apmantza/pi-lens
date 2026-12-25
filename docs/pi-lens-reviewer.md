@@ -47,6 +47,9 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   finding, severity by the drift it allows (#6149 r3, maintainer
   decision 2026-12-14).
 - **Wait-deadline screen.** A hand-rolled wait deadline or sleep in a new change is a finding when the deadline seam (`clients/deadline-utils.ts`) covers it.
+- **Test-time mark.** When `Test growth (advisory)` marks the PR, accept or
+  refuse the reason its body states; a missing or refused reason is a finding.
+  So is a fixed wait where the test can wait for the event (`AGENTS.md`).
 - **Blind pass.** On the first review of a PR, read no bot output until you write
   your findings (step 6). Bot output is a bot review or review thread, the bot
   record, a bot-written block of the PR body, a bot-authored PR comment, and a
@@ -78,7 +81,8 @@ produce zero confirmed rows with `matched: []`.
    Screen the diff against the `AGENTS.md` defect catalog.
 3. Verify the red-first claim: run `node scripts/prove-diff.mjs --base
    origin/master --json <file>` on the head and compare its per-file verdicts
-   with the fixer's pasted report (#5854); it reverts, rebuilds and runs the
+   with the fixer's pasted report (#5854); CI runs it only after your verdict
+   (#5182), so a head under review has no such check. It reverts, rebuilds and runs the
    changed tests in its own detached tree, so a hand revert is for a head it
    cannot run, with the reason said. A `still_passes`, `red_at_head` or
    unaccepted `compile_only` is a finding (`AGENTS.md` covers the
@@ -102,8 +106,8 @@ produce zero confirmed rows with `matched: []`.
    fidelity, including the same double in sibling test files.
 5. Run the targeted suites and every test file that references a touched
    symbol, after `npm run build`. Run the governance selection in
-   `docs/pi-lens-subagent.md` only when CI has not executed Unit tests green on
-   the exact head, or when the diff touches a gate file (see "Self-judging
+   `docs/pi-lens-subagent.md` only when CI has not executed the Unit shards
+   green on the exact head, or when the diff touches a gate file (see "Self-judging
    gate"). CI already runs it on the head, and a rerun is tokens spent on a
    known answer: the #5848 review re-ran 215 green governance files.
 6. Write `FINDINGS_<pr>.json` from your own probes, each row with
@@ -112,10 +116,11 @@ produce zero confirmed rows with `matched: []`.
    edit the copy: it proves the order and feeds the scoreboard.
 7. Read CI once (`docs/pi-lens-subagent.md`) and read the log of every failing
    check to judge infra against code. CI may still run on the head you receive.
-   Confirm whether Unit tests executed green on the exact head, or name them as
-   still running, or as absent when its table row reads `absent` (the exit
-   reason does not name it). A check this step names (Unit tests) with no row
-   in the printed table is absent, whatever branch protection requires; an
+   Confirm that all eight `Unit tests (shard n/8)` rows and `CI gate` executed
+   green on the exact head, or name the rows that still run, or that are absent
+   (the exit reason does not name them). The aggregate `Unit tests` starts only
+   when a shard is not green, so it is skipped on a green head. A check this step
+   names with no row in the printed table is absent, whatever branch protection requires; an
    absent check is never green;
    step 5 reads that answer. Name the rows that were running in
    the report. On `ci-verdict` exit 3, name the rows still running and write
@@ -344,8 +349,8 @@ instead of rebuilding the probe.
   cache key, hash input) compares code units, not `localeCompare`.
 - **Flake shapes.** A new real spawn, elapsed-time assertion, raw timer wait,
   or `vi.waitFor(` outside `vi.useFakeTimers()` needs a
-  `// flake-shape: <detector> — <reason>` header and `wallClockBudgetInclude`
-  membership (#2547). The baseline counts are ceilings (#6207): a pinned file
+  `// flake-shape: <detector> — <reason>` header (#2547), and an elapsed-time
+  assertion also needs `wallClockBudgetInclude` membership. The baseline counts are ceilings (#6207): a pinned file
   whose count falls needs no edit, and the regrowth up to the old count is the
   accepted residual.
 - **Flake fixes, budget raises and flake closes.** On a PR that changes the

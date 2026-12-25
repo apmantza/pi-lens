@@ -1330,9 +1330,8 @@ export const DETECTORS: Record<
 };
 
 /**
- * The mock detectors (#4362). They need no serialized lane (a mock adds no
- * contention), so their admission is the header and the
- * `ADMITTED_AFTER_BASELINE` entry alone, and they scan `.test.ts` files only.
+ * The mock detectors (#4362). They scan `.test.ts` files only, and their
+ * problem text names the mock's own remedies.
  */
 export const MOCK_DETECTORS: ReadonlySet<DetectorName> = new Set([
 	"in-process-mock",
@@ -1457,9 +1456,8 @@ export interface AdmissionHeader {
  * Admission of a NEW ratchet entry (a file not in the frozen baseline, or an
  * allowlisted file whose count rose) requires this header naming which
  * detector the entry is admitted under and why a mock is not faithful, AND,
- * for a timing or spawn detector, the file's membership in
- * `vitest.config.ts`'s `wallClockBudgetInclude` project (so it runs in the
- * fully serialized lane) — see `ADMITTED_AFTER_BASELINE` in
+ * for an elapsed-time assertion, the file's membership in `vitest.config.ts`'s
+ * `wallClockBudgetInclude` project (so it runs alone) — see `ADMITTED_AFTER_BASELINE` in
  * `tests/clients/flake-shape-ratchet.test.ts`.
  *
  * With `detector`, returns the first header naming that detector, so a file

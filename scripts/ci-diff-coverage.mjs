@@ -4,7 +4,7 @@
  *
  *   node scripts/ci-diff-coverage.mjs --base <ref> --head <ref>
  *
- * The `Diff coverage (advisory)` job of ci.yml. CI reported no coverage for
+ * The `Diff coverage (advisory)` job of final-checks.yml. CI reported no coverage for
  * the lines a PR adds, so a reviewer could not see which new branches no test
  * runs without mutating each one by hand. This runs the tests that change or
  * reference the PR's source files once under V8 coverage, intersects the
@@ -37,13 +37,7 @@
  * usage, 3 unproven (the diff or the coverage run produced nothing readable).
  */
 
-import {
-	appendFileSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execVitest } from "./ci-shuffle-changed-tests.mjs";
@@ -53,6 +47,7 @@ import {
 	coverageFlags,
 } from "./lib/mutation-test-selection.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { removeScratch } from "./lib/scratch-worktree.mjs";
 import {
 	compiledJsPath,
 	isCompiledMutationSource,
@@ -440,7 +435,7 @@ export function run(argv, io = {}) {
 					`vitest exited ${outcome.status} and wrote no coverage report`,
 				]);
 		} finally {
-			rmSync(reportsDirectory, { recursive: true, force: true });
+			removeScratch(reportsDirectory, "ci-diff-coverage");
 		}
 	}
 

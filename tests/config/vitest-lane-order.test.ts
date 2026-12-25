@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import vitestConfig from "../../vitest.config.ts";
 import { assertSortedRegistry } from "../support/sweep-kit.js";
 
 const CONFIG = path.join(process.cwd(), "vitest.config.ts");
@@ -29,6 +30,7 @@ describe("Vitest lane registries (#2671)", () => {
 			"timingSensitiveInclude",
 			"lspSpawnHeavyInclude",
 			"wallClockBudgetInclude",
+			"waitingInclude",
 			"tmpFixtureHygieneInclude",
 		]) {
 			assertSortedRegistry(name, laneEntries(name));
@@ -57,5 +59,45 @@ describe("Vitest lane registries (#2671)", () => {
 			.filter(([, lanes]) => lanes.length > 1)
 			.map(([file, lanes]) => `${file}: ${lanes.join(" + ")}`);
 		expect(duplicated, "a file in two lanes runs once per project").toEqual([]);
+	});
+	// Recurrence (#5182): the shape above again. A waiting file that launches a
+	// language server or asserts elapsed time keeps its row in the registry whose
+	// rule asks for it, so without the exclude both projects would run it.
+	it("runs every waiting file once, in the waiting lane", () => {
+		const waiting = laneEntries("waitingInclude");
+		expect(waiting.length).toBeGreaterThan(0);
+		const registries = ["waiting", "lsp-spawn-heavy", "wall-clock-budget"];
+		// `npm run test:unit` leaves the integration files out of every project.
+		const unitOnly =
+			process.env.npm_lifecycle_event === "test:unit"
+				? laneEntries("integrationInclude")
+				: [];
+		const projects = (
+			vitestConfig as {
+				test: {
+					projects: {
+						test: { name: string; include?: string[]; exclude: string[] };
+					}[];
+				};
+			}
+		).test.projects.map((project) => project.test);
+		for (const file of waiting) {
+			const listed = projects.filter((project) =>
+				project.include?.includes(file),
+			);
+			expect(listed.length, file).toBeLessThanOrEqual(2);
+			expect(
+				registries,
+				`${file}: listed in a lane that has no rule for it`,
+			).toEqual(expect.arrayContaining(listed.map((project) => project.name)));
+			expect(
+				projects
+					.filter((project) => !project.exclude.includes(file))
+					.filter((project) => !project.include || listed.includes(project))
+					.map((project) => project.name),
+				file,
+			).toEqual(unitOnly.includes(file) ? [] : ["waiting"]);
+			expect(fs.existsSync(file), file).toBe(true);
+		}
 	});
 });

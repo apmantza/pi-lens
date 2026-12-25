@@ -102,3 +102,6 @@ export function buildToolSmokeDriftBody(
 ): string;
 
 export function buildToolSmokeDriftComment(report: ToolSmokeReport): string;
+
+export function countLateRows(text: string | null | undefined): number;
+export function buildToolSmokeCloseComment(lateCount: number): string;

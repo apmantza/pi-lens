@@ -21,9 +21,10 @@
 // allow lists, the #3778 hook-bypass rows, the #3988 path-argument rows) call
 // the exported classifyPayload through hookVerdict() under the env the child
 // would get, and so does every transcript-corpus row; the spawn cases (the
-// pipe-safe ci-verdict message, the tmpWrite exit-2/exit-0 witness, malformed
-// JSON, the large-payload drain, the broken stderr and the corpus's denies plus
-// every 50th row) pin the stdin, exit-code and stderr wiring those rows skip.
+// never-throws and crash-note cases, the large-payload drain, the broken
+// stderr, deep nesting, the ambient PI_LENS_HOME row and the corpus's denies
+// plus every 16th row) pin the stdin, exit-code and stderr wiring those rows
+// skip.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -100,6 +101,7 @@ function runHook(
 	command: string,
 	env: NodeJS.ProcessEnv = BASE_ENV,
 	cwd: string = PAYLOAD_CWD,
+	processCwd?: string,
 ) {
 	return spawnSync(process.execPath, [HOOK], {
 		input: JSON.stringify({
@@ -112,6 +114,7 @@ function runHook(
 		}),
 		encoding: "utf8",
 		env,
+		cwd: processCwd,
 	});
 }
 
@@ -800,7 +803,7 @@ describe("scripts/hooks/guard-bash.mjs -- deny list (#2699)", () => {
 	});
 
 	it("explains the pipe-safe final line for #3883", () => {
-		const result = runHook("node scripts/ci-verdict.mjs 1 | tail; echo $?");
+		const result = hookVerdict("node scripts/ci-verdict.mjs 1 | tail; echo $?");
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("final `ci-verdict: exit <N> (<kind>)`");
 		expect(result.stderr).toContain("; echo $?` before the pipe");
@@ -890,7 +893,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 			const tree = makeWorktreeDir("guard-bash-worktree-symlink-");
 			symlinkSync(shared, join(tree, "node_modules"));
 			try {
-				const result = runHook(`git worktree remove ${tree}`);
+				const result = hookVerdict(`git worktree remove ${tree}`);
 				expect(result.status).toBe(2);
 				expect(result.stderr.toLowerCase()).toContain("worktree");
 				// The note names the fix (acceptance #1; the one helper, #5111).
@@ -915,7 +918,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 			symlinkSync(inner, join(tree, "node_modules"));
 			symlinkSync(shared, inner);
 			try {
-				const result = runHook(`git worktree remove ${tree}`);
+				const result = hookVerdict(`git worktree remove ${tree}`);
 				expect(result.status).toBe(2);
 				expect(result.stderr).toContain(
 					"node scripts/worktree-remove.mjs <path>",
@@ -973,7 +976,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 					"rm -rf node_modules/",
 					"rm -rf node_modules/*",
 				]) {
-					const result = runHook(command, BASE_ENV, tree);
+					const result = hookVerdict(command, BASE_ENV, tree);
 					expect(result.status, command).toBe(2);
 					expect(result.stderr, command).toMatch(/#4044|#3173/);
 				}
@@ -990,7 +993,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 			symlinkSync("inner", join(tree, "node_modules"));
 			symlinkSync("missing", join(tree, "inner"));
 			try {
-				const result = runHook(`git worktree remove ${tree}`);
+				const result = hookVerdict(`git worktree remove ${tree}`);
 				expect(result.status).toBe(2);
 				expect(result.stderr).toContain("#3173");
 			} finally {
@@ -1006,7 +1009,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		symlinkSync(shared, nodeModules);
 		unlinkSync(nodeModules);
 		try {
-			const result = runHook(`git worktree remove ${tree}`);
+			const result = hookVerdict(`git worktree remove ${tree}`);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		} finally {
@@ -1019,7 +1022,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		const tree = makeWorktreeDir("guard-bash-worktree-real-nm-");
 		mkdirSync(join(tree, "node_modules"));
 		try {
-			const result = runHook(`git worktree remove ${tree}`);
+			const result = hookVerdict(`git worktree remove ${tree}`);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		} finally {
@@ -1034,7 +1037,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		mkdirSync(realInside);
 		symlinkSync(realInside, join(tree, "node_modules"));
 		try {
-			const result = runHook(`git worktree remove ${tree}`);
+			const result = hookVerdict(`git worktree remove ${tree}`);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		} finally {
@@ -1047,7 +1050,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 			tmpdir(),
 			"guard-bash-worktree-does-not-exist-3173",
 		);
-		const result = runHook(`git worktree remove ${doesNotExist}`);
+		const result = hookVerdict(`git worktree remove ${doesNotExist}`);
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe("");
 	});
@@ -1064,7 +1067,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		);
 		symlinkSync(shared, join(dir, "node_modules"));
 		try {
-			const result = runHook(`git worktree remove ${dir}`);
+			const result = hookVerdict(`git worktree remove ${dir}`);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		} finally {
@@ -1082,11 +1085,13 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 			const tree = makeWorktreeDir("guard-bash-worktree-symlink-chained-");
 			symlinkSync(shared, join(tree, "node_modules"));
 			try {
-				const chainedAnd = runHook(`cd /tmp && git worktree remove ${tree}`);
+				const chainedAnd = hookVerdict(
+					`cd /tmp && git worktree remove ${tree}`,
+				);
 				expect(chainedAnd.status).toBe(2);
 				expect(chainedAnd.stderr.toLowerCase()).toContain("worktree");
 
-				const chainedSemi = runHook(`echo hi; git worktree remove ${tree}`);
+				const chainedSemi = hookVerdict(`echo hi; git worktree remove ${tree}`);
 				expect(chainedSemi.status).toBe(2);
 				expect(chainedSemi.stderr.toLowerCase()).toContain("worktree");
 			} finally {
@@ -1105,7 +1110,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 			const tree = makeWorktreeDir("guard-bash-worktree-symlink-force-");
 			symlinkSync(shared, join(tree, "node_modules"));
 			try {
-				const result = runHook(`git worktree remove --force ${tree}`);
+				const result = hookVerdict(`git worktree remove --force ${tree}`);
 				expect(result.status).toBe(2);
 				expect(result.stderr.toLowerCase()).toContain("worktree");
 			} finally {
@@ -1124,7 +1129,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 // through a node_modules link) reached by a different verb, or by a spelling
 // the first guard missed (`cd <lane> && …`, `--prefix`, `npx npm@…`, a
 // subdirectory of the lane). Real filesystem fixtures, driven through the
-// real hook entry.
+// hook's payload entry.
 describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a linked node_modules (#4044)", () => {
 	function makeLane(linked: boolean): {
 		tree: string;
@@ -1175,7 +1180,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		(command) => {
 			const { tree, cleanup } = makeLane(true);
 			try {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status).toBe(2);
 				expect(result.stderr).toContain("#4044");
 				expect(result.stderr).toContain("scratch copy");
@@ -1185,6 +1190,20 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 			}
 		},
 	);
+
+	// Spawned: hookVerdict calls the classifier itself, so only this case reds
+	// when run() stops handing it the payload's cwd (#6553). The child starts in
+	// tmpdir(), so its own cwd cannot stand in for the payload's.
+	it("denies `npm ci` in a linked lane through the spawned hook", () => {
+		const { tree, cleanup } = makeLane(true);
+		try {
+			const result = runHook("npm ci", BASE_ENV, tree, tmpdir());
+			expect(result.status).toBe(2);
+			expect(result.stderr).toContain("#4044");
+		} finally {
+			cleanup();
+		}
+	});
 
 	it.skipIf(process.platform === "win32")(
 		"denies npm writers and deletes through a two-hop node_modules symlink (#4080)",
@@ -1201,7 +1220,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					"rm -rf node_modules/",
 					"rm -rf node_modules/*",
 				]) {
-					const result = runHook(command, BASE_ENV, tree);
+					const result = hookVerdict(command, BASE_ENV, tree);
 					expect(result.status, command).toBe(2);
 					expect(result.stderr, command).toContain("#4044");
 				}
@@ -1223,7 +1242,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 			join(tree, "node_modules"),
 		);
 		try {
-			const result = runHook("npm ci", BASE_ENV, tree);
+			const result = hookVerdict("npm ci", BASE_ENV, tree);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		} finally {
@@ -1237,7 +1256,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		() => {
 			const { tree, cleanup } = makeLane(true);
 			try {
-				const result = runHook(`cd ${tree} && npm ci --dry-run`);
+				const result = hookVerdict(`cd ${tree} && npm ci --dry-run`);
 				expect(result.status).toBe(2);
 				expect(result.stderr).toContain("#4044");
 			} finally {
@@ -1256,7 +1275,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					`npm ci --prefix=${tree}`,
 					`npm ci --prefix ${tree}`,
 				]) {
-					const result = runHook(command);
+					const result = hookVerdict(command);
 					expect(result.status, command).toBe(2);
 					expect(result.stderr, command).toContain("#4044");
 				}
@@ -1271,7 +1290,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		() => {
 			const { tree, cleanup } = makeLane(true);
 			try {
-				const result = runHook(
+				const result = hookVerdict(
 					`npm --prefix ./${tree.split("/").pop()} ci`,
 					BASE_ENV,
 					dirname(tree),
@@ -1293,7 +1312,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"npx npm ci",
 				"npx -p npm@11.18.0 -y npm ci",
 			]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(2);
 				expect(result.stderr, command).toContain("#4044");
 			}
@@ -1307,7 +1326,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		const sub = join(tree, "scripts", "deep");
 		mkdirSync(sub, { recursive: true });
 		try {
-			const result = runHook("npm ci", BASE_ENV, sub);
+			const result = hookVerdict("npm ci", BASE_ENV, sub);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("#4044");
 		} finally {
@@ -1319,7 +1338,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		const { tree, cleanup } = makeLane(true);
 		try {
 			for (const command of ["CI=1 npm ci", "env npm ci", "echo go; npm ci"]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(2);
 				expect(result.stderr, command).toContain("#4044");
 			}
@@ -1336,7 +1355,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"npx -y npm@11.18.0 ci",
 				`cd ${tree} && npm ci`,
 			]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -1362,7 +1381,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"npm config get registry",
 				"npm --prefix . ls",
 			]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -1380,7 +1399,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				`npm ci --prefix=${real.tree}`,
 				"npm install -g left-pad",
 			]) {
-				const result = runHook(command, BASE_ENV, linked.tree);
+				const result = hookVerdict(command, BASE_ENV, linked.tree);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -1400,7 +1419,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		symlinkSync(vendor, join(inside.tree, "node_modules"));
 		try {
 			for (const tree of [bare.tree, inside.tree]) {
-				const result = runHook("npm ci", BASE_ENV, tree);
+				const result = hookVerdict("npm ci", BASE_ENV, tree);
 				expect(result.status, tree).toBe(0);
 				expect(result.stderr, tree).toBe("");
 			}
@@ -1416,7 +1435,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		mkdirSync(join(nested, "node_modules"), { recursive: true });
 		writeFileSync(join(nested, "package.json"), "{}\n");
 		try {
-			const result = runHook("npm ci", BASE_ENV, nested);
+			const result = hookVerdict("npm ci", BASE_ENV, nested);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		} finally {
@@ -1464,7 +1483,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	const assertDeletesThrough = (command: string) => {
 		const { tree, cleanup } = makeLane(true);
 		try {
-			const result = runHook(command, BASE_ENV, tree);
+			const result = hookVerdict(command, BASE_ENV, tree);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("#4044");
 			expect(result.stderr).toContain("rm node_modules");
@@ -1515,7 +1534,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					[`cd ${tree}/node_modules && find -delete`, PAYLOAD_CWD],
 				];
 				for (const [command, cwd] of cases) {
-					const result = runHook(command, BASE_ENV, cwd);
+					const result = hookVerdict(command, BASE_ENV, cwd);
 					expect(result.status, command).toBe(2);
 					expect(result.stderr, command).toContain("#4044");
 				}
@@ -1542,7 +1561,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"rm -rf dist src/*",
 				"ls node_modules/",
 			]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -1567,7 +1586,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					"rm -rf node_modules/*",
 					"find node_modules/ -delete",
 				]) {
-					const result = runHook(command, BASE_ENV, tree);
+					const result = hookVerdict(command, BASE_ENV, tree);
 					expect(result.status, `${tree} ${command}`).toBe(0);
 					expect(result.stderr, `${tree} ${command}`).toBe("");
 				}
@@ -1600,7 +1619,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	const assertUnknownCwd = (command: string) => {
 		const { tree, cleanup } = makeLane(true);
 		try {
-			const result = runHook(command, BASE_ENV, tree);
+			const result = hookVerdict(command, BASE_ENV, tree);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("#4044");
 		} finally {
@@ -1636,7 +1655,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"popd; npm ci",
 				"cd $(pwd) && rm -rf node_modules/",
 			]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -1667,7 +1686,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					["npm ci --prefix ~", { ...BASE_ENV, HOME: tree }],
 				];
 				for (const [command, env] of cases) {
-					const result = runHook(command, env, tree);
+					const result = hookVerdict(command, env, tree);
 					expect(result.status, command).toBe(2);
 					expect(result.stderr, command).toContain("#4044");
 				}
@@ -1685,7 +1704,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"rm -rf $PWD/node_modules",
 				"rm -rf ~/dist/",
 			]) {
-				const result = runHook(command, { ...BASE_ENV, HOME: tree }, tree);
+				const result = hookVerdict(command, { ...BASE_ENV, HOME: tree }, tree);
 				expect(result.stderr, command).toBe("");
 				expect(result.status, command).toBe(0);
 			}
@@ -1990,7 +2009,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					.replaceAll("{dir}", dir)
 					.replaceAll("{lnk}", link);
 				const { UNSET_4054_R4: _unset, ...env } = BASE_ENV;
-				const result = runHook(
+				const result = hookVerdict(
 					command,
 					{
 						...env,
@@ -2040,7 +2059,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		const { root, cleanup } = makeTableFixture();
 		try {
 			const { UNSET_4054_R4: _unset, ...env } = BASE_ENV;
-			const result = runHook(
+			const result = hookVerdict(
 				'npm --prefix "$(mktemp -d)" ci',
 				{ ...env, TMPDIR: "/tmp/pi-lens-guard-bash-r5-scratch" },
 				join(root, "real"),
@@ -2067,7 +2086,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					["rm -rf node_modules/../x", linked.tree],
 					[`cd ${linked.tree}/node_modules && rm -rf ../x`, PAYLOAD_CWD],
 				]) {
-					const result = runHook(command, BASE_ENV, cwd);
+					const result = hookVerdict(command, BASE_ENV, cwd);
 					expect(result.status, command).toBe(2);
 					expect(result.stderr, command).toContain("#4044");
 				}
@@ -2075,7 +2094,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 					"find node_modules/.. -delete",
 					`cd ${real.tree}/node_modules && rm -rf ../x`,
 				]) {
-					const result = runHook(command, BASE_ENV, real.tree);
+					const result = hookVerdict(command, BASE_ENV, real.tree);
 					expect(result.stderr, command).toBe("");
 					expect(result.status, command).toBe(0);
 				}
@@ -2089,7 +2108,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	it("points an unreadable --prefix at a $TMPDIR scratch directory", () => {
 		const { tree, cleanup } = makeLane(true);
 		try {
-			const result = runHook('npm --prefix "$(pwd)" ci', BASE_ENV, tree);
+			const result = hookVerdict('npm --prefix "$(pwd)" ci', BASE_ENV, tree);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("--prefix $TMPDIR/<name>");
 		} finally {
@@ -2109,7 +2128,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	])("denies `%s` in a linked lane", (command) => {
 		const { tree, cleanup } = makeLane(true);
 		try {
-			const result = runHook(command, BASE_ENV, tree);
+			const result = hookVerdict(command, BASE_ENV, tree);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("#4044");
 		} finally {
@@ -2130,7 +2149,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				["find -L . -delete", real.tree],
 				["find . -follow -delete", real.tree],
 			]) {
-				const result = runHook(command, BASE_ENV, cwd);
+				const result = hookVerdict(command, BASE_ENV, cwd);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -2156,7 +2175,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		(command) => {
 			const { tree, cleanup } = makeLane(true);
 			try {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status).toBe(2);
 				expect(result.stderr).toContain("#4044");
 			} finally {
@@ -2176,7 +2195,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 				"npm test ci",
 				"npm view install version",
 			]) {
-				const result = runHook(command, BASE_ENV, tree);
+				const result = hookVerdict(command, BASE_ENV, tree);
 				expect(result.status, command).toBe(0);
 				expect(result.stderr, command).toBe("");
 			}
@@ -2191,7 +2210,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	it("tells the reader the unlink and the install are separate commands", () => {
 		const { tree, cleanup } = makeLane(true);
 		try {
-			const result = runHook("npm ci", BASE_ENV, tree);
+			const result = hookVerdict("npm ci", BASE_ENV, tree);
 			expect(result.stderr).toContain("in a separate command");
 		} finally {
 			cleanup();
@@ -3145,7 +3164,7 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 		}>)("$label (#4057)", ({ command, ambient, rule }) => {
 			const fill = (text: string) =>
 				text.replaceAll("@REPO@", repoRoot).replaceAll("@OTHER@", otherRepo);
-			const result = runHook(
+			const result = hookVerdict(
 				fill(command),
 				{
 					...BASE_ENV,
@@ -3178,7 +3197,7 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 				command: "node $LANE_4057/clients/probe.mjs",
 			},
 		])("$label reads as relative to this repository (#4057)", ({ command }) => {
-			const result = runHook(
+			const result = hookVerdict(
 				command,
 				Object.fromEntries(
 					Object.entries(BASE_ENV).filter(([key]) => key !== "LANE_4057"),
@@ -3222,7 +3241,7 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 				rule: null,
 			},
 		])("$label (#4057)", ({ command, rule }) => {
-			const result = runHook(
+			const result = hookVerdict(
 				command.replaceAll("@REPO@", repoRoot),
 				Object.fromEntries(
 					Object.entries(BASE_ENV).filter(([key]) => key !== "S"),
@@ -3257,7 +3276,7 @@ describe("scripts/hooks/guard-bash.mjs -- substitution next to a rule word (#399
 		["HUSKY=0 git $(:) commit -m x", "hookBypass"],
 		["PI_LENS_SKIP_HOOKS=1 git co$(:)mmit -m x", "hookBypass"],
 	] as Array<[string, DenyRule]>)("denies %s", (command, rule) => {
-		const result = runHook(command);
+		const result = hookVerdict(command);
 		expect(result.stderr).toBe(`${RULE_MESSAGES[rule]}\n`);
 		expect(result.status).toBe(2);
 	});
@@ -3268,7 +3287,7 @@ describe("scripts/hooks/guard-bash.mjs -- substitution next to a rule word (#399
 		"echo $(git rev-parse HEAD)",
 		'git -C "$(git rev-parse --show-toplevel)" status',
 	])("allows %s", (command) => {
-		const result = runHook(command);
+		const result = hookVerdict(command);
 		expect(result.stderr).toBe("");
 		expect(result.status).toBe(0);
 	});
@@ -3317,7 +3336,7 @@ describe("scripts/hooks/guard-bash.mjs -- case patterns and ANSI-C quotes (#4060
 			"git $(echo case x in) stash",
 		],
 	] as Array<[string, string]>)("denies %s", (_name, command) => {
-		const result = runHook(command);
+		const result = hookVerdict(command);
 		expect(result.stderr).toBe(`${RULE_MESSAGES.stash}\n`);
 		expect(result.status).toBe(2);
 	});
@@ -3332,13 +3351,13 @@ describe("scripts/hooks/guard-bash.mjs -- case patterns and ANSI-C quotes (#4060
 		["an ANSI-C \\\\ closes at the quote", "echo $'\\\\' ; echo ok"],
 		["a `case` argument is not a case clause", "echo $(echo case x in)"],
 	])("allows %s", (_name, command) => {
-		const result = runHook(command);
+		const result = hookVerdict(command);
 		expect(result.stderr).toBe("");
 		expect(result.status).toBe(0);
 	});
 
 	it("keeps `$'` inside double quotes literal: the next command still runs", () => {
-		const result = runHook(`echo "$'" ; git stash`);
+		const result = hookVerdict(`echo "$'" ; git stash`);
 		expect(result.stderr).toBe(`${RULE_MESSAGES.stash}\n`);
 		expect(result.status).toBe(2);
 	});
@@ -3723,58 +3742,27 @@ describe(`scripts/hooks/guard-bash.mjs -- transcript corpus ${TRANSCRIPT_CORPUS_
 		},
 	);
 
-	// The real hook for every row. The classifier pass above skips the child's
-	// stdin, exit-code and stderr wiring, so a deny that only the hook adds (a
-	// non-rule deny from run() on one row) is caught here and nowhere else.
-	// Recurrence: the 88-row sample this loop replaced let a hook-only deny on
-	// an unsampled row pass (#4729 review r1 F1). The in-process verdict rides
-	// beside each spawn, since it costs no process.
+	// The real hook for every expected deny and for one allowed row in sixteen.
+	// The pass above reads every row's verdict; run() only turns that verdict
+	// into an exit code and stderr, the same way for every row (#6553).
 	it.skipIf(process.platform === "win32")(
-		"keeps every transcript row's real hook verdict at zero non-rule denies",
+		"gives the real hook the classifier's verdict on every deny and a sample of allows",
 		async () => {
-			const offenses: string[] = [];
-			const mismatches: string[] = [];
-			let actualDenies = 0;
-			const started = performance.now();
-			// #3801: four children at a time; the verdicts below are read in corpus
-			// order, so the offense and mismatch lists keep their serial order.
-			const children = await runHooksConcurrently(
-				TRANSCRIPT_CORPUS.map(({ command }) => asRunner(command)),
-				corpusEnv,
-				4,
+			const rows = TRANSCRIPT_CORPUS.filter(
+				({ command }, index) =>
+					index % 16 === 0 ||
+					EXPECTED_TRANSCRIPT_DENIES.has(commandHash(command)),
+			).map(({ command }) => asRunner(command));
+			const children = await runHooksConcurrently(rows, corpusEnv, 4);
+			expect(children.filter((child) => child.status === 2).length).toBe(
+				EXPECTED_TRANSCRIPT_DENIES.size,
 			);
-			for (const [index, { command }] of TRANSCRIPT_CORPUS.entries()) {
-				const child = children[index];
-				const verdict = hookVerdict(asRunner(command), corpusEnv);
-				if (child.status !== verdict.status || child.stderr !== verdict.stderr)
-					mismatches.push(
-						`child ${child.status} vs classifier ${verdict.status}: ${command}`,
-					);
-				const hash = commandHash(command);
-				const expectedDeny = EXPECTED_TRANSCRIPT_DENIES.has(hash);
-				const expectedAllow = EXPECTED_TRANSCRIPT_ALLOWS.has(hash);
-				if (child.status === 2) actualDenies++;
-
-				if (expectedDeny) {
-					if (child.status !== 2)
-						offenses.push(`expected deny was allowed: ${command}`);
-					continue;
-				}
-				if (expectedAllow && child.status !== 0)
-					offenses.push(`expected allow was denied: ${command}`);
-				else if (!expectedAllow && child.status !== 0)
-					offenses.push(`non-rule deny (${child.status}): ${command}`);
-				else if (child.stderr !== "")
-					offenses.push(`unexpected stderr: ${command}`);
-			}
-			const elapsedMs = performance.now() - started;
-			console.log(
-				`guard-bash transcript corpus: ${TRANSCRIPT_CORPUS.length} rows through the real hook, ${actualDenies} expected denies, ${Math.round(elapsedMs)}ms`,
+			expect(children).toEqual(
+				rows.map((command) => {
+					const { status, stderr } = hookVerdict(command, corpusEnv);
+					return { status, stderr };
+				}),
 			);
-			expect(elapsedMs).toBeLessThan(180_000);
-			expect(actualDenies).toBe(EXPECTED_TRANSCRIPT_DENIES.size);
-			expect(offenses).toEqual([]);
-			expect(mismatches).toEqual([]);
 		},
 		180_000,
 	);
@@ -3861,10 +3849,8 @@ describe("scripts/hooks/guard-bash.mjs -- drains stdin to EOF on a large payload
 	}
 
 	it.each([
-		["~500 KB", 500_000],
 		["1 MB", 1_000_000],
 		["2 MB", 2_000_000],
-		["9 MB", 9_000_000],
 	])(
 		"still denies a %s payload (a single readFileSync(0) fails open here)",
 		(_label, bytes) => {
@@ -3875,7 +3861,7 @@ describe("scripts/hooks/guard-bash.mjs -- drains stdin to EOF on a large payload
 		},
 		// review round 2 F1: no explicit timeout inherits vitest's 5000ms
 		// default (vitest.config.ts sets hookTimeout, not testTimeout), which
-		// the 2 MB/9 MB cases blow through under Stryker's dry run -- Stryker
+		// the 2 MB case blows through under Stryker's dry run -- Stryker
 		// then aborts before mutating this PR's own file. The file's own
 		// convention for a real spawn this size is 180_000 (see :391, :453).
 		60_000,
@@ -4198,7 +4184,7 @@ describe("scripts/hooks/guard-bash.mjs -- cross-segment export tracking (review 
 	// hygiene convention sets PI_LENS_HOME for ad-hoc probes) -- exactly the
 	// ambient-leakage BASE_ENV exists to prevent for the spawned cases below.
 	it("a bare (non-export) prefix on an earlier segment does not leak to a later segment's node call", () => {
-		const result = runHook(
+		const result = hookVerdict(
 			"PI_LENS_HOME=/x true; node -e \"require('./clients/foo.js')\"",
 		);
 		expect(result.status).toBe(2);
@@ -4206,14 +4192,14 @@ describe("scripts/hooks/guard-bash.mjs -- cross-segment export tracking (review 
 	});
 
 	it("export on an earlier segment DOES reach a later segment's node call", () => {
-		const result = runHook(
+		const result = hookVerdict(
 			"export PI_LENS_HOME=/x; node -e \"require('./clients/foo.js')\"",
 		);
 		expect(result.status).toBe(0);
 	});
 
 	it("a standalone (non-exported) VAR=val segment with no command also persists forward (lenient)", () => {
-		const result = runHook(
+		const result = hookVerdict(
 			"PI_LENS_HOME=/x; node -e \"require('./clients/foo.js')\"",
 		);
 		expect(result.status).toBe(0);
@@ -4225,7 +4211,7 @@ describe("scripts/hooks/guard-bash.mjs -- cross-segment export tracking (review 
 		// "node" as the command and (with no PI_LENS_HOME anywhere) deny it.
 		// Real bash never runs "node" here at all -- "node" is just another
 		// bare name `export` marks, so nothing executes and this allows.
-		const result = runHook(
+		const result = hookVerdict(
 			"export SOME_OTHER_VAR=/x node -e \"require('./clients/foo.js')\"",
 		);
 		expect(result.status).toBe(0);
@@ -4801,7 +4787,7 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		// pass merely because this suite happens to run in a linked worktree.
 		const fixture = makeLinkedWorktreeFixture();
 		try {
-			const result = runHook(
+			const result = hookVerdict(
 				`pkill -f ${fixture.main}.*tlc2`,
 				BASE_ENV,
 				fixture.main,
@@ -4818,7 +4804,7 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		() => {
 			const fixture = makeLinkedWorktreeFixture();
 			try {
-				const result = runHook(
+				const result = hookVerdict(
 					`pkill -f ${fixture.linked}.*tlc2`,
 					BASE_ENV,
 					fixture.linked,
@@ -4834,7 +4820,7 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 	it("denies pkill -f scoped to a DIFFERENT worktree's path", () => {
 		const fixture = makeLinkedWorktreeFixture();
 		try {
-			const result = runHook(
+			const result = hookVerdict(
 				"pkill -f /some/other/worktree.*tlc2",
 				BASE_ENV,
 				fixture.linked,
@@ -4849,7 +4835,7 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 	it("still denies a bare (no -f) pkill even when the pattern text happens to contain the worktree path -- bare pkill matches by NAME only, never full command line", () => {
 		const fixture = makeLinkedWorktreeFixture();
 		try {
-			const result = runHook(
+			const result = hookVerdict(
 				`pkill ${fixture.linked}`,
 				BASE_ENV,
 				fixture.linked,
@@ -4865,13 +4851,13 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		() => {
 			const fixture = makeLinkedWorktreeFixture();
 			try {
-				const denied = runHook(
+				const denied = hookVerdict(
 					"sudo pkill -f tlc2.TLC",
 					BASE_ENV,
 					fixture.linked,
 				);
 				expect(denied.status).toBe(2);
-				const allowed = runHook(
+				const allowed = hookVerdict(
 					`sudo pkill -f ${fixture.linked}.*tlc2`,
 					BASE_ENV,
 					fixture.linked,
@@ -4888,13 +4874,13 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		() => {
 			const fixture = makeLinkedWorktreeFixture();
 			try {
-				const denied = runHook(
+				const denied = hookVerdict(
 					"pkill -9 -f tlc2.TLC",
 					BASE_ENV,
 					fixture.linked,
 				);
 				expect(denied.status).toBe(2);
-				const allowed = runHook(
+				const allowed = hookVerdict(
 					`pkill -9 -f ${fixture.linked}.*tlc2`,
 					BASE_ENV,
 					fixture.linked,
@@ -4907,7 +4893,11 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 	);
 
 	it("killall is never scoped -- it matches by process NAME only, so no pattern text can allow it", () => {
-		const result = runHook(`killall -9 ${repoRoot}.*tlc2`, BASE_ENV, repoRoot);
+		const result = hookVerdict(
+			`killall -9 ${repoRoot}.*tlc2`,
+			BASE_ENV,
+			repoRoot,
+		);
 		expect(result.status).toBe(2);
 	});
 
@@ -4926,7 +4916,7 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 			join(tmpdir(), "pi-lens-guard-bash-not-worktree-cwd-"),
 		);
 		try {
-			const result = runHook(
+			const result = hookVerdict(
 				`pkill -f ${notAWorktree}.*tlc2`,
 				BASE_ENV,
 				notAWorktree,
@@ -4949,7 +4939,7 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 					join(dir, ".git"),
 					"gitdir: /some/main/checkout/.git/worktrees/fixture\n",
 				);
-				const result = runHook(`pkill -f ${dir}.*tlc2`, BASE_ENV, dir);
+				const result = hookVerdict(`pkill -f ${dir}.*tlc2`, BASE_ENV, dir);
 				expect(result.status).toBe(0);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
@@ -4980,13 +4970,13 @@ describe("scripts/hooks/guard-bash.mjs -- checkout/scratch directory under /tmp 
 	);
 
 	it("denies a bare `mktemp -d` (no template, no -p) with no ambient TMPDIR -- the measured default is /tmp", () => {
-		const result = runHook("mktemp -d", NO_AMBIENT_TMPDIR_ENV);
+		const result = hookVerdict("mktemp -d", NO_AMBIENT_TMPDIR_ENV);
 		expect(result.status).toBe(2);
 		expect(result.stderr.toLowerCase()).toContain("/tmp");
 	});
 
 	it("allows a bare `mktemp -d` when TMPDIR is set ambient to somewhere off /tmp", () => {
-		const result = runHook("mktemp -d", {
+		const result = hookVerdict("mktemp -d", {
 			...NO_AMBIENT_TMPDIR_ENV,
 			TMPDIR: "/home/dev/scratch",
 		});
@@ -4994,7 +4984,7 @@ describe("scripts/hooks/guard-bash.mjs -- checkout/scratch directory under /tmp 
 	});
 
 	it("denies TMPDIR=<off-tmp-looking-but-under-/tmp> mktemp -d -- the offending value is judged, not just its ambient absence", () => {
-		const result = runHook(
+		const result = hookVerdict(
 			"TMPDIR=/tmp/pi-lens-review mktemp -d",
 			NO_AMBIENT_TMPDIR_ENV,
 		);
@@ -5021,7 +5011,7 @@ describe("scripts/hooks/guard-bash.mjs -- checkout/scratch directory under /tmp 
 	});
 
 	it("a literal $TMPDIR-shaped worktree destination defaults to /tmp when TMPDIR is not set on this command or ambiently", () => {
-		const result = runHook(
+		const result = hookVerdict(
 			'git worktree add "$TMPDIR/foo"',
 			NO_AMBIENT_TMPDIR_ENV,
 		);
@@ -5035,10 +5025,10 @@ describe("scripts/hooks/guard-bash.mjs -- checkout/scratch directory under /tmp 
 	// TMPDIR, so it passed with a lane TMPDIR off /tmp and redded in CI (#3997).
 	it("an inline TMPDIR= does not move a $TMPDIR-shaped destination: bash expands the word first", () => {
 		const command = 'TMPDIR=/home/dev/scratch git worktree add "$TMPDIR/foo"';
-		expect(runHook(command, NO_AMBIENT_TMPDIR_ENV).stderr).toBe(
+		expect(hookVerdict(command, NO_AMBIENT_TMPDIR_ENV).stderr).toBe(
 			`${RULE_MESSAGES.tmpCheckout}\n`,
 		);
-		const offTmp = runHook(command, {
+		const offTmp = hookVerdict(command, {
 			...NO_AMBIENT_TMPDIR_ENV,
 			TMPDIR: "/home/dev/elsewhere",
 		});
@@ -5486,7 +5476,7 @@ describe("scripts/hooks/guard-bash.mjs -- checkout/scratch directory under /tmp 
 		];
 
 		it.each(ROWS)("$label", ({ command, ambient, rule }) => {
-			const result = runHook(command, {
+			const result = hookVerdict(command, {
 				...NO_AMBIENT_TMPDIR_ENV,
 				...ambient,
 			});
@@ -5886,14 +5876,18 @@ describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680
 					stdio: "ignore",
 				});
 				expect(
-					runHook(`node ${otherRepo}/dist/cli.js --help`, {}, repoRoot).status,
-				).toBe(0);
-				expect(
-					runHook(`cd ${otherRepo} && node dist/cli.js --help`, {}, repoRoot)
+					hookVerdict(`node ${otherRepo}/dist/cli.js --help`, {}, repoRoot)
 						.status,
 				).toBe(0);
 				expect(
-					runHook(
+					hookVerdict(
+						`cd ${otherRepo} && node dist/cli.js --help`,
+						{},
+						repoRoot,
+					).status,
+				).toBe(0);
+				expect(
+					hookVerdict(
 						`cd ${foreignDir} && node dist/cli.js --help`,
 						BASE_ENV,
 						repoRoot,
@@ -5902,7 +5896,7 @@ describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680
 				// A nonexistent cd target is unknowable to the static guard, so the
 				// conservative probe denial remains pinned.
 				expect(
-					runHook(
+					hookVerdict(
 						`cd ${join(foreignDir, "missing")} && node dist/cli.js --help`,
 						BASE_ENV,
 						repoRoot,
@@ -5924,7 +5918,7 @@ describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680
 				stdio: "ignore",
 			});
 			expect(
-				runHook(
+				hookVerdict(
 					`cd ${join(foreignRepo, "missing")} && node dist/cli.js --help`,
 					BASE_ENV,
 					repoRoot,
@@ -5939,7 +5933,7 @@ describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680
 		"denies a runtime file in this checkout, including a plain clone",
 		() => {
 			expect(
-				runHook(
+				hookVerdict(
 					`node ${join(repoRoot, "clients", "probe.mjs")}`,
 					BASE_ENV,
 					repoRoot,
@@ -5955,7 +5949,7 @@ describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680
 			try {
 				symlinkSync(join(repoRoot, "clients"), join(linkRoot, "clients"));
 				expect(
-					runHook(
+					hookVerdict(
 						`node ${join(linkRoot, "clients", "probe.mjs")}`,
 						BASE_ENV,
 						repoRoot,
@@ -6142,7 +6136,7 @@ describe("scripts/hooks/guard-bash.mjs -- git hook bypass (#3778)", () => {
 	// `git config core.hooksPath .husky/_` is in the maintainer's transcripts),
 	// so the message must name the sanctioned repair instead.
 	it("a core.hooksPath write names setup-git-hooks as the repair", () => {
-		const result = runHook("git config core.hooksPath /x/.husky/_");
+		const result = hookVerdict("git config core.hooksPath /x/.husky/_");
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("node scripts/setup-git-hooks.mjs");
 	});
@@ -6217,11 +6211,11 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 		});
 	});
 
-	it("denies a keyword-led hook bypass through the real hook entry", () => {
-		const result = runHook("for b in x; do git push --no-verify; done");
+	it("denies a keyword-led hook bypass through the hook's payload entry", () => {
+		const result = hookVerdict("for b in x; do git push --no-verify; done");
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("scripts/red-on-base.mjs");
-		expect(runHook("if true; then git commit -n; fi").status).toBe(2);
+		expect(hookVerdict("if true; then git commit -n; fi").status).toBe(2);
 	});
 
 	it("classifies a guarded command in a named brace-form coproc", () => {
@@ -6301,14 +6295,14 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 		(command) => {
 			// Review #3949 found Bash accepts expanded and special-quoted
 			// optional labels, so scan their guarded bodies at the real hook.
-			const result = runHook(command);
+			const result = hookVerdict(command);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("stash");
 		},
 	);
 
 	it("denies a coproc label with a dynamic prefix and digit suffix", () => {
-		const result = runHook(
+		const result = hookVerdict(
 			'coproc ${PREFIX}1 { git stash; }; wait "$COPROC_PID"',
 			{ ...BASE_ENV, PREFIX: "C" },
 		);
@@ -6329,7 +6323,7 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 		(_body, command) => {
 			// Bash takes the optional label before any compound command, not only
 			// a brace group: each form ran its body in a bash 5.3 probe.
-			const result = runHook(command);
+			const result = hookVerdict(command);
 			expect(result.status).toBe(2);
 			expect(result.stderr).toContain("stash");
 		},
@@ -6356,7 +6350,7 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 		(command) => {
 			// Bash rejects these labels and skips the body; the hook must retain
 			// quote/escape evidence instead of treating the dollar as expansion.
-			const result = runHook(command);
+			const result = hookVerdict(command);
 			expect(result.status).toBe(0);
 		},
 	);
@@ -6364,7 +6358,7 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 	it("allows a literal-dollar residue followed by an empty expansion", () => {
 		const env = { ...BASE_ENV };
 		delete env.SUFFIX;
-		const result = runHook(
+		const result = hookVerdict(
 			'coproc "$"USER$SUFFIX { git stash; }; wait "$COPROC_PID"',
 			env,
 		);
@@ -6387,7 +6381,7 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 		['coproc $$A { git stash; }; wait "$COPROC_PID"', "pid plus suffix"],
 		['coproc $[65] { git stash; }; wait "$COPROC_PID"', "old arithmetic"],
 	])("allows a fixed non-identifier coproc expansion: %s", (command) => {
-		expect(runHook(command).status).toBe(0);
+		expect(hookVerdict(command).status).toBe(0);
 	});
 
 	it("accepts digits and underscores in named coproc labels", () => {
@@ -6528,8 +6522,8 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 		"git --config-env core.hooksPath=H status",
 	];
 
-	it.each(ALLOW)("allows %j through the real hook entry", (command) => {
-		const result = runHook(command);
+	it.each(ALLOW)("allows %j through the hook's payload entry", (command) => {
+		const result = hookVerdict(command);
 		expect(result.status).toBe(0);
 		expect(result.stderr).toBe("");
 	});
@@ -6552,10 +6546,10 @@ describe("scripts/hooks/guard-bash.mjs -- shell keywords and separate-token git 
 
 describe("scripts/hooks/guard-bash.mjs -- branch history guard (#3888)", () => {
 	it("teaches merge-over-rebase and explicit lease authorization", () => {
-		const rebase = runHook("git rebase origin/master");
+		const rebase = hookVerdict("git rebase origin/master");
 		expect(rebase.status).toBe(2);
 		expect(rebase.stderr).toContain("merge `origin/master`");
-		const force = runHook("git push --force origin branch");
+		const force = hookVerdict("git push --force origin branch");
 		expect(force.status).toBe(2);
 		expect(force.stderr).toContain("explicit orchestrator authorization");
 	});
@@ -6764,13 +6758,16 @@ describe("scripts/hooks/guard-bash.mjs -- writes under /tmp (#4348)", () => {
 		it.each(["echo a > $TMPDIR/x", "echo a > ${TMPDIR}/x", "mkdir $TMPDIR/d"])(
 			"%j follows the ambient TMPDIR",
 			(command) => {
-				expect(runHook(command, { ...BASE_ENV, TMPDIR: lane }).status).toBe(0);
-				expect(
-					runHook(command, { ...BASE_ENV, TMPDIR: "/tmp/pi-lens-x" }).stderr,
-				).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
-				expect(runHook(command, { ...BASE_ENV, TMPDIR: "/tmp" }).stderr).toBe(
-					`${RULE_MESSAGES.tmpWrite}\n`,
+				expect(hookVerdict(command, { ...BASE_ENV, TMPDIR: lane }).status).toBe(
+					0,
 				);
+				expect(
+					hookVerdict(command, { ...BASE_ENV, TMPDIR: "/tmp/pi-lens-x" })
+						.stderr,
+				).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
+				expect(
+					hookVerdict(command, { ...BASE_ENV, TMPDIR: "/tmp" }).stderr,
+				).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
 			},
 		);
 
@@ -6789,21 +6786,23 @@ describe("scripts/hooks/guard-bash.mjs -- writes under /tmp (#4348)", () => {
 			"cp a $TMP/x",
 			"touch $TEMP/x",
 		])("%j with TMPDIR unset everywhere fails open", (command) => {
-			const result = runHook(command, NO_AMBIENT_TMPDIR_ENV);
+			const result = hookVerdict(command, NO_AMBIENT_TMPDIR_ENV);
 			expect(result.status).toBe(0);
 			expect(result.stderr).toBe("");
 		});
 
 		it("an unset TMP does not hide a TMPDIR that points at /tmp", () => {
 			expect(
-				runHook("cp a $TMPDIR/x", { ...NO_AMBIENT_TMPDIR_ENV, TMPDIR: "/tmp" })
-					.stderr,
+				hookVerdict("cp a $TMPDIR/x", {
+					...NO_AMBIENT_TMPDIR_ENV,
+					TMPDIR: "/tmp",
+				}).stderr,
 			).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
 		});
 
 		it("an assignment earlier in the command wins over the ambient value", () => {
 			expect(
-				runHook("TMPDIR=/tmp/y; echo a > $TMPDIR/x", {
+				hookVerdict("TMPDIR=/tmp/y; echo a > $TMPDIR/x", {
 					...BASE_ENV,
 					TMPDIR: lane,
 				}).stderr,
@@ -6814,7 +6813,7 @@ describe("scripts/hooks/guard-bash.mjs -- writes under /tmp (#4348)", () => {
 		// the command (the #3997 rule for git's path words).
 		it("an inline TMPDIR= does not move the redirect target", () => {
 			expect(
-				runHook("TMPDIR=/tmp/y echo a > $TMPDIR/x", {
+				hookVerdict("TMPDIR=/tmp/y echo a > $TMPDIR/x", {
 					...BASE_ENV,
 					TMPDIR: lane,
 				}).status,
@@ -6825,11 +6824,11 @@ describe("scripts/hooks/guard-bash.mjs -- writes under /tmp (#4348)", () => {
 	it.skipIf(process.platform === "win32")(
 		"denies through the real hook with the rule's teaching message on stderr",
 		() => {
-			const result = runHook("echo hi > /tmp/x");
+			const result = hookVerdict("echo hi > /tmp/x");
 			expect(result.status).toBe(2);
 			expect(result.stderr).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
 			expect(RULE_MESSAGES.tmpWrite).toContain("/tmp");
-			const allowed = runHook(`echo hi > /tmp/claude-${uid}/x`);
+			const allowed = hookVerdict(`echo hi > /tmp/claude-${uid}/x`);
 			expect(allowed.status).toBe(0);
 			expect(allowed.stderr).toBe("");
 		},

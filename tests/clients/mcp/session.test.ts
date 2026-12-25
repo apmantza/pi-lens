@@ -12,6 +12,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 import { gatedPromise } from "../../support/fault-injection.js";
+import {
+	_resetHostVersionFloorForTests,
+	declareNoPiHost,
+} from "../../../clients/host-version.js";
 import { pinFixtureHome, removeTempDirSync } from "../test-utils.js";
 
 const handleSessionStart = vi.hoisted(() =>
@@ -227,13 +231,20 @@ describe("runTurnEnd", () => {
 	// as unreadable and dropped without a trace. The sibling MCP tools resolve
 	// the same argument through `resolveHostToolPath`. The success case asserts
 	// the worklist, not only the count, and keeps the file INSIDE the workspace:
-	// `~/edited.ts` names the pinned home, so the workspace is that home.
-	it.each(["@edited.ts", "~/edited.ts"])(
+	// `~/edited.ts` names the pinned home, so the workspace is that home. No pi
+	// runs an MCP process (`declareNoPiHost`), so a leading `@` stays part of
+	// the name (#6579).
+	it.each([
+		["@edited.ts", "@edited.ts"],
+		["~/edited.ts", "edited.ts"],
+	])(
 		"registers the file a host spelling names: %s (shape 74)",
-		async (spelling) => {
+		async (spelling, named) => {
 			const { home, restore } = pinFixtureHome("mcp-turn-end-host-path");
+			declareNoPiHost();
 			try {
-				fs.writeFileSync(path.join(home, "edited.ts"), "export const a = 1;\n");
+				for (const file of ["edited.ts", "@edited.ts"])
+					fs.writeFileSync(path.join(home, file), "export const a = 1;\n");
 				const outcome = await runTurnEnd(home, [spelling]);
 				expect(outcome.filesRegistered).toBe(1);
 				const deps = handleTurnEnd.mock.calls[0][0] as {
@@ -241,8 +252,9 @@ describe("runTurnEnd", () => {
 				};
 				expect(
 					Object.keys(deps.cacheManager.readTurnState(home).files),
-				).toEqual(["edited.ts"]);
+				).toEqual([named]);
 			} finally {
+				_resetHostVersionFloorForTests();
 				restore();
 			}
 		},

@@ -1140,6 +1140,8 @@ const ROOT_MARKER_CARRIERS: Readonly<Record<string, string>> = {
 	"clients/lsp/servers/rust.ts":
 		"the workspace-hoisting root re-exposes its detector's markers",
 	"clients/lsp/servers/typescript.ts": "the TypeScript row's markers",
+	"clients/project-code-admission.ts":
+		"`.madgerc`, the rc file madge itself looks for in every parent folder: it picks the root whose trust is asked, never where a tool runs",
 	"clients/test-runner-client.ts":
 		"a test runner's spawn cwd reads `spawnCwdMarkers ?? configFiles` (pytest.ini, gradlew, phpunit.xml): a marker list no layout runs, a named residual of this table",
 	"clients/tool-cwd.ts": "the seam that reads them",

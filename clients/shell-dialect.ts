@@ -1,5 +1,8 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
+import {
+	type RegularFileHead,
+	readRegularFileHead,
+} from "./bounded-file-read.js";
 
 /**
  * ShellCheck's supported linter dialects, pinned per defect shape 16 to
@@ -100,49 +103,6 @@ function parseShellDirective(content: string): string | null {
 		if (match[1]) return match[1].trim();
 	}
 	return null;
-}
-
-/** The head of a file: its decoded first bytes, and whether the budget filled. */
-export interface RegularFileHead {
-	readonly text: string;
-	/** True when the read filled its budget, so the file may run on past `text`. */
-	readonly filled: boolean;
-}
-
-/**
- * The first `bytes` of a REGULAR file, or null for anything else (missing,
- * unreadable, a directory, a FIFO, a device). The open is non-blocking, so a
- * named pipe with no writer returns at once instead of hanging the process
- * in `openSync`, and the `fstat` check refuses it before any read.
- */
-export function readRegularFileHead(
-	filePath: string,
-	bytes: number,
-): RegularFileHead | null {
-	let fd: number;
-	try {
-		fd = fs.openSync(
-			filePath,
-			fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
-		);
-	} catch {
-		// none: a path that cannot be opened has no head to read.
-		return null;
-	}
-	try {
-		if (!fs.fstatSync(fd).isFile()) return null;
-		const head = Buffer.alloc(bytes);
-		const bytesRead = fs.readSync(fd, head, 0, bytes, 0);
-		return {
-			text: head.subarray(0, bytesRead).toString("utf8"),
-			filled: bytesRead === bytes,
-		};
-	} catch {
-		// none: a read that fails has no head to give.
-		return null;
-	} finally {
-		fs.closeSync(fd);
-	}
 }
 
 /**

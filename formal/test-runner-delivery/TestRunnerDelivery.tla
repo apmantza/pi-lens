@@ -23,11 +23,13 @@
 (*  - Settle: agent_settled. The host is idle; deliverTestRunnerFindings   *)
 (*    marks the pending delivery eligible and persists the marker, or     *)
 (*    drops it as superseded;                                              *)
-(*  - Prompt: the next prompt's context build. consumeStaged... delivers  *)
+(*  - Prompt: the next prompt's entry, taken by pi (#5905): it delivers   *)
 (*    an eligible delivery whose identity still matches, rehydrating it   *)
-(*    from the marker after a restart, and retires the content;           *)
-(*  - Build: a later context build of the same run, through the same      *)
-(*    consume;                                                             *)
+(*    from the marker after a restart, and retires the content. An entry  *)
+(*    that pi drops changes nothing here; TurnEndDelivery's `Hook` and    *)
+(*    `Answer` model that settle rule, which all sources share;           *)
+(*  - Build: a turn end of the same run, through the same draft;           *)
+(*                                                                *)
 (*  - Restart: a primary session replacement clears the in-memory map.    *)
 (*                                                                         *)
 (* Identity is the generation a delivery compares with its own:           *)
@@ -44,7 +46,7 @@
 (*    whether it published before or after the settle);                   *)
 (*  - NoStaleDelivery: a delivery never hands over content another        *)
 (*    generation published;                                                *)
-(*  - NoMidRunDelivery: a context build inside a run never delivers       *)
+(*  - NoMidRunDelivery: a turn end inside a run never delivers       *)
 (*    (#2366: the result reaches the model at a prompt, not mid-work).    *)
 (***************************************************************************)
 EXTENDS Naturals
@@ -171,8 +173,8 @@ Restart ==
     /\ UNCHANGED <<launched, content, inflight, marker, idle, late, stale,
                    midrun>>
 
-\* consumeStagedTestRunnerFindings at a context build. `first`: the build
-\* that starts the next prompt; otherwise a later build of the same run.
+\* waitingTestRunnerFindings and its settle, as one step. `first`: the entry
+\* that starts the next prompt; otherwise a later turn end of the same run.
 Consume(first) ==
     LET g == IF pendingGen # 0 THEN pendingGen ELSE marker
         ok == eligible \/ (pendingGen = 0 /\ marker # 0)
@@ -188,14 +190,14 @@ Consume(first) ==
        /\ late' = (late \/ (first /\ ~deliver /\ owed # 0))
        /\ midrun' = (midrun \/ (~first /\ deliver))
 
-\* The next prompt's context build (the host leaves idle).
+\* The next prompt's entry (the host leaves idle).
 Prompt ==
     /\ idle
     /\ idle' = FALSE
     /\ Consume(TRUE)
     /\ UNCHANGED <<launched, inflight>>
 
-\* A later context build inside the run.
+\* A later turn end inside the run.
 Build ==
     /\ ~idle
     /\ Consume(FALSE)

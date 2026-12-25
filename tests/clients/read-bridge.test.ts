@@ -151,7 +151,7 @@ function readDeps(guard: {
 		getFlag: () => undefined,
 		isExternalOrVendorFile: () => unusedDep("isExternalOrVendorFile"),
 		isPathIgnoredByProject: () => unusedDep("isPathIgnoredByProject"),
-		notifyExternalFileChange: () => unusedDep("notifyExternalFileChange"),
+		publishDelete: () => unusedDep("publishDelete"),
 		nodeFs: { existsSync: fs.existsSync, statSync: fs.statSync },
 	};
 }

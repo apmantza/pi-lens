@@ -69,7 +69,35 @@ const MANAGER_STATE = Symbol("pi-mock.session-manager-state");
 interface MockSessionManager {
 	getSessionId(): string | undefined;
 	getSessionFile(): string | undefined;
-	[MANAGER_STATE]: { id: string | undefined; file: string | undefined };
+	getBranch(): readonly MockEntry[];
+	buildContextEntries(): readonly MockEntry[];
+	[MANAGER_STATE]: {
+		id: string | undefined;
+		file: string | undefined;
+		transcript: MockTranscript;
+	};
+}
+/**
+ * #5905: the entries `turn_end` and `before_agent_start` handlers returned to
+ * one session. pi commits them and replays them in every later request; these
+ * tests write each request's messages by hand, so the mock adds an entry to the
+ * first request after it only. It has no compaction, no `/tree` and no fork: those are judged on pi's
+ * own session (`tests/index-5905-findings-in-transcript.test.ts`).
+ */
+interface MockTranscript {
+	entries: MockEntry[];
+	/** The last event was `before_agent_start`: the next request is its prompt's. */
+	prompted?: boolean;
+	/** How many of `entries` a request already carried. */
+	sent: number;
+}
+interface MockEntry {
+	type: string;
+	customType?: string;
+	content?: unknown;
+	details?: unknown;
+	/** #6599: a tool's result, in the shape pi stores it (`type: "message"`). */
+	message?: { role: string; content: unknown; details: unknown };
 }
 let managerHandOver:
 	| { reason: string; manager: MockSessionManager }
@@ -265,6 +293,12 @@ export interface PiMock {
 	): Promise<void>;
 	/** Run every handler registered for `event`; return the last defined result. */
 	emit(event: string, payload?: unknown, ctx?: unknown): Promise<unknown>;
+	/**
+	 * #6599: takes the stored tool results out of the transcript, as pi's
+	 * compaction does. A case that judges the turn end's own text calls it: that
+	 * text says nothing a tool result still tells.
+	 */
+	forgetToolResults(): void;
 	/** Invoke a registered command's handler. */
 	runCommand(
 		name: string,
@@ -291,6 +325,16 @@ export function createPiMock(): PiMock {
 	// No flag value exists before the factory registers its flag (#4913 part D).
 	const flagValues = new Map<string, boolean | string>();
 	const messageRenderers = new Map<string, unknown>();
+	/** One transcript per session id, whichever ctx names the session. */
+	const transcripts = new Map<string | undefined, MockTranscript>();
+	const bindTranscript = (event: string, ctx: unknown) => {
+		const state = mockManagerOf(ctx)?.[MANAGER_STATE];
+		if (!state) return undefined;
+		const known = transcripts.get(state.id);
+		if (known && event !== "session_start") state.transcript = known;
+		else transcripts.set(state.id, state.transcript);
+		return state.transcript;
+	};
 	const sentMessages: CapturedMessage[] = [];
 	const activeTools = new Set<string>();
 	const activeToolSetCalls: string[][] = [];
@@ -435,12 +479,84 @@ export function createPiMock(): PiMock {
 		},
 		async emit(event, payload, ctx) {
 			handOverManager(event, payload, ctx);
+			const transcript = bindTranscript(event, ctx);
+			let input = payload;
+			let unsent: MockEntry[] = [];
+			if (event === "turn_end")
+				input = {
+					outcome: "completed",
+					entries: [],
+					...(payload as Record<string, unknown> | undefined),
+				};
+			// pi runs `before_agent_start` ahead of a new prompt's first request. A
+			// case that writes a request ending in the user's words means that one.
+			if (
+				event === "context_with_system" &&
+				transcript &&
+				!transcript.prompted &&
+				(
+					(payload as { messages?: { role?: string }[] } | undefined)
+						?.messages ?? []
+				).at(-1)?.role === "user"
+			)
+				await mock.emit(
+					"before_agent_start",
+					{ type: "before_agent_start", prompt: "" },
+					ctx,
+				);
+			if (transcript) transcript.prompted = event === "before_agent_start";
+			if (event === "context_with_system" && transcript) {
+				unsent = transcript.entries
+					.slice(transcript.sent)
+					.filter(({ message }) => message === undefined);
+				transcript.sent = transcript.entries.length;
+				const { messages = [] } = (payload ?? {}) as { messages?: unknown[] };
+				if (unsent.length > 0)
+					input = {
+						...(payload as Record<string, unknown>),
+						messages: [
+							...messages.slice(0, -1),
+							...unsent.map(({ content }) => ({ role: "user", content })),
+							...messages.slice(-1),
+						],
+					};
+			}
 			let result: unknown;
 			for (const handler of mock.getHandlers(event)) {
-				const r = await handler(payload, ctx);
+				const r = await handler(input, ctx);
 				if (r !== undefined) result = r;
 			}
-			return result;
+			// #6599: pi stores a tool's result as its handlers left it, and pi-lens
+			// reads from there what the agent was told.
+			if (event === "tool_result" && transcript) {
+				const { content, details } = {
+					...(payload as MockEntry | undefined),
+					...(result as MockEntry | undefined),
+				};
+				transcript.entries.push({
+					type: "message",
+					message: { role: "toolResult", content, details },
+				});
+			}
+			if (event === "turn_end" && transcript)
+				transcript.entries.push(
+					...((result as { entries?: MockEntry[] } | undefined)?.entries ?? []),
+				);
+			if (event === "before_agent_start" && transcript) {
+				const { message } = (result ?? {}) as { message?: MockEntry };
+				if (message)
+					transcript.entries.push({ ...message, type: "custom_message" });
+			}
+			// What the model gets: pi sends its own list when no handler replaced it.
+			return result ?? (unsent.length > 0 ? input : undefined);
+		},
+		forgetToolResults() {
+			const isEntry = ({ message }: MockEntry) => message === undefined;
+			for (const transcript of transcripts.values()) {
+				const { entries, sent } = transcript;
+				transcript.sent = entries.slice(0, sent).filter(isEntry).length;
+				transcript.entries = entries.filter(isEntry);
+			}
 		},
 		async runCommand(name, args = "", ctx = makeCtx()) {
 			const cmd = commands.get(name);
@@ -533,9 +649,12 @@ export function makeCtx(
 				[MANAGER_STATE]: {
 					id: overrides.sessionId,
 					file: overrides.sessionFile,
+					transcript: { entries: [], sent: 0 },
 				},
 				getSessionId: () => manager[MANAGER_STATE].id,
 				getSessionFile: () => manager[MANAGER_STATE].file,
+				getBranch: () => manager[MANAGER_STATE].transcript.entries,
+				buildContextEntries: () => manager[MANAGER_STATE].transcript.entries,
 			} as MockSessionManager;
 			return manager;
 		})(),

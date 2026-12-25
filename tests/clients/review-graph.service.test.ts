@@ -1474,3 +1474,95 @@ describe("review graph - workspace-package bare specifiers (#775)", () => {
 		}
 	});
 });
+
+// #6620: the file cap counts what the graph keeps. Before the fix the walk
+// stopped at cap+1 RAW files and dropped tests/oversized files afterwards, so a
+// test-heavy project (3,017 counted, 883 kept in this repo) lost the graph.
+describe("review graph file cap counts only kept files (#6620)", () => {
+	const ENV_MAX = "PI_LENS_REVIEW_GRAPH_MAX_FILES";
+	const ENV_BYTES = "PI_LENS_REVIEW_GRAPH_MAX_FILE_BYTES";
+
+	afterEach(() => {
+		delete process.env[ENV_MAX];
+		delete process.env[ENV_BYTES];
+		clearReviewGraphWorkspaceCache();
+	});
+
+	function writeSources(dir: string, names: string[]): string[] {
+		return names.map((name) =>
+			createTempFile(dir, name, "export const v = 1;\n"),
+		);
+	}
+
+	const testNames = [
+		...["0", "1", "2"].map((i) => "__tests__/t" + i + ".ts"),
+		...["0", "1", "2"].map((i) => "src/a" + i + ".test.ts"),
+	];
+
+	it("builds on a cold build and a rebuild at exactly the cap, and skips at cap+1", async () => {
+		const env = setupTestEnvironment("pi-lens-review-graph-6620-");
+		process.env[ENV_MAX] = "3";
+		try {
+			writeSources(env.tmpDir, testNames);
+			const kept = writeSources(env.tmpDir, ["src/x.ts", "src/y.ts"]);
+
+			const cold = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo()?.skipReason).toBeUndefined();
+			expect([...cold.fileNodes.keys()].sort()).toEqual(
+				kept.map(normalizeMapKey).sort(),
+			);
+
+			const third = writeSources(env.tmpDir, ["src/z.ts"])[0];
+			const atCap = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo()?.skipReason).toBeUndefined();
+			expect(atCap.fileNodes.size).toBe(3);
+			expect(atCap.fileNodes.has(normalizeMapKey(third))).toBe(true);
+
+			writeSources(env.tmpDir, ["src/w.ts"]);
+			await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo()).toMatchObject({
+				mode: "skipped",
+				skipReason: "too_many_files",
+				sourceFileCount: 4,
+				maxFileCount: 3,
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("does not count files over the per-file size limit", async () => {
+		const env = setupTestEnvironment("pi-lens-review-graph-6620-big-");
+		process.env[ENV_MAX] = "3";
+		process.env[ENV_BYTES] = "100";
+		try {
+			for (let i = 0; i < 5; i += 1) {
+				createTempFile(env.tmpDir, "big" + i + ".ts", "//" + "x".repeat(200));
+			}
+			writeSources(env.tmpDir, ["x.ts", "y.ts"]);
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo()?.skipReason).toBeUndefined();
+			expect(graph.fileNodes.size).toBe(2);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// The walk judges the role from the real root, as the old post-walk filter
+	// did on the normalized path: a linked cwd spelled under tests/ is not a test.
+	it("judges a file's test role by the real project root, not a linked spelling", async () => {
+		const env = setupTestEnvironment("pi-lens-review-graph-6620-link-");
+		try {
+			const real = path.join(env.tmpDir, "real");
+			writeSources(real, ["x.ts"]);
+			fs.mkdirSync(path.join(env.tmpDir, "tests"), { recursive: true });
+			const link = path.join(env.tmpDir, "tests", "proj");
+			fs.symlinkSync(real, link, "junction");
+			const sources = await getGraphSourceFiles(link);
+			expect(sources.files).toEqual([normalizeMapKey(path.join(real, "x.ts"))]);
+		} finally {
+			_resetReviewGraphSourcePathMemoForTests();
+			env.cleanup();
+		}
+	});
+});

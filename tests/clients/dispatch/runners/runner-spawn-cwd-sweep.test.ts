@@ -253,7 +253,7 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"forwards a caller-supplied SpawnOptions object unchanged; its process-snapshot caller supplies no cwd and its argv does not resolve project configuration",
 	],
 	[
-		"clients/lsp/launch.ts#readWindowsRegistryPathAsync:ceb442cb",
+		"clients/lsp/launch.ts#readWindowsRegistryPathAsync:357c8486",
 		"reads the Windows registry PATH through PowerShell and does not resolve project configuration",
 	],
 	// #4532 removed `clients/lsp/launch.ts#findBinaryOnPath:90f3c9a8` ("runs a
@@ -270,11 +270,15 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"spawnSync targets a process identifier for process-tree cleanup, not project configuration",
 	],
 	[
-		"clients/safe-spawn.ts#ensureUtf8ConsoleCodePageOnce:97609a28",
+		"clients/safe-spawn.ts#ensureUtf8ConsoleCodePageOnce:e396cba1",
 		"spawnSync runs a Windows console-code-page probe and does not resolve project configuration",
 	],
 	[
-		"clients/safe-spawn.ts#safeSpawn:b6046d06",
+		"clients/safe-spawn.ts#untrustedGitRead:aec5a679",
+		"spreads the caller's own SafeSpawnOptions, cwd included, so the read answers for the repository the caller's git runs in (#6550)",
+	],
+	[
+		"clients/safe-spawn.ts#safeSpawn:7baf0ad6",
 		"forwards the caller's SafeSpawnOptions object unchanged before adding safe-spawn defaults; the sole test-runner caller supplies no cwd",
 	],
 	[
@@ -322,8 +326,8 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"`go install golang.org/x/vuln/cmd/govulncheck@latest` — installs into the Go tool directory, not into the project",
 	],
 	[
-		"clients/installer/index.ts#verifyToolBinary:96ec5ee1",
-		"`<execPath> <verificationArgs>` verification that an installed managed binary runs at all",
+		"clients/installer/index.ts#verifyToolBinary:f45277de",
+		"`<execPath> <verificationArgs>` verification that an installed managed binary runs at all; in an untrusted project `...untrustedProbeOptions()` starts it in the pi-lens-owned folder",
 	],
 	[
 		"clients/installer/index.ts#installGitHubTool:13e31114~e4877154",
@@ -374,28 +378,24 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"`which`/`where <command>` PATH lookup that returns the resolved path",
 	],
 	[
-		"clients/sg-runner.ts#SgRunner.probeHomebrew:4df45ecb",
-		"`brew --prefix ast-grep` — asks Homebrew where it installed the binary",
-	],
-	[
-		"clients/sg-runner.ts#SgRunner.execRaw:bf0b9885",
+		"clients/sg-runner.ts#SgRunner.execRaw:b139c0ea",
 		"execRaw is the shared raw ast-grep invocation: the rule comes from the caller's `-p`/`--config` argument and every target is an explicit path in `args`, so nothing is discovered from the child's directory. When the npx fallback won, `...this.sgSpawnOptions` adds the pi-lens-owned neutral cwd (#4193) the scan cannot follow through a class-field spread; without it the spread is empty and the child inherits the host cwd",
 	],
 	[
-		"clients/sg-runner.ts#SgRunner.exec:e37d4c7a",
+		"clients/sg-runner.ts#SgRunner.exec:bdbed8b9",
 		"exec is the shared ast-grep invocation (optionally through bash on Windows): same explicit-argument contract as execRaw, and the same conditional pi-lens-owned neutral cwd when the npx fallback won",
 	],
 	[
-		"clients/sg-runner.ts#SgRunner.probeCommand:4b5ea917",
+		"clients/sg-runner.ts#SgRunner.probeCommand:3715eb3b",
 		"the scoped cache-only `npx --package @ast-grep/cli -- ast-grep --version` candidate probe: same pi-lens-owned neutral cwd supplied by `...getIsolatedNpxSpawnOptions()`, which the scan cannot follow through a call spread",
 	],
 	[
-		"clients/sg-runner.ts#SgRunner.spawnResolved:82ea3b08",
+		"clients/sg-runner.ts#SgRunner.spawnResolved:e90fe257",
 		"the one spawn for `ast-grep scan --config <temp rule file> …` (#5247): `--config` and the scan target are absolute arguments the caller built (#4233 V3-HIGH-01), and when the resolved command is the scoped npx fallback `...this.sgSpawnOptions` supplies the pi-lens-owned neutral cwd (#4233 V3-HIGH-02) the scan cannot follow through a class-field spread",
 	],
 	[
-		"clients/tool-probe.ts#probeToolAsync:4fc4430b",
-		'THE probe seam (#2894): `probeToolAsync` spawns a tool\'s own presence/version invocation and STRIPS whatever `cwd` reached it, because "does this binary exist, and what does it call itself" has the same answer from every directory. The 23 sites that each decided that for themselves now call it, so this is the one row a reviewer re-reads for the whole class',
+		"clients/tool-probe.ts#probeToolAsync:0c51a3c1",
+		'THE probe seam (#2894): `probeToolAsync` spawns a tool\'s own presence/version invocation and STRIPS whatever `cwd` reached it, because "does this binary exist, and what does it call itself" has the same answer from every directory. The 23 sites that each decided that for themselves now call it, so this is the one row a reviewer re-reads for the whole class. The cwd it adds itself is the pi-lens-owned folder, for `npx` and in an untrusted project',
 	],
 	[
 		"clients/zizmor-config.ts#deriveGhCliToken:6acc7c4b",
@@ -416,7 +416,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"#5621: cwd is ensureSeedCopyExcluded's own `dir` parameter, the directory the seed copy goes in; `git rev-parse --git-common-dir` reports on the repository that holds it, so a marker root would answer about a different repository. Its one caller is the checked site (the no-cwd row for prepareSeedLaneRun)",
 	],
 	[
-		"clients/safe-spawn.ts#safeSpawn:ad6fe3ed~85bbc50d",
+		"clients/safe-spawn.ts#safeSpawn:ad6fe3ed~39d30515",
 		"the synchronous safe-spawn path derives its cwd from its own compatibility options, not the dispatch resolveToolCwd seam",
 	],
 	[
@@ -520,8 +520,8 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is `fileDir` = dirname(path.resolve(<resolveRunnerCwd result>, ctx.filePath)): tflint scans one module directory and its --config is passed absolute — a Terraform module IS a directory, which is why #2894 left it where cue-vet and terragrunt stay",
 	],
 	[
-		"clients/dispatch/runners/utils/runner-helpers.ts#createAvailabilityChecker.isAvailableAsync:4f710d18~d99d2124",
-		"cwd is `resolvedCwd`, the availability checker's own cwd argument; the checker is the seam every runner probes through",
+		"clients/dispatch/runners/utils/runner-helpers.ts#createAvailabilityChecker.isAvailableAsync:4a9ee081~d99d2124",
+		"cwd is `resolvedCwd`, the availability checker's own cwd argument; the checker is the seam every runner probes through; in an untrusted project `...untrustedProbeOptions()` starts it in the pi-lens-owned folder",
 	],
 	[
 		"clients/file-utils.ts#detectFileChangedAfterCommand:04d17168~dbf27697",
@@ -548,7 +548,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"passes `targetDir` = realpathOrResolve(cwd) from the scan API's own argument; the security clients are driven by the MCP surface, not by dispatch",
 	],
 	[
-		"clients/gitleaks-client.ts#GitleaksClient.runScan.spawn:937d6f21~353ea442",
+		"clients/gitleaks-client.ts#GitleaksClient.runScan.spawn:43099559~1d134d81",
 		"cwd is runScan's own `cwd` parameter, captured by the spawn callback it hands the report-scan seam, and the scoped gitleaks config is written against it",
 	],
 	[
@@ -564,11 +564,11 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is runCommand's own `cwd` parameter; its three call sites in this file are the checked ones",
 	],
 	[
-		"clients/package-manager.ts#probeGlobalBinDirs:40511879~eef5e504",
+		"clients/package-manager.ts#probeGlobalBinDirs:4cfd8e76~eef5e504",
 		"`npm config get prefix` / `pnpm bin -g` / `yarn global bin`, global install-location queries, run from HOME under every trust (#4530, #5632): the managers read project configuration and create their bin dir from their cwd, so a project `.npmrc` cannot redirect them and a relative PNPM_HOME cannot write into the repository (the same rule as probeUserBase)",
 	],
 	[
-		"clients/installer/index.ts#probeUserBase:46b6fb79~eef5e504",
+		"clients/installer/index.ts#probeUserBase:5bfc59c6~eef5e504",
 		"`python -m site --user-base`, a Python installation query unrelated to any project, runs from HOME on purpose (#4530): `-m` puts the cwd on sys.path, so a session cwd would let a project's own `site.py` answer",
 	],
 	[
@@ -600,8 +600,8 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"cwd is `repoRoot`, the repository the rebuild script belongs to",
 	],
 	[
-		"clients/metrics/complexity-baseline.ts#readFileAtRef:96a14d2d~d9394988",
-		"cwd is the nearest existing directory of the file's own identity, and `git show <ref>:./<path>` names the path relative to it, so the blob resolves in the repository that holds the file (#4966); a dispatch tool-cwd would answer for another checkout (#5087). Moved out of readAtDefaultBranch (#5616), which reads the default branch through it",
+		"clients/metrics/complexity-baseline.ts#readFileAtRef:29a8a1c6~d9394988",
+		"cwd is the nearest existing directory of the file's own identity, and `git cat-file blob <ref>:./<path>` names the path relative to it, so the blob resolves in the repository that holds the file (#4966); a dispatch tool-cwd would answer for another checkout (#5087). Moved out of readAtDefaultBranch (#5616), which reads the default branch through it",
 	],
 	[
 		"clients/metrics/complexity-baseline.ts#resolveDefaultBranch:e0d96155~dbf27697",
@@ -652,7 +652,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"passes the realpath-canonicalized `targetDir` from the scan API's own argument",
 	],
 	[
-		"clients/opengrep-client.ts#OpengrepClient.runScan.spawn:0a57c5d6~353ea442",
+		"clients/opengrep-client.ts#OpengrepClient.runScan.spawn:2aa45249~1d134d81",
 		"cwd is runScan's own `cwd` parameter, captured by the spec's `spawn` callback (#5411 moved the call into it), from which OpengrepClient.resolveConfig(cwd) already chose the rule config",
 	],
 	[
@@ -683,7 +683,7 @@ const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 		"analysePipeline forwards its language `cwd` into runAutofix and separately passes the authoritative session root for adopted-writer admission (#4309)",
 	],
 	[
-		"clients/safe-spawn.ts#safeSpawnAsync:f7eca8ca~0e111650",
+		"clients/safe-spawn.ts#safeSpawnAsync:f7eca8ca~16b2294c",
 		"this IS the spawn seam: `spawnCwd` is the cwd its own caller passed in options, so the origin rule applies to the callers, not here",
 	],
 	[

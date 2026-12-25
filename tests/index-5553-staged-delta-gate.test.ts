@@ -16,10 +16,20 @@
  * dispatcher's lanes and real git repositories. Scripted is the model only,
  * at the provider boundary.
  */
+import childProcess from "node:child_process";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -30,7 +40,12 @@ import {
 	observeRunnerLatency,
 	resetObservedRunnerLatency,
 } from "../clients/dispatch/collect-later-tier.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../clients/project-trust.js";
 import { gateStagedDelta } from "../clients/staged-delta.js";
+import { waitFor } from "./clients/interleaving-kit.js";
 import { execFileSync } from "./support/git-fixture-env.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import {
@@ -599,7 +614,9 @@ describe("#5553 git resolves what the commit carries", () => {
 	// refuses by itself with its own message.
 	it(
 		"lets git answer a commit that carries nothing",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject(`nothing-${seeded++}`, { [A]: CLEAN });
 			write(proj, "notes/scratch.ts", ADDED);
@@ -839,6 +856,142 @@ describe("#5553 a git add before the commit is replayed", () => {
 	);
 });
 
+describe("a content filter pi-lens does not run", () => {
+	// #6550. Recurrence prevented: in an untrusted project the replay ran
+	// without the repository's filter, so it judged the bytes on disk while the
+	// real `git add` stages the filter's.
+	afterEach(() => resetProjectTrust());
+
+	/** `a.ts` goes through a filter that turns `void alpha;` into `debugger;`. */
+	function filtered(own = "lens"): string {
+		const proj = seedProject(`filter-${seeded++}`, {
+			[A]: CLEAN,
+			[B]: CLEAN,
+			"docs/a.md": "a\n",
+			".gitattributes": "a.ts filter=lens\n",
+		});
+		git(proj, "config", `filter.${own}.clean`, "sed s/void.alpha/debugger/");
+		return proj;
+	}
+
+	it.each([
+		["git add", `git add ${A} && git commit -m "x"`],
+		["git add from a subfolder", `cd docs && git add -A && git commit -m "x"`],
+		[
+			"git add, then git mv",
+			`git add ${A} && git mv ${A} src/c.ts && git commit -m "x"`,
+		],
+		["-a", 'git commit -am "x"'],
+		["a pathspec", `git commit -m "x" ${A}`],
+	])(
+		"refuses in an untrusted project: %s",
+		{ timeout: 120_000 },
+		async (_name, command) => {
+			const proj = filtered();
+			write(proj, A, B_EDITED);
+			setProjectTrustState("untrusted");
+			const decision = await decide(proj, command);
+			expectOutcome(decision, "unknown filter_not_run");
+			expect(decision.reason).toContain('a.ts uses the git filter "lens"');
+		},
+	);
+
+	// The stand-in for git is a shell script, which Windows does not start.
+	it.skipIf(process.platform === "win32").each(["ls-files -z", "check-attr"])(
+		"refuses when `git %s` gives no answer",
+		{ timeout: 120_000 },
+		async (failing) => {
+			const proj = filtered();
+			write(proj, A, B_EDITED);
+			const bin = path.join(fixture.root, `failing-git-${seeded++}`);
+			fs.mkdirSync(bin);
+			fs.writeFileSync(
+				path.join(bin, "git"),
+				`#!/bin/sh\ncase "$*" in *"${failing}"*) exit 1 ;; esac\nPATH='${process.env.PATH}' exec git "$@"\n`,
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+			setProjectTrustState("untrusted");
+			try {
+				expectOutcome(
+					await decide(proj, `git add ${A} && git commit -m "x"`),
+					"unknown git_failed",
+				);
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+
+	// Recurrence: #6535, a cut listing of the whole index asked for a smaller
+	// commit, which lists the same files.
+	it.skipIf(process.platform === "win32").each(["ls-files -z", "check-attr"])(
+		"does not ask for a smaller commit when `git %s` is cut",
+		{ timeout: 120_000 },
+		async (cut) => {
+			const proj = filtered();
+			write(proj, A, B_EDITED);
+			const bin = path.join(fixture.root, `cut-git-${seeded++}`);
+			fs.mkdirSync(bin);
+			fs.writeFileSync(
+				path.join(bin, "git"),
+				`#!/bin/sh\ncase "$*" in *"${cut}"*) exec head -c 17000000 /dev/zero ;; esac\nPATH='${process.env.PATH}' exec git "$@"\n`,
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+			setProjectTrustState("untrusted");
+			try {
+				const decision = await decide(
+					proj,
+					`git add ${A} && git commit -m "x"`,
+				);
+				expectOutcome(decision, "unknown index_listing_cut");
+				expect(decision.reason).toContain(
+					"committing fewer files does not change that",
+				);
+				expect(decision.reason).not.toContain("Commit fewer files at once");
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		},
+	);
+
+	// git's dry run lists nothing for a file whose raw bytes HEAD holds, while
+	// the filter would still change them.
+	it(
+		"refuses when the unfiltered bytes equal HEAD",
+		{
+			timeout: 120_000,
+		},
+		async () => {
+			const proj = filtered();
+			write(proj, B, B_EDITED);
+			setProjectTrustState("untrusted");
+			expectOutcome(
+				await decide(proj, 'git commit -am "x"'),
+				"unknown filter_not_run",
+			);
+		},
+	);
+
+	it.each([
+		["the filter applies to no file", "untrusted", "other"],
+		["the project is trusted", "trusted", "lens"],
+	] as const)(
+		"judges the commit when %s",
+		{ timeout: 120_000 },
+		async (_name, trust, own) => {
+			const proj = filtered(own);
+			write(proj, B, ADDED);
+			setProjectTrustState(trust);
+			expectOutcome(
+				await decide(proj, `git add ${B} && git commit -m "x"`),
+				`refuses ${B}`,
+			);
+		},
+	);
+});
+
 describe("#5553 the common agent command shapes", () => {
 	/**
 	 * Each row is a command shape an agent commits with. A `replays` row
@@ -950,7 +1103,9 @@ describe("#5553 the common agent command shapes", () => {
 	// yet, and refused a clean directory move as lane_incomplete (ENOENT).
 	it(
 		"judges the files of a moved directory",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const clean = seedProject(`moved-dir-${seeded++}`, {
 				[A]: CLEAN,
@@ -980,7 +1135,9 @@ describe("#5553 the common agent command shapes", () => {
 	// working bytes are what `-a` would carry, so the move refuses.
 	it(
 		"refuses a move whose source has unstaged changes",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject(`moved-dirty-${seeded++}`, { [A]: CLEAN });
 			write(proj, A, ADDED);
@@ -1035,7 +1192,9 @@ describe("#5553 a command substitution the commit's message runs", () => {
 
 	it(
 		"replays a message whose substitution only reads",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject(`substituted-${seeded++}`, { [B]: CLEAN });
 			write(proj, B, B_EDITED);
@@ -1094,7 +1253,9 @@ describe("#5553 a submodule pointer the commit carries", () => {
 	// blob, and the commit refused.
 	it(
 		"commits a submodule bump beside a clean edit",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject(`gitlink-${seeded++}`, { [B]: CLEAN });
 			const sub = path.join(proj, "vendor", "sub");
@@ -1157,7 +1318,9 @@ describe("#5553 a merge commit is judged against every parent", () => {
 	// judging it would refuse every merge of a branch with old debt.
 	it(
 		"commits an incoming file equal to the other parent's under --no-delta",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject("merge-no-delta", { [A]: CLEAN, [B]: CLEAN });
 			git(proj, "checkout", "-qb", "topic");
@@ -1203,7 +1366,9 @@ describe("#5553 a lane that gives no answer refuses", () => {
 	// that would fail on its config cannot refuse a commit that only deletes.
 	it(
 		"commits a change that adds no line beside a broken linter config",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject("deletes-only", {
 				"biome.json": "{ not json",
@@ -1326,7 +1491,9 @@ describe("#5553 a read that gives no answer refuses, recorded once", () => {
 	// directory with an empty `.git`.
 	it(
 		"lets git refuse a commit outside any repository, refuses an add there",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const bare = path.join(fixture.root, "norepo");
 			fs.mkdirSync(bare, { recursive: true });
@@ -1364,7 +1531,9 @@ describe("#5553 the read's scratch directory lands in the scanner temp root", ()
 	// tmpdir.
 	it(
 		"creates its scratch under the root a harness sets and removes it afterwards",
-		{ timeout: 120_000 },
+		{
+			timeout: 120_000,
+		},
 		async () => {
 			const proj = seedProject(`scratch-root-${seeded++}`, { [A]: CLEAN });
 			write(proj, "notes/scratch.ts", ADDED);
@@ -1388,5 +1557,99 @@ describe("#5553 the read's scratch directory lands in the scanner temp root", ()
 				false,
 			);
 		},
+	);
+});
+
+describe("#6621 a read that lands while the event loop is blocked", () => {
+	const realSpawn = childProcess.spawn;
+	afterEach(() => {
+		childProcess.spawn = realSpawn;
+		syncBuiltinESMExports();
+	});
+
+	const block = (ms: number): void => {
+		const end = performance.now() + ms;
+		while (performance.now() < end);
+	};
+	/** Spin until the process has died and is waiting to be reaped. */
+	const untilDead = (pid: number | undefined): void => {
+		const end = performance.now() + 8_000;
+		while (performance.now() < end) {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+			if (stat.split(") ")[1]?.startsWith("Z")) return;
+		}
+	};
+
+	/**
+	 * Real children only. The first `git commit --dry-run` is stopped at birth
+	 * and finishes inside an I/O callback while another child's SIGCHLD is
+	 * pending, so Node emits its `exit` before its `data`; the helper's `exit`
+	 * then holds the loop past the grace. `order` says whether that happened.
+	 */
+	function forceDryRunRace(): { order: string } {
+		const forced = { order: "" };
+		let raced = false;
+		childProcess.spawn = ((
+			...call: Parameters<typeof realSpawn>
+		): ReturnType<typeof realSpawn> => {
+			const child = realSpawn(...call);
+			if (raced || !(call[1] as readonly string[]).includes("--dry-run"))
+				return child;
+			raced = true;
+			child.stdout?.once("data", () => {
+				forced.order ||= "data-first";
+			});
+			child.once("exit", () => {
+				forced.order ||= "exit-first";
+			});
+			process.kill(child.pid as number, "SIGSTOP");
+			setImmediate(() => {
+				const helper = realSpawn("true", [], { stdio: "ignore" });
+				helper.on("exit", () => block(200));
+				fs.stat("/", () => {
+					process.kill(child.pid as number, "SIGCONT");
+					untilDead(child.pid);
+				});
+				untilDead(helper.pid);
+				block(20);
+			});
+			return child;
+		}) as typeof realSpawn;
+		syncBuiltinESMExports();
+		return forced;
+	}
+
+	// Recurrence: the dry run's output was still in the pipe when the grace
+	// timer settled the call, the empty answer read as "carries nothing", and
+	// the commit passed with two blockers. Linux: the forcing reads /proc.
+	it.skipIf(process.platform !== "linux")(
+		"refuses when the dry run's output is still unread at the grace expiry",
+		async () => {
+			const proj = seedProject(`raced-${seeded++}`, { [A]: CLEAN, [B]: CLEAN });
+			write(proj, A, ADDED);
+			write(proj, B, ADDED);
+			git(proj, "add", "-A");
+
+			// The forced order is missed about one time in ten. Each yield is one
+			// more attempt, until one of them raced.
+			let order = "";
+			await waitFor(
+				() => order,
+				(seen) => seen === "exit-first",
+				{
+					timeoutMs: 30_000,
+					yieldControl: async () => {
+						const forced = forceDryRunRace();
+						expectOutcome(
+							await decide(proj, 'git commit -m "x"'),
+							`refuses ${B}`,
+						);
+						childProcess.spawn = realSpawn;
+						order = forced.order;
+					},
+				},
+			);
+		},
+		60_000,
 	);
 });

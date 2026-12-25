@@ -101,7 +101,7 @@ const EXPECTED_SURFACE_IDS = [
 	"lens-diagnostics:mode-all",
 	"lens-diagnostics:mode-delta",
 	"widget-state:footer",
-	"agent-nudge:context-message",
+	"agent-nudge:transcript-entry",
 	"test-runner-delivery:custom-entry",
 	"project-diagnostics:persisted-snapshot",
 	// #2028: the remaining agent-facing surfaces.
@@ -114,6 +114,7 @@ const EXPECTED_SURFACE_IDS = [
 	// #2423: the shape adapters promoted out of `read-guard-tool-lines.ts` carry
 	// their blocking preflight text with them.
 	"mutating-tool:adapter-preflight-errors",
+	"open-blockers:reminder",
 	// #2007: the shared-checkout refusal, the same live-preflight shape as
 	// `git-guard:commit-blocked`.
 	"shared-checkout-guard:worktree-mutation-blocked",
@@ -486,6 +487,17 @@ type Classification = { delivers: string[] } | { noFindings: string };
  * surfaces whose output reaches the agent through this file's sink.
  */
 const SINK_FILES: Record<string, Classification> = {
+	"clients/gzip-stage-write.ts": {
+		noFindings: "`Atomics.notify` between two threads, not a host notification",
+	},
+	"clients/transcript-delivery.ts": {
+		// #5905: the one builder of a finding's transcript entry.
+		delivers: [
+			"runtime-context:persisted-findings",
+			"open-blockers:reminder",
+			"index:settle-late-auxiliary",
+		],
+	},
 	"clients/runtime-session.ts": {
 		noFindings:
 			"session notices that background scans were skipped or limited; no finding rows",
@@ -530,6 +542,10 @@ const SINK_FILES: Record<string, Classification> = {
 	},
 	"tools/scan-progress.ts": {
 		noFindings: "a progress line while a scan runs",
+	},
+	"tools/shared.ts": {
+		noFindings:
+			"appends one sentence to an ast-grep result when the project's own config was not used",
 	},
 	"tools/symbol-search.ts": {
 		noFindings: "symbol matches for the caller's query",
@@ -682,7 +698,7 @@ const FINDING_READS: ReadonlyArray<{ module: string; names: string[] }> = [
 	{ module: "clients/diagnostic-tracker.ts", names: ["getDiagnosticTracker"] },
 	{
 		module: "clients/test-runner-delivery.ts",
-		names: ["consumeStagedTestRunnerFindings"],
+		names: ["waitingTestRunnerFindings"],
 	},
 	{
 		module: "clients/runtime-context.ts",

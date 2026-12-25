@@ -143,7 +143,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # refs #3123: bounds a hang against GitHub's 360-min default. The script
     # caps the install at 8 min and each start at 30 s.
-    timeout-minutes: 20
+    timeout-minutes: 14
     permissions:
       contents: read
     strategy:

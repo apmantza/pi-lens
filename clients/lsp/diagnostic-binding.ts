@@ -281,7 +281,11 @@ export type TouchInconclusiveReason =
 	// work (`$/progress` under a `workDoneProgress` strategy trait) was
 	// still running, so the empty answer is a progress report, not a
 	// verdict: the file reads not-finished, never clean.
-	| "server-progress";
+	| "server-progress"
+	// #6541: the primary answered empty while its project declares a module
+	// whose file was deleted; the compiler leaves out the errors that follow
+	// from it (`missing-modules.ts`).
+	| "missing-module";
 
 /** Human-facing cause for an inconclusive touch, owned with its touch taxonomy. */
 export const TOUCH_INCONCLUSIVE_REASON_PHRASE: Record<
@@ -295,6 +299,8 @@ export const TOUCH_INCONCLUSIVE_REASON_PHRASE: Record<
 	mixed: "the document write and diagnostics wait did not both finish",
 	"primary-unavailable": "no primary language server answered",
 	"server-progress": "the language server is still checking",
+	"missing-module":
+		"a deleted module is still declared, and the compiler leaves out the errors that follow from it",
 };
 
 /** The inputs {@link resolveTouchVerdict} decides a touch's honesty verdict from. */
@@ -348,6 +354,13 @@ export interface TouchVerdictInput {
 	 * token beside a finding changes nothing (a finding stands).
 	 */
 	progressServerIds?: readonly string[];
+	/**
+	 * #6541: PRIMARY-role servers whose empty answer leaves out what follows
+	 * from a missing module. Same rule: a finding stands.
+	 */
+	missingModuleServerIds?: readonly string[];
+	/** The deleted path they still declare. */
+	missingModulePath?: string | undefined;
 }
 
 /** The verdict fields {@link resolveTouchVerdict} produces. */
@@ -411,7 +424,17 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 		? [...new Set(input.diagnosticsUnansweredServerIds)]
 		: [];
 	if (notifyIds.length === 0 && !input.diagnosticsTimedOut) {
-		return { inconclusive: false };
+		const missingIds = [...new Set(input.missingModuleServerIds ?? [])];
+		return missingIds.length > 0
+			? {
+					inconclusive: true,
+					inconclusiveServerIds: missingIds,
+					inconclusiveReason: "missing-module",
+					...(input.missingModulePath !== undefined && {
+						inconclusiveDetail: input.missingModulePath,
+					}),
+				}
+			: { inconclusive: false };
 	}
 	const serverIds = [...new Set([...notifyIds, ...waitIds])];
 	const loadingIds = new Set(input.loadingServerIds ?? []);

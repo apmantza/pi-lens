@@ -12,6 +12,8 @@ import { CASCADE_DIAGNOSTICS_TTL_MS } from "../cascade-types.js";
 import * as nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { mapWithConcurrency } from "../map-with-concurrency.js";
+import { compareOrdinal } from "../string-utils.js";
 import { URL } from "node:url";
 import { BoundedFifoMap } from "../bounded-cache.js";
 import {
@@ -22,11 +24,15 @@ import {
 import {
 	FILE_CHANGED,
 	FILE_CREATED,
+	FILE_DELETED,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import {
+	noteWorkspaceFileCreated,
 	noteWorkspaceFilesChangedOnDisk,
+	watchedEventSentAt,
 	workspaceFileCreatedAtFor,
+	type FileCreation,
 } from "./workspace-diagnostics-session.js";
 import { emitCreatedImportScanRollupAtSessionEnd } from "./created-import-targets.js";
 import {
@@ -80,6 +86,7 @@ import {
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
+	isUnderDir,
 	normalizeMapKey,
 	pathToUri,
 	rootsOverlap,
@@ -120,6 +127,7 @@ import {
 // #2052: deliberately NOT taken from `config.js`. This module's import surface
 // from `config.js` is mirrored by explicit `vi.mock` factories in ~58 test
 // files, so every new symbol taken from there breaks all of them.
+import { isFileKind } from "../file-kinds.js";
 import {
 	disabledPrimaries,
 	getSessionRootsForTelemetry,
@@ -245,7 +253,13 @@ import {
 	summarizeWorkspaceEdit,
 	validateWorkspaceEdit,
 } from "./edits.js";
-import { attemptTsserverSyncDiagnostics } from "./tsserver-sync.js";
+import { publicationLeavesErrorsOpen } from "./diagnostic-evidence.js";
+import {
+	attemptTsserverSyncDiagnostics,
+	TSSERVER_REQUEST_COMMAND,
+	canAskTsserver,
+	type TsserverHeldSend,
+} from "./tsserver-sync.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
 
 function destinationUriPreservingSpelling(
@@ -455,6 +469,17 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
 }
 
 /**
+ * #6597: which connections last replied `null` to the tsserver ask. vtsls 0.3.0
+ * advertises the command and replies so to every ask, so its publication is all
+ * there will be. Written by {@link tsserverSyncChannel} only, which carries the
+ * asks of a touch and of {@link LSPService.confirmCachedAnswer}. The ask of
+ * `lsp_diagnostics` goes through {@link LSPService.executeCommand} and is not
+ * recorded. An ask with no reply says nothing and leaves it. Keyed by the client, so a restart or a
+ * reconnect starts with none.
+ */
+const repliedNullToAsk = new WeakMap<LSPClientInfo, boolean>();
+
+/**
  * #3501: the #707 tsserver sync confirm, asked of ONE client instance: the one
  * the touch wrote to. Routed through the service, the question went to whatever
  * client the registry held for the file by then; after a mid-wait crash that was
@@ -471,6 +496,9 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
  * #6015 r3 (CodeRabbit CMzPW): the channel names the settings this client
  * sent, so the sync answer leaves out what the operator excluded, as the
  * publication it replaces did (#6043: the seam applies them).
+ *
+ * #6549: and the send this client holds, so the seam refuses an answer for
+ * another text.
  */
 function tsserverSyncChannel(
 	client: LSPClientInfo,
@@ -489,13 +517,35 @@ function tsserverSyncChannel(
 			if (timeoutMs !== undefined && timeoutMs <= 0) {
 				return { executed: false, reason: "touch deadline passed" };
 			}
-			return client.executeReadOnlyCommand(command, args, {
+			const reply = await client.executeReadOnlyCommand(command, args, {
 				timeoutMs,
 				abortSignal,
 			});
+			if (reply.result !== undefined)
+				repliedNullToAsk.set(client, reply.result === null);
+			return reply;
 		},
 		getSentSettings: () => client.getSentSettings?.(),
+		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
 	};
+}
+
+/**
+ * #6549: the send whose text `client`'s server holds for the file. The ordinal
+ * moves before the write and the hash after it, so the two name one send only
+ * while none is in flight; `undefined` then, and from a client that cannot say.
+ */
+function heldSendOn(
+	client: LSPClientInfo | undefined,
+	filePath: string,
+): TsserverHeldSend | undefined {
+	const hash = client?.getSentContent?.(filePath)?.hash;
+	const ordinal = client?.getPublicationCountsForPath?.(filePath).sent;
+	return hash !== undefined &&
+		ordinal !== undefined &&
+		client?.hasNotifyInFlight?.(filePath) === false
+		? { hash, ordinal }
+		: undefined;
 }
 
 /**
@@ -732,8 +782,8 @@ export interface LSPTouchFileOptions {
 	/**
 	 * #6015 r3 (CodeRabbit CMzPf): the `Date.now()` instant after which the
 	 * caller no longer reads this touch's answer, for a caller with a clock of
-	 * its own (the warm-attach incumbent's IPC reply window). It bounds the
-	 * tsserver sync requests the way a hook's wall budget does; the waits keep
+	 * its own (the warm-attach incumbent's IPC reply window, the full sweep's
+	 * per-file budget). It bounds the tsserver sync requests the way a hook's wall budget does; the waits keep
 	 * the caller's relative caps.
 	 */
 	replyDeadlineAt?: number;
@@ -893,20 +943,72 @@ function primaryServerWaitFloorMs(
 
 // --- Service ---
 
+/** A closed file a walk found, by the key its stamp is recorded under. */
+export interface ClosedFile {
+	filePath: string;
+	key: string;
+	size: number;
+	mtimeMs: number;
+}
+
+/**
+ * The record of a path this service saw go. No stat equals it, so the path is
+ * announced when it returns, however old its mtime: a move keeps it (#4535).
+ */
+const GONE_STAMP: ContentStamp = { size: -1, mtimeMs: 0 };
+
+/** A live primary client that asked to be told of closed files' changes. */
+export interface ClosedFileWatcher {
+	client: LSPClientInfo;
+	/** The client's root, as `normalizeMapKey` spells it. */
+	root: string;
+	launchedAt: number;
+	/** Whether its server handles files of this type. */
+	serves(filePath: string): boolean;
+	/** Whether its server handles `filePath` and watches its name. */
+	wants(filePath: string): boolean;
+}
+
+/** Whether the path is absent, as opposed to unreadable. */
+function isGone(filePath: string): boolean {
+	try {
+		return nodeFs.statSync(filePath, { throwIfNoEntry: false }) === undefined;
+	} catch {
+		// none: unreadable is not absent.
+		return false;
+	}
+}
+
 export class LSPService {
 	private static readonly MAX_SIBLING_ANNOUNCEMENTS = 1024;
-	private static readonly MAX_UNHELD_STAMPS = 4096;
+	/** Four roots at the closed-file look's own cap (`SOURCE_WALK_MAX_FILES`). */
+	private static readonly MAX_UNHELD_STAMPS = 80_000;
+	private static readonly MAX_GONE_RUST_MODULES = 256;
+	/** File reads in flight while closed files are compared by their bytes. */
+	private static readonly CLOSED_FILE_READS = 16;
+	/** Bytes one closed-file pass reads; the rest is compared by stat alone. */
+	private static readonly CLOSED_FILE_READ_BUDGET = 64 * 1024 * 1024;
 	private state: LSPState;
 	/**
 	 * #4532 gap 13: per path no live client holds open, the content stamp it
 	 * had when this service last brought its live servers' view up to date.
-	 * Two writers, one meaning: the check (`unheldBytesMoved`) and every
+	 * Three writers, one meaning: the check of named paths (`unheldBytesMoved`),
+	 * the look at a whole root (`syncClosedFiles`, #4535) and every
 	 * watched-files event this service sends (`noteUnheldSent`). Dropped with
 	 * the service; an evicted path is read as one seen for the first time.
 	 */
 	private readonly unheldStamps = new BoundedFifoMap<string, ContentStamp>(
 		LSPService.MAX_UNHELD_STAMPS,
 	);
+	/**
+	 * #6541: the paths of {@link unheldStamps} that are gone and may be a Rust
+	 * module, kept apart so an answer does not walk every stamp to find them.
+	 */
+	private readonly goneRustModules = new BoundedFifoMap<string, true>(
+		LSPService.MAX_GONE_RUST_MODULES,
+	);
+	/** The folder over every path {@link goneRustModules} dropped; "" is all. */
+	private forgottenRustModules: string | undefined;
 	/** Content hashes already announced to a sibling root in this service. */
 	private readonly siblingAnnouncementHashes = new BoundedFifoMap<
 		string,
@@ -1319,30 +1421,10 @@ export class LSPService {
 		// #3501: another client instance (a respawn, a replacement after an
 		// eviction) was never sent this content, whatever its predecessor held.
 		if (previous.client.deref() !== client) return false;
-		// #4320: a Created this client sent since that push can change the answer
-		// for the same bytes (an import that failed now resolves), and the stored
-		// diagnostics predate it. Push again so the server re-checks the file.
-		// Two records are not such a change. A holders record (`FileCreation.
-		// sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
-		// counting it re-sent every held file in the root and cleared each
-		// client's answer; or a landed save's). And a record of a path whose
-		// last push to this client carried a save: clangd and Pyrefly re-check
-		// the dependents on that save, so the identical re-send only cleared
-		// the answer, and clangd never publishes for it (#4535, a gap-13 record
-		// after an announced edit; #6289 r2, a HEAD move's record after its
-		// saved push). An unsaved push re-checks no dependent, so the record
-		// counts for it (CR1/CR2).
-		if (
-			workspaceFileCreatedAtFor(
-				(id) => id === client.serverId,
-				(root) => root === client.root,
-				(creation) =>
-					creation.sentTo !== "holders" &&
-					!lastPushSavedOn(client, creation.path),
-			) >= previous.touchedAt
-		) {
-			return false;
-		}
+		// #6524: the server cleared this file without being sent it, so the
+		// stored answer is unproven either way. Ask again.
+		if (client.owesRecheck?.(filePath)) return false;
+		if (this.createdSince(client, filePath, previous.touchedAt)) return false;
 		// F3: `getSentContent` is optional only so a client shape that cannot
 		// report a record can exist at all. Such a client, and one that reports
 		// no record for this document, are both "not known to hold these bytes".
@@ -1355,6 +1437,110 @@ export class LSPService {
 		// Round 4: that answer counts content sends only; a running save leaves
 		// the record final, so it still skips here.
 		return client.hasNotifyInFlight?.(filePath) === false;
+	}
+
+	/**
+	 * #4320: a Created this client sent since `at` can change the answer
+	 * for the same bytes (an import that failed now resolves), and the stored
+	 * diagnostics predate it. Push again so the server re-checks the file.
+	 * Three records are not such a change. One of `filePath` itself (#6582): a
+	 * document's own first open queues a Created for it, and the bytes the server
+	 * was sent then are the ones it has. A holders record (`FileCreation.
+	 * sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
+	 * counting it re-sent every held file in the root and cleared each
+	 * client's answer; or a landed save's). And a record of a path whose
+	 * last push to this client carried a save: clangd and Pyrefly re-check
+	 * the dependents on that save, so the identical re-send only cleared
+	 * the answer, and clangd never publishes for it (#4535, a gap-13 record
+	 * after an announced edit; #6289 r2, a HEAD move's record after its
+	 * saved push). An unsaved push re-checks no dependent, so the record
+	 * counts for it (CR1/CR2).
+	 * #6574: a `silent` server answers no re-send of a clean text, but checks
+	 * its open files after a watched-file event. So one more record is passed
+	 * over for it, and only while the stored answer of `filePath` is clean: a
+	 * change it was sent the event for (`watchedEventSentAt`). A deletion, an
+	 * event no pattern covers or whose write did not land, and a file it is never
+	 * told of all count, as does everything beside a finding or no answer.
+	 */
+	private createdSince(
+		client: LSPClientInfo,
+		filePath: string,
+		at: number,
+	): boolean {
+		const silentClean =
+			client.resendRecheck === "silent" &&
+			client.getDiagnosticsVersionForPath(filePath) > 0 &&
+			client.getDiagnostics(filePath).length === 0;
+		const { serverId, root } = client;
+		const checkedByServer = (change: FileCreation): boolean =>
+			// `syncClosedFiles` notes each path beside the record of its root.
+			(change.serverId === serverId && change.path === root) ||
+			watchedEventSentAt(serverId, root, change.path) >= change.at;
+		// #6541: a disk change names its root as `normalizeMapKey` spells it, a
+		// client's own record as the client spells it. Both are this root.
+		// Spelled only for a record that the client's own spelling does not match.
+		let rootKey: string | undefined;
+		const ownKey = normalizeMapKey(filePath);
+		return (
+			workspaceFileCreatedAtFor(
+				(id) => id === serverId,
+				(held) => held === root || held === (rootKey ??= normalizeMapKey(root)),
+				(creation) =>
+					creation.path !== ownKey &&
+					creation.sentTo !== "holders" &&
+					!lastPushSavedOn(client, creation.path) &&
+					!(silentClean && checkedByServer(creation)),
+			) >= at
+		);
+	}
+
+	/**
+	 * #6508, #6582: does the send of these same bytes at `sentAtMs` still stand,
+	 * so that they need not go again? It does unless the server owes the file a
+	 * re-check or something else changed after it.
+	 */
+	private heldSendStands(
+		client: LSPClientInfo,
+		filePath: string,
+		sentAtMs: number,
+	): boolean {
+		return (
+			!client.owesRecheck?.(filePath) &&
+			!this.createdSince(client, filePath, sentAtMs)
+		);
+	}
+
+	/**
+	 * When a save of another file last landed on `client` (a `holders` record:
+	 * `noteSavedChange` or the drift heal), 0 when none did. Clangd and Pyrefly
+	 * re-check a saved file's dependents, so an older stored answer of
+	 * `filePath` may be about to change. Its own save is not one (#6299).
+	 */
+	private otherFileSavedAt(client: LSPClientInfo, filePath: string): number {
+		const ownKey = normalizeMapKey(filePath);
+		return workspaceFileCreatedAtFor(
+			(id) => id === client.serverId,
+			(root) => root === client.root || root === normalizeMapKey(client.root),
+			(creation) => creation.sentTo === "holders" && creation.path !== ownKey,
+		);
+	}
+
+	/**
+	 * #6582: was `client` sent a new text of another open file at or after
+	 * `at`, by any sender? A server that takes no `didSave` leaves no save to
+	 * read. Open paths are map keys already.
+	 */
+	private otherTextChangedSince(
+		client: LSPClientInfo,
+		filePath: string,
+		at: number,
+	): boolean {
+		const ownKey = normalizeMapKey(filePath);
+		return (client.openDocumentPaths?.() ?? []).some(
+			(openPath) =>
+				openPath !== ownKey &&
+				(client.getSentContent?.(openPath)?.changedAtMs ?? 0) >= at,
+		);
 	}
 
 	/**
@@ -1639,6 +1825,17 @@ export class LSPService {
 			}
 		}
 		return [...paths];
+	}
+
+	/**
+	 * #6541: the closed files a look has stamped and not seen gone, as
+	 * normalized path keys: what a deleted folder held beside the open documents.
+	 */
+	getStampedPaths(): string[] {
+		const stamped: string[] = [];
+		for (const key of this.unheldStamps.keys())
+			if (this.unheldStamps.get(key) !== GONE_STAMP) stamped.push(key);
+		return stamped;
 	}
 
 	/**
@@ -2379,6 +2576,10 @@ export class LSPService {
 				 *  so one fresh send of the latest content is owed. */
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				/** #6417: the hash of the bytes the answer is proven to be about. */
+				aboutHash?: string | undefined;
+				/** #6417: {@link confirmCachedAnswer} can prove it. */
+				confirmable?: boolean;
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
@@ -2402,6 +2603,8 @@ export class LSPService {
 				notCovered?: boolean;
 				answerRecoveryOwed: boolean;
 				unattributed?: boolean;
+				aboutHash?: string | undefined;
+				confirmable?: boolean;
 				sentAtMs?: number | undefined;
 				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
@@ -2411,12 +2614,17 @@ export class LSPService {
 		if (this.checkDestroyed() || serverIds.size === 0) return out;
 		for (const server of getServersForFileWithConfig(filePath)) {
 			if (!serverIds.has(server.id) || out.has(server.id)) continue;
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
-			);
-			if (!root) continue;
-			const key = `${server.id}:${normalizeMapKey(root)}`;
+			// The one client that holds the document is the one that was sent it.
+			// Resolving the root reads the disk for each file, on every pass (#6094).
+			let key = this.clientHolding(filePath, server.id)?.[0];
+			if (key === undefined) {
+				const root = await this.clientRegistry.resolveServerRoot(
+					server,
+					filePath,
+				);
+				if (!root) continue;
+				key = `${server.id}:${normalizeMapKey(root)}`;
+			}
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) {
 				const demotedAt = this.notifyPacer.stallDemotedAt(key);
@@ -2433,32 +2641,109 @@ export class LSPService {
 			// A replacement is live again. The old generation's marker no longer
 			// describes this client and must not make a later absence look transient.
 			this.notifyPacer.clearStallDemotion(key);
-			const entry = client.getAllDiagnostics().get(normalizeMapKey(filePath));
+			const path = normalizeMapKey(filePath);
+			const entry = client.getAllDiagnostics(path).get(path);
 			// #6041: a publication the client could not attribute may be an
 			// earlier send's answer, so it is no answer for the marked bytes: the
 			// pair reads as still waiting (#6060 review F9).
 			const backlog = client.getAnswerBacklogForPath?.(filePath);
-			const unattributed = backlog?.unattributed === true;
+			const sent = client.hasNotifyInFlight?.(filePath)
+				? undefined
+				: client.getSentContent?.(filePath);
+			// #6417: the server named the bytes (a version, a pull), or it left no
+			// send unanswered. tsserver publishes its syntax verdict before its
+			// semantic one and names neither, so a count proves nothing there.
+			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
+			// #6597: so under any id, unless it replied to the ask with nothing. The
+			// id stays for a typescript-language-server without the command: it
+			// publishes in the same order, and nothing can confirm it.
+			const confirmable =
+				namedHash === undefined &&
+				repliedNullToAsk.get(client) !== true &&
+				(server.id === "typescript" ||
+					canAskTsserver(
+						client.getAdvertisedCommands?.(),
+						client.getLaunchVariant?.(),
+					));
+			// #6549: a server that can be asked settles an unattributed answer by
+			// the ask, so its reader has to see there is one to ask about.
+			const unattributed = backlog?.unattributed === true && !confirmable;
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
-				publishedAt: unattributed ? undefined : entry?.ts,
+				publishedAt: unattributed
+					? undefined
+					: (entry?.ts ?? (confirmable ? backlog?.unattributedAt : undefined)),
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
-				// #6094 r13 (Db3): the stored answer is about to be replaced.
-				publishPending: client.hasPendingPublication?.(filePath) === true,
+				// #6094 r13 (Db3): the stored answer is about to be replaced. Only
+				// under progress: that server's stored empty answer is the pull from
+				// before its check.
+				publishPending:
+					getStrategy(server.id, client.getLaunchVariant?.())
+						.workDoneProgress === true &&
+					client.hasPendingPublication?.(filePath) === true,
 				...(client.isNotCovered?.(filePath) && { notCovered: true }),
 				// #6230: the verdict is derived once by answerBacklogForPath;
 				// this read only carries it to the drain.
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
-				sentAtMs: client.hasNotifyInFlight?.(filePath)
-					? undefined
-					: client.getSentContent?.(filePath)?.sentAtMs,
+				...(confirmable && { confirmable }),
+				aboutHash:
+					backlog?.currentAnswer !== true || confirmable
+						? undefined
+						: (namedHash ?? (backlog.owedSends === 0 ? sent?.hash : undefined)),
+				sentAtMs: sent?.sentAtMs,
 				hasSpoken: client.hasSpoken?.(),
 			});
 		}
 		return out;
+	}
+
+	/** The one live client of a server that holds the document open. */
+	private clientHolding(
+		filePath: string,
+		serverId: string,
+	): [string, LSPClientInfo] | undefined {
+		const holding = [...this.state.clients].filter(
+			([, held]) =>
+				held.serverId === serverId &&
+				held.isAlive() &&
+				documentIsOpenOn(held, filePath),
+		);
+		return holding.length === 1 ? holding[0] : undefined;
+	}
+
+	/**
+	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
+	 * where its publication names neither the bytes nor what was checked.
+	 * `undefined` when it did not answer, or when the text it holds may have
+	 * changed around the ask. The caller compares `aboutHash` with
+	 * the disk after this returns, so a file that changed meanwhile keeps its
+	 * rows. Never spawns, never sends the document.
+	 */
+	async confirmCachedAnswer(
+		filePath: string,
+		serverId: string,
+		deadlineAt: number,
+		abortSignal?: AbortSignal,
+	): Promise<
+		| {
+				diags: import("./client.js").LSPDiagnostic[];
+				aboutHash: string;
+		  }
+		| undefined
+	> {
+		if (this.checkDestroyed()) return undefined;
+		const client = this.clientHolding(filePath, serverId)?.[1];
+		const aboutHash = heldSendOn(client, filePath)?.hash;
+		if (!client || aboutHash === undefined) return undefined;
+		const diags = await attemptTsserverSyncDiagnostics(
+			filePath,
+			tsserverSyncChannel(client, deadlineAt, abortSignal),
+			aboutHash,
+		);
+		return diags && { diags, aboutHash };
 	}
 
 	/**
@@ -2538,6 +2823,73 @@ export class LSPService {
 				true,
 			);
 		}
+		// #4535: this event is the one its servers get, so the next look has
+		// nothing left to send.
+		if (type === FILE_DELETED) {
+			this.refuseAnswersOver([filePath], Date.now());
+			this.noteUnheldSent(filePath);
+		}
+	}
+
+	/**
+	 * #4535: refuse every stored answer of the servers that may have read one of
+	 * `filePaths`. Its importers are not known, so the whole root is named, once
+	 * per client however many files went (#6541).
+	 */
+	private refuseAnswersOver(filePaths: readonly string[], at: number): void {
+		const roots = new Set<string>();
+		for (const filePath of filePaths)
+			for (const { root } of this.liveClientsOf(
+				getServersForFileWithConfig(filePath),
+				filePath,
+			))
+				if (!roots.has(root) && isUnderDir(filePath, root)) roots.add(root);
+		for (const root of roots) noteWorkspaceFilesChangedOnDisk(root, [root], at);
+	}
+
+	/**
+	 * Tell the live servers that `filePaths` are gone, now: each open document
+	 * is closed there (#6538) and the stored answers that may have read one are
+	 * refused. One notification per client for a folder of any size, and no root
+	 * walk per file: that walk made a folder of 5,000 files cost 63 s (#6541).
+	 */
+	sendDeletedFiles(filePaths: readonly string[]): void {
+		if (this.checkDestroyed() || filePaths.length === 0) return;
+		this.refuseAnswersOver(filePaths, Date.now());
+		this.notifyOutOfBandFileChanges(
+			filePaths.map((filePath) => ({ filePath, type: FILE_DELETED })),
+		);
+	}
+
+	/**
+	 * #4535: tell the live servers of each open document under `root` whose file
+	 * is gone from disk, which closes it there (#6538). An open document wins
+	 * over the disk, so a server that watches the disk itself needs this too. A
+	 * document with a send or a close still on its way waits for the next look.
+	 */
+	sendGoneDocuments(root: string): void {
+		const at = Date.now();
+		const gone = new Set<string>();
+		for (const { client } of this.activeClientsForCwd(root))
+			for (const filePath of client.openDocumentPaths?.() ?? [])
+				if (!client.hasNotifyInFlight?.(filePath) && isGone(filePath))
+					gone.add(filePath);
+		if (gone.size === 0) return;
+		this.sendDeletedFiles([...gone]);
+		logLatency({
+			type: "phase",
+			phase: "lsp_unheld_dependency_changed",
+			filePath: root,
+			durationMs: Date.now() - at,
+			result: `changed:${gone.size}`,
+			metadata: {
+				root,
+				changed: gone.size,
+				deleted: gone.size,
+				open: true,
+				paths: [...gone].slice(0, 5),
+			},
+		});
 	}
 
 	/**
@@ -2569,11 +2921,66 @@ export class LSPService {
 			if (client.isAlive()) client.notify.flushWatched?.();
 	}
 
+	private stampGone(key: string): void {
+		this.unheldStamps.set(key, GONE_STAMP);
+		// A Rust module is a file or a folder.
+		if (![".rs", ""].includes(path.extname(key).toLowerCase())) return;
+		const [oldest] = this.goneRustModules.keys();
+		if (
+			oldest !== undefined &&
+			!this.goneRustModules.has(key) &&
+			this.goneRustModules.size >= LSPService.MAX_GONE_RUST_MODULES
+		) {
+			const known = this.forgottenRustModules ?? path.dirname(oldest);
+			const parts = oldest.split("/");
+			const from = known.split("/").findIndex((part, i) => part !== parts[i]);
+			this.forgottenRustModules =
+				from === -1 ? known : parts.slice(0, from).join("/");
+		}
+		this.goneRustModules.set(key, true);
+	}
+
+	/**
+	 * #6541: the primaries of `spawned` whose empty answer for a Rust file
+	 * leaves out what follows from a deleted module (`missing-modules.ts`).
+	 */
+	private async primariesSilentOnMissingModule(
+		filePath: string,
+		spawned: readonly SpawnedServer[],
+	): Promise<{ ids: string[]; path?: string }> {
+		if (this.goneRustModules.size === 0 || !isFileKind(filePath, "rust"))
+			return { ids: [] };
+		// Loaded when a Rust file is judged: it brings the tree-sitter runtime.
+		const { findMissingRustModule, goneUnder } =
+			await import("./missing-modules.js");
+		const silent: { ids: string[]; path?: string } = { ids: [] };
+		for (const { client, info } of spawned) {
+			if (isAuxiliary(info)) continue;
+			if ((client.getDiagnostics?.(filePath)?.length ?? 0) > 0) continue;
+			const root = normalizeMapKey(client.root);
+			const forgotten = this.forgottenRustModules;
+			// A module this service no longer remembers may still be declared.
+			const missing =
+				(await findMissingRustModule(
+					goneUnder(this.goneRustModules.keys(), client.root),
+				)) ??
+				(forgotten !== undefined &&
+				(forgotten === "" || rootsOverlap(forgotten, root))
+					? forgotten
+					: undefined);
+			if (missing === undefined) continue;
+			silent.ids.push(info.id);
+			silent.path = path.relative(root, missing) || ".";
+		}
+		return silent;
+	}
+
 	/**
 	 * #4532 gap 13: an event sent for `filePath` brought its live servers' view
 	 * up to date, so its {@link unheldStamps} record moves to the stat now (the
-	 * bytes hash is kept when the stat is the one already recorded), or goes
-	 * with the file (a Deleted event, or a path that cannot be statted). Without this, a sender that announces after it notifies
+	 * bytes hash is kept when the stat is the one already recorded), becomes
+	 * {@link GONE_STAMP} for a path that is gone, or is dropped for one that
+	 * cannot be statted. Without this, a sender that announces after it notifies
 	 * (#4742's head-move phase) had each path sent twice.
 	 */
 	private noteUnheldSent(filePath: string): void {
@@ -2584,10 +2991,11 @@ export class LSPService {
 		} catch {
 			// none: an unstattable path drops its record, and its next sighting
 			// takes the first-sighting rule, which errs toward sending.
-			stat = undefined;
+			this.unheldStamps.delete(key);
+			return;
 		}
 		if (stat === undefined) {
-			this.unheldStamps.delete(key);
+			this.stampGone(key);
 			return;
 		}
 		const seen = this.unheldStamps.get(key);
@@ -2616,6 +3024,13 @@ export class LSPService {
 	livePrimaryClientRoots(): Array<{ root: string; spawnedAt: number }> {
 		if (this.checkDestroyed()) return [];
 		return this.clientRegistry.livePrimaryClientRoots();
+	}
+
+	/** #4535: the clients a watched-files event sent now can reach. */
+	liveClients(): readonly object[] {
+		return [...this.state.clients.values()].filter((client) =>
+			client.isAlive(),
+		);
 	}
 
 	/**
@@ -2769,6 +3184,200 @@ export class LSPService {
 					watchedTypeForOpen(stat.mtimeMs, client.launchedAt) === FILE_CREATED,
 			);
 		return seen.sha256 === undefined || seen.sha256 !== stamp.sha256;
+	}
+
+	/**
+	 * #4535: the live primary clients whose server registered watched-files
+	 * patterns: the ones pi-lens owes an event for a closed file another program
+	 * changed. A server that registered none watches the disk itself.
+	 */
+	closedFileWatchers(): ClosedFileWatcher[] {
+		if (this.checkDestroyed()) return [];
+		const watchers: ClosedFileWatcher[] = [];
+		for (const [key, client] of this.state.clients) {
+			if (!client.isAlive()) continue;
+			const serverId = client.serverId;
+			if (isAuxiliary(getServerById(serverId))) continue;
+			const covers = client.watchedFileMatcher?.();
+			if (!covers) continue;
+			// A pattern may cover every file (pyright registers `**`), so the
+			// server's own file types bound it. Asked once per extension.
+			const served = new Map<string, boolean>();
+			const serves = (filePath: string) => {
+				const name = path.basename(filePath);
+				const type = path.extname(name).toLowerCase() || name;
+				let known = served.get(type);
+				if (known === undefined) {
+					known = getServersForFileWithConfig(filePath).some(
+						(server) => server.id === serverId,
+					);
+					served.set(type, known);
+				}
+				return known;
+			};
+			watchers.push({
+				client,
+				root: normalizeMapKey(client.root),
+				launchedAt: this.clientRegistry.clientLaunchStartedAt.get(key) ?? 0,
+				serves,
+				wants: (filePath) =>
+					serves(filePath) && covers(path.basename(filePath)),
+			});
+		}
+		return watchers;
+	}
+
+	/**
+	 * #4535: bring each watcher's view of the closed files under `root` up to
+	 * date with `files`, what a complete walk of the root just found. Every file
+	 * whose bytes moved since its {@link unheldStamps} record goes to its
+	 * watchers in one watched-files notification per client, and so does every
+	 * recorded file that is gone. A file seen for the first time takes the rule
+	 * of {@link unheldBytesMoved}. The importers of a changed file are not known,
+	 * so each client told of one has every answer under its root refused and
+	 * every document it holds pushed again on its next touch. Unchanged files
+	 * cost a map lookup each. Answers how many files changed.
+	 */
+	async syncClosedFiles(
+		root: string,
+		files: readonly ClosedFile[],
+		watchers: readonly ClosedFileWatcher[],
+	): Promise<number> {
+		if (this.checkDestroyed()) return 0;
+		const at = Date.now();
+		const readClosed = (file: { filePath: string; key: string }) =>
+			watchers.filter(
+				(watcher) =>
+					file.key.startsWith(`${watcher.root}/`) &&
+					watcher.wants(file.filePath) &&
+					watcher.client.isAlive() &&
+					!documentIsOpenOn(watcher.client, file.filePath),
+			);
+		const sameStat = (seen: ContentStamp | undefined, file: ClosedFile) =>
+			seen?.size === file.size && seen.mtimeMs === file.mtimeMs;
+		const present = new Set<string>();
+		const toRead: Array<{ file: ClosedFile; seen: ContentStamp | undefined }> =
+			[];
+		for (const file of files) {
+			present.add(file.key);
+			const seen = this.unheldStamps.get(file.key);
+			if (
+				sameStat(seen, file) &&
+				(seen?.sha256 !== undefined || file.size > CONTENT_HASH_MAX_BYTES)
+			)
+				continue;
+			if (readClosed(file).length > 0) toRead.push({ file, seen });
+		}
+		// A recorded file's bytes decide whether an event goes out; a first
+		// sighting's only save a later one. So the budget goes to the first kind.
+		toRead.sort(
+			(a, b) =>
+				Number(a.seen === undefined) - Number(b.seen === undefined) ||
+				compareOrdinal(a.file.key, b.file.key),
+		);
+		let budget = LSPService.CLOSED_FILE_READ_BUDGET;
+		const changes: Array<{ file: ClosedFile; type: number; born: boolean }> =
+			[];
+		await mapWithConcurrency(
+			toRead,
+			LSPService.CLOSED_FILE_READS,
+			async ({ file, seen }) => {
+				let stamp: ContentStamp = { size: file.size, mtimeMs: file.mtimeMs };
+				if (file.size <= CONTENT_HASH_MAX_BYTES && file.size <= budget) {
+					budget -= file.size;
+					try {
+						const bytes = await fs.readFile(file.filePath);
+						const after = await fs.stat(file.filePath);
+						// Written during the read: the stat alone is kept, so the next
+						// look compares again.
+						if (after.size === file.size && after.mtimeMs === file.mtimeMs)
+							stamp = stampContentBytes(bytes, file.mtimeMs);
+					} catch (cause) {
+						// The stat alone is kept, and a moved stat is sent as a change.
+						if (!isGone(file.filePath))
+							recordDegradationOnce({
+								kind: "lsp-unheld-dependency-unreadable",
+								subject: root,
+								reason: `could not read a closed file to compare its bytes; a change of its stat is sent as a change: ${cause instanceof Error ? cause.message : String(cause)}`,
+							});
+					}
+				}
+				// Another sender brought this path up to date during the read.
+				if (this.unheldStamps.get(file.key) !== seen) return;
+				this.unheldStamps.set(file.key, stamp);
+				const moved =
+					seen === undefined
+						? readClosed(file).some(
+								(watcher) =>
+									watchedTypeForOpen(file.mtimeMs, watcher.launchedAt) ===
+									FILE_CREATED,
+							)
+						: !sameStat(seen, file) &&
+							(seen.sha256 === undefined || seen.sha256 !== stamp.sha256);
+				if (moved)
+					changes.push({
+						file,
+						type: FILE_CHANGED,
+						born: seen === undefined,
+					});
+			},
+		);
+		for (const key of this.unheldStamps.keys()) {
+			if (!key.startsWith(`${root}/`) || present.has(key)) continue;
+			// Told once already.
+			if (this.unheldStamps.get(key) === GONE_STAMP) continue;
+			const file = { filePath: key, key, size: 0, mtimeMs: 0 };
+			if (readClosed(file).length === 0 || !isGone(key)) continue;
+			this.stampGone(key);
+			changes.push({ file, type: FILE_DELETED, born: false });
+		}
+		if (changes.length === 0 || this.checkDestroyed()) return 0;
+		const told = new Map<ClosedFileWatcher, typeof changes>();
+		for (const change of changes)
+			for (const watcher of readClosed(change.file)) {
+				const list = told.get(watcher) ?? [];
+				list.push(change);
+				told.set(watcher, list);
+			}
+		for (const [{ client }, list] of told) {
+			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
+			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
+			// An edit is dated now, the time of its own event. An older event can
+			// share that millisecond, so a deletion is dated one later.
+			if (client.resendRecheck === "silent")
+				for (const { file, type } of list)
+					noteWorkspaceFileCreated(
+						client.serverId,
+						client.root,
+						[file.key],
+						Date.now() + (type === FILE_DELETED ? 1 : 0),
+					);
+			for (const { file, type } of list)
+				client.notify.watchedFileChange(file.filePath, type);
+			client.notify.flushWatched?.();
+			// One no look had seen may be new to the server: only Created clears a
+			// cached failed import (#4320), and the client knows which are new to it.
+			const created = list.flatMap(({ file, born }) => {
+				if (!born) return [];
+				const stat = nodeFs.statSync(file.filePath, { throwIfNoEntry: false });
+				return stat ? [{ filePath: file.filePath, stat }] : [];
+			});
+			if (created.length > 0) client.notify.announceCreated(created);
+		}
+		logLatency({
+			type: "phase",
+			phase: "lsp_unheld_dependency_changed",
+			filePath: changes[0]?.file.filePath ?? root,
+			durationMs: Date.now() - at,
+			result: `changed:${changes.length}`,
+			metadata: {
+				root,
+				changed: changes.length,
+				deleted: changes.filter(({ type }) => type === FILE_DELETED).length,
+				paths: changes.slice(0, 5).map(({ file }) => file.filePath),
+			},
+		});
+		return changes.length;
 	}
 
 	/**
@@ -3085,9 +3694,17 @@ export class LSPService {
 					// whether the heal landed. The drift record is stamped in exactly
 					// one place — recordFullyCoveredSync, and only on full coverage —
 					// so "did the record advance to this content" IS the answer.
+					// #6582: a touch that had nothing to send stamps nothing, so the
+					// servers' own records answer for it. A save it owes counts too:
+					// nothing but this recovery sends it again.
 					return (
 						this.documentDrift.peek(filePath)?.fingerprint ===
-						fingerprintDocumentContent(content)
+							fingerprintDocumentContent(content) ||
+						this.everyHolderHas(
+							filePath,
+							this.hashContent(content),
+							saved === true,
+						)
 					);
 				},
 				// #4503: the tracker's own `holdsDocument` answers this same question
@@ -3202,11 +3819,35 @@ export class LSPService {
 	 * backstop can never spawn a server just to correct a view nobody has.
 	 */
 	private hasLiveClientHoldingDocument(filePath: string): boolean {
-		for (const client of this.state.clients.values()) {
-			if (!client.isAlive()) continue;
-			if (documentIsOpenOn(client, filePath)) return true;
-		}
-		return false;
+		return this.liveHolders(filePath).length > 0;
+	}
+
+	private liveHolders(filePath: string): LSPClientInfo[] {
+		return [...this.state.clients.values()].filter(
+			(client) => client.isAlive() && documentIsOpenOn(client, filePath),
+		);
+	}
+
+	/** #6582: does every live client that holds the document end on this text,
+	 *  with no other send on its way, and with the save if the caller asked for
+	 *  one and the server takes saves? */
+	private everyHolderHas(
+		filePath: string,
+		contentHash: string,
+		saved: boolean,
+	): boolean {
+		const holders = this.liveHolders(filePath);
+		return (
+			holders.length > 0 &&
+			holders.every(
+				(client) =>
+					client.getSentContent?.(filePath)?.hash === contentHash &&
+					client.hasNotifyInFlight?.(filePath) === false &&
+					(!saved ||
+						client.getSaveOptions?.() === undefined ||
+						lastPushSavedOn(client, filePath)),
+			)
+		);
 	}
 
 	/**
@@ -3277,12 +3918,18 @@ export class LSPService {
 	}
 
 	/**
-	 * Open a file in LSP (sends textDocument/didOpen)
+	 * Open a file in LSP (sends textDocument/didOpen). Text the server already
+	 * holds is not sent again (#6582), unless another file changed after it or
+	 * `resendUnchanged` asks for it to make the server check again.
 	 */
 	async openFile(
 		filePath: string,
 		content: string,
-		options?: { preserveDiagnostics?: boolean; spawnBudgetMs?: number },
+		options?: {
+			preserveDiagnostics?: boolean;
+			spawnBudgetMs?: number;
+			resendUnchanged?: boolean;
+		},
 	): Promise<void> {
 		if (this.checkDestroyed()) return;
 		// #1783: anchored before the client acquisition, for the same reason
@@ -3299,6 +3946,18 @@ export class LSPService {
 					content,
 					languageId,
 					options?.preserveDiagnostics,
+					undefined,
+					undefined,
+					undefined,
+					this.hashContent(content),
+					(sentAtMs) =>
+						options?.resendUnchanged !== true &&
+						this.heldSendStands(spawned.client, filePath, sentAtMs) &&
+						// The caller reads the stored answer next and waits for no
+						// re-check, so an answer another file's change may renew
+						// does not stand.
+						this.otherFileSavedAt(spawned.client, filePath) < sentAtMs &&
+						!this.otherTextChangedSince(spawned.client, filePath, sentAtMs),
 				);
 				// #1783: openFile is a real sync path — actionable-warnings and the
 				// diagnostic-freshness callers reach a server through here and never
@@ -3704,14 +4363,20 @@ export class LSPService {
 			// stalled server (which has no entry) gets re-pushed. `notifySkipped` stays
 			// as the file-level "every server was skipped" summary for the logs and the
 			// no-new-version baseline below.
+			const sendDecidedAt = Date.now();
+			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
+				options.resendUnchanged === true &&
+				serverTraits(entry.info).resendRecheck === "rechecks";
+			const sendsUnderWay = new Set(
+				spawned
+					.map((entry) => entry.client)
+					.filter((client) => client.hasNotifyInFlight?.(filePath) === true),
+			);
 			const notifySkippedServerIds = new Set(
 				spawned
 					.filter(
 						(entry) =>
-							!(
-								options.resendUnchanged === true &&
-								serverTraits(entry.info).resendRecheck === "rechecks"
-							) &&
+							!wantsResend(entry) &&
 							this.shouldSkipNotify(
 								filePath,
 								contentHash,
@@ -3723,25 +4388,15 @@ export class LSPService {
 			);
 			const notifySkipped =
 				spawned.length > 0 && notifySkippedServerIds.size === spawned.length;
-			// #6294: clangd and Pyrefly re-check a saved file's dependents and
-			// publish them after the save. A skipped server's stored answer may
-			// predate that re-check (replayed at once, it kept the finding a
+			// #6294: a skipped server's stored answer may predate the re-check that
+			// another file's save starts (replayed at once, it kept the finding a
 			// header's restore had removed), so it waits for its next answer until
-			// its budget, counted from the last save of another file that landed on
-			// it (a `holders` record: `noteSavedChange` or the drift heal), runs
-			// out. Exclude `normalizedPath` itself so an unchanged re-query of one
-			// file does not wait out its own earlier save (#6299).
+			// its budget, counted from that save (`otherFileSavedAt`), runs out.
 			// Read when an answer is judged due, not before the send: a save that
 			// lands during this touch counts (#6495).
 			const lastSaveAt = (entry: (typeof spawned)[number]): number =>
 				notifySkippedServerIds.has(entry.info.id)
-					? workspaceFileCreatedAtFor(
-							(id) => id === entry.info.id,
-							(root) => root === entry.client.root,
-							(creation) =>
-								creation.sentTo === "holders" &&
-								creation.path !== normalizedPath,
-						)
+					? this.otherFileSavedAt(entry.client, filePath)
 					: 0;
 			// #3405: a debounced server keeps the bytes it holds; a save it is owed
 			// goes alone (`saveDebouncedPush`).
@@ -4019,6 +4674,18 @@ export class LSPService {
 										// these exact bytes (`contentHash` above). Without it the send
 										// walks the document again for the same sha256.
 										contentHash,
+										// #6508: a drift sweep or another touch may land the same
+										// bytes first; its send stands unless a file was created since
+										// or the caller wants these bytes sent again.
+										// #6582: so does a send this touch found under way. An older
+										// one stands for the drift pass alone: it wants the server to
+										// hold the disk's bytes, not an answer of its own.
+										(sentAtMs) =>
+											!wantsResend(entry) &&
+											(sentAtMs >= sendDecidedAt ||
+												sendsUnderWay.has(entry.client) ||
+												source === "drift_resync") &&
+											this.heldSendStands(entry.client, filePath, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);
@@ -4227,6 +4894,8 @@ export class LSPService {
 			// (undefined = the race didn't produce an answer; the end-of-wait
 			// fallback below may still fill it in on a timed-out empty result).
 			let tsserverSyncEligible = false;
+			// #6581: the raced ask got vtsls's `null`; not asked again.
+			let unreadableReply = false;
 			// #1639/#3187: `ensureWarmForSweep`'s readiness probe (`source:
 			// "lsp_sweep_warmup"`) is the one touch that is single-server,
 			// `clientScope: "primary"` and NON-collecting at the same time. Both
@@ -4234,6 +4903,9 @@ export class LSPService {
 			// read the same fact, so it is derived once, here.
 			const isWarmupTouch = source === "lsp_sweep_warmup";
 			let tsserverSyncConfirmed: AnswerAtMerge | undefined;
+			// #6547: the race asked the primary and got no answer. What the server
+			// published, or did not, is then no proof of a clean file.
+			let askUnanswered = false;
 			let diagnosticsUnsupportedServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
 				// Resolution: env wins so users can tune the cap without rebuilding.
@@ -4459,16 +5131,11 @@ export class LSPService {
 
 				// #707: evaluate the tsserver sync clean-confirm gate BEFORE the wait
 				// starts. Cheap synchronous gates first (notify succeeded, collecting,
-				// primary scope, `serverId === "typescript"` — the sync commands this
-				// races are tsserver-specific protocol extensions, not a generic
-				// push-only capability, so #799 giving other servers (marksman) the
-				// SAME `silentOnClean` marker must not route them into a sync attempt
-				// that can never succeed for them), then the live capability-snapshot
-				// tier classification (`classifyCascadeWaitTier`, which also excludes
-				// native-ts7 via `launchVariant`). Every other server fails this
-				// synchronous gate and pays ZERO extra work — not even the snapshot
-				// read; a non-typescript `silentOnClean` server instead gets the
-				// generic (non-racing) clean-confirm fallback further below.
+				// primary scope), then `canAskTsserver` (#6581: the advertised command,
+				// never the server id, so a custom or overridden launch is asked too;
+				// native TS7 is not) and the push-only mode, since a pull primary
+				// answers this version through its pull. Every other server fails this
+				// gate and pays nothing.
 				// #3187: the warm-up touch is eligible too, though it collects
 				// nothing. `collectDiagnostics` is here because a touch that discards
 				// its diagnostics has nothing to carry a confirm INTO — but the warm-up
@@ -4484,28 +5151,30 @@ export class LSPService {
 				// it whenever an auxiliary is enabled, which is the default, so a clean
 				// edit read 1000 ms of silence as its confirm. The confirm answers for
 				// the touch's one primary (`primaryEntries[0]`); the auxiliaries keep
-				// their own waits and grace.
-				if (
-					!notifyWriteTimedOut &&
-					(options.collectDiagnostics === true || isWarmupTouch) &&
-					(clientScope === "primary"
-						? spawned.length === 1
-						: clientScope === "with-auxiliary") &&
-					primaryEntries.length === 1 &&
-					primaryEntries[0].client.serverId === "typescript" &&
-					getStrategy(
-						primaryEntries[0].client.serverId,
-						primaryEntries[0].client.getLaunchVariant?.(),
-					).silentOnClean === true
-				) {
-					try {
-						const snapshots = await this.getCapabilitySnapshots(filePath);
-						tsserverSyncEligible =
-							classifyCascadeWaitTier(this, filePath, snapshots) ===
-							"tier3-silent";
-					} catch {
-						// Fail-safe: ineligible — today's full wait, no sync attempt.
+				// their own waits and grace. #6547: so does the "all" scope, the full
+				// sweep's: it read each clean file from 1000 ms of silence, which made
+				// a sweep of 597 files take 435 s. Its auxiliaries are still awaited
+				// in full (`pushWait` below).
+				try {
+					if (
+						!notifyWriteTimedOut &&
+						(options.collectDiagnostics === true || isWarmupTouch) &&
+						(clientScope === "primary"
+							? spawned.length === 1
+							: clientScope === "with-auxiliary" || clientScope === "all") &&
+						primaryEntries.length === 1 &&
+						canAskTsserver(
+							primaryEntries[0].client.getAdvertisedCommands?.(),
+							primaryEntries[0].client.getLaunchVariant?.(),
+						) &&
+						primaryEntries[0].client.getWorkspaceDiagnosticsSupport().mode ===
+							"push-only"
+					) {
+						tsserverSyncEligible = true;
 					}
+				} catch {
+					// A client whose capability read throws is not asked: the touch stays
+					// unconfirmed, as before the question existed.
 				}
 
 				const waitStartedAt = Date.now();
@@ -4513,8 +5182,7 @@ export class LSPService {
 				// slow auxiliary no longer holds the push wait to its own deadline.
 				// Primary waits resolve on their own per-server budget; once ALL primaries
 				// have settled the auxiliaries get at most auxGraceMs before we proceed.
-				// Primary-only and "all"/"primary" scopes are completely unaffected —
-				// they fall through to the original Promise.all path below.
+				// The "all" and "primary" scopes have no grace: they await every wait.
 				//
 				// "Primary" here = a server whose LSPServerInfo.role is not "auxiliary".
 				// In the with-auxiliary spawn list, `getClientForFile` returns the
@@ -4644,9 +5312,15 @@ export class LSPService {
 				// ends, so that auxiliary is still latched as on master (#5911 state
 				// table row 9, R-auxlatch).
 				const firstContactUnmeasuredServerIds = new Set<string>();
+				/** #6547: the primary was asked, did not answer, and published no error. */
+				const onlyAskSettles = (entry: (typeof spawned)[number]): boolean =>
+					askUnanswered &&
+					entry === primaryEntries[0] &&
+					publicationLeavesErrorsOpen(entry.client.getDiagnostics(filePath));
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
+					if (onlyAskSettles(entry)) return false;
 					// #6015: the sync confirm answered for the primary it raced, which
 					// published nothing.
 					if (
@@ -4762,6 +5436,19 @@ export class LSPService {
 				}
 				// Primary confirmation deadlines start when the waits arm.
 				const waitArmedAt = Date.now();
+				// #6508: one look at the held documents for all of this touch's waits.
+				// The full pass, not the one this touch started: that one reads 64
+				// documents, sends 4 changes, and runs at most every 10 s.
+				let heldDocumentsSynced: Promise<boolean> | undefined;
+				const syncHeldDocuments = (): Promise<boolean> =>
+					(heldDocumentsSynced ??= this.sweepDocumentDrift({
+						force: true,
+						full: true,
+					}).then(
+						(pass) => pass?.failed === 0,
+						// none: the wait keeps its whole budget, as before #6508.
+						() => false,
+					));
 				const perServerWaits = spawned.map((entry, entryIndex) => {
 					if (
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
@@ -4825,6 +5512,9 @@ export class LSPService {
 						// own `abortSignal` in `cancelOptions` still wins.
 						const signalOptions = {
 							abortSignal: touchAbortSignal,
+							...(notifySkippedServerIds.has(entry.info.id) && {
+								syncHeldDocuments,
+							}),
 							...cancelOptions,
 						};
 						const answerDueMs =
@@ -4919,7 +5609,7 @@ export class LSPService {
 								expiredWaitServerIds.add(entry.info.id);
 								// #5487: it lapsed while the server still announced it was
 								// loading, so the verdict names that, not a silent server.
-								const block = entry.client.readinessBlock?.();
+								const block = entry.client.readinessBlock?.(filePath);
 								if (block?.reason === "server-loading") {
 									loadingExpiredServerIds.add(entry.info.id);
 								} else if (block?.reason === "server-load-failed") {
@@ -5107,13 +5797,11 @@ export class LSPService {
 						});
 				});
 
-				// #6015: the primaries' phase: every non-auxiliary wait (every wait
-				// when no auxiliary grace applies). The #707 sync confirm decides it
-				// on either scope, and the auxiliary grace starts once it is decided.
+				// #6015: the primaries' phase: every non-auxiliary wait. The #707 sync
+				// confirm decides it on every scope, and the auxiliary grace starts
+				// once it is decided.
 				const primaryPhase: Promise<void> = Promise.all(
-					hasTouchAuxiliaries
-						? perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info))
-						: perServerWaits,
+					perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info)),
 				).then(() => {});
 				const primaryDecided: Promise<void> = tsserverSyncEligible
 					? (async () => {
@@ -5126,12 +5814,12 @@ export class LSPService {
 							// #6015 r2, the identity rule: the sync's answer is the raced
 							// primary's whenever the sync answers, and the push decides only
 							// after the sync failed. The request is sent after this touch's
-							// didChange on the one ordered channel, so its answer is for these
-							// bytes or newer. A publish carries no version, and tsserver's
-							// publish for an earlier edit can land after this touch's
-							// didChange (the sync answered that edit and cancelled its wait,
-							// so nothing consumed it): it settled this push wait as the
-							// answer, a dirty edit read clean and a clean edit read the old
+							// didChange on the one ordered channel, and the seam refuses the
+							// answer once another text was sent (#6549). A publish carries
+							// no version, and tsserver's publish for an earlier edit can
+							// land after this touch's didChange (the sync answered that
+							// edit and cancelled its wait, so nothing consumed it): it
+							// settled this push wait as the answer, a dirty edit read clean and a clean edit read the old
 							// error. So the push no longer wins a race.
 							//
 							// #6175: so the request goes out at once, right behind the
@@ -5173,11 +5861,23 @@ export class LSPService {
 														: Math.min(primaryDeadlineAt, syncDeadlineAt),
 													touchAbortSignal,
 												),
+												contentHash,
+												() => {
+													unreadableReply = true;
+												},
 											);
 								if (answer === undefined) {
-									// Unavailable, failed, cut at the deadline or aborted: the push
-									// wait decides on its own budget, and the end-of-wait fallback
-									// below still gets its shot on a timed-out empty result.
+									// Unavailable, failed, cut at the deadline or aborted. A server
+									// that cannot be asked is decided by the push wait on its own
+									// budget. For one that can (#6547), the push wait ends, and
+									// without a published error the end-of-wait fallback below asks
+									// once more. #6581: a reply this module cannot read (vtsls)
+									// is a server that cannot be asked.
+									askUnanswered =
+										!unreadableReply &&
+										primaryClient
+											.getAdvertisedCommands()
+											.includes(TSSERVER_REQUEST_COMMAND);
 									await primaryPhase;
 									return;
 								}
@@ -5417,7 +6117,13 @@ export class LSPService {
 								});
 							});
 						})()
-					: primaryDecided;
+					: // #6547: no grace on this scope: the auxiliaries run to their own
+						// budgets, beside or after the primaries' phase.
+						primaryDecided.then(async () => {
+							await Promise.all(
+								perServerWaits.filter((_, i) => isAuxiliary(spawned[i].info)),
+							);
+						});
 				await pushWait;
 				const waitedMs = Date.now() - waitStartedAt;
 				const firstContactCustomServerIds = spawned
@@ -5546,7 +6252,8 @@ export class LSPService {
 				if (
 					waitedMs + 20 >= timeoutMs ||
 					firstContactErroredServerIds.size > 0 ||
-					expiredWaitServerIds.size > 0
+					expiredWaitServerIds.size > 0 ||
+					primaryEntries.some(onlyAskSettles)
 				) {
 					// #5895 r9: something lapsed besides a dead client's wait. Only
 					// then are the timeout records below true.
@@ -5738,10 +6445,13 @@ export class LSPService {
 								);
 								return silentServerOf(
 									entry,
-									classifyServerWaitTier(
-										entry.client.serverId,
-										capabilities,
-									) === "tier3-silent",
+									// #6547: a primary that can be asked is never read from its
+									// silence; the end-of-wait request below asks once more.
+									!onlyAskSettles(entry) &&
+										classifyServerWaitTier(
+											entry.client.serverId,
+											capabilities,
+										) === "tier3-silent",
 									capabilities,
 								);
 							});
@@ -6068,8 +6778,7 @@ export class LSPService {
 			// timeout) and the wait timed out with an empty result on an eligible
 			// touch, give the sync clean-confirm one last shot before reporting
 			// inconclusive. `tsserverSyncEligible` already encodes every gate (notify
-			// succeeded, collecting, one primary, tier3-silent classic typescript —
-			// native-ts7 excluded by `classifyCascadeWaitTier`). If the sync call
+			// succeeded, collecting, one primary, push-only, `canAskTsserver`). If the sync call
 			// answers (even with an empty body, which is a confirmed clean), we use
 			// those diagnostics as the confirmed result and clear the
 			// `diagnosticsTimedOut` flag so the touch is no longer treated as
@@ -6082,6 +6791,7 @@ export class LSPService {
 			if (
 				diagnosticsTimedOut &&
 				tsserverSyncEligible &&
+				!unreadableReply &&
 				// #5895 r11 (Greptile ALH-f): after the caller's abort no new wait
 				// starts on this touch: an Escape must not buy a second wait. A
 				// death still asks: the dead client refuses at once.
@@ -6090,9 +6800,9 @@ export class LSPService {
 				touchAbortSignal?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
-				// #6015: the primary contributed nothing; an auxiliary's findings
+				// #6015: the primary said nothing of an error; an auxiliary's findings
 				// beside it do not answer for the primary.
-				syncClient.getDiagnostics(filePath).length === 0
+				publicationLeavesErrorsOpen(syncClient.getDiagnostics(filePath))
 			) {
 				try {
 					// #6015 (WQ): ends at the hook's deadline or the caller's reply
@@ -6101,6 +6811,7 @@ export class LSPService {
 					const syncResult = await attemptTsserverSyncDiagnostics(
 						filePath,
 						tsserverSyncChannel(syncClient, syncDeadlineAt, touchAbortSignal),
+						contentHash,
 					);
 					if (syncResult !== undefined) {
 						// #6094: the command answered; nothing later is owed.
@@ -6140,8 +6851,8 @@ export class LSPService {
 			// typescript's active sync-command race above. That mechanism is
 			// TS-specific (`attemptTsserverSyncDiagnostics` races an actual
 			// `typescript.tsserverRequest` — no equivalent protocol exists for
-			// e.g. marksman) and is now scoped to `serverId === "typescript"`
-			// only (see the gate above), so it never fires for another
+			// e.g. marksman) and is asked only of a server that advertises it
+			// (see the gate above), so it never fires for another
 			// `silentOnClean` server. This is the generic fallback for those
 			// servers: if the wait ran its full budget with a successful notify
 			// write and nothing published, and the live capability snapshot
@@ -6248,6 +6959,10 @@ export class LSPService {
 			// confirmation as proof of coverage still fails closed. What it no longer does
 			// is throw away the primary's answer, which is the #533 honesty doctrine
 			// cutting both ways.
+			const silentOnMissingModule =
+				options.collectDiagnostics === true
+					? await this.primariesSilentOnMissingModule(filePath, spawned)
+					: { ids: [] };
 			// #6094: a primary whose strategy declares `workDoneProgress` and
 			// whose client still holds an active progress token has answered
 			// only its native half (rust-analyzer's pull is empty while
@@ -6265,11 +6980,22 @@ export class LSPService {
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						return false;
 					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6592: the server pushed a finding for this file, a send
+					// dropped it, and the empty pull does not speak for it.
+					if (entry.client.missesPushedFinding?.(filePath) === true)
+						return true;
 					// #6094 r13 (state table P3): the check published and ended
 					// its progress, but the client has not stored the publish yet
 					// (rust: 150 ms quiet window); the empty answer read here is
-					// the earlier pull, not the check's. Trait-gated in the client.
-					if (entry.client.hasPendingPublication?.(filePath) === true)
+					// the earlier pull, not the check's.
+					const { progressBeginGraceMs: grace, workDoneProgress } = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					if (
+						workDoneProgress === true &&
+						entry.client.hasPendingPublication?.(filePath) === true
+					)
 						return true;
 					// #6094 r3: the warm order — the pull answered before the
 					// server's checking work even began. Inside the trait's
@@ -6277,10 +7003,6 @@ export class LSPService {
 					// changed on the server, an empty answer is unsettled
 					// (the work may still begin); a completed progress cycle
 					// whose answer is stamped at/after its begin settles it.
-					const grace = getStrategy(
-						entry.info.id,
-						entry.client.getLaunchVariant?.(),
-					).progressBeginGraceMs;
 					if (grace === undefined) return false;
 					const changedAtMs =
 						entry.client.getDocumentChangedAtMs?.(filePath) ??
@@ -6288,36 +7010,67 @@ export class LSPService {
 					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
 				})
 				.map((entry) => entry.info.id);
-			// #6094 slice 3: every primary that ends a touch without an answer
-			// marks its pair, whatever the server, and so does a progress-trait
-			// primary's empty answer. The mark changes no verdict here; turn end,
-			// settle and the commit gate collect what the server publishes later.
-			// A superseded send marks nothing: the newer touch owns the pair.
+			// #6094: every primary leaves a pair, whatever the server, because any
+			// answer may still be replaced, also an empty one the touch read as
+			// clean (#6423). The pair says what this touch returned, so turn end,
+			// settle and the commit gate tell only what comes later. The mark
+			// changes no verdict here and adds no wait. A superseded send leaves
+			// the newer touch's pair as it is.
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const serverId = entry.info.id;
-					const superseded = supersededServerIds.includes(serverId);
+					const marked = hasPendingAuxiliaryCoverage(
+						filePath,
+						serverId,
+						options.sessionId,
+					);
+					if (marked && supersededServerIds.includes(serverId)) continue;
 					const inline = answerAtMerge.get(entry.client)!;
+					const strategy = getStrategy(
+						serverId,
+						entry.client.getLaunchVariant?.(),
+					);
+					const missed = missedWaitPrimaryIds.includes(serverId);
+					// A server that checks under progress answers empty first; its
+					// check still owes the answer.
+					const owed =
+						inline.diags.length === 0 &&
+						(missed || strategy.workDoneProgress === true);
+					const silentClean =
+						owed &&
+						missed &&
+						!diagnosticsUnansweredPrimaryServerIds.includes(serverId);
+					if (silentClean) entry.client.noteSilenceReadClean?.(filePath);
+					// Only an edit or a one-file query pairs an answer it received: a
+					// sweep would fill the store.
 					if (
-						inline.diags.length > 0 ||
-						(syncConfirmed && entry === primaryEntries[0])
-					) {
-						// #6094: this touch returns them, so an earlier edit's pair
-						// must not tell them again as late, nor stay owed an answer
-						// after the sync confirm read the file clean.
-						if (
-							!superseded &&
-							hasPendingAuxiliaryCoverage(filePath, serverId, options.sessionId)
-						)
-							markPendingLatePrimaryCoverage(
-								filePath,
-								[serverId],
-								startedAt,
-								captureAuxPublicationBacklog(entry.client, filePath),
-								options.sessionId,
-								false,
-								{
+						!owed &&
+						!marked &&
+						options.sessionId === undefined &&
+						options.explicitQuery !== true
+					)
+						continue;
+					// The silence read clean, or the server published findings before
+					// and would have published a change to them inside its measured
+					// window. One it did publish, not stored yet, is still due.
+					const noAnswerDue =
+						owed &&
+						missed &&
+						(silentClean ||
+							(measuredQuietWindowMs(strategy) !== undefined &&
+								entry.client.hasPendingPublication?.(filePath) !== true &&
+								entry.client.hasUnwithdrawnPushFindings?.(filePath) === true));
+					markPendingLatePrimaryCoverage(
+						filePath,
+						[serverId],
+						startedAt,
+						captureAuxPublicationBacklog(entry.client, filePath),
+						options.sessionId,
+						noAnswerDue,
+						owed
+							? undefined
+							: {
 									publishedAtMs:
 										entry.client.hasActiveProgress?.() === true
 											? undefined
@@ -6326,28 +7079,14 @@ export class LSPService {
 										lateFindingKey,
 									),
 								},
-							);
-						continue;
-					}
-					const missed = missedWaitPrimaryIds.includes(serverId) && !superseded;
-					if (
-						!missed &&
-						!getStrategy(serverId, entry.client.getLaunchVariant?.())
-							.workDoneProgress
-					)
-						continue;
-					markPendingLatePrimaryCoverage(
-						filePath,
-						[serverId],
-						startedAt,
-						captureAuxPublicationBacklog(entry.client, filePath),
-						options.sessionId,
-						missed && !diagnosticsUnansweredPrimaryServerIds.includes(serverId),
+						entry.client.getDocumentChangedAtMs?.(filePath),
 					);
 				}
 			}
 			const verdict = resolveTouchVerdict({
 				progressServerIds: progressPrimaryServerIds,
+				missingModuleServerIds: silentOnMissingModule.ids,
+				missingModulePath: silentOnMissingModule.path,
 				unavailablePrimaryServerIds,
 				disabledPrimaryServerIds: unanswered.disabledServerIds,
 				primaryUnavailableCause: unanswered.cause,
@@ -7676,6 +8415,15 @@ export class LSPService {
 		return spawned?.client.getSentSettings?.();
 	}
 
+	/** #6549: the send the file's own server holds ({@link heldSendOn}). */
+	async getHeldSend(filePath: string): Promise<TsserverHeldSend | undefined> {
+		const spawned = await this.getClientForFile(
+			filePath,
+			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		);
+		return heldSendOn(spawned?.client, filePath);
+	}
+
 	/**
 	 * Run a server command via workspace/executeCommand (hardened: allowlisted by
 	 * advertisement in the client). If filePath is given, target that file's
@@ -7745,6 +8493,9 @@ export class LSPService {
 			if (!entry?.isAlive()) continue;
 			const run = entry.executeReadOnlyCommand;
 			if (typeof run !== "function") continue;
+			// #6581: the file's first live client may be an auxiliary. A custom
+			// server's row comes after them, so ask the one that offers the command.
+			if (!entry.getAdvertisedCommands().includes(command)) continue;
 			return run.call(entry, command, args);
 		}
 		return { executed: false, reason: "no live LSP server for file" };
@@ -8242,7 +8993,15 @@ export class LSPService {
 				// what a file watcher reports beside didRenameFiles. A server
 				// without didRename (Pyrefly registers only willRename) otherwise
 				// hears Changed for the destination, whose inode keeps its birth.
-				{ observe: false, watchedFileSink: this },
+				{
+					observe: false,
+					watchedFileSink: this,
+					// #6541: whose stores the old path's delete reaches; the
+					// mutation itself is recorded once, below.
+					...(options.mutationContext
+						? { mutationContext: options.mutationContext }
+						: {}),
+				},
 			);
 		} catch (err) {
 			if (options.mutationContext) {

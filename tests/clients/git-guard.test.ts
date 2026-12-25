@@ -1901,6 +1901,11 @@ describe("#4725: the record's writers read it whatever its age", () => {
 					true,
 				],
 				[
+					"the --lens-guard-off writer's record since #5905",
+					{ content: "x", deliveryId: "id", resolvedFiles: ["a.ts"] },
+					true,
+				],
+				[
 					"a record with no claim but a session id",
 					{ content: "x", sessionId: "other" },
 					false,

@@ -6,6 +6,7 @@ import { resolveSessionConfigRoot } from "./analysis-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
+import { noteDeleteOperands } from "./agent-delete.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import {
 	evaluateGitGuard,
@@ -84,12 +85,8 @@ import {
 	computeTrailingWhitespaceOldTextPatch,
 	findUniqueMatchLineRange,
 } from "./oldtext-autopatch.js";
-import {
-	isExternalOrVendorFile,
-	pathsEqual,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./path-utils.js";
+import { isExternalOrVendorFile, pathsEqual, toPosix } from "./path-utils.js";
+import { resolveToolCallFilePath } from "./host-tool-path.js";
 import {
 	EXPANSION_BUDGET_MS,
 	EXPANSION_LIMIT_LINES,
@@ -736,6 +733,14 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				runtime.projectRoot || process.cwd(),
 			))
 				runtime.readGuardFor(deps.sessionId).retireChangedAuthorship?.(target);
+		// #6541: what the command is about to delete is gone at its result.
+		if (typeof commandInput?.command === "string")
+			noteDeleteOperands(
+				resolveToolCallCorrelationId(event),
+				commandInput.command,
+				// The folder the command runs in, as its result resolves it.
+				headRoot || process.cwd(),
+			);
 	}
 	// #4504: the record and the take resolve their root through one owner, so a
 	// session whose cwd is not the coordinator's project root (a concurrent
@@ -1041,6 +1046,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		rawFilePath,
 		ctx.cwd,
 		runtime.projectRoot,
+		mutation?.kind,
 	);
 	filePath = pathResolution?.path;
 	if (pathResolution?.variant) {

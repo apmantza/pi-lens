@@ -8,6 +8,7 @@ export function buildTree(
 	output: string;
 	timedOut: boolean;
 }>;
+export function removeScratch(directory: string, tool: string): void;
 export function removeWorktree(
 	cwd: string,
 	worktree: string,

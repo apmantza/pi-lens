@@ -22,10 +22,10 @@ import {
 	withRootMarkers,
 	type RootFunction,
 } from "../server-roots.js";
+import { readBoundedFileAsync } from "../../bounded-file-read.js";
 import type { RootMarkerGroups } from "../../tool-cwd.js";
 import type { LSPServerInfo } from "../server.js";
 import { statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 async function declaresMavenModule(
@@ -33,31 +33,27 @@ async function declaresMavenModule(
 	parentPomPath: string,
 	childDir: string,
 ): Promise<boolean> {
-	try {
-		const content = stripXmlComments(await readFile(parentPomPath, "utf-8"));
-		const modulesBlock = content.match(/<modules>([\s\S]*?)<\/modules>/);
-		if (!modulesBlock) return false;
-		const resolvedChild = path.resolve(childDir);
-		// `[^<]*` then `trim`, not `\s*([^<]+?)\s*`: the three adjacent whitespace
-		// quantifiers took cubic time on a `<module>` followed by a long blank run
-		// (SonarCloud typescript:S8786, #6253).
-		for (const match of modulesBlock[1].matchAll(
-			/<module>([^<]*)<\/module>/g,
-		)) {
-			// A blank entry resolves to `parentDir` itself, and `childDir` is always
-			// a strict descendant of it, so a blank entry never matches.
-			const declared = match[1].trim();
-			// Case-insensitive / realpath-aware compare (#1671 F8): a declared
-			// `<module>Foo</module>` must still match a directory actually named
-			// `foo` on a case-insensitive filesystem, the same class of check the
-			// rest of this codebase does via `pathsEqual` (#1139/#1150).
-			if (pathsEqual(path.resolve(parentDir, declared), resolvedChild))
-				return true;
-		}
-		return false;
-	} catch {
-		return false;
+	const { text } = await readBoundedFileAsync(parentPomPath);
+	if (text === undefined) return false;
+	const content = stripXmlComments(text);
+	const modulesBlock = content.match(/<modules>([\s\S]*?)<\/modules>/);
+	if (!modulesBlock) return false;
+	const resolvedChild = path.resolve(childDir);
+	// `[^<]*` then `trim`, not `\s*([^<]+?)\s*`: the three adjacent whitespace
+	// quantifiers took cubic time on a `<module>` followed by a long blank run
+	// (SonarCloud typescript:S8786, #6253).
+	for (const match of modulesBlock[1].matchAll(/<module>([^<]*)<\/module>/g)) {
+		// A blank entry resolves to `parentDir` itself, and `childDir` is always
+		// a strict descendant of it, so a blank entry never matches.
+		const declared = match[1].trim();
+		// Case-insensitive / realpath-aware compare (#1671 F8): a declared
+		// `<module>Foo</module>` must still match a directory actually named
+		// `foo` on a case-insensitive filesystem, the same class of check the
+		// rest of this codebase does via `pathsEqual` (#1139/#1150).
+		if (pathsEqual(path.resolve(parentDir, declared), resolvedChild))
+			return true;
 	}
+	return false;
 }
 
 /** The `maven-modules` hoist of the `lsp:java` row (clients/tool-cwd.ts). */
@@ -170,8 +166,22 @@ export const GroovyServer: LSPServerInfo = {
 	executesProjectCode: true,
 	// The server recompiles an open document from disk on pi-lens's own
 	// first-open watched-files notice and publishes an empty set that erases
-	// the error it just published (#5131).
+	// the error it just published (#5131), so it gets no such notice (#6524).
 	echoesOwnNotice: true,
+	deviations: {
+		MIDWRITE_RECOVERY: {
+			rule: "MIDWRITE_RECOVERY",
+			observed:
+				"groovy-language-server compiles the whole project on a change to any file and publishes a version-less empty set for each other file that had an error, fixed or not; a re-send of the file publishes the error again",
+			measuredIn: {
+				probe: "midwrite-recovery",
+				server: "groovy-language-server (local nightly image 378dca63a2ac)",
+				asOf: "2026-12-24",
+				evidence:
+					"#6524: raw LSP driver, two files; jdtls and gopls clear an unsent file only when it is fixed. The nightly midwrite-recovery cell reads one file and cannot see this",
+			},
+		},
+	},
 	extensions: [".groovy", ".gvy", ".gy", ".gsh"],
 	root: serverRoot("groovy"),
 	async spawn(root, options) {

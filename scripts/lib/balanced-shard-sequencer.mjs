@@ -21,6 +21,7 @@ import { BaseSequencer } from "vitest/node";
 import {
 	assignShards,
 	loadShardWeights,
+	median,
 	projectWorkers,
 	SHARD_WEIGHTS_FILE,
 	shardLoads,
@@ -58,6 +59,18 @@ export class BalancedShardSequencer extends BaseSequencer {
 		const weights = loadShardWeights(
 			path.resolve(config.root, SHARD_WEIGHTS_FILE),
 		);
+		// A file the snapshot does not know costs the median of its own project's
+		// known files: a new server test is not the 0.3 s of a typical unit file.
+		const knownByProject = new Map();
+		for (const spec of files) {
+			const known = weights.files[relativeId(config.root, spec.moduleId)];
+			if (known === undefined) continue;
+			const name = spec.project?.name;
+			knownByProject.set(name, [...(knownByProject.get(name) ?? []), known]);
+		}
+		const typical = new Map(
+			[...knownByProject].map(([name, seconds]) => [name, median(seconds)]),
+		);
 		let unmodeled = 0;
 		const items = files.map((spec) => {
 			const rel = relativeId(config.root, spec.moduleId);
@@ -66,7 +79,7 @@ export class BalancedShardSequencer extends BaseSequencer {
 			return {
 				id: rel,
 				cost: specCost(
-					known ?? weights.median,
+					known ?? typical.get(spec.project?.name) ?? weights.median,
 					projectWorkers(spec.project?.name),
 				),
 				spec,

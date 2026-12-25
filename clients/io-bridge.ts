@@ -101,11 +101,8 @@ export interface IOBridgeDeps extends MutationBridgeDeps {
 	isExternalOrVendorFile(filePath: string): boolean;
 	/** Delete gate 2 (`clients/confirmed-delete.ts`). */
 	isPathIgnoredByProject(filePath: string): boolean;
-	/** After a confirmed delete: tell LSP clients the watched file is gone (type 3). */
-	notifyExternalFileChange(
-		filePath: string,
-		type: number,
-	): void | Promise<void>;
+	/** After a confirmed delete: publish it (`clients/agent-delete.ts`); `lsp` false tells no server. */
+	publishDelete(filePath: string, lsp: boolean): Promise<void>;
 	/** The filesystem probes the bridge performs itself. */
 	nodeFs: {
 		existsSync(filePath: string): boolean;
@@ -515,22 +512,18 @@ function recordDeleteFacet(
 			`delete confirmed for a file still on disk: ${filePath}`,
 		);
 	}
+	// #6541: the record is synchronous, the fan-out is not. The guard forgets
+	// here, so a caller's next record sees it.
 	guard.forgetPath(filePath);
-	if (!deps.getFlag("no-lsp", "mutation")) {
-		try {
-			void Promise.resolve(deps.notifyExternalFileChange(filePath, 3)).catch(
-				(err) => {
-					deps.dbg?.(
-						`io_bridge: external-delete notify failed for ${filePath}: ${err}`,
-					);
-				},
-			);
-		} catch (err) {
-			deps.dbg?.(
-				`io_bridge: external-delete notify threw for ${filePath}: ${err}`,
-			);
-		}
-	}
+	void deps
+		.publishDelete(filePath, !deps.getFlag("no-lsp", "mutation"))
+		.catch((err: unknown) => {
+			recordDegradationOnce({
+				kind: "agent-delete-publish-failed",
+				subject: "bridge-delete",
+				reason: `a delete reached no store, so a file that imported it may keep its old answer: ${err}`,
+			});
+		});
 	return { accepted: true };
 }
 

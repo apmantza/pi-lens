@@ -3,7 +3,6 @@ import {
 	mkdirSync,
 	readFileSync,
 	realpathSync,
-	rmSync,
 	symlinkSync,
 } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -16,6 +15,7 @@ import {
 	Interrupted,
 	materializeTree,
 	reapStaleRuns,
+	removeScratch,
 	removeWorktree,
 } from "./lib/scratch-worktree.mjs";
 import { acquireSharedSlot } from "./lib/suite-lock.mjs";
@@ -372,7 +372,7 @@ export async function main(argv = process.argv.slice(2)) {
 	} finally {
 		runner.dispose();
 		if (added) removeWorktree(cwd, worktree, "red-on-base");
-		rmSync(runRoot, { recursive: true, force: true });
+		removeScratch(runRoot, "red-on-base");
 		if (lock) await lock.release();
 	}
 }

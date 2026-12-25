@@ -349,7 +349,7 @@ describe("#5950 grid row 5: the record read by a new activation of the same sess
 		// RECURRENCE GUARDED: #5932 / #5968's reload row. The session id survives
 		// a reload or a resume, but the activation's in-memory entry does not,
 		// and the file was fixed outside pi meanwhile. Pinned as master answers
-		// it: ONE refusal that names the re-check (`file_content_changed`) with
+		// it: ONE refusal that names the re-check, with
 		// no reader claiming a blocker, then the next commit runs and the record
 		// is gone. The design keeps this row unchanged through S5.
 		it(
@@ -372,7 +372,7 @@ describe("#5950 grid row 5: the record read by a new activation of the same sess
 				await next.prompt("c1");
 				const first = readout(next, proj);
 				expect(first.gate, first.gateText).toBe("blocking");
-				expect(first.gateText).toContain("file_content_changed");
+				expect(first.gateText).toContain("changed outside pi-lens");
 				expectReadersSilent(first);
 
 				await next.prompt("c2");

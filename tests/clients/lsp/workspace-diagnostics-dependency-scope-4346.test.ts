@@ -15,9 +15,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { unchangedCacheContext } from "../../support/unchanged-cache-context.js";
 import {
 	cacheKeyFor,
-	createWorkspaceDiagnosticsCacheContext,
 	saveWorkspaceDiagnosticsCache,
 	WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
 	type WorkspaceDiagnosticsCacheEntry,
@@ -93,6 +93,7 @@ function seed(
 			sizeBytes: stat.size,
 			scannedAt: scannedAt ?? sessionStart + 1,
 			scopeKey: SCOPE,
+			diskStamp: "unchanged",
 		};
 	}
 	saveWorkspaceDiagnosticsCache(tmp, {
@@ -131,7 +132,7 @@ describe("finding entries: the import scope", () => {
 			const user = write(name, content);
 			seed([{ file: user, serverId: "typescript" }]);
 			created(write("new-target.ts", "export interface T {}\n"));
-			const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+			const ctx = unchangedCacheContext(tmp);
 			const scope = await extractForwardImports(tmp, user);
 			ctx.noteImportScope(user, scope);
 			expect(ctx.lookup(user, SCOPE)).toBeUndefined();
@@ -158,7 +159,7 @@ describe("finding entries: the import scope", () => {
 			seed([{ file: user, serverId: "typescript" }]);
 			const dep = write("dep.ts", "export interface T {}\n");
 			created(dep);
-			const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+			const ctx = unchangedCacheContext(tmp);
 			const scope = await extractForwardImports(tmp, user);
 			ctx.noteImportScope(user, scope);
 			expect(ctx.lookup(user, SCOPE)).toBeUndefined();
@@ -193,7 +194,7 @@ describe("finding entries: the import scope", () => {
 			const user = write("reference.ts", content);
 			seed([{ file: user, serverId: "typescript" }]);
 			created(write("new-target.ts", "export interface T {}\n"));
-			const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+			const ctx = unchangedCacheContext(tmp);
 			ctx.noteImportScope(user, await extractForwardImports(tmp, user));
 			expect(ctx.lookup(user, SCOPE)).toBeUndefined();
 		},
@@ -207,7 +208,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("new-target.ts", "export interface T {}\n"));
 		const scope = await extractForwardImports(tmp, user);
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, scope);
 		expect(ctx.lookup(user, SCOPE)).toBeDefined();
 		expect(scope.targets).toEqual([]);
@@ -222,7 +223,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("unrelated.ts", "export const u = 1;\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, {
 			targets: [path.join(tmp, "dep.ts")],
 			unresolved: [],
@@ -237,7 +238,7 @@ describe("finding entries: the import scope", () => {
 		const dep = write("dep.ts", "export {};\n");
 		created(dep);
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		// A spelling with a dot segment: the scope is keyed as records are.
 		ctx.noteImportScope(user, {
 			targets: [path.join(tmp, ".", "dep.ts")],
@@ -259,7 +260,7 @@ describe("finding entries: the import scope", () => {
 			unresolved: [],
 			complete: true,
 		};
-		const before = createWorkspaceDiagnosticsCacheContext(tmp);
+		const before = unchangedCacheContext(tmp);
 		before.noteImportScope(user, scope);
 		expect(before.lookup(user, SCOPE)).toBeDefined();
 
@@ -275,7 +276,7 @@ describe("finding entries: the import scope", () => {
 			paths: [dep],
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, scope);
 		expect(ctx.lookup(user, SCOPE)).toBeUndefined();
 	});
@@ -287,7 +288,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("data.json", "{}\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, {
 			targets: [],
 			unresolved: ["./data.json"],
@@ -304,7 +305,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("gen/index.ts", "export {};\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, {
 			targets: [],
 			unresolved: ["./gen"],
@@ -319,9 +320,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("unrelated.ts", "export const u = 1;\n"));
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(user, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(user, SCOPE)).toBeUndefined();
 	});
 
 	// Recurrence (#4689 review r1 F5): the root a creation was sent at is the
@@ -346,9 +345,7 @@ describe("finding entries: the import scope", () => {
 				sessionStart + 10,
 			);
 
-			expect(
-				createWorkspaceDiagnosticsCacheContext(tmp).lookup(user, SCOPE),
-			).toBeUndefined();
+			expect(unchangedCacheContext(tmp).lookup(user, SCOPE)).toBeUndefined();
 		} finally {
 			fs.unlinkSync(alias);
 		}
@@ -359,7 +356,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("unrelated.ts", "export const u = 1;\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, {
 			targets: [],
 			unresolved: ["."],
@@ -375,7 +372,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "pyright" }]);
 		created(write("pkg/sub.py", "X = 1\n"), "pyright");
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, {
 			targets: [write("pkg/__init__.py", "")],
 			unresolved: [],
@@ -393,7 +390,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("unrelated.ts", "export const u = 1;\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, {
 			targets: [path.join(tmp, "dep.ts")],
 			unresolved: [],
@@ -407,9 +404,7 @@ describe("finding entries: the import scope", () => {
 		seed([{ file: user, serverId: "typescript" }]);
 		created(write("globals.d.ts", "declare const G: number;\n"), "eslint");
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(user, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(user, SCOPE)).toBeDefined();
 	});
 });
 
@@ -448,7 +443,7 @@ describe("clean entries: the graph's import edges", () => {
 		seed([{ file: user }, { file: other }]);
 		created(dep);
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(user, SCOPE)).toBeUndefined();
 		expect(ctx.lookup(other, SCOPE)).toBeDefined();
 	});
@@ -463,7 +458,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 		seed([{ file: user, serverId: "typescript" }, { file: clean }]);
 		created(write("types/globals.d.ts", "declare const FOO: number;\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, { targets: [], unresolved: [], complete: true });
 		expect(ctx.lookup(user, SCOPE)).toBeUndefined();
 		expect(ctx.lookup(clean, SCOPE)).toBeUndefined();
@@ -474,9 +469,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 		seed([{ file: clean }]);
 		created(write("types/globals.d.ts", "declare const FOO: number;\n"));
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(clean, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(clean, SCOPE)).toBeDefined();
 	});
 
 	// Recurrence: #4430 r1 review F3, the fail-closed branch for a created
@@ -492,9 +485,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 			),
 		);
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(clean, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(clean, SCOPE)).toBeUndefined();
 	});
 
 	it("serves a clean JS/TS entry past a created module", () => {
@@ -502,9 +493,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 		seed([{ file: clean }]);
 		created(write("src/module.ts", "export const m = 1;\n"));
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(clean, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(clean, SCOPE)).toBeDefined();
 	});
 
 	// Row 12.
@@ -528,7 +517,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 		fs.utimesSync(path.dirname(peer), old, old);
 		created(peer, "gopls");
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		ctx.noteImportScope(user, { targets: [], unresolved: [], complete: true });
 		expect(ctx.lookup(user, SCOPE)).toBeUndefined();
 		expect(ctx.lookup(clean, SCOPE)).toBeUndefined();
@@ -552,7 +541,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 		created(goFile, "gopls");
 		created(ambient);
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(goFile, SCOPE)).toBeDefined();
 		expect(ctx.lookup(ambient, SCOPE)).toBeDefined();
 	});
@@ -568,14 +557,12 @@ describe("the implicit scope (rows 11 and 12)", () => {
 			fs.utimesSync(path.dirname(file), old, old);
 		}
 		seed([{ file: clean }, { file: elsewhere }]);
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(clean, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(clean, SCOPE)).toBeDefined();
 
 		const later = new Date(Date.now() + 60_000);
 		fs.utimesSync(peer, later, later);
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(clean, SCOPE)).toBeUndefined();
 		expect(ctx.lookup(elsewhere, SCOPE)).toBeDefined();
 	});
@@ -594,9 +581,7 @@ describe("the implicit scope (rows 11 and 12)", () => {
 		const later = new Date(Date.now() + 60_000);
 		fs.utimesSync(path.dirname(clean), later, later);
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(clean, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(clean, SCOPE)).toBeUndefined();
 	});
 });
 
@@ -648,9 +633,7 @@ describe("bounds and observability", () => {
 			);
 		}
 
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(clean, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(clean, SCOPE)).toBeUndefined();
 	});
 
 	// The decision item 4 makes is counted in the cache's one record per
@@ -666,7 +649,7 @@ describe("bounds and observability", () => {
 		]);
 		created(write("unrelated.ts", "export const u = 1;\n"));
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		for (const file of [user, later]) {
 			ctx.noteImportScope(file, {
 				targets: [],

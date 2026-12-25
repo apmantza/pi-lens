@@ -118,3 +118,18 @@ export function readMeasuredDiagnosticMode(
 	mode: string | undefined;
 	pullOutcome: "answered" | "failed" | undefined;
 }>;
+
+export function heldWorkspaces(): {
+	hold(remove: (() => void) | undefined): void;
+	release(service: { shutdown?: () => unknown } | undefined): Promise<void>;
+};
+
+export function unexpectedServerExits(
+	logFile: string,
+	sinceMs: number,
+): Array<{
+	serverId?: string;
+	exitCode?: number | null;
+	exitSignal?: string | null;
+	root?: string;
+}>;

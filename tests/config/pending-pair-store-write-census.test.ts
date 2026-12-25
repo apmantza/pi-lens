@@ -78,9 +78,9 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/dispatch/runners/ast-grep-napi.ts",
 		why: "napi records that it evaluated rules (the second, napi-coverage map)",
 	},
-	clearPendingAuxiliaryPairIfSame: {
-		file: "clients/late-answer-drain.ts",
-		why: "the commit-gate absorb consumes a clean-settled pair, by object identity",
+	carryUntoldFindings: {
+		file: "clients/lsp/client.ts",
+		why: "the client's clear for new text keeps the untold findings, synchronously (#6094)",
 	},
 	drainPendingAuxiliaryCoverage: {
 		file: "clients/runtime-turn.ts",
@@ -96,7 +96,7 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
-		why: "settlement hand-off keeps a blocker answer's primary pair watermarked without spending the re-arm budget",
+		why: "settle and the commit gate keep a primary pair watermarked with the answer they read, without spending the re-arm budget",
 	},
 	releaseClaimedSettledPairs: {
 		file: "clients/late-answer-drain.ts",
@@ -139,6 +139,7 @@ const READ: ReadonlySet<string> = new Set([
 	"canKeepDrainedPair",
 	"canRearmPendingAuxiliary",
 	"captureAuxPublicationBacklog",
+	"hasDeliveredAnswer",
 	"hasNewerLatePublication",
 	"hasPendingAuxiliaryCoverage",
 	"isAuxBacklogPublished",
@@ -340,7 +341,7 @@ describe("the pending pair store has one write owner (#6206)", () => {
 		[
 			"indirect call in the admitted file",
 			"clients/late-answer-drain.ts",
-			'import { clearPendingAuxiliaryPairIfSame } from "./lsp/pending-aux-coverage.js";\nconst f = clearPendingAuxiliaryPairIfSame;\nf(p);',
+			'import { keepSettledPrimaryPair } from "./lsp/pending-aux-coverage.js";\nconst f = keepSettledPrimaryPair;\nf(p);',
 			"as a value",
 		],
 		[

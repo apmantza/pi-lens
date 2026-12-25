@@ -46,6 +46,7 @@ import {
 import { createAvailabilityChecker } from "../../../clients/dispatch/runners/utils/runner-helpers.js";
 import { probeToolAsync } from "../../../clients/tool-probe.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { shortenTimer } from "../../support/shorten-timer.js";
 import { asRunner } from "../../support/runner-double.js";
 
 // lane: dev-box-only on win32 (the stub is a POSIX shebang script); the
@@ -82,6 +83,7 @@ describe.skipIf(process.platform === "win32")(
 
 		afterEach(() => {
 			vi.unstubAllEnvs();
+			vi.restoreAllMocks();
 			resetSpawnTimeoutCooldowns();
 			resetObservedRunnerLatency();
 			resetPendingRunnerFindings();
@@ -114,6 +116,8 @@ describe.skipIf(process.platform === "win32")(
 		}
 
 		it("spawns the wedged tool once across three edits and records the skip once", async () => {
+			// swiftlint's 15 s spawn budget.
+			shortenTimer(15_000, 1_500);
 			await edit(1);
 			await edit(2);
 			await edit(3);

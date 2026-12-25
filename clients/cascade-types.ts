@@ -80,6 +80,7 @@ export type CascadeUnconfirmedReason =
 	| "server-loading"
 	| "server-load-failed"
 	| "server-progress"
+	| "missing-module"
 	| "binding-rejected";
 
 /**

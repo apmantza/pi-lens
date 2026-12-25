@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { startPiRunner, type PiRunner } from "../support/pi-runner.js";
+import "../support/trusted-project.js";
 
 const PARK_LIMIT_S = 20;
 

@@ -16,6 +16,7 @@ import {
 	listSourceFiles,
 	readWalkedFiles,
 } from "../support/sweep-kit.js";
+import { scanElapsedTimeAssertion } from "../support/flake-shape-scan.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const repoRoot = path.resolve(
@@ -43,6 +44,59 @@ const timingSensitiveNonSamplerMembers: Readonly<Record<string, string>> = {
 		"forced-GC heap-retention guard whose MiB deltas need a quiet host (#2073)",
 	"tests/clients/review-graph-superseded-persist.test.ts":
 		"worker-generation promotion held in a 400ms test-only suspension window while admitting its replacement (#1318)",
+};
+
+// Members of the wall-clock-budget lane that no detector flags. The lane runs one
+// file at a time, so a member costs its full seconds on every head (#3801: 200 of
+// 233 files measured nothing). Four reasons count: a real clock decides the
+// verdict (the test's, or a budget inside the product), the file changes what other
+// tests load, its own children fill the 4-core runner, or repeat runs beside other
+// files took a case past its limit. A slow test alone is no reason.
+const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
+	"tests/clients/agent-delete-6541.test.ts":
+		"clients/gone-importers.ts stops reading importers after GONE_IMPORTERS_BUDGET_MS (300 ms), and beside two files and a busy host a case read that answer",
+	"tests/clients/ast-grep-scan-ancestor-exclude.test.ts":
+		"one case starts several real ast-grep children, and took 4.2 to 5.0 s of its 5 s limit beside two files",
+	"tests/clients/cascade-graph-occupancy.test.ts":
+		"asserts the ratio t(4N)/t(N) of two real durations (#4046)",
+	"tests/clients/lsp/service-notify-cpu-liveness.test.ts":
+		"samples a wedged child's CPU and asserts a lower bound on its real wedge time (#2358)",
+	"tests/clients/markdownlint-api.test.ts":
+		"asserts the largest event-loop delay while a wrapper child runs (#5119)",
+	"tests/clients/safe-spawn-timeout-teardown.test.ts":
+		"its child must install a SIGTERM handler inside the 250 ms before the teardown starts",
+	"tests/clients/startup-overhead.test.ts":
+		"asserts a reported start-up span against 500 ms (#1920)",
+	"tests/index-5553-writer-baselines.test.ts":
+		"the product drops a writer's baseline after PRE_EDIT_SPANLESS_CAPTURE_BUDGET_MS (1500 ms); beside two files the first capture passed it and the case read the drop",
+	"tests/packaging-pack-manifest.test.ts":
+		"its npm pack rewrites this checkout's package.json until postpack restores it, and other tests read that file",
+	"tests/scripts/check-pr-body.test.ts":
+		"its cases take 2.0 s alone and passed their 5 s limit beside two files on a busy host",
+	"tests/scripts/guard-bash-probe.test.ts":
+		"its concurrent probes use 2.8 cores, so a neighbour saves no time",
+	"tests/scripts/lane-check-secondary.test.ts":
+		"its concurrent runs use 3 cores, so a neighbour saves no time",
+	"tests/scripts/lane-check.test.ts":
+		"its concurrent runs use 2.5 cores, so a neighbour saves no time",
+	"tests/scripts/local-nightly-process.test.ts":
+		"scripts/local-nightly.mjs dies on a signal that lands between its engine start and its handlers; a busy host widens that gap (#3801)",
+	"tests/scripts/mutate.test.ts":
+		"rewrites compiled modules of this checkout, which a file beside it may import",
+	"tests/scripts/pre-push-lock-admission.test.ts":
+		"its cases take 1.6 s alone and passed their 5 s limit beside two files on a busy host",
+	"tests/scripts/pre-push-targeted-tests.test.ts":
+		"its cases take 2.8 s alone and passed their 5 s limit beside two files on a busy host",
+	"tests/scripts/prove-diff.test.ts":
+		"--test-timeout-minutes ends a real runner, and the concurrent runs use 2 cores",
+	"tests/scripts/red-on-base.test.ts":
+		"its concurrent runs use 2.7 cores, so a neighbour saves no time",
+	"tests/scripts/rpc-load-check-spawn.test.ts":
+		"each of 24 runs has a 5 s wall budget that is the verdict, and the retry case uses 4 s of it",
+	"tests/scripts/smoke-tools-self-test.test.ts":
+		"asserts the harness's measured milliseconds: a primary under 1000, a warm-up over 3500 (#6475)",
+	"tests/scripts/stryker-diff.test.ts":
+		"its Stryker runs use 2.2 cores and end at a 30 s bound, which they passed beside two files",
 };
 
 // Self-exclusion: this meta-test must not match ITSELF. It searches for the
@@ -153,55 +207,40 @@ describe("timing-sensitive Vitest project coverage", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	// Reverse check (#2933 round 2, F2): every `included` entry must still be
-	// a sampler/cpuUsage test or a documented non-sampler member. Without
-	// this, dropping a deterministic test out of the lane — or adding a
-	// non-timing file to it — is green either way and the lane roster rots.
-	it("included entries are sampler/cpuUsage tests or documented non-sampler members", () => {
-		const included = timingSensitiveInclude();
-		const nonSampler = included.filter(
-			(file) =>
-				!isTimingSensitive(fs.readFileSync(path.join(repoRoot, file), "utf8")),
-		);
-		const audit = auditRegistry({
-			sweepName: "timing-sensitive lane roster",
-			flagged: nonSampler,
-			registered: [],
+	// Reverse check (#2933 round 2, F2): every entry must still be a timing test
+	// or a documented member. Without this, adding a file that measures nothing
+	// is green and the lane roster rots, which is how the serialized lane grew to
+	// 233 files (#3801). The read also reds an entry whose file is gone (#1920).
+	it.each([
+		{
+			lane: "timing-sensitive",
+			included: timingSensitiveInclude(),
+			measures: isTimingSensitive,
 			exemptions: timingSensitiveNonSamplerMembers,
+		},
+		{
+			lane: "wall-clock-budget",
+			included: wallClockBudgetInclude,
+			measures: (source: string) =>
+				isTimingSensitive(source) ||
+				scanElapsedTimeAssertion("", source).length > 0,
+			exemptions: wallClockUndetectedMembers,
+		},
+	])("$lane entries measure time or are documented members", (roster) => {
+		const audit = auditRegistry({
+			sweepName: `${roster.lane} lane roster`,
+			flagged: roster.included.filter(
+				(file) =>
+					!roster.measures(fs.readFileSync(path.join(repoRoot, file), "utf8")),
+			),
+			registered: [],
+			exemptions: roster.exemptions,
 			minReasonLength: 15,
 			remediation:
-				"Add the timing-sensitive file to the documented non-sampler members with a reason, or remove it from the lane.",
+				"Document why the file needs the lane (the clock read that decides its verdict, or the cores its children use), or remove it from the lane.",
 		});
 		expect(audit.unaccounted).toEqual([]);
 		expect(audit.staleExemptions).toEqual([]);
 		expect(audit.reasonlessExemptions).toEqual([]);
-	});
-
-	// #1920: the "wall-clock-budget" project's entries are likewise excluded
-	// from the default project, so a renamed or deleted member would silently
-	// stop running ANYWHERE (excluded from default, absent from its phase).
-	// Existence-only check on purpose: membership is a curated budget list,
-	// not derivable from an import marker.
-	it("wall-clock-budget include entries exist on disk (#1920)", () => {
-		const projects: unknown = vitestConfig.test?.projects;
-		const project = (Array.isArray(projects) ? projects : [])
-			.map(
-				(entry) =>
-					(entry as { test?: { name?: unknown; include?: unknown } })?.test,
-			)
-			.find((test) => test?.name === "wall-clock-budget");
-		expect(
-			project,
-			'vitest.config.ts has no project named "wall-clock-budget"',
-		).toBeTruthy();
-		const include = project!.include;
-		expect(
-			Array.isArray(include) && include.length > 0,
-			'"wall-clock-budget" has no include list',
-		).toBe(true);
-		const dead = (include as unknown[])
-			.map((entry) => toPosix(String(entry)))
-			.filter((file) => !fs.existsSync(path.join(repoRoot, file)));
-		expect(dead, "wall-clock-budget entries must exist on disk").toEqual([]);
 	});
 });

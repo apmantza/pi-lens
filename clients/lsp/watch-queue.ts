@@ -16,10 +16,12 @@
  * #5961: gleam 1.19.2 registers `**\/gleam.toml`, treats any watched-files
  * event as a config change, and drops the project engine with its record of
  * which files have errors. So ONE kind of event can be held back from a server
- * that registered watchers: the `Changed` notice this client queues for a
- * document it has just sent to that server, which already has the text. It is
- * held only when no watcher could cover the file by name. Every other event is
- * sent. No folder, root or base takes part, so a path spelling cannot drop one.
+ * that registered watchers: the notice this client queues for a document it has
+ * just sent to that server, which already has the text, when the server could
+ * already see the file ({@link serverCouldAlreadySee}). It is held only when no
+ * watcher could cover the file by name. Every other event is sent, a truly new
+ * file's Created included. No folder, root or base takes part, so a path
+ * spelling cannot drop one.
  */
 
 import * as path from "node:path";
@@ -74,6 +76,29 @@ export function watchedTypeForOpen(
 	return birthtimeMs >= clientStartedAtMs - WATCH_BIRTH_MARGIN_MS
 		? FILE_CREATED
 		: FILE_CHANGED;
+}
+
+/** How far behind `Date.now()` a file's birth stamp can read. */
+export const WATCH_CLOCK_GRAIN_MS = 20;
+
+/**
+ * #5961: whether the server's startup scan could have read the file of an own
+ * notice. A file born inside {@link WATCH_BIRTH_MARGIN_MS} before the client
+ * started is announced as Created, to be safe (#4320), but it was on disk when
+ * the server came up: a harness or a checkout writes files and then starts the
+ * server. gleam swallows the next clearing publish after that notice. A file
+ * born after the start (less the stamp's grain) is new, and is announced.
+ */
+export function serverCouldAlreadySee(
+	type: number,
+	birthtimeMs: number | undefined,
+	clientStartedAtMs: number = Number.POSITIVE_INFINITY,
+): boolean {
+	if (type === FILE_CHANGED) return true;
+	return (
+		birthtimeMs !== undefined &&
+		birthtimeMs < clientStartedAtMs - WATCH_CLOCK_GRAIN_MS
+	);
 }
 
 /** Whether one registered `FileSystemWatcher` could cover a file of this name. */
@@ -148,8 +173,8 @@ export interface QueuedChange extends WatchedFileChange {
 }
 
 /**
- * The changes to send, given the live registrations. Only an own `Changed`
- * notice can be held back, and only from a server with watched-files
+ * The changes to send, given the live registrations. Only an own notice for a
+ * file the server could already see can be held back, and only from a server with watched-files
  * registrations none of which could cover the file's name.
  */
 export function watchedChangesFor(
@@ -161,7 +186,7 @@ export function watchedChangesFor(
 	);
 	const matchers = watching.flat();
 	return changes.flatMap(({ uri, type, held }) => {
-		if (held && type === FILE_CHANGED && watching.length > 0) {
+		if (held && type !== FILE_DELETED && watching.length > 0) {
 			const file = decodeFileUri(uri);
 			if (file !== undefined) {
 				const name = path.basename(file);

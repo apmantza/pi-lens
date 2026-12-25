@@ -173,6 +173,8 @@ export interface Diagnostic {
 	 * observed copy never has it. The delivery gate
 	 * (`clients/finding-delivery-gate.ts`) reads it to word the blocker as
 	 * unconfirmed and to suppress an identical replay. Never part of identity.
+	 * #6560: `markImportsChanged` sets it too, when an import of the file changed
+	 * after the source's verdict.
 	 */
 	unconfirmedBy?: string;
 	/**
@@ -400,8 +402,6 @@ export function checkedVerdict(
 		.filter((row) => row.inconclusive !== true && hasUsableResult(row))
 		.map((row) => row.runnerId);
 	if (first === undefined) return undefined;
-	// A variable, not a literal: this is a verdict's runner list, not a
-	// `RunnerGroup`, and the group-id census reads `runnerIds: [...]` literals.
 	const completed: [string, ...string[]] = [first, ...rest];
 	return { checked: true, tier, runnerIds: completed };
 }
@@ -557,7 +557,8 @@ export interface RunnerDefinition {
  * (its availability probe timed out or could not finish, so it is not reported
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
- * `trust-refused` (the project's own binary was refused by pi project trust)
+ * `trust-refused` (it is the project's own binary, or it can run the
+ * project's code, and pi has not trusted the project)
  * and `runtime-missing` (a runtime it needs, such as Java, is absent).
  * `outside-project-root` (#6105) is the language server's: the touch declined a
  * file outside every registered session root and asked no server
@@ -652,7 +653,7 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	// tool itself, so the phrase does not say the tool was found.
 	"probe-rejected": "a binary it runs was found but rejected its version probe",
 	"trust-refused":
-		"the project's own binary was refused (pi project trust is not granted)",
+		"it can run the project's own code, and pi has not trusted the project",
 	"runtime-missing": "a runtime it needs is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
@@ -1342,6 +1343,13 @@ export interface DispatchContext {
 	 * (napi's Gate B).
 	 */
 	readonly recordedRunnerIds?: ReadonlySet<string>;
+	/**
+	 * #6560: this dispatch runs the recorded blockers' own runners again over an
+	 * unchanged file, because an import changed (`recheckRecordedRunners`). Every
+	 * run is collect-later, and it speaks for the recorded blockers and for a
+	 * blocker the import change caused, not for what the file held before.
+	 */
+	readonly importRecheck?: true;
 	/**
 	 * #5410 (#6201 decision B): did `lane` answer this file earlier in the
 	 * runner's own group, in this dispatch? `runGroup` sets it from what ran;

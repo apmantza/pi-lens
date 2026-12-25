@@ -58,6 +58,16 @@ export function findLocalSgconfig(startDir: string): string | undefined {
 	return findLocalToolConfig(startDir, SGCONFIG_NAMES);
 }
 
+/** The config pi-lens ships: it names the bundled rules and no library. */
+export function getBundledSgconfig(): string {
+	return resolvePackagePath(
+		import.meta.url,
+		"rules",
+		"ast-grep-rules",
+		".sgconfig.yml",
+	);
+}
+
 function bundledRuleCandidates(): Omit<AstGrepRuleSource, "exists">[] {
 	const packageRoot = resolvePackagePath(import.meta.url);
 	return [

@@ -1,6 +1,10 @@
 import "./clients/console-guard-install.js";
 import { BoundedSet } from "./clients/bounded-cache.js";
 import {
+	readBoundedFile,
+	TSBUILDINFO_MAX_BYTES,
+} from "./clients/bounded-file-read.js";
+import {
 	bounded,
 	combineAbortSignals,
 	withDeadline,
@@ -30,6 +34,7 @@ import {
 	UNTRUSTED_PROJECT_NOTICE,
 	readProjectTrustFromContext,
 	setHostProjectTrustLoader,
+	withProjectTrustRefused,
 } from "./clients/project-trust.js";
 import {
 	type ExtensionRunMode,
@@ -43,7 +48,10 @@ import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import type * as HostSdk from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import {
 	checkHostVersionFloor,
 	claimHostVersionFloorWarning,
@@ -135,11 +143,8 @@ import {
 	rebindableProcessBridgeDeps,
 	type BridgeActivation,
 } from "./clients/process-bridge.js";
-import {
-	isExternalOrVendorFile,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./clients/path-utils.js";
+import { isExternalOrVendorFile, toPosix } from "./clients/path-utils.js";
+import { resolveTypedFilePath } from "./clients/host-tool-path.js";
 import {
 	isPathIgnoredByProject,
 	isRecordableProjectPath,
@@ -193,7 +198,6 @@ import {
 } from "./clients/path-attribution-telemetry.js";
 import {
 	buildWithheldAdvisory,
-	consumeAgentNudge,
 	queueAgentAdvisory,
 	recordCrossProcessTouches,
 	wireAgentNudgeSubscriber,
@@ -251,12 +255,24 @@ import { configureWarmAttach } from "./clients/warm-attach.js";
 import { checkCrossProcessLspBudget } from "./clients/lsp-budget.js";
 import { handleAgentEnd } from "./clients/runtime-agent-end.js";
 import {
-	consumeSessionStartGuidance,
-	consumeTurnEndFindings,
-} from "./clients/runtime-context.js";
+	BLOCKER_LEDGER_CELL,
+	lateAnswerBlockers,
+} from "./clients/open-blockers.js";
+import {
+	FINDING_CUSTOM_TYPE,
+	isModelAnswer,
+	lateFindingsMessage,
+	readTranscript,
+	type ToldText,
+	withToldTexts,
+	renderFindingMessage,
+} from "./clients/transcript-delivery.js";
+import {
+	createTranscriptEntries,
+	type EntryReader,
+} from "./clients/turn-finding-entries.js";
 import { updateDeliverySlot } from "./clients/turn-end-deliveries.js";
 import {
-	consumeStagedTestRunnerFindings,
 	deliverStagedTestRunnerFindings,
 	stageTestRunnerDelivery,
 } from "./clients/test-runner-delivery.js";
@@ -271,7 +287,6 @@ import {
 	isStaleExtensionCtxError,
 	surfaceHandlerCrash,
 	wrapSessionEventHandler,
-	wrapSessionEventHandlerWithResult,
 } from "./clients/session-event-guard.js";
 import {
 	classifyCurrentSessionEmission,
@@ -368,24 +383,14 @@ import {
 	startSituationalToolTelemetrySession,
 } from "./clients/situational-tool-telemetry.js";
 import {
-	type CacheContextInjectionSlice,
-	type CacheContextPlacement,
-	type CacheContextRetention,
 	clearCachePrefixSession,
 	emitCacheUsageSummaryAtSessionEnd,
 	logCacheUsage,
 	observeCacheContext,
 	observeCachePrefix,
-	observedProviderCacheHit,
 	recordToolResultDelivery,
 	recordTurnEndAdvisoryBytes,
 } from "./clients/cache-observability.js";
-import {
-	createInjectionLedger,
-	resolveRetainInjections,
-	retainedSnapshotLabel,
-	retainLimitsFromConfig,
-} from "./clients/context-injection-ledger.js";
 import {
 	buildStartupTimingRecords,
 	getPiLensEvalMs,
@@ -543,7 +548,7 @@ function notifyUi(
 
 /**
  * Record the cached host-floor verdict once in this session's degradation
- * ledger, and deliver the process's one pre-1.5 UI warning on the first
+ * ledger, and deliver the process's one below-floor UI warning on the first
  * session with a UI. A session reset clears the ledger, so the record is
  * re-recorded from the cached read after every session reset; the warning is
  * process-scoped and rides the mode-aware notify seam.
@@ -845,7 +850,11 @@ function cleanStaleTsBuildInfo(cwd: string): string[] {
 
 		for (const infoPath of candidates) {
 			try {
-				const data = JSON.parse(nodeFs.readFileSync(infoPath, "utf-8"));
+				const { text } = readBoundedFile(infoPath, {
+					maxBytes: TSBUILDINFO_MAX_BYTES,
+				});
+				if (text === undefined) continue;
+				const data = JSON.parse(text);
 				const root: string[] = data.root ?? [];
 				const dir = path.dirname(infoPath);
 				const isStale = root.some(
@@ -879,7 +888,7 @@ function activateExtension(
 	// capture window, so a dependency writing to console during our work reaches
 	// the log instead of pi's frame. Host-initiated output stays on the real
 	// console, because it runs outside every window.
-	const pi = withConsoleCaptureWindows(hostPi);
+	const pi = withConsoleCaptureWindows(hostPi, underOwnTrust);
 	// #3506: pi-lens' format and autofix writers join pi's per-file mutation
 	// queue. The lookup runs on the first write. It reaches the running host's
 	// copy of the package when jiti transpiles the file that holds the import
@@ -978,11 +987,6 @@ function activateExtension(
 	const endDisposedMember = (
 		member: (typeof liveSessionMembers)[number],
 	): void => {
-		// #5770: the member's retained injections end with it, as a shutdown's do
-		// (the ledger's key is the same `getSessionId()` the member was recorded
-		// under). Every later read calls this again for a member still listed;
-		// a repeat finds nothing left to clear.
-		injectionLedger.clearSession(member.sessionId);
 		if (!member.scope) return;
 		// #6296 F7: a disposed member's cascade cell dies with it, before the
 		// binding goes away and no id lookup can find the scope again.
@@ -1102,6 +1106,37 @@ function activateExtension(
 						// apart by this session's key.
 						startKey(getSessionFile(ctx), getSessionManager(ctx)),
 					);
+	/** The role of the session `ctx` belongs to: its own start's record (#4554). */
+	const roleOfSession = (ctx: unknown): typeof ownedSessionRole => {
+		const sessionId = getStableSessionId(ctx);
+		return (
+			(sessionId === undefined
+				? undefined
+				: liveSessionMembers.find((member) => member.sessionId === sessionId)
+						?.role) ?? ownedSessionRole
+		);
+	};
+	/**
+	 * A second session in this process answers to pi for itself: while pi does
+	 * not trust it, every call pi makes into it runs refused. pi passes the
+	 * session's ctx last; a call without one has no answer, so it is refused
+	 * too. `session_start` decides the role, so it is not judged by the old one.
+	 */
+	function underOwnTrust(
+		fn: (...args: unknown[]) => unknown,
+	): (...args: unknown[]) => unknown {
+		return function (this: unknown, ...args: unknown[]): unknown {
+			const run = () => fn.apply(this, args);
+			const ctx = args.at(-1) as { isProjectTrusted?: unknown } | undefined;
+			const event = args[0] as { type?: unknown } | undefined;
+			const allowed =
+				roleOfSession(ctx) !== "concurrent-secondary" ||
+				event?.type === "session_start" ||
+				(typeof ctx?.isProjectTrusted === "function" &&
+					readProjectTrustFromContext(ctx) === "trusted");
+			return allowed ? run() : withProjectTrustRefused(run);
+		};
+	}
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
 	const rememberOwnEventCtx = (ctx: any): void => {
 		if (!ctx) return;
@@ -1205,7 +1240,26 @@ function activateExtension(
 	// `pi.events` grows a subscriber that does real work inside its callback.
 	wireAgentNudgeSubscriber({
 		events: pi.events,
-		getReadGuard: () => runtime.readGuard,
+		getReaders: () => {
+			const live = liveSessionMembers.flatMap(({ sessionId, scope }) =>
+				scope?.isLive()
+					? [
+							{
+								scope: scope.capture(),
+								readGuard: runtime.readGuardFor(sessionId),
+							},
+						]
+					: [],
+			);
+			return live.length > 0
+				? live
+				: [
+						{
+							scope: (scope ?? runtime.sessionScope).capture(),
+							readGuard: runtime.readGuard,
+						},
+					];
+		},
 		dbg,
 	});
 	wireWidgetDispositionSubscriber({ events: pi.events });
@@ -1318,6 +1372,14 @@ function activateExtension(
 			default: spec.default,
 		});
 	}
+	// #5905: pi refuses to start on a flag no extension registers, so a launch
+	// command of an earlier release needs this one. Nothing else reads it.
+	pi.registerFlag("lens-retain-injections", {
+		description:
+			"Retired in 4.9.0: accepted, with no effect. What pi-lens tells the agent now stays in the conversation, so nothing has to be sent again.",
+		type: "boolean",
+		default: false,
+	});
 	pi.registerFlag("no-tool", {
 		description: "Disable a lens tool for this session (repeatable).",
 		type: "string",
@@ -1449,14 +1511,18 @@ function activateExtension(
 			isExternalOrVendorFile(filePath, runtime.projectRoot),
 		isPathIgnoredByProject: (filePath: string) =>
 			isPathIgnoredByProject(filePath, runtime.projectRoot, false),
-		// #3654: resolved lazily through the live LSP client seam, so a test mock
-		// of `clients/lsp/capabilities.js` that predates this bridge (and so omits the
-		// named export) cannot break the delete path. This is exactly what the
-		// module-level `notifyExternalFileChange` does
-		// (`getLSPService().notifyExternalFileChange(...)`), so the real path is
-		// unchanged.
-		notifyExternalFileChange: (filePath: string, type: number) =>
-			getLSPService().notifyExternalFileChange(filePath, type),
+		// #6541: the bridge's delete is the agent's, as `rm` is.
+		publishDelete: (filePath: string, lsp: boolean) =>
+			import("./clients/agent-delete.js").then(({ publishAgentDeletes }) =>
+				publishAgentDeletes({
+					root: runtime.projectRoot,
+					gone: [filePath],
+					source: "bridge-delete",
+					runtime,
+					readGuard: runtime.readGuard,
+					lsp,
+				}),
+			),
 		nodeFs: { existsSync: nodeFs.existsSync, statSync: nodeFs.statSync },
 	};
 
@@ -1514,15 +1580,27 @@ function activateExtension(
 	// from the registry's PI_LENS_NO_CONTEXT_INJECTION env binding (#166). Set
 	// from the flag in `session_start`, like `lensEnabled` (#4913).
 	let contextInjectionEnabled = true;
-	// #4743: opt-in retained injections. The ledger belongs to this activation,
-	// and pi re-runs this factory for every new, resumed, forked or switched
-	// session and for /reload, so each of those starts with an empty ledger.
-	// The flag is read per request because pi applies extension flag values
-	// after the factory runs; its CLI value and the global config are fixed per
-	// load.
-	const injectionLedger = createInjectionLedger(
-		retainLimitsFromConfig(globalConfig?.contextInjection),
-	);
+	// #5905: whether new transcript entries are drawn in the terminal; set with
+	// `contextInjectionEnabled` in `session_start`, and read once per entry.
+	let findingsShown = false;
+	const transcriptEntries = createTranscriptEntries({
+		runtime,
+		cacheManager,
+		testRunnerOwnerId: testRunnerDeliveryOwnerId,
+		isShown: () => findingsShown,
+		dbg,
+	});
+	/** The session a hook runs for, as `transcriptEntries` reads it (#5905). */
+	const entryReader = (ctx: ExtensionContext): EntryReader => {
+		const stableId = getStableSessionId(ctx);
+		return {
+			cwd: ctx.cwd ?? process.cwd(),
+			// The turn end's own expression for its session (`deliverySessionId`).
+			sessionId: stableId ?? runtime.telemetrySessionId,
+			scope: scopeOfSession(stableId),
+			transcript: readTranscript(ctx.sessionManager),
+		};
+	};
 	let lensWidgetVisible = globalConfig?.widget?.visible !== false;
 	// The header row is a click target: a plain left click hides every row below
 	// it until the next header click. Session-scoped, so a widget hidden and
@@ -1645,7 +1723,7 @@ function activateExtension(
 				let renderedLines = 0;
 				renderInvalidator = () => tui.requestRender();
 				setRenderCallback(() => {
-					scheduleStaleReconcile();
+					scheduleStaleReconcile(getLensFlag);
 					hostPorts.render.invalidate();
 				});
 				// `ui.compactWidget` already draws the header alone, so there is no
@@ -1656,7 +1734,7 @@ function activateExtension(
 							toggleWidgetCollapsed(event, tui, renderedLines);
 				return {
 					render: (width: number) => {
-						scheduleStaleReconcile();
+						scheduleStaleReconcile(getLensFlag);
 						const lines = renderWidget(width, theme, {
 							compact: compactWidget,
 							hideWhenClean: widgetHideWhenClean,
@@ -1694,14 +1772,15 @@ function activateExtension(
 		return true;
 	}
 
-	// #484: turn-summary custom message renderer.
+	// #484, #5905: how pi draws pi-lens's own transcript entries.
 	try {
 		pi.registerMessageRenderer(
 			TURN_SUMMARY_CUSTOM_TYPE,
 			renderTurnSummaryMessage,
 		);
+		pi.registerMessageRenderer(FINDING_CUSTOM_TYPE, renderFindingMessage);
 	} catch (registerRendererErr) {
-		dbg(`turn-summary renderer registration failed: ${registerRendererErr}`);
+		dbg(`message renderer registration failed: ${registerRendererErr}`);
 	}
 	// --- Commands ---
 
@@ -1731,6 +1810,25 @@ function activateExtension(
 					? "pi-lens context injection enabled — findings will be added to the next turn."
 					: "pi-lens context injection disabled — findings are still cached (lens_diagnostics, /lens-health) but not added to model context.",
 				contextInjectionEnabled ? "info" : "warning",
+			);
+		},
+	});
+
+	pi.registerCommand("lens-context-show-toggle", {
+		description:
+			"Show or hide, for the current session, the findings pi-lens gives the agent. Usage: /lens-context-show-toggle",
+		handler: async (_args, ctx) => {
+			findingsShown = !findingsShown;
+			const state = findingsShown
+				? "New findings for the agent will be shown in the conversation; earlier ones stay as they are."
+				: "New findings for the agent will be hidden from the conversation; the agent still gets them.";
+			notifyUi(
+				ctx,
+				lensEnabled && contextInjectionEnabled
+					? state
+					: "Context injection is off, so no new findings will appear. The setting is kept for when it is on: findings " +
+							(findingsShown ? "shown." : "hidden."),
+				"info",
 			);
 		},
 	});
@@ -2218,18 +2316,16 @@ function activateExtension(
 			"Allow one edit to a file without a prior read. Usage: /lens-allow-edit <path>",
 		handler: async (args, ctx) => {
 			const [rawTarget] = normalizeCommandArgs(args);
-			// Shape 74: the exemption is keyed like the edit's own tool call, so the
-			// path resolves through the same host seam (`~`, `@`, `file://`).
-			const target = resolveToolCallFilePath(
+			// Shape 74: the exemption is keyed like the edit's own tool call.
+			const targetPath = resolveTypedFilePath(
 				rawTarget,
 				ctx.cwd,
 				runtime.projectRoot,
 			);
-			if (!target) {
+			if (!targetPath) {
 				notifyUi(ctx, "Usage: /lens-allow-edit <path>", "warning");
 				return;
 			}
-			const targetPath = target.path;
 			runtime.readGuardFor(getStableSessionId(ctx)).addExemption(targetPath);
 			notifyUi(
 				ctx,
@@ -2754,6 +2850,14 @@ function activateExtension(
 				// nothing but the head start.
 				lensEnabled = !getLensFlag("no-lens");
 				contextInjectionEnabled = !getLensFlag("no-lens-context");
+				findingsShown = globalConfig?.contextInjection?.show === true;
+				// #5905: the config keys have their own notice (`lens-config.ts`).
+				if (pi.getFlag("lens-retain-injections") === true)
+					notifyUi(
+						ctx,
+						"pi-lens: --lens-retain-injections no longer has an effect: what pi-lens tells the agent now stays in the conversation. You can remove it.",
+						"info",
+					);
 				if (lensEnabled) {
 					warmDispatchAtSessionStart();
 					void warmLspService()
@@ -2810,30 +2914,6 @@ function activateExtension(
 						);
 					}
 
-					// #1334 S5: adopt the HOST's project-trust decision before anything
-					// below can auto-install a tool or spawn an LSP server. pi-lens is a
-					// CONSUMER of trust (`ctx.isProjectTrusted()`), never a handler of the
-					// `project_trust` event — answering that question on the user's behalf
-					// is the host's/user's job. Re-read here and on every turn_start because
-					// fork/reload/resume can change cwd and trust can change mid-session.
-					const trustState = adoptProjectTrustFromPorts(hostPorts);
-					if (trustState !== "unknown") {
-						dbg(`session_start: project trust = ${trustState}`);
-					}
-					if (trustState === "untrusted") {
-						dbg(
-							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
-						);
-					}
-					// #6098: told once per session start, to the user here and to the
-					// model through the session-start guidance. `unknown` (an MCP host or
-					// before any decision is adopted) stays silent: nothing says the
-					// project is untrusted.
-					const projectTrustNotice =
-						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
-					if (projectTrustNotice !== undefined)
-						notifyUi(ctx, projectTrustNotice, "warning");
-
 					// #190: pi's session lifecycle. `reason` distinguishes new/resume/fork/
 					// reload/startup; the STABLE session id comes from the session manager
 					// (the event carries none), and is what lets a resumed session rehydrate.
@@ -2888,6 +2968,34 @@ function activateExtension(
 					ownedSessionRole = sessionStartDecision.runFullSessionStart
 						? "primary"
 						: "concurrent-secondary";
+					// #1334 S5: adopt the HOST's project-trust decision before anything
+					// below can auto-install a tool or spawn an LSP server. pi-lens is a
+					// CONSUMER of trust (`ctx.isProjectTrusted()`), never a handler of the
+					// `project_trust` event — answering that question on the user's behalf
+					// is the host's/user's job. Re-read here and on every turn_start because
+					// fork/reload/resume can change cwd and trust can change mid-session.
+					// Only the primary's answer is the process's, so the role comes first.
+					const trustState = adoptProjectTrustFromPorts(
+						hostPorts,
+						sessionStartDecision.runFullSessionStart,
+					);
+					if (trustState !== "unknown") {
+						dbg(`session_start: project trust = ${trustState}`);
+					}
+					if (trustState === "untrusted") {
+						dbg(
+							"session_start: untrusted project — tool auto-install and LSP spawns are disabled for this session",
+						);
+					}
+					// #6098: told once per session start, to the user here and to the
+					// model through the session-start guidance. `unknown` (an MCP host or
+					// before any decision is adopted) stays silent: nothing says the
+					// project is untrusted.
+					const projectTrustNotice =
+						trustState === "untrusted" ? UNTRUSTED_PROJECT_NOTICE : undefined;
+					if (projectTrustNotice !== undefined)
+						notifyUi(ctx, projectTrustNotice, "warning");
+
 					// #4554: every start of this activation is one live member, declined
 					// or not; the full start is also what makes the shared teardown this
 					// activation's to run.
@@ -3030,11 +3138,6 @@ function activateExtension(
 					// reaches handleSessionStart and so never publishes an expectation
 					// line of its own — must not re-arm a live primary's claims.
 					resetOncePerSessionPhases();
-					// #5935: an admitted full session_start (including sequential-replacement
-					// for the same session id without an intervening session_shutdown) clears
-					// the incoming session's retained entries and warning latch together,
-					// leaving live siblings and duplicate deliveries untouched.
-					injectionLedger.clearSession(stableSessionId);
 					// #2858: pi owns one observation set per session file. A replacement
 					// shutdown emits the ending file's row before the next set opens.
 					// Open this before the handler below can hang (#2859), so the
@@ -3108,36 +3211,6 @@ function activateExtension(
 					// dispatch doesn't happen until later in the turn anyway, so the cache
 					// is populated well before it's first read in practice.
 					void checkCrossProcessLspBudget();
-					// #492: child-at-session_start cross-process nudge consumer. Reads
-					// `recent-touches.json` (clients/recent-touches.ts) for entries from
-					// OTHER pi-lens instances (pid-excluded) within the 15-minute
-					// freshness window whose file still exists, and feeds them into the
-					// same #485 accumulator a bus event would use — the first `context`
-					// call this session makes (clients/agent-nudge.ts, wired below) then
-					// injects one batched provenance message. This is the "child blind to
-					// parent" direction from #492: a subagent asked to `git status` right
-					// after spawn otherwise sees unexplained `M` files with no
-					// explanation. Never awaited-to-block session_start; internally
-					// best-effort (recent-touches.ts never throws).
-					void readCrossProcessTouchesForSessionStart({
-						cwd: ctx.cwd ?? process.cwd(),
-					})
-						.then((entries) => {
-							if (entries.length === 0) return;
-							recordCrossProcessTouches(
-								entries.map((e) => ({
-									path: e.path,
-									reason: e.reason,
-									sessionId: e.sessionId,
-								})),
-							);
-							dbg(
-								`session_start: cross-process nudge — ${entries.length} file(s) from other instance(s)`,
-							);
-						})
-						.catch((err) => {
-							dbg(`session_start: cross-process nudge read failed: ${err}`);
-						});
 					updateRuntimeIdentityFromCtx(ctx);
 					try {
 						await ensureLSPConfigInitialized(ctx.cwd ?? process.cwd());
@@ -3193,6 +3266,11 @@ function activateExtension(
 						keepSharedLsp: hasLiveSessionInProcess(startingMember),
 						getFlag: (name: string) => getLensFlag(name),
 						notify: (msg, level) => notifyUi(ctx, msg, level),
+						// #6568: print and json mode show nothing, so the once-only
+						// notice waits for a session that can.
+						tellOnce: suppressesUserNotify(readExtensionMode(ctx))
+							? null
+							: undefined,
 						dbg,
 						log,
 						runtime,
@@ -3236,6 +3314,39 @@ function activateExtension(
 						sessionId: stableSessionId,
 						reason: sessionReason,
 					});
+					// #492: child-at-session_start cross-process nudge consumer. Reads
+					// `recent-touches.json` (clients/recent-touches.ts) for entries from
+					// OTHER pi-lens instances (pid-excluded) within the 15-minute
+					// freshness window whose file still exists, and feeds them into the
+					// same #485 accumulator a bus event would use — this session's next
+					// transcript entry (clients/turn-finding-entries.ts) then carries one
+					// batched provenance line. This is the "child blind to
+					// parent" direction from #492: a subagent asked to `git status` right
+					// after spawn otherwise sees unexplained `M` files with no
+					// explanation. Never awaited-to-block session_start; internally
+					// best-effort (recent-touches.ts never throws).
+					// After the reset above: the lines belong to the scope it began.
+					const touchReader = scope.capture();
+					void readCrossProcessTouchesForSessionStart({
+						cwd: ctx.cwd ?? process.cwd(),
+					})
+						.then((entries) => {
+							if (entries.length === 0) return;
+							recordCrossProcessTouches(
+								entries.map((e) => ({
+									path: e.path,
+									reason: e.reason,
+									sessionId: e.sessionId,
+								})),
+								touchReader,
+							);
+							dbg(
+								`session_start: cross-process nudge — ${entries.length} file(s) from other instance(s)`,
+							);
+						})
+						.catch((err) => {
+							dbg(`session_start: cross-process nudge read failed: ${err}`);
+						});
 					await bounded(sessionStartWork, {
 						ms: HOOK_WALL_BUDGET_MS.session_start,
 						signal: ctx.signal,
@@ -3250,6 +3361,8 @@ function activateExtension(
 					// #3612: the coordinator's fresh guard is this scope's read-guard
 					// cell, which the read-guard stores snapshot and restore.
 					scopeCell(scope, READ_GUARD_CELL, () => runtime.readGuard);
+					// #5905: the open blockers a fork, a resume or a restart keeps.
+					scopeCell(scope, BLOCKER_LEDGER_CELL, () => runtime.blockers);
 
 					// #3612: every session store takes this start's hand-off (design
 					// §3.4): the slot the replaced activation left at its shutdown
@@ -3515,8 +3628,11 @@ function activateExtension(
 			const budgetMs = editClass
 				? HOOK_WALL_BUDGET_MS.tool_result_edit
 				: HOOK_WALL_BUDGET_MS.tool_result_read_only;
+			const toldTexts: ToldText[] = [];
 			const work = handleToolResult({
 				signal: ctx.signal,
+				transcript: readTranscript(ctx.sessionManager),
+				toldTexts,
 				event: event as any,
 				getFlag: (name: string, filePath?: string) =>
 					getLensFlag(name, filePath),
@@ -3609,7 +3725,10 @@ function activateExtension(
 					},
 				);
 			}
-			return result;
+			if (result?.content === undefined) return result;
+			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
+			const details = withToldTexts((event as any).details, toldTexts);
+			return details ? { ...result, details } : result;
 		} finally {
 			setAmbientAbortSignal(undefined);
 		}
@@ -3698,7 +3817,7 @@ function activateExtension(
 			setWidgetChangeCallback(updateIssuesStatus);
 		// Trust can change without a new session. Re-adopt before this turn can
 		// reach any install-capable or LSP-spawn path.
-		adoptProjectTrustFromPorts(hostPorts);
+		adoptProjectTrustFromPorts(hostPorts, roleOfSession(ctx) === "primary");
 		if (
 			lensWidgetVisible &&
 			ctx?.ui &&
@@ -3762,6 +3881,9 @@ function activateExtension(
 		// fire-and-forget, never awaited (must not delay turn_start), and
 		// internally never throws.
 		const cwd = (ctx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
+		const touchReader = (
+			scopeOfSession(getStableSessionId(ctx)) ?? runtime.sessionScope
+		).capture();
 		void readCrossProcessTouchesForTurnStart({ cwd })
 			.then((entries) => {
 				if (entries.length === 0) return;
@@ -3783,6 +3905,7 @@ function activateExtension(
 						reason: e.reason,
 						sessionId: e.sessionId,
 					})),
+					touchReader,
 				);
 				dbg(
 					`turn_start: cross-process nudge — ${entries.length} file(s) from other instance(s)`,
@@ -4067,7 +4190,7 @@ function activateExtension(
 	pi.on("agent_end", wrapSessionEventHandler("agent_end", onAgentEnd, { dbg }));
 
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
-	const onTurnEnd = async (_event: any, ctx: any) => {
+	const onTurnEnd = async (event: any, ctx: any) => {
 		if (!lensEnabled) return;
 		// #1332: the idle gap is measured from here to this session's next turn
 		// start; another session's turn never reads it (#4761 review F1).
@@ -4239,6 +4362,7 @@ function activateExtension(
 			// Drain any tool_result still in the debounce window so turn_end
 			// reads consistent state (cache, modified ranges, change-log).
 			await flushDebouncedToolResults();
+			const reader = entryReader(ctx);
 			const { knipClient, deadCodeClients, depChecker, testRunnerClient } =
 				await loadBootstrapClients();
 			await handleTurnEnd({
@@ -4253,6 +4377,7 @@ function activateExtension(
 				depChecker,
 				testRunnerClient,
 				sessionId: getStableSessionId(ctx),
+				transcript: reader.transcript,
 				// #4154: this activation's own scope, so a concurrent secondary's
 				// late dead-code scan never lands in the primary's cell.
 				// Test/MCP hosts may emit turn_end without turn_start. Real pi turns
@@ -4327,6 +4452,19 @@ function activateExtension(
 			// lives in the agent_settled quiet window below, where the session
 			// is idle and sendMessage takes the safe append branch. The
 			// collector accumulates across the run's turns until then.
+
+			// #5905: pi replaces its entry list with the returned one, so another
+			// extension's drafts stay in it.
+			if (!lensEnabled || !contextInjectionEnabled) return undefined;
+			const message = transcriptEntries.draft(reader);
+			return (
+				message && {
+					entries: [
+						...event.entries,
+						{ type: "custom_message" as const, ...message },
+					],
+				}
+			);
 		} catch (turnEndErr) {
 			// One classifier for the stale-ctx class — see `agent_end` above.
 			if (isStaleExtensionCtxError(turnEndErr)) throw turnEndErr;
@@ -4337,6 +4475,29 @@ function activateExtension(
 	};
 	pi.on("turn_end", wrapSessionEventHandler("turn_end", onTurnEnd, { dbg }));
 
+	// #5905: what the last turn could not tell goes right after the new prompt.
+	pi.on(
+		"before_agent_start",
+		wrapSessionEventHandler(
+			"before_agent_start",
+			async (_event, ctx) => {
+				if (!lensEnabled || !contextInjectionEnabled) return undefined;
+				const message = await transcriptEntries.draftForPrompt(
+					entryReader(ctx),
+					(work) =>
+						bounded((signal) => work(signal), {
+							ms: HOOK_WALL_BUDGET_MS.before_agent_start,
+							signal: ctx.signal,
+							hook: "before_agent_start",
+							label: "openBlockerReminder",
+						}),
+				);
+				return message && { message };
+			},
+			{ dbg, budgetKey: "before_agent_start" },
+		),
+	);
+
 	pi.on(
 		"agent_before_settle",
 		wrapSessionEventHandler(
@@ -4346,6 +4507,10 @@ function activateExtension(
 				if (event.outcome !== "completed") return;
 				const sessionId = ctx.sessionManager.getSessionId();
 				const fence = (scope ?? runtime.sessionScope).capture();
+				const reader = entryReader(ctx);
+				// The run's last turn end may have told what this would tell again.
+				transcriptEntries.settle(reader);
+				const toldBy = lateAnswerBlockers(runtime, reader);
 				const content = await bounded(
 					(signal) =>
 						collectSettledLateAnswers({
@@ -4376,11 +4541,10 @@ function activateExtension(
 				// @delivery-surface: index:settle-late-auxiliary
 				return {
 					entries: [
+						...event.entries,
 						{
 							type: "custom_message" as const,
-							customType: "late-auxiliary-findings",
-							content,
-							display: true,
+							...lateFindingsMessage(content, toldBy(content)),
 						},
 					],
 					continue: true,
@@ -4547,6 +4711,10 @@ function activateExtension(
 	}
 	const onAgentSettled = async (_event: unknown, ctx: DeferredDrainCtx) => {
 		if (!lensEnabled) return;
+		// #5905: no request follows the entry a run's last turn end returned. The
+		// turn-end message in it is settled; a test finding or a nudge waits for
+		// the first answer.
+		transcriptEntries.settle(entryReader(ctx as ExtensionContext));
 		// #3521: pi marks the run inactive before it awaits this handler, so a
 		// /tree can land while the sweep below awaits. Captured before the first
 		// await: its replayed writes from before the move are not credited. The
@@ -4873,9 +5041,6 @@ function activateExtension(
 			clearCachePrefixSession(stableSessionId, localRole);
 			// #3613: its per-turn records end with it.
 			runtime.forgetTurnSession(stableSessionId);
-			// #5770: so do its retained injections; with `retainMaxSessions: 0` no
-			// LRU eviction would ever drop them while the activation lives on.
-			injectionLedger.clearSession(stableSessionId);
 			// The counter counts LIVE secondaries; a primary leaving first is not a
 			// secondary departure.
 			if (shutdownClassification === "secondary")
@@ -5066,11 +5231,16 @@ function activateExtension(
 			if (ctxActive === true) {
 				noteLiveMessageEndSessionId(sessionId);
 			}
-			logCacheUsage((event as { message?: unknown })?.message, dbg, {
+			const message = (event as { message?: unknown })?.message;
+			logCacheUsage(message, dbg, {
 				sessionId,
 				sessionRole: classifyOwnedSessionEmission(ctx, sessionId),
 				turnIndex: runtime.turnIndex,
 			});
+			// #5905: pi stores the answer after this hook, so the transcript is still
+			// the one the answered request was built from.
+			if (!staleCtx && isModelAnswer(message))
+				transcriptEntries.settle(entryReader(ctx as ExtensionContext), true);
 			if (staleCtx) {
 				const degradation = {
 					kind: "cache-usage-attribution-stale",
@@ -5094,423 +5264,48 @@ function activateExtension(
 		}
 	});
 
-	// --- Inject turn-end findings into next agent turn ---
-	// jscpd, madge, and turn-end delta results are cached at turn_end and consumed here
-	// via the context event, which fires before each provider request.
-	// Placement (#1016, #3693): never prepend at index 0. Prepending flipped
-	// messages[0] every turn, which invalidated the entire prompt-cache prefix on
-	// EVERY prefix-caching provider (Anthropic, Bedrock, AND OpenAI — all key the
-	// cache on the exact token prefix). When the last message is a plain user
-	// prompt, the findings are APPENDED to that prompt's own content (copy on
-	// write), so the prior conversation AND the prompt's text stay a byte-stable
-	// prefix and the transcript keeps a single trailing `user` message — the
-	// cache breakpoint and the historical fe0ed5da guarantee that input is never
-	// empty (existingMessages are always preserved, never dropped). #1016's
-	// earlier splice-before-final placement is retired (#3693).
+	// Every request, before it leaves: settle what the transcript already holds
+	// (a test finding or a nudge only at the answer, in `message_end`), and
+	// record what the request looks like to a prompt cache (#1018). pi-lens
+	// returns no list. What it has to say is an entry of the transcript, placed
+	// once where the agent got it (`clients/turn-finding-entries.ts`, #5905), so no
+	// request differs from the one before it but by its new tail.
 	//
-	// The `context` event fires before EVERY provider/LLM call, not just at turn
-	// boundaries (clients/agent-nudge.ts), so mid-agentic-loop the trailing message
-	// is often a `tool_result` — which MUST stay immediately adjacent to the
-	// assistant message carrying its matching `tool_use`/`tool_calls`, across all of
-	// Anthropic, Bedrock, and OpenAI (a 400 otherwise). The trailing-role guard
-	// (isPlainUserPrompt) therefore only appends to the last message when it is a
-	// plain user prompt; otherwise it APPENDS after the whole transcript, which both
-	// preserves that adjacency and is still fully cache-friendly (the entire prior
-	// transcript stays an untouched prefix).
-	const isPlainUserPrompt = (msg: {
-		role: string;
-		content: unknown;
-	}): boolean => {
-		if (msg.role !== "user") return false;
-		if (typeof msg.content === "string") return true;
-		if (!Array.isArray(msg.content)) return false;
-		return !msg.content.some(
-			(block) =>
-				typeof block === "object" &&
-				block !== null &&
-				(block as { type?: unknown }).type === "tool_result",
-		);
-	};
-	const appendToUserPromptContent = (
-		content: string | unknown[],
-		injectedText: string,
-	): string | unknown[] => {
-		if (typeof content === "string") {
-			return content.length > 0
-				? `${content}\n\n${injectedText}`
-				: injectedText;
-		}
-		return [...content, { type: "text", text: injectedText }];
-	};
-	// #4631: pi splits the request transform in two. A `context` handler sees
-	// the conversation WITHOUT its system messages, and a changed list makes pi
-	// rebuild one merged system head from every system message
-	// (`restoreSystemMessages` in the host's core/extensions/runner). A transcript
-	// carrying a mid-list system message — pi appends one whenever prompt sections
-	// or tools change, which `pi_lens_activate_tools` and a reload both do — then
-	// got a head the provider had never cached, so every injecting turn missed the
-	// prompt cache (#4631: 22.8k cacheRead on injecting turns against 212k+ on
-	// quiet ones). `context_with_system` receives the full transcript and its
-	// returned list is used verbatim, so the head stays byte-identical; pi-lens
-	// injects from that hook alone.
-	type ContextEventMessages = Array<{ role: string; content: unknown }>;
-	const injectIntoRequest = async (
-		event: { messages?: ContextEventMessages } | unknown,
-		ctx: { cwd?: string; model?: { api?: unknown } },
-	) => {
-		// #1018: context telemetry deliberately runs even when the lens or its
-		// injection toggle is off, so an A/B run has a no-injection observation.
-		const existingMessages =
-			(event as { messages?: ContextEventMessages })?.messages ?? [];
-		const prefixSessionId = getStableSessionId(ctx);
-		const sessionRole = classifyOwnedSessionEmission(ctx, prefixSessionId);
-		// #1938: `observeCachePrefix` still owns the unbounded, always-accurate
-		// `cache_prefix_break` signal below. Its return value used to be threaded
-		// into `observeCacheContext` as `prefixObservation`, but that field was
-		// removed there (see the cache-observability.ts module doc) — the call
-		// stays for its `cache_prefix_break` side effect only.
+	// `context_with_system`, not `context` (#4631): only it receives the system
+	// messages, and the prefix the provider caches starts with them.
+	const observeRequest = (event: unknown, ctx: ExtensionContext): void => {
+		const messages =
+			(event as { messages?: Array<{ role: string; content: unknown }> })
+				?.messages ?? [];
+		const sessionId = getStableSessionId(ctx);
+		const sessionRole = classifyOwnedSessionEmission(ctx, sessionId);
+		// #1018: also when the lens or its injection toggle is off, so an A/B run
+		// has a no-injection observation.
 		observeCachePrefix(
-			existingMessages,
+			messages,
 			runtime.turnIndex,
-			prefixSessionId,
+			sessionId,
 			sessionRole,
 			dbg,
 		);
-		const effectiveInjectionEnabled = lensEnabled && contextInjectionEnabled;
-		let telemetryLogged = false;
-		const logContextObservation = (
-			resultMessages: Array<{ role: string; content: unknown }>,
-			placement: CacheContextPlacement,
-			// #1071: the per-source slices ARE the telemetry input. The source
-			// name list and the flat message list are both derived from them
-			// inside observeCacheContext, so this call site cannot report a
-			// source that contributed nothing.
-			injectionSlices: ReadonlyArray<CacheContextInjectionSlice>,
-			// #4743: where pi-lens spans begin in `resultMessages`, new or
-			// retained, so the next request's divergence can name a dropped one.
-			injectedPositions: readonly number[] = [],
-			retention?: CacheContextRetention,
-		) => {
-			if (telemetryLogged) return;
-			telemetryLogged = true;
-			observeCacheContext({
-				existingMessages,
-				resultMessages,
-				sessionId: prefixSessionId,
-				sessionRole,
-				turnIndex: runtime.turnIndex,
-				injectionEnabled: effectiveInjectionEnabled,
-				injectionSlices,
-				placement,
-				// #4631: this observation came from the full-transcript request
-				// hook, never the `context` hook that filters system messages out.
-				injectionHook: "context_with_system",
-				injectedPositions,
-				...(retention ? { retention } : {}),
-				dbg,
-			});
-		};
+		observeCacheContext({
+			messages,
+			sessionId,
+			sessionRole,
+			turnIndex: runtime.turnIndex,
+			dbg,
+		});
 		try {
-			const cwd = ctx.cwd ?? process.cwd();
-
-			if (!effectiveInjectionEnabled) {
-				// #4743: injection switched off mid-session also stops re-sending
-				// what was retained, so no request carries pi-lens bytes while off.
-				// Unconditional (a Map delete): the API default is resolved only past
-				// this return, so a lens-off request never logs its row (#5770).
-				injectionLedger.clearSession(prefixSessionId);
-				logContextObservation(existingMessages, "none", []);
-				return;
-			}
-
-			// #6109: the endpoint the evidence rule compares against, read the same
-			// way the cache records read it.
-			const hostIdentity = readHostModelIdentity(ctx);
-			// #4743: off, the ledger is neither read nor written, and the request is
-			// exactly what it was without the flag. #5770, #5852: unset, it is on
-			// for the API, provider and base URL THIS request's model reports
-			// (`ctx.model` is the host's live model, so a mid-session switch
-			// changes the answer at the next request); the flag and
-			// `contextInjection.retain` decide alone. #6109: and on once this
-			// session's own usage records prove the provider serves cached prompts,
-			// which is the only evidence a self-hosted engine behind a public
-			// hostname leaves.
-			const retainInjections = resolveRetainInjections(
-				resolvePiLensFlagWithSource(
-					"lens-retain-injections",
-					pi.getFlag("lens-retain-injections"),
-					globalConfig,
-					loadPiLensProjectConfig(runtime.projectRoot),
-				),
-				ctx.model,
-				prefixSessionId,
-				observedProviderCacheHit(
-					prefixSessionId,
-					hostIdentity.provider,
-					hostIdentity.model,
-					sessionRole,
-				),
-			);
-			const ledger = retainInjections ? injectionLedger : undefined;
-
-			// #4743 (`--lens-retain-injections`): put back what earlier requests of
-			// this session injected, byte for byte and where it sat, BEFORE this
-			// request adds anything. Rendered text only: no record is read or
-			// consumed for it. Off, `base` is pi's own list.
-			const rebuilt = ledger?.rebuild(
-				prefixSessionId,
-				existingMessages,
-				appendToUserPromptContent,
-				(message, level) => notifyUi(ctx, message, level),
-			);
-			const base = rebuilt?.messages ?? existingMessages;
-			const retention = (
-				retainedNew: boolean,
-				declined?: string,
-			): CacheContextRetention | undefined =>
-				rebuilt
-					? {
-							reemitted: rebuilt.reemitted,
-							reemittedBytes: rebuilt.reemittedBytes,
-							pruned: rebuilt.pruned,
-							retainedNew,
-							...((declined ?? rebuilt.declined)
-								? { declined: declined ?? rebuilt.declined }
-								: {}),
-						}
-					: undefined;
-			const retainedPositions = rebuilt?.retainedPositions ?? [];
-			const contributeBase = () =>
-				base === existingMessages ? undefined : { messages: base };
-
-			// #4943: the turn end's own expression for its session
-			// (`deliverySessionId`), so this request takes only what its own
-			// session's turn end staged. The test-runner slot is keyed the same
-			// way (`firedSessionId`): a concurrent secondary never pins
-			// `telemetrySessionId`, so that id would read its own delivery as
-			// another session's (#4961 review F1).
-			const readerSessionId = prefixSessionId ?? runtime.telemetrySessionId;
-			// #5240: a repeat of blockers the model was already told about rides
-			// only the request that opens a prompt, pi's first request of the
-			// turn; the mid-run requests of one prompt keep #4921's one delivery.
-			const lastMessage = existingMessages[existingMessages.length - 1];
-			const consumedTurnEnd = consumeTurnEndFindings(
-				cacheManager,
-				cwd,
-				runtime,
-				readerSessionId,
-				undefined,
-				{
-					atPromptTail:
-						lastMessage !== undefined && isPlainUserPrompt(lastMessage),
-					// The reader's own inline blockers, as its turn end judges them: a
-					// fix drops the record and a mark sets `policySuppressed`. Not the
-					// commit-gate latch, which another session's blocker keeps true
-					// (#5254 r1 F1).
-					blockersLive: runtime.blockers
-						.getInlineBlockersSnapshot({ sessionId: readerSessionId })
-						.some((entry) => entry.policySuppressed !== true),
-				},
-			);
-			// #5240 under retain: a retained entry that already carries the
-			// repeat's blockers keeps showing them, so the repeat adds nothing and
-			// spends none of the 64-entry cap.
-			const turnEndFindings =
-				consumedTurnEnd?.repeatBodies !== undefined &&
-				rebuilt !== undefined &&
-				consumedTurnEnd.repeatBodies.every((body) => rebuilt.holds(body))
-					? undefined
-					: consumedTurnEnd;
-			// #5792: the guidance record is the writing session's, like the turn-end
-			// slot above; `telemetrySessionId` is the coordinator's id, the one its
-			// `session_start` stamped.
-			const sessionGuidance = consumeSessionStartGuidance(cacheManager, cwd, {
-				sessionId: readerSessionId,
-				coordinatorId: runtime.telemetrySessionId,
-			});
-			const testFindings = consumeStagedTestRunnerFindings({
-				cwd,
-				sessionId: readerSessionId,
-				ownerId: testRunnerDeliveryOwnerId,
-				cacheManager,
-				runtime,
-			});
-			// #4631 round 5 (F3): drain the nudge for the scope THIS request
-			// belongs to, not the activation-wide `scope` above. `session_start`
-			// reassigns that variable (both the primary and the declined-secondary
-			// arms), and this consume runs in `context_with_system` — the
-			// LAST phase of the host's `emitContext`, after every other extension's
-			// `context` handler has been awaited. A concurrent in-process session
-			// start (#473) landing in that window used to reassign `scope`, so this
-			// request drained the OTHER session's advisories into its own messages
-			// and the owning session lost them. `liveSessionMembers` records each
-			// session's own scope at its start (#4554), and this is the same
-			// identity `leaveLiveSession` reads; `scopeOfSession` keeps the
-			// activation-wide scope as the fallback for a session it never recorded.
-			const agentNudge = consumeAgentNudge(
-				dbg,
-				scopeOfSession(prefixSessionId),
-			);
-			const sourceMessages = [
-				{
-					source: "session-guidance" as const,
-					messages: sessionGuidance?.messages ?? [],
-				},
-				{
-					source: "turn-findings" as const,
-					messages: turnEndFindings?.messages ?? [],
-				},
-				{
-					source: "test-findings" as const,
-					messages: testFindings?.messages ?? [],
-				},
-				{
-					source: "agent-nudge" as const,
-					messages: agentNudge?.messages ?? [],
-				},
-			].filter((source) => source.messages.length > 0);
-			const injectedMessages = sourceMessages.flatMap(
-				(source) => source.messages,
-			);
-			if (injectedMessages.length === 0) {
-				logContextObservation(
-					base,
-					"none",
-					[],
-					retainedPositions,
-					retention(false),
-				);
-				return contributeBase();
-			}
-
-			// Empty transcript (no turns yet): fall back to prepend semantics —
-			// there is no trailing user message to sit before, and we must never
-			// emit empty input (fe0ed5da: OpenAI Responses fails on empty input).
-			if (existingMessages.length === 0) {
-				const resultMessages = [...injectedMessages];
-				logContextObservation(resultMessages, "prepend", sourceMessages, [0]);
-				return { messages: resultMessages };
-			}
-
-			// The placement rule reads pi's own last message. With retention on,
-			// `base` ends with that same message too: a retained span after it is
-			// an "after" entry, which only a non-prompt last message gets, so the
-			// prompt path below never meets one.
-			const lastPosition = base.length - 1;
-			// #4743: a retained injection says in its own bytes that it is a
-			// snapshot, so the label is part of what every later request repeats.
-			const snapshotLabel = ledger ? retainedSnapshotLabel() : undefined;
-
-			// Mid-loop the tail can be a tool_result (or assistant/tool) message;
-			// inserting before it would break tool_use↔tool_result adjacency. Only
-			// splice before the last message when it is a plain user prompt.
-			if (!isPlainUserPrompt(lastMessage)) {
-				// Append after the whole transcript — pure append preserves the
-				// adjacency AND leaves the entire prior transcript as an untouched
-				// cache prefix.
-				const labelled = snapshotLabel
-					? injectedMessages.map((message, index) =>
-							index === injectedMessages.length - 1
-								? {
-										...message,
-										content: `${message.content}\n\n${snapshotLabel}`,
-									}
-								: message,
-						)
-					: injectedMessages;
-				const declined = rebuilt?.retain({
-					kind: "after",
-					messages: labelled,
-				});
-				// A declined injection is not repeated, so it must not say it is.
-				const delivered = declined ? injectedMessages : labelled;
-				const resultMessages = [...base, ...delivered];
-				logContextObservation(
-					resultMessages,
-					"append",
-					sourceMessages,
-					[...retainedPositions, base.length],
-					retention(rebuilt !== undefined && declined === undefined, declined),
-				);
-				return { messages: resultMessages };
-			}
-
-			const joinedText = injectedMessages.map((m) => m.content).join("\n\n");
-			if (!joinedText) {
-				logContextObservation(
-					base,
-					"none",
-					[],
-					retainedPositions,
-					retention(false),
-				);
-				return contributeBase();
-			}
-			const labelledText = snapshotLabel
-				? `${joinedText}\n\n${snapshotLabel}`
-				: joinedText;
-			const declined = rebuilt?.retain({
-				kind: "user-text",
-				text: labelledText,
-			});
-			// A declined injection is not repeated, so it must not say it is.
-			const injectedText = declined ? joinedText : labelledText;
-
-			const lastBaseMessage = base[lastPosition] ?? lastMessage;
-			const updatedLastMessage = {
-				...lastBaseMessage,
-				content: appendToUserPromptContent(
-					lastBaseMessage.content as string | unknown[],
-					injectedText,
-				),
-			};
-
-			const resultMessages = [...base.slice(0, -1), updatedLastMessage];
-			logContextObservation(
-				resultMessages,
-				"append-to-last-user",
-				sourceMessages,
-				[...retainedPositions, lastPosition],
-				retention(rebuilt !== undefined && declined === undefined, declined),
-			);
-			return { messages: resultMessages };
+			transcriptEntries.settle(entryReader(ctx));
 		} catch (err) {
-			// The stale-ctx class has ONE classifier and one record, in
-			// clients/session-event-guard.ts. Rethrow BEFORE the fallback
-			// observation (#1929): a session that no longer exists must not
-			// leave a "no injection" cache-context row behind, and the
-			// wrapper's own record is the accurate one.
+			// One classifier for the stale-ctx class: see `agent_end` above.
 			if (isStaleExtensionCtxError(err)) throw err;
-			if (!telemetryLogged) logContextObservation(existingMessages, "none", []);
-			dbg(`context event error: ${err}`);
+			surfaceHandlerCrash("context_with_system", err, { dbg });
 		}
 	};
-	// #1929: `context_with_system` is reachable with a ctx the SDK already
-	// invalidated, exactly like the five handlers #1925 wrapped. It cannot use the
-	// void wrapper because the host CONSUMES its return value on the live path, so
-	// it uses the value-returning variant and states its own stale-path answer
-	// below. Before this, a stale ctx surfaced as `context event error: …`,
-	// indistinguishable from a real handler bug, and counted nothing.
-	const contextInjectionGuard = {
-		dbg,
-		// #1929: a dead ctx means pi-lens contributes NOTHING to this request.
-		// `undefined` is that answer, and is what the non-injecting paths above
-		// already return, so the host keeps its own message list byte-for-byte.
-		// Never a half-built injection: the consume* calls that feed one have side
-		// effects and may not have run.
-		onStaleResult: () => undefined,
-	};
-	// biome-ignore lint/suspicious/noExplicitAny: pi.on("context_with_system") overload has TS resolution bug
-	(pi as any).on(
+	pi.on(
 		"context_with_system",
-		wrapSessionEventHandlerWithResult(
-			"context_with_system",
-			(
-				event: { messages?: ContextEventMessages } | unknown,
-				ctx: { cwd?: string },
-			) => injectIntoRequest(event, ctx),
-			contextInjectionGuard,
-		),
+		wrapSessionEventHandler("context_with_system", observeRequest, { dbg }),
 	);
 }
 

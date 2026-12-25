@@ -186,9 +186,9 @@ const GLOBAL_CASES = [
 		"PILENS_CFG_0005",
 	],
 	[
-		"a flag leaf that is not a boolean",
+		"a retired contextInjection key",
 		'{ "contextInjection": { "retain": "yes" } }',
-		"PILENS_CFG_0005",
+		"PILENS_CFG_0011",
 	],
 	// One row per global notice site the table did not reach before #5140 (F3).
 	[
@@ -199,6 +199,11 @@ const GLOBAL_CASES = [
 	[
 		"an autoFix maxFixes that is not a number",
 		'{ "actionableWarnings": { "autoFix": { "maxFixes": "x" } } }',
+		"PILENS_CFG_0005",
+	],
+	[
+		"a contextInjection show flag that is not a boolean",
+		'{ "contextInjection": { "show": "x" } }',
 		"PILENS_CFG_0005",
 	],
 	[

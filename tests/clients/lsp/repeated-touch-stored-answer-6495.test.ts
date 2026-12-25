@@ -125,7 +125,12 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	peers.push(() => peer.dispose());
 	const child = Object.assign(new EventEmitter(), {
 		killed: false,
+		exitCode: null as number | null,
 		kill: () => true,
+	});
+	peer.onNotification("exit", () => {
+		child.exitCode = 0;
+		child.emit("exit", 0, null);
 	});
 	const client = await createLSPClient({
 		serverId: "opengrep",
@@ -164,6 +169,7 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 		wait,
 		file,
 		client,
+		service,
 		/** opengrep reloaded its rules: it republishes, so an answer is owed. */
 		async rulesRefreshed() {
 			await peer.sendNotification("semgrep/rulesRefreshed");
@@ -318,6 +324,13 @@ describe("#6495 a repeated touch of the same text", () => {
 		await scanner.publish([]);
 		scanner.wait.mockClear();
 
+		// Recurrence (#6417): it names no bytes either, so it drops no recorded row.
+		const late = await scanner.service.readCachedDiagnosticsForServers(
+			scanner.file,
+			new Set(["opengrep"]),
+		);
+		expect(late.get("opengrep")).toMatchObject({ diags: [] });
+		expect(late.get("opengrep")?.aboutHash).toBeUndefined();
 		expect((await scanner.touch(V2)).confirmation).toBe("partial");
 		// A send made while nothing is owed pairs soundly again.
 		await scanner.touch(V1);
@@ -466,6 +479,28 @@ describe("#6495 a repeated touch of the same text", () => {
 		noteWorkspaceFileCreated(
 			"opengrep",
 			scanner.client.root,
+			[path.join(env.tmpDir, "src", "other.ts")],
+			Date.now(),
+			"holders",
+		);
+
+		await scanner.touch(V1);
+		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
+	// Recurrence: #6541, a drift heal's record names the root as
+	// `normalizeMapKey` spells it; compared with the client's own spelling
+	// (backslashes on Windows) it matched no client, and the touch did not wait.
+	it("waits for a save recorded under another spelling of the root", async () => {
+		const scanner = await arm();
+		scanner.wait.mockImplementationOnce(async () => scanner.publish([]));
+		await scanner.touch(V1);
+		scanner.wait.mockClear();
+		const root = normalizeMapKey(scanner.client.root);
+		Object.defineProperty(scanner.client, "root", { value: `${root}/.` });
+		noteWorkspaceFileCreated(
+			"",
+			root,
 			[path.join(env.tmpDir, "src", "other.ts")],
 			Date.now(),
 			"holders",

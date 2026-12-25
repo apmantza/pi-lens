@@ -80,6 +80,23 @@ export const TOOL_SMOKE_DRIFT_TITLE =
 const SUMMARY_LINE_RE =
 	/^(SKIPPED:\s*)?(\d+) passed · (\d+) failed · (\d+) setup-failed · (\d+) skipped/m;
 
+/** The late rows a layer's log counts (#6475). */
+export function countLateRows(text) {
+	// `smoke-tools.mjs` ends a run that had late rows with `late rows: N`.
+	return [...(text ?? "").matchAll(/^late rows: (\d+)$/gm)].reduce(
+		(sum, m) => sum + Number(m[1]),
+		0,
+	);
+}
+
+/** The comment that closes the tracking issue on a green night (#6475). */
+export function buildToolSmokeCloseComment(lateCount) {
+	const late = lateCount
+		? `, with ${lateCount} late row(s) (each layer's job summary lists them)`
+		: "";
+	return `Nightly \`tool-smoke\` ran fully green${late} — self-resolved, closing (#2723).`;
+}
+
 /**
  * Parse the "N passed · M failed · K setup-failed · S skipped" line
  * `smoke-tools.mjs`'s `report()` prints at the end of a layer's run, from

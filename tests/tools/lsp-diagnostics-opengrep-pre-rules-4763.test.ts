@@ -41,7 +41,7 @@ vi.mock("../../clients/latency-logger.js", async (importActual) => ({
 	logLatency,
 }));
 
-import { consumeAgentNudge } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { collectSettledLateAnswers } from "../../clients/late-answer-drain.js";
 import {
@@ -63,6 +63,15 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
+
+// One clock for the whole file: its cases share a service, and time stamps in
+// it must never lie in the future of a later case.
+let stopFastClock: () => void;
+beforeAll(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+});
+afterAll(() => stopFastClock());
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -351,18 +360,20 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		expect(touched?.deferredServerIds).toBeUndefined();
 		expect(touched?.confirmation).toBe("confirmed");
 		// One read answers: settle does not poll for a publish that never comes.
-		const reads = vi.spyOn(getLSPService(), "readCachedDiagnosticsForServers");
+		const spy = vi.spyOn(getLSPService(), "readCachedDiagnosticsForServers");
+		const reads = () =>
+			spy.mock.calls.filter(([, servers]) => servers.has("opengrep")).length;
 		expect(await settle(workspace)).toBeUndefined();
-		expect(reads).toHaveBeenCalledTimes(1);
+		expect(reads()).toBe(1);
 		// #6512 V5: the pair settle kept leaves at turn end, which adds no read
 		// wait, gap, notice or finding for the file.
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(true);
 		const { cacheManager, runtime } = await turnEnd(workspace);
-		expect(reads).toHaveBeenCalledTimes(2);
-		reads.mockRestore();
+		expect(reads()).toBe(2);
+		spy.mockRestore();
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(false);
 		expect(cacheManager.readCache("turn-end-findings", workspace)).toBeFalsy();
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		expect(
 			getDegradationSummary().find(
 				(entry) => entry.kind === "lsp-scanner-coverage-gap",

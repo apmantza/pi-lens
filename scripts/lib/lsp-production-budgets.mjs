@@ -178,18 +178,18 @@ export function classifyWarmClean({
 			`warm clean edit received invalid diagCount (${diagCount}) (invalid-timing)`,
 		);
 	}
-	if (!confirmed) {
-		return row(
-			"fail",
-			"unconfirmed",
-			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
-		);
-	}
 	if (diagCount > 0) {
 		return row(
 			"fail",
 			"unexpected-findings",
 			`warm clean edit returned ${diagCount} diagnostic(s) in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+		);
+	}
+	if (!confirmed) {
+		return row(
+			"fail",
+			"unconfirmed",
+			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
 		);
 	}
 	if (isBudgetBurn(elapsedMs, budgetMs)) {
@@ -231,11 +231,14 @@ export function classifyLandingUnconfirmed({
 	};
 }
 
-export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
+export function classifyServerCeiling({ cell, started, elapsedMs, ceilingMs }) {
+	const what = started
+		? "started and did not finish within the per-server ceiling"
+		: "never started, the per-server ceiling was already spent";
 	return row(
 		"fail",
 		"server-ceiling",
-		`${cell}: per-server ceiling already spent (${elapsedMs}ms of ${ceilingMs}ms) before this cell ran (server-ceiling)`,
+		`${cell}: ${what} (${elapsedMs}ms of ${ceilingMs}ms) (server-ceiling)`,
 	);
 }
 
@@ -246,6 +249,7 @@ export function classifySeededPath({
 	elapsedMs,
 	budgetMs,
 	from,
+	unconfirmed,
 }) {
 	if (found) {
 		return row(
@@ -254,10 +258,44 @@ export function classifySeededPath({
 			`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
 		);
 	}
+	if (unconfirmed) {
+		return row(
+			"fail",
+			"unconfirmed",
+			`${pathCell} path answer was unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms) (unconfirmed)`,
+		);
+	}
 	return row(
 		"fail",
 		"lost-path",
 		`${pathCell} path lost the seeded finding after ${elapsedMs}ms (budget ${budgetMs}ms) (lost-path)`,
+	);
+}
+
+/**
+ * #6592: the answers to repeated checks of one unchanged broken file after its
+ * manifest was touched: `found`, `unconfirmed`, or `empty` (answered, with no
+ * finding). The server dropped nothing, so an empty answer is a false clean,
+ * and answers that never reach the finding leave the file without a verdict.
+ */
+export function classifyRecheck(answers) {
+	const seen = answers.join(" ");
+	if (answers.includes("empty"))
+		return row(
+			"fail",
+			"false-clean",
+			`recheck: a check of the unchanged broken file was confirmed empty (${seen}) (false-clean)`,
+		);
+	if (answers.at(-1) !== "found")
+		return row(
+			"fail",
+			"never-settled",
+			`recheck: no check of the unchanged broken file found the seeded finding again (${seen}) (never-settled)`,
+		);
+	return row(
+		"pass",
+		"found",
+		`recheck: every check found the seeded finding or stayed unconfirmed (${seen})`,
 	);
 }
 
@@ -317,10 +355,14 @@ export function seededDiagnosticFound(diags, fx = {}, { lineShift = 0 } = {}) {
  * The same question of a `lens_diagnostics mode=full` text, which shows each
  * finding as `L<line>: <message>` and names no server.
  */
-export function sweepTextHasFinding(text, fx = {}, { lineShift = 0 } = {}) {
+export function sweepTextHasFinding(
+	text,
+	fx = {},
+	{ lineShift = 0, at: rowAt = (line) => `L${line}: ` } = {},
+) {
 	const finding = fx.finding;
 	if (!finding) return false;
-	const at = `L${finding.line + lineShift}: `;
+	const at = rowAt(finding.line + lineShift);
 	const wanted = oneLine(finding.message ?? finding.code);
 	return (
 		wanted !== "" &&
@@ -365,13 +407,6 @@ export function describeFindings(diags) {
 export const LSP_BUDGET_KNOWN_RED = {
 	// marksman warm-clean (#6161) has no row: #6169 fixed its path and run
 	// 49611490718 passed it. A new red there now fails the gate.
-	// Run 49611490718 passed marksman sweep once; it was red in the four earlier
-	// completed runs and no merged fix cites it, so it stays intermittent.
-	"marksman|sweep": {
-		verdict: "lost-path",
-		issue: "#6162 marksman sweep lost-path",
-		intermittent: true,
-	},
 	// #6164 triage (run 49384701349): the two rows whose measured shape matches
 	// a precise open issue exactly. Every other red from that run is either a
 	// harness fix in the same PR, an ENV skip, or a TBD shape named in
@@ -399,52 +434,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// Run 49394921505 triage (round 4): issues now exist for the shapes the
 	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
 	// until a completed run shows whether they repeat (TRIAGE.md).
-	// Sweep rows red in the four earlier completed runs and passed once in
-	// run 49611490718 with no merged fix: intermittent by the standing rule.
-	"clangd|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"docker-langserver|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"fallow-lsp (auxiliary)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"lua-language-server|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"tinymist|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-		intermittent: true,
-	},
-	"rust-analyzer (cargo check)|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
-	"rust-analyzer (cargo check)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
-	"rust-analyzer (cargo check)|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
-	},
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
 	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
@@ -478,7 +467,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"CUE Language Server (cue lsp serve)|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
-		emptyLanding: true,
 		issue: "#6175 cue warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -487,11 +475,22 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 csharp warm clean edit waits out its budget",
 		intermittent: true,
 	},
+	// #6475: both servers publish nothing for a clean file, so these rows
+	// stay red until one answers or pi-lens claims it did.
+	// Since #6524 the fix that lands the clean text is confirmed, and the
+	// clean edit after it gets no publication.
+	"groovy-language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 groovy publishes nothing for a clean file",
+	},
+	"haskell-language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 haskell publishes nothing while the set stays empty",
+	},
 	// #6475: the server publishes nothing for a clean file, which one night
 	// reads as `unconfirmed` and another as `landing-unconfirmed`.
 	"gleam lsp|warm-clean": {
 		verdict: ["unconfirmed", "landing-unconfirmed"],
-		emptyLanding: true,
 		issue: "#6175 gleam warm clean edit waits out its budget",
 		intermittent: true,
 	},
@@ -523,27 +522,8 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 dart warm clean edit waits out its budget",
 		intermittent: true,
 	},
-	"docker-language-server (official)|warm-clean": {
-		verdict: "landing-unconfirmed",
-		issue:
-			"#6175 docker-official clean text never lands in its landing ceiling",
-	},
-	"docker-language-server (official)|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official edit loses the seeded finding at the same deadline",
-	},
-	"docker-language-server (official)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official sweep loses the seeded finding at the same deadline",
-	},
-	"docker-language-server (official)|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6175 docker-official turn-end loses the seeded finding at the same deadline",
-	},
 	"Expert (alternate of ElixirLS)|warm-clean": {
+		intermittent: true,
 		verdict: "landing-unconfirmed",
 		issue: "#6175 Expert clean text never lands in its landing ceiling",
 	},
@@ -560,39 +540,18 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue:
 			"#6175 Expert turn-end loses the seeded finding at the same deadline",
 	},
-	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
-	// finding exactly as the cargo-check row does — its edit answer is
-	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
-	"rust-analyzer|edit": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	"rust-analyzer|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	"rust-analyzer|turn-end": {
-		verdict: "lost-path",
-		issue:
-			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
-	},
-	// Run 49424876577 triage (round 6): both rust rows' clean texts never
-	// confirm clean within the 20 s landing ceiling on CI (12 touches over
-	// ~21.2 s), recorded as `setup-failed` by the harness. That is the
-	// #6094 late/progress-answer shape (fix PR #6174), so the warm-clean
-	// cell admits it as a known setup outcome; until #6174 lands the
-	// warm-clean cell cannot judge rust.
+	// Run 51405500877, with the Rust toolchain restored (#6475): both rust
+	// rows land, then the warm clean edit reads unconfirmed (server-progress,
+	// #6094). Edit, sweep and turn-end find the seeded error.
 	"rust-analyzer|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue:
-			"#6094 rust-analyzer clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+			"#6094 rust-analyzer warm clean edit reads unconfirmed (server-progress)",
 	},
 	"rust-analyzer (cargo check)|warm-clean": {
-		verdict: "landing-unconfirmed",
+		verdict: "unconfirmed",
 		issue:
-			"#6094 rust-analyzer (cargo check) clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+			"#6094 rust-analyzer (cargo check) warm clean edit reads unconfirmed (server-progress)",
 	},
 };
 
@@ -614,9 +573,7 @@ export function applyBudgetBaseline(verdict, entry) {
 	const admitted = [entry.verdict].flat();
 	// #6475: a finding that stays on the fixed text is not a silent server.
 	const stale =
-		entry.emptyLanding &&
-		verdict.verdict === "landing-unconfirmed" &&
-		verdict.landingDiags !== 0;
+		verdict.verdict === "landing-unconfirmed" && verdict.landingDiags !== 0;
 	if (!stale && admitted.includes(verdict.verdict)) {
 		return {
 			...verdict,

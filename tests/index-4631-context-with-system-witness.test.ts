@@ -22,19 +22,16 @@
  * extension under test is the built `index.js` pi's own loader loads, not an
  * in-process factory.
  *
- * Both #4644 observables are pinned here, unchanged in meaning: the injected
- * payload reaches the model beside a mid-list system message without touching
- * the head or that message, and the `latency.log` rows name the hook that
- * delivered it and the message the prefix hash is anchored to.
+ * Both #4644 observables are pinned here, unchanged in meaning: the told
+ * text reaches the model beside a mid-list system message without touching
+ * the head or that message, and the `latency.log` rows name what was
+ * delivered and the message the prefix hash is anchored to.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { snapshotAdvisoryProvenance } from "../clients/advisory-provenance.js";
 import { CacheManager } from "../clients/cache-manager.js";
 import { flushAllNdjsonWriters } from "../clients/ndjson-logger.js";
 import { getGlobalPiLensLogDir } from "../clients/probe-home-state.js";
-import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import {
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -51,25 +48,16 @@ const FINDING_MARKER = "TESTFINDINGS_4631_XYZZY";
 const sessionCwd = (name: string) => path.join(fixture.root, name, "proj");
 
 /**
- * Seed the turn-end findings row the injector consumes (#4631's source), under
- * the session's own cwd — the key `consumeTurnEndFindings`
- * (`clients/runtime-context.ts`) reads it back by. The row is written by THIS
- * process and read by the LOADED copy, which is what the cache's layout and
- * the provenance carry allow: both sides resolve the same data directory from
- * the env `startPiSession` pinned (#4632 acceptance 3).
+ * Seed the session-guidance row the injector consumes (#4631's source; the turn
+ * findings are transcript entries since #5905), under the session's own cwd.
+ * The row is written by THIS process and read by the LOADED copy: both sides
+ * resolve the same data directory from the env `startPiSession` pinned (#4632
+ * acceptance 3).
  */
-function seedTurnEndFindings(cwd: string): void {
-	const file = path.join(cwd, "unchanged.ts");
-	fs.writeFileSync(file, "export const unchanged = true;\n");
-	const provenance = snapshotAdvisoryProvenance({
-		cwd,
-		runtime: new RuntimeCoordinator(),
-		generation: 1,
-		files: [{ path: file, role: "affected" }],
-	});
+function seedGuidance(cwd: string): void {
 	new CacheManager().writeCache(
-		"turn-end-findings",
-		{ content: `${FINDING_MARKER} blocking finding`, provenance },
+		"session-start-guidance",
+		{ content: FINDING_MARKER + " guidance" },
 		cwd,
 	);
 }
@@ -138,7 +126,7 @@ describe("#4631 a mid-list system message never changes the head", () => {
 			throw new Error("the activation turn appended no system delta");
 		const deltaIndex = beforeInjection.length - 1;
 
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("keep working");
 		const injecting = requests.at(-1);
 		if (!injecting) throw new Error("the injecting turn sent no request");
@@ -155,14 +143,13 @@ describe("#4631 a mid-list system message never changes the head", () => {
 		// The mid-list system message keeps its own position and its own bytes:
 		// nothing merged it into the head, and nothing deleted it.
 		expect(injecting[deltaIndex]).toEqual(delta);
-		// The payload lands, once, folded into the trailing user prompt (#3693's
-		// placement rule: the last message here is a plain user prompt).
+		// The payload lands, once, as its own message after the prompt (#5905).
 		expect(JSON.stringify(injecting).split(FINDING_MARKER)).toHaveLength(2);
 		expect(JSON.stringify(injecting.at(-1))).toContain(FINDING_MARKER);
 		expect(handle.errors).toEqual([]);
 	});
 
-	it("injects once per request through the full-transcript hook", async () => {
+	it("tells a text once, and pi replays it at its place in every later request", async () => {
 		const handle = await startPiSession({
 			root: fixture.root,
 			cwd: sessionCwd("witness-once"),
@@ -175,42 +162,7 @@ describe("#4631 a mid-list system message never changes the head", () => {
 		});
 
 		await handle.prompt("first question");
-		seedTurnEndFindings(handle.cwd);
-		await handle.prompt("second question");
-		// The payload is consumed by that one request...
-		expect(JSON.stringify(handle.requests.at(-1))).toContain(FINDING_MARKER);
-		await handle.prompt("third question");
-		// ...so the next request injects nothing: a host that emitted both
-		// request hooks still injects once.
-		expect(JSON.stringify(handle.requests.at(-1))).not.toContain(
-			FINDING_MARKER,
-		);
-		expect(handle.requests).toHaveLength(3);
-	});
-
-	/**
-	 * #4743 acceptance 3: the cell above with `--lens-retain-injections` on.
-	 * The third request repeats the finding, so "not present" no longer holds;
-	 * the intent does: the finding is consumed once and delivered as new once.
-	 * It sits in the second prompt, where the second request put it, and the
-	 * third request's record names no new delivery.
-	 */
-	it("with retained injections on, repeats the payload but consumes and delivers it once", async () => {
-		const handle = await startPiSession({
-			root: fixture.root,
-			cwd: sessionCwd("witness-once-retained"),
-			startupMode: "quick",
-			flags: new Map([["lens-retain-injections", true]]),
-			responses: [
-				fauxAssistantMessage("first answer"),
-				fauxAssistantMessage("injecting answer"),
-				fauxAssistantMessage("third answer"),
-			],
-		});
-
-		const firstRow = (await latencyRows()).length;
-		await handle.prompt("first question");
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("second question");
 		await handle.prompt("third question");
 		expect(handle.requests).toHaveLength(3);
@@ -219,39 +171,17 @@ describe("#4631 a mid-list system message never changes the head", () => {
 			request.flatMap((message, index) =>
 				JSON.stringify(message).includes(FINDING_MARKER) ? [index] : [],
 			);
-		// Once per request, and at the same message: the second prompt.
 		expect(carrying(second)).toEqual([second.length - 1]);
 		expect(carrying(third)).toEqual(carrying(second));
 		expect(JSON.stringify(third).split(FINDING_MARKER)).toHaveLength(2);
-
-		const rows = (await latencyRows()).slice(firstRow);
-		// One consume of the record (`consumeTurnEndFindings` logs its decision).
-		expect(
-			rows.filter(
-				(row) =>
-					row.phase === "advisory_provenance_decision" &&
-					row.metadata?.advisoryKind === "turn-end",
-			),
-		).toHaveLength(1);
-		const contextRows = rows.filter((row) => row.phase === "cache_context");
-		expect(contextRows.map((row) => row.metadata?.injectionOccurred)).toEqual([
-			false,
-			true,
-			false,
-		]);
-		expect(contextRows[2]?.metadata?.retention).toMatchObject({
-			reemitted: 1,
-			retainedNew: false,
-		});
 	});
 
 	/**
-	 * The records #4631's diagnosis had to reconstruct by hand: which request hook
-	 * delivered the observation, and which message the prefix hash was anchored
-	 * to. Read back from the real `latency.log` the LOADED copy wrote, inside
+	 * The records #4631's diagnosis had to reconstruct by hand: which text was
+	 * delivered, and which message the prefix hash was anchored to. Read back from the real `latency.log` the LOADED copy wrote, inside
 	 * this case's own window so no sibling case's rows decide it.
 	 */
-	it("names the injecting hook and the message the prefix is anchored to", async () => {
+	it("names the delivered text and the message the prefix is anchored to", async () => {
 		const handle = await startPiSession({
 			root: fixture.root,
 			cwd: sessionCwd("witness-records"),
@@ -264,16 +194,16 @@ describe("#4631 a mid-list system message never changes the head", () => {
 
 		const firstRow = (await latencyRows()).length;
 		await handle.prompt("first question");
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("second question");
 
 		const rows = (await latencyRows()).slice(firstRow);
 		expect(rows.length).toBeGreaterThan(0);
-		const contextRow = rows
-			.filter((row) => row.phase === "cache_context")
-			.at(-1);
-		expect(contextRow?.metadata?.injectionHook).toBe("context_with_system");
-		expect(contextRow?.metadata?.injectionOccurred).toBe(true);
+		expect(
+			rows
+				.filter((row) => row.phase === "transcript_delivery")
+				.map((row) => row.metadata?.kind),
+		).toEqual(["session-guidance"]);
 
 		const prefixRow = rows
 			.filter((row) => row.phase === "cache_prefix_break")

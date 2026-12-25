@@ -550,9 +550,9 @@ const FAUX_MODEL: Record<string, unknown> = {
 
 /**
  * The base URL a session's model reports unless a case sets one. pi-ai's faux
- * provider reports `http://localhost:0`, a loopback host, which pi-lens now
- * reads as a locally served model and retains injections for by default
- * (#5852); a case that is not about a local model must stay remote.
+ * provider reports `http://localhost:0`, a loopback host, which reads as a
+ * locally served model; a case that is not about a local model must stay
+ * remote.
  */
 const FAUX_REMOTE_BASE_URL = "https://faux.invalid/v1";
 
@@ -719,6 +719,8 @@ export interface PiSessionOptions {
 	 * second ROOT is refused — see `pinEnv`.
 	 */
 	cwd?: string;
+	/** `false` leaves `cwd` without a `.git`: a subfolder of a larger checkout. */
+	git?: false;
 	/**
 	 * `pi.getFlag` overrides on top of {@link DEFAULT_FLAGS}: a key named here
 	 * wins, and every other default (the analyzers this tier neither observes
@@ -762,17 +764,6 @@ export interface PiSessionOptions {
 	 */
 	modelBaseUrl?: string | null;
 	modelProvider?: string;
-	/**
-	 * Leave `contextInjection.retain` to its compiled default for this session
-	 * (#6109). A tier-2 session pins the switch OFF otherwise, the way
-	 * {@link PiSessionOptions.flags} pins the analyzers: the scripted provider
-	 * reports a cache read from its second request on, so the evidence rule
-	 * retains injections by default and every cell whose subject is not
-	 * retention would read a different request shape than the one it was
-	 * written against. A case about the default passes `true`; a case that
-	 * writes its own config through `PI_LENS_CONFIG_PATH` needs neither.
-	 */
-	retainInjectionsDefault?: boolean;
 	/**
 	 * Bind a RECORDING UI context instead of pi's no-op one. A case that asserts
 	 * what pi-lens asked the UI to show (a notification, the LSP status line)
@@ -900,15 +891,6 @@ const savedEnv: Record<string, string | undefined> = {};
 
 /** The one fixture root this file pinned; a second root is refused (see below). */
 let pinnedRoot: string | undefined;
-
-/**
- * #6109: the retention pin `startPiSession` wrote last, and how many it has
- * written. The pin stays in `PI_LENS_CONFIG_PATH` until `afterAll`, so a later
- * start must tell its own earlier pin from a path a case set: read as a case's
- * config, it would hand every later session the FIRST session's retention.
- */
-let harnessConfigPath: string | undefined;
-let harnessConfigCount = 0;
 
 /** Fixtures this file still owns; removed with the environment in `afterAll`. */
 const liveFixtures: Array<() => void> = [];
@@ -1410,7 +1392,8 @@ export async function startPiSession(
 	const agentDir = path.join(options.root, "agent");
 	const sessionsDir =
 		options.sessionsDir ?? path.join(options.root, "sessions");
-	for (const dir of [cwd, path.join(cwd, ".git"), agentDir, sessionsDir])
+	const git = options.git === false ? [] : [path.join(cwd, ".git")];
+	for (const dir of [cwd, ...git, agentDir, sessionsDir])
 		fs.mkdirSync(dir, { recursive: true });
 	assertOneRoot(options.root);
 	// Save before pinning: the loaded copy reads these at its own load, so the
@@ -1421,40 +1404,6 @@ export async function startPiSession(
 	process.env.PI_LENS_HOME = path.join(options.root, "home");
 	process.env.PILENS_DATA_DIR = path.join(options.root, "data");
 	process.env.PI_LENS_TEST_MODE = "0";
-	// #6109: the retention default, pinned off unless the case is about it. An
-	// explicit configuration path set before this call (`vi.stubEnv`) wins: a
-	// case stating its own config states its own retention too. Two paths do
-	// not count as one: the setup's hermetic "no config at all" placeholder,
-	// which would leave the retention switch to its compiled default (the one
-	// thing this pin exists to keep out of a cell that is not about it), and
-	// this harness's own earlier pin, which would make each session inherit the
-	// retention of whichever session started first in the file. Each start
-	// writes a fresh file, so no config read cached for an earlier session's
-	// path can answer for this one.
-	const NO_CONFIG_PLACEHOLDER = "/nonexistent-pi-lens-tests/config.json";
-	const configuredByCase =
-		process.env.PI_LENS_CONFIG_PATH !== undefined &&
-		process.env.PI_LENS_CONFIG_PATH !== NO_CONFIG_PLACEHOLDER &&
-		process.env.PI_LENS_CONFIG_PATH !== harnessConfigPath;
-	if (!configuredByCase) {
-		harnessConfigCount += 1;
-		const pinnedConfig = path.join(
-			options.root,
-			"home",
-			`pinned-config-${harnessConfigCount}.json`,
-		);
-		fs.mkdirSync(path.dirname(pinnedConfig), { recursive: true });
-		fs.writeFileSync(
-			pinnedConfig,
-			JSON.stringify(
-				options.retainInjectionsDefault === true
-					? {}
-					: { contextInjection: { retain: false } },
-			),
-		);
-		process.env.PI_LENS_CONFIG_PATH = pinnedConfig;
-		harnessConfigPath = pinnedConfig;
-	}
 	// The slow-filesystem probe posts a user notice and reduces its scans when
 	// the runner's stat latency clears its threshold, so a case's notification
 	// list would depend on the runner (#5602). The kill switch reads "not slow"
@@ -1645,7 +1594,6 @@ afterAll(async () => {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
-	harnessConfigPath = undefined;
 	for (const cleanup of liveFixtures.splice(0)) cleanup();
 	await cleanupTestEnvironmentsDrained(TMP_PREFIX);
 });

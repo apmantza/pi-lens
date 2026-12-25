@@ -29,7 +29,7 @@ One run at a time can exist: a second one is refused with exit 64 and leaves the
 
 ## Read the result
 
-A row is red, not run, passed, a known defect, or no diagnostics. A fixture whose server reports none declares that with its evidence (`noDiagnostics`), and its budget rows read no diagnostics: neither a pass nor a defect. A finding from such a server is a red. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
+A row is red, not run, passed, late, a known defect, or no diagnostics. A late row has the right answer after its production budget. It shows the time it took and the budget, never reads as passed and never reds the run; a wrong, lost or missing answer is red however fast it is. Each run of the harness ends with a table of its late rows and their issue by phase. With `--against`, speed is judged between the two sides of one machine: the comparison marks a row `PASS-TO-LATE`, or `SLOWER` when its median time is over 1.5 times the other side's and more than 500 ms longer. A side whose harness records no time cannot be marked `SLOWER`. A fixture whose server reports none declares that with its evidence (`noDiagnostics`), and its budget rows read no diagnostics: neither a pass nor a defect. A finding from such a server is a red. The sweep row of a server that you must opt in to, such as fallow, also reads no diagnostics, because a sweep does not ask that server. A server that did not install, a fixture that was not prepared, and a row that never appeared read as not run. They never read as passed.
 
 | Exit code | Meaning |
 | --- | --- |

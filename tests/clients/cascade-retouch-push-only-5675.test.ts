@@ -29,6 +29,7 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 } from "vitest";
 import {
 	neighbourShowsFinding,
@@ -54,6 +55,11 @@ import { FAKE_LSP_SERVER_PATH } from "../support/fake-lsp-server.js";
 import { withEnv } from "../support/with-env.js";
 import { waitFor } from "./interleaving-kit.js";
 import { pinFixtureHome, setupTestEnvironment } from "./test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
+
+beforeEach(() => {
+	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+});
 
 const EXPORTER = "export function foo(x: number): number {\n\treturn x;\n}\n";
 const EXPORTER_EDITED =

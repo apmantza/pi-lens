@@ -1388,7 +1388,7 @@ export const OVERRIDE_COPY_TRAITS: {
 	},
 	resendRecheck: {
 		keep: false,
-		why: "Reset to unmeasured (no re-send): a server that publishes nothing for unchanged bytes loses the answer (#4782).",
+		why: "Reset to unmeasured: the replacement was not measured. It is sent the same text again only after a file was created or changed elsewhere, and reads unconfirmed when it stays silent (#6574).",
 	},
 	deviations: {
 		keep: false,
@@ -1408,7 +1408,7 @@ export const OVERRIDE_COPY_TRAITS: {
 	},
 	echoesOwnNotice: {
 		keep: false,
-		why: "Reset: the hold drops an empty publish on the catalog binary's measured recompile echo; on another binary it could keep an error the server really cleared.",
+		why: "Reset: it withholds the first-open notice on the catalog binary's measured recompile echo; another binary may need the notice.",
 	},
 	command: {
 		keep: false,

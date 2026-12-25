@@ -7,6 +7,9 @@
  *     --log shard-1.log --log shard-2.log --log shard-3.log --log shard-4.log \
  *     --out scripts/tla-model-costs.json
  *
+ * Take the logs of a run that checked every model (the nightly, or a dispatch of
+ * ci.yml): a pull request's shards check only the folders it moves (#5182).
+ *
  * Repeat `--log` once per file: the parser reads one value per flag, so a shell
  * glob after a single `--log` (`--log log-*.txt`) exits 2 on the second file.
  *

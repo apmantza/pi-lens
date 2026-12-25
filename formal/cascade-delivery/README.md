@@ -142,8 +142,8 @@ so the "changed since checked" line never fires for it; the record keeps
 gating, so it fails closed (#5812 review F2, an accepted residual, which the
 config's `OutsidePhases = {}` leaves out). The worklist (`pq`) is the code's:
 a turn_end with no blocker clears it, and one that delivered a blocker keeps
-it for fresh content or clears it (a repeat, a suppressed duplicate, or the
-max-cycles turn_end after it), so `TurnEnd` picks either. `MutCarryStamp`
+it for fresh content or clears it (a suppressed duplicate, or the max-cycles
+turn_end after it), so `TurnEnd` picks either. `MutCarryStamp`
 (the r2 shape) violates on the clear: TLC's trace delivers a blocker with
 `pq` cleared, and the next turn names pi's write "changed" and forgets the
 error. Not a model action: the forced max-cycles turn_end itself, which

@@ -1,0 +1,53 @@
+{
+	"content": "Still unresolved (already reported on an earlier turn, not new):\n\nUnresolved from this turn — src/a.ts:\n🔴 STOP — 1 issue(s) must be fixed:\n  L3: Debugger statement — remove before committing\n    💡 Fix: remove this statement",
+	"provenance": {
+		"revision": {
+			"sessionId": "session-old",
+			"projectSeq": 2,
+			"turnIndex": 4,
+			"generation": 0,
+			"capturedAt": 1798141362147
+		},
+		"files": [
+			{
+				"path": "/home/user/proj/src/a.ts",
+				"role": "affected",
+				"mtimeMs": 1798141362027.8142,
+				"size": 60,
+				"sha256": "6a7556c5dfcbfae66c7d3b6f5886d8410f6876c2d8d88390380b611e29ca7744"
+			}
+		]
+	},
+	"repeat": true,
+	"repeatBodies": [
+		"Unresolved from this turn — src/a.ts:\n🔴 STOP — 1 issue(s) must be fixed:\n  L3: Debugger statement — remove before committing\n    💡 Fix: remove this statement"
+	],
+	"blockerDeliveries": [
+		{
+			"filePath": "/home/user/proj/src/a.ts",
+			"displayPath": "src/a.ts",
+			"shown": "full"
+		}
+	],
+	"blockerContent": "Unresolved from this turn — src/a.ts:\n🔴 STOP — 1 issue(s) must be fixed:\n  L3: Debugger statement — remove before committing\n    💡 Fix: remove this statement",
+	"blockingFiles": [
+		"/home/user/proj/src/a.ts"
+	],
+	"blockerWrittenAt": 1798141362147,
+	"hasBlockers": true,
+	"affectedFiles": [
+		"/home/user/proj/src/a.ts"
+	],
+	"sessionId": "session-old",
+	"deliverTo": "session-old",
+	"projectSeqStart": 2,
+	"projectSeqEnd": 2,
+	"fileSeqByPath": {
+		"/home/user/proj/src/a.ts": 2
+	},
+	"fileContentHashes": {
+		"/home/user/proj/src/a.ts": "6a7556c5dfcbfae66c7d3b6f5886d8410f6876c2d8d88390380b611e29ca7744"
+	},
+	"consumed": false,
+	"affectedFilesTruncated": false
+}

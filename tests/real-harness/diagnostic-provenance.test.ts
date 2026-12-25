@@ -35,11 +35,19 @@ function inheritedProjectSnapshots(home: string): string[] {
 	return found;
 }
 
+/** pi trusts the project whatever the host's own `~/.agents` holds: an
+ *  untrusted project does not start knip, whose finding these cases follow. */
+const APPROVED = ["--approve"];
+
 // flake-shape: real-process-spawn — this sequence must cross the registered pi tool boundary
 describe("real pi harness: diagnostic provenance", () => {
 	it("retires a clean runner finding after an out-of-band line shift", async () => {
 		await withRealPi(
-			{ fixture: "diagnostic-provenance", script: "script.json" },
+			{
+				fixture: "diagnostic-provenance",
+				args: APPROVED,
+				script: "script.json",
+			},
 			async (pi) => {
 				await pi.prompt("record the diagnostic");
 				const before = await pi.awaitToolResult("lens_diagnostics");
@@ -156,6 +164,7 @@ describe("real pi harness: diagnostic provenance", () => {
 			await withRealPi(
 				{
 					fixture: "diagnostic-provenance",
+					args: APPROVED,
 					script: "two-sessions-a.json",
 					project,
 					home,
@@ -181,6 +190,7 @@ describe("real pi harness: diagnostic provenance", () => {
 					await withRealPi(
 						{
 							fixture: "diagnostic-provenance",
+							args: APPROVED,
 							script: "two-sessions-b.json",
 							project,
 							home,
@@ -219,6 +229,7 @@ describe("real pi harness: diagnostic provenance", () => {
 			await withRealPi(
 				{
 					fixture: "diagnostic-provenance",
+					args: APPROVED,
 					script: "two-sessions-a.json",
 					project,
 					home,
@@ -250,6 +261,7 @@ describe("real pi harness: diagnostic provenance", () => {
 					await withRealPi(
 						{
 							fixture: "diagnostic-provenance",
+							args: APPROVED,
 							script: "two-sessions-b.json",
 							project,
 							home,
@@ -295,6 +307,7 @@ describe("real pi harness: diagnostic provenance", () => {
 			await withRealPi(
 				{
 					fixture: "diagnostic-provenance",
+					args: APPROVED,
 					script: "two-sessions-a.json",
 					project: parent,
 					home,
@@ -310,6 +323,7 @@ describe("real pi harness: diagnostic provenance", () => {
 					await withRealPi(
 						{
 							fixture: "diagnostic-provenance",
+							args: APPROVED,
 							script: "two-sessions-b.json",
 							project: worktree,
 							home,

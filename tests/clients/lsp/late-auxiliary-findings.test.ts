@@ -19,7 +19,7 @@
 // flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { consumeAgentNudge } from "../../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../../support/agent-nudges.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 
@@ -537,7 +537,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 						(group) => group.kind === "lsp-scanner-coverage-gap",
 					)?.count,
 				).toBe(role === "primary" && !delivered ? 1 : undefined);
-				const queued = consumeAgentNudge(undefined, runtime.sessionScope);
+				const queued = takeAgentNudge(runtime.sessionScope);
 				expect(queued?.messages[0]?.content.includes("from opengrep:")).toBe(
 					role === "primary" && !delivered ? true : undefined,
 				);

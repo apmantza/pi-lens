@@ -30,4 +30,50 @@ describe("real pi harness: negative scripts", () => {
 			},
 		);
 	}, 60_000);
+
+	// #4909: the diagnostic-provenance hang. A reader that came late was handed
+	// the newest event, so the tool result between two assistant turns was lost
+	// and the test waited out its whole budget.
+	it("hands a late reader every event in order", async () => {
+		await withRealPi(
+			{ fixture: "scenario-2", script: "script.json" },
+			async (pi) => {
+				await pi.prompt("activate");
+				await expect
+					.poll(async () => pi.providerObservations().length, {
+						timeout: 15_000,
+					})
+					.toBe(2);
+				await expect
+					.poll(
+						async () =>
+							((await pi.getState()).data as { isStreaming: boolean })
+								.isStreaming,
+						{ timeout: 15_000 },
+					)
+					.toBe(false);
+				const call = await pi.awaitAssistantTurn();
+				expect(JSON.stringify(call)).toContain("pi_lens_activate_tools");
+				await pi.awaitToolResult("pi_lens_activate_tools");
+				const last = await pi.awaitAssistantTurn();
+				expect(JSON.stringify(last)).toContain("fork");
+			},
+		);
+	}, 60_000);
+
+	// #4909: pi refuses a prompt sent while a run is active. The harness dropped
+	// that answer, so a scenario went on with a turn that never started.
+	it("waits for the active run, and reports a prompt pi refused", async () => {
+		await withRealPi(
+			{ fixture: "scenario-2", script: "script.json" },
+			async (pi) => {
+				await pi.prompt("first");
+				const second = await pi.prompt("second");
+				expect(second).toMatchObject({ success: true });
+				await expect(
+					Promise.all([pi.prompt("third"), pi.prompt("fourth")]),
+				).rejects.toThrow(/refused the prompt/);
+			},
+		);
+	}, 60_000);
 });

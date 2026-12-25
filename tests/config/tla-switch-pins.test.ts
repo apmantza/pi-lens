@@ -108,7 +108,10 @@ const DEFERRED_COUNT = 147;
 // still owed, a scenario bound) and `OncePerRead`, `Coalesce` (how the server
 // answers the contents it reads, environment). #6358: +2, process-snapshot
 // `MaxGen` (a scenario bound) and `MaxWaiters` (the waiter cap at model scale).
-const NOT_CODE_CHOICE_COUNT = 283;
+// #5905: +1, session-lifecycle `Host` (whether pi or an MCP host reads the
+// message, environment).
+// #6592: +1, lsp-diagnostics-freshness `MaxSends` (a scenario bound).
+const NOT_CODE_CHOICE_COUNT = 285;
 
 interface PinTest {
 	test: string;

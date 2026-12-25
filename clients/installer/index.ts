@@ -130,7 +130,7 @@ import {
 	type SpawnResult,
 	safeSpawnAsync,
 } from "../safe-spawn.js";
-import { probeToolAsync } from "../tool-probe.js";
+import { probeToolAsync, untrustedProbeOptions } from "../tool-probe.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { resolveGitHubToken } from "../zizmor-config.js";
 
@@ -3323,6 +3323,7 @@ export async function verifyToolBinary(
 			// when the child reaches its normal timeout first.
 			maxOutputBytes: 64 * 1024,
 			matchWhileStreaming: lspTransportRequiredMatcher,
+			...untrustedProbeOptions(),
 		});
 		const output = `${result.stdout}\n${result.stderr}`;
 		if (result.outputTruncated) {
@@ -4270,6 +4271,7 @@ async function probeUserBase(command: string): Promise<string> {
 		await safeSpawnAsync(command, ["-m", "site", "--user-base"], {
 			timeout: USER_BASE_PROBE_TIMEOUT_MS,
 			cwd: os.homedir(),
+			runsProjectCode: false,
 			ignoreAmbientSignal: true,
 			lifetimeCoupled: true,
 		}),

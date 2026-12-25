@@ -183,6 +183,22 @@ describe("#5087 the tool_result complexity delta", () => {
 		).toHaveLength(1);
 	});
 
+	// #6389: a thrown string is not an Error, and the reason has to name the
+	// shared fallback rather than the thrown value's type.
+	it("names the shared fallback when the delta throws a string (#6389)", async () => {
+		resetDegradationLedger();
+		vi.spyOn(runtime.complexityBaselines, "get").mockImplementation(() => {
+			throw "boom";
+		});
+		await edit({ ...CLEAN, output: "✓ checked" });
+		const group = getDegradationSummary().find(
+			(entry) => entry.kind === "complexity-delta-failed",
+		);
+		const reason = group?.latestReasons[0]?.reason ?? "";
+		expect(reason).toContain("unknown error");
+		expect(reason).not.toContain("string");
+	});
+
 	// Recurrence (#5550 r1, B2): the delta runs as `bounded((signal) =>
 	// adviseOnEdit({... signal}))`, and replacing that `signal` with `undefined`
 	// left every test green: the abandoned run, past a fired bound, then judged

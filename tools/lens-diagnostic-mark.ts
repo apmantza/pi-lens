@@ -56,11 +56,8 @@ import {
 	refuseOutOfRootWrites,
 	writeSourceFile,
 } from "../clients/write-source-file.js";
-import {
-	normalizeMapKey,
-	resolveHostToolPath,
-	toDisplayPath,
-} from "../clients/path-utils.js";
+import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { resolveLensToolName } from "../clients/tool-config.js";
 import { CONSTRAINED_JSON_SCHEMA_SAMPLING, readFilePath } from "./shared.js";
 import type { LineageHandle } from "../clients/session-scope.js";
@@ -354,8 +351,8 @@ export function createLensDiagnosticMarkTool(
 			}
 
 			// #4577 M2: `path` is a host-supplied tool path, so it resolves through
-			// the shared host resolver (`~`/`~/` expansion, `file://`, `@` prefix,
-			// unicode spaces). The bare join pinned `~/x` under the cwd and then
+			// the shared host resolver (it follows the running pi version).
+			// The bare join pinned `~/x` under the cwd and then
 			// failed to read a file that does exist (#4576).
 			const absPath = resolveHostToolPath(filePathArg, cwd);
 

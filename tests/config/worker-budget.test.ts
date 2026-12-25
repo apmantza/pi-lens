@@ -351,6 +351,13 @@ describe("vitest.config.ts wiring (#2042)", () => {
 		return found;
 	}
 
+	// The projects also carry the #6553 async-context flag, pinned in
+	// test-async-context.test.ts. Any other extra flag still fails these cases.
+	const heapFlags = (execArgv: unknown) =>
+		(execArgv as string[]).filter(
+			(arg) => arg !== "--experimental-async-context-frame",
+		);
+
 	it("takes both worker caps from the resolver under CI", async () => {
 		const host = { ...currentHost(), ci: true };
 		const budget = resolveTestWorkerBudget(host);
@@ -376,7 +383,9 @@ describe("vitest.config.ts wiring (#2042)", () => {
 			"lsp-spawn-heavy",
 			"wall-clock-budget",
 		]) {
-			expect(ciProject(config, name).execArgv, name).toEqual(expected);
+			expect(heapFlags(ciProject(config, name).execArgv), name).toEqual(
+				expected,
+			);
 		}
 	});
 
@@ -388,7 +397,7 @@ describe("vitest.config.ts wiring (#2042)", () => {
 		// local posture itself is asserted against the resolver directly, above.
 		const budget = resolveTestWorkerBudget(currentHost());
 		expect(project("default").maxWorkers).toEqual(budget.maxWorkers);
-		expect(project("default").execArgv).toEqual([
+		expect(heapFlags(project("default").execArgv)).toEqual([
 			`--max-old-space-size=${budget.heapMb}`,
 		]);
 	});

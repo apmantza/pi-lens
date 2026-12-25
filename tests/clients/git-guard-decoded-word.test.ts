@@ -25,7 +25,7 @@
  * is no such word: the model decodes it as bash does (round 5), and the
  * decode table below runs each escape class against real bash.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1436,21 +1436,23 @@ afterAll(() => {
 	removeTempDirSync(root);
 });
 
+const bashEnv = (locale: string, gitLog: string) => ({
+	PATH: `${path.join(home, "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
+	HOME: home,
+	LC_ALL: locale,
+	GITLOG: gitLog,
+	g: "git",
+	v: "push",
+	s: "status",
+	sh: "sh",
+});
+
 /** Real `bash -c command` in the stub home: its stdout, even when it fails. */
 function runBash(command: string, locale: string): Buffer {
 	try {
 		return execFileSync("bash", ["-c", command], {
 			cwd: home,
-			env: {
-				PATH: `${path.join(home, "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
-				HOME: home,
-				LC_ALL: locale,
-				GITLOG: log,
-				g: "git",
-				v: "push",
-				s: "status",
-				sh: "sh",
-			},
+			env: bashEnv(locale, log),
 			stdio: ["ignore", "pipe", "ignore"],
 			timeout: 10_000,
 		});
@@ -1460,18 +1462,52 @@ function runBash(command: string, locale: string): Buffer {
 	}
 }
 
-/** The governed verb real bash ran for `command`, or `null`. */
-function bashRan(command: string): "commit" | "push" | null {
-	fs.rmSync(log, { force: true });
-	runBash(command, "C");
-	const verbs = fs.existsSync(log)
-		? fs.readFileSync(log, "utf8").split("\0")
+/** The governed verb the stub git logged to `gitLog`, or `null`. */
+function loggedVerb(gitLog: string): "commit" | "push" | null {
+	const verbs = fs.existsSync(gitLog)
+		? fs.readFileSync(gitLog, "utf8").split("\0")
 		: [];
 	return verbs.includes("push")
 		? "push"
 		: verbs.includes("commit")
 			? "commit"
 			: null;
+}
+
+/** The governed verb real bash ran for `command`, or `null`. */
+function bashRan(command: string): "commit" | "push" | null {
+	fs.rmSync(log, { force: true });
+	runBash(command, "C");
+	return loggedVerb(log);
+}
+
+/** `bashRan` for each command, four shells at a time, each with its own log. */
+async function bashRanEach(
+	commands: readonly string[],
+): Promise<Array<"commit" | "push" | null>> {
+	const ran = new Array<"commit" | "push" | null>(commands.length);
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: 4 }, async (_, slot) => {
+			const gitLog = `${log}-${slot}`;
+			while (next < commands.length) {
+				const at = next++;
+				fs.rmSync(gitLog, { force: true });
+				await new Promise<void>((resolve) => {
+					const child = spawn("bash", ["-c", commands[at]!], {
+						cwd: home,
+						env: bashEnv("C", gitLog),
+						stdio: "ignore",
+						timeout: 10_000,
+					});
+					child.on("error", () => resolve());
+					child.on("close", () => resolve());
+				});
+				ran[at] = loggedVerb(gitLog);
+			}
+		}),
+	);
+	return ran;
 }
 
 const guarded = (command: string) =>
@@ -1517,12 +1553,13 @@ describe.skipIf(process.platform === "win32")(
 			expect(failures).toEqual([]);
 		});
 
-		it("guards every generated spelling bash runs as commit or push", () => {
+		it("guards every generated spelling bash runs as commit or push", async () => {
 			const failures: string[] = [];
 			const covered = ACCEPTED.map(() => 0);
 			let ran = 0;
-			for (const command of GENERATED) {
-				const verb = bashRan(command);
+			const verbs = await bashRanEach(GENERATED);
+			for (const [index, command] of GENERATED.entries()) {
+				const verb = verbs[index] ?? null;
 				if (verb !== null) ran++;
 				const gate = guarded(command);
 				if (gate === (verb !== null)) continue;

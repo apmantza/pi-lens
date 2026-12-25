@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { endMockSessions } from "./support/mock-session-teardown.js";
 import extension from "../index.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
@@ -56,9 +57,10 @@ vi.mock("../clients/bootstrap.js", async () => {
 		},
 	}));
 });
-vi.mock("../clients/runtime-session.js", () => ({
-	handleSessionStart: async () => {},
-}));
+const handleSessionStart = vi.hoisted(() =>
+	vi.fn(async (_deps: { tellOnce?: unknown }) => {}),
+);
+vi.mock("../clients/runtime-session.js", () => ({ handleSessionStart }));
 
 const tmpDirs: string[] = [];
 const setGlobalConfig = useGlobalConfig();
@@ -69,7 +71,8 @@ function tmpProject(): string {
 	return dir;
 }
 
-afterEach(() => {
+afterEach(async () => {
+	await endMockSessions();
 	vi.useRealTimers();
 	clearWidgetState();
 	resetDegradationLedger();
@@ -81,6 +84,28 @@ afterEach(() => {
  * `ctx.mode`, not guessed. The widget is a terminal-only custom component; the
  * one-shot output modes get no proactive notify chatter.
  */
+// Recurrence (#6568): print and json mode show nothing, so a once-only notice
+// claimed there would never be seen.
+describe("the once-only session notice is mode-derived (#6568)", () => {
+	for (const [mode, expected] of [
+		["print", null],
+		["tui", undefined],
+	] as const) {
+		it(`hands session_start the right notice sink in "${mode}" mode`, async () => {
+			handleSessionStart.mockClear();
+			const pi = createPiMock();
+			extension(pi.asExtensionAPI());
+			await pi.emit(
+				"session_start",
+				{ reason: "startup" },
+				makeCtx({ cwd: tmpProject(), mode }),
+			);
+			expect(handleSessionStart).toHaveBeenCalledTimes(1);
+			expect(handleSessionStart.mock.calls[0][0].tellOnce).toBe(expected);
+		});
+	}
+});
+
 /**
  * The mount is driven through `/lens-widget-toggle` rather than
  * `session_start`: #473's concurrent-secondary guard makes a SECOND

@@ -17,16 +17,6 @@ import { createTempFile, setupTestEnvironment } from "../test-utils.js";
 // incoming edges directly, so two genuinely different symbols' callers would
 // silently merge (or, worse, misattribute one symbol's callers to the other).
 describe("collision-safe symbol IDs (#655)", () => {
-	it("old <file>:<name> scheme collides for same-named methods on different classes", () => {
-		// This demonstrates the bug the fix removes, using the exact pre-fix
-		// formula — not a hypothetical. Both methods are real, distinct symbols
-		// (different class, different body, different line) that the OLD scheme
-		// could not tell apart.
-		const file = "src/service.ts";
-		const oldIdFor = (name: string) => `${file}:${name}`;
-		expect(oldIdFor("run")).toBe(oldIdFor("run")); // ClassA.run === ClassB.run
-	});
-
 	it("new scheme gives same-named methods on different classes distinct IDs", () => {
 		const file = "src/service.ts";
 		const idA = buildSymbolId(file, "run", "method", 2);

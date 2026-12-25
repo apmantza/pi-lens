@@ -222,13 +222,10 @@ export interface PiLensGlobalConfig {
 		 */
 		requirePreExistingFixes?: boolean;
 		/**
-		 * #5770: caps on what `contextInjection.retain` keeps. Whole numbers; `0`
-		 * means no cap. Defaults: 64 entries and 256 KiB per session, 32 sessions.
-		 * Past a cap a new injection reaches one request only.
+		 * #5905: whether the terminal draws the findings pi-lens gives the agent,
+		 * one line each. Defaults false. The agent reads the same text either way.
 		 */
-		retainMaxEntries?: number;
-		retainMaxBytes?: number;
-		retainMaxSessions?: number;
+		show?: boolean;
 	};
 	turnSummary?: {
 		/**
@@ -265,6 +262,14 @@ function warnInvalidGlobalConfigOnce(
 export function resetGlobalConfigWarnCache(): void {
 	resetIgnoredConfigWarnCache("lens-config");
 }
+
+/** `contextInjection` keys that only served re-sent injections (#5905). */
+const RETIRED_CONTEXT_KEYS = [
+	"retain",
+	"retainMaxEntries",
+	"retainMaxBytes",
+	"retainMaxSessions",
+] as const;
 
 function asConfigObject(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" && !Array.isArray(value)
@@ -350,7 +355,7 @@ function parseWidgetSection(
 	} else if ("hideWhenClean" in widget) {
 		warn("widget.hideWhenClean must be a boolean", "PILENS_CFG_0005");
 	}
-	// Same rule as the contextInjection caps: a whole number of 0 or more,
+	// A whole number of 0 or more,
 	// out-of-range ignored with a warning, never clamped.
 	if (widget.autoClearTurns !== undefined) {
 		if (
@@ -596,43 +601,34 @@ export function loadPiLensGlobalConfig(
 			}
 		}
 
-		// #2967: a config-only sibling of `contextInjection.enabled` (no CLI
+		// #2967, #5905: config-only siblings of `contextInjection.enabled` (no CLI
 		// flag), parsed here the way `actionableWarnings.autoFix.maxFixes` is.
 		// The section is already recognized through the flag registry.
 		const contextInjection = asConfigObject(raw.contextInjection);
-		if (contextInjection && "requirePreExistingFixes" in contextInjection) {
-			if (typeof contextInjection.requirePreExistingFixes === "boolean") {
+		for (const key of ["requirePreExistingFixes", "show"] as const) {
+			if (!contextInjection || !(key in contextInjection)) continue;
+			const value = contextInjection[key];
+			if (typeof value === "boolean") {
 				config.contextInjection ??= {};
-				(
-					config.contextInjection as Record<string, unknown>
-				).requirePreExistingFixes = contextInjection.requirePreExistingFixes;
+				(config.contextInjection as Record<string, unknown>)[key] = value;
 			} else {
 				warnInvalid(
-					"contextInjection.requirePreExistingFixes must be a boolean",
+					`contextInjection.${key} must be a boolean`,
 					"PILENS_CFG_0005",
 				);
 			}
 		}
 
-		// #5770: caps on retained injections. A whole number; 0 means no cap. Out
-		// of range is ignored with a warning, never clamped, like the keys above.
-		for (const key of [
-			"retainMaxEntries",
-			"retainMaxBytes",
-			"retainMaxSessions",
-		] as const) {
-			if (!contextInjection || !(key in contextInjection)) continue;
-			const cap = contextInjection[key];
-			if (typeof cap === "number" && Number.isInteger(cap) && cap >= 0) {
-				config.contextInjection ??= {};
-				(config.contextInjection as Record<string, unknown>)[key] = cap;
-			} else {
-				warnInvalid(
-					`contextInjection.${key} must be a whole number of 0 or more (0 means no cap); ignored`,
-					"PILENS_CFG_0005",
-				);
-			}
-		}
+		// #5905: every delivered text stays in the transcript, so there is nothing
+		// left to retain. A config of an earlier release still loads.
+		const retired = RETIRED_CONTEXT_KEYS.filter(
+			(key) => contextInjection && key in contextInjection,
+		);
+		if (retired.length > 0)
+			warnInvalid(
+				`${retired.map((key) => `contextInjection.${key}`).join(", ")} no longer has an effect: what pi-lens tells the agent now stays in the conversation. You can remove it`,
+				"PILENS_CFG_0011",
+			);
 
 		const widget = asConfigObject(raw.widget);
 		if (widget) {

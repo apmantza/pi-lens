@@ -19,6 +19,8 @@ import {
 } from "../../../clients/degradation-ledger.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "../../../clients/spawn-output-cap.js";
 import { spawnAbortScope } from "../../../clients/safe-spawn.js";
+import { isProcessAlive } from "../../support/process-tree.js";
+import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 describe("resolveRebuildScript", () => {
@@ -153,26 +155,10 @@ describe("analyzeFileFresh", () => {
 	// lane: Unit tests (ubuntu, macOS); win32 teardown is taskkill, covered by
 	// the safe-spawn tests.
 	describe.skipIf(process.platform === "win32")("timed-out worker", () => {
-		function isLive(pid: number): boolean {
-			try {
-				process.kill(pid, 0);
-			} catch {
-				return false;
-			}
-			try {
-				// A container's init may never reap: a zombie is a dead process.
-				return !/^State:\s*Z/m.test(
-					fs.readFileSync(`/proc/${pid}/status`, "utf8"),
-				);
-			} catch {
-				return true;
-			}
-		}
-
 		async function runTimedOut(
 			name: string,
 			body: string,
-		): Promise<{ error: string | undefined; live: boolean }> {
+		): Promise<string | undefined> {
 			const pidFile = path.join(tmpDir, `${name}.pid`);
 			const worker = writeWorker(
 				`${name}.mjs`,
@@ -186,14 +172,21 @@ describe("analyzeFileFresh", () => {
 				2_000,
 			);
 			const pid = Number(fs.readFileSync(pidFile, "utf8"));
-			// No cleanup kill here: a worker left alive expires on its own.
-			return { error: outcome.error, live: isLive(pid) };
+			// SIGKILL closes the process's pipe, and so settles the call, before the
+			// process has left the table (#4909): wait for the death itself, well
+			// under the 20 s after which it would end on its own.
+			await waitFor(
+				() => isProcessAlive(pid),
+				(alive) => !alive,
+				{ timeoutMs: 5_000 },
+			);
+			return outcome.error;
 		}
 
 		// The process holds the worker's stdout open, so the call settles only
 		// once it is gone or the seam's pipe-idle cap passes: no wait on a timer.
 		it("ends a process the worker started", async () => {
-			const { error, live } = await runTimedOut(
+			const error = await runTimedOut(
 				"grandchild",
 				[
 					'import { spawn } from "node:child_process";',
@@ -203,11 +196,10 @@ describe("analyzeFileFresh", () => {
 				].join("\n"),
 			);
 			expect(error).toBe("fresh analyze timed out after 2000ms");
-			expect(live).toBe(false);
 		}, 20_000);
 
 		it("ends a worker that ignores SIGTERM", async () => {
-			const { error, live } = await runTimedOut(
+			const error = await runTimedOut(
 				"deaf",
 				[
 					'process.on("SIGTERM", () => {});',
@@ -216,7 +208,6 @@ describe("analyzeFileFresh", () => {
 				].join("\n"),
 			);
 			expect(error).toBe("fresh analyze timed out after 2000ms");
-			expect(live).toBe(false);
 		}, 20_000);
 	});
 

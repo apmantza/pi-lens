@@ -13,7 +13,7 @@
  * wait. Fail-safe is always "wait like before".
  *
  * - `command-pull` (#4485): a `silentOnClean` push-only server can still be
- *   asked. Classic typescript-language-server advertises
+ *   asked. A server that `canAskTsserver` admits advertises
  *   `typescript.tsserverRequest`, and the in-lane touch's #707 sync confirm
  *   (`clients/lsp/index.ts`) uses it to get tsserver's verdict in ~320 ms.
  *   The cascade sends these neighbors down the normal waiting touch.
@@ -71,7 +71,7 @@ import {
 } from "./diagnostic-binding.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
-import { TSSERVER_REQUEST_COMMAND } from "./tsserver-sync.js";
+import { canAskTsserver } from "./tsserver-sync.js";
 
 import {
 	classifyCascadeWaitTier as classifySharedCascadeWaitTier,
@@ -104,7 +104,7 @@ export type CascadeWaitTier =
  * The cascade lane's wait tier for `filePath`. DELEGATES to the shared
  * `wait-policy/classification.ts` rule — this wrapper adds two cascade-only
  * overrides on top of it (native TS7's push-only snapshot → `collect-later`;
- * a `tier3-silent` classic tsserver that advertises the sync command →
+ * a `tier3-silent` server that `canAskTsserver` admits →
  * `command-pull`, #4485) and never re-implements the classification itself.
  *
  * #1444 coverage tradeoff: the silent-push touch these tiers select is
@@ -128,12 +128,11 @@ export function classifyCascadeWaitTier(
 		return "collect-later";
 	}
 	const shared = classifySharedCascadeWaitTier(lspService, filePath, snapshots);
-	// #4485: the #707 sync confirm needs the server id and the command, the
-	// same two facts its own eligibility gate checks (`clients/lsp/index.ts`).
+	// #4485: the #707 sync confirm's own question (`canAskTsserver`).
+	const facts = primary?.snapshot;
 	if (
 		shared === "tier3-silent" &&
-		primary?.serverId === "typescript" &&
-		primary.snapshot?.advertisedCommands?.includes(TSSERVER_REQUEST_COMMAND)
+		canAskTsserver(facts?.advertisedCommands, facts?.launchVariant)
 	) {
 		return "command-pull";
 	}

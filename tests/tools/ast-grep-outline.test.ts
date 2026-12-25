@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	AstGrepClient,
 	type AstGrepOutlineFile,
@@ -307,6 +307,11 @@ describe("ast_grep_outline tool", () => {
 
 describe("ast_grep_outline over a directory, real ast-grep (#5071)", () => {
 	let dir: string | undefined;
+	// One client for the cases: finding the CLI is setup, not part of a case's 5 s.
+	const client = new AstGrepClient();
+	beforeAll(async () => {
+		expect(await client.ensureAvailable()).toBe(true);
+	});
 	afterEach(() => {
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
 		dir = undefined;
@@ -328,8 +333,6 @@ describe("ast_grep_outline over a directory, real ast-grep (#5071)", () => {
 				body,
 			);
 		}
-		const client = new AstGrepClient();
-		expect(await client.ensureAvailable()).toBe(true);
 		const tool = createAstGrepOutlineTool(client);
 		const res = await run(tool, { paths: [dir] }, dir);
 		expect(res.isError).toBeUndefined();
@@ -360,8 +363,6 @@ describe("ast_grep_outline over a directory, real ast-grep (#5071)", () => {
 			path.join(dir, "Svc.java"),
 			"import java.util.\n    List;\n\npublic class Svc {}\n",
 		);
-		const client = new AstGrepClient();
-		expect(await client.ensureAvailable()).toBe(true);
 		const tool = createAstGrepOutlineTool(client);
 		const res = await run(
 			tool,

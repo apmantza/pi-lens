@@ -39,6 +39,7 @@ import {
 	readDurableStore,
 } from "./durable-store.js";
 import { getProjectDataDir } from "./file-utils.js";
+import { hashText } from "./finding-identity.js";
 import type { TurnEndFindingsCache } from "./git-guard.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
 import { getProcessSingleton } from "./process-singletons.js";
@@ -47,10 +48,10 @@ import { getProcessSingleton } from "./process-singletons.js";
 export type StagedTurnEnd = Pick<
 	TurnEndFindingsCache,
 	| "content"
+	| "deliveryId"
 	| "provenance"
-	| "repeat"
-	| "repeatBodies"
 	| "blockerDeliveries"
+	| "resolvedFiles"
 	| "skipCauses"
 >;
 
@@ -58,7 +59,17 @@ export type StagedTurnEnd = Pick<
 export interface LastDelivery {
 	signature: string;
 	sessionId: string;
+	/** The message's own `deliveryId`; absent on a slot from before #5905. */
+	deliveryId?: string | undefined;
 }
+
+/**
+ * #5905: the id of a message told to `address`, made once at `at`. The slot,
+ * the record and `last` all carry it, so whichever copy a crash or a refused
+ * write leaves, the branch is asked for the same entry.
+ */
+export const deliveryId = (address: string, at: number): string =>
+	hashText(`${address}\0${at}`);
 
 interface DeliverySlot {
 	staged?: (StagedTurnEnd & { at: number }) | undefined;
@@ -95,13 +106,14 @@ function storePath(cwd: string): string {
 	return path.join(getProjectDataDir(cwd), "cache", "turn-end-deliveries.json");
 }
 
-const isFields = (value: unknown): value is Record<string, unknown> =>
+export const isFields = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isListOf = (value: unknown, admits: (item: unknown) => boolean) =>
+export const isListOf = (value: unknown, admits: (item: unknown) => boolean) =>
 	value === undefined || (Array.isArray(value) && value.every(admits));
 
-const isText = (value: unknown): value is string => typeof value === "string";
+export const isText = (value: unknown): value is string =>
+	typeof value === "string";
 
 /** Every field a reader dereferences; `provenance` has its own total judge. */
 function isStaged(part: unknown): boolean {
@@ -110,12 +122,12 @@ function isStaged(part: unknown): boolean {
 		typeof part.at === "number" &&
 		isText(part.content) &&
 		part.content !== "" &&
-		isListOf(part.repeatBodies, isText) &&
+		(part.deliveryId === undefined || isText(part.deliveryId)) &&
 		isListOf(
 			part.blockerDeliveries,
-			(item) =>
-				isFields(item) && isText(item.filePath) && isText(item.displayPath),
+			(item) => isFields(item) && isText(item.filePath),
 		) &&
+		isListOf(part.resolvedFiles, isText) &&
 		isListOf(part.skipCauses, isText)
 	);
 }
@@ -124,7 +136,8 @@ const isLast = (part: unknown): boolean =>
 	isFields(part) &&
 	typeof part.at === "number" &&
 	isText(part.signature) &&
-	isText(part.sessionId);
+	isText(part.sessionId) &&
+	(part.deliveryId === undefined || isText(part.deliveryId));
 
 /**
  * The store's shape. A root or a `slots` that is no object is the whole file's

@@ -45,7 +45,10 @@ import {
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
-import { spawnCooldownScope } from "../spawn-abort-scope.js";
+import {
+	type SpawnCooldownIdentity,
+	spawnCooldownScope,
+} from "../spawn-abort-scope.js";
 import { freshnessFromMtime } from "../freshness.js";
 import {
 	isInSpawnTimeoutCooldown,
@@ -88,7 +91,11 @@ import {
 } from "./adopted-root-runners.js";
 
 import { laneCopyStandsFor, semanticRank } from "./lane-copies.js";
-import { findingClassKey, withClassSeverity } from "./rule-id-normalize.js";
+import {
+	findingClassKey,
+	restatesFinding,
+	withClassSeverity,
+} from "./rule-id-normalize.js";
 import {
 	applyRulePolicy,
 	projectRulePolicy,
@@ -124,6 +131,7 @@ import {
 	hasUsableResult,
 	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
+	skipped,
 	spanOverlapsModifiedRanges,
 	TOOL_UNUSABLE_SKIP_REASONS,
 	unchecked,
@@ -422,14 +430,25 @@ export function deltaBaselineFactKey(filePath: string): string {
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
  *    message there is another finding (#5816);
- * 4. the same id, the weakest: it may name no place, and the words changed.
+ * 4. the same id, the weakest: it may name no place, and the words changed;
+ * 5. the same problem under another tool's rule (`copyOf.restates`, #6590), at
+ *    the same column first. The earlier row is then not fixed, and the later
+ *    one is held back only where `copyOf.takesOver` accepts it.
  *
- * What is left is new after, and fixed before.
+ * What is left is new after, and fixed before, unless a paired row at its
+ * column stated its problem beside it: that problem is still reported.
  */
-function filterDelta<T extends { id: string; message: string }>(
+function filterDelta<
+	T extends { id: string; message: string; column?: number | undefined },
+>(
 	after: T[],
 	before: T[],
-	copyOf: { key: (d: T) => string; lane: (d: T) => string },
+	copyOf: {
+		key: (d: T) => string;
+		lane: (d: T) => string;
+		restates: (a: T, b: T) => boolean;
+		takesOver: (d: T) => boolean;
+	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
 	let fresh = after;
@@ -455,7 +474,31 @@ function filterDelta<T extends { id: string; message: string }>(
 	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
 	pair((d) => d.id);
 
-	return { new: fresh, fixed: [...unpaired] };
+	const restated = new Set<T>();
+	const sameColumn = (a: T, b: T) => a.column === b.column;
+	for (const anyColumn of [false, true]) {
+		for (const d of fresh) {
+			if (restated.has(d)) continue;
+			const earlier = before.find(
+				(b) =>
+					unpaired.has(b) &&
+					(anyColumn || sameColumn(d, b)) &&
+					copyOf.restates(d, b),
+			);
+			if (earlier === undefined) continue;
+			unpaired.delete(earlier);
+			restated.add(d);
+		}
+	}
+
+	const stillReported = before.filter((b) => !unpaired.has(b));
+	return {
+		new: fresh.filter((d) => !restated.has(d) || !copyOf.takesOver(d)),
+		fixed: [...unpaired].filter(
+			(b) =>
+				!stillReported.some((s) => sameColumn(s, b) && copyOf.restates(s, b)),
+		),
+	};
 }
 
 function toolPriority(tool: string, defectClass: string): number {
@@ -521,66 +564,47 @@ function mergeFindingClasses(
 	return merged;
 }
 
-function suppressLintOverlapsWithLsp(diagnostics: Diagnostic[]): Diagnostic[] {
-	const lspBySpanClass = new Set<string>();
-	const lspByLine = new Set<string>();
-	const isLintTool = (tool: string): boolean => {
-		return getToolProfile(tool).lintLike;
-	};
-
-	for (const d of diagnostics) {
-		if (d.tool !== "lsp") continue;
-		const line = d.line ?? 1;
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		lspBySpanClass.add(`${d.filePath}:${line}:${defectClass}`);
-		lspByLine.add(`${d.filePath}:${line}`);
-	}
-
-	if (lspByLine.size === 0) return diagnostics;
-
-	return diagnostics.filter((d) => {
-		if (d.tool === "lsp") return true;
-		if (!isLintTool(d.tool)) return true;
-		if (d.semantic === "blocking" || d.severity === "error") return true;
-
-		const line = d.line ?? 1;
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		const key = `${d.filePath}:${line}:${defectClass}`;
-		if (lspBySpanClass.has(key)) return false;
-
-		// Conservative fallback for unclassified overlap at same line.
-		if (defectClass === "unknown") {
-			return !lspByLine.has(`${d.filePath}:${line}`);
-		}
-
-		return true;
-	});
-}
+/** Lowest first. */
+const SEVERITY_ORDER: readonly Diagnostic["severity"][] = [
+	"hint",
+	"info",
+	"warning",
+	"error",
+];
 
 /**
- * Dockerfile overlap dedup (#131 Mode 2): hadolint and `trivy config` both flag
- * a few of the same Dockerfile issues (e.g. `:latest`, running as root) with
- * different rule ids, which the rule-keyed `dedupeOverlappingDiagnostics` can't
- * collapse. Keep hadolint authoritative on the lines it covers and drop the
- * trivy-config finding there — trivy still contributes the security checks
- * hadolint lacks (on other lines), and all Kubernetes findings (no hadolint
- * diagnostics exist for YAML, so none are suppressed). Exported for unit tests.
+ * One row for one problem that two tools report on a line (#131, #6590):
+ * `restatesFinding` says which pairs are one. Of a language server's finding
+ * and a lint finding, the higher severity stands (a class member counts at its
+ * class tier), the server's on a tie; a blocking or error finding is never
+ * dropped for its equal. hadolint's copy stands for `trivy config`'s only at
+ * the same tier or higher. It runs after the policy and disposition filters,
+ * so a finding the user silenced stands for nothing. Exported for tests.
  */
-export function suppressTrivyConfigDockerOverlap(
+export function suppressRestatedFindings(
 	diagnostics: Diagnostic[],
 ): Diagnostic[] {
-	const hadolintLines = new Set<string>();
+	const standing = diagnostics.filter(
+		(d) => d.tool === "lsp" || d.tool === "hadolint",
+	);
+	if (standing.length === 0) return diagnostics;
+	const dropped = new Set<Diagnostic>();
 	for (const d of diagnostics) {
-		if (d.tool === "hadolint") {
-			hadolintLines.add(`${d.filePath}:${d.line ?? 1}`);
+		const other = standing.find((s) => restatesFinding(s, d));
+		if (other === undefined) continue;
+		if (d.tool === "trivy-config") {
+			if (semanticRank(other.semantic) >= semanticRank(d.semantic))
+				dropped.add(d);
+		} else if (
+			SEVERITY_ORDER.indexOf(withClassSeverity(d).severity) >
+			SEVERITY_ORDER.indexOf(other.severity)
+		) {
+			dropped.add(other);
+		} else if (d.semantic !== "blocking" && d.severity !== "error") {
+			dropped.add(d);
 		}
 	}
-	if (hadolintLines.size === 0) return diagnostics;
-	return diagnostics.filter(
-		(d) =>
-			d.tool !== "trivy-config" ||
-			!hadolintLines.has(`${d.filePath}:${d.line ?? 1}`),
-	);
+	return diagnostics.filter((d) => !dropped.has(d));
 }
 
 function isUnusedValueDiagnostic(d: Diagnostic): boolean {
@@ -740,6 +764,12 @@ export interface DispatchLatencyReport {
 	warnings: number;
 }
 
+type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
+	notice?: Diagnostic;
+	/** The answer is about silent scanners and names no refused primary check. */
+	scannersOnly?: true;
+};
+
 /**
  * Build the synthetic coverage notice for this dispatch, or `undefined` when
  * the runners covered the file. #4403: with it, the verdict, `unchecked`
@@ -756,19 +786,19 @@ export interface DispatchLatencyReport {
  * is left untouched so a later push still gets its once-per-session notice
  * (refs #3791).
  */
-function buildCoverageNotice(
+function primaryCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
 	dedupe: boolean,
-): Pick<DispatchResult, "verdict" | "coverage"> & {
-	notice?: Diagnostic;
-} {
+	refusedKey: string,
+): CoverageNotice {
 	if (!ctx.kind)
 		return { verdict: unchecked(NO_ANALYZER_REASON, { inapplicable: true }) };
 	// #6368 round 2 (C1): coverage dedupe is per dispatch session. A stable
 	// session id keeps a concurrent secondary's first explanation its own, while
 	// a dispatch without one keeps the process bucket it always had.
-	const sessionKey = `${ctx.sessionId ?? ""}\0`;
+	// A refused check is part of the cause, so a new set of them is told once.
+	const sessionKey = `${ctx.sessionId ?? ""}\0${refusedKey}`;
 	const lspEnabled = !ctx.pi.getFlag("no-lsp");
 	const primary = getPrimaryDispatchGroup(ctx.kind, lspEnabled);
 	if (!primary || primary.runnerIds.length === 0)
@@ -873,7 +903,8 @@ function buildCoverageNotice(
 			`${statusParts.join(", ")} (diagnostics are incomplete)`,
 		);
 		if (dedupe) {
-			if (coverageNoticeSeen.has(onceKey)) return { verdict };
+			if (coverageNoticeSeen.has(onceKey))
+				return { verdict, scannersOnly: true };
 			coverageNoticeSeen.add(onceKey);
 		}
 		const coverageParts: string[] = [];
@@ -900,6 +931,7 @@ function buildCoverageNotice(
 				tool: "pi-lens",
 			},
 			verdict,
+			scannersOnly: true,
 		};
 	}
 
@@ -1036,6 +1068,16 @@ function buildCoverageNotice(
 		),
 	];
 	const statedCauses = causesOf(statedRows);
+	// The status line says the trust reason once, then the names.
+	const lineCauses = (rows: typeof relevant): string[] => {
+		const refused = rows.filter((r) => r.skipReason === "trust-refused");
+		const names = [...new Set(refused.map((r) => r.runnerId))];
+		if (names.length < 2) return causesOf(rows);
+		return [
+			...causesOf(rows.filter((r) => r.skipReason !== "trust-refused")),
+			`not run for trust: ${names.join(", ")}`,
+		];
+	};
 	const everyRowStated = statedRows.length === relevant.length;
 	// Beside a bare skip the notice adds only the causes that explain the gap: a
 	// runner that had nothing to check (an opt-in left off, no config) is not
@@ -1052,8 +1094,8 @@ function buildCoverageNotice(
 				? `not checked (${deniedNote})`
 				: `not fully checked (a language tool is missing, timed out, or failed to run; ${deniedNote})`
 			: everyRowStated
-				? `not checked (${statedCauses.join("; ")})`
-				: `not fully checked (a language tool is missing, timed out, or failed to run${unexplainedCauses.length > 0 ? `; ${unexplainedCauses.join("; ")}` : ""}${carriedInconclusiveReason})`;
+				? `not checked (${lineCauses(statedRows).join("; ")})`
+				: `not fully checked (a language tool is missing, timed out, or failed to run${unexplainedCauses.length > 0 ? `; ${lineCauses(statedRows.filter((r) => !isNotApplicableSkipReason(r.skipReason))).join("; ")}` : ""}${carriedInconclusiveReason})`;
 
 	const verdict = unchecked(unavailableReason);
 	// #5469: no checker answered this adopted edit; keep its unanswered status
@@ -1146,6 +1188,79 @@ function buildCoverageNotice(
 			tool: "pi-lens",
 		},
 		verdict,
+	};
+}
+
+/**
+ * A check pi-lens did not start because the project is not trusted leaves the
+ * file unconfirmed, whichever other checker answered it, and the notice names
+ * that check. A tool that is only missing is not one.
+ */
+function buildCoverageNotice(
+	ctx: DispatchContext,
+	runnerLatencies: RunnerLatency[],
+	dedupe: boolean,
+): CoverageNotice {
+	const refused = runnerLatencies.filter(
+		(r) => r.skipReason === "trust-refused",
+	);
+	const primaryIds = ctx.kind
+		? (getPrimaryDispatchGroup(ctx.kind, !ctx.pi.getFlag("no-lsp"))
+				?.runnerIds ?? [])
+		: [];
+	const namesOf = (rows: RunnerLatency[]) =>
+		[...new Set(rows.map((r) => r.runnerId))]
+			.map((id) => `${id}: ${SKIP_REASON_PHRASE["trust-refused"]}`)
+			.join("; ");
+	const lineFor = (rows: RunnerLatency[]) =>
+		`not run for trust: ${[...new Set(rows.map((r) => r.runnerId))].join(", ")}`;
+	const result = primaryCoverageNotice(
+		ctx,
+		runnerLatencies,
+		dedupe,
+		namesOf(refused),
+	);
+	if (refused.length === 0) return result;
+	const { verdict } = result;
+	// widget-state reads the in-flight reason whole, so it takes the notice.
+	if (!verdict.checked && verdict.reason !== IN_FLIGHT_REASON) {
+		// A refused primary runner is already among the primary group's causes,
+		// unless the answer names only the scanners that were silent.
+		const rest = refused.filter(
+			(r) => result.scannersOnly || !primaryIds.includes(r.runnerId),
+		);
+		const others = namesOf(rest);
+		if (!others) return result;
+		return {
+			...result,
+			verdict: { ...verdict, reason: `${verdict.reason}; ${lineFor(rest)}` },
+			...(result.notice && {
+				notice: {
+					...result.notice,
+					message: `${result.notice.message} Not run: ${others}.`,
+				},
+			}),
+		};
+	}
+	const names = namesOf(refused);
+	const partial = verdict.checked
+		? { ...result, verdict: unchecked(lineFor(refused)) }
+		: result;
+	const onceKey = `${ctx.sessionId ?? ""}\0${ctx.kind}:refused:${names}`;
+	if (dedupe) {
+		if (coverageNoticeSeen.has(onceKey)) return partial;
+		coverageNoticeSeen.add(onceKey);
+	}
+	return {
+		...partial,
+		notice: {
+			id: `coverage-refused:${ctx.kind}:${path.basename(ctx.filePath)}`,
+			message: `Pi-lens ${ctx.kind} analysis unconfirmed — ${names}, so this file was not fully checked (not a clean result).`,
+			filePath: ctx.filePath,
+			severity: "warning",
+			semantic: "warning",
+			tool: "pi-lens",
+		},
 	};
 }
 
@@ -1292,6 +1407,79 @@ export function runnerDispatchContext(
 			...linesOfRanges(owed),
 		]),
 	};
+}
+
+/**
+ * #6560: what an import re-check of the context's file answers. A blocker the
+ * file held before its first edit this session is not news: the pre-edit seed
+ * tells it, as it does at a write. It stays observed, which keeps a recorded
+ * copy, and is not recorded anew. Every other blocker is, one that went away
+ * and came back too. The delta baseline cannot tell those apart: it holds what
+ * the last write saw, recorded or not. A finding that blocks nothing was told
+ * at its write.
+ *
+ * The seed and the bytes are read here, when the run starts, because a write
+ * may replace both before it answers. Only a write shrinks the seed, and with
+ * `--no-delta` there is none.
+ */
+function importRecheckAnswer(
+	ctx: DispatchContext,
+	runnerId: string,
+): (result: RunnerResult) => RunnerResult {
+	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
+		preEditSeedFactKey(ctx.filePath),
+	);
+	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
+	return (result) => {
+		const found = result.diagnostics.map((d) => ({
+			...d,
+			runnerId: d.runnerId ?? runnerId,
+		}));
+		const blocking = found.filter((d) => d.semantic === "blocking");
+		const old = new Set<Diagnostic>(
+			seed && content !== undefined
+				? classifyPreExisting(seed, blocking, content, new Set([runnerId]))
+						.preExisting
+				: [],
+		);
+		const isNews = (d: Diagnostic) => d.semantic === "blocking" && !old.has(d);
+		return {
+			...result,
+			diagnostics: found.filter(isNews),
+			outOfEditScope: [
+				...(result.outOfEditScope ?? []),
+				...found.filter((d) => !isNews(d)),
+			],
+		};
+	};
+}
+
+/**
+ * #6560: run `runnerIds` again over the context's unchanged file and hand each
+ * answer to the turn-end drain. It writes no delta baseline and renders
+ * nothing. A runner outside `groups`, or one the root refuses (an adopted root
+ * never runs a project's own tool), is not started.
+ *
+ * @returns the runners whose answer is on its way.
+ */
+export async function recheckRunners(
+	ctx: DispatchContext & { readonly importRecheck: true },
+	groups: readonly RunnerGroup[],
+	runnerIds: ReadonlySet<string>,
+	registry: RunnerRegistryContract,
+): Promise<string[]> {
+	const admitted =
+		ctx.analysisRootMode === "adopted"
+			? filterGroupsForAdoptedRoot(groups)
+			: groups;
+	const owned = admitted.flatMap((group): RunnerGroup[] => {
+		const ids = group.runnerIds.filter((id) => runnerIds.has(id));
+		return ids.length > 0 ? [{ ...group, mode: "all", runnerIds: ids }] : [];
+	});
+	const results = await Promise.all(
+		owned.map((group) => runGroup(ctx, group, registry)),
+	);
+	return results.flatMap((result) => result.collectLaterRunnerIds);
 }
 
 /**
@@ -1533,9 +1721,11 @@ async function runGroup(
 		// #4484 round 3: this runner's range, with the lines owed to it.
 		const runnerCtx = runnerDispatchContext(laneCtx, runner.id);
 		// Only post-write dispatches participate. Project scans and direct API
-		// callers must retain their existing synchronous semantics.
-		const observedTier =
-			ctx.writeIndex === undefined
+		// callers must retain their existing synchronous semantics. An import
+		// re-check (#6560) has no write to answer: it always settles later.
+		const observedTier = ctx.importRecheck
+			? "collect-later"
+			: ctx.writeIndex === undefined
 				? "inline"
 				: classifyObservedRunner(projectRoot, runner.id, ctx);
 		if (observedTier === "collect-later") {
@@ -1569,6 +1759,7 @@ async function runGroup(
 					metadata: {
 						tier: "collect-later",
 						delivered: "turn_end",
+						...(ctx.importRecheck && { importRecheck: true }),
 						...failureRowMetadata(result),
 					},
 				});
@@ -1587,7 +1778,11 @@ async function runGroup(
 				runnerId: runner.id,
 				markedAtMs,
 				writeIndex: ctx.writeIndex,
-				promise: deferred,
+				// On this entry alone: a write's own run of the file may share the
+				// answer, and it delivers all of it.
+				promise: ctx.importRecheck
+					? deferred.then(importRecheckAnswer(ctx, runner.id))
+					: deferred,
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
 			});
@@ -1618,6 +1813,7 @@ async function runGroup(
 				metadata: {
 					tier: "collect-later",
 					delivered: "turn_end",
+					...(ctx.importRecheck && { importRecheck: true }),
 					...(coalesced && { coalesced: true }),
 				},
 			});
@@ -2109,7 +2305,7 @@ export async function dispatchForFile(
 			? { filePath: ctx.filePath, map: ctx.rulePolicy }
 			: undefined,
 	);
-	// The output-only filter pipeline: LSP/docker overlap suppression + inline
+	// The output-only filter pipeline: restated-finding suppression + inline
 	// `pi-lens-ignore` + agent/user dispositions + project rule policy. Applied
 	// AFTER dedupe so the pi renderer, widget, and delta all see one filtered
 	// set. #690: dispositions drop false-positive/suppress marks and anything
@@ -2146,8 +2342,6 @@ export async function dispatchForFile(
 		isPromotableWarning(d) &&
 		(seenBefore.has(crossLaneKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
-		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
-		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
 		// #5044: inline comments and dispositions belong to the file a finding
 		// NAMES, not the edited one (see `applyFindingPolicyByOwner`).
 		// The STOP block renders `L<n>: <message>` with no tool (and often the
@@ -2159,7 +2353,7 @@ export async function dispatchForFile(
 		// identity, or a tool-less weak mark would hide it at any line (#5711
 		// review r1 F1). A warning this dispatch may promote takes them too,
 		// matched as a blocker is: only by the strict anchor of its own line.
-		const { disposed: disposition } = applyFindingPolicyByOwner(overlap, {
+		const { disposed: disposition } = applyFindingPolicyByOwner(diags, {
 			cwd: rulePolicyRoot,
 			filePath: ctx.filePath,
 			content: fileContent,
@@ -2180,10 +2374,12 @@ export async function dispatchForFile(
 				];
 			},
 		});
-		return applyRulePolicy(disposition, rulePolicy, {
-			root: rulePolicyRoot,
-			filePath: ctx.filePath,
-		});
+		return suppressRestatedFindings(
+			applyRulePolicy(disposition, rulePolicy, {
+				root: rulePolicyRoot,
+				filePath: ctx.filePath,
+			}),
+		);
 	};
 	let visibleDiagnostics = applyOutputFilters(dedupedDiagnostics);
 	let resolvedCount = 0;
@@ -2223,7 +2419,16 @@ export async function dispatchForFile(
 		const filtered = filterDelta(
 			visibleDiagnostics,
 			applyOutputFilters(previousBaseline),
-			{ key: crossLaneKey, lane: (d) => d.tool },
+			{
+				key: crossLaneKey,
+				lane: (d) => d.tool,
+				restates: (a, b) => restatesFinding(a, b) || restatesFinding(b, a),
+				// #6590: a server finding a lint copy stood for last time is not
+				// new when the linter says nothing this time. A blocking one is,
+				// and so is a lint copy: the pending record names a blocker by
+				// tool and rule, so holding it back would drop the blocker.
+				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
+			},
 		);
 		const isNew = new Set(filtered.new);
 		heldBackBlockers = visibleDiagnostics.filter(
@@ -2876,11 +3081,14 @@ async function runRunner(
 		// runner's value tells that apart from a runner that resolved nothing.
 		// The message keeps the words `failureKind` is classified from below.
 		// #5413: every spawn the runner reaches arms ITS cooldown on a timeout.
+		const identity: SpawnCooldownIdentity = {
+			tool: runner.id,
+			subject: runner.id,
+			phase: "lint",
+			onTimeout,
+		};
 		const runnerPromise = spawnCooldownScope
-			.run(
-				{ tool: runner.id, subject: runner.id, phase: "lint", onTimeout },
-				() => runner.run(ctx),
-			)
+			.run(identity, () => runner.run(ctx))
 			.then((value) => ({ value }));
 		void Promise.allSettled([runnerPromise]).then(([run]) => {
 			if (!reserved) return;
@@ -2927,6 +3135,13 @@ async function runRunner(
 			if (outcome === undefined)
 				throw new Error(`Runner ${runner.id} timed out after ${timeoutMs}ms`);
 		}
+		const result = outcome.value;
+		// The spawn seam refused this runner's tool. Each runner reads a failed
+		// start its own way (a fault, a "could not run" finding, an empty list),
+		// so the reason is stated here once. Findings it reached without the tool
+		// are kept.
+		if (identity.startRefused && result.diagnostics.length === 0)
+			return skipped("trust-refused");
 
 		return noteTimeout(
 			normalizeRunnerResult(ctx, outcome.value, defaultSemantic),

@@ -34,6 +34,7 @@ interface EvidenceState {
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	unwithdrawnPushFindings?: Set<string>;
+	standingPushFindings?: Set<string>;
 	answeredUnder?: WeakMap<readonly ReadonlyDiagnostic[], number | undefined>;
 	documentPullDiagnostics: Map<string, LSPDiagnostic[]>;
 	documentPullDiagnosticTimestamps: Map<string, number>;
@@ -52,6 +53,10 @@ interface EvidenceState {
 	analyzedVersions?: Map<string, number>;
 	sendLedgers: Map<string, PathSendLedger>;
 	expectedPublicationsBeyondSends: Map<string, number>;
+	/** #6549: the server published for a file with nothing owed, so it may say
+	 *  one answer several times (taplo: three empty sets for each clean send)
+	 *  and the number of its publications does not say which send they answer. */
+	publishesBeyondSends?: boolean;
 }
 
 /** A read-only WeakMap view (the platform type has no ReadonlyWeakMap). */
@@ -110,6 +115,9 @@ export interface DiagnosticEvidence {
 		| ReadonlyMap<string, Readonly<OwnNoticeEcho>>
 		| undefined;
 	readonly unwithdrawnPushFindings: ReadonlySet<string> | undefined;
+	/** #6592: paths whose last publish, stored or not, carried a finding. By the
+	 *  protocol it stands until the server pushes again; a pull does not end it. */
+	readonly standingPushFindings: ReadonlySet<string> | undefined;
 	readonly answeredUnder:
 		| ReadonlyWeakMap<readonly ReadonlyDiagnostic[], number | undefined>
 		| undefined;
@@ -207,6 +215,9 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get unwithdrawnPushFindings() {
 			return data.unwithdrawnPushFindings;
+		},
+		get standingPushFindings() {
+			return data.standingPushFindings;
 		},
 		get answeredUnder() {
 			return data.answeredUnder;
@@ -550,6 +561,11 @@ export interface StoredAnswerStamp {
 	readonly kind: "versionless" | "versioned";
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
+	/** #6549: an empty set that may answer an older send, from a server that
+	 *  says one answer several times ({@link owedAnswerQuietMs}) or none for an
+	 *  unchanged result ({@link AnswerRules.skipsUnchanged}, #6582). It counts
+	 *  for the latest send from this time on. */
+	readonly countsFrom?: number;
 }
 
 export interface PathSendLedger {
@@ -560,13 +576,23 @@ export interface PathSendLedger {
 	credited: boolean;
 	/** The fence replied after the latest send (ordering proof). */
 	readThrough: boolean;
-	/** A declared REPUBLISH_ON_CHANGE skip is outstanding. */
-	lapsed: boolean;
 	/** A declared out-of-order PUBLISH_VERSION burst is outstanding. */
 	ambiguous: boolean;
 	/** #6495: owed sends were written off as lost since the last send made with
 	 *  nothing owed, so a later receipt may be an older send's answer. */
 	presumedLost?: boolean;
+	/** #6549: an older send was still owed its answer when the latest one went
+	 *  out, so an empty set that arrives may be that answer. */
+	overtaken?: boolean;
+	/** When the oldest send still owed an answer went out. */
+	owedSince?: number;
+	/** When the latest publication arrived. */
+	lastPublishedAt?: number;
+	/** #6524: a publication arrived since the latest send. */
+	publishedSinceSend?: boolean;
+	/** #6524: a clear no send of this file explains arrived since the latest
+	 *  send, so only a fresh send says what the file holds. */
+	recheckOwed?: boolean;
 	/** When the latest send went out (declared skip quiet gap). */
 	lastSentAt: number;
 	/** The stored push answer's ledger stamp (version-less pairing). */
@@ -584,7 +610,6 @@ function ledgerFor(
 			answered: 0,
 			credited: false,
 			readThrough: false,
-			lapsed: false,
 			ambiguous: false,
 			lastSentAt: 0,
 		};
@@ -599,14 +624,25 @@ export interface PublicationReceipt {
 	readonly versionless: boolean;
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
+	/** #6549: an older send may still be owed this answer. Findings stand
+	 *  whichever send they answer (I1); an empty set then proves nothing. */
+	readonly overtaken?: boolean;
+	/** #6524: how this publication stands to the sends before it. `answer`:
+	 *  the first one since the latest send. `unsent`: nothing was owed (every
+	 *  send answered, or the file never sent). `unclear`: a later one while an
+	 *  older send may still be owed. */
+	readonly follows: "answer" | "unsent" | "unclear";
 }
 
 /** #6230 L2: the one publication-receipt writer. Credits at most one send,
  *  capped at the send sequence present when the publication ARRIVED, so a
  *  receipt can never answer a send made after it. A version-less receipt pairs
- *  to the send ordinal current at arrival; an older owed send stays unanswered
- *  without making this receipt unattributed. Only a declared out-of-order burst
- *  or declared skip mark keeps it unattributed. */
+ *  to the send ordinal current at arrival. While an older send is owed too
+ *  ({@link PathSendLedger.overtaken}), an empty set is unattributed until the
+ *  receipts have caught up with the sends. The count proves nothing on a server
+ *  that says one answer several times, so its last empty set counts once it was
+ *  quiet ({@link owedAnswerQuietMs}). A declared out-of-order burst keeps every
+ *  receipt unattributed. */
 export function recordPublicationReceipt(
 	state: LSPClientState,
 	normalizedPath: string,
@@ -617,6 +653,7 @@ export function recordPublicationReceipt(
 	const cap =
 		sentAtReceipt === undefined ? sent : Math.min(sent, sentAtReceipt);
 	const versionless = docVersion === undefined;
+	const follows = followsOf(state, normalizedPath, sent);
 	if (sent === 0) {
 		// #6352 F1: a publish for a path before any send (a workspace file)
 		// still creates the ledger, so its stored answer carries pairedSend 0
@@ -626,11 +663,16 @@ export function recordPublicationReceipt(
 			versionless,
 			...(versionless ? { pairedSend: sent, unattributed: false } : {}),
 			unattributed: false,
+			follows,
 		};
 	}
 	const hadLedger = dataOf(state).sendLedgers.has(normalizedPath);
 	const ledger = ledgerFor(state, normalizedPath);
 	const answeredBefore = ledger.answered;
+	if (versionless && answeredBefore >= cap)
+		dataOf(state).publishesBeyondSends = true;
+	ledger.publishedSinceSend = true;
+	ledger.lastPublishedAt = Date.now();
 	if (
 		versionless &&
 		ledger.readThrough &&
@@ -639,19 +681,85 @@ export function recordPublicationReceipt(
 		ledger.answered = Math.max(answeredBefore, cap);
 		ledger.credited = true;
 		ledger.readThrough = false;
-		return { versionless, pairedSend: cap, unattributed: false };
+		return { versionless, pairedSend: cap, unattributed: false, follows };
 	}
 	ledger.answered = Math.max(answeredBefore, Math.min(answeredBefore + 1, cap));
 	ledger.credited = true;
-	if (!versionless) return { versionless, unattributed: false };
+	if (!versionless) return { versionless, unattributed: false, follows };
 	// A state seeded without any recorded send transition (tests) pairs to
 	// the latest derived send; a live receipt at sent 0 created its ledger above.
-	if (!hadLedger) return { versionless, pairedSend: cap, unattributed: false };
+	if (!hadLedger)
+		return { versionless, pairedSend: cap, unattributed: false, follows };
 	return {
 		versionless,
 		pairedSend: cap,
-		unattributed: ledger.ambiguous || ledger.lapsed,
+		unattributed: ledger.ambiguous,
+		overtaken:
+			ledger.overtaken === true &&
+			(ledger.answered < sent || dataOf(state).publishesBeyondSends === true),
+		follows,
 	};
+}
+
+function followsOf(
+	state: LSPClientState,
+	normalizedPath: string,
+	sent: number,
+): PublicationReceipt["follows"] {
+	if (sent === 0) return "unsent";
+	const ledger = dataOf(state).sendLedgers.get(normalizedPath);
+	if (!ledger?.publishedSinceSend) return "answer";
+	return owedSendsForPath(state, normalizedPath) > 0 ? "unclear" : "unsent";
+}
+
+/**
+ * #6524: is this publication evidence about the file, for a server that clears
+ * files nobody sent ({@link AnswerRules.clearsUnsentFiles})? The one
+ * place that decides it; a wait or a store asks here.
+ *
+ * - `answer`: yes. Findings always are (I1), and so is an empty set that names
+ *   its version or is the first publication since the file's latest send.
+ * - `held`: every send was already answered, so the server compiled some other
+ *   file. The clear says nothing about this one; the earlier answer stands.
+ * - `unconfirmed`: a finding already came for the latest send, but an older
+ *   send may still be owed, so the clear may be the real answer or not.
+ */
+export function unsentClearVerdict(
+	state: LSPClientState,
+	diagnosticCount: number,
+	receipt: PublicationReceipt,
+): "answer" | "held" | "unconfirmed" {
+	if (
+		!answerRulesOf(state).clearsUnsentFiles ||
+		diagnosticCount > 0 ||
+		!receipt.versionless ||
+		receipt.follows === "answer"
+	)
+		return "answer";
+	return receipt.follows === "unsent" ? "held" : "unconfirmed";
+}
+
+/** #6524: record a clear {@link unsentClearVerdict} refused: the file's next
+ *  check owes it a send, and the server gets one counted row. */
+export function noteUnsentClear(
+	state: LSPClientState,
+	normalizedPath: string,
+	verdict: "held" | "unconfirmed",
+): void {
+	ledgerFor(state, normalizedPath).recheckOwed = true;
+	incrementDegradationCount({
+		kind: "lsp-unsent-clear-held",
+		subject: state.serverId,
+		reason: `the server cleared a file that was not sent again; the clear is ${verdict}, and the file's next check sends it`,
+	});
+}
+
+/** #6524: the stored answer needs a fresh send, even of the same bytes. */
+export function recheckOwedForPath(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	return dataOf(state).sendLedgers?.get(normalizedPath)?.recheckOwed === true;
 }
 
 /** #3490: opengrep sends `semgrep/rulesRefreshed` once its rules are loaded,
@@ -723,6 +831,15 @@ export function hasAnyAnswer(state: LSPClientState): boolean {
 	);
 }
 
+/** #6547: with the request unanswered, may the file still hold an error the
+ *  server has not published? An error it did publish stands; an empty set or
+ *  hints alone do not rule one out. */
+export function publicationLeavesErrorsOpen(
+	published: readonly LSPDiagnostic[],
+): boolean {
+	return !published.some(({ severity }) => (severity ?? 1) === 1);
+}
+
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
 	/** Sends still owed an answer (`sent - answered`). */
@@ -734,6 +851,9 @@ export interface AnswerBacklog {
 	 *  so waiting cannot repair attribution; one fresh send of the latest
 	 *  content is owed. Derived only here; every reader consumes this verdict. */
 	recoveryOwed: boolean;
+	/** #6549: when an empty answer that no send attributes was published. It is
+	 *  no answer for any reader; one that can ask the server asks about it. */
+	unattributedAt?: number | undefined;
 	/** #6495: the stored publication reads as an answer for the latest send
 	 *  (clean, or findings bound to it), and no send was written off as lost. */
 	currentAnswer?: true;
@@ -750,24 +870,41 @@ function owedSendsForPath(
 /**
  * #6230 L2: record a send. The send ordinal is derived from `documentVersions`;
  * this transition clears the fence proof, clears a declared deviation mark when
- * nothing was owed before this send, records out-of-order ambiguity, and
- * applies a declared skip's quiet-gap credit (REPUBLISH_ON_CHANGE only; no
- * general lapse).
+ * nothing was owed before this send, and records out-of-order ambiguity.
+ *
+ * #6549: with an older send still owed, this one overtakes it. A server that
+ * merges two sends into one answer, or says nothing for an unchanged one, would
+ * owe that debt for ever, so it is written off after a quiet spell
+ * ({@link owedAnswerQuietMs}).
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
 	normalizedPath: string,
+	answersOnRequest: boolean,
 ): void {
 	const ledger = ledgerFor(state, normalizedPath);
 	const now = Date.now();
 	const { sent } = publicationCountsForPath(state, normalizedPath);
 	const priorOwed = Math.max(0, sent - 1 - ledger.answered);
 	const rules = answerRulesOf(state);
+	const quietSince = ledger.publishedSinceSend
+		? ledger.lastPublishedAt
+		: undefined;
+	const notComing =
+		now - (quietSince ?? ledger.lastSentAt) >=
+		owedAnswerQuietMs(
+			ledger,
+			quietSince,
+			answersOnRequest ? readLateAuxRearmTtlMs() : OWED_ANSWER_QUIET_MS,
+		);
 	ledger.readThrough = false;
+	ledger.publishedSinceSend = false;
+	ledger.recheckOwed = false;
 	if (priorOwed === 0) {
-		ledger.lapsed = false;
 		ledger.ambiguous = false;
 		ledger.presumedLost = false;
+		ledger.overtaken = false;
+		ledger.owedSince = now;
 	} else if (rules.publishOrder === "out-of-order") {
 		if (now - ledger.lastSentAt > readLateAuxRearmTtlMs()) {
 			// The declared out-of-order auxiliary's late-answer bound: its
@@ -779,13 +916,51 @@ export function noteAnswerableSend(
 			ledger.ambiguous = true;
 		}
 	} else {
-		const lapse = rules.owedLapsesAfterMs;
-		if (lapse !== undefined && now - ledger.lastSentAt > lapse) {
+		if (notComing) {
 			ledger.answered += priorOwed;
-			ledger.lapsed = true;
+			ledger.presumedLost = true;
+			ledger.overtaken = false;
+			ledger.owedSince = now;
+		} else {
+			ledger.overtaken = true;
 		}
 	}
 	ledger.lastSentAt = now;
+}
+
+/** #6549: the longest quiet spell an owed answer is given. Late answers were
+ *  measured up to 4 s (marksman, a large document). Without a limit, a server
+ *  that skipped one answer would read unconfirmed at every later edit. */
+const OWED_ANSWER_QUIET_MS = 10_000;
+
+/** #6549: how long the server must stay quiet before the older answers it owes
+ *  are taken as not coming. Answers come in the order of the sends, so once one
+ *  arrived (`publishedAt`), the next follows after about one more check: no
+ *  longer than the oldest owed answer took, and twice that leaves room. With no
+ *  answer since the latest send, the limit. A server that also gives its
+ *  verdict on request (tsserver) loses nothing by a longer limit. */
+function owedAnswerQuietMs(
+	ledger: PathSendLedger,
+	publishedAt: number | undefined,
+	limitMs: number = OWED_ANSWER_QUIET_MS,
+): number {
+	return publishedAt === undefined
+		? limitMs
+		: Math.min(2 * (publishedAt - (ledger.owedSince ?? 0)), limitMs);
+}
+
+/** #6549: how long until the stored empty set counts for the latest send, if the
+ *  server says nothing more. `undefined`: time does not make it count. */
+export function msUntilEmptyAnswerCounts(
+	state: LSPClientState,
+	normalizedPath: string,
+): number | undefined {
+	const stamp = dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer;
+	return stamp?.countsFrom === undefined ||
+		stamp.unattributed ||
+		stamp.pairedSend !== publicationCountsForPath(state, normalizedPath).sent
+		? undefined
+		: Math.max(0, stamp.countsFrom - Date.now());
 }
 
 /** #6230: the server answered a request sent after the path's latest send
@@ -795,6 +970,18 @@ export function noteSendsRead(
 	normalizedPath: string,
 ): void {
 	ledgerFor(state, normalizedPath).readThrough = true;
+}
+
+/** #6417: a touch read the server's silence as a clean answer to every send so
+ *  far, so none of them is owed one. Silence reads clean only while the server
+ *  has no finding standing (`judgeSilence`), so no recorded row hangs on it. */
+export function noteSilenceReadClean(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	const ledger = ledgerFor(state, normalizedPath);
+	const { sent } = publicationCountsForPath(state, normalizedPath);
+	ledger.answered = Math.max(ledger.answered, sent);
 }
 
 /** #6041: the backlog a touch reads. `unattributed` is derived from
@@ -821,10 +1008,18 @@ export function answerBacklogForPath(
 		owedSends,
 		unattributed,
 		...(currentAnswer && { currentAnswer }),
+		...(unattributed &&
+			reading.kind === "unconfirmed" && {
+				unattributedAt: diagnosticsPublishedAtForPath(state, normalizedPath),
+			}),
 		// #6230: the terminal burst state. A fresh send has zero prior debt
 		// (`noteAnswerableSend` clears `ambiguous`), so the send itself is the
 		// transition waiting can never make.
-		recoveryOwed: unattributed && owedSends === 0,
+		// #6549: an empty set that waiting makes count needs no send.
+		recoveryOwed:
+			unattributed &&
+			owedSends === 0 &&
+			msUntilEmptyAnswerCounts(state, normalizedPath) === undefined,
 	};
 }
 
@@ -941,9 +1136,10 @@ export function noteOwnNoticeFlushed(
 /**
  * #5131: an EMPTY version-less publish for a document whose own notice was
  * sent alone, after a non-empty one for the same version, is the server
- * recompiling from disk on that notice (groovy-language-server: the notice
- * resets its change tracker, the recompile skips the file, and the clear
- * erases the `unable to resolve class` it published 5 ms earlier). It cannot
+ * recompiling from disk on that notice (measured on groovy-language-server run
+ * as a config-declared server; the built-in row gets no such notice, #6524:
+ * the notice resets its change tracker, the recompile skips the file, and the
+ * clear erases the error it published 5 ms earlier). It cannot
  * say it is about newer bytes, so it does not downgrade the earlier answer.
  * Holds one publish: the entry is spent, so a later clear (a dependency that
  * resolved) is an answer again. Versioned servers stamp what a publish is
@@ -1196,7 +1392,8 @@ export function giveBackSaveRescan(
  *  {@link DiagnosticEvidence.pendingDiagnostics}. */
 export interface PendingReceipt {
 	timer: ReturnType<typeof setTimeout>;
-	hasEligibleFinding: () => boolean;
+	/** `undefined`: a newer send superseded the receipt, so it is never stored. */
+	hasEligibleFinding: () => boolean | undefined;
 	/** #6230 L2: the receipt's pairing result, carried to its store. */
 	receipt?: PublicationReceipt;
 }
@@ -1278,6 +1475,33 @@ export function noteUnwithdrawnPushFinding(
 	(dataOf(state).unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
 }
 
+/** #6592: every publish replaces the server's last one for the path, also one
+ *  this client goes on to drop: a server does not repeat an empty set because
+ *  the first named an older version or arrived while it was loading. */
+export function notePublishedSet(
+	state: LSPClientState,
+	normalizedPath: string,
+	diagnosticCount: number,
+): void {
+	if (diagnosticCount > 0)
+		(dataOf(state).standingPushFindings ??= new Set()).add(normalizedPath);
+	else dataOf(state).standingPushFindings?.delete(normalizedPath);
+}
+
+/** #6592: did a clear drop a finding that only another push can bring back?
+ *  True for a pull server that pushes some findings (rust-analyzer: those of
+ *  `cargo check`), until it publishes for the path again. */
+export function pushedFindingMissing(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	return (
+		state.workspaceDiagnosticsSupport.mode === "pull" &&
+		dataOf(state).standingPushFindings?.has(normalizedPath) === true &&
+		!dataOf(state).pushDiagnostics.get(normalizedPath)?.length
+	);
+}
+
 /** #5775 / #6230 L2 CR5: may a finding still stand so the server's silence is
  *  no clean answer? True while the server has not withdrawn a finding with a
  *  stored empty push, and while the stored reading is unconfirmed (an
@@ -1351,10 +1575,27 @@ export function storePushAnswer(
 			const pairedSend =
 				receipt?.pairedSend ??
 				publicationCountsForPath(state, normalizedPath).sent;
+			const mayAnswerOlder =
+				receipt?.overtaken === true && diagnostics.length === 0;
+			const repeats = evidence.publishesBeyondSends === true;
+			// #6582: this server owes no answer to a send that changed nothing, so
+			// the count never catches up. Its next check may take longer than the
+			// last one did: only the whole limit rules a later finding out.
+			const skips = answerRulesOf(state).skipsUnchanged;
 			ledger.storedAnswer = {
 				kind: "versionless",
 				pairedSend,
-				unattributed: receipt?.unattributed ?? false,
+				unattributed:
+					receipt?.unattributed === true ||
+					(mayAnswerOlder && !repeats && !skips),
+				...(mayAnswerOlder &&
+					(repeats || skips) && {
+						countsFrom:
+							(ledger.lastPublishedAt ?? 0) +
+							(skips
+								? OWED_ANSWER_QUIET_MS
+								: owedAnswerQuietMs(ledger, ledger.lastPublishedAt)),
+					}),
 			};
 		} else {
 			ledger.storedAnswer = {
@@ -1589,6 +1830,7 @@ export function carryExpectedPublicationsAcrossClose(
 // I2. Clean names its basis: an empty answer reads clean only when it is
 //     versioned to the current bytes, attributed by the send backlog, or every
 //     pull source is current; anything else is unconfirmed with the rule id.
+//     No basis covers a pushed finding a clear dropped (#6592).
 // I3. One reading: the path version is 0 and the binding undefined whenever
 //     the reading is neither finding nor clean.
 // I4. Specifics enter only by rule: this module reads no server id and no
@@ -1613,12 +1855,9 @@ export interface AnswerRules {
 	/** DOCUMENT_ANALYZED: an empty publish is an answer only once the server
 	 *  said it analysed that version (`emptyUntilAnalyzed`, #6050). */
 	readonly emptyUntilAnalyzed: boolean;
-	/** PUBLISH_VERSION: how long an owed send may go unanswered before the
-	 *  next send presumes it will not be answered on its own (coalesced into
-	 *  a later publication, skipped as unchanged, or lost). Absent (an
-	 *  auxiliary, or an out-of-order server): the late-auxiliary re-arm TTL
-	 *  (`readLateAuxRearmTtlMs`). */
-	readonly owedLapsesAfterMs?: number | undefined;
+	/** REPUBLISH_ON_CHANGE: a primary that publishes nothing when the result
+	 *  equals the last one (a declared deviation). */
+	readonly skipsUnchanged?: boolean;
 	/** SERVER_CANCELLED_RETRIGGER: a pull cancelled with ServerCancelled
 	 *  (-32802) whose data asks for a retrigger (true or absent) is asked
 	 *  again once. `false` (a declared deviation): the cancellation stands. */
@@ -1627,6 +1866,10 @@ export interface AnswerRules {
 	 *  `$/progress` (a declared deviation); a progress begin is not ready and
 	 *  its last end is ready again (#6077). Default false. */
 	readonly progressAnnouncesLoading: boolean;
+	/** MIDWRITE_RECOVERY: the server publishes an empty version-less set for a
+	 *  file nobody sent, fixed or not (a declared deviation), so
+	 *  {@link unsentClearVerdict} does not let it replace a finding (#6524). */
+	readonly clearsUnsentFiles?: boolean;
 }
 
 /** The rules of a server that follows the specification and declares no
@@ -1781,7 +2024,9 @@ function pushBindingOf(
 	const stamp = dataOf(state).sendLedgers?.get(normalizedPath)?.storedAnswer;
 	if (!stamp || stamp.kind !== "versionless") return "current";
 	const sent = publicationCountsForPath(state, normalizedPath).sent;
-	return !stamp.unattributed && stamp.pairedSend === sent
+	return !stamp.unattributed &&
+		stamp.pairedSend === sent &&
+		Date.now() >= (stamp.countsFrom ?? 0)
 		? "current"
 		: "unattributed";
 }
@@ -1862,6 +2107,13 @@ export function readStoredAnswer(
 			publishedAt,
 			binding,
 			pushBinding,
+		};
+	// #6592: before any clean basis: the pulls never carried this finding.
+	if (pushedFindingMissing(state, normalizedPath))
+		return {
+			kind: "unconfirmed",
+			rule: "REPUBLISH_ON_CHANGE",
+			reason: "pushed-finding-missing",
 		};
 	if (allPullSourcesCurrent(state, normalizedPath))
 		return { kind: "clean", basis: "pull-current", publishedAt, binding };

@@ -111,12 +111,15 @@ const SUPPRESSED_NOTICE_KIND = "config-notice-suppressed";
  * registry rather than listed, so a future `kind` of deprecated surface with a
  * new code cannot render as `ignoring invalid …` by omission.
  */
-const DEPRECATION_NOUN_BY_CODE: ReadonlyMap<string, string> = new Map(
-	DEPRECATED_CONFIG_SURFACES.map((row) => [
+const DEPRECATION_NOUN_BY_CODE: ReadonlyMap<string, string> = new Map([
+	...DEPRECATED_CONFIG_SURFACES.map((row): [string, string] => [
 		row.code,
 		row.kind === "file" ? "location" : "key",
 	]),
-);
+	// #5905: a retired key is accepted like a deprecated one, and the file
+	// around it is valid. Only its reason says that nothing reads it.
+	["PILENS_CFG_0011", "key"],
+]);
 
 /** Warn-once latch, keyed on (subsystem, file, key, reason). */
 const warnedIgnoredConfigs = new Set<string>();

@@ -70,9 +70,8 @@ diagnostics available.
 **Auto-fix timing depends on the tool.** A `write` (new file, full overwrite,
 or a bash-authored write like `sed -i`/a redirect) still gets pipeline autofix
 immediately, in the same tool result; when it changes the file, the result
-carries the full authoritative post-fix content (capped at 2 MiB per file, one
-shared budget across a multi-file bash write — past that it degrades to a
-re-read warning). An `edit` defers autofix to `agent_end`, where it joins the
+shows the lines that changed. When the change is too long to show, or the
+write was a bash command, it says to read the file again. An `edit` defers autofix to `agent_end`, where it joins the
 same per-file deferred-mutation queue as deferred formatting — one coalesced
 record per file (`kinds: {autofix, format}`), autofix draining before format
 so the final state is formatter-stable. A `write` immediately followed by an
@@ -233,7 +232,7 @@ pi-lens MCP server expose the same shape to Claude Code / any MCP client.
 
 At `turn_end`, pi-lens writes `<project-data-dir>/cache/actionable-warnings.json` summarizing fixable warnings introduced by the current turn. This powers the optional conservative autofix at `agent_end`.
 
-`<project-data-dir>` is whatever `getProjectDataDir(cwd)` resolves to: `<project>/.pi-lens` only when that legacy directory already exists when the process first resolves the root (a `.pi-lens` created mid-process takes effect at the next process start), otherwise `~/.pi-lens/projects/<project-slug>` (or a `PILENS_DATA_DIR` location). The turn-end advisory points at `lens_diagnostics mode=delta` first and names the resolved file second, so you never have to work the layout out by hand (#2521).
+`<project-data-dir>` is `~/.pi-lens/projects/<project-slug>`, or a `PILENS_DATA_DIR` location; never the project's own `.pi-lens` folder (see [environment variables](environment-variables.md#pilens_data_dir)). The turn-end advisory points at `lens_diagnostics mode=delta` first and names the resolved file second, so you never have to work the layout out by hand (#2521).
 
 **Report contents:**
 
@@ -461,7 +460,7 @@ Trivy requires an **explicit** opt-in (rather than just a manifest being present
 }
 ```
 
-**IaC misconfiguration (per-edit, not a session scan).** When `trivy.enabled` is set, pi-lens also runs `trivy config` as an on-write dispatch runner (alongside hadolint/tflint) over **Dockerfiles** and **Kubernetes manifests** (YAML with an `apiVersion:` + `kind:` signature) — Trivy's security-policy engine (runs-as-root, no `HEALTHCHECK`, `privileged: true`, missing resource limits, …), a different class from hadolint's lint. On Dockerfiles, trivy-config findings that hadolint already reports at the same line are suppressed, so it only adds the security checks hadolint lacks. Compose/CloudFormation are tracked as follow-ups; Terraform is covered by the same runner, and Helm charts are covered by rendered-manifest validation below.
+**IaC misconfiguration (per-edit, not a session scan).** When `trivy.enabled` is set, pi-lens also runs `trivy config` as an on-write dispatch runner (alongside hadolint/tflint) over **Dockerfiles** and **Kubernetes manifests** (YAML with an `apiVersion:` + `kind:` signature) — Trivy's security-policy engine (runs-as-root, no `HEALTHCHECK`, `privileged: true`, missing resource limits, …), a different class from hadolint's lint. On Dockerfiles, a trivy-config check is left out only when hadolint reports the same problem on that line at the same or a higher tier, so a blocking trivy finding always shows. Compose/CloudFormation are tracked as follow-ups; Terraform is covered by the same runner, and Helm charts are covered by rendered-manifest validation below.
 
 **Rendered-manifest validation for Helm charts (opt-in).** `helm lint` checks a chart's source; it cannot see what the chart produces. When a project sets
 

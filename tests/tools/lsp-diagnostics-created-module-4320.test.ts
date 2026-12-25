@@ -29,6 +29,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -122,6 +123,8 @@ describe("a module created after the server started (#4320)", () => {
 			}),
 		);
 		const config = await import("../../clients/lsp/config.js");
+		skipAnswerHolds("emmylua");
+		skipAnswerHolds("other-fake");
 		await config.initLSPConfig(workspace);
 		const lsp = await import("../../clients/lsp/index.js");
 		service = lsp.getLSPService();

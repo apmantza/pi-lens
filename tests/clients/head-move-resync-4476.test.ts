@@ -9,7 +9,17 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	auxiliaries,
@@ -64,6 +74,10 @@ async function outOfBandRows(repo: Repo) {
 		(row) => row.filePath === repo.dir,
 	) as unknown as Array<{ result: string; metadata: Record<string, unknown> }>;
 }
+
+beforeEach(() => {
+	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+});
 
 describe("a change pi-lens sees only on disk reaches the servers and the cache (#4476)", () => {
 	// The checker profile models TypeScript 7's native server: a closed file's

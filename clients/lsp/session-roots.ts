@@ -57,6 +57,7 @@ import {
 	registeredServers,
 } from "./file-server-match.js";
 import { isAbsoluteFilePath, normalizeMapKey } from "../path-utils.js";
+import { getProcessSingleton } from "../process-singletons.js";
 import { isSameOrWithin, LSP_SERVERS, type LSPServerInfo } from "./server.js";
 import { isAuxiliary } from "./server-traits.js";
 import path from "node:path";
@@ -75,10 +76,20 @@ import path from "node:path";
  * to a shorter ancestor root's config, or to none.
  */
 const SESSION_ROOT_CAP = 128;
-const sessionRoots = new BoundedFifoMap<
-	string,
-	RegisteredLSPConfig | undefined
->(SESSION_ROOT_CAP);
+/**
+ * One registry per process, like the LSP service that reads it (#4909). pi can
+ * evaluate the extension more than once in a process; with a registry per
+ * evaluation, the shared service read the first one's and started servers that
+ * a session of a later one had disabled.
+ */
+const sessionRoots = getProcessSingleton(
+	"lsp-session-roots",
+	1,
+	() =>
+		new BoundedFifoMap<string, RegisteredLSPConfig | undefined>(
+			SESSION_ROOT_CAP,
+		),
+);
 
 /**
  * The cap dropped a root this process was serving. Its files fall back to

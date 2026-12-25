@@ -15,7 +15,7 @@
  * native enum signature for good. Ellipsis enum: Unicode=0 ("…"), Ascii=1
  * ("..."), Omit=2.
  */
-import { truncateToWidth } from "./deps/pi-tui.js";
+import { type Component, truncateToWidth } from "./deps/pi-tui.js";
 
 const ELLIPSIS_KIND: Record<string, number> = { "…": 0, "...": 1, "": 2 };
 let truncateIsNative: boolean | null = null;
@@ -48,4 +48,12 @@ export function fitLine(s: string, maxWidth: number, ellipsis = "..."): string {
 export function fitLines(lines: string[], width: number): string[] {
 	if (!Number.isFinite(width) || width <= 0) return lines;
 	return lines.map((line) => fitLine(line, width));
+}
+
+/** A message component that shows `lines`, each fitted to the host's width. */
+export function fittedLines(lines: string[]): Component {
+	return {
+		render: (width) => fitLines(lines, width),
+		invalidate: () => {},
+	};
 }

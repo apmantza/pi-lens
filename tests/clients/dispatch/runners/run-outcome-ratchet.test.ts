@@ -39,7 +39,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	// No child process at all — there is no spawn outcome to classify.
 	"ast-grep-literal-anchors.ts":
 		"in-process rule-text prefilter, no child process",
-	"ast-grep-napi.ts": "in-process NAPI analysis, no child process",
 	"yaml-rule-parser.ts": "in-process YAML rule evaluation, no child process",
 };
 
@@ -1793,7 +1792,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/check-tla-models.mjs":
 		"spawn reads close,error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/ci-changed-files.mjs":
-		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; run() catches the throw of either read and resolves every output, formal included, to the full suite, never to an empty list; #1737 [open-sites:2]",
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; run() catches the throw of each read and resolves it to the full suite (an unread cost table to every TLA+ model), never to an empty list; #1737 [open-sites:3]",
 	"scripts/ci-shuffle-changed-tests.mjs":
 		"spawnSync reads error,signal,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/ci-test-diff.mjs":
@@ -1885,7 +1884,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/release-qa.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@1502, execFileSync@2339, execFileSync@2706, execFileSync@2961, execFileSync@3000, execFileSync@3193 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:10]",
 	"scripts/repeat-command.mjs":
-		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is counted as a failed run and never a clean one; #1737 [open-sites:1]",
+		"spawn reads error,status on its own child, so a nonzero exit, a signal, a spawn error or the per-run limit is a failed run and never a clean one; the Windows taskkill spawnSync is unread because that run is already a FAIL; #1737 [open-sites:2]",
 	"scripts/resolve-newest-in-range-host.mjs":
 		"execFileSync throws on a nonzero exit, and at execFileSync@64 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:1]",
 	"scripts/rpc-load-check.mjs":
@@ -1945,7 +1944,7 @@ describe("spawn sites outside the dispatch runners (#5308)", () => {
 	const FLAGGED_FLOOR = 70;
 
 	// Every census below walks two whole subtrees, so each carries the shared
-	// tree-walk budget (`tests/config/tree-census-timeout.test.ts` #4828).
+	// tree-walk budget (#4828).
 	it(
 		"censuses every source file under both roots (#5308)",
 		() => {

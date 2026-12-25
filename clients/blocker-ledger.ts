@@ -22,7 +22,6 @@ import {
 } from "./degradation-ledger.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { findingClassKey } from "./dispatch/rule-id-normalize.js";
-import { BLOCKER_FULL_DELIVERY_CAP } from "./finding-delivery-gate.js";
 import {
 	ANY_POSITION,
 	foldedFindingIdentity,
@@ -81,6 +80,46 @@ export function narrowedRecord(
 		sources: inlineBlockerSources(kept),
 		lines: inlineBlockerLines(kept, existing.filePath),
 	};
+}
+
+/** Who speaks: a collect-later runner's run, or one language server's answer. */
+export type RowSource =
+	| { runnerId: string; serverId?: undefined }
+	| { serverId: string; runnerId?: undefined };
+
+/**
+ * #6417: whether a row is this source's to retire. A server's row names it in
+ * `serverId`, under `runnerId: "lsp"` from an edit and under its own id from a
+ * late answer. A server may be named after a runner (`eslint`), so a run never
+ * owns the row of a server with its name, nor an answer the runner's.
+ */
+export function ownsRow(source: RowSource, row: Diagnostic): boolean {
+	return source.serverId !== undefined
+		? row.serverId === source.serverId &&
+				(row.runnerId === "lsp" || row.runnerId === source.serverId)
+		: row.runnerId === source.runnerId && row.serverId !== source.runnerId;
+}
+
+/**
+ * #6560: who can say whether a recorded row still stands after an import
+ * changed: a language server, for the row it raised, or the runner to run
+ * again. The record does not hold which rule reads imports, so every runner's
+ * row counts. An auxiliary server's row (opengrep, ast-grep; its tool is not
+ * `lsp`) reads its own file only, and a row with no runner has nobody to ask.
+ */
+export function importReaderOf(
+	row: Diagnostic,
+):
+	| { serverId: string; runnerId?: undefined }
+	| { runnerId: string; serverId?: undefined }
+	| undefined {
+	if (inlineBlockerSourceOf(row) === "lsp")
+		return { serverId: row.serverId ?? "lsp" };
+	return row.runnerId === undefined ||
+		row.runnerId === "lsp" ||
+		!ownsRow({ runnerId: row.runnerId }, row)
+		? undefined
+		: { runnerId: row.runnerId };
 }
 
 /**
@@ -200,6 +239,7 @@ export function rearmOnReobservation(
 		rewrittenAtMs: _rewrittenAtMs,
 		analysisAnchor: _analysisAnchor,
 		outsideChangeRefused: _outsideChangeRefused,
+		goneImport: _goneImport,
 		...kept
 	} = existing;
 	return {
@@ -325,12 +365,34 @@ export interface InlineBlockerRecord {
 	 */
 	outsideChangeRefused?: true;
 	/**
+	 * #6541: the absolute path of the deleted file this record's file imports
+	 * ({@link BlockerLedger.markImportGone}). While that path is missing, the
+	 * commit gate names it once and asks for a re-check, then no longer counts
+	 * the record. A re-arm or a new verdict drops it.
+	 */
+	goneImport?: string | undefined;
+	/**
+	 * #6541: the file was renamed after its verdict
+	 * ({@link BlockerLedger.carryMovedBlockers}), and nothing has settled it at
+	 * its new path since. A run over the same bytes clears it only when the
+	 * runners that raised it answered: a language server that said nothing
+	 * about a moved file has not found it clean.
+	 */
+	moved?: true;
+	/**
 	 * #5998: when pi-lens's own write last moved `recordedHash`
 	 * (`followOwnWrite`). A run marked before it read the bytes that write
 	 * replaced, so it retires none of this record's rows. `recordedAtMs` stays
 	 * the verdict's: the import axis orders the dependencies against it.
 	 */
 	rewrittenAtMs?: number;
+	/**
+	 * #6560: when an import change last sent this record's runners to check the
+	 * unchanged file again (`markImportsChanged`). The next import change is
+	 * measured from here, so one change costs one run, and a run marked before
+	 * it read the older import, so it retires none of the rows.
+	 */
+	importsCheckedAtMs?: number;
 	/**
 	 * #1641: the 1-based cited lines of the diagnostics behind `summary`,
 	 * captured at write time (`dispatchResult.blockers[].line` in
@@ -363,18 +425,6 @@ export interface InlineBlockerRecord {
 	 * self-drift demotion drops it (#4990).
 	 */
 	staleDeliveryCount?: number;
-	/**
-	 * #5532: how many times this LIVE record's full section has reached the model
-	 * (`recordBlockerDelivery`), the first delivery included. Not
-	 * `staleDeliveryCount`: that is one demotion episode's tally (#4990 F3), and a
-	 * demotion spreads the record, so a live count carried into it would retire a
-	 * freshly demoted record on its first stale delivery. A fresh dispatch
-	 * replaces the record wholesale, so a re-raised blocker restarts at zero;
-	 * `recordDeferredInlineBlockers` zeroes it when a late runner adds findings.
-	 */
-	fullDeliveryCount?: number;
-	/** #5532: the `blocker-repeat-capped` row for this record was written. */
-	capRowWritten?: boolean;
 	/**
 	 * #4484 round 4: what the verdict behind this record analysed (line
 	 * hashes, owed lines), set by `setAnalysisAnchor` right after the record
@@ -462,6 +512,18 @@ export interface BlockerLedgerOwner {
 	 * module's freshness record, so importing it here would close a cycle.
 	 */
 	retireWidgetCitedRows(filePath: string, rows: readonly Diagnostic[]): void;
+}
+
+/** Whether every runner that raised a finding of `blocked` is in `answered`. */
+function raisersAnswered(
+	blocked: InlineBlockerRecord,
+	answered: readonly string[] | undefined,
+): boolean {
+	const rows = blocked.diagnostics ?? [];
+	return (
+		rows.length > 0 &&
+		rows.every((row) => answered?.includes(row.runnerId ?? row.tool) === true)
+	);
 }
 
 /**
@@ -746,12 +808,12 @@ export class BlockerLedger {
 				...(existing?.lines ?? []),
 				...inlineBlockerLines(added, filePath),
 			],
+			// #6541: the added findings are no result of the deleted import, so the
+			// gate no longer releases the file for it.
+			goneImport: undefined,
 			// The turn-end policy verdict was about the OLD set; the added findings
 			// passed the policy already and the next turn end re-derives the rest.
 			policySuppressed: false,
-			// #5532: new findings are changed content, so the count restarts.
-			fullDeliveryCount: 0,
-			capRowWritten: false,
 		});
 		return added.length;
 	}
@@ -817,8 +879,9 @@ export class BlockerLedger {
 	/**
 	 * #4484 round 2: a settled collect-later run is the observation that can
 	 * retire the blockers its runner left pending while it was in flight. Its
-	 * runner's recorded blockers that the run no longer observes leave the
-	 * record; blockers from other runners, and from a server the run left
+	 * runner's recorded blockers (`ownsRow`, which also takes a late
+	 * answer's server) that the run no longer observes leave the
+	 * record; blockers from other sources, and from a server the run left
 	 * unconfirmed, stay. A blocker is still observed only at its own line, in
 	 * range or withheld by the run's edit-range gate (#4484 round 3). The run
 	 * must be about the recorded bytes: marked after
@@ -831,8 +894,7 @@ export class BlockerLedger {
 	 */
 	retireUnobservedRunnerBlockers(
 		filePath: string,
-		run: {
-			runnerId: string;
+		run: RowSource & {
 			observed: readonly Diagnostic[];
 			markedAtMs: number;
 			sha256: string | undefined;
@@ -848,7 +910,8 @@ export class BlockerLedger {
 			run.sha256 === undefined ||
 			existing.recordedHash !== run.sha256 ||
 			existing.recordedAtMs === undefined ||
-			run.markedAtMs < (existing.rewrittenAtMs ?? existing.recordedAtMs)
+			run.markedAtMs < (existing.rewrittenAtMs ?? existing.recordedAtMs) ||
+			run.markedAtMs < (existing.importsCheckedAtMs ?? 0)
 		)
 			return 0;
 		const unconfirmed = new Set(run.unconfirmedServerIds);
@@ -856,19 +919,34 @@ export class BlockerLedger {
 		// #4484 round 3: the run is about the recorded bytes, so a recorded
 		// blocker's position is its own line. #4509 (N3): except a stale one,
 		// whose line is from older bytes; it matches its identity anywhere.
+		const unanswered = (d: Diagnostic) =>
+			!ownsRow(run, d) ||
+			(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
+			(run.answeredServerIds !== undefined &&
+				(d.serverId === undefined || !answered.has(d.serverId)));
 		const { kept, retired } = retainRecordedFindings(
 			existing.diagnostics,
 			run.observed,
 			{
 				positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
-				keepUnobserved: (d) =>
-					d.runnerId !== run.runnerId ||
-					(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
-					(run.answeredServerIds !== undefined &&
-						(d.serverId === undefined || !answered.has(d.serverId))),
+				keepUnobserved: unanswered,
 			},
 		);
-		if (retired.length === 0) return 0;
+		if (retired.length === 0) {
+			// #6560: every row still stands, and one the run answered for is
+			// checked now. The recorded row stays: a late server's copy names
+			// another tool, and would no longer read as the server's own.
+			if (existing.diagnostics.some((d) => d.unconfirmedBy && !unanswered(d)))
+				this._pendingInlineBlockers.set(key, {
+					...existing,
+					diagnostics: existing.diagnostics.map((d) => {
+						if (unanswered(d)) return d;
+						const { unconfirmedBy: _by, recheckRunning: _run, ...row } = d;
+						return row;
+					}),
+				});
+			return 0;
+		}
 		if (kept.length === 0) {
 			this.noteResolvedBlockerFile(existing, undefined, false);
 			this._pendingInlineBlockers.delete(key);
@@ -879,6 +957,67 @@ export class BlockerLedger {
 			narrowedRecord(existing, kept, this.ctx.projectRoot()),
 		);
 		return retired.length;
+	}
+
+	/**
+	 * #6560: an import of the file changed after these verdicts and the file did
+	 * not. Each row whose verdict may read the import is marked "not checked"
+	 * (`Diagnostic.unconfirmedBy`), with its runner's new check named as running;
+	 * it stays a blocker until an answer retires it. A language server's row is
+	 * marked in a mixed record too, as a record of nothing else is demoted
+	 * (`sweepInlineBlockerFreshness`). A row of an auxiliary server, or one with
+	 * no known runner, reads its own file and keeps its verdict.
+	 *
+	 * `checkedAtMs` is absent when no check was started, so the next turn end
+	 * asks again.
+	 */
+	markImportsChanged(
+		filePath: string,
+		check: { running: ReadonlySet<string>; checkedAtMs?: number },
+	): void {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (!existing?.diagnostics) return;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			...(check.checkedAtMs !== undefined && {
+				importsCheckedAtMs: check.checkedAtMs,
+			}),
+			diagnostics: existing.diagnostics.map((d) => {
+				const source = importReaderOf(d);
+				if (source === undefined) return d;
+				const { recheckRunning: _earlier, ...row } = d;
+				return {
+					...row,
+					unconfirmedBy: source.serverId ?? source.runnerId,
+					...(source.serverId === undefined &&
+						check.running.has(source.runnerId) && {
+							recheckRunning: true as const,
+						}),
+				};
+			}),
+		});
+	}
+
+	/**
+	 * #6560: `runnerId`'s check of the file ended with no verdict. Its rows stay
+	 * blockers and stay "not checked"; the check is no longer running.
+	 */
+	endRecheckWithoutVerdict(filePath: string, runnerId: string): void {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (
+			!existing?.diagnostics?.some(
+				(d) => d.recheckRunning && ownsRow({ runnerId }, d),
+			)
+		)
+			return;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			diagnostics: existing.diagnostics.map((d) => {
+				if (!ownsRow({ runnerId }, d)) return d;
+				const { recheckRunning: _ended, ...row } = d;
+				return row;
+			}),
+		});
 	}
 
 	/**
@@ -948,6 +1087,8 @@ export class BlockerLedger {
 			sha256: string | undefined;
 			/** #5932: the size of the bytes `sha256` is of. */
 			size?: number | undefined;
+			/** #6541: the runners that reached a verdict (`verdictRunnerIds`). */
+			answered?: readonly string[] | undefined;
 			blocking?: number;
 			/** #5932: when the clearing run read the file (`analysisReadAtMs`). */
 			readAtMs?: number | undefined;
@@ -985,7 +1126,8 @@ export class BlockerLedger {
 		if (
 			existing &&
 			analysis &&
-			!analysis.authored &&
+			(!analysis.authored ||
+				(existing.moved && !raisersAnswered(existing, analysis.answered))) &&
 			analysis.sha256 !== undefined &&
 			existing.recordedHash === analysis.sha256
 		) {
@@ -995,8 +1137,9 @@ export class BlockerLedger {
 			incrementDegradationCount({
 				kind: "blocker-clear-refused",
 				subject: normalizeMapKey(filePath),
-				reason:
-					"an analysis without authorship read the bytes an authored verdict is about; its clean result does not retire the record (#4137)",
+				reason: analysis.authored
+					? "an analysis read the bytes of a renamed file without an answer from the runners that raised its blocker; it does not retire the record (#6541)"
+					: "an analysis without authorship read the bytes an authored verdict is about; its clean result does not retire the record (#4137)",
 			});
 			return false;
 		}
@@ -1041,6 +1184,104 @@ export class BlockerLedger {
 			staleReason: reason,
 		});
 		return true;
+	}
+
+	/**
+	 * #6541: an import of the file resolves to `gone`, an absolute path that was
+	 * deleted, so its verdict needs a new check. The dependency-drift demotion,
+	 * plus the path the commit gate checks and quotes; it also covers a record
+	 * another gate demoted already. Only a resolved import may be passed: the
+	 * gate releases on it.
+	 */
+	markImportGone(filePath: string, gone: string): boolean {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (!existing || existing.goneImport === gone) return false;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			stale: true,
+			staleReason: "dependency-drift",
+			goneImport: gone,
+		});
+		return true;
+	}
+
+	/**
+	 * #6541: a renamed file keeps its finding. `movedTo` names the files that now
+	 * hold the bytes the record is about, asked once per record whose own file
+	 * is gone; without a name the record drops as a deleted file's does. A
+	 * destination that has a record keeps its findings too. The
+	 * next check of the new path settles the record as it settles any other.
+	 */
+	carryMovedBlockers(
+		movedTo: (blocked: InlineBlockerRecord) => readonly string[],
+	): void {
+		for (const [from, blocked] of this._pendingInlineBlockers.entries()) {
+			if (statFindingPath(from).state !== "missing") continue;
+			const fromKey = normalizeMapKey(from);
+			for (const to of movedTo(blocked)) {
+				const held = this._pendingInlineBlockers.get(to);
+				this._pendingInlineBlockers.set(to, {
+					...blocked,
+					filePath: to,
+					moved: true,
+					...(blocked.diagnostics && {
+						diagnostics: blocked.diagnostics.map((d) =>
+							d.filePath && normalizeMapKey(d.filePath) === fromKey
+								? { ...d, filePath: to }
+								: d,
+						),
+					}),
+				});
+				if (held) this.keepHeldFindings(to, held);
+			}
+		}
+	}
+
+	/**
+	 * #6541: add the findings `to` held before a moved record was carried onto
+	 * it. The result is a live record of the bytes now there, held until every
+	 * runner that raised either set answers. A record with text only keeps the
+	 * text of both, and no runner's answer covers it.
+	 */
+	private keepHeldFindings(to: string, held: InlineBlockerRecord): void {
+		const carried = this._pendingInlineBlockers.get(to);
+		if (!carried) return;
+		const {
+			staleReason: _staleReason,
+			analysisAnchor: _analysisAnchor,
+			diagnostics,
+			...rest
+		} = carried;
+		const live = {
+			...rest,
+			stale: false,
+			goneImport: undefined,
+			policySuppressed: false,
+		};
+		if (!diagnostics || !held.diagnostics) {
+			this._pendingInlineBlockers.set(to, {
+				...live,
+				summary: [held.summary, carried.summary].join("\n"),
+				sources: [
+					...new Set([
+						...(held.sources ?? ["unknown"]),
+						...(carried.sources ?? ["unknown"]),
+					]),
+				],
+			});
+			return;
+		}
+		this._pendingInlineBlockers.set(to, { ...live, diagnostics });
+		// A row of other bytes has no line in these: the past-EOF sweep would
+		// retire the whole record on it (#4509).
+		const older = held.recordedHash !== carried.recordedHash;
+		this.recordDeferredInlineBlockers(
+			to,
+			held.diagnostics.map((d) =>
+				older ? { ...d, positionStale: true as const } : d,
+			),
+			{ recordedAtMs: Date.now() },
+		);
 	}
 
 	/**
@@ -1229,53 +1470,6 @@ export class BlockerLedger {
 			staleDeliveryCount: next,
 		});
 		return next;
-	}
-
-	/**
-	 * #5532: how many times this live blocker's full section has reached the
-	 * model. A peek: the delivery gate (`admitBlockerReplay`, surface
-	 * `turn-end-replay`) decides from it whether the next delivery collapses to
-	 * the one-line pointer, and the delivery that renders it commits through
-	 * {@link recordBlockerDelivery} once the message is known to reach the
-	 * model. The count is this record's own, so another blocker joining,
-	 * leaving or being fixed never moves it.
-	 */
-	peekBlockerFullDeliveryCount(filePath: string): number {
-		return this._pendingInlineBlockers.get(filePath)?.fullDeliveryCount ?? 0;
-	}
-
-	/**
-	 * #5532: a delivery that reached the model rendered this blocker `shown`. A
-	 * full one counts toward the cap. The first collapsed one is the moment the
-	 * cap retires a full delivery, so it writes the blocker's one counted
-	 * `blocker-repeat-capped` row; later ones write nothing. The blocker stays in
-	 * the store, `lens_diagnostics` and the commit gate either way. A record that
-	 * is gone (fixed, marked, deleted) is a no-op.
-	 */
-	recordBlockerDelivery(
-		filePath: string,
-		shown: "full" | "collapsed",
-		displayPath: string,
-	): void {
-		const existing = this._pendingInlineBlockers.get(filePath);
-		if (!existing) return;
-		if (shown === "full") {
-			this._pendingInlineBlockers.set(filePath, {
-				...existing,
-				fullDeliveryCount: (existing.fullDeliveryCount ?? 0) + 1,
-			});
-			return;
-		}
-		if (existing.capRowWritten === true) return;
-		this._pendingInlineBlockers.set(filePath, {
-			...existing,
-			capRowWritten: true,
-		});
-		incrementDegradationCount({
-			kind: "blocker-repeat-capped",
-			subject: `inline-blocker-repeat:${displayPath}`,
-			reason: `delivered in full ${BLOCKER_FULL_DELIVERY_CAP} times with no fix; later deliveries get a one-line pointer, the blocker stays in lens_diagnostics and the commit gate`,
-		});
 	}
 
 	/**
@@ -1552,6 +1746,11 @@ export class BlockerLedger {
 	 * The session read and the commit gate call this before they read the
 	 * store, each for its own session, as `retireForeignRowsOfMissingFiles`.
 	 *
+	 * #6541: a record whose import was deleted (`goneImport`) takes the same two
+	 * steps at the gate, while the import is still missing: once it is back the
+	 * verdict is about this project again. The session read leaves it: it shows
+	 * as stale there.
+	 *
 	 * @returns the retired records, with their owners, so the caller can bring
 	 * the persisted record back in line, and the files refused this time.
 	 */
@@ -1561,16 +1760,26 @@ export class BlockerLedger {
 		gate?: { inScope: ((filePath: string) => boolean) | undefined };
 	}): {
 		retired: Array<{ filePath: string; owner: string | undefined }>;
-		refused: string[];
+		refused: Array<{ filePath: string; goneImport?: string | undefined }>;
 	} {
 		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
-		const refused: string[] = [];
+		const refused: Array<{
+			filePath: string;
+			goneImport?: string | undefined;
+		}> = [];
 		for (const existing of this.getInlineBlockersSnapshot(of)) {
 			if (this._ownWritesRunning.has(existing.filePath)) continue;
 			const inScope = of.gate?.inScope;
 			if (inScope && !inScope(existing.filePath)) continue;
 			const change = outsideChangeOf(existing);
-			if (change !== "changed") continue;
+			const goneImport =
+				change !== "changed" &&
+				of.gate &&
+				existing.goneImport !== undefined &&
+				statFindingPath(existing.goneImport).state === "missing"
+					? existing.goneImport
+					: undefined;
+			if (change !== "changed" && goneImport === undefined) continue;
 			if (
 				of.gate &&
 				!existing.policySuppressed &&
@@ -1580,7 +1789,7 @@ export class BlockerLedger {
 					...existing,
 					outsideChangeRefused: true,
 				});
-				refused.push(existing.filePath);
+				refused.push({ filePath: existing.filePath, goneImport });
 				continue;
 			}
 			this._pendingInlineBlockers.delete(existing.filePath);
@@ -1592,7 +1801,9 @@ export class BlockerLedger {
 				kind: "inline-blocker-file-changed",
 				subject: normalizeMapKey(existing.filePath),
 				reason:
-					"the file changed on disk after the verdict read it, so its recorded blocker no longer holds the all-clear or the commit gate (#5932)",
+					goneImport === undefined
+						? "the file changed on disk after the verdict read it, so its recorded blocker no longer holds the all-clear or the commit gate (#5932)"
+						: "a file it imported was deleted after the verdict, so its recorded blocker no longer holds the commit gate (#6541)",
 			});
 		}
 		return { retired, refused };

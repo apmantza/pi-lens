@@ -24,7 +24,7 @@ useLaneCleanups();
 
 describe("lane-check verdict table (#4047 round 2)", () => {
 	describe("a held exclusive test lock", () => {
-		async function withExclusiveLock<T>(lane: Lane, body: () => T) {
+		async function withExclusiveLock<T>(lane: Lane, body: () => Promise<T>) {
 			const previous = process.env.PI_LENS_HOME;
 			process.env.PI_LENS_HOME = lane.home;
 			const exclusive = await acquireTestLock({
@@ -34,7 +34,7 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 				heartbeatIntervalMs: 5_000,
 			});
 			try {
-				return body();
+				return await body();
 			} finally {
 				await exclusive.release();
 				if (previous === undefined) delete process.env.PI_LENS_HOME;
@@ -49,8 +49,10 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 					base: BASE_FILES,
 					head: { "tests/config/added.test.ts": GREEN },
 				});
-				const run = await withExclusiveLock(lane, () =>
-					runLane(lane, { PI_LENS_TEST_LOCK_TIMEOUT_MS: "300" }),
+				const run = await withExclusiveLock(
+					lane,
+					async () =>
+						await runLane(lane, { PI_LENS_TEST_LOCK_TIMEOUT_MS: "300" }),
 				);
 				expect(run.status).toBe(3);
 				expect(run.record.verdict).toBe("unproven");
@@ -78,8 +80,10 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 					base: BASE_FILES,
 					head: { "docs/note.md": "# note\n" },
 				});
-				const run = await withExclusiveLock(lane, () =>
-					runLane(lane, { PI_LENS_TEST_LOCK_TIMEOUT_MS: "300" }),
+				const run = await withExclusiveLock(
+					lane,
+					async () =>
+						await runLane(lane, { PI_LENS_TEST_LOCK_TIMEOUT_MS: "300" }),
 				);
 				expect(run.status).toBe(3);
 				expect(run.record.checks.targeted.status).toBe(0);
@@ -101,12 +105,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 	// uncommitted, and the gate diffed only committed ranges.
 	it(
 		"uncommitted edit to a tracked file that reds: red-caused, exit 1",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				edits: { "clients/foo.ts": "export const value = 2;\n" },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(1);
 			expect(run.record.verdict).toBe("red-caused");
 			expect(run.record.failedFiles).toEqual([
@@ -119,12 +123,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"untracked test file that reds: red-caused, exit 1",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				untracked: { "tests/clients/fresh.test.ts": RED },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(1);
 			expect(run.record.failedFiles).toEqual([
 				{ file: "tests/clients/fresh.test.ts", verdict: "CAUSED-BY-CHANGE" },
@@ -135,14 +139,14 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"dirty tree with no red: clean, exit 0, uncommitted is reported and a detached HEAD says so",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: { ...BASE_FILES, "docs/note.md": "# note\n" },
 				edits: { "docs/note.md": "# note\n\nmore\n" },
 				untracked: { "scratch.txt": "x\n" },
 				detach: true,
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(0);
 			expect(run.record.verdict).toBe("clean");
 			expect(run.record.uncommitted).toBe(2);
@@ -154,12 +158,12 @@ describe("lane-check verdict table (#4047 round 2)", () => {
 
 	it(
 		"a red that does not reproduce under red-on-base is unproven, never clean",
-		() => {
+		async () => {
 			const lane = makeLane({
 				base: BASE_FILES,
 				head: { "tests/clients/flaky.test.ts": FIRST_RUN_ONLY },
 			});
-			const run = runLane(lane);
+			const run = await runLane(lane);
 			expect(run.status).toBe(3);
 			expect(run.record.verdict).toBe("unproven");
 			expect(run.record.failedFiles).toEqual([

@@ -1,6 +1,4 @@
 === marked 1-of-3: rendered 2 + suppression note ===
-keep working
-
 [pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
 
 🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:
@@ -16,9 +14,9 @@ Files:
 If continuing in these files, resolve warnings that are safe and relevant. Do not apply broad refactors unless requested.
 Raw report (only if you need the JSON): <ACTIONABLE_REPORT>
 
-=== delivered location: secret row suppressed ===
 keep working
 
+=== delivered location: secret row suppressed ===
 [pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
 
 🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:
@@ -33,10 +31,13 @@ Files:
 If continuing in these files, resolve warnings that are safe and relevant. Do not apply broad refactors unless requested.
 Raw report (only if you need the JSON): <ACTIONABLE_REPORT>
 
-=== empty survivors: no actionable-warnings section ===
 keep working
 
+=== empty survivors: no actionable-warnings section ===
 [pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
 
 🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:
   src/secret.ts:1 — aws-access-token [gitleaks]: AWS key
+
+
+keep working

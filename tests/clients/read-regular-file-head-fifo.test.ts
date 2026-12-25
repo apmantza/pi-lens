@@ -12,11 +12,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveFileLanguage } from "../../clients/language-key.js";
 import {
+	readBoundedFile,
+	readBoundedFileAsync,
 	readRegularFileHead,
-	resolveShellFileDialect,
-} from "../../clients/shell-dialect.js";
+} from "../../clients/bounded-file-read.js";
+import { resolveFileLanguage } from "../../clients/language-key.js";
+import { resolveShellFileDialect } from "../../clients/shell-dialect.js";
 
 let dir: string;
 
@@ -31,7 +33,7 @@ afterEach(() => {
 describe.skipIf(process.platform === "win32")(
 	"readRegularFileHead — a FIFO with no writer",
 	() => {
-		it("answers null instead of hanging", () => {
+		it("answers null instead of hanging", async () => {
 			const fifo = path.join(dir, "deploy.sh");
 			execFileSync("mkfifo", [fifo]);
 			expect(readRegularFileHead(fifo, 16)).toBeNull();
@@ -41,6 +43,9 @@ describe.skipIf(process.platform === "win32")(
 			const bare = path.join(dir, "deploy");
 			execFileSync("mkfifo", [bare]);
 			expect(resolveFileLanguage(bare)).toBeUndefined();
+			// #6585: the whole-file read of a project file blocked here.
+			expect(readBoundedFile(fifo).kind).toBe("not-regular");
+			expect((await readBoundedFileAsync(fifo)).kind).toBe("not-regular");
 		}, 5000);
 	},
 );

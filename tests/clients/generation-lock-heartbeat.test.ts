@@ -26,6 +26,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	type GenerationHold,
 	heartbeatIntervalMs,
 	ownsTopGeneration,
@@ -160,5 +164,66 @@ describe("ownsTopGeneration (#3515)", () => {
 		const hold = tryAcquireGeneration(genDir, 60_000) as GenerationHold;
 		fs.rmSync(genDir, { recursive: true, force: true });
 		expect(ownsTopGeneration(hold)).toBe(false);
+	});
+});
+
+// Recurrence prevented: the release opened whatever was already at the marker's
+// name, so a link there was written through, and a release that failed left no
+// record of why the lock stayed held.
+describe("releaseGeneration creates its own marker or records why not", () => {
+	const unmarked = () =>
+		getDegradationSummary().filter(
+			(group) => group.kind === "generation-lock-release-unmarked",
+		);
+	function held() {
+		resetDegradationLedger();
+		const genDir = freshGenerationDir();
+		const hold = tryAcquireGeneration(genDir, 60_000) as GenerationHold;
+		expect(hold.generation).toBe(1);
+		return { genDir, hold, marker: path.join(genDir, "lock.1.released") };
+	}
+
+	it("creates the marker, and a second release is silent", () => {
+		const { genDir, hold, marker } = held();
+		releaseGeneration(hold);
+		releaseGeneration(hold);
+		expect(fs.lstatSync(marker).isFile()).toBe(true);
+		expect(unmarked()).toEqual([]);
+		expect(tryAcquireGeneration(genDir, 60_000)?.generation).toBe(2);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"leaves a link at the marker's name and its target as they were",
+		() => {
+			for (const content of ["kept", undefined]) {
+				const { genDir, hold, marker } = held();
+				const other = path.join(path.dirname(genDir), "other");
+				if (content !== undefined) fs.writeFileSync(other, content);
+				fs.symlinkSync(other, marker);
+				releaseGeneration(hold);
+				expect(fs.existsSync(other)).toBe(content !== undefined);
+				if (content !== undefined)
+					expect(fs.readFileSync(other, "utf8")).toBe(content);
+				expect(fs.readlinkSync(marker)).toBe(other);
+				expect(unmarked()).toHaveLength(1);
+				expect(unmarked()[0].latestReasons[0].subject).toBe(genDir);
+				// The next holder judges by name, as it does for a plain marker.
+				expect(tryAcquireGeneration(genDir, 60_000)?.generation).toBe(2);
+			}
+		},
+	);
+
+	it("records a directory at the marker's name", () => {
+		const { hold, marker } = held();
+		fs.mkdirSync(marker);
+		releaseGeneration(hold);
+		expect(unmarked()).toHaveLength(1);
+	});
+
+	it("records a release whose directory is gone, and does not throw", () => {
+		const { genDir, hold } = held();
+		fs.rmSync(genDir, { recursive: true });
+		releaseGeneration(hold);
+		expect(unmarked()[0]?.latestReasons[0].reason).toContain("ENOENT");
 	});
 });

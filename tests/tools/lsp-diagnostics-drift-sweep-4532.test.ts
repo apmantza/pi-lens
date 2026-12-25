@@ -43,6 +43,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -164,6 +165,7 @@ describe("a held document changed outside pi (#4532 gap 13)", () => {
 			}),
 		);
 		const config = await import("../../clients/lsp/config.js");
+		skipAnswerHolds("fake-ts");
 		await config.initLSPConfig(workspace);
 		service = (await lspService()) as unknown as typeof service;
 	});

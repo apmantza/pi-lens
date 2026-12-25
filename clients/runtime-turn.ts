@@ -36,13 +36,12 @@ import {
 	type TurnEndFindingsCache,
 } from "./git-guard.js";
 import {
-	blockerRepeatContent,
-	cappedBlockerLine,
 	commitDeferredSkipCauses,
 	hasDeferredSkipNoticed,
 	waitingTurnEnd,
 } from "./runtime-context.js";
 import {
+	deliveryId,
 	readDeliverySlot,
 	updateDeliverySlot,
 	type StagedTurnEnd,
@@ -68,13 +67,13 @@ import {
 	resolveRunnerPath,
 	toRunnerDisplayPath,
 } from "./dispatch/runner-context.js";
+import { displayedMessage } from "./finding-identity.js";
 import { getKnipIgnorePatterns } from "./file-utils.js";
 import {
 	admitBlockerReplay,
 	admitsProjectWideFindings,
 	DEPENDENCY_DRIFT_MAX_DELIVERIES,
 	formatCacheAgeLabel,
-	unconfirmedBlockerNote,
 } from "./finding-delivery-gate.js";
 import {
 	getFullScanWallClockMs,
@@ -125,6 +124,7 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
+import { projectCodeAdmission } from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
@@ -136,8 +136,23 @@ import {
 import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
+import {
+	type BlockerSection,
+	blockerSection,
+	demotedBlockerSection,
+} from "./open-blockers.js";
+import type { TranscriptView } from "./transcript-delivery.js";
+import {
+	capTurnEndMessage,
+	sliceAtCodePointBoundaries,
+	turnEndKeptChars,
+} from "./turn-end/message-cap.js";
 import { isSubagentSession } from "./subagent-mode.js";
-import type { BlockerLedger, ResolvedBlockerFile } from "./blocker-ledger.js";
+import type {
+	BlockerLedger,
+	InlineBlockerRecord,
+	ResolvedBlockerFile,
+} from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import type { LensToolHost } from "./tool-config.js";
@@ -180,12 +195,15 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	LATE_CONFIRM_BUDGET_MS,
+	readLateAnswers,
 	deliveredLateAnswer,
 	judgeLateAnswer,
 	untoldLateFindings,
 	type LateAnswerEntry,
 	recoverLateAnswer,
-	reconcileLatePrimaryAnswer,
+	holdsRecordedRow,
+	reconcileLateAnswer,
 	formatLateAnswerPart,
 	recordLateAnswerGap,
 } from "./late-answer-drain.js";
@@ -231,6 +249,10 @@ import {
 	type SettledRunnerObservation,
 } from "./deferred-runner-blockers.js";
 import {
+	IMPORT_RECHECK_WAIT_MS,
+	recheckBlockersOfChangedImports,
+} from "./blocker-recheck.js";
+import {
 	applyInlineBlockerPolicy,
 	type InlineBlockerPolicyTallyEntry,
 	summarizeInlineBlockerPolicy,
@@ -241,6 +263,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
@@ -253,11 +276,9 @@ import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import {
-	degradeDemotedFindingBody,
 	formatDeliveryCapNote,
 	formatRetirementNote,
 } from "./demoted-finding-render.js";
-import { STALE_LINE_MARKER } from "./stale-marker.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import { bounded } from "./deadline-utils.js";
 import { timerDelay } from "./env-utils.js";
@@ -547,6 +568,13 @@ interface TurnEndDeps {
 	 * staged, while its owner id is reassigned at each session start.
 	 */
 	deliveryAddress?: string;
+	/**
+	 * #5905: what the session's transcript shows the agent. The pi host passes
+	 * it: a finding is told while the transcript replays it. Absent (the MCP
+	 * host, whose reply is no transcript entry), told means the last message had
+	 * the same content.
+	 */
+	transcript?: TranscriptView;
 }
 
 /**
@@ -1074,85 +1102,6 @@ function cascadeSectionShowsNoFinding(
 	);
 }
 
-function capTurnEndMessage(content: string, held = 0): string {
-	const maxLines = RUNTIME_CONFIG.turnEnd.maxLines;
-	const maxChars = RUNTIME_CONFIG.turnEnd.maxChars;
-	// #3813: when the cap cuts a part a producer is holding for the next turn,
-	// the marker says how many, in the one line the cap already appends.
-	const marker =
-		held > 0
-			? `... (truncated; ${held} held for the next turn)`
-			: "... (truncated)";
-
-	// Both axes cut the CONTENT, then ONE marker is appended. Appending it after
-	// the line cut and letting the char axis cut that again left a half-printed
-	// marker before a second one (#3813 review r1 F5).
-	let kept = content;
-	let cut = false;
-	const lines = kept.split("\n");
-	if (lines.length > maxLines) {
-		kept = lines.slice(0, maxLines).join("\n");
-		cut = true;
-	}
-	if (kept.length > maxChars) {
-		kept = sliceAtCodePointBoundaries(kept, 0, maxChars);
-		cut = true;
-	}
-
-	return cut ? `${kept}\n${marker}` : content;
-}
-
-/**
- * #3813: how many chars of `content` `capTurnEndMessage` keeps (all of it when
- * nothing is cut). The same two axes as the cap, so what a hold is judged
- * against is exactly what the agent receives.
- */
-function turnEndKeptChars(content: string): number {
-	const maxLines = RUNTIME_CONFIG.turnEnd.maxLines;
-	const maxChars = RUNTIME_CONFIG.turnEnd.maxChars;
-	const lines = content.split("\n");
-	const kept =
-		lines.length > maxLines
-			? lines.slice(0, maxLines).join("\n").length
-			: content.length;
-	return Math.min(
-		kept,
-		sliceAtCodePointBoundaries(content, 0, maxChars).length,
-	);
-}
-
-function sliceAtCodePointBoundaries(
-	value: string,
-	start: number,
-	end: number,
-): string {
-	if (
-		start > 0 &&
-		start < value.length &&
-		isLowSurrogate(value.charCodeAt(start)) &&
-		isHighSurrogate(value.charCodeAt(start - 1))
-	) {
-		start += 1;
-	}
-	if (
-		end > 0 &&
-		end < value.length &&
-		isLowSurrogate(value.charCodeAt(end)) &&
-		isHighSurrogate(value.charCodeAt(end - 1))
-	) {
-		end -= 1;
-	}
-	return value.slice(start, end);
-}
-
-function isHighSurrogate(codeUnit: number): boolean {
-	return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
-}
-
-function isLowSurrogate(codeUnit: number): boolean {
-	return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
-}
-
 /**
  * #3218 criterion 2: the turn-end "Resolved" section's share of the message
  * cap. It rides first (the cap must never cut a consumed line) but is never
@@ -1323,19 +1272,6 @@ function driftCapNote(
 	}).shown === "retire-note"
 		? formatDeliveryCapNote(staleDeliveries + 1)
 		: undefined;
-}
-
-/**
- * #1616 suppressed-bucket rule: a delivery that still has something to say
- * states what a disposition dropped from it, once per delivery. The live and
- * the demoted inline-blocker arms run the same policy stack (#4990), so they
- * share this one wording; `git-guard`'s `TURN_END_BLOCKER_SECTION` parses the
- * live arm's header, which carries it.
- */
-function suppressedByDispositionNote(suppressed: number): string {
-	return suppressed > 0
-		? ` (suppressed by disposition: ${suppressed} finding(s))`
-		: "";
 }
 
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
@@ -1596,10 +1532,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #3218 criterion 2: a retirement nobody has reported (a
 		// `lens_diagnostics` confirmation lands on exactly this turn) falls
 		// through to the composer like a carried runner finding.
-		// #5240: so does a read-only turn while this session holds a blocker the
-		// agent was already told about (its delivery slot's `last`, #5999 S1:
-		// another session's delivery never hides it), or the repeat would reach
-		// the next prompt only after a turn that wrote. A held blocker nothing
+		// So does a read-only turn while this session holds a blocker the agent
+		// was already told about (its delivery slot's `last`, #5999 S1: another
+		// session's delivery never hides it): the sweeps below may find it fixed,
+		// and a compaction may have taken it out of view (#5905). A held blocker nothing
 		// delivered yet keeps the early return: the cost pin of #4698 (a quiet
 		// turn pays no policy pass).
 		const quietSessionId = sessionId ?? runtime.telemetrySessionId;
@@ -1667,15 +1603,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 */
 	const noFindingParts = new Set<string>();
 	/**
-	 * #5532: the inline-blocker replay parts of this turn by part, and the
-	 * pointer line each capped one reads as in the message (`blockerParts` keeps
-	 * the section).
+	 * The inline-blocker replay parts of this turn, by part: how the message says
+	 * each now (`blockerParts` keeps it whole, #6599).
 	 */
 	const replayedBlockers = new Map<
 		string,
-		{ filePath: string; displayPath: string }
+		BlockerSection & { filePath: string }
 	>();
-	const cappedBlockerText = new Map<string, string>();
 	/**
 	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
 	 * after a clean settle, by the snapshot record's own `filePath`. The
@@ -1991,6 +1925,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// restarted by `resetForSession`), so a carry crosses every later turn end
 	// even after a primary reset rewinds the per-session `turnKey`.
 	const deliveryTurnOrder = nextOrderTurn();
+	// #6560: a blocker of an unchanged file whose import changed is checked
+	// again first, so the drain below settles the answer in this turn.
+	const recheckSignal = deps.signal;
+	await bounded(
+		recheckBlockersOfChangedImports(runtime, cwd, {
+			pi: { getFlag },
+			sessionId,
+			deliverySessionId,
+			sessionGeneration: holdScope,
+		}),
+		{
+			ms: IMPORT_RECHECK_WAIT_MS,
+			signal: recheckSignal,
+			hook: "turn_end",
+			label: "recheckBlockersOfChangedImports",
+		},
+	);
 	// Turn-end delivery is deliberately non-blocking. Collect already-settled
 	// results and requeue the rest; the edit path already paid the deferral
 	// decision, so another 2s wait would charge every turn while a runner is
@@ -2432,42 +2383,28 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	});
 
 	/**
-	 * The one renderer of a live (not demoted) blocker replay part: the
-	 * snapshot loop below, and the late-primary drain when it changes a
-	 * file's record after that snapshot (#6094 r13 E8).
+	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and
+	 * the late-primary drain when it changes a file's record after that snapshot
+	 * (#6094 r13 E8).
 	 */
 	const pushLiveReplayPart = (
-		bPath: string,
-		displayPath: string,
+		blocker: InlineBlockerRecord,
 		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+		at = blockerParts.length,
 	): void => {
-		// #5784: the gate's sentence for blockers carried without a verdict,
-		// indented so `clients/git-guard.ts` parses it as section body. Built
-		// from the rows the policy kept (#5788 round 3 R3-3): a row the agent
-		// marked is out of the block, so it is out of the note too.
-		const shownPath = toDisplayPath(displayPath);
-		const note = unconfirmedBlockerNote(policy.keptDiagnostics, shownPath, {
-			on: "its latest write",
-			host,
-		});
-		const replayPart = `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
+		const { filePath: bPath } = blocker;
+		const section = blockerSection(cwd, blocker, policy, host, deps.transcript);
+		const { whole: replayPart } = section;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		blockerParts.push(replayPart);
+		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
-		// #5532: a blocker the model has had in full 3 times renders as one
-		// pointer line. The part stays in `blockerParts` as pushed: it is the
-		// commit gate's blocker text and the key of the stamp's citations. Only
-		// a pi delivery counts (`blockerDeliveries`), so an MCP count stays 0.
-		replayedBlockers.set(replayPart, { filePath: bPath, displayPath });
-		if (
-			admitBlockerReplay({
-				surface: "turn-end-replay",
-				fullDeliveries: runtime.blockers.peekBlockerFullDeliveryCount(bPath),
-			}).shown === "collapse"
-		)
-			cappedBlockerText.set(replayPart, cappedBlockerLine(shownPath));
+		// #6599: the blockers the transcript still shows in full, from the tool
+		// result that raised them or an earlier entry, are one line here. The part
+		// stays in `blockerParts` whole: it is the commit gate's blocker text and
+		// the key of the stamp's citations. The MCP host has no transcript to ask.
+		replayedBlockers.set(replayPart, { filePath: bPath, ...section });
 	};
 
 	// Re-surface inline blockers from this turn that the agent didn't fix.
@@ -2513,7 +2450,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				continue;
 			}
 			const deadLines = blockerPastEof.deadLinesByPath.get(bPath) ?? [];
-			const degraded = degradeDemotedFindingBody(policy.body, { deadLines });
 			// #3813: asked, not retired. The retire runs once the cap has let
 			// this part through (the hold below); a cut part leaves it pending.
 			const retires = runtime.blockers.wouldRetireDemotedPastEofBlocker(
@@ -2528,8 +2464,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
 			const advisoryPart =
-				`${STALE_LINE_MARKER} ${toDisplayPath(displayPath)}${suppressedByDispositionNote(policy.suppressed)}:\n${degraded.body}` +
-				(retirementNote ? `\n${retirementNote}` : "");
+				demotedBlockerSection(
+					cwd,
+					record,
+					{ ...policy, body: policy.body },
+					deadLines,
+				) + (retirementNote ? `\n${retirementNote}` : "");
 			// @delivery-surface: runtime-turn:unresolved-inline-blocker
 			advisoryParts.push(advisoryPart);
 			// #4617: the demoted advisory is about this file, which a no-write turn
@@ -2568,7 +2508,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				policySuppressedPaths.push(bPath);
 				continue;
 			}
-			pushLiveReplayPart(bPath, displayPath, { ...policy, body: policy.body });
+			pushLiveReplayPart(record, { ...policy, body: policy.body });
 		}
 	}
 	// #3248: the post-policy survivor set per file is FINAL here. The commit
@@ -3733,6 +3673,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// its own project; the session root would walk it as a nested copy of the
 	// whole tree (live: +300 issues per worktree, a 7 s scan past a 3 s budget).
 	const knipScan = resolveKnipScanRoots(cwd, files);
+	const admission = projectCodeAdmission(cwd);
 	for (const root of knipScan.overCap) {
 		incrementDegradationCount({
 			kind: "turn-end-knip-root-skipped",
@@ -4015,7 +3956,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? null
 				: (knipClient.recentHardFailure?.(scanRoot) ?? null);
 			let metadata: KnipTurnMeta;
-			if (previousFailedHard || abandonedFailure !== null) {
+			const refusal = await admission.refusal("knip", scanRoot);
+			if (refusal) {
+				metadata = { skipped: true, reason: refusal };
+			} else if (previousFailedHard || abandonedFailure !== null) {
 				const reason = previousFailedHard
 					? prevKnip.data.summary
 					: (abandonedFailure ?? "");
@@ -4144,6 +4088,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		deadCodeMeta.reason = "startup_scan_in_flight";
 	} else if (deadCodeClients.length === 0) {
 		deadCodeMeta.reason = "no_clients";
+	} else if (await admission.refusal("dead-code", cwd)) {
+		deadCodeMeta.skipped = true;
+		deadCodeMeta.reason = "project_not_trusted";
 	} else {
 		// The modified-file set costs a resolveRunnerPath per file, and that walks
 		// every ancestor to the filesystem root on a miss. Build it lazily, only
@@ -4787,6 +4734,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
 		getFlag("lens-turn-end-madge") &&
+		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
 			ms: HOOK_WALL_BUDGET_MS.turn_end,
 			signal: madgeAvailabilitySignal,
@@ -4972,6 +4920,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		let foreignDeferred = 0;
 		let redispatchedDeferred = 0;
 		let retiredThisTurn = 0;
+		// A test run is project code. A target in a refused root is left out before
+		// the cap, so it takes no place from one that may run.
+		let untrustedTargets = 0;
 		for (const carried of carriedDeferred) {
 			const testFile = path.resolve(cwd, carried.testFile);
 			const carriedKey = normalizeMapKey(testFile);
@@ -5023,6 +4974,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			) {
 				resolvedDeferralKeys.add(carriedKey);
 				deadDeferred++;
+				continue;
+			}
+			// Not settled: it did not run, so its row waits for a turn that may run
+			// it. Settling goes by path and would also remove a row that another
+			// batch queues while this turn's batch runs.
+			if (await admission.refusal("tests", carriedRoot)) {
+				seen.add(carriedKey);
+				untrustedTargets++;
 				continue;
 			}
 			if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
@@ -5152,6 +5111,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					);
 					continue;
 				}
+				if (await admission.refusal("tests", testRoot)) {
+					untrustedTargets++;
+					continue;
+				}
 				if (targets.length >= TEST_RUNNER_MAX_TARGETS) {
 					overCapTargets++;
 					continue;
@@ -5229,6 +5192,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						missing: missingTargetFiles,
 						overCap: overCapTargets,
 						retired: retiredSkips,
+						...(untrustedTargets > 0 && { untrusted: untrustedTargets }),
 						roots: roots.slice(0, TURN_END_SELECTION_ROOT_ROWS),
 						rootsOmitted: Math.max(
 							0,
@@ -6424,15 +6388,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6471 (F6): the rows the pair's own release can retire.
 	const holdsRecordedBlocker =
 		(pair: (typeof drainedPairs)[number]) => (): boolean =>
-			runtime.blockers
-				.getInlineBlockersSnapshot({
-					sessionId: pair.sessionId ?? drainSessionId,
-				})
-				.some(
-					(row) =>
-						pathsEqual(row.filePath, pair.filePath) &&
-						row.diagnostics?.some((d) => d.runnerId === pair.serverId),
-				);
+			holdsRecordedRow(runtime, pair, drainSessionId);
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
 		delivered?: DeliveredLateAnswer,
@@ -6453,32 +6409,40 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * keeps the R7-T3 prune, and its resolution notice rides this message
 	 * (Ea6W7).
 	 */
-	const refreshLatePrimaryReplay = (filePath: string): void => {
-		let pruned = false;
-		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
-			const part = blockerParts[i];
-			if (
-				part !== undefined &&
-				replayedBlockers.get(part)?.filePath === filePath
-			) {
-				blockerParts.splice(i, 1);
-				replayedBlockers.delete(part);
-				cappedBlockerText.delete(part);
-				pruned = true;
-			}
+	const refreshLatePrimaryReplay = (
+		filePath: string,
+		shown = new Set<string>(),
+	): void => {
+		const at = blockerParts.findIndex(
+			(part) => replayedBlockers.get(part)?.filePath === filePath,
+		);
+		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
+		if (replaced !== undefined) {
+			replayedBlockers.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
-		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		const rest = held?.diagnostics?.filter(
+			(d) => !shown.has(lateFindingKey(d)),
+		);
+		const policy =
+			held && rest?.length !== 0
+				? applyInlineBlockerPolicy(
+						{ ...held, ...(rest && { diagnostics: rest }) },
+						cwd,
+					)
+				: undefined;
 		if (held && policy?.body !== undefined) {
+			// The new part takes the old one's place: behind the cascade section
+			// the message cap would cut it.
 			pushLiveReplayPart(
-				held.filePath,
-				toRunnerDisplayPath(cwd, held.filePath),
+				held,
 				{ ...policy, body: policy.body },
+				at < 0 ? undefined : at,
 			);
 		} else if (
-			pruned &&
+			replaced !== undefined &&
 			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
 		) {
 			prunedReplayPaths.add(filePath);
@@ -6497,6 +6461,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxClientGone = 0;
 	let lateAuxProbeFailed = 0;
 	let lateAuxCleanConfirmed = 0;
+	// #6597: an empty publication its server has not confirmed.
+	let lateAuxUnconfirmed = 0;
 	let lateAuxExpired = 0;
 	let lateAuxCeilingExhausted = 0;
 	let lateAuxAnswered = 0;
@@ -6536,6 +6502,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const lateAuxStuckPairs: Array<{ filePath: string; serverId: string }> = [];
 	if (drainedPairs.length > 0) {
 		const lateObserverDeadline = Date.now() + HOOK_WALL_BUDGET_MS.turn_end;
+		const lateConfirmBy = Date.now() + LATE_CONFIRM_BUDGET_MS;
 		const byFile = new Map<string, typeof drainedPairs>();
 		for (const pair of drainedPairs) {
 			const list = byFile.get(pair.filePath);
@@ -6547,10 +6514,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
 				try {
-					cached = await service.readCachedDiagnosticsForServers(
-						lateAuxPath,
-						new Set(pairs.map((p) => p.serverId)),
-					);
+					cached = await readLateAnswers({
+						service,
+						runtime,
+						filePath: lateAuxPath,
+						pairs,
+						sessionId: drainSessionId,
+						confirmBy: lateConfirmBy,
+						signal: deps.signal,
+					});
 				} catch {
 					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
 					// tells us nothing about the pair's content, so treat it like the
@@ -6618,6 +6590,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						readContent: readLateAuxContent,
 						// #6471: past its re-arm bound the pair leaves with this read.
 						final: !canRearmPendingAuxiliary(pair),
+						recordedBlockers: () =>
+							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
 						// No live client for this server any more, or none that this
@@ -6727,31 +6701,38 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 
-					if (lateVerdict.kind === "clean") {
-						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+					if (
+						lateVerdict.kind === "clean" ||
+						lateVerdict.kind === "unconfirmed"
+					) {
+						// #6417: an auxiliary's clean answer retires its rows too; the
+						// file is read only when it has some.
+						if (
+							lateVerdict.kind === "clean" &&
+							runtime.isCurrentSession(holdScope.scopeId) &&
+							(isPrimaryPair || holdsRecordedRow(runtime, pair, drainSessionId))
+						) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
 							// that landed in between retires the recorded rows through the
 							// one reconcile the absorb calls, before the pair is consumed.
-							const lateAuxContent = readLateAuxContent();
-							const outcome = reconcileLatePrimaryAnswer(
+							const outcome = reconcileLateAnswer(
 								runtime,
-								lateAuxPath,
-								pair.serverId,
-								{ kept: [], partial: false },
-								pair.markedAtMs,
-								lateAuxContent !== undefined
-									? Buffer.from(lateAuxContent)
-									: undefined,
-								pair.sessionId ?? drainSessionId,
+								pair,
+								{ kept: [], partial: false, aboutHash: lateVerdict.aboutHash },
+								drainSessionId,
 							);
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
-						lateAuxCleanConfirmed += 1;
-						// #6094: an answer to a later send may still come. The file
-						// reads clean until then, so its absence is no gap.
-						if (isPrimaryPair && !lateVerdict.settled)
+						if (lateVerdict.kind === "clean") lateAuxCleanConfirmed += 1;
+						else lateAuxUnconfirmed += 1;
+						// #6094: the server may still replace an empty answer, so the
+						// pair stays for the finding, watermarked with this one.
+						if (isPrimaryPair)
 							countLateAuxSettlement(
-								settleLateAux({ ...pair, silentClean: true }),
+								settleLateAux(pair, {
+									publishedAtMs: cachedEntry.publishedAt,
+									keys: [],
+								}),
 							);
 						continue;
 					}
@@ -6764,13 +6745,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
-						if (lateVerdict.partial && settleLateAux(pair) === "kept")
+						// #6094: a finished one of a primary may still be replaced.
+						const read =
+							isPrimaryPair && !lateVerdict.partial
+								? deliveredLateAnswer(cachedEntry.publishedAt, lateVerdict)
+								: undefined;
+						if (
+							(lateVerdict.partial || read) &&
+							settleLateAux(pair, read) === "kept"
+						)
 							lateAuxPairsKept += 1;
 						else lateAuxAnswered += 1;
 						continue;
 					}
 					const lateAnswer = lateVerdict;
-					const lateAuxContent = lateAnswer.content;
 					const lateAuxKept = lateAnswer.kept;
 					const lateAuxSuppressedHere = lateAnswer.suppressed;
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
@@ -6782,23 +6770,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const delivered = isPrimaryPair
 						? deliveredLateAnswer(cachedEntry.publishedAt, lateAnswer)
 						: undefined;
-					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+					if (runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
 						// absorb calls — record the blocking survivors and retire the
 						// rows this server no longer reports (a warning-only or fully
 						// suppressed answer retires the error) — then re-render this
 						// file's replay part, which was rendered before this probe, so
 						// this turn's message carries what the gate now holds.
-						const outcome = reconcileLatePrimaryAnswer(
+						const outcome = reconcileLateAnswer(
 							runtime,
-							lateAuxPath,
-							pair.serverId,
+							pair,
 							lateAnswer,
-							pair.markedAtMs,
-							lateAuxContent !== undefined
-								? Buffer.from(lateAuxContent)
-								: undefined,
-							pair.sessionId ?? drainSessionId,
+							drainSessionId,
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
@@ -6830,6 +6813,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						displayPath: displayLateAuxPath,
 						findings: advisoryKept,
 						suppressed: lateAuxSuppressedHere,
+						carried: lateAnswer.carried,
 					});
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
@@ -6941,6 +6925,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				clientGone: lateAuxClientGone,
 				probeFailed: lateAuxProbeFailed,
 				cleanConfirmed: lateAuxCleanConfirmed,
+				unconfirmed: lateAuxUnconfirmed,
 				expired: lateAuxExpired,
 				ceilingExhausted: lateAuxCeilingExhausted,
 				answered: lateAuxAnswered,
@@ -7067,6 +7052,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			resolvedBlockerFileList.map((entry) => entry.filePath),
 		);
 
+	// #6094: the replay parts leave out what this message's cascade section
+	// shows too, in full (its line is `displayedMessage`'s cut); the records
+	// keep it. Not when the cap cuts the resolved lines or the blockers: the
+	// cut row could be the only one left.
+	const carried = [...resolvedParts, ...blockerParts].join("\n\n");
+	if (capTurnEndMessage(carried) === carried) {
+		for (const { filePath } of Array.from(replayedBlockers.values())) {
+			const cascade = lastObserver.get(normalizeMapKey(filePath))?.run.result;
+			if (!cascade?.formatted) continue;
+			const shown = new Set(
+				cascade.neighbors
+					.filter((n) => pathsEqual(n.filePath, filePath))
+					.flatMap((n) => n.diagnostics)
+					.filter((d) => displayedMessage(d.message) === d.message)
+					.map(lateFindingKey),
+			);
+			refreshLatePrimaryReplay(filePath, shown);
+		}
+	}
+
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
@@ -7083,7 +7088,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		...resolvedParts.map(asIs),
 		...blockerParts.map((raw) => ({
 			raw,
-			text: cappedBlockerText.get(raw) ?? raw,
+			text: replayedBlockers.get(raw)?.text ?? raw,
 		})),
 		...staleSecretParts.map(asIs),
 		// #3814: a blocking late-runner finding never reaches `advisoryParts`; it
@@ -7095,7 +7100,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	];
 	const findingParts = composedParts.map((part) => part.text);
 	let heldSections = 0;
-	const logTurnEndRow = (delivery?: "duplicate" | "repeat"): void => {
+	const logTurnEndRow = (delivery?: "duplicate"): void => {
 		// #1622 review M2: a pending stale secret is NOT a clean turn. It gets its
 		// own result rather than being promoted to `blockers_found`, which would
 		// undo the demotion the freshness gate just made.
@@ -7136,14 +7141,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// #4921: a turn whose content the agent already received is not
 				// re-sent; this row, the turn's only one, is where that is visible.
 				...(delivery === "duplicate" ? { deliverySuppressed: delivery } : {}),
-				// #5240: the blockers were staged again for the next prompt, not
-				// suppressed: this row is where a repeat is visible.
-				...(delivery === "repeat" ? { blockerRepeat: true } : {}),
 			},
 		});
 	};
-	/** #5240: this turn end staged a repeat of already-reported blockers. */
-	let repeatStaged = false;
 	if (findingParts.length > 0) {
 		dbg(
 			`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`,
@@ -7151,10 +7151,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #3813: judge every hold against what the cap keeps, before the
 		// message is final: the marker names how many parts were held.
 		const joined = findingParts.join("\n\n");
+		const keptChars = turnEndKeptChars(joined);
 		const holdPlan = planDeliveryHolds({
 			holds: deliveryHolds,
 			parts: composedParts,
-			keptChars: turnEndKeptChars(joined),
+			keptChars,
 			separatorLength: "\n\n".length,
 		});
 		// #6368 T6: the skip-cause keys the kept message rendered ride the staged
@@ -7225,88 +7226,81 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					.sort((a, b) => compareOrdinal(a, b))
 					.join("|")
 			: "";
-		// #5532: what the agent was TOLD is the section, not how the cap renders it:
-		// a blocker collapsing to its pointer after its 3rd delivery is not news.
-		// The signature reads a collapsed blocker as the section it stood for, so
-		// the turn that changed only that is a duplicate (it stages the pointer as
-		// a repeat); with nothing collapsed it is `content`, as before.
+		// #5532: what the agent was TOLD is the section, not how this message words
+		// it: the signature reads a blocker's one line as the section it stands for.
 		const signature = `${countDrivenFileSet}::${
-			cappedBlockerText.size === 0
+			composedParts.every((part) => part.text === part.raw)
 				? content
 				: capTurnEndMessage(
 						composedParts
 							.map((part) =>
-								cappedBlockerText.has(part.raw) ? part.raw : part.text,
+								replayedBlockers.has(part.raw) ? part.raw : part.text,
 							)
 							.join("\n\n"),
 						holdPlan.heldCount,
 					)
 		}`;
-		const last = readDeliverySlot(cwd, deliveryAddress).last;
+		const { last } = readDeliverySlot(cwd, deliveryAddress);
+		const { transcript } = deps;
+		const sameAsLast =
+			last?.signature === signature && last.sessionId === deliverySessionId;
+		// #5905: on pi, told means the transcript still replays it: the whole
+		// message, or each of its blockers, at the lines they have now (the deferred
+		// format moves them, #5998), from whichever entries show them (a fork
+		// copies those, and a reminder brings them back after a compaction).
+		const told =
+			transcript === undefined
+				? sameAsLast
+				: (sameAsLast &&
+						last.deliveryId !== undefined &&
+						transcript.visible(last.deliveryId) &&
+						// The cap cut that message: its rest is still to be told.
+						composedParts.every(
+							(part) => replayedBlockers.get(part.raw)?.untold !== true,
+						)) ||
+					(countDrivenFileSet === "" &&
+						composedParts.every(
+							(part) => replayedBlockers.get(part.raw)?.known === true,
+						));
 		const duplicate =
-			last?.signature === signature &&
-			last?.sessionId === deliverySessionId &&
+			told &&
 			// #3813: a retirement is an event, not a persisting finding. The
 			// coordinator already consumed these entries, so an identical
 			// second retirement on consecutive turns (same file, count and
 			// ordinal) would be consumed and never shown (#3776 verify r3 F6).
 			resolvedBlockerFileList.length === 0;
-		// #5240: pi rebuilds each prompt's first request from its transcript,
-		// which does not hold this turn's injection, so a blocker the model was
-		// told about once vanishes from view (a nested write's STOP note never
-		// reaches the transcript at all). A duplicate turn that still holds a
-		// blocker stages a repeat of the blockers alone, which pi takes at the
-		// first request of the next prompt (`consumeTurnEndFindings`). The
-		// blocker parts are this turn's own post-policy, post-freshness
-		// survivors, so a resolved blocker has no part and stops repeating. The
-		// MCP host passes `deliveryAddress` and its Stop hook would loop on an
-		// identical repeat, so it keeps the plain suppression.
-		// A first delivery of this session's still waiting (no request took it
-		// yet) is never overwritten by a repeat of itself: the duplicate takes
-		// the plain suppression below, as before #5240, and the waiting message
-		// reaches the next request from this session's slot, whatever that branch
-		// does to the record (#5999 S1). Another session's waiting message is no
-		// reason to hold this one's repeat. Only two turn ends with no request
-		// between reach this: pi sends one after each.
 		// #5790: the commit gate's record holds only the parts that report a
 		// finding; both writes below take their blocker text from this list.
 		const gateBlockerParts = blockerParts.flatMap((part) =>
 			noFindingParts.has(part) ? [] : [part],
 		);
+		const emitTurnFindings = (): void =>
+			emitLensTurnFindings({
+				cwd,
+				filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
+				sessionId: deliverySessionId,
+				turnIndex: runtime.turnIndex,
+				blockerSections: blockerParts.length,
+				advisorySections: advisoryParts.length,
+				content,
+			});
 		const waiting = duplicate
 			? waitingTurnEnd(cacheManager, cwd, deliverySessionId, deliveryAddress)
 			: undefined;
-		// #5532: a repeat is capped like any turn-end message, pointer lines
-		// included (review r2 N1). Full sections lead, so the room a collapse
-		// frees goes to blockers the cap cut before; collapsed lines alone are one
-		// line each.
-		const repeatParts: ComposedPart[] = [
-			...blockerParts.flatMap((part) =>
-				cappedBlockerText.has(part) ? [] : [part],
-			),
-			...blockerParts.flatMap((part) =>
-				cappedBlockerText.has(part) ? [part] : [],
-			),
-		].map((raw) => ({ raw, text: cappedBlockerText.get(raw) ?? raw }));
-		const pointerOnly = repeatParts.every((part) => part.raw !== part.text);
-		const repeatSeparator = pointerOnly ? "\n" : "\n\n";
-		const repeatJoined = repeatParts
-			.map((part) => part.text)
-			.join(repeatSeparator);
-		const repeatContent =
-			duplicate &&
-			blockerParts.length > 0 &&
-			deps.deliveryAddress === undefined &&
-			!(waiting && waiting.message.repeat !== true)
-				? blockerRepeatContent(capTurnEndMessage(repeatJoined), pointerOnly)
-				: undefined;
-		// #5532: the blocker sections' own text, for the retained-injection check
-		// whatever the repeat renders for them.
-		const repeatBodies = repeatContent === undefined ? undefined : blockerParts;
-		if (duplicate && repeatContent === undefined) {
+		if (duplicate) {
 			dbg(
 				"turn_end: duplicate findings detected (same session), suppressing re-prompt",
 			);
+			// #6599: the tool results told all of it, so no entry repeats it; the
+			// turn's bus event and the MCP-side dedupe see the turn all the same.
+			if (!sameAsLast) {
+				updateDeliverySlot(cwd, deliveryAddress, {
+					last: { signature, sessionId: deliverySessionId },
+				});
+				emitTurnFindings();
+				runtime.clearActionableWarnings(sessionId);
+				runtime.clearCodeQualityWarnings(sessionId);
+			}
 			if (getFlag("lens-guard")) {
 				// #4738: read whatever its age; another session's sections ride along.
 				const {
@@ -7384,49 +7378,41 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #1950 fix-round F1: this turn's content is confirmed NOT suppressed —
 		// it is about to reach the agent — so NOW settle the holds: commit the
 		// delivery-count increments the per-blocker loop above only tentatively
-		// computed, and hand back whatever the cap cut (#3813). A repeat carries
-		// the blockers only, so no one-shot part reached the agent through it.
-		settleHolds(repeatContent !== undefined);
-		// #5532: how this message renders each blocker the cap lets through. The
-		// request that takes it counts them (`consumeTurnEndFindings`), never this
-		// staging: a staged message may never reach the model (injection toggled
-		// off, overwritten first). A pi delivery only: the MCP host keeps its
-		// blockers whole on every delivery.
-		const reachedParts =
-			repeatContent === undefined
-				? holdPlan.reachedParts
-				: planDeliveryHolds({
-						holds: [],
-						parts: repeatParts,
-						keptChars: turnEndKeptChars(repeatJoined),
-						separatorLength: repeatSeparator.length,
-					}).reachedParts;
+		// computed, and hand back whatever the cap cut (#3813).
+		settleHolds(false);
+		// How this message tells each blocker the cap lets through, for its
+		// transcript entry. A pi delivery only: the MCP host has no transcript.
 		const blockerDeliveries =
 			deps.deliveryAddress === undefined
-				? reachedParts.flatMap((part) => {
+				? holdPlan.reachedParts.flatMap<
+						NonNullable<StagedTurnEnd["blockerDeliveries"]>[number]
+					>((part) => {
 						const replayed = replayedBlockers.get(part.raw);
-						return replayed === undefined
-							? []
-							: [
-									{
-										...replayed,
-										shown: cappedBlockerText.has(part.raw)
-											? ("collapsed" as const)
-											: ("full" as const),
-									},
-								];
+						if (replayed === undefined) return [];
+						const told = replayed.told(part.text.slice(0, keptChars));
+						return [
+							{
+								filePath: replayed.filePath,
+								...told,
+								shown: told.id === "" ? "collapsed" : "full",
+							},
+						];
 					})
 				: undefined;
-		const stagedContent = repeatContent ?? content;
-		const repeatFields = {
-			...(repeatContent === undefined ? {} : { repeat: true, repeatBodies }),
+		const messageFields = {
+			deliveryId: deliveryId(deliveryAddress, Date.now()),
 			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
-			// A repeat carries the blockers only, so it commits no skip cause.
-			...(repeatContent === undefined && reachedSkipCauses.length > 0
+			...(resolvedBlockerFileList.length === 0
+				? {}
+				: {
+						resolvedFiles: resolvedBlockerFileList.map((entry) =>
+							toRunnerDisplayPath(cwd, entry.filePath),
+						),
+					}),
+			...(reachedSkipCauses.length > 0
 				? { skipCauses: reachedSkipCauses }
 				: {}),
 		};
-		repeatStaged = repeatContent !== undefined;
 		const fileSeqByPath: Record<string, number> = {};
 		for (const [filePath, seq] of runtime.getFileSeqEntries()) {
 			fileSeqByPath[normalizeMapKey(path.resolve(filePath))] = seq;
@@ -7512,11 +7498,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const stageOwnCopy = (staged: StagedTurnEnd): void =>
 			updateDeliverySlot(cwd, deliveryAddress, {
 				staged,
-				// #4921: the dedupe is per turn session (`last.sessionId` above). A
-				// repeat leaves the last full delivery's key.
-				...(repeatContent === undefined
-					? { last: { signature, sessionId: deliverySessionId } }
-					: {}),
+				// #4921: the dedupe is per turn session (`last.sessionId` above).
+				last: {
+					signature,
+					sessionId: deliverySessionId,
+					deliveryId: staged.deliveryId,
+				},
 			});
 		if (getFlag("lens-guard") || carried.length > 0) {
 			// With `--lens-guard` off this session claims nothing, so a record that
@@ -7546,11 +7533,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				: [];
 			const blockers = blockerPartitionFields([...own, ...carried]);
 			const staged: StagedTurnEnd = {
-				content: [stagedContent, existingGuard?.testFailureContent]
+				content: [content, existingGuard?.testFailureContent]
 					.filter((value): value is string => !!value)
 					.join("\n\n"),
 				provenance: stampProvenance(affectedFiles),
-				...repeatFields,
+				...messageFields,
 			};
 			stageOwnCopy(staged);
 			writeGitGuardRecord(cacheManager, runtime, cwd, {
@@ -7591,9 +7578,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const affectedFilesTruncated =
 				new Set(allAffectedFiles).size > affectedFiles.length;
 			const staged: StagedTurnEnd = {
-				content: stagedContent,
+				content,
 				provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
-				...repeatFields,
+				...messageFields,
 			};
 			stageOwnCopy(staged);
 			cacheManager.writeCache(
@@ -7611,20 +7598,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #4750: either write above replaced the record; it, not the read,
 		// records what it left out of the other sessions' sections.
 		logCarriedDrops(cwd, dropped);
-		if (repeatContent === undefined) {
-			emitLensTurnFindings({
-				cwd,
-				filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
-				sessionId: deliverySessionId,
-				turnIndex: runtime.turnIndex,
-				blockerSections: blockerParts.length,
-				advisorySections: advisoryParts.length,
-				content,
-			});
-		} else {
-			// The duplicate path always cleared the worklist; a repeat keeps that.
-			clearOwnedTurnState();
-		}
+		emitTurnFindings();
 	}
 	if (blockerParts.length === 0) {
 		clearOwnedTurnState();
@@ -7658,6 +7632,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// no longer holds. Drop it with the record it describes.
 		updateDeliverySlot(cwd, deliveryAddress, { last: undefined });
 	}
-	logTurnEndRow(repeatStaged ? "repeat" : undefined);
+	logTurnEndRow();
 	resetFormatService();
 }

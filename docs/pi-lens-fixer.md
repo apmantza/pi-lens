@@ -149,8 +149,9 @@ registry; other doubles only as `AGENTS.md` admits them.
   passed on the reverted tree: a case the diff adds that passes there proves
   nothing. The closing line says `clean` only when every half was conclusive. The
   tool refuses uncommitted tracked edits, so a lane without Git authority saves
-  a patch and the orchestrator runs it. In CI the check judges red-first only
-  for a bug fix (a title starting `fix`, or a body that closes an issue
+  a patch and the orchestrator runs it. CI runs this check once, on the head
+  that is ready to merge (#5182), so no push of a round shows it. In CI it
+  judges red-first only for a bug fix (a title starting `fix`, or a body that closes an issue
   labelled `bug`; unreadable metadata is judged too, #6254): any other PR
   prints the report and `not judged`, exit 0. A file that still passes is
   excused by one body line, `Control: <test file>: <reason of 8+ characters>`
@@ -174,6 +175,12 @@ registry; other doubles only as `AGENTS.md` admits them.
   sample, a file or test cap, a file with no covering test, a report field the
   tool does not know), and a `zero_mutants`, `incomplete` or `partial` status,
   says what it did not cover, and the hand rows carry those guards.
+- A regression test is a new row in the file that already drives that seam. A new
+  file named after an issue needs a line in the PR body that names the setup no
+  existing file has. A case that waits on a real clock or starts a process
+  states its seconds, and uses a fake clock or an in-process call unless the
+  real one is the point. A new census names the fix it would have caught, costs
+  under 2 s, and deletes one that never fired.
 - For parsers, path keys, config merging and any round-trip or invariant code,
   prefer a `fast-check` property (a dev dependency; see
   `tests/clients/dispatch/rule-policy-merge-properties.test.ts`) over
@@ -380,6 +387,8 @@ run `node scripts/check-prose.mjs --comment --body-file <f>`
   family instead. The script exits 2 when the map is unreadable or a row is
   unclassifiable.
   Read the script's stderr for a failing test file it could not place.
+- When `Test growth (advisory)` marks the PR (more than 20 s of test time
+  added, or a test over 5 s), the body states the reason.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
   closing keyword, which GitHub ignores in a title, and with counted sentences

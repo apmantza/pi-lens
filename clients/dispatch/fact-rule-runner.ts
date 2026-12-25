@@ -66,7 +66,7 @@ export function runRules(ctx: DispatchContext): RuleRun {
 	return run;
 }
 
-/** The findings of {@link runRules}, for a caller that states no coverage (the project scan). */
+/** The findings of {@link runRules}, for a caller that states no coverage. */
 export function evaluateRules(ctx: DispatchContext): Diagnostic[] {
 	return runRules(ctx).diagnostics;
 }

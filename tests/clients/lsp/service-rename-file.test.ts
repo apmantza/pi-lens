@@ -12,7 +12,11 @@ import {
 	killProcessTree,
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
-import { LSPService } from "../../../clients/lsp/index.js";
+import {
+	getLSPService,
+	LSPService,
+	resetLSPService,
+} from "../../../clients/lsp/index.js";
 import { LspRequestTimeoutError } from "../../../clients/lsp/request-timeout-error.js";
 
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -331,7 +335,8 @@ describe("LSPService.renameFile", () => {
 			willRenameFiles: false,
 			didRenameFiles: true,
 		});
-		const service = new LSPService();
+		// The session's own service: a move's delete is published to it (#6541).
+		const service = getLSPService();
 		addRenameClient(service, "typescript", tmpDir, first);
 		addRenameClient(service, "eslint", tmpDir, second);
 
@@ -357,6 +362,7 @@ describe("LSPService.renameFile", () => {
 				"export const value = 1;\n",
 			);
 		} finally {
+			resetLSPService();
 			removeTempDirSync(tmpDir);
 		}
 	});

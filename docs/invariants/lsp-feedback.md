@@ -31,7 +31,9 @@
   describes the bytes the agent last wrote, or says it cannot. Read a stored
   answer through `readStoredAnswer` (`clients/lsp/diagnostic-evidence.ts`). A
   stale, mismatched, or unattributed version-less answer never confirms clean
-  (`emptyAnswerStands`, `AnswerRules`). `isPreEditAnswer`
+  (`emptyAnswerStands`, `AnswerRules`). An empty answer that may belong to an
+  earlier send is unattributed, and the tsserver ask counts only for the send
+  held before and after it (#6549). `isPreEditAnswer`
   (`clients/dispatch/integration.ts`) rules a pre-edit answer unconfirmed, and
   `unansweredPrimaries` (`clients/lsp/index.ts`) names a file no primary
   answered. Keep unavailable and inconclusive distinct from clean: only

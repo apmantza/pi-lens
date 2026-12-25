@@ -28,6 +28,7 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from "vitest";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
@@ -47,6 +48,13 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { startFastClock } from "../support/fast-clock.js";
+
+let stopFastClock: () => void;
+beforeEach(() => {
+	stopFastClock = startFastClock(2);
+	onTestFinished(stopFastClock);
+});
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
@@ -831,6 +839,7 @@ describe("#3750 an empty result under a server-root fallback", () => {
 				expect(launch.getLspLaunchNotFound("lean")?.tried).toEqual(["lake"]);
 
 				writeShim("lake");
+				stopFastClock();
 				vi.useFakeTimers({ toFake: ["Date"] });
 				vi.setSystemTime(Date.now() + 60 * 60_000);
 				const launched = await LeanServer.spawn(dir);

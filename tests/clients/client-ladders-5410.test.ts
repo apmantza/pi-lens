@@ -182,7 +182,14 @@ describe("client availability through the registry resolver (#5410)", () => {
 	it("jscpd: its version probe keeps the 1.5 s budget of the checker it replaced", async () => {
 		plant(pathEnv.tmpDir, "jscpd");
 		const { JscpdClient } = await import("../../clients/jscpd-client.js");
-		expect(await new JscpdClient().ensureAvailable()).toBe(true);
+		// The probe is handed what is left of its budget, so a millisecond that
+		// passes before the spawn reads 1499 (#4909). The clock stands still here.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			expect(await new JscpdClient().ensureAvailable()).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 		expect(probeSpawns("jscpd").map((call) => call.timeout)).toEqual([1500]);
 	});
 

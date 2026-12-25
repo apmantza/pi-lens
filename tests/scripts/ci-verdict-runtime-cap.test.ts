@@ -197,18 +197,29 @@ describe("#3920 item 3: a required job's runtime against its cap", () => {
 		expect(lines[0]).toContain("(gating)");
 	});
 
-	// The size decision this PR made, pinned as behaviour: at the new 20-minute
-	// cap the measured shard is at 61%, under the 70% warning line. A regression
-	// that silently re-tightens the cap shows up here.
-	it("is quiet at the cap this PR measured (20 min, 61% of it)", async () => {
+	// The size decision, pinned as behaviour against the live cap. The recorded
+	// 735 s shard is from before the cost-weighted split, so it is named; at the
+	// 540 s five shards are projected to take (#5182), the report is quiet. A
+	// change that re-tightens the cap to the shard's own time shows up here.
+	it("names the recorded shard at the live 13-minute cap, and is quiet at the projected one", async () => {
 		const caps = await readJobTimeCaps(ROOT);
-		const lines = runtimeCapLines({ checkRuns: realShardRows(), caps });
-		expect(lines).toHaveLength(1);
-		// Four shard rows plus the aggregate row: every one resolves to a cap and
-		// every one is under the warning line at 20 min / 30 min.
-		expect(lines[0]).toMatch(
-			/no job is at 70% of its timeout \(5 job\(s\) measured\)/,
+		const recorded = runtimeCapLines({ checkRuns: realShardRows(), caps });
+		expect(recorded).toHaveLength(1);
+		expect(recorded[0]).toContain("735s of 780s (94%)");
+		const projected = realShardRows().map((row) =>
+			row.name === "TLA+ models (shard 4/4)"
+				? {
+						...row,
+						started_at: "2026-12-24T06:00:00Z",
+						completed_at: "2026-12-24T06:09:00Z",
+					}
+				: row,
 		);
+		expect(runtimeCapLines({ checkRuns: projected, caps })).toEqual([
+			expect.stringMatching(
+				/no job is at 70% of its timeout \(5 job\(s\) measured\)/,
+			),
+		]);
 	});
 
 	// A matrix shard is its own subject: the aggregate's own row is seconds of
@@ -468,7 +479,7 @@ describe("#3920 item 3: the caps come from the workflow YAML itself", () => {
 				shard.map((entry) => entry.jobId),
 				name,
 			).toEqual(["tla-shards"]);
-			expect(shard[0].capMinutes).toBe(20);
+			expect(shard[0].capMinutes).toBe(13);
 		}
 		for (const name of [
 			"other TLA+ checks (shard 1/4)",
@@ -570,6 +581,6 @@ describe("#3920 item 3: the caps come from the workflow YAML itself", () => {
 		const entries = jobCapEntries(doc, "ci.yml", escapeRegExp);
 		const shard = entries.find((entry) => entry.jobId === "tla-shards");
 		expect(shard?.capMinutes).toBe(doc.jobs["tla-shards"]["timeout-minutes"]);
-		expect(doc.jobs["tla-shards"]["timeout-minutes"]).toBe(20);
+		expect(doc.jobs["tla-shards"]["timeout-minutes"]).toBe(13);
 	});
 });

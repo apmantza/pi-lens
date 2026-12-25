@@ -47,7 +47,8 @@ describe("getProjectDataDir", () => {
 		expect(result.startsWith(path.join(cwd, ".pi-lens"))).toBe(false);
 	});
 
-	it("reuses an existing legacy project .pi-lens directory when no env override is set", () => {
+	// Recurrence (#6568): an existing folder in the project took over the data.
+	it("ignores an existing project .pi-lens directory when no env override is set", () => {
 		delete process.env.PILENS_DATA_DIR;
 		const cwd = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-legacy-project-"),
@@ -58,7 +59,8 @@ describe("getProjectDataDir", () => {
 
 		const result = getProjectDataDir(cwd);
 
-		expect(result).toBe(legacyDir);
+		expect(result).not.toBe(legacyDir);
+		expect(result.startsWith(cwd)).toBe(false);
 	});
 
 	it("uses PILENS_DATA_DIR when provided", () => {

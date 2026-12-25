@@ -1,7 +1,10 @@
-import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
+import {
+	isPlainCli2Target,
+	markdownlintTargetScope,
+} from "../../tool-config-presence.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import {
 	markdownlintConfigArgs,
@@ -14,16 +17,20 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import type { ToolExitCodes } from "./utils/spawn-outcome.js";
+import { skipped } from "../types.js";
 import { markdownlintNoFixInvocation } from "./utils/markdownlint-api.js";
 import {
+	resolveToolCommandWithInstallFallback,
+	toolAbsentSkip,
+} from "./utils/runner-helpers.js";
+import type { ToolExitCodes } from "./utils/spawn-outcome.js";
+import {
+	finishParsedRun,
 	parseToolRun,
-	readReportLines,
-	type ReportAnswer,
 	REPORT_LINE,
+	type ReportAnswer,
+	readReportLines,
 } from "./utils/tool-failure.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
 
 // EXIT TABLE (markdownlint-cli2 0.17 README https://github.com/DavidAnson/markdownlint-cli2#exit-codes): 0 = no
 // findings, 1 = lint findings, 2 = unexpected error (unreadable config, bad
@@ -156,7 +163,11 @@ const markdownlintRunner: RunnerDefinition = {
 		// whose first character is outside a known-safe class, so cli2 cannot read it
 		// as a modifier (#5544 rounds 2-3), and is shared with the autofix surface,
 		// so the two cannot drift.
-		const args = [...configArgs, optionSafeTargetArg(cwd, ctx.filePath)];
+		// #1884: the config's own globs would lint every file they match, and
+		// another file's finding then read as a fault of this one.
+		const target = optionSafeTargetArg(cwd, ctx.filePath);
+		const scope = markdownlintTargetScope(cwd, target);
+		const args = [...scope.flags, ...configArgs, target, ...scope.excludes];
 		// #5119: cli2's own `fix` option cannot be turned off from the CLI, and a
 		// project `"fix": true` rewrote the file on a diagnostics pass. Lint
 		// through its exported `main` with `optionsOverride: { fix: false }` in a
@@ -188,7 +199,7 @@ const markdownlintRunner: RunnerDefinition = {
 		if (run.skipped) return run.skipped;
 
 		const diagnostics = run.diagnostics;
-		return finishParsedRun({
+		const verdict = finishParsedRun({
 			tool: "markdownlint",
 			ctx,
 			result,
@@ -196,6 +207,16 @@ const markdownlintRunner: RunnerDefinition = {
 			report: run.report,
 			classify: () => ({ status: "succeeded", semantic: "warning" }),
 		});
+		// #1884: no finding is a clean file only when cli2 linted this one. It
+		// names no linted file, so the proof is a nonzero count and a target it
+		// cannot read as another file's glob (`{a,b}.md` lints `a.md`). An
+		// excluded or unmatched file counts 0.
+		const linted =
+			isPlainCli2Target(target) && /^Linting: [1-9]/m.test(result.stdout ?? "");
+		if (verdict.status === "succeeded" && diagnostics.length === 0 && !linted) {
+			return skipped("no-files-matched");
+		}
+		return verdict;
 	},
 };
 
