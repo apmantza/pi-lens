@@ -41,7 +41,9 @@ describe("real pi: out-of-root write notice and exemptions", () => {
 					fixture: "outside-root",
 					script: "script.json",
 					home,
-					args: ["--no-lsp"],
+					// A temp root under a home that holds `.agents` asks for trust, and an
+					// undecided project gets no scan.
+					args: ["--no-lsp", "--approve"],
 					env: {
 						TMPDIR: sharedTmp,
 						TMP: sharedTmp,
