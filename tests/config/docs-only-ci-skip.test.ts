@@ -205,6 +205,10 @@ function simulate(
 				env: { GITHUB_OUTPUT: output },
 				fetchFiles: () => files,
 				fetchPushFiles: () => files,
+				// No git here: an unread table checks every model (#5182).
+				fetchCostTables: () => {
+					throw new Error("no merge commit in this simulation");
+				},
 				log: () => {},
 			},
 		);

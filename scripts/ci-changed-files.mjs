@@ -21,7 +21,8 @@
  *                      the formal/ folders a pull_request moves, for
  *                      check-tla-models.mjs --dirs (#5182). `all` for any
  *                      other event, for any doubt, and for any model trigger
- *                      outside `formal/<folder>/<file>.{tla,cfg,md}`.
+ *                      outside `formal/<folder>/<file>.{tla,cfg,md}`, except
+ *                      the cost table, whose changed rows name their folders.
  *   smoke=true|false   true when the diff touches PR_SMOKE_PATHS (RPC, install,
  *                      LSP launch, trust; #4291). install-smoke.yml reads it:
  *                      true runs every pi-load cell on the pull request,
@@ -426,17 +427,96 @@ const FORMAL_TRIGGERS = [
 const MODEL_FOLDER_FILE =
 	/^formal\/([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:tla|cfg|md)$/;
 
+const MODEL_COSTS_PATH = "scripts/tla-model-costs.json";
+/** A row key of the cost table; the folder is the first group. */
+const COST_ROW =
+	/^formal\/([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.cfg$/;
+/** The table's per-config maps. Every other key is outside the rows. */
+const COST_ROW_MAPS = new Set(["files", "states"]);
+
+const isPlainObject = (value) =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The model folders of the cost-table rows that were added, removed or changed
+ * between the two sides, or null when anything else differs or either side
+ * cannot be read as a table (#5182).
+ *
+ * @param {{ base: string, head: string } | undefined} tables
+ * @returns {string[] | null}
+ */
+function costRowDirs(tables) {
+	let base;
+	let head;
+	try {
+		base = JSON.parse(tables.base);
+		head = JSON.parse(tables.head);
+	} catch {
+		return null;
+	}
+	if (!isPlainObject(base) || !isPlainObject(head)) return null;
+	const dirs = new Set();
+	for (const key of new Set([...Object.keys(base), ...Object.keys(head)])) {
+		if (!COST_ROW_MAPS.has(key)) {
+			if (JSON.stringify(base[key]) !== JSON.stringify(head[key])) return null;
+			continue;
+		}
+		const before = base[key] ?? {};
+		const after = head[key] ?? {};
+		if (!isPlainObject(before) || !isPlainObject(after)) return null;
+		for (const row of new Set([
+			...Object.keys(before),
+			...Object.keys(after),
+		])) {
+			if (before[row] === after[row]) continue;
+			const folder = COST_ROW.exec(row)?.[1];
+			if (folder === undefined) return null;
+			dirs.add(folder);
+		}
+	}
+	return [...dirs];
+}
+
+/**
+ * Both sides of the cost table on a pull_request run, whose checkout is the
+ * merge commit: HEAD^1 is the base branch. Throws on any other checkout, since
+ * HEAD^1 would then be only the previous commit.
+ *
+ * @param {(file: string, args: string[], options: { encoding: string; timeout: number; maxBuffer: number }) => string} [exec]
+ * @returns {{ base: string, head: string }}
+ */
+export function gitCostTables(exec = execFileSync) {
+	const git = (...args) =>
+		exec("git", args, {
+			encoding: "utf8",
+			timeout: 60_000,
+			maxBuffer: 64 * 1024 * 1024,
+		});
+	git("rev-parse", "--verify", "--quiet", "HEAD^2");
+	return {
+		base: git("show", `HEAD^1:${MODEL_COSTS_PATH}`),
+		head: git("show", `HEAD:${MODEL_COSTS_PATH}`),
+	};
+}
+
 /**
  * The model folders the triggers in `paths` sit in, comma-joined. Every
- * trigger must be a model folder's own file; anything else (the checker, the
- * cost table, ci.yml, a new file kind) is `all`.
+ * trigger must be a model folder's own file or the cost table with only rows
+ * changed; anything else (the checker, ci.yml, a new file kind) is `all`.
  *
  * @param {readonly string[]} paths
+ * @param {{ base: string, head: string } | undefined} costTables
  */
-function formalDirsOf(paths) {
+function formalDirsOf(paths, costTables) {
 	const dirs = new Set();
 	for (const path of paths) {
 		if (!FORMAL_TRIGGERS.some((matches) => matches(path))) continue;
+		if (path === MODEL_COSTS_PATH) {
+			const rows = costRowDirs(costTables);
+			if (rows === null) return "all";
+			for (const row of rows) dirs.add(row);
+			continue;
+		}
 		const folder = MODEL_FOLDER_FILE.exec(path)?.[1];
 		if (folder === undefined) return "all";
 		dirs.add(folder);
@@ -542,7 +622,7 @@ export function classifyChangedFiles(paths, options = {}) {
 	const formal = paths.some((path) =>
 		FORMAL_TRIGGERS.some((matches) => matches(path)),
 	);
-	const formalDirs = formalDirsOf(paths);
+	const formalDirs = formalDirsOf(paths, options.costTables);
 	if (nonDocs.length > 0)
 		return {
 			code: true,
@@ -690,7 +770,7 @@ export function gitPushFiles(before, after, exec = execFileSync) {
 
 /**
  * @param {string[]} argv
- * @param {{ env?: NodeJS.ProcessEnv, fetchFiles?: (repo: string, pr: string) => string[], fetchPushFiles?: (before: string, after: string) => string[], log?: (line: string) => void }} [io]
+ * @param {{ env?: NodeJS.ProcessEnv, fetchFiles?: (repo: string, pr: string) => string[], fetchPushFiles?: (before: string, after: string) => string[], fetchCostTables?: () => { base: string, head: string }, log?: (line: string) => void }} [io]
  * @returns {number} exit code
  */
 export function run(argv, io = {}) {
@@ -698,6 +778,7 @@ export function run(argv, io = {}) {
 		env = process.env,
 		fetchFiles = ghPrFiles,
 		fetchPushFiles = gitPushFiles,
+		fetchCostTables = gitCostTables,
 		log = console.log,
 	} = io;
 	let options;
@@ -739,8 +820,20 @@ export function run(argv, io = {}) {
 		}
 	} else {
 		try {
-			result = classifyChangedFiles(fetchFiles(options.repo, options.pr), {
+			const paths = fetchFiles(options.repo, options.pr);
+			let costTables;
+			if (paths.includes(MODEL_COSTS_PATH)) {
+				try {
+					costTables = fetchCostTables();
+				} catch (error) {
+					const message =
+						error instanceof Error ? error.message : String(error);
+					log(`changes: cost table unread: ${message.split("\n")[0]}`);
+				}
+			}
+			result = classifyChangedFiles(paths, {
 				labels: options.labels,
+				costTables,
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
