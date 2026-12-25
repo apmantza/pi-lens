@@ -225,6 +225,21 @@ describe(
 			});
 		});
 
+		// Recurrence: a send that keeps the stored finding dropped nothing, so a
+		// save would only start the check again.
+		it("adds no save for a send that keeps the finding", async () => {
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			sent.length = 0;
+			await service.openFile(file, BROKEN, {
+				preserveDiagnostics: true,
+				resendUnchanged: true,
+			});
+			expect(client.getDiagnostics(file)).toHaveLength(1);
+			expect(sent).toEqual(["didChange"]);
+		});
+
 		// The save says "these bytes are on disk": it never goes out for others.
 		it("stays unconfirmed, and sends no save, for a text that is not on disk", async () => {
 			await start();
