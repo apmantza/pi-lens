@@ -825,14 +825,13 @@ describe("#6574 a closed file changes under a clean file", () => {
 		const look = () =>
 			service.syncClosedFiles(
 				normalizeMapKey(server.root),
-				fs
-					.readdirSync(server.root)
-					.filter((name) => name.endsWith(".stub") && name !== "a.stub")
-					.map((name) => {
-						const filePath = path.join(server.root, name);
-						const { size, mtimeMs } = fs.statSync(filePath);
-						return { filePath, key: normalizeMapKey(filePath), size, mtimeMs };
-					}),
+				["b.stub", "c.stub"].flatMap((name) => {
+					const filePath = path.join(server.root, name);
+					const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+					if (!stat) return [];
+					const { size, mtimeMs } = stat;
+					return [{ filePath, key: normalizeMapKey(filePath), size, mtimeMs }];
+				}),
 				service.closedFileWatchers(),
 			);
 		fs.writeFileSync(server.other, "b: 1\n");
