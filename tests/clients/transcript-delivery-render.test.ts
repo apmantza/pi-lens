@@ -253,6 +253,25 @@ describe("#6599: the blockers a tool result told", () => {
 		expect(knows(...at(20).slice(0, 5), finding("m5", 6))).toBe(true);
 	});
 
+	it("keeps the old line when the cap cut the short line away", () => {
+		// RECURRENCE GUARDED: #6599 review N1: the record would name a line the
+		// agent never read, and the next turn would call that line known.
+		const { tell, knows } = session();
+		tell(told([finding("one", 3)]));
+		tell({
+			blockers: [
+				toldBlocker("STOP (truncated)", {
+					file: "src/a.ts",
+					fresh: [],
+					still: asked(finding("one", 7)).map((one) => ({ ...one, was: "3" })),
+					stillLine: "still",
+				}),
+			],
+		});
+		expect(knows(finding("one", 7))).toBe(false);
+		expect(knows(finding("one", 3))).toBe(true);
+	});
+
 	it("tells equal findings apart by their lines", () => {
 		// RECURRENCE GUARDED: an equal new finding above an old one must not make
 		// the old one news.
