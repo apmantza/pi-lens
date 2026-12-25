@@ -875,6 +875,15 @@ describe("#6574 a closed file changes under a clean file", () => {
 		},
 	);
 
+	// Recurrence: the workspace sweep opens files without a content hash, so its
+	// re-send of the same text went out plain and got no answer.
+	it("forces the check for a sender that names no content hash", async () => {
+		const server = await closedFileChanged("when-forced");
+		await server.client.notify.open(server.file, CLEAN, "stub");
+		await server.drained();
+		expect(server.received).toEqual(["didChange a.stub forced"]);
+	});
+
 	// Recurrence: a forced rebuild on each edit makes clangd parse every header
 	// again, 0.5 s with eight standard headers.
 	it("does not force the check of a new text", async () => {
