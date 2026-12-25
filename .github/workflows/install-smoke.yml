@@ -25,6 +25,9 @@ name: install-smoke
 #
 # - lsp-handshake: by dispatch only (#5182); the tool-smoke nightly runs it.
 #
+# - macos-nightly: on schedule and dispatch only (#3801), ci.yml's macOS
+#            install leg. A push runs no macOS cell here or there.
+#
 # Together they reproduce the #285 (pnpm symlink store) / #335 (nested npm)
 # conditions end to end. Resolution failures are hard failures; the build-script
 # assets pnpm/bun skip (ast-grep CLI, tree-sitter grammars) are soft-warned.

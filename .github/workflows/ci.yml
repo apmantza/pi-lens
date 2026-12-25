@@ -1839,8 +1839,8 @@ jobs:
   # fails on it: macOS runner capacity must not hold a PR. It keeps the check
   # name `Install test (macos-latest)` and runs install-test's steps (the alias
   # below). scripts/ci-verdict.mjs judges it: red on a runner gates, queued or
-  # no-runner is reported as untested on macOS. A master failure still reds the
-  # run.
+  # no-runner is reported as untested on macOS. A push runs no macOS leg
+  # (#3801): the install-smoke nightly calls this workflow for it.
   install-test-macos:
     name: Install test (${{ matrix.os }})
     needs: changes
