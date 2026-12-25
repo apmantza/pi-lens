@@ -1107,6 +1107,7 @@ export class LSPService {
 	private readonly recentTouches = new Map<
 		string,
 		{
+			filePath: string;
 			touchedAt: number;
 			client: WeakRef<LSPClientInfo>;
 		}
@@ -1501,6 +1502,43 @@ export class LSPService {
 	}
 
 	/**
+	 * When a save of another file last landed on `client` (a `holders` record:
+	 * `noteSavedChange` or the drift heal), 0 when none did. Clangd and Pyrefly
+	 * re-check a saved file's dependents, so an older stored answer of
+	 * `filePath` may be about to change. Its own save is not one (#6299).
+	 */
+	private otherFileSavedAt(client: LSPClientInfo, filePath: string): number {
+		const ownKey = normalizeMapKey(filePath);
+		return workspaceFileCreatedAtFor(
+			(id) => id === client.serverId,
+			(root) => root === client.root || root === normalizeMapKey(client.root),
+			(creation) => creation.sentTo === "holders" && creation.path !== ownKey,
+		);
+	}
+
+	/**
+	 * #6582: was `client` sent a new text of another touched file at or after
+	 * `at`? A server that takes no `didSave` leaves no save to read.
+	 */
+	private otherTextChangedSince(
+		client: LSPClientInfo,
+		filePath: string,
+		at: number,
+	): boolean {
+		const ownKey = normalizeMapKey(filePath);
+		for (const touch of this.recentTouches.values()) {
+			const changedAt = client.getSentContent?.(touch.filePath)?.changedAtMs;
+			if (
+				changedAt !== undefined &&
+				changedAt >= at &&
+				normalizeMapKey(touch.filePath) !== ownKey
+			)
+				return true;
+		}
+		return false;
+	}
+
+	/**
 	 * #3405: a save rides on its push, so a debounced push drops the save with
 	 * it. Measured with clangd 22.1.0: a cold `lsp_diagnostics` query's unsaved
 	 * sweep warm-up pushed the bytes 6 ms before the query's saved touch, which
@@ -1594,6 +1632,7 @@ export class LSPService {
 		// while its entry is the freshest.
 		this.recentTouches.delete(key);
 		this.recentTouches.set(key, {
+			filePath,
 			touchedAt: Date.now(),
 			client: new WeakRef(client),
 		});
@@ -3642,7 +3681,8 @@ export class LSPService {
 					// one place — recordFullyCoveredSync, and only on full coverage —
 					// so "did the record advance to this content" IS the answer.
 					// #6582: a touch that had nothing to send stamps nothing, so the
-					// servers' own records answer for it.
+					// servers' own records answer for it. A save it owes counts too:
+					// nothing but this recovery sends it again.
 					return (
 						this.documentDrift.peek(filePath)?.fingerprint ===
 							fingerprintDocumentContent(content) ||
@@ -3771,13 +3811,16 @@ export class LSPService {
 	}
 
 	/** #6582: was this text the last one sent to every live client that holds
-	 *  the document? */
+	 *  the document, with its save where the server takes saves? */
 	private everyHolderHas(filePath: string, contentHash: string): boolean {
 		const holders = this.liveHolders(filePath);
 		return (
 			holders.length > 0 &&
 			holders.every(
-				(client) => client.getSentContent?.(filePath)?.hash === contentHash,
+				(client) =>
+					client.getSentContent?.(filePath)?.hash === contentHash &&
+					(client.getSaveOptions?.() === undefined ||
+						lastPushSavedOn(client, filePath)),
 			)
 		);
 	}
@@ -3851,8 +3894,8 @@ export class LSPService {
 
 	/**
 	 * Open a file in LSP (sends textDocument/didOpen). Text the server already
-	 * holds is not sent again (#6582), unless `resendUnchanged` asks for it to
-	 * make the server check again.
+	 * holds is not sent again (#6582), unless another file changed after it or
+	 * `resendUnchanged` asks for it to make the server check again.
 	 */
 	async openFile(
 		filePath: string,
@@ -3884,7 +3927,12 @@ export class LSPService {
 					this.hashContent(content),
 					(sentAtMs) =>
 						options?.resendUnchanged !== true &&
-						this.heldSendStands(spawned.client, filePath, sentAtMs),
+						this.heldSendStands(spawned.client, filePath, sentAtMs) &&
+						// The caller reads the stored answer next and waits for no
+						// re-check, so an answer another file's change may renew
+						// does not stand.
+						this.otherFileSavedAt(spawned.client, filePath) < sentAtMs &&
+						!this.otherTextChangedSince(spawned.client, filePath, sentAtMs),
 				);
 				// #1783: openFile is a real sync path — actionable-warnings and the
 				// diagnostic-freshness callers reach a server through here and never
@@ -4315,27 +4363,15 @@ export class LSPService {
 			);
 			const notifySkipped =
 				spawned.length > 0 && notifySkippedServerIds.size === spawned.length;
-			// #6294: clangd and Pyrefly re-check a saved file's dependents and
-			// publish them after the save. A skipped server's stored answer may
-			// predate that re-check (replayed at once, it kept the finding a
+			// #6294: a skipped server's stored answer may predate the re-check that
+			// another file's save starts (replayed at once, it kept the finding a
 			// header's restore had removed), so it waits for its next answer until
-			// its budget, counted from the last save of another file that landed on
-			// it (a `holders` record: `noteSavedChange` or the drift heal), runs
-			// out. Exclude `normalizedPath` itself so an unchanged re-query of one
-			// file does not wait out its own earlier save (#6299).
+			// its budget, counted from that save (`otherFileSavedAt`), runs out.
 			// Read when an answer is judged due, not before the send: a save that
 			// lands during this touch counts (#6495).
 			const lastSaveAt = (entry: (typeof spawned)[number]): number =>
 				notifySkippedServerIds.has(entry.info.id)
-					? workspaceFileCreatedAtFor(
-							(id) => id === entry.info.id,
-							(root) =>
-								root === entry.client.root ||
-								root === normalizeMapKey(entry.client.root),
-							(creation) =>
-								creation.sentTo === "holders" &&
-								creation.path !== normalizedPath,
-						)
+					? this.otherFileSavedAt(entry.client, filePath)
 					: 0;
 			// #3405: a debounced server keeps the bytes it holds; a save it is owed
 			// goes alone (`saveDebouncedPush`).
