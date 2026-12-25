@@ -1328,22 +1328,22 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		}
 	});
 
-	it("allows every mutating verb where node_modules is a REAL directory", () => {
-		const { tree, cleanup } = makeLane(false);
-		try {
-			for (const command of [
-				...MUTATING,
-				"npx -y npm@11.18.0 ci",
-				`cd ${tree} && npm ci`,
-			]) {
+	// One case per command: each starts a real hook child, and seventeen of them
+	// in one case spent 3.6 s of its 5 s budget beside other files (#3801).
+	it.each([...MUTATING, "npx -y npm@11.18.0 ci", "cd <lane> && npm ci"])(
+		"allows `%s` where node_modules is a REAL directory",
+		(template) => {
+			const { tree, cleanup } = makeLane(false);
+			const command = template.replace("<lane>", tree);
+			try {
 				const result = runHook(command, BASE_ENV, tree);
-				expect(result.status, command).toBe(0);
-				expect(result.stderr, command).toBe("");
+				expect(result.status).toBe(0);
+				expect(result.stderr).toBe("");
+			} finally {
+				cleanup();
 			}
-		} finally {
-			cleanup();
-		}
-	});
+		},
+	);
 
 	it("allows read-only and non-install npm/npx verbs through a linked node_modules", () => {
 		const { tree, cleanup } = makeLane(true);

@@ -232,7 +232,10 @@ shards' uploaded `vitest-results.json` (`--run <dir>`) or the nightly journal
 data/test-history`, then `git show FETCH_HEAD:history/test-daily.ndjson`).
 A file the snapshot does not know costs the median of its own Vitest project.
 Files that mostly wait run three at a time in the `waiting` project; the rule for
-adding one is at `waitingInclude` in `vitest.config.ts`.
+adding one is at `waitingInclude` in `vitest.config.ts`. A file runs alone, in
+`wall-clock-budget`, when a real clock decides its verdict or its children fill the
+runner;
+`tests/config/timing-sensitive-coverage.test.ts` checks that roster.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
 A push that relied on a pull request run has no shard artifacts: download those of
 the run it names.

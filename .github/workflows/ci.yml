@@ -754,8 +754,8 @@ jobs:
   #
   # Why five, and why balanced (#3771, #3801): vitest's own `--shard` assigns
   # files by sha1 of the path in equal COUNTS, not equal duration, and the
-  # serialized projects (wall-clock-budget, real-harness, lsp-spawn-heavy) are a
-  # per-shard floor, so #3756's five shards ran `Run tests` from 107 s to 252 s
+  # then serialized projects (wall-clock-budget, real-harness, lsp-spawn-heavy) were
+  # a per-shard floor, so #3756's five shards ran `Run tests` from 107 s to 252 s
   # (max/mean 1.4). vitest.config.ts now installs a sequencer that packs the
   # files by recorded per-file seconds (scripts/test-shard-weights.json,
   # scripts/lib/test-shard-assignment.mjs).
@@ -773,7 +773,10 @@ jobs:
   #   N=8  379 s   8.7 min  11.6 min   (measured: 597 to 661 s, 10.8 min at the
   #                                   median of five runs)
   #
-  # The measured median is 83% of the 13-minute cap, so about 3 in 100 runs may be
+  # Since #3801 only the files that measure time run one at a time, and the plan
+  # for N=8 is 272 s. Measure the shards again before you change the count.
+  #
+  # Before that, the measured median was 83% of the 13-minute cap, so about 3 in 100 runs were
   # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There
   # is no ninth shard: more jobs wait longer for a runner. Each
   # shard costs about 1.1 runner-min and one of the 20 concurrent-job slots, so

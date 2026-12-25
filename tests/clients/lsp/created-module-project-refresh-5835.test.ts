@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the order of the reload request against the next document send is read off the real stdio wire of the fake server
-// flake-shape: ungoverned-wait-for — the refresh row and the server's publication are real child I/O with no client event; vi.waitFor ends on the row, under the serialized lane
+// flake-shape: ungoverned-wait-for — the refresh row and the server's publication are real child I/O with no client event; vi.waitFor ends on the row
 /**
  * #5835: classic typescript-language-server keeps "Cannot find module" for a
  * module created in-session, because it ignores watched-files events and

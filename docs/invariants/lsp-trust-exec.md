@@ -459,8 +459,7 @@
   result with its byte/line measurement and records
   `lsp-diagnostics-file-too-large` once per file per session.
 - Every new LSP server has a smoke fixture or a documented alternate/toolchain
-  exemption. Real LSP-spawn tests belong in the serialized `lsp-spawn-heavy`
-  lane.
+  exemption. Real LSP-spawn tests belong in the `lsp-spawn-heavy` lane.
 - A `fallbackFor` family is one primary for workspace grouping: a selected
   preferred server and its sequential alternate do not disable the workspace-
   pull fast path merely because both registry members match the file. Measure

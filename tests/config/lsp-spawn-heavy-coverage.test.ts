@@ -1,7 +1,7 @@
 /**
  * #2344 — lsp-spawn-heavy Vitest project coverage.
  *
- * The `lsp-spawn-heavy` project (vitest.config.ts, maxWorkers: 1, dead-last
+ * The `lsp-spawn-heavy` project (vitest.config.ts, maxWorkers: 3, its own
  * phase) exists for tests that spawn a REAL LSP child process and wait on its
  * initialize handshake or first diagnostics — budgets the default project's
  * fork storm can starve (#1022: ast-grep's first-scan rule-set compile lands
@@ -140,138 +140,54 @@ const SPAWN_EXEMPTIONS: Readonly<Record<string, string>> = {
 		"no spawn; node:child_process is mocked, so each stated start gets a fake child.",
 	"tests/clients/lsp/launch-registry-path.test.ts":
 		"#6431: no spawn; node:child_process is mocked, so launchLSP and the registry PATH read get fake children.",
-	"tests/clients/late-answer-drain-real-child.test.ts":
-		"#6369: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/progress-loading-feed-6077.test.ts":
 		"#6077: no spawn; the registry lookup only reads the declared server deviations while setupIncomingHandlers and clientWaitForDiagnostics run over createMockState.",
-	"tests/clients/lsp/vue-primary-5957.test.ts":
-		"#5957: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/index-5553-writer-baselines.test.ts":
 		"#5553: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission (real git, sed, ast-grep); cannot run in two projects.",
-	"tests/tools/lsp-navigation-rename-first-open.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	["tests/support/fake-lsp-" + "server.test.ts"]:
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/opaque-mutation-scan.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/created-module-project-refresh-5835.test.ts":
-		"#5835: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/deleted-document-close-6538.test.ts":
-		"#6538: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
 	"tests/clients/lsp/docker-official-reopen-5961.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/watched-files-created-4320.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/unsent-clear-6524.test.ts":
-		"#6524: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/watched-clear-5131.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+		"#5100: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
 	"tests/clients/lsp/late-primary-findings.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+		"#5100: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
 	"tests/clients/lsp/empty-until-refresh-6503.test.ts":
-		"#6503: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+		"#6503: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
 	"tests/clients/lsp/server-status-readiness-5487.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/get-all-diagnostics-prune.test.ts":
-		"#6104: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/opengrep-offline-config-failure.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/opengrep-new-file-4787.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/opengrep-late-empty-4786.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/navigation-timeout.integration.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/code-action-unanswered-5258.test.ts":
-		"#5258: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+		"#5100: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
 	"tests/clients/lsp/request-sender-5097.test.ts":
-		"#5097: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/silence-verdict-6055.test.ts":
-		"#6055: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/spawn-marker-containment-2556.test.ts":
-		"#2556: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/integration.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	["tests/clients/lsp/fake-lsp-" + "server-parent-watchdog.test.ts"]:
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/did-save-notification.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/crash-respawn-debounce-wire.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/open-document-budget-5700.test.ts":
-		"#5700: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/mcp/lsp-resident-budget-5700.smoke.test.ts":
-		"#5700: phased in the fully serialized wall-clock-budget lane (a real MCP child that starts a fake language server, waited on a real-clock deadline); cannot run in two projects.",
-	"tests/clients/lsp/effect-tsgo-initialize-fallback-5504.test.ts":
-		"#5504: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
-	"tests/clients/lsp/config-section-answers-4758.test.ts":
-		"#5100: phased in the fully serialized wall-clock-budget lane for the real-process-spawn admission; cannot run in two projects.",
+		"#5097: measures time, so it is phased in the wall-clock-budget lane; cannot run in two projects.",
 	"tests/clients/lsp/clangd-lazy-indexing.test.ts":
 		"launches a real clangd child only when the binary is present (skipped otherwise); asserts lazy-indexing flags, not a contended diagnostics budget",
-	"tests/clients/lsp/client-crash-logging.test.ts":
-		"drives real client-crash/exit handling against the instantly-answering fixture; assertions read the crash record, not a spawn-window budget",
-	"tests/clients/lsp/client-exit-cause-ledger.test.ts":
-		"real child exit-cause ledger cases; the fixture self-exits on a short delay, no handshake-then-diagnostics wait to starve",
-	"tests/clients/lsp/client-retention-process-scope.test.ts":
-		"real clients across two module instances to prove process-scope retention; handshake only against the instant fixture, no contention budget",
 	"tests/clients/lsp/partial-message-timer.test.ts":
 		"#5169 natural Node host exit is measured in the fully serialized wall-clock-budget lane, after lsp-spawn-heavy; the real fixture still runs",
 	"tests/clients/lsp/service-notify-cpu-liveness.test.ts":
 		"real wedged child and CPU sampling run in the serialized wall-clock-budget phase; the lower-bound wedge assertion needs that quiet phase",
-	"tests/clients/head-move-resync-4476.test.ts":
-		"#4493: real git repositories plus fake-LSP children through the tool_call/tool_result seams; phased in the serialized wall-clock-budget lane (the flake-shape admission gate requires that lane), and its waits are the hooks' own returns and a request barrier, not a handshake-plus-diagnostics budget",
-	"tests/clients/cascade-retouch-push-only-5675.test.ts":
-		"#5675: the production LSPService and cascade over one real fake-server child are phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires; its assertions are the didChange frames the cascade sends and the verdicts it reads, with waits on the server's own republish, not a handshake-plus-first-diagnostics budget",
-	"tests/index-5552-lsp-resync-wire.test.ts":
-		"#5552: real tool_result/dispatcher and child-LSP wire traffic is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires; its assertion is payload delivery, not a handshake-plus-diagnostics budget",
 	"tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts":
 		"#4515: the only launchLSP call that reaches a spawn is doubled; the project-local candidate it delegates to the real launchLSP is refused by project trust before any spawn (or, under trust, is absent), so no LSP child, handshake or diagnostics wait exists to starve",
 	"tests/clients/lsp/headless-tool-call-keepalive.test.ts":
-		"#2507: the real LSP child is spawned by a headless NODE child this test runs, not by this process; it is phased in the serialized wall-clock-budget lane (the flake-shape admission gate requires that lane), and its assertions are the child's exit code and stdout, not a handshake budget",
+		"#2507: the real LSP child is spawned by a headless NODE child this test runs, not by this process, and its assertions are the child's exit code and stdout, not a handshake budget",
 	"tests/clients/lsp/kill-process-tree-real-child.test.ts":
-		"#2042/#3091: the real child is `/bin/sh` launched through `launchLSP` purely to obtain a pid whose `/proc` PPid is this process — there is no language server, no handshake and no diagnostics wait to starve; each leader is killed in the test's cleanup (the #3096 eviction cases hold about 257 live children for about a second) and the assertions read which signal `killProcessTree` issued and the eviction record. It is already phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes without running twice (same shape as the two entries above).",
+		"#2042/#3091: the real child is `/bin/sh` launched through `launchLSP` purely to obtain a pid whose `/proc` PPid is this process — there is no language server, no handshake and no diagnostics wait to starve; each leader is killed in the test's cleanup (the #3096 eviction cases hold about 257 live children for about a second) and the assertions read which signal `killProcessTree` issued and the eviction record.",
 	"tests/clients/lsp/windows-server-containment-5694.test.ts":
-		"#5694: each `launchLSP` call runs inside a real host child this test starts, and the launched program is a Node script that writes its pid and idles; no language server, no handshake and no diagnostics wait. The assertions read whether that pid outlives its host. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
+		"#5694: each `launchLSP` call runs inside a real host child this test starts, and the launched program is a Node script that writes its pid and idles; no language server, no handshake and no diagnostics wait. The assertions read whether that pid outlives its host.",
 	"tests/clients/instance-reaper-pid-reuse.test.ts":
-		"#3539: the one `launchLSP` call starts `/bin/sh -c sleep 30` to read the owner tag out of its /proc environ; no language server, no handshake and no diagnostics wait. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
+		"#3539: the one `launchLSP` call starts `/bin/sh -c sleep 30` to read the owner tag out of its /proc environ; no language server, no handshake and no diagnostics wait.",
 	"tests/clients/safe-spawn-group-ledger-5985.test.ts":
-		"#5985: the one in-process `launchLSP` call starts `/bin/sh` through `resolveAndLaunch` to obtain a process group to retire; the language server of the host cases runs in a real host child this test starts, answers `initialize` only and exits by itself. No diagnostics wait. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
+		"#5985: the one in-process `launchLSP` call starts `/bin/sh` through `resolveAndLaunch` to obtain a process group to retire; the language server of the host cases runs in a real host child this test starts, answers `initialize` only and exits by itself. No diagnostics wait.",
 	"tests/clients/session-repository-trust-4530.test.ts":
-		"#4530: each `launchLSP` call starts a planted `/bin/sh` stand-in that writes a marker file and exits, or is refused before any spawn; no language server, no handshake and no diagnostics wait. The file is phased in the serialized wall-clock-budget lane, which the flake-shape admission gate requires, and a file cannot sit in both lanes.",
+		"#4530: each `launchLSP` call starts a planted `/bin/sh` stand-in that writes a marker file and exits, or is refused before any spawn; no language server, no handshake and no diagnostics wait.",
 	"tests/clients/lsp/effect-tsgo-lsp.test.ts":
 		"#4914: the one real `launchLSP` call is handed a mode-644 shim or a directory at the bin path and fails before any process starts; every launch that would start is doubled, so no LSP child, handshake or diagnostics wait exists to starve",
 	"tests/clients/lsp/initialize-timeout-backstop.test.ts":
 		"POSIX-only real-child initialize-timeout backstop; waits on a 50ms timeout firing then sleeps past kill escalation — deterministic and short",
-	"tests/clients/lsp/lean-real-smoke.test.ts":
-		"real Lean child is routed through the serialized wall-clock-budget lane after the LSP spawn lane; no overlapping spawn window or competing fork storm",
 	"tests/clients/lsp/launch.test.ts":
 		"unit-tests the launchLSP seam itself over real binaries; asserts spawn/exit/failure shapes, never an LSP handshake under a timing budget",
 	"tests/clients/lsp/lifecycle.test.ts":
 		"launchLSP lifecycle cases over real scripts (spawn/exit/stop); no initialize-plus-diagnostics wait, so no fork-storm starvation window",
-	"tests/clients/lsp/liveness-probe-capability-gate.test.ts":
-		"real probe round-trips against the instantly-answering fixture under a 2s per-call budget; wire-shape assertions, historically contention-free",
-	"tests/clients/lsp/refresh-and-sync-kind.test.ts":
-		"real-wire sync-kind negotiation and didChange echo; the fixture answers instantly, no first-diagnostics wait that contention can starve",
-	"tests/clients/lsp/service-notify-inflight-throttle-real-stream.test.ts":
-		"exercises the notify-write throttle against a deliberately CPU-burning wedged fixture; the assertions describe the wedge, not a timing budget",
-	"tests/clients/lsp/service-rename-file.test.ts":
-		"real rename-file operations against the instant fixture over one fixed handshake; no diagnostics budget to lose to a fork storm",
 	"tests/clients/lsp/shutdown-live-wedged-process.test.ts":
 		"real wedged-child shutdown boundedness; 300ms budgets with a 5s ceiling and a 280ms floor — a starved host passes the floor and stays under the wide ceiling",
-	"tests/clients/lsp/teardown-logging.test.ts":
-		"asserts lsp_client_shutdown/lsp_service_reset log phases over real children; a 250ms shutdown budget against the instant fixture, no diagnostics wait",
-	"tests/clients/memory-sampler.test.ts":
-		"one real handshake proving lsp client byte attribution; asserts the memory table, never a contended wire transaction",
-	"tests/clients/memory-sampler-root-discriminator.test.ts":
-		"real handshakes at two roots proving per-root client attribution; the assertion is the side table, not a timing budget",
 	"tests/clients/lsp/idle-eviction-enabled-servers.test.ts":
 		"#3952 caller witness: every spawn seam is doubled (all LSP_SERVERS.spawn implementations and createLSPClient are mocked) and the shared idle timer runs on a fake clock, so no real LSP child is launched; the registry lookup only establishes object identity, and the assertions are the shutdown call and the respawned client generation, not a handshake-plus-diagnostics budget",
 	"tests/real-harness/npm-layout-6473.test.ts":
-		"the instant server fixture is one child of a real pi session in the serialized real-harness project (maxWorkers 1, its own phase), so no fork storm runs beside its handshake",
+		"the instant server fixture is one child of a real pi session in the real-harness project, its own phase, so no fork storm runs beside its handshake",
 	"tests/clients/lsp/lsp-registry-trust.test.ts":
 		"#3952 identity witness: the registry lookup only reads the catalog object and `clients/lsp/launch.js` is mocked whole-module, so no LSP child, handshake or diagnostics wait exists for a fork storm to starve",
 	// NB: these reasons must NOT spell the fixture's own name — this file

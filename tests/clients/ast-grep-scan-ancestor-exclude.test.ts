@@ -157,14 +157,11 @@ describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () =
 			]);
 		});
 
+		// The case above proves what the preview names; a second preview here cost
+		// a third of this case's 5 s budget and proved nothing new (#3801).
 		it("applies the rewrite to the file the preview named", async () => {
 			const client = await newClient();
 			const target = path.join(lane, "src", "a.js");
-			const preview = await client.replaceWithRule(RULE_YAML, [lane], false, {
-				sessionRoot,
-			});
-			expect(preview.matches).toHaveLength(1);
-
 			const applied = await client.replaceWithRule(RULE_YAML, [lane], true, {
 				sessionRoot,
 			});

@@ -281,6 +281,8 @@ describe("#3771 duration-balanced Unit tests shards", () => {
 		expect(specCost(9, 0)).toBe(9);
 		expect(projectWorkers("default")).toBe(3);
 		expect(projectWorkers("timing-sensitive")).toBe(2);
+		expect(projectWorkers("lsp-spawn-heavy")).toBe(3);
+		expect(projectWorkers("real-harness")).toBe(2);
 		expect(projectWorkers("wall-clock-budget")).toBe(1);
 		expect(projectWorkers(undefined)).toBe(1);
 	});
