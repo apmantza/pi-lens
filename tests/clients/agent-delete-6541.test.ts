@@ -29,6 +29,7 @@ import {
 } from "../../clients/git-guard.js";
 import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
+import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import type { LspMutationContext } from "../../clients/lsp-mutation.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
@@ -302,6 +303,26 @@ describe("a deleted file is one published change (#6541)", () => {
 			expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
 				{ filePath: found, stale: true, staleReason: "dependency-drift" },
 			]);
+		});
+});
+
+describe("a stored project check after a delete", () => {
+	// #6541: a gone path resolves to nothing, so an entry cannot say it read it;
+	// refusing by path alone replayed the importer's old answer.
+	for (const command of ["rm src/gone.ts", "rm -r src"])
+		it(`${command}: is refused for every file of the project`, async () => {
+			write("src/gone.ts");
+			const refusedAt = () =>
+				workspaceFileCreatedAtFor(
+					() => true,
+					(held) => held === root,
+					({ path: changed }) => changed === root,
+				);
+			expect(refusedAt()).toBe(0);
+
+			await bash(command);
+
+			expect(refusedAt()).toBe(publishes[0]?.at);
 		});
 });
 
