@@ -181,6 +181,8 @@ config value and **above** the built-in default: a `.pi-lens.json`
 Override the review graph's own file budget. This wins **outright** over both the
 config `reviewGraph.maxFiles` value and the adaptive taper derived from
 `maxProjectFiles` — it is checked at the call site before any derivation.
+The budget counts only files the graph keeps: test files and files over
+`PI_LENS_REVIEW_GRAPH_MAX_FILE_BYTES` do not use it up.
 
 ### `PI_LENS_STARTUP_SCAN_MAX_ENTRIES`
 

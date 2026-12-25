@@ -1662,23 +1662,31 @@ export async function getGraphSourceFiles(
 	//
 	// Cap the walk at maxGraphFiles+1: an over-limit repo (or a root that climbed
 	// to $HOME) short-circuits collection instead of enumerating the entire tree
-	// and paying a statSync per file before the caller bails on count (#250). When
-	// the cap is hit the caller skips the build on count alone, so the unfiltered
-	// over-limit list is all it needs — see _doBuildGraph's too_many_files branch.
+	// (#250). The walk applies the graph's own keep rule, so test and oversized
+	// files do not use up the cap (#6620).
 	const maxGraphFiles = getReviewGraphMaxFiles(cwd);
 	// #760: the maxFiles cap bounds results FOUND, not entries VISITED. A mixed
 	// tree with few source files among a huge pile of non-source files can trip the
 	// entry budget first. That result is a useful partial graph, but its lower-bound
 	// count MUST travel with the graph and persistence metadata; it is never clean.
+	// A file's role reads its whole directory path, so judge it under the real
+	// root: the walk follows no links below it, and one call replaces a
+	// realpath per walked file.
+	const walkRoot = path.resolve(cwd);
+	const realRoot = normalizeMapKey(walkRoot);
 	const walkStartedAt = Date.now();
 	const {
 		files: collected,
 		entryBudgetExceeded,
 		entriesVisited,
 	} = await collectProjectSourceFilesWithBudgetAsync(cwd, {
-		// Only walk graph-relevant extensions so the cap counts what the graph
-		// keeps (post-filter), not JSON/YAML/MD noise it would discard anyway.
 		extensions: MAIN_KIND_EXTENSIONS,
+		// #260: test files are not graph-relevant. The role check is pure string
+		// work, so it short-circuits the per-file stat.
+		includeFile: (raw) =>
+			hasGraphKindExtension(
+				path.join(realRoot, path.relative(walkRoot, raw)),
+			) && isWithinReviewGraphSizeLimit(raw),
 		maxFiles: maxGraphFiles + 1,
 		...(_reviewGraphEntryBudgetForTests === undefined
 			? {}
@@ -1713,22 +1721,9 @@ export async function getGraphSourceFiles(
 	}
 	const result: string[] = [];
 	let sinceYield = 0;
+	// Normalizing stats each new spelling, so yield periodically.
 	for (const raw of collected) {
-		const file = normalizeGraphSourcePath(sourceMemo, raw);
-		const kind = detectFileKind(file);
-		// isWithinReviewGraphSizeLimit does a statSync per file — yield periodically
-		// so the size-limit filter (one stat each) can't hold the loop in one burst.
-		// #260: test files are NOT graph-relevant (a heavily-tested repo was ~56%
-		// tests, bloating the graph + every build/clone/serialize). The role check
-		// is pure string work, so it also short-circuits the per-file statSync.
-		if (
-			!!kind &&
-			MAIN_KINDS.has(kind) &&
-			detectFileRole(file) !== "test" &&
-			isWithinReviewGraphSizeLimit(file)
-		) {
-			result.push(file);
-		}
+		result.push(normalizeGraphSourcePath(sourceMemo, raw));
 		if (++sinceYield >= STAT_YIELD_EVERY) {
 			sinceYield = 0;
 			await yieldToLoop();

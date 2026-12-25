@@ -1658,8 +1658,8 @@ export async function computeCascadeForFile(
 						: graphBuildInfo.mode === "skipped"
 							? graphBuildInfo.skipReason === "too_many_files"
 								? graphBuildInfo.sourceFileCountTruncated
-									? `review graph disabled — more than ${graphBuildInfo.maxFileCount ?? "?"} files (cap ${graphBuildInfo.maxFileCount ?? "?"})`
-									: `review graph disabled — ${graphBuildInfo.sourceFileCount ?? "?"} files over the ${graphBuildInfo.maxFileCount ?? "?"} cap`
+									? `review graph disabled — more than ${graphBuildInfo.maxFileCount ?? "?"} non-test source files (cap ${graphBuildInfo.maxFileCount ?? "?"})`
+									: `review graph disabled — ${graphBuildInfo.sourceFileCount ?? "?"} non-test source files over the ${graphBuildInfo.maxFileCount ?? "?"} cap`
 								: graphBuildInfo.skipReason === "unsafe_root"
 									? "review graph skipped — workspace root is at/above home dir"
 									: `review graph unavailable (${graphBuildInfo.skipReason ?? "skipped"})`

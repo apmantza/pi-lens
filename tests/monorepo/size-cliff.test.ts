@@ -172,7 +172,7 @@ describe("monorepo size-cliff behavior (#775 item 2)", () => {
 				expect(
 					report.warnings?.some(
 						(w) =>
-							w.includes("more than 3 files (cap 3)") &&
+							w.includes("more than 3 non-test source files (cap 3)") &&
 							w.includes("maxProjectFiles") &&
 							w.includes("PI_LENS_REVIEW_GRAPH_MAX_FILES"),
 					),
