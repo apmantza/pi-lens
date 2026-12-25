@@ -128,6 +128,7 @@ export declare function parseCliArgs(argv: readonly string[]): {
 	jar?: string;
 	concurrency?: string;
 	shard?: string;
+	dirs?: string;
 };
 export declare function selectConfigs(
 	argv: readonly string[],

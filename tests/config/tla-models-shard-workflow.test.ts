@@ -166,7 +166,7 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		expect(step?.run?.trim().split("\n")).toEqual([
 			"java -version",
 			'test "${SHARD##*/}" = "${{ strategy.job-total }}"',
-			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }"',
+			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }" --dirs "$FORMAL_DIRS"',
 		]);
 	});
 

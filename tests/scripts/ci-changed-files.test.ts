@@ -907,6 +907,7 @@ describe("run (the CLI the changes job calls)", () => {
 			expect(outputs(files.output)).toEqual({
 				code: "false",
 				formal: "false",
+				formal_dirs: "all",
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
@@ -933,6 +934,7 @@ describe("run (the CLI the changes job calls)", () => {
 			expect(outputs(files.output)).toEqual({
 				code: "false",
 				formal: "false",
+				formal_dirs: "all",
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
@@ -963,6 +965,7 @@ describe("run (the CLI the changes job calls)", () => {
 				expect(outputs(files.output)).toEqual({
 					code: "true",
 					formal: "true",
+					formal_dirs: "all",
 					smoke: "true",
 					hotpath: "true",
 					install: "true",
@@ -988,6 +991,7 @@ describe("run (the CLI the changes job calls)", () => {
 			expect(outputs(files.output)).toEqual({
 				code: "true",
 				formal: "true",
+				formal_dirs: "all",
 				smoke: "true",
 				hotpath: "true",
 				install: "true",
@@ -1092,6 +1096,7 @@ describe("run on a push (#3878)", () => {
 		AFTER,
 	];
 	const FULL = {
+		formal_dirs: "all",
 		code: "true",
 		smoke: "true",
 		hotpath: "true",
@@ -1290,5 +1295,69 @@ describe("gitPushFiles (#3878)", () => {
 		expect(() => gitPushFiles(BEFORE, ref, exec)).toThrow(
 			"not a full commit id",
 		);
+	});
+});
+
+// #5182: a pull request model-checks only the formal/ folders its diff moves.
+// Recurrence: every formal/ edit ran all models, about 22 runner minutes a head.
+describe("classifyChangedFiles: which TLA+ model folders a diff moves (#5182)", () => {
+	it.each([
+		// The diff of merge 4e0537505 (PR #6578) for formal/ plus its code.
+		[
+			"one model folder",
+			[
+				"clients/dispatch/dispatcher.ts",
+				"formal/blocker-pending/BlockerPending.tla",
+				"formal/blocker-pending/CarryGateB.cfg",
+				"formal/blocker-pending/README.md",
+			],
+			"blocker-pending",
+		],
+		[
+			"two folders and the two non-model files",
+			[
+				"formal/read-guard/ReadGuard.cfg",
+				"formal/file-locks/FileLock.tla",
+				"formal/coverage-map.json",
+				"formal/switch-pins.json",
+			],
+			"file-locks,read-guard",
+		],
+		["no formal path", ["clients/index.ts"], "all"],
+		[
+			"the checker",
+			["formal/read-guard/A.cfg", "scripts/check-tla-models.mjs"],
+			"all",
+		],
+		[
+			"the cost table",
+			["formal/read-guard/A.cfg", "scripts/tla-model-costs.json"],
+			"all",
+		],
+		["ci.yml", ["formal/read-guard/A.cfg", ".github/workflows/ci.yml"], "all"],
+		[
+			"the classifier",
+			["formal/read-guard/A.cfg", "scripts/ci-changed-files.mjs"],
+			"all",
+		],
+		["the shard packer", ["scripts/lib/test-shard-assignment.mjs"], "all"],
+		[
+			"a file at formal/ root",
+			["formal/read-guard/A.cfg", "formal/new.json"],
+			"all",
+		],
+		["an unknown extension", ["formal/file-locks/repro.mjs"], "all"],
+		["a nested path", ["formal/read-guard/sub/A.cfg"], "all"],
+		["a traversal", ["formal/read-guard/../A.cfg"], "all"],
+		["a non-ASCII folder", ["formal/\u00e9/M.cfg"], "all"],
+	])("%s", (_label, paths, dirs) => {
+		expect(classifyChangedFiles(paths).formalDirs).toBe(dirs);
+	});
+
+	it.each([
+		["scripts/ci-changed-files.mjs"],
+		["scripts/lib/test-shard-assignment.mjs"],
+	])("model-checks a diff of %s", (path) => {
+		expect(classifyChangedFiles([path]).formal).toBe(true);
 	});
 });

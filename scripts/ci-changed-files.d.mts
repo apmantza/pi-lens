@@ -11,6 +11,7 @@ export declare function classifyChangedFiles(
 ): {
 	code: boolean;
 	formal: boolean;
+	formalDirs: string;
 	smoke: boolean;
 	hotpath: boolean;
 	install: boolean;
