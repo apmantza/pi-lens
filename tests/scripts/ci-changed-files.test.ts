@@ -1423,6 +1423,21 @@ describe("the TLA+ cost table selects the folders of its changed rows (#5182)", 
 		expect(dirsFor(head, before)).toBe("all");
 	});
 
+	// `sources` names the runs the timings came from; no model is picked by it.
+	it("ignores `sources` beside a changed row, which alone selects no folder", () => {
+		const sourced = { ...base, sources: ["run-2"] };
+		expect(dirsFor({ ...sourced, files: moved })).toBe("read-guard");
+		expect(dirsFor(sourced)).toBe("all");
+		expect(
+			classifyChangedFiles([TABLE, "formal/lsp-crash/C.tla"], {
+				costTables: {
+					base: JSON.stringify(base),
+					head: JSON.stringify(sourced),
+				},
+			}).formalDirs,
+		).toBe("lsp-crash");
+	});
+
 	it("checks every model when no tables were read", () => {
 		expect(classifyChangedFiles([TABLE]).formalDirs).toBe("all");
 	});

@@ -73,10 +73,11 @@ const DOCS_ALLOWLIST = [
 
 /**
  * The paths that decide the deep install smoke (#4291). One list drives the
- * all-cells pi-load matrix of install-smoke.yml, through `smoke` below. An entry is a file or a `dir/**` prefix, nothing else;
- * every entry must also sit verbatim in install-smoke.yml's pull_request
- * `paths:`, or a PR touching only that path never starts the workflow
- * (tests/config/pr-smoke-paths.test.ts pins both).
+ * all-cells pi-load matrix of install-smoke.yml, through `smoke` below. An
+ * entry is a file or a `dir/**` prefix, nothing else; every entry must also sit
+ * verbatim in install-smoke.yml's pull_request `paths:`, or a PR touching only
+ * that path never starts the workflow (tests/config/pr-smoke-paths.test.ts
+ * pins both).
  */
 export const PR_SMOKE_PATHS = [
 	// RPC driver and its fake host.
@@ -433,6 +434,8 @@ const COST_ROW =
 	/^formal\/([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.cfg$/;
 /** The table's per-config maps. Every other key is outside the rows. */
 const COST_ROW_MAPS = new Set(["files", "states"]);
+/** Names the runs the timings came from; no model is picked by it. */
+const COST_PROVENANCE_KEY = "sources";
 
 const isPlainObject = (value) =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -457,6 +460,7 @@ function costRowDirs(tables) {
 	if (!isPlainObject(base) || !isPlainObject(head)) return null;
 	const dirs = new Set();
 	for (const key of new Set([...Object.keys(base), ...Object.keys(head)])) {
+		if (key === COST_PROVENANCE_KEY) continue;
 		if (!COST_ROW_MAPS.has(key)) {
 			if (JSON.stringify(base[key]) !== JSON.stringify(head[key])) return null;
 			continue;
@@ -503,6 +507,8 @@ export function gitCostTables(exec = execFileSync) {
  * The model folders the triggers in `paths` sit in, comma-joined. Every
  * trigger must be a model folder's own file or the cost table with only rows
  * changed; anything else (the checker, ci.yml, a new file kind) is `all`.
+ * A table with no changed row (only `sources`, or formatting) adds no folder:
+ * the other triggers decide, and with none the answer is `all`.
  *
  * @param {readonly string[]} paths
  * @param {{ base: string, head: string } | undefined} costTables
