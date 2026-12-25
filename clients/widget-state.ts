@@ -410,6 +410,11 @@ interface FileRecord {
 	 * from data the same way, `deferred-runner-blockers.ts`).
 	 */
 	deferredCoverageOwed?: DeferredCoverageOwed;
+	/**
+	 * #6626: the servers `uncheckedReason` waits on. It holds only while the
+	 * record shows `reason`; any other writer's reason replaces it.
+	 */
+	owedNote?: { reason: string; pending: string[]; gaveUp: string[] };
 	touchedAt: number;
 	/**
 	 * The widget turn counter's value when this record last received evidence
@@ -1443,6 +1448,17 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
+	// #6626: only the servers' partial-coverage verdict is theirs to lift.
+	if (
+		unchecked?.reason.endsWith("(diagnostics are incomplete)") &&
+		keepServerIds?.size
+	)
+		rec.owedNote = {
+			reason: unchecked.reason,
+			pending: [...keepServerIds],
+			gaveUp: [],
+		};
+	else delete rec.owedNote;
 	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
 	// A marked row is not a finding to keep: `retainSuppressedRows` owns it.
 	// Nor is one this write carries itself (a recorded blocker does).
@@ -1498,6 +1514,7 @@ export function recordLateServerAnswer(
 		addIncompleteScanRows(filePath, rows);
 		return;
 	}
+	settleOwedServer(filePath, serverId, "answered");
 	const key = fileMapKey(filePath);
 	if (rows.length === 0 && !files.has(key)) return;
 	const rec = getOrCreate(filePath, key);
@@ -1515,6 +1532,37 @@ export function recordLateServerAnswer(
 		observedTs,
 		key,
 	);
+}
+
+/**
+ * #6626: one server `filePath`'s note waits on answered, or was given up on.
+ * The note drops it, names the ones given up, and goes when none is left.
+ */
+export function settleOwedServer(
+	filePath: string,
+	serverId: string,
+	outcome: "answered" | "gave up",
+): void {
+	const rec = files.get(fileMapKey(filePath));
+	const note = rec?.owedNote;
+	if (!rec || !note || rec.uncheckedReason !== note.reason) return;
+	if (!note.pending.includes(serverId)) return;
+	note.pending = note.pending.filter((id) => id !== serverId);
+	if (outcome === "gave up") note.gaveUp.push(serverId);
+	const parts = [
+		...(note.pending.length > 0 ? [`${note.pending.join(", ")} deferred`] : []),
+		...(note.gaveUp.length > 0
+			? [`${note.gaveUp.join(", ")} did not answer`]
+			: []),
+	];
+	if (parts.length === 0) {
+		delete rec.uncheckedReason;
+		delete rec.deferredCoverageOwed;
+		delete rec.owedNote;
+		return;
+	}
+	note.reason = `${parts.join(", ")} (diagnostics are incomplete)`;
+	rec.uncheckedReason = note.reason;
 }
 
 /** #6536: a row that no check asked about, in a file changed since its read. */

@@ -7,11 +7,12 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { FormatService } from "../../clients/format-service.js";
 import {
 	judgeLateAnswer,
+	recordLateAnswerGap,
 	type LateAnswerEntry,
 } from "../../clients/late-answer-drain.js";
 import type { LSPDiagnostic } from "../../clients/lsp/client.js";
@@ -28,6 +29,10 @@ import {
 import {
 	clearWidgetState,
 	getFileDiagnostics,
+	getFileDiagnosticSummaries,
+	recordDeferredRunnerOutcome,
+	recordDiagnostics,
+	settleOwedServer,
 } from "../../clients/widget-state.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -44,6 +49,8 @@ let touch: "answers" | "misses" | "primary silent";
 let primaryError: boolean;
 /** What pi hands the write as the file's recorded blockers. */
 let recorded: unknown[];
+/** The scanner's client no longer exists. */
+let gone: boolean;
 let late: LSPDiagnostic[] | undefined;
 let notCovered: boolean;
 
@@ -72,6 +79,7 @@ beforeEach(async () => {
 	touch = "answers";
 	primaryError = false;
 	recorded = [];
+	gone = false;
 	late = undefined;
 	notCovered = false;
 	clearWidgetState();
@@ -104,17 +112,14 @@ beforeEach(async () => {
 				deferredServerIds: ["opengrep"],
 			};
 		},
-		readCachedDiagnosticsForServers: async () =>
-			new Map(
+		readCachedDiagnosticsForServers: async () => {
+			if (gone) return new Map();
+			const entry =
 				late === undefined
-					? [["opengrep", { diags: [] }]]
-					: [
-							[
-								"opengrep",
-								{ diags: late, publishedAt: Date.now(), notCovered },
-							],
-						],
-			),
+					? { diags: [] }
+					: { diags: late, publishedAt: Date.now(), notCovered };
+			return new Map([["opengrep", entry]]);
+		},
 	} as never);
 });
 
@@ -169,6 +174,15 @@ async function turnEnd(): Promise<void> {
 		resetLSPService: () => {},
 		resetFormatService: () => {},
 	} as never);
+}
+
+async function turnEndAfter(ms: number): Promise<void> {
+	vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
+	try {
+		await turnEnd();
+	} finally {
+		vi.useRealTimers();
+	}
 }
 
 const messages = () =>
@@ -254,6 +268,85 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		fs.utimesSync(file, future, future);
 		await turnEnd();
 		expect(messages()).toEqual(["earlier row", "typed row"]);
+	});
+});
+
+const note = () => getFileDiagnosticSummaries()[0]?.uncheckedReason;
+
+describe("the deferred note of a late scanner (#6626)", () => {
+	beforeEach(async () => {
+		await missedOnce();
+		expect(note()).toBe("opengrep deferred (diagnostics are incomplete)");
+	});
+
+	it.each([
+		["with findings", [row("late row")]],
+		["clean", []],
+	])("clears when the answer arrives %s", async (_name, answer) => {
+		late = answer;
+		await turnEnd();
+		expect(note()).toBeUndefined();
+		expect(await listed()).not.toContain("deferred");
+	});
+
+	it("says the server did not answer once its client is gone", async () => {
+		gone = true;
+		await turnEnd();
+		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+	});
+
+	it("says so once the pair is past its re-arm bound", async () => {
+		await turnEndAfter(60 * 60_000);
+		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+	});
+
+	it("says so when settle gives the server up", async () => {
+		recordLateAnswerGap({
+			pair: { filePath: file, serverId: "opengrep", role: "auxiliary" },
+			reason: "late-auxiliary-no-current-answer-at-settle-bound",
+			turnIndex: 1,
+			sessionId: SESSION,
+		});
+		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+	});
+
+	it("keeps the other server while one answers, then names one given up", () => {
+		recordDiagnostics(
+			file,
+			[],
+			undefined,
+			undefined,
+			{ reason: "a, b deferred (diagnostics are incomplete)" },
+			new Set(["a", "b"]),
+		);
+		settleOwedServer(file, "other", "gave up");
+		expect(note()).toBe("a, b deferred (diagnostics are incomplete)");
+		settleOwedServer(file, "a", "answered");
+		expect(note()).toBe("b deferred (diagnostics are incomplete)");
+		settleOwedServer(file, "b", "gave up");
+		expect(note()).toBe("b did not answer (diagnostics are incomplete)");
+	});
+
+	it("leaves another writer's reason alone", () => {
+		recordDeferredRunnerOutcome(file, "eslint", [], undefined, {
+			reason: "eslint deferred (diagnostics are incomplete)",
+		});
+		settleOwedServer(file, "opengrep", "answered");
+		expect(note()).toBe("eslint deferred (diagnostics are incomplete)");
+	});
+
+	it("waits on no server for a verdict that is not a partial one", () => {
+		recordDiagnostics(
+			file,
+			[],
+			undefined,
+			undefined,
+			{ reason: "no primary checker" },
+			new Set(["opengrep"]),
+		);
+		settleOwedServer(file, "opengrep", "answered");
+		expect(note()).toBe("no primary checker");
 	});
 });
 

@@ -61,6 +61,7 @@ import { ownsRow } from "./blocker-ledger.js";
 import {
 	recordDeferredRunnerOutcome,
 	recordLateServerAnswer,
+	settleOwedServer,
 } from "./widget-state.js";
 
 /** What one reader's probe of a pair's client cache returned. */
@@ -411,6 +412,7 @@ export function recordLateAnswerGap(args: {
 	/** #2356: the re-raise of a gap recorded at a notify-stall teardown. */
 	reRaised?: boolean;
 }): boolean {
+	settleOwedServer(args.pair.filePath, args.pair.serverId, "gave up");
 	const { pair, reason } = args;
 	const filePath = normalizeMapKey(pair.filePath);
 	return emitBounded(
