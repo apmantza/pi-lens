@@ -360,33 +360,33 @@ describe("javac output folder (#6584)", () => {
 	});
 
 	// Root ignores directory permissions, and Windows has no such mode.
-	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-		"keeps the verdict and records the folder it could not remove",
-		async () => {
-			safeSpawnAsync.mockImplementation(async (...args: unknown[]) => {
-				fs.writeFileSync(path.join(outputDirOf(args), "App.class"), "x");
-				fs.chmodSync(parent, 0o500);
-				return {
-					error: null,
-					status: 1,
-					stdout: "",
-					stderr: `${filePath}:1: error: cannot find symbol`,
-				};
-			});
-			const latency = await import("../../../../clients/latency-logger.js");
-			const logged = vi.spyOn(latency, "logLatency");
-			try {
-				const result = await runJavac(filePath, path.dirname(filePath));
+	it("keeps the verdict and records the folder it could not remove", async ({
+		skip,
+	}) => {
+		skip(process.platform === "win32" || process.getuid?.() === 0);
+		safeSpawnAsync.mockImplementation(async (...args: unknown[]) => {
+			fs.writeFileSync(path.join(outputDirOf(args), "App.class"), "x");
+			fs.chmodSync(parent, 0o500);
+			return {
+				error: null,
+				status: 1,
+				stdout: "",
+				stderr: `${filePath}:1: error: cannot find symbol`,
+			};
+		});
+		const latency = await import("../../../../clients/latency-logger.js");
+		const logged = vi.spyOn(latency, "logLatency");
+		try {
+			const result = await runJavac(filePath, path.dirname(filePath));
 
-				expect(result.status).toBe("failed");
-				expect(result.diagnostics[0]?.line).toBe(1);
-				expect(logged).toHaveBeenCalledWith(
-					expect.objectContaining({ phase: "javac_scratch_leak" }),
-				);
-			} finally {
-				fs.chmodSync(parent, 0o700);
-				logged.mockRestore();
-			}
-		},
-	);
+			expect(result.status).toBe("failed");
+			expect(result.diagnostics[0]?.line).toBe(1);
+			expect(logged).toHaveBeenCalledWith(
+				expect.objectContaining({ phase: "javac_scratch_leak" }),
+			);
+		} finally {
+			fs.chmodSync(parent, 0o700);
+			logged.mockRestore();
+		}
+	});
 });
