@@ -160,12 +160,24 @@ describe("import re-check (#6560)", () => {
 		expect(marks(file)).toEqual([["debugger-statement", "tree-sitter", true]]);
 		expect(await settle()).toEqual(["b.ts"]);
 		expect(marks(file)).toEqual([["debugger-statement", undefined, undefined]]);
-		// The confirmed row can be asked again: it still names its runner.
-		expect(rowsOf(file)[0].runnerId).toBe("tree-sitter");
-		expect(rowsOf(file)[0].lineHash).toBeDefined();
-
 		await recheck();
 		expect(await settle()).toEqual([]);
+		touchImport(-60_000);
+		await recheck();
+		expect(await settle()).toEqual(["b.ts"]);
+	});
+
+	it("keeps asking about the row a partly clean answer left", async () => {
+		// Recurrence: the row that stands is the answer's copy, which named no
+		// runner, so no later import change could ask about it.
+		const file = record("b.ts", WITH_DEBUGGER, [
+			debuggerRow(),
+			debuggerRow({ rule: "gone-rule", message: "Gone", line: 1 }),
+		]);
+		await recheck();
+		expect(await settle()).toEqual(["b.ts"]);
+		expect(marks(file)).toEqual([["debugger-statement", undefined, undefined]]);
+		expect(rowsOf(file)[0].lineHash).toBeDefined();
 		touchImport(-60_000);
 		await recheck();
 		expect(await settle()).toEqual(["b.ts"]);

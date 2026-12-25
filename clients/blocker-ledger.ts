@@ -948,12 +948,21 @@ export class BlockerLedger {
 				keepUnobserved: unanswered,
 			},
 		);
-		// #6560: a confirmed row is the observed copy, which never reads "not
-		// checked", so confirming one is a change too.
-		const confirms = existing.diagnostics.some(
-			(d) => d.unconfirmedBy !== undefined && !unanswered(d),
-		);
-		if (retired.length === 0 && !confirms) return 0;
+		if (retired.length === 0) {
+			// #6560: every row still stands, and one the run answered for is
+			// checked now. The recorded row stays: a late server's copy names
+			// another tool, and would no longer read as the server's own.
+			if (existing.diagnostics.some((d) => d.unconfirmedBy && !unanswered(d)))
+				this._pendingInlineBlockers.set(key, {
+					...existing,
+					diagnostics: existing.diagnostics.map((d) => {
+						if (unanswered(d)) return d;
+						const { unconfirmedBy: _by, recheckRunning: _run, ...row } = d;
+						return row;
+					}),
+				});
+			return 0;
+		}
 		if (kept.length === 0) {
 			this.noteResolvedBlockerFile(existing, undefined, false);
 			this._pendingInlineBlockers.delete(key);
