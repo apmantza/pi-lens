@@ -31,6 +31,7 @@ vi.hoisted(() => {
 });
 
 import { resyncDocumentOnPastEof } from "../../../clients/diagnostic-line-freshness.js";
+import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import {
 	_setServersForFileForTests,
@@ -43,6 +44,7 @@ import {
 } from "../../../clients/lsp/index.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import { GroovyServer } from "../../../clients/lsp/servers/jvm.js";
+import { MarksmanServer } from "../../../clients/lsp/servers/simple.js";
 import {
 	MAX_FILE_CREATIONS,
 	noteWorkspaceDependenciesChanged,
@@ -1273,6 +1275,72 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 		expect(edits(server.received)).toHaveLength(2);
 	});
 
+	const MARKSMAN = { deviations: MarksmanServer.deviations };
+
+	/** A neighbour's creation sends the text again; the server's result is
+	 *  unchanged, so it says nothing. The edit after it is answered empty. */
+	async function editAfterSilentResend(traits: Parameters<typeof arm>[0]) {
+		const server = await arm(traits, undefined, false);
+		await server.sync(server.file, CLEAN);
+		await server.publish([FINDING]);
+		await advance(5000);
+		noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
+		await server.sync(server.file, CLEAN);
+		await server.drained();
+		expect(edits(server.received)).toHaveLength(2);
+		await advance(3000);
+		fs.writeFileSync(server.file, FIXED);
+		await server.sync(server.file, FIXED);
+		await advance(100);
+		await server.publish([]);
+		return server;
+	}
+	async function verdict(server: Awaited<ReturnType<typeof arm>>) {
+		const touch = server.ask(FIXED);
+		await runClock(() => touch.settled);
+		const result = await touch.result;
+		return [result?.diags.length, result?.confirmation];
+	}
+
+	// Recurrence: the send for a changed neighbour is needed, and marksman never
+	// answers it, so the next edit's clean answer stayed unconfirmed for good.
+	it("confirms an edit after a needed re-send marksman skipped", async () => {
+		const server = await editAfterSilentResend(MARKSMAN);
+		expect(await verdict(server)).toEqual([0, undefined]);
+		await advance(10_000);
+		expect(await verdict(server)).toEqual([0, "confirmed"]);
+		expect(edits(server.received)).toHaveLength(3);
+	});
+
+	// The empty answer was the older send's: marksman took up to 4 s for a large
+	// file, so nothing may read clean before the edit's own finding came.
+	it("reads no clean answer before the edit's own late finding", async () => {
+		const server = await editAfterSilentResend(MARKSMAN);
+		await advance(6000);
+		expect(await verdict(server)).toEqual([0, undefined]);
+		await server.publish([FINDING]);
+		await advance(500);
+		expect((await verdict(server))[0]).toBe(1);
+		await advance(10_000);
+		expect((await verdict(server))[0]).toBe(1);
+	});
+
+	// Recurrence: a scan was measured in minutes, so a quiet auxiliary may still
+	// owe the finding that the empty set would hide.
+	it("does not read an auxiliary's silence as a skip", () => {
+		const rules = (role: "auxiliary" | "language") =>
+			answerRulesFor("stub-6508", undefined, MARKSMAN.deviations, role);
+		expect(rules("auxiliary").skipsUnchanged).toBe(false);
+		expect(rules("language").skipsUnchanged).toBe(true);
+	});
+
+	// A server that declares nothing owes the answer: time proves nothing.
+	it("keeps the edit unconfirmed for a server that declares no skip", async () => {
+		const server = await editAfterSilentResend({});
+		await advance(20_000);
+		expect(await verdict(server)).toEqual([0, undefined]);
+	});
+
 	/** Holds each `didSave` until `release`: its text is then on record while the
 	 *  send is not finished, which a slow pipe does for some milliseconds. */
 	function holdSaves(server: Awaited<ReturnType<typeof arm>>) {
@@ -1295,8 +1363,9 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 	}
 
 	// Recurrence #6582, ocamllsp: a drift pass found the edit on disk and sent it
-	// again while the touch's own send was not finished. One answer without a version came for the two, and the file
-	// stayed unconfirmed. The other order is the touch that finds the pass's.
+	// again while the touch's own send was not finished. One answer without a
+	// version came for the two, and the file stayed unconfirmed. The other order
+	// is the touch that finds the pass's.
 	it.each([
 		["a drift pass behind a touch", false],
 		["a touch behind a drift pass", true],
