@@ -33,6 +33,7 @@ import {
 	loadPiLensProjectConfig,
 	resetProjectLensConfigCache,
 } from "../../clients/project-lens-config.js";
+import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 
@@ -519,10 +520,10 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 				},
 			},
 		);
-		const inlineLine =
-			inlineResult.output
-				.split("\n")
-				.find((line) => line.includes("also modified")) ?? "";
+		const inlineLine = inlineResult.postAutofixNotice
+			? renderPostAutofixNotice(inlineResult.postAutofixNotice, "")
+			: "";
+		expect(inlineLine).toContain("Re-read them before you edit them");
 		expect(listed(inlineLine)).toBe(8);
 		expect(inlineLine).toContain("... and 3 more");
 

@@ -1,12 +1,7 @@
 /**
- * #1590: one tool result, one instruction about the target file.
- *
- * Before this fix two layers wrote that instruction. `clients/pipeline.ts`
- * claimed "the attached full content is authoritative" from changed-file
- * membership alone, and `clients/runtime-tool-result.ts` — the only layer that
- * sees the per-file attachment cap and the per-command aggregate budget —
- * appended "too large to attach" for the same file. A size-capped write
- * carried both sentences.
+ * #1590, #6599: one tool result, one instruction about the target file, and
+ * the agent gets the lines autofix changed, not the whole file again. Every
+ * later request replays a tool result, so a 30 kB file cost 30 kB each time.
  *
  * These tests run the REAL composition: `runPipeline` is NOT mocked, so the
  * pipeline half of the message is produced by the shipping code. Only the
@@ -16,6 +11,7 @@
  * the contradiction was invisible to them.
  */
 
+import { briefChange } from "../../clients/post-autofix-notice.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -54,21 +50,30 @@ import { dispatchLintWithResult } from "../../clients/dispatch/integration.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
-const ATTACHMENT_PREFIX = "pi-lens applied autofix to ";
-const ATTACHED_CLAIM = "is authoritative after autofix";
-const PER_FILE_CAP_CLAIM = "the authoritative content is too large to attach";
-const AGGREGATE_CLAIM = "the aggregate authoritative content for this command";
-const NEUTRAL_CLAIM = "You MUST re-read modified file(s)";
+const SHOWN = "It holds what you wrote, with this change:";
+const RE_READ = "Re-read it before you edit it again.";
 
-/** Every instruction sentence the tool result carries, attachments excluded. */
-function instructions(
+const textOf = (
 	returned: { content: Array<{ text?: string }> } | undefined | void,
-): string[] {
-	return (returned?.content ?? [])
-		.map((part) => part.text ?? "")
-		.filter((text) => !text.startsWith(ATTACHMENT_PREFIX))
-		.flatMap((text) => text.split("\n"))
-		.filter((line) => line.includes("⚠️ **") && line.includes("re-read"));
+): string =>
+	(returned?.content ?? []).map((part) => part.text ?? "").join("\n");
+
+/** Applies `briefChange`'s hunks to the agent's text, as the agent reads them. */
+function applyChange(before: string, change: string): string {
+	const old = before.split("\n");
+	const now: string[] = [];
+	let at = 0;
+	for (const row of change === "" ? [] : change.split("\n")) {
+		const start = /^@@ -(\d+),/.exec(row)?.[1];
+		if (start !== undefined) {
+			now.push(...old.slice(at, Number(start) - 1));
+			at = Number(start) - 1;
+		} else if (row.startsWith("-")) {
+			expect(row.slice(1)).toBe(old[at]);
+			at += 1;
+		} else now.push(row.slice(1));
+	}
+	return [...now, ...old.slice(at)].join("\n");
 }
 
 /** Every attachment-decision telemetry row this tool result logged. */
@@ -184,65 +189,107 @@ describe("#1590 post-autofix instruction has one author", () => {
 		resetProjectTrust();
 	});
 
-	it("a size-capped write says re-read once and never claims an attachment", async () => {
-		const env = setupTestEnvironment("pi-lens-1590-size-capped-");
+	it.each([
+		["one changed line", "a\nb\nc\n", "a\nB\nc\n"],
+		["a line removed at the start", "x\na\nb\n", "a\nb\n"],
+		["lines added at the end", "a\n", "a\nb\nc\n"],
+		["white space only", "if (a) {\n  b;\n}\n", "if (a) {\n\tb;\n}\n"],
+		["a final newline added", "a", "a\n"],
+		["CRLF line ends", "a\r\nb\r\n", "a\nb\n"],
+		["two far apart changes", "a\nb\nc\nd\ne\n", "A\nb\nc\nd\n"],
+		["repeated lines", "}\n}\nx\n}\n", "}\nx\n}\n}\n"],
+		["everything removed", "a\nb", ""],
+		["nothing", "a\n", "a\n"],
+	])("the change gives the file's exact bytes: %s", (_name, before, after) => {
+		const change = briefChange(before, after);
+		expect(change).toBeDefined();
+		expect(applyChange(before, change ?? "")).toBe(after);
+	});
+
+	const numbered = (name: string, count: number) =>
+		Array.from({ length: count }, (_, i) => `${name}${i}`).join("\n");
+	it.each([
+		["4,000 characters", (size: number) => ["a", "b".repeat(size)], 3_980],
+		[
+			"200 changed lines",
+			(size: number) => [numbered("a", size), numbered("b", size)],
+			100,
+		],
+	] as const)("no change is stated past %s", (_name, texts, most) => {
+		const change = (size: number) => {
+			const [before = "", after = ""] = texts(size);
+			return briefChange(before, after);
+		};
+		expect(change(most)).toBeDefined();
+		expect(change(most + 1)).toBeUndefined();
+	});
+
+	it.each([
+		["long", `${"x".repeat(5_000)}\n`, "const a=1;\n"],
+		["for a text the call did not hold", "const a = 1;\n", undefined],
+	])("a change %s says re-read, once", async (_name, fixed, content) => {
+		const env = setupTestEnvironment("pi-lens-6599-re-read-");
 		try {
 			const filePath = createTempFile(env.tmpDir, "big.ts", "const a=1;\n");
-			const oversized = `${"x".repeat(2 * 1024 * 1024)}\n`;
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = env.tmpDir;
 
-			const returned = await handleToolResult({
-				...toolDeps(
-					runtime,
-					fixingBiome(() => oversized),
-				),
-				event: {
-					toolName: "write",
-					input: { path: filePath },
-					content: [],
-				},
-			} as never);
+			const text = textOf(
+				await handleToolResult({
+					...toolDeps(
+						runtime,
+						fixingBiome(() => fixed),
+					),
+					event: {
+						toolName: "write",
+						input: { path: filePath, content },
+						content: [],
+					},
+				} as never),
+			);
 
-			const text = (returned?.content ?? [])
-				.map((part) => part.text ?? "")
-				.join("\n");
-			expect(text).not.toContain(ATTACHED_CLAIM);
-			expect(text).not.toContain(ATTACHMENT_PREFIX);
-			expect(instructions(returned)).toHaveLength(1);
-			expect(instructions(returned)[0]).toContain(PER_FILE_CAP_CLAIM);
+			expect(text.split(RE_READ)).toHaveLength(2);
+			expect(text).toContain("big.ts");
+			expect(text).not.toContain(SHOWN);
+			expect(text).not.toContain(fixed);
+			expect(decisionRows().map((row) => row.decision)).toEqual(["re-read"]);
 		} finally {
 			env.cleanup();
 		}
 	});
 
-	it("an attached write says the attached content is authoritative, once", async () => {
-		const env = setupTestEnvironment("pi-lens-1590-attached-");
+	it("a brief change is told, and the rest of the file is not", async () => {
+		const env = setupTestEnvironment("pi-lens-6599-shown-");
 		try {
-			const filePath = createTempFile(env.tmpDir, "small.ts", "const a=1;\n");
+			const rest = Array.from(
+				{ length: 400 },
+				(_, i) => `export const v${i} = ${i};\n`,
+			).join("");
+			const filePath = createTempFile(env.tmpDir, "small.ts", "old\n");
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = env.tmpDir;
 
 			const returned = await handleToolResult({
 				...toolDeps(
 					runtime,
-					fixingBiome(() => "const a = 1;\n"),
+					fixingBiome(() => `const a = 1;\n${rest}`),
 				),
 				event: {
 					toolName: "write",
-					input: { path: filePath },
+					input: { path: filePath, content: `const a=1;\n${rest}` },
 					content: [],
 				},
 			} as never);
 
-			const text = (returned?.content ?? [])
-				.map((part) => part.text ?? "")
-				.join("\n");
-			expect(text).toContain(ATTACHMENT_PREFIX);
-			expect(text).not.toContain(PER_FILE_CAP_CLAIM);
-			expect(text).not.toContain(NEUTRAL_CLAIM);
-			expect(instructions(returned)).toHaveLength(1);
-			expect(instructions(returned)[0]).toContain(ATTACHED_CLAIM);
+			const text = textOf(returned);
+			expect(text).toContain(
+				`small.ts. ${SHOWN}\n@@ -1,1 +1,1 @@\n-const a=1;\n+const a = 1;`,
+			);
+			expect(text).not.toContain(RE_READ);
+			expect(text.length).toBeLessThan(400);
+			expect(decisionRows()).toEqual([
+				expect.objectContaining({ decision: "shown", chars: 41 }),
+			]);
 		} finally {
 			env.cleanup();
 		}
@@ -293,15 +340,7 @@ describe("#1590 post-autofix instruction has one author", () => {
 				.map((part) => part.text ?? "")
 				.join("\n");
 			expect(returnedText).toContain("pipeline analysis visible");
-			const attachments = (returned?.content ?? []).filter((part) =>
-				part.text?.startsWith(ATTACHMENT_PREFIX),
-			);
-			expect(attachments).toHaveLength(0);
-
-			const lines = instructions(returned);
-			expect(lines).toHaveLength(0);
-			expect(lines.some((line) => line.includes(AGGREGATE_CLAIM))).toBe(false);
-			expect(returnedText).not.toContain("authoritative");
+			expect(returnedText).not.toContain("Auto-format/fix changed");
 			const opaqueEntries = changeLogEntries(env.tmpDir).filter(
 				(entry) => entry.source === "opaque-script",
 			);
@@ -328,7 +367,7 @@ describe("#1590 post-autofix instruction has one author", () => {
 		}
 	});
 
-	it("recognized direct bash authorship still attaches autofix content", async () => {
+	it("a bash write is told to re-read: pi-lens never saw the text the agent holds", async () => {
 		const env = setupTestEnvironment("pi-lens-1590-recognized-");
 		try {
 			const filePath = createTempFile(
@@ -357,9 +396,8 @@ describe("#1590 post-autofix instruction has one author", () => {
 			const text = (returned?.content ?? [])
 				.map((part) => part.text ?? "")
 				.join("\n");
-			expect(text).toContain(ATTACHMENT_PREFIX);
-			expect(text).toContain("const direct = 1;");
-			expect(text).toContain(ATTACHED_CLAIM);
+			expect(text).toContain("direct.ts. " + RE_READ);
+			expect(text).not.toContain("const direct = 1;");
 		} finally {
 			env.cleanup();
 		}
@@ -369,9 +407,8 @@ describe("#1590 post-autofix instruction has one author", () => {
 		const env = setupTestEnvironment("pi-lens-1590-none-");
 		try {
 			// The autofix changed the file and then left no readable content
-			// behind — a fixer that deletes or renames its target. There are
-			// authoritative bytes to talk about, but none to attach, so the
-			// decision is `none`. A missing row here would be indistinguishable
+			// behind — a fixer that deletes or renames its target. There is no
+			// change to show, so the decision is `none`. A missing row here would be indistinguishable
 			// from missing instrumentation.
 			const filePath = createTempFile(env.tmpDir, "gone.ts", "const a=1;\n");
 			const runtime = new RuntimeCoordinator();
@@ -400,8 +437,8 @@ describe("#1590 post-autofix instruction has one author", () => {
 			const text = (returned?.content ?? [])
 				.map((part) => part.text ?? "")
 				.join("\n");
-			expect(text).not.toContain(ATTACHMENT_PREFIX);
-			expect(text).toContain(NEUTRAL_CLAIM);
+			expect(text).not.toContain(SHOWN);
+			expect(text).toContain(RE_READ);
 			expect(decisionRows()).toHaveLength(1);
 			expect(decisionRows()[0].decision).toBe("none");
 			expect(decisionRows()[0].path).toContain(path.basename(filePath));

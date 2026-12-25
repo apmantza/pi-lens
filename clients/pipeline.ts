@@ -104,10 +104,7 @@ import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
-import {
-	boundModifiedFiles,
-	type PostAutofixNotice,
-} from "./post-autofix-notice.js";
+import { type PostAutofixNotice } from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
 import { publishFilesTouched } from "./bus-publish.js";
 import {
@@ -583,18 +580,14 @@ export interface PipelineResult {
 	fixedCount?: number;
 	/** `tool:count` labels for autofix tools that ran this run. */
 	autofixTools?: string[];
-	/** Authoritative bytes after an immediate mutation of the target file. */
+	/** The target's bytes after an immediate autofix. */
 	postMutation?: { filePath: string; content: string; source: "autofix" };
 	/**
 	 * Data for the post-autofix "the file on disk changed" notice (#1590).
 	 *
-	 * The pipeline renders no sentence of its own here. Whether the
-	 * authoritative bytes actually shipped is decided one layer up, in
-	 * `handleToolResult`, which is the only place that sees the per-file
-	 * attachment cap and the per-command aggregate budget. The pipeline
-	 * therefore emits the DATA (display paths it already resolved) and
-	 * `renderPostAutofixNotice` turns it into exactly one sentence under that
-	 * one decision. Present when auto-format or autofix changed content.
+	 * The pipeline renders no sentence of its own here: only `handleToolResult`
+	 * knows the text the agent sent. Present when auto-format or autofix changed
+	 * content.
 	 */
 	postAutofixNotice?: PostAutofixNotice;
 }
@@ -3089,15 +3082,7 @@ async function analysePipeline(
 	if (fixedCount > 0) {
 		const detail =
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
-		const targetKey = normalizeMapKey(filePath);
-		const otherFixed = autofixChangedFiles.flatMap((f) =>
-			normalizeMapKey(f) !== targetKey ? [toRunnerDisplayPath(cwd, f)] : [],
-		);
-		const sideEffect =
-			otherFixed.length > 0
-				? ` — also modified: ${boundModifiedFiles(otherFixed).join(", ")}`
-				: "";
-		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`;
+		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`;
 	}
 	if (formatFailures.length > 0) {
 		const details = formatFailures.slice(0, 3).join("; ");
@@ -3107,10 +3092,9 @@ async function analysePipeline(
 				: "";
 		output += `\n\n⚠️ Auto-format failed: ${details}${suffix}`;
 	}
-	// #1590: the notice sentence itself is NOT rendered here. This layer cannot
-	// see the attachment cap or the aggregate budget, so it hands the display
-	// paths to `handleToolResult`, which owns the decision and renders the one
-	// sentence with `renderPostAutofixNotice`.
+	// #1590: the notice itself is NOT rendered here. This layer does not know the
+	// text the agent sent, so it hands the display paths to `handleToolResult`,
+	// which renders the one notice with `renderPostAutofixNotice`.
 	const postAutofixNotice: PostAutofixNotice | undefined =
 		formatChanged || fixedCount > 0
 			? {

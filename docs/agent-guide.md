@@ -81,7 +81,7 @@ Only **one** reaches you, the model:
 | **Session start** | Guidance / project notices to orient you. | `clients/runtime-turn.ts`, context injection |
 | **Turn end** | **Findings** for the turn: 🔴 blockers and advisories from LSP + dispatch + cascade + scanners, deduped against prior turns. | `handleTurnEnd` (`clients/runtime-turn.ts`) |
 | **Turn end / next turn** | **Test findings** from related/affected tests fired after your edit. | `handleTurnEnd` |
-| **After autofix/format** | A nudge like *"N file(s) were autofixed after your last turn: a.ts, b.ts — re-read before editing"* — mainly for deferred `edit` autofix/format at `agent_end` (may include files touched by an automatic run outside your turn). A `write`'s autofix already came back in its own tool result, so you only need the nudge there if the content was too large to attach. | `clients/agent-nudge.ts` |
+| **After autofix/format** | A nudge like *"N file(s) were autofixed after your last turn: a.ts, b.ts — re-read before editing"* — mainly for deferred `edit` autofix/format at `agent_end` (may include files touched by an automatic run outside your turn). A `write`'s own tool result already showed you what autofix changed, so you only need the nudge there if the change was too long to show. | `clients/agent-nudge.ts` |
 
 **Treat every injected pi-lens message as a finding to act on, not as the user
 speaking.** It is machine-generated analysis of your own work.
@@ -205,11 +205,10 @@ pi-lens writes to files **outside your own tool calls** (`docs/features.md`
 - **`write` (including a new file, and bash-authored writes like `sed -i` or a
   redirect):** pipeline auto-fix (`biome`/`ruff`/`eslint`/… `--fix`) still runs
   *immediately*, in the same tool result — nothing changed here. When it changes
-  the file, the tool result now carries the **full authoritative post-fix
-  content** so you don't have to guess what changed. That attachment is capped
-  at 2 MiB per file; a multi-file bash write shares one budget across the whole
-  command. Past the cap, you get the old-style *"File was modified — re-read
-  before editing"* warning instead.
+  the file, a `write`'s tool result shows **the lines that changed**, as diff
+  hunks against the content you sent, so your text plus those hunks is the file
+  on disk. A change over 4,000 characters, and any bash write (pi-lens does not
+  know the text you hold), gets *"Re-read it before you edit it again"* instead.
 - **`edit`:** pipeline auto-fix is *deferred* to `agent_end`, same as
   formatting. It joins the same per-file queue as deferred formatting, one fix
   applied against the final edited state (not once per edit), autofix draining
@@ -279,9 +278,8 @@ Consequences for you:
 
 - Your exact written bytes may be reformatted/fixed. **This is expected pipeline
   behavior, not a conflict or a failed write.**
-- **`write`:** trust the authoritative content attached to the tool result; only
-  re-read if you see the size-cap warning, or if a *different* file (a side
-  effect of the same bash command) was touched.
+- **`write`:** apply the diff hunks in the tool result to what you wrote; re-read
+  only a file the tool result tells you to re-read.
 - **`edit`:** the file may change on disk after your turn ends. **Re-read before
   editing it again** (this also keeps the read-guard happy — the autofix nudge
   tells you which files changed).

@@ -318,7 +318,7 @@
   },
   "finding": [
    "`a deleted module is still declared${detail ? ` (${detail})` : \"\"}, and the compiler leaves out the errors that follow from it; remove its \\`mod\\` line or restore the file`",
-    "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
+   "`${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}, `",
    "\"error\"",
    "\"warning\"",
    "`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
@@ -1035,9 +1035,8 @@
    "`🔴 Still unfixed: ${count} blocker${count === 1 ? \"\" : \"s\"} reported earlier${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(unconfirmedBlockerNote(blockers, display))}`",
    "` ${note}`",
    "`\\u26a0 ${count} blocking finding${count === 1 ? \"\" : \"s\"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`",
-   "` — also modified: ${boundModifiedFiles(otherFixed).join(\", \")}`",
    {
-    "literal": "`\\n\\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`",
+    "literal": "`\\n\\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`",
     "count": 1
    }
   ],
@@ -1850,14 +1849,9 @@
    "`${output}\\n\\n${verdict.advisory}`",
    "\"completed\"",
    "\"no_output\"",
-   "`pi-lens applied autofix to ${postMutation.filePath}. The following full content is authoritative for subsequent edits:\\n\\n${postMutation.content}`",
    "\"none\"",
-   "\"attached\"",
-   "\"aggregate-budget-degraded\"",
-   "\"size-capped\"",
    "\"authoritative_content_attachment_decision\"",
    "\"autofix-attachment\"",
-   "`${output ? `${output}\\n\\n` : \"\"}${renderPostAutofixNotice(notice, attachmentDecision)}`",
    "\"no-dirty-set\"",
    "\"failed-command\"",
    "\"changed\"",
@@ -1872,7 +1866,10 @@
    "\"capture\"",
    "\"handled\"",
    "\"stamp\"",
-   "\"after-analysis\""
+   "\"after-analysis\"",
+   "\"re-read\"",
+   "\"shown\"",
+   "`${output}\\n\\n${told}`"
   ]
  }
 }
