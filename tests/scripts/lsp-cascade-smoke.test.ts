@@ -25,7 +25,11 @@ import {
 	neighbourShowsFinding,
 	neighbourVerdict,
 } from "../../scripts/lib/lsp-cascade-smoke.mjs";
-import { largeProjectFiles } from "../../scripts/lib/cascade-large-project.mjs";
+import {
+	judgeLargeEdits,
+	largeProjectFiles,
+	requestsBehindWaits,
+} from "../../scripts/lib/cascade-large-project.mjs";
 import { CASCADE_GRAPH_KINDS } from "../../clients/dispatch/integration.js";
 import {
 	LSP_FIXTURES,
@@ -1384,6 +1388,48 @@ describe("runLspCascade (#1712)", () => {
 			expect(failures).toBeGreaterThan(0);
 			expect(output).toContain("waited without a request for large3.ts");
 			expect(output).toContain("waits without a request: 9");
+		});
+
+		it("reads a wait that its own request filled as answered for, and a short request as cut", () => {
+			// Recurrence: #6627, 21:28:24: a 24 ms request that could not be answered.
+			const at = (ms: number) =>
+				new Date(Date.parse("2026-12-24T19:28:24Z") + ms).toISOString();
+			const pull = (durationMs: number, effectiveBudgetMs: number) => ({
+				ts: at(durationMs),
+				phase: "lsp_pull_diagnostic_timeout",
+				filePath: "a.ts",
+				durationMs,
+				metadata: { effectiveBudgetMs },
+			});
+			const wait = {
+				ts: at(1010),
+				phase: "lsp_diagnostics_timeout",
+				filePath: "a.ts",
+				durationMs: 1010,
+			};
+			expect(requestsBehindWaits([pull(1000, 1000), wait])).toEqual({
+				waits: [],
+				cut: [],
+			});
+			expect(requestsBehindWaits([pull(24, 24), wait])).toEqual({
+				waits: ["a.ts"],
+				cut: ["a.ts"],
+			});
+			const judged = judgeLargeEdits(
+				[
+					{
+						edit: "fix",
+						startedMs: 976,
+						cascadeMs: 100,
+						state: "conclusive",
+						detail: "",
+						...requestsBehindWaits([pull(24, 24)]),
+					},
+				],
+				{ asked: true },
+			);
+			expect(judged.state).toBe("failed");
+			expect(judged.detail).toContain("request cut short for a.ts");
 		});
 
 		it("does not count requests for a server that is not asked", async () => {

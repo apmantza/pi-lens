@@ -345,6 +345,53 @@ describe("#6627 a pull that ran out of time", () => {
 		expect(ms).toBeLessThan(BUDGET_MS * 1.7);
 	});
 
+	// Recurrence #6627: the readiness retry asks again until the budget ends; a
+	// held-back pull there would wait it out with no request.
+	it("does not wait after a readiness wait when nothing may go out", async () => {
+		const server = await armPullServer([]);
+		for (const text of ["v2\n", "v3\n"]) {
+			await server.client.notify.change(server.file, text);
+			await server.ask();
+		}
+		const announce = async (quiescent: boolean) => {
+			await server.peer.sendNotification("experimental/serverStatus", {
+				health: "ok",
+				quiescent,
+			});
+			await server.drained();
+		};
+		await announce(false);
+		const asked = server.ask();
+		await announce(true);
+		const { result, ms } = await asked;
+		expect(result).toBe("deadline-expired");
+		expect(ms).toBeLessThan(BUDGET_MS / 2);
+		expect(server.pulls).toHaveLength(2);
+	});
+
+	// Recurrence: one held-back source ends the wait although a second source
+	// was asked, so the publish of a server that does both comes too late.
+	it("still waits when only one of two sources is held back", async () => {
+		const refused = Promise.reject(new Error("not now"));
+		refused.catch(() => undefined);
+		const server = await armPullServer([undefined, refused, refused]);
+		await server.peer.sendRequest("client/registerCapability", {
+			registrations: [
+				{
+					id: "semantic",
+					method: "textDocument/diagnostic",
+					registerOptions: { identifier: "semantic" },
+				},
+			],
+		});
+		await server.ask();
+		expect(server.pulls).toHaveLength(2);
+		const { result, ms } = await server.ask();
+		expect(server.pulls).toHaveLength(3);
+		expect(result).toBe("deadline-expired");
+		expect(ms).toBeGreaterThanOrEqual(BUDGET_MS);
+	});
+
 	// Recurrence: a finding stored before the ask read as this ask's answer.
 	it("does not let an older stored finding answer an ask that sent nothing", async () => {
 		const server = await armPullServer([]);
