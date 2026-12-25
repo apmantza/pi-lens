@@ -1217,6 +1217,20 @@ describe("#6579 — which host decides", () => {
 		env.cleanup();
 	});
 
+	it("varies a ~ path as typed, not the home folder it expands to", () => {
+		const env = setupTestEnvironment("pi-lens-6579-home-");
+		const home = path.join(env.tmpDir, "h\u3000me");
+		createTempFile(env.tmpDir, "h me/x.ts", "");
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
+		const restore = hostOf(pi("1.11.0"));
+		expect(
+			resolveToolCallFilePath("~/x.ts", env.tmpDir, env.tmpDir)?.path,
+		).toBe(path.join(home, "x.ts"));
+		restore();
+		env.cleanup();
+	});
+
 	it.each([
 		["1.10.0", rewritten],
 		["1.11.0", literal],

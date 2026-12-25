@@ -162,6 +162,9 @@ function firstPresent(
  * pi-lens keyed its read guard, LSP touch, and dispatch off the naive form —
  * silently doing nothing for exactly those files.
  *
+ * This is the rule of pi before 1.11.0; a newer or unknown host goes through
+ * `resolveAsWrittenCandidates`.
+ *
  * Order matters: it is pi's, so pi-lens picks the same file pi did when more
  * than one variant happens to exist.
  *
