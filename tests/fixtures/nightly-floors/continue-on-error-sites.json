@@ -29,15 +29,15 @@
 			"status": "no-floor",
 			"reason": "The reporter runs scripts/validate-rule-catalog.mjs over rules/rule-catalog.json and the rule trees, both checked in, and exits non-zero on drift. tests/scripts/rule-language-case.test.ts spawns the same script on fixture repos and asserts its findings in the gating Unit lane, so a validator that stopped reporting cannot pass unnoticed."
 		},
-		".github/workflows/ci.yml#changed-tests-shuffled": {
+		".github/workflows/final-checks.yml#changed-tests-shuffled": {
 			"status": "no-floor",
 			"reason": "A pull request that adds or changes no test file legitimately shuffles zero files, so a count floor would red a docs-only PR. scripts/ci-shuffle-changed-tests.mjs prints 'no test file added or changed' for that case, exits 3 (unproven) when a vitest start answers 'No test files found' or never finishes, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
 		},
-		".github/workflows/ci.yml#diff-coverage": {
+		".github/workflows/final-checks.yml#diff-coverage": {
 			"status": "no-floor",
 			"reason": "A pull request that adds no line to a measured source (docs, tests, config) legitimately measures zero lines, so a count floor would red it. scripts/ci-diff-coverage.mjs prints 'no measured source file adds a line' for that case, names each source it could not measure ('no test file selected for it', 'no compiled twin') in the report, exits 3 (unproven) when the coverage run never finishes or writes no report, and tests/scripts/ci-diff-coverage.test.ts drives each of those; the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
 		},
-		".github/workflows/ci.yml#prove-diff": {
+		".github/workflows/final-checks.yml#prove-diff": {
 			"status": "no-floor",
 			"reason": "A pull request that changes no test file or no mutable source legitimately proves zero tests or zero mutants, so a count floor would red a docs-only or config-only PR. scripts/prove-diff.mjs prints explicit 'revert: no_tests' and 'mutate: zero_mutants' lines for those cases, judges red-first only for a bug fix ('not judged' otherwise, exit 0), reads a Stryker tool failure as 'inconclusive' (exit 0), exits 1 on a revert-half tool failure and 2 on an unaccepted finding, prints one 'prove-diff-verdict' line with its cause per run, and closes with 'not clean' when any coverage limit applies; tests/scripts/prove-diff.test.ts drives each exit and caveat, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
 		},

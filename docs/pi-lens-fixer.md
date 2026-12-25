@@ -149,8 +149,9 @@ registry; other doubles only as `AGENTS.md` admits them.
   passed on the reverted tree: a case the diff adds that passes there proves
   nothing. The closing line says `clean` only when every half was conclusive. The
   tool refuses uncommitted tracked edits, so a lane without Git authority saves
-  a patch and the orchestrator runs it. In CI the check judges red-first only
-  for a bug fix (a title starting `fix`, or a body that closes an issue
+  a patch and the orchestrator runs it. CI runs this check once, on the head
+  that is ready to merge (#5182), so no push of a round shows it. In CI it
+  judges red-first only for a bug fix (a title starting `fix`, or a body that closes an issue
   labelled `bug`; unreadable metadata is judged too, #6254): any other PR
   prints the report and `not judged`, exit 0. A file that still passes is
   excused by one body line, `Control: <test file>: <reason of 8+ characters>`
