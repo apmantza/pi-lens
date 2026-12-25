@@ -19,16 +19,14 @@ import type {
 	MessageRenderer,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "./deps/pi-tui.js";
-import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import { DEAD_LINE_ANNOTATION } from "./demoted-finding-render.js";
 import type { Diagnostic } from "./dispatch/types.js";
-import {
-	MAX_SHOWN_FINDINGS,
-	type RenderedFor,
-} from "./dispatch/utils/format-utils.js";
+import type { RenderedFor } from "./dispatch/utils/format-utils.js";
 import { hashText } from "./finding-identity.js";
 import {
 	inlineBlockerLines,
 	isCrossFileBlocker,
+	MAX_SHOWN_PLACES,
 } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
 import { fittedLines } from "./tui-fit.js";
@@ -38,17 +36,21 @@ export const FINDING_CUSTOM_TYPE = "pilens:finding";
 /** The answers that landed as a run settled; the user has always seen these. */
 const LATE_FINDINGS_CUSTOM_TYPE = "late-auxiliary-findings";
 
-/** The blockers of one file that a text shows in full. */
+/** What one text tells of one file's blockers. Only `toldBlocker` builds it. */
 export interface ToldBlocker {
 	/** Relative to the session's cwd, as the text names it. */
 	file: string;
-	/** `findingIds` of the findings shown, joined by a space. */
+	/**
+	 * The findings whose own row the text prints, joined by a space: each its
+	 * `findingIds` id, "@" and the line the row names.
+	 */
 	id: string;
 	errors: number;
-	/** #6599: the file's other open findings, which the text names in one line. */
+	/**
+	 * #6599: the file's other open findings, which an earlier text printed, in
+	 * the same form, each with the line the agent last read for it.
+	 */
 	still?: string | undefined;
-	/** The lines the text names for them all: a finding that moved is told again, in one line. */
-	lines?: string | undefined;
 }
 
 /**
@@ -95,66 +97,151 @@ export interface FindingMessage {
 }
 
 /**
- * #6599: one id per finding: its tool, rule and exact message, the other file
- * it names, and its number among equal ones. The line is not part of it: an edit
- * above moves a finding without making it news, and its short line has the new
- * place. So the tool result and the turn end name a finding alike, however
- * each words the block around it.
+ * #6599: one id per finding: its tool, rule and exact message, and the other
+ * file it names. The line is not part of it: an edit above moves a finding
+ * without making it news, and its short line has the new place. So the tool
+ * result and the turn end name a finding alike, however each words the block
+ * around it.
  */
 export function findingIds(
 	rows: readonly Pick<Diagnostic, "tool" | "rule" | "message" | "filePath">[],
 	owner: RenderedFor,
 ): string[] {
-	const seen = new Map<string, number>();
 	return rows.map((row) => {
 		const other = isCrossFileBlocker(row, owner.editedFile, owner.root);
-		const key = JSON.stringify([
-			row.tool,
-			row.rule,
-			row.message,
-			other ? row.filePath : "",
-		]);
-		const nth = (seen.get(key) ?? 0) + 1;
-		seen.set(key, nth);
-		return hashText(`${key}#${nth}`);
+		return hashText(
+			JSON.stringify([
+				row.tool,
+				row.rule,
+				row.message,
+				other ? row.filePath : "",
+			]),
+		);
 	});
 }
 
-/** The ids of the rows a block shows, and the count of the rows it cuts. */
-export const shownIds = (ids: readonly string[]): string =>
-	[
-		...ids.slice(0, MAX_SHOWN_FINDINGS),
-		...(ids.length > MAX_SHOWN_FINDINGS
-			? [`+${ids.length - MAX_SHOWN_FINDINGS}`]
-			: []),
-	].join(" ");
+/** One open finding of a file, as the texts and the transcript name it. */
+export interface OpenFinding {
+	id: string;
+	/** Its line in this file, or "" when these bytes cannot place it. */
+	line: string;
+	/** What a row that states it in full prints; each renderer has one form. */
+	rows: readonly string[];
+}
 
-/** The lines of a file's findings, in one order whoever lists them. */
-export const blockerLines = (
-	rows: readonly Diagnostic[],
-	filePath: string,
-): string =>
-	inlineBlockerLines(rows, filePath)
-		.sort((a, b) => a - b)
-		.join(" ");
+/** A finding the transcript shows; an entry from before #6599 names no line. */
+export interface ToldFinding {
+	id: string;
+	line: string | undefined;
+}
 
-/** What a tool result tells of one file: its new findings, and those it names again. */
-export function toldBlocker(
-	cwd: string,
-	filePath: string,
-	{ shown, still }: { shown: Diagnostic[]; still: Diagnostic[] },
-): ToldBlocker {
-	// The held-back findings first: an equal new one is the next of its kind.
-	const ids = findingIds([...still, ...shown], {
-		editedFile: filePath,
-		root: cwd,
+/** One the transcript shows, and the line it was last named at. */
+export type ShownFinding = OpenFinding & { was: string | undefined };
+
+export const openFindings = <T extends Diagnostic>(
+	rows: readonly T[],
+	owner: RenderedFor,
+): (OpenFinding & { row: T })[] => {
+	const ids = findingIds(rows, owner);
+	return rows.map((row, index) => {
+		const { message, rule, column } = row;
+		const at = row.line || 1;
+		return {
+			id: ids[index] ?? "",
+			line: inlineBlockerLines([row], owner.editedFile).join(""),
+			rows: [
+				`L${at}: ${message}`,
+				`L${at} ${DEAD_LINE_ANNOTATION}: ${message}`,
+				`:${row.line}:${column} [${rule}] ${message}`,
+				...(row.line ? [] : [message]),
+			].map(oneLine),
+			row,
+		};
 	});
+};
+
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/**
+ * A file's open findings against the ones the transcript shows: those no
+ * replayed text prints, and those the short line can stand for. Equal findings
+ * are told apart by their lines only. A moved one goes first in the short line:
+ * its places go to what the agent does not know.
+ */
+export function splitTold<T extends OpenFinding>(
+	findings: readonly T[],
+	shown: readonly ToldFinding[],
+): { fresh: T[]; still: (T & ShownFinding)[]; known: boolean } {
+	const left = [...shown];
+	const take = (admits: (one: ToldFinding) => boolean) => {
+		const at = left.findIndex(admits);
+		return at < 0 ? undefined : left.splice(at, 1)[0];
+	};
+	const inPlace = new Set(
+		findings.filter(({ id, line }) =>
+			take((one) => one.id === id && one.line === line),
+		),
+	);
+	const fresh: T[] = [];
+	const moved: (T & ShownFinding)[] = [];
+	for (const finding of findings) {
+		if (inPlace.has(finding)) continue;
+		const before = take(({ id }) => id === finding.id);
+		if (before) moved.push({ ...finding, was: before.line });
+		else fresh.push(finding);
+	}
+	const still = [...inPlace].map((one) => ({ ...one, was: one.line }));
 	return {
-		file: toRunnerDisplayPath(cwd, filePath),
-		id: shownIds(ids.slice(still.length)),
-		errors: shown.length,
-		still: ids.slice(0, still.length).join(" "),
-		lines: blockerLines([...still, ...shown], filePath),
+		fresh,
+		still: [...moved, ...still],
+		known: inPlace.size === findings.length && left.length === 0,
+	};
+}
+
+/**
+ * What `text` tells of one file. The one place that decides it, for every
+ * surface: a finding counts only when the text as sent prints its row, and a
+ * new line of an earlier one only when the short line prints it.
+ */
+export function toldBlocker(
+	text: string,
+	told: {
+		file: string;
+		/** Rendered as rows. */
+		fresh: readonly OpenFinding[];
+		/** Rendered by `stillUnfixedLine`, in its order. */
+		still: readonly ShownFinding[];
+		/** That line, when the text was made with one. */
+		stillLine?: string | undefined;
+		/** The message cap cut the text. */
+		cut?: boolean | undefined;
+	},
+): ToldBlocker {
+	const { file, fresh, still, stillLine } = told;
+	let seen = oneLine(text);
+	const printed = fresh.filter(({ rows }) => {
+		const row = rows.find((one) => seen.includes(one));
+		// Taken out, so that an equal finding needs a row of its own.
+		if (row !== undefined) seen = seen.replace(row, () => "\n");
+		return row !== undefined;
+	});
+	// A row longer than the cap is never whole. Its start is all the agent can
+	// get, and if it did not count it would come back at every prompt.
+	if (told.cut && printed.length === 0) printed.push(...fresh.slice(0, 1));
+	const lineShown = stillLine !== undefined && text.includes(stillLine);
+	let places = 0;
+	return {
+		file,
+		id: printed.map(({ id, line }) => `${id}@${line}`).join(" "),
+		errors: Math.max(1, fresh.length + still.length),
+		still: still
+			.map(({ id, line, was }) => {
+				const named =
+					lineShown && (line === "" || ++places <= MAX_SHOWN_PLACES);
+				const at = named ? line : was;
+				return at === undefined ? id : `${id}@${at}`;
+			})
+			.join(" "),
 	};
 }
 
@@ -167,10 +254,11 @@ export interface TranscriptView {
 	committed(deliveryId: string): boolean;
 	/** The next request replays the entry: on the branch, and not compacted. */
 	visible(deliveryId: string): boolean;
-	/** The next request replays every finding `id` names, and no later text ends one. */
-	showsBlocker(file: string, id: string): boolean;
-	/** The last text about the file that the next request replays names these lines. */
-	showsLines(file: string, lines: string | undefined): boolean;
+	/**
+	 * The file's findings that the next request replays and no later text ends,
+	 * each with the line it was last named at.
+	 */
+	shownFindings(file: string): readonly ToldFinding[];
 	/** The next request replays this paragraph or general text. */
 	showsSection(id: string): boolean;
 	/** The last text on `topic` that the next request replays is this one. */
@@ -187,8 +275,7 @@ const isTold = (value: unknown): value is ToldBlocker =>
 	isText(value.file) &&
 	isText(value.id) &&
 	typeof value.errors === "number" &&
-	(value.still === undefined || isText(value.still)) &&
-	(value.lines === undefined || isText(value.lines));
+	(value.still === undefined || isText(value.still));
 
 const isTopic = (value: unknown): value is ToldTopic =>
 	isFields(value) && isText(value.topic) && isText(value.id);
@@ -322,14 +409,20 @@ const ANSWERED: ReadonlySet<unknown> = new Set(["stop", "length", "toolUse"]);
 export const isModelAnswer = (message: unknown): boolean =>
 	isFields(message) && ANSWERED.has(message.stopReason);
 
+/** The findings one field of a `ToldBlocker` names. */
+const named = (told: string): ToldFinding[] =>
+	told.split(" ").flatMap((one) => {
+		const [id, line] = one.split("@");
+		return id ? [{ id, line }] : [];
+	});
+
 /** Reads the session on the first question, once: a view lasts one hook. */
 export function readTranscript(session: SessionReader): TranscriptView {
 	let branch: Set<string> | undefined;
 	let context:
 		| {
 				ids: Set<string>;
-				blockers: Map<string, Set<string>>;
-				lines: Map<string, string | undefined>;
+				blockers: Map<string, ToldFinding[]>;
 				sections: Set<string>;
 				topics: Map<string, string>;
 		  }
@@ -337,8 +430,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 	const replayed = () => {
 		if (context) return context;
 		const ids = new Set<string>();
-		const blockers = new Map<string, Set<string>>();
-		const lines = new Map<string, string | undefined>();
+		const blockers = new Map<string, ToldFinding[]>();
 		const sections = new Set<string>();
 		const topics = new Map<string, string>();
 		for (const details of detailsOf(session.buildContextEntries())) {
@@ -348,14 +440,17 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			for (const file of details.resolved ?? []) blockers.delete(file);
 			// A later text about a file states what is open there: a finding it
 			// names in neither form is over, so its return is news.
-			for (const { file, id, still, lines: at } of details.blockers ?? []) {
-				const before = blockers.get(file);
-				const kept = still?.split(" ").filter((one) => before?.has(one)) ?? [];
-				blockers.set(file, new Set([...id.split(" "), ...kept]));
-				lines.set(file, at);
+			for (const { file, id, still = "" } of details.blockers ?? []) {
+				const before = (blockers.get(file) ?? []).map((one) => one.id);
+				const kept = named(still).filter(({ id: one }) => {
+					const at = before.indexOf(one);
+					if (at >= 0) before.splice(at, 1);
+					return at >= 0;
+				});
+				blockers.set(file, [...named(id), ...kept]);
 			}
 		}
-		context = { ids, blockers, lines, sections, topics };
+		context = { ids, blockers, sections, topics };
 		return context;
 	};
 	return {
@@ -368,14 +463,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			return branch.has(id);
 		},
 		visible: (id) => replayed().ids.has(id),
-		showsBlocker: (file, id) => {
-			const shown = replayed().blockers.get(file);
-			return (
-				shown !== undefined && id.split(" ").every((one) => shown.has(one))
-			);
-		},
-		showsLines: (file, lines) =>
-			lines !== undefined && replayed().lines.get(file) === lines,
+		shownFindings: (file) => replayed().blockers.get(file) ?? [],
 		showsSection: (id) => replayed().sections.has(id),
 		showsLast: ({ topic, id }) => replayed().topics.get(topic) === id,
 	};

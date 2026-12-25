@@ -4544,7 +4544,7 @@ function activateExtension(
 						...event.entries,
 						{
 							type: "custom_message" as const,
-							...lateFindingsMessage(content, toldBy()),
+							...lateFindingsMessage(content, toldBy(content)),
 						},
 					],
 					continue: true,

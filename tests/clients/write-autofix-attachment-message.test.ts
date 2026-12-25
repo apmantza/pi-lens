@@ -64,10 +64,12 @@ function applyChange(before: string, change: string): string {
 	const now: string[] = [];
 	let at = 0;
 	for (const row of change === "" ? [] : change.split("\n")) {
-		const start = /^@@ -(\d+),/.exec(row)?.[1];
+		const [, start, count] = /^@@ -(\d+),(\d+) /.exec(row) ?? [];
 		if (start !== undefined) {
-			now.push(...old.slice(at, Number(start) - 1));
-			at = Number(start) - 1;
+			// A side of no lines names the line before it, as `diff -U0` prints it.
+			const next = count === "0" ? Number(start) : Number(start) - 1;
+			now.push(...old.slice(at, next));
+			at = next;
 		} else if (row.startsWith("-")) {
 			expect(row.slice(1)).toBe(old[at]);
 			at += 1;
@@ -205,6 +207,19 @@ describe("#1590 post-autofix instruction has one author", () => {
 		expect(change).toBeDefined();
 		expect(applyChange(before, change ?? "")).toBe(after);
 	});
+
+	it.each([
+		["a line added", "a\nc\n", "a\nb\nc\n", "@@ -1,0 +2,1 @@\n+b"],
+		["a line added first", "b\n", "a\nb\n", "@@ -0,0 +1,1 @@\n+a"],
+		["a line removed", "a\nb\nc\n", "a\nc\n", "@@ -2,1 +1,0 @@\n-b"],
+	])(
+		"numbers the change as `diff -U0` does: %s",
+		(_name, before, after, change) => {
+			// RECURRENCE GUARDED: #6599 review F2: `@@ -2,0 +2,1 @@` for a line
+			// added after line 1 puts it one line too low.
+			expect(briefChange(before, after)).toBe(change);
+		},
+	);
 
 	const numbered = (name: string, count: number) =>
 		Array.from({ length: count }, (_, i) => `${name}${i}`).join("\n");

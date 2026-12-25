@@ -256,17 +256,14 @@ describe("#5905: what the transcript does not show comes with the next prompt", 
 				...listen(3),
 			]);
 			await run(handle, 1);
-			const cut = ["long.ts", "zlast.ts"].filter(
-				(name) => rendered(handle, name).length === 0,
+			expect(findingEntries(handle)[0]?.content).not.toContain(
+				section("zlast.ts"),
 			);
-			expect(cut).not.toEqual([]);
 			await handle.prompt("p2");
 			await handle.prompt("p3");
 			const entries = findingEntries(handle).length;
 			await handle.prompt("p4");
-			expect(cut.map((name) => rendered(handle, name)[0])).toEqual(
-				cut.map(() => "full"),
-			);
+			expect(rendered(handle, "zlast.ts")).toEqual(["full"]);
 			expect(findingEntries(handle)).toHaveLength(entries);
 			expect(handle.errors).toEqual([]);
 		},
@@ -314,6 +311,134 @@ describe("#5905: what the transcript does not show comes with the next prompt", 
 				await secondary.dispose();
 				await primary.dispose();
 			}
+		},
+		CASE_TIMEOUT_MS,
+	);
+});
+
+describe("#6599 review F1, F4: only what a text prints counts as told", () => {
+	/** Lines named with their message, in every text that reached the model. */
+	const toldLines = (texts: readonly string[]): number[] =>
+		texts.flatMap((text) =>
+			[...text.matchAll(/^ {2}L(\d+): Debugger statement .*$/gm)].map((row) =>
+				Number(row[1]),
+			),
+		);
+	const linesFrom = (first: number, count: number) =>
+		Array.from({ length: count }, (_, i) => first + i);
+
+	it.each([
+		["the entries tell", [stripToolTexts]],
+		["the tool result tells first", []],
+	] as const)(
+		"ten blockers in one file: each is told once, whatever the cap cut (%s)",
+		async (_name, after) => {
+			// RECURRENCE GUARDED: the cap of the message, and the cap of ten rows, cut
+			// findings that were then "reported earlier": the agent never saw them.
+			const { proj } = seed(fixture.root, `ten-${after.length}`, CLEAN_FILE);
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					...write(proj, "long.ts", LONG_BLOCKING_FILE),
+					...listen(3),
+				],
+				extraExtensions: { after: after.map((make) => make(fixture.root)) },
+			});
+			await run(handle, 4);
+			const texts = [
+				...toolResults(lastRequest(handle), "write").map(({ text }) => text),
+				...findingEntries(handle).map(({ content }) => content),
+			];
+			// The runner reports ten rows of a file at most.
+			expect(toldLines(texts)).toEqual(linesFrom(2, 10));
+			// A count of "reported earlier" never passes what earlier texts printed.
+			for (const [index, text] of texts.entries()) {
+				const said = /(\d+) blockers? reported earlier/.exec(text)?.[1];
+				expect(Number(said ?? 0)).toBeLessThanOrEqual(
+					toldLines(texts.slice(0, index)).length,
+				);
+			}
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"a moved blocker past the fifth place is named at its new line",
+		async () => {
+			// RECURRENCE GUARDED: the short line prints five places, and the ones it
+			// left to "+3 more" counted as told at their new lines.
+			const { proj } = seed(fixture.root, "moved", CLEAN_FILE);
+			const file = path.join(proj, "src", "many.ts");
+			const spaced = `export function f() {\n${"\tdebugger;\n".repeat(5)}\tf();\n${"\tdebugger;\n".repeat(3)}}\n`;
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					...write(proj, "many.ts", spaced),
+					step(
+						fauxToolCall("edit", {
+							path: file,
+							edits: [{ oldText: "\tf();\n", newText: "\tf();\n\tf();\n" }],
+						}),
+					),
+					endTurn(),
+					...listen(),
+				],
+			});
+			await run(handle, 3);
+			const texts = [
+				...toolResults(lastRequest(handle), "write"),
+				...toolResults(lastRequest(handle), "edit"),
+				...findingEntries(handle).map(({ content }) => ({ text: content })),
+			];
+			for (const line of [2, 3, 4, 5, 6, 9, 10, 11])
+				expect(texts.map(({ text }) => text).join("\n")).toMatch(
+					new RegExp(`\\bL${line}\\b`),
+				);
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"two parallel calls that name one blocker leave it told, and no entry repeats it",
+		async () => {
+			// RECURRENCE GUARDED: neither call sees the other's text, and the later
+			// result decides what the transcript shows of the file.
+			const { proj } = seed(fixture.root, "parallel", CLEAN_FILE);
+			const file = path.join(proj, "src", "bad.ts");
+			const edit = (oldText: string, newText: string) =>
+				fauxToolCall("edit", { path: file, edits: [{ oldText, newText }] });
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					step(writeTarget(file, CLEAN_FILE)),
+					fauxAssistantMessage(
+						[
+							edit("return a;", "debugger;\n\treturn a;"),
+							edit("const a = 1;", "const a = 2;"),
+						],
+						{ stopReason: "toolUse" },
+					),
+					endTurn(),
+					...listen(2),
+				],
+			});
+			await run(handle, 3);
+			const results = toolResults(lastRequest(handle), "edit");
+			expect(results).toHaveLength(2);
+			expect(
+				results.filter(({ text }) => text.includes("must be fixed")),
+			).not.toEqual([]);
+			// A late linter answer may make an entry; no entry repeats the blocker.
+			expect(rendered(handle, "bad.ts")).not.toContain("full");
+			expect(handle.errors).toEqual([]);
 		},
 		CASE_TIMEOUT_MS,
 	);

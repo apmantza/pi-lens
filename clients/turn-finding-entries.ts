@@ -185,11 +185,11 @@ export function createTranscriptEntries(host: {
 						: {
 								content,
 								blockers: blockerDeliveries?.flatMap(
-									({ shown, file, id, errors, still, lines }) =>
+									({ shown, file, id, errors, still }) =>
 										file !== undefined &&
 										id !== undefined &&
 										(shown === "full" || still !== undefined)
-											? [{ file, id, errors: errors ?? 1, still, lines }]
+											? [{ file, id, errors: errors ?? 1, still }]
 											: [],
 								),
 								resolved: resolvedFiles,

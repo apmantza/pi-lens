@@ -16,6 +16,8 @@ import type { CacheManager } from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { degradeDemotedFindingBody } from "./demoted-finding-render.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import type { Diagnostic } from "./dispatch/types.js";
+import { formatDiagnostics } from "./dispatch/utils/format-utils.js";
 import { unconfirmedBlockerNote } from "./finding-delivery-gate.js";
 import { hashText } from "./finding-identity.js";
 import { recordedBlockerText } from "./git-guard.js";
@@ -36,11 +38,11 @@ import {
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { LensToolHost } from "./tool-config.js";
 import {
-	blockerLines,
-	findingIds,
+	openFindings,
 	sectionId,
-	shownIds,
+	splitTold,
 	type ToldBlocker,
+	toldBlocker,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import { isFields, isListOf, isText } from "./turn-end-deliveries.js";
@@ -63,42 +65,115 @@ export function suppressedByDispositionNote(suppressed: number): string {
 		: "";
 }
 
+/** One file's blockers as one message says them now. */
+export interface BlockerSection {
+	/** All of them in full: the commit gate's text. */
+	whole: string;
+	/** The ones the transcript does not show in full, and one line for the rest. */
+	text: string;
+	/** Some of them are in no replayed text. */
+	untold: boolean;
+	/** The transcript shows each at its line now, and none that is over. */
+	known: boolean;
+	/** What `sent`, the part of `text` the message cap kept, tells of them. */
+	told(sent: string): ToldBlocker;
+}
+
 /**
- * The one renderer of a live (not demoted) blocker: the turn end's section, its
- * `short` line and the reminder. `told` is what an entry that shows the section records.
+ * The one renderer of a blocker, for the turn end and the reminder. A demoted
+ * one comes with its `deadLines`. Without a transcript nothing counts as told.
  */
-export function liveBlockerSection(
+export function blockerSection(
 	cwd: string,
 	blocker: Pick<InlineBlockerRecord, "filePath">,
 	policy: InlineBlockerPolicyOutcome & { body: string },
 	host: LensToolHost,
-): { text: string; short: string; told: ToldBlocker } {
+	transcript: TranscriptView | undefined,
+	deadLines?: readonly number[],
+): BlockerSection {
 	const file = toRunnerDisplayPath(cwd, blocker.filePath);
 	const shownPath = toDisplayPath(file);
+	const owner = { editedFile: blocker.filePath, root: cwd };
 	// #5784: the gate's sentence for blockers carried without a verdict,
 	// indented so `clients/git-guard.ts` parses it as section body. Built from
 	// the rows the policy kept (#5788 round 3 R3-3): a row the agent marked is
 	// out of the block, so it is out of the note too.
-	const note = unconfirmedBlockerNote(policy.keptDiagnostics, shownPath, {
-		on: "its latest write",
-		host,
-	});
-	const { keptDiagnostics: rows } = policy;
+	const noteOn = (rows: readonly Diagnostic[]) =>
+		unconfirmedBlockerNote(rows, shownPath, {
+			on: "its latest write",
+			host,
+		});
+	const render = (body: string, rows: readonly Diagnostic[]): string => {
+		if (deadLines)
+			return demotedBlockerSection(
+				cwd,
+				blocker,
+				{ ...policy, body },
+				deadLines,
+			);
+		const note = noteOn(rows);
+		return `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${body}${note === undefined ? "" : `\n  ${note}`}`;
+	};
+	const { keptDiagnostics } = policy;
+	const whole = render(policy.body, keptDiagnostics);
+	const shown = transcript?.shownFindings(file) ?? [];
+	if (keptDiagnostics.length === 0) {
+		// A record without rows is one finding, whatever words say it.
+		const only = { id: hashText(policy.body), line: "", rows: [""] };
+		const { fresh, still, known } = splitTold([only], shown);
+		return {
+			whole,
+			text: known
+				? stillUnfixedLine([], blocker.filePath, undefined, ` in ${shownPath}`)
+				: whole,
+			untold: !known,
+			known,
+			told: () => toldBlocker("", { file, fresh, still, cut: true }),
+		};
+	}
+	const { fresh, still, known } = splitTold(
+		openFindings(keptDiagnostics, owner),
+		shown,
+	);
+	const rowsOf = (findings: readonly { row: Diagnostic }[]) =>
+		findings.map(({ row }) => row);
+	// #6599: what a message says of the ones the transcript shows in full. Not
+	// for a demoted blocker, whose lines are from older bytes.
+	const stillLine =
+		still.length > 0 && !deadLines
+			? stillUnfixedLine(
+					rowsOf(still),
+					blocker.filePath,
+					noteOn(rowsOf(still)),
+					` in ${shownPath}`,
+				)
+			: undefined;
+	const text = (): string => {
+		if (still.length === 0) return whole;
+		if (stillLine !== undefined && fresh.length === 0) return stillLine;
+		const body = formatDiagnostics(
+			rowsOf(fresh),
+			"blocking",
+			undefined,
+			owner,
+		).trim();
+		const section = render(body, rowsOf(fresh));
+		return stillLine === undefined ? section : `${section}\n${stillLine}`;
+	};
+	const full = text();
 	return {
-		text: `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`,
-		// #6599: what a message says of it while the transcript shows it in full.
-		short: stillUnfixedLine(rows, blocker.filePath, note, ` in ${shownPath}`),
-		told: {
-			file,
-			id:
-				rows.length > 0
-					? shownIds(
-							findingIds(rows, { editedFile: blocker.filePath, root: cwd }),
-						)
-					: hashText(policy.body),
-			errors: Math.max(1, policy.kept),
-			lines: blockerLines(rows, blocker.filePath),
-		},
+		whole,
+		text: full,
+		untold: fresh.length > 0,
+		known,
+		told: (sent) =>
+			toldBlocker(sent, {
+				file,
+				fresh,
+				still,
+				stillLine,
+				cut: sent.length < full.length,
+			}),
 	};
 }
 
@@ -125,23 +200,26 @@ const openSections = (
 	runtime: RuntimeCoordinator,
 	cwd: string,
 	sessionId: string,
+	transcript?: TranscriptView,
 	deadLinesByPath?: ReadonlyMap<string, readonly number[]>,
-) =>
+): BlockerSection[] =>
 	runtime.blockers
 		.getInlineBlockersSnapshot({ sessionId })
 		.flatMap((blocker) => {
 			if (blocker.policySuppressed === true) return [];
 			const outcome = applyInlineBlockerPolicy(blocker, cwd);
 			if (outcome.body === undefined) return [];
-			const policy = { ...outcome, body: outcome.body };
-			const live = liveBlockerSection(cwd, blocker, policy, "pi");
-			if (blocker.stale !== true) return [live];
-			const deadLines = deadLinesByPath?.get(blocker.filePath) ?? [];
 			return [
-				{
-					...live,
-					text: demotedBlockerSection(cwd, blocker, policy, deadLines),
-				},
+				blockerSection(
+					cwd,
+					blocker,
+					{ ...outcome, body: outcome.body },
+					"pi",
+					transcript,
+					blocker.stale === true
+						? (deadLinesByPath?.get(blocker.filePath) ?? [])
+						: undefined,
+				),
 			];
 		});
 
@@ -186,10 +264,10 @@ export async function openBlockerReminder(args: {
 > {
 	const { runtime, cacheManager, cwd, sessionId, transcript, signal } = args;
 	const missing = (deadLines?: ReadonlyMap<string, readonly number[]>) =>
-		openSections(runtime, cwd, sessionId, deadLines).filter(
-			({ told }) => !transcript.showsBlocker(told.file, told.id),
+		openSections(runtime, cwd, sessionId, transcript, deadLines).filter(
+			({ untold }) => untold,
 		);
-	let inline: { text: string; told: ToldBlocker }[] = missing();
+	let inline = missing();
 	if (inline.length > 0) {
 		const { deadLinesByPath } = sweepInlineBlockerPastEof(runtime, cwd, {
 			sessionId,
@@ -200,7 +278,10 @@ export async function openBlockerReminder(args: {
 		});
 		inline = missing(deadLinesByPath);
 	}
-	const due: { text: string; told?: ToldBlocker; section?: string }[] = [
+	const due: (Pick<BlockerSection, "text"> & {
+		told?: BlockerSection["told"];
+		section?: string;
+	})[] = [
 		...inline,
 		...recordSections(runtime, cacheManager, args)
 			.filter(
@@ -212,11 +293,13 @@ export async function openBlockerReminder(args: {
 	if (due.length === 0) return undefined;
 	const joined = due.map(({ text }) => text).join("\n\n");
 	const kept = turnEndKeptChars(joined);
-	let end = -"\n\n".length;
-	const told = due.filter(({ text }, index) => {
-		end += "\n\n".length + text.length;
-		// The first counts even when the cap cut it, or it would come every prompt.
-		return index === 0 || end <= kept;
+	let start = 0;
+	const reached = due.flatMap(({ text, told, section }) => {
+		const from = start;
+		start += text.length + "\n\n".length;
+		// The first counts even when the cap cut it: it could never fit.
+		if (from > 0 && from + text.length > kept) return [];
+		return [{ blocker: told?.(text.slice(0, kept - from)), section }];
 	});
 	const omitted = args.scope && scopeCell<number>(args.scope, OMITTED_CELL);
 	// @delivery-surface: open-blockers:reminder
@@ -226,14 +309,14 @@ export async function openBlockerReminder(args: {
 				? `${capTurnEndMessage(joined)}\n\n${omitted} older blocker(s) were left out of this session's list when it was restored.`
 				: capTurnEndMessage(joined),
 		),
-		blockers: told.flatMap((item) => item.told ?? []),
-		sections: told.flatMap((item) => item.section ?? []),
+		blockers: reached.flatMap(({ blocker }) => blocker ?? []),
+		sections: reached.flatMap(({ section }) => section ?? []),
 	};
 }
 
 /**
  * The blockers the late answers of a settling run add. Called before they are
- * read; the returned function names, after, each blocker they changed. A file
+ * read; the returned function names, after, each blocker they changed and `sent` prints. A file
  * with an open blocker before the late answers stays untold. The late text
  * names the new rows only, and a compaction can drop the entry that showed the
  * earlier blocker, so the next prompt repeats the full section.
@@ -241,16 +324,12 @@ export async function openBlockerReminder(args: {
 export function lateAnswerBlockers(
 	runtime: RuntimeCoordinator,
 	{ cwd, sessionId }: { cwd: string; sessionId: string },
-): () => ToldBlocker[] {
-	const open = () =>
-		new Map(
-			openSections(runtime, cwd, sessionId).map(({ told }) => [
-				told.file,
-				told,
-			]),
-		);
-	const before = open();
-	return () => [...open().values()].filter(({ file }) => !before.has(file));
+): (sent: string) => ToldBlocker[] {
+	const open = (sent: string) =>
+		openSections(runtime, cwd, sessionId).map(({ told }) => told(sent));
+	const before = new Set(open("").map(({ file }) => file));
+	return (sent) =>
+		open(sent).filter(({ file, id }) => id !== "" && !before.has(file));
 }
 
 export const BLOCKER_LEDGER_CELL = "blocker-ledger";

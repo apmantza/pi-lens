@@ -60,8 +60,11 @@ export function briefChange(before: string, after: string): string | undefined {
 	let to = 0;
 	const hunkUntil = (oldEnd: number, nowEnd: number): void => {
 		if (from === oldEnd && to === nowEnd) return;
+		// A side with no lines names the line before it, as diff does.
+		const side = (start: number, end: number) =>
+			`${start < end ? start + 1 : start},${end - start}`;
 		hunks.push(
-			`@@ -${from + 1},${oldEnd - from} +${to + 1},${nowEnd - to} @@`,
+			`@@ -${side(from, oldEnd)} +${side(to, nowEnd)} @@`,
 			...old.slice(from, oldEnd).map((line) => `-${line}`),
 			...now.slice(to, nowEnd).map((line) => `+${line}`),
 		);

@@ -191,7 +191,7 @@ export function formatBlockerPlaces(
 ): string {
 	const { places, unplaced } = inlineBlockerPlacement(blockers, filePath);
 	const shown = places
-		.slice(0, 5)
+		.slice(0, MAX_SHOWN_PLACES)
 		.map((place) => `L${place.line} ${shortBlockerRule(place.rule)}`);
 	const more = places.length - shown.length;
 	if (more > 0) shown.push(`+${more} more`);
@@ -213,6 +213,9 @@ export function formatBlockerPlaces(
 		parts.push(`; ${unplaced.noLineInThisFile} with no line in this file`);
 	return parts.join("");
 }
+
+/** How many places one line names; the rest are a count. */
+export const MAX_SHOWN_PLACES = 5;
 
 /** Longest rule id rendered beside a place, so five places stay one line. */
 const MAX_SHOWN_RULE_CHARS = 32;

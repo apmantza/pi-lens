@@ -136,8 +136,12 @@ import {
 import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import { liveBlockerSection, demotedBlockerSection } from "./open-blockers.js";
-import type { ToldBlocker, TranscriptView } from "./transcript-delivery.js";
+import {
+	type BlockerSection,
+	blockerSection,
+	demotedBlockerSection,
+} from "./open-blockers.js";
+import type { TranscriptView } from "./transcript-delivery.js";
 import {
 	capTurnEndMessage,
 	sliceAtCodePointBoundaries,
@@ -1599,15 +1603,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 */
 	const noFindingParts = new Set<string>();
 	/**
-	 * The inline-blocker replay parts of this turn by part, and the one line each
-	 * one reads as that the transcript still shows in full (`blockerParts` keeps
-	 * the section, #6599).
+	 * The inline-blocker replay parts of this turn, by part: how the message says
+	 * each now (`blockerParts` keeps it whole, #6599).
 	 */
 	const replayedBlockers = new Map<
 		string,
-		ToldBlocker & { filePath: string }
+		BlockerSection & { filePath: string }
 	>();
-	const shortBlockerText = new Map<string, string>();
 	/**
 	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
 	 * after a clean settle, by the snapshot record's own `filePath`. The
@@ -2374,23 +2376,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		at = blockerParts.length,
 	): void => {
 		const { filePath: bPath } = blocker;
-		const {
-			text: replayPart,
-			short,
-			told,
-		} = liveBlockerSection(cwd, blocker, policy, host);
+		const section = blockerSection(cwd, blocker, policy, host, deps.transcript);
+		const { whole: replayPart } = section;
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
 		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
-		// #6599: a blocker the transcript still shows in full, from the tool result
-		// that raised it or an earlier entry, is one line here. The part stays in
-		// `blockerParts` as pushed: it is the commit gate's blocker text and the
-		// key of the stamp's citations. The MCP host has no transcript to ask.
-		replayedBlockers.set(replayPart, { filePath: bPath, ...told });
-		if (deps.transcript?.showsBlocker(told.file, told.id) === true)
-			shortBlockerText.set(replayPart, short);
+		// #6599: the blockers the transcript still shows in full, from the tool
+		// result that raised them or an earlier entry, are one line here. The part
+		// stays in `blockerParts` whole: it is the commit gate's blocker text and
+		// the key of the stamp's citations. The MCP host has no transcript to ask.
+		replayedBlockers.set(replayPart, { filePath: bPath, ...section });
 	};
 
 	// Re-surface inline blockers from this turn that the agent didn't fix.
@@ -6405,7 +6402,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
 		if (replaced !== undefined) {
 			replayedBlockers.delete(replaced);
-			shortBlockerText.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
@@ -7067,7 +7063,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		...resolvedParts.map(asIs),
 		...blockerParts.map((raw) => ({
 			raw,
-			text: shortBlockerText.get(raw) ?? raw,
+			text: replayedBlockers.get(raw)?.text ?? raw,
 		})),
 		...staleSecretParts.map(asIs),
 		// #3814: a blocking late-runner finding never reaches `advisoryParts`; it
@@ -7130,10 +7126,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #3813: judge every hold against what the cap keeps, before the
 		// message is final: the marker names how many parts were held.
 		const joined = findingParts.join("\n\n");
+		const keptChars = turnEndKeptChars(joined);
 		const holdPlan = planDeliveryHolds({
 			holds: deliveryHolds,
 			parts: composedParts,
-			keptChars: turnEndKeptChars(joined),
+			keptChars,
 			separatorLength: "\n\n".length,
 		});
 		// #6368 T6: the skip-cause keys the kept message rendered ride the staged
@@ -7207,12 +7204,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #5532: what the agent was TOLD is the section, not how this message words
 		// it: the signature reads a blocker's one line as the section it stands for.
 		const signature = `${countDrivenFileSet}::${
-			shortBlockerText.size === 0
+			composedParts.every((part) => part.text === part.raw)
 				? content
 				: capTurnEndMessage(
 						composedParts
 							.map((part) =>
-								shortBlockerText.has(part.raw) ? part.raw : part.text,
+								replayedBlockers.has(part.raw) ? part.raw : part.text,
 							)
 							.join("\n\n"),
 						holdPlan.heldCount,
@@ -7231,16 +7228,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? sameAsLast
 				: (sameAsLast &&
 						last.deliveryId !== undefined &&
-						transcript.visible(last.deliveryId)) ||
+						transcript.visible(last.deliveryId) &&
+						// The cap cut that message: its rest is still to be told.
+						composedParts.every(
+							(part) => replayedBlockers.get(part.raw)?.untold !== true,
+						)) ||
 					(countDrivenFileSet === "" &&
-						composedParts.every((part) => {
-							const blocker = replayedBlockers.get(part.raw);
-							return (
-								blocker !== undefined &&
-								transcript.showsBlocker(blocker.file, blocker.id) &&
-								transcript.showsLines(blocker.file, blocker.lines)
-							);
-						}));
+						composedParts.every(
+							(part) => replayedBlockers.get(part.raw)?.known === true,
+						));
 		const duplicate =
 			told &&
 			// #3813: a retirement is an event, not a persisting finding. The
@@ -7368,16 +7364,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					>((part) => {
 						const replayed = replayedBlockers.get(part.raw);
 						if (replayed === undefined) return [];
-						return shortBlockerText.has(part.raw)
-							? [
-									{
-										...replayed,
-										id: "",
-										still: replayed.id,
-										shown: "collapsed",
-									},
-								]
-							: [{ ...replayed, shown: "full" }];
+						const told = replayed.told(part.text.slice(0, keptChars));
+						return [
+							{
+								filePath: replayed.filePath,
+								...told,
+								shown: told.id === "" ? "collapsed" : "full",
+							},
+						];
 					})
 				: undefined;
 		const messageFields = {

@@ -133,6 +133,7 @@ async function driveTurn(
 			makeCtx({ cwd: tmpDir }),
 		);
 	}
+	pi.forgetToolResults();
 	await pi.emit("turn_end", {}, makeCtx({ cwd: tmpDir }));
 	const injected = (await pi.emit(
 		"context_with_system",
@@ -185,9 +186,11 @@ describe("pi turn_end → context delivery honors inline-blocker dispositions (#
 		);
 
 		const after = await driveTurn(pi, filePath, unrelated);
-		expect(after).toContain("L2: beta is unsafe");
+		// The first turn's entry told beta in full, so one line names it (#6599).
+		expect(after).toContain(
+			"Still unfixed in shared.ts: 1 blocker reported earlier (L2 no-eval)",
+		);
 		expect(after).not.toContain("alpha is unsafe");
-		expect(after).toContain("suppressed by disposition: 1 finding(s)");
 	});
 
 	it("injects no blocker section at all once every blocker is marked", async () => {

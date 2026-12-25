@@ -61,6 +61,9 @@ import { loadDispatchIntegration } from "./dispatch/lazy.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	findingIds,
+	openFindings,
+	splitTold,
+	type toldBlocker,
 	sectionId,
 	type ToldTopic,
 	type TranscriptView,
@@ -285,7 +288,9 @@ export interface PipelineContext {
 	/** Root classification is carried from the single analysis-root seam. */
 	analysisRootMode?: AnalysisRootMode;
 	/** #6599: what the session's transcript still shows. Absent: tell in full. */
-	transcript?: Pick<TranscriptView, "showsSection" | "showsLast"> | undefined;
+	transcript?:
+		| Pick<TranscriptView, "showsSection" | "showsLast" | "shownFindings">
+		| undefined;
 	/** Live tool_result signal for aggregate formatter and dispatch bounds. */
 	signal?: AbortSignal;
 	filePath: string;
@@ -470,7 +475,7 @@ export interface PipelineResult {
 	told?: {
 		sections: string[];
 		topics: ToldTopic[];
-		findings?: { shown: Diagnostic[]; still: Diagnostic[] };
+		findings?: Omit<Parameters<typeof toldBlocker>[1], "file" | "cut">;
 	};
 	/** Blocking-only formatted output for turn_end re-surfacing if agent didn't fix */
 	inlineBlockerSummary?: string;
@@ -2938,6 +2943,23 @@ async function analysePipeline(
 		...(hasBlockers ? dispatchResult.blockers : []),
 		...(allowAutonomousWriters ? promotedBlockers : []),
 	]);
+	// #6599: "reported earlier" is said of what the transcript shows. One this
+	// run saw again that no text printed (it was past the ten rows of its block,
+	// or its text is compacted away) is told in full.
+	const toldFile = toRunnerDisplayPath(cwd, filePath);
+	const owner = { editedFile: filePath, root: ctx.projectRoot ?? cwd };
+	const splitHeld = (rows: readonly Diagnostic[]) =>
+		splitTold(
+			openFindings(rows, owner),
+			ctx.transcript?.shownFindings(toldFile) ?? [],
+		);
+	if (ctx.transcript && allowAutonomousWriters) {
+		const seen = new Set([...heldBackBlockers, ...recordedSeeded]);
+		for (const { row } of splitHeld(
+			liveBlockers.filter((b) => seen.has(b) && !newBlockers.has(b)),
+		).fresh)
+			newBlockers.add(row);
+	}
 	const deliverableBlockers =
 		newBlockers.size > 0 ? liveBlockers.filter((b) => newBlockers.has(b)) : [];
 	// The record's blockers: every live one, withheld like the STOP block from
@@ -2946,9 +2968,17 @@ async function analysePipeline(
 	const heldBlockers =
 		quietBlockers.size > 0 ? [...liveBlockers, ...quietBlockers] : liveBlockers;
 	const recordBlockers = allowAutonomousWriters ? heldBlockers : [];
-	const stillUnfixed = recordBlockers.filter(
-		(b) => !newBlockers.has(b) && !quietBlockers.has(b),
+	const held = splitHeld(
+		recordBlockers.filter((b) => !newBlockers.has(b) && !quietBlockers.has(b)),
 	);
+	// One no text shows yet can be in the result of a call beside this one: the
+	// reader of the transcript keeps it only if an earlier text printed it.
+	const heldFindings = [
+		...held.still,
+		...held.fresh.map((one) => ({ ...one, was: undefined })),
+	];
+	const stillUnfixed = heldFindings.map(({ row }) => row);
+	let stillLine: string | undefined;
 	// #3190: ONE gate, applied once here, for EVERY surface. The durable record
 	// this function hands `runtime.blockers.recordInlineBlockers` (and through it the
 	// turn-end `Unresolved from this turn` re-serve) used to be built from the
@@ -3067,7 +3097,12 @@ async function analysePipeline(
 			? stillUnfixed.length > 0
 			: liveBlockers.length > 0);
 	if (stillUnfixed.length > 0 && !replaySuppressed) {
-		output += `\n\n${stillUnfixedLine(stillUnfixed, filePath, unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)))}`;
+		stillLine = stillUnfixedLine(
+			stillUnfixed,
+			filePath,
+			unconfirmedBlockerNote(stillUnfixed, toldFile),
+		);
+		output += `\n\n${stillLine}`;
 	}
 	if (preExisting.length > 0) {
 		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
@@ -3233,7 +3268,11 @@ async function analysePipeline(
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||
 					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {
-					findings: { shown: deliverableBlockers, still: stillUnfixed },
+					findings: {
+						fresh: openFindings(deliverableBlockers, owner),
+						still: heldFindings,
+						stillLine,
+					},
 				}),
 		},
 		// #3190: the verdict every consumer reads — `updateGitGuardStatus`'s commit

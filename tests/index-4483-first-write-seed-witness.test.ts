@@ -532,7 +532,8 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		expect(await rows(s.target, "pre_edit_capture")).toHaveLength(1);
 		expect(out).not.toContain("🔴 STOP");
 		expect(out).not.toMatch(/Still unfixed/);
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L2\b/);
+		// The first write named it and its line (#6599).
+		expect(out).toMatch(/Pre-existing: the same 1 linter error as before/);
 		expect(await s.commitBlocked()).toBe(false);
 		await s.end();
 	});
@@ -916,7 +917,8 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		await s.edit("echo b", "echo c");
 		const out = await s.edit("echo c", "echo d");
 		expect(out).not.toContain("🔴 STOP");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L2\b/);
+		// The first write named it and its line (#6599).
+		expect(out).toMatch(/Pre-existing: the same 1 linter error as before/);
 		await s.end();
 	});
 

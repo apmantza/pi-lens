@@ -1036,8 +1036,8 @@
    "`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`",
    "`ℹ Pre-existing: the same ${count} as before; not blocking.`",
    "` ... and ${blockers.length - shown.length} more\\n`",
-   "`\\n\\n${stillUnfixedLine(stillUnfixed, filePath, unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)))}`",
-   "`\\n\\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), tellOnce)}`"
+   "`\\n\\n${stillLine}`",
+   "`\\n\\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`"
   ],
   "neutral": [
    "\"phase\"",
@@ -1213,7 +1213,11 @@
    "\"lens-warnings-as-errors\"",
    "\"PI_LENS_LSP_SYNC_BUDGET_MS\"",
    "`${findings.length} linter error${findings.length === 1 ? \"\" : \"s\"}`",
-   "` 💡 ${fix}\\n`"
+   "` 💡 ${fix}\\n`",
+   "`unconfirmed ${langLabel}`",
+   "`pre-existing ${display}`",
+   "\" \"",
+   "`${text}\\0${about.facts ?? \"\"}`"
   ]
  },
  "clients/runtime-turn.ts": {
@@ -1379,7 +1383,7 @@
    "` … and ${critical.length - shown.length} more\\n`",
    "` … and ${advisory.length - shown.length} more\\n`",
    "` … and ${licenses.length - shown.length} more\\n`",
-   "`${countDrivenFileSet}::${ shortBlockerText.size === 0 ? content : capTurnEndMessage( composedParts .map((part) => shortBlockerText.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
+   "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
    "\"recheckBlockersOfChangedImports\"",

@@ -196,6 +196,7 @@ import {
 	rulePolicyMapFromResolution,
 	ruleThresholdFromResolution,
 } from "./dispatch/rule-policy.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	adviseOnEdit,
 	type Thresholds,
@@ -5357,7 +5358,12 @@ export async function handleToolResult(
 			text: output,
 			sections,
 			topics,
-			blockers: findings && [toldBlocker(turnStateCwd, filePath, findings)],
+			blockers: findings && [
+				toldBlocker(output, {
+					file: toRunnerDisplayPath(turnStateCwd, filePath),
+					...findings,
+				}),
+			],
 		});
 	}
 

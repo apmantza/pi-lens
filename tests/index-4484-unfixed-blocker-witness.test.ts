@@ -879,6 +879,7 @@ async function openSession(
 		},
 		/** End the turn and return the context message it injects. */
 		async endTurn(): Promise<string> {
+			pi.forgetToolResults();
 			await pi.emit("turn_end", {}, ctx());
 			const injected = (await pi.emit(
 				"context_with_system",
@@ -1211,7 +1212,9 @@ describe("#4484 witness: a repeat write keeps an unfixed blocker pending", () =>
 			);
 			const w3 = await s.write(`# note\n${T2}`);
 			expect(w3).not.toMatch(/clean/);
-			expect(w3.match(STILL_UNFIXED)?.[1]).toBe("5");
+			// Helm's message holds the line, so it is another text: told in full
+			// (#6599).
+			expect(w3).toContain("deploy-f.yaml:5: nil pointer");
 			const turnEnd = await s.endTurn();
 			expect(turnEnd).toContain(
 				"Unresolved from this turn — chart/templates/deploy-f.yaml:",

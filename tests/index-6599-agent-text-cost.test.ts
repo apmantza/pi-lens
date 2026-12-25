@@ -27,6 +27,7 @@ import {
 	stageTestBatch,
 } from "./support/pi-session-findings.js";
 import {
+	fauxAssistantMessage,
 	fauxToolCall,
 	type PiFauxReply,
 	piSessionFixture,
@@ -45,42 +46,56 @@ const unused = (n: number) =>
 const FAILURE =
 	"[Tests] ✗ 1/12 failed (vitest)\n  ✗ sum > adds\n    AssertionError: expected 3 to be 4\n      at tests/sum.test.ts:4:21\n      at runTest (node_modules/vitest/dist/runner.js:100:3)";
 
+/** A project whose own biome fixes and lints `src`. */
+function biomeProject(name: string): string {
+	const proj = path.join(fixture.root, name);
+	const src = path.join(proj, "src");
+	fs.mkdirSync(src, { recursive: true });
+	fs.writeFileSync(
+		path.join(proj, "package.json"),
+		'{"name":"p","version":"1.0.0","type":"module","devDependencies":{"@biomejs/biome":"2.6.11"}}\n',
+	);
+	fs.writeFileSync(
+		path.join(proj, "biome.json"),
+		JSON.stringify({
+			linter: {
+				rules: {
+					recommended: true,
+					style: { useConst: "error" },
+					correctness: { noUnusedVariables: "warn" },
+				},
+			},
+			formatter: { indentStyle: "tab" },
+		}),
+	);
+	fs.writeFileSync(
+		path.join(proj, "package-lock.json"),
+		'{"lockfileVersion":3,"packages":{"node_modules/@biomejs/biome":{"version":"2.6.11"}}}',
+	);
+	const bin = path.join(proj, "node_modules", ".bin");
+	fs.mkdirSync(bin, { recursive: true });
+	fs.symlinkSync(
+		fs.realpathSync(path.join(process.cwd(), "node_modules/.bin/biome")),
+		path.join(bin, "biome"),
+	);
+	return proj;
+}
+
+const AUTOFIX_FLAGS = [
+	["no-autofix", false],
+	["no-delta", false],
+	["no-complexity", false],
+	["no-autoformat", false],
+] as const;
+
 it(
 	"tells each fact once in a session of repeated edits",
 	{
 		timeout: 180_000,
 	},
 	async () => {
-		const proj = path.join(fixture.root, "proj");
+		const proj = biomeProject("proj");
 		const src = path.join(proj, "src");
-		fs.mkdirSync(src, { recursive: true });
-		fs.writeFileSync(
-			path.join(proj, "package.json"),
-			'{"name":"p","version":"1.0.0","type":"module","devDependencies":{"@biomejs/biome":"2.6.11"}}\n',
-		);
-		fs.writeFileSync(
-			path.join(proj, "biome.json"),
-			JSON.stringify({
-				linter: {
-					rules: {
-						recommended: true,
-						style: { useConst: "error" },
-						correctness: { noUnusedVariables: "warn" },
-					},
-				},
-				formatter: { indentStyle: "tab" },
-			}),
-		);
-		fs.writeFileSync(
-			path.join(proj, "package-lock.json"),
-			'{"lockfileVersion":3,"packages":{"node_modules/@biomejs/biome":{"version":"2.6.11"}}}',
-		);
-		const bin = path.join(proj, "node_modules", ".bin");
-		fs.mkdirSync(bin, { recursive: true });
-		fs.symlinkSync(
-			fs.realpathSync(path.join(process.cwd(), "node_modules/.bin/biome")),
-			path.join(bin, "biome"),
-		);
 		const at = (name: string) => path.join(src, name);
 		const files: Record<string, (n: number) => string> = {
 			"big.ts": bigFile,
@@ -133,12 +148,7 @@ it(
 		const handle = await startPiSession({
 			root: fixture.root,
 			cwd: proj,
-			flags: new Map([
-				["no-autofix", false],
-				["no-delta", false],
-				["no-complexity", false],
-				["no-autoformat", false],
-			]),
+			flags: new Map(AUTOFIX_FLAGS),
 			responses,
 		});
 		for (let i = 1; i <= PROMPTS; i++) {
@@ -182,3 +192,81 @@ it(
 		]);
 	},
 );
+
+it(
+	"shows a fixed CRLF file so that the next edit matches it",
+	{ timeout: 120_000 },
+	async () => {
+		// RECURRENCE GUARDED: #6599 review: nothing drove an edit built from the
+		// shown change alone against a file with CRLF lines.
+		const proj = biomeProject("crlf");
+		const file = path.join(proj, "src", "crlf.ts");
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: proj,
+			flags: new Map(AUTOFIX_FLAGS),
+			responses: [
+				step(
+					writeTarget(
+						file,
+						"export const a = 1;\nexport function f(): number {\n\tlet next = a;\n\treturn next;\n}\n".replaceAll(
+							"\n",
+							"\r\n",
+						),
+					),
+				),
+				(context) => {
+					const told = toolResults(context.messages, "write")[0]?.text ?? "";
+					const added = told
+						.split("\n")
+						.filter((line) => line.startsWith("+"))
+						.map((line) => line.slice(1));
+					return fauxAssistantMessage(
+						fauxToolCall("edit", {
+							path: file,
+							edits: [
+								{
+									oldText: `${added.join("\n")}\n\treturn next;`,
+									newText: "\treturn a;",
+								},
+							],
+						}),
+						{ stopReason: "toolUse" },
+					);
+				},
+				endTurn(),
+			],
+		});
+		await handle.prompt("p1");
+		const last = handle.requests.at(-1) ?? [];
+		expect(toolResults(last, "edit")[0]?.isError).toBeFalsy();
+		expect(fs.readFileSync(file, "utf8")).toContain("\treturn a;");
+		expect(handle.errors).toEqual([]);
+	},
+);
+
+it("numbers a removed line as a diff does", { timeout: 120_000 }, async () => {
+	// RECURRENCE GUARDED: #6599 review F2: a side without lines named the line
+	// after the change. This is the header `diff -U0` prints.
+	const proj = biomeProject("hunks");
+	const file = path.join(proj, "src", "hunks.ts");
+	const handle = await startPiSession({
+		root: fixture.root,
+		cwd: proj,
+		flags: new Map(AUTOFIX_FLAGS),
+		responses: [
+			step(
+				writeTarget(
+					file,
+					"export const a = 1;\nexport {};\nexport const b = a;\n",
+				),
+			),
+			endTurn(),
+		],
+	});
+	await handle.prompt("p1");
+	const told =
+		toolResults(handle.requests.at(-1) ?? [], "write")[0]?.text ?? "";
+	expect(told).toContain("\n@@ -2,1 +1,0 @@\n-export {};");
+	expect(handle.errors).toEqual([]);
+});

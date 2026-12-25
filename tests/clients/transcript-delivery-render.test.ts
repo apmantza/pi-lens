@@ -13,13 +13,12 @@ import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-	blockerLines,
-	findingIds,
+	openFindings,
 	findingMessage,
 	readTranscript,
 	renderFindingMessage,
 	sectionId,
-	shownIds,
+	splitTold,
 	toldBlocker,
 	type ToldText,
 	withToldTexts,
@@ -99,11 +98,16 @@ describe("#6599: the blockers a tool result told", () => {
 		tool: "biome",
 		rule: "noDebugger",
 	});
-	/** The id the turn end asks for: the same findings, as the record holds them. */
+	/** The findings as the turn end asks for them. */
 	const asked = (...rows: Diagnostic[]) =>
-		shownIds(findingIds(rows, { editedFile: FILE, root: CWD }));
+		openFindings(rows, { editedFile: FILE, root: CWD });
 	const session = () => {
 		const manager = SessionManager.inMemory(CWD);
+		const split = (...rows: Diagnostic[]) =>
+			splitTold(
+				asked(...rows),
+				readTranscript(manager).shownFindings("src/a.ts"),
+			);
 		return {
 			/** One tool result; `shown` replaces the text pi-lens added. */
 			tell: (
@@ -122,19 +126,32 @@ describe("#6599: the blockers a tool result told", () => {
 					isError: false,
 					timestamp: 0,
 				} as never),
-			shows: (...rows: Diagnostic[]) =>
-				readTranscript(manager).showsBlocker("src/a.ts", asked(...rows)),
-			namesLine: (row: Diagnostic) =>
-				readTranscript(manager).showsLines(
-					"src/a.ts",
-					blockerLines([row], FILE),
-				),
+			shows: (...rows: Diagnostic[]) => split(...rows).fresh.length === 0,
+			/** Told at this line, and nothing else is told of the file. */
+			knows: (...rows: Diagnostic[]) => split(...rows).known,
 			showsSection: (text: string) =>
 				readTranscript(manager).showsSection(sectionId(text)),
 		};
 	};
-	const told = (shown: Diagnostic[], still: Diagnostic[] = []) => ({
-		blockers: [toldBlocker(CWD, FILE, { shown, still })],
+	/** The record of a text that prints every row and names every held one. */
+	const told = (
+		shown: Diagnostic[],
+		still: Diagnostic[] = [],
+		text = [
+			...shown.map((row) => `L${row.line}: ${row.message}`),
+			"still",
+		].join("\n"),
+		cut = false,
+	) => ({
+		blockers: [
+			toldBlocker(text, {
+				file: "src/a.ts",
+				fresh: asked(...shown),
+				still: asked(...still).map((one) => ({ ...one, was: undefined })),
+				stillLine: "still",
+				cut,
+			}),
+		],
 	});
 
 	it("shows the same finding at another line, and no other finding", () => {
@@ -164,12 +181,12 @@ describe("#6599: the blockers a tool result told", () => {
 	it("knows the lines the last text named", () => {
 		// RECURRENCE GUARDED: #5998: pi-lens's own format moved a told blocker, and
 		// with no word of it the agent looks at the old line.
-		const { tell, namesLine } = session();
+		const { tell, knows } = session();
 		tell(told([finding("one", 3)]));
-		expect(namesLine(finding("one", 3))).toBe(true);
-		expect(namesLine(finding("one", 5))).toBe(false);
+		expect(knows(finding("one", 3))).toBe(true);
+		expect(knows(finding("one", 5))).toBe(false);
 		tell(told([], [finding("one", 5)]));
-		expect(namesLine(finding("one", 5))).toBe(true);
+		expect(knows(finding("one", 5))).toBe(true);
 	});
 
 	it("does not show a finding a later result no longer names", () => {
@@ -181,15 +198,69 @@ describe("#6599: the blockers a tool result told", () => {
 		expect(shows(finding("one"))).toBe(false);
 	});
 
-	it("does not show a finding past the ones a block prints", () => {
-		// RECURRENCE GUARDED: the block prints ten and a count; a finding added
-		// behind the count must not read as told.
-		const rows = Array.from({ length: 12 }, (_, i) => finding(`m${i}`));
+	it("counts a finding only when the text as sent prints its row", () => {
+		// RECURRENCE GUARDED: #6599 review F1, F4: the ids came from the list that
+		// went into the text, so a row the cap cut, or left to "... and 2 more",
+		// was "reported earlier" though the agent never saw it.
+		const rows = [finding("a", 1), finding("b", 2), finding("b c", 3)];
 		const { tell, shows } = session();
-		tell(told(rows));
-		expect(shows(...rows)).toBe(true);
-		expect(shows(...rows, finding("m12"))).toBe(false);
-		expect(shows(finding("m11"))).toBe(false);
+		tell(told(rows, [], "STOP\n  L1: a\n  L2: b\n  L3: b"));
+		expect(shows(finding("a", 1), finding("b", 2))).toBe(true);
+		expect(shows(finding("b c", 3))).toBe(false);
+		// One row for two equal findings tells one of them.
+		tell(told([finding("a", 1), finding("a", 1)], [], "L1: a"));
+		expect(shows(finding("a", 1))).toBe(true);
+		expect(shows(finding("a", 1), finding("a", 1))).toBe(false);
+	});
+
+	it("counts a first row that is longer than the message cap", () => {
+		// It can never be whole: not counted, it would come at every prompt.
+		const { tell, shows } = session();
+		tell(told([finding("long row"), finding("two")], [], "L3: long", true));
+		expect(shows(finding("long row"))).toBe(true);
+		expect(shows(finding("two"))).toBe(false);
+	});
+
+	it("knows a new line only from a text that prints it", () => {
+		// RECURRENCE GUARDED: #6599 review F4: the short line names five places,
+		// and all the lines counted as told.
+		const at = (shift: number) =>
+			Array.from({ length: 6 }, (_, i) => finding(`m${i}`, i + shift));
+		const { tell, knows } = session();
+		tell(told(at(1)));
+		expect(knows(...at(1))).toBe(true);
+		const retold = (shift: number) => {
+			const { still } = splitTold(
+				asked(...at(shift)),
+				at(1).map((row, i) => ({
+					id: asked(row)[0]?.id ?? "",
+					line: String(i + 1),
+				})),
+			);
+			return {
+				blockers: [
+					toldBlocker("still", {
+						file: "src/a.ts",
+						fresh: [],
+						still,
+						stillLine: "still",
+					}),
+				],
+			};
+		};
+		tell(retold(20));
+		expect(knows(...at(20))).toBe(false);
+		expect(knows(...at(20).slice(0, 5), finding("m5", 6))).toBe(true);
+	});
+
+	it("tells equal findings apart by their lines", () => {
+		// RECURRENCE GUARDED: an equal new finding above an old one must not make
+		// the old one news.
+		const { tell, knows } = session();
+		tell(told([finding("one", 3)]));
+		tell(told([finding("one", 2)], [finding("one", 4)]));
+		expect(knows(finding("one", 2), finding("one", 4))).toBe(true);
+		expect(knows(finding("one", 4))).toBe(false);
 	});
 
 	it("shows nothing once another extension replaced the text", () => {

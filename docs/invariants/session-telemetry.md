@@ -178,12 +178,16 @@
 
   A tool result counts as well (#6599). `details` of the result name the
   blockers its text shows, the lines it gives them and a hash of the text, so a
-  result another extension rewrote counts for nothing. An entry never repeats
+  result another extension rewrote counts for nothing. The record is made from
+  the text as sent (`toldBlocker`): a row the message cap cut, a finding past
+  the rows a block prints, and a new line past the five places of the short
+  line are not told, and come with the next text. An entry never repeats
   what the next request would replay; what it says then depends on what is held:
 
   | The next request replays | The agent is told |
   | --- | --- |
   | nothing of this blocker | file, line and reason in full |
+  | some of the file's blockers | the others in full, and one line for the told ones |
   | an older version (other message, tool or rule, or one more of the same) | the new one in full |
   | the same blocker at the same line, and nothing else is new | nothing; the commit gate still gets its record |
   | the same blocker at the same line, beside other news | one line with file, line and rule |
