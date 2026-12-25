@@ -80,6 +80,10 @@ describe("#5905: a shown finding", () => {
 		expect(head([...one, stale])).toEqual([
 			"pi-lens told the agent: 2 errors and 1 outdated error in 2 files",
 		]);
+		// A damaged one is in neither count.
+		expect(head([...one, { ...stale, stale: "no" as never }])).toEqual([
+			"pi-lens told the agent: 2 errors in src/app.ts",
+		]);
 		// An entry from before #6623, or one with only an advisory.
 		expect(head(undefined)).toEqual(["pi-lens told the agent: advisory notes"]);
 	});

@@ -236,7 +236,6 @@ export function rearmOnReobservation(
 		policySuppressed: _policySuppressed,
 		staleReason: _staleReason,
 		staleDeliveryCount: _staleDeliveryCount,
-		staleCountedFiles: _staleCountedFiles,
 		rewrittenAtMs: _rewrittenAtMs,
 		analysisAnchor: _analysisAnchor,
 		outsideChangeRefused: _outsideChangeRefused,
@@ -1360,7 +1359,6 @@ export class BlockerLedger {
 		const {
 			staleReason: _cleared,
 			staleDeliveryCount: _clearedCount,
-			staleCountedFiles: _clearedFiles,
 			...rest
 		} = existing;
 		this._pendingInlineBlockers.set(key, {

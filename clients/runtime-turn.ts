@@ -1277,8 +1277,6 @@ function driftCapNote(
 		: undefined;
 }
 
-const ADVISORY_LABEL = "ℹ️ Advisory — no action required this turn:\n";
-
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const {
 		ctxCwd,
@@ -2523,11 +2521,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const advisoryPart =
 				(driftAxis === undefined ? section.whole : section.text) +
 				(retirementNote ? `\n${retirementNote}` : "");
-			replayedBlockers.set(advisoryPart, {
-				...section,
-				filePath: bPath,
-				told: (sent) => section.told(sent.slice(ADVISORY_LABEL.length)),
-			});
+			replayedBlockers.set(advisoryPart, { filePath: bPath, ...section });
 			// @delivery-surface: runtime-turn:unresolved-inline-blocker
 			advisoryParts.push(advisoryPart);
 			// #4617: the demoted advisory is about this file, which a no-write turn
@@ -7155,7 +7149,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// rides the blocker replay, so every advisory part gets the label.
 		...advisoryParts.map((raw) => ({
 			raw,
-			text: ADVISORY_LABEL + raw,
+			text: `ℹ️ Advisory — no action required this turn:\n${raw}`,
 		})),
 	];
 	const findingParts = composedParts.map((part) => part.text);
@@ -7204,7 +7198,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			},
 		});
 	};
-	if (holdScope.isCurrent()) for (const count of silentDriftCounts) count();
+	for (const count of silentDriftCounts) count();
 	if (findingParts.length > 0) {
 		dbg(
 			`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`,

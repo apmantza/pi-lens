@@ -525,9 +525,9 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			// names in neither form is over, so its return is news.
 			for (const told of details.blockers ?? []) {
 				const { file, id, still = "", stale = false } = told;
-				const shown = blockers.get(file);
-				const before =
-					shown?.stale === stale ? shown.findings.map((one) => one.id) : [];
+				const before = (blockers.get(file)?.findings ?? []).map(
+					(one) => one.id,
+				);
 				const kept = named(still).filter(({ id: one }) => {
 					const at = before.indexOf(one);
 					if (at >= 0) before.splice(at, 1);

@@ -3177,12 +3177,14 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			for (const other of ["one.ts", "two.ts"]) {
 				// Recorded again with no live text between: a late primary answer.
 				const file = pastEofRecord(rig, "pe.ts", "z");
-				touch(rig, other);
+				// News, so that the second message is not a repeat of the first.
+				late(rig, [[1, "r1", `news ${other}`]]);
 				told += (await host.turnEnd())?.content ?? "";
 				expect(pending(rig, file)).toBe(false);
 				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
 			}
-			expect(count(told, RETIRED_NOTE)).toBe(1);
+			expect(count(told, RETIRED_NOTE)).toBe(2);
+			expect(count(told, "pe.ts cited past EOF z")).toBe(2);
 		} finally {
 			rig.cleanup();
 		}
@@ -3228,6 +3230,15 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				expect(noBlocker).toBe(true);
 				updateDeliverySlot(rig.cwd, SESSION, { staged: older });
 			}
+			// The MCP host's reader, which leaves the message waiting.
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+			)?.messages[0]?.content;
+			expect(peeked?.includes("Address 🔴 blockers")).toBe(row.line);
 			const told = host.entries.draft(host.reader())?.content;
 			expect(told).toContain("[r1] bad");
 			expect(told?.includes("T-FAILED")).toBe(failed !== undefined);
