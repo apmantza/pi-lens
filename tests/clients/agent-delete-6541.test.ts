@@ -812,7 +812,7 @@ describe("the commit gate after a delete", () => {
 					id: "two",
 					message: "worse call",
 					filePath: b,
-					line: 2,
+					line: 5,
 					severity: "error",
 					semantic: "blocking",
 					tool: "lsp",
@@ -823,7 +823,7 @@ describe("the commit gate after a delete", () => {
 		);
 		await bash("mv a.ts b.ts");
 		expect(held()).toEqual([["b.ts", "lsp+tree-sitter"]]);
-		// The overwritten file's line 2 is no line of these bytes.
+		// The overwritten file's line 5 is no line of these bytes.
 		expect(sweepInlineBlockerPastEof(runtime, root).demoted).toBe(0);
 		const answer = (runner: string) =>
 			runtime.blockers.clearInlineBlockers(b, undefined, undefined, {
