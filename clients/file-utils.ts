@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
+import { readBoundedFile } from "./bounded-file-read.js";
 import { Minimatch, type MinimatchOptions } from "./deps/minimatch.js";
 import { detectFileRole } from "./file-role.js";
 import { FRESHNESS_CADENCE_MS } from "./freshness-cadence.js";
@@ -1224,14 +1225,8 @@ function readGitignorePatterns(
 	layer: GitignorePatternLayer = "gitignore",
 ): GitignorePattern[] {
 	const gitignorePath = path.join(rootDir, ".gitignore");
-	try {
-		return parseGitignoreContent(
-			fs.readFileSync(gitignorePath, "utf-8"),
-			layer,
-		);
-	} catch {
-		return [];
-	}
+	const { text } = readBoundedFile(gitignorePath);
+	return text === undefined ? [] : parseGitignoreContent(text, layer);
 }
 
 function ancestorDirsBetween(rootDir: string, targetDir: string): string[] {

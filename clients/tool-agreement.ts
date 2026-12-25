@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { type BoundedFileRead, readBoundedFile } from "./bounded-file-read.js";
 import { load as loadYaml } from "./deps/js-yaml.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
 import { readProjectJson } from "./json-cache-read.js";
@@ -472,45 +473,16 @@ function decideNodeVersionAgreement(
 	return { decision: "established", lockfile: supplier };
 }
 
-type LockfileRead =
-	| { kind: "text"; text: string }
-	| { kind: "too-large" }
-	| { kind: "unreadable" };
-
-/** Read a lockfile without ever holding more than the bound plus one byte. */
-function readLockfileBounded(filePath: string): LockfileRead {
-	let fd: number | undefined;
-	try {
-		fd = fs.openSync(filePath, "r");
-		const buffer = Buffer.allocUnsafe(
-			Math.min(fs.fstatSync(fd).size, NODE_LOCKFILE_MAX_BYTES) + 1,
-		);
-		let total = 0;
-		while (total < buffer.length) {
-			const read = fs.readSync(fd, buffer, total, buffer.length - total, null);
-			if (read === 0) break;
-			total += read;
-		}
-		return total > NODE_LOCKFILE_MAX_BYTES
-			? { kind: "too-large" }
-			: { kind: "text", text: buffer.toString("utf8", 0, total) };
-	} catch {
-		return { kind: "unreadable" };
-	} finally {
-		if (fd !== undefined) {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				// A failed close cannot change what was already read.
-			}
-		}
-	}
-}
+/** {@link lockfileReadDecline} is the record of a refused lockfile. */
+const LOCKFILE_READ = {
+	maxBytes: NODE_LOCKFILE_MAX_BYTES,
+	ownRecord: true,
+} as const;
 
 function lockfileReadDecline(
 	tool: string,
 	lockfile: "pnpm-lock.yaml" | "yarn.lock",
-	read: Exclude<LockfileRead, { kind: "text" }>,
+	read: Exclude<BoundedFileRead, { kind: "ok" }>,
 ): ToolAgreement {
 	return read.kind === "too-large"
 		? {
@@ -560,8 +532,8 @@ function pnpmAgreement(
 	lockDir: string,
 ): ToolAgreement {
 	const filePath = path.join(lockDir, "pnpm-lock.yaml");
-	const read = readLockfileBounded(filePath);
-	if (read.kind !== "text") {
+	const read = readBoundedFile(filePath, LOCKFILE_READ);
+	if (read.kind !== "ok") {
 		return lockfileReadDecline(tool, "pnpm-lock.yaml", read);
 	}
 	let doc: unknown;
@@ -683,8 +655,8 @@ function yarnAgreement(
 	range: string,
 	filePath: string,
 ): ToolAgreement {
-	const read = readLockfileBounded(filePath);
-	if (read.kind !== "text") return lockfileReadDecline(tool, "yarn.lock", read);
+	const read = readBoundedFile(filePath, LOCKFILE_READ);
+	if (read.kind !== "ok") return lockfileReadDecline(tool, "yarn.lock", read);
 	// Yarn writes CRLF or lone CR on some platforms; Classic block splitting is
 	// LF-only, so fold line endings once before either parse.
 	const raw = normalizeToLF(read.text);
