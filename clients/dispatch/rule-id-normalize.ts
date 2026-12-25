@@ -306,7 +306,7 @@ export function restatesFinding(
 		);
 	if (standing.tool !== "lsp") return false;
 	if (standing.rule === sameAnalyzerRule(tool, rule)) return true;
-	const [source, code] = standing.rule.split(":");
+	const [source = "", code = ""] = standing.rule.split(":");
 	const problems = TS_SOURCES.includes(source) ? TS_CODES.get(code) : undefined;
 	const problem = findingClassOf(copy) ?? LINT_PROBLEMS.get(`${tool} ${rule}`);
 	if (!problem || !problems?.includes(problem)) return false;

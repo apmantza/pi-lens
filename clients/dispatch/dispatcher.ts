@@ -518,12 +518,13 @@ function mergeFindingClasses(
 	return merged;
 }
 
-const SEVERITY_RANK: Record<Diagnostic["severity"], number> = {
-	error: 3,
-	warning: 2,
-	info: 1,
-	hint: 0,
-};
+/** Lowest first. */
+const SEVERITY_ORDER: readonly Diagnostic["severity"][] = [
+	"hint",
+	"info",
+	"warning",
+	"error",
+];
 
 /**
  * One row for one problem that two tools report on a line (#131, #6590):
@@ -549,8 +550,8 @@ export function suppressRestatedFindings(
 			if (semanticRank(other.semantic) >= semanticRank(d.semantic))
 				dropped.add(d);
 		} else if (
-			SEVERITY_RANK[withClassSeverity(d).severity] >
-			SEVERITY_RANK[other.severity]
+			SEVERITY_ORDER.indexOf(withClassSeverity(d).severity) >
+			SEVERITY_ORDER.indexOf(other.severity)
 		) {
 			dropped.add(other);
 		} else if (d.semantic !== "blocking" && d.severity !== "error") {
