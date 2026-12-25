@@ -1402,7 +1402,7 @@ function recheckAnswer(
 		)?.map(at),
 	);
 	const isNews = (d: Diagnostic) =>
-		d.runnerFault === true || (d.semantic === "blocking" && !seen.has(at(d)));
+		d.semantic === "blocking" && !seen.has(at(d));
 	return {
 		...result,
 		diagnostics: result.diagnostics.filter(isNews),
