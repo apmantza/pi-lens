@@ -37,7 +37,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
 
 /**
  * `// oxlint: <mode>` in `a.ts` picks the answer about a file that calls
- * `use(`: `unsafe <text>` reports each call, `crash` ends with no report,
+ * `use(`: `unsafe <text>` reports each call, `advise <text>` does so as a
+ * warning, `crash` ends with no report,
  * `slow` waits for the file `release` and then finds nothing, and `ok` finds a
  * warning only.
  */
@@ -52,10 +53,11 @@ const calls = lines.flatMap((text, i) => (text.includes("= use(") ? [i + 1] : []
 const mode = /\\/\\/ oxlint: (.*)/.exec(read(path.join(path.dirname(target), "a.ts")))?.[1] ?? "";
 const answer = (found) => {
 	const warns = mode === "ok" && calls.length > 0;
+	const advise = mode.startsWith("advise ");
 	const diagnostics = (warns ? [1] : found).map((line) => ({
-		message: warns ? "Odd import" : "Unsafe call of " + mode.slice(7),
+		message: warns ? "Odd import" : "Unsafe call of " + mode.split(" ")[1],
 		code: "typescript-eslint(no-unsafe-call)",
-		severity: warns ? "warning" : "error",
+		severity: warns || advise ? "warning" : "error",
 		causes: [],
 		url: "",
 		help: "",
@@ -64,7 +66,7 @@ const answer = (found) => {
 		related: [],
 	}));
 	console.log(JSON.stringify({ diagnostics, number_of_files: 1, number_of_rules: 1, threads_count: 1, start_time: 0.01 }));
-	process.exitCode = found.length > 0 ? 1 : 0;
+	process.exitCode = found.length > 0 && !advise ? 1 : 0;
 };
 if (calls.length === 0) answer([]);
 else if (mode === "crash") { console.error("panicked"); process.exitCode = 101; }
@@ -74,7 +76,7 @@ else if (mode === "slow") {
 		clearInterval(poll);
 		answer([]);
 	}, 20);
-} else answer(mode.startsWith("unsafe ") ? calls : []);
+} else answer(mode.includes(" ") ? calls : []);
 `;
 
 const a = (mode: string) =>
@@ -100,11 +102,14 @@ async function fixInImport(
 	{
 		before = B_BEFORE,
 		after = B_AFTER,
+		initial = "unsafe value",
 		flags = {},
 		release = false,
 	}: {
 		before?: string;
 		after?: string;
+		/** The mode of `a.ts` before its first edit. */
+		initial?: string;
 		flags?: Record<string, boolean>;
 		/** Let a `slow` linter answer between the two turns. */
 		release?: boolean;
@@ -122,7 +127,7 @@ async function fixInImport(
 	file("node_modules/.bin/oxlint.cmd", '@node "%~dp0\\oxlint" %*\r\n');
 	file("package.json", '{"name":"p","private":true}\n');
 	file(".oxlintrc.json", "{}\n");
-	const aFile = file("src/a.ts", a("unsafe value"));
+	const aFile = file("src/a.ts", a(initial));
 	const bFile = file("src/b.ts", before);
 	const handle = await startPiSession({
 		root: fixture.root,
@@ -285,6 +290,22 @@ describe("a blocker whose import changed (#6560)", () => {
 			expect(read).not.toMatch(/L4\b.*Unsafe call/);
 		}
 		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
+	});
+
+	it("keeps a blocker --lens-warnings-as-errors made of a warning", async () => {
+		// The linter's copy is a warning, which records nothing: only counting it
+		// as seen keeps the row.
+		const run = await fixInImport("promoted", ["advise value", "ok"], {
+			initial: "advise value",
+			flags: { "no-delta": false, "lens-warnings-as-errors": true },
+		});
+		expect(run.commits.map((text) => text.includes(GATE_BLOCK))).toEqual([
+			true,
+			true,
+			false,
+			false,
+		]);
+		expect(run.rechecks).toHaveLength(2);
 	});
 
 	it("reads not checked, and still blocks, when the linter fails", async () => {
