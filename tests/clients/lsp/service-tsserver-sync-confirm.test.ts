@@ -3171,8 +3171,10 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 		diagnosticProvider: { interFileDependencies: false },
 	};
 
+	let stopFastClock: () => void;
 	beforeEach(() => {
-		onTestFinished(startFastClock());
+		stopFastClock = startFastClock();
+		onTestFinished(stopFastClock);
 	});
 
 	beforeEach(async () => {
@@ -3734,6 +3736,8 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// published. It now ends with its own record, its touch reads it
 	// unmeasured, and it latches nothing.
 	it("a superseded first-contact probe latches nothing at its deadline (#5940 P1)", async () => {
+		// The server must answer inside 300 ms: 30 real ms on the fast clock.
+		stopFastClock();
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
 		const latency = await import("../../../clients/latency-logger.js");
