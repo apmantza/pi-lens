@@ -1436,10 +1436,13 @@ export class LSPService {
 	 * counts for it (CR1/CR2).
 	 */
 	private createdSince(client: LSPClientInfo, at: number): boolean {
+		// #6541: a disk change names its root as `normalizeMapKey` spells it, a
+		// client's own record as the client spells it. Both are this root.
+		const rootKey = normalizeMapKey(client.root);
 		return (
 			workspaceFileCreatedAtFor(
 				(id) => id === client.serverId,
-				(root) => root === client.root,
+				(root) => root === client.root || root === rootKey,
 				(creation) =>
 					creation.sentTo !== "holders" &&
 					!lastPushSavedOn(client, creation.path),
@@ -4230,7 +4233,9 @@ export class LSPService {
 				notifySkippedServerIds.has(entry.info.id)
 					? workspaceFileCreatedAtFor(
 							(id) => id === entry.info.id,
-							(root) => root === entry.client.root,
+							(root) =>
+								root === entry.client.root ||
+								root === normalizeMapKey(entry.client.root),
 							(creation) =>
 								creation.sentTo === "holders" &&
 								creation.path !== normalizedPath,

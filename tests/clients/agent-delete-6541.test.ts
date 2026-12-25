@@ -32,6 +32,7 @@ import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import type { LspMutationContext } from "../../clients/lsp-mutation.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -62,6 +63,14 @@ const notified = vi.fn(async (_filePath: string, _type: number) => undefined);
 let calls = 0;
 
 const at = (name: string): string => path.join(root, name);
+/** As a publish spells a path: the path-key form, forward-slashed on Windows. */
+const keys = (files: readonly string[]): string[] => files.map(normalizeMapKey);
+const publishedPaths = () =>
+	publishes.map(({ paths }) => (paths === "unknown" ? paths : keys(paths)));
+const toldDeleted = () =>
+	keys(
+		notified.mock.calls.filter(([, type]) => type === 3).map(([file]) => file),
+	);
 
 function write(name: string, text = "export const x = 1;\n"): string {
 	fs.mkdirSync(path.dirname(at(name)), { recursive: true });
@@ -282,11 +291,9 @@ describe("a deleted file is one published change (#6541)", () => {
 
 			await run();
 
-			expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+			expect(publishedPaths()).toEqual([keys([gone])]);
 			expect(runtime.projectSeq).toBeGreaterThan(before);
-			expect(notified.mock.calls.filter(([, type]) => type === 3)).toEqual([
-				[gone, 3],
-			]);
+			expect(toldDeleted()).toEqual(keys([gone]));
 		});
 
 	for (const [name, run] of FILE_ROUTES)
@@ -317,8 +324,9 @@ describe("a stored project check after a delete", () => {
 			const refusedAt = () =>
 				workspaceFileCreatedAtFor(
 					() => true,
-					(held) => held === root,
-					({ path: changed }) => changed === root,
+					// The form the publisher records and `createdSince` compares.
+					(held) => held === normalizeMapKey(root),
+					({ path: changed }) => changed === normalizeMapKey(root),
 				);
 			expect(refusedAt()).toBe(0);
 
@@ -340,10 +348,8 @@ describe("a deleted folder reaches every file pi-lens held under it", () => {
 
 			await run();
 
-			expect(publishes.map(({ paths }) => paths)).toEqual([[at("src")]]);
-			expect(
-				notified.mock.calls.filter(([, type]) => type === 3).map(([p]) => p),
-			).toEqual(files);
+			expect(publishedPaths()).toEqual([keys([at("src")])]);
+			expect(toldDeleted()).toEqual(keys(files));
 			expect(reads(importer)).toBe("not checked");
 			expect(reads(besides)).toBe("checked");
 		});
@@ -406,7 +412,7 @@ describe("a delete the hooks could miss", () => {
 		const gone = write("src/gone.ts");
 		const importer = clean("app.ts", 'import "./src/gone";\n');
 		await bash("rm src/gone.ts; false", { isError: true });
-		expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+		expect(publishedPaths()).toEqual([keys([gone])]);
 		expect(reads(importer)).toBe("not checked");
 	});
 
@@ -414,7 +420,7 @@ describe("a delete the hooks could miss", () => {
 		const gone = write("pkg/gone.ts");
 		const importer = clean("pkg/app.ts", 'import "./gone";\n');
 		await bash("rm gone.ts", { cwd: at("pkg") });
-		expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+		expect(publishedPaths()).toEqual([keys([gone])]);
 		expect(reads(importer)).toBe("not checked");
 	});
 });
@@ -762,8 +768,15 @@ describe("the commit gate after a delete", () => {
 			await run();
 			expect(commit().block).toBe(true);
 			expect(commit().block).toBe(true);
-			expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
-				{ filePath: at(to), diagnostics: [{ filePath: at(to) }] },
+			expect(
+				runtime.blockers
+					.getInlineBlockersSnapshot()
+					.map(({ filePath, diagnostics }) => ({
+						filePath: normalizeMapKey(filePath),
+						diagnostics: keys((diagnostics ?? []).map((d) => d.filePath ?? "")),
+					})),
+			).toEqual([
+				{ filePath: normalizeMapKey(at(to)), diagnostics: keys([at(to)]) },
 			]);
 		});
 
