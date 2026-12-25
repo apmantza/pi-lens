@@ -11,18 +11,48 @@
  * returns the file's bytes. `vi.spyOn(fs, "readFileSync")` cannot redefine
  * node:fs's ESM namespace export (see hashline-anchor-index-cache.test.ts),
  * so it is wrapped through `vi.mock` with the original spread in.
+ *
+ * #6617, the same family: its cases wrap `readFile` of `node:fs/promises` too
+ * and count both, so the gate follows the extraction read wherever it lives.
  */
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const gate = vi.hoisted(() => ({
 	arm: undefined as { file: string; write: () => void } | undefined,
+	// #6617: acts around the nth read of `file`, sync or promise.
+	nth: undefined as
+		| {
+				file: string;
+				n: number;
+				before: () => void;
+				after?: () => void;
+		  }
+		| undefined,
 }));
+
+/** The armed #6617 gate, when this read is the one it waits for. */
+function takeNth(path: unknown) {
+	const armed = gate.nth;
+	if (!armed || String(path) !== armed.file) return undefined;
+	if (--armed.n > 0) return undefined;
+	gate.nth = undefined;
+	return armed;
+}
 
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
 	const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) => {
-		const out = actual.readFileSync(...args);
+		const nth = takeNth(args[0]);
+		nth?.before();
+		let out: ReturnType<typeof actual.readFileSync>;
+		try {
+			out = actual.readFileSync(...args);
+		} finally {
+			nth?.after?.();
+		}
 		const arm = gate.arm;
 		if (arm && String(args[0]) === arm.file) {
 			gate.arm = undefined;
@@ -33,14 +63,31 @@ vi.mock("node:fs", async (importOriginal) => {
 	return { ...actual, readFileSync };
 });
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
+		const nth = takeNth(args[0]);
+		nth?.before();
+		try {
+			return await actual.readFile(...args);
+		} finally {
+			nth?.after?.();
+		}
+	}) as typeof actual.readFile;
+	return { ...actual, readFile };
+});
+
 import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	buildOrUpdateGraph,
 	clearGraphCache,
 	clearReviewGraphWorkspaceCache,
+	flushReviewGraphPersistsForTests,
 	type GraphSeqHint,
 	getLastGraphBuildInfo,
+	waitForReviewGraphPersistsForTests,
 } from "../../clients/review-graph/builder.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
@@ -103,6 +150,158 @@ describe("review-graph seq fast path: a write after the hash read (#3535)", () =
 					(node) => node.symbolName === "alphaV3External",
 				),
 			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+type Graph = Awaited<ReturnType<typeof buildOrUpdateGraph>>;
+
+const TARGET = "export function target() { return 1; }\n";
+const IMPORTER =
+	'import { target } from "./target.js";\nexport const a = target();\n';
+const EDITED = IMPORTER + "export const b = 2;\n";
+
+function hasImport(graph: Graph, from: string, to: string): boolean {
+	const fromId = graph.fileNodes.get(normalizeMapKey(from));
+	const toId = graph.fileNodes.get(normalizeMapKey(to));
+	return graph.edges.some(
+		(edge) =>
+			edge.kind === "imports" && edge.from === fromId && edge.to === toId,
+	);
+}
+
+/**
+ * #6617: the builder hashed one read of a file and parsed a second one. A file
+ * that was gone or empty for the second read got a node with no imports, stored
+ * under the hash of its real bytes, so no later build parsed it again.
+ */
+describe("review-graph: a file's hash and imports come from one read (#6617)", () => {
+	afterEach(() => {
+		gate.nth = undefined;
+		clearReviewGraphWorkspaceCache();
+	});
+
+	async function project(importer = IMPORTER) {
+		const env = setupTestEnvironment("pi-lens-graph-one-read-6617-");
+		const target = createTempFile(env.tmpDir, "src/target.ts", TARGET);
+		const user = createTempFile(env.tmpDir, "src/user.ts", importer);
+		const facts = new FactStore();
+		const hint = makeSeqHint();
+		clearGraphCache();
+		await buildOrUpdateGraph(env.tmpDir, [user], facts, hint);
+		const build = (changed: string, seq: boolean = true) => {
+			hint.bump(changed);
+			return buildOrUpdateGraph(
+				env.tmpDir,
+				[changed],
+				facts,
+				seq ? hint : undefined,
+			);
+		};
+		return { env, target, user, build };
+	}
+
+	/** Save an edit of the importer that vanishes before the second read. */
+	function loseSecondRead(user: string, lose: () => void) {
+		fs.writeFileSync(user, EDITED);
+		gate.nth = { file: normalizeMapKey(user), n: 2, before: lose };
+	}
+
+	it.each([
+		["seq fast path, deleted and restored", true, "seq-fastpath", fs.rmSync],
+		["sweep path, deleted and restored", false, "incremental", fs.rmSync],
+		[
+			"seq fast path, truncated and rewritten",
+			true,
+			"seq-fastpath",
+			(file: string) => fs.writeFileSync(file, ""),
+		],
+	] as const)("%s", async (_name, seq, mode, lose) => {
+		const { env, target, user, build } = await project();
+		try {
+			loseSecondRead(user, () => lose(user));
+			await build(user, seq);
+			expect(getLastGraphBuildInfo().mode).toBe(mode);
+			// A build that reads the file once never reaches the second read.
+			gate.nth = undefined;
+			fs.writeFileSync(user, EDITED);
+
+			const graph = await build(user, seq);
+			expect(hasImport(graph, user, target)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a graph read from disk has the import", async () => {
+		const { env, target, user, build } = await project();
+		try {
+			loseSecondRead(user, () => fs.rmSync(user));
+			await build(user);
+			gate.nth = undefined;
+			fs.writeFileSync(user, EDITED);
+			flushReviewGraphPersistsForTests();
+			await waitForReviewGraphPersistsForTests();
+			clearReviewGraphWorkspaceCache();
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo().reused).toBe(true); // from disk
+			expect(hasImport(graph, user, target)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("an importer parsed again for a new file keeps no hash of unparsed bytes", async () => {
+		const { env, user, build } = await project(
+			'import { later } from "./later.js";\nexport const a = later;\n',
+		);
+		try {
+			const bytes = fs.readFileSync(user);
+			const later = createTempFile(
+				env.tmpDir,
+				"src/later.ts",
+				"export const later = 1;\n",
+			);
+			gate.nth = {
+				file: normalizeMapKey(user),
+				n: 1,
+				before: () => fs.rmSync(user),
+				after: () => fs.writeFileSync(user, bytes),
+			};
+			await build(later);
+			expect(gate.nth).toBeUndefined(); // the importer was read
+
+			const graph = await build(user);
+			expect(hasImport(graph, user, later)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a v10 graph on disk, which may lack the import, is rebuilt", async () => {
+		const { env, target, user } = await project();
+		try {
+			flushReviewGraphPersistsForTests();
+			await waitForReviewGraphPersistsForTests();
+			const cache = path.join(
+				getProjectDataDir(env.tmpDir),
+				"cache",
+				"review-graph.json.gz",
+			);
+			const stored = JSON.parse(gunzipSync(fs.readFileSync(cache)).toString());
+			stored.version = "v10";
+			stored.edges = stored.edges.filter(
+				(edge: { kind: string }) => edge.kind !== "imports",
+			);
+			fs.writeFileSync(cache, gzipSync(JSON.stringify(stored)));
+			clearReviewGraphWorkspaceCache();
+
+			const graph = await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			expect(getLastGraphBuildInfo().mode).toBe("full");
+			expect(hasImport(graph, user, target)).toBe(true);
 		} finally {
 			env.cleanup();
 		}

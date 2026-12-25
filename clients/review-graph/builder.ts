@@ -16,7 +16,6 @@ import {
 } from "../gzip-stage-write.js";
 import type { CallGraphEvidenceCoverage } from "../call-graph.js";
 import { FactStore, type ReadonlyFactStore } from "../dispatch/fact-store.js";
-import { fileContentProvider } from "../dispatch/facts/file-content.js";
 import type { FunctionSummary } from "../dispatch/facts/function-facts.js";
 import type {
 	ImportEntry,
@@ -167,7 +166,9 @@ import {
 // v10 (#6444): package.json `#` subpath imports now resolve to in-project
 // files. A v9 snapshot has no edges for those importers, so serving it after
 // upgrade would keep the reported missing dependent until a full rebuild.
-export const REVIEW_GRAPH_VERSION = "v10";
+// v11 (#6617): an incremental update hashed one read of a file and parsed a
+// second, so a stored v10 graph can lack a file's imports under its real hash.
+export const REVIEW_GRAPH_VERSION = "v11";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -1327,6 +1328,23 @@ function contentHashEntry(file: string): string {
 		return hashFileBytes(file);
 	} catch {
 		return "missing";
+	}
+}
+
+/**
+ * #6617: one read gives the bytes that are parsed and the hash recorded for
+ * them. A second read can see the file gone or half written, and its graph node
+ * would then be stored under the first read's hash.
+ */
+function readHashedContent(file: string): {
+	content: string | null;
+	hash: string;
+} {
+	try {
+		const bytes = fs.readFileSync(file);
+		return { content: bytes.toString("utf-8"), hash: hashContentBytes(bytes) };
+	} catch {
+		return { content: null, hash: "missing" };
 	}
 }
 
@@ -3895,14 +3913,10 @@ async function ensureReviewGraphFacts(
 	filePath: string,
 	cwd: string,
 	facts: FactStore,
-	contentOverride?: string | null,
+	contentOverride: string | null,
 ): Promise<void> {
 	const ctx = makeCtx(filePath, cwd, facts);
-	if (contentOverride === undefined) {
-		await fileContentProvider.run(ctx, facts);
-	} else {
-		facts.setFileFact(filePath, "file.content", contentOverride);
-	}
+	facts.setFileFact(filePath, "file.content", contentOverride);
 	// The import/function fact providers parse via the shared tree-sitter client
 	// (#419/#402 — no `typescript` compiler). Loaded on demand + run here so
 	// file.imports / file.reexports / file.functionSummaries are populated before
@@ -4224,7 +4238,7 @@ async function getExtractor(
 async function extractTreeSitterSymbols(
 	filePath: string,
 	languageId: string,
-	contentOverride?: string | null,
+	content: string | null,
 ): Promise<ExtractedSymbols & { wasmTrap?: WasmTrapState | undefined }> {
 	const empty: ExtractedSymbols = {
 		symbols: [],
@@ -4236,14 +4250,13 @@ async function extractTreeSitterSymbols(
 			imports: "unavailable",
 		},
 	};
-	if (contentOverride === null) return empty;
+	if (content === null) return empty;
 	const treeSitterClient = getSharedTreeSitterClient();
 	if (!treeSitterClient) return empty;
 	const initialized = await treeSitterClient.init();
 	if (!initialized) return empty;
 	const extractor = await getExtractor(languageId);
 	if (!extractor) return empty;
-	const content = contentOverride ?? fs.readFileSync(filePath, "utf-8");
 	const extracted = await treeSitterClient.withParsedTree(
 		filePath,
 		languageId,
@@ -4699,17 +4712,9 @@ function addCxxIncludeEdges(
 	graph: ReviewGraph,
 	cwd: string,
 	filePath: string,
-	ignoredIds?: ReadonlySet<string>,
-	contentOverride?: string | null,
+	ignoredIds: ReadonlySet<string> | undefined,
+	content: string | null,
 ): void {
-	let content = contentOverride;
-	if (content === undefined) {
-		try {
-			content = fs.readFileSync(filePath, "utf-8");
-		} catch {
-			return;
-		}
-	}
 	if (content === null) return;
 	const fromNode = ensureFileNode(graph, filePath, cwd, "cpp");
 	for (const line of content.split(/\r?\n/)) {
@@ -4805,8 +4810,8 @@ async function addFileToGraph(
 	graph: ReviewGraph,
 	cwd: string,
 	file: string,
-	ignoredIds?: ReadonlySet<string>,
-	contentOverride?: string | null,
+	ignoredIds: ReadonlySet<string> | undefined,
+	contentOverride: string | null,
 ): Promise<void> {
 	const kind = detectFileKind(file);
 	if (!kind || !MAIN_KINDS.has(kind)) return;
@@ -5131,9 +5136,16 @@ async function updateGraphFiles(
 	graph: ReviewGraph,
 	cwd: string,
 	files: string[],
+	hashes: Map<string, string>,
 	facts: FactStore,
 	ignoredIds?: ReadonlySet<string>,
 ): Promise<GraphFileImportChange[]> {
+	// #6617: replaces the caller's change-check hash with the parsed bytes' hash.
+	const addFromDisk = async (file: string): Promise<void> => {
+		const { content, hash } = readHashedContent(file);
+		hashes.set(file, hash);
+		await addFileToGraph(graph, cwd, file, ignoredIds, content);
+	};
 	// #2074: index ONCE, up front, then keep the indexes live through the update.
 	// This is the same single O(graph) pass the terminal `rebuildIndexes` used to
 	// cost, moved to the front, and it buys three things: the two
@@ -5159,7 +5171,7 @@ async function updateGraphFiles(
 		preservedIncoming.push(
 			...removeFileOwnedGraphData(graph, file, removedEdges),
 		);
-		await addFileToGraph(graph, cwd, file, ignoredIds);
+		await addFromDisk(file);
 	}
 	// #4346: a file new to the graph can resolve an import another file left
 	// unresolved, and only that importer's own parse adds the edge a full build
@@ -5189,7 +5201,7 @@ async function updateGraphFiles(
 			preservedIncoming.push(
 				...removeFileOwnedGraphData(graph, importer, removedEdges),
 			);
-			await addFileToGraph(graph, cwd, importer, ignoredIds);
+			await addFromDisk(importer);
 		}
 	}
 	if (removedEdges.size > 0) {
@@ -5428,19 +5440,13 @@ async function tryIncrementalFromCache(
 		return graph;
 	}
 
-	// Record content hashes for the newly-added files too, so the next run can
-	// tell their future drift from a real change (otherwise they would re-confirm
-	// as changed on every build until the next full rebuild).
-	for (const file of added) {
-		hashes.set(file, contentHashEntry(file));
-	}
-
 	const priorGeneration = cached.graph.buildGeneration;
 	const graph = cloneGraph(cached.graph);
 	const importChanges = await updateGraphFiles(
 		graph,
 		ctx.cwd,
 		filesToUpdate,
+		hashes,
 		ctx.facts,
 		ctx.ignoredIds,
 	);
@@ -5653,6 +5659,7 @@ async function trySeqFastpath(
 			graph,
 			cwd,
 			filesToUpdate,
+			hashes,
 			facts,
 			ignoredIds,
 		);
@@ -6076,15 +6083,8 @@ async function _doBuildGraph(
 	let extractedCount = 0;
 	const extractFiles = async (): Promise<void> => {
 		for (const file of filesToExtract) {
-			let content: string | null;
-			try {
-				const bytes = fs.readFileSync(file);
-				content = bytes.toString("utf-8");
-				fileHashes.set(file, hashContentBytes(bytes));
-			} catch {
-				content = null;
-				fileHashes.set(file, "missing");
-			}
+			const { content, hash } = readHashedContent(file);
+			fileHashes.set(file, hash);
 			await addFileToGraph(graph, cwd, file, ignoredIds, content);
 			if (normalizedChangedSet.has(file)) {
 				upsertChangedSymbols(graph, facts, file);
