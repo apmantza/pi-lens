@@ -146,7 +146,26 @@ export const PR_SMOKE_PATHS = [
  * classifier that answers `hotpath` at all — an edit that narrows either
  * must still run the lanes it selects.
  */
+/** The test files of the macOS leg's POSIX `ps` proof (ci.yml). */
+const MACOS_POSIX_TESTS = [
+	"tests/scripts/process-scan.test.ts",
+	"tests/clients/instance-reaper-posix-ps.test.ts",
+	"tests/clients/process-snapshot-owner-tags.test.ts",
+];
+/** The test files of the macOS leg's APFS anchors (ci.yml). */
+const MACOS_ANCHOR_TESTS = [
+	"tests/clients/path-utils.test.ts",
+	"tests/clients/diagnostic-dispositions.test.ts",
+	"tests/mcp/lsp-host-exit-5699.test.ts",
+	"tests/real-harness/lsp-host-exit-5699.test.ts",
+	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
+	"tests/real-harness/runner-host-exit-5703.test.ts",
+];
+
 export const HOT_PATH_PATHS = [
+	// #3801: the leg installs and runs its anchors only for a hot-path diff.
+	...MACOS_POSIX_TESTS,
+	...MACOS_ANCHOR_TESTS,
 	"clients/**",
 	"tools/**",
 	"rules/**",
@@ -262,6 +281,7 @@ export const INSTALL_PATHS = [
  * singletons, generation guard) is cross-cutting and stays off this list.
  */
 export const POSIX_PROCESS_PATHS = [
+	...MACOS_POSIX_TESTS,
 	"clients/process-snapshot.ts",
 	"clients/resource-sampler.ts",
 	"clients/child-unref.ts",
@@ -283,6 +303,7 @@ export const POSIX_PROCESS_PATHS = [
 export const MACOS_PATHS = [
 	...INSTALL_PATHS,
 	...POSIX_PROCESS_PATHS,
+	...MACOS_ANCHOR_TESTS,
 	// Startup.
 	"index.ts",
 	"clients/runtime-session.ts",

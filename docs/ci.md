@@ -45,8 +45,8 @@ steps (a YAML anchor). macOS machines were missing on 29 of 79 pull requests
 and 14 of 38 pushes, and the 74 legs that ran found no failure, so:
 
 - A pull request runs the leg only when it touches `MACOS_PATHS` in
-  `scripts/ci-changed-files.mjs` (install, process and startup code). An
-  unreadable or capped file list runs it.
+  `scripts/ci-changed-files.mjs` (install, process and startup code, and the
+  test files the leg runs). An unreadable or capped file list runs it.
 - A push to `master` runs no macOS leg, in `ci.yml` or in `install-smoke.yml`.
 - `install-smoke.yml`'s nightly (and a dispatch of it) runs the leg through the
   job `macos-nightly`, which calls `ci.yml` with `macos_only`, beside its own
@@ -173,8 +173,8 @@ request runs. To force the full suite on `master`, dispatch `ci.yml`.
 ## A newer push to master stops the older test run
 
 `test` and `unit-tests-windows` in `ci.yml` share one concurrency group per job
-(and shard) for first-attempt pushes, so a newer push to `master` cancels the
-older run's jobs (#3801: 10 of 19 full runs were overtaken). Nothing else
+(and shard) for first-attempt pushes of `master`'s head, so a newer push
+cancels the older run's jobs (#3801: 10 of 19 full runs were overtaken). Nothing else
 cancels: not the workflow, not `reuse-pr-run` or `actionlint & markdownlint`
 (they fill caches), and not the release. A rerun, a pull request and a dispatch
 each get their own group.
@@ -186,8 +186,12 @@ commit conclude failure, and `scripts/ci-verdict.mjs` reports `cancelled`
 test history has no result file from a cancelled shard. A newer push that
 reuses a pull request run cancels nothing, and that run is its result.
 
-One case the groups do not order: if an older run reaches a test job after the
-newer one, it cancels the newer. That commit then reads cancelled, never green;
+GitHub orders a group by when a job starts waiting, not by push order. So the
+last step of `reuse-pr-run` reads `master`'s head, and only the run of that
+commit joins the shared group. An older run that is slow to get there, or a run
+whose read failed, gets its own group and runs in full. What remains: a push
+that lands between that step and the test jobs' start, whose jobs start first,
+is cancelled by the older run. That commit reads cancelled, never green;
 dispatch `ci.yml` to test it.
 
 ## The final checks

@@ -124,6 +124,7 @@ jobs:
       actions: read
     outputs:
       full_ci: ${{ steps.decide.outputs.full_ci }}
+      newest: ${{ steps.head.outputs.newest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -159,6 +160,14 @@ jobs:
       - name: Reused run ${{ steps.decide.outputs.run_id }}
         if: steps.decide.outputs.run_id != ''
         run: echo "The job summary has the link."
+
+      # #3801: keep this last. The test jobs below join the cancelling `master`
+      # group only when master's head was still this commit just before them.
+      - name: Is this master's head?
+        id: head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/reuse-pr-run.mjs --newest
 
   # Keep both linters reporting when one fails (#5002).
   actionlint-markdownlint:
@@ -637,7 +646,7 @@ jobs:
     # rerun of an old run never cancels the newest. Cache-filling jobs and the
     # release never cancel.
     concurrency:
-      group: ${{ github.event_name == 'push' && github.run_attempt == 1 && 'master' || github.run_id }}-test-${{ matrix.shard }}
+      group: ${{ github.event_name == 'push' && github.run_attempt == 1 && needs.reuse-pr-run.outputs.newest == 'true' && 'master' || github.run_id }}-test-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     strategy:
@@ -1066,7 +1075,7 @@ jobs:
     # rerun of an old run never cancels the newest. Cache-filling jobs and the
     # release never cancel.
     concurrency:
-      group: ${{ github.event_name == 'push' && github.run_attempt == 1 && 'master' || github.run_id }}-unit-tests-windows
+      group: ${{ github.event_name == 'push' && github.run_attempt == 1 && needs.reuse-pr-run.outputs.newest == 'true' && 'master' || github.run_id }}-unit-tests-windows
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: windows-latest
     outputs:

@@ -236,6 +236,7 @@ import {
 	finalChecksWithoutResult,
 	INSTALL_MATRIX_SIBLINGS,
 	INSTALL_TEST_MACOS,
+	INSTALL_TEST_SKIPPED,
 	isAdvisoryCheck,
 	isBlockingConclusion,
 	isGatingCheckName,
@@ -1279,7 +1280,11 @@ export function formatUntestedLines(rows) {
 		present.some(
 			(row) =>
 				INSTALL_MATRIX_SIBLINGS.has(row.name) && row.conclusion !== "skipped",
-		) && !present.some((row) => row.name === INSTALL_TEST_MACOS);
+		) &&
+		!present.some(
+			(row) =>
+				row.name === INSTALL_TEST_MACOS || row.name === INSTALL_TEST_SKIPPED,
+		);
 	return [
 		...rows
 			.filter((row) => row.untested)
@@ -1288,10 +1293,13 @@ export function formatUntestedLines(rows) {
 		...rows
 			.filter(
 				(row) =>
-					row.name === INSTALL_TEST_MACOS && row.conclusion === "skipped",
+					(row.name === INSTALL_TEST_MACOS ||
+						row.name === INSTALL_TEST_SKIPPED) &&
+					row.conclusion === "skipped",
 			)
 			.map(
-				(row) => `Untested on macOS: ${row.name} (skipped; it runs nightly)`,
+				() =>
+					`Untested on macOS: ${INSTALL_TEST_MACOS} (skipped; it runs nightly)`,
 			),
 		...(missing ? ["Untested on macOS (no check ran)"] : []),
 	];

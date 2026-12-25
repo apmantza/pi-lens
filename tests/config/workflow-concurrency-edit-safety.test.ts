@@ -93,9 +93,11 @@ describe("workflow concurrency edit safety", () => {
 			expect(cancelInProgressOn("push", value), id).toBe(true);
 			expect(cancelInProgressOn("pull_request", value), id).toBe(false);
 			expect(cancelInProgressOn("workflow_dispatch", value), id).toBe(false);
-			expect(group, id).toContain("github.event_name == 'push'");
-			expect(group, id).toContain("github.run_attempt == 1");
-			expect(group, id).toContain("'master' || github.run_id");
+			// Every clause: push, first attempt, and master's head when its
+			// decision job looked. Anything else gets the run's own group.
+			expect(group, id).toContain(
+				"${{ github.event_name == 'push' && github.run_attempt == 1 && needs.reuse-pr-run.outputs.newest == 'true' && 'master' || github.run_id }}-",
+			);
 		}
 		// The matrix shards must not cancel one another.
 		expect(String(jobs.test?.concurrency?.group)).toContain("matrix.shard");
@@ -103,6 +105,18 @@ describe("workflow concurrency edit safety", () => {
 			"test",
 			"unit-tests-windows",
 		]);
+	});
+
+	it("reads newest from the last step of the decision job", () => {
+		const job = loadWorkflow("ci.yml").jobs?.["reuse-pr-run"] as {
+			outputs?: Record<string, string>;
+			steps?: Array<{ id?: string; run?: string }>;
+		};
+		expect(job.outputs?.newest).toBe("${{ steps.head.outputs.newest }}");
+		expect(job.steps?.at(-1)).toMatchObject({
+			id: "head",
+			run: "node scripts/reuse-pr-run.mjs --newest",
+		});
 	});
 
 	// The nightly calls ci.yml on master's head: sharing the push run's group

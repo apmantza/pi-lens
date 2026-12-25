@@ -1524,3 +1524,28 @@ describe("classifyChangedFiles macos", () => {
 		).toBe(true);
 	});
 });
+
+// #3801 F7: recurrence prevented: an edit to a test only the macOS leg runs for
+// real skipped that leg, or selected it with every check step switched off.
+describe("the macOS leg's own test files (#3801)", () => {
+	const listed = [
+		...fs
+			.readFileSync(
+				new URL("../../.github/workflows/ci.yml", import.meta.url),
+				"utf8",
+			)
+			.matchAll(/^\s+node_modules\/\.bin\/vitest run (.+)$/gm),
+	].flatMap(([, args]) =>
+		args.split(" ").filter((arg) => arg.startsWith("tests/")),
+	);
+
+	it("are all read from the leg", () => {
+		expect(listed).toHaveLength(9);
+	});
+
+	it.each(listed)("runs the leg and its checks for %s", async (file) => {
+		const result = classifyChangedFiles([file]);
+		expect(result.macos).toBe(true);
+		expect(result.hotpath).toBe(true);
+	});
+});

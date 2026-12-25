@@ -24,6 +24,7 @@ function passed(jobs) {
 	);
 	return (
 		macos.some((job) => job.name === NIGHTLY_LEG) &&
+		macos.some((job) => job.name.startsWith(PI_LOAD)) &&
 		macos.every((job) => job.conclusion === "success")
 	);
 }
@@ -35,11 +36,15 @@ function passed(jobs) {
 export function run({ repository, ghExec, now = Date.now, log = console.log }) {
 	try {
 		const read = (path) => JSON.parse(ghExec(["api", path]));
-		const listed = read(
-			`repos/${repository}/actions/workflows/install-smoke.yml/runs?branch=master&status=completed&per_page=30`,
-		).workflow_runs.filter((run) =>
-			["schedule", "workflow_dispatch"].includes(run.event),
-		);
+		// The event filter is GitHub's: pushes would fill a mixed page.
+		const listed = ["schedule", "workflow_dispatch"]
+			.flatMap(
+				(event) =>
+					read(
+						`repos/${repository}/actions/workflows/install-smoke.yml/runs?branch=master&status=completed&event=${event}&per_page=30`,
+					).workflow_runs,
+			)
+			.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 		for (const run of listed) {
 			const { jobs } = read(
 				`repos/${repository}/actions/runs/${run.id}/jobs?per_page=100`,

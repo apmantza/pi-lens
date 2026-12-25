@@ -388,6 +388,7 @@ describe("#3926 every ci.yml checkout pins the captured commit", () => {
 		).toHaveProperty("if", "steps.decide.outputs.run_id != ''");
 		expect(reuse.outputs).toEqual({
 			full_ci: "${{ steps.decide.outputs.full_ci }}",
+			newest: "${{ steps.head.outputs.newest }}",
 		});
 		expect(reuse.permissions).toEqual({ actions: "read", contents: "read" });
 	});

@@ -251,6 +251,7 @@ function simulate(
 						evaluate(job.if, ctx);
 			results[id] = runs ? (forced[id] ?? "success") : "skipped";
 			// A skipped job has no outputs.
+			if (id === "changes" && !runs) outputs[id] = {};
 			if (id === "reuse-pr-run" && runs) outputs[id] = reuse;
 		}
 		return { changes, outputs, results };

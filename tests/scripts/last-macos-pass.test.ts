@@ -28,14 +28,21 @@ function judge(
 		ghExec: (args: string[]) => {
 			expect(args[0]).toBe("api");
 			const endpoint = args[1] ?? "";
-			if (!endpoint.includes("/jobs"))
-				expect(endpoint).toBe(
-					"repos/o/r/actions/workflows/install-smoke.yml/runs?branch=master&status=completed&per_page=30",
-				);
 			const id = /runs\/(\d+)\/jobs/.exec(endpoint)?.[1];
-			return JSON.stringify(
-				id ? { jobs: jobs[Number(id)] ?? [] } : { workflow_runs: runs },
+			if (id) return JSON.stringify({ jobs: jobs[Number(id)] ?? [] });
+			// GitHub's own filter and page size.
+			const url = new URL(endpoint, "https://api.github.com/");
+			expect(url.pathname).toBe(
+				"/repos/o/r/actions/workflows/install-smoke.yml/runs",
 			);
+			const event = url.searchParams.get("event");
+			const matching = runs.filter((row) => !event || row.event === event);
+			return JSON.stringify({
+				workflow_runs: matching.slice(
+					0,
+					Number(url.searchParams.get("per_page")),
+				),
+			});
 		},
 	});
 	return { code, lines };
@@ -45,7 +52,7 @@ describe("last-macos-pass", () => {
 	it("prints the newest run whose macOS jobs all succeeded", () => {
 		const { code, lines } = judge([runRow(2, 25), runRow(1, 24)], {
 			2: [job(NIGHTLY, "success"), job(PI, "success")],
-			1: [job(NIGHTLY, "success")],
+			1: [job(NIGHTLY, "success"), job(PI, "success")],
 		});
 		expect(code).toBe(0);
 		expect(lines).toEqual(["macOS last passed 2026-12-25 on 2222222 (run 2)"]);
@@ -55,11 +62,16 @@ describe("last-macos-pass", () => {
 		["no machine", [job(NIGHTLY, "cancelled")]],
 		["a skipped leg", [job(NIGHTLY, "skipped")]],
 		["no nightly leg", [job(PI, "success")]],
+		["no pi-load cell", [job(NIGHTLY, "success")]],
+		[
+			"a skipped pi-load job",
+			[job(NIGHTLY, "success"), job("pi-load · ${{ matrix.os }}", "skipped")],
+		],
 		["a red pi-load cell", [job(NIGHTLY, "success"), job(PI, "failure")]],
 	])("does not count a run with %s", (_label, jobs) => {
 		const { code, lines } = judge([runRow(2, 25), runRow(1, 24)], {
 			2: jobs,
-			1: [job(NIGHTLY, "success")],
+			1: [job(NIGHTLY, "success"), job(PI, "success")],
 		});
 		expect(code).toBe(0);
 		expect(lines[0]).toContain("2026-12-24");
@@ -78,6 +90,7 @@ describe("last-macos-pass", () => {
 			{
 				2: [
 					job(NIGHTLY, "success"),
+					job(PI, "success"),
 					job("pi-load · ubuntu-latest · curl", "failure"),
 					job("mise-repro · macos-latest · mise-node", "failure"),
 					job("Deep smoke scope (advisory)", "skipped"),
@@ -90,7 +103,7 @@ describe("last-macos-pass", () => {
 
 	it("warns (exit 1) when the last pass is older than three days", () => {
 		const { code, lines } = judge([runRow(1, 20)], {
-			1: [job(NIGHTLY, "success")],
+			1: [job(NIGHTLY, "success"), job(PI, "success")],
 		});
 		expect(code).toBe(1);
 		expect(lines[0]).toContain("2026-12-20");
@@ -98,10 +111,26 @@ describe("last-macos-pass", () => {
 
 	it("warns when no listed run passed, and ignores pushes", () => {
 		const { code, lines } = judge([runRow(1, 25, "push")], {
-			1: [job(NIGHTLY, "success")],
+			1: [job(NIGHTLY, "success"), job(PI, "success")],
 		});
 		expect(code).toBe(1);
 		expect(lines).toEqual(["macOS: no pass in the last 0 runs"]);
+	});
+
+	// Recurrence: pushes outnumber the nightly and filled the listed page.
+	it("finds a pass behind a page of pushes, newest first", () => {
+		const pushes = Array.from({ length: 30 }, (_, i) =>
+			runRow(100 + i, 25, "push"),
+		);
+		const { code, lines } = judge(
+			[...pushes, runRow(1, 24), runRow(2, 25, "workflow_dispatch")],
+			{
+				1: [job(NIGHTLY, "success"), job(PI, "success")],
+				2: [job(NIGHTLY, "success"), job(PI, "success")],
+			},
+		);
+		expect(code).toBe(0);
+		expect(lines[0]).toContain("(run 2)");
 	});
 
 	it("exits 2 when the runs cannot be read", () => {
