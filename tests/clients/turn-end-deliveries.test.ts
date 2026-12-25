@@ -1014,6 +1014,10 @@ describe("#5999 S1: a damaged store", () => {
 			() => ({ staged: { ...GOOD, at: at(), resolvedFiles: [null] } }),
 		],
 		[
+			"a row id that is not text (#6625)",
+			() => ({ staged: { ...GOOD, at: at(), sections: [null] } }),
+		],
+		[
 			"a null blocker delivery",
 			() => ({ staged: { ...GOOD, at: at(), blockerDeliveries: [null] } }),
 		],

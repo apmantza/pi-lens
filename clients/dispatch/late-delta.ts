@@ -59,7 +59,9 @@ export function lateDeltaAnswer(
 		preEditSeedFactKey(ctx.filePath),
 	);
 	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
-	// The closure outlives the write (`byFile`), so it keeps no file text.
+	// The closure outlives the write (`byFile`), so it keeps no file text: not
+	// this string, and not `ctx`, whose fact store holds it.
+	const { filePath } = ctx;
 	const hashes =
 		seed?.length && content !== undefined ? lineHashesOf(content) : undefined;
 	// The absent note is never read once a snapshot exists, so under the store's
@@ -98,7 +100,7 @@ export function lateDeltaAnswer(
 				const onNamedLine =
 					namedLines !== undefined &&
 					d.line !== undefined &&
-					pathsEqual(d.filePath, ctx.filePath) &&
+					pathsEqual(d.filePath, filePath) &&
 					spanOverlapsModifiedRanges(d.line, d.line, namedLines);
 				return createdByThisWrite || onNamedLine
 					? d
