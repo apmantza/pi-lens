@@ -1531,6 +1531,7 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 					count: 1,
 					mtimeMs: importerStat.mtimeMs,
 					scannedAt: Date.now() + 60_000,
+					diskStamp: "unchanged",
 					scopeKey: buildScopeKey("all", ["opengrep"]),
 					depIndexAtScan: true,
 				},
@@ -1656,6 +1657,7 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 					mtimeMs,
 					scannedAt: Date.now(),
 					scopeKey,
+					diskStamp: "unchanged",
 					contentHash: hashDiagnosticContent("const z = 999;\n"),
 				},
 			},
@@ -1681,6 +1683,8 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 	});
 
 	it("re-collects a provenance-less v2 entry instead of replaying it (#2776)", async () => {
+		// First, since it starts the session clock: an older entry is refused for that.
+		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const file = path.join(tmpSweep, "a.ts");
 		fs.writeFileSync(file, "const z = 1;\n");
 		const stat = fs.statSync(file);
@@ -1701,6 +1705,7 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 					count: 1,
 					mtimeMs: stat.mtimeMs,
 					scannedAt: Date.now(),
+					diskStamp: "unchanged",
 					scopeKey: buildScopeKey("all", ["opengrep"]),
 				},
 			},
@@ -1712,7 +1717,6 @@ describe("runWorkspaceDiagnostics cache integration (#671)", () => {
 		);
 		const { client, waitCalls } = makeFakeClient(tmpSweep);
 		createLSPClient.mockResolvedValue(client);
-		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
 		services.push(service);
 		await service.runWorkspaceDiagnostics(tmpSweep, {

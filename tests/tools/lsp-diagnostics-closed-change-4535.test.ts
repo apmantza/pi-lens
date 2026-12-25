@@ -900,6 +900,64 @@ describe("the bounds of the look (#4535)", () => {
 		}
 	});
 
+	// Recurrence: #6566 round 4. The stamp's walk took no abort, so a cancelled
+	// call waited for its whole length and then swept every held document.
+	it("lets go of a walk, and sweeps nothing, once its caller aborts", async () => {
+		const slow = path.join(workspace, "aborted-walk");
+		fs.mkdirSync(path.join(slow, ".git"), { recursive: true });
+		// Ends by itself, so a call that waits for it fails here and hangs nothing.
+		let walkEnded = false;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		}).then(() => {
+			walkEnded = true;
+		});
+		const timer = setTimeout(release, 1_000);
+		const abort = new AbortController();
+		const spy = vi.spyOn(fsp, "readdir").mockImplementation((async () => {
+			abort.abort();
+			await held;
+			return [];
+		}) as never);
+		syncBuiltinESMExports();
+		const sweepDocumentDrift = vi.fn();
+		try {
+			const { diskStamp } = await lookBeforeAnswer(
+				slow,
+				[slow],
+				{ sweepDocumentDrift },
+				abort.signal,
+			);
+			expect(walkEnded).toBe(false);
+			expect(diskStamp).toBeUndefined();
+			expect(sweepDocumentDrift).not.toHaveBeenCalled();
+		} finally {
+			clearTimeout(timer);
+			release();
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	// Recurrence: #6566 round 4. `wasClean` threw on a file it could not stat,
+	// and the whole call failed with it.
+	// lane: every POSIX lane that is not root; win32 has no mode bits.
+	it("answers for the others when one stored file cannot be read", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		const at = project("unreadable", { "locked/a.ts": OLD, "b.ts": OLD });
+		const ask = () =>
+			diagnose({ paths: [at("locked/a.ts"), at("b.ts")] }, at(""));
+		expect(await ask()).toContain("clean=2,");
+		fs.chmodSync(at("locked"), 0o000);
+		try {
+			expect(await ask()).toContain("clean=1,");
+		} finally {
+			fs.chmodSync(at("locked"), 0o755);
+		}
+	}, 60_000);
+
 	// Recurrence: the batch route served and recorded a clean entry for a file
 	// the look could not vouch for, so it stayed clean once the tree shrank.
 	it("neither serves nor records a stored answer past the cap", async () => {

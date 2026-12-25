@@ -11,7 +11,7 @@ import {
 	walkUpDirs,
 } from "../path-utils.js";
 import { loadReverseDependencyIndexFromSnapshot } from "../reverse-deps.js";
-import { freshnessFromMtime } from "../freshness.js";
+import { freshnessFromMtime, statFindingPath } from "../freshness.js";
 import { CONTENT_HASH_MAX_BYTES, hashFileBytes } from "../content-stamp.js";
 import { logLatency } from "../latency-logger.js";
 import { type ProjectDiskStamp, stampCovers } from "../project-disk-stamp.js";
@@ -1108,12 +1108,11 @@ export function createWorkspaceDiagnosticsCacheContext(
 		},
 		wasClean(filePath, scopeKey) {
 			const entry = entries[cacheKeyFor(filePath)];
-			return (
-				entry?.diagnostics.length === 0 &&
-				entry.scopeKey === scopeKey &&
-				fs.statSync(filePath, { throwIfNoEntry: false })?.mtimeMs ===
-					entry.mtimeMs
-			);
+			if (entry?.diagnostics.length !== 0 || entry.scopeKey !== scopeKey)
+				return false;
+			// Never throws: one file it cannot stat must not end a whole batch.
+			const now = statFindingPath(filePath);
+			return now.state === "present" && now.mtimeMs === entry.mtimeMs;
 		},
 		noteImportScope(filePath, { targets, unresolved, complete: enumerated }) {
 			const unresolvedNames = new Set<string>();

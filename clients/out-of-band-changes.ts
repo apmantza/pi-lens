@@ -964,7 +964,9 @@ export async function lookBeforeAnswer(
 	service: AnsweringService,
 	signal?: AbortSignal,
 ): Promise<AnswerEvidence> {
-	const stamp = signal?.aborted ? undefined : await readProjectDiskStamp(cwd);
+	const stamp = signal?.aborted
+		? undefined
+		: await untilAborted(readProjectDiskStamp(cwd), signal);
 	const cwdKey = normalizeMapKey(cwd);
 	const targetKeys = targets.map(normalizeMapKey);
 	const asked = (service.livePrimaryClientRoots?.() ?? []).filter(
@@ -1008,7 +1010,8 @@ export async function lookBeforeAnswer(
 		});
 	// #4532 gap 13: the documents a server holds open, whose bytes come from
 	// pi-lens and not the disk; after the look, so a client it restarted gets them.
-	await service.sweepDocumentDrift?.({ force: true, full: true });
+	if (!signal?.aborted)
+		await service.sweepDocumentDrift?.({ force: true, full: true });
 	const unseen = watchers.filter(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);

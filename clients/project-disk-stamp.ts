@@ -34,7 +34,6 @@ import { getProjectDataDir } from "./file-utils.js";
 import {
 	findNearestContaining,
 	isAtOrAboveHomeDir,
-	isWithinForm,
 	normalizeMapKey,
 	realpathOrResolve,
 } from "./path-utils.js";
@@ -45,18 +44,19 @@ export interface ProjectDiskStamp {
 	/** The walked root, as a map key. The stamp says nothing of files outside. */
 	root: string;
 	digest: string;
+	/**
+	 * Every directory the walk read whole, with all those above it up to the
+	 * root, as map keys. The walk writes it, so it cannot name one it skipped.
+	 */
+	folders: ReadonlySet<string>;
 }
 
 /**
  * Whether the stamp speaks for `key`, a map key: a file in a directory the walk
- * leaves out has neighbours that could change unseen.
+ * did not read whole has neighbours that could change unseen.
  */
 export function stampCovers(stamp: ProjectDiskStamp, key: string): boolean {
-	if (!isWithinForm(key, stamp.root)) return false;
-	return !key
-		.slice(stamp.root.length)
-		.split("/")
-		.some((name) => name === "node_modules" || TOOL_ONLY_DIRS.has(name));
+	return stamp.folders.has(path.posix.dirname(key));
 }
 
 /** Files one stamp reads before it gives up: about 150 ms of stats. */
@@ -136,8 +136,9 @@ export const INSTALL_MARKERS = [
 
 /**
  * The repository around `cwd`, since a package of a monorepo imports its
- * siblings; `cwd` itself outside a repository. `undefined` at or above the
- * home folder, which no look walks (#4905).
+ * siblings; `cwd` itself outside a repository. By its real path, as a map key
+ * names a file. `undefined` at or above the home folder, which no look walks
+ * (#4905).
  */
 function stampRoot(cwd: string): string | undefined {
 	const home = realpathOrResolve(os.homedir());
@@ -145,7 +146,7 @@ function stampRoot(cwd: string): string | undefined {
 		!isAtOrAboveHomeDir(realpathOrResolve(dir), home);
 	const repository = findNearestContaining(cwd, [".git"]);
 	if (repository !== undefined && walkable(repository)) return repository;
-	return walkable(cwd) ? path.resolve(cwd) : undefined;
+	return walkable(cwd) ? realpathOrResolve(cwd) : undefined;
 }
 
 /**
@@ -167,6 +168,25 @@ function sitePackagesOf(venv: string): string[] {
 	);
 }
 
+/**
+ * The walk's directories with an unbroken chain of them up to the root. One
+ * reached only through a link, or below a `node_modules`, has folders around it
+ * that were not read. `walked` holds real paths, each parent before its
+ * children, so a separator swap makes them map keys with no disk access.
+ */
+function foldersReadWhole(
+	root: string,
+	walked: readonly string[],
+	moduleDirs: ReadonlySet<string>,
+): Set<string> {
+	const keyOf = (dir: string) => dir.split(path.sep).join("/");
+	const whole = new Set([keyOf(root)]);
+	for (const dir of walked)
+		if (!moduleDirs.has(dir) && whole.has(keyOf(path.dirname(dir))))
+			whole.add(keyOf(dir));
+	return whole;
+}
+
 const isAbsence = (err: unknown): boolean =>
 	["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException)?.code ?? "");
 
@@ -185,7 +205,7 @@ export async function readProjectDiskStamp(
 	};
 	if (root === undefined)
 		return unknown("the project root is the home folder or above it");
-	const ownData = path.resolve(getProjectDataDir(cwd));
+	const ownData = realpathOrResolve(getProjectDataDir(cwd));
 	const parts: string[] = [];
 	const queue = [root];
 	const linked = new Set<string>();
@@ -254,16 +274,19 @@ export async function readProjectDiskStamp(
 		while (failure === undefined && next < queue.length) {
 			const dir = queue[next++] as string;
 			try {
-				for (const entry of await fsp.readdir(dir, { withFileTypes: true }))
+				for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+					if (failure !== undefined) return;
 					addEntry(dir, entry);
+					// Per entry, since one directory can hold more than the cap.
+					if (queue.length > STAMP_MAX_DIRS || parts.length > STAMP_MAX_FILES)
+						failure = `the project has more than ${STAMP_MAX_DIRS} directories or ${STAMP_MAX_FILES} files`;
+				}
 			} catch (err) {
 				// none: a directory gone since its parent was listed is a change, and
 				// the missing files say so. Any other failure is recorded once, below.
 				if (!isAbsence(err) || dir === root)
 					failure = `\`${dir}\` could not be read (${(err as NodeJS.ErrnoException)?.code ?? String(err)})`;
 			}
-			if (next > STAMP_MAX_DIRS || parts.length > STAMP_MAX_FILES)
-				failure = `the project has more than ${STAMP_MAX_DIRS} directories or ${STAMP_MAX_FILES} files`;
 		}
 	};
 	// The queue grows while workers drain it, so re-arm until it is empty.
@@ -272,5 +295,9 @@ export async function readProjectDiskStamp(
 	if (failure !== undefined) return unknown(failure);
 	const hash = createHash("sha256");
 	hash.update(parts.sort(compareOrdinal).join("\n"));
-	return { root: normalizeMapKey(root), digest: hash.digest("hex") };
+	return {
+		root: normalizeMapKey(root),
+		digest: hash.digest("hex"),
+		folders: foldersReadWhole(root, queue, moduleDirs),
+	};
 }

@@ -577,6 +577,7 @@ describe("runWorkspaceDiagnostics honors the expiry bound end to end (#1782 AC3)
 					count: 1,
 					mtimeMs: fs.statSync(file).mtimeMs,
 					scannedAt: start - 28 * 60 * 60_000,
+					diskStamp: "unchanged",
 					scopeKey,
 				},
 			},
@@ -614,7 +615,9 @@ describe("runWorkspaceDiagnostics honors the expiry bound end to end (#1782 AC3)
 		});
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const results = await new LSPService().runWorkspaceDiagnostics(tmpSweep);
+		const results = await new LSPService().runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 
 		// The stale blocker was NOT replayed: the file went through a fresh touch,
 		// and the sweep's answer for it is the CURRENT (clean) one, stamped now.

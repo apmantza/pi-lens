@@ -3,7 +3,8 @@
  * the one it was computed from. Each row is a change that can turn a file's
  * answer wrong without touching the file or a direct import of it.
  */
-import fs from "node:fs";
+import fs, { promises as fsp } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -14,6 +15,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import { getProjectDataDir } from "../../clients/file-utils.js";
 import { createWorkspaceDiagnosticsCacheContext } from "../../clients/lsp/workspace-diagnostics-cache.js";
 import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
@@ -21,6 +23,7 @@ import {
 	readProjectDiskStamp,
 } from "../../clients/project-disk-stamp.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { unchangedStamp } from "../support/unchanged-cache-context.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -41,7 +44,12 @@ const listed: string[] = [];
 const digest = async (cwd = root) => (await readProjectDiskStamp(cwd))?.digest;
 
 beforeEach(() => {
-	root = setupTestEnvironment(PREFIX).tmpDir;
+	// A folder down, so the cleanup also takes what a case writes beside it.
+	// No marker there: it would be the repository of a plain folder below it.
+	root = path.join(
+		setupTestEnvironment(PREFIX, { rootMarker: false }).tmpDir,
+		"project",
+	);
 	for (const file of [
 		".git/HEAD",
 		"packages/app/main.ts",
@@ -161,10 +169,34 @@ describe("the project disk stamp (#6547)", () => {
 		expect(await digest()).toBeUndefined();
 	});
 
-	it("is unknown past its directory cap", async () => {
-		for (let i = 0; i <= 16_384; i++) fs.mkdirSync(at(`d${i}`));
-		expect(await digest()).toBeUndefined();
-	}, 30_000);
+	// Recurrence: #6566 round 4. The caps were read after a whole folder, so one
+	// folder of 100,000 files cost 100,000 stats before the walk gave up.
+	it.each([
+		["files", "tsconfig.json", 50_000],
+		["directories", "packages", 16_384],
+	])(
+		"stops inside the folder that passes its cap of %s",
+		async (_of, name, cap) => {
+			const repeated = fs
+				.readdirSync(root, { withFileTypes: true })
+				.filter((entry) => entry.name === name);
+			const readdir = vi
+				.spyOn(fsp, "readdir")
+				.mockResolvedValue([])
+				.mockResolvedValueOnce(Array(cap + 5_000).fill(repeated[0]) as never);
+			const stat = vi.spyOn(fs, "statSync");
+			syncBuiltinESMExports();
+			try {
+				expect(await digest()).toBeUndefined();
+				expect(readdir).toHaveBeenCalledTimes(1);
+				// A few more for the root and the data folder.
+				expect(stat.mock.calls.length).toBeLessThan(cap + 100);
+			} finally {
+				vi.restoreAllMocks();
+				syncBuiltinESMExports();
+			}
+		},
+	);
 });
 
 describe("the freshness rule on the stamp (#6547)", () => {
@@ -183,8 +215,8 @@ describe("the freshness rule on the stamp (#6547)", () => {
 		reader.persist();
 		return hit;
 	};
-	const stamp = (digestNow: string, under = root) => ({
-		root: under,
+	const stamp = (digestNow: string) => ({
+		...unchangedStamp(root),
 		digest: digestNow,
 	});
 
@@ -203,19 +235,72 @@ describe("the freshness rule on the stamp (#6547)", () => {
 		).toBe(served);
 	});
 
-	// A neighbour of such a file can change with the stamp unchanged.
-	it.each([
-		[
-			"outside the tree the stamp covers",
-			"packages/app/main.ts",
-			"packages/lib",
-		],
-		["in a folder the walk leaves out", ".pi/extensions/main.ts", ""],
-		["in a package", "node_modules/pkg/main.ts", ""],
-	])("refuses a file %s", (_name, file, under) => {
+	// Recurrence: #6566 round 4. A second list of the walk's skips approved
+	// files it never looked at: a neighbour of such a file can change with the
+	// stamp unchanged. So a file is replayed only where a neighbour's edit shows.
+	it.each<[string, string | null, boolean]>([
+		["in a plain folder", "packages/app/main.ts", true],
+		["in a folder left out by name", ".pi/extensions/main.ts", false],
+		["in a package", "node_modules/pkg/main.ts", false],
+		["beside the packages", "node_modules/main.ts", false],
+		["in Cargo's target", "target/main.ts", false],
+		["in a source folder named target", "packages/lib/target/main.ts", true],
+		["in a venv", ".venv/lib/python3.12/site-packages/pkg/main.py", false],
+		["in a source folder named venv", "packages/lib/venv/main.ts", true],
+		["in pi-lens' own data folder", null, false],
+		["outside the root", "../beside-6547/main.ts", false],
+	])("a file %s", async (_name, named, replayed) => {
+		// `null`: the data folder, whose name the project's path decides.
+		let file = named ?? "";
+		if (named === null) {
+			vi.stubEnv("PILENS_DATA_DIR", root);
+			file = path.join(path.relative(root, getProjectDataDir(root)), "main.ts");
+		}
+		const neighbour = path.join(path.dirname(file), "neighbour.ts");
 		write(file, "one");
-		const now = stamp("now", at(under));
-		expect(lookup(now, now, at(file))).toBe(false);
+		write(neighbour, "one");
+		const now = await readProjectDiskStamp(root);
+		expect(now).toBeDefined();
+		const hit = lookup(now, now, at(file));
+		write(neighbour, "three");
+		const shows = (await digest()) !== now?.digest;
+
+		expect({ hit, shows }).toEqual({ hit: replayed, shows: replayed });
+	});
+
+	// The walk reads the target of a link for the files that import through it.
+	// The folders around that target are not read, so a file in it is asked.
+	it.each<[string, string, boolean]>([
+		["inside the root", "packages/lib", true],
+		["into a folder left out", ".pi/ext", false],
+		["that leaves the root", "../linked-6547", false],
+	])("a file behind a link %s", async (_name, target, replayed) => {
+		write(`${target}/main.ts`, "one");
+		fs.symlinkSync(at(target), at("packages/app/link"), "junction");
+		const now = await readProjectDiskStamp(root);
+		expect(now).toBeDefined();
+		expect(lookup(now, now, at("packages/app/link/main.ts"))).toBe(replayed);
+	});
+
+	it.each([
+		["a repository", true],
+		["a plain folder", false],
+	])("covers %s opened through a link", async (_of, repository) => {
+		if (!repository) fs.rmSync(at(".git"), { recursive: true });
+		const link = at("../link");
+		fs.symlinkSync(root, link, "junction");
+		const now = await readProjectDiskStamp(link);
+		expect(now?.digest).toBe(await digest());
+		expect(lookup(now, now)).toBe(true);
+
+		// Its data folder, named through the same link, is still left out.
+		vi.stubEnv("PILENS_DATA_DIR", link);
+		const data = path.relative(link, getProjectDataDir(link));
+		write(path.join(data, "log"), "one");
+		const before = await digest(link);
+		expect(before).toBeDefined();
+		write(path.join(data, "log"), "three");
+		expect(await digest(link)).toBe(before);
 	});
 
 	it("counts the entries it drops in the cache's session row", async () => {

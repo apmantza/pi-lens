@@ -33,8 +33,8 @@ import {
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 import { CREATED_IMPORT_SCAN_MAX_FILES } from "../../clients/lsp/created-import-targets.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { unchangedStamp } from "../support/unchanged-cache-context.js";
 import { withEnv } from "../support/with-env.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -546,7 +546,7 @@ describe("review round 3 on #4926 (#4532 gap 13)", () => {
 					files,
 					// Each call after a change, as `lookBeforeAnswer` would say.
 					diskStamp: {
-						root: normalizeMapKey(workspace),
+						...unchangedStamp(workspace),
 						digest: String(digest++),
 					},
 				});
