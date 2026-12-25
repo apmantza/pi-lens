@@ -197,7 +197,6 @@ function seed(options: { openQ: boolean }): Seeded {
 			answered: 0,
 			credited: true,
 			readThrough: false,
-			lapsed: false,
 			ambiguous: false,
 			lastSentAt: 0,
 			storedAnswer: {

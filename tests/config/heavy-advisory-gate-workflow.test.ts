@@ -114,8 +114,7 @@ const CAPTURED_COMMIT = "${{ github.sha }}";
 // Recurrence #4418/#4421: a literal pin goes stale on every Dependabot bump of
 // the action. Derive it from ci.yml's other jobs (called inside a test, because
 // siblingPin asserts).
-const pinnedCheckout = () =>
-	siblingPin(CI.jobs, "actions/checkout", "changed-tests-shuffled");
+const pinnedCheckout = () => siblingPin(CI.jobs, "actions/checkout");
 
 type Stage = "A" | "C" | "D";
 type CensusRow = {
@@ -278,9 +277,9 @@ const CENSUS_SITES = sitesOf(CENSUS_ROWS);
 // and early-start (the census proves the trigger and the stage).
 const EARLY_START_MEMBERS = [
 	{
-		file: "ci.yml",
+		file: "final-checks.yml",
 		jobId: "changed-tests-shuffled",
-		name: "Changed tests shuffled (advisory)",
+		name: "${{ matrix.check }} (advisory)",
 	},
 	{
 		file: "install-smoke.yml",
@@ -587,7 +586,7 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 			).sort(byCodeUnit),
 			"early-start member keys",
 		).toEqual([
-			"ci.yml::changed-tests-shuffled",
+			"final-checks.yml::changed-tests-shuffled",
 			"install-smoke.yml::mise-repro",
 			"lint.yml::lint-advisory",
 			"lint.yml::oxlint-advisory",

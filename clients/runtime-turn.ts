@@ -6444,6 +6444,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxClientGone = 0;
 	let lateAuxProbeFailed = 0;
 	let lateAuxCleanConfirmed = 0;
+	// #6597: an empty publication its server has not confirmed.
+	let lateAuxUnconfirmed = 0;
 	let lateAuxExpired = 0;
 	let lateAuxCeilingExhausted = 0;
 	let lateAuxAnswered = 0;
@@ -6682,10 +6684,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 
-					if (lateVerdict.kind === "clean") {
+					if (
+						lateVerdict.kind === "clean" ||
+						lateVerdict.kind === "unconfirmed"
+					) {
 						// #6417: an auxiliary's clean answer retires its rows too; the
 						// file is read only when it has some.
 						if (
+							lateVerdict.kind === "clean" &&
 							runtime.isCurrentSession(holdScope.scopeId) &&
 							(isPrimaryPair || holdsRecordedRow(runtime, pair, drainSessionId))
 						) {
@@ -6700,7 +6706,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							);
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
-						lateAuxCleanConfirmed += 1;
+						if (lateVerdict.kind === "clean") lateAuxCleanConfirmed += 1;
+						else lateAuxUnconfirmed += 1;
 						// #6094: the server may still replace an empty answer, so the
 						// pair stays for the finding, watermarked with this one.
 						if (isPrimaryPair)
@@ -6901,6 +6908,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				clientGone: lateAuxClientGone,
 				probeFailed: lateAuxProbeFailed,
 				cleanConfirmed: lateAuxCleanConfirmed,
+				unconfirmed: lateAuxUnconfirmed,
 				expired: lateAuxExpired,
 				ceilingExhausted: lateAuxCeilingExhausted,
 				answered: lateAuxAnswered,
