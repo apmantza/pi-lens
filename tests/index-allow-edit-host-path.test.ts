@@ -48,10 +48,13 @@ function readHostAs(root: string, version: string): void {
 		path.join(dir, "package.json"),
 		JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }),
 	);
-	vi.stubEnv("PI_PACKAGE_DIR", dir);
-	_resetHostVersionFloorForTests();
-	checkHostVersionFloor();
-	vi.unstubAllEnvs();
+	try {
+		vi.stubEnv("PI_PACKAGE_DIR", dir);
+		_resetHostVersionFloorForTests();
+		checkHostVersionFloor();
+	} finally {
+		vi.unstubAllEnvs();
+	}
 }
 
 /** A session in a fresh project whose model edits `edited` once. */
@@ -104,10 +107,7 @@ async function expectEditAllowed(
 }
 
 describe("/lens-allow-edit path spelling (shape 74)", () => {
-	afterEach(() => {
-		vi.unstubAllEnvs();
-		_resetHostVersionFloorForTests();
-	});
+	afterEach(() => _resetHostVersionFloorForTests());
 
 	// From pi 1.11.0 a tool call keeps a leading `@`; a person's `@` is still
 	// the editor's file mention (#6579).
