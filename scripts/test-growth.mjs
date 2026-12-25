@@ -218,6 +218,9 @@ function render({ rows, total, slowest, noise }) {
 			marks.push(`adds ${signed(total)} of test time`);
 		}
 		out.push(`${line}.`);
+		out.push(
+			"Counted: from a file's first test to its last. Imports, and hooks before or after those, are not in the figure.",
+		);
 	}
 	if (slowest) {
 		let line = `Slowest test in the ${slowest.kind === "added" ? "new" : "changed"} files: ${slowest.seconds.toFixed(1)} s, \`${clean(slowest.title)}\` (\`${clean(slowest.path)}\`)`;
@@ -292,7 +295,7 @@ export function main(argv, env = process.env) {
 		),
 	);
 	process.stdout.write(report.markdown);
-	// `%` is escaped: an annotation decodes it, and a title may hold it.
+	// `%` is escaped: an annotation decodes it, and an error message may hold it.
 	const annotation = (level, message) =>
 		process.stdout.write(
 			`::${level} title=Test growth::${clean(message).replaceAll("%", "%25")}\n`,

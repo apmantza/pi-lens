@@ -985,8 +985,9 @@ jobs:
             --run "${GITHUB_RUN_ID}"
 
   # #6614: the test time a pull request adds, from the shard artifacts. It runs
-  # no test. Not in `CI gate` and named `(advisory)`, so it holds no merge; a
-  # crash still reds the row. PR file names reach the script through a file.
+  # no test. A mark never blocks: the job is not in `CI gate`. A crash reds the
+  # row, and an advisory red is read before the merge. PR file names reach the
+  # script through a file.
   test-growth:
     name: Test growth (advisory)
     needs: test
@@ -1009,7 +1010,7 @@ jobs:
       - name: List the changed test files
         id: list
         run: |
-          git diff --name-status -z -M HEAD^1 HEAD -- 'tests/*.test.*' > "$RUNNER_TEMP/test-changes"
+          git diff --name-status -z -M HEAD^1 HEAD -- 'tests/*.test.*' ':!tests/fixtures' > "$RUNNER_TEMP/test-changes"
           if [ -s "$RUNNER_TEMP/test-changes" ]; then echo "touched=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.list.outputs.touched == 'true'

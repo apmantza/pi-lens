@@ -360,6 +360,10 @@ describe("test-growth: noise against the 20 s line", () => {
 			"Noise: the daily total of 1 of the existing files moved up to 6.0 s from its median over 3 days",
 		);
 		expect(run(48_000)).toContain("does not decide it");
+		// A slow import or outer hook reads as 0 s, so the report must say so.
+		expect(run(48_000)).toContain(
+			"Counted: from a file's first test to its last.",
+		);
 		expect(run(60_000)).not.toContain("does not decide it");
 	});
 
@@ -434,6 +438,9 @@ describe("test-growth: the workflow and the history job", () => {
 			path.join(dir, "summary.json"),
 			"--artifact-dir",
 			artifacts,
+			// Pinned: the 90-day prune would drop these days from 2027-03-11 on.
+			"--now",
+			"2026-12-18T00:00:00Z",
 		]);
 		expect(code).toBe(0);
 		expect(fs.readFileSync(step, "utf8")).toContain(
