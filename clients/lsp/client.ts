@@ -15,6 +15,7 @@ import { access, lstat, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
+import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	combineAbortSignals,
 	untilAborted,
@@ -180,7 +181,9 @@ import {
 	noteScanReplyFailure,
 	noteSendsRead,
 	noteSilenceReadClean,
+	notePublishedSet,
 	noteUnwithdrawnPushFinding,
+	pushedFindingMissing,
 	hasAnyAnswer,
 	publicationCountsForPath,
 	pullDiagnosticSources,
@@ -747,6 +750,9 @@ export interface LSPClientInfo {
 	 *  {@link DiagnosticEvidence.unwithdrawnPushFindings}). Optional; a caller that
 	 *  certifies silence as clean reads a missing method as "unknown" and refuses. */
 	hasUnwithdrawnPushFindings?(filePath: string): boolean;
+	/** #6592: see {@link pushedFindingMissing}. Optional: a double without it
+	 *  misses none. */
+	missesPushedFinding?(filePath: string): boolean;
 	/**
 	 * #6094: does this client currently hold an active `$/progress` token
 	 * for a server whose strategy declares `workDoneProgress`? Optional so
@@ -3522,6 +3528,7 @@ export function setupIncomingHandlers(
 				docVersion,
 				sentWhenReceived,
 			);
+			notePublishedSet(state, normalizedPath, params.diagnostics?.length ?? 0);
 			// A server can flush a queued publish after didClose during teardown.
 			// Do not resurrect diagnostics or their content binding for a document
 			// that is no longer open on this client.
@@ -6426,6 +6433,25 @@ export async function clientWaitForDiagnostics(
 				if (synced) settleWhenSpent();
 			});
 
+		// #6592: a stored empty answer that counts only from a later time sends no
+		// event then, so this wait schedules the look itself. The held documents
+		// are checked first, as above. If something was already sent after the
+		// answer it may change, and the wait keeps its budget. A send of another
+		// file later in the wait does not cancel the look, as it does not for a
+		// publish that arrives during the wait.
+		if ((msUntilEmptyAnswerCounts(state, normalizedPath) ?? 0) > 0)
+			void (options.syncHeldDocuments?.() ?? Promise.resolve(true)).then(
+				(synced) => {
+					if (
+						synced &&
+						state.pendingPushWaits.has(shutdownCancel) &&
+						(lastToldAtMs.get(state.connection) ?? 0) <=
+							(diagnosticsPublishedAtForPath(state, normalizedPath) ?? 0)
+					)
+						onDiagnostics(normalizedPath);
+				},
+			);
+
 		if (cancelSignal) {
 			if (cancelSignal.aborted) onAborted();
 			else cancelSignal.addEventListener("abort", onAborted, { once: true });
@@ -7092,6 +7118,31 @@ function recordDidSaveSendFailed(
 }
 
 /**
+ * The didSave that follows a landed didOpen or didChange. The caller's own
+ * save goes out as before.
+ *
+ * #6592: so does one for a send that dropped a finding only another push can
+ * bring back (`pushedFindingMissing`). rust-analyzer 1.99.1 repeats its
+ * `cargo check` findings after a save and after nothing else a client sends
+ * for the same bytes. A save says the text is on disk, so it goes out only
+ * when it is; for any other text the file stays unconfirmed until it is saved.
+ */
+async function sendSaveAfterContent(
+	state: LSPClientState,
+	normalizedPath: string,
+	uri: string,
+	content: string,
+	saved: boolean,
+): Promise<void> {
+	if (
+		saved ||
+		(pushedFindingMissing(state, normalizedPath) &&
+			(await readBoundedFileAsync(uriToPath(uri))).text === content)
+	)
+		await sendDidSave(state, normalizedPath, uri, content);
+}
+
+/**
  * The didChange send both resync paths share (`handleNotifyOpenOnce` on an open
  * document, `handleNotifyChangeOnce`): the fenced notification, the local mirror
  * of what was sent, then the save the entry carries. Resolves `true` only when
@@ -7155,8 +7206,9 @@ async function sendDocumentChange(
 	// MCP analysis's first touch). A blanket auto-save after every landed
 	// change also fired for sweep, cascade and warm-up touches, which the
 	// #3405 invariant forbids: never a sweep warm-up, cascade or sweep touch.
-	if (saved && changeSent)
-		await sendDidSave(state, normalizedPath, uri, content);
+	// `sendSaveAfterContent` adds the one exception (#6592).
+	if (changeSent)
+		await sendSaveAfterContent(state, normalizedPath, uri, content, saved);
 	return changeSent;
 }
 
@@ -7402,7 +7454,8 @@ async function handleNotifyOpenOnce(
 	state.closedDocuments?.delete(normalizedPath);
 	state.openDocumentUris?.set(normalizedPath, uri);
 	enforceOpenDocumentCap(state);
-	if (saved && openSent) await sendDidSave(state, normalizedPath, uri, content);
+	if (openSent)
+		await sendSaveAfterContent(state, normalizedPath, uri, content, saved);
 	// Telemetry is deliberately detached after didOpen succeeds.
 	// #1412 H1: routed through runReadOnlyServerCommand, NOT runServerCommand —
 	// the probe must never open the serverEditsAllowed/activeMutationContext
@@ -7744,8 +7797,8 @@ async function handleNotifyChangeOnce(
 		state.closedDocuments?.delete(normalizedPath);
 		state.openDocumentUris?.set(normalizedPath, uri);
 		enforceOpenDocumentCap(state);
-		if (saved && fallbackOpenSent)
-			await sendDidSave(state, normalizedPath, uri, content);
+		if (fallbackOpenSent)
+			await sendSaveAfterContent(state, normalizedPath, uri, content, saved);
 		return fallbackOpenSent;
 	}
 
@@ -9723,6 +9776,10 @@ export async function createLSPClient(options: {
 
 		hasUnwithdrawnPushFindings(filePath) {
 			return hasUnwithdrawnPushFinding(state, normalizeMapKey(filePath));
+		},
+
+		missesPushedFinding(filePath) {
+			return pushedFindingMissing(state, normalizeMapKey(filePath));
 		},
 
 		getAllDiagnostics(onlyKey) {

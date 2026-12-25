@@ -96,6 +96,8 @@ interface MockEntry {
 	customType?: string;
 	content?: unknown;
 	details?: unknown;
+	/** #6599: a tool's result, in the shape pi stores it (`type: "message"`). */
+	message?: { role: string; content: unknown; details: unknown };
 }
 let managerHandOver:
 	| { reason: string; manager: MockSessionManager }
@@ -291,6 +293,12 @@ export interface PiMock {
 	): Promise<void>;
 	/** Run every handler registered for `event`; return the last defined result. */
 	emit(event: string, payload?: unknown, ctx?: unknown): Promise<unknown>;
+	/**
+	 * #6599: takes the stored tool results out of the transcript, as pi's
+	 * compaction does. A case that judges the turn end's own text calls it: that
+	 * text says nothing a tool result still tells.
+	 */
+	forgetToolResults(): void;
 	/** Invoke a registered command's handler. */
 	runCommand(
 		name: string,
@@ -498,7 +506,9 @@ export function createPiMock(): PiMock {
 				);
 			if (transcript) transcript.prompted = event === "before_agent_start";
 			if (event === "context_with_system" && transcript) {
-				unsent = transcript.entries.slice(transcript.sent);
+				unsent = transcript.entries
+					.slice(transcript.sent)
+					.filter(({ message }) => message === undefined);
 				transcript.sent = transcript.entries.length;
 				const { messages = [] } = (payload ?? {}) as { messages?: unknown[] };
 				if (unsent.length > 0)
@@ -516,6 +526,18 @@ export function createPiMock(): PiMock {
 				const r = await handler(input, ctx);
 				if (r !== undefined) result = r;
 			}
+			// #6599: pi stores a tool's result as its handlers left it, and pi-lens
+			// reads from there what the agent was told.
+			if (event === "tool_result" && transcript) {
+				const { content, details } = {
+					...(payload as MockEntry | undefined),
+					...(result as MockEntry | undefined),
+				};
+				transcript.entries.push({
+					type: "message",
+					message: { role: "toolResult", content, details },
+				});
+			}
 			if (event === "turn_end" && transcript)
 				transcript.entries.push(
 					...((result as { entries?: MockEntry[] } | undefined)?.entries ?? []),
@@ -527,6 +549,14 @@ export function createPiMock(): PiMock {
 			}
 			// What the model gets: pi sends its own list when no handler replaced it.
 			return result ?? (unsent.length > 0 ? input : undefined);
+		},
+		forgetToolResults() {
+			const isEntry = ({ message }: MockEntry) => message === undefined;
+			for (const transcript of transcripts.values()) {
+				const { entries, sent } = transcript;
+				transcript.sent = entries.slice(0, sent).filter(isEntry).length;
+				transcript.entries = entries.filter(isEntry);
+			}
 		},
 		async runCommand(name, args = "", ctx = makeCtx()) {
 			const cmd = commands.get(name);

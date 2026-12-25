@@ -57,8 +57,10 @@ import {
 } from "./lsp-navigation-text.js";
 import {
 	applyProbeFindingPolicy,
-	describePrimaryUnavailable,
+	auxiliaryCoverageLine,
+	checkFile,
 	mergeWithheld,
+	primaryVerdictLine,
 	withheldCompileNote,
 	type PythonCompileWithheld,
 } from "./lsp-diagnostics.js";
@@ -806,8 +808,6 @@ async function openFileBestEffort(
 	lspService: ReturnType<typeof getLSPService>,
 	filePath: string,
 	waitForDiagnostics = false,
-	// #4323: auxiliaries the operator's configuration turns off; never acquired.
-	excludeServerIds?: ReadonlySet<string>,
 ): Promise<string | undefined> {
 	let fileContent: string | undefined;
 	try {
@@ -828,7 +828,6 @@ async function openFileBestEffort(
 			diagnostics: waitForDiagnostics ? "document" : "none",
 			source: "lsp_navigation",
 			clientScope: waitForDiagnostics ? "all" : "primary",
-			...(excludeServerIds !== undefined && { excludeServerIds }),
 		});
 	} catch {
 		/* LSP server may not be ready yet — proceed anyway */
@@ -1416,55 +1415,46 @@ export function createLspNavigationTool(
 					// #4532 gap 13: the same forced drift sweep `lsp_diagnostics` runs, so
 					// a held file changed outside pi is re-pushed before this read.
 					await lspService.sweepDocumentDrift({ force: true, full: true });
-					// #1634: the content the diagnostics below answer for is the
-					// content the policy's inline and strict-anchor checks read.
-					const openedContent = await openFileBestEffort(
-						lspService,
-						filePath,
-						true,
+					// #6592: rows and verdict of `lsp_diagnostics`' own reading.
+					const check = await checkFile(filePath, lspService, {
+						cwd: policyCwd,
+						severity: "all",
+						source: "lsp_navigation",
+						sessionId: ctx.sessionManager?.getSessionId?.(),
 						excludeServerIds,
-					);
+					});
+					const { collected, verdict } = check;
 					// #1634: the same finding policy (stored dispositions, `.pi-lens.json`
 					// rule policy, inline `pi-lens-ignore`) the `lens_diagnostics
 					// source=lsp` probe applies to the same server answer.
-					// #4638: the project's declared Python syntax level, so jedi's own
-					// `compile` verdict cannot outrank it on this route either.
-					const pythonCompileTarget = await detectPythonTargetVersion(filePath);
 					const policy = applyProbeFindingPolicy(
 						filePath,
-						await lspService.getDiagnostics(
-							filePath,
-							undefined,
-							excludeServerIds,
-						),
+						verdict.diagnostics,
 						policyCwd,
-						openedContent,
+						// #1634: the content the rows answer for, for the policy's inline
+						// and strict-anchor checks.
+						collected.content,
 						"all",
 						"lsp_navigation",
-						pythonCompileTarget,
+						// #4638: so jedi's own `compile` verdict cannot outrank it.
+						check.pythonCompileTarget,
 					);
 					const diagnostics = policy.kept;
-					const diagnosticsTimedOut =
-						lspService.getDiagnosticsHealth(filePath)?.failureKind ===
-						"timeout";
-					const diagnosticsPartialTimeout =
-						lspService.getDiagnosticsHealth(filePath)?.partialTimeout === true;
+					const diagnosticsTimedOut = collected.waitLapsed === true;
 					const suppressedLine = dispositionSuppressedLine(policy.suppressed);
 					// #4638 r3 (N2): a row the declaration withheld is named on this route
 					// too, so an empty answer cannot read as "no findings published".
 					const withheldLine = withheldCompileNote(policy.withheld);
-					// #4403: #4322's rule on this route. When no language server
-					// answered, the read's health record names it, and an empty
-					// answer is not 0 diagnostics.
-					const primaryUnavailable = describePrimaryUnavailable(
-						undefined,
-						lspService.getDiagnosticsHealth(filePath),
-					)?.text;
+					// #4403: names a language server that could not answer; an empty
+					// answer is then not 0 diagnostics.
+					const { primaryUnavailable } = collected;
+					const unconfirmed = verdict.confirmation === "unconfirmed";
 					const result = [
 						{
 							filePath,
 							diagnostics,
 							count: diagnostics.length,
+							...(unconfirmed && { unconfirmed }),
 						},
 					];
 					const noteMap: Record<string, string> = {
@@ -1476,23 +1466,29 @@ export function createLspNavigationTool(
 						noteMap[diagnosticsMode] ??
 						"Note: workspace diagnostics mode unknown (no active capability snapshot)";
 					const resultCount = diagnostics.length;
-					const unavailableNote = primaryUnavailable
-						? `\nNote: ${primaryUnavailable}`
-						: "";
+					// A passed deadline has its own note, `timedOutNote`.
+					const unconfirmedNote =
+						unconfirmed && !diagnosticsTimedOut
+							? `\nNote: ${collected.tooLargeReason ?? primaryVerdictLine(filePath, check, diagnostics, false)}`
+							: "";
+					const coverageLine = auxiliaryCoverageLine(
+						collected.unconfirmedServerIds,
+						false,
+					);
+					const coverageNote = coverageLine ? `\nNote: ${coverageLine}` : "";
 					const suppressedNote = suppressedLine
 						? `\nNote: ${suppressedLine}`
 						: "";
 					const withheldNote = withheldLine ? `\nNote: ${withheldLine}` : "";
-					const timedOutNote =
-						diagnosticsTimedOut || diagnosticsPartialTimeout
-							? `\nNote: LSP diagnostics timed out for ${toDisplayPath(filePath)}`
-							: "";
+					const timedOutNote = diagnosticsTimedOut
+						? `\nNote: LSP diagnostics timed out for ${toDisplayPath(filePath)}`
+						: "";
 					return finalize(
 						{
 							content: [
 								{
 									type: "text" as const,
-									text: `${note}\n${JSON.stringify(result)}${timedOutNote}${unavailableNote}${suppressedNote}${withheldNote}`,
+									text: `${note}\n${JSON.stringify(result)}${timedOutNote}${unconfirmedNote}${coverageNote}${suppressedNote}${withheldNote}`,
 								},
 							],
 							...(diagnosticsTimedOut && resultCount === 0
@@ -1509,8 +1505,8 @@ export function createLspNavigationTool(
 								...(policy.withheld && {
 									withheldCompile: policy.withheld,
 								}),
+								...(unconfirmed && { unconfirmed }),
 								...(primaryUnavailable !== undefined && {
-									unconfirmed: true,
 									primaryUnavailable,
 								}),
 							},

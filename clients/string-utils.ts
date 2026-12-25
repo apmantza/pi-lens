@@ -32,3 +32,21 @@ export function compareOrdinal(a: string, b: string): number {
 export function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+/**
+ * The words of an identifier, in order, case kept: split at snake_case,
+ * kebab-case and dotted separators, camelCase and acronym boundaries
+ * (`HTTPServer`) and between letters and digits (`token2`).
+ */
+export function splitIdentifierWords(identifier: string): string[] {
+	const words: string[] = [];
+	for (const chunk of identifier.split(/[^A-Za-z0-9]+/)) {
+		const spaced = chunk
+			.replace(/([a-z0-9])([A-Z])/g, "$1 $2") // camelCase → camel Case
+			.replace(/[A-Z](?=[A-Z][a-z])/g, "$& ") // HTTPServer → HTTP Server (linear; lookahead avoids super-linear backtracking, S5852)
+			.replace(/([A-Za-z])([0-9])/g, "$1 $2") // retry2 → retry 2
+			.replace(/([0-9])([A-Za-z])/g, "$1 $2"); // 2fa → 2 fa
+		for (const word of spaced.split(/\s+/)) if (word) words.push(word);
+	}
+	return words;
+}

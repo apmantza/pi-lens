@@ -399,15 +399,17 @@ export function expectedLines(route: RouteId, column: Column): string[] {
 					"✓ JSON clean · Nms",
 					"✓ JSON clean · Nms",
 				];
-			const status = `⚠ ${label} unconfirmed — no primary language server answered (${CAUSE[primary]}) · Nms`;
+			const status = `⚠ ${label} unconfirmed — no primary language server answered (${CAUSE[primary]})`;
+			// #6599: the reason is said once; the next status points at it.
+			const same = `⚠ ${label} unconfirmed, for the same reason as before.`;
 			// First write, a later write of it, then a second file's first write:
 			// one note per disabled server per session, and one per unavailable
 			// cause per session (#6145), never per file.
 			return primary === "disabled"
-				? [NOTE_DISABLED, status, status]
+				? [NOTE_DISABLED, status, same]
 				: primary === "disabledFallback"
-					? [NOTE_DISABLED_FALLBACK, status, status]
-					: [NOTE_GENERIC, status, status];
+					? [NOTE_DISABLED_FALLBACK, status, same]
+					: [NOTE_GENERIC, status, same];
 		}
 		case "lsp_diagnostics file":
 			return [fileLine(column), fileSecondLine(column, `file${ext}`, route)];

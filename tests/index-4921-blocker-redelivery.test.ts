@@ -35,6 +35,7 @@ import {
 	step,
 	toolResults,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import { findingEntries } from "./support/pi-session-findings.js";
 import {
@@ -94,12 +95,15 @@ async function openCell(
 	const { proj } = seed(fixture.root, name, CLEAN_FILE);
 	const responses = build(proj);
 	const handle = guard
-		? await openGuardedSession(fixture.root, proj, responses)
+		? await openGuardedSession(fixture.root, proj, responses, [
+				stripToolTexts(fixture.root),
+			])
 		: await startPiSession({
 				root: fixture.root,
 				cwd: proj,
 				flags: new Map(UNGUARDED_FLAGS),
 				responses,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 			});
 	return { handle, proj };
 }
@@ -190,10 +194,13 @@ describe("#4921: a stuck blocker reaches the model once", () => {
 			]);
 			await run(handle, 6);
 			expect(sections(handle, "second.ts")).toBe(1);
-			// The joined set is delivered whole, once: the first blocker rides it.
-			expect(sections(handle, "bad.ts")).toBe(2);
+			// The joined set is delivered whole, once: the first blocker rides it in
+			// one line, for the transcript still shows it in full (#6599).
+			expect(sections(handle, "bad.ts")).toBe(1);
 			const [, joined] = findingEntries(handle);
-			expect(joined?.content).toContain(SECTION + path.join("src", "bad.ts"));
+			expect(joined?.content).toContain(
+				"Still unfixed in " + path.join("src", "bad.ts"),
+			);
 			expect(joined?.content).toContain(
 				SECTION + path.join("src", "second.ts"),
 			);

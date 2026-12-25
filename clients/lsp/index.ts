@@ -469,6 +469,17 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
 }
 
 /**
+ * #6597: which connections last replied `null` to the tsserver ask. vtsls 0.3.0
+ * advertises the command and replies so to every ask, so its publication is all
+ * there will be. Written by {@link tsserverSyncChannel} only, which carries the
+ * asks of a touch and of {@link LSPService.confirmCachedAnswer}. The ask of
+ * `lsp_diagnostics` goes through {@link LSPService.executeCommand} and is not
+ * recorded. An ask with no reply says nothing and leaves it. Keyed by the client, so a restart or a
+ * reconnect starts with none.
+ */
+const repliedNullToAsk = new WeakMap<LSPClientInfo, boolean>();
+
+/**
  * #3501: the #707 tsserver sync confirm, asked of ONE client instance: the one
  * the touch wrote to. Routed through the service, the question went to whatever
  * client the registry held for the file by then; after a mid-wait crash that was
@@ -506,10 +517,13 @@ function tsserverSyncChannel(
 			if (timeoutMs !== undefined && timeoutMs <= 0) {
 				return { executed: false, reason: "touch deadline passed" };
 			}
-			return client.executeReadOnlyCommand(command, args, {
+			const reply = await client.executeReadOnlyCommand(command, args, {
 				timeoutMs,
 				abortSignal,
 			});
+			if (reply.result !== undefined)
+				repliedNullToAsk.set(client, reply.result === null);
+			return reply;
 		},
 		getSentSettings: () => client.getSentSettings?.(),
 		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
@@ -1429,7 +1443,9 @@ export class LSPService {
 	 * #4320: a Created this client sent since `at` can change the answer
 	 * for the same bytes (an import that failed now resolves), and the stored
 	 * diagnostics predate it. Push again so the server re-checks the file.
-	 * Two records are not such a change. A holders record (`FileCreation.
+	 * Three records are not such a change. One of `filePath` itself (#6582): a
+	 * document's own first open queues a Created for it, and the bytes the server
+	 * was sent then are the ones it has. A holders record (`FileCreation.
 	 * sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
 	 * counting it re-sent every held file in the root and cleared each
 	 * client's answer; or a landed save's). And a record of a path whose
@@ -1464,15 +1480,66 @@ export class LSPService {
 		// client's own record as the client spells it. Both are this root.
 		// Spelled only for a record that the client's own spelling does not match.
 		let rootKey: string | undefined;
+		const ownKey = normalizeMapKey(filePath);
 		return (
 			workspaceFileCreatedAtFor(
 				(id) => id === serverId,
 				(held) => held === root || held === (rootKey ??= normalizeMapKey(root)),
 				(creation) =>
+					creation.path !== ownKey &&
 					creation.sentTo !== "holders" &&
 					!lastPushSavedOn(client, creation.path) &&
 					!(silentClean && checkedByServer(creation)),
 			) >= at
+		);
+	}
+
+	/**
+	 * #6508, #6582: does the send of these same bytes at `sentAtMs` still stand,
+	 * so that they need not go again? It does unless the server owes the file a
+	 * re-check or something else changed after it.
+	 */
+	private heldSendStands(
+		client: LSPClientInfo,
+		filePath: string,
+		sentAtMs: number,
+	): boolean {
+		return (
+			!client.owesRecheck?.(filePath) &&
+			!this.createdSince(client, filePath, sentAtMs)
+		);
+	}
+
+	/**
+	 * When a save of another file last landed on `client` (a `holders` record:
+	 * `noteSavedChange` or the drift heal), 0 when none did. Clangd and Pyrefly
+	 * re-check a saved file's dependents, so an older stored answer of
+	 * `filePath` may be about to change. Its own save is not one (#6299).
+	 */
+	private otherFileSavedAt(client: LSPClientInfo, filePath: string): number {
+		const ownKey = normalizeMapKey(filePath);
+		return workspaceFileCreatedAtFor(
+			(id) => id === client.serverId,
+			(root) => root === client.root || root === normalizeMapKey(client.root),
+			(creation) => creation.sentTo === "holders" && creation.path !== ownKey,
+		);
+	}
+
+	/**
+	 * #6582: was `client` sent a new text of another open file at or after
+	 * `at`, by any sender? A server that takes no `didSave` leaves no save to
+	 * read. Open paths are map keys already.
+	 */
+	private otherTextChangedSince(
+		client: LSPClientInfo,
+		filePath: string,
+		at: number,
+	): boolean {
+		const ownKey = normalizeMapKey(filePath);
+		return (client.openDocumentPaths?.() ?? []).some(
+			(openPath) =>
+				openPath !== ownKey &&
+				(client.getSentContent?.(openPath)?.changedAtMs ?? 0) >= at,
 		);
 	}
 
@@ -2587,7 +2654,17 @@ export class LSPService {
 			// send unanswered. tsserver publishes its syntax verdict before its
 			// semantic one and names neither, so a count proves nothing there.
 			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
-			const confirmable = namedHash === undefined && server.id === "typescript";
+			// #6597: so under any id, unless it replied to the ask with nothing. The
+			// id stays for a typescript-language-server without the command: it
+			// publishes in the same order, and nothing can confirm it.
+			const confirmable =
+				namedHash === undefined &&
+				repliedNullToAsk.get(client) !== true &&
+				(server.id === "typescript" ||
+					canAskTsserver(
+						client.getAdvertisedCommands?.(),
+						client.getLaunchVariant?.(),
+					));
 			// #6549: a server that can be asked settles an unattributed answer by
 			// the ask, so its reader has to see there is one to ask about.
 			const unattributed = backlog?.unattributed === true && !confirmable;
@@ -3617,9 +3694,17 @@ export class LSPService {
 					// whether the heal landed. The drift record is stamped in exactly
 					// one place — recordFullyCoveredSync, and only on full coverage —
 					// so "did the record advance to this content" IS the answer.
+					// #6582: a touch that had nothing to send stamps nothing, so the
+					// servers' own records answer for it. A save it owes counts too:
+					// nothing but this recovery sends it again.
 					return (
 						this.documentDrift.peek(filePath)?.fingerprint ===
-						fingerprintDocumentContent(content)
+							fingerprintDocumentContent(content) ||
+						this.everyHolderHas(
+							filePath,
+							this.hashContent(content),
+							saved === true,
+						)
 					);
 				},
 				// #4503: the tracker's own `holdsDocument` answers this same question
@@ -3734,11 +3819,35 @@ export class LSPService {
 	 * backstop can never spawn a server just to correct a view nobody has.
 	 */
 	private hasLiveClientHoldingDocument(filePath: string): boolean {
-		for (const client of this.state.clients.values()) {
-			if (!client.isAlive()) continue;
-			if (documentIsOpenOn(client, filePath)) return true;
-		}
-		return false;
+		return this.liveHolders(filePath).length > 0;
+	}
+
+	private liveHolders(filePath: string): LSPClientInfo[] {
+		return [...this.state.clients.values()].filter(
+			(client) => client.isAlive() && documentIsOpenOn(client, filePath),
+		);
+	}
+
+	/** #6582: does every live client that holds the document end on this text,
+	 *  with no other send on its way, and with the save if the caller asked for
+	 *  one and the server takes saves? */
+	private everyHolderHas(
+		filePath: string,
+		contentHash: string,
+		saved: boolean,
+	): boolean {
+		const holders = this.liveHolders(filePath);
+		return (
+			holders.length > 0 &&
+			holders.every(
+				(client) =>
+					client.getSentContent?.(filePath)?.hash === contentHash &&
+					client.hasNotifyInFlight?.(filePath) === false &&
+					(!saved ||
+						client.getSaveOptions?.() === undefined ||
+						lastPushSavedOn(client, filePath)),
+			)
+		);
 	}
 
 	/**
@@ -3809,12 +3918,18 @@ export class LSPService {
 	}
 
 	/**
-	 * Open a file in LSP (sends textDocument/didOpen)
+	 * Open a file in LSP (sends textDocument/didOpen). Text the server already
+	 * holds is not sent again (#6582), unless another file changed after it or
+	 * `resendUnchanged` asks for it to make the server check again.
 	 */
 	async openFile(
 		filePath: string,
 		content: string,
-		options?: { preserveDiagnostics?: boolean; spawnBudgetMs?: number },
+		options?: {
+			preserveDiagnostics?: boolean;
+			spawnBudgetMs?: number;
+			resendUnchanged?: boolean;
+		},
 	): Promise<void> {
 		if (this.checkDestroyed()) return;
 		// #1783: anchored before the client acquisition, for the same reason
@@ -3831,6 +3946,18 @@ export class LSPService {
 					content,
 					languageId,
 					options?.preserveDiagnostics,
+					undefined,
+					undefined,
+					undefined,
+					this.hashContent(content),
+					(sentAtMs) =>
+						options?.resendUnchanged !== true &&
+						this.heldSendStands(spawned.client, filePath, sentAtMs) &&
+						// The caller reads the stored answer next and waits for no
+						// re-check, so an answer another file's change may renew
+						// does not stand.
+						this.otherFileSavedAt(spawned.client, filePath) < sentAtMs &&
+						!this.otherTextChangedSince(spawned.client, filePath, sentAtMs),
 				);
 				// #1783: openFile is a real sync path — actionable-warnings and the
 				// diagnostic-freshness callers reach a server through here and never
@@ -4240,6 +4367,11 @@ export class LSPService {
 			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
 				options.resendUnchanged === true &&
 				serverTraits(entry.info).resendRecheck === "rechecks";
+			const sendsUnderWay = new Set(
+				spawned
+					.map((entry) => entry.client)
+					.filter((client) => client.hasNotifyInFlight?.(filePath) === true),
+			);
 			const notifySkippedServerIds = new Set(
 				spawned
 					.filter(
@@ -4256,27 +4388,15 @@ export class LSPService {
 			);
 			const notifySkipped =
 				spawned.length > 0 && notifySkippedServerIds.size === spawned.length;
-			// #6294: clangd and Pyrefly re-check a saved file's dependents and
-			// publish them after the save. A skipped server's stored answer may
-			// predate that re-check (replayed at once, it kept the finding a
+			// #6294: a skipped server's stored answer may predate the re-check that
+			// another file's save starts (replayed at once, it kept the finding a
 			// header's restore had removed), so it waits for its next answer until
-			// its budget, counted from the last save of another file that landed on
-			// it (a `holders` record: `noteSavedChange` or the drift heal), runs
-			// out. Exclude `normalizedPath` itself so an unchanged re-query of one
-			// file does not wait out its own earlier save (#6299).
+			// its budget, counted from that save (`otherFileSavedAt`), runs out.
 			// Read when an answer is judged due, not before the send: a save that
 			// lands during this touch counts (#6495).
 			const lastSaveAt = (entry: (typeof spawned)[number]): number =>
 				notifySkippedServerIds.has(entry.info.id)
-					? workspaceFileCreatedAtFor(
-							(id) => id === entry.info.id,
-							(root) =>
-								root === entry.client.root ||
-								root === normalizeMapKey(entry.client.root),
-							(creation) =>
-								creation.sentTo === "holders" &&
-								creation.path !== normalizedPath,
-						)
+					? this.otherFileSavedAt(entry.client, filePath)
 					: 0;
 			// #3405: a debounced server keeps the bytes it holds; a save it is owed
 			// goes alone (`saveDebouncedPush`).
@@ -4557,11 +4677,15 @@ export class LSPService {
 										// #6508: a drift sweep or another touch may land the same
 										// bytes first; its send stands unless a file was created since
 										// or the caller wants these bytes sent again.
+										// #6582: so does a send this touch found under way. An older
+										// one stands for the drift pass alone: it wants the server to
+										// hold the disk's bytes, not an answer of its own.
 										(sentAtMs) =>
 											!wantsResend(entry) &&
-											sentAtMs >= sendDecidedAt &&
-											!entry.client.owesRecheck?.(filePath) &&
-											!this.createdSince(entry.client, filePath, sentAtMs),
+											(sentAtMs >= sendDecidedAt ||
+												sendsUnderWay.has(entry.client) ||
+												source === "drift_resync") &&
+											this.heldSendStands(entry.client, filePath, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);
@@ -6856,6 +6980,10 @@ export class LSPService {
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						return false;
 					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6592: the server pushed a finding for this file, a send
+					// dropped it, and the empty pull does not speak for it.
+					if (entry.client.missesPushedFinding?.(filePath) === true)
+						return true;
 					// #6094 r13 (state table P3): the check published and ended
 					// its progress, but the client has not stored the publish yet
 					// (rust: 150 ms quiet window); the empty answer read here is

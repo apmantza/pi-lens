@@ -91,6 +91,9 @@ export interface LateAnswerEntry {
  * a notify stall after the mark and may be replaced. `recover`: one fresh send
  * is owed. `waiting`: nothing settles the pair yet. `clean`: an empty answer.
  * No reader drops a primary pair on it: the server may replace it (#6094).
+ * `unconfirmed` (#6597): an empty publication of a server that can be asked and
+ * has not said it is about these bytes. It retires nothing and nobody waits on
+ * it: the pair stays for the publication that may replace it.
  * `stale`: the file changed since the mark. `answered`: see the counts;
  * `live` is the current findings on a line, before the finding policy.
  * `partial` (#6471): findings of a primary whose check still owes the rest, or
@@ -104,6 +107,7 @@ export type LateAnswerVerdict =
 	| { kind: "recover" }
 	| { kind: "waiting"; partial: boolean }
 	| { kind: "clean"; aboutHash?: string | undefined }
+	| { kind: "unconfirmed" }
 	| LateAnswerJudged;
 
 type LateAnswerJudged = { kind: "stale" | "answered" } & LateAnswerFindings;
@@ -164,7 +168,9 @@ export function judgeLateAnswer(args: {
 		(args.quiet === true || args.final === true);
 	if (unsettled && !takesPart) return { kind: "waiting", partial };
 	if (entry.diags.length === 0)
-		return { kind: "clean", aboutHash: entry.aboutHash };
+		return entry.confirmable === true && entry.aboutHash === undefined
+			? { kind: "unconfirmed" }
+			: { kind: "clean", aboutHash: entry.aboutHash };
 	return {
 		...judgeLateFindings({
 			...args,
@@ -646,10 +652,9 @@ export async function readLateAnswers(args: {
 	signal?: AbortSignal | undefined;
 }): Promise<Map<string, LateAnswerEntry>> {
 	const { service, filePath, pairs } = args;
-	const answers = await service.readCachedDiagnosticsForServers(
-		filePath,
-		new Set(pairs.map((pair) => pair.serverId)),
-	);
+	const read = (serverIds: string[]) =>
+		service.readCachedDiagnosticsForServers(filePath, new Set(serverIds));
+	const answers = await read(pairs.map((pair) => pair.serverId));
 	for (const pair of pairs) {
 		const entry = answers.get(pair.serverId);
 		if (
@@ -664,13 +669,21 @@ export async function readLateAnswers(args: {
 			args.confirmBy,
 			args.signal,
 		);
-		if (!confirmed)
+		if (!confirmed) {
+			// #6597: the reply may have shown that there is nothing to ask this
+			// server for. Its publication then decides, as in every later read.
+			const reread = (await read([pair.serverId])).get(pair.serverId);
+			if (reread && reread.confirmable !== true) {
+				answers.set(pair.serverId, reread);
+				continue;
+			}
 			recordDegradationOnce({
 				kind: "late-answer-unconfirmed",
 				subject: `${pair.serverId}:${normalizeMapKey(filePath)}`,
 				reason:
 					"the server gave no proof in time for the text it holds, so the recorded error stays",
 			});
+		}
 		if (confirmed) answers.set(pair.serverId, { ...entry, ...confirmed });
 		else
 			answers.set(pair.serverId, {
@@ -768,8 +781,8 @@ export async function absorbLatePrimaryBlockers(
 				readContent: () => readBytes(filePath)?.toString("utf-8"),
 				quiet: true,
 			});
-			// Only a settling answer writes: gone, demoted, recover, waiting and
-			// stale keep the pair for the reader that can act on it. So does an
+			// Only a settling answer writes: gone, demoted, recover, waiting,
+			// unconfirmed and stale keep the pair for the reader that can act on it. So does an
 			// answer with no live finding on a line: it names nothing the agent
 			// can locate, so it neither blocks a commit nor retires a blocker.
 			if (verdict.kind !== "clean" && verdict.kind !== "answered") continue;
@@ -1105,7 +1118,10 @@ export async function collectSettledLateAnswers(args: {
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
 				// end and the commit gate.
-				if (answer.kind === "clean" || answer.live > 0) {
+				if (
+					answer.kind === "clean" ||
+					(answer.kind === "answered" && answer.live > 0)
+				) {
 					const ownerBefore = args.runtime.blockers.inlineBlockerOwner(
 						pair.filePath,
 					);
@@ -1221,7 +1237,7 @@ export async function collectSettledLateAnswers(args: {
 			// #6430 r9 G1: settle never consumes a primary pair. It records the
 			// answer it read, an empty one too, so only a newer publication is
 			// told (#6094).
-			if (answer.kind === "clean")
+			if (answer.kind === "clean" || answer.kind === "unconfirmed")
 				keepSettledPrimaryPair(pair, { publishedAtMs: publishedAt, keys: [] });
 			else if (answer.kind === "answered" && answer.kept.length > 0)
 				keepSettledPrimaryPair(pair, deliveredLateAnswer(publishedAt, answer));

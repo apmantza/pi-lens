@@ -120,7 +120,11 @@ fence at 20 lines (#5003).
    whose merge with `origin/master` was not tested against the exact-pin
    sweeps is not green — run the sweep on the merge before merging. Apply
    AGENTS.md's one mutation layer (#4005): new-guard proof and demonstrated
-   correctness gaps gate the merge. `ci-verdict` prints no mutation line. Every bot review thread
+   correctness gaps gate the merge. `ci-verdict` prints no mutation line. When
+   the review record is merge-ready on the exact head and `CI gate` is green,
+   start the final checks (`Prove diff`, `Changed tests shuffled`, `Diff
+   coverage`; `docs/ci.md`) and read all three. One without a result holds the
+   merge: absent, skipped and cancelled are not a pass. Every bot review thread
    carries its disposition reply and is resolved before the merge.
 5. **Merge.** `gh pr merge <N> --merge` (merge commit, repo convention).
    If "not up to date", `gh api -X PUT .../pulls/<N>/update-branch`, wait for
@@ -129,7 +133,8 @@ fence at 20 lines (#5003).
    Alternative, once the verdict is in: arm GitHub auto-merge
    (`gh pr merge <N> --auto --merge`) and let it land the PR when the required
    checks are green on the current head. Steps 1 through 4 are unchanged: arm
-   it only after the review verdict and with the pushed SHA verified. GitHub
+   it only after the review verdict and with the pushed SHA verified. It does
+   not wait for the final checks, so arm it only after you read them. GitHub
    auto-merge does not veto a macOS install failure, because that leg is not a
    required check (#6483).
 6. **After each merge.** Master moved: check other open PRs for BEHIND/DIRTY,
@@ -552,9 +557,8 @@ operator's private notes, so a different orchestrator can run the same train.
   it verbatim makes this file itself red the typos lane, which is the same
   detector-versus-prose problem the testing rules already name.) Gate on the exit code; read the advisory failures on the exact head
   before the merge and dispose of each one (fix as a trailing commit routed by
-  "Round routing", or say why it is noise). `Prove diff`, `Changed tests
-  shuffled` and `Diff coverage` start only after `CI gate` is green, so wait for
-  those three rows before you read them.
+  "Round routing", or say why it is noise). The final checks are among them, and
+  they report only on a head that got the label `ci:final` (step 4).
 - **`gh run rerun` replays the ORIGINAL merge commit; it does not pick up a
   moved base (2026-09-12).** A pull-request CI run tests `refs/pull/N/merge`,
   master merged into the branch. When master moves — say a fix for the very

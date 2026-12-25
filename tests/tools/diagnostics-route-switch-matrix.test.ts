@@ -233,6 +233,11 @@ const LSP_DIAGNOSTICS_TOOL_ROUTES: readonly RouteId[] = [
 	"lsp_diagnostics primary-only",
 	"MCP pilens_diagnostics",
 ];
+/** #6592: `checkFile` answers `lsp_navigation workspaceDiagnostics` too. */
+const CHECK_ROUTES: readonly RouteId[] = [
+	...LSP_DIAGNOSTICS_TOOL_ROUTES,
+	"lsp_navigation workspaceDiagnostics",
+];
 
 /**
  * Every derived site: the matrix routes that reach it, or why none does. The
@@ -364,19 +369,19 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 		routes: ["lens_diagnostics mode=full"],
 	},
 	"tools/lsp-diagnostics.ts#collectDiagnosticsForFile:getDiagnostics": {
-		routes: LSP_DIAGNOSTICS_TOOL_ROUTES,
+		routes: CHECK_ROUTES,
 	},
 	'tools/lsp-diagnostics.ts#collectDiagnosticsForFile:touchFile{clientScope: serverScope, diagnostics: "document"}':
-		{ routes: LSP_DIAGNOSTICS_TOOL_ROUTES },
+		{ routes: CHECK_ROUTES },
 	"tools/lsp-navigation.ts#createLspNavigationTool:getAllDiagnostics": {
 		exempt:
 			"the path-less workspaceDiagnostics snapshot starts no server and claims no verdict; a switched-off server's rows are pinned out by tests/tools/lsp-diagnostics-opengrep-disabled-4323.test.ts 'leaves a running Opengrep's rows out of the path-less lsp_navigation snapshot'",
 	},
-	"tools/lsp-navigation.ts#createLspNavigationTool:getDiagnostics": {
-		routes: ["lsp_navigation workspaceDiagnostics"],
-	},
 	'tools/lsp-navigation.ts#openFileBestEffort:touchFile{clientScope: waitForDiagnostics ? "all" : "primary", diagnostics: waitForDiagnostics ? "document" : "none"}':
-		{ routes: ["lsp_navigation workspaceDiagnostics"] },
+		{
+			exempt:
+				"opens the file for a position request, or again after an empty answer to one; its result is not read, so it claims no verdict",
+		},
 };
 
 interface SourceFile {

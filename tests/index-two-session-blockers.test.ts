@@ -44,6 +44,7 @@ import {
 	type Received,
 	seed,
 	step,
+	stripToolTexts,
 	textBlocks,
 	toolResults,
 	warmGuardedSession,
@@ -256,6 +257,7 @@ describe("#4751 newsession turn end scope", () => {
 			fixture.root,
 			proj,
 			raise(target),
+			[stripToolTexts(fixture.root)],
 		);
 		await firstSession.prompt("raise the blocker");
 		const first = firstSession.session.sessionManager.getSessionId();
@@ -351,6 +353,7 @@ describe("#4751 newsession turn end scope", () => {
 				let subagent: PiSession | undefined;
 				const primary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					customTools: [subagentTool(() => subagent)],
@@ -495,6 +498,7 @@ describe("#4921 session owned blockers", () => {
 				const bad = path.join(projB, "src", "bbad.ts");
 				const primary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: projB,
 					responses: [
 						...writeTurn(bad, BLOCKING_FILE),
@@ -503,6 +507,7 @@ describe("#4921 session owned blockers", () => {
 				});
 				const secondary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: projA,
 					responses: [
 						...writeTurn(path.join(projA, "src", "a1.ts"), CLEAN_FILE),
@@ -582,12 +587,14 @@ describe("#4921 session owned blockers", () => {
 				const theirs = path.join(proj, "src", "theirs.ts");
 				const primary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					responses: [...writeTurn(mine, BLOCKING_FILE), endTurn("idle")],
 				});
 				const secondary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					responses: [
@@ -669,6 +676,9 @@ describe("#4921 session owned blockers", () => {
  * runner's delivery is made eligible for the session whose turn end ran it,
  * and the request hook must read it as that session (#4961 review F1).
  *
+ * A blocker its tool result still shows makes no turn-end message (#6599), so
+ * the sessions here lose those texts (`stripToolTexts`).
+ *
  * Lane: ubuntu Unit tests.
  */
 describe("#4943 turn end delivery slot", () => {
@@ -743,6 +753,7 @@ describe("#4943 turn end delivery slot", () => {
 		const theirs = path.join(proj, "src", "theirs.ts");
 		const primary = await startPiSession({
 			root: fixture.root,
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 			cwd: proj,
 			flags: new Map(flags),
 			responses: [
@@ -753,6 +764,7 @@ describe("#4943 turn end delivery slot", () => {
 		});
 		const secondary = await startPiSession({
 			root: fixture.root,
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 			cwd: proj,
 			flags: new Map([...flags, ["no-lens-context", true]]),
 			responses: [
@@ -992,12 +1004,14 @@ describe("#4943 turn end delivery slot", () => {
 				const proj = project("test-runner");
 				const primary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					responses: [endTurn("primary looks")],
 				});
 				const secondary = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					responses: [endTurn("secondary reads its own")],
@@ -1111,6 +1125,7 @@ describe("#5987 foreign owner turn end", () => {
 				fs.writeFileSync(held, CLEAN_FILE);
 				const pi = await startPiSession({
 					root: fixture.root,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					responses: [
@@ -1262,6 +1277,7 @@ describe("#5999 addressee slots", () => {
 	): Promise<PiSession> {
 		return startPiSession({
 			root: fixture.root,
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 			cwd: proj,
 			flags: new Map(flags),
 			responses,

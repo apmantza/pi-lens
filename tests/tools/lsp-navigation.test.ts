@@ -112,6 +112,22 @@ const createLspNavigationTool: typeof createRawLspNavigationTool = (
 	deps,
 ) => withJsonView(createRawLspNavigationTool(getFlag, deps));
 
+/** The reply of a touch whose primary answered with these rows. */
+const answered = (diags: unknown[]) =>
+	vi.fn().mockResolvedValue({
+		diags,
+		confirmation: "confirmed",
+		primaryAnswered: true,
+	});
+/** The reply of a touch whose wait ran out. */
+const lapsed = (inconclusiveReason = "diagnostics-wait") =>
+	vi.fn().mockResolvedValue({
+		diags: [],
+		inconclusive: true,
+		inconclusiveReason,
+		primaryAnswered: false,
+	});
+
 describe("lsp_navigation tool", () => {
 	beforeEach(() => {
 		// #2598: `openFileBestEffort` no longer branches on `touchFile` being
@@ -1473,16 +1489,16 @@ describe("lsp_navigation tool", () => {
 		(
 			mocked.service as {
 				getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
-				getDiagnostics: ReturnType<typeof vi.fn>;
+				touchFile: ReturnType<typeof vi.fn>;
 			}
 		).getWorkspaceDiagnosticsSupport = vi
 			.fn()
 			.mockResolvedValue({ mode: "pull" });
 		(
 			mocked.service as {
-				getDiagnostics: ReturnType<typeof vi.fn>;
+				touchFile: ReturnType<typeof vi.fn>;
 			}
-		).getDiagnostics = vi.fn().mockResolvedValue([
+		).touchFile = answered([
 			{
 				severity: 1,
 				message: "mismatched types",
@@ -1499,7 +1515,7 @@ describe("lsp_navigation tool", () => {
 				{ operation: "workspaceDiagnostics", path: filePath },
 				new AbortController().signal,
 				null,
-				{ cwd: "." },
+				{ cwd: ".", sessionManager: { getSessionId: () => "s-6592" } },
 			);
 
 			expect(result.isError).toBeUndefined();
@@ -1511,9 +1527,19 @@ describe("lsp_navigation tool", () => {
 			expect(result.details?.coverage).toBe("requested-file");
 			expect(result.details?.resultCount).toBe(1);
 			expect(
-				(mocked.service as { getDiagnostics: ReturnType<typeof vi.fn> })
-					.getDiagnostics,
-			).toHaveBeenCalledWith(filePath, undefined, new Set());
+				(mocked.service as { touchFile: ReturnType<typeof vi.fn> }).touchFile,
+			).toHaveBeenCalledExactlyOnceWith(
+				filePath,
+				fs.readFileSync(filePath, "utf-8"),
+				expect.objectContaining({
+					diagnostics: "document",
+					collectDiagnostics: true,
+					clientScope: "all",
+					source: "lsp_navigation",
+					sessionId: "s-6592",
+					excludeServerIds: new Set(),
+				}),
+			);
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -1538,12 +1564,12 @@ describe("lsp_navigation tool", () => {
 		fs.writeFileSync(rootTarget, "const value = 1;\n");
 		const service = mocked.service as {
 			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
-			getDiagnostics: ReturnType<typeof vi.fn>;
+			touchFile: ReturnType<typeof vi.fn>;
 		};
 		service.getWorkspaceDiagnosticsSupport = vi
 			.fn()
 			.mockResolvedValue({ mode: "pull" });
-		service.getDiagnostics = vi.fn().mockResolvedValue([]);
+		service.touchFile = answered([]);
 		const { loadPiLensProjectConfig } =
 			await import("../../clients/project-lens-config.js");
 		const { resolvePiLensFlag } = await import("../../clients/lens-config.js");
@@ -1568,12 +1594,12 @@ describe("lsp_navigation tool", () => {
 				{ cwd: root },
 			);
 			expect(result.isError).toBeUndefined();
-			expect(service.getDiagnostics).toHaveBeenCalledWith(
+			expect(service.touchFile).toHaveBeenCalledWith(
 				target,
-				undefined,
-				new Set(),
+				expect.any(String),
+				expect.objectContaining({ excludeServerIds: new Set() }),
 			);
-			service.getDiagnostics.mockClear();
+			service.touchFile.mockClear();
 			await tool.execute(
 				"nested-6418-root",
 				{ operation: "workspaceDiagnostics", path: rootTarget },
@@ -1581,10 +1607,10 @@ describe("lsp_navigation tool", () => {
 				null,
 				{ cwd: root },
 			);
-			expect(service.getDiagnostics).toHaveBeenCalledWith(
+			expect(service.touchFile).toHaveBeenCalledWith(
 				rootTarget,
-				undefined,
-				new Set(["ast-grep"]),
+				expect.any(String),
+				expect.objectContaining({ excludeServerIds: new Set(["ast-grep"]) }),
 			);
 		} finally {
 			env.cleanup();
@@ -1784,35 +1810,128 @@ describe("lsp_navigation tool", () => {
 		}
 	});
 
-	it("renders a file diagnostic pull timeout instead of an empty envelope", async () => {
+	it.each(["diagnostics-wait", "mixed"])(
+		"renders a file diagnostic pull timeout instead of an empty envelope (%s)",
+		async (reason) => {
+			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+			const filePath = path.join(tmpDir, "diag.ts");
+			fs.writeFileSync(filePath, "const value = 1;\n");
+			const service = mocked.service as {
+				getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+				touchFile: ReturnType<typeof vi.fn>;
+			};
+			service.getWorkspaceDiagnosticsSupport = vi
+				.fn()
+				.mockResolvedValue({ mode: "pull" });
+			service.touchFile = lapsed(reason);
+			try {
+				const result = await tool.execute(
+					"diagnostics-timeout",
+					{ operation: "workspaceDiagnostics", path: filePath },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				);
+				const envelope = parseToolJson(result);
+				expect(result.isError).toBe(true);
+				expect(envelope).toMatchObject({ ok: false, status: "timeout" });
+				// #6592: the deadline is named once, not again as "unconfirmed".
+				expect(
+					(envelope.notes as string[]).filter((note) => /timed out/.test(note)),
+				).toHaveLength(1);
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
+	// #6592: classic typescript publishes nothing for the file, so the touch has no
+	// rows; only the sync request finds the error. Rows read from the touch would
+	// show 0 diagnostics beside a proven verdict.
+	it("lists the rows that only the TypeScript sync request found", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
 		const filePath = path.join(tmpDir, "diag.ts");
-		fs.writeFileSync(filePath, "const value = 1;\n");
-		const service = mocked.service as {
-			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
-			getDiagnostics: ReturnType<typeof vi.fn>;
-			getDiagnosticsHealth: ReturnType<typeof vi.fn>;
-		};
-		service.getWorkspaceDiagnosticsSupport = vi
-			.fn()
-			.mockResolvedValue({ mode: "pull" });
-		service.getDiagnostics = vi.fn().mockResolvedValue([]);
-		service.getDiagnosticsHealth = vi.fn().mockReturnValue({
-			health: "timeout",
-			failureKind: "timeout",
-		});
+		fs.writeFileSync(filePath, 'const value: number = "a";\n');
+		mocked.service = installLspService(
+			makeLspServiceDouble({
+				supportsLSP: vi.fn().mockReturnValue(true),
+				hasLSP: vi.fn().mockResolvedValue(true),
+				getWorkspaceDiagnosticsSupport: vi
+					.fn()
+					.mockResolvedValue({ mode: "push-only" }),
+				getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+				touchFile: answered([]),
+				getAdvertisedCommands: vi
+					.fn()
+					.mockResolvedValue(["typescript.tsserverRequest"]),
+				executeCommand: vi.fn(
+					async (_file: string, _command: string, [ask]: unknown[]) => ({
+						executed: true,
+						result: {
+							success: true,
+							body:
+								ask === "semanticDiagnosticsSync"
+									? [
+											{
+												message: "Type 'string' is not assignable",
+												category: "error",
+												code: 2322,
+												startLocation: { line: 1, offset: 7 },
+												endLocation: { line: 1, offset: 12 },
+											},
+										]
+									: [],
+						},
+					}),
+				),
+			}),
+		);
 		try {
 			const result = await tool.execute(
-				"diagnostics-timeout",
+				"sync-only-rows",
 				{ operation: "workspaceDiagnostics", path: filePath },
 				new AbortController().signal,
 				null,
 				{ cwd: "." },
 			);
-			const envelope = parseToolJson(result);
-			expect(result.isError).toBe(true);
-			expect(envelope).toMatchObject({ ok: false, status: "timeout" });
+			expect(result.details).toMatchObject({ resultCount: 1 });
+			expect(result.details).not.toHaveProperty("unconfirmed");
+			expect(String(result.content[0]?.text)).toContain("is not assignable");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// #6592: an auxiliary that stayed silent does not lower the primary's clean
+	// answer, and this tool has no waitMs to advise.
+	it("names a silent auxiliary beside a file its primary confirmed clean", async () => {
+		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+		const filePath = path.join(tmpDir, "diag.sh");
+		fs.writeFileSync(filePath, "echo hi\n");
+		(mocked.service as { touchFile: unknown }).touchFile = vi
+			.fn()
+			.mockResolvedValue({
+				diags: [],
+				confirmation: "partial",
+				primaryAnswered: true,
+				unconfirmedServerIds: ["opengrep"],
+			});
+		try {
+			const result = await tool.execute(
+				"silent-auxiliary",
+				{ operation: "workspaceDiagnostics", path: filePath },
+				new AbortController().signal,
+				null,
+				{ cwd: "." },
+			);
+			const text = String(result.content[0]?.text);
+			expect(result.details).toMatchObject({ resultCount: 0 });
+			expect(result.details).not.toHaveProperty("unconfirmed");
+			expect(text).toContain("Auxiliary coverage INCOMPLETE — opengrep");
+			expect(text).not.toContain("waitMs");
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -1826,17 +1945,12 @@ describe("lsp_navigation tool", () => {
 			fs.writeFileSync(filePath, "const value = 1;\n");
 			const service = mocked.service as {
 				getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
-				getDiagnostics: ReturnType<typeof vi.fn>;
-				getDiagnosticsHealth: ReturnType<typeof vi.fn>;
+				touchFile: ReturnType<typeof vi.fn>;
 			};
 			service.getWorkspaceDiagnosticsSupport = vi
 				.fn()
 				.mockResolvedValue({ mode: "pull" });
-			service.getDiagnostics = vi.fn().mockResolvedValue([]);
-			service.getDiagnosticsHealth = vi.fn().mockReturnValue({
-				health: "ok",
-				partialTimeout: true,
-			});
+			service.touchFile = lapsed();
 			try {
 				const result = await tool.execute(
 					"diagnostics-timeout-display",
@@ -2743,9 +2857,8 @@ describe("lsp_navigation workspaceDiagnostics delivery gate (#1634)", () => {
 			.map((diagnostic) => diagnostic.message);
 
 	it("drops a finding marked false-positive from the path read and states the count", async () => {
-		(mocked.service as { getDiagnostics: unknown }).getDiagnostics = vi
-			.fn()
-			.mockResolvedValue(serverDiagnostics());
+		(mocked.service as { touchFile: unknown }).touchFile =
+			answered(serverDiagnostics());
 		(
 			mocked.service as { getWorkspaceDiagnosticsSupport: unknown }
 		).getWorkspaceDiagnosticsSupport = vi
@@ -2984,12 +3097,12 @@ describe("lsp_navigation workspaceDiagnostics delivery gate (#1634)", () => {
 		);
 		const service = mocked.service as {
 			getWorkspaceDiagnosticsSupport: unknown;
-			getDiagnostics: unknown;
+			touchFile: unknown;
 		};
 		service.getWorkspaceDiagnosticsSupport = vi
 			.fn()
 			.mockResolvedValue({ mode: "pull" });
-		service.getDiagnostics = vi.fn().mockResolvedValue([jediCompileRow()]);
+		service.touchFile = answered([jediCompileRow()]);
 
 		const result = await createLspNavigationTool(
 			(flag) => flag === "lens-lsp",
@@ -3917,15 +4030,15 @@ describe("lsp_navigation default text view", () => {
 	// Recurrence: #5224 review CR3: a clean file or an empty snapshot skipped
 	// every row, so the text view fell back to the raw note and JSON array.
 	it("prints a neutral zero count for a clean file and an empty snapshot", async () => {
-		(mocked.service as { getDiagnostics: unknown }).getDiagnostics = vi
-			.fn()
-			.mockResolvedValue([]);
+		(mocked.service as { touchFile: unknown }).touchFile = answered([]);
+		// Not TypeScript: its silence is no answer without the sync request.
+		fs.writeFileSync(tmpPath("sample.sh"), "echo hi\n");
 		const clean = await runText("text-workspace-diagnostics-clean", {
 			operation: "workspaceDiagnostics",
-			path: tmpPath("sample.ts"),
+			path: tmpPath("sample.sh"),
 		});
 		expect(clean.split("\n").slice(2)).toEqual([
-			`${tmpPath("sample.ts")}: 0 diagnostics`,
+			`${tmpPath("sample.sh")}: 0 diagnostics`,
 		]);
 		(mocked.service as { getAllDiagnostics: unknown }).getAllDiagnostics = vi
 			.fn()

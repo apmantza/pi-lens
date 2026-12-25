@@ -34,6 +34,7 @@ interface EvidenceState {
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	unwithdrawnPushFindings?: Set<string>;
+	standingPushFindings?: Set<string>;
 	answeredUnder?: WeakMap<readonly ReadonlyDiagnostic[], number | undefined>;
 	documentPullDiagnostics: Map<string, LSPDiagnostic[]>;
 	documentPullDiagnosticTimestamps: Map<string, number>;
@@ -114,6 +115,9 @@ export interface DiagnosticEvidence {
 		| ReadonlyMap<string, Readonly<OwnNoticeEcho>>
 		| undefined;
 	readonly unwithdrawnPushFindings: ReadonlySet<string> | undefined;
+	/** #6592: paths whose last publish, stored or not, carried a finding. By the
+	 *  protocol it stands until the server pushes again; a pull does not end it. */
+	readonly standingPushFindings: ReadonlySet<string> | undefined;
 	readonly answeredUnder:
 		| ReadonlyWeakMap<readonly ReadonlyDiagnostic[], number | undefined>
 		| undefined;
@@ -211,6 +215,9 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get unwithdrawnPushFindings() {
 			return data.unwithdrawnPushFindings;
+		},
+		get standingPushFindings() {
+			return data.standingPushFindings;
 		},
 		get answeredUnder() {
 			return data.answeredUnder;
@@ -555,8 +562,9 @@ export interface StoredAnswerStamp {
 	readonly pairedSend?: number;
 	readonly unattributed: boolean;
 	/** #6549: an empty set that may answer an older send, from a server that
-	 *  says one answer several times. It counts for the latest send from this
-	 *  time on ({@link owedAnswerQuietMs}). */
+	 *  says one answer several times ({@link owedAnswerQuietMs}) or none for an
+	 *  unchanged result ({@link AnswerRules.skipsUnchanged}, #6582). It counts
+	 *  for the latest send from this time on. */
 	readonly countsFrom?: number;
 }
 
@@ -568,8 +576,6 @@ export interface PathSendLedger {
 	credited: boolean;
 	/** The fence replied after the latest send (ordering proof). */
 	readThrough: boolean;
-	/** A declared REPUBLISH_ON_CHANGE skip is outstanding. */
-	lapsed: boolean;
 	/** A declared out-of-order PUBLISH_VERSION burst is outstanding. */
 	ambiguous: boolean;
 	/** #6495: owed sends were written off as lost since the last send made with
@@ -604,7 +610,6 @@ function ledgerFor(
 			answered: 0,
 			credited: false,
 			readThrough: false,
-			lapsed: false,
 			ambiguous: false,
 			lastSentAt: 0,
 		};
@@ -636,8 +641,8 @@ export interface PublicationReceipt {
  *  ({@link PathSendLedger.overtaken}), an empty set is unattributed until the
  *  receipts have caught up with the sends. The count proves nothing on a server
  *  that says one answer several times, so its last empty set counts once it was
- *  quiet ({@link owedAnswerQuietMs}). A declared out-of-order burst or declared
- *  skip mark keeps every receipt unattributed. */
+ *  quiet ({@link owedAnswerQuietMs}). A declared out-of-order burst keeps every
+ *  receipt unattributed. */
 export function recordPublicationReceipt(
 	state: LSPClientState,
 	normalizedPath: string,
@@ -688,7 +693,7 @@ export function recordPublicationReceipt(
 	return {
 		versionless,
 		pairedSend: cap,
-		unattributed: ledger.ambiguous || ledger.lapsed,
+		unattributed: ledger.ambiguous,
 		overtaken:
 			ledger.overtaken === true &&
 			(ledger.answered < sent || dataOf(state).publishesBeyondSends === true),
@@ -865,8 +870,7 @@ function owedSendsForPath(
 /**
  * #6230 L2: record a send. The send ordinal is derived from `documentVersions`;
  * this transition clears the fence proof, clears a declared deviation mark when
- * nothing was owed before this send, records out-of-order ambiguity, and
- * applies a declared skip's quiet-gap credit (REPUBLISH_ON_CHANGE).
+ * nothing was owed before this send, and records out-of-order ambiguity.
  *
  * #6549: with an older send still owed, this one overtakes it. A server that
  * merges two sends into one answer, or says nothing for an unchanged one, would
@@ -897,7 +901,6 @@ export function noteAnswerableSend(
 	ledger.publishedSinceSend = false;
 	ledger.recheckOwed = false;
 	if (priorOwed === 0) {
-		ledger.lapsed = false;
 		ledger.ambiguous = false;
 		ledger.presumedLost = false;
 		ledger.overtaken = false;
@@ -913,11 +916,7 @@ export function noteAnswerableSend(
 			ledger.ambiguous = true;
 		}
 	} else {
-		const lapse = rules.owedLapsesAfterMs;
-		if (lapse !== undefined && now - ledger.lastSentAt > lapse) {
-			ledger.answered += priorOwed;
-			ledger.lapsed = true;
-		} else if (notComing) {
+		if (notComing) {
 			ledger.answered += priorOwed;
 			ledger.presumedLost = true;
 			ledger.overtaken = false;
@@ -1476,6 +1475,33 @@ export function noteUnwithdrawnPushFinding(
 	(dataOf(state).unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
 }
 
+/** #6592: every publish replaces the server's last one for the path, also one
+ *  this client goes on to drop: a server does not repeat an empty set because
+ *  the first named an older version or arrived while it was loading. */
+export function notePublishedSet(
+	state: LSPClientState,
+	normalizedPath: string,
+	diagnosticCount: number,
+): void {
+	if (diagnosticCount > 0)
+		(dataOf(state).standingPushFindings ??= new Set()).add(normalizedPath);
+	else dataOf(state).standingPushFindings?.delete(normalizedPath);
+}
+
+/** #6592: did a clear drop a finding that only another push can bring back?
+ *  True for a pull server that pushes some findings (rust-analyzer: those of
+ *  `cargo check`), until it publishes for the path again. */
+export function pushedFindingMissing(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	return (
+		state.workspaceDiagnosticsSupport.mode === "pull" &&
+		dataOf(state).standingPushFindings?.has(normalizedPath) === true &&
+		!dataOf(state).pushDiagnostics.get(normalizedPath)?.length
+	);
+}
+
 /** #5775 / #6230 L2 CR5: may a finding still stand so the server's silence is
  *  no clean answer? True while the server has not withdrawn a finding with a
  *  stored empty push, and while the stored reading is unconfirmed (an
@@ -1552,16 +1578,23 @@ export function storePushAnswer(
 			const mayAnswerOlder =
 				receipt?.overtaken === true && diagnostics.length === 0;
 			const repeats = evidence.publishesBeyondSends === true;
+			// #6582: this server owes no answer to a send that changed nothing, so
+			// the count never catches up. Its next check may take longer than the
+			// last one did: only the whole limit rules a later finding out.
+			const skips = answerRulesOf(state).skipsUnchanged;
 			ledger.storedAnswer = {
 				kind: "versionless",
 				pairedSend,
 				unattributed:
-					receipt?.unattributed === true || (mayAnswerOlder && !repeats),
+					receipt?.unattributed === true ||
+					(mayAnswerOlder && !repeats && !skips),
 				...(mayAnswerOlder &&
-					repeats && {
+					(repeats || skips) && {
 						countsFrom:
 							(ledger.lastPublishedAt ?? 0) +
-							owedAnswerQuietMs(ledger, ledger.lastPublishedAt),
+							(skips
+								? OWED_ANSWER_QUIET_MS
+								: owedAnswerQuietMs(ledger, ledger.lastPublishedAt)),
 					}),
 			};
 		} else {
@@ -1797,6 +1830,7 @@ export function carryExpectedPublicationsAcrossClose(
 // I2. Clean names its basis: an empty answer reads clean only when it is
 //     versioned to the current bytes, attributed by the send backlog, or every
 //     pull source is current; anything else is unconfirmed with the rule id.
+//     No basis covers a pushed finding a clear dropped (#6592).
 // I3. One reading: the path version is 0 and the binding undefined whenever
 //     the reading is neither finding nor clean.
 // I4. Specifics enter only by rule: this module reads no server id and no
@@ -1821,12 +1855,9 @@ export interface AnswerRules {
 	/** DOCUMENT_ANALYZED: an empty publish is an answer only once the server
 	 *  said it analysed that version (`emptyUntilAnalyzed`, #6050). */
 	readonly emptyUntilAnalyzed: boolean;
-	/** PUBLISH_VERSION: how long an owed send may go unanswered before the
-	 *  next send presumes it will not be answered on its own (coalesced into
-	 *  a later publication, skipped as unchanged, or lost). Absent (an
-	 *  auxiliary, or an out-of-order server): the late-auxiliary re-arm TTL
-	 *  (`readLateAuxRearmTtlMs`). */
-	readonly owedLapsesAfterMs?: number | undefined;
+	/** REPUBLISH_ON_CHANGE: a primary that publishes nothing when the result
+	 *  equals the last one (a declared deviation). */
+	readonly skipsUnchanged?: boolean;
 	/** SERVER_CANCELLED_RETRIGGER: a pull cancelled with ServerCancelled
 	 *  (-32802) whose data asks for a retrigger (true or absent) is asked
 	 *  again once. `false` (a declared deviation): the cancellation stands. */
@@ -2076,6 +2107,13 @@ export function readStoredAnswer(
 			publishedAt,
 			binding,
 			pushBinding,
+		};
+	// #6592: before any clean basis: the pulls never carried this finding.
+	if (pushedFindingMissing(state, normalizedPath))
+		return {
+			kind: "unconfirmed",
+			rule: "REPUBLISH_ON_CHANGE",
+			reason: "pushed-finding-missing",
 		};
 	if (allPullSourcesCurrent(state, normalizedPath))
 		return { kind: "clean", basis: "pull-current", publishedAt, binding };

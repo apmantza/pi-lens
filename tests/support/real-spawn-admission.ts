@@ -10,9 +10,8 @@
  * - `flake-shape-baseline.json` → `real-process-spawn` — the static census's
  *   pinned, digest-frozen population
  *   (`tests/clients/flake-shape-ratchet.test.ts`). A row there is the account;
- *   the `// flake-shape: real-process-spawn` header, the
- *   `wallClockBudgetInclude` lane, and the `ADMITTED_AFTER_BASELINE` entry are
- *   the ratchet's conditions for ADDING one, enforced where a row is added, not
+ *   the `// flake-shape: real-process-spawn` header and the
+ *   `ADMITTED_AFTER_BASELINE` entry are the ratchet's conditions for ADDING one, enforced where a row is added, not
  *   here. The mint is write-once, so this ledger is not where a run that just
  *   observed a new spawner records it.
  * - `real-spawn-observed.json` — the run-time ledger: one row per file the

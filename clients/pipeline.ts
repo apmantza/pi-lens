@@ -27,7 +27,9 @@ import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
 import { resolveProjectRoot } from "./tool-cwd.js";
 import {
 	inlineBlockerLines,
-	inlineBlockerPlacement,
+	formatBlockerPlaces,
+	noteSuffix,
+	stillUnfixedLine,
 	inlineBlockerSources,
 } from "./inline-blocker-fields.js";
 import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
@@ -49,6 +51,7 @@ import { getDiagnosticLogger } from "./diagnostic-logger.js";
 import { getDiagnosticTracker } from "./diagnostic-tracker.js";
 import {
 	ANY_POSITION,
+	hashText,
 	recordedFindingsStillReported,
 	retainRecordedFindings,
 } from "./finding-identity.js";
@@ -56,6 +59,15 @@ import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import {
+	findingIds,
+	openFindings,
+	splitTold,
+	type toldBlocker,
+	sectionId,
+	type ToldTopic,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import {
 	type AvailabilityLatch,
 	classifyProbeFailure,
@@ -88,6 +100,7 @@ import {
 	crossFileRowLabel,
 	formatDiagnostics,
 	formatPromotionNotes,
+	MAX_SHOWN_FINDINGS,
 	type RenderedFor,
 	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./dispatch/utils/format-utils.js";
@@ -104,10 +117,7 @@ import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
-import {
-	boundModifiedFiles,
-	type PostAutofixNotice,
-} from "./post-autofix-notice.js";
+import { type PostAutofixNotice } from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
 import { publishFilesTouched } from "./bus-publish.js";
 import {
@@ -277,6 +287,10 @@ async function diffProjectSnapshot(
 export interface PipelineContext {
 	/** Root classification is carried from the single analysis-root seam. */
 	analysisRootMode?: AnalysisRootMode;
+	/** #6599: what the session's transcript still shows. Absent: tell in full. */
+	transcript?:
+		| Pick<TranscriptView, "showsSection" | "showsLast" | "shownFindings">
+		| undefined;
 	/** Live tool_result signal for aggregate formatter and dispatch bounds. */
 	signal?: AbortSignal;
 	filePath: string;
@@ -453,6 +467,16 @@ export interface PipelineResult {
 	analysisReadAtMs?: number;
 	/** Files modified by pi-lens format/autofix, including side-effect files. */
 	changedFiles?: string[];
+	/**
+	 * #6599: what `output` tells, for the transcript's reader: the general texts
+	 * given in full, and the file's open blockers by how the output names them.
+	 * `findings` is absent when the file has none and had none.
+	 */
+	told?: {
+		sections: string[];
+		topics: ToldTopic[];
+		findings?: Omit<Parameters<typeof toldBlocker>[1], "file" | "cut">;
+	};
 	/** Blocking-only formatted output for turn_end re-surfacing if agent didn't fix */
 	inlineBlockerSummary?: string;
 	/**
@@ -583,18 +607,14 @@ export interface PipelineResult {
 	fixedCount?: number;
 	/** `tool:count` labels for autofix tools that ran this run. */
 	autofixTools?: string[];
-	/** Authoritative bytes after an immediate mutation of the target file. */
+	/** The target's bytes after an immediate autofix. */
 	postMutation?: { filePath: string; content: string; source: "autofix" };
 	/**
 	 * Data for the post-autofix "the file on disk changed" notice (#1590).
 	 *
-	 * The pipeline renders no sentence of its own here. Whether the
-	 * authoritative bytes actually shipped is decided one layer up, in
-	 * `handleToolResult`, which is the only place that sees the per-file
-	 * attachment cap and the per-command aggregate budget. The pipeline
-	 * therefore emits the DATA (display paths it already resolved) and
-	 * `renderPostAutofixNotice` turns it into exactly one sentence under that
-	 * one decision. Present when auto-format or autofix changed content.
+	 * The pipeline renders no sentence of its own here: only `handleToolResult`
+	 * knows the text the agent sent. Present when auto-format or autofix changed
+	 * content.
 	 */
 	postAutofixNotice?: PostAutofixNotice;
 }
@@ -1895,6 +1915,16 @@ type DispatchResult = Awaited<
 	>
 >;
 /**
+ * `text`, or `short` while the transcript still shows `text` (#6599). A `short`
+ * that points back at `text` names its topic, and `facts` that `text` leaves out.
+ */
+type OnceText = (
+	text: string,
+	short: string,
+	about?: { topic: string; facts?: string },
+) => string;
+
+/**
  * The line a write with nothing else to say ends with. #4403: "clean" only
  * when the file's primary group checked it; otherwise one line naming why not
  * (`DispatchResult.verdict`), so a write after the once-only coverage notice
@@ -1906,6 +1936,7 @@ function buildAllClearOutput(
 	dispatchResult: DispatchResult,
 	elapsed: number,
 	filePath: string,
+	tellOnce: OnceText,
 ): string {
 	const kind = detectFileKind(filePath);
 	const langLabel = kind
@@ -1916,73 +1947,11 @@ function buildAllClearOutput(
 	if (!verdict.checked && verdict.repeat) return "";
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
-		: `\u26a0 ${langLabel} unconfirmed — ${verdict.reason} · ${elapsed}ms`;
-}
-
-/**
- * #5008: the bounded place list both delta lines end with. `total` is the whole
- * blocker population (what the record and the commit gate count), and every one
- * of them is accounted for exactly once: a shown place, the `+N more`
- * remainder, or one of the two counted causes `inlineBlockerPlacement` names.
- * At most five places are shown.
- */
-function formatBlockerPlaces(
-	blockers: readonly Diagnostic[],
-	filePath: string,
-): string {
-	const { places, unplaced } = inlineBlockerPlacement(blockers, filePath);
-	const shown = places
-		.slice(0, 5)
-		.map((place) => `L${place.line} ${shortBlockerRule(place.rule)}`);
-	const more = places.length - shown.length;
-	if (more > 0) shown.push(`+${more} more`);
-	const parts: string[] = [];
-	if (shown.length > 0) parts.push(` (${shown.join(", ")})`);
-	// Review r2 (CodeRabbit PRRT_kwDORt8rec6x4fNi): the count names its SCOPE.
-	// Review r3 (F6): and each cause gets its own clause, because they disagree
-	// about whether this file has a line at all. A same-file stale carry has one
-	// (from older bytes), so counting it as "no line in this file" denied what
-	// the row holds; another file's row and a line-less blocker have none here.
-	// Verify r4: positionStale only says the carry could not re-place the row in
-	// these bytes (the line may be unchanged, e.g. past the hash cap), so the
-	// clause claims that and not a move.
-	if (unplaced.movedLine > 0)
-		parts.push(
-			`; ${unplaced.movedLine} whose line could not be re-placed in these bytes`,
-		);
-	if (unplaced.noLineInThisFile > 0)
-		parts.push(`; ${unplaced.noLineInThisFile} with no line in this file`);
-	return parts.join("");
-}
-
-/** Longest rule id rendered beside a place, so five places stay one line. */
-const MAX_SHOWN_RULE_CHARS = 32;
-
-/** #5008: the rule id beside a place, bounded so five places fit one line. */
-function shortBlockerRule(rule: string): string {
-	return rule.length > MAX_SHOWN_RULE_CHARS
-		? `${rule.slice(0, MAX_SHOWN_RULE_CHARS - 1)}\u2026`
-		: rule;
-}
-
-/**
- * #4484: the one line a write gets for blockers that are still on the file
- * but not new to it (the delta held them back). Bounded: at most five places,
- * then a count. #5008: each place carries its rule id, and a blocker the count
- * includes but these bytes cannot place is named rather than dropped.
- */
-function formatStillUnfixedLine(
-	blockers: readonly Diagnostic[],
-	filePath: string,
-	display: string,
-): string {
-	const count = blockers.length;
-	return `🔴 Still unfixed: ${count} blocker${count === 1 ? "" : "s"} reported earlier${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(unconfirmedBlockerNote(blockers, display))}`;
-}
-
-/** #5784: a sentence appended to a line, with its leading space, or nothing. */
-function noteSuffix(note: string | undefined): string {
-	return note === undefined ? "" : ` ${note}`;
+		: tellOnce(
+				`\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`,
+				`\u26a0 ${langLabel} unconfirmed, for the same reason as before.`,
+				{ topic: `unconfirmed ${langLabel}` },
+			);
 }
 
 /**
@@ -2035,9 +2004,21 @@ export function formatWithheldBlockerLine(
 function formatPreExistingLine(
 	findings: readonly Diagnostic[],
 	filePath: string,
+	display: string,
+	owner: RenderedFor,
+	tellOnce: OnceText,
 ): string {
-	const count = findings.length;
-	return `ℹ Pre-existing: ${count} linter error${count === 1 ? "" : "s"} already in this file before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`;
+	const count = `${findings.length} linter error${findings.length === 1 ? "" : "s"}`;
+	return tellOnce(
+		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
+		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
+		{
+			// The file itself: two packages can name theirs alike.
+			topic: `pre-existing ${filePath}`,
+			// The line and rule can be equal where the message is not.
+			facts: findingIds(findings, owner).join(" "),
+		},
+	);
 }
 
 export interface FormatPhaseResult {
@@ -2209,8 +2190,9 @@ export async function runFormatPhase(
  */
 function buildEnrichedBlockerOutput(
 	blockers: Diagnostic[],
-	fileContent = "",
-	renderedFor?: RenderedFor,
+	fileContent: string,
+	renderedFor: RenderedFor,
+	tellOnce: OnceText,
 ): string {
 	// #3188: no blockers, no banner. The delivery gate above can retract every
 	// blocker (all cited files deleted), and the header interpolates the count,
@@ -2226,7 +2208,7 @@ function buildEnrichedBlockerOutput(
 	const MAX_SNIPPET = 120; // chars — keep it tight in context
 
 	let out = `\n\n🔴 STOP — ${blockers.length} issue(s) must be fixed:\n`;
-	const shown = blockers.slice(0, 10);
+	const shown = blockers.slice(0, MAX_SHOWN_FINDINGS);
 
 	for (const d of shown) {
 		const lineNo = d.line ?? 1;
@@ -2235,8 +2217,8 @@ function buildEnrichedBlockerOutput(
 		// line is that file's, so the edited file's line N is not its snippet.
 		const label = crossFileRowLabel(
 			d,
-			renderedFor?.editedFile,
-			renderedFor?.root,
+			renderedFor.editedFile,
+			renderedFor.root,
 		);
 		out += `  ${label}L${lineNo}: ${d.message}${nodeCtx}\n`;
 		// Prefer the exact matched node text (tree-sitter); fall back to the
@@ -2247,14 +2229,20 @@ function buildEnrichedBlockerOutput(
 				? undefined
 				: fileLines[lineNo - 1]?.trim().slice(0, MAX_SNIPPET);
 		if (snippet) out += `      → ${snippet}\n`;
-		if (d.fixSuggestion) out += `      💡 ${d.fixSuggestion}\n`;
+		// The promotion's hint is general, so it is told once like its note.
+		const fix =
+			d.fixSuggestion && d.promotionNote
+				? tellOnce(d.fixSuggestion, "")
+				: d.fixSuggestion;
+		if (fix) out += `      💡 ${fix}\n`;
 	}
 
-	if (blockers.length > 10) {
-		out += `  ... and ${blockers.length - 10} more\n`;
+	if (blockers.length > shown.length) {
+		out += `  ... and ${blockers.length - shown.length} more\n`;
 	}
 
-	out += formatPromotionNotes(blockers);
+	const notes = formatPromotionNotes(blockers);
+	if (notes) out += tellOnce(notes, "");
 
 	return out;
 }
@@ -2956,6 +2944,26 @@ async function analysePipeline(
 		...(hasBlockers ? dispatchResult.blockers : []),
 		...(allowAutonomousWriters ? promotedBlockers : []),
 	]);
+	// #6599: "reported earlier" is said of what the transcript shows. One this
+	// run saw again that no text printed (it was past the ten rows of its block,
+	// or its text is compacted away) is told in full. One this run did not look
+	// at is only counted: its line can be old, and the turn end tells it.
+	const owner = { editedFile: filePath, root: ctx.projectRoot ?? cwd };
+	// The record's key: every writer and reader names a file from the workspace
+	// root. `cwd` is the package root, which the texts name the file from.
+	const toldFile = toRunnerDisplayPath(owner.root, filePath);
+	const splitHeld = (rows: readonly Diagnostic[]) =>
+		splitTold(
+			openFindings(rows, owner),
+			ctx.transcript?.shownFindings(toldFile) ?? [],
+		);
+	if (ctx.transcript && allowAutonomousWriters) {
+		const seen = new Set([...heldBackBlockers, ...recordedSeeded]);
+		for (const { row } of splitHeld(
+			liveBlockers.filter((b) => seen.has(b) && !newBlockers.has(b)),
+		).fresh)
+			newBlockers.add(row);
+	}
 	const deliverableBlockers =
 		newBlockers.size > 0 ? liveBlockers.filter((b) => newBlockers.has(b)) : [];
 	// The record's blockers: every live one, withheld like the STOP block from
@@ -2964,9 +2972,17 @@ async function analysePipeline(
 	const heldBlockers =
 		quietBlockers.size > 0 ? [...liveBlockers, ...quietBlockers] : liveBlockers;
 	const recordBlockers = allowAutonomousWriters ? heldBlockers : [];
-	const stillUnfixed = recordBlockers.filter(
-		(b) => !newBlockers.has(b) && !quietBlockers.has(b),
+	const held = splitHeld(
+		recordBlockers.filter((b) => !newBlockers.has(b) && !quietBlockers.has(b)),
 	);
+	// One no text shows yet can be in the result of a call beside this one: the
+	// reader of the transcript keeps it only if an earlier text printed it.
+	const heldFindings = [
+		...held.still,
+		...held.fresh.map((one) => ({ ...one, was: undefined })),
+	];
+	const stillUnfixed = heldFindings.map(({ row }) => row);
+	let stillLine: string | undefined;
 	// #3190: ONE gate, applied once here, for EVERY surface. The durable record
 	// this function hands `runtime.blockers.recordInlineBlockers` (and through it the
 	// turn-end `Unresolved from this turn` re-serve) used to be built from the
@@ -3010,14 +3026,33 @@ async function analysePipeline(
 			: dispatchResult.output;
 	// #4484 round 3 (F4): a promoted held-back blocker opens the STOP block too.
 	const rendersStop = newBlockers.size > 0;
+	const sections: string[] = [];
+	const topics: ToldTopic[] = [];
+	const tellOnce: OnceText = (text, short, about) => {
+		if (about) {
+			const told = {
+				topic: about.topic,
+				id: hashText(`${text}\0${about.facts ?? ""}`),
+			};
+			if (ctx.transcript?.showsLast(told)) return short;
+			topics.push(told);
+			return text;
+		}
+		const id = sectionId(text);
+		if (sections.includes(id) || ctx.transcript?.showsSection(id)) return short;
+		sections.push(id);
+		return text;
+	};
 	if (rendersStop && fileContent) {
 		// Enrich blocker output with a code snippet so the agent can see the
 		// exact line it wrote that caused each violation — no re-read needed.
 		if (deliverableBlockers.length > 0) {
-			output += buildEnrichedBlockerOutput(deliverableBlockers, fileContent, {
-				editedFile: filePath,
-				root: ctx.projectRoot ?? cwd,
-			});
+			output += buildEnrichedBlockerOutput(
+				deliverableBlockers,
+				fileContent,
+				{ editedFile: filePath, root: ctx.projectRoot ?? cwd },
+				tellOnce,
+			);
 		}
 		// Append fixed/coverage parts from the original output (slice off the
 		// blocker section we're replacing).
@@ -3033,10 +3068,12 @@ async function analysePipeline(
 			rendersStop &&
 			deliverableBlockers.length !== dispatchResult.blockers.length
 		) {
-			let gatedOut = buildEnrichedBlockerOutput(deliverableBlockers, "", {
-				editedFile: filePath,
-				root: ctx.projectRoot ?? cwd,
-			});
+			let gatedOut = buildEnrichedBlockerOutput(
+				deliverableBlockers,
+				"",
+				{ editedFile: filePath, root: ctx.projectRoot ?? cwd },
+				tellOnce,
+			);
 			const rest = dispatchResult.output.slice(
 				dispatchResult.blockerOutput.length,
 			);
@@ -3064,10 +3101,17 @@ async function analysePipeline(
 			? stillUnfixed.length > 0
 			: liveBlockers.length > 0);
 	if (stillUnfixed.length > 0 && !replaySuppressed) {
-		output += `\n\n${formatStillUnfixedLine(stillUnfixed, filePath, toRunnerDisplayPath(cwd, filePath))}`;
+		stillLine = stillUnfixedLine(
+			stillUnfixed,
+			filePath,
+			unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)),
+			undefined,
+			ctx.transcript ? held.fresh.length : 0,
+		);
+		output += `\n\n${stillLine}`;
 	}
 	if (preExisting.length > 0) {
-		output += `\n\n${formatPreExistingLine(preExisting, filePath)}`;
+		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
 	}
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below
@@ -3089,15 +3133,7 @@ async function analysePipeline(
 	if (fixedCount > 0) {
 		const detail =
 			autofixTools.length > 0 ? ` (${autofixTools.join(", ")})` : "";
-		const targetKey = normalizeMapKey(filePath);
-		const otherFixed = autofixChangedFiles.flatMap((f) =>
-			normalizeMapKey(f) !== targetKey ? [toRunnerDisplayPath(cwd, f)] : [],
-		);
-		const sideEffect =
-			otherFixed.length > 0
-				? ` — also modified: ${boundModifiedFiles(otherFixed).join(", ")}`
-				: "";
-		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`;
+		output += `\n\n✅ Auto-fixed ${fixedCount} issue(s)${detail}`;
 	}
 	if (formatFailures.length > 0) {
 		const details = formatFailures.slice(0, 3).join("; ");
@@ -3107,10 +3143,9 @@ async function analysePipeline(
 				: "";
 		output += `\n\n⚠️ Auto-format failed: ${details}${suffix}`;
 	}
-	// #1590: the notice sentence itself is NOT rendered here. This layer cannot
-	// see the attachment cap or the aggregate budget, so it hands the display
-	// paths to `handleToolResult`, which owns the decision and renders the one
-	// sentence with `renderPostAutofixNotice`.
+	// #1590: the notice itself is NOT rendered here. This layer does not know the
+	// text the agent sent, so it hands the display paths to `handleToolResult`,
+	// which renders the one notice with `renderPostAutofixNotice`.
 	const postAutofixNotice: PostAutofixNotice | undefined =
 		formatChanged || fixedCount > 0
 			? {
@@ -3193,7 +3228,7 @@ async function analysePipeline(
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	if (!output && !postAutofixNotice && !replaySuppressed) {
-		output = buildAllClearOutput(dispatchResult, elapsed, filePath);
+		output = buildAllClearOutput(dispatchResult, elapsed, filePath, tellOnce);
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a warning renders no text) and no blocker it keeps (a held-back one
@@ -3233,6 +3268,19 @@ async function analysePipeline(
 
 	return {
 		output,
+		told: {
+			sections,
+			topics,
+			...(allowAutonomousWriters &&
+				(recordBlockers.length > 0 ||
+					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {
+					findings: {
+						fresh: openFindings(deliverableBlockers, owner),
+						still: heldFindings,
+						stillLine,
+					},
+				}),
+		},
 		// #3190: the verdict every consumer reads — `updateGitGuardStatus`'s commit
 		// latch above all — is what was DELIVERED, not what the dispatch found. The
 		// two disagreed whenever the deleted-path gate retracted every blocker: the

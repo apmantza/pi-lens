@@ -172,6 +172,8 @@ async function checkoutAndRead(
 			diagnostics: "document",
 			collectDiagnostics: true,
 			clientScope: "primary",
+			// Without it the wait below only caps pyright's own 1.5 s budget (#3801).
+			explicitQuery: true,
 			maxClientWaitMs: 30_000,
 			maxDiagnosticsWaitMs: 30_000,
 			source: "4742-test",
