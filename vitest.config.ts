@@ -587,6 +587,9 @@ export const realHarnessInclude = [
 // host. Sweep coverage for other members lives in this list; new entries must
 // carry a wall-clock budget assertion, not just slowness.
 export const wallClockBudgetInclude = [
+	// #6541: each delete route runs its real command between the two hooks
+	// (flake-shape admission).
+	"tests/clients/agent-delete-6541.test.ts",
 	// #4257: the HOME ceiling witness uses a real child process to isolate the
 	// os.homedir boundary (flake-shape admission).
 	"tests/clients/analysis-root-writers.test.ts",
@@ -989,11 +992,6 @@ export const wallClockBudgetInclude = [
 	// shutdown is still exiting (flake-shape admission, lane proof for the
 	// helper through this importer).
 	"tests/index-3748-advisory-scope-witness.test.ts",
-	// #5267: the decoy witness holds the backstop's real 30 s arm delay and its
-	// real 60 s spawn grace against a population of real fixture processes, so
-	// the sweep's window is measured in wall clock and not in turn counts
-	// (flake-shape admission).
-	"tests/index-3917-orphan-sweep-scope.test.ts",
 	// #4316: the session-start LSP warm is fire-and-forget inside the loaded
 	// extension copy, so the witness joins its log record with vi.waitFor
 	// (flake-shape admission).
@@ -1379,7 +1377,6 @@ export const waitingInclude = [
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/runtime-turn-test-runner-bounds.test.ts",
 	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
-	"tests/index-3917-orphan-sweep-scope.test.ts",
 	"tests/index-5108-opaque-blocker-disclosure-witness.test.ts",
 	"tests/mcp/lsp-host-exit-5699.test.ts",
 	"tests/mcp/lsp-resident-budget-5700.smoke.test.ts",

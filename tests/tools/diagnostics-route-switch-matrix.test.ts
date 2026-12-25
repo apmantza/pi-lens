@@ -131,6 +131,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	recoverUnattributedAnswer:
 		"a document recovery sync: after an ambiguous version-less burst it resends one file's content through the notify seam and returns whether that send went out, never diagnostics rows",
 	notifyExternalFileChange: SYNC,
+	sendDeletedFiles: SYNC,
 	notifyOutOfBandFileChanges: SYNC,
 	announceCreatedFiles: SYNC,
 	closedFileWatchers: STATUS,
@@ -159,6 +160,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	// #6043: the settings tree a file's client sent its server, read so a sync
 	// reply is filtered as the server filters its publications.
 	getSentSettings: STATUS,
+	getStampedPaths: STATUS,
 	getOperationSupport: STATUS,
 	getCapabilitySnapshots: STATUS,
 	getWorkspaceDiagnosticsSupport: STATUS,

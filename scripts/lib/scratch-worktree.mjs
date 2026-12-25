@@ -49,6 +49,25 @@ export async function buildTree(run, options) {
 		: built;
 }
 
+/**
+ * Remove a scratch directory after the run's work is done (#3801). A left-over
+ * child that still writes there makes `rmSync` throw ENOTEMPTY, and a throw
+ * from cleanup replaces the finished verdict. So a failure is one stderr line,
+ * and a later run's sweep takes what is left.
+ */
+export function removeScratch(directory, tool) {
+	try {
+		rmSync(directory, {
+			recursive: true,
+			force: true,
+			maxRetries: 5,
+			retryDelay: 100,
+		});
+	} catch (error) {
+		console.error(`${tool}: could not remove ${directory}: ${error.message}`);
+	}
+}
+
 /** Unlink the shared-install symlink BEFORE git sees the worktree: a forced
  *  remove that follows it can delete the shared install (#3173). An archive
  *  tree has its own `.git` directory and is no registered worktree, so Git
@@ -74,7 +93,7 @@ export function removeWorktree(cwd, worktree, tool) {
 		} catch (error) {
 			console.error(`${tool}: worktree remove failed: ${error.message}`);
 		}
-	rmSync(worktree, { recursive: true, force: true });
+	removeScratch(worktree, tool);
 }
 
 /** The tree at `sha`. A linked worktree when Git allows it; when the lane

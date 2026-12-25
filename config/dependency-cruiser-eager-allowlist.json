@@ -63,6 +63,7 @@
   // deferred drain they bracket.
   "./clients/observed-mutation-sources.js",
   "./clients/observed-mutation.js",
+  "./clients/open-blockers.js",
   "./clients/path-attribution-telemetry.js",
   "./clients/path-utils.js",
   "./clients/process-bridge.js",
@@ -97,8 +98,10 @@
   "./clients/tool-definition.js",
   "./clients/tool-render.js",
   "./clients/tool-set-policy.js",
+  "./clients/transcript-delivery.js",
   "./clients/turn-context.js",
   "./clients/turn-end-deliveries.js",
+  "./clients/turn-finding-entries.js",
   "./clients/turn-summary-render.js",
   "./clients/turn-summary.js",
   "./clients/user-notify.js",

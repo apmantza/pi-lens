@@ -1939,7 +1939,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"agent_end's measured p90 is 10043ms against a 1000ms budget.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:69dd02da~fa7a23dd": {
+	"index.ts#activateExtension:69dd02da~1a567346": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
@@ -2430,6 +2430,7 @@ const HELPER_EXEMPTION_REASON =
  */
 const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/actionable-warnings.ts",
+	"clients/agent-delete.ts",
 	"clients/ast-grep-client.ts",
 	"clients/blocker-freshness.ts",
 	"clients/bootstrap.ts",
@@ -2471,6 +2472,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/ndjson-logger.ts",
 	"clients/observed-mutation.ts",
 	"clients/opaque-mutation-scan.ts",
+	"clients/open-blockers.ts",
 	"clients/out-of-band-changes.ts",
 	"clients/package-manager.ts",
 	"clients/path-utils.ts",
@@ -2497,6 +2499,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/trivy-client.ts",
 	"clients/turn-end/lanes/govulncheck.ts",
 	"clients/turn-end/lanes/secrets.ts",
+	"clients/turn-finding-entries.ts",
 	"clients/warm-attach.ts",
 	"clients/widget-state.ts",
 	"clients/word-index.ts",
@@ -2921,6 +2924,12 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"Observed duplicate-claim joins use the same ToolResultDeps.signal and " +
 			"edit budget; the local alias keeps this call site distinct for the sweep.",
 	},
+	"call:clients/runtime-tool-result.ts#handleToolResult:54f2f05e~b4f8a98d": {
+		work: "outlives:publishAgentDeletes store writes (a cut publish still marks the importers, #6541)",
+		signal:
+			"ToolResultDeps.signal and the edit budget, as the bash-write primary " +
+			"phase does; a missing signal is an explicit standalone-harness case.",
+	},
 	"call:clients/runtime-tool-result.ts#handleToolResult:861069ce~b4f8a98d": {
 		work: "outlives:resyncHeadMove head record (the record update lives inside the work)",
 		signal:
@@ -3098,6 +3107,11 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"quit-only session_shutdown_quit wall bound is 500ms; replacement " +
 			"reasons use the zero session_shutdown budget to preserve successor " +
 			"ordering, and a wedged quit sink records one hook-await-exceeded row.",
+	},
+	"call:index.ts#activateExtension:c06d5cf4~9aff879d": {
+		work: "threaded",
+		signal:
+			"before_agent_start (#5905): pi has no live ctx.signal there yet, so the deadline aborts. The thunk passes its signal to the freshness sweep of the reminder, and an answer past it is refused.",
 	},
 	"call:index.ts#activateExtension:c06d5cf4~a7f40027": {
 		work: "outlives:handleToolResult late advisory (withheldNotices queues it, #5108)",

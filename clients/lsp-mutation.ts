@@ -11,6 +11,8 @@ import {
 	type ProjectChangeSource,
 } from "./project-changes.js";
 import type { LineageHandle } from "./session-scope.js";
+import type { BlockerLedger } from "./blocker-ledger.js";
+import type { DiskChangeRuntime } from "./disk-changes.js";
 import type { AppliedWorkspaceEdit } from "./lsp/edits.js";
 import { normalizeMapKey } from "./path-utils.js";
 import {
@@ -73,6 +75,12 @@ interface LspMutationRuntime {
 	 * behavior of falling back to `cwd`.
 	 */
 	projectRoot?: string;
+	/** #6541: what a published delete needs (`AgentDeleteRuntime`). */
+	recordProjectMutations?: NonNullable<
+		DiskChangeRuntime["recordProjectMutations"]
+	>;
+	sessionGeneration?: number;
+	blockers?: BlockerLedger;
 	/**
 	 * #3763: the session a tool call runs in, captured at its `execute` entry
 	 * into `LspMutationContext.session`.

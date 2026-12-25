@@ -1259,7 +1259,7 @@ goes at the next process read. Three constants, each as-built `TRUE`, and
   full start and a leave; alone it is violated on the same schedule: a run
   of subagent starts never finds the disposed ones.
 
-### TurnEndDelivery (#5999 S1)
+### TurnEndDelivery (#5999 S1, #5905)
 
 `TurnEndDelivery` models the two copies of one turn-end message: the project's
 record and its addressee's slot (`clients/turn-end-deliveries.ts`). A turn end
@@ -1286,7 +1286,27 @@ request finds, except one that only the memory of a dead process held.
   `"record"` always takes the record: `Mut6075RecordWins` empties a newer slot
   with the older record.
 
-`Open6075CrashForgets` is the exception, an accepted gap at the as-built
+`Host` picks how the message reaches the model. `"mcp"` is the Stop hook, which
+takes it. `"pi"` (#5905) drafts it as a session entry; pi keeps the entry or
+drops it, and reports neither. All configs above run the MCP host.
+`TurnEndDeliveryPi` is the as-built pi host, and adds `OneEntry`: the active
+branch holds each message in one entry.
+
+- `SettleAtBranch` (as-built `TRUE`): a hook settles a message once the branch
+  holds its entry. `Mut5905SettleAtDraft` settles at the draft, so an entry pi
+  dropped is a lost finding.
+- `OwnIds` (as-built `TRUE`): the slot's copy and the record's copy carry one
+  id. `Mut5905IdPerCopy` gives each its own: the gate retires the slot's copy
+  of a message the branch holds, its record write is refused, and the record
+  alone is told as a new message.
+
+`Open5905CrashRetells` is an accepted gap at the as-built switches: an older
+message is in the slot's file, P stages a newer one under a held lock, pi keeps
+its entry, and P's process dies before the next hook. The next process tells the
+older message with what the record adds, which is the newer one again. Telling a
+blocker twice after a crash is the safe direction.
+
+`Open6075CrashForgets` is another exception, an accepted gap at the as-built
 switches. `NoLossEver` is `NoLoss` without it, and is violated: P stages under a
 held lock, and its process dies before its next slot write. The record alone
 then has the message, as in every release before #5999 S1, until another
@@ -1323,12 +1343,18 @@ Round-6 TLC 1.7.4 measurements (`java -cp <tla2tools.jar> tlc2.TLC -workers 1
 | Pre6075GateRecordOnly | 94 | 119 | violated NoRetiredDelivery |
 | Open6075GateLockRefused | 263 | 347 | violated NoRetiredDeliveryEver |
 
+The pi host's configs (#5905, same command): TurnEndDeliveryPi 25882 distinct
+states, pass; Mut5905SettleAtDraft 33, violated NoLoss; Mut5905IdPerCopy 1130,
+violated OneEntry; Open5905CrashRetells 3025, violated OneEntryEver. The counts
+of the MCP configs did not change.
+
 Every run finishes in less than one second locally. The state space grows
 because a record write can be refused while its process lives;
 `scripts/tla-model-costs.json` retains the 1.7-second CI estimate.
 
-Not modelled: the 30-minute window, the slot cap, a damaged slot part, a
-subagent's shutdown, a second MCP server on the host's one address, slot edits
+Not modelled: compaction, `/tree` and forks, after which the open-blocker
+reminder (`clients/open-blockers.ts`) composes a new message; the 30-minute
+window, the slot cap, a damaged slot part, a subagent's shutdown, a second MCP server on the host's one address, slot edits
 that retire only some of several blocker sections, and a message staged between
 the gate's unlocked selection and its locked edit (the edit compares the
 message's `at` under the lock, so the model keeps selection and edit one step;

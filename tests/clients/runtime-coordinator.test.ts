@@ -1532,7 +1532,10 @@ describe("RuntimeCoordinator", () => {
 					gate: { inScope },
 				});
 			expect(gate(() => false)).toEqual({ retired: [], refused: [] });
-			expect(gate(() => true)).toEqual({ retired: [], refused: [file] });
+			expect(gate(() => true)).toEqual({
+				retired: [],
+				refused: [{ filePath: file }],
+			});
 			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 			const second = gate(() => true);
 			expect(second.refused).toEqual([]);

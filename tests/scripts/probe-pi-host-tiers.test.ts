@@ -125,7 +125,7 @@ describe("certified hosts come from the baseline doc, fail-closed (#4632 accepta
 			true,
 		);
 		expect([...versions].sort(compareVersions)).toEqual(versions);
-		expect(versions).toContain("1.5.0");
+		expect(versions).toContain("1.8.0");
 	});
 
 	it("reports a row it cannot read instead of dropping it", () => {

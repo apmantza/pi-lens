@@ -85,7 +85,6 @@ import {
 	mkdirSync,
 	readFileSync,
 	realpathSync,
-	rmSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -102,6 +101,7 @@ import {
 	Interrupted,
 	materializeTree,
 	reapStaleRuns,
+	removeScratch,
 	removeWorktree,
 } from "./lib/scratch-worktree.mjs";
 import { MUTATION_BUDGET_MINUTES } from "./lib/stryker-diff.mjs";
@@ -1107,7 +1107,7 @@ export async function main(argv = process.argv.slice(2)) {
 		return EXIT.TOOL;
 	} finally {
 		runner?.dispose();
-		if (runRoot) rmSync(runRoot, { recursive: true, force: true });
+		if (runRoot) removeScratch(runRoot, "prove-diff");
 		if (lock) await lock.release();
 	}
 

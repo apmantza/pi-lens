@@ -65,6 +65,7 @@ export const DISK_CHANGE_ORIGINS = [
 	"head-move",
 	"settled-sweep",
 	"drift-heartbeat",
+	"agent-delete",
 ] as const;
 export type DiskChangeOrigin = (typeof DISK_CHANGE_ORIGINS)[number];
 

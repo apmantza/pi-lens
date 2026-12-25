@@ -1,0 +1,517 @@
+/**
+ * #5905 slice 1, #6552: a turn-end finding is one entry of the pi session.
+ *
+ * Recurrence prevented: pi-lens put the finding into one provider request
+ * only, as an extra user message after the last tool result. No session entry
+ * held it, so a restart, a resume or the next prompt dropped it, and a strict
+ * provider saw a message the transcript does not have (#6552).
+ *
+ * Tier 2 (#4632): the BUILT extension in a real pi `AgentSession`, the model
+ * scripted at the provider boundary. The entries are read from pi's own
+ * session manager. `PI_LENS_PI_HOST_PACKAGE` runs the file on another host.
+ *
+ * Lane: ubuntu Unit tests.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
+import {
+	BLOCKING_FILE,
+	CLEAN_FILE,
+	commitAttempt,
+	endTurn,
+	GATE_BLOCK,
+	GUARDED_FLAGS,
+	RAN_MARKER,
+	seed,
+	step,
+	toolResults,
+	warmGuardedSession,
+	writeTarget,
+} from "./support/pi-session-commit-gate.js";
+import { findingEntries, toldIn } from "./support/pi-session-findings.js";
+import {
+	type PiFauxReply,
+	type PiFauxReplyFactory,
+	type PiProviderRequest,
+	type PiSession,
+	piSessionFixture,
+	startPiSession,
+} from "./support/pi-session.js";
+
+const fixture = piSessionFixture();
+const CASE_TIMEOUT_MS = 120_000;
+beforeAll(() => warmGuardedSession(fixture.root), CASE_TIMEOUT_MS);
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
+
+const BAD = path.join("src", "bad.ts");
+/** Past pi's `keepRecentTokens`, so a compaction summarizes what came before. */
+const LONG_PROMPT = "word ".repeat(20_000);
+
+const last = (handle: PiSession): PiProviderRequest =>
+	handle.requests.at(-1) as PiProviderRequest;
+
+/** One prompt that writes a file, then answers. */
+const write = (proj: string, name: string, content: string): PiFauxReply[] => [
+	step(writeTarget(path.join(proj, "src", name), content), "writing"),
+	endTurn("turn done"),
+];
+const listen = (times = 1): PiFauxReply[] =>
+	Array.from({ length: times }, () => endTurn("listening"));
+const commit = (): PiFauxReply[] => [
+	step(commitAttempt(), "committing"),
+	endTurn("commit done"),
+];
+
+async function open(
+	name: string,
+	build: (proj: string) => PiFauxReply[],
+	options: Partial<Parameters<typeof startPiSession>[0]> = {},
+): Promise<{ handle: PiSession; proj: string }> {
+	const { proj } = seed(fixture.root, name, CLEAN_FILE);
+	const handle = await startPiSession({
+		root: fixture.root,
+		cwd: proj,
+		flags: new Map(GUARDED_FLAGS),
+		responses: build(proj),
+		...options,
+	});
+	return { handle, proj };
+}
+
+/** The commit gate's answer in the last request. */
+function gateAnswer(handle: PiSession): "blocked" | "ran" {
+	const text = toolResults(last(handle), "bash").at(-1)?.text ?? "";
+	if (text.includes(GATE_BLOCK)) return "blocked";
+	expect(text).toContain(RAN_MARKER);
+	return "ran";
+}
+
+/** The branch's reminders: entries that open with the reminder heading. */
+const reminders = (handle: PiSession) =>
+	findingEntries(handle).filter(({ content }) =>
+		content.includes(BLOCKER_REMINDER_HEADING),
+	);
+
+const entryIdOf = (handle: PiSession, role: string): string => {
+	const entry = handle.session.sessionManager
+		.getBranch()
+		.find((item) => item.type === "message" && item.message.role === role);
+	if (!entry) throw new Error(`no ${role} entry on the branch`);
+	return entry.id;
+};
+
+describe("#6552: a finding after a tool result is a session entry", () => {
+	it(
+		"every later request holds it at the same place with the same bytes",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle, proj } = await open("placed", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...listen(2),
+			]);
+			for (const prompt of ["p1", "p2", "p3"]) await handle.prompt(prompt);
+			expect(findingEntries(handle)).toHaveLength(1);
+			const [entry] = findingEntries(handle);
+			expect(entry?.content).toContain(BAD);
+			expect(entry?.display).toBe(false);
+			// The write's own request comes first; every request after it holds
+			// the finding once, right after the tool result.
+			const after = handle.requests.slice(1).map(toldIn);
+			expect(after).toHaveLength(3);
+			for (const found of after) {
+				expect(found).toEqual(after[0]);
+				expect(found.map(({ text }) => text)).toEqual([entry?.content]);
+			}
+			const at = after[0]?.[0]?.at ?? 0;
+			expect(last(handle)[at - 1]?.role).toBe("toolResult");
+			const rows = (await handle.latencyRows()).rows.filter(
+				(row) => row.phase === "transcript_delivery" && row.filePath === proj,
+			);
+			expect(rows.map((row) => row.metadata)).toEqual([
+				{
+					kind: "turn-end",
+					deliveryId: entry?.details.deliveryId,
+					chars: entry?.content.length,
+					blockers: 1,
+				},
+			]);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+});
+
+describe("#5905: a session that continues replays the finding", () => {
+	it.each(["process restart", "resume", "reload", "fork"] as const)(
+		"%s: the first request holds it at its place, nothing repeats it, and the commit stays blocked",
+		{ timeout: CASE_TIMEOUT_MS },
+		async (how) => {
+			const { handle } = await open(how.replace(" ", "-"), (proj) => [
+				...write(proj, "bad.ts", BLOCKING_FILE),
+				...listen(),
+			]);
+			await handle.prompt("p1");
+			await handle.prompt("p2");
+			const before = toldIn(last(handle));
+			expect(before).toHaveLength(1);
+			const script = commit();
+			const next =
+				how === "process restart"
+					? await handle.resume(script)
+					: await handle.restart(
+							how === "resume"
+								? {
+										reason: "resume",
+										sessionFile: handle.sessionFile() as string,
+									}
+								: how === "fork"
+									? {
+											reason: "fork",
+											entryId:
+												handle.session.sessionManager.getLeafId() as string,
+											position: "at",
+										}
+									: { reason: "reload" },
+							script,
+						);
+			const from = how === "process restart" ? 0 : next.requests.length;
+			await next.prompt("p3");
+			expect(toldIn(next.requests[from] as PiProviderRequest)).toEqual(before);
+			expect(findingEntries(next)).toHaveLength(1);
+			expect(gateAnswer(next)).toBe("blocked");
+			expect(next.errors).toEqual([]);
+		},
+	);
+});
+
+describe("#5905: a transcript that lost the entry gets an open blocker back", () => {
+	/** Takes the finding out of the next request. */
+	const losing = {
+		compaction: async (handle: PiSession) => {
+			await handle.prompt(LONG_PROMPT);
+			await handle.compact();
+			return handle;
+		},
+		tree: async (handle: PiSession) => {
+			await handle.prompt("p2");
+			await handle.session.navigateTree(entryIdOf(handle, "user"));
+			return handle;
+		},
+	};
+
+	it.each(Object.entries(losing))(
+		"%s: once, at the next prompt, and the commit stays blocked",
+		{ timeout: CASE_TIMEOUT_MS },
+		async (how, lose) => {
+			const { handle } = await open(`open-${how.slice(1, 5)}`, (proj) => [
+				...write(proj, "bad.ts", BLOCKING_FILE),
+				...listen(),
+				...(how === "compaction" ? [endTurn("summary")] : []),
+				...listen(),
+				...commit(),
+			]);
+			await handle.prompt("p1");
+			const [first] = findingEntries(handle);
+			await lose(handle);
+			await handle.prompt("p3");
+			const back = toldIn(last(handle));
+			expect(back).toHaveLength(1);
+			expect(back[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
+			expect(back[0]?.text).toContain(BAD);
+			expect(back[0]?.text).not.toContain("Historical finding");
+			expect(reminders(handle)).toHaveLength(1);
+			expect(reminders(handle)[0]?.details.deliveryId).not.toBe(
+				first?.details.deliveryId,
+			);
+			await handle.prompt("p4");
+			expect(toldIn(last(handle))).toEqual(back);
+			expect(reminders(handle)).toHaveLength(1);
+			expect(gateAnswer(handle)).toBe("blocked");
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it.each(Object.entries(losing))(
+		"%s: a solved blocker does not come back, and the commit runs",
+		{ timeout: CASE_TIMEOUT_MS },
+		async (how, lose) => {
+			const { handle } = await open(`solved-${how.slice(1, 5)}`, (proj) => [
+				...write(proj, "bad.ts", BLOCKING_FILE),
+				...write(proj, "bad.ts", CLEAN_FILE),
+				...listen(),
+				...(how === "compaction" ? [endTurn("summary")] : []),
+				...listen(),
+				...commit(),
+			]);
+			await handle.prompt("p1");
+			await handle.prompt("fix");
+			await lose(handle);
+			await handle.prompt("p3");
+			await handle.prompt("p4");
+			expect(toldIn(last(handle))).toEqual([]);
+			expect(gateAnswer(handle)).toBe("ran");
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"/tree away from the entry of a run's last turn: it is not told again",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// No request follows that entry. Settled only by the next one, a message
+			// about a solved blocker waited, and the other branch was told.
+			const { handle } = await open("last-turn", (root) => [
+				step(
+					writeTarget(path.join(root, "src", "bad.ts"), BLOCKING_FILE),
+					"writing",
+				),
+				() => {
+					fs.writeFileSync(path.join(root, BAD), CLEAN_FILE);
+					return endTurn("turn done") as ReturnType<PiFauxReplyFactory>;
+				},
+				...listen(),
+			]);
+			await handle.prompt("p1");
+			expect(findingEntries(handle)).toHaveLength(2);
+			await handle.session.navigateTree(entryIdOf(handle, "user"));
+			await handle.prompt("p2");
+			expect(toldIn(last(handle))).toEqual([]);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it.each([
+		{ state: "open", fixed: false },
+		{ state: "solved outside pi", fixed: true },
+	])(
+		"a fork from before it: the blocker is $state",
+		{ timeout: CASE_TIMEOUT_MS },
+		async ({ fixed }) => {
+			const { handle, proj } = await open(`fork-${fixed}`, (root) => [
+				...listen(),
+				...write(root, "bad.ts", BLOCKING_FILE),
+			]);
+			await handle.prompt("p1");
+			const entryId = handle.session.sessionManager.getLeafId() as string;
+			await handle.prompt("p2");
+			if (fixed) fs.writeFileSync(path.join(proj, BAD), CLEAN_FILE);
+			const forked = await handle.restart(
+				{ reason: "fork", entryId, position: "at" },
+				[...listen(), ...commit()],
+			);
+			await forked.prompt("p3");
+			await forked.prompt("p4");
+			const told = toldIn(last(forked));
+			expect(told).toHaveLength(fixed ? 0 : 1);
+			if (!fixed) expect(told[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
+			// Only a check of the new bytes clears the record the parent left.
+			expect(gateAnswer(forked)).toBe("blocked");
+			expect(forked.errors).toEqual([]);
+		},
+	);
+});
+
+describe("#5905: a damaged row in a stored entry", () => {
+	it(
+		"no hook throws, and the gate still blocks",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6567 R1. One null row threw at every turn end
+			// and prompt of that session.
+			const { handle } = await open("damaged", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...commit(),
+			]);
+			handle.session.sessionManager.appendCustomMessageEntry(
+				"pilens:finding",
+				"told",
+				false,
+				{ deliveryId: "damaged", blockers: [null] },
+			);
+			await handle.prompt("p1");
+			await handle.prompt("p2");
+			expect(gateAnswer(handle)).toBe("blocked");
+			expect(handle.errors).toEqual([]);
+		},
+	);
+});
+
+describe("#5905: an entry pi did not take is not delivered", () => {
+	/** An extension that answers `turn_end` with `result`, a JS expression. */
+	const extension = (name: string, result: string): string => {
+		const file = path.join(fixture.root, `${name}.mjs`);
+		fs.writeFileSync(
+			file,
+			`export default (pi) => pi.on("turn_end", (event) => (${result}));\n`,
+		);
+		return file;
+	};
+
+	it(
+		"another extension replaces the list: the finding comes with the next prompt, once",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open(
+				"replaced",
+				(proj) => [
+					step(
+						writeTarget(path.join(proj, "src", "bad.ts"), BLOCKING_FILE),
+						"writing",
+					),
+					endTurn("turn done"),
+					...listen(2),
+				],
+				{
+					extraExtensions: {
+						after: [extension("replacer", "{ entries: [] }")],
+					},
+				},
+			);
+			await handle.prompt("p1");
+			expect(findingEntries(handle)).toEqual([]);
+			await handle.prompt("p2");
+			expect(findingEntries(handle)).toHaveLength(1);
+			await handle.prompt("p3");
+			expect(findingEntries(handle)).toHaveLength(1);
+			expect(toldIn(last(handle))).toHaveLength(1);
+			const refused = (await handle.latencyRows()).rows.filter(
+				(row) =>
+					(row.metadata as Record<string, unknown> | undefined)?.kind ===
+					"transcript-delivery-refused",
+			);
+			expect(refused).toHaveLength(1);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"an entry another extension drafted first is kept",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open(
+				"kept",
+				(proj) => write(proj, "bad.ts", BLOCKING_FILE),
+				{
+					extraExtensions: {
+						before: [
+							extension(
+								"drafter",
+								'{ entries: [...event.entries, { type: "custom_message", customType: "other", content: "theirs", display: false }] }',
+							),
+						],
+					},
+				},
+			);
+			await handle.prompt("p1");
+			const types = handle.session.sessionManager
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "custom_message" ? [entry.customType] : [],
+				);
+			expect(types).toEqual(["other", "pilens:finding", "other"]);
+		},
+	);
+});
+
+describe("#5905: context injection off", () => {
+	it(
+		"writes nothing new and still replays the older entry",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("off", (proj) => [
+				...write(proj, "bad.ts", BLOCKING_FILE),
+				...write(proj, "worse.ts", BLOCKING_FILE),
+				...listen(2),
+			]);
+			await handle.prompt("p1");
+			const before = toldIn(last(handle));
+			await handle.prompt("/lens-context-toggle");
+			await handle.prompt("p2");
+			await handle.prompt("p3");
+			expect(findingEntries(handle)).toHaveLength(1);
+			expect(toldIn(last(handle))).toEqual(before);
+			// Held, not lost: switched on again, the next prompt brings it.
+			await handle.prompt("/lens-context-toggle");
+			await handle.prompt("p4");
+			expect(findingEntries(handle)).toHaveLength(2);
+			expect(findingEntries(handle)[1]?.content).toContain("worse.ts");
+		},
+	);
+});
+
+describe("#5905: the user can have the findings shown", () => {
+	/** Raises one blocker per prompt; `between` runs before the second prompt. */
+	async function displays(
+		name: string,
+		config: { show?: boolean },
+		commands: string[] = [],
+	): Promise<{ shown: boolean[]; texts: string[]; handle: PiSession }> {
+		const file = path.join(fixture.root, `${name}-config.json`);
+		fs.writeFileSync(file, JSON.stringify({ contextInjection: config }));
+		vi.stubEnv("PI_LENS_CONFIG_PATH", file);
+		const { handle } = await open(
+			name,
+			(proj) =>
+				["a.ts", "b.ts", "c.ts"].flatMap((target) =>
+					write(proj, target, BLOCKING_FILE),
+				),
+			{ captureUi: true },
+		);
+		for (const [index, prompt] of ["p1", "p2", "p3"].entries()) {
+			if (index > 0 && commands[index - 1])
+				await handle.prompt(commands[index - 1] as string);
+			await handle.prompt(prompt);
+		}
+		const found = findingEntries(handle);
+		expect(handle.errors).toEqual([]);
+		// pi-lens declines a start while another project's session lives.
+		await handle.dispose();
+		return {
+			shown: found.map(({ display }) => display),
+			texts: found.map(({ content }) => content),
+			handle,
+		};
+	}
+
+	it(
+		"contextInjection.show and the toggle change `display` alone",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const TOGGLE = "/lens-context-show-toggle";
+			const off = await displays("show-default", {});
+			const on = await displays("show-on", { show: true });
+			const toggled = await displays("show-toggled", {}, [TOGGLE, TOGGLE]);
+			expect(off.shown).toEqual([false, false, false]);
+			expect(on.shown).toEqual([true, true, true]);
+			expect(toggled.shown).toEqual([false, true, false]);
+			expect(off.texts).toHaveLength(3);
+			expect(on.texts).toEqual(off.texts);
+			expect(toggled.texts).toEqual(off.texts);
+			expect(toggled.handle.requests.map(toldIn)).toEqual(
+				off.handle.requests.map(toldIn),
+			);
+			const said = toggled.handle.notifications
+				.map(({ message }) => message)
+				.filter((message) => message.startsWith("New findings"));
+			expect(said).toHaveLength(2);
+		},
+	);
+
+	it(
+		"the toggle says so when context injection is off",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("show-disabled", () => [], {
+				captureUi: true,
+				flags: new Map([...GUARDED_FLAGS, ["no-lens-context", true]]),
+			});
+			await handle.prompt("/lens-context-show-toggle");
+			expect(handle.notifications.at(-1)?.message).toMatch(
+				/context injection is off/i,
+			);
+		},
+	);
+});

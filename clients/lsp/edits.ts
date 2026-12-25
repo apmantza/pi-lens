@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import {
 	type BigIntStats,
 	type Stats,
+	existsSync,
 	readFileSync,
 	realpathSync,
 	statSync,
@@ -2001,10 +2002,32 @@ async function preflightWorkspaceEdit(
 async function announceResourceOperations(
 	changes: ReadonlyArray<{ filePath: string; type: number }>,
 	sink: WatchedFileSink | undefined,
+	/** The session root and the runtime whose stores a delete reaches. */
+	scope: { root: string; context: LspMutationContext | undefined },
 ): Promise<void> {
+	if (changes.length === 0) return;
+	// #6541: a path that is gone now is a delete whatever the edit did to it on
+	// the way, and the publish tells the servers with every other store.
+	const gone = new Set<string>();
+	for (const { filePath } of changes)
+		if (!existsSync(filePath)) gone.add(filePath);
+	if (gone.size > 0) {
+		// Lazy: the publish reaches the LSP service, which imports this module.
+		const { publishAgentDeletes } = await import("../agent-delete.js");
+		await publishAgentDeletes({
+			root: scope.root,
+			gone: [...gone],
+			arrived: changes.flatMap(({ filePath }) =>
+				gone.has(filePath) ? [] : [filePath],
+			),
+			source: "workspace-edit",
+			runtime: scope.context?.runtime,
+		});
+	}
 	const target = sink ?? peekOwnedLspService<WatchedFileSink>();
 	if (!target) return;
 	for (const change of changes) {
+		if (gone.has(change.filePath)) continue;
 		await target.notifyExternalFileChange(change.filePath, change.type);
 	}
 }
@@ -2129,6 +2152,7 @@ async function applyPlannedWorkspaceEdit(
 			await announceResourceOperations(
 				resourceChanges,
 				options.watchedFileSink,
+				{ root: sessionRoot, context: options.mutationContext },
 			);
 			if (options.mutationContext && options.observe !== false) {
 				recordLspMutation(options.mutationContext, {

@@ -46,7 +46,6 @@ import { commitBlockerReplay } from "./finding-delivery-gate.js";
 import { isSessionBookkeepingRoot } from "./analysis-root.js";
 import {
 	extractReadPathsFromCommand,
-	extractDeletedPathsFromCommand,
 	extractGrepSearchReadsFromOutput,
 	scanShellWriteScopes,
 	decodeShellCommand,
@@ -65,7 +64,7 @@ import {
 } from "./file-utils.js";
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
-import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { publishAgentDeletes, takeDeletedOperands } from "./agent-delete.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
 import {
 	deliveredLineEvidence,
@@ -127,10 +126,7 @@ import type { PartialApplyPending } from "./partial-edit-apply.js";
 import type { PiLensFlagSource } from "./lens-config.js";
 import type { EditToolDetails } from "@earendil-works/pi-coding-agent";
 import type { LSPShutdownOptions } from "./lsp/client.js";
-import {
-	notifyExternalFileChange,
-	peekLSPService,
-} from "./lsp/capabilities.js";
+import { peekLSPService } from "./lsp/capabilities.js";
 import {
 	type PipelineResult,
 	runPipeline,
@@ -1634,6 +1630,7 @@ function publishInlineVerdict(args: {
 							// still holds a blocker.
 							{
 								authored,
+								answered: result.verdictRunnerIds,
 								sha256: result.inlineBlockerFileContent?.sha256,
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
@@ -3688,6 +3685,44 @@ export async function handleToolResult(
 			// lapsed names no file, so it withholds nothing.
 			for (const wp of unseeded ?? []) scriptCredited.delete(wp);
 		}
+		// #1668, #6541: bash-deleted files never go through the edit tool, so the
+		// delete is published here, for every store that holds something about the
+		// path or about a file that imported it. Only a path the command named is
+		// asked about, and only one that is gone now and was on disk before the
+		// command, or was read or written this session. A command that failed
+		// after its `rm` deleted the file all the same. Before the dispatches below,
+		// so a blocker carried to its file's new path is settled by that check.
+		const deleted = takeDeletedOperands(
+			toolCallId,
+			command,
+			scanRoot,
+			{
+				isExternalOrVendorFile: (p) => isExternalOrVendorFile(p, workspaceRoot),
+				isPathIgnoredByProject: (p) =>
+					isPathIgnoredByProject(p, workspaceRoot, false),
+			},
+			getFlag("no-read-guard") ? undefined : deps.readGuard,
+		);
+		if (deleted.length > 0) {
+			const deleteSignal = deps.signal ?? undefined;
+			await bounded(
+				publishAgentDeletes({
+					root: workspaceRoot,
+					gone: deleted,
+					arrived: written,
+					source: "bash-delete",
+					runtime,
+					readGuard: deps.readGuard,
+					lsp: !getFlag("no-lsp"),
+				}),
+				{
+					ms: HOOK_WALL_BUDGET_MS.tool_result_edit,
+					signal: deleteSignal,
+					hook: "tool_result_edit",
+					label: "agent-delete-publish",
+				},
+			);
+		}
 		for (const wp of written) {
 			// #3525: a parser-recognized bash write is whole-file authorship only
 			// after the tool_call preflight proved no foreign writer intervened.
@@ -3869,42 +3904,6 @@ export async function handleToolResult(
 					...(readEvidenceToolCallId !== undefined && {
 						toolCallId: readEvidenceToolCallId,
 					}),
-				});
-			}
-		}
-
-		// #1668: bash-deleted files never go through the edit tool, so nothing
-		// else tells an LSP server one of its watched files is gone — the ONLY
-		// existing enqueue site fires on first open and can only emit type 1/2.
-		// Extract the command's likely delete targets, confirm each by existence
-		// (never scan the workspace — only the paths the command named), and only
-		// act on paths pi-lens already knows about (a read or a write this
-		// session) so an `rm` on something pi-lens never touched is not treated
-		// as a signal. Each match is routed to already-active LSP clients as a
-		// type-3 watched-files event through the same #271 coalescing queue a
-		// burst of deletes still flushes as one notification per server.
-		const readGuard = deps.readGuard;
-		if (
-			event.isError !== true &&
-			readGuard !== undefined &&
-			!getFlag("no-lsp") &&
-			!getFlag("no-read-guard")
-		) {
-			for (const dp of extractDeletedPathsFromCommand(command, workspaceRoot)) {
-				// The four gates (and the #1668 F4 confirm) are shared with the v2
-				// bridge's delete facet; every verdict but `confirmed` is skipped.
-				const verdict = judgeConfirmedDelete(dp, {
-					isExternalOrVendorFile: (p) =>
-						isExternalOrVendorFile(p, workspaceRoot),
-					isPathIgnoredByProject: (p) =>
-						isPathIgnoredByProject(p, workspaceRoot, false),
-					hasKnownPath: (p) => readGuard.hasKnownPath(p),
-					existsSync: (p) => nodeFs.existsSync(p),
-				});
-				if (verdict !== "confirmed") continue;
-				readGuard.forgetPath(dp);
-				void notifyExternalFileChange(dp, 3).catch((err) => {
-					dbg(`tool_result: external-delete notify failed for ${dp}: ${err}`);
 				});
 			}
 		}

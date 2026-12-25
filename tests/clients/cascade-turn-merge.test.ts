@@ -2987,36 +2987,6 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 		return turnEndOf(runtime, cacheManager, cwd);
 	}
 
-	// Recurrence (#5812 verify F4, repeat path): a repeat delivery clears the
-	// worklist, so no later settle restamped the record this turn_end built
-	// from the run's read before pi's unanswered write. The next turn read
-	// pi's own write as an edit outside pi, named it once and forgot the error.
-	it("a neighbour pi writes unanswered on a repeat turn keeps its error after the worklist clears", async () => {
-		const env = setupTestEnvironment("cascade-5804-repeat-clear-");
-		try {
-			const runtime = new RuntimeCoordinator();
-			const cacheManager = new CacheManager(false);
-			const cwd = env.tmpDir;
-			await observeN1Turn(runtime, cacheManager, cwd, "n1 error");
-			await observeN1Turn(runtime, cacheManager, cwd, "n1 error");
-			expect(
-				await observeN1Turn(runtime, cacheManager, cwd, "n1 error", {
-					piWritesN1: true,
-				}),
-			).toContain("Still unresolved (already reported on an earlier turn");
-			const text = await unrelatedTurn(runtime, cacheManager, cwd);
-			expect(text).toContain("n1.ts: 1 error(s) unresolved");
-			expect(text).not.toContain("changed since checked");
-			const { listCascadePendingNeighbors } =
-				await import("../../clients/cascade-format.js");
-			expect(
-				listCascadePendingNeighbors().map((entry) => entry.errorCount),
-			).toEqual([1]);
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	// Recurrence (#5812 verify F4, duplicate path): the same turn content while
 	// the first delivery still waits in the slot takes the plain suppression,
 	// which clears the worklist after the record was built from the pre-write

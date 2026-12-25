@@ -743,6 +743,9 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			});
 			// Four baseline passes of 128 leave the cursor at 212, so the window
 			// reaches f0 (the stalled file) after 88 healthy files.
+			// The set-up is not under test: a loaded runner parked it short of its
+			// 128 files (master run 51679811884, cursor 166). Wide bounds here only.
+			_setObservedTimeBoundsForTests({ captureMs: 60_000 });
 			for (let pass = 0; pass < 4; pass += 1) {
 				await runObservedSettledSweep({
 					projectRoot: env.tmpDir,
@@ -751,6 +754,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 					record: sink().record,
 				});
 			}
+			_setObservedTimeBoundsForTests({});
 			expect(_observedMutationStateForTests().sweepCursor).toBe(212);
 			fs.writeFileSync(tracked[200], REWRITTEN);
 

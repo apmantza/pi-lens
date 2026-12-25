@@ -98,6 +98,12 @@ export type DegradationKind =
 	 */
 	| "agent-advisory-dropped"
 	/**
+	 * `agent-delete-publish-failed`: #6541: a delete the agent made did not reach every store
+	 * (`clients/agent-delete.ts`), so a file that imported it may keep its old
+	 * answer. Subject: the route.
+	 */
+	| "agent-delete-publish-failed"
+	/**
 	 * `analyzer-bootstrap-latched`: The analyzer bootstrap stopped rebuilding after
 	 * `BOOTSTRAP_FAILURE_STRIKE_LIMIT` consecutive failed loads (#2467 review).
 	 * Recorded ONCE per session, because that is exactly what it reports: a
@@ -761,6 +767,12 @@ export type DegradationKind =
 	 */
 	| "global-dir-probe-redirect"
 	/**
+	 * `gone-importers-incomplete`: #6541: the importers of a deleted path were not all read within
+	 * the bound (`clients/gone-importers.ts`). Each one not read shows as not
+	 * checked, and a blocker in one stays. Subject: the root.
+	 */
+	| "gone-importers-incomplete"
+	/**
 	 * `gradle-ktlint-scan-budget-exceeded`: #3071: the Gradle build-logic ownership scan (`tool-policy.ts`) exceeded
 	 * its entry budget, so ownership could not be established and ktlint
 	 * autofix is declined for that scan rather than guessed at.
@@ -1093,6 +1105,12 @@ export type DegradationKind =
 	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
 	 */
 	| "late-primary-probe-failed"
+	/**
+	 * `legacy-data-dir-ignored`: #6568: the project's own `.pi-lens` folder
+	 * holds data from an earlier version, which is no longer read. Recorded
+	 * once per project, with the one notice the user gets.
+	 */
+	| "legacy-data-dir-ignored"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"
@@ -1878,6 +1896,11 @@ export type DegradationKind =
 	 * because the root is not a linked worktree of the session's repository.
 	 */
 	| "opaque-recovery-root-refused"
+	/**
+	 * `open-blockers-hand-off-capped`: #5905: more open blockers crossed to the
+	 * next session than it restores; the reason says how many were left out.
+	 */
+	| "open-blockers-hand-off-capped"
 	/** `opengrep-partial-scan`: Opengrep completed with partial parsing warnings (#2943). */
 	| "opengrep-partial-scan"
 	/** `opengrep-scan-refused`: Opengrep refused the requested root or reported a scan error (#2943). */
@@ -1970,14 +1993,14 @@ export type DegradationKind =
 	| "persist-worker-message-contained"
 	/**
 	 * `pi-host-unsupported`: #6362: pi-lens loaded on a pi host below the
-	 * 1.5.0 floor; the recorded reason names the supported floor and the host
+	 * 1.8.0 floor; the recorded reason names the supported floor and the host
 	 * release string found. Emitted once per session from the cached manifest
 	 * verdict, after each session reset.
 	 */
 	| "pi-host-unsupported"
 	/**
 	 * `pi-host-version-unreadable`: #6362: the host package manifest was
-	 * missing, malformed or not a version while checking the 1.5.0 floor. The
+	 * missing, malformed or not a version while checking the 1.8.0 floor. The
 	 * recorded reason carries that failure and no version; emitted once per
 	 * session from the cached verdict, after each session reset.
 	 */
@@ -2694,6 +2717,13 @@ export type DegradationKind =
 	| "tool-result-outside-project-root"
 	/** `tool-set-scope-unavailable`: #3612: a lazy-tool activation arrived before its activation's session scope began. */
 	| "tool-set-scope-unavailable"
+	/**
+	 * `transcript-delivery-refused`: #5905: pi did not take the finding entry a
+	 * handler returned: another extension replaced the list, or pi could not
+	 * validate it. The finding stays due and is offered again. Subject is the
+	 * session id, once per session.
+	 */
+	| "transcript-delivery-refused"
 	/**
 	 * `tree-sitter-queries-dir-missing`: #2636: the bundled `rules/tree-sitter-queries` root — read identically
 	 * by `clients/cache/rule-cache.ts` (`BUNDLED_RULES_ROOT`, to classify a
@@ -3457,6 +3487,8 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	// #2874: a successful legacy-directory migration is an upgrade tally, not
 	// a call to action. The hash-only subject avoids exposing the project path.
 	"data_dir_migrated",
+	// #6568: the user already got the notice this row records.
+	"legacy-data-dir-ignored",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
 	"instance-registry-child-removal-deferred",

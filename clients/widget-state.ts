@@ -2670,6 +2670,39 @@ export function markWidgetFileBlockersStale(
 }
 
 /**
+ * #6541: the files whose row states an answer: a final snapshot, or a current
+ * finding of a language server.
+ */
+export function listWidgetCheckedFiles(): string[] {
+	return [...files.values()].flatMap((rec) =>
+		rec.hasFinalDiagnosticsSnapshot ||
+		rec.allDiagnostics.some((d) => isBlocking(d) && d.tool === "lsp")
+			? [rec.filePath]
+			: [],
+	);
+}
+
+/**
+ * #6541: something `filePath` depended on, or may have, was deleted, so its row
+ * is no answer until a new check: it is no longer final. With `imported` the
+ * file is known to name what is gone, and its blocking LSP findings go stale
+ * too. Returns whether the row changed.
+ */
+export function markWidgetFileDependencyGone(
+	filePath: string,
+	imported: boolean,
+): boolean {
+	const rec = files.get(fileMapKey(filePath));
+	if (!rec) return false;
+	const wasFinal = rec.hasFinalDiagnosticsSnapshot === true;
+	rec.hasFinalDiagnosticsSnapshot = false;
+	const demoted =
+		imported && markWidgetFileBlockersStale(filePath, "dependency-drift");
+	if (wasFinal && !demoted) requestRender();
+	return wasFinal || demoted;
+}
+
+/**
  * #2275: a dependency-drift demotion the footer is still allowed to draw —
  * the one predicate the render marker, the delivery counter and the
  * footer-hide all ask, so "which rows does this cap govern" cannot drift

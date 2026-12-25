@@ -360,6 +360,12 @@ export const SESSION_STORE_REGISTRY: Readonly<
 		state: "a per-scope Set of the lazy tools the conversation activated",
 		ownerKey: "session",
 	},
+	"open-blockers": {
+		module: "open-blockers.ts",
+		state:
+			"the open inline blockers of the BlockerLedger bound to the scope (RuntimeCoordinator.blockers), told again where the transcript lost them (#5905)",
+		ownerKey: "session",
+	},
 	"read-guard": {
 		module: "read-guard-branch.ts",
 		state:
@@ -396,13 +402,14 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   pending computes, write/edit turn state, reported files and cut-advisory
  *   lanes; two uses: the scope cell read/write helper and the secondary carry
  *   in `beginTurn`, #6296)
- * - `read-guard`, `lazy-tool-memory`, `dead-code-late-scans`,
+ * - `read-guard`, `blocker-ledger`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
 export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
+	"clients/open-blockers.ts": ["blocker-ledger"],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-context.ts": [
 		"deferred-runner-skip-noticed",
@@ -416,7 +423,7 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	],
 	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
-	"index.ts": ["ident:READ_GUARD_CELL"],
+	"index.ts": ["ident:BLOCKER_LEDGER_CELL", "ident:READ_GUARD_CELL"],
 };
 
 export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
@@ -1784,6 +1791,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"tool history and edit counts of the agent's recent calls, held on one process-wide client",
 	},
+	"agent-delete.ts": {
+		ownerKey:
+			"process-wide: keyed by the host's tool call id, which no two calls share",
+		reason:
+			"operandsBefore: the delete operands one bash call found on disk, set at its tool_call and taken at its tool_result; bounded, and a call id is never used again (#6541)",
+	},
 	"agent-nudge.ts": {
 		ownerKey: "session",
 		sessionSeamException:
@@ -2541,6 +2554,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
  */
 export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"agent-behavior-client.ts": 3,
+	"agent-delete.ts": 1,
 	"agent-nudge.ts": 1,
 	"ast-grep-client.ts": 2,
 	"blocker-freshness.ts": 4,
@@ -2787,7 +2801,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `WorkspaceSweep` itself holds only its host reference and no mutable state.
 	// #6369: 15 -> 11. The wait-pressure, fast-answer, demotion and budget
 	// containers are deleted; slow auxiliaries keep their collect-later pairs.
-	"lsp/index.ts": 11,
+	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
+	"lsp/index.ts": 12,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

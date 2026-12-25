@@ -776,11 +776,15 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		}
 	});
 
-	it("blocker repeat: the repeat rides the new prompt's tail and neither head moves (#5240)", async () => {
-		// RECURRENCE GUARDED: #5240 adds a writer, the repeat of an unresolved
-		// blocker at a later prompt's first request. A write before the newest
-		// message would re-bill the whole conversation (shape #79).
-		const { proj, target } = seed(fixture.root, "writer-repeat", CLEAN_FILE);
+	it("open blocker: it stays at its place for the next prompt and neither head moves (#5905)", async () => {
+		// RECURRENCE GUARDED: #6552. The blocker rode one request and was gone from
+		// the next, so the provider re-billed everything after its place (shape
+		// #79). As a transcript entry it is part of the prefix.
+		const { proj, target } = seed(
+			fixture.root,
+			"writer-open-blocker",
+			CLEAN_FILE,
+		);
 		const handle = await openGuardedSession(fixture.root, proj, [
 			step(writeTarget(target, BLOCKING_FILE), "writing"),
 			endTurn("first answer"),
@@ -789,26 +793,18 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		await handle.prompt("first question");
 		const before = handle.requests.at(-1);
 		await handle.prompt("second question");
-		const repeating = handle.requests.at(-1);
-		if (!before || !repeating)
-			throw new Error("both prompts must send a request");
+		const next = handle.requests.at(-1);
+		if (!before || !next) throw new Error("both prompts must send a request");
 
 		const serialize = (messages: readonly unknown[]) =>
 			messages.map((message) => JSON.stringify(message));
-		const injected = (message: unknown) =>
-			JSON.stringify(message).includes(AUTOMATION_FRAMING);
-		// The payload landed on the new prompt, and only there.
-		expect(JSON.stringify(repeating.at(-1))).toContain(
-			"Still unresolved (already reported on an earlier turn",
-		);
-		expect(repeating.slice(0, -1).some(injected)).toBe(false);
-		// Everything before it is what the previous request sent before ITS own
-		// tail injection, byte for byte, and both heads agree.
-		expect(serialize(repeating.slice(0, before.length - 1))).toEqual(
-			serialize(before.slice(0, -1)),
-		);
-		expect(JSON.stringify(repeating[0])).toBe(JSON.stringify(before[0]));
-		expect(collapsedHead(repeating)).toBe(collapsedHead(before));
+		const told = (messages: readonly unknown[]) =>
+			serialize(messages).filter((text) => text.includes(AUTOMATION_FRAMING));
+		expect(told(before)).toHaveLength(1);
+		expect(told(next)).toEqual(told(before));
+		// The whole earlier request, the finding included, opens the next one.
+		expect(serialize(next.slice(0, before.length))).toEqual(serialize(before));
+		expect(collapsedHead(next)).toBe(collapsedHead(before));
 		expect(handle.errors).toEqual([]);
 	});
 
