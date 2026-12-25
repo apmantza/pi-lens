@@ -186,7 +186,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		"an empty push cannot replace the pull due at %i ms (#6110)",
 		async (delay) => {
 			// The pull falls due on the deadline itself.
-			if (delay === 1500) stopFastClock();
+			if (delay !== 3000) stopFastClock();
 			writeDurableLatencyRows();
 			const filePath = register({
 				FAKE_LSP_PUBLISH_SEQUENCE: "empty",
@@ -247,6 +247,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// Before the fix the first pull's empty report was the verdict: `diags` [],
 	// `confirmation: "confirmed"`, while the server was still loading.
 	it("returns the error once the server reports quiescent, not a clean read", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "500",
 			FAKE_LSP_LOADING_REFRESH: "1",
@@ -279,6 +280,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	}, 30_000);
 
 	it("confirms a genuinely clean file only after the server is quiescent, and a warm touch is not gated again", async () => {
+		stopFastClock();
 		const filePath = register({ FAKE_LSP_LOADING_MS: "500" });
 
 		const cold = await touch(filePath, CLEAN);
@@ -318,6 +320,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// (-32802, measured on 1.99.1). The first pull after the wait is such a pull:
 	// it must be asked again, not read as a server that went silent.
 	it("asks again when the first pull after quiescence is cancelled", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "500",
 			FAKE_LSP_LOADING_CANCEL_FIRST_PULL_AFTER: "1",
@@ -335,6 +338,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// loading when the reply is processed, so only the changed revision tells the
 	// reply was not given by a ready server.
 	it("distrusts an empty reply that was in flight across a status change", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "20000",
 			FAKE_LSP_LOADING_FLIP_AROUND_FIRST_PULL: "1",
@@ -351,6 +355,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// changing readiness: a repeat must not read as a status change, or every pull
 	// in flight across one is asked again and a warm touch never settles.
 	it("does not treat a repeated quiescent notice as a status change", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "300",
 			FAKE_LSP_LOADING_REPEAT_STATUS: "1",
@@ -487,6 +492,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// file, because a finding passes any gate; only a CLEAN file shows it, as an
 	// unconfirmed touch where the server confirmed clean.
 	it("treats health warning as ready, so a clean file confirms clean", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "200",
 			FAKE_LSP_LOADING_HEALTH: "warning",
@@ -508,6 +514,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// treated that notice as a repeat kept the failed state, and every later
 	// clean file read as a failed load until a restart.
 	it("clears a failed load when the server reports healthy without a loading phase", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "200",
 			FAKE_LSP_LOADING_HEALTH: "error",
@@ -582,6 +589,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// of a readiness wait; when that one is cancelled (-32802) it is asked again
 	// like any cancelled post-quiescence pull, not read as a silent server.
 	it("asks again when the pull after an unsettled one is cancelled", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "20000",
 			FAKE_LSP_LOADING_FLIP_AROUND_FIRST_PULL: "1",
@@ -632,6 +640,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		],
 	] as const)("an empty answer given before loading starts: %s", (_, env) => {
 		it("is inconclusive while the server is still loading", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "20000",
@@ -648,6 +657,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// Loading starts and ends inside the 250 ms window, so no status reads
 		// loading when the window ends: only the revision tells.
 		it("is asked again when loading starts and ends within the retry window", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "40",
@@ -664,6 +674,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// The same order on a clean file still ends in a clean answer: the one the
 		// loaded server gives.
 		it("confirms a clean file on the answer given after loading", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "40",
@@ -695,6 +706,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 30_000);
 
 		it("names the failed load when that is what followed the answer", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "40",
@@ -711,6 +723,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// and leaves its debounce window after loading started. Stored then, it was
 		// the touch's evidence that the server had answered.
 		it("takes no empty publish received before loading as the answer", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "20000",
@@ -726,6 +739,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// Received before the notice, stored after the wait dropped the pull's
 		// answer: 150 ms after a publish that came 180 ms into the 250 ms window.
 		it("refuses an empty publish whose quiet window ends after loading starts", async () => {
+			stopFastClock();
 			const filePath = register({
 				...env,
 				FAKE_LSP_LOADING_MS: "20000",
@@ -876,6 +890,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		it.each([false, true])(
 			"dates a finding slice against the real touch wait (replacement %s, #6114)",
 			async (replacement) => {
+				stopFastClock();
 				const trace = path.join(tmp, "finding-stamp.log");
 				const file = register({
 					FAKE_LSP_TRACE_FILE: trace,
@@ -1178,6 +1193,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		])(
 			"a push server is not clean when %s",
 			async (_, steps, reason) => {
+				stopFastClock();
 				const filePath = register(script({ edits: [steps] }));
 				const result = await touch(filePath, DIRTY, {
 					maxDiagnosticsWaitMs: 700,
@@ -1234,6 +1250,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// The server vouches for its earlier empty report after it loaded, without
 		// sending it again.
 		it("an unchanged report given after loading makes the stored answer stand", async () => {
+			stopFastClock();
 			const filePath = register(
 				script({
 					pulls: ["empty", "unchanged"],
@@ -1252,6 +1269,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// F6: the related branch dated the confirmation and not the readiness it
 		// was given under, so the confirmed file left `getAllDiagnostics`.
 		it("an unchanged report about a related file, given after loading, makes its stored answer stand", async () => {
+			stopFastClock();
 			const first = register(
 				script({
 					pulls: ["empty", "empty+related"],
@@ -1276,6 +1294,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 30_000);
 
 		it("an unchanged report about a related file, given while loading, does not", async () => {
+			stopFastClock();
 			const first = register(
 				script({
 					pulls: ["empty", "loading+finding+related", "finding"],
@@ -1320,6 +1339,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// fresh copy. The second pull answers after the loading phase; every later
 		// one fails, so only that answer can make the file clean.
 		it("a later pull's empty answer is judged by its own readiness", async () => {
+			stopFastClock();
 			vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", "50");
 			vi.resetModules();
 			const config =
@@ -1427,6 +1447,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			it.each(["related", "related-empty"])(
 				"a %s report asked for after the loading cycle is a clean answer",
 				async (related) => {
+					stopFastClock();
 					// The second file's first pull crosses the cycle and is asked again.
 					const first = register(
 						script({
@@ -1457,6 +1478,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			it.each(["related", "related-empty"])(
 				"a late %s report takes nothing from a newer answer",
 				async (related) => {
+					stopFastClock();
 					const trace = path.join(tmp, "trace.log");
 					const first = register({
 						...script({
@@ -1734,6 +1756,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 15_000);
 
 		it("takes B2's empty answer once it brings the backlog to zero", async () => {
+			stopFastClock();
 			expect(await burst([[300, "empty"]], [[700, "empty"]])).toEqual({
 				outcome: "answered",
 				listed: [],
@@ -1786,6 +1809,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 15_000);
 
 		it("takes B2's finding after B1's empty answer", async () => {
+			stopFastClock();
 			expect(
 				await touch([[[300, "empty"]], [[700, "finding"]]], [{ waitMs: 500 }]),
 			).toEqual({
@@ -2096,6 +2120,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// found no pull outcome, and classified the server as a push server (clean
 	// transition silent, tier 3, a false `silent-not-marked` drift).
 	it("the clean-signal probe waits for a pull that lands after the touch", async () => {
+		stopFastClock();
 		const filePath = register({
 			FAKE_LSP_LOADING_MS: "3500",
 			FAKE_LSP_LOADING_REFRESH_AT_END: "1",
@@ -2111,6 +2136,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 	// Recurrence: #6014 review r1 F7. The first pull errors (-32603) and the
 	// second answers: the one read after the second touch says `pull`.
 	it("the clean-signal probe reads pull for a first pull that errors and a second that answers", async () => {
+		stopFastClock();
 		const filePath = register({ FAKE_LSP_ERROR_FIRST_PULL: "1" });
 
 		const row = await probeRow(filePath);

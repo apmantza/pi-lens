@@ -1317,6 +1317,7 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 
 describe("fake-lsp-server typescript.tsserverRequest URI resolution (#5943)", () => {
 	it("misses on a raw path and confirms clean when attemptTsserverSyncDiagnostics sends a file:// URI", async () => {
+		stopFastClock();
 		await withHangingServer(
 			"",
 			async (ctx) => {

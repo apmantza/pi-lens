@@ -50,8 +50,10 @@ import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
 
+let stopFastClock: () => void;
 beforeEach(() => {
-	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
 });
 
 const CLEAN = "# A\n\nSee b.\n";
@@ -255,6 +257,7 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 	it.each(["primary", "all"] as const)(
 		"a held, live primary whose probe answers after an idle wake still confirms a clean %s-scope touch",
 		async (clientScope) => {
+			stopFastClock();
 			const filePath = register(".md", false, "default", {
 				FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS: "700",
 			});

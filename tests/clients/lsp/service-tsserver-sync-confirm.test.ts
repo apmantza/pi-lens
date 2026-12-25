@@ -3481,6 +3481,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	] as const)(
 		"a sharer whose file is unpublished when the probe answers keeps its own wait (%s, #5940 A1)",
 		async (sharerFile) => {
+			stopFastClock();
 			// A cut sharer's own budget outlives its hook's 1000 ms.
 			const budgetMs = sharerFile === "is cut by its hook" ? 5000 : 1000;
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", String(budgetMs));
@@ -3617,6 +3618,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	// publication for it. A declined latch now answers for the server, and
 	// each reader runs its own per-file check (round 3 rule 1).
 	it("a sharer stays unconfirmed when only a third file publishes during the probe (#5940 F18)", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
 		const path = await import("node:path");
 		const root = path.resolve(ROOT);
@@ -3829,6 +3831,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	it.each(["first pull in flight", "retry sleep"] as const)(
 		"an Escape after readiness stops the readiness retry loop (%s)",
 		async (when) => {
+			stopFastClock();
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "3000");
 			const path = await import("node:path");
 			const root = path.resolve(ROOT);
@@ -3905,6 +3908,7 @@ describe("#5911: a touch that settles leaves no wait armed", () => {
 	it.each(["readiness wait", "retry sleep"] as const)(
 		"a touch with no captured signal ignores another hook's Escape in a %s (#5940 S1)",
 		async (where) => {
+			stopFastClock();
 			vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "1500");
 			const path = await import("node:path");
 			const root = path.resolve(ROOT);
@@ -5179,6 +5183,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	it.each(["with-auxiliary", "all"] as const)(
 		"a late publication for touch 1 does not confirm touch 2 (%s)",
 		async (clientScope) => {
+			stopFastClock();
 			const { first, last, auxMessages, lastAuxRow } = await touches(
 				clientScope,
 				[DIRTY, CLEAN],
@@ -5201,6 +5206,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	);
 
 	it("touch 2's own answer then touch 1's late findings, inside one debounce", async () => {
+		stopFastClock();
 		const { last, auxMessages } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5216,6 +5222,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 
 	// Controls: the rule voids only an unbound answer that follows a backlog.
 	it("with nothing owed, a version-less publication still answers its touch", async () => {
+		stopFastClock();
 		const { last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5228,6 +5235,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	});
 
 	it("with a backlog, a publication bound to touch 2's version still answers it", async () => {
+		stopFastClock();
 		const { service, file, last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5253,6 +5261,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6369: repeated cutoffs no longer demote the auxiliary. Five cut touches
 	// keep it collected, and touch 6 still cuts off while touch 1's answer lands.
 	it("a late publication for an earlier send does not cover touch 6 after five cutoffs", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_AUX_GRACE_MS", "100");
 		const { service, file, results, last, auxMessages, lastAuxRow } =
 			await touches(
@@ -5293,6 +5302,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// lsp_diagnostics touch read the same bytes while that send was owed. Any
 	// answer to it describes these bytes, so it is this touch's answer.
 	it("an owed send of the same bytes still answers the touch", async () => {
+		stopFastClock();
 		const { last, auxMessages, lastAuxRow } = await touches(
 			"with-auxiliary",
 			[DIRTY, DIRTY],
@@ -5442,6 +5452,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// version-less ones too: its client marks them unattributed, and a finding
 	// stands whatever PUBLISH_VERSION says (#6230 I1).
 	it("a primary behind one unanswered send keeps its findings", async () => {
+		stopFastClock();
 		const { primaryMessages } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN],
@@ -5517,6 +5528,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// #6060 review F7: each touch's late answer lands in the next touch. Touch
 	// 3 is dirty, and touch 2's late clean answer must not confirm it clean.
 	it("a chain of late answers confirms none of the later touches", async () => {
+		stopFastClock();
 		const { results, auxRows } = await touches(
 			"with-auxiliary",
 			[DIRTY, CLEAN, "eval(w);\n"],
@@ -5642,6 +5654,7 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	// await. The merge then drops the auxiliary's findings; the result must name
 	// it unconfirmed, not claim it confirmed with the findings missing.
 	it("a publication that turns unattributed before the merge leaves the auxiliary unconfirmed", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS", "300");
 		const { last, auxMessages, lastAuxOutcome } = await touches(
 			"with-auxiliary",

@@ -17,15 +17,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	it,
-	onTestFinished,
-	vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
 import {
 	getDegradationSummary,
@@ -35,13 +27,6 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
-import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
-
-let stopFastClock: () => void;
-beforeEach(() => {
-	stopFastClock = startFastClock(REAL_CHILD_SPEED);
-	onTestFinished(stopFastClock);
-});
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -264,7 +249,6 @@ describe("an empty pull before the server's refresh is not a clean file (#6503)"
 	}, 60_000);
 
 	it("reads unconfirmed, never clean, when no refresh comes, and stops waiting after the bound", async () => {
-		stopFastClock();
 		register("never");
 		const first = await touch("main.swift", CLEAN, 600);
 		expect(first?.inconclusive).toBe(true);

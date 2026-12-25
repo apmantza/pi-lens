@@ -39,7 +39,10 @@ export const childClock = (speed = REAL_CHILD_SPEED): string =>
  * Start it once per file when the cases share a service. Do not mix it with a
  * case that steps its own fake timers.
  *
- * Returns the stop. Call it at the start of a case that needs the real clock.
+ * Returns the stop. Call it at the start of a case that needs the real clock:
+ * one where a real step (a child, a socket, the disk, a fake server's answer)
+ * has under 250 ms of real time (the limit divided by `speed`), unless that
+ * short time is what the case tests.
  */
 export function startFastClock(speed = 10): () => void {
 	const realSetTimeout = globalThis.setTimeout;

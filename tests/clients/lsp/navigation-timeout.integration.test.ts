@@ -152,6 +152,8 @@ it.each([
 ])(
 	"definition timeout fallback $outcome (#5214 F4)",
 	async ({ outcome, token, hangSymbols }) => {
+		// 150 ms to answer: 37 real ms on the fast clock.
+		if (outcome === "hit") stopFastClock();
 		const fixture = setupTestEnvironment("pi-lens-definition-timeout-");
 		const filePath = path.join(fixture.tmpDir, "definition.ts");
 		const content = `function ${token}() {}\n`;
@@ -249,7 +251,7 @@ it.each([
 ])(
 	"real aggregate answer classification %s",
 	async (mode) => {
-		if (mode === "push-empty") stopFastClock();
+		if (mode === "push-empty" || mode === "push-stale") stopFastClock();
 		const fixture = setupTestEnvironment("pi-lens-silent-push-");
 		const filePath = path.join(fixture.tmpDir, "silent.ts");
 		fs.writeFileSync(filePath, "const x = 1;");
