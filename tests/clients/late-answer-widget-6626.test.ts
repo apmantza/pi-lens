@@ -30,6 +30,7 @@ import {
 	clearWidgetState,
 	getFileDiagnostics,
 	getFileDiagnosticSummaries,
+	getWidgetSummary,
 	recordDeferredRunnerOutcome,
 	recordDiagnostics,
 	settleOwedServer,
@@ -222,6 +223,18 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		expect(messages()).toEqual(["earlier row", "typed row"]);
 	});
 
+	it("marks a kept row not rechecked once the file changed", async () => {
+		await edit();
+		const future = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, future, future);
+		touch = "misses";
+		await edit();
+		expect(
+			getFileDiagnostics(file)?.find((d) => d.message === "earlier row")
+				?.staleReason,
+		).toBe("changed");
+	});
+
 	it("lists once a row the write itself still carries", async () => {
 		// The silent primary's blocker is carried into the next write, which also
 		// keeps that server's rows.
@@ -252,6 +265,8 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		await turnEnd();
 		expect(messages()).toEqual(["late row", "typed row"]);
 		expect(await listed()).toContain("late row");
+		// The footer counts the same record.
+		expect(getWidgetSummary().totalWarnings).toBe(2);
 	});
 
 	it("retires that server's rows on a late clean answer", async () => {
