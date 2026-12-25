@@ -177,8 +177,9 @@ const sharedMaxWorkers = testBudget.maxWorkers;
 // `vi.resetModules()` leaves enabled taxes every later promise. The flag gives the
 // workers the implementation Node 24 uses by default. Only Node 22 gets it: Node 24
 // does not register the flag. The two differ where a storage is disabled or exited,
-// and production on Node 22 runs without the flag, so the `unit-tests-windows` job
-// sets PI_LENS_TEST_ASYNC_HOOKS=1 and runs its files as users do.
+// and production on Node 22 runs without the flag, so two jobs set
+// PI_LENS_TEST_ASYNC_HOOKS=1 and run as users do: `unit-tests-windows` (its files, on
+// every pull request) and the daily sonar-coverage.yml (the full suite).
 const useAsyncContextFrame =
 	process.versions.node.split(".")[0] === "22" &&
 	process.env.PI_LENS_TEST_ASYNC_HOOKS !== "1";

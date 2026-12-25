@@ -17,7 +17,7 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 	Object.freeze({
 		file: "tests/config/test-async-context.test.ts",
 		reason:
-			"#6553: this job is the one that runs Node 22 workers without --experimental-async-context-frame, and the pin reads that inside one of its workers; it starts no process.",
+			"#6553: this is the pull request job that runs Node 22 workers without --experimental-async-context-frame, and the pin reads that inside one of its workers; it starts no process.",
 	}),
 	Object.freeze({
 		file: "tests/config/allow-scripts-ci-gate.test.ts",
