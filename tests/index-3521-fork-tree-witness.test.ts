@@ -457,28 +457,43 @@ async function sidecarSettled(sessionId: string): Promise<void> {
 	);
 }
 
-/** pi-lens persists its sidecar at turn_end; emit one the way pi does. */
+/**
+ * pi-lens persists its sidecar at turn_end; emit one the way pi does, entries
+ * committed to the session (#5905).
+ */
 async function turnEnd(
 	runtime: AgentSessionRuntime,
 	awaitSidecar = true,
 ): Promise<void> {
-	await runtime.session.extensionRunner.emit({
-		type: "turn_end",
-		turnIndex: 0,
-		message: {
-			role: "assistant",
-			content: [{ type: "text", text: "done" }],
-			api: "x",
-			provider: "x",
-			model: "x",
-			usage,
-			stopReason: "stop",
-			timestamp: Date.now(),
-		},
-		toolResults: [],
-	} as never);
-	if (awaitSidecar)
-		await sidecarSettled(runtime.session.sessionManager.getSessionId());
+	const { extensionRunner, sessionManager } = runtime.session;
+	const { entries } = await extensionRunner.emitBoundary(
+		{
+			type: "turn_end",
+			turnIndex: 0,
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "done" }],
+				api: "x",
+				provider: "x",
+				model: "x",
+				usage,
+				stopReason: "stop",
+				timestamp: Date.now(),
+			},
+			toolResults: [],
+			outcome: "completed",
+		} as never,
+		async () => ({}) as never,
+	);
+	for (const entry of entries)
+		if (entry.type === "custom_message")
+			sessionManager.appendCustomMessageEntry(
+				entry.customType,
+				entry.content,
+				entry.display,
+				entry.details,
+			);
+	if (awaitSidecar) await sidecarSettled(sessionManager.getSessionId());
 }
 
 describe("#3521 /tree keeps only the reads on the new branch", () => {
@@ -1793,8 +1808,11 @@ function coordinators(): RuntimeCoordinator[] {
 	return seen;
 }
 
+/** The next request: what the session's transcript holds, then a prompt. */
 async function contextText(runtime: AgentSessionRuntime): Promise<string> {
-	const messages = await runtime.session.extensionRunner.emitContext([
+	const { extensionRunner, sessionManager } = runtime.session;
+	const messages = await extensionRunner.emitContext([
+		...sessionManager.buildSessionContext().messages,
 		{ role: "user", content: "keep working", timestamp: Date.now() },
 	] as never);
 	return JSON.stringify(messages);
@@ -2660,23 +2678,7 @@ describe("#3758 pending runner findings and session scope", () => {
 	}
 
 	/** pi's turn_end, without the sidecar wait (in-memory sessions). */
-	async function endTurn(runtime: AgentSessionRuntime): Promise<void> {
-		await runtime.session.extensionRunner.emit({
-			type: "turn_end",
-			turnIndex: 0,
-			message: {
-				role: "assistant",
-				content: [{ type: "text", text: "done" }],
-				api: "x",
-				provider: "x",
-				model: "x",
-				usage,
-				stopReason: "stop",
-				timestamp: Date.now(),
-			},
-			toolResults: [],
-		} as never);
-	}
+	const endTurn = (runtime: AgentSessionRuntime) => turnEnd(runtime, false);
 
 	/** A concurrent secondary in its own project, so its record is its own. */
 	async function startSubagent(): Promise<AgentSessionRuntime> {
@@ -3319,23 +3321,8 @@ describe("#3613 a concurrent secondary's turn leaves the primary's turn state al
 		} as never);
 	}
 
-	async function endTurn(runtime: AgentSessionRuntime): Promise<void> {
-		await runtime.session.extensionRunner.emit({
-			type: "turn_end",
-			turnIndex: 0,
-			message: {
-				role: "assistant",
-				content: [{ type: "text", text: "done" }],
-				api: "x",
-				provider: "x",
-				model: "x",
-				usage,
-				stopReason: "stop",
-				timestamp: Date.now(),
-			},
-			toolResults: [],
-		} as never);
-	}
+	/** pi's turn_end, without the sidecar wait (in-memory sessions). */
+	const endTurn = (runtime: AgentSessionRuntime) => turnEnd(runtime, false);
 
 	/** One edit through the session's real tool_call and tool_result hooks. */
 	let edits = 0;

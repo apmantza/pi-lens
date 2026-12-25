@@ -202,6 +202,11 @@ const GLOBAL_CASES = [
 		"PILENS_CFG_0005",
 	],
 	[
+		"a contextInjection show flag that is not a boolean",
+		'{ "contextInjection": { "show": "x" } }',
+		"PILENS_CFG_0005",
+	],
+	[
 		"a requirePreExistingFixes that is not a boolean",
 		'{ "contextInjection": { "requirePreExistingFixes": "x" } }',
 		"PILENS_CFG_0005",

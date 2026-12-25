@@ -127,9 +127,9 @@
   twice, while at most 16 slots wait for a failed write. A gate retirement
   whose write fails is held only for a message this process already holds;
   for any other, the next request can tell the resolved blocker once, with
-  its `turn-end-delivery-slot-lost` record. If the process dies first, a
-  message it took is delivered once more,
-  and a message it staged has only the record: it is lost if another session's
+  its `turn-end-delivery-slot-lost` record. If the process dies first, an
+  MCP server tells a message it took once more (pi asks the branch, see the
+  next bullet), and a message it staged has only the record: it is lost if another session's
   turn end replaces that one unread, as before #5999 (accepted gap,
   `Open6075CrashForgets`).
   A message leaves when it is taken, when a session that does not hold the
@@ -145,6 +145,30 @@
   read and write the record alone, whose shape is unchanged, so an older
   process in the same project cannot take a newer session's message but
   still loses its own when the record is replaced.
+- On pi, a turn finding is an entry of the session's transcript (#5905,
+  `clients/transcript-delivery.ts`, `clients/turn-finding-entries.ts`), so pi
+  itself sends it again in each request. pi does not say whether it took an
+  entry, so each hook first reads the active branch: a waiting message whose
+  `details.deliveryId` is there is settled, any other is drafted again under
+  the same id. The slot, the record and the last-delivery signature carry that
+  one id. A blocker the next request would not replay comes back once with the
+  next prompt (`clients/open-blockers.ts`). The commit gate reads the blocker
+  ledger and the record, never the transcript.
+
+  | State of one delivery | The model sees | What settles it |
+  | --- | --- | --- |
+  | pending (staged) | nothing yet | nothing |
+  | drafted, no answer from pi | nothing yet | the next hook, if the branch holds the id |
+  | on the branch | the entry, at its place | settled; the blockers in it count as told |
+  | compacted away | an open blocker once more, with the next prompt | the reminder is a delivery of its own |
+  | off the branch after `/tree`, or a fork from before it | the same | the same |
+  | forked after it, resumed, restarted | the entry, same bytes | stays settled |
+  | replaced by another extension, or refused by pi | the finding at the next turn end or prompt | the later entry; one `transcript-delivery-refused` record |
+  | host died between draft and commit | the finding at the next turn end or prompt | the later entry |
+  | context injection off | older entries only | nothing; the message waits, 30 minutes at most |
+
+  Accepted gap (`Open5905CrashRetells`): a slot write refused under a held lock
+  and a crash before the next hook can tell one finding twice.
 - Every session-scope hand-off decision leaves one `latency.log` row per
   lifecycle event, never one per occurrence in a loop (#3873):
   `session_handoff_slot`, `session_handoff_adopt`, `session_store_action`

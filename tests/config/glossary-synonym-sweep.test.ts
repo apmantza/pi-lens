@@ -591,7 +591,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 8 -> 9 (#4990): the demoted channel names the mark's demoted record.
 		// 9 -> 7 (#6208): the turn-end writer's `record` parameter moved to the
 		// record owner, clients/test-run-record.ts, as `base`.
-		"clients/runtime-turn.ts": 7,
+		// 7 -> 8 (#5905): a live replay hands its ledger entry on whole.
+		"clients/runtime-turn.ts": 8,
 		"clients/search-read-registration.ts": 1,
 		"clients/test-runner-client.ts": 4,
 		// 15 -> 16 (#5259): the stage-time idle read writes its failure through
@@ -624,6 +625,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/metrics-history.ts": 11,
 		"clients/observed-mutation.ts": 7,
 		"clients/opaque-mutation-scan.ts": 8,
+		// #5905: the open-blockers store's `snapshot` field.
+		"clients/open-blockers.ts": 1,
 		"clients/pipeline.ts": 6,
 		"clients/project-diagnostics/cache.ts": 16,
 		"clients/project-diagnostics/scanner.ts": 11,

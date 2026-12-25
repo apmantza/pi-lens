@@ -1878,6 +1878,11 @@ export type DegradationKind =
 	 * because the root is not a linked worktree of the session's repository.
 	 */
 	| "opaque-recovery-root-refused"
+	/**
+	 * `open-blockers-hand-off-capped`: #5905: more open blockers crossed to the
+	 * next session than it restores; the reason says how many were left out.
+	 */
+	| "open-blockers-hand-off-capped"
 	/** `opengrep-partial-scan`: Opengrep completed with partial parsing warnings (#2943). */
 	| "opengrep-partial-scan"
 	/** `opengrep-scan-refused`: Opengrep refused the requested root or reported a scan error (#2943). */
@@ -1970,14 +1975,14 @@ export type DegradationKind =
 	| "persist-worker-message-contained"
 	/**
 	 * `pi-host-unsupported`: #6362: pi-lens loaded on a pi host below the
-	 * 1.5.0 floor; the recorded reason names the supported floor and the host
+	 * 1.8.0 floor; the recorded reason names the supported floor and the host
 	 * release string found. Emitted once per session from the cached manifest
 	 * verdict, after each session reset.
 	 */
 	| "pi-host-unsupported"
 	/**
 	 * `pi-host-version-unreadable`: #6362: the host package manifest was
-	 * missing, malformed or not a version while checking the 1.5.0 floor. The
+	 * missing, malformed or not a version while checking the 1.8.0 floor. The
 	 * recorded reason carries that failure and no version; emitted once per
 	 * session from the cached verdict, after each session reset.
 	 */
@@ -2694,6 +2699,13 @@ export type DegradationKind =
 	| "tool-result-outside-project-root"
 	/** `tool-set-scope-unavailable`: #3612: a lazy-tool activation arrived before its activation's session scope began. */
 	| "tool-set-scope-unavailable"
+	/**
+	 * `transcript-delivery-refused`: #5905: pi did not take the finding entry a
+	 * handler returned: another extension replaced the list, or pi could not
+	 * validate it. The finding stays due and is offered again. Subject is the
+	 * session id, once per session.
+	 */
+	| "transcript-delivery-refused"
 	/**
 	 * `tree-sitter-queries-dir-missing`: #2636: the bundled `rules/tree-sitter-queries` root — read identically
 	 * by `clients/cache/rule-cache.ts` (`BUNDLED_RULES_ROOT`, to classify a

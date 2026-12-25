@@ -27,14 +27,11 @@
  * the head or that message, and the `latency.log` rows name the hook that
  * delivered it and the message the prefix hash is anchored to.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { snapshotAdvisoryProvenance } from "../clients/advisory-provenance.js";
 import { CacheManager } from "../clients/cache-manager.js";
 import { flushAllNdjsonWriters } from "../clients/ndjson-logger.js";
 import { getGlobalPiLensLogDir } from "../clients/probe-home-state.js";
-import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import {
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -51,25 +48,16 @@ const FINDING_MARKER = "TESTFINDINGS_4631_XYZZY";
 const sessionCwd = (name: string) => path.join(fixture.root, name, "proj");
 
 /**
- * Seed the turn-end findings row the injector consumes (#4631's source), under
- * the session's own cwd — the key `consumeTurnEndFindings`
- * (`clients/runtime-context.ts`) reads it back by. The row is written by THIS
- * process and read by the LOADED copy, which is what the cache's layout and
- * the provenance carry allow: both sides resolve the same data directory from
- * the env `startPiSession` pinned (#4632 acceptance 3).
+ * Seed the session-guidance row the injector consumes (#4631's source; the turn
+ * findings are transcript entries since #5905), under the session's own cwd.
+ * The row is written by THIS process and read by the LOADED copy: both sides
+ * resolve the same data directory from the env `startPiSession` pinned (#4632
+ * acceptance 3).
  */
-function seedTurnEndFindings(cwd: string): void {
-	const file = path.join(cwd, "unchanged.ts");
-	fs.writeFileSync(file, "export const unchanged = true;\n");
-	const provenance = snapshotAdvisoryProvenance({
-		cwd,
-		runtime: new RuntimeCoordinator(),
-		generation: 1,
-		files: [{ path: file, role: "affected" }],
-	});
+function seedGuidance(cwd: string): void {
 	new CacheManager().writeCache(
-		"turn-end-findings",
-		{ content: `${FINDING_MARKER} blocking finding`, provenance },
+		"session-start-guidance",
+		{ content: FINDING_MARKER + " guidance" },
 		cwd,
 	);
 }
@@ -138,7 +126,7 @@ describe("#4631 a mid-list system message never changes the head", () => {
 			throw new Error("the activation turn appended no system delta");
 		const deltaIndex = beforeInjection.length - 1;
 
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("keep working");
 		const injecting = requests.at(-1);
 		if (!injecting) throw new Error("the injecting turn sent no request");
@@ -175,7 +163,7 @@ describe("#4631 a mid-list system message never changes the head", () => {
 		});
 
 		await handle.prompt("first question");
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("second question");
 		// The payload is consumed by that one request...
 		expect(JSON.stringify(handle.requests.at(-1))).toContain(FINDING_MARKER);
@@ -210,7 +198,7 @@ describe("#4631 a mid-list system message never changes the head", () => {
 
 		const firstRow = (await latencyRows()).length;
 		await handle.prompt("first question");
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("second question");
 		await handle.prompt("third question");
 		expect(handle.requests).toHaveLength(3);
@@ -225,14 +213,6 @@ describe("#4631 a mid-list system message never changes the head", () => {
 		expect(JSON.stringify(third).split(FINDING_MARKER)).toHaveLength(2);
 
 		const rows = (await latencyRows()).slice(firstRow);
-		// One consume of the record (`consumeTurnEndFindings` logs its decision).
-		expect(
-			rows.filter(
-				(row) =>
-					row.phase === "advisory_provenance_decision" &&
-					row.metadata?.advisoryKind === "turn-end",
-			),
-		).toHaveLength(1);
 		const contextRows = rows.filter((row) => row.phase === "cache_context");
 		expect(contextRows.map((row) => row.metadata?.injectionOccurred)).toEqual([
 			false,
@@ -264,7 +244,7 @@ describe("#4631 a mid-list system message never changes the head", () => {
 
 		const firstRow = (await latencyRows()).length;
 		await handle.prompt("first question");
-		seedTurnEndFindings(handle.cwd);
+		seedGuidance(handle.cwd);
 		await handle.prompt("second question");
 
 		const rows = (await latencyRows()).slice(firstRow);

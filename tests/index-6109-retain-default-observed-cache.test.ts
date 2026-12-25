@@ -23,11 +23,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { snapshotAdvisoryProvenance } from "../clients/advisory-provenance.js";
 import { CacheManager } from "../clients/cache-manager.js";
 import { resolveRetainInjections } from "../clients/context-injection-ledger.js";
 import { flushAllNdjsonWriters } from "../clients/ndjson-logger.js";
-import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import {
 	fauxAssistantMessage,
 	type PiProviderRequest,
@@ -50,22 +48,18 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-/** Stage the turn-end finding the next request consumes, once. */
-function seedFinding(cwd: string, marker: string): void {
-	const file = path.join(cwd, `unchanged-${marker}.ts`);
-	fs.writeFileSync(file, "export const unchanged = true;\n");
+/**
+ * Stage the text the next request consumes, once. It is session guidance: the
+ * turn findings are transcript entries since #5905 and are not retained here.
+ */
+function seedFinding(handle: PiSession, marker: string): void {
 	new CacheManager().writeCache(
-		"turn-end-findings",
+		"session-start-guidance",
 		{
-			content: `${marker} blocking finding`,
-			provenance: snapshotAdvisoryProvenance({
-				cwd,
-				runtime: new RuntimeCoordinator(),
-				generation: 1,
-				files: [{ path: file, role: "affected" }],
-			}),
+			content: marker + " guidance",
+			sessionId: handle.session.sessionManager.getSessionId(),
 		},
-		cwd,
+		handle.cwd,
 	);
 }
 
@@ -142,7 +136,7 @@ describe("#6109 contextInjection.retain defaults on once the provider served a c
 			// Request 1 reports no cache read, so request 2 decides with NO
 			// evidence: the finding rides that one request only.
 			await handle.prompt("first question");
-			seedFinding(handle.cwd, EARLY);
+			seedFinding(handle, EARLY);
 			await handle.prompt("second question");
 			expect(count(handle.requests[1], EARLY)).toBe(1);
 
@@ -154,7 +148,7 @@ describe("#6109 contextInjection.retain defaults on once the provider served a c
 
 			// From here the finding is retained: request 4 carries it, and request
 			// 5 carries it again, byte for byte, in place.
-			seedFinding(handle.cwd, LATE);
+			seedFinding(handle, LATE);
 			await handle.prompt("fourth question");
 			expect(count(handle.requests[3], LATE)).toBe(1);
 			await handle.prompt("fifth question");
@@ -184,7 +178,7 @@ describe("#6109 contextInjection.retain defaults on once the provider served a c
 			await handle.prompt("third question");
 			// The fourth request carries the finding WITH evidence live, so it is
 			// retained; the fifth proves the first model re-sends it.
-			seedFinding(handle.cwd, LATE);
+			seedFinding(handle, LATE);
 			await handle.prompt("fourth question");
 			await handle.prompt("fifth question");
 			expect(count(handle.requests[4], LATE)).toBe(1);
@@ -206,7 +200,7 @@ describe("#6109 contextInjection.retain defaults on once the provider served a c
 			await handle.prompt("first question");
 			await handle.prompt("second question");
 			await handle.prompt("third question");
-			seedFinding(handle.cwd, LATE);
+			seedFinding(handle, LATE);
 			await handle.prompt("fourth question");
 			await handle.prompt("fifth question");
 			// Control: model A retains the finding.
@@ -239,7 +233,7 @@ describe("#6109 contextInjection.retain defaults on once the provider served a c
 			await handle.prompt("first question");
 			await handle.prompt("second question");
 			await handle.prompt("third question");
-			seedFinding(handle.cwd, LATE);
+			seedFinding(handle, LATE);
 			await handle.prompt("fourth question");
 			expect(count(handle.requests[3], LATE)).toBe(1);
 			await handle.prompt("fifth question");
