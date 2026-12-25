@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { loadWebTreeSitter } from "../../clients/deps/web-tree-sitter.js";
 import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
 import { TreeSitterQueryLoader } from "../../clients/tree-sitter-query-loader.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -24,6 +25,35 @@ async function getQuery(id: string) {
 		if (found) return found;
 	}
 	throw new Error(`missing query ${id}`);
+}
+
+/**
+ * Runs ts-ssrf and counts reads of the parsed root's children: each
+ * whole-tree walk reads them once, and query matching does not.
+ */
+async function ssrfRun(source: string) {
+	const client = getSharedTreeSitterClient()!;
+	const query = await getQuery("ts-ssrf");
+	const filePath = writeTempFile("ts", source);
+	// The client's own module instance, not a bare test import.
+	const { Node } = await loadWebTreeSitter();
+	const read = Object.getOwnPropertyDescriptor(
+		Node.prototype,
+		"children",
+	)!.get!;
+	let walks = 0;
+	const spy = vi
+		.spyOn(Node.prototype, "children", "get")
+		.mockImplementation(function (this: InstanceType<typeof Node>) {
+			if (this.type === "program") walks++;
+			return read.call(this);
+		});
+	try {
+		const matches = await client.runQueryOnFile(query, filePath, "typescript");
+		return { findings: matches.length, walks };
+	} finally {
+		spy.mockRestore();
+	}
 }
 
 afterAll(() => {
@@ -1307,5 +1337,43 @@ def accessible_lessons(session: Session):
 		expect(weakHash.cwe).toContain("CWE-327");
 		const weakRandom = await getQuery("ruby-insecure-random");
 		expect(weakRandom.cwe).toContain("CWE-330");
+	});
+
+	// #6586: the filter walked the whole tree once per `map.get(key)` call, so
+	// a long ordinary file blocked the event loop for seconds.
+	it("does not search the file for a call its names already rule out (#6586)", async () => {
+		// The argument passes the name check and the object does not.
+		expect(await ssrfRun("map.get(userKey);\n".repeat(5))).toEqual({
+			findings: 0,
+			walks: 0,
+		});
+		// The object passes and the argument's name does not.
+		expect(await ssrfRun("http.get(key);\n".repeat(5))).toEqual({
+			findings: 0,
+			walks: 0,
+		});
+	});
+
+	it("searches a file once for all the calls that need a declaration (#6586)", async () => {
+		const literal = 'const userUrl = "https://a.example";\n';
+		expect(await ssrfRun(literal + "fetch(userUrl);\n".repeat(5))).toEqual({
+			findings: 0,
+			walks: 1,
+		});
+		expect(
+			await ssrfRun(
+				'import { URL as NodeURL } from "node:url";\n' +
+					'const u = new NodeURL("https://a.example");\n' +
+					"fetch(u.href);\n".repeat(5),
+			),
+		).toEqual({ findings: 0, walks: 1 });
+		// Same name in the next file: the earlier file's answer must not apply.
+		expect(
+			await ssrfRun('let userUrl = "https://a.example";\nfetch(userUrl);\n'),
+		).toEqual({ findings: 1, walks: 1 });
+		// One name's write must not refuse another name's literal const.
+		expect(
+			await ssrfRun(literal + "other = req.q;\nfetch(userUrl);\n"),
+		).toEqual({ findings: 0, walks: 1 });
 	});
 });
