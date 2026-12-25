@@ -1058,6 +1058,18 @@ describe("#6574 a closed file changes under a clean file", () => {
 		await expectAskedAgain(server);
 	});
 
+	// Recurrence #6576 round 2: an announced deletion is recorded for no single
+	// server, at the root the client's own record uses, and must still count.
+	it("asks again after an announced deletion", async () => {
+		const server = await openedBeside("silent");
+		fs.rmSync(server.other);
+		await service.notifyExternalFileChange(server.other, 3);
+		await advance(200);
+		await server.drained();
+		expect(server.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		await expectAskedAgain(server);
+	});
+
 	// Recurrence #6576 round 2: an event whose write failed, or has not landed
 	// yet, told nobody.
 	it.each([
