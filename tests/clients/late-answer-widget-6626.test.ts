@@ -412,6 +412,14 @@ describe("judgeLateAnswer and the widget record (#6626)", () => {
 		expect(messages()).toContain("first");
 	});
 
+	it("keeps a linter's rows that only share the server's name", () => {
+		recordDeferredRunnerOutcome(file, "lint", [
+			{ tool: "typescript", rule: "r", line: 3, message: "linter row" },
+		]);
+		judge(published([]));
+		expect(messages()).toContain("linter row");
+	});
+
 	it("records nothing for a reader that only peeks", () => {
 		judge(published([row("peeked")]), { quiet: true });
 		expect(messages()).not.toContain("peeked");

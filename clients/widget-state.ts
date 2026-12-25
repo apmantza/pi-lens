@@ -1524,10 +1524,8 @@ export function recordLateServerAnswer(
 		filePath,
 		[
 			...normalizeDiagnostics(filePath, rows, observedTs),
-			// An auxiliary's row names its server as the tool.
-			...rec.allDiagnostics.filter(
-				(d) => d.serverId !== serverId && d.tool !== serverId,
-			),
+			// Never by tool name: a linter can share a server's (`eslint`).
+			...rec.allDiagnostics.filter((d) => d.serverId !== serverId),
 		],
 		observedTs,
 		key,
