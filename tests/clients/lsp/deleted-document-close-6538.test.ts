@@ -69,13 +69,16 @@ describe("a deleted file's open document is closed (#6538)", () => {
 		vi.unstubAllEnvs();
 	});
 
-	const startClient = async (env: Record<string, string> = {}) => {
+	const startClient = async (
+		env: Record<string, string> = {},
+		serverId = "fake-6538",
+	) => {
 		proc = await spawnFakeLspServer({
 			cwd: dir,
 			env: { ...process.env, FAKE_LSP_TRACE_FILE: trace, ...env },
 		});
 		client = await createLSPClient({
-			serverId: "fake-6538",
+			serverId,
 			process: proc,
 			root: dir,
 		});
@@ -306,8 +309,8 @@ describe("a deleted file's open document is closed (#6538)", () => {
 			disk?.restore();
 			disk = undefined;
 		});
-		const startOnWindows = async (file: string) => {
-			await startClient();
+		const startOnWindows = async (file: string, serverId?: string) => {
+			await startClient({}, serverId);
 			disk = useFakeWindowsDisk([file]);
 			await open(file);
 			return disk;
@@ -346,16 +349,18 @@ describe("a deleted file's open document is closed (#6538)", () => {
 			expect(client!.openDocumentPaths!()).toEqual([]);
 		});
 
-		it("names the file on disk in a Changed for its old casing", async () => {
-			await startOnWindows("C:\\p\\e\\dep.ts");
+		// kotlin sends no Created for a file it has not open, so the delete key
+		// on a Created would drop the notice of an open one.
+		it("reads a Created under an old casing as the open document's", async () => {
+			await startOnWindows("C:\\p\\e\\dep.ts", "kotlin");
 
-			client!.notify.watchedFileChange("C:\\p\\e\\Dep.ts", 2);
+			client!.notify.watchedFileChange("C:\\p\\e\\Dep.ts", 1);
 			client!.notify.flushWatched?.();
 
 			await vi.waitFor(
 				() =>
 					expect(fs.readFileSync(trace, "utf8")).toMatch(
-						/^watched \S+\/dep\.ts \d$/m,
+						/^watched \S+\/dep\.ts 1$/m,
 					),
 				{ timeout: 3_000 },
 			);
