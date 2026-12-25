@@ -648,7 +648,7 @@ describe("#3873 O2, O3: the adopt walk and each store's action", () => {
 		// start in sessionstart.log, naming each store's items kept of items in.
 		await flushSessionStartLog();
 		expect(fs.readFileSync(SESSIONSTART_LOG_FILE, "utf8")).toMatch(
-			/session_start: stores from slot — widget skip, read-guard adopt 1\/1, .*agent-advisories adopt 1\/1, lazy-tool-memory adopt 1\/1/,
+			/session_start: stores from slot — widget skip, read-guard adopt 1\/1, .*agent-advisories adopt 1\/1, .*lazy-tool-memory adopt 1\/1/,
 		);
 	});
 

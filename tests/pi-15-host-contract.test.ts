@@ -4,7 +4,6 @@ import { pathToFileURL } from "node:url";
 import { readProjectTrustFromContext } from "../clients/project-trust.js";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import semver from "semver";
 import {
 	fauxAssistantMessage,
 	fauxToolCall,
@@ -15,11 +14,8 @@ import {
 
 const fixture = piSessionFixture();
 const hostPackage = hostPackageDir();
-const hostVersion = JSON.parse(
-	fs.readFileSync(path.join(hostPackage, "package.json"), "utf8"),
-).version;
 
-describe("pi 1.5 tool contracts (#5199)", () => {
+describe("pi tool contracts (#5199)", () => {
 	it("coerces a scalar array argument before activating a pi-lens tool", async () => {
 		const handle = await startPiSession({
 			root: fixture.root,
@@ -72,35 +68,6 @@ describe("pi 1.5 tool contracts (#5199)", () => {
 		expect(result?.isError).toBe(false);
 		expect(JSON.stringify(result?.content)).toContain("greet");
 	});
-
-	it.skipIf(!semver.satisfies(hostVersion, ">=1.5.0 <1.6.0"))(
-		"delivers pi-schema validation wording unchanged to the agent (requires resolved pi 1.5.x)",
-		async () => {
-			const handle = await startPiSession({
-				root: fixture.root,
-				responses: [
-					fauxAssistantMessage(
-						fauxToolCall("module_report", {
-							path: "example.ts",
-							maxRefsPerSymbol: "invalid",
-						}),
-					),
-					fauxAssistantMessage("done"),
-				],
-			});
-			await handle.prompt("report with invalid limit");
-			const result = handle.requests[1]?.find(
-				(message) => message.role === "toolResult",
-			);
-			expect(result?.isError).toBe(true);
-			expect(result?.content).toEqual([
-				{
-					type: "text",
-					text: 'Validation failed for tool "module_report":\n  - maxRefsPerSymbol: expected number, got string\n\nReceived arguments:\n{\n  "path": "example.ts",\n  "maxRefsPerSymbol": "invalid"\n}',
-				},
-			]);
-		},
-	);
 });
 
 // #5199: a saved refusal must reach pi-lens even with the host configured

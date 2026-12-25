@@ -429,14 +429,23 @@ describe("a full report in a project pi does not trust", () => {
 	});
 
 	it("reads no test results that the project itself could have shipped", async () => {
-		// Recurrence: a `.pi-lens` cache in the repository replaced the "not run"
-		// line, and its rows would have been shown as test failures.
+		// Recurrence: a cache the refused project's turn end never wrote replaced
+		// the "not run" line, and its rows were shown as test failures. A copy in
+		// the repository's own `.pi-lens` is not read at all (#6568).
 		setProjectTrustState("untrusted");
 		vi.stubEnv("PILENS_DATA_DIR", "");
 		const shipped = path.join(tmp, ".pi-lens", "cache");
 		fs.mkdirSync(shipped, { recursive: true });
-		const stamp = new Date().toISOString();
+		fs.writeFileSync(
+			path.join(shipped, "test-runner-findings.json"),
+			JSON.stringify({ content: "shipped", results: [] }),
+		);
+		fs.writeFileSync(
+			path.join(shipped, "test-runner-findings.meta.json"),
+			JSON.stringify({ timestamp: new Date().toISOString() }),
+		);
 		const cacheManager = new CacheManager(false);
+		expect(cacheManager.readCache("test-runner-findings", tmp)).toBeNull();
 		for (const data of [
 			{ content: "", results: [] },
 			{
@@ -452,14 +461,7 @@ describe("a full report in a project pi does not trust", () => {
 				],
 			},
 		]) {
-			fs.writeFileSync(
-				path.join(shipped, "test-runner-findings.json"),
-				JSON.stringify(data),
-			);
-			fs.writeFileSync(
-				path.join(shipped, "test-runner-findings.meta.json"),
-				JSON.stringify({ timestamp: stamp }),
-			);
+			cacheManager.writeCache("test-runner-findings", data, tmp);
 			expect(cacheManager.readCache("test-runner-findings", tmp)?.data).toEqual(
 				data,
 			);

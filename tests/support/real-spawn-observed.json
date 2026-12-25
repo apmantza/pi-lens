@@ -1625,6 +1625,13 @@
       "spawn:bash via tests/support/pi-session.ts:1173"
     ]
   },
+  "index-5905-findings-in-transcript.test.ts": {
+    "reason": "#5905 commit-gate rows: pi's own bash tool runs the scripted commit command, and its printed marker (present when a solved blocker lets the commit through, absent when an open one refuses it) is the verdict read; a mocked shell could not show that the refused command never ran. git is pi's own branch probe.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1298",
+      "spawn:bash via tests/support/pi-session.ts:1298"
+    ]
+  },
   "index-5950-grid-marks.test.ts": {
     "reason": "#5950 grid row 6 (marks) (#5999 S0): the claim is what the commit gate, the session read and the footer say after a real blocker is raised and retired through the production path, which only a real pi AgentSession over the built extension answers. The commit attempt is a real `bash` tool call whose gate verdict is read from the tool result, and each fixture runs `git init` (blocker-grid.ts) so an allowed commit lands in a real repository; a mocked child would compare the gate with itself. Tier 2 (#4632), no network, in process; one ubuntu Unit tests file per grid row.",
     "routes": [

@@ -69,7 +69,31 @@ const MANAGER_STATE = Symbol("pi-mock.session-manager-state");
 interface MockSessionManager {
 	getSessionId(): string | undefined;
 	getSessionFile(): string | undefined;
-	[MANAGER_STATE]: { id: string | undefined; file: string | undefined };
+	getBranch(): readonly MockEntry[];
+	buildContextEntries(): readonly MockEntry[];
+	[MANAGER_STATE]: {
+		id: string | undefined;
+		file: string | undefined;
+		transcript: MockTranscript;
+	};
+}
+/**
+ * #5905: the entries `turn_end` handlers returned to one session. pi commits
+ * them and replays them in every later request; these tests write each request's
+ * messages by hand, so the mock adds an entry to the first request after it
+ * only. It has no compaction, no `/tree` and no fork: those are judged on pi's
+ * own session (`tests/index-5905-findings-in-transcript.test.ts`).
+ */
+interface MockTranscript {
+	entries: MockEntry[];
+	/** How many of `entries` a request already carried. */
+	sent: number;
+}
+interface MockEntry {
+	type: string;
+	customType?: string;
+	content?: unknown;
+	details?: unknown;
 }
 let managerHandOver:
 	| { reason: string; manager: MockSessionManager }
@@ -291,6 +315,16 @@ export function createPiMock(): PiMock {
 	// No flag value exists before the factory registers its flag (#4913 part D).
 	const flagValues = new Map<string, boolean | string>();
 	const messageRenderers = new Map<string, unknown>();
+	/** One transcript per session id, whichever ctx names the session. */
+	const transcripts = new Map<string | undefined, MockTranscript>();
+	const bindTranscript = (event: string, ctx: unknown) => {
+		const state = mockManagerOf(ctx)?.[MANAGER_STATE];
+		if (!state) return undefined;
+		const known = transcripts.get(state.id);
+		if (known && event !== "session_start") state.transcript = known;
+		else transcripts.set(state.id, state.transcript);
+		return state.transcript;
+	};
 	const sentMessages: CapturedMessage[] = [];
 	const activeTools = new Set<string>();
 	const activeToolSetCalls: string[][] = [];
@@ -435,12 +469,40 @@ export function createPiMock(): PiMock {
 		},
 		async emit(event, payload, ctx) {
 			handOverManager(event, payload, ctx);
+			const transcript = bindTranscript(event, ctx);
+			let input = payload;
+			let unsent: MockEntry[] = [];
+			if (event === "turn_end")
+				input = {
+					outcome: "completed",
+					entries: [],
+					...(payload as Record<string, unknown> | undefined),
+				};
+			if (event === "context_with_system" && transcript) {
+				unsent = transcript.entries.slice(transcript.sent);
+				transcript.sent = transcript.entries.length;
+				const { messages = [] } = (payload ?? {}) as { messages?: unknown[] };
+				if (unsent.length > 0)
+					input = {
+						...(payload as Record<string, unknown>),
+						messages: [
+							...messages.slice(0, -1),
+							...unsent.map(({ content }) => ({ role: "user", content })),
+							...messages.slice(-1),
+						],
+					};
+			}
 			let result: unknown;
 			for (const handler of mock.getHandlers(event)) {
-				const r = await handler(payload, ctx);
+				const r = await handler(input, ctx);
 				if (r !== undefined) result = r;
 			}
-			return result;
+			if (event === "turn_end" && transcript)
+				transcript.entries.push(
+					...((result as { entries?: MockEntry[] } | undefined)?.entries ?? []),
+				);
+			// What the model gets: pi sends its own list when no handler replaced it.
+			return result ?? (unsent.length > 0 ? input : undefined);
 		},
 		async runCommand(name, args = "", ctx = makeCtx()) {
 			const cmd = commands.get(name);
@@ -533,9 +595,12 @@ export function makeCtx(
 				[MANAGER_STATE]: {
 					id: overrides.sessionId,
 					file: overrides.sessionFile,
+					transcript: { entries: [], sent: 0 },
 				},
 				getSessionId: () => manager[MANAGER_STATE].id,
 				getSessionFile: () => manager[MANAGER_STATE].file,
+				getBranch: () => manager[MANAGER_STATE].transcript.entries,
+				buildContextEntries: () => manager[MANAGER_STATE].transcript.entries,
 			} as MockSessionManager;
 			return manager;
 		})(),
