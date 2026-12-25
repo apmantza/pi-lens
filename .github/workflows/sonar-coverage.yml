@@ -74,6 +74,9 @@ jobs:
       # widened in vitest.coverage.config.ts.
       PI_LENS_TEST_TIMEOUT_SCALE: "6"
       PI_LENS_TEST_NO_LOCK: "1"
+      # #6553: the full suite on the hook-based async context Node 22 users have;
+      # the pull request shards run without it (vitest.config.ts).
+      PI_LENS_TEST_ASYNC_HOOKS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
