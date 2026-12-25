@@ -180,6 +180,7 @@ type LspHealthLike = {
 	unavailablePrimaryServerIds?: readonly string[];
 	disabledPrimaryServerIds?: readonly string[];
 	primaryUnavailableCause?: PrimaryUnavailableCause;
+	unconfirmedPrimaryServerIds?: readonly string[];
 };
 
 /** #4403: how many unconfirmed files no primary answered for, and why. */
@@ -987,6 +988,15 @@ type PrimaryAnswer = "none" | "trusted" | "aggregate";
 /** #5258: one wording for a read no recognized confirmation answered. */
 const NO_ANSWER_REASON =
 	"no language server answer for this file's current content arrived";
+
+/** #6592: the line both tools print for a primary that gave no answer. */
+export function primaryNoAnswerLine(serverId: string | undefined): string {
+	return (
+		`Primary LSP${serverId ? ` (${serverId})` : ""}: unconfirmed — ` +
+		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
+		"the next edit."
+	);
+}
 
 /** #4535: the reason a file `lookBeforeAnswer` could not vouch for names. */
 const STALE_RISK_REASON =
@@ -2471,10 +2481,7 @@ async function runFileDiagnostics(
 		});
 	}
 
-	const noAnswerLine =
-		`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
-		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
-		"the next edit.";
+	const noAnswerLine = primaryNoAnswerLine(primaryId);
 
 	// Primary confirmation is always its own line, independent of how many
 	// auxiliary findings exist — a wall of ast-grep/opengrep noise must never

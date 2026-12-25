@@ -59,6 +59,7 @@ import {
 	applyProbeFindingPolicy,
 	describePrimaryUnavailable,
 	mergeWithheld,
+	primaryNoAnswerLine,
 	withheldCompileNote,
 	type PythonCompileWithheld,
 } from "./lsp-diagnostics.js";
@@ -1460,11 +1461,18 @@ export function createLspNavigationTool(
 						undefined,
 						lspService.getDiagnosticsHealth(filePath),
 					)?.text;
+					// #6592: a primary that was asked and gave no answer for this content.
+					const noAnswerIds =
+						lspService.getDiagnosticsHealth(filePath)
+							?.unconfirmedPrimaryServerIds ?? [];
+					const unconfirmed =
+						primaryUnavailable !== undefined || noAnswerIds.length > 0;
 					const result = [
 						{
 							filePath,
 							diagnostics,
 							count: diagnostics.length,
+							...(unconfirmed && { unconfirmed }),
 						},
 					];
 					const noteMap: Record<string, string> = {
@@ -1479,6 +1487,10 @@ export function createLspNavigationTool(
 					const unavailableNote = primaryUnavailable
 						? `\nNote: ${primaryUnavailable}`
 						: "";
+					const noAnswerNote =
+						noAnswerIds.length > 0
+							? `\nNote: ${primaryNoAnswerLine(noAnswerIds.join(", "))}`
+							: "";
 					const suppressedNote = suppressedLine
 						? `\nNote: ${suppressedLine}`
 						: "";
@@ -1492,7 +1504,7 @@ export function createLspNavigationTool(
 							content: [
 								{
 									type: "text" as const,
-									text: `${note}\n${JSON.stringify(result)}${timedOutNote}${unavailableNote}${suppressedNote}${withheldNote}`,
+									text: `${note}\n${JSON.stringify(result)}${timedOutNote}${unavailableNote}${noAnswerNote}${suppressedNote}${withheldNote}`,
 								},
 							],
 							...(diagnosticsTimedOut && resultCount === 0
@@ -1509,8 +1521,8 @@ export function createLspNavigationTool(
 								...(policy.withheld && {
 									withheldCompile: policy.withheld,
 								}),
+								...(unconfirmed && { unconfirmed }),
 								...(primaryUnavailable !== undefined && {
-									unconfirmed: true,
 									primaryUnavailable,
 								}),
 							},

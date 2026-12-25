@@ -20,7 +20,11 @@ import {
 	_setServersForFileForTests,
 	resetLSPConfigStateForTests,
 } from "../../../clients/lsp/config.js";
-import { LSPService } from "../../../clients/lsp/index.js";
+import {
+	getLSPService,
+	type LSPService,
+	resetLSPService,
+} from "../../../clients/lsp/index.js";
 import { launchLSP } from "../../../clients/lsp/launch.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import {
@@ -28,6 +32,7 @@ import {
 	resetWorkspaceDiagnosticsCacheSession,
 } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 const SERVER = fileURLToPath(
@@ -76,7 +81,7 @@ const start = async () => {
 
 beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-6592-");
-	service = new LSPService(undefined, env.tmpDir);
+	service = getLSPService();
 	file = path.join(env.tmpDir, "a.stub");
 	sent = [];
 	setLspWireTap((_client, raw) => {
@@ -100,6 +105,7 @@ beforeEach(() => {
 afterEach(async () => {
 	setLspWireTap(undefined);
 	await service.shutdown().catch(() => {});
+	resetLSPService();
 	await killProcessTree(proc.process, proc.pid);
 	resetLSPConfigStateForTests();
 	resetWorkspaceDiagnosticsCacheSession();
@@ -172,6 +178,51 @@ describe(
 
 			const seen = await checkUntil(BROKEN, FINDING, other);
 			expect(seen).not.toContain("clean");
+		});
+
+		// Recurrence: this tool read the rows with no verdict, so it said "0
+		// diagnostics" for a file every other surface called unconfirmed.
+		it("does not call the file clean in lsp_navigation workspaceDiagnostics", async () => {
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			script({ delayMs: 1_000 });
+			noteWorkspaceDependenciesChanged();
+			const tool = createLspNavigationTool(() => undefined);
+			const ask = async () => {
+				const answer = await tool.execute(
+					"6592",
+					{ operation: "workspaceDiagnostics", filePath: file },
+					undefined as never,
+					undefined as never,
+					{ cwd: env.tmpDir } as never,
+				);
+				return {
+					text: (answer.content[0] as { text: string }).text,
+					unconfirmed: answer.details?.unconfirmed === true,
+				};
+			};
+
+			const early = await ask();
+			expect(early.unconfirmed).toBe(true);
+			expect(early.text).toContain("a.stub: unconfirmed");
+			expect(early.text).toContain("Primary LSP (stub-6592): unconfirmed");
+			expect(early.text).not.toContain("a.stub: 0 diagnostics");
+			// The rows kept for the widget are not dropped on such an answer.
+			expect(service.getLastKnownDiagnostics(file)).toHaveLength(1);
+
+			await checkUntil(BROKEN, FINDING);
+			const later = await ask();
+			expect(later.text).toContain(FINDING);
+			expect(later.unconfirmed).toBe(false);
+
+			script();
+			await edit(FIXED);
+			await checkUntil(FIXED, "clean");
+			expect(await ask()).toMatchObject({
+				text: expect.stringContaining("a.stub: 0 diagnostics"),
+				unconfirmed: false,
+			});
 		});
 
 		// The save says "these bytes are on disk": it never goes out for others.
