@@ -6,6 +6,7 @@ import { resolveSessionConfigRoot } from "./analysis-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
+import { noteDeleteOperands } from "./agent-delete.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import {
 	evaluateGitGuard,
@@ -736,6 +737,14 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				runtime.projectRoot || process.cwd(),
 			))
 				runtime.readGuardFor(deps.sessionId).retireChangedAuthorship?.(target);
+		// #6541: what the command is about to delete is gone at its result.
+		if (typeof commandInput?.command === "string")
+			noteDeleteOperands(
+				resolveToolCallCorrelationId(event),
+				commandInput.command,
+				// The folder the command runs in, as its result resolves it.
+				headRoot || process.cwd(),
+			);
 	}
 	// #4504: the record and the take resolve their root through one owner, so a
 	// session whose cwd is not the coordinator's project root (a concurrent

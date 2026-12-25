@@ -54,7 +54,7 @@ function seesJsTsGlobalScope(filePath: string): boolean {
  * Whether `a` and `b`, both spelled by `normalizeMapKey` (forward slashes on
  * every platform), are Go files of one package directory.
  */
-function inOneGoPackage(a: string, b: string): boolean {
+export function inOneGoPackage(a: string, b: string): boolean {
 	return (
 		isGoSourceFile(a) &&
 		isGoSourceFile(b) &&
@@ -291,7 +291,8 @@ export function goPackagePeersOf(
 	};
 }
 
-function isGoTestFile(filePath: string): boolean {
+/** Whether `filePath` is a Go test file, compiled only into the test variant. */
+export function isGoTestFile(filePath: string): boolean {
 	return filePath.toLowerCase().endsWith("_test.go");
 }
 

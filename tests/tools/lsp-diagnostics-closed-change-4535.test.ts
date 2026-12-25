@@ -299,6 +299,35 @@ describe("a closed file another program changed (#4535)", () => {
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["3", "2"]);
 	}, 30_000);
 
+	// Recurrence: #6540 review. The look ran before the batch checks, so a call
+	// that answers with a refusal had already told the live servers of changes.
+	it.each([
+		["an empty entry", (file: string) => [file, " "]],
+		[
+			"too many files",
+			(file: string) => Array.from({ length: 101 }, () => file),
+		],
+	])(
+		"sends nothing for a batch refused for %s",
+		async (name, paths) => {
+			const at = unresolved(`refused-${paths(name).length}`);
+			await diagnose({ path: at("main.zed") }, at(""));
+			await diagnose({ path: at("main.zed") }, at(""));
+			const mark = traceLines(at("")).length;
+			write(at("dep.ts"), NEW);
+
+			expect(await diagnose({ paths: paths(at("main.zed")) }, at(""))).toMatch(
+				/^paths (accepts at most|must contain)/,
+			);
+			// Answered after every notice sent before it, so none is still on its way.
+			await service.documentSymbol(at("main.zed"));
+			const lines = traceLines(at("")).slice(mark);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toContain("textDocument/documentSymbol");
+		},
+		30_000,
+	);
+
 	// A file the walk skips is not one that is gone.
 	it("sends no deletion for an import inside a folder the walk skips", async () => {
 		const at = project("skipped", {

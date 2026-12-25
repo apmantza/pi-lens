@@ -29,6 +29,9 @@ type Fault =
 	| "noRetire"
 	| "repeatReplays"
 	| "createdStale"
+	| "deletedStale"
+	| "deletedStaleOnce"
+	| "importerBroken"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -74,6 +77,7 @@ function scriptedTool(
 	calls: string[],
 ) {
 	let cleanAnswers = 0;
+	let afterDelete = 0;
 	return (
 		_nextWriteIndex: unknown,
 		onConfirmedNoBlockers?: (info: { filePath: string }) => void,
@@ -103,8 +107,15 @@ function scriptedTool(
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
 			const missing =
 				imported !== undefined &&
-				(faults.has("createdStale") ||
+				((imported !== "gate_gone" && faults.has("createdStale")) ||
+					(imported === "gate_gone" && faults.has("importerBroken")) ||
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
+			// #6541: the server that goes on answering from the deleted text.
+			const falseClean =
+				missing &&
+				imported === "gate_gone" &&
+				(faults.has("deletedStale") ||
+					(faults.has("deletedStaleOnce") && afterDelete++ === 0));
 			// `normalizeMapKey` answers forward slashes on every platform
 			// (clients/path-utils.ts win32 arm: `replace(/\\/g, "/")`), so the
 			// predicates on `file` and `second` use `/`, not `path.sep`, which
@@ -118,7 +129,7 @@ function scriptedTool(
 			if (content.includes(SEED) && !faults.has("noFinding")) {
 				if (!(faults.has("secondSilent") && nested("second-project")))
 					message = "Type 'string' is not assignable to type 'number'.";
-			} else if (missing) {
+			} else if (missing && !falseClean) {
 				message = `Cannot find module './${imported}' or its corresponding type declarations.`;
 			} else if (isMain && faults.has("fixStale")) {
 				message = "Type 'string' is not assignable to type 'number'.";
@@ -337,6 +348,7 @@ async function runRow(
 			sleep: vi.fn(async () => undefined),
 			adoptProjectTrustFromContext: vi.fn(),
 			driveEdit,
+			driveDelete: async (deleted: string) => fs.unlinkSync(deleted),
 			getLSPService: () =>
 				makeLspServiceDouble({
 					livePrimaryClientRoots: () =>
@@ -429,6 +441,7 @@ const PHASES = [
 	"fixToClean",
 	"repeatWriteSilent",
 	"createdModule",
+	"deletedModule",
 	"secondProject",
 	"confirmedClean",
 ] as const;
@@ -436,10 +449,10 @@ const PHASES = [
 describe("LSP phase grid phases (#5949)", () => {
 	it("passes every phase of the typescript row against a server that answers each correctly", async () => {
 		const { failures, state, text } = await runRow();
-		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓"]);
+		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓", "✓"]);
 		expect(failures).toBe(0);
-		expect(text).toContain("LSP phase grid: 1 rows, cells run 6");
-		expect(text).toContain("phases reached 5 of 5");
+		expect(text).toContain("LSP phase grid: 1 rows, cells run 7");
+		expect(text).toContain("phases reached 6 of 6");
 		expect(text).toContain("from its own client at second-project");
 	});
 
@@ -547,7 +560,7 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { text } = await runRow([], typescript.phases, {
 			handshake: "fail",
 		});
-		expect(text).toContain("phases reached 0 of 5");
+		expect(text).toContain("phases reached 0 of 6");
 	});
 
 	// #5932: a fixed file that keeps its finding never retires.
@@ -594,6 +607,20 @@ describe("LSP phase grid phases (#5949)", () => {
 	});
 
 	// #5937: the second project's file is answered from the wrong project.
+	// #6541, recurrence #6538: the importer of a deleted module read clean from
+	// the server's old document. One such answer is the defect, also when a
+	// later one is right.
+	it.each([
+		["deletedStale", "never read"],
+		["deletedStaleOnce", "1 answer(s) read confirmed clean"],
+		["importerBroken", "precondition: the importer with its module there"],
+	] as const)("reds deletedModule on %s", async (fault, detail) => {
+		const { state, text } = await runRow([fault]);
+		expect(state("deletedModule")).toBe("✗");
+		expect(text).toContain(detail);
+		expect(state("secondProject")).toBe("✓");
+	});
+
 	it("reds secondProject when the second project's finding never appears", async () => {
 		const { state, text } = await runRow(["secondSilent"]);
 		expect(state("secondProject")).toBe("✗");
@@ -712,7 +739,7 @@ describe("LSP phase grid phases (#5949)", () => {
 
 	it("reports every later phase as not reached when appears fails, and counts only appears", async () => {
 		const { state, failures } = await runRow(["noFinding"]);
-		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
 		expect(failures).toBe(1);
 	});
 
@@ -750,7 +777,7 @@ describe("LSP phase grid phases (#5949)", () => {
 			...known,
 		});
 		expect(failing.text).toContain("(known: the server never publishes");
-		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
 		expect(failing.failures).toBe(0);
 		const passing = await runRow([], { ...typescript.phases, ...known });
 		expect(passing.text).toContain("the knownRed cell is stale");

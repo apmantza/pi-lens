@@ -85,6 +85,7 @@ export interface LspFixture {
 	kit?: {
 		cleanText: string;
 		createdModule?: CreatedModuleWitness;
+		deletedModule?: DeletedModuleKit;
 		watchedControlText?: string;
 		conformanceCleanText?: string;
 		rangedChanges?: boolean;
@@ -268,6 +269,14 @@ export interface CreatedModuleWitness {
 	importerText: (name: string) => string;
 	moduleText: string;
 	reportsMissing: (text: string, name: string) => boolean;
+}
+/** #6541: a module the agent deletes and the file that uses it. */
+export interface DeletedModuleKit {
+	module: { file: string; text: string };
+	importer: { file: string; text: string };
+	/** The row's own file while the module exists, where one must declare it. */
+	declaredBy?: string;
+	reportsMissing: (text: string) => boolean;
 }
 /** What configures the server, created after it started (#4521, #4532). */
 export interface BornAfterStartConfigWitness extends CreatedModuleWitness {

@@ -3163,6 +3163,21 @@ function firstExpiredSuppressionVerdict(
 	return undefined;
 }
 
+/**
+ * #6541: whether every change since `seq` left its file missing from disk. A
+ * step this session has no receipt of (a sibling process's) is not known to be a
+ * delete.
+ */
+function onlyDeletesSince(runtime: RuntimeCoordinator, seq: number): boolean {
+	const steps = runtime.getMutationsSince(seq);
+	return (
+		steps.length === runtime.projectSeq - seq &&
+		steps.every(
+			({ filePath }) => currentFileFingerprint(filePath) === "missing",
+		)
+	);
+}
+
 export function evaluateGitGuard(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
@@ -3203,7 +3218,10 @@ export function evaluateGitGuard(
 		? `Run ${diagnosticsTool} mode=all for full details, then commit again.`
 		: "Inspect the full diagnostics, then commit again.";
 	/** #5999 D1: files whose record this gate keeps for one refusal. */
-	let outsideChanged: string[] = [];
+	let outsideChanged: Array<{
+		filePath: string;
+		goneImport?: string | undefined;
+	}> = [];
 	// #3814: a collect-later runner's answer that settled since the last turn
 	// end has not been drained yet, so the latch below cannot know it. Feeding it
 	// into the blocker map first makes the latch the one verdict. A failure here
@@ -3288,13 +3306,20 @@ export function evaluateGitGuard(
 		});
 		const shown = outsideChanged
 			.slice(0, 3)
-			.map((file) => shownLatchFile(file, cwd))
+			.map(
+				({ filePath, goneImport }) =>
+					`${shownLatchFile(filePath, cwd)} ${
+						goneImport === undefined
+							? "changed outside pi-lens"
+							: `imports ${shownLatchFile(goneImport, cwd)}, which was deleted`
+					}`,
+			)
 			.join(", ");
 		// Only a write re-arms the record from what it finds: the LSP probe
 		// reaches the store on a confirmed clean alone (#6200 F2).
 		return {
 			block: true,
-			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} changed outside pi-lens after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
+			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
 		};
 	}
 	const held = runtime.gitGuardStatus(inScope);
@@ -3402,6 +3427,24 @@ export function evaluateGitGuard(
 	if (record.sessionId !== me || record.carriedBlockers !== undefined) {
 		return unknown(cwd, "session_mismatch", {}, recordRemedy());
 	}
+	// #6541: asked before the sequence, which the delete itself moves: a refusal
+	// for it told the agent to write a deleted file again. Only a delete is let
+	// past the sequence: after a rename the blocked bytes are at a path the
+	// record does not name.
+	const { affectedFiles, projectSeqEnd } = record;
+	if (
+		affectedFiles.length > 0 &&
+		onlyDeletesSince(runtime, projectSeqEnd) &&
+		affectedFiles.every(
+			(file) =>
+				currentFileFingerprint(resolveGuardPath(file, cwd)) === "missing",
+		)
+	) {
+		logDecision(cwd, "allowed", "affected_files_resolved", {
+			projectSeq: projectSeqEnd,
+		});
+		return { block: false };
+	}
 	if (record.projectSeqEnd !== runtime.projectSeq) {
 		// #5790 review F1: these record checks name the record's own steps too.
 		return unknown(
@@ -3457,16 +3500,12 @@ export function evaluateGitGuard(
 			return unknown(cwd, "file_unreadable", { file: resolved });
 		}
 	}
-	if (record.hasBlockers && record.affectedFiles.length === 0) {
+	if (record.affectedFiles.length === 0) {
 		return unknown(cwd, "blocker_without_affected_file");
 	}
 	// A deleted/ignored affected file has been resolved; no stale blocker is
 	// allowed to survive solely because its old path remains in the record.
-	if (
-		record.hasBlockers &&
-		liveFiles.length === 0 &&
-		record.affectedFiles.length > 0
-	) {
+	if (liveFiles.length === 0) {
 		logDecision(cwd, "allowed", "affected_files_resolved", {
 			projectSeq: record.projectSeqEnd,
 		});

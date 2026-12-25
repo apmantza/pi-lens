@@ -96,6 +96,30 @@ describe("LSPService.notifyExternalFileChange (#1668)", () => {
 		expect(client.notify.watchedFileChange).toHaveBeenCalledWith(FILE, 3);
 	});
 
+	// Recurrence (#6541): each file of a deleted folder walked for its server
+	// root, about 12 ms each, so a folder of 5,000 files cost 63 s.
+	it("sends a deleted folder's files as one flush, with no root walk per file", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const server = makeServer("typescript");
+		const client = makeClient();
+		const flushWatched = vi.fn();
+		Object.assign(client.notify, { flushWatched });
+		getServersForFileWithConfig.mockReturnValue([server]);
+		createLSPClient.mockResolvedValue(client);
+		await service.getClientForFile(FILE);
+		const walked = vi.spyOn(server, "root");
+
+		const files = [FILE, "C:/repo/b.ts", "C:/repo/deep/c.ts"];
+		service.sendDeletedFiles(files);
+
+		expect(client.notify.watchedFileChange.mock.calls).toEqual(
+			files.map((file) => [file, 3]),
+		);
+		expect(flushWatched).toHaveBeenCalledTimes(1);
+		expect(walked).not.toHaveBeenCalled();
+	});
+
 	it("never spawns a client just to deliver the notification", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
