@@ -12,17 +12,22 @@ import { hostPackageDir } from "../support/pi-session.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import {
-	normalizeHostToolPath,
+	_resetHostVersionFloorForTests,
+	declareNoPiHost,
+} from "../../clients/host-version.js";
+import { normalizeHostToolPath } from "../../clients/path-utils.js";
+import {
 	resolveHostPathVariants,
 	resolveHostToolPath,
-} from "../../clients/path-utils.js";
+	resolveToolCallFilePath,
+} from "../../clients/host-tool-path.js";
 import {
 	readHostModelIdentity,
 	RuntimeCoordinator,
@@ -119,6 +124,30 @@ beforeEach(async () => {
  * verbatim, reporting `Handler removed the leading system message` if a
  * handler's return loses it.
  */
+// pi-lens reads the running host's version; point it at the host under test, so
+// `PI_LENS_PI_HOST_PACKAGE` moves the rule and the oracle together (#6579).
+beforeEach(() => {
+	vi.stubEnv("PI_PACKAGE_DIR", hostPackageDir());
+	_resetHostVersionFloorForTests();
+});
+afterEach(() => {
+	vi.unstubAllEnvs();
+	_resetHostVersionFloorForTests();
+});
+
+interface HostPathUtils {
+	resolveToCwd(filePath: string, cwd: string): string;
+	resolveReadPath(filePath: string, cwd: string): string;
+	/** pi 1.11.0 onward: `edit` looks its file up among these, as `read` does. */
+	readCandidates?: unknown;
+}
+
+function hostPathUtils(): Promise<HostPathUtils> {
+	return import(
+		pathToFileURL(path.join(HOST_DIST, "core", "tools", "path-utils.js")).href
+	) as Promise<HostPathUtils>;
+}
+
 describe("#4631 — the request phases own different structures", () => {
 	it("pins that `context` filters and re-derives, and `context_with_system` assigns verbatim", () => {
 		const source = readHostSource(path.join("core", "extensions", "runner.js"));
@@ -450,17 +479,6 @@ describe("#1655 item 4 — the tool cwd basis", () => {
 });
 
 describe("#1655 item 5 — pi's unicode path-variant ladder", () => {
-	it("pins the host ladder this mirrors", () => {
-		const hostPaths = readHostSource(
-			path.join("core", "tools", "path-utils.js"),
-		);
-		expect(hostPaths).toContain("tryMacOSScreenshotPath");
-		expect(hostPaths).toContain("tryNFDVariant");
-		expect(hostPaths).toContain("tryCurlyQuoteVariant");
-		expect(hostPaths).toContain('"\\u202F"');
-		expect(hostPaths).toContain("\\u2019");
-	});
-
 	it("tries the host's four variants in the host's order", () => {
 		// Composed e-acute so the NFD candidate genuinely differs, a straight
 		// quote so the curly one does, and " AM." so the narrow-NBSP one does.
@@ -611,31 +629,6 @@ describe("#1655 item 5 — pi's unicode path-variant ladder", () => {
  * fixed. The probes are the reviewer's, not paraphrases of them.
  */
 describe("#1655 review F1 — the base resolution pi runs BEFORE the ladder", () => {
-	it("pins that pi's read resolver starts from resolveToCwd, not a bare resolve", () => {
-		const hostPaths = readHostSource(
-			path.join("core", "tools", "path-utils.js"),
-		);
-		const resolveRead = hostPaths.slice(
-			hostPaths.indexOf("export function resolveReadPath("),
-		);
-		// The FIRST thing resolveReadPath does is resolveToCwd — the ladder only
-		// ever runs on what that produced.
-		expect(resolveRead.slice(0, resolveRead.indexOf("fileExists"))).toContain(
-			"resolveToCwd(filePath, cwd)",
-		);
-		expect(hostPaths).toContain("normalizeUnicodeSpaces: true");
-		expect(hostPaths).toContain("stripAtPrefix: true");
-
-		// ...and those options are honoured by normalizePath, in this order.
-		const hostUtils = readHostSource(path.join("utils", "paths.js"));
-		expect(hostUtils).toContain(
-			"const UNICODE_SPACES = /[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g",
-		);
-		expect(hostUtils).toContain('normalized.startsWith("@")');
-		expect(hostUtils).toContain("normalizeWindowsShellPath");
-		expect(hostUtils).toContain("fileURLToPath(normalized)");
-	});
-
 	it("folds pi's unicode space class exactly", () => {
 		// Every code point in pi's UNICODE_SPACES, and nothing outside it.
 		for (const code of [
@@ -727,16 +720,30 @@ describe("#1655 review F1 — the base resolution pi runs BEFORE the ladder", ()
 					),
 				);
 
-				expect(recordRead).toHaveBeenCalledWith(
-					expect.objectContaining({ filePath: onDisk }),
-					// #1649: the tool_call's one pass is the capture; the guard takes none.
-					{ captureLineHashes: false },
+				// The host's own lookup says which file `read` opens: from 1.11.0 an
+				// `@` path names nothing here, so pi-lens credits no read of the
+				// file without it (#6579).
+				const opened = (await hostPathUtils()).resolveReadPath(
+					typed,
+					env.tmpDir,
 				);
-				expect(
-					getDegradationSummary().find(
-						(entry) => entry.kind === "path-variant-unresolved",
-					),
-				).toBeUndefined();
+				if (fs.existsSync(opened)) {
+					expect(recordRead).toHaveBeenCalledWith(
+						expect.objectContaining({ filePath: onDisk }),
+						// #1649: the tool_call's one pass is the capture; the guard takes none.
+						{ captureLineHashes: false },
+					);
+					expect(
+						getDegradationSummary().find(
+							(entry) => entry.kind === "path-variant-unresolved",
+						),
+					).toBeUndefined();
+				} else {
+					expect(recordRead).not.toHaveBeenCalledWith(
+						expect.objectContaining({ filePath: onDisk }),
+						expect.anything(),
+					);
+				}
 			} finally {
 				env.cleanup();
 			}
@@ -1067,5 +1074,158 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 			}
 		}
 		expect(offenders).toEqual([]);
+	});
+});
+
+// RECURRENCE GUARDED (#6579): pi 1.11.0 stopped stripping `@` and folding
+// unicode spaces, so pi-lens's copy of the older rule named another file than
+// the tool opened. Each cell asks the host's own functions, on real files.
+describe("#6579 — one tool path, the host's file", () => {
+	const names: Array<{
+		label: string;
+		disk: string[];
+		typed: string;
+		link?: string;
+	}> = [
+		{ label: "@ mention", disk: ["src/a.ts"], typed: "@src/a.ts" },
+		{
+			label: "a real @scope folder",
+			disk: ["@scope/a.ts", "scope/a.ts"],
+			typed: "@scope/a.ts",
+		},
+		{ label: "no-break space typed", disk: ["a b.ts"], typed: "a\u00a0b.ts" },
+		{
+			label: "ideographic space name beside a plain one",
+			disk: ["a\u3000b.ts", "a b.ts"],
+			typed: "a\u3000b.ts",
+		},
+		{
+			label: "ideographic space name alone",
+			disk: ["a\u3000b.ts"],
+			typed: "a\u3000b.ts",
+		},
+		{
+			label: "narrow no-break space on disk",
+			disk: ["s 1\u202fPM.png"],
+			typed: "s 1 PM.png",
+		},
+		{
+			label: "narrow no-break space typed",
+			disk: ["s 1 PM.png"],
+			typed: "s 1\u202fPM.png",
+		},
+		{ label: "NFD name", disk: ["caf\u0065\u0301.ts"], typed: "caf\u00e9.ts" },
+		{ label: "curly quote", disk: ["d\u2019e.ts"], typed: "d'e.ts" },
+		{ label: "a file URL", disk: ["url.ts"], typed: "URL:url.ts" },
+		{
+			label: "a file URL to a curly name",
+			disk: ["d\u2019e.ts"],
+			typed: "URL:d'e.ts",
+		},
+		{ label: "a tilde path", disk: ["home/t.ts"], typed: "~/t.ts" },
+		{
+			label: "a dangling link as written",
+			disk: ["d\u2019e.ts"],
+			typed: "d'e.ts",
+			link: "d'e.ts",
+		},
+		{ label: "nothing on disk", disk: [], typed: "@new/d'e.ts" },
+	];
+
+	for (const { label, disk, typed, link } of names) {
+		it.each(["read", "edit", "write"])(`${label}: %s`, async (tool) => {
+			const env = setupTestEnvironment("pi-lens-6579-");
+			try {
+				vi.stubEnv("HOME", path.join(env.tmpDir, "home"));
+				vi.stubEnv("USERPROFILE", path.join(env.tmpDir, "home"));
+				for (const name of disk) createTempFile(env.tmpDir, name, "x\n");
+				if (link)
+					fs.symlinkSync(
+						path.join(env.tmpDir, "absent"),
+						path.join(env.tmpDir, link),
+					);
+				const raw = typed.startsWith("URL:")
+					? pathToFileURL(path.join(env.tmpDir, typed.slice(4))).href
+					: typed;
+				const host = await hostPathUtils();
+				const hostLooksUp =
+					tool === "read" ||
+					(tool === "edit" && host.readCandidates !== undefined);
+
+				const found = resolveToolCallFilePath(
+					raw,
+					env.tmpDir,
+					env.tmpDir,
+					tool,
+				)?.path;
+
+				expect(found).toBe(
+					hostLooksUp
+						? host.resolveReadPath(raw, env.tmpDir)
+						: host.resolveToCwd(raw, env.tmpDir),
+				);
+				// The result side resolves again after the tool ran: same file.
+				if (found && !fs.existsSync(found) && tool === "write" && !link) {
+					fs.mkdirSync(path.dirname(found), { recursive: true });
+					fs.writeFileSync(found, "x\n");
+					expect(
+						resolveToolCallFilePath(raw, env.tmpDir, env.tmpDir, tool)?.path,
+					).toBe(found);
+				}
+			} finally {
+				env.cleanup();
+			}
+		});
+	}
+});
+
+describe("#6579 — which host decides", () => {
+	const cwd = path.resolve("base");
+	const literal = path.join(cwd, "@a\u3000b.ts");
+	const rewritten = path.join(cwd, "a b.ts");
+
+	function hostOf(manifest: object | undefined): () => void {
+		const env = setupTestEnvironment("pi-lens-6579-host-");
+		if (manifest)
+			createTempFile(env.tmpDir, "package.json", JSON.stringify(manifest));
+		vi.stubEnv("PI_PACKAGE_DIR", env.tmpDir);
+		_resetHostVersionFloorForTests();
+		return env.cleanup;
+	}
+	const pi = (version: string) => ({
+		name: "@earendil-works/pi-coding-agent",
+		version,
+	});
+
+	it.each([
+		["1.10.0", rewritten],
+		["1.11.0", literal],
+		["1.12.0", literal],
+	])("pi %s", (version, expected) => {
+		const done = hostOf(pi(version));
+		try {
+			expect(resolveHostToolPath("@a\u3000b.ts", cwd)).toBe(expected);
+		} finally {
+			done();
+		}
+	});
+
+	it("keeps the path as written when the version cannot be read", () => {
+		const done = hostOf(undefined);
+		try {
+			expect(resolveHostToolPath("@a\u3000b.ts", cwd)).toBe(literal);
+		} finally {
+			done();
+		}
+	});
+
+	it("keeps the path as written where no pi host runs, whatever pi is installed", () => {
+		const done = hostOf(pi("1.10.0"));
+		try {
+			declareNoPiHost();
+			expect(resolveHostToolPath("@a\u3000b.ts", cwd)).toBe(literal);
+		} finally {
+			done();
+		}
 	});
 });

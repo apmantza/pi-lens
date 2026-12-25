@@ -37,8 +37,8 @@ import {
 	isUnderDir,
 	normalizeMapKey,
 	realpathOrResolve,
-	resolveToolCallFilePath,
 } from "./path-utils.js";
+import { resolveToolCallFilePath } from "./host-tool-path.js";
 import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
@@ -2779,8 +2779,12 @@ export async function handleToolResult(
 		? undefined
 		: rawFilePath && deps._pathAlreadyResolved
 			? rawFilePath
-			: resolveToolCallFilePath(rawFilePath, resolutionBasis, workspaceRoot)
-					?.path;
+			: resolveToolCallFilePath(
+					rawFilePath,
+					resolutionBasis,
+					workspaceRoot,
+					event.toolName,
+				)?.path;
 	// The class and its root, answered once: the rows below name the root the
 	// class served, never a second rule's answer (#4734 Sourcery thread 3).
 	const analysisRoot = classifyAnalysisRoot(filePath ?? "", workspaceRoot);

@@ -82,8 +82,8 @@ import {
 import {
 	normalizeFilePath,
 	normalizeMapKey,
-	resolveHostToolPath,
 } from "../../clients/path-utils.js";
+import { resolveHostToolPath } from "../../clients/host-tool-path.js";
 import { pinFixtureHome, writeLinkedWorktree } from "./test-utils.js";
 import {
 	captureFileStats,
@@ -4143,7 +4143,9 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 	});
 	it(
 		"a dispatch settling after the 10 s inner bound queues its withheld line for the calling scope while that session lives, and for no one after a replacement (#5108)",
-		{ timeout: 40_000 },
+		{
+			timeout: 40_000,
+		},
 		async () => {
 			// RECURRENCE GUARDED: #5108 remainder. The bound abandons the dispatch, and
 			// the continuation that hands its withheld line to the agent runs after an

@@ -423,7 +423,7 @@ owner to call and extend even where its concern also appears under
 
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
-| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`) | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
+| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`); a pi tool's path argument: `clients/host-tool-path.ts` | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
 | Analysis-root classification | `clients/analysis-root.ts` (`classifyAnalysisRoot`, `resolveSessionConfigRoot`) | A second classifier for session, linked-worktree, adopted, or none files. |
 | Data directories | `clients/file-utils.ts` (`getProjectDataDir`, `getGlobalPiLensDir`) | A spelled-out project-data or machine-state path. |
 | Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |

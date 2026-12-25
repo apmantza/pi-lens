@@ -85,12 +85,8 @@ import {
 	computeTrailingWhitespaceOldTextPatch,
 	findUniqueMatchLineRange,
 } from "./oldtext-autopatch.js";
-import {
-	isExternalOrVendorFile,
-	pathsEqual,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./path-utils.js";
+import { isExternalOrVendorFile, pathsEqual, toPosix } from "./path-utils.js";
+import { resolveToolCallFilePath } from "./host-tool-path.js";
 import {
 	EXPANSION_BUDGET_MS,
 	EXPANSION_LIMIT_LINES,
@@ -898,8 +894,12 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	) {
 		const observedRawPath = readMutationPathField(event);
 		const observedPath = observedRawPath
-			? resolveToolCallFilePath(observedRawPath, ctx.cwd, runtime.projectRoot)
-					?.path
+			? resolveToolCallFilePath(
+					observedRawPath,
+					ctx.cwd,
+					runtime.projectRoot,
+					toolName,
+				)?.path
 			: undefined;
 		if (observedPath) {
 			// #4131: as for a bash write (above), the replay of what this tool
@@ -1050,6 +1050,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		rawFilePath,
 		ctx.cwd,
 		runtime.projectRoot,
+		toolName,
 	);
 	filePath = pathResolution?.path;
 	if (pathResolution?.variant) {

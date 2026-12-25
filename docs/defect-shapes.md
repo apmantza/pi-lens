@@ -70,7 +70,8 @@ fixes its members says so instead of quoting a before and after.
 
 74. **Split host-path resolution:** a path is resolved by its provenance, at one
     seam per provenance. A path a host tool was given as an argument goes
-    through `resolveHostToolPath` / `resolveToolCallFilePath`, never a bare
+    through `resolveHostToolPath` / `resolveToolCallFilePath`
+    (`clients/host-tool-path.ts`), never a bare
     `path.resolve(base, raw)`, which turns `~` into `<base>/~/…`, a path that
     cannot exist, and dispatch then reports ghost findings for it. A shell
     operand follows shell rules (a quoted tilde stays literal; no `@` strip or

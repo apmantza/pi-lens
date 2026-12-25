@@ -34,11 +34,8 @@ import { getProjectIgnoreMatcher } from "../file-utils.js";
 import { getDiagnosticTracker } from "../diagnostic-tracker.js";
 import { getLSPService } from "../lsp/capabilities.js";
 import { PathKeyedMap } from "../path-keyed-map.js";
-import {
-	isUnderDir,
-	normalizeMapKey,
-	resolveHostToolPath,
-} from "../path-utils.js";
+import { isUnderDir, normalizeMapKey } from "../path-utils.js";
+import { resolveHostToolPath } from "../host-tool-path.js";
 import { loadProjectSnapshot } from "../project-snapshot.js";
 import { buildOrUpdateGraph } from "../review-graph/service.js";
 import { withUnadmittedRootSpawns } from "../session-repository.js";

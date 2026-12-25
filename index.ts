@@ -139,11 +139,8 @@ import {
 	rebindableProcessBridgeDeps,
 	type BridgeActivation,
 } from "./clients/process-bridge.js";
-import {
-	isExternalOrVendorFile,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./clients/path-utils.js";
+import { isExternalOrVendorFile, toPosix } from "./clients/path-utils.js";
+import { resolveToolCallFilePath } from "./clients/host-tool-path.js";
 import {
 	isPathIgnoredByProject,
 	isRecordableProjectPath,
@@ -2304,7 +2301,7 @@ function activateExtension(
 		handler: async (args, ctx) => {
 			const [rawTarget] = normalizeCommandArgs(args);
 			// Shape 74: the exemption is keyed like the edit's own tool call, so the
-			// path resolves through the same host seam (`~`, `@`, `file://`).
+			// path resolves through the same host seam (`resolveToolCallFilePath`).
 			const target = resolveToolCallFilePath(
 				rawTarget,
 				ctx.cwd,
