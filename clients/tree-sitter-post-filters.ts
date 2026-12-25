@@ -142,11 +142,10 @@ function isSecretName(name: string): boolean {
  */
 function hasLiteralText(node: TreeSitterNode | undefined): boolean {
 	const children = node?.children ?? [];
-	if (!node || children.length < 2) return true;
-	let text = node.text.slice(
-		children[0].text.length,
-		-children[children.length - 1].text.length,
-	);
+	const open = children[0];
+	const close = children.at(-1);
+	if (!node || !open || !close || open === close) return true;
+	let text = node.text.slice(open.text.length, -close.text.length);
 	for (const child of children) {
 		if (child.type === "interpolation") text = text.replace(child.text, "");
 	}
