@@ -136,8 +136,9 @@ export interface Diagnostic {
 	 */
 	promotionNote?: string;
 	/**
-	 * #6625: set on a deferred run's warning, info or hint row that turn end
-	 * does not list as new (`clients/dispatch/late-delta.ts`).
+	 * #6625: set on a late row the delta evidence does not call new. Turn end
+	 * and the idle message leave out a marked row unless it is an error
+	 * (`clients/dispatch/late-delta.ts`).
 	 */
 	lateDelta?: "old" | "unknown";
 	/**

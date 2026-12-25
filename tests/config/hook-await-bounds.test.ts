@@ -1361,6 +1361,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"an invented one.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-tool-call.ts#handleToolCallImpl:a693b602~bc31c65c": {
+		family: "hook-await",
+		site: "unbudgeted-hook",
+		reason:
+			"On the `tool_call` path. #2523's contract table declares no wall budget " +
+			"for tool_call. `captureWriterSeeds` (#6625) bounds the capture itself, " +
+			"under PRE_EDIT_CAPTURE_BUDGET_MS and the call's signal. This is the " +
+			"missing-target site: a host `write` creating its file, which only " +
+			"notes the absence.",
+		owner: "#2523 slice 2",
+	},
 	"clients/runtime-tool-call.ts#handleToolCallImpl:d7b23cdc~630803e2": {
 		family: "hook-await",
 		site: "unbudgeted-hook",

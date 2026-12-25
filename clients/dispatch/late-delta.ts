@@ -1,24 +1,26 @@
 /**
  * #6625: delta for the rows of a deferred (collect-later) run.
  *
- * A late run's rows never enter the delta baseline, so turn end listed every
+ * A late run's rows never enter the delta snapshot, so turn end listed every
  * one as news, old ones included. {@link lateDeltaAnswer} marks each warning,
  * info and hint row when the run settles, from the evidence read when it
  * started; {@link splitLateRows} is the reading of the mark. An error row is
  * listed whatever its mark, and {@link inFileBeforeNote} asks for the old
  * ones' fix.
  *
- * - `old`: the delta baseline has its `crossLaneKey`, or the pre-edit seed
+ * - `old`: the delta snapshot has its `crossLaneKey`, or the pre-edit seed
  *   holds its identity on its line's text.
  * - new (no mark): it sits on a line this write named, short of the whole
  *   file, or the file did not exist before its first dispatch.
- * - `unknown`: neither. A baseline lacks every row of a runner that always
+ * - `unknown`: neither. A snapshot lacks every row of a runner that always
  *   runs late, so a row's absence there proves nothing.
  *
  * A language server's late answer has no run to carry the mark, so each
  * post-write dispatch keeps its file's closure ({@link rememberLateDelta}).
  */
+import { BoundedLruCache } from "../bounded-cache.js";
 import { crossLaneKey } from "../finding-identity.js";
+import { normalizeToLF } from "../host-edit-normalize.js";
 import { normalizeMapKey, pathsEqual } from "../path-utils.js";
 import {
 	classifyPreExisting,
@@ -37,26 +39,26 @@ import {
 export function lateDeltaAnswer(
 	ctx: DispatchContext,
 	runnerId: string,
-	/** The dispatcher's key of this file's delta baseline. */
-	baselineKey: string,
+	/** The dispatcher's key of this file's delta snapshot. */
+	snapshotKey: string,
 ): (result: RunnerResult) => RunnerResult {
 	if (!ctx.deltaMode) return (result) => result;
-	const baseline = ctx.facts.getBoundedSessionFact<Diagnostic[]>(baselineKey);
-	const seen = new Set(baseline?.map(crossLaneKey));
+	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
+	const seen = new Set(previous?.map(crossLaneKey));
 	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
 		preEditSeedFactKey(ctx.filePath),
 	);
 	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
-	// The absent note is never read once a baseline exists, so under the store's
-	// LRU it leaves before the baseline does.
+	// The absent note is never read once a snapshot exists, so under the store's
+	// LRU it leaves before the snapshot does.
 	const createdByThisWrite =
-		baseline === undefined &&
+		previous === undefined &&
 		ctx.facts.hasBoundedSessionFact(preEditAbsentFactKey(ctx.filePath));
 	const ranges = ctx.modifiedRanges;
 	const namedLines =
 		ranges?.length &&
 		content !== undefined &&
-		!coversEveryLine(ranges, content.split(/\r?\n/).length)
+		!coversEveryLine(ranges, normalizeToLF(content).split("\n").length)
 			? ranges
 			: undefined;
 	return (result) => {
@@ -124,7 +126,10 @@ export function inFileBeforeNote(d: Diagnostic): string {
 }
 
 const MAX_REMEMBERED_FILES = 256;
-const byFile = new Map<string, (result: RunnerResult) => RunnerResult>();
+const byFile = new BoundedLruCache<
+	string,
+	(result: RunnerResult) => RunnerResult
+>(MAX_REMEMBERED_FILES);
 /**
  * The session's last dispatch mode, for a file no dispatch has seen. Before the
  * first post-write dispatch pi-lens does not know the mode, and marks nothing.
@@ -133,14 +138,11 @@ let deltaSession = false;
 
 export function rememberLateDelta(
 	ctx: DispatchContext,
-	baselineKey: string,
+	snapshotKey: string,
 ): void {
 	deltaSession = ctx.deltaMode;
 	const key = normalizeMapKey(ctx.filePath);
-	byFile.delete(key);
-	byFile.set(key, lateDeltaAnswer(ctx, "lsp", baselineKey));
-	if (byFile.size > MAX_REMEMBERED_FILES)
-		byFile.delete(byFile.keys().next().value as string);
+	byFile.set(key, lateDeltaAnswer(ctx, "lsp", snapshotKey));
 }
 
 /** A late language-server answer's rows, marked by the file's last dispatch. */
@@ -148,9 +150,9 @@ export function markLateAnswerRows(
 	filePath: string,
 	diagnostics: Diagnostic[],
 ): readonly Diagnostic[] {
-	const mark = byFile.get(normalizeMapKey(filePath));
-	if (mark)
-		return mark({ status: "succeeded", diagnostics, semantic: "warning" })
+	const place = byFile.get(normalizeMapKey(filePath));
+	if (place)
+		return place({ status: "succeeded", diagnostics, semantic: "warning" })
 			.diagnostics;
 	// This file was never dispatched: nothing places its rows.
 	return deltaSession

@@ -2957,7 +2957,11 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 
 describe("#6625 an idle-time scanner answer obeys delta", () => {
 	/** What the settle drain says for one opengrep answer, unedited line 3. */
-	async function idle(severity: 1 | 2, reportedBefore: boolean) {
+	async function idle(
+		severity: 1 | 2,
+		reportedBefore: boolean,
+		dispatched = "",
+	) {
 		const args = fixture();
 		const content = "value = 1\n".repeat(4);
 		fs.writeFileSync(args.file, content);
@@ -2974,7 +2978,7 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 			},
 		};
 		await dispatchEditedLine(
-			args.file,
+			dispatched ? path.join(args.cwd, dispatched) : args.file,
 			args.cwd,
 			content,
 			1,
@@ -2995,6 +2999,12 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 		["a warning pi-lens cannot place", false],
 	])("starts no request for %s", async (_name, reportedBefore) => {
 		expect(await idle(2, reportedBefore)).toBe("null");
+	});
+
+	it("starts no request for a warning on a file no dispatch has seen", async () => {
+		// RECURRENCE GUARDED: the bounded map dropped the file's evidence, and its
+		// old warnings came back as new.
+		expect(await idle(2, false, "other.py")).toBe("null");
 	});
 
 	it("starts a request for an error the file already had, and asks for a fix", async () => {

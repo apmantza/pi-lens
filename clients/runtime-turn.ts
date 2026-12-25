@@ -6446,6 +6446,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	};
 	let lateAuxDelivered = 0;
+	let lateAuxOld = 0;
+	let lateAuxUnknown = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
 	let lateAuxRearmed = 0;
@@ -6796,8 +6798,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							? advisoryKept
 							: markLateAnswerRows(lateAuxPath, advisoryKept),
 					);
-					runnerFindingsOld += late.old;
-					runnerFindingsUnknown += late.unknown;
+					lateAuxOld += late.old;
+					lateAuxUnknown += late.unknown;
 					if (late.listed.length === 0 && late.unknown === 0) {
 						// Nothing new, or every finding was suppressed. This is a PUSH
 						// surface: silence after a mark is the mark working, not a clean
@@ -6808,7 +6810,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							countLateAuxSettlement(settleLateAux(pair, delivered));
 						continue;
 					}
-					lateAuxDelivered += untold.length;
+					lateAuxDelivered += late.listed.length;
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
@@ -6923,6 +6925,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				pairCreated: drainedPairs.length + lateAuxCapEvicted,
 				pendingAfter: pendingAuxiliaryCoverageSize(),
 				delivered: lateAuxDelivered,
+				deltaOld: lateAuxOld,
+				deltaUnknown: lateAuxUnknown,
 				stale: lateAuxStale,
 				missing: lateAuxMissing,
 				rearmed: lateAuxRearmed,
