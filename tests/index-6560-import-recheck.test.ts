@@ -38,7 +38,8 @@ beforeAll(() => warmGuardedSession(fixture.root));
 /**
  * `// oxlint: <mode>` in `a.ts` picks the answer about a file that calls
  * `use(`: `unsafe <text>` reports each call, `crash` ends with no report,
- * `slow` waits for the file `release` and then finds nothing.
+ * `slow` waits for the file `release` and then finds nothing, and `ok` finds a
+ * warning only.
  */
 const OXLINT = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -50,10 +51,11 @@ const lines = read(target).split("\\n");
 const calls = lines.flatMap((text, i) => (text.includes("= use(") ? [i + 1] : []));
 const mode = /\\/\\/ oxlint: (.*)/.exec(read(path.join(path.dirname(target), "a.ts")))?.[1] ?? "";
 const answer = (found) => {
-	const diagnostics = found.map((line) => ({
-		message: "Unsafe call of " + mode.slice(7),
+	const warns = mode === "ok" && calls.length > 0;
+	const diagnostics = (warns ? [1] : found).map((line) => ({
+		message: warns ? "Odd import" : "Unsafe call of " + mode.slice(7),
 		code: "typescript-eslint(no-unsafe-call)",
-		severity: "error",
+		severity: warns ? "warning" : "error",
 		causes: [],
 		url: "",
 		help: "",
@@ -194,8 +196,12 @@ describe("a blocker whose import changed (#6560)", () => {
 		const run = await fixInImport("fixed", "ok");
 		expect(run.commits[0]).toContain(GATE_BLOCK);
 		expect(run.note).toContain("Resolved this turn: src/b.ts");
-		for (const text of [...run.reads, run.note])
+		for (const text of [...run.reads, run.note]) {
 			expect(text).not.toContain(HELD);
+			// The check answers for the blockers; it raises no advice of its own.
+			expect(text).not.toContain("Odd import");
+			expect(text).not.toContain("no-unsafe-call");
+		}
 		for (const text of run.commits.slice(1)) expect(text).toContain(RAN_MARKER);
 		// One run per import change, though more turns ended after it.
 		expect(run.rechecks).toHaveLength(1);

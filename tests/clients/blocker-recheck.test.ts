@@ -16,6 +16,10 @@ import {
 	recheckBlockersOfChangedImports,
 } from "../../clients/blocker-recheck.js";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
+import {
 	judgeDeferredRunnerFindings,
 	retireSettledRunnerBlockers,
 } from "../../clients/deferred-runner-blockers.js";
@@ -23,7 +27,7 @@ import {
 	drainPendingRunnerFindings,
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
-import type { Diagnostic } from "../../clients/dispatch/types.js";
+import type { Diagnostic, PiAgentAPI } from "../../clients/dispatch/types.js";
 import { createGenerationSource } from "../../clients/generation-guard.js";
 import { HOOK_WALL_BUDGET_MS } from "../../clients/hook-budgets.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -33,9 +37,12 @@ const SESSION = "s1";
 const generation = createGenerationSource("6560");
 let env: ReturnType<typeof setupTestEnvironment>;
 let runtime: RuntimeCoordinator;
+let sessionId: string;
 
 beforeEach(() => {
 	resetPendingRunnerFindings();
+	resetDegradationLedger();
+	sessionId = SESSION;
 	env = setupTestEnvironment("pi-lens-6560-");
 	runtime = new RuntimeCoordinator();
 	runtime.projectRoot = env.tmpDir;
@@ -102,10 +109,10 @@ function record(
 	return file;
 }
 
-const recheck = () =>
+const recheck = (pi: PiAgentAPI = { getFlag: () => false }) =>
 	recheckBlockersOfChangedImports(runtime, env.tmpDir, {
-		pi: { getFlag: () => false },
-		sessionId: SESSION,
+		pi,
+		sessionId,
 		deliverySessionId: SESSION,
 		sessionGeneration: generation.capture(),
 	});
@@ -246,19 +253,68 @@ describe("import re-check (#6560)", () => {
 		}
 	});
 
-	it("caps the runs of one turn end and asks the rest at the next", async () => {
-		const files = Array.from({ length: MAX_IMPORT_RECHECK_RUNS + 2 }, (_, i) =>
-			record(`b${i}.ts`, WITHOUT, [debuggerRow()]),
+	it("caps the runs of one turn end and asks the longest unchecked first", async () => {
+		const names = Array.from(
+			{ length: MAX_IMPORT_RECHECK_RUNS + 2 },
+			(_, i) => `b${i}.ts`,
+		);
+		const files = names.map((name) =>
+			record(name, WITH_DEBUGGER, [debuggerRow()]),
 		);
 		await recheck();
-		expect(await settle()).toHaveLength(MAX_IMPORT_RECHECK_RUNS);
-		const held = files.filter((f) => runtime.blockers.hasInlineBlocker(f));
-		expect(held).toHaveLength(2);
-		for (const file of held)
-			expect(rowsOf(file)[0].unconfirmedBy).toBe("tree-sitter");
+		const first = await settle();
+		expect(first).toHaveLength(MAX_IMPORT_RECHECK_RUNS);
+		const waiting = names.filter((name) => !first.includes(name));
+		for (const name of waiting)
+			expect(marks(files[names.indexOf(name)])[0][1]).toBe("tree-sitter");
+		// Every import moved again: the two that waited are not passed over.
+		touchImport(-60_000);
 		await recheck();
-		expect(await settle()).toHaveLength(2);
-		expect(files.some((f) => runtime.blockers.hasInlineBlocker(f))).toBe(false);
+		expect(await settle()).toEqual(expect.arrayContaining(waiting));
+	});
+
+	it("says so when the check cannot be started", async () => {
+		const file = record("b.ts", WITHOUT, [debuggerRow()]);
+		await recheck({
+			getFlag: () => {
+				throw new Error("no flags");
+			},
+		});
+		expect(marks(file)).toEqual([
+			["debugger-statement", "tree-sitter", undefined],
+		]);
+		expect(
+			getDegradationSummary().filter(
+				(row) => row.kind === "blocker-import-recheck-failed",
+			),
+		).toHaveLength(1);
+	});
+
+	it.each([
+		[
+			"demoted",
+			(file: string) => {
+				runtime.blockers.markInlineBlockerStale(file);
+			},
+		],
+		[
+			"suppressed by a mark",
+			(file: string) => {
+				const [found] = runtime.blockers.getInlineBlockersSnapshot();
+				(found as { policySuppressed?: boolean }).policySuppressed = true;
+				expect(found.filePath).toBe(file);
+			},
+		],
+		[
+			"another session's",
+			() => {
+				sessionId = "s2";
+			},
+		],
+	])("spends no run on a record that is %s", async (_name, change) => {
+		change(record("b.ts", WITHOUT, [debuggerRow()]));
+		await recheck();
+		expect(await settle()).toEqual([]);
 	});
 
 	it("ignores an answer older than the import change", async () => {

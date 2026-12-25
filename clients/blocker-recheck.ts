@@ -124,7 +124,6 @@ export async function recheckBlockersOfChangedImports(
 			(record) =>
 				!record.stale &&
 				!record.policySuppressed &&
-				record.recordedAtMs !== undefined &&
 				rowsByRunner(record.diagnostics ?? []).size > 0,
 		)
 		.sort((a, b) => checkedAtMs(a) - checkedAtMs(b));
