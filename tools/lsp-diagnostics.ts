@@ -2391,18 +2391,17 @@ export async function checkFile(
 }
 
 /**
- * The primary's own line for one read, the same in both tools. `shown` is the
- * rows the caller shows.
+ * The primary's own line for one read, the same in both tools.
  */
 export function primaryVerdictLine(
 	absPath: string,
 	{ verdict, collected }: FileCheck,
-	shown: readonly LSPDiagnostic[],
+	/** The primary's rows the caller shows; only a confirmed or stale line reads it. */
+	primaryRows: number,
 	/** False where the tool has no `waitMs` parameter to point at. */
 	takesWaitMs = true,
 ): string {
 	const primaryId = primaryServerId(absPath);
-	const primaryRows = shown.filter((d) => d.serverId === primaryId).length;
 	const { rootFallback, staleRisk } = verdict;
 	const {
 		timedOut,
@@ -2648,7 +2647,7 @@ async function runFileDiagnostics(
 	// Primary confirmation is always its own line, independent of how many
 	// auxiliary findings exist — a wall of ast-grep/opengrep noise must never
 	// bury whether the actual language server confirmed the file clean.
-	const primaryLine = primaryVerdictLine(absPath, check, primaryRows);
+	const primaryLine = primaryVerdictLine(absPath, check, primaryRows.length);
 
 	const coverageLine = auxiliaryCoverageLine(unconfirmedServerIds);
 
