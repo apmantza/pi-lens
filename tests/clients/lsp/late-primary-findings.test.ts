@@ -78,7 +78,7 @@ import {
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
-import { consumeAgentNudge } from "../../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../../support/agent-nudges.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
@@ -2453,7 +2453,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			getDegradationSummary().find(
 				(group) => group.kind === "lsp-scanner-coverage-gap",
 			)?.count ?? 0,
-			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
+			takeAgentNudge(runtime.sessionScope)?.messages[0]?.content,
 		];
 
 		// Recurrence (CodeRabbit, runtime-turn.ts): only the ceiling recorded a

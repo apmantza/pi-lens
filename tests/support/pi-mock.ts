@@ -78,14 +78,16 @@ interface MockSessionManager {
 	};
 }
 /**
- * #5905: the entries `turn_end` handlers returned to one session. pi commits
- * them and replays them in every later request; these tests write each request's
- * messages by hand, so the mock adds an entry to the first request after it
- * only. It has no compaction, no `/tree` and no fork: those are judged on pi's
+ * #5905: the entries `turn_end` and `before_agent_start` handlers returned to
+ * one session. pi commits them and replays them in every later request; these
+ * tests write each request's messages by hand, so the mock adds an entry to the
+ * first request after it only. It has no compaction, no `/tree` and no fork: those are judged on pi's
  * own session (`tests/index-5905-findings-in-transcript.test.ts`).
  */
 interface MockTranscript {
 	entries: MockEntry[];
+	/** The last event was `before_agent_start`: the next request is its prompt's. */
+	prompted?: boolean;
 	/** How many of `entries` a request already carried. */
 	sent: number;
 }
@@ -478,6 +480,23 @@ export function createPiMock(): PiMock {
 					entries: [],
 					...(payload as Record<string, unknown> | undefined),
 				};
+			// pi runs `before_agent_start` ahead of a new prompt's first request. A
+			// case that writes a request ending in the user's words means that one.
+			if (
+				event === "context_with_system" &&
+				transcript &&
+				!transcript.prompted &&
+				(
+					(payload as { messages?: { role?: string }[] } | undefined)
+						?.messages ?? []
+				).at(-1)?.role === "user"
+			)
+				await mock.emit(
+					"before_agent_start",
+					{ type: "before_agent_start", prompt: "" },
+					ctx,
+				);
+			if (transcript) transcript.prompted = event === "before_agent_start";
 			if (event === "context_with_system" && transcript) {
 				unsent = transcript.entries.slice(transcript.sent);
 				transcript.sent = transcript.entries.length;
@@ -501,6 +520,11 @@ export function createPiMock(): PiMock {
 				transcript.entries.push(
 					...((result as { entries?: MockEntry[] } | undefined)?.entries ?? []),
 				);
+			if (event === "before_agent_start" && transcript) {
+				const { message } = (result ?? {}) as { message?: MockEntry };
+				if (message)
+					transcript.entries.push({ ...message, type: "custom_message" });
+			}
 			// What the model gets: pi sends its own list when no handler replaced it.
 			return result ?? (unsent.length > 0 ? input : undefined);
 		},

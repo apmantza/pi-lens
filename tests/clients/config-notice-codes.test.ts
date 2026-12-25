@@ -186,9 +186,9 @@ const GLOBAL_CASES = [
 		"PILENS_CFG_0005",
 	],
 	[
-		"a flag leaf that is not a boolean",
+		"a retired contextInjection key",
 		'{ "contextInjection": { "retain": "yes" } }',
-		"PILENS_CFG_0005",
+		"PILENS_CFG_0011",
 	],
 	// One row per global notice site the table did not reach before #5140 (F3).
 	[

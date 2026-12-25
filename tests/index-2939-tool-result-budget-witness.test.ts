@@ -115,10 +115,9 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../clients/degradation-ledger.js";
-import {
-	_resetAgentNudgeForTests,
-	consumeAgentNudge,
-} from "../clients/agent-nudge.js";
+import { _resetAgentNudgeForTests } from "../clients/agent-nudge.js";
+import { beginScope } from "../clients/session-scope.js";
+import { takeAgentNudge } from "./support/agent-nudges.js";
 import { _resetSessionLifecycleForTests } from "../clients/session-lifecycle.js";
 import extension from "../index.js";
 import {
@@ -381,7 +380,9 @@ describe("#5108 F1: a late advisory reaches the session whose tool result it was
 
 		// Any later drain prunes the queue first, so an entry with no scope
 		// throws there; the real store is read directly, as every drain does.
-		expect(() => consumeAgentNudge()).not.toThrow();
+		expect(() =>
+			takeAgentNudge(beginScope({ role: "secondary" })),
+		).not.toThrow();
 	});
 
 	// #5108 G2 (Greptile on #5114): the host's own bound, the registration

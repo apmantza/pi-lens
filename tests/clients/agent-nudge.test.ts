@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	_resetAgentNudgeForTests,
-	consumeAgentNudge,
+	claimMissingAnswerLine,
+	freezeTouchedNudge,
+	notePlacedNudges,
 	noteAuthoritativeContentAttachment,
+	queueAgentAdvisory,
+	queueMissingAnswerLine,
 	recordCrossProcessTouches,
+	settleAgentNudge,
+	waitingAgentNudges,
 	wireAgentNudgeSubscriber,
 } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { isAgentNudgeEnabled } from "../../clients/env-utils.js";
 import { createReadGuard, type ReadRecord } from "../../clients/read-guard.js";
+import { beginScope } from "../../clients/session-scope.js";
 import { logReadGuardEvent } from "../../clients/read-guard-logger.js";
 
 // Suppress log writes — tests care about nudge behavior, not read-guard log output.
@@ -39,6 +47,8 @@ vi.mock("../../clients/file-time.js", () => ({
 		}
 	},
 }));
+
+const NUDGE_SCOPE = beginScope({ role: "primary" });
 
 function createReadRecord(
 	filePath: string,
@@ -108,8 +118,8 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		expect(isAgentNudgeEnabled()).toBe(true);
 	});
 
-	it("empty accumulator ⇒ consumeAgentNudge returns undefined (zero bytes injected)", () => {
-		expect(consumeAgentNudge()).toBeUndefined();
+	it("empty accumulator means no waiting nudge", () => {
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 	});
 
 	it("relevance filter: nudges for a file the session has READ", () => {
@@ -117,13 +127,15 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
 
-		const result = consumeAgentNudge();
+		const result = takeAgentNudge(NUDGE_SCOPE);
 		expect(result).toBeDefined();
-		expect(result?.messages[0].role).toBe("user");
 		expect(result?.messages[0].content).toContain("a.ts");
 		expect(result?.messages[0].content).toContain("re-read before editing");
 	});
@@ -132,11 +144,14 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		const guard = createReadGuard("s1"); // never reads/edits anything
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		bus.emit(touchedPayload({ paths: ["/repo/src/unseen.ts"] }));
 
-		expect(consumeAgentNudge()).toBeUndefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 	});
 
 	it("agent_nudge phase reports filesFiltered = relevance drops, not display overflow", () => {
@@ -145,7 +160,10 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.recordRead(createReadRecord("/repo/src/seen.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		// One relevant file + two never-seen files in the same payload.
 		bus.emit(
@@ -154,7 +172,7 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			}),
 		);
 
-		expect(consumeAgentNudge()).toBeDefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		const phase = logLatency.mock.calls
 			.map(
 				(c) => c[0] as { phase?: string; metadata?: Record<string, unknown> },
@@ -171,7 +189,7 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		logLatency.mockClear();
 		guard.recordRead(createReadRecord("/repo/src/z.ts"));
 		bus.emit(touchedPayload({ paths: ["/repo/src/z.ts"] }));
-		expect(consumeAgentNudge()).toBeDefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		const phase2 = logLatency.mock.calls
 			.map(
 				(c) => c[0] as { phase?: string; metadata?: Record<string, unknown> },
@@ -186,13 +204,16 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.recordRead(createReadRecord("C:\\repo\\src\\b.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		// Bus payload arrives slash-normalized (bus-publish.ts normalizes via
 		// normalizeFilePath before emitting) for the SAME file.
 		bus.emit(touchedPayload({ paths: ["C:/repo/src/b.ts"] }));
 
-		const result = consumeAgentNudge();
+		const result = takeAgentNudge(NUDGE_SCOPE);
 		expect(result).toBeDefined();
 		expect(result?.messages[0].content).toContain("b.ts");
 	});
@@ -203,11 +224,14 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.checkEdit("/repo/src/edited.ts", [1, 1]);
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		bus.emit(touchedPayload({ paths: ["/repo/src/edited.ts"] }));
 
-		const result = consumeAgentNudge();
+		const result = takeAgentNudge(NUDGE_SCOPE);
 		expect(result).toBeDefined();
 	});
 
@@ -216,13 +240,16 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"], reason: "autofix" }));
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"], reason: "format" }));
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"], reason: "autofix" }));
 
-		const result = consumeAgentNudge();
+		const result = takeAgentNudge(NUDGE_SCOPE);
 		expect(result).toBeDefined();
 		// Exactly one file counted despite three events.
 		expect(result?.messages[0].content).toMatch(
@@ -236,10 +263,13 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		for (const p of paths) guard.recordRead(createReadRecord(p));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 		bus.emit(touchedPayload({ paths }));
 
-		const result = consumeAgentNudge();
+		const result = takeAgentNudge(NUDGE_SCOPE);
 		expect(result).toBeDefined();
 		const content = result?.messages[0].content ?? "";
 		expect(content).toContain("8 file(s)");
@@ -259,10 +289,13 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
 
-		expect(consumeAgentNudge()).toBeUndefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 	});
 
 	it("ignores malformed / mismatched-version payloads without throwing", () => {
@@ -270,7 +303,10 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 
 		expect(() => bus.emit(null)).not.toThrow();
 		expect(() =>
@@ -290,33 +326,105 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			}),
 		).not.toThrow();
 
-		expect(consumeAgentNudge()).toBeUndefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 	});
 
-	it("consumeAgentNudge clears the accumulator (one message max per turn-gap)", () => {
+	it("a settled nudge clears the accumulator (one message max per turn-gap)", () => {
 		const guard = createReadGuard("s1");
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
 
-		expect(consumeAgentNudge()).toBeDefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		// Second consume in the same "next turn" sees nothing new.
-		expect(consumeAgentNudge()).toBeUndefined();
+		expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
+	});
+
+	it("holds one touched line at a time: a later touch waits for its own (#5905)", () => {
+		// RECURRENCE GUARDED: a refused draft offers the same line again. A line
+		// per turn end would pile up behind it, and other advisories fall to the cap.
+		const touch = (file: string) =>
+			recordCrossProcessTouches(
+				[{ path: file, reason: "format", sessionId: "other" }],
+				NUDGE_SCOPE.capture(),
+			);
+		touch("/repo/src/a.ts");
+		freezeTouchedNudge(NUDGE_SCOPE);
+		touch("/repo/src/b.ts");
+		freezeTouchedNudge(NUDGE_SCOPE);
+		const held = waitingAgentNudges(NUDGE_SCOPE);
+		expect(held).toHaveLength(1);
+		expect(held[0]?.content).not.toContain("b.ts");
+		settleAgentNudge(NUDGE_SCOPE, held[0]?.id ?? "");
+		expect(takeAgentNudge(NUDGE_SCOPE)?.messages[0]?.content).toContain("b.ts");
+	});
+
+	/** Eight advisories fill the queue; the ninth falls to the cap. */
+	const fill = (upTo: number) => {
+		for (let index = 0; index < upTo; index += 1)
+			queueAgentAdvisory(`advisory ${index}`, NUDGE_SCOPE.capture());
+	};
+	const texts = () =>
+		waitingAgentNudges(NUDGE_SCOPE).map(({ content }) => content);
+
+	it("the touched line takes no place of the eight an advisory can have (#5905)", () => {
+		// RECURRENCE GUARDED: PR #6577 F3. An advisory says that an edit may be
+		// gone; a line about a reformatted file must not push it out.
+		recordCrossProcessTouches(
+			[{ path: "/repo/src/a.ts", reason: "format", sessionId: "other" }],
+			NUDGE_SCOPE.capture(),
+		);
+		freezeTouchedNudge(NUDGE_SCOPE);
+		fill(9);
+		expect(texts()).toHaveLength(9);
+		expect(texts().at(-1)).toContain("advisory 7");
+	});
+
+	it("placed advisories take no place either, until /tree leaves their entry (#5905)", () => {
+		// RECURRENCE GUARDED: PR #6577 F1. They wait only for the first answer. A
+		// run's end can queue more, and those must not fall to the cap.
+		fill(8);
+		notePlacedNudges(NUDGE_SCOPE, () => true);
+		queueAgentAdvisory("after the run", NUDGE_SCOPE.capture());
+		expect(texts().at(-1)).toContain("after the run");
+		notePlacedNudges(NUDGE_SCOPE, () => false);
+		queueAgentAdvisory("one too many", NUDGE_SCOPE.capture());
+		expect(texts()).toHaveLength(9);
+	});
+
+	it("a server a placed line names is not named again (#5905)", () => {
+		// RECURRENCE GUARDED: PR #6577 F1. The run's last turn end told the line
+		// and no request followed; the late answers of the same run asked next.
+		queueMissingAnswerLine(NUDGE_SCOPE, ["opengrep"]);
+		notePlacedNudges(NUDGE_SCOPE, () => true);
+		expect(claimMissingAnswerLine(NUDGE_SCOPE, ["opengrep"])).toBeUndefined();
+		queueMissingAnswerLine(NUDGE_SCOPE, ["opengrep", "typos"]);
+		expect(texts()).toHaveLength(2);
+		expect(texts()[1]).toContain("from typos:");
+		// Off the branch again, the first line is still there to be told.
+		notePlacedNudges(NUDGE_SCOPE, () => false);
+		expect(texts()[0]).toContain("from opengrep:");
 	});
 
 	it("survives across a run boundary: accumulated at run A's turn_end, injected at run B's first turn_start-equivalent context call", () => {
 		// The bus event lands after run A's LAST turn_end (a deferred-cascade
-		// autofix settling post-tool-result). Nothing calls consumeAgentNudge
+		// autofix settling post-tool-result). Nothing calls takeAgentNudge
 		// before agent_end/agent_settled fire for run A — this module has no
 		// listener on either event, by design (#485 cross-run requirement: only
-		// consumeAgentNudge() itself may clear the accumulator).
+		// takeAgentNudge(NUDGE_SCOPE) itself may clear the accumulator).
 		const guard = createReadGuard("s1");
 		guard.recordRead(createReadRecord("/repo/src/a.ts"));
 
 		const bus = makeBus();
-		wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+		wireAgentNudgeSubscriber({
+			events: bus,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+		});
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"], reason: "autofix" }));
 
 		// Simulate run A ending: agent_end / agent_settled fire in the real
@@ -328,7 +436,7 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		// agent_start — see clients/agent-nudge.ts header). The nudge must
 		// still be there and attribute the change to pi-lens so a `git status`
 		// at the top of run B gets an answer instead of triggering investigation.
-		const result = consumeAgentNudge();
+		const result = takeAgentNudge(NUDGE_SCOPE);
 		expect(result).toBeDefined();
 		expect(result?.messages[0].content).toContain("pi-lens");
 		expect(result?.messages[0].content).toContain("a.ts");
@@ -347,21 +455,22 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			events: { on: bus.on, emit: emitSpy } as unknown as {
 				on: typeof bus.on;
 			},
-			getReadGuard: () => guard,
+			getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
 		});
 		bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
-		consumeAgentNudge();
+		takeAgentNudge(NUDGE_SCOPE);
 
 		expect(emitSpy).not.toHaveBeenCalled();
 	});
 
 	describe("#492: cross-process origin merge + framing", () => {
 		it("a pure cross-process batch names the automatic run, not the process", () => {
-			recordCrossProcessTouches([
-				{ path: "/repo/src/child.ts", reason: "autofix" },
-			]);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/child.ts", reason: "autofix" }],
+				NUDGE_SCOPE.capture(),
+			);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result).toBeDefined();
 			expect(result?.messages[0].content).toContain(
 				"by an automatic run outside your turn",
@@ -373,10 +482,13 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("/repo/src/a.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result?.messages[0].content).toContain("after your last turn");
 			expect(result?.messages[0].content).not.toContain("outside your turn");
 		});
@@ -385,13 +497,17 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("/repo/src/a.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
-			recordCrossProcessTouches([
-				{ path: "/repo/src/child.ts", reason: "autofix" },
-			]);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/child.ts", reason: "autofix" }],
+				NUDGE_SCOPE.capture(),
+			);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result?.messages).toHaveLength(1);
 			expect(result?.messages[0].content).toContain("2 file(s)");
 			// Mixed framing: local base wording + exact cross-process count. The
@@ -409,14 +525,20 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("/repo/src/a.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
-			recordCrossProcessTouches([
-				{ path: "/repo/src/child1.ts", reason: "autofix" },
-				{ path: "/repo/src/child2.ts", reason: "autofix" },
-			]);
+			recordCrossProcessTouches(
+				[
+					{ path: "/repo/src/child1.ts", reason: "autofix" },
+					{ path: "/repo/src/child2.ts", reason: "autofix" },
+				],
+				NUDGE_SCOPE.capture(),
+			);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result?.messages[0].content).toContain("3 file(s)");
 			expect(result?.messages[0].content).toContain(
 				"after your last turn (2 of them by an automatic run outside it)",
@@ -424,16 +546,20 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		});
 
 		it("local+cross-process merge rule: a file seen via BOTH channels reads as local (sticky), never split", () => {
-			recordCrossProcessTouches([
-				{ path: "/repo/src/shared.ts", reason: "autofix" },
-			]);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/shared.ts", reason: "autofix" }],
+				NUDGE_SCOPE.capture(),
+			);
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("/repo/src/shared.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths: ["/repo/src/shared.ts"] }));
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			// Only one file total (merged, not duplicated) and — because the SAME
 			// file is now also known locally — the batch reads as pure local, not
 			// cross-process (the "local is sticky" rule).
@@ -446,13 +572,17 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("/repo/src/shared.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths: ["/repo/src/shared.ts"] }));
-			recordCrossProcessTouches([
-				{ path: "/repo/src/shared.ts", reason: "format" },
-			]);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/shared.ts", reason: "format" }],
+				NUDGE_SCOPE.capture(),
+			);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result?.messages[0].content).toContain("1 file(s)");
 			expect(result?.messages[0].content).not.toContain("outside your turn");
 		});
@@ -462,14 +592,20 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("/repo/src/a.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"] }));
-			recordCrossProcessTouches([
-				{ path: "/repo/src/child1.ts", reason: "autofix" },
-				{ path: "/repo/src/child2.ts", reason: "format" },
-			]);
+			recordCrossProcessTouches(
+				[
+					{ path: "/repo/src/child1.ts", reason: "autofix" },
+					{ path: "/repo/src/child2.ts", reason: "format" },
+				],
+				NUDGE_SCOPE.capture(),
+			);
 
-			expect(consumeAgentNudge()).toBeDefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 			const phase = logLatency.mock.calls
 				.map(
 					(c) => c[0] as { phase?: string; metadata?: Record<string, unknown> },
@@ -485,11 +621,12 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			// No read-guard subscription wired at all — recordCrossProcessTouches
 			// is called directly, as the index.ts turn_start/session_start
 			// consumers do after their OWN upstream relevance decision.
-			recordCrossProcessTouches([
-				{ path: "/repo/src/never-read.ts", reason: "autofix" },
-			]);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/never-read.ts", reason: "autofix" }],
+				NUDGE_SCOPE.capture(),
+			);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result).toBeDefined();
 			expect(result?.messages[0].content).toContain("never-read.ts");
 		});
@@ -498,11 +635,12 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			process.env.PI_LENS_AGENT_NUDGE = "0";
 			_resetAgentNudgeForTests();
 
-			recordCrossProcessTouches([
-				{ path: "/repo/src/child.ts", reason: "autofix" },
-			]);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/child.ts", reason: "autofix" }],
+				NUDGE_SCOPE.capture(),
+			);
 
-			expect(consumeAgentNudge()).toBeUndefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 		});
 	});
 
@@ -511,16 +649,19 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			const guard = createReadGuard("s1");
 			for (const p of paths) guard.recordRead(createReadRecord(p));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(touchedPayload({ paths, reason }));
 			return bus;
 		}
 
 		it("suppresses the nudge for a path whose content was attached", () => {
 			seedLocalTouch(["/repo/src/a.ts"]);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
 
-			expect(consumeAgentNudge()).toBeUndefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 		});
 
 		it("still nudges when the attachment was size-capped or budget-degraded", () => {
@@ -529,9 +670,9 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			// per-file cap, or the bash aggregate budget overrode the per-file
 			// "attached"). The agent holds only a re-read warning, so the nudge
 			// is the signal — this is the inversion guard against over-suppressing.
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", false);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", false, NUDGE_SCOPE);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result).toBeDefined();
 			expect(result?.messages[0].content).toContain("a.ts");
 		});
@@ -540,19 +681,19 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			seedLocalTouch(["/repo/src/a.ts"]);
 			// Inner per-file call attached; the outer bash aggregate-budget loop
 			// degraded the same path afterwards. Last decision wins.
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", false);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", false, NUDGE_SCOPE);
 
-			expect(consumeAgentNudge()).toBeDefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		});
 
 		it("drops only the delivered path from a batch, never its side-effect siblings", () => {
 			// One autofix run changed the write target AND a side-effect file;
 			// only the target's bytes ride along in the tool result.
 			seedLocalTouch(["/repo/src/a.ts", "/repo/src/side.ts"]);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result).toBeDefined();
 			expect(result?.messages[0].content).toContain("1 file(s)");
 			expect(result?.messages[0].content).toContain("side.ts");
@@ -561,44 +702,56 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 
 		it("a later touch of the same path re-arms the nudge (deferred format at agent_end)", () => {
 			const bus = seedLocalTouch(["/repo/src/a.ts"]);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
 			// Format is deferred to agent_end by default, so the file changes
 			// again AFTER those authoritative bytes went out — they are stale.
 			bus.emit(touchedPayload({ paths: ["/repo/src/a.ts"], reason: "format" }));
 
-			const result = consumeAgentNudge();
+			const result = takeAgentNudge(NUDGE_SCOPE);
 			expect(result).toBeDefined();
 			expect(result?.messages[0].content).toContain("reformatted");
 		});
 
 		it("a cross-process touch of the same path re-arms the nudge", () => {
 			seedLocalTouch(["/repo/src/a.ts"]);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
-			recordCrossProcessTouches([
-				{ path: "/repo/src/a.ts", reason: "autofix" },
-			]);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
+			recordCrossProcessTouches(
+				[{ path: "/repo/src/a.ts", reason: "autofix" }],
+				NUDGE_SCOPE.capture(),
+			);
 
-			expect(consumeAgentNudge()).toBeDefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		});
 
 		it("matches the accumulator key across separator forms", () => {
 			const guard = createReadGuard("s1");
 			guard.recordRead(createReadRecord("C:\\repo\\src\\b.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			// bus-publish normalizes to forward slashes; the write path hands the
 			// attachment decision its own `path.resolve` form.
 			bus.emit(touchedPayload({ paths: ["C:/repo/src/b.ts"] }));
-			noteAuthoritativeContentAttachment("C:\\repo\\src\\b.ts", true);
+			noteAuthoritativeContentAttachment(
+				"C:\\repo\\src\\b.ts",
+				true,
+				NUDGE_SCOPE,
+			);
 
-			expect(consumeAgentNudge()).toBeUndefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 		});
 
 		it("is a no-op for a path the accumulator never admitted", () => {
 			expect(() =>
-				noteAuthoritativeContentAttachment("/repo/src/never-seen.ts", true),
+				noteAuthoritativeContentAttachment(
+					"/repo/src/never-seen.ts",
+					true,
+					NUDGE_SCOPE,
+				),
 			).not.toThrow();
-			expect(consumeAgentNudge()).toBeUndefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 		});
 
 		it("counts content-delivered drops separately from relevance-filter drops", () => {
@@ -607,15 +760,18 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 			guard.recordRead(createReadRecord("/repo/src/a.ts"));
 			guard.recordRead(createReadRecord("/repo/src/side.ts"));
 			const bus = makeBus();
-			wireAgentNudgeSubscriber({ events: bus, getReadGuard: () => guard });
+			wireAgentNudgeSubscriber({
+				events: bus,
+				getReaders: () => [{ scope: NUDGE_SCOPE.capture(), readGuard: guard }],
+			});
 			bus.emit(
 				touchedPayload({
 					paths: ["/repo/src/a.ts", "/repo/src/side.ts", "/repo/src/unread.ts"],
 				}),
 			);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
 
-			expect(consumeAgentNudge()).toBeDefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 			const phase = logLatency.mock.calls
 				.map(
 					(c) => c[0] as { phase?: string; metadata?: Record<string, unknown> },
@@ -631,9 +787,9 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		it("records the suppression even when the whole batch is delivered", () => {
 			logLatency.mockClear();
 			seedLocalTouch(["/repo/src/a.ts"]);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
 
-			expect(consumeAgentNudge()).toBeUndefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 			const phase = logLatency.mock.calls
 				.map(
 					(c) => c[0] as { phase?: string; metadata?: Record<string, unknown> },
@@ -647,13 +803,13 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 
 		it("clears the delivered mark with the accumulator, so the next turn starts fresh", () => {
 			seedLocalTouch(["/repo/src/a.ts"]);
-			noteAuthoritativeContentAttachment("/repo/src/a.ts", true);
-			expect(consumeAgentNudge()).toBeUndefined();
+			noteAuthoritativeContentAttachment("/repo/src/a.ts", true, NUDGE_SCOPE);
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
 
 			// Next turn-gap: a deferred autofix touches the same file with no
 			// attachment behind it. The stale suppression must not carry over.
 			seedLocalTouch(["/repo/src/a.ts"]);
-			expect(consumeAgentNudge()).toBeDefined();
+			expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		});
 	});
 });

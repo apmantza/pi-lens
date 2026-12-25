@@ -24,10 +24,8 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 	};
 });
 
-import {
-	_resetAgentNudgeForTests,
-	consumeAgentNudge,
-} from "../../clients/agent-nudge.js";
+import { _resetAgentNudgeForTests } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resolvePiLensFlag } from "../../clients/lens-config.js";
 import { runAutofix, runPipeline } from "../../clients/pipeline.js";
@@ -459,7 +457,7 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 			advisoryScope: scope,
 		});
 
-		const advisory = consumeAgentNudge(undefined, runtime.sessionScope);
+		const advisory = takeAgentNudge(runtime.sessionScope);
 		expect(
 			advisory?.messages.some((m) => m.content.includes("sibling.dart")),
 		).toBe(true);

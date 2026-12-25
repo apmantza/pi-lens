@@ -92,6 +92,11 @@ export interface TestRunnerFindingsCache {
 	 */
 	runnerErrorOnly?: boolean;
 	/**
+	 * #5905: names the delivery of `content` to a pi session, made when the
+	 * batch is published. Absent on every record released before it.
+	 */
+	deliveryId?: string;
+	/**
 	 * #2522 review round 2, F1: the targets this turn's batch could not finish.
 	 * The turn-end selection loop (`runtime-turn.ts`) dispatches these FIRST on
 	 * the next turn, ahead of failed-first/related/self and under the same
@@ -185,8 +190,8 @@ function parseLocation(location: string | undefined): {
  *
  * `stale` (from the cache's own `stale` flag, set at turn_end when the turn
  * advanced before the test run finished — `runtime-turn.ts`) is surfaced as a
- * message prefix, mirroring the one-shot turn-context-injection message's own
- * stale wording (`consumeTestFindings`'s cached `content`) — a mode=full
+ * message prefix, mirroring the automatic delivery's own
+ * stale wording (`renderTestFindings`) — a mode=full
  * caller deserves the same "this may already be superseded" honesty the
  * per-edit path already gives.
  */

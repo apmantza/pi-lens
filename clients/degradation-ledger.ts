@@ -373,7 +373,8 @@ export type DegradationKind =
 	 * stays answerable from the ledger without subtracting deprecations out of
 	 * it. Same producer and same `<file>\0<key>` subject as `config-ignored`,
 	 * one row per `(file, key)` per session, carrying `PILENS_CFG_0002`
-	 * (deprecated key) or `PILENS_CFG_0003` (deprecated file location).
+	 * (deprecated key), `PILENS_CFG_0003` (deprecated file location) or
+	 * `PILENS_CFG_0011` (retired key: accepted, and nothing reads it, #5905).
 	 */
 	| "config-deprecated"
 	/**
@@ -421,15 +422,6 @@ export type DegradationKind =
 	 * long list. One row per file per session.
 	 */
 	| "config-notice-suppressed"
-	/**
-	 * `context-injection-retain-declined`: #4743: with `--lens-retain-injections` on, a context injection was not
-	 * kept for later requests (`entry-cap`, `byte-cap`, `no-session-id`), or the
-	 * transcript could not be hashed so nothing retained was re-sent
-	 * (`transcript-not-hashable`). The injection still reached its one request.
-	 * Subject is `<reason>:<session id>`; once per session and reason
-	 * (`clients/context-injection-ledger.ts`).
-	 */
-	| "context-injection-retain-declined"
 	/**
 	 * `cross-file-row-retired`: #5020: a row of an inline-blocker record that names ANOTHER file (a
 	 * chart-wide or import-following runner reports one against the written

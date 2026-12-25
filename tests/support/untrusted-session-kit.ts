@@ -87,7 +87,10 @@ function script(target: string) {
 }
 
 /** How many times the model was handed `needle`, over every request it got. */
-export function sentToModel(handle: PiSession, needle: string): number {
+export function sentToModel(
+	handle: Pick<PiSession, "requests">,
+	needle: string,
+): number {
 	return handle.requests.reduce(
 		(sum, request) => sum + JSON.stringify(request).split(needle).length - 1,
 		0,

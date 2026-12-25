@@ -41,7 +41,7 @@ vi.mock("../../clients/latency-logger.js", async (importActual) => ({
 	logLatency,
 }));
 
-import { consumeAgentNudge } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { collectSettledLateAnswers } from "../../clients/late-answer-drain.js";
 import {
@@ -373,7 +373,7 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		spy.mockRestore();
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(false);
 		expect(cacheManager.readCache("turn-end-findings", workspace)).toBeFalsy();
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		expect(
 			getDegradationSummary().find(
 				(entry) => entry.kind === "lsp-scanner-coverage-gap",

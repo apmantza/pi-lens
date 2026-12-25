@@ -17,12 +17,12 @@ import {
 } from "../../clients/latency-logger.js";
 import {
 	_resetTestRunnerDeliveryForTests,
-	consumeStagedTestRunnerFindings,
 	deliverTestRunnerFindings,
 	deliverStagedTestRunnerFindings,
 	resetTestRunnerDelivery,
 	stageTestRunnerDelivery,
 } from "../../clients/test-runner-delivery.js";
+import { takeStagedTestFindings } from "../support/staged-test-findings.js";
 import { KnipClient } from "../../clients/knip-client.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
@@ -153,7 +153,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				cache.readCache<{ content: string }>("test-runner-findings", env.tmpDir)
 					?.data.content,
 			).toContain("FAIL");
-			const context = consumeStagedTestRunnerFindings({
+			const context = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -172,7 +172,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			).toBe("");
 			resetTestRunnerDelivery();
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -230,7 +230,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				runtime,
 				sessionId: "session-a",
 			});
-			consumeStagedTestRunnerFindings({
+			takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -300,7 +300,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				runtime,
 				sessionId: "session-a",
 			});
-			const findings = consumeStagedTestRunnerFindings({
+			const findings = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -377,7 +377,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				runtime,
 				sessionId: "session-a",
 			});
-			const findings = consumeStagedTestRunnerFindings({
+			const findings = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -443,7 +443,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				runtime,
 				sessionId: "session-a",
 			});
-			const findings = consumeStagedTestRunnerFindings({
+			const findings = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -506,7 +506,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				runtime,
 				sessionId: "session-a",
 			});
-			const findings = consumeStagedTestRunnerFindings({
+			const findings = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -555,7 +555,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			const secondaryRuntime = new RuntimeCoordinator();
 			secondaryRuntime.setTelemetryIdentity({ sessionId: "session-b" });
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-b",
 					cacheManager: cache,
@@ -572,7 +572,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				deliveryEligible: { sessionId: "session-a" },
 			});
 
-			const findings = consumeStagedTestRunnerFindings({
+			const findings = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -581,7 +581,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			expect(findings?.messages).toHaveLength(1);
 			expect(findings?.messages[0]?.content).toContain("FAIL");
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -618,7 +618,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			});
 			resetTestRunnerDelivery();
 
-			const resumed = consumeStagedTestRunnerFindings({
+			const resumed = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				ownerId: "activation-b",
@@ -651,7 +651,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 					sessionId: "session-a",
 				});
 			const consume = () =>
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -765,7 +765,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				)?.data.deliveryEligible,
 			).toBeUndefined();
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -924,7 +924,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				)?.data.deliveryEligible,
 			).toBeUndefined();
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -953,7 +953,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				sessionId: "session-a",
 			});
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -984,7 +984,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 					sessionId: "session-a",
 				});
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -993,7 +993,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			).toBeUndefined();
 			deliver();
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -1003,7 +1003,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			idle = true;
 			deliver();
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -1012,7 +1012,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			).toHaveLength(1);
 			resetTestRunnerDelivery();
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -1052,7 +1052,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				runtime,
 				sessionId: "session-a",
 			});
-			const delivered = consumeStagedTestRunnerFindings({
+			const delivered = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -1086,7 +1086,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				env.tmpDir,
 			);
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					cacheManager: cache,
@@ -1136,7 +1136,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				env.tmpDir,
 			);
 			resetTestRunnerDelivery();
-			const resumed = consumeStagedTestRunnerFindings({
+			const resumed = takeStagedTestFindings({
 				cwd: env.tmpDir,
 				sessionId: "session-a",
 				cacheManager: cache,
@@ -1272,7 +1272,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 			/** A context build of the running agent (the first one is the prompt's). */
 			contextBuild() {
 				idle = false;
-				return consumeStagedTestRunnerFindings({
+				return takeStagedTestFindings({
 					cwd: root,
 					sessionId: "session-a",
 					ownerId: "owner-a",
@@ -1418,7 +1418,7 @@ describe("automatic test-runner delivery (#2366)", () => {
 				ownerId: "owner-a",
 			});
 			expect(
-				consumeStagedTestRunnerFindings({
+				takeStagedTestFindings({
 					cwd: env.tmpDir,
 					sessionId: "session-a",
 					ownerId: "owner-a",

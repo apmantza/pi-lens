@@ -28,6 +28,13 @@ export function capTurnEndMessage(content: string, held = 0): string {
 	return cut ? `${kept}\n${marker}` : content;
 }
 
+/** One paragraph of a capped text without the marker line the cap appended. */
+export const withoutCapMarker = (paragraph: string): string =>
+	paragraph.replace(
+		/\n\.\.\. \(truncated(?:; \d+ held for the next turn)?\)$/,
+		"",
+	);
+
 /**
  * #3813: how many chars of `content` `capTurnEndMessage` keeps (all of it when
  * nothing is cut). The same two axes as the cap, so what a hold is judged

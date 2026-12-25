@@ -10,11 +10,12 @@
  *      fact. This is what the provider DID, not what we hoped it would do.
  *
  *   2. Request-side context observations (`cache_context`) — one bounded record
- *      for every `context` call, describing pi-lens's own before/after message
- *      transformation, placement, injection sources, and privacy-preserving
- *      hashes. This is what pi-lens observed locally, not the final provider
- *      request after other context handlers have run and not a provider cache
- *      result. #1938: this record used to also carry a `prefixObservation` /
+ *      for every request, describing the message list pi-lens saw by count and
+ *      by privacy-preserving hash, and where it stopped repeating the request
+ *      before it. pi-lens adds nothing to a request since #5905: what it tells
+ *      the agent is in the transcript, as entries.
+ *      This is what pi-lens observed locally, not the final provider request
+ *      after other handlers have run and not a provider cache result. #1938: this record used to also carry a `prefixObservation` /
  *      `firstMessageChange` pair derived from a SEPARATE bounded hash of the
  *      pre-injection prefix (capped at `MAX_HASHED_MESSAGES` messages /
  *      `MAX_HASHED_CONTENT_CHARS` chars). Every real session's transcript
@@ -29,14 +30,13 @@
  *      must stay byte-stable across a whole session; a logged CHANGE flags that
  *      something (pi-lens or otherwise) broke the cache prefix. This remains a
  *      local observation, never a provider cache-miss claim. #4631: the observer
- *      must move with the injector, because pi's `context` event never carries
+ *      reads that hook because pi's `context` event never carries
  *      the system head, and hashing the conversation instead made a rewritten
  *      head look stable.
  *
  * #1071 adds miss ATTRIBUTION on top of those three. Each `cache_usage` record
- * carries the inter-turn gap and a `cacheMissCause` verdict, and each
- * `cache_context` record splits a mixed injection payload by contributing
- * source. #1996 makes every unexplained miss name the absent/conflicting
+ * carries the inter-turn gap, a `cacheMissCause` verdict, and the bytes pi-lens
+ * added to the transcript by source (`injectedBytes`, {@link recordDeliveredText}). #1996 makes every unexplained miss name the absent/conflicting
  * evidence and emits one fixed-key `cache_usage_summary` at session shutdown.
  * Heuristic causes require complete request hashing and full provider/model
  * identity evidence. Identity comparison uses SHA-256 over the full normalized
@@ -64,6 +64,7 @@ import {
 import { positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
 import { compareOrdinal } from "./string-utils.js";
+import type { DeliverySource } from "./transcript-delivery.js";
 
 interface AssistantMessageLike {
 	role?: unknown;
@@ -73,11 +74,6 @@ interface AssistantMessageLike {
 	usage?: unknown;
 }
 
-type CacheContextInjectionSource =
-	| "session-guidance"
-	| "turn-findings"
-	| "test-findings"
-	| "agent-nudge";
 type InjectedByteSource =
 	| "sessionGuidance"
 	| "turnFindings"
@@ -86,27 +82,11 @@ type InjectedByteSource =
 	| "turnEndAdvisory"
 	| "other";
 export type InjectedBytes = Record<InjectedByteSource, number>;
-export type CacheContextPlacement =
-	| "prepend"
-	// Retired by #3693; kept so old latency logs still parse.
-	| "insert-before-final"
-	| "append-to-last-user"
-	| "append"
-	| "none";
 export type CachePrefixObservation =
 	| "baseline"
 	| "unchanged"
 	| "changed"
 	| "empty";
-
-/**
- * The request hook that carried pi-lens's injection (#4631). pi runs `context`
- * handlers over the conversation WITHOUT its system messages and then
- * `context_with_system` handlers over the full transcript; pi-lens injects from
- * `context_with_system`, so a record naming the hook identifies the observed
- * request shape.
- */
-export type CacheContextInjectionHook = "context_with_system";
 
 /**
  * Why a turn read less from the provider prompt cache than the turn before it
@@ -121,7 +101,6 @@ type CacheMissCause =
 	| "system-prompt-changed"
 	| "partial-eviction"
 	| "model-provider-changed"
-	| "injection-dropped"
 	| "prefix-shrunk"
 	| "unknown";
 
@@ -142,12 +121,6 @@ type CacheMissUnknownReason =
 type CacheMissKind = "zero-read" | "low-read";
 
 type ContextMessageLike = { role?: unknown; content?: unknown };
-
-/** One source's share of a mixed injection payload (#1071). */
-export interface CacheContextInjectionSlice {
-	source: CacheContextInjectionSource;
-	messages: ReadonlyArray<ContextMessageLike>;
-}
 
 interface CacheUsageContext {
 	sessionId?: string;
@@ -175,7 +148,6 @@ const SECONDARY_TURN_SCOPE = "unavailable-concurrent-secondary" as const;
 const MAX_HASHED_MESSAGES = 64;
 const MAX_HASHED_CONTENT_CHARS = 2048;
 const MAX_REPORTED_MESSAGES = 10_000;
-const MAX_INJECTED_CHARS = 16_384;
 const MAX_INJECTED_BYTES = 65_536;
 let contextObservationCounter = 0;
 
@@ -308,37 +280,17 @@ interface SessionAttributionState {
 	/** The tool loadout those system messages declare changed. */
 	toolSetChangedSinceLastUsage: boolean;
 	/**
-	 * #4743: a request since the previous usage record stopped re-sending a
-	 * span pi-lens had added to the request before it, so the provider's
-	 * cached prefix ended where that span sat.
-	 */
-	injectionDroppedSinceLastUsage: boolean;
-	/**
 	 * #4743: the rolling digest of every message the previous request sent
 	 * (8 bytes each, see {@link rollingMessageDigests}), the reference the next
 	 * request's first differing index is measured against. `null`: that
 	 * request had no digest (a bound or an unserializable message).
 	 */
 	lastRequestDigests?: Buffer | null;
-	/** Positions in that request where a pi-lens span began (sorted). */
-	lastInjectedPositions?: readonly number[] | undefined;
 	/** Unknown-cause misses recorded for this session (#4687 item 5). */
 	unexplainedMisses: number;
-	/**
-	 * #6109: the provider/model endpoints (see {@link providerCacheEvidenceKey})
-	 * that have already served prompt tokens from THEIR cache in this session,
-	 * oldest first, at most {@link MAX_PROVIDER_CACHE_EVIDENCE}. Not a per-turn
-	 * flag: a hit is a property of that endpoint, and the retention default
-	 * reads it on every later request. A model or provider with no entry gets
-	 * today's default, off; switching back to one that has an entry keeps it on.
-	 * Only a session reset (`clearCachePrefixSession`) drops them.
-	 */
-	providerCacheHits?: string[];
-	/** Characters pi-lens injected since the previous usage record. */
-	injectedCharsSinceLastUsage: number;
 	/** Characters of transcript growth observed since the previous usage record. */
 	newTranscriptCharsSinceLastUsage: number;
-	/** Either accumulator hit a bound, so the estimate is a floor, not a total. */
+	/** The accumulator hit its bound, so the estimate is a floor, not a total. */
 	attributionCharsCapped: boolean;
 	injectedBytes: InjectedBytes;
 	injectedFindingsRepeated: number;
@@ -377,7 +329,6 @@ function emptyCacheMissCauses(): Record<CacheMissCause, number> {
 		"system-prompt-changed": 0,
 		"partial-eviction": 0,
 		"model-provider-changed": 0,
-		"injection-dropped": 0,
 		"prefix-shrunk": 0,
 		unknown: 0,
 	};
@@ -427,11 +378,9 @@ function newAttributionState(): SessionAttributionState {
 		prefixStableSinceLastUsage: false,
 		systemPromptChangedSinceLastUsage: false,
 		toolSetChangedSinceLastUsage: false,
-		injectionDroppedSinceLastUsage: false,
 		unexplainedMisses: 0,
 		sequenceHashTruncatedSinceLastUsage: false,
 		requestEvidenceIncompleteSinceLastUsage: false,
-		injectedCharsSinceLastUsage: 0,
 		newTranscriptCharsSinceLastUsage: 0,
 		attributionCharsCapped: false,
 		injectedBytes: emptyInjectedBytes(),
@@ -458,14 +407,14 @@ function emptyInjectedBytes(): InjectedBytes {
 	};
 }
 
-function sourceKey(source: CacheContextInjectionSource): InjectedByteSource {
-	return {
-		"session-guidance": "sessionGuidance",
-		"turn-findings": "turnFindings",
-		"test-findings": "testFindings",
-		"agent-nudge": "agentNudge",
-	}[source] as InjectedByteSource;
-}
+const SOURCE_KEY: Record<DeliverySource, InjectedByteSource> = {
+	"session-guidance": "sessionGuidance",
+	"turn-end": "turnFindings",
+	reminder: "turnFindings",
+	"late-findings": "turnFindings",
+	"test-findings": "testFindings",
+	"agent-nudge": "agentNudge",
+};
 
 /** Best-effort, language-neutral identity extraction from rendered findings. */
 function findingIdentities(text: string): string[] {
@@ -509,39 +458,30 @@ function attributionFor(key: string): SessionAttributionState {
 }
 
 /**
- * Fold one `context` observation into the session's attribution state: how much
- * pi-lens injected, and how much the transcript itself grew since the previous
- * observation. The transcript delta is what the "far above the injected and new
- * content" rule measures fresh input against. The first observation in a
- * session only anchors the message-count baseline, because there is no earlier
- * point to measure growth from.
+ * Fold one request observation into the session's attribution state: how much
+ * the transcript grew since the previous one, pi-lens's own entries included.
+ * That growth is what the "far above the new content" rule measures fresh input
+ * against. The first observation in a session only anchors the message-count
+ * baseline, because there is no earlier point to measure growth from.
  */
 function recordContextAttribution(
-	key: string,
+	state: SessionAttributionState,
 	existingMessages: ReadonlyArray<ContextMessageLike>,
-	injectedSize: { chars: number; capped: boolean },
 ): void {
-	const state = attributionFor(key);
 	const baseline = Math.min(
 		state.lastObservedMessageCount ?? existingMessages.length,
 		existingMessages.length,
 	);
 	const grown = measureTranscriptGrowth(existingMessages.slice(baseline));
-	state.injectedCharsSinceLastUsage = Math.min(
-		MAX_ATTRIBUTION_CHARS,
-		state.injectedCharsSinceLastUsage + injectedSize.chars,
-	);
 	state.newTranscriptCharsSinceLastUsage = Math.min(
 		MAX_ATTRIBUTION_CHARS,
 		state.newTranscriptCharsSinceLastUsage + grown.chars,
 	);
 	if (
-		injectedSize.capped ||
 		grown.capped ||
-		state.injectedCharsSinceLastUsage >= MAX_ATTRIBUTION_CHARS ||
 		state.newTranscriptCharsSinceLastUsage >= MAX_ATTRIBUTION_CHARS
 	) {
-		// The accumulators are now floors, not totals. The verdict rules must not
+		// The accumulator is now a floor, not a total. The verdict rules must not
 		// treat a floor as a measured value.
 		state.attributionCharsCapped = true;
 	}
@@ -688,11 +628,6 @@ interface CacheMissVerdict {
  *      not, #1016's fix has regressed.
  *   3. `model-provider-changed` — both adjacent identities were present and
  *      differ. This is direct local evidence and outranks timing heuristics.
- *   3b. `injection-dropped` — a request since the previous usage record first
- *      differed from the request before it at a position where pi-lens had
- *      added a span (#4743): the span was request-local, so the next request
- *      no longer carried it and the cached prefix ended there. Direct local
- *      evidence from the per-message rolling digest.
  *   4. `prefix-shrunk` — a low or zero read of a request whose whole prompt
  *      is itself below half the baseline (`promptShrank`): the prompt got
  *      smaller (compaction, a trimmed transcript), so the read is low because
@@ -714,11 +649,9 @@ interface CacheMissVerdict {
  *      `PI_LENS_PROVIDER_CACHE_TTL_MS` overriding both). A message-end
  *      fallback includes generation time and cannot prove this.
  *   7. `partial-eviction` — a non-zero but low read, where fresh input runs far
- *      above the new content we measured. pi-lens injections average ~2.7
- *      estimated tokens per turn, so they cannot account for a multiple of the
- *      measured content; the remainder is provider-side eviction, typically at
- *      a context limit. Suppressed when the character accumulators were capped,
- *      because a floor estimate would manufacture the verdict. "Fresh input"
+ *      above the new content we measured; the remainder is provider-side
+ *      eviction, typically at a context limit. Suppressed when the character
+ *      accumulator was capped, because a floor estimate would manufacture the verdict. "Fresh input"
  *      is every uncached prompt token, `input + cacheWrite`: Anthropic and
  *      Bedrock carry the re-sent tokens in `cacheWrite`, so `input` alone made
  *      the rule unreachable on them (#4718 round 3, the F8 shape).
@@ -746,7 +679,6 @@ function classifyCacheMiss(args: {
 	estimatedNewTokens: number;
 	attributionCharsCapped: boolean;
 	promptShrank: boolean;
-	injectionDropped: boolean;
 }): CacheMissVerdict | null {
 	const cacheRead = readableTokenCount(args.cacheRead);
 	if (cacheRead === undefined) return null;
@@ -786,7 +718,6 @@ function classifyCacheMiss(args: {
 	if (args.modelProviderChanged) {
 		return { kind, cause: "model-provider-changed" };
 	}
-	if (args.injectionDropped) return { kind, cause: "injection-dropped" };
 	if (args.promptShrank) return { kind, cause: "prefix-shrunk" };
 	// TTL and transcript-growth claims need the request-side context observation.
 	// A response-time fallback includes generation and can only explain why the
@@ -1224,8 +1155,7 @@ const ROLLING_DIGEST_BYTES = 8;
 
 /**
  * #4743: bounds on the rolling digest. A transcript past either bound gets no
- * digest, so the divergence reads `unavailable` and a retained injection is
- * not re-sent. 10,000 messages is `MAX_REPORTED_MESSAGES`; 16 Mi characters
+ * digest, so the divergence reads `unavailable`. 10,000 messages is `MAX_REPORTED_MESSAGES`; 16 Mi characters
  * is four times a one-million-token context at four characters per token.
  * Image data does not count: an image part is serialized as a hash of its
  * data (see {@link rollingDigestSerialize}), so a session full of screenshots
@@ -1311,21 +1241,10 @@ export function rollingMessageDigests(
 		return { complete: true, count, digests };
 	} catch {
 		// none: a cycle, a BigInt or a throwing getter leaves the list without a
-		// digest; the gap is the return value, and both callers record it
-		// (cache_context's `rollingDigestGap`, the ledger's
-		// `context-injection-retain-declined` row).
+		// digest; the gap is the return value, and `cache_context` records it as
+		// `rollingDigestGap`.
 		return { complete: false, gap: "unserializable" };
 	}
-}
-
-/** Digest of messages `0..index` as hex, or undefined past the list. */
-export function rollingDigestAt(
-	digests: RollingDigests,
-	index: number,
-): string | undefined {
-	if (!digests.complete || index < 0 || index >= digests.count) return;
-	const start = index * ROLLING_DIGEST_BYTES;
-	return digests.digests.toString("hex", start, start + ROLLING_DIGEST_BYTES);
 }
 
 /**
@@ -1363,379 +1282,171 @@ function firstDifferingMessageIndex(
  */
 type PrefixDivergence = "baseline" | "append-only" | "diverged" | "unavailable";
 
-/** Per-measurement bounds, so the caller picks the population's own cap. */
-interface MeasureLimits {
-	maxChars: number;
-	maxBytes: number;
-}
-
-/** Bounds for reporting an injected payload's size in the record. */
-const INJECTED_LIMITS: MeasureLimits = {
-	maxChars: MAX_INJECTED_CHARS,
-	maxBytes: MAX_INJECTED_BYTES,
-};
-
-/** Bounds for the transcript-growth accumulator that feeds the verdict. */
-const TRANSCRIPT_LIMITS: MeasureLimits = {
-	maxChars: MAX_ATTRIBUTION_CHARS,
-	maxBytes: MAX_ATTRIBUTION_BYTES,
-};
-
-function messageTextSize(
-	content: unknown,
-	limits: MeasureLimits,
-): { chars: number; bytes: number } {
-	if (typeof content === "string") {
-		const chars = Math.min(content.length, limits.maxChars);
-		return {
-			chars,
-			bytes: Math.min(
-				Buffer.byteLength(content.slice(0, chars), "utf8"),
-				limits.maxBytes,
-			),
-		};
-	}
-	const bounded = boundedHashValue(content, 0, new Set<object>(), {
+function messageChars(content: unknown): number {
+	if (typeof content === "string") return content.length;
+	return boundedHashValue(content, 0, new Set<object>(), {
 		contentTruncated: false,
 		incomplete: false,
-	});
-	return {
-		chars: Math.min(bounded.length, limits.maxChars),
-		bytes: Math.min(
-			Buffer.byteLength(bounded.slice(0, limits.maxChars), "utf8"),
-			limits.maxBytes,
-		),
-	};
-}
-
-function measureMessages(
-	messages: ReadonlyArray<ContextMessageLike>,
-	limits: MeasureLimits,
-): {
-	chars: number;
-	bytes: number;
-	capped: boolean;
-} {
-	let chars = 0;
-	let bytes = 0;
-	const measuredCount = Math.min(messages.length, MAX_REPORTED_MESSAGES);
-	for (let i = 0; i < measuredCount; i++) {
-		const message = messages[i];
-		const size = messageTextSize(message?.content, limits);
-		chars = Math.min(limits.maxChars, chars + size.chars);
-		bytes = Math.min(limits.maxBytes, bytes + size.bytes);
-		if (chars === limits.maxChars || bytes === limits.maxBytes) break;
-	}
-	return {
-		chars,
-		bytes,
-		capped: chars >= limits.maxChars || bytes >= limits.maxBytes,
-	};
-}
-
-/** Size of an injected payload, bounded for reporting. */
-function measureInjectedMessages(messages: ReadonlyArray<ContextMessageLike>): {
-	chars: number;
-	bytes: number;
-	capped: boolean;
-} {
-	return measureMessages(messages, INJECTED_LIMITS);
+	}).length;
 }
 
 /**
- * Size of the transcript's own growth, bounded far higher. A routine tool
- * result is an order of magnitude past the injection cap, and measuring it
- * through that cap made `partial-eviction` near-unreachable (#1071 review
- * round 1, F2).
+ * Size of the transcript's own growth. A routine tool result is far past the
+ * per-message hash bound, and measuring growth through a small cap made
+ * `partial-eviction` near-unreachable (#1071 review round 1, F2).
  */
 function measureTranscriptGrowth(messages: ReadonlyArray<ContextMessageLike>): {
 	chars: number;
-	bytes: number;
 	capped: boolean;
 } {
-	return measureMessages(messages, TRANSCRIPT_LIMITS);
+	let chars = 0;
+	const measuredCount = Math.min(messages.length, MAX_REPORTED_MESSAGES);
+	for (let i = 0; i < measuredCount && chars < MAX_ATTRIBUTION_CHARS; i++)
+		chars += messageChars(messages[i]?.content);
+	return {
+		chars: Math.min(chars, MAX_ATTRIBUTION_CHARS),
+		capped: chars >= MAX_ATTRIBUTION_CHARS,
+	};
 }
 
 function sessionKey(sessionId?: string): string {
 	return sessionId?.trim() ? sessionId.trim() : NO_SESSION_KEY;
 }
 
-/** #4743: the retained-injection ledger's work on one request. */
-export interface CacheContextRetention {
-	/** Retained entries re-sent on this request. */
-	reemitted: number;
-	/** Their rendered bytes. */
-	reemittedBytes: number;
-	/** Entries deleted because the transcript before their anchor changed. */
-	pruned: number;
-	/** This request's new injection was added to the ledger. */
-	retainedNew: boolean;
-	/** Why a new injection was not retained, or the ledger was cleared. */
-	declined?: string;
-}
-
 /**
  * Compare this request's rolling digest with the session's previous request
- * and arm `injection-dropped` when the first difference lands where pi-lens
- * had added a span (#4743). Returns the bounded record fields.
+ * (#4743). Returns the bounded record fields.
  */
 function observePrefixDivergence(
 	state: SessionAttributionState,
-	resultMessages: ReadonlyArray<ContextMessageLike>,
-	injectedPositions: readonly number[],
+	messages: ReadonlyArray<ContextMessageLike>,
 ): {
 	prefixDivergence: PrefixDivergence;
 	firstDifferingMessageIndex: number | null;
 	previousRequestMessageCount: number | null;
-	divergedAtInjection: boolean;
 	rollingDigestGap: RollingDigestGap | null;
-	injectedSpanCount: number;
 } {
-	const current = rollingMessageDigests(resultMessages);
+	const current = rollingMessageDigests(messages);
 	const previous = state.lastRequestDigests;
-	const previousPositions = state.lastInjectedPositions ?? [];
 	state.lastRequestDigests = current.complete ? current.digests : null;
-	state.lastInjectedPositions = current.complete
-		? injectedPositions
-		: undefined;
-	const base = {
+	const index =
+		current.complete && previous
+			? firstDifferingMessageIndex(previous, current.digests)
+			: undefined;
+	return {
 		previousRequestMessageCount: previous
 			? previous.length / ROLLING_DIGEST_BYTES
 			: null,
 		rollingDigestGap: current.complete ? null : current.gap,
-		injectedSpanCount: injectedPositions.length,
-	};
-	if (!current.complete || previous === null)
-		return {
-			...base,
-			prefixDivergence: "unavailable",
-			firstDifferingMessageIndex: null,
-			divergedAtInjection: false,
-		};
-	if (previous === undefined)
-		return {
-			...base,
-			prefixDivergence: "baseline",
-			firstDifferingMessageIndex: null,
-			divergedAtInjection: false,
-		};
-	const index = firstDifferingMessageIndex(previous, current.digests);
-	if (index === undefined)
-		return {
-			...base,
-			prefixDivergence: "append-only",
-			firstDifferingMessageIndex: null,
-			divergedAtInjection: false,
-		};
-	const atInjection = previousPositions.includes(index);
-	if (atInjection) state.injectionDroppedSinceLastUsage = true;
-	return {
-		...base,
-		prefixDivergence: "diverged",
-		firstDifferingMessageIndex: index,
-		divergedAtInjection: atInjection,
+		firstDifferingMessageIndex: index ?? null,
+		prefixDivergence:
+			!current.complete || previous === null
+				? "unavailable"
+				: previous === undefined
+					? "baseline"
+					: index === undefined
+						? "append-only"
+						: "diverged",
 	};
 }
 
 /**
- * Log one bounded request-side observation for every `context` call. This is
- * deliberately a separate phase from `cache_prefix_break`: it describes the
- * messages pi-lens saw and returned from its own context handler, not the final
- * provider request after other context handlers and not whether a provider
- * reused or missed a prompt cache. `observationId` is local to this process; the
- * host currently exposes no request id on ContextEvent/MessageEndEvent. A
- * RuntimeCoordinator turn is process-global, so it is explicitly scoped as
- * such and is omitted for concurrent secondary sessions.
+ * Log one bounded request-side observation for every `context_with_system`
+ * call. This is deliberately a separate phase from `cache_prefix_break`: it
+ * describes the messages pi-lens saw, not the final provider request after
+ * other handlers and not whether a provider reused or missed a prompt cache.
+ * `observationId` is local to this process; the host currently exposes no
+ * request id on ContextEvent/MessageEndEvent. A RuntimeCoordinator turn is
+ * process-global, so it is explicitly scoped as such and is omitted for
+ * concurrent secondary sessions.
  */
 export function observeCacheContext(args: {
-	existingMessages?: ReadonlyArray<ContextMessageLike>;
-	resultMessages?: ReadonlyArray<ContextMessageLike>;
-	sessionId?: string;
+	messages: ReadonlyArray<ContextMessageLike>;
+	sessionId?: string | undefined;
 	sessionRole?: "primary" | "concurrent-secondary";
 	turnIndex: number;
-	injectionEnabled: boolean;
-	/**
-	 * The payload, split by contributing source. This is the SINGLE source of
-	 * truth for the record's `injectionSources`, counts, and sizes: the flat
-	 * message list and the source-name list are both derived here, so a caller
-	 * cannot report a source it did not actually contribute (#1071).
-	 */
-	injectionSlices?: ReadonlyArray<CacheContextInjectionSlice>;
-	placement?: CacheContextPlacement;
-	/** The request hook that carried this observation (#4631). */
-	injectionHook?: CacheContextInjectionHook;
-	/**
-	 * #4743: positions in `resultMessages` where a pi-lens span begins (a
-	 * modified message or the first of an inserted run), new or retained. The
-	 * NEXT request's first differing index is attributed to a dropped injection
-	 * when it lands on one of these.
-	 */
-	injectedPositions?: readonly number[];
-	/** #4743: what the retained-injection ledger did, when its flag is on. */
-	retention?: CacheContextRetention;
 	dbg?: (msg: string) => void;
 }): void {
+	const key = sessionLookupKey(args.sessionId, args.sessionRole);
 	try {
-		const existingMessages = args.existingMessages ?? [];
-		const resultMessages = args.resultMessages ?? existingMessages;
-		// Drop empty slices before deriving anything: a source that contributed
-		// no message is not a contributor, and listing it would overstate the
-		// payload's provenance.
-		const injectionSlices = (args.injectionSlices ?? []).filter(
-			(slice) => slice.messages.length > 0,
-		);
-		const injectedMessages = injectionSlices.flatMap((slice) => slice.messages);
-		const placement = args.placement ?? "none";
-		const beforeSequence = hashMessageSequence(existingMessages);
-		const afterSequence = hashMessageSequence(resultMessages);
-		const sizes = measureInjectedMessages(injectedMessages);
-		// Per-source split of a mixed payload (#1071 AC 2). The old record named
-		// which sources fired but attributed cost by CALL, so a turn carrying
-		// turn-findings plus an agent nudge was one undivided number.
-		const sourceBreakdown = injectionSlices.map((slice) => {
-			const sliceSize = measureInjectedMessages(slice.messages);
-			return {
-				source: slice.source,
-				messageCount: Math.min(slice.messages.length, MAX_REPORTED_MESSAGES),
-				chars: sliceSize.chars,
-				bytes: sliceSize.bytes,
-				estimatedTokens: estimateTokens(sliceSize.chars),
-				countsCapped: sliceSize.capped,
-			};
-		});
-		const state = attributionFor(
-			sessionLookupKey(args.sessionId, args.sessionRole),
-		);
-		for (const slice of injectionSlices) {
-			const key = sourceKey(slice.source);
-			const bytes = measureInjectedMessages(slice.messages).bytes;
-			state.injectedBytes[key] += bytes;
-			for (const message of slice.messages) {
-				for (const identity of findingIdentities(
-					typeof message.content === "string" ? message.content : "",
-				)) {
-					if (state.findingIdentities.has(identity)) {
-						state.injectedFindingsRepeated += 1;
-						continue;
-					}
-					if (state.findingIdentities.size >= MAX_FINDING_IDENTITIES) {
-						if (!state.findingIdentityCapRecorded) {
-							state.findingIdentityCapRecorded = true;
-							logLatency({
-								type: "phase",
-								filePath: "<pi-lens>",
-								phase: "injected_finding_identity_cap",
-								durationMs: 0,
-								metadata: { cap: MAX_FINDING_IDENTITIES },
-							});
-						}
-						continue;
-					}
-					state.findingIdentities.add(identity);
-				}
-			}
-		}
-		const messageCountCapped =
-			existingMessages.length > MAX_REPORTED_MESSAGES ||
-			resultMessages.length > MAX_REPORTED_MESSAGES;
-		recordContextAttribution(
-			sessionLookupKey(args.sessionId, args.sessionRole),
-			existingMessages,
-			sizes,
-		);
+		const { messages } = args;
+		const sequence = hashMessageSequence(messages);
+		const state = attributionFor(key);
+		recordContextAttribution(state, messages);
 		state.sequenceHashTruncatedSinceLastUsage ||=
-			beforeSequence.truncated ||
-			beforeSequence.contentTruncated ||
-			afterSequence.truncated ||
-			afterSequence.contentTruncated;
-		state.requestEvidenceIncompleteSinceLastUsage ||=
-			beforeSequence.incomplete || afterSequence.incomplete;
-		const divergence = observePrefixDivergence(
-			state,
-			resultMessages,
-			args.injectedPositions ?? [],
-		);
-
+			sequence.truncated || sequence.contentTruncated;
+		state.requestEvidenceIncompleteSinceLastUsage ||= sequence.incomplete;
 		logLatency({
 			type: "phase",
 			filePath: "<pi-lens>",
 			phase: "cache_context",
 			durationMs: 0,
 			metadata: {
-				version: 1,
+				version: 2,
 				observedStage: "pi-lens-context-handler",
-				// #4631: pi-lens injects from `context_with_system`, the hook
-				// that sees the full transcript pi sends to the provider.
-				injectionHook: args.injectionHook ?? null,
 				observationId: `ctx-${(++contextObservationCounter).toString(36)}`,
 				sessionId: sessionKey(args.sessionId),
 				sessionRole: args.sessionRole,
 				...(args.sessionRole === "concurrent-secondary"
 					? { turnScope: SECONDARY_TURN_SCOPE }
 					: { turnIndex: args.turnIndex, turnScope: PROCESS_TURN_SCOPE }),
-				injectionEnabled: args.injectionEnabled,
-				injectionSources: sourceBreakdown.map((entry) => entry.source),
-				injectionSourceBreakdown: sourceBreakdown,
-				injectionOccurred: injectedMessages.length > 0,
-				injectedMessageCount: Math.min(
-					injectedMessages.length,
-					MAX_REPORTED_MESSAGES,
-				),
-				injectedMessageCountCapped:
-					injectedMessages.length > MAX_REPORTED_MESSAGES,
-				injectedChars: sizes.chars,
-				injectedBytes: sizes.bytes,
-				injectedBytesBySource: Object.fromEntries(
-					sourceBreakdown.map((entry) => [
-						sourceKey(entry.source),
-						entry.bytes,
-					]),
-				),
-				injectedEstimatedTokens: estimateTokens(sizes.chars),
-				injectedTokenBasis: "chars-per-token-4-estimate-not-provider-measured",
-				injectedCountsCapped: sizes.capped,
-				existingMessageCount: Math.min(
-					existingMessages.length,
-					MAX_REPORTED_MESSAGES,
-				),
-				resultMessageCount: Math.min(
-					resultMessages.length,
-					MAX_REPORTED_MESSAGES,
-				),
-				messageCountCapped,
-				placement,
-				beforeSequenceHash: beforeSequence.hash,
-				afterSequenceHash: afterSequence.hash,
-				sequenceHashTruncated:
-					beforeSequence.truncated ||
-					afterSequence.truncated ||
-					beforeSequence.contentTruncated ||
-					afterSequence.contentTruncated,
-				sequenceMessageCountTruncated:
-					beforeSequence.truncated || afterSequence.truncated,
-				sequenceContentHashTruncated:
-					beforeSequence.contentTruncated || afterSequence.contentTruncated,
-				sequenceHashIncomplete:
-					beforeSequence.incomplete || afterSequence.incomplete,
+				messageCount: Math.min(messages.length, MAX_REPORTED_MESSAGES),
+				messageCountCapped: messages.length > MAX_REPORTED_MESSAGES,
+				sequenceHash: sequence.hash,
+				sequenceMessageCountTruncated: sequence.truncated,
+				sequenceContentHashTruncated: sequence.contentTruncated,
+				sequenceHashIncomplete: sequence.incomplete,
 				// #4743: where this request stopped repeating the previous one.
-				...divergence,
-				...(args.retention ? { retention: args.retention } : {}),
+				...observePrefixDivergence(state, messages),
 			},
 		});
 	} catch (err) {
-		// The context event still occurred at request time. Preserve that clock but
-		// fail the evidence closed so a later usage row cannot infer TTL/eviction
-		// from an observation whose hashing/measurement never completed.
+		// The request still occurred. Preserve that clock but fail the evidence
+		// closed so a later usage row cannot infer TTL/eviction from an observation
+		// whose hashing/measurement never completed.
 		try {
-			const state = attributionFor(
-				sessionLookupKey(args.sessionId, args.sessionRole),
-			);
+			const state = attributionFor(key);
 			state.lastContextAtMs = Date.now();
 			state.requestEvidenceIncompleteSinceLastUsage = true;
 		} catch {
 			// The outer contract is no-throw; there is no safe attribution key left.
 		}
 		args.dbg?.(`cache-context: failed to log context observation: ${err}`);
+	}
+}
+
+/**
+ * Count one text pi-lens drafted for the transcript (#5905), for the
+ * `injectedBytes` and `injectedFindingsRepeated` of the next `cache_usage`
+ * record. A draft pi refuses is counted, and counted again when it is offered
+ * again; `transcript-delivery-refused` marks those.
+ */
+export function recordDeliveredText(
+	sessionId: string,
+	source: DeliverySource,
+	content: string,
+): void {
+	const state = attributionFor(sessionLookupKey(sessionId));
+	state.injectedBytes[SOURCE_KEY[source]] += Buffer.byteLength(content, "utf8");
+	for (const identity of findingIdentities(content)) {
+		if (state.findingIdentities.has(identity)) {
+			state.injectedFindingsRepeated += 1;
+			continue;
+		}
+		if (state.findingIdentities.size >= MAX_FINDING_IDENTITIES) {
+			if (!state.findingIdentityCapRecorded) {
+				state.findingIdentityCapRecorded = true;
+				logLatency({
+					type: "phase",
+					filePath: "<pi-lens>",
+					phase: "injected_finding_identity_cap",
+					durationMs: 0,
+					metadata: { cap: MAX_FINDING_IDENTITIES },
+				});
+			}
+			continue;
+		}
+		state.findingIdentities.add(identity);
 	}
 }
 
@@ -1839,29 +1550,8 @@ export function logCacheUsage(
 			(currentProvider.hash !== state.lastProviderIdentityHash ||
 				currentModel.hash !== state.lastModelIdentityHash),
 		);
-		// #6109: recorded here, at the one site every assistant usage passes, so
-		// the retention default reads it on the next request without new state of
-		// its own. Keyed by the endpoint that served it, spelled as the request
-		// path reads it (the message's full `provider` and requested `model`, not
-		// the display values capped for the log): a mid-session switch to another
-		// model or provider is a different cache.
-		const cacheEvidenceKey = providerCacheEvidenceKey(
-			currentProvider.full,
-			safeMessageField("model").full,
-		);
-		if (
-			cacheEvidenceKey &&
-			providerServedFromCache(
-				cacheRead,
-				cacheRead === undefined &&
-					!malformedProviderUsageFields.includes("cacheRead"),
-				cacheWriteEvidence.value,
-			)
-		)
-			recordProviderCacheHit(state, cacheEvidenceKey);
 		const estimatedNewTokens = estimateTokens(
-			state.injectedCharsSinceLastUsage +
-				state.newTranscriptCharsSinceLastUsage,
+			state.newTranscriptCharsSinceLastUsage,
 		);
 		// One derivation read by both the classifier and the unexplained-miss
 		// counter (#4718 review F5).
@@ -1899,7 +1589,6 @@ export function logCacheUsage(
 			estimatedNewTokens,
 			attributionCharsCapped: state.attributionCharsCapped,
 			promptShrank: shrank,
-			injectionDropped: state.injectionDroppedSinceLastUsage,
 		});
 		const unknownReason: CacheMissUnknownReason | undefined =
 			providerUsageMalformed
@@ -1930,7 +1619,6 @@ export function logCacheUsage(
 			);
 		}
 		const priorCacheRead = priorCacheReadValue ?? null;
-		const injectedCharsSinceLastTurn = state.injectedCharsSinceLastUsage;
 		const newTranscriptCharsSinceLastTurn =
 			state.newTranscriptCharsSinceLastUsage;
 		const attributionCharsCapped = state.attributionCharsCapped;
@@ -1982,10 +1670,8 @@ export function logCacheUsage(
 		state.prefixStableSinceLastUsage = false;
 		state.toolSetChangedSinceLastUsage = false;
 		state.systemPromptChangedSinceLastUsage = false;
-		state.injectionDroppedSinceLastUsage = false;
 		state.sequenceHashTruncatedSinceLastUsage = false;
 		state.requestEvidenceIncompleteSinceLastUsage = false;
-		state.injectedCharsSinceLastUsage = 0;
 		state.newTranscriptCharsSinceLastUsage = 0;
 		state.attributionCharsCapped = false;
 		state.injectedBytes = emptyInjectedBytes();
@@ -2038,7 +1724,6 @@ export function logCacheUsage(
 				// override, or which tier the previous record's usage inferred.
 				cacheTtlBasis: ttl.basis,
 				priorCacheRead,
-				injectedCharsSinceLastTurn,
 				newTranscriptCharsSinceLastTurn,
 				attributionCharsCapped,
 				injectedBytes,
@@ -2369,85 +2054,6 @@ export function observeCachePrefix(
 		dbg?.(`cache-prefix: failed to observe messages[0]: ${err}`);
 		return "empty";
 	}
-}
-
-/**
- * #6109: how many endpoints one session remembers a cache hit for. A session
- * that switches between a few models keeps each one's evidence; past the cap
- * the endpoint whose hit is oldest is forgotten and gets today's default, off,
- * until it reports another hit.
- */
-const MAX_PROVIDER_CACHE_EVIDENCE = 8;
-
-/** A provider or model id as both sides compare it: trimmed, never capped. */
-function fullIdentity(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	const normalized = value.trim();
-	return normalized ? normalized : undefined;
-}
-
-/** The `provider`/`model` pair a cache hit is evidence for (#6109). */
-export function providerCacheEvidenceKey(
-	provider: unknown,
-	model: unknown,
-): string | undefined {
-	const fullProvider = fullIdentity(provider);
-	const fullModel = fullIdentity(model);
-	if (!fullProvider || !fullModel) return undefined;
-	return `${fullProvider}\u0000${fullModel}`;
-}
-
-/**
- * #6109: whether one usage record proves its endpoint served the prompt from a
- * prefix cache. A cache READ above zero does. A cache WRITE above zero does
- * only for a provider that reports no read field at all (a writes-only
- * provider): beside a reported read of zero, a write says only that the
- * request accepted the provider's cache parameters, so an endpoint that
- * reports `cacheRead: 0` on every turn keeps today's default, off.
- */
-function providerServedFromCache(
-	cacheRead: number | undefined,
-	cacheReadAbsent: boolean,
-	cacheWrite: number | undefined,
-): boolean {
-	if ((cacheRead ?? 0) > 0) return true;
-	return cacheReadAbsent && (cacheWrite ?? 0) > 0;
-}
-
-/** Remember one endpoint's hit, newest last, within the session's cap. */
-function recordProviderCacheHit(
-	state: SessionAttributionState,
-	evidenceKey: string,
-): void {
-	const hits = [...(state.providerCacheHits ?? [])];
-	const known = hits.indexOf(evidenceKey);
-	if (known >= 0) hits.splice(known, 1);
-	hits.push(evidenceKey);
-	if (hits.length > MAX_PROVIDER_CACHE_EVIDENCE)
-		hits.splice(0, hits.length - MAX_PROVIDER_CACHE_EVIDENCE);
-	state.providerCacheHits = hits;
-}
-
-/**
- * #6109: whether this session's CURRENT endpoint has already served a cached
- * prompt (see `SessionAttributionState.providerCacheHits`). A non-creating
- * read, so the retention decision for a session that has never reported usage
- * costs no cell, and a session whose id this process never saw answers `false`.
- */
-export function observedProviderCacheHit(
-	sessionId: string | undefined,
-	provider: string | undefined,
-	model: string | undefined,
-	sessionRole?: "primary" | "concurrent-secondary",
-): boolean {
-	const evidence = providerCacheEvidenceKey(provider, model);
-	if (!evidence) return false;
-	const key = sessionLookupKey(sessionId, sessionRole);
-	return (
-		cacheCellOf(key, false)?.attribution?.providerCacheHits?.includes(
-			evidence,
-		) ?? false
-	);
 }
 
 /**
