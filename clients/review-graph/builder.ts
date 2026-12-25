@@ -7,6 +7,7 @@ import { constants as zlibConstants, gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../atomic-write.js";
 import { hashContentBytes, hashFileBytes } from "../content-stamp.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
 	type GzipStageWorkerResult,
 	readGzipStageWorkerResult,
@@ -1343,7 +1344,17 @@ function readHashedContent(file: string): {
 	try {
 		const bytes = fs.readFileSync(file);
 		return { content: bytes.toString("utf-8"), hash: hashContentBytes(bytes) };
-	} catch {
+	} catch (error) {
+		// A deleted file is normal here. Any other failure drops the file's
+		// imports, so a later "no neighbours" needs a trace.
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT") {
+			recordDegradationOnce({
+				kind: "review-graph-file-unreadable",
+				subject: file,
+				reason: `read failed (${code ?? "unknown"}); the graph has no imports for this file`,
+			});
+		}
 		return { content: null, hash: "missing" };
 	}
 }

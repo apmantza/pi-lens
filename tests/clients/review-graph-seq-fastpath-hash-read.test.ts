@@ -77,6 +77,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	return { ...actual, readFile };
 });
 
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
@@ -276,6 +280,33 @@ describe("review-graph: a file's hash and imports come from one read (#6617)", (
 
 			const graph = await build(user);
 			expect(hasImport(graph, user, later)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		["EACCES", 1],
+		["ENOENT", 0],
+	])("a read that fails with %s leaves %i record", async (code, records) => {
+		const { env, user, build } = await project();
+		try {
+			resetDegradationLedger();
+			fs.appendFileSync(user, "// changed\n");
+			gate.nth = {
+				file: normalizeMapKey(user),
+				n: 2, // 1 is the change check
+				before: () => {
+					throw Object.assign(new Error(code), { code });
+				},
+			};
+			await build(user);
+			expect(gate.nth).toBeUndefined();
+			expect(
+				getDegradationSummary().filter(
+					(group) => group.kind === "review-graph-file-unreadable",
+				),
+			).toHaveLength(records);
 		} finally {
 			env.cleanup();
 		}
