@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 import { main, parseNameStatus } from "../../scripts/test-growth.mjs";
 import {
@@ -15,6 +15,10 @@ import {
 } from "../../scripts/test-history-rollup.mjs";
 
 const roots: string[] = [];
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+});
 afterAll(() => {
 	for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
 });
@@ -431,8 +435,6 @@ describe("test-growth: the workflow and the history job", () => {
 			"--artifact-dir",
 			artifacts,
 		]);
-		vi.restoreAllMocks();
-		vi.unstubAllEnvs();
 		expect(code).toBe(0);
 		expect(fs.readFileSync(step, "utf8")).toContain(
 			"### 20 slowest test files\n\nMean seconds per run over the newest 7 day lines.\n\n- 500.0 s `tests/week-slow.test.ts`\n- 25.0 s `tests/f24.test.ts`\n",
