@@ -97,7 +97,7 @@ export interface PostFilterEnv {
 
 // Words that hold a secret stem and name something else.
 const SECRET_FALSE_FRIENDS =
-	/passwordless|secretar[iy]|tokeni[sz](?:e|ing|ation)/g;
+	/passwordless|secretar(?:y|i)|tokeni[sz](?:e|ing|ation)/g;
 const SECRET_STEM =
 	/password|passwd|apikey|privatekey|credentials|secret|token/;
 // Any word ending in auth (`bearerauth`), so not `author` or `authority`.
