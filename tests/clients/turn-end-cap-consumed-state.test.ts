@@ -3005,6 +3005,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		rig: Rig,
 		rows: ReadonlyArray<readonly [number, string, string]>,
 		tool = "lsp",
+		severity: "error" | "warning" = "warning",
 	) => {
 		const file = path.join(rig.cwd, "run.ts");
 		touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
@@ -3025,6 +3026,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 					line,
 					rule,
 					tool,
+					severity,
 				})),
 			}),
 		});
@@ -3160,6 +3162,76 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			);
 			expect(idle).not.toContain("For this reason");
 			expect(rows).toHaveLength(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("ends a past-EOF record although the transcript shows its note", async () => {
+		// RECURRENCE GUARDED: #6623. Left out as told, the note never ended the
+		// record, which then held the commit gate for the rest of the session.
+		const rig = makeRig("pi-lens-6623-eof-");
+		try {
+			const host = piHost(rig);
+			let told = "";
+			for (const other of ["one.ts", "two.ts"]) {
+				// Recorded again with no live text between: a late primary answer.
+				const file = pastEofRecord(rig, "pe.ts", "z");
+				touch(rig, other);
+				told += (await host.turnEnd())?.content ?? "";
+				expect(pending(rig, file)).toBe(false);
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+			}
+			expect(count(told, RETIRED_NOTE)).toBe(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each([
+		{ of: "a late warning", line: false },
+		{ of: "a late error", severity: "error", line: true },
+		{ of: "a late warning and a failed test", failed: "before", line: true },
+		{ of: "a late warning, then a failed test", failed: "after", line: true },
+		{ of: "a late warning an older slot holds", old: true, line: true },
+	] as const)("the line about blockers and $of: $line", async (row) => {
+		// RECURRENCE GUARDED: #6623. The line came with advisories alone; a text
+		// check instead of the composer's own word lost it for unmarked blockers.
+		const rig = makeRig("pi-lens-6623-line-");
+		rig.lensGuard = true;
+		try {
+			const host = piHost(rig);
+			const failed = "failed" in row ? row.failed : undefined;
+			const fail = () => {
+				const file = path.join(rig.cwd, "t.test.ts");
+				fs.writeFileSync(file, "test();\n");
+				mergeGitGuardTestFailure(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					"T-FAILED",
+					[file],
+				);
+			};
+			late(
+				rig,
+				[[1, "r1", "bad"]],
+				"lsp",
+				"severity" in row ? row.severity : "warning",
+			);
+			if (failed === "before") fail();
+			await readOnlyTurn(rig, undefined, host.reader().transcript);
+			if (failed === "after") fail();
+			if ("old" in row) {
+				const { staged } = readDeliverySlot(rig.cwd, SESSION);
+				const { noBlocker, ...older } = staged ?? { content: "" };
+				expect(noBlocker).toBe(true);
+				updateDeliverySlot(rig.cwd, SESSION, { staged: older });
+			}
+			const told = host.entries.draft(host.reader())?.content;
+			expect(told).toContain("[r1] bad");
+			expect(told?.includes("T-FAILED")).toBe(failed !== undefined);
+			expect(told?.includes("Address 🔴 blockers")).toBe(row.line);
 		} finally {
 			rig.cleanup();
 		}

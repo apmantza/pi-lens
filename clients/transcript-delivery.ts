@@ -61,6 +61,11 @@ export interface ToldBlocker {
 	 * the same form, each with the line the agent last read for it.
 	 */
 	still?: string | undefined;
+	/**
+	 * #6623: the text calls them outdated. The last text on a file decides: live
+	 * findings and outdated ones never count as told for each other.
+	 */
+	stale?: true | undefined;
 }
 
 /**
@@ -270,6 +275,7 @@ export function toldBlocker(
 		stillLine?: string | undefined;
 		/** The message cap cut the text. */
 		cut?: boolean | undefined;
+		stale?: boolean | undefined;
 	},
 ): ToldBlocker {
 	const { file, fresh, still, stillLine } = told;
@@ -297,6 +303,7 @@ export function toldBlocker(
 				return at === undefined ? id : `${id}@${at}`;
 			})
 			.join(" "),
+		...(told.stale ? { stale: true } : {}),
 	};
 }
 
@@ -311,9 +318,10 @@ export interface TranscriptView {
 	visible(deliveryId: string): boolean;
 	/**
 	 * The file's findings that the next request replays and no later text ends,
-	 * each with the line it was last named at.
+	 * each with the line it was last named at. `stale` asks for the ones it
+	 * calls outdated.
 	 */
-	shownFindings(file: string): readonly ToldFinding[];
+	shownFindings(file: string, stale?: boolean): readonly ToldFinding[];
 	/** The next request replays this late linter row (`toldRow`). */
 	showsRow(id: string): boolean;
 	/** The next request replays this paragraph or general text. */
@@ -332,7 +340,8 @@ const isTold = (value: unknown): value is ToldBlocker =>
 	isText(value.file) &&
 	isText(value.id) &&
 	typeof value.errors === "number" &&
-	(value.still === undefined || isText(value.still));
+	(value.still === undefined || isText(value.still)) &&
+	(value.stale === undefined || value.stale === true);
 
 const isTopic = (value: unknown): value is ToldTopic =>
 	isFields(value) && isText(value.topic) && isText(value.id);
@@ -490,7 +499,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 	let context:
 		| {
 				ids: Set<string>;
-				blockers: Map<string, ToldFinding[]>;
+				blockers: Map<string, { stale: boolean; findings: ToldFinding[] }>;
 				sections: Set<string>;
 				topics: Map<string, string>;
 				rows: Set<string>;
@@ -499,7 +508,10 @@ export function readTranscript(session: SessionReader): TranscriptView {
 	const replayed = () => {
 		if (context) return context;
 		const ids = new Set<string>();
-		const blockers = new Map<string, ToldFinding[]>();
+		const blockers = new Map<
+			string,
+			{ stale: boolean; findings: ToldFinding[] }
+		>();
 		const sections = new Set<string>();
 		const topics = new Map<string, string>();
 		const rows = new Set<string>();
@@ -511,14 +523,17 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			for (const file of details.resolved ?? []) blockers.delete(file);
 			// A later text about a file states what is open there: a finding it
 			// names in neither form is over, so its return is news.
-			for (const { file, id, still = "" } of details.blockers ?? []) {
-				const before = (blockers.get(file) ?? []).map((one) => one.id);
+			for (const told of details.blockers ?? []) {
+				const { file, id, still = "", stale = false } = told;
+				const shown = blockers.get(file);
+				const before =
+					shown?.stale === stale ? shown.findings.map((one) => one.id) : [];
 				const kept = named(still).filter(({ id: one }) => {
 					const at = before.indexOf(one);
 					if (at >= 0) before.splice(at, 1);
 					return at >= 0;
 				});
-				blockers.set(file, [...named(id), ...kept]);
+				blockers.set(file, { stale, findings: [...named(id), ...kept] });
 			}
 		}
 		context = { ids, blockers, sections, topics, rows };
@@ -534,7 +549,10 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			return branch.has(id);
 		},
 		visible: (id) => replayed().ids.has(id),
-		shownFindings: (file) => replayed().blockers.get(file) ?? [],
+		shownFindings: (file, stale = false) => {
+			const shown = replayed().blockers.get(file);
+			return shown?.stale === stale ? shown.findings : [];
+		},
 		showsRow: (id) => replayed().rows.has(id),
 		showsSection: (id) => replayed().sections.has(id),
 		showsLast: ({ topic, id }) => replayed().topics.get(topic) === id,
@@ -658,9 +676,13 @@ function headline(raw: unknown, file?: string): string {
 	} = readDetails(raw) ?? {};
 	const findings = () => {
 		if (blockers.length > 0) {
-			const errors = blockers.reduce((sum, told) => sum + told.errors, 0);
-			const where = inFiles(blockers.map(({ file }) => file));
-			return `${errors} ${errors === 1 ? "error" : "errors"} in ${where}`;
+			const counts = ["error", "outdated error"].flatMap((name, outdated) => {
+				const errors = blockers
+					.filter(({ stale }) => (stale ? 1 : 0) === outdated)
+					.reduce((sum, told) => sum + told.errors, 0);
+				return errors ? [`${errors} ${name}${errors === 1 ? "" : "s"}`] : [];
+			});
+			return `${counts.join(" and ")} in ${inFiles(blockers.map(({ file }) => file))}`;
 		}
 		if (rows.length > 0) {
 			return `${countRows(rows)} in ${inFiles(rows.map(({ file }) => file))}`;

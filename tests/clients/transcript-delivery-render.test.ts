@@ -16,6 +16,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
 	openFindings,
 	findingMessage,
+	lateRowLine,
 	readTranscript,
 	renderFindingMessage,
 	sectionId,
@@ -71,6 +72,14 @@ describe("#5905: a shown finding", () => {
 		]);
 		const two = [...one, { file: "b.ts", id: "y", errors: 1 }];
 		expect(head(two)).toEqual(["pi-lens told the agent: 3 errors in 2 files"]);
+		// #6623: an outdated one is not counted as an error of now.
+		const stale = { file: "b.ts", id: "y", errors: 1, stale: true as const };
+		expect(head([stale])).toEqual([
+			"pi-lens told the agent: 1 outdated error in b.ts",
+		]);
+		expect(head([...one, stale])).toEqual([
+			"pi-lens told the agent: 2 errors and 1 outdated error in 2 files",
+		]);
 		// An entry from before #6623, or one with only an advisory.
 		expect(head(undefined)).toEqual(["pi-lens told the agent: advisory notes"]);
 	});
@@ -135,6 +144,20 @@ describe("#5905: a shown finding", () => {
 		for (const expanded of [false, true])
 			for (const line of draw(undefined, expanded, 20))
 				expect(visibleWidth(line)).toBeLessThanOrEqual(20);
+	});
+});
+
+describe("#6623: a late row", () => {
+	it.each([
+		["Avoid eval. It runs any text.", "Avoid eval."],
+		["Avoid e.g. eval! Use a parser.", "Avoid e.g. eval!"],
+		["Avoid eval\n  in a.b code", "Avoid eval in a.b code"],
+	])("says only the first sentence of %j", (message, said) => {
+		// RECURRENCE GUARDED: a long rule text pushed the row past the message cap.
+		const row = { id: "r", rule: "r", line: 2, column: 5, message };
+		expect(lateRowLine("a.ts", row as Diagnostic)).toBe(
+			`  a.ts:2:5 [r] ${said}`,
+		);
 	});
 });
 

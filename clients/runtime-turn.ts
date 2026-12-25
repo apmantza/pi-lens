@@ -136,11 +136,7 @@ import {
 import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import {
-	type BlockerSection,
-	blockerSection,
-	demotedBlockerSection,
-} from "./open-blockers.js";
+import { type BlockerSection, blockerSection } from "./open-blockers.js";
 import {
 	type ToldRow,
 	lateFindingsPart,
@@ -1281,6 +1277,8 @@ function driftCapNote(
 		: undefined;
 }
 
+const ADVISORY_LABEL = "ℹ️ Advisory — no action required this turn:\n";
+
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const {
 		ctxCwd,
@@ -2333,6 +2331,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				reason: `file shrank past cited line(s) ${deadLines.join(", ")}; retired after one degraded delivery`,
 			});
 		};
+	const writtenFileSet = files
+		.slice()
+		.sort((a, b) => compareOrdinal(a, b))
+		.join("|");
+	/** #6623: the counts of the notes this turn end leaves out. */
+	const silentDriftCounts: (() => void)[] = [];
 	const countDriftDeliveryOnDelivery =
 		(
 			bPath: string,
@@ -2341,7 +2345,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		) =>
 		(): void => {
 			const deliveryCount =
-				runtime.blockers.incrementInlineBlockerStaleDelivery(bPath);
+				runtime.blockers.incrementInlineBlockerStaleDelivery(
+					bPath,
+					writtenFileSet,
+				);
 			// The gate's rule, asked about the delivery just counted.
 			if (
 				admitBlockerReplay({
@@ -2494,13 +2501,33 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			} else if (driftAxis !== undefined) {
 				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
+			const section = blockerSection(
+				cwd,
+				record,
+				{ ...policy, body: policy.body },
+				host,
+				deps.transcript,
+				deadLines,
+			);
+			// #6623: the transcript shows the note, so the agent is not told again.
+			// The turn still counts towards the cap that ends the record, unless it
+			// wrote the files of the last one counted: such a repeat never did. A
+			// past-EOF note is always composed: that is what ends its record.
+			if (!section.untold && driftAxis !== undefined) {
+				if (record.staleCountedFiles !== writtenFileSet)
+					silentDriftCounts.push(
+						countDriftDeliveryOnDelivery(bPath, displayPath, driftAxis),
+					);
+				continue;
+			}
 			const advisoryPart =
-				demotedBlockerSection(
-					cwd,
-					record,
-					{ ...policy, body: policy.body },
-					deadLines,
-				) + (retirementNote ? `\n${retirementNote}` : "");
+				(driftAxis === undefined ? section.whole : section.text) +
+				(retirementNote ? `\n${retirementNote}` : "");
+			replayedBlockers.set(advisoryPart, {
+				...section,
+				filePath: bPath,
+				told: (sent) => section.told(sent.slice(ADVISORY_LABEL.length)),
+			});
 			// @delivery-surface: runtime-turn:unresolved-inline-blocker
 			advisoryParts.push(advisoryPart);
 			// #4617: the demoted advisory is about this file, which a no-write turn
@@ -7128,7 +7155,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// rides the blocker replay, so every advisory part gets the label.
 		...advisoryParts.map((raw) => ({
 			raw,
-			text: `ℹ️ Advisory — no action required this turn:\n${raw}`,
+			text: ADVISORY_LABEL + raw,
 		})),
 	];
 	const findingParts = composedParts.map((part) => part.text);
@@ -7177,6 +7204,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			},
 		});
 	};
+	if (holdScope.isCurrent()) for (const count of silentDriftCounts) count();
 	if (findingParts.length > 0) {
 		dbg(
 			`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`,
@@ -7255,10 +7283,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				hold.skipOnSuppressed === true &&
 				holdPlan.reachedParts.some((part) => part.raw === hold.part),
 		)
-			? files
-					.slice()
-					.sort((a, b) => compareOrdinal(a, b))
-					.join("|")
+			? writtenFileSet
 			: "";
 		// #5532: what the agent was TOLD is the section, not how this message words
 		// it: the signature reads a blocker's one line as the section it stands for.
@@ -7533,9 +7558,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #5999 S1: this session's own copy, which no other session's turn end or
 		// commit-gate write replaces. Written before the record: a process that
 		// dies between the two leaves the copy no other session can replace.
-		const stageOwnCopy = (staged: StagedTurnEnd): void =>
+		const stageOwnCopy = (staged: StagedTurnEnd): void => {
+			// #6623: an error row counts as a blocker, and so do the failed tests
+			// that a guard record adds to this turn's own content.
+			const noBlocker =
+				gateBlockerParts.length === 0 &&
+				!printedRows.some(({ kind }) => kind === "error") &&
+				staged.content === content;
 			updateDeliverySlot(cwd, deliveryAddress, {
-				staged,
+				staged: noBlocker ? { ...staged, noBlocker } : staged,
 				// #4921: the dedupe is per turn session (`last.sessionId` above).
 				last: {
 					signature,
@@ -7543,6 +7574,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					deliveryId: staged.deliveryId,
 				},
 			});
+		};
 		if (getFlag("lens-guard") || carried.length > 0) {
 			// With `--lens-guard` off this session claims nothing, so a record that
 			// holds another session's blocker keeps theirs alone.

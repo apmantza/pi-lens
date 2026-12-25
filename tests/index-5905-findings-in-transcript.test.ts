@@ -678,3 +678,133 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 		},
 	);
 });
+
+describe("#6623: a note about an outdated finding is told once", () => {
+	// RECURRENCE GUARDED: #6623. The note was no finding of the transcript, so
+	// each turn end that wrote another file sent it again, three times in all.
+	const shown = BAD.replaceAll("\\", "/");
+	const NOTE = `[stale — re-run to confirm] ${shown}`;
+	const LIVE = `Unresolved from this turn — ${shown}`;
+	const FRAMING = "Address 🔴 blockers before continuing";
+	/** One prompt in which `bad.ts` changes outside pi, and pi writes `name`. */
+	const outside = (root: string, name: string, tail: string): PiFauxReply[] => {
+		const [first, ...rest] = write(root, name, CLEAN_FILE);
+		return [
+			() => {
+				fs.writeFileSync(path.join(root, BAD), BLOCKING_FILE.concat(tail));
+				return first as ReturnType<PiFauxReplyFactory>;
+			},
+			...rest,
+		];
+	};
+	/** What each prompt's own entries say of `bad.ts`. */
+	async function perPrompt(handle: PiSession, prompts: number) {
+		const said: string[] = [];
+		for (let turn = 1; turn <= prompts; turn++) {
+			const before = findingEntries(handle).length;
+			await handle.prompt(`p${turn}`);
+			const text = findingEntries(handle)
+				.slice(before)
+				.map(({ content }) => content)
+				.join("\n");
+			said.push(
+				[text.includes(NOTE) && "note", text.includes(LIVE) && "live"]
+					.filter(Boolean)
+					.join("+") || (text ? "other" : "-"),
+			);
+		}
+		expect(handle.errors).toEqual([]);
+		return said;
+	}
+	/** How many records each turn end of `proj` retired so far, summed. */
+	const retired = async (handle: PiSession, proj: string) =>
+		(await handle.latencyRows()).rows
+			.filter((row) => row.toolName === "turn_end" && row.filePath === proj)
+			.reduce(
+				(sum, { metadata }) =>
+					sum +
+					Number(
+						(metadata as Record<string, unknown> | undefined)
+							?.demotedFindingsRetired ?? 0,
+					),
+				0,
+			);
+
+	it(
+		"until the finding is confirmed and outdated again",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("outdated-again", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 1\n"),
+				...write(root, "b.ts", CLEAN_FILE),
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 2\n"),
+				...listen(),
+			]);
+			expect(await perPrompt(handle, 6)).toEqual([
+				"live",
+				"note",
+				"-",
+				"live",
+				"note",
+				"-",
+			]);
+		},
+	);
+
+	it(
+		"news of another file comes without it",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("outdated-beside-news", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 1\n"),
+				...write(root, "other.ts", BLOCKING_FILE),
+			]);
+			expect(await perPrompt(handle, 3)).toEqual(["live", "note", "other"]);
+			expect(findingEntries(handle).at(-1)?.content).toContain("other.ts");
+		},
+	);
+
+	it(
+		"the silent turns still end the record",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle, proj } = await open("outdated-retires", (root) => {
+				const [changed, ...rest] = outside(root, "a.ts", "// 1\n");
+				const again = write(root, "a.ts", CLEAN_FILE).slice(0, 1);
+				return [
+					...write(root, "bad.ts", BLOCKING_FILE),
+					// The same file twice more: such a turn never counted.
+					...[changed as PiFauxReply, ...again, ...again, ...rest],
+					...write(root, "b.ts", CLEAN_FILE),
+				];
+			});
+			expect(await perPrompt(handle, 2)).toEqual(["live", "note"]);
+			expect(await retired(handle, proj)).toBe(0);
+			expect(await perPrompt(handle, 1)).toEqual(["-"]);
+			expect(await retired(handle, proj)).toBe(1);
+		},
+	);
+
+	it(
+		"the line about blockers comes with a blocker, not with a note alone",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6623. A message of advisories alone told the
+			// agent to address blockers that it did not hold.
+			const { handle } = await open("framing", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 1\n"),
+			]);
+			expect(await perPrompt(handle, 2)).toEqual(["live", "note"]);
+			const [live, note] = findingEntries(handle).map(({ content }) => content);
+			expect(live).toContain(FRAMING);
+			expect(note).toMatch(
+				/^\[pi-lens automated check — not a user request\] ℹ️ Advisory/,
+			);
+			expect(note).not.toContain(FRAMING);
+		},
+	);
+});
