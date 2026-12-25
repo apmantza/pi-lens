@@ -705,10 +705,10 @@ describe("Dispatch Flow", () => {
 			});
 			const dispatched = (...diagnostics: Diagnostic[]) =>
 				dispatchedIn("/project", diagnostics);
-			const dispatchedIn = async (
+			const resultIn = async (
 				cwd: string,
 				diagnostics: Diagnostic[],
-				facts = new FactStore(),
+				facts: FactStore,
 			) => {
 				registry = new RunnerRegistry();
 				const ids = [...new Set(diagnostics.map((d) => d.tool))];
@@ -727,7 +727,7 @@ describe("Dispatch Flow", () => {
 							},
 						}),
 					);
-				const result = await dispatchForFile(
+				return dispatchForFile(
 					createDispatchContext(
 						"test.ts",
 						cwd,
@@ -736,6 +736,13 @@ describe("Dispatch Flow", () => {
 					),
 					[{ mode: "all", runnerIds: ids }],
 				);
+			};
+			const dispatchedIn = async (
+				cwd: string,
+				diagnostics: Diagnostic[],
+				facts = new FactStore(),
+			) => {
+				const result = await resultIn(cwd, diagnostics, facts);
 				return result.diagnostics.map((d) => `${d.rule} ${d.severity}`).sort();
 			};
 			const unused = "'x' is declared but its value is never read.";
@@ -819,7 +826,7 @@ describe("Dispatch Flow", () => {
 				).toEqual(["no-unused-vars error", "typescript:6133 hint"]);
 			});
 
-			it("keeps an unused variable beside an unused import hint", async () => {
+			it("keeps an unrelated rule beside an unused hint at column 1", async () => {
 				expect(
 					await dispatched(
 						...server([[6133, 4, 1, unused]]),
@@ -1029,6 +1036,155 @@ describe("Dispatch Flow", () => {
 				expect(await dispatchedIn("/project", error, facts)).toEqual([
 					"typescript:2451 error",
 				]);
+			});
+
+			// Recurrence: the PR #6602 delta matched rows on one identity for "new"
+			// and another for "fixed", so a problem still reported was credited as
+			// fixed, and a problem nobody was told about was held back.
+			describe("across two dispatches", () => {
+				const change = async (
+					before: Diagnostic[],
+					after: Diagnostic[],
+					cwd = "/project",
+				) => {
+					const facts = new FactStore();
+					await resultIn(cwd, before, facts);
+					const result = await resultIn(cwd, after, facts);
+					return {
+						listed: result.diagnostics
+							.map((d) => `${d.rule}@${d.column} ${d.semantic}`)
+							.sort(),
+						fixed: result.resolvedCount,
+					};
+				};
+				const lint = finding("eslint", "no-unused-vars", 5);
+				const [hint] = server([[6133, 4, 5, unused]]);
+				const weak = finding("eslint", "no-redeclare", 5);
+				const [clash] = server([[2451, 1, 5, "Cannot redeclare."]]);
+				const lintError = finding("eslint", "no-const-assign", 5, "error");
+				const [error] = server([[2588, 1, 5, "Cannot assign."]]);
+				const quote = (column: number) =>
+					finding("shellcheck", "SC2086", column);
+				const syntaxPair = (column: number) => [
+					finding("shellcheck", "SC1073", column, "error"),
+					...server([["SC1073", 1, column, "Couldn't parse", "shellcheck"]]),
+				];
+				const serverQuote = (column: number) =>
+					server([["SC2086", 3, column, "quote it", "shellcheck"]])[0];
+
+				it.each<[string, Diagnostic[], Diagnostic[], string[], number]>([
+					["lint -> server hint", [lint], [hint], [], 0],
+					["both -> server hint", [lint, hint], [hint], [], 0],
+					["lint -> none", [lint], [], [], 1],
+					["both -> none", [lint, hint], [], [], 1],
+					[
+						"server hint -> lint",
+						[hint],
+						[lint],
+						["no-unused-vars@5 blocking"],
+						0,
+					],
+					[
+						"server hint -> both",
+						[hint],
+						[lint, hint],
+						["no-unused-vars@5 blocking"],
+						0,
+					],
+					[
+						"lint warning -> server error",
+						[weak],
+						[clash],
+						["typescript:2451@5 blocking"],
+						0,
+					],
+					[
+						"server error over a lint warning -> lint warning",
+						[weak, clash],
+						[weak],
+						["no-redeclare@5 warning"],
+						0,
+					],
+					[
+						"lint error -> server error",
+						[lintError],
+						[error],
+						["typescript:2588@5 blocking"],
+						0,
+					],
+					["both errors -> server error", [lintError, error], [error], [], 0],
+					["both errors -> lint error", [lintError, error], [lintError], [], 0],
+					["both errors -> none", [lintError, error], [], [], 2],
+					[
+						"two pairs of errors -> one pair",
+						[...syntaxPair(3), ...syntaxPair(20)],
+						syntaxPair(3),
+						[],
+						2,
+					],
+				])("%s", async (_, before, after, listed, fixed) => {
+					expect(await change(before, after)).toEqual({ listed, fixed });
+				});
+
+				it.each<[string, Diagnostic[], Diagnostic[], string[], number]>([
+					[
+						"a second one at a later column is new",
+						[quote(3)],
+						[serverQuote(3), serverQuote(20)],
+						["shellcheck:SC2086@20 warning"],
+						0,
+					],
+					[
+						"a second one at an earlier column is new",
+						[quote(20)],
+						[serverQuote(3), serverQuote(20)],
+						["shellcheck:SC2086@3 warning"],
+						0,
+					],
+					[
+						"one of two gone is one fixed",
+						[quote(3), quote(20)],
+						[serverQuote(3)],
+						[],
+						1,
+					],
+					[
+						"the only one at another column is the same one",
+						[quote(3)],
+						[serverQuote(5)],
+						[],
+						0,
+					],
+				])(
+					"one lint row answers for one server row: %s",
+					async (_, before, after, listed, fixed) => {
+						expect(await change(before, after)).toEqual({ listed, fixed });
+					},
+				);
+
+				it.each([
+					["alone", [hint]],
+					["beside the disabled copy", [lint, hint]],
+				])(
+					"blocks on a new server finding a disabled lint rule reported before, %s",
+					async (_, after) => {
+						const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6590-"));
+						fs.writeFileSync(
+							path.join(tmp, ".pi-lens.json"),
+							JSON.stringify({
+								rules: { "no-unused-vars": { disable: ["no-unused-vars"] } },
+							}),
+						);
+						try {
+							expect(await change([lint], after, tmp)).toEqual({
+								listed: ["typescript:6133@5 blocking"],
+								fixed: 0,
+							});
+						} finally {
+							fs.rmSync(tmp, { recursive: true, force: true });
+						}
+					},
+				);
 			});
 
 			it("never drops a blocking lint finding", async () => {

@@ -419,14 +419,25 @@ export function deltaBaselineFactKey(filePath: string): string {
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
  *    message there is another finding (#5816);
- * 4. the same id, the weakest: it may name no place, and the words changed.
+ * 4. the same id, the weakest: it may name no place, and the words changed;
+ * 5. the same problem under another tool's rule (`copyOf.restates`, #6590), at
+ *    the same column first. The earlier row is then not fixed, and the later
+ *    one is held back only where `copyOf.takesOver` accepts it.
  *
- * What is left is new after, and fixed before.
+ * What is left is new after, and fixed before, unless a paired row at its
+ * column stated its problem beside it: that problem is still reported.
  */
-function filterDelta<T extends { id: string; message: string }>(
+function filterDelta<
+	T extends { id: string; message: string; column?: number | undefined },
+>(
 	after: T[],
 	before: T[],
-	copyOf: { key: (d: T) => string; lane: (d: T) => string },
+	copyOf: {
+		key: (d: T) => string;
+		lane: (d: T) => string;
+		restates: (a: T, b: T) => boolean;
+		takesOver: (d: T) => boolean;
+	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
 	let fresh = after;
@@ -452,7 +463,31 @@ function filterDelta<T extends { id: string; message: string }>(
 	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
 	pair((d) => d.id);
 
-	return { new: fresh, fixed: [...unpaired] };
+	const restated = new Set<T>();
+	const sameColumn = (a: T, b: T) => a.column === b.column;
+	for (const anyColumn of [false, true]) {
+		for (const d of fresh) {
+			if (restated.has(d)) continue;
+			const earlier = before.find(
+				(b) =>
+					unpaired.has(b) &&
+					(anyColumn || sameColumn(d, b)) &&
+					copyOf.restates(d, b),
+			);
+			if (earlier === undefined) continue;
+			unpaired.delete(earlier);
+			restated.add(d);
+		}
+	}
+
+	const stillReported = before.filter((b) => !unpaired.has(b));
+	return {
+		new: fresh.filter((d) => !restated.has(d) || !copyOf.takesOver(d)),
+		fixed: [...unpaired].filter(
+			(b) =>
+				!stillReported.some((s) => sameColumn(s, b) && copyOf.restates(s, b)),
+		),
+	};
 }
 
 function toolPriority(tool: string, defectClass: string): number {
@@ -2373,17 +2408,18 @@ export async function dispatchForFile(
 		const filtered = filterDelta(
 			visibleDiagnostics,
 			applyOutputFilters(previousBaseline),
-			{ key: crossLaneKey, lane: (d) => d.tool },
+			{
+				key: crossLaneKey,
+				lane: (d) => d.tool,
+				restates: (a, b) => restatesFinding(a, b) || restatesFinding(b, a),
+				// #6590: a server finding a lint copy stood for last time is not
+				// new when the linter says nothing this time. A blocking one is,
+				// and so is a lint copy: the pending record names a blocker by
+				// tool and rule, so holding it back would drop the blocker.
+				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
+			},
 		);
-		// #6590: a server finding a lint copy stood for last time is not new
-		// when the linter says nothing this time.
-		const added = filtered.new.filter(
-			(d) =>
-				d.tool !== "lsp" ||
-				d.semantic === "blocking" ||
-				!previousBaseline.some((b) => restatesFinding(d, b)),
-		);
-		const isNew = new Set(added);
+		const isNew = new Set(filtered.new);
 		heldBackBlockers = visibleDiagnostics.filter(
 			(d) => d.semantic === "blocking" && !isNew.has(d),
 		);
@@ -2409,7 +2445,7 @@ export async function dispatchForFile(
 			),
 			{ unused: true, ...(heldBackWarnings && { warnings: () => true }) },
 		).map(withClassSeverity);
-		visibleDiagnostics = promoteDeltaFindingsToBlockers(added, {
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(filtered.new, {
 			unused: true,
 			warnings: warningsAsErrors,
 		});
