@@ -403,8 +403,8 @@ describe("host-provided peers are open; the supported window lives in install-sm
 	// in the row). NOT derived from the lockfile: its pi version is only a
 	// test host, not a promise. #5905 removed the pre-1.8.0 rows with the
 	// certified floor.
-	const RELEASE_QA_VERIFIED_HOSTS = ["1.8.0", "1.10.0", "1.11.0"];
-	const VERIFIED_MINOR_LINES = ["1.8", "1.10", "1.11"];
+	const RELEASE_QA_VERIFIED_HOSTS = ["1.8.0", "1.10.0", "1.11.0", "1.12.0"];
+	const VERIFIED_MINOR_LINES = ["1.8", "1.10", "1.11", "1.12"];
 
 	it("declares a window at all", () => {
 		expect(

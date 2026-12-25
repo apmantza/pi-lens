@@ -1091,6 +1091,9 @@ jobs:
         shell: bash
         env:
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
+          # #6553: the one pull request job whose Node 22 workers keep the hook-based async
+          # context that users run (vitest.config.ts).
+          PI_LENS_TEST_ASYNC_HOOKS: '1'
         run: |
           set -euo pipefail
           mapfile -t FILES < "$RUNNER_TEMP/windows-vitest-files.txt"
