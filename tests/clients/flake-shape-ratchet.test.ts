@@ -2631,6 +2631,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#5737: the late pull must be on the server before the cap closes the document, and only the server's own trace shows that; the poll is bounded by its own timeout",
 	},
+	"ungoverned-wait-for:clients/lsp/pull-empty-standing-finding-6592.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"#6592: the server's late push resolves no awaitable the test holds; the test asks again until the answer changes, bounded by its own timeout",
+	},
 	"ungoverned-wait-for:clients/lsp/request-sender-5097.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:

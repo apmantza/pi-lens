@@ -1,3 +1,4 @@
+// flake-shape: ungoverned-wait-for — the check runs in a real server process and its late push resolves no awaitable the test holds, so the test asks again until the answer changes, as a session does.
 /**
  * #6592: rust-analyzer pushes its cargo-check findings and answers every pull
  * with an empty set. A re-send of the same text cleared the pushed finding, the

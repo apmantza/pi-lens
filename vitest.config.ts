@@ -371,8 +371,6 @@ const lspSpawnHeavyInclude = [
 	// launchLSP/getServerById marker, so the census cannot derive it (its known
 	// marker gap); membership is by hand.
 	"tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts",
-	// #6592: the save-triggered push races real checks of a real server child.
-	"tests/clients/lsp/pull-empty-standing-finding-6592.test.ts",
 	// #4758: a real pyright-langserver child (skipped, with a named reason, when
 	// none is installed) behind a real initialize handshake, then a first-
 	// diagnostics wait of up to 30 s per case — the #1022/#2332 shape of its
@@ -764,6 +762,8 @@ export const wallClockBudgetInclude = [
 	// #5151: the bytes of a PowerShell BOM file over a real fixture-server stdio
 	// stream; the same #1022/#2332 handshake contention class as its lane siblings.
 	"tests/clients/lsp/powershell-bom-wire-5151.integration.test.ts",
+	// #6592: the save-triggered push races real checks of a real server child.
+	"tests/clients/lsp/pull-empty-standing-finding-6592.test.ts",
 	// #2703 review r1: the push-wait settle guard drains one real setImmediate tick so Node can deliver `unhandledRejection` (flake-shape admission).
 	"tests/clients/lsp/push-wait-settle-rejection.test.ts",
 	// #5978: a real python3 venv and a real pyright-langserver child (skipped,
