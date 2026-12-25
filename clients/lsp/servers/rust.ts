@@ -1,10 +1,10 @@
 /** Rust server definition and Cargo workspace root (#277 step 1). */
 
+import { readBoundedFileAsync } from "../../bounded-file-read.js";
 import {
 	hasCargoWorkspaceTable,
 	readCargoWorkspaceExclude,
 	readCargoWorkspaceMembers,
-	readTextFileOrUndefined,
 } from "../../cargo-manifest.js";
 import { recordDegradationOnce } from "../../degradation-ledger.js";
 import { KIND_EXTENSIONS } from "../../file-kinds.js";
@@ -106,7 +106,8 @@ function RustWorkspaceRoot(markers: RootMarkerGroups): RootFunction {
 			const parent = path.dirname(current);
 			if (parent === current || parent === fsRoot) break;
 			const parentCargoPath = path.join(parent, "Cargo.toml");
-			const parentCargoContent = await readTextFileOrUndefined(parentCargoPath);
+			const parentCargoContent = (await readBoundedFileAsync(parentCargoPath))
+				.text;
 			if (
 				parentCargoContent !== undefined &&
 				hasCargoWorkspaceTable(parentCargoContent)

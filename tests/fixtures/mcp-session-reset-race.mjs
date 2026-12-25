@@ -10,7 +10,8 @@ const isServer = /[\\/]mcp[\\/]server\.js$/.test(process.argv[1] ?? "");
 
 if (eventLog && isMainThread && isServer) {
 	const configPath = process.env.PI_LENS_CONFIG_PATH;
-	const read = fs.readFileSync;
+	const { closeSync, openSync } = fs;
+	const configFds = new Set();
 	const record = (event) =>
 		fs.appendFileSync(eventLog, `${JSON.stringify(event)}\n`);
 	// The config read after which the write lands (1-based, per chunk).
@@ -18,9 +19,15 @@ if (eventLog && isMainThread && isServer) {
 	// Undefined until the chunk carrying session_start arrives.
 	let reads;
 
-	fs.readFileSync = function (file, ...rest) {
-		const content = read.call(this, file, ...rest);
-		if (reads === undefined || file !== configPath) return content;
+	fs.openSync = function (file, ...rest) {
+		const fd = openSync.call(this, file, ...rest);
+		if (reads !== undefined && file === configPath) configFds.add(fd);
+		return fd;
+	};
+	// The close is the first moment the whole config has been read.
+	fs.closeSync = function (fd) {
+		closeSync.call(this, fd);
+		if (!configFds.delete(fd)) return;
 		const limit = Error.stackTraceLimit;
 		Error.stackTraceLimit = 40;
 		const stack = new Error().stack ?? "";
@@ -29,7 +36,7 @@ if (eventLog && isMainThread && isServer) {
 			/at invalidateMcpSessionIfConfigChanged .*\n\s+at (?:async )?(\w+)/.exec(
 				stack,
 			)?.[1];
-		if (!caller) return content;
+		if (!caller) return;
 		reads += 1;
 		record({ read: caller });
 		if (reads === writeAt) {
@@ -39,7 +46,6 @@ if (eventLog && isMainThread && isServer) {
 			);
 			record({ wrote: true });
 		}
-		return content;
 	};
 	syncBuiltinESMExports();
 

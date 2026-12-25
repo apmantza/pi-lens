@@ -257,6 +257,7 @@ import { publicationLeavesErrorsOpen } from "./diagnostic-evidence.js";
 import {
 	attemptTsserverSyncDiagnostics,
 	TSSERVER_REQUEST_COMMAND,
+	canAskTsserver,
 	type TsserverHeldSend,
 } from "./tsserver-sync.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
@@ -4869,6 +4870,8 @@ export class LSPService {
 			// (undefined = the race didn't produce an answer; the end-of-wait
 			// fallback below may still fill it in on a timed-out empty result).
 			let tsserverSyncEligible = false;
+			// #6581: the raced ask got vtsls's `null`; not asked again.
+			let unreadableReply = false;
 			// #1639/#3187: `ensureWarmForSweep`'s readiness probe (`source:
 			// "lsp_sweep_warmup"`) is the one touch that is single-server,
 			// `clientScope: "primary"` and NON-collecting at the same time. Both
@@ -5104,16 +5107,11 @@ export class LSPService {
 
 				// #707: evaluate the tsserver sync clean-confirm gate BEFORE the wait
 				// starts. Cheap synchronous gates first (notify succeeded, collecting,
-				// primary scope, `serverId === "typescript"` — the sync commands this
-				// races are tsserver-specific protocol extensions, not a generic
-				// push-only capability, so #799 giving other servers (marksman) the
-				// SAME `silentOnClean` marker must not route them into a sync attempt
-				// that can never succeed for them), then the live capability-snapshot
-				// tier classification (`classifyCascadeWaitTier`, which also excludes
-				// native-ts7 via `launchVariant`). Every other server fails this
-				// synchronous gate and pays ZERO extra work — not even the snapshot
-				// read; a non-typescript `silentOnClean` server instead gets the
-				// generic (non-racing) clean-confirm fallback further below.
+				// primary scope), then `canAskTsserver` (#6581: the advertised command,
+				// never the server id, so a custom or overridden launch is asked too;
+				// native TS7 is not) and the push-only mode, since a pull primary
+				// answers this version through its pull. Every other server fails this
+				// gate and pays nothing.
 				// #3187: the warm-up touch is eligible too, though it collects
 				// nothing. `collectDiagnostics` is here because a touch that discards
 				// its diagnostics has nothing to carry a confirm INTO — but the warm-up
@@ -5133,27 +5131,26 @@ export class LSPService {
 				// sweep's: it read each clean file from 1000 ms of silence, which made
 				// a sweep of 597 files take 435 s. Its auxiliaries are still awaited
 				// in full (`pushWait` below).
-				if (
-					!notifyWriteTimedOut &&
-					(options.collectDiagnostics === true || isWarmupTouch) &&
-					(clientScope === "primary"
-						? spawned.length === 1
-						: clientScope === "with-auxiliary" || clientScope === "all") &&
-					primaryEntries.length === 1 &&
-					primaryEntries[0].client.serverId === "typescript" &&
-					getStrategy(
-						primaryEntries[0].client.serverId,
-						primaryEntries[0].client.getLaunchVariant?.(),
-					).silentOnClean === true
-				) {
-					try {
-						const snapshots = await this.getCapabilitySnapshots(filePath);
-						tsserverSyncEligible =
-							classifyCascadeWaitTier(this, filePath, snapshots) ===
-							"tier3-silent";
-					} catch {
-						// Fail-safe: ineligible — today's full wait, no sync attempt.
+				try {
+					if (
+						!notifyWriteTimedOut &&
+						(options.collectDiagnostics === true || isWarmupTouch) &&
+						(clientScope === "primary"
+							? spawned.length === 1
+							: clientScope === "with-auxiliary" || clientScope === "all") &&
+						primaryEntries.length === 1 &&
+						canAskTsserver(
+							primaryEntries[0].client.getAdvertisedCommands?.(),
+							primaryEntries[0].client.getLaunchVariant?.(),
+						) &&
+						primaryEntries[0].client.getWorkspaceDiagnosticsSupport().mode ===
+							"push-only"
+					) {
+						tsserverSyncEligible = true;
 					}
+				} catch {
+					// A client whose capability read throws is not asked: the touch stays
+					// unconfirmed, as before the question existed.
 				}
 
 				const waitStartedAt = Date.now();
@@ -5841,16 +5838,22 @@ export class LSPService {
 													touchAbortSignal,
 												),
 												contentHash,
+												() => {
+													unreadableReply = true;
+												},
 											);
 								if (answer === undefined) {
 									// Unavailable, failed, cut at the deadline or aborted. A server
 									// that cannot be asked is decided by the push wait on its own
 									// budget. For one that can (#6547), the push wait ends, and
 									// without a published error the end-of-wait fallback below asks
-									// once more.
-									askUnanswered = primaryClient
-										.getAdvertisedCommands()
-										.includes(TSSERVER_REQUEST_COMMAND);
+									// once more. #6581: a reply this module cannot read (vtsls)
+									// is a server that cannot be asked.
+									askUnanswered =
+										!unreadableReply &&
+										primaryClient
+											.getAdvertisedCommands()
+											.includes(TSSERVER_REQUEST_COMMAND);
 									await primaryPhase;
 									return;
 								}
@@ -6751,8 +6754,7 @@ export class LSPService {
 			// timeout) and the wait timed out with an empty result on an eligible
 			// touch, give the sync clean-confirm one last shot before reporting
 			// inconclusive. `tsserverSyncEligible` already encodes every gate (notify
-			// succeeded, collecting, one primary, tier3-silent classic typescript —
-			// native-ts7 excluded by `classifyCascadeWaitTier`). If the sync call
+			// succeeded, collecting, one primary, push-only, `canAskTsserver`). If the sync call
 			// answers (even with an empty body, which is a confirmed clean), we use
 			// those diagnostics as the confirmed result and clear the
 			// `diagnosticsTimedOut` flag so the touch is no longer treated as
@@ -6765,6 +6767,7 @@ export class LSPService {
 			if (
 				diagnosticsTimedOut &&
 				tsserverSyncEligible &&
+				!unreadableReply &&
 				// #5895 r11 (Greptile ALH-f): after the caller's abort no new wait
 				// starts on this touch: an Escape must not buy a second wait. A
 				// death still asks: the dead client refuses at once.
@@ -6824,8 +6827,8 @@ export class LSPService {
 			// typescript's active sync-command race above. That mechanism is
 			// TS-specific (`attemptTsserverSyncDiagnostics` races an actual
 			// `typescript.tsserverRequest` — no equivalent protocol exists for
-			// e.g. marksman) and is now scoped to `serverId === "typescript"`
-			// only (see the gate above), so it never fires for another
+			// e.g. marksman) and is asked only of a server that advertises it
+			// (see the gate above), so it never fires for another
 			// `silentOnClean` server. This is the generic fallback for those
 			// servers: if the wait ran its full budget with a successful notify
 			// write and nothing published, and the live capability snapshot
@@ -8486,6 +8489,9 @@ export class LSPService {
 			if (!entry?.isAlive()) continue;
 			const run = entry.executeReadOnlyCommand;
 			if (typeof run !== "function") continue;
+			// #6581: the file's first live client may be an auxiliary. A custom
+			// server's row comes after them, so ask the one that offers the command.
+			if (!entry.getAdvertisedCommands().includes(command)) continue;
 			return run.call(entry, command, args);
 		}
 		return { executed: false, reason: "no live LSP server for file" };

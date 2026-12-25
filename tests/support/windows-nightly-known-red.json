@@ -148,23 +148,52 @@
 			"shape": "backslash-expectation"
 		},
 		{
-			"file": "tests/index-4725-stale-gate-record.test.ts",
-			"shape": "backslash-expectation"
+			"file": "tests/index-commit-gate-records.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > clears a day-old live-blocker record once the session fixes the file it names, and the next session commits"
 		},
 		{
-			"file": "tests/index-4751-newsession-turn-end-scope.test.ts",
-			"shape": "backslash-expectation"
+			"file": "tests/index-commit-gate-records.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > clears a day-old record the --lens-guard-off writer left at the first clean turn end, and the next turn commits"
 		},
 		{
-			"file": "tests/index-4921-session-owned-blockers.test.ts",
-			"shape": "backslash-expectation"
+			"file": "tests/index-commit-gate-records.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > lets the first commit of a session through when the only record is a day-old no-blocker claim"
+		},
+		{
+			"file": "tests/index-commit-gate-records.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > retires a day-old record that claims no blocker at the first session's clean turn, and the next session commits"
+		},
+		{
+			"file": "tests/index-commit-gate-records.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > still refuses a day-old record whose blocker is live, after a clean turn elsewhere, and names the file to fix"
+		},
+		{
+			"file": "tests/index-two-session-blockers.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4751 newsession turn end scope > #4751: a session pi starts with newSession owns its own turn-end scope > delivers the new session's turn-end findings for its own write and records its section under its id"
+		},
+		{
+			"file": "tests/index-two-session-blockers.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4751 newsession turn end scope > #4751: a session pi starts with newSession owns its own turn-end scope > keeps the primary's worklist when a subagent runs a turn inside the primary's writing turn"
+		},
+		{
+			"file": "tests/index-two-session-blockers.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4921 session owned blockers > #4921: a concurrent session's turn end admits only its own inline blockers > keeps the primary's blocker out of a secondary in the same project, and its guard section under its own id"
+		},
+		{
+			"file": "tests/index-two-session-blockers.test.ts",
+			"shape": "backslash-expectation",
+			"test": "#4921 session owned blockers > #4921: a concurrent session's turn end admits only its own inline blockers > keeps the primary's blocker, sidecar and dedupe stamp out of a secondary in another root"
 		},
 		{
 			"file": "tests/index-4943-telemetry-session-stamp.test.ts",
-			"shape": "backslash-expectation"
-		},
-		{
-			"file": "tests/index-4943-turn-end-delivery-slot.test.ts",
 			"shape": "backslash-expectation"
 		},
 		{
@@ -240,13 +269,15 @@
 			"intermittent": true
 		},
 		{
-			"file": "tests/index-4738-blocker-session-owner.test.ts",
-			"shape": "git-not-a-repo"
+			"file": "tests/index-two-session-blockers.test.ts",
+			"shape": "git-not-a-repo",
+			"test": "#4738 blocker session owner > #4738: a second session's blocker write keeps the first session's blocker > refuses the commit on the first session's blocker after the second session fixes only its own"
 		},
 		{
-			"file": "tests/index-4941-commit-gate-by-repo.test.ts",
+			"file": "tests/index-commit-gate-records.test.ts",
 			"shape": "git-not-a-repo",
-			"intermittent": true
+			"intermittent": true,
+			"test": "#4941 commit gate by repo > #4941: a commit is gated by the blockers in its own repository > still refuses a secondary committing in the repository that holds the primary's blocker"
 		},
 		{
 			"file": "tests/clients/git-guard.test.ts",
@@ -522,10 +553,10 @@
 			"test": "#5950 grid row 5: the record read by a new activation of the same session > X13 reload: file fixed outside pi: one refusal naming the re-check, then clear"
 		},
 		{
-			"file": "tests/index-5999-addressee-slots.test.ts",
+			"file": "tests/index-two-session-blockers.test.ts",
 			"reason": "passes alone on windows-latest (windows-repeat-probe 50011557286) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the first prompt's turn-end message names one of the two blockers a two-write turn raised",
 			"intermittent": true,
-			"test": "#5999 S1: a blocker that is gone leaves its session's waiting message > P's next prompt names only its live blocker after S fixed the other and took the record"
+			"test": "#5999 addressee slots > #5999 S1: a blocker that is gone leaves its session's waiting message > P's next prompt names only its live blocker after S fixed the other and took the record"
 		},
 		{
 			"file": "tests/index-4687-lazy-tools-per-model.test.ts",

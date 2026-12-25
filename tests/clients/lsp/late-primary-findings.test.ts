@@ -18,7 +18,7 @@
  *    never clean, and returns before the check publishes (no extra wait);
  *  - next edit: a re-touch after the publish returns the error (a staged
  *    finding reaching the next request is witnessed in
- *    `tests/index-4921-session-owned-blockers.test.ts`, not here);
+ *    `tests/index-two-session-blockers.test.ts`, not here);
  *  - turn end: the marked primary pair drains through `handleTurnEnd` and
  *    delivers, recording the blocker;
  *  - commit gate: `absorbLatePrimaryBlockers` records it and

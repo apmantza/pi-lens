@@ -4,7 +4,7 @@
  * (`clients/runtime-context.ts`) combine them with the project's one record.
  *
  * The two-session defect itself is driven end to end in
- * `tests/index-5999-addressee-slots.test.ts`; these cells cover the states a
+ * `tests/index-two-session-blockers.test.ts`; these cells cover the states a
  * real pair of sessions reaches rarely: a released record, the cap, the age
  * window, a store that cannot be written, and the record's other writers.
  */

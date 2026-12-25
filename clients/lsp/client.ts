@@ -15,7 +15,7 @@ import { access, lstat, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { emitBounded } from "../bounded-telemetry.js";
-import { readTextFileOrUndefined } from "../cargo-manifest.js";
+import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	combineAbortSignals,
 	untilAborted,
@@ -7135,7 +7135,7 @@ async function sendSaveAfterContent(
 	if (
 		saved ||
 		(pushedFindingMissing(state, normalizedPath) &&
-			(await readTextFileOrUndefined(uriToPath(uri))) === content)
+			(await readBoundedFileAsync(uriToPath(uri))).text === content)
 	)
 		await sendDidSave(state, normalizedPath, uri, content);
 }

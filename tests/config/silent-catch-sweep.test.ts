@@ -252,11 +252,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "02050d1a4123b5fa",
 		reason: PRE_RULE,
 	}, // :728, :1122
-	"clients/cargo-manifest.ts": {
-		silent: 1,
-		sites: "a20c996a9fada895",
-		reason: PRE_RULE,
-	}, // :56
 	"clients/child-unref.ts": {
 		silent: 4,
 		sites: "5b3e0cc2b4626e61",
@@ -302,11 +297,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "a65a2fc73147ea76",
 		reason: PRE_RULE,
 	}, // :292, :379
-	"clients/config-resolve.ts": {
-		silent: 1,
-		sites: "33a9e0b274f62942",
-		reason: PRE_RULE,
-	}, // :150
 	"clients/dead-code-client.ts": {
 		silent: 2,
 		sites: "f840b5b2c186908a",
@@ -496,8 +486,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :168 (2 -> 1, #5120: the write lock's swallow went with withLock)
 	"clients/file-utils.ts": {
-		silent: 9,
-		sites: "705c2aa32c1d05db",
+		silent: 8,
+		sites: "b805f463286e06e4",
 		reason: PRE_RULE,
 	}, // :341, :361, :379, :383, :386, :513, :1010, :1455, :1764 (#4689 batch 8: dataDirCanonicalRoot's realpath-probe catch is gone with the probe; the adoption's handlers declare their none; 10 -> 9 #5417: detectFileChangedAfterCommand's read-back declares its none)
 	"clients/fix-run-restore.ts": {
@@ -797,11 +787,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "d78f45e527c157b9",
 		reason: PRE_RULE,
 	}, // :168, :359, :751, :773
-	"clients/lsp/servers/jvm.ts": {
-		silent: 1,
-		sites: "f13730d0ac6ea89f",
-		reason: PRE_RULE,
-	}, // :47
 	"clients/lsp/servers/typescript.ts": {
 		silent: 10,
 		sites: "20b23741bcaea555",
@@ -982,8 +967,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :101, :171, :492 (9 -> 3, #5984; one moved from readProjectChanges into readLogRows)
 	"clients/project-conventions.ts": {
-		silent: 4,
-		sites: "1193fe101af3d248",
+		silent: 3,
+		sites: "ddaf5c83d4466f0a",
 		reason: PRE_RULE,
 	}, // :50, :60, :167, :178
 	"clients/project-diagnostics/cache.ts": {
@@ -1022,8 +1007,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :520, :532, :573, :701, :1085, :1430, :1460, :1907, :1970, :2007, :2043, :2049, :2083, :2551, :2588
 	"clients/python-environment.ts": {
-		silent: 2,
-		sites: "fdb37e43ccea75d0",
+		silent: 1,
+		sites: "1121db07e56e2852",
 		reason: PRE_RULE,
 	}, // :86, :338
 	"clients/quiet-window.ts": {
@@ -1080,8 +1065,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :68, :88, :117, :132, :216, :229, :259, :273, :304
 	"clients/review-graph/import-resolvers.ts": {
-		silent: 4,
-		sites: "51ab9149e19aae27",
+		silent: 3,
+		sites: "bb6f98ea8f08ba13",
 		reason: PRE_RULE,
 	}, // :50, :58, :80, :454
 	"clients/review-graph/tsconfig-paths.ts": {
@@ -1090,8 +1075,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :126, :227, :266
 	"clients/review-graph/workspace-modules.ts": {
-		silent: 10,
-		sites: "a42f1d7b6df1cfb9",
+		silent: 4,
+		sites: "69d1c247a33673d0",
 		reason: PRE_RULE,
 	}, // :98, :142, :224, :250, :264, :285, :297, :461, :496, :507
 	"clients/ruff-client.ts": {
@@ -1189,8 +1174,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :48, :73
 	"clients/test-runner-client.ts": {
-		silent: 11,
-		sites: "b25abeef8efcdc57",
+		silent: 10,
+		sites: "066df2aee4998038",
 		reason: PRE_RULE,
 	}, // :361, :1167, :1255, :1300, :1399, :1602, :2016, :2097, :2364, :3526, :3535
 	"clients/test-runner-delivery.ts": {
@@ -1205,8 +1190,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :123, :130
 	"clients/tool-agreement.ts": {
-		silent: 4,
-		sites: "e017bc50f4862a65",
+		silent: 2,
+		sites: "d235136c03bcf314",
 		reason: PRE_RULE,
 	}, // :496, :502, :569, :694
 	"clients/tool-cwd.ts": {
