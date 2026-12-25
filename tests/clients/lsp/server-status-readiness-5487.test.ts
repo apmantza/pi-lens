@@ -1703,11 +1703,13 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		const burst = (b1: Steps | null, b2: Steps, budgetMs = 1500) =>
 			touch(b1 ? [b1, b2] : [b2], b1 ? [{ waitMs: 0 }] : [], { budgetMs });
 
-		it("pairs a late empty answer arriving after B2 to B2's send ordinal", async () => {
+		// #6549: this cell and the three below used to read `answered`: the empty set
+		// of an older send passed for the clean answer of the latest one.
+		it("does not take B1's late empty answer for B2", async () => {
 			expect(await burst([[300, "empty"]], [])).toEqual({
-				outcome: "answered",
-				listed: [],
-				pathVersion: true,
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
 				bound: false,
 			});
 		}, 15_000);
@@ -1784,19 +1786,19 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
-		// #6230 L2: no general lapse. LSP 3.18 obliges a conformant server to
-		// publish after every change, so an owed send past the wait budget stays
-		// owed and a later answer cannot bind to a newer send.
-		it("pairs a conformant server's later answer to the current send past the wait budget", async () => {
+		// #6230 L2: no lapse at the wait budget. LSP 3.18 obliges a conformant
+		// server to publish after every change, so an owed send past the wait
+		// budget stays owed until the server was quiet (#6549).
+		it("does not take an empty answer right after a send the server skipped", async () => {
 			expect(
 				await touch(
 					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
 					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
 				),
 			).toEqual({
-				outcome: "answered",
-				listed: [],
-				pathVersion: true,
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
 				bound: false,
 			});
 		}, 15_000);
@@ -1807,7 +1809,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// and the touch's empty answer stays unattributed. The lapse's measured
 		// reasons (typescript-language-server, yaml-language-server) are
 		// primaries.
-		it("pairs an auxiliary's later answer to the current send past the wait budget", async () => {
+		it("does not take an auxiliary's empty answer right after a send it skipped", async () => {
 			expect(
 				await touch(
 					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
@@ -1815,9 +1817,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					{ serverId: "fake-aux", role: "auxiliary" },
 				),
 			).toEqual({
-				outcome: "answered",
-				listed: [],
-				pathVersion: true,
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
 				bound: false,
 			});
 		}, 15_000);
@@ -1871,13 +1873,12 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
-		// With no fence, one publication for a burst arrives after the touch's
-		// send and pairs to that send's ordinal.
-		it("pairs one answer to a burst from a server with no fence to the touch's send", async () => {
+		// With no fence, one empty set for a burst may be the first send's.
+		it("does not take one empty answer to a burst from a server with no fence", async () => {
 			expect(await touch([[], [[300, "empty"]]], [{ waitMs: 0 }])).toEqual({
-				outcome: "answered",
-				listed: [],
-				pathVersion: true,
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
 				bound: false,
 			});
 		}, 15_000);

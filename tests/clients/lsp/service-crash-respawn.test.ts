@@ -23,6 +23,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as clientModule from "../../../clients/lsp/client.js";
+import { publicationCountsForPath } from "../../../clients/lsp/diagnostic-evidence.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -124,6 +125,12 @@ function makeClient(serverId: string, root: string) {
 					),
 			),
 		},
+		getSentContent: (filePath: string) =>
+			clientModule.sentContentFor(state, filePath),
+		getPublicationCountsForPath: (filePath: string) =>
+			publicationCountsForPath(state, normalizeMapKey(filePath)),
+		hasNotifyInFlight: (filePath: string) =>
+			clientModule.hasNotifyInFlightFor(state, filePath),
 		getDiagnosticsVersionForPath: (filePath: string) =>
 			holds(filePath) ? 1 : 0,
 		getDiagnostics: (filePath: string) => (holds(filePath) ? [ERROR] : []),

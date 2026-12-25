@@ -27,8 +27,16 @@ export type Finding = "none" | "warning" | "error";
  * where the server is asked something then; else as `late`.
  * `command`: a server with a direct diagnostics command answers that, and holds
  * its publication until `publish`; else as `now`.
+ * `overdue`: the answer the server still held for the text before arrives in
+ * this edit's wait, and this text's own is held until `publish`.
  */
-export type Reply = "now" | "late" | "never" | "between" | "command";
+export type Reply =
+	| "now"
+	| "late"
+	| "never"
+	| "between"
+	| "command"
+	| "overdue";
 
 /** One finding of the current text, by its unique message. */
 export interface CurrentFinding {
@@ -73,7 +81,7 @@ export interface LateAnswerDriver {
 	answered(): boolean;
 	/**
 	 * What the server is known to find in the current text: also a set it left
-	 * unsaid because it did not change.
+	 * unsaid because it did not change, or holds behind an overdue answer.
 	 */
 	stillFound(): readonly CurrentFinding[];
 	alive(): boolean;
@@ -249,6 +257,7 @@ const replyArb = fc.constantFrom<Reply>(
 	"never",
 	"between",
 	"command",
+	"overdue",
 );
 
 const inOrder = (...steps: readonly LateAnswerCommand[]): LateAnswerCommand =>
@@ -267,6 +276,12 @@ export const lateAnswerCommands = [
 	fc.constant(commit()),
 	fc.constant(crash()),
 	fc.constant(publishOld()),
+	// Weighted (#6549): the answer to one edit arrives in the wait of the next.
+	fc
+		.tuple(findingArb, fc.constantFrom<Finding>("warning", "error"))
+		.map(([before, f]) =>
+			inOrder(edit(before, "late"), edit(f, "overdue"), commit(), publish()),
+		),
 	// Weighted (#6528 V1): 300 free runs never drew touches with no session on
 	// both sides of a publication nobody was told.
 	fc

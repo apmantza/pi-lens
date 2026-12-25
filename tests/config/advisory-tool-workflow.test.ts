@@ -83,22 +83,46 @@ describe("#2706 advisory tooling workflow contracts", () => {
 		]);
 	});
 
-	it("keeps oxfmt as a gating, named job", () => {
-		const job = ci.jobs.oxfmt;
-		expect(job?.name).toBe("oxfmt format check");
-		expect(job?.["continue-on-error"]).not.toBe(true);
-		expect(isAdvisoryCheck("oxfmt format check")).toBe(false);
-	});
-
 	// Recurrence: #2837 -- master went red after #2827/#2829 merged unused
 	// exports while knip was advisory. Once gating, a rename back to
 	// "(advisory)", a continue-on-error, or an ADVISORY_CHECKS entry would
-	// silently let that class merge again.
-	it("keeps knip as a gating, named job", () => {
-		const job = ci.jobs.knip;
-		expect(job?.name).toBe("knip");
+	// silently let that class merge again. #5182: both run as steps of the gating
+	// `Lint & type-check` job.
+	it.each([
+		["oxfmt", "npm run fmt:check"],
+		["knip", "node scripts/run-knip.mjs"],
+	])(
+		"keeps %s in a gating job, as a step that cannot be tolerated",
+		(_tool, run) => {
+			const job = ci.jobs["lint-and-typecheck"];
+			expect(job?.name).toBe("Lint & type-check");
+			expect(job?.["continue-on-error"]).not.toBe(true);
+			expect(isAdvisoryCheck("Lint & type-check")).toBe(false);
+			const found = (job?.steps ?? []).filter((step) => step.run === run);
+			expect(found).toHaveLength(1);
+			expect(found[0]).not.toHaveProperty("continue-on-error");
+		},
+	);
+
+	// Recurrence (#6569 review F2): the check reads the fragments from disk, so a
+	// sparse checkout without them passes an invalid one with "0 entries".
+	it("keeps the changelog check in a gating job, with its files checked out", () => {
+		const job = ci.jobs.changes;
 		expect(job?.["continue-on-error"]).not.toBe(true);
-		expect(isAdvisoryCheck("knip")).toBe(false);
+		const steps = job?.steps ?? [];
+		const found = steps.filter((step) =>
+			step.run?.includes("check-changelog-fragments.mjs"),
+		);
+		expect(found.map((step) => step.run)).toEqual([
+			'node scripts/check-changelog-fragments.mjs --base "$BASE_SHA" --head "$HEAD_SHA"',
+		]);
+		expect(found[0]).not.toHaveProperty("continue-on-error");
+		const checkout = steps.find((step) =>
+			step.uses?.startsWith("actions/checkout@"),
+		);
+		expect(String(checkout?.with?.["sparse-checkout"]).split("\n")).toEqual(
+			expect.arrayContaining(["/scripts/", "/.changelog/"]),
+		);
 	});
 
 	// #5002: one row for both linters. It stays gating, and neither tool's red

@@ -71,7 +71,7 @@ describe.skipIf(process.platform === "win32")(
 				'unmeasured required context "Install test (macos-latest)"',
 			);
 			expect(result.stdout).toContain(
-				"ci-job-p90: 8 of 9 required contexts measured",
+				"ci-job-p90: 6 of 7 required contexts measured",
 			);
 		});
 
@@ -91,7 +91,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.status).toBe(0);
 			expect(result.stdout).not.toContain("branch protection unreadable");
 			expect(result.stdout).toContain(
-				"ci-job-p90: 8 of 9 required contexts measured",
+				"ci-job-p90: 6 of 7 required contexts measured",
 			);
 		});
 
@@ -144,6 +144,55 @@ describe.skipIf(process.platform === "win32")(
 			const result = run(["--runs", value], RECORDED);
 			expect(result.status).toBe(0);
 			expect(result.stderr).not.toContain("--runs must be");
+		});
+
+		it("measures a master run that relied on a pull request run with that run's rows", () => {
+			// Recurrence (#3801): the skipped jobs of such a run have no timing, so a
+			// window of them reads as "nothing near its cap".
+			const reusing = join(dir, "reusing.json");
+			const recorded = JSON.parse(readFileSync(RECORDED, "utf8"));
+			const row = (name: string, minutes: number, conclusion = "success") => ({
+				name,
+				conclusion,
+				started_at: "2026-10-18T10:00:00Z",
+				completed_at: `2026-10-18T10:${String(minutes).padStart(2, "0")}:00Z`,
+			});
+			const master = {
+				id: 1,
+				created_at: "2026-10-18T10:00:00Z",
+				jobs: [
+					{
+						...row("Reuse a pull request run", 1),
+						steps: [{ name: "Reused run 2", conclusion: "success" }],
+					},
+					row("Unit tests Windows", 0, "skipped"),
+					row("Install test (ubuntu-latest)", 12),
+				],
+			};
+			const pullRequest = {
+				id: 2,
+				created_at: "2026-10-18T09:00:00Z",
+				jobs: [
+					row("Unit tests Windows", 13),
+					// The pull request leg passed without installing.
+					row("Install test (ubuntu-latest)", 1),
+				],
+			};
+			writeFileSync(
+				reusing,
+				JSON.stringify({ ...recorded, runs: [master, pullRequest] }),
+			);
+			const { stdout, status } = run(["--runs", "1"], reusing);
+			expect(status).toBe(0);
+			const near = stdout
+				.split("\n")
+				.filter((line) => line.startsWith("::warning title=CI job p90 near"));
+			expect(near).toHaveLength(2);
+			expect(near.join("\n")).toContain('"Unit tests Windows": p90 780 s');
+			expect(near.join("\n")).toContain(
+				'"Install test (ubuntu-latest)": p90 720 s',
+			);
+			expect(near.join("\n")).not.toContain("2 samples");
 		});
 
 		it("exits 1 and names the failed read when gh cannot read the runs", () => {

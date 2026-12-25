@@ -55,6 +55,8 @@ CONSTANTS
                      \* the latest send reads unattributed (readStoredAnswer); an
                      \* unattributed empty answer is no answer, and an
                      \* unattributed finding is listed but stands no wait (L2).
+                     \* #6549: so is an empty answer that arrives while an
+                     \* older send may still be owed one (`overtaken`).
                      \* Declared ambiguous/lapsed marks also keep a receipt
                      \* unattributed; this family models no declared deviation.
     PreOwed,         \* the answer to content 0 was still owed when the touch sent
@@ -73,6 +75,8 @@ CONSTANTS
 (*   armed after the didChange send resolves, not in the same tick)        *)
 (*   | "findingSettles" (an unattributed finding settles a wait, the      *)
 (*   pre-L2 reading, for MutBacklogFindingSettles)                         *)
+(*   | "overtakenCounts" (an empty answer pairs to the latest send while   *)
+(*   an older one is owed, as before #6549)                                *)
 
 NONE == -1          \* "no version": undefined in the code
 
@@ -97,12 +101,13 @@ VARIABLES
     sentC,      \* sends counted for the path (publicationCountsForPath.sent)
     pair,       \* send ordinal the stored version-less answer paired with at
                 \* receipt (NONE: no stored version-less answer)
+    ans,        \* receipts credited to sends (`answered` in the send ledger)
     unpub       \* OncePerRead: contents the server read and has not published for
 
 vars == <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
           fencing, wire, srvVer, srvPrev, pubs, npubs, w, how, result,
-          sentC, pair, unpub>>
-backlogVars == <<sentC, pair, unpub>>
+          sentC, pair, ans, unpub>>
+backlogVars == <<sentC, pair, ans, unpub>>
 
 Empty == [has |-> FALSE, cv |-> NONE, ne |-> FALSE]
 NoTimer == [on |-> FALSE, cv |-> NONE, dv |-> NONE, ne |-> FALSE, pair |-> NONE]
@@ -127,6 +132,7 @@ Init ==
     /\ result = Empty
     /\ sentC = 1
     /\ pair = NONE
+    /\ ans = IF PreOwed THEN 0 ELSE 1
     /\ unpub = IF OncePerRead /\ PreOwed THEN << 0 >> ELSE << >>
 
 -----------------------------------------------------------------------------
@@ -155,6 +161,13 @@ ClearVars == /\ cache' = Empty
 \* pairs to the send ordinal current when it arrived. The stored answer reads
 \* unattributed once a newer send exists (pushBindingOf, readStoredAnswer).
 Unattributed == Backlog /\ pair # NONE /\ pair # sentC
+
+\* #6549: an empty set that arrives with an older send still owed may be that
+\* send's answer: 0 pairs it to no send. A finding stands whichever it answers.
+\* The code also writes the debt off after a quiet spell (not modelled).
+PairAt(p) == IF p.dv # NONE THEN NONE
+             ELSE IF Backlog /\ ~p.ne /\ ans + 1 < sentC /\ Mutant # "overtakenCounts"
+                    THEN 0 ELSE sentC
 
 \* The stored answer settles a wait (readStoredAnswer, #6230 L2): a finding
 \* stays listed (I1), but neither a finding nor an empty version-less answer
@@ -207,7 +220,7 @@ RunnerStart ==
          ELSE ClearVars
     \* noteAnswerableSend: the send moves the path's send ordinal.
     /\ sentC' = sentC + 1
-    /\ UNCHANGED <<pair, unpub>>
+    /\ UNCHANGED <<pair, ans, unpub>>
     /\ IF Fence /\ Mutant # "fenceLate"
          THEN /\ wire' = wire \o << [k |-> "change", v |-> 1], [k |-> "fence", v |-> NONE] >>
               /\ fencing' = TRUE
@@ -301,7 +314,7 @@ ServerRead ==
     /\ wire' = Tail(wire)
     /\ UNCHANGED <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
                    fencing, npubs, w, how, result>>
-    /\ UNCHANGED <<sentC, pair>>
+    /\ UNCHANGED <<sentC, pair, ans>>
 
 ServerPublish ==
     /\ npubs < MaxPubs
@@ -318,7 +331,7 @@ ServerPublish ==
     /\ IF OncePerRead THEN unpub' = Tail(unpub) ELSE UNCHANGED unpub
     /\ UNCHANGED <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
                    fencing, wire, srvVer, srvPrev, w, how, result>>
-    /\ UNCHANGED <<sentC, pair>>
+    /\ UNCHANGED <<sentC, pair, ans>>
 
 -----------------------------------------------------------------------------
 \* The publishDiagnostics handler (client.ts).
@@ -329,16 +342,20 @@ ClientReceive ==
     /\ LET p == Head(pubs) IN
        IF p.k = "fenceReply"
          THEN /\ fencing' = FALSE
+              \* noteSendsRead: the next receipt answers every send so far.
+              /\ ans' = IF ans < sentC - 1 THEN sentC - 1 ELSE ans
               /\ UNCHANGED <<cache, docVerRec, stamp, gctr, timer, w, pair>>
        ELSE IF Fence /\ fencing /\ p.dv = NONE
-         THEN /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, timer, w, pair>>   \* fix: dropped
+         THEN /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, timer, w, pair, ans>>   \* fix: dropped
        ELSE IF SeedFirstPush /\ ~cache.has
          THEN /\ IF Superseded(p.dv)
                    THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, pair>>
-                   ELSE Store(p, IF p.dv = NONE THEN sentC ELSE NONE)
+                   ELSE Store(p, PairAt(p))
+              /\ ans' = IF ans < sentC THEN ans + 1 ELSE ans
               /\ UNCHANGED <<fencing, timer>>
          ELSE /\ timer' = [on |-> TRUE, cv |-> p.cv, dv |-> p.dv, ne |-> p.ne,
-                           pair |-> IF p.dv = NONE THEN sentC ELSE NONE]
+                           pair |-> PairAt(p)]
+              /\ ans' = IF ans < sentC THEN ans + 1 ELSE ans
               /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, w, pair>>
     /\ UNCHANGED <<phase, baseline, cliVer, wire, srvVer, srvPrev, npubs, how, result>>
     /\ UNCHANGED <<sentC, unpub>>
@@ -352,7 +369,7 @@ TimerFire ==
          ELSE Store(timer, timer.pair)
     /\ UNCHANGED <<phase, baseline, cliVer, fencing, wire, srvVer, srvPrev, pubs,
                    npubs, how, result>>
-    /\ UNCHANGED <<sentC, unpub>>
+    /\ UNCHANGED <<sentC, ans, unpub>>
 
 Next == Baseline \/ RunnerStart \/ RunnerFinish \/ WaitStart \/ WaitSettle
         \/ WaitTimeout \/ Read \/ ServerRead \/ ServerPublish \/ ClientReceive

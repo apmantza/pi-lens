@@ -102,8 +102,8 @@ produce zero confirmed rows with `matched: []`.
    fidelity, including the same double in sibling test files.
 5. Run the targeted suites and every test file that references a touched
    symbol, after `npm run build`. Run the governance selection in
-   `docs/pi-lens-subagent.md` only when CI has not executed Unit tests green on
-   the exact head, or when the diff touches a gate file (see "Self-judging
+   `docs/pi-lens-subagent.md` only when CI has not executed the Unit shards
+   green on the exact head, or when the diff touches a gate file (see "Self-judging
    gate"). CI already runs it on the head, and a rerun is tokens spent on a
    known answer: the #5848 review re-ran 215 green governance files.
 6. Write `FINDINGS_<pr>.json` from your own probes, each row with
@@ -112,10 +112,11 @@ produce zero confirmed rows with `matched: []`.
    edit the copy: it proves the order and feeds the scoreboard.
 7. Read CI once (`docs/pi-lens-subagent.md`) and read the log of every failing
    check to judge infra against code. CI may still run on the head you receive.
-   Confirm whether Unit tests executed green on the exact head, or name them as
-   still running, or as absent when its table row reads `absent` (the exit
-   reason does not name it). A check this step names (Unit tests) with no row
-   in the printed table is absent, whatever branch protection requires; an
+   Confirm that all eight `Unit tests (shard n/8)` rows and `CI gate` executed
+   green on the exact head, or name the rows that still run, or that are absent
+   (the exit reason does not name them). The aggregate `Unit tests` starts only
+   when a shard is not green, so it is skipped on a green head. A check this step
+   names with no row in the printed table is absent, whatever branch protection requires; an
    absent check is never green;
    step 5 reads that answer. Name the rows that were running in
    the report. On `ci-verdict` exit 3, name the rows still running and write
