@@ -82,8 +82,13 @@ export interface FileCreation {
 	 * cache counts every record alike. Written by the drift heartbeat's heal
 	 * (#4535) and by a landed save of new bytes of a held file (#6289 r2 F1).
 	 * Absent: the clock decides per client (`shouldSkipNotify`).
+	 *
+	 * `event` (#6574): no change, but proof about one: this client was sent a
+	 * watched-file event for the path, a create or an edit its patterns cover,
+	 * and the write landed. Kept for a `silent` server only, and read by
+	 * {@link watchedEventSentAt} alone.
 	 */
-	sentTo?: "holders";
+	sentTo?: "holders" | "event";
 }
 /** Created paths kept per session before the oldest fold. */
 export const MAX_FILE_CREATIONS = 1024;
@@ -98,7 +103,7 @@ export function noteWorkspaceFileCreated(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
-	sentTo?: "holders",
+	sentTo?: FileCreation["sentTo"],
 ): void {
 	// A record a sender already delivered keys apart, so it never absorbs
 	// another origin's record for the same path and hides that one from the
@@ -114,6 +119,8 @@ export function noteWorkspaceFileCreated(
 			at: latest,
 			...(sentTo ? { sentTo } : {}),
 		})) {
+			// A lost proof leaves its change counted.
+			if (evicted.sentTo === "event") continue;
 			_allFilesChangedAt = Math.max(_allFilesChangedAt, evicted.at);
 		}
 	}
@@ -158,6 +165,7 @@ export function workspaceFileCreatedAtFor(
 	for (const creation of _fileCreations.values()) {
 		if (
 			creation.at > latest &&
+			creation.sentTo !== "event" &&
 			(creation.serverId === "" || fromServer(creation.serverId)) &&
 			holds(creation.root) &&
 			counts(creation)
@@ -166,4 +174,13 @@ export function workspaceFileCreatedAtFor(
 		}
 	}
 	return latest;
+}
+
+/** When the last `event` record of `path` for this client was sent (0: none). */
+export function watchedEventSentAt(
+	serverId: string,
+	root: string,
+	path: string,
+): number {
+	return _fileCreations.get(`${serverId}\0${root}\0${path}\0event`)?.at ?? 0;
 }

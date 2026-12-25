@@ -9342,8 +9342,11 @@ export async function createLSPClient(options: {
 
 	// #271: batch per-file workspace/didChangeWatchedFiles into one notification
 	// per debounce window, so an N-file turn re-indexes the server once, not N×.
+	// One clock for a batch: its Created records and its `event` records.
+	let flushedAt = 0;
 	state.watchQueue = new WatchedFilesQueue(
 		(changes) => {
+			flushedAt = Date.now();
 			if (!isClientAlive(state)) return;
 			// #5961: decided here, not at enqueue: a registration or withdrawal
 			// that lands inside the debounce window applies to what is queued.
@@ -9355,18 +9358,33 @@ export async function createLSPClient(options: {
 			// Before the empty check: an all-held batch must drop its echo entries.
 			noteOwnNoticeFlushed(state, wanted);
 			if (wanted.length === 0) return;
+			const at = flushedAt;
+			const covers = watchedFileMatcher(state);
 			void safeSendNotification(
 				state.connection,
 				"workspace/didChangeWatchedFiles",
 				{ changes: wanted },
-			);
+			).then((sent) => {
+				// #6574: only a `silent` server's re-send asks for this proof.
+				if (!sent || !covers || state.resendRecheck !== "silent") return;
+				const told = wanted
+					.filter(({ type }) => type !== FILE_DELETED)
+					.map(({ uri }) => uriToPath(uri))
+					.filter((filePath) => covers(basename(filePath)));
+				noteWorkspaceFileCreated(state.serverId, state.root, told, at, "event");
+			});
 		},
 		undefined,
 		// #4320: a creation can answer an import a cached finding reported missing.
 		// #4346: the paths go with it, so only entries whose dependency scope
 		// holds one are refused.
 		(uris) => {
-			noteWorkspaceFileCreated(state.serverId, state.root, uris.map(uriToPath));
+			noteWorkspaceFileCreated(
+				state.serverId,
+				state.root,
+				uris.map(uriToPath),
+				flushedAt,
+			);
 			refreshProjectForCreations(state);
 		},
 	);

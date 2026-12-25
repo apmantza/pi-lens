@@ -30,7 +30,9 @@ import {
 import {
 	noteWorkspaceFileCreated,
 	noteWorkspaceFilesChangedOnDisk,
+	watchedEventSentAt,
 	workspaceFileCreatedAtFor,
+	type FileCreation,
 } from "./workspace-diagnostics-session.js";
 import { emitCreatedImportScanRollupAtSessionEnd } from "./created-import-targets.js";
 import {
@@ -1394,7 +1396,7 @@ export class LSPService {
 		// #6524: the server cleared this file without being sent it, so the
 		// stored answer is unproven either way. Ask again.
 		if (client.owesRecheck?.(filePath)) return false;
-		if (this.createdSince(client, previous.touchedAt)) return false;
+		if (this.createdSince(client, filePath, previous.touchedAt)) return false;
 		// F3: `getSentContent` is optional only so a client shape that cannot
 		// report a record can exist at all. Such a client, and one that reports
 		// no record for this document, are both "not known to hold these bytes".
@@ -1423,18 +1425,35 @@ export class LSPService {
 	 * after an announced edit; #6289 r2, a HEAD move's record after its
 	 * saved push). An unsaved push re-checks no dependent, so the record
 	 * counts for it (CR1/CR2).
-	 * #6574: no record counts for a `silent` server. It checks its open files
-	 * after the watched-file event and answers no re-send of a clean text.
+	 * #6574: a `silent` server answers no re-send of a clean text, but checks
+	 * its open files after a watched-file event. So one more record is passed
+	 * over for it, and only while the stored answer of `filePath` is clean: a
+	 * change it was sent the event for (`watchedEventSentAt`). A deletion, an
+	 * event no pattern covers or whose write did not land, and a file it is never
+	 * told of all count, as does everything beside a finding or no answer.
 	 */
-	private createdSince(client: LSPClientInfo, at: number): boolean {
+	private createdSince(
+		client: LSPClientInfo,
+		filePath: string,
+		at: number,
+	): boolean {
+		const silentClean =
+			client.resendRecheck === "silent" &&
+			client.getDiagnosticsVersionForPath(filePath) > 0 &&
+			client.getDiagnostics(filePath).length === 0;
+		const { serverId, root } = client;
+		const checkedByServer = (change: FileCreation): boolean =>
+			// `syncClosedFiles` notes each path beside the record of its root.
+			(change.serverId === serverId && change.path === root) ||
+			watchedEventSentAt(serverId, root, change.path) >= change.at;
 		return (
-			client.resendRecheck !== "silent" &&
 			workspaceFileCreatedAtFor(
-				(id) => id === client.serverId,
-				(root) => root === client.root,
+				(id) => id === serverId,
+				(held) => held === root,
 				(creation) =>
 					creation.sentTo !== "holders" &&
-					!lastPushSavedOn(client, creation.path),
+					!lastPushSavedOn(client, creation.path) &&
+					!(silentClean && checkedByServer(creation)),
 			) >= at
 		);
 	}
@@ -3146,6 +3165,14 @@ export class LSPService {
 			}
 		for (const [{ client }, list] of told) {
 			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
+			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
+			// Dated now: an event sent since `at` is no proof about a deletion.
+			if (client.resendRecheck === "silent")
+				noteWorkspaceFileCreated(
+					client.serverId,
+					client.root,
+					list.map(({ file }) => file.key),
+				);
 			for (const { file, type } of list)
 				client.notify.watchedFileChange(file.filePath, type);
 			client.notify.flushWatched?.();
@@ -4430,7 +4457,7 @@ export class LSPService {
 											!wantsResend(entry) &&
 											sentAtMs >= sendDecidedAt &&
 											!entry.client.owesRecheck?.(filePath) &&
-											!this.createdSince(entry.client, sentAtMs),
+											!this.createdSince(entry.client, filePath, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);

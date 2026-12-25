@@ -195,9 +195,12 @@ export type LspReplyOrdering =
  * `"silent"` (#6574) = it publishes nothing when a clean document's bytes come
  * again, and it checks its open documents itself after a watched-file event.
  * Both must be measured. A file created or changed elsewhere then causes no
- * re-send, which would empty the stored answer for good. The event is sent, and
- * the read waits for the server's own publish until the wait budget, counted
- * from the event, runs out.
+ * re-send, which would empty the stored answer for good, and the read waits for
+ * the server's own publish until the wait budget, counted from the event, runs
+ * out. That holds only while the stored answer is clean and this client was sent
+ * the event for that file under a pattern the server registered. For any other
+ * change the text is sent again: a deletion, or a file the server is not told of
+ * (cue answers the same text when an `@embed` file went bad).
  *
  * `"when-forced"` (#6574) = it publishes nothing for the same bytes while no
  * file it includes changed, unless the didChange carries clangd's `forceRebuild`
