@@ -17,7 +17,7 @@
  *     the only IaC-misconfig coverage pi-lens has for CFN.
  *   - **Dockerfiles**: overlaps hadolint on a few rules (`:latest`, root, …);
  *     the dispatcher suppresses trivy-config findings that hadolint already
- *     reports at the same line (`suppressTrivyConfigDockerOverlap`), so trivy
+ *     reports at the same line (`suppressRestatedFindings`), so trivy
  *     only adds the security checks hadolint lacks.
  *
  *   - **Terraform**: the `.tf` language files themselves — trivy evaluates

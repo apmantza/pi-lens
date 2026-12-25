@@ -205,3 +205,115 @@ export function withClassSeverity<T extends Diagnostic>(d: T): T {
 	if (findingClassOf(d) === undefined) return d;
 	return { ...d, severity: "error", semantic: "blocking" };
 }
+
+/**
+ * #6590: when one finding may stand for another on its line. Two findings on a
+ * line are one problem only if a table below says so; any pair not listed is
+ * two findings, so both show. A missing entry costs a second row, a wrong one
+ * hides a finding.
+ */
+type Problem =
+	| FindingClass
+	| "unreachable-code"
+	| "duplicate-key"
+	| "const-assign"
+	| "redeclare"
+	| "unused-label";
+
+/**
+ * TypeScript codes, as the TypeScript, Vue/Svelte (`ts`) and Deno servers
+ * publish them. `wholeStatement`: TypeScript reports one finding for every
+ * name of a statement, at the statement's column.
+ */
+const TS_CODES: ReadonlyMap<
+	string,
+	{ problems: readonly Problem[]; wholeStatement?: true }
+> = new Map([
+	["1117", { problems: ["duplicate-key"] }],
+	["2304", { problems: ["undefined-name"] }],
+	["2451", { problems: ["redeclare"] }],
+	["2552", { problems: ["undefined-name"] }],
+	["2588", { problems: ["const-assign"] }],
+	["6133", { problems: ["unused-variable", "unused-import"] }],
+	["6192", { problems: ["unused-import"], wholeStatement: true }],
+	["6196", { problems: ["unused-variable", "unused-import"] }],
+	["6198", { problems: ["unused-variable"], wholeStatement: true }],
+	["6199", { problems: ["unused-variable"], wholeStatement: true }],
+	["7027", { problems: ["unreachable-code"] }],
+	["7028", { problems: ["unused-label"] }],
+]);
+const TS_SOURCES = ["typescript", "ts", "deno-ts"];
+
+/** Lint rules beside `FINDING_CLASS_RULES` that a TypeScript code restates. */
+const LINT_PROBLEMS: ReadonlyMap<string, Problem> = new Map([
+	...["eslint", "oxlint"].flatMap((tool): [string, Problem][] => [
+		[`${tool} no-unreachable`, "unreachable-code"],
+		[`${tool} no-dupe-keys`, "duplicate-key"],
+		[`${tool} no-const-assign`, "const-assign"],
+		[`${tool} no-redeclare`, "redeclare"],
+		[`${tool} no-unused-labels`, "unused-label"],
+	]),
+	["biome lint/correctness/noUnreachable", "unreachable-code"],
+	["biome lint/suspicious/noDuplicateObjectKeys", "duplicate-key"],
+	["biome lint/correctness/noConstAssign", "const-assign"],
+	["biome lint/suspicious/noRedeclare", "redeclare"],
+	["biome lint/correctness/noUnusedLabels", "unused-label"],
+]);
+
+/** The server's spelling of a rule whose analyzer the lint runner also runs. */
+function sameAnalyzerRule(tool: string, rule: string): string | undefined {
+	if (tool === "shellcheck") return `shellcheck:${rule}`;
+	if (tool === "rubocop") return `RuboCop:${rule}`;
+	if (tool !== "rust-clippy") return undefined;
+	return rule.startsWith("clippy::")
+		? `clippy:${rule.slice("clippy::".length)}`
+		: `rustc:${rule}`;
+}
+
+/** hadolint's rule for a `trivy config` Dockerfile check, by check number. */
+const TRIVY_HADOLINT: ReadonlyArray<[number: string, hadolint: string]> = [
+	["001", "DL3006"],
+	["001", "DL3007"],
+	["002", "DL3002"],
+	["005", "DL3020"],
+	["007", "DL4004"],
+	["009", "DL3000"],
+	["010", "DL3004"],
+	["016", "DL4003"],
+	["021", "DL3014"],
+	["022", "DL4000"],
+	["024", "DL3005"],
+	["025", "DL3019"],
+	["029", "DL3015"],
+];
+/** Both spellings trivy has published a check id in. */
+const TRIVY_HADOLINT_PAIRS: ReadonlySet<string> = new Set(
+	TRIVY_HADOLINT.flatMap(([n, dl]) => [`DS${n} ${dl}`, `DS-0${n} ${dl}`]),
+);
+
+/**
+ * True when `standing` (a language server's finding, or hadolint's) states the
+ * problem `copy` states, on the same line of the same file. Severity is the
+ * caller's decision.
+ */
+export function restatesFinding(
+	standing: Diagnostic,
+	copy: Diagnostic,
+): boolean {
+	if (standing.filePath !== copy.filePath) return false;
+	if ((standing.line ?? 1) !== (copy.line ?? 1)) return false;
+	const { tool, rule } = copy;
+	if (!rule || !standing.rule) return false;
+	if (tool === "trivy-config")
+		return (
+			standing.tool === "hadolint" &&
+			TRIVY_HADOLINT_PAIRS.has(`${rule} ${standing.rule}`)
+		);
+	if (standing.tool !== "lsp") return false;
+	if (standing.rule === sameAnalyzerRule(tool, rule)) return true;
+	const [source, code] = standing.rule.split(":");
+	const ts = TS_SOURCES.includes(source) ? TS_CODES.get(code) : undefined;
+	const problem = findingClassOf(copy) ?? LINT_PROBLEMS.get(`${tool} ${rule}`);
+	if (!ts || !problem || !ts.problems.includes(problem)) return false;
+	return ts.wholeStatement === true || standing.column === copy.column;
+}

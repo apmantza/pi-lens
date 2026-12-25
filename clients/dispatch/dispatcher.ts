@@ -81,7 +81,11 @@ import {
 } from "./adopted-root-runners.js";
 
 import { laneCopyStandsFor, semanticRank } from "./lane-copies.js";
-import { findingClassKey, withClassSeverity } from "./rule-id-normalize.js";
+import {
+	findingClassKey,
+	restatesFinding,
+	withClassSeverity,
+} from "./rule-id-normalize.js";
 import {
 	applyRulePolicy,
 	projectRulePolicy,
@@ -514,66 +518,46 @@ function mergeFindingClasses(
 	return merged;
 }
 
-function suppressLintOverlapsWithLsp(diagnostics: Diagnostic[]): Diagnostic[] {
-	const lspBySpanClass = new Set<string>();
-	const lspByLine = new Set<string>();
-	const isLintTool = (tool: string): boolean => {
-		return getToolProfile(tool).lintLike;
-	};
-
-	for (const d of diagnostics) {
-		if (d.tool !== "lsp") continue;
-		const line = d.line ?? 1;
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		lspBySpanClass.add(`${d.filePath}:${line}:${defectClass}`);
-		lspByLine.add(`${d.filePath}:${line}`);
-	}
-
-	if (lspByLine.size === 0) return diagnostics;
-
-	return diagnostics.filter((d) => {
-		if (d.tool === "lsp") return true;
-		if (!isLintTool(d.tool)) return true;
-		if (d.semantic === "blocking" || d.severity === "error") return true;
-
-		const line = d.line ?? 1;
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		const key = `${d.filePath}:${line}:${defectClass}`;
-		if (lspBySpanClass.has(key)) return false;
-
-		// Conservative fallback for unclassified overlap at same line.
-		if (defectClass === "unknown") {
-			return !lspByLine.has(`${d.filePath}:${line}`);
-		}
-
-		return true;
-	});
-}
+const SEVERITY_RANK: Record<Diagnostic["severity"], number> = {
+	error: 3,
+	warning: 2,
+	info: 1,
+	hint: 0,
+};
 
 /**
- * Dockerfile overlap dedup (#131 Mode 2): hadolint and `trivy config` both flag
- * a few of the same Dockerfile issues (e.g. `:latest`, running as root) with
- * different rule ids, which the rule-keyed `dedupeOverlappingDiagnostics` can't
- * collapse. Keep hadolint authoritative on the lines it covers and drop the
- * trivy-config finding there — trivy still contributes the security checks
- * hadolint lacks (on other lines), and all Kubernetes findings (no hadolint
- * diagnostics exist for YAML, so none are suppressed). Exported for unit tests.
+ * One row for one problem that two tools report on a line (#131, #6590). A
+ * language server's finding stands for a lint finding that
+ * `restatesFinding` matches, and hadolint's for a `trivy config` one. A
+ * blocking or error lint finding always stands. The server copy takes the
+ * lint copy's tier when that is higher (a TypeScript hint over an ESLint
+ * warning). trivy's copy is dropped only when hadolint's tier is as high.
+ * Runs on the live set and on the delta baseline alike. Exported for tests.
  */
-export function suppressTrivyConfigDockerOverlap(
+export function suppressRestatedFindings(
 	diagnostics: Diagnostic[],
 ): Diagnostic[] {
-	const hadolintLines = new Set<string>();
-	for (const d of diagnostics) {
-		if (d.tool === "hadolint") {
-			hadolintLines.add(`${d.filePath}:${d.line ?? 1}`);
-		}
-	}
-	if (hadolintLines.size === 0) return diagnostics;
-	return diagnostics.filter(
-		(d) =>
-			d.tool !== "trivy-config" ||
-			!hadolintLines.has(`${d.filePath}:${d.line ?? 1}`),
+	const standing = diagnostics.flatMap((d, index) =>
+		d.tool === "lsp" || d.tool === "hadolint" ? [index] : [],
 	);
+	if (standing.length === 0) return diagnostics;
+	const out: (Diagnostic | undefined)[] = [...diagnostics];
+	diagnostics.forEach((d, index) => {
+		const trivy = d.tool === "trivy-config";
+		if (!trivy && (d.semantic === "blocking" || d.severity === "error")) return;
+		const at = standing.find((i) =>
+			restatesFinding(diagnostics[i] as Diagnostic, d),
+		);
+		if (at === undefined) return;
+		const kept = out[at] as Diagnostic;
+		if (trivy) {
+			if (semanticRank(kept.semantic) < semanticRank(d.semantic)) return;
+		} else if (SEVERITY_RANK[d.severity] > SEVERITY_RANK[kept.severity]) {
+			out[at] = { ...kept, severity: d.severity, semantic: d.semantic };
+		}
+		out[index] = undefined;
+	});
+	return out.flatMap((d) => (d ? [d] : []));
 }
 
 function isUnusedValueDiagnostic(d: Diagnostic): boolean {
@@ -2274,7 +2258,7 @@ export async function dispatchForFile(
 			? { filePath: ctx.filePath, map: ctx.rulePolicy }
 			: undefined,
 	);
-	// The output-only filter pipeline: LSP/docker overlap suppression + inline
+	// The output-only filter pipeline: restated-finding suppression + inline
 	// `pi-lens-ignore` + agent/user dispositions + project rule policy. Applied
 	// AFTER dedupe so the pi renderer, widget, and delta all see one filtered
 	// set. #690: dispositions drop false-positive/suppress marks and anything
@@ -2311,8 +2295,7 @@ export async function dispatchForFile(
 		isPromotableWarning(d) &&
 		(seenBefore.has(crossLaneKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
-		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
-		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
+		const overlap = suppressRestatedFindings(diags);
 		// #5044: inline comments and dispositions belong to the file a finding
 		// NAMES, not the edited one (see `applyFindingPolicyByOwner`).
 		// The STOP block renders `L<n>: <message>` with no tool (and often the

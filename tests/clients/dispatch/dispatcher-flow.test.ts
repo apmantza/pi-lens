@@ -26,6 +26,7 @@ import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import { parseRenderedTrivyOutput } from "../../../clients/dispatch/runners/helm-render.js";
 import { parseMypyOutput } from "../../../clients/dispatch/runners/mypy.js";
 import { parsePhpstanJson } from "../../../clients/dispatch/runners/phpstan.js";
+import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import { parseClippyOutput } from "../../../clients/dispatch/runners/rust-clippy.js";
 import { resetPendingRunnerFindings } from "../../../clients/dispatch/pending-runner-findings.js";
 import {
@@ -606,6 +607,7 @@ describe("Dispatch Flow", () => {
 								{
 									id: "lsp-dup-1",
 									message: "Unused variable",
+									rule: "typescript:6133",
 									filePath: "test.ts",
 									line: 12,
 									severity: "warning",
@@ -632,6 +634,7 @@ describe("Dispatch Flow", () => {
 								{
 									id: "eslint-dup-1",
 									message: "no-unused-vars: Unused variable",
+									rule: "no-unused-vars",
 									filePath: "test.ts",
 									line: 12,
 									severity: "warning",
@@ -655,6 +658,235 @@ describe("Dispatch Flow", () => {
 
 			expect(result.diagnostics).toHaveLength(1);
 			expect(result.diagnostics[0].tool).toBe("lsp");
+		});
+
+		// Recurrence: #6590, a finding was dropped because another shared its
+		// line, not its problem.
+		describe("a finding stands beside an unrelated one on its line (#6590)", () => {
+			type Raw = [
+				code: number | string,
+				severity: 1 | 2 | 3 | 4,
+				column: number,
+				message: string,
+				source?: string,
+			];
+			const server = (raw: Raw[]) =>
+				convertLspDiagnostics(
+					raw.map(([code, severity, column, message, source]) => ({
+						code,
+						severity,
+						message,
+						source: source ?? "typescript",
+						range: {
+							start: { line: 0, character: column - 1 },
+							end: { line: 0, character: column },
+						},
+					})),
+					"test.ts",
+				);
+			const finding = (
+				tool: string,
+				rule: string,
+				column: number,
+				severity: "error" | "warning" = "warning",
+			): Diagnostic => ({
+				id: `${tool}-${rule}-${column}`,
+				message: `${rule} reported`,
+				filePath: "test.ts",
+				line: 1,
+				column,
+				severity,
+				semantic: severity === "error" ? "blocking" : "warning",
+				tool,
+				rule,
+			});
+			const dispatched = async (...diagnostics: Diagnostic[]) => {
+				const ids = [...new Set(diagnostics.map((d) => d.tool))];
+				for (const id of ids)
+					registerRunner(
+						asRunner({
+							id,
+							appliesTo: ["jsts"],
+							priority: 10,
+							async run() {
+								return {
+									status: "succeeded",
+									diagnostics: diagnostics.filter((d) => d.tool === id),
+									semantic: "warning",
+								};
+							},
+						}),
+					);
+				const result = await dispatchForFile(createMockContext("test.ts"), [
+					{ mode: "all", runnerIds: ids },
+				]);
+				return result.diagnostics.map((d) => `${d.rule} ${d.severity}`).sort();
+			};
+			const unused = "'x' is declared but its value is never read.";
+
+			it.each([["eqeqeq"], ["prefer-const"]])(
+				"keeps %s beside an unrelated TypeScript hint",
+				async (rule) => {
+					expect(
+						await dispatched(
+							...server([[6133, 4, 5, unused]]),
+							finding("eslint", rule, 5),
+						),
+					).toEqual([`${rule} warning`, "typescript:6133 hint"]);
+				},
+			);
+
+			it("keeps a pair that shares only a broad class", async () => {
+				expect(
+					await dispatched(
+						...server([[7030, 4, 5, "Not all code paths return a value."]]),
+						finding("eslint", "no-console", 5),
+					),
+				).toEqual(["no-console warning", "typescript:7030 hint"]);
+			});
+
+			it.each([
+				["eslint", "no-unused-vars", 6133],
+				["eslint", "@typescript-eslint/no-unused-vars", 6196],
+				["oxlint", "no-unused-vars", 6133],
+				["eslint", "no-unreachable", 7027],
+				["eslint", "no-unused-labels", 7028],
+			])(
+				"lists %s %s once with TS %i, at the warning tier",
+				async (tool, rule, code) => {
+					expect(
+						await dispatched(
+							...server([[code, 4, 5, unused]]),
+							finding(tool, rule, 5),
+						),
+					).toEqual([`typescript:${code} warning`]);
+				},
+			);
+
+			it.each([
+				["biome", "lint/correctness/noUndeclaredVariables", 2304],
+				["eslint", "no-undef", 2552],
+				["eslint", "no-dupe-keys", 1117],
+				["eslint", "no-const-assign", 2588],
+				["eslint", "no-redeclare", 2451],
+			])("lists %s %s once with the TS %i error", async (tool, rule, code) => {
+				expect(
+					await dispatched(
+						...server([[code, 1, 5, "Cannot do that."]]),
+						finding(tool, rule, 5),
+					),
+				).toEqual([`typescript:${code} error`]);
+			});
+
+			it("keeps an unused value the server reports at another column", async () => {
+				expect(
+					await dispatched(
+						...server([[6133, 4, 5, unused]]),
+						finding("eslint", "no-unused-vars", 12),
+					),
+				).toEqual(["no-unused-vars error", "typescript:6133 hint"]);
+			});
+
+			it("keeps an unused variable beside an unused import hint", async () => {
+				expect(
+					await dispatched(
+						...server([[6192, 4, 1, "All imports are unused."]]),
+						finding("ruff", "F841", 1),
+					),
+				).toEqual(["F841 error", "typescript:6192 hint"]);
+			});
+
+			it.each([[6192], [6198], [6199]])(
+				"lets the whole-statement TS %i cover every column of its line",
+				async (code) => {
+					const rule =
+						code === 6192
+							? "lint/correctness/noUnusedImports"
+							: "no-unused-vars";
+					const tool = code === 6192 ? "biome" : "eslint";
+					expect(
+						await dispatched(
+							...server([[code, 4, 1, "All are unused."]]),
+							finding(tool, rule, 10),
+							finding(tool, rule, 13),
+						),
+					).toEqual([`typescript:${code} warning`]);
+				},
+			);
+
+			it.each([
+				["shellcheck", "SC2086", "shellcheck", "SC2086"],
+				["rust-clippy", "unused_variables", "rustc", "unused_variables"],
+				["rust-clippy", "clippy::needless_return", "clippy", "needless_return"],
+				[
+					"rubocop",
+					"Lint/UselessAssignment",
+					"RuboCop",
+					"Lint/UselessAssignment",
+				],
+			])(
+				"lists %s %s once when the server runs the same analyzer",
+				async (tool, rule, source, code) => {
+					expect(
+						await dispatched(
+							...server([[code, 3, 3, "same analyzer", source]]),
+							finding(tool, rule, 9),
+						),
+					).toEqual([`${source}:${code} warning`]);
+				},
+			);
+
+			it("keeps another rule of the same analyzer", async () => {
+				expect(
+					await dispatched(
+						...server([["SC2086", 3, 3, "quote it", "shellcheck"]]),
+						finding("shellcheck", "SC2034", 3),
+					),
+				).toEqual(["SC2034 warning", "shellcheck:SC2086 info"]);
+			});
+
+			it("never drops a blocking lint finding", async () => {
+				expect(
+					await dispatched(
+						...server([[6133, 4, 5, unused]]),
+						finding("eslint", "no-unused-vars", 5, "error"),
+					),
+				).toContain("no-unused-vars error");
+			});
+
+			it.each([
+				["DS002", "DL3002"],
+				["DS-0002", "DL3002"],
+			])("keeps a blocking trivy %s beside advisory %s", async (ds, dl) => {
+				expect(
+					await dispatched(
+						finding("trivy-config", ds, 1, "error"),
+						finding("hadolint", dl, 1),
+					),
+				).toEqual([`${dl} warning`, `${ds} error`]);
+			});
+
+			it.each([
+				["DS001", "DL3007"],
+				["DS-0001", "DL3006"],
+				["DS-0029", "DL3015"],
+			])("lists advisory trivy %s once with %s", async (ds, dl) => {
+				expect(
+					await dispatched(
+						finding("trivy-config", ds, 1),
+						finding("hadolint", dl, 1),
+					),
+				).toEqual([`${dl} warning`]);
+			});
+
+			it("keeps an advisory trivy check hadolint does not report", async () => {
+				expect(
+					await dispatched(
+						finding("trivy-config", "DS-0026", 1),
+						finding("hadolint", "DL3008", 1),
+					),
+				).toEqual(["DL3008 warning", "DS-0026 warning"]);
+			});
 		});
 
 		it("skips an unregistered runner id without throwing", async () => {
