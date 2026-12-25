@@ -1038,7 +1038,7 @@
    "`ℹ Pre-existing: the same ${count} as before; not blocking.`",
    "` ... and ${blockers.length - shown.length} more\\n`",
    "`\\n\\n${stillUnfixedLine(stillUnfixed, filePath, unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)))}`",
-   "`\\n\\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), once)}`"
+   "`\\n\\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), tellOnce)}`"
   ],
   "neutral": [
    "\"phase\"",

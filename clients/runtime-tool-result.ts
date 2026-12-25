@@ -5277,7 +5277,7 @@ export async function handleToolResult(
 	// #6599: only a `write` sends the whole text. A bash write has no `content`
 	// here, and an edit's autofix waits for the end of the run.
 	const written =
-		event.toolName === "write"
+		mutation.kind === "write"
 			? (event.input as { content?: unknown }).content
 			: undefined;
 	const change =

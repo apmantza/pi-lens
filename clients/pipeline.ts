@@ -1917,7 +1917,7 @@ function buildAllClearOutput(
 	dispatchResult: DispatchResult,
 	elapsed: number,
 	filePath: string,
-	once: OnceText,
+	tellOnce: OnceText,
 ): string {
 	const kind = detectFileKind(filePath);
 	const langLabel = kind
@@ -1928,7 +1928,7 @@ function buildAllClearOutput(
 	if (!verdict.checked && verdict.repeat) return "";
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
-		: once(
+		: tellOnce(
 				`\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`,
 				`\u26a0 ${langLabel} unconfirmed, for the same reason as before.`,
 			);
@@ -1985,10 +1985,10 @@ function formatPreExistingLine(
 	findings: readonly Diagnostic[],
 	filePath: string,
 	display: string,
-	once: OnceText,
+	tellOnce: OnceText,
 ): string {
 	const count = `${findings.length} linter error${findings.length === 1 ? "" : "s"}`;
-	return once(
+	return tellOnce(
 		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
 		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
 	);
@@ -2165,7 +2165,7 @@ function buildEnrichedBlockerOutput(
 	blockers: Diagnostic[],
 	fileContent: string,
 	renderedFor: RenderedFor,
-	once: OnceText,
+	tellOnce: OnceText,
 ): string {
 	// #3188: no blockers, no banner. The delivery gate above can retract every
 	// blocker (all cited files deleted), and the header interpolates the count,
@@ -2205,7 +2205,7 @@ function buildEnrichedBlockerOutput(
 		// The promotion's hint is general, so it is told once like its note.
 		const fix =
 			d.fixSuggestion && d.promotionNote
-				? once(d.fixSuggestion, "")
+				? tellOnce(d.fixSuggestion, "")
 				: d.fixSuggestion;
 		if (fix) out += `      💡 ${fix}\n`;
 	}
@@ -2215,7 +2215,7 @@ function buildEnrichedBlockerOutput(
 	}
 
 	const notes = formatPromotionNotes(blockers);
-	if (notes) out += once(notes, "");
+	if (notes) out += tellOnce(notes, "");
 
 	return out;
 }
@@ -2972,7 +2972,7 @@ async function analysePipeline(
 	// #4484 round 3 (F4): a promoted held-back blocker opens the STOP block too.
 	const rendersStop = newBlockers.size > 0;
 	const sections: string[] = [];
-	const once: OnceText = (text, short) => {
+	const tellOnce: OnceText = (text, short) => {
 		const id = sectionId(text);
 		if (sections.includes(id) || ctx.transcript?.showsSection(id)) return short;
 		sections.push(id);
@@ -2986,7 +2986,7 @@ async function analysePipeline(
 				deliverableBlockers,
 				fileContent,
 				{ editedFile: filePath, root: ctx.projectRoot ?? cwd },
-				once,
+				tellOnce,
 			);
 		}
 		// Append fixed/coverage parts from the original output (slice off the
@@ -3007,7 +3007,7 @@ async function analysePipeline(
 				deliverableBlockers,
 				"",
 				{ editedFile: filePath, root: ctx.projectRoot ?? cwd },
-				once,
+				tellOnce,
 			);
 			const rest = dispatchResult.output.slice(
 				dispatchResult.blockerOutput.length,
@@ -3039,7 +3039,7 @@ async function analysePipeline(
 		output += `\n\n${stillUnfixedLine(stillUnfixed, filePath, unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)))}`;
 	}
 	if (preExisting.length > 0) {
-		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), once)}`;
+		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), tellOnce)}`;
 	}
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below
@@ -3156,7 +3156,7 @@ async function analysePipeline(
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	if (!output && !postAutofixNotice && !replaySuppressed) {
-		output = buildAllClearOutput(dispatchResult, elapsed, filePath, once);
+		output = buildAllClearOutput(dispatchResult, elapsed, filePath, tellOnce);
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a warning renders no text) and no blocker it keeps (a held-back one
