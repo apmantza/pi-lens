@@ -449,7 +449,8 @@ describe("#6599 review F1, F4: only what a text prints counts as told", () => {
 			const handle = await startPiSession({
 				root: fixture.root,
 				cwd: proj,
-				flags: new Map(GUARDED_FLAGS),
+				// The delta holds a row back only without `no-delta`.
+				flags: new Map([...GUARDED_FLAGS, ["no-delta", false]]),
 				responses: [
 					step(writeTarget(file, LONG_BLOCKING_FILE)),
 					step(writeTarget(file, `${LONG_BLOCKING_FILE}export const z = 1;\n`)),
@@ -459,8 +460,8 @@ describe("#6599 review F1, F4: only what a text prints counts as told", () => {
 			});
 			await run(handle, 1);
 			const written = toolResults(lastRequest(handle), "write").at(-1)?.text;
-			expect(toldLines([written ?? ""])).toEqual(linesFrom(2, 10));
-			expect(written).not.toContain("reported earlier");
+			expect(toldLines([written ?? ""])).toEqual([11]);
+			expect(written).toContain("Still unfixed: 9 blockers reported earlier");
 			expect(handle.errors).toEqual([]);
 		},
 		CASE_TIMEOUT_MS,

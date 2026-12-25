@@ -215,7 +215,7 @@ export function stripToolTexts(root: string, times = Infinity): string {
 	const file = path.join(root, `strip-${times}-tool-texts.mjs`);
 	fs.writeFileSync(
 		file,
-		`let left = ${times};\nexport default (pi) => pi.on("tool_result", ({ toolName, content }) => ["write", "edit"].includes(toolName) && left-- > 0 ? { content: content.slice(0, 1) } : undefined);\n`,
+		`export default (pi, left = ${times}) => pi.on("tool_result", ({ toolName, content }) => ["write", "edit"].includes(toolName) && left-- > 0 ? { content: content.slice(0, 1) } : undefined);\n`,
 	);
 	return file;
 }
