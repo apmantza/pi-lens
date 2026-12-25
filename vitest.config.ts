@@ -685,7 +685,8 @@ export const realHarnessInclude = [
 // #3801: a member that measures nothing costs its full seconds on every head and
 // buys nothing. tests/config/timing-sensitive-coverage.test.ts therefore wants a
 // detected clock read or a written reason for each row. Changing files that other
-// tests load is a reason too. A real child, a timer or a slow case is not: such a
+// tests load is a reason too, and so is a case that repeat runs beside other files
+// took past its limit. A real child, a timer or a slow case is not: such a
 // file goes to the default project (or, with a language server, to lsp-spawn-heavy).
 export const wallClockBudgetInclude = [
 	// The product answers "not checked" for an importer it did not read in 300 ms.
@@ -693,6 +694,8 @@ export const wallClockBudgetInclude = [
 	// #4148: a 199K-blank-line rule is a real event-loop occupancy witness for
 	// validateRule's synchronous language extraction, so it runs serialized.
 	"tests/clients/ast-grep-rule-regex-budget.test.ts",
+	// Not timing: beside two files a case took 4.2 to 5.0 s of its 5 s limit.
+	"tests/clients/ast-grep-scan-ancestor-exclude.test.ts",
 	// #4046: the impact-cascade and reverse-dependency cases assert a t(4N)/t(N)
 	// scaling ratio of real clock deltas (flake-shape admission); the yield-count
 	// cases ride along. No sampler, so it does not belong in the timing-sensitive lane.
@@ -758,6 +761,8 @@ export const wallClockBudgetInclude = [
 	// Not timing: its `npm pack` rewrites this checkout's package.json for a moment.
 	"tests/packaging-pack-manifest.test.ts",
 	"tests/real-harness/child-exit.test.ts",
+	// Not timing: its cases passed their 5 s limit beside two files on a busy host.
+	"tests/scripts/check-pr-body.test.ts",
 	"tests/scripts/guard-bash-probe.test.ts",
 	"tests/scripts/lane-check-secondary.test.ts",
 	"tests/scripts/lane-check.test.ts",
@@ -766,6 +771,8 @@ export const wallClockBudgetInclude = [
 	// Not timing: it rewrites compiled modules of this checkout, which any file
 	// that runs beside it may import.
 	"tests/scripts/mutate.test.ts",
+	// Not timing: the same limit as check-pr-body, over real git and hook runs.
+	"tests/scripts/pre-push-targeted-tests.test.ts",
 	"tests/scripts/prove-diff.test.ts",
 	"tests/scripts/red-on-base.test.ts",
 	"tests/scripts/rpc-load-check-spawn.test.ts",

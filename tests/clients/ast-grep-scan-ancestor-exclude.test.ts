@@ -25,7 +25,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -73,15 +73,14 @@ function plantProject(root: string): void {
 }
 
 describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () => {
-	// One client for the file: finding the CLI starts a real child, and doing it
-	// in every case cost half of each case's 5 s limit (#3801).
-	const client = new AstGrepClient();
-	beforeAll(async () => {
+	async function newClient(): Promise<AstGrepClient> {
+		const client = new AstGrepClient();
 		// The scan seam resolves the command tier itself; the cells below assert the
 		// user-visible contract, so they hold on the anchored tier and on the
 		// npx tier alike.
 		expect(await client.ensureAvailable()).toBe(true);
-	});
+		return client;
+	}
 	let lane: string;
 	let control: string;
 	let sessionRoot: string;
@@ -104,6 +103,7 @@ describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () =
 
 	describe("scan root under an ancestor the project's own .gitignore names", () => {
 		it("finds the match and reports it at an absolute path", async () => {
+			const client = await newClient();
 			const result = await client.searchWithRule(RULE_YAML, [lane]);
 
 			expect(result.error).toBeUndefined();
@@ -117,14 +117,18 @@ describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () =
 
 		it("scans an explicitly named single file through the anchored branch (#5545)", async () => {
 			const target = path.join(lane, "src", "a.js");
-			const result = await client.searchWithRule(RULE_YAML, [target]);
+			const result = await (
+				await newClient()
+			).searchWithRule(RULE_YAML, [target]);
 
 			expect(result.error).toBeUndefined();
 			expect(result.matches.map((match) => match.file)).toEqual([target]);
 		});
 
 		it("still excludes the directories the project's .gitignore names", async () => {
-			const result = await client.searchWithRule(RULE_YAML, [lane]);
+			const result = await (
+				await newClient()
+			).searchWithRule(RULE_YAML, [lane]);
 
 			expect(result.matches.map((match) => match.file)).toEqual([
 				path.join(lane, "src", "a.js"),
@@ -140,6 +144,7 @@ describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () =
 		});
 
 		it("previews the rewrite instead of reporting an empty match list", async () => {
+			const client = await newClient();
 			const preview = await client.replaceWithRule(RULE_YAML, [lane], false, {
 				sessionRoot,
 			});
@@ -153,6 +158,7 @@ describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () =
 		});
 
 		it("applies the rewrite to the file the preview named", async () => {
+			const client = await newClient();
 			const target = path.join(lane, "src", "a.js");
 			const preview = await client.replaceWithRule(RULE_YAML, [lane], false, {
 				sessionRoot,
@@ -174,7 +180,9 @@ describe("#5545 ast-grep scan root under an ancestor its .gitignore names", () =
 
 	describe("control: the same tree under an ancestor no ignore pattern names", () => {
 		it("finds the same match, and excludes the same directories", async () => {
-			const result = await client.searchWithRule(RULE_YAML, [control]);
+			const result = await (
+				await newClient()
+			).searchWithRule(RULE_YAML, [control]);
 
 			expect(result.error).toBeUndefined();
 			expect(result.matches.map((match) => match.file)).toEqual([

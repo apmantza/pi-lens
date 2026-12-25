@@ -48,12 +48,15 @@ const timingSensitiveNonSamplerMembers: Readonly<Record<string, string>> = {
 
 // Members of the wall-clock-budget lane that no detector flags. The lane runs one
 // file at a time, so a member costs its full seconds on every head (#3801: 200 of
-// 233 files measured nothing). Three reasons count: a real clock decides the
-// verdict, the file changes what other tests load, or its own children fill the
-// 4-core runner. A slow test is no reason.
+// 233 files measured nothing). Four reasons count: a real clock decides the
+// verdict (the test's, or a budget inside the product), the file changes what other
+// tests load, its own children fill the 4-core runner, or repeat runs beside other
+// files took a case past its limit. A slow test alone is no reason.
 const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
 	"tests/clients/agent-delete-6541.test.ts":
 		"clients/gone-importers.ts stops reading importers after GONE_IMPORTERS_BUDGET_MS (300 ms), and beside two files and a busy host a case read that answer",
+	"tests/clients/ast-grep-scan-ancestor-exclude.test.ts":
+		"one case starts several real ast-grep children, and took 4.2 to 5.0 s of its 5 s limit beside two files",
 	"tests/clients/cascade-graph-occupancy.test.ts":
 		"asserts the ratio t(4N)/t(N) of two real durations (#4046)",
 	"tests/clients/lsp/service-notify-cpu-liveness.test.ts":
@@ -66,6 +69,8 @@ const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
 		"the product drops a writer's baseline after PRE_EDIT_SPANLESS_CAPTURE_BUDGET_MS (1500 ms); beside two files the first capture passed it and the case read the drop",
 	"tests/packaging-pack-manifest.test.ts":
 		"its npm pack rewrites this checkout's package.json until postpack restores it, and other tests read that file",
+	"tests/scripts/check-pr-body.test.ts":
+		"its cases take 2.0 s alone and passed their 5 s limit beside two files on a busy host",
 	"tests/scripts/guard-bash-probe.test.ts":
 		"its concurrent probes use 2.8 cores, so a neighbour saves no time",
 	"tests/scripts/lane-check-secondary.test.ts":
@@ -76,6 +81,8 @@ const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
 		"scripts/local-nightly.mjs dies on a signal that lands between its engine start and its handlers; a busy host widens that gap (#3801)",
 	"tests/scripts/mutate.test.ts":
 		"rewrites compiled modules of this checkout, which a file beside it may import",
+	"tests/scripts/pre-push-targeted-tests.test.ts":
+		"its cases take 2.8 s alone and passed their 5 s limit beside two files on a busy host",
 	"tests/scripts/prove-diff.test.ts":
 		"--test-timeout-minutes ends a real runner, and the concurrent runs use 2 cores",
 	"tests/scripts/red-on-base.test.ts":
