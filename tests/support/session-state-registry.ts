@@ -2919,7 +2919,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4368 r1 row 13: `appearedPaths` (1 -> 2), registered above.
 	"path-birth.ts": 2,
 	// #4689: `pathIdentityFallbacks` and its exported reset, registered above.
-	"path-utils.ts": 1,
+	// #6629: `realSpellings` (1 -> 2) needs no reset: it holds what the disk
+	// answered, which no session owns, and is bounded. Clearing it at a session
+	// start would split the key of a file whose document is still open.
+	"path-utils.ts": 2,
 	"pipeline.ts": 1,
 	// #2506: the container key is a Symbol.for constant, so the scan sees no
 	// mutable module-scope container here — the same shape as
