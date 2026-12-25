@@ -64,6 +64,21 @@ const CHANGED_BLOCKING_FILE =
 /** More debugger statements than one turn-end message has lines for. */
 const LONG_BLOCKING_FILE = `export function f() {\n${"\tdebugger;\n".repeat(30)}}\n`;
 
+/**
+ * A project whose blockers only the bundled rules report. A linter found on
+ * PATH would report each debugger statement once more, on some machines only.
+ */
+function project(name: string): { proj: string } {
+	const { proj } = seed(fixture.root, name, CLEAN_FILE);
+	fs.writeFileSync(
+		path.join(proj, ".pi-lens.json"),
+		JSON.stringify({
+			dispatch: { disabledRunners: ["biome-check-json", "eslint", "oxlint"] },
+		}),
+	);
+	return { proj };
+}
+
 const write = (
 	proj: string,
 	name: string,
@@ -80,7 +95,7 @@ async function open(
 	build: (proj: string) => PiFauxReply[],
 	flags = GUARDED_FLAGS,
 ): Promise<PiSession> {
-	const { proj } = seed(fixture.root, name, CLEAN_FILE);
+	const { proj } = project(name);
 	return startPiSession({
 		root: fixture.root,
 		cwd: proj,
@@ -275,7 +290,7 @@ describe("#5905: what the transcript does not show comes with the next prompt", 
 		async () => {
 			// RECURRENCE GUARDED: #5254 review r1 F1: the check asked whether ANY
 			// session held a blocker, so the primary's let the marked one through.
-			const { proj } = seed(fixture.root, "marked", CLEAN_FILE);
+			const { proj } = project("marked");
 			const session = (responses: PiFauxReply[]) =>
 				startPiSession({
 					root: fixture.root,
@@ -335,7 +350,7 @@ describe("#6599 review F1, F4: only what a text prints counts as told", () => {
 		async (_name, after) => {
 			// RECURRENCE GUARDED: the cap of the message, and the cap of ten rows, cut
 			// findings that were then "reported earlier": the agent never saw them.
-			const { proj } = seed(fixture.root, `ten-${after.length}`, CLEAN_FILE);
+			const { proj } = project(`ten-${after.length}`);
 			const handle = await startPiSession({
 				root: fixture.root,
 				cwd: proj,
@@ -370,7 +385,7 @@ describe("#6599 review F1, F4: only what a text prints counts as told", () => {
 		async () => {
 			// RECURRENCE GUARDED: the short line prints five places, and the ones it
 			// left to "+3 more" counted as told at their new lines.
-			const { proj } = seed(fixture.root, "moved", CLEAN_FILE);
+			const { proj } = project("moved");
 			const file = path.join(proj, "src", "many.ts");
 			const spaced = `export function f() {\n${"\tdebugger;\n".repeat(5)}\tf();\n${"\tdebugger;\n".repeat(3)}}\n`;
 			const handle = await startPiSession({
@@ -409,7 +424,7 @@ describe("#6599 review F1, F4: only what a text prints counts as told", () => {
 		async () => {
 			// RECURRENCE GUARDED: neither call sees the other's text, and the later
 			// result decides what the transcript shows of the file.
-			const { proj } = seed(fixture.root, "parallel", CLEAN_FILE);
+			const { proj } = project("parallel");
 			const file = path.join(proj, "src", "bad.ts");
 			const edit = (oldText: string, newText: string) =>
 				fauxToolCall("edit", { path: file, edits: [{ oldText, newText }] });
@@ -451,7 +466,7 @@ describe("#6599: a blocker its tool result shows makes no entry beside it", () =
 		build: (proj: string) => PiFauxReply[],
 		after: string[] = [],
 	): Promise<PiSession> => {
-		const { proj } = seed(fixture.root, name, CLEAN_FILE);
+		const { proj } = project(name);
 		return startPiSession({
 			root: fixture.root,
 			cwd: proj,
@@ -594,7 +609,7 @@ export default (pi) => pi.events.on("pi-lens/turn-findings", () => appendFileSyn
 			// of every failed test.
 			const failing = (name: string, reason: string) =>
 				`[Tests] ✗ 1/12 failed, 11 passed — vitest\n  ✗ ${name}\n    ${reason}\n    at sum.test.ts:4:21\n  → Fix failing tests before proceeding`;
-			const { proj } = seed(fixture.root, "batch", CLEAN_FILE);
+			const { proj } = project("batch");
 			const handle = await startPiSession({
 				root: fixture.root,
 				cwd: proj,
