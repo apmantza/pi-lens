@@ -801,8 +801,8 @@ function restoreEntry(
 
 /**
  * #6623: the size cap cut rows from this drained pair's answer. The pair goes
- * back with what the message printed, so the next reader judges the same answer
- * again and tells the rest. No budget is spent, because the answer is here, and
+ * back with the answer's rows that are told, so the next reader judges the same
+ * answer again and tells the rest. No budget is spent, because the answer is here, and
  * it ends because the rows run out. No watermark moves, and carried findings
  * stay: they are not all told.
  *
@@ -810,12 +810,9 @@ function restoreEntry(
  */
 export function keepCutPair(
 	pair: PendingAuxCoverageEntry,
-	printedKeys: readonly string[],
+	toldKeys: readonly string[],
 ): boolean {
-	return restoreEntry({
-		...pair,
-		toldKeys: new Set([...(pair.toldKeys ?? []), ...printedKeys]),
-	});
+	return restoreEntry({ ...pair, toldKeys: new Set(toldKeys) });
 }
 
 /**
