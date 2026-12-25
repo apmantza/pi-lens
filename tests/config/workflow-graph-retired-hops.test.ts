@@ -135,7 +135,11 @@ describe("retired merge-train lane and its dispatch hop (#3837)", () => {
 		for (const key of ["lint-and-typecheck", "actionlint-markdownlint"]) {
 			expect(jobs?.[key], key).toBeDefined();
 			expect(needsOf(jobs?.["ci-gate"] ?? {})).toContain(key);
-			expect(needsOf(jobs?.[key] ?? {}), `${key} needs`).toEqual([]);
+			// #3801: the reuse decision is skipped, with no runner, on a pull request.
+			expect(
+				needsOf(jobs?.[key] ?? {}).filter((id) => id !== "reuse-pr-run"),
+				`${key} needs`,
+			).toEqual([]);
 		}
 	});
 

@@ -254,8 +254,10 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 			"${{ steps.windows-vitest.outcome }}",
 		);
 		expect(job?.permissions).toEqual({ contents: "read" });
-		expect(job?.needs).toBeUndefined();
-		expect(job?.if).toBeUndefined();
+		expect(job?.needs).toBe("reuse-pr-run");
+		expect(job?.if).toBe(
+			"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}",
+		);
 	});
 
 	it("keeps dynamic Windows enumeration and the runner command wired", () => {

@@ -73,9 +73,13 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 		// #5082: `changes` joins so the aggregate can tell "formal/ proven
 		// unchanged, no shard started" from "a shard is missing". The state table
 		// is in tests/config/docs-only-ci-skip.test.ts.
-		expect(asList(aggregate.needs)).toEqual(["changes", "tla-shards"]);
+		expect(asList(aggregate.needs)).toEqual([
+			"changes",
+			"reuse-pr-run",
+			"tla-shards",
+		]);
 		expect(aggregate.if).toBe(
-			"always() && needs.tla-shards.result != 'success' && (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')",
+			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' && (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')",
 		);
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.tla-shards.result }}");
 		const step = aggregate.steps?.find(

@@ -104,6 +104,27 @@ describe("#2706 advisory tooling workflow contracts", () => {
 		},
 	);
 
+	// Recurrence (#6569 review F2): the check reads the fragments from disk, so a
+	// sparse checkout without them passes an invalid one with "0 entries".
+	it("keeps the changelog check in a gating job, with its files checked out", () => {
+		const job = ci.jobs.changes;
+		expect(job?.["continue-on-error"]).not.toBe(true);
+		const steps = job?.steps ?? [];
+		const found = steps.filter((step) =>
+			step.run?.includes("check-changelog-fragments.mjs"),
+		);
+		expect(found.map((step) => step.run)).toEqual([
+			'node scripts/check-changelog-fragments.mjs --base "$BASE_SHA" --head "$HEAD_SHA"',
+		]);
+		expect(found[0]).not.toHaveProperty("continue-on-error");
+		const checkout = steps.find((step) =>
+			step.uses?.startsWith("actions/checkout@"),
+		);
+		expect(String(checkout?.with?.["sparse-checkout"]).split("\n")).toEqual(
+			expect.arrayContaining(["/scripts/", "/.changelog/"]),
+		);
+	});
+
 	// #5002: one row for both linters. It stays gating, and neither tool's red
 	// may hide the other's or read green.
 	it("keeps actionlint and markdownlint in one gating job that reports both", () => {
