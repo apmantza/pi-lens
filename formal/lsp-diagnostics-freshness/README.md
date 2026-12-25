@@ -280,8 +280,8 @@ stored answer reads current only while that ordinal equals the latest send
 answer unattributed. Since #6549 an empty answer that arrives while an older
 send may still be owed one (`overtaken`) is unattributed too, until the receipts
 have caught up with the sends; `ans` mirrors the ledger's `answered`. The
-declared `ambiguous`/`lapsed` marks (out-of-order or republishing servers, not
-modelled here) also keep a fresh receipt unattributed. An unattributed finding is listed (I1) but settles no wait, and
+declared `ambiguous` mark (out-of-order servers, not modelled here) also keeps a
+fresh receipt unattributed. An unattributed finding is listed (I1) but settles no wait, and
 an empty answer that does not stand disarms the quiet window (the code's
 timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
 `pair` mirror the send ordinal and the stored receipt's paired send.
@@ -318,9 +318,10 @@ timer re-checks `answerStored`). `Backlog = TRUE` models that: `sentC` and
   The model's other configs keep that server, so their verdicts are
   unchanged. An unfenced server's one empty answer to a burst settles nothing
   (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "does not take one
-  empty answer to a burst from a server with no fence"). The in-order lapse
-  (`owedLapsesAfterMs`) and the quiet spell that writes off an owed answer
-  (`owedAnswerQuietMs`, #6549) are timing rules and are not modelled.
+  empty answer to a burst from a server with no fence"). The quiet spells that
+  write off an owed answer (`owedAnswerQuietMs`, #6549) and that let an empty
+  answer from a declared skipper count (`skipsUnchanged`, #6582) are timing
+  rules and are not modelled.
 
 
 Not modelled:
