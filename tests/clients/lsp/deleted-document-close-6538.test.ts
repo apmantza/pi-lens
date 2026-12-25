@@ -254,6 +254,29 @@ describe("a deleted file's open document is closed (#6538)", () => {
 		expect(await Promise.all([newer, older])).toEqual([true, false]);
 	});
 
+	// #6629: on Windows a missing name reads lowercased, so the client looked
+	// for `dep.ts` in the documents it had opened as `Dep.ts` and closed nothing.
+	it.each([
+		["a file with a capital", "Dep.ts", "Dep.ts"],
+		["a file in a deleted folder with a capital", "Lib/Dep.ts", "Lib"],
+	])("closes %s under the URI it was opened with", async (_, name, gone) => {
+		await startClient();
+		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+		const file = write(name);
+		await open(file);
+		await waitForWire(file, ["didOpen"]);
+
+		fs.rmSync(path.join(dir, gone), { recursive: true });
+		client!.notify.watchedFileChange(file, DELETED);
+
+		await waitForWire(file, ["didOpen", "didClose"]);
+		const uris = fs
+			.readFileSync(trace, "utf8")
+			.match(/(?<=did(?:Open|Close) ).+/g);
+		expect(uris).toEqual([uris![0], uris![0]]);
+		expect(client!.isDocumentOpen(file)).toBe(false);
+	});
+
 	it("sends no didClose for a path it never opened", async () => {
 		await startClient();
 		const other = write("b.ts");
