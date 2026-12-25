@@ -1504,10 +1504,9 @@ export class LSPService {
 	 */
 	private otherFileSavedAt(client: LSPClientInfo, filePath: string): number {
 		const ownKey = normalizeMapKey(filePath);
-		const rootKey = normalizeMapKey(client.root);
 		return workspaceFileCreatedAtFor(
 			(id) => id === client.serverId,
-			(root) => root === client.root || root === rootKey,
+			(root) => root === client.root || root === normalizeMapKey(client.root),
 			(creation) => creation.sentTo === "holders" && creation.path !== ownKey,
 		);
 	}

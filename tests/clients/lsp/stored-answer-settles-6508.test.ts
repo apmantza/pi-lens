@@ -1504,6 +1504,10 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 		"does not send again to open a file a server holds that %s",
 		async (_name, takesSaves) => {
 			const server = await arm({}, undefined, takesSaves);
+			// Changed before this file was sent, so no reason to send it again.
+			await server.sync(server.other, "b: 1\n");
+			await advance(1000);
+			server.received.length = 0;
 			await server.sync(server.file, CLEAN);
 			await server.publish([FINDING]);
 			await advance(5000);
@@ -1513,7 +1517,9 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 			expect(edits(server.received)).toEqual(["didOpen a.stub"]);
 
 			await advance(1000);
-			noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
+			noteWorkspaceFileCreated("stub-6508", env.tmpDir, [
+				path.join(server.root, "c.stub"),
+			]);
 			await service.openFile(server.file, CLEAN);
 			await server.drained();
 			expect(edits(server.received)).toHaveLength(2);
