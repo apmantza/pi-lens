@@ -218,7 +218,8 @@ type Problem =
 	| "duplicate-key"
 	| "const-assign"
 	| "redeclare"
-	| "unused-label";
+	| "unused-label"
+	| "unused-private-member";
 
 /**
  * TypeScript codes, as the TypeScript, Vue/Svelte (`ts`) and Deno servers
@@ -231,7 +232,8 @@ const TS_CODES: ReadonlyMap<string, readonly Problem[]> = new Map([
 	["2451", ["redeclare"]],
 	["2552", ["undefined-name"]],
 	["2588", ["const-assign"]],
-	["6133", ["unused-variable", "unused-import"]],
+	["6133", ["unused-variable", "unused-import", "unused-private-member"]],
+	["6138", ["unused-private-member"]],
 	["6196", ["unused-variable", "unused-import"]],
 	["7027", ["unreachable-code"]],
 	["7028", ["unused-label"]],
@@ -246,7 +248,16 @@ const LINT_PROBLEMS: ReadonlyMap<string, Problem> = new Map([
 		[`${tool} no-const-assign`, "const-assign"],
 		[`${tool} no-redeclare`, "redeclare"],
 		[`${tool} no-unused-labels`, "unused-label"],
+		[`${tool} no-unused-private-class-members`, "unused-private-member"],
 	]),
+	[
+		"eslint @typescript-eslint/no-unused-private-class-members",
+		"unused-private-member",
+	],
+	[
+		"biome lint/correctness/noUnusedPrivateClassMembers",
+		"unused-private-member",
+	],
 	["biome lint/correctness/noUnusedFunctionParameters", "unused-variable"],
 	["biome lint/correctness/noUnreachable", "unreachable-code"],
 	["biome lint/suspicious/noDuplicateObjectKeys", "duplicate-key"],
@@ -311,9 +322,11 @@ export function restatesFinding(
 	const problem = findingClassOf(copy) ?? LINT_PROBLEMS.get(`${tool} ${rule}`);
 	if (!problem || !problems?.includes(problem)) return false;
 	// TypeScript puts an unused import declaration at its first column, a
-	// linter at the name.
+	// linter at the name. A class member is never that import.
 	return (
 		standing.column === copy.column ||
-		(code === "6133" && standing.column === 1)
+		(code === "6133" &&
+			standing.column === 1 &&
+			problem !== "unused-private-member")
 	);
 }

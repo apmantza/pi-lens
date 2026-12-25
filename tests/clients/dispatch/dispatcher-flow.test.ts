@@ -863,6 +863,94 @@ describe("Dispatch Flow", () => {
 				},
 			);
 
+			// Columns are the tools' own for `#secret = 1;`, `private x = 1`, a
+			// private method and a constructor parameter property.
+			const privateRules = [
+				["biome", "lint/correctness/noUnusedPrivateClassMembers"],
+				["eslint", "no-unused-private-class-members"],
+				["eslint", "@typescript-eslint/no-unused-private-class-members"],
+				["oxlint", "no-unused-private-class-members"],
+			];
+
+			it.each(
+				privateRules.flatMap(([tool, rule]) => [
+					[tool, rule, 6133, 2],
+					[tool, rule, 6133, 10],
+					[tool, rule, 6138, 22],
+				]),
+			)(
+				"lists %s %s once beside the TS %i hint at column %i",
+				async (tool, rule, code, column) => {
+					expect(
+						await dispatched(
+							...server([[code, 4, column as number, unused]]),
+							finding(tool as string, rule as string, column as number),
+						),
+					).toEqual([`${rule} warning`]);
+				},
+			);
+
+			// Column 1 is where TypeScript puts an unused import, which is never
+			// the class member a later column names.
+			it.each(
+				privateRules.flatMap(([tool, rule]) => [
+					[tool, rule, 1],
+					[tool, rule, 8],
+				]),
+			)(
+				"keeps %s %s beside an unused name the server reports at column %i",
+				async (tool, rule, column) => {
+					expect(
+						await dispatched(
+							...server([[6133, 4, column as number, unused]]),
+							finding(tool as string, rule as string, 30),
+						),
+					).toEqual([`${rule} warning`, "typescript:6133 hint"]);
+				},
+			);
+
+			it("blocks once on a new unused private member", async () => {
+				const facts = new FactStore();
+				await dispatchedIn("/project", [], facts);
+				expect(
+					await dispatchedIn(
+						"/project",
+						[
+							...server([[6133, 4, 2, unused]]),
+							{
+								...finding(
+									"biome",
+									"lint/correctness/noUnusedPrivateClassMembers",
+									2,
+								),
+								message: "This private class member is unused.",
+							},
+						],
+						facts,
+					),
+				).toEqual(["lint/correctness/noUnusedPrivateClassMembers error"]);
+			});
+
+			// Recurrence: a column-1 allowance for every code would hide a
+			// statement's finding behind another one's.
+			it("keeps a TS error at column 1 beside a lint finding further on", async () => {
+				expect(
+					await dispatched(
+						...server([[7027, 1, 1, "Unreachable code detected."]]),
+						finding("eslint", "no-unreachable", 5),
+					),
+				).toEqual(["no-unreachable warning", "typescript:7027 error"]);
+			});
+
+			it("keeps the same pair in two files", async () => {
+				expect(
+					await dispatched(...server([[6133, 4, 5, unused]]), {
+						...finding("eslint", "no-unused-vars", 5),
+						filePath: "other.ts",
+					}),
+				).toEqual(["no-unused-vars error", "typescript:6133 hint"]);
+			});
+
 			it("keeps another rule of the same analyzer", async () => {
 				expect(
 					await dispatched(
