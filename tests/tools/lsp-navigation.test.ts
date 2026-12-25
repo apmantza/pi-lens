@@ -120,11 +120,11 @@ const answered = (diags: unknown[]) =>
 		primaryAnswered: true,
 	});
 /** The reply of a touch whose wait ran out. */
-const lapsed = () =>
+const lapsed = (inconclusiveReason = "diagnostics-wait") =>
 	vi.fn().mockResolvedValue({
 		diags: [],
 		inconclusive: true,
-		inconclusiveReason: "diagnostics-wait",
+		inconclusiveReason,
 		primaryAnswered: false,
 	});
 
@@ -1515,7 +1515,7 @@ describe("lsp_navigation tool", () => {
 				{ operation: "workspaceDiagnostics", path: filePath },
 				new AbortController().signal,
 				null,
-				{ cwd: "." },
+				{ cwd: ".", sessionManager: { getSessionId: () => "s-6592" } },
 			);
 
 			expect(result.isError).toBeUndefined();
@@ -1536,6 +1536,7 @@ describe("lsp_navigation tool", () => {
 					collectDiagnostics: true,
 					clientScope: "all",
 					source: "lsp_navigation",
+					sessionId: "s-6592",
 					excludeServerIds: new Set(),
 				}),
 			);
@@ -1809,30 +1810,87 @@ describe("lsp_navigation tool", () => {
 		}
 	});
 
-	it("renders a file diagnostic pull timeout instead of an empty envelope", async () => {
+	it.each(["diagnostics-wait", "mixed"])(
+		"renders a file diagnostic pull timeout instead of an empty envelope (%s)",
+		async (reason) => {
+			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+			const filePath = path.join(tmpDir, "diag.ts");
+			fs.writeFileSync(filePath, "const value = 1;\n");
+			const service = mocked.service as {
+				getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+				touchFile: ReturnType<typeof vi.fn>;
+			};
+			service.getWorkspaceDiagnosticsSupport = vi
+				.fn()
+				.mockResolvedValue({ mode: "pull" });
+			service.touchFile = lapsed(reason);
+			try {
+				const result = await tool.execute(
+					"diagnostics-timeout",
+					{ operation: "workspaceDiagnostics", path: filePath },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				);
+				const envelope = parseToolJson(result);
+				expect(result.isError).toBe(true);
+				expect(envelope).toMatchObject({ ok: false, status: "timeout" });
+				// #6592: the deadline is named once, not again as "unconfirmed".
+				expect(
+					(envelope.notes as string[]).filter((note) => /timed out/.test(note)),
+				).toHaveLength(1);
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
+	// #6592: classic typescript publishes nothing for the file, so the touch has no
+	// rows; only the sync request finds the error. Rows read from the touch would
+	// show 0 diagnostics beside a proven verdict.
+	it("lists the rows that only the TypeScript sync request found", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
 		const filePath = path.join(tmpDir, "diag.ts");
-		fs.writeFileSync(filePath, "const value = 1;\n");
-		const service = mocked.service as {
-			getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
-			touchFile: ReturnType<typeof vi.fn>;
-		};
-		service.getWorkspaceDiagnosticsSupport = vi
-			.fn()
-			.mockResolvedValue({ mode: "pull" });
-		service.touchFile = lapsed();
+		fs.writeFileSync(filePath, 'const value: number = "a";\n');
+		Object.assign(mocked.service as object, {
+			touchFile: answered([]),
+			getAdvertisedCommands: vi
+				.fn()
+				.mockResolvedValue(["typescript.tsserverRequest"]),
+			executeCommand: vi.fn(
+				async (_file: string, _command: string, [ask]: unknown[]) => ({
+					executed: true,
+					result: {
+						success: true,
+						body:
+							ask === "semanticDiagnosticsSync"
+								? [
+										{
+											message: "Type 'string' is not assignable",
+											category: "error",
+											code: 2322,
+											startLocation: { line: 1, offset: 7 },
+											endLocation: { line: 1, offset: 12 },
+										},
+									]
+								: [],
+					},
+				}),
+			),
+		});
 		try {
 			const result = await tool.execute(
-				"diagnostics-timeout",
+				"sync-only-rows",
 				{ operation: "workspaceDiagnostics", path: filePath },
 				new AbortController().signal,
 				null,
 				{ cwd: "." },
 			);
-			const envelope = parseToolJson(result);
-			expect(result.isError).toBe(true);
-			expect(envelope).toMatchObject({ ok: false, status: "timeout" });
+			expect(result.details).toMatchObject({ resultCount: 1 });
+			expect(result.details).not.toHaveProperty("unconfirmed");
+			expect(String(result.content[0]?.text)).toContain("is not assignable");
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
