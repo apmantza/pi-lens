@@ -13,10 +13,20 @@
  * `LSPService` and client run against `tests/fixtures/fake-lsp-server.mjs` in
  * its `FAKE_LSP_RECOMPILE_SIBLINGS` shape, recorded from the real server.
  */
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -34,6 +44,12 @@ import { removeTempDirSync } from "../test-utils.js";
 const BROKEN = "class A { Foo f }\n";
 const FIXED = "class A { }\n";
 const ERROR_CODE = "P5131";
+
+let stopClock = (): void => {};
+beforeAll(() => {
+	stopClock = startFastClock(REAL_CHILD_SPEED);
+});
+afterAll(() => stopClock());
 
 describe("#6524 a clear for a file nobody sent is no clean answer", () => {
 	let tmp: string;

@@ -25,6 +25,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 import { unchangedStamp } from "../support/unchanged-cache-context.js";
 
 const fakeServer = fileURLToPath(
@@ -184,6 +185,7 @@ beforeAll(async () => {
 	);
 	// Older than the client, which starts at the first diagnostics call.
 	const config = await import("../../clients/lsp/config.js");
+	skipAnswerHolds("stale-ts");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService();

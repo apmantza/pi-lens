@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
+import { childClock } from "../support/fast-clock.js";
 import { requireBuiltDist } from "../support/require-built-dist.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -98,6 +99,10 @@ async function harness(
 	scripts: Partial<Record<Lang, Script>>,
 	// Default-on auxiliaries beside it, by binary name: every edit waits for them.
 	auxiliaries: Record<string, Script> = {},
+	// Run the child and its fake servers on `childClock`: for a row that spends
+	// its time waiting out a deadline. A row that judges a real budget stays on
+	// the real clock.
+	{ fastClock = false } = {},
 ) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6475-self-"));
 	tmpDirs.push(root);
@@ -170,6 +175,7 @@ async function harness(
 			timeout: CHILD_TIMEOUT_MS,
 			env: mergeWindowsEnvironment(inherited, {
 				PATH: bin,
+				NODE_OPTIONS: fastClock ? childClock() : inherited.NODE_OPTIONS,
 				HOME: root,
 				USERPROFILE: root,
 				PI_LENS_HOME: root,
@@ -226,9 +232,15 @@ describe.skipIf(process.platform === "win32")(
 		it(
 			"gate: reds a server that keeps reporting after the fix, and prints its known defect",
 			async () => {
-				const run = await harness("--lsp-gate", ["cue"], {
-					cue: { items: honest("cue").items },
-				});
+				const run = await harness(
+					"--lsp-gate",
+					["cue"],
+					{
+						cue: { items: honest("cue").items },
+					},
+					{},
+					{ fastClock: true },
+				);
 				expect(run.cell("cue")).toMatch(/^✓ /);
 				expect(run.cell("cue", " fixToClean")).toMatch(
 					/^✗ never confirmed clean: 1 primary finding/,
@@ -244,9 +256,15 @@ describe.skipIf(process.platform === "win32")(
 		it(
 			"budgets: reds a lost answer on the edit cell, and prints a right but late sweep as late",
 			async () => {
-				const run = await harness("--lsp-budgets", ["lua"], {
-					lua: { ...honest("lua"), delayMs: 2_500 },
-				});
+				const run = await harness(
+					"--lsp-budgets",
+					["lua"],
+					{
+						lua: { ...honest("lua"), delayMs: 2_500 },
+					},
+					{},
+					{ fastClock: true },
+				);
 				expect(run.cell("lua", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
 				expect(run.cell("lua", " [sweep]")).toMatch(
 					/^◷ .*late: took \d+ms, over the \d+ms budget/,
@@ -263,9 +281,15 @@ describe.skipIf(process.platform === "win32")(
 		it(
 			"gate: reds a server that dies mid-run",
 			async () => {
-				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { ...honest("lua"), diesOnPull: 2 },
-				});
+				const run = await harness(
+					"--lsp-gate",
+					["lua"],
+					{
+						lua: { ...honest("lua"), diesOnPull: 2 },
+					},
+					{},
+					{ fastClock: true },
+				);
 				expect(run.cell("lua")).toMatch(/^✓ /);
 				for (const phase of ["fixToClean", "secondProject", "confirmedClean"])
 					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✗ /);
@@ -551,9 +575,15 @@ describe.skipIf(process.platform === "win32")(
 		it.each(["--lsp", "--lsp-budgets"] as const)(
 			"%s: says no diagnostics for a live server that answers a hover",
 			async (layer) => {
-				const run = await harness(layer, ["cmake"], {
-					cmake: { noProvider: true },
-				});
+				const run = await harness(
+					layer,
+					["cmake"],
+					{
+						cmake: { noProvider: true },
+					},
+					{},
+					{ fastClock: true },
+				);
 				const suffix = layer === "--lsp" ? "" : " [edit]";
 				expect(run.cell("cmake", suffix)).toMatch(/^∅ /);
 				expect(run.status).toBe(0);
@@ -577,9 +607,15 @@ describe.skipIf(process.platform === "win32")(
 		] as const)(
 			"%s: reds a no-diagnostics server that %s",
 			async (layer, _name, script) => {
-				const run = await harness(layer, ["cmake"], {
-					cmake: { noProvider: true, ...(script as Script) },
-				});
+				const run = await harness(
+					layer,
+					["cmake"],
+					{
+						cmake: { noProvider: true, ...(script as Script) },
+					},
+					{},
+					{ fastClock: true },
+				);
 				const suffix = layer === "--lsp" ? "" : " [edit]";
 				expect(run.cell("cmake", suffix)).not.toMatch(/^∅ /);
 				expect(run.status).toBe(1);

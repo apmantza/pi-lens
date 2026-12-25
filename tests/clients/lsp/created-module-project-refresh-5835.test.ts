@@ -34,6 +34,7 @@
  *   second importer of a spent creation -> none (one reload per creation)
  *   creation announced mid-open         -> reload (live state read after the stat)
  */
+import { skipAnswerHolds } from "../../support/skip-answer-holds.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +109,7 @@ describe("a created module the server still reports missing (#5835)", () => {
 				...env,
 			},
 		});
+		skipAnswerHolds("fake-5835");
 		client = await createLSPClient({
 			serverId: "fake-5835",
 			process: proc,

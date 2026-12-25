@@ -41,6 +41,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -134,10 +135,12 @@ function serve(compileMs?: string): void {
 
 describe("#5123 the built-in Groovy row through lens_diagnostics source=lsp", () => {
 	let service: { shutdown: () => Promise<void> } | undefined;
+	let stopFastClock: () => void;
 
 	beforeAll(async () => {
 		// Host-boundary stub: the row executes project code (Gradle import), so
 		// it is admitted as a trusted project.
+		stopFastClock = startFastClock(REAL_CHILD_SPEED);
 		setProjectTrustState("trusted");
 		writeShim("groovy-language-server");
 		process.env.PATH = `${shimDir}${path.delimiter}${originalPath ?? ""}`;
@@ -153,6 +156,7 @@ describe("#5123 the built-in Groovy row through lens_diagnostics source=lsp", ()
 		await cleanupTestEnvironmentsDrained("pi-lens-5123-diag-", {
 			beforeDrain: async () => {
 				await service?.shutdown();
+				stopFastClock();
 			},
 		});
 	});

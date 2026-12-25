@@ -254,6 +254,10 @@ async function inProcessClient(
 				params?: { textDocument?: { uri?: string; version?: number } };
 			};
 			pending = pending.subarray(bodyStart + length);
+			if (message.method === "exit" && child.exitCode === null) {
+				child.exitCode = 0;
+				child.emit("exit", 0, null);
+			}
 			if (message.method === "workspace/didChangeConfiguration") {
 				configurations.push(
 					(message.params as { settings?: unknown } | undefined)?.settings,
