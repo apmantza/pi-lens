@@ -38,7 +38,6 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
-import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const PREFIX = "pi-lens-4535-closed-change-";
 const fakeServer = fileURLToPath(
@@ -189,7 +188,6 @@ beforeAll(async () => {
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
-	skipAnswerHolds("watching");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService();
@@ -408,14 +406,10 @@ describe("what each server is told (#4535)", () => {
 		await lookForOutOfBandChanges(parent, "tool_result");
 
 		expect(await diagnose({ path: two("main.zed") }, parent)).toContain(GONE);
-		// Narrower than "no watched line at all": server one is also told of
-		// pair/two/main.zed, outside its root. With the shorter answer holds that
-		// second notice can land after the mark, so only dep.ts is judged here.
-		const changed = pathToFileURL(two("dep.ts")).href;
 		expect(
 			traceLines(one(""))
 				.slice(mark)
-				.filter((line) => line.startsWith(`watched ${changed} `)),
+				.filter((line) => line.startsWith("watched ")),
 		).toEqual([]);
 	}, 30_000);
 
