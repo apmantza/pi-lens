@@ -364,13 +364,15 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 	async function cached(file: string): Promise<number | undefined> {
 		await diagnose({ paths: [file] });
 		// The first call's Created (the file itself, its Go package peers) may
-		// be flushed after its scan began, which refuses that entry once; the
-		// second call records one past every creation.
+		// be flushed after its scan began, which refuses that entry once. The
+		// second call can send one in the millisecond its own scan starts, and a
+		// tie refuses too; the third records an entry past every creation.
+		await diagnose({ paths: [file] });
 		await diagnose({ paths: [file] });
 		const touches = touchesOf(file);
 		const scannedAt = await scannedAtOf(file);
 		await diagnose({ paths: [file] });
-		// Precondition: the second call replayed the entry.
+		// Precondition: the last call replayed the entry.
 		expect(touchesOf(file)).toBe(touches);
 		expect(scannedAt).toBeGreaterThan(0);
 		expect(await scannedAtOf(file)).toBe(scannedAt);

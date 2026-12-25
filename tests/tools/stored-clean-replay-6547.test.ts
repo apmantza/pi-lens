@@ -14,11 +14,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
 	afterAll,
+	afterEach,
 	beforeAll,
 	describe,
 	expect,
 	it,
-	onTestFinished,
 	vi,
 } from "vitest";
 import type { LSPService } from "../../clients/lsp/index.js";
@@ -306,6 +306,9 @@ describe.skipIf(process.platform === "win32")(
 	() => {
 		const launcher = "node_modules/.bin/typescript-language-server";
 		beforeAll(() => configure({}, []));
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
 
 		const typescriptProject = (name: string, env: Record<string, string>) => {
 			const at = project(name, {
@@ -326,7 +329,6 @@ describe.skipIf(process.platform === "win32")(
 
 		it("reads not confirmed in every full check, and stores nothing", async () => {
 			vi.stubEnv("PI_LENS_LSP_WORKSPACE_PER_FILE_MS", "5000");
-			onTestFinished(() => void vi.unstubAllEnvs());
 			const at = typescriptProject("unanswered", {
 				FAKE_LSP_HANG_METHODS: "workspace/executeCommand",
 			});

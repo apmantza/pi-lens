@@ -250,10 +250,7 @@ import {
 	summarizeWorkspaceEdit,
 	validateWorkspaceEdit,
 } from "./edits.js";
-import {
-	publicationLeavesErrorsOpen,
-	publishesInParts,
-} from "./diagnostic-evidence.js";
+import { publicationLeavesErrorsOpen } from "./diagnostic-evidence.js";
 import {
 	attemptTsserverSyncDiagnostics,
 	TSSERVER_REQUEST_COMMAND,
@@ -2538,11 +2535,10 @@ export class LSPService {
 				? undefined
 				: client.getSentContent?.(filePath);
 			// #6417: the server named the bytes (a version, a pull), or it left no
-			// send unanswered. A count proves nothing for a server that publishes
-			// one answer in parts.
+			// send unanswered. tsserver publishes its syntax verdict before its
+			// semantic one and names neither, so a count proves nothing there.
 			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
-			const confirmable =
-				namedHash === undefined && publishesInParts(server.id);
+			const confirmable = namedHash === undefined && server.id === "typescript";
 			// #6549: a server that can be asked settles an unattributed answer by
 			// the ask, so its reader has to see there is one to ask about.
 			const unattributed = backlog?.unattributed === true && !confirmable;

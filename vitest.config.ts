@@ -465,9 +465,6 @@ const lspSpawnHeavyInclude = [
 	// #4535: the production lsp_diagnostics handler and LSPService over a real
 	// stdio fake-server child that caches closed files.
 	"tests/tools/lsp-diagnostics-closed-change-4535.test.ts",
-	// #6547: both production diagnostics tools and LSPService over real stdio
-	// fake-server children, restarted between checks.
-	"tests/tools/stored-clean-replay-6547.test.ts",
 	// #6418: the denied-auxiliary witness over real stdio fake-server children
 	// (JSON primary and Opengrep shim), the same #1022/#2332 contention class
 	// as its lane siblings.
@@ -536,6 +533,9 @@ const lspSpawnHeavyInclude = [
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
 	"tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
+	// #6547: both production diagnostics tools and LSPService over real stdio
+	// fake-server children, restarted between checks.
+	"tests/tools/stored-clean-replay-6547.test.ts",
 ];
 
 // Real pi RPC sessions execute the built extension and a real host tool. Keep

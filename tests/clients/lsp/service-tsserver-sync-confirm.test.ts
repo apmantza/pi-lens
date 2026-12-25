@@ -1755,23 +1755,20 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					});
 					let asked = 0;
 					let version = 0;
-					const primary = makeClient({
-						executeReadOnlyCommand: vi.fn(
-							async (command: string, args: unknown[]) => {
-								if (ask !== "late" || ++asked <= 3)
-									throw new Error("tsserver busy");
-								return answer(command, args);
-							},
-						),
-						getAdvertisedCommands: () =>
-							ask === "no-command" ? [] : ["typescript.tsserverRequest"],
-						getDiagnosticsVersionForPath: () => version,
-						getDiagnostics: () => published,
-						waitForDiagnostics: vi.fn(async () => {
+					const primary = tsPrimary(
+						vi.fn(async () => {
 							version += 1;
 							return "answered";
 						}),
-					});
+						async (command: string, args: unknown[]) => {
+							if (ask !== "late" || ++asked <= 3)
+								throw new Error("tsserver busy");
+							return answer(command, args);
+						},
+					);
+					if (ask === "no-command") primary.getAdvertisedCommands = () => [];
+					primary.getDiagnosticsVersionForPath = () => version;
+					primary.getDiagnostics = () => published;
 					createLSPClient.mockResolvedValue(primary);
 					getServersForFileWithConfig.mockReturnValue([
 						makeServer("typescript"),

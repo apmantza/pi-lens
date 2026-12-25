@@ -1147,7 +1147,12 @@ const PROJECT_ROOT: Kernel = {
 			reason: CONFIG_LOOKUP,
 		},
 		"clients/project-disk-stamp.ts#marker-list": {
-			sites: ["stampRoot:f53de5a2"],
+			sites: [
+				"BUILD_OUTPUT_DIR:478cbc8e",
+				"STAMP_CONCURRENCY:2ca0e145",
+				"stampRoot:f53de5a2",
+			],
+			// The first two name folders the walk leaves out; neither finds a root.
 			reason: GIT_BOUNDARY,
 		},
 		"clients/project-disk-stamp.ts#root-climb": {
