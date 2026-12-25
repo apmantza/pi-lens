@@ -138,6 +138,9 @@ const LANE_ALREADY_REACHED: Readonly<Record<string, string>> = {
 	"tests/mcp/turn-end-route.smoke.test.ts":
 		"already reached through the Vitest config's default project graph; " +
 		"Knip reports an explicit entry as redundant",
+	"tests/packaging-pack-manifest.test.ts":
+		"already reached through the Vitest config's default project graph; " +
+		"Knip reports an explicit entry as redundant",
 	"tests/support/fault-injection.test.ts":
 		"already reached through the Vitest config's default project graph; " +
 		"Knip reports an explicit entry as redundant",

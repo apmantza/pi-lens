@@ -62,6 +62,8 @@ const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
 		"asserts a reported start-up span against 500 ms (#1920)",
 	"tests/index-5553-writer-baselines.test.ts":
 		"the product drops a writer's baseline after PRE_EDIT_SPANLESS_CAPTURE_BUDGET_MS (1500 ms); beside two files the first capture passed it and the case read the drop",
+	"tests/packaging-pack-manifest.test.ts":
+		"its npm pack rewrites this checkout's package.json until postpack restores it, and other tests read that file",
 	"tests/scripts/guard-bash-probe.test.ts":
 		"its concurrent probes use 2.8 cores, so a neighbour saves no time",
 	"tests/scripts/lane-check-secondary.test.ts":

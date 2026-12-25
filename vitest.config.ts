@@ -755,6 +755,8 @@ export const wallClockBudgetInclude = [
 	"tests/clients/workspace-glob-nonbacktracking-budget.test.ts",
 	"tests/config/workflow-writers-governance.test.ts",
 	"tests/index-5553-writer-baselines.test.ts",
+	// Not timing: its `npm pack` rewrites this checkout's package.json for a moment.
+	"tests/packaging-pack-manifest.test.ts",
 	"tests/real-harness/child-exit.test.ts",
 	"tests/scripts/guard-bash-probe.test.ts",
 	"tests/scripts/lane-check-secondary.test.ts",
