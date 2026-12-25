@@ -2252,6 +2252,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"npm ignoring a handed env, a child's own os.homedir(), and main()'s CLI pack call site and exit code are each unobservable in-process",
 	},
+	// #6561: a probe run that hung left no log and no end; the per-run limit must
+	// kill the whole tree, which only a real child and grandchild show.
+	"real-process-spawn:scripts/repeat-command.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the per-run limit must kill a real child and its grandchild and keep the log; a double cannot prove a process tree died",
+	},
 	// 2026-09-07 (#2613): the CLI's real exit code (2 vs. 4) and its
 	// GITHUB_OUTPUT write are the subject under test; header on the file
 	// states why.

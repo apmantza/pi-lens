@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — the hung-run case (#6561) kills a real child and its real grandchild; no double proves that the tree dies and the log stays.
 // #5944 (from #5970): `windows-repeat-probe.yml` repeats a Vitest file to
 // measure a flake's rate. Its inline bash loop ran under `bash -e`, so the
 // first failing run ended the step: the remaining runs never happened and the

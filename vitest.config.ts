@@ -1222,6 +1222,9 @@ export const wallClockBudgetInclude = [
 	// assertion on the env object cannot see (it passed while npm() ignored the
 	// env entirely).
 	"tests/scripts/release-qa.test.ts",
+	// #6561: the probe's per-run limit kills a real process tree (flake-shape
+	// admission).
+	"tests/scripts/repeat-command.test.ts",
 	// #2613: the resolver CLI's real exit code (2 vs. 4) and GITHUB_OUTPUT
 	// write are the subject under test; no in-process double is faithful.
 	"tests/scripts/resolve-newest-in-range-host.test.ts",

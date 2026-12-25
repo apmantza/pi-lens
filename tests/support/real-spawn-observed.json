@@ -1993,12 +1993,6 @@
       "spawnSync:node via tests/scripts/release-tarball.test.ts"
     ]
   },
-  "scripts/repeat-command.test.ts": {
-    "reason": "the hung-run case (#6561) needs a real child with a real grandchild: only a real process tree shows that the per-run limit kills both and keeps the log",
-    "routes": [
-      "spawn:node via tests/scripts/repeat-command.test.ts:111"
-    ]
-  },
   "scripts/server-provenance.test.ts": {
     "reason": "starts real `node`, `binary-4512`, `which`, `getconf` child process(es) (spawnSync, spawn, exec, execFile), called from the file itself (tests/scripts/server-provenance.test.ts:147), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
