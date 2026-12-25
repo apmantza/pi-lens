@@ -100,6 +100,10 @@ import {
 	readTranscript,
 	type TranscriptView,
 } from "../../clients/transcript-delivery.js";
+import {
+	beginTurnDeferrals,
+	commitTestRunRecord,
+} from "../../clients/test-run-record.js";
 import { createTranscriptEntries } from "../../clients/turn-finding-entries.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -3074,6 +3078,47 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(await prompt()).toBeUndefined();
 			expect(
 				waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION),
+			).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells a failed batch once when the commit gate's record repeats it", async () => {
+		// RECURRENCE GUARDED: #5905. With `--lens-guard` the turn-end message
+		// carries the record, so the batch came again as its own test finding.
+		const rig = makeRig("pi-lens-5905-gate-batch-");
+		rig.lensGuard = true;
+		const FAILED = "FAIL tests/sum.test.ts > adds";
+		try {
+			const host = piHost(rig);
+			mergeGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, FAILED, [
+				path.join(rig.cwd, "filler.ts"),
+			]);
+			commitTestRunRecord(rig.cacheManager, rig.cwd, {
+				kind: "publish",
+				turn: beginTurnDeferrals({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					prior: undefined,
+					dbg: () => undefined,
+				}),
+				cut: [],
+				fields: { content: FAILED, testRunGeneration: 1 },
+			});
+			fillerBlocker(rig, 300);
+			const entry = await host.turnEnd();
+			expect(entry?.content.split(FAILED)).toHaveLength(2);
+			commitTestRunRecord(rig.cacheManager, rig.cwd, {
+				kind: "mark-eligible",
+				sessionId: SESSION,
+				generation: 1,
+				eligibleAt: Date.now(),
+			});
+			expect(
+				await host.entries.draftForPrompt(host.reader(), (work) =>
+					work(undefined),
+				),
 			).toBeUndefined();
 		} finally {
 			rig.cleanup();
