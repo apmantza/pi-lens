@@ -423,6 +423,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "scratch",
 		why: "a temporary render directory, removed after the run",
 	},
+	"clients/dispatch/runners/javac.ts": {
+		sites: 2,
+		cls: "scratch",
+		why: "a temporary compile output folder, removed after the run",
+	},
 	"clients/dispatch/runners/psscriptanalyzer.ts": {
 		sites: 2,
 		cls: "scratch",

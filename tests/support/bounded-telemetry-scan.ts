@@ -182,6 +182,8 @@ export const UNBOUNDED_FAILURE_PHASE_REASONS: Record<string, string> = {
 		"The site already holds a first-seen-per-language set (`unsupportedLanguageLog`) and returns early when it admits nothing, so this is a rising edge per language.",
 	helm_render_scratch_leak:
 		"One record per helm-render scratch-directory discard, so one per render run.",
+	javac_scratch_leak:
+		"One record per javac output-folder discard that failed, so at most one per javac run.",
 	lsp_notify_backpressure_broken:
 		"One record per client demotion, and the demoted client is torn down on the same path, so the same key cannot re-emit until a replacement spawns.",
 	lsp_server_unexpected_exit:
