@@ -2832,6 +2832,50 @@ describe.concurrent("prove-diff judges a bug fix and honours the body's controls
 });
 
 describe.skipIf(process.platform === "win32")(
+	"prove-diff keeps its verdict when cleanup fails (#3801)",
+	() => {
+		// Recurrence (CI job 159821453329 on #6563): `rmSync(runRoot)` threw
+		// ENOTEMPTY while a left-over child wrote there, and the finished verdict
+		// was lost. The writer is a real detached process, so the failure is the
+		// filesystem's own. The case stops it with a file, never a signal (#2042),
+		// and it ends by itself after 30 s.
+		const WRITER = [
+			'const fs = require("node:fs");',
+			"const [keep, stop] = process.argv.slice(1);",
+			"const end = Date.now() + 30000;",
+			"for (let n = 0; Date.now() < end && !fs.existsSync(stop); n++) {",
+			"\ttry { fs.mkdirSync(keep); } catch {}",
+			'\ttry { fs.writeFileSync(keep + "/f" + n, ""); } catch {}',
+			"}",
+		].join("\n");
+		const leftover = [
+			"tests/leftover.test.ts",
+			`import { spawn } from "node:child_process";\nimport { existsSync } from "node:fs";\nimport { join } from "node:path";\nimport { expect, it } from "vitest";\nimport { value } from "../src/value.mjs";\nit("leaves a writer behind", async () => { const keep = join(process.env.TMPDIR!, "..", "..", "keep"); spawn(process.execPath, ["-e", ${JSON.stringify(WRITER)}, keep, process.env.PROVE_MARKER!], { detached: true, stdio: "ignore" }).unref(); while (!existsSync(keep)) await new Promise((r) => setTimeout(r, 10)); expect(value()).toBe("new"); });\n`,
+		] as const;
+
+		it("prints the verdict, keeps its exit code and frees the slot", async () => {
+			const repo = makeRepo({ tests: [leftover] });
+			try {
+				const result = await run(repo, ["--base", "HEAD~1", "--revert-only"]);
+				expect(result.stderr).toContain("prove-diff: could not remove ");
+				expect(result.stderr).toContain("ENOTEMPTY");
+				expect(result.stdout).toContain(
+					'prove-diff-verdict: {"verdict":"clean"',
+				);
+				expect(result.status).toBe(0);
+				expect(
+					fs
+						.readdirSync(repo.ambientHome)
+						.filter((name) => name.endsWith(".lock")),
+				).toEqual([]);
+			} finally {
+				fs.writeFileSync(repo.marker, "stop");
+			}
+		});
+	},
+);
+
+describe.skipIf(process.platform === "win32")(
 	"scratch-worktree removal never lets Git see the install link (#5870 T7)",
 	{ concurrent: true },
 	() => {
