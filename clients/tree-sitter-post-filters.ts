@@ -129,7 +129,7 @@ function isSecretName(name: string): boolean {
  * last children are the delimiters in every grammar these rules use. A string
  * inside an interpolation counts too.
  */
-function hasLiteralText(node: TreeSitterNode | undefined): boolean {
+function hasLiteralText(node: TreeSitterNode | undefined, depth = 0): boolean {
 	const children = node?.children ?? [];
 	const open = children[0];
 	const close = children.at(-1);
@@ -141,7 +141,8 @@ function hasLiteralText(node: TreeSitterNode | undefined): boolean {
 	return (
 		text.trim().length > 0 ||
 		children.some(
-			(child) => child.type === "interpolation" && hasNestedLiteral(child),
+			(child) =>
+				child.type === "interpolation" && hasNestedLiteral(child, depth + 1),
 		)
 	);
 }
@@ -149,16 +150,18 @@ function hasLiteralText(node: TreeSitterNode | undefined): boolean {
 /**
  * Whether an interpolation holds a string literal with text. A lookup key
  * (`ENV['PW']`) and a first call argument (`getenv("PW")`) do not count;
- * every other shape does.
+ * every other shape does. Depth-bounded so a pathological nesting cannot blow
+ * the stack; past the bound the value counts as text, so the rule still fires.
  */
-function hasNestedLiteral(node: TreeSitterNode): boolean {
+function hasNestedLiteral(node: TreeSitterNode, depth: number): boolean {
+	if (depth > 50) return true;
 	const lookup = node.type === "subscript" || node.type === "element_reference";
 	const named = (node.children ?? []).filter((child) => child.isNamed);
 	return named.some((child, i) => {
-		if (child.type !== "string") return hasNestedLiteral(child);
+		if (child.type !== "string") return hasNestedLiteral(child, depth + 1);
 		const isKey =
 			(lookup && i > 0) || (node.type === "argument_list" && i === 0);
-		return !isKey && hasLiteralText(child);
+		return !isKey && hasLiteralText(child, depth + 1);
 	});
 }
 

@@ -249,4 +249,20 @@ describe("hardcoded-secrets rules (#6608)", () => {
 			expect(await flaggedNames(lang, ["password"], value)).toEqual([]);
 		},
 	);
+
+	// Recurrence: #6610 review. The walk of an interpolation had no depth limit,
+	// so a deep one overflowed the stack and lost the file's other findings.
+	it.each([
+		["a sum", `f"{${"x+".repeat(10_000)}x}"`],
+		["brackets", `f"{${"(".repeat(10_000)}x${")".repeat(10_000)}}"`],
+	])("reports the next secret after %s 10,000 deep", async (_shape, value) => {
+		expect(
+			await flagged("python", `password = ${value}\ntoken = "hunter2x"\n`),
+		).toEqual(["password", "token"]);
+	});
+
+	it("stays quiet on a sum of 30 variables", async () => {
+		const value = `f"{${"x+".repeat(29)}x}"`;
+		expect(await flaggedNames("python", ["password"], value)).toEqual([]);
+	});
 });
