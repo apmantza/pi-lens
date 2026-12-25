@@ -85,12 +85,8 @@ import {
 	computeTrailingWhitespaceOldTextPatch,
 	findUniqueMatchLineRange,
 } from "./oldtext-autopatch.js";
-import {
-	isExternalOrVendorFile,
-	pathsEqual,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./path-utils.js";
+import { isExternalOrVendorFile, pathsEqual, toPosix } from "./path-utils.js";
+import { resolveToolCallFilePath } from "./host-tool-path.js";
 import {
 	EXPANSION_BUDGET_MS,
 	EXPANSION_LIMIT_LINES,
@@ -1050,6 +1046,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		rawFilePath,
 		ctx.cwd,
 		runtime.projectRoot,
+		mutation?.kind,
 	);
 	filePath = pathResolution?.path;
 	if (pathResolution?.variant) {

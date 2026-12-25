@@ -96,11 +96,8 @@ import {
 } from "../clients/lsp/tsserver-sync.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
-import {
-	normalizeMapKey,
-	resolveHostToolPath,
-	toDisplayPath,
-} from "../clients/path-utils.js";
+import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
@@ -786,8 +783,8 @@ export function createLspDiagnosticsTool(
 				// directory and silently dropped its whole subtree.
 				// #4577 M2: each entry is a host-supplied tool path, so the
 				// relative→absolute step is the shared host resolver
-				// (`resolveHostToolPath`: `~`/`~/`, `file://`, `@` prefix, unicode
-				// spaces), which also ignores `cwd` whenever the entry is already
+				// (`resolveHostToolPath`, which follows the
+				// running pi version), which also ignores `cwd` whenever the entry is already
 				// absolute. `normalizeMapKey` still needs it — it never resolves
 				// against `cwd` (a cwd fold there broke every monorepo, #2490) — and
 				// then adopts on-disk CASING so an agent-typed, possibly mis-cased
@@ -856,8 +853,8 @@ export function createLspDiagnosticsTool(
 			// derivation folds neither dot segments nor casing. Same expression as
 			// :444 so both modes of this tool write under ONE key per file.
 			// #4577 M2: the entry is a host-supplied tool path like any other, so it
-			// resolves through the shared host resolver (`~`/`~/` expansion,
-			// `file://`, `@` prefix, unicode spaces). `normalizeMapKey` then adopts
+			// resolves through the shared host resolver (it follows the running pi
+			// version). `normalizeMapKey` then adopts
 			// on-disk CASING where the path exists — an agent-typed, possibly
 			// mis-cased `path` entry must key `reconcileScanDiagnostics`'s
 			// widget-state write the same way a canonical writer

@@ -92,8 +92,8 @@ import {
 	homeRelativePath,
 	isUnderDir,
 	realpathOrResolve,
-	resolveHostToolPath,
 } from "./path-utils.js";
+import { resolveHostToolPath } from "./host-tool-path.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 import { compareOrdinal } from "./string-utils.js";
 import {

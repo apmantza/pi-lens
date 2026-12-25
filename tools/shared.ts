@@ -11,8 +11,8 @@ import { expandPathsEntry } from "../clients/path-globs.js";
 import {
 	isAtOrAboveHomeDir,
 	realpathOrResolve,
-	resolveHostToolPath,
 } from "../clients/path-utils.js";
+import { resolveHostToolPath } from "../clients/host-tool-path.js";
 import { DEFAULT_MAX_SCAN_ENTRIES } from "../clients/source-filter.js";
 
 /**
@@ -137,7 +137,7 @@ function describeEntryType(value: unknown): string {
  * entry rule holds across the surface: a non-string, a blank entry, an empty
  * list and a list over {@link MAX_PATHS_ENTRIES} are refused, and every
  * admitted entry is resolved through the same host-path seam the read, edit,
- * write and ast-grep tools use (so `~`, `@` and unicode-space spellings behave
+ * write and ast-grep tools use (so every spelling behaves
  * identically).
  *
  * #5371 added the third rule, and it lives HERE rather than in a consumer

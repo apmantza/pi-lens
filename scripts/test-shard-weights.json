@@ -2078,8 +2078,6 @@
 		"tests/tools/diagnostics-route-switch-matrix-cols-3.test.ts": 20.33,
 		"tests/tools/diagnostics-route-switch-matrix-cols-4.test.ts": 25.31,
 		"tests/tools/diagnostics-route-switch-matrix-cols-5.test.ts": 27.06,
-		"tests/tools/diagnostics-route-switch-matrix-cols-6.test.ts": 27.86,
-		"tests/tools/diagnostics-route-switch-matrix-cols-7.test.ts": 9.82,
 		"tests/tools/diagnostics-route-switch-matrix.test.ts": 20.71,
 		"tests/tools/lens-diagnostic-mark.test.ts": 0.13,
 		"tests/tools/lens-diagnostics-abort-5097.test.ts": 3.33,
