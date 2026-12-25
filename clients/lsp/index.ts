@@ -469,6 +469,15 @@ function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
 }
 
 /**
+ * #6597: which connections last replied `null` to the tsserver ask. vtsls 0.3.0
+ * advertises the command and replies so to every ask, so its publication is all
+ * there will be. Written at the one channel every ask goes through; an ask with
+ * no reply says nothing and leaves it. Keyed by the client, so a restart or a
+ * reconnect starts with none.
+ */
+const repliedNullToAsk = new WeakMap<LSPClientInfo, boolean>();
+
+/**
  * #3501: the #707 tsserver sync confirm, asked of ONE client instance: the one
  * the touch wrote to. Routed through the service, the question went to whatever
  * client the registry held for the file by then; after a mid-wait crash that was
@@ -506,10 +515,13 @@ function tsserverSyncChannel(
 			if (timeoutMs !== undefined && timeoutMs <= 0) {
 				return { executed: false, reason: "touch deadline passed" };
 			}
-			return client.executeReadOnlyCommand(command, args, {
+			const reply = await client.executeReadOnlyCommand(command, args, {
 				timeoutMs,
 				abortSignal,
 			});
+			if (reply.result !== undefined)
+				repliedNullToAsk.set(client, reply.result === null);
+			return reply;
 		},
 		getSentSettings: () => client.getSentSettings?.(),
 		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
@@ -2587,7 +2599,17 @@ export class LSPService {
 			// send unanswered. tsserver publishes its syntax verdict before its
 			// semantic one and names neither, so a count proves nothing there.
 			const namedHash = client.getDiagnosticBinding?.(filePath)?.contentHash;
-			const confirmable = namedHash === undefined && server.id === "typescript";
+			// #6597: so under any id, unless it replied to the ask with nothing. The
+			// id stays for a typescript-language-server without the command: it
+			// publishes in the same order, and nothing can confirm it.
+			const confirmable =
+				namedHash === undefined &&
+				repliedNullToAsk.get(client) !== true &&
+				(server.id === "typescript" ||
+					canAskTsserver(
+						client.getAdvertisedCommands?.(),
+						client.getLaunchVariant?.(),
+					));
 			// #6549: a server that can be asked settles an unattributed answer by
 			// the ask, so its reader has to see there is one to ask about.
 			const unattributed = backlog?.unattributed === true && !confirmable;
