@@ -860,6 +860,12 @@ export type DegradationKind =
 	 */
 	| "host-file-mutation-queue-unavailable"
 	/**
+	 * `host-path-probe-failed`: #6579: looking up a spelling of a pi tool's path
+	 * failed with something other than "no such file". pi stops on that spelling,
+	 * so pi-lens does too. Once per error code.
+	 */
+	| "host-path-probe-failed"
+	/**
 	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
 	 * store, and the commit gate with it, because its own file changed on disk
 	 * after the verdict read it (the freshness kernel's `stale`). The change is

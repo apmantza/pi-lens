@@ -6,6 +6,7 @@
  */
 import { existsSync, lstatSync } from "node:fs";
 import * as path from "node:path";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { checkHostVersionFloor, isHostAtLeast } from "./host-version.js";
 import type { MutationKind } from "./mutating-tool.js";
 import { HOST_UNICODE_SPACES, normalizeHostToolPath } from "./path-utils.js";
@@ -183,7 +184,14 @@ function namesEntry(candidate: string): boolean {
 		lstatSync(candidate);
 		return true;
 	} catch (error) {
-		return (error as NodeJS.ErrnoException).code !== "ENOENT";
+		const { code } = error as NodeJS.ErrnoException;
+		if (code === "ENOENT") return false;
+		recordDegradationOnce({
+			kind: "host-path-probe-failed",
+			subject: code ?? "unknown",
+			reason: `the spelling ${candidate} could not be looked up`,
+		});
+		return true;
 	}
 }
 

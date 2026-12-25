@@ -1203,6 +1203,20 @@ describe("#6579 — which host decides", () => {
 		version,
 	});
 
+	it("records a probe that fails for another reason than absence, once", () => {
+		const env = setupTestEnvironment("pi-lens-6579-probe-");
+		createTempFile(env.tmpDir, "a.ts", "");
+		declareNoPiHost();
+		resetDegradationLedger();
+		for (const raw of ["a.ts/x", "a.ts/y"])
+			resolveToolCallFilePath(raw, env.tmpDir, env.tmpDir);
+		const group = getDegradationSummary().find(
+			(entry) => entry.kind === "host-path-probe-failed",
+		);
+		expect(group?.count).toBe(1);
+		env.cleanup();
+	});
+
 	it.each([
 		["1.10.0", rewritten],
 		["1.11.0", literal],
