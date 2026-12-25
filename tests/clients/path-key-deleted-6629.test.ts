@@ -8,13 +8,14 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSPService } from "../../clients/lsp/index.js";
 import { goneUnder } from "../../clients/lsp/missing-modules.js";
 import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { deletedMapKey, normalizeMapKey } from "../../clients/path-utils.js";
 import { useFakeWindowsDisk } from "../support/fake-windows-disk.js";
+import { simSpawn } from "../support/sim-lsp-server.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 let disk: ReturnType<typeof useFakeWindowsDisk> | undefined;
@@ -102,50 +103,63 @@ describe("one key for a Windows file before and after its deletion (#6629)", () 
 // #6630 review F1: a deleted file's key carried an older spelling of its
 // folder than the folder's own key, so it read as outside its root.
 describe("a deleted file's key sits under its folder's key (#6629)", () => {
-	afterEach(() => _setServersForFileForTests(undefined));
+	let service: LSPService | undefined;
+	let server: ReturnType<typeof simSpawn> | undefined;
+	afterEach(async () => {
+		await service?.shutdown();
+		server?.dispose();
+		_setServersForFileForTests(undefined);
+	});
 
 	/** Whether deleting `Foo.ts` refuses the stored answers of its root. */
-	const refuses = (
+	const refuses = async (
 		base: string,
 		change: (fake: ReturnType<typeof useFakeWindowsDisk>) => void,
-	): boolean => {
-		disk = useFakeWindowsDisk([`${base}\\Foo.ts`]);
-		const key = normalizeMapKey(`${base}\\Foo.ts`);
+	): Promise<boolean> => {
+		const file = `${base}\\Foo.ts`;
+		disk = useFakeWindowsDisk([file]);
+		const key = normalizeMapKey(file);
 		const root = normalizeMapKey(base);
-		change(disk);
-		const service = new LSPService();
-		_setServersForFileForTests(() => [{ id: "fake" }] as never);
-		// The server process is the boundary; only its root is read here.
-		(
-			service as unknown as { state: { clients: Map<string, unknown> } }
-		).state.clients.set(`fake:${root}`, {
-			isAlive: () => true,
-			root,
-			serverId: "fake",
-			notify: { watchedFileChange: vi.fn(), flushWatched: vi.fn() },
+		server = simSpawn(() => {});
+		const definition = {
+			id: "fake",
+			name: "fake",
+			extensions: [".ts"],
+			idleEviction: "resident" as const,
+			root: async () => root,
+			spawn: server.spawn,
+		};
+		_setServersForFileForTests(() => [definition as never]);
+		service = new LSPService();
+		await service.touchFile(file, "", {
+			diagnostics: "none",
+			clientScope: "primary",
+			source: "dispatch",
 		});
+		change(disk);
 		const since = Date.now() - 1;
 		service.sendDeletedFiles([key]);
 		return (
 			workspaceFileCreatedAtFor(
 				() => true,
-				(r) => r === root,
+				// The client keeps the native spelling of its root.
+				(r) => r.replaceAll("\\", "/").toLowerCase() === root.toLowerCase(),
 			) > since
 		);
 	};
 
-	it("refuses when the folder came back in another casing", () => {
+	it("refuses when the folder came back in another casing", async () => {
 		expect(
-			refuses("C:\\p\\rec\\App", (fake) => {
+			await refuses("C:\\p\\rec\\App", (fake) => {
 				fake.drop("C:\\p\\rec\\App");
 				fake.add("C:\\p\\rec\\app\\Other.ts");
 			}),
 		).toBe(true);
 	});
 
-	it("refuses when the folder's row was evicted and the folder is gone", () => {
+	it("refuses when the folder's row was evicted and the folder is gone", async () => {
 		expect(
-			refuses("C:\\p\\evi\\App", (fake) => {
+			await refuses("C:\\p\\evi\\App", (fake) => {
 				// Past the bound, while the file's own row stays recent.
 				for (let i = 0; i < 17_000; i++) {
 					const other = `C:\\p\\fill\\F${i}.ts`;

@@ -356,13 +356,12 @@ describe("a deleted file's open document is closed (#6538)", () => {
 
 			client!.notify.watchedFileChange("C:\\p\\e\\Dep.ts", 1);
 			client!.notify.flushWatched?.();
+			// A later send on another path: the server has read the notice by then.
+			await open("C:\\p\\e\\z.ts");
 
-			await vi.waitFor(
-				() =>
-					expect(fs.readFileSync(trace, "utf8")).toMatch(
-						/^watched \S+\/dep\.ts 1$/m,
-					),
-				{ timeout: 3_000 },
+			await waitForWire("z.ts", ["didOpen"]);
+			expect(fs.readFileSync(trace, "utf8")).toMatch(
+				/^watched \S+\/dep\.ts 1$/m,
 			);
 		});
 
