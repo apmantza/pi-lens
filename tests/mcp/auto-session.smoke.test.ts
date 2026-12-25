@@ -20,6 +20,7 @@
 
 import {
 	chmodSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
@@ -220,6 +221,8 @@ describe("MCP notice that the project folder holds no data (#6568)", () => {
 	}, 60_000);
 
 	// A `go` that answers after the five-second wall; a POSIX shell script.
+	// An installed go is found by its absolute path and is never spawned, so the
+	// server's preload hides those paths and the script on PATH is the probe.
 	it.skipIf(process.platform === "win32")(
 		"shows it in the reply of a start cut by its wall",
 		async () => {
@@ -229,18 +232,36 @@ describe("MCP notice that the project folder holds no data (#6568)", () => {
 				path.join(project.cwd, "main.go"),
 				"package main\n\nfunc main() {}\n",
 			);
+			const reached = path.join(project.home, "probe-reached");
+			const finished = path.join(project.home, "probe-finished");
 			const bin = path.join(project.home, "bin");
 			mkdirSync(bin);
-			writeFileSync(path.join(bin, "go"), "#!/bin/sh\nsleep 7\n");
+			writeFileSync(
+				path.join(bin, "go"),
+				`#!/bin/sh\n: > '${reached}'\nsleep 7\n: > '${finished}'\n`,
+			);
 			chmodSync(path.join(bin, "go"), 0o755);
+			const preload = path.join(project.home, "no-installed-go.cjs");
+			writeFileSync(
+				preload,
+				[
+					'const fs = require("node:fs");',
+					"const exists = fs.existsSync;",
+					'const hidden = ["/usr/local/go/bin/go", "/usr/bin/go"];',
+					"fs.existsSync = (p) => !hidden.includes(p) && exists(p);",
+					'require("node:module").syncBuiltinESMExports();',
+				].join("\n"),
+			);
 			const harness = await serve(project, {
 				PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+				NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${preload}"`,
 			});
 
 			const reply = await explicitStart(harness, 2);
 
-			// The cut reply carries no LSP client and no baseline.
-			expect(reply).toContain("computing in background");
+			// The start reached the slow step and replied while it still ran.
+			expect(existsSync(reached)).toBe(true);
+			expect(existsSync(finished)).toBe(false);
 			expect(reply).toContain(NOTICE);
 		},
 		60_000,
