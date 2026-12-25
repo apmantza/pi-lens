@@ -93,7 +93,9 @@ check.
 It checks the classifier, changelog, linters, format, knip, latency, production
 build, install matrix, Windows tests, and the Unit and TLA+ shards. A shard set
 passes when it is green or its aggregate is green. The only shard set that may
-be missing is TLA+, when classification succeeds with `formal=false`. The nightly p90 report follows the same
+be missing is TLA+, when classification succeeds with `formal=false`. On a push
+to `master` that relies on a pull request run, it checks only the jobs that still
+run (next section). The nightly p90 report follows the same
 `needs` graph to measure each job against its own timeout. It names each job,
 matrix leg, or shard that had no timing sample, except an aggregate that
 skipped on measured shards.
@@ -109,6 +111,44 @@ PRs against the new workflow before merging. `BRANCH_PROTECTION_CONTEXTS`
 (`scripts/lib/ci-checks.mjs`) names the target and fallback, not a settings
 change. `ci-verdict` checks live protection and the PR rollup. It also checks
 non-advisory rows outside CI, including PR metadata and install smoke.
+
+## A push to master that a pull request already tested
+
+A push to `master` does not repeat the tests when a pull request run passed on
+the same code (#3801). The job `reuse-pr-run` decides with
+`scripts/reuse-pr-run.mjs`. The code is the same only when the two git tree ids
+are equal. A run counts only when all of this holds; anything else, and every
+failed read, runs the full CI:
+
+- The pushed commit is a merge, and the run is a `ci.yml` run of the merged head.
+- The event is `pull_request`, and the branch is in this repository. A fork's
+  run and a dispatched run never count.
+- The run is on its first attempt. A rerun never counts, finished or not.
+- `CI gate` is green, so each job that the push would skip passed. Every other
+  job is green too. `Unit tests`, `TLA+ models` and `TLA+ checks` may be skipped,
+  as on any green run.
+- The run may still be open: advisory jobs and the macOS leg are not read. No
+  push skips them.
+- The run recorded the commit it tested, and that commit has the pushed tree.
+
+GitHub's run object names only the pull request's head, not the merge commit
+that the run tested. So `Changed files` has a step named `Tested commit <sha>`.
+No checkout in `ci.yml` sets `ref`, so every job tests that commit. A rerun of a
+pull request run therefore tests the old merge commit; push, or update the
+branch, to test against the new base. Equal trees also mean equal workflow
+files, because a `pull_request` run takes `ci.yml` from its merge commit.
+
+A push that relies on a run still runs `Changed files`, `actionlint &
+markdownlint`, all three `Install test` legs and `CI gate`. The install legs do
+their full work only on a push, and `actionlint & markdownlint` saves the cache
+that pull requests restore. `reuse-pr-run` itself fills the npm cache of the
+Unit shards after a lockfile change. The job summary names the run and links it.
+
+Such a master run has no Unit, Windows, TLA+, lint or build result of its own.
+Read them from the run it names: its `Reuse a pull request run` job has a step
+`Reused run <id>`, and `reusedRunId` reads it. `scripts/check-ci-job-p90.mjs`
+does this. The nightly test history already collects the artifacts of pull
+request runs. To force the full suite on `master`, dispatch `ci.yml`.
 
 ## The 15-minute limit
 
@@ -134,8 +174,8 @@ reason alone: the shards then ask for runners first.
 The Windows unit leg (`Unit tests Windows`, job key `unit-tests-windows`) GATES
 by maintainer decision on 2026-10-17: it runs the real `win32` gates, and
 advisory reds were waved through (the incidents are in `HISTORY.md`). It
-therefore starts on every event like the Unit shards and never skips at job
-level. `CI gate` requires it. Its population is every `process.platform`
+therefore starts on every event like the Unit shards, and skips only on a push
+to `master` that relies on a pull request run. `CI gate` requires it. Its population is every `process.platform`
 Windows gate, `tool-cwd`, the `tests/config/*` files that mention `win32` or
 `process.platform`, and the shrink-only `WINDOWS_LANE_ADMISSIONS` rows
 (`scripts/lib/win32-gate-population.mjs`). The admissions keep the install-policy
@@ -193,6 +233,8 @@ A file the snapshot does not know costs the median of its own Vitest project.
 Files that mostly wait run three at a time in the `waiting` project; the rule for
 adding one is at `waitingInclude` in `vitest.config.ts`.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
+A push that relied on a pull request run has no shard artifacts: download those of
+the run it names.
 The journal's five-day median held a regressed file (`tool-state-matrix`, 302 s
 against 60 s once fixed) for days after its fix. The shard count
 and the figures behind it are in the comment above the `test` job in `ci.yml`.

@@ -401,7 +401,8 @@ export function evaluateWorkflowRunEvidence({
 		if (quotesRunId(lines, file, readBaseWorkflow(file) === null, repository))
 			continue;
 		const name = file.slice(file.lastIndexOf("/") + 1);
-		const evidence = `run \`gh workflow run ${name} --ref <branch>\` and quote the command with its run id`;
+		// The line passes this check as printed, once its two placeholders are filled.
+		const evidence = `run the workflow on the branch and put this line in the PR body: \`gh workflow run ${name} --ref <branch>\` (run id <number>)`;
 		const declared = declaresUnaffected(lines, file);
 		if (
 			declared &&

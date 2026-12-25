@@ -1,6 +1,7 @@
 export declare const BRANCH_PROTECTION_CONTEXTS: readonly string[];
 export declare const CI_JOB_NAMES: Readonly<{
 	CHANGED_FILES: string;
+	REUSE_PR_RUN: string;
 	LINT_AND_TYPECHECK: string;
 	UNIT_TESTS: string;
 	TLA_CHECKS: string;
