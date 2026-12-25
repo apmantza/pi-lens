@@ -517,7 +517,10 @@ function renderWorkspaceDiagnostics(
 		// current (#1634, #5224 review G5/CR1).
 		const lag = str(file.lag);
 		if (diagnostics.length === 0) {
-			empty.push(`${lag ? `${where} (${lag})` : where}: 0 diagnostics`);
+			// #6592: no rows from a server that gave no answer is not a clean file.
+			const verdict =
+				file.unconfirmed === true ? "unconfirmed" : "0 diagnostics";
+			empty.push(`${lag ? `${where} (${lag})` : where}: ${verdict}`);
 			continue;
 		}
 		if (lag) lines.push(`${where} (${lag})`);

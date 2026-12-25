@@ -423,11 +423,12 @@ owner to call and extend even where its concern also appears under
 
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
-| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`) | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
+| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`); a pi tool's path argument: `clients/host-tool-path.ts` (`resolveToolCallFilePath`, `resolveHostToolPath`) | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
 | Analysis-root classification | `clients/analysis-root.ts` (`classifyAnalysisRoot`, `resolveSessionConfigRoot`) | A second classifier for session, linked-worktree, adopted, or none files. |
 | Data directories | `clients/file-utils.ts` (`getProjectDataDir`, `getGlobalPiLensDir`) | A spelled-out project-data or machine-state path. |
 | Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |
 | File-kind extensions | `clients/file-kinds.ts` (`KIND_EXTENSIONS`) | A private extension-to-kind or extension-to-language map beside this table. |
+| Read of a whole project file, with a type check and a size limit | `clients/bounded-file-read.ts` (`readBoundedFile`, `readBoundedFileAsync`) | A bare `readFileSync` of a file the project supplies, or a `stat` size gate before one. |
 | Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
 | Line-ending fold to LF (CRLF and lone CR), and the read guard's line numbering | `clients/host-edit-normalize.ts` (`normalizeToLF`); `clients/read-guard.ts` (`splitLines`, `scanFileLines`) | A `.replace(/\r\n/g, "\n")` copy or any other CR literal beside the owner; a site that needs a different answer is a row in `tests/config/line-ending-owner-census.test.ts` with its reason. |
 
@@ -774,9 +775,9 @@ The build, packaging, and release rules live in
 Every logic change has relevant tests. New tests use fake clocks and
 `tests/clients/interleaving-kit.ts` before real time, raw sleeps, or real child
 processes. Real elapsed-time assertions belong in the serialized
-`wallClockBudgetInclude` lane. Real LSP child tests belong in
-`lsp-spawn-heavy`. Any admitted real spawn or timer carries the flake-shape
-header, baseline row, and lane membership. Real `node:child_process` children are
+`wallClockBudgetInclude` lane; a slow test does not. Real LSP child tests
+belong in `lsp-spawn-heavy`. Any admitted real spawn or timer carries the
+flake-shape header and baseline row. Real `node:child_process` children are
 also caught at run time, not by name: `tests/support/real-spawn-observer.ts`,
 installed by `tests/support/vitest-setup.ts`, wraps every process-starting entry
 point and charges the child to the file whose call chain holds a `tests/` frame,
@@ -879,7 +880,7 @@ Test authoring screens:
 - Restore env, timers, cwd, and module state; run the case in isolation.
 - A case never reads state a sibling case or file wrote (a file, a latch, a
   once-per-session claim). `Changed tests shuffled (advisory)` runs a PR's added
-  or changed test files alone and under two fixed shuffle seeds
+  or changed test files on its final head, alone and under two fixed shuffle seeds
   (`scripts/ci-shuffle-changed-tests.mjs`); the untouched tree is measured
   nightly by `scripts/ci-shuffle-census.mjs` (`shuffle-census-nightly.yml`;
   needs `npm run build` and `npm run build:dist` first). Its known members sit

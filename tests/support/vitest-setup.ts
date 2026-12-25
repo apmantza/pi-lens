@@ -426,9 +426,7 @@ function removeTmpHygieneOwnerMarker(): void {
 /**
  * Refresh this worker's heartbeat (#3186 round 3). Driven by the test
  * lifecycle, NOT by a timer: a `setInterval` here would be a new
- * `raw-timer-wait` on the support seam every test file imports, and
- * `tests/support/vitest-setup.ts` cannot join the serialized
- * `wallClockBudgetInclude` lane an admission requires.
+ * `raw-timer-wait` on the support seam every test file imports.
  *
  * Two deliberate choices, both about fake timers — most of this suite installs
  * them, and this hook runs inside their scope:

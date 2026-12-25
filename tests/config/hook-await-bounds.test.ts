@@ -738,7 +738,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#igniteDominantLanguageWarm:8e313ae2~75f282db": {
+	"clients/runtime-session.ts#igniteDominantLanguageWarm:89bb48d4~29288f8c": {
+		family: "hook-await",
+		site: "session_start",
+		reason:
+			"LSP warm ignition on session_start (`igniteWarmFiles` / " +
+			"`igniteDominantLanguageWarm`): file collection, dynamic " +
+			"imports and per-file `touchFile` calls, none bounded above " +
+			"their leaves.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-session.ts#igniteDominantLanguageWarm:8e313ae2~487630d2": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -749,16 +759,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-session.ts#igniteDominantLanguageWarm:bd07d2d4~f4ffd883": {
-		family: "hook-await",
-		site: "session_start",
-		reason:
-			"LSP warm ignition on session_start (`igniteWarmFiles` / " +
-			"`igniteDominantLanguageWarm`): file collection, dynamic " +
-			"imports and per-file `touchFile` calls, none bounded above " +
-			"their leaves.",
-		owner: "#2523 slice 2",
-	},
-	"clients/runtime-session.ts#igniteDominantLanguageWarm:fe862775~29288f8c": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -788,7 +788,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their leaves.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-session.ts#igniteWarmFiles:f243aec9~ea3bd76b": {
+	"clients/runtime-session.ts#igniteWarmFiles:f243aec9~487630d2": {
 		family: "hook-await",
 		site: "session_start",
 		reason:
@@ -2444,6 +2444,7 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/blocker-freshness.ts",
 	"clients/blocker-recheck.ts",
 	"clients/bootstrap.ts",
+	"clients/bounded-file-read.ts",
 	"clients/cache-manager.ts",
 	"clients/cooperative-budget.ts",
 	"clients/dead-code-client.ts",

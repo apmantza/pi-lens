@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — which creation tsserver swallows, and what makes it forget the miss, exists only in the real server
-// flake-shape: ungoverned-wait-for — the real server's publication has no client event a test can await; vi.waitFor ends on the stored diagnostic, under the serialized lane
+// flake-shape: ungoverned-wait-for — the real server's publication has no client event a test can await; vi.waitFor ends on the stored diagnostic
 /**
  * #5835: a module created in-session kept a false TS2307 on its importer for
  * the life of the classic TypeScript server.

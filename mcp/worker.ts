@@ -12,6 +12,7 @@
  */
 
 import { setProjectTrustState } from "../clients/project-trust.js";
+import { declareNoPiHost } from "../clients/host-version.js";
 import { logExtension } from "../clients/extension-log.js";
 import { analyzeFile } from "../clients/mcp/analyze.js";
 import { initLSPConfig } from "../clients/lsp/config.js";
@@ -26,6 +27,7 @@ function arg(name: string): string | undefined {
 async function main(): Promise<void> {
 	// #4300: this process runs outside pi; its caller owns workspace trust.
 	setProjectTrustState("trusted");
+	declareNoPiHost();
 	logExtension({
 		subsystem: "project-trust",
 		level: "debug",

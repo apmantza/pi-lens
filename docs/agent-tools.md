@@ -138,13 +138,7 @@ alone.
   large file's server can finish; batch and directory queries keep their
   per-server budgets, except that a batch's 20 s pre-sweep warm-up still opens
   a file past the bound (a named residual, #5306). A timed-out wait
-  reports `check timed out`, never a clean file. This is a
-  *different* 2 MiB from the auto-fix full-content attachment cap described in
-  [agent-guide.md](agent-guide.md), section 6 ("Auto-format / auto-fix
-  timing") — the two caps currently share one constant
-  (`RUNTIME_CONFIG.pipeline.lspMaxFileBytes`) but gate unrelated behaviors
-  (LSP sync vs. tool-result content attachment) and can diverge independently
-  in the future. Separately, every save-triggered edit now sends the server a
+  reports `check timed out`, never a clean file. Separately, every save-triggered edit now sends the server a
   `textDocument/didSave` when it declared `textDocumentSync.save` — with the
   file text when the server asked for it (`includeText`) and the file is
   within the same bound, otherwise the save is still sent but without `text`

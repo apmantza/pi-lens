@@ -1,6 +1,6 @@
 /** C#, OmniSharp and F# server definitions (#277 step 1). */
 
-import { readTextFileOrUndefined } from "../../cargo-manifest.js";
+import { readBoundedFileAsync } from "../../bounded-file-read.js";
 import { bounded } from "../../deadline-utils.js";
 import {
 	DOTNET_CSHARP_PROJECT_MARKERS,
@@ -72,9 +72,9 @@ async function solutionDeclaresAnyProject(
 	solutionFileName: string,
 	projectFiles: readonly string[],
 ): Promise<boolean | undefined> {
-	const content = await readTextFileOrUndefined(
-		path.join(solutionDir, solutionFileName),
-	);
+	const content = (
+		await readBoundedFileAsync(path.join(solutionDir, solutionFileName))
+	).text;
 	if (content === undefined) return undefined;
 	const declared = parseDotnetSolutionProjectPaths(solutionFileName, content);
 	for (const rel of declared) {

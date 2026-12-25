@@ -52,6 +52,7 @@ jobs:
       pull-requests: read
     outputs:
       formal: ${{ steps.classify.outputs.formal }}
+      formal_dirs: ${{ steps.classify.outputs.formal_dirs }}
       hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
       # #3801: no checkout in this file sets `ref`. Each job then tests the commit
@@ -386,10 +387,13 @@ jobs:
       - name: Model-check formal/ against each config's expected verdict
         env:
           SHARD: ${{ matrix.shard }}
+          # #5182: the folders a pull request moves; empty or `all` is every
+          # model. The nightly (tla-nightly.yml) passes none.
+          FORMAL_DIRS: ${{ needs.changes.outputs.formal_dirs }}
         run: |
           java -version
           test "${SHARD##*/}" = "${{ strategy.job-total }}"
-          node scripts/check-tla-models.mjs --shard "${SHARD#shard }"
+          node scripts/check-tla-models.mjs --shard "${SHARD#shard }" --dirs "$FORMAL_DIRS"
 
   # #3918: `TLA+ models` judges the shards for CI gate.
   # A job whose `needs` failed is SKIPPED by default, and
@@ -549,201 +553,27 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm run depcruise:check
 
-  # The three advisory jobs below wait for a green `CI gate` (#5182). They never
-  # decide a merge, and they held 3 of the 20 runners, up to 14 minutes each,
-  # that the gating jobs of every open PR wait for. The condition names the gate's
-  # result: an implicit `success()` also reads the skipped ancestors, and would
-  # skip these jobs on every PR.
-  #
-  # #4397: a test file that depends on case order or on a sibling file passes
-  # in CI's file order and reds on a reorder or a shard split (#4390, #4391).
-  # Run the test files this PR adds or changes under two fixed shuffle seeds,
-  # and each alone. Nothing else reorders a PR's own tests before merge. This
-  # job is what remained of `Targeted tests (advisory)` (#3215): its selection
-  # step caught the failing file on 26.7% of real Unit reds (50 of 187 heads,
-  # measured 2026-10-31) and was removed; the CI-only suites it admitted run in
-  # the gating `Unit tests` shards too. Advisory: `continue-on-error` keeps a
-  # red from gating, and the step still reds so the job row shows it. Flip
-  # plan: when 20 consecutive PR runs show no false red, drop the
-  # `continue-on-error` below, drop `(advisory)` from the name, and add
-  # `Changed tests shuffled` to the required set. The script bounds itself to
-  # 7 min (BUDGET_MS), 1 min under the step's cap; setup measured 23-43 s over
-  # 23 PR runs (2026-10-31), so the 10 min job cap holds the 8 min step plus
-  # setup with margin. Files the PR adds run alone first; the time budget is
-  # the only bound (#4456). The SHAs reach the script through `env`, never the
-  # `run:` text.
-  changed-tests-shuffled:
-    name: Changed tests shuffled (advisory)
-    needs: ci-gate
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 10
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: '22'
-
-      # Lockfile-locked and script-free (SonarCloud githubactions:S8543 /
-      # S6505 flagged the copied `npm install` here); the one piece of
-      # `prepare` the changed vitest files need is the grammar download, run
-      # explicitly below. The Unit job keeps `npm install` because its
-      # lockfile-in-sync check depends on it.
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-
-      - name: Download core grammars
-        run: node scripts/download-grammars.js --core --dest grammars
-
-      - name: Build
-        run: npm run build
-
-      # #4003: `--ignore-scripts` above skips `prepare`, so nothing here builds
-      # dist/; a changed LSP fixture file imports it and fails with a named
-      # "run npm run build:dist first" precondition without it.
-      - name: Build dist
-        run: npm run build:dist
-
-      - name: Changed test files, alone and shuffled
-        timeout-minutes: 8
+      # #3684: the advisory registry-subset rule reports only in files the PR
+      # changed. The checkout is the PR merge commit at depth 1, so fetch the
+      # base tip; the wrapper diffs the working tree against origin/<base ref>
+      # (GITHUB_BASE_REF is set on pull_request runs). Advisory never gates.
+      - name: Fetch PR base for advisory self-scan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          # The interleaving kit's waitFor budget scales by this (#4437).
-          PI_LENS_TEST_TIMEOUT_SCALE: '3'
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci-shuffle-changed-tests.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
 
-  # #5857: lists the executable lines a PR adds that no test runs, in the job
-  # summary. Advisory: it never gates (continue-on-error, a "(advisory)" name,
-  # not in any required set). It runs the tests that change or reference the
-  # PR's sources once under V8 coverage (scripts/ci-diff-coverage.mjs), so its
-  # cost is one vitest start over at most the PR's own tests plus 25 importers.
-  # The tree is GitHub's merge of the head into the base tip, so the diff base
-  # is its first parent (HEAD^1) and the added line numbers are the tree's own.
-  # The build emits source maps (tsconfig.mutation.json) so coverage of the
-  # compiled `.js` comes back as `.ts` lines. Cost: the coverage start took 14,
-  # 45, 88 and 272 s on four merged PRs (#5821, #5820, #5848, #5815; 29 to 64
-  # test files, four cores; tests/support/diff-coverage-job-measurements.json),
-  # plus about 40 s of setup. The script's 6 min budget keeps 25% over the
-  # slowest, sits 2 min under the step's cap, and the step's cap 4 min under the
-  # job's; a run past it ends as exit 3 (unproven) with no report, and the
-  # check row reads failure (advisory red; continue-on-error keeps the PR green).
-  diff-coverage:
-    name: Diff coverage (advisory)
-    needs: ci-gate
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 12
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-
-      - name: Download core grammars
-        run: node scripts/download-grammars.js --core --dest grammars
-
-      # A superset of `npm run build` that also writes the `.js.map` files the
-      # coverage remap needs.
-      - name: Build with source maps
-        run: node_modules/.bin/tsc --project tsconfig.mutation.json
-
-      # A selected test that imports dist/ fails without it (see the shuffled
-      # job's Build dist step).
-      - name: Build dist
-        run: npm run build:dist
-
-      - name: Report the added lines no selected test runs
-        timeout-minutes: 8
-        env:
-          # The interleaving kit's waitFor budget scales by this (#4437); V8
-          # coverage slows every test.
-          PI_LENS_TEST_TIMEOUT_SCALE: '3'
-        run: node scripts/ci-diff-coverage.mjs --base HEAD^1 --head HEAD
-
-  # #5854: runs red-first verification and diff-scoped mutation over every pull
-  # request (scripts/prove-diff.mjs). Advisory at first: not in branch
-  # protection, named "(advisory)" (ci-verdict reads the suffix), and
-  # continue-on-error so a red stays visible without gating merges. Red-first
-  # is judged only for a bug fix (#6254): the script reads the PR's title, body
-  # and closing-issue labels (the event payload, then the API, so it needs the
-  # read scopes and token below) and prints `not judged` for any other PR. The
-  # tree is GitHub's merge of the head into the base tip, so HEAD^1 is the diff
-  # base.
-  #
-  # Time (#5182): one deadline for the whole script, 10 min. Before it, the
-  # mutation half alone could take 75 min: over 45 PR runs (2026-12) the job took
-  # 20 min at the median and 44 at the worst, ended last in 18 of 41 runs, and
-  # still sampled only about 5% of the changed ranges. The red-first half goes
-  # first and is where a red came from (11 of 45 runs). Mutation gets what is
-  # left, and the report names what it did not reach (`not clean`). For the full
-  # answer, run `node scripts/prove-diff.mjs --base origin/master` locally. The
-  # step cap leaves 2 min to clean up, the job cap 2 min for the setup
-  # (pinned in tests/config/prove-diff-workflow.test.ts).
-  prove-diff:
-    name: Prove diff (advisory)
-    needs: ci-gate
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 14
-    permissions:
-      contents: read
-      # #6254: the PR's live body and the labels of the issues it closes, as
-      # the `PR body (advisory)` job reads them (pr-metadata.yml). An unreadable
-      # PR is judged, never skipped.
-      issues: read
-      pull-requests: read
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --ignore-scripts
-
-      - name: Build
-        run: npm run build
-
-      - name: Prove diff (red-first and diff mutation)
-        timeout-minutes: 12
-        env:
-          # The interleaving kit's waitFor budget scales by this (#4437).
-          PI_LENS_TEST_TIMEOUT_SCALE: '3'
-          # #6254: read-only, for the PR metadata. The script drops it before
-          # it runs any of the PR's own code.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
-          node scripts/prove-diff.mjs --base HEAD^1 --deadline-minutes 10 --mutate-slack-minutes 1
+      # #1718: dogfoods the pi-lens-self-scan ast-grep rule subset (recurring
+      # AI-authorship defect shapes from #1158) against pi-lens's own
+      # clients/ + tests/ trees. ~3.5s on 1073 files — cheap enough for every
+      # PR rather than nightly. Fails on any finding not already triaged into
+      # the committed rules/ast-grep-rules/self-scan-baseline.json. The
+      # registered-or-fail proof that this scan mechanism actually executes
+      # lives in tests/scripts/astgrep-self-scan.test.ts (the Unit shards). It
+      # runs here once (#5182): each Unit shard used to run the same scan.
+      - name: Ast-grep self-scan
+        if: ${{ !cancelled() }}
+        run: npm run astgrep:self-scan
 
   # #3753: the suite runs as parallel `vitest --shard=k/N` jobs, N being the
   # matrix length (`strategy.job-total`, so the count has ONE source). This job
@@ -754,8 +584,8 @@ jobs:
   #
   # Why five, and why balanced (#3771, #3801): vitest's own `--shard` assigns
   # files by sha1 of the path in equal COUNTS, not equal duration, and the
-  # serialized projects (wall-clock-budget, real-harness, lsp-spawn-heavy) are a
-  # per-shard floor, so #3756's five shards ran `Run tests` from 107 s to 252 s
+  # then serialized projects (wall-clock-budget, real-harness, lsp-spawn-heavy) were
+  # a per-shard floor, so #3756's five shards ran `Run tests` from 107 s to 252 s
   # (max/mean 1.4). vitest.config.ts now installs a sequencer that packs the
   # files by recorded per-file seconds (scripts/test-shard-weights.json,
   # scripts/lib/test-shard-assignment.mjs).
@@ -773,7 +603,16 @@ jobs:
   #   N=8  379 s   8.7 min  11.6 min   (measured: 597 to 661 s, 10.8 min at the
   #                                   median of five runs)
   #
-  # The measured median is 83% of the 13-minute cap, so about 3 in 100 runs may be
+  # Since #3801 `lsp-spawn-heavy` (three files at once) and `real-harness` (two)
+  # run several files at a time; the other lanes did not change. Only
+  # wall-clock-budget, grammar-heavy and tmp-fixture-hygiene run one file at a
+  # time (the reasons are in docs/ci.md). Measured on CI run 51803424203, the eight
+  # shards took 479, 461, 347, 430, 377, 334, 450 and 450 s: 55.5 min in sum, the
+  # slowest 479 s. Six recent PR runs without this change summed to 58.0 to 67.8
+  # min (median 61), the slowest 568 to 622 s. Measure the shards again before
+  # you change the count.
+  #
+  # Before that, the measured median was 83% of the 13-minute cap, so about 3 in 100 runs were
   # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There
   # is no ninth shard: more jobs wait longer for a runner. Each
   # shard costs about 1.1 runner-min and one of the 20 concurrent-job slots, so
@@ -837,26 +676,6 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      # #3684: the advisory registry-subset rule reports only in files the PR
-      # changed. The checkout is the PR merge commit at depth 1, so fetch the
-      # base tip; the wrapper diffs the working tree against origin/<base ref>
-      # (GITHUB_BASE_REF is set on pull_request runs). Advisory never gates.
-      - name: Fetch PR base for advisory self-scan
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
-
-      # #1718: dogfoods the pi-lens-self-scan ast-grep rule subset (recurring
-      # AI-authorship defect shapes from #1158) against pi-lens's own
-      # clients/ + tests/ trees. ~3.5s on 1073 files — cheap enough for every
-      # PR rather than nightly. Fails on any finding not already triaged into
-      # the committed rules/ast-grep-rules/self-scan-baseline.json. The
-      # registered-or-fail proof that this scan mechanism actually executes
-      # lives in tests/support/astgrep-self-scan.test.ts (Run tests, below).
-      - name: Ast-grep self-scan
-        run: npm run astgrep:self-scan
 
       # #2042: the size of the box the fork pool is budgeted against. The suite
       # was OOM-killed here repeatedly and no log line said how much memory the

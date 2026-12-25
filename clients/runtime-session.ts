@@ -2,6 +2,7 @@ import * as nodeFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AstGrepClient } from "./ast-grep-client.js";
+import { readBoundedFile, readBoundedFileAsync } from "./bounded-file-read.js";
 import { resetBoundedTelemetry } from "./bounded-telemetry.js";
 import { rotateMessageEndAttribution } from "./message-end-attribution.js";
 import type { CacheManager } from "./cache-manager.js";
@@ -1104,7 +1105,9 @@ async function igniteWarmFiles(
 				continue;
 			}
 			try {
-				const content = nodeFs.readFileSync(filePath, "utf-8");
+				const read = readBoundedFile(filePath);
+				if (read.kind !== "ok") throw read.error;
+				const content = read.text;
 				await lspService.touchFile(filePath, content, {
 					diagnostics: "none",
 					source: "startup-warm",
@@ -1191,8 +1194,10 @@ async function igniteDominantLanguageWarm(
 				(f) => detectFileKind(f) === kind && lspService.supportsLSP(f),
 			);
 			if (!sample) continue;
-			const content = await nodeFs.promises.readFile(sample, "utf-8");
+			const read = await readBoundedFileAsync(sample);
 			if (!runtime.isCurrentSession(sessionGeneration)) return;
+			if (read.kind !== "ok") throw read.error;
+			const content = read.text;
 			await lspService.touchFile(sample, content, {
 				diagnostics: "none",
 				source: "startup-warm-dominant",

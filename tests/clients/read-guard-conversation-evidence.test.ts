@@ -155,7 +155,6 @@ function resultDeps(
 	extra: {
 		biome?: BiomeClient;
 		getFlag?: (name: string) => boolean;
-		attachmentBudget?: { remaining: number };
 		/** Runs where the handler renders behavior warnings, after the pipeline. */
 		afterPipeline?: () => void;
 	} = {},
@@ -181,9 +180,6 @@ function resultDeps(
 			extra.afterPipeline?.();
 			return "";
 		},
-		...(extra.attachmentBudget
-			? { _attachmentBudget: extra.attachmentBudget }
-			: {}),
 	} as never;
 }
 
@@ -377,7 +373,6 @@ async function writeWithAutofix(
 	content: string,
 	extra: {
 		getFlag?: (name: string) => boolean;
-		attachmentBudget?: { remaining: number };
 		afterPipeline?: () => void;
 	} = {},
 ) {
@@ -405,7 +400,7 @@ async function writeWithAutofix(
 	)) as { content: Array<{ text?: string }> } | undefined;
 	return (res?.content ?? [])
 		.map((part) => part.text ?? "")
-		.find((text) => text.startsWith("pi-lens applied autofix"));
+		.find((text) => text.includes("Auto-format/fix changed"));
 }
 
 function biomeProject(dir: string): void {
@@ -499,9 +494,9 @@ describe("#3519: the attached post-autofix bytes are a read", () => {
 			const file = fixture(env.tmpDir, "b.ts", "old\n");
 			const runtime = newRuntime(env.tmpDir);
 			const attached = await writeWithAutofix(runtime, file, WRITTEN);
-			// The agent now holds the attachment: line 2 = "const b = 2;".
+			// Its own text plus the change: line 2 = "const b = 2;".
 			expect(attached).toContain(
-				"authoritative for subsequent edits:\n\nconst a = 1;\nconst b = 2;",
+				"It holds what you wrote, with this change:\n@@ -1,1 +0,0 @@\n-import unused;",
 			);
 			const one = await positionalEdit(runtime, file, [
 				[2, 2, "const b = 20;"],
@@ -548,17 +543,19 @@ describe("#3519: the attached post-autofix bytes are a read", () => {
 		}
 	});
 
-	it("keeps an attachment the shared budget withheld unrecorded, so pre-fix line numbers still relocate", async () => {
+	it("records nothing when the change is too long to show, so pre-fix line numbers still relocate", async () => {
 		const env = setupTestEnvironment("rg-3519-withheld-");
 		try {
 			biomeProject(env.tmpDir);
 			const file = fixture(env.tmpDir, "b.ts", "old\n");
 			const runtime = newRuntime(env.tmpDir);
-			const attached = await writeWithAutofix(runtime, file, WRITTEN, {
-				attachmentBudget: { remaining: 0 },
-			});
-			expect(attached).toBeUndefined();
-			// Without the attachment the agent's view is its own write: lines 3-4
+			const told = await writeWithAutofix(
+				runtime,
+				file,
+				WRITTEN.replace("import unused;", `import ${"u".repeat(5_000)};`),
+			);
+			expect(told).toContain("Re-read it before you edit it again.");
+			// Without the change the agent's view is its own write: lines 3-4
 			// are "const b"/"const c", which the fix moved to 2-3.
 			const edit = await positionalEdit(runtime, file, [
 				[3, 4, "const b = 20;\nconst c = 30;"],
@@ -639,7 +636,7 @@ describe("#3519: the attached post-autofix bytes are a read", () => {
 			const attached = await writeWithAutofix(runtime, file, WRITTEN, {
 				getFlag: noReadGuardEither,
 			});
-			expect(attached).toContain("authoritative for subsequent edits");
+			expect(attached).toContain("with this change:");
 			expect(
 				runtime.readGuard
 					.getReadHistory(file)

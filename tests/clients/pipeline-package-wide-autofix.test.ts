@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type PostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -33,6 +34,7 @@ import {
 	loadPiLensProjectConfig,
 	resetProjectLensConfigCache,
 } from "../../clients/project-lens-config.js";
+import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 
@@ -429,10 +431,12 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 			},
 		);
 
-		expect(inlineResult.output).toContain("sibling.dart");
-		expect(inlineResult.postAutofixNotice?.changedFiles).toContain(
-			"sibling.dart",
-		);
+		// The notice the tool result ends with names them once (#6599).
+		expect(
+			renderPostAutofixNotice(
+				inlineResult.postAutofixNotice as PostAutofixNotice,
+			),
+		).toContain("sibling.dart");
 
 		// Deferred output via handleAgentEnd
 		const runtime = new RuntimeCoordinator();
@@ -519,10 +523,10 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 				},
 			},
 		);
-		const inlineLine =
-			inlineResult.output
-				.split("\n")
-				.find((line) => line.includes("also modified")) ?? "";
+		const inlineLine = inlineResult.postAutofixNotice
+			? renderPostAutofixNotice(inlineResult.postAutofixNotice, "")
+			: "";
+		expect(inlineLine).toContain("Re-read them before you edit them");
 		expect(listed(inlineLine)).toBe(8);
 		expect(inlineLine).toContain("... and 3 more");
 

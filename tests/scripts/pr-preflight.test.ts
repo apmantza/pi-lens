@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import yaml from "../../clients/deps/js-yaml.js";
 import { CI_JOB_NAMES } from "../../scripts/lib/ci-checks.mjs";
 
 const spawnSync = vi.fn();
@@ -41,11 +43,11 @@ describe("pr preflight", () => {
 			CI_JOB_NAMES.LINT_AND_TYPECHECK,
 		);
 	});
-	it("gates the self-scan just after the build and mirrors Unit tests (#3886)", async () => {
+	it("gates the self-scan just after the build and mirrors Lint & type-check (#5182)", async () => {
 		const { GATES } = await import("../../scripts/pr-preflight.mjs");
 		const names = GATES.map(([name]) => name);
 		// The scan imports compiled `clients/` modules, so it must follow the
-		// build; CI runs it in the Unit-tests job (ci.yml "Ast-grep self-scan").
+		// build; CI runs it in the lint job (ci.yml "Ast-grep self-scan").
 		expect(names.indexOf("self-scan")).toBe(names.indexOf("build") + 1);
 		expect(GATES.find(([name]) => name === "self-scan")?.[1]).toEqual([
 			"npm",
@@ -53,8 +55,22 @@ describe("pr preflight", () => {
 			"astgrep:self-scan",
 		]);
 		expect(GATES.find(([name]) => name === "self-scan")?.[2]).toBe(
-			CI_JOB_NAMES.UNIT_TESTS,
+			CI_JOB_NAMES.LINT_AND_TYPECHECK,
 		);
+		// Recurrence (#5182): the scan ran in each of the eight Unit shards, or
+		// in no job at all. It runs once, in the required lint job.
+		const ci = yaml.load(
+			readFileSync(
+				new URL("../../.github/workflows/ci.yml", import.meta.url),
+				"utf8",
+			),
+		) as { jobs: Record<string, { steps?: Array<{ run?: string }> }> };
+		const scanning = Object.entries(ci.jobs).flatMap(([id, job]) =>
+			(job.steps ?? [])
+				.filter((step) => step.run === "npm run astgrep:self-scan")
+				.map(() => id),
+		);
+		expect(scanning).toEqual(["lint-and-typecheck"]);
 	});
 	it("parses only and skip selectors", () => {
 		expect(parseArgs(["--only", "lint"])).toEqual({

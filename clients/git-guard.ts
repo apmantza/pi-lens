@@ -77,11 +77,11 @@ export interface TurnEndFindingsCache {
 	/** Context has consumed the message, but the guard still owns the state. */
 	consumed?: boolean;
 	/**
-	 * #5532: how `content` renders each inline blocker it carries within the
-	 * turn-end cap, written by a pi turn end only; they count when the transcript
-	 * holds the message (`settleTurnEndFindings`). #5905: `file`, `id` and
-	 * `errors` go into the transcript entry. Absent on every record released
-	 * before #5532, and without `id` on every one before #5905.
+	 * #5905: how `content` tells each inline blocker it carries within the
+	 * turn-end cap, for the transcript entry; written by a pi turn end only.
+	 * Absent on every record released before #5532, and without `id` on every one
+	 * before #5905. A `collapsed` row of a record from before #6599 has no `still`
+	 * and tells the entry nothing.
 	 */
 	blockerDeliveries?:
 		| Array<

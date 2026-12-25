@@ -1792,7 +1792,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/check-tla-models.mjs":
 		"spawn reads close,error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/ci-changed-files.mjs":
-		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; run() catches the throw of either read and resolves every output, formal included, to the full suite, never to an empty list; #1737 [open-sites:2]",
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; run() catches the throw of each read and resolves it to the full suite (an unread cost table to every TLA+ model), never to an empty list; #1737 [open-sites:3]",
 	"scripts/ci-shuffle-changed-tests.mjs":
 		"spawnSync reads error,signal,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/ci-test-diff.mjs":

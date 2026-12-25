@@ -37,6 +37,11 @@
 
 import * as fs from "node:fs";
 import { promises as fsPromises } from "node:fs";
+import {
+	type BoundedFileRead,
+	readBoundedFile,
+	readBoundedFileAsync,
+} from "./bounded-file-read.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { errorClassName } from "./error-class.js";
 import { stripBom } from "./host-edit-normalize.js";
@@ -174,41 +179,27 @@ export function parseProjectJsonBytes<T = unknown>(
 	return parseProjectJsonBytesWithText(bytes, file, parse).read;
 }
 
-function isMissingFile(error: unknown): boolean {
-	const code = (error as NodeJS.ErrnoException | null)?.code;
-	return code === "ENOENT" || code === "ENOTDIR";
-}
-
-function failedRead<T>(
-	error: unknown,
-): Exclude<ProjectJsonRead<T>, { readonly kind: "ok" }> {
-	return isMissingFile(error) ? { kind: "missing" } : { kind: "error", error };
-}
-
-function readProjectJsonFile<T = unknown>(
+function parseBoundedRead<T>(
+	read: BoundedFileRead,
 	file: string,
 	parse?: (text: string) => T,
-): JsonTextRead<ProjectJsonRead<T>> {
-	let bytes: Buffer;
-	try {
-		bytes = fs.readFileSync(file);
-	} catch (error) {
-		// none: the read failure is the returned kind (`missing` or `error`).
-		return { read: failedRead(error) };
-	}
-	return parseProjectJsonBytesWithText(
-		bytes,
-		file,
-		parse ?? ((text) => JSON.parse(text) as T),
-	);
+): ProjectJsonRead<T> {
+	if (read.kind === "ok") return parseProjectJsonBytes(read.bytes, file, parse);
+	if (read.kind === "missing") return { kind: "missing" };
+	return { kind: "error", error: read.error };
 }
 
-/** Read and parse one user-owned JSON file. See {@link parseProjectJsonBytes}. */
+/**
+ * Read and parse one user-owned JSON file. See {@link parseProjectJsonBytes}.
+ * The read is bounded (`clients/bounded-file-read.ts`): a file that is not
+ * regular, too large or unreadable is `error` with no `sourceText`, and that
+ * module records it.
+ */
 export function readProjectJson<T = unknown>(
 	file: string,
 	parse?: (text: string) => T,
 ): ProjectJsonRead<T> {
-	return readProjectJsonFile(file, parse).read;
+	return parseBoundedRead(readBoundedFile(file), file, parse);
 }
 
 /** Async sibling of {@link readProjectJson}. */
@@ -216,14 +207,7 @@ export async function readProjectJsonAsync<T = unknown>(
 	file: string,
 	parse?: (text: string) => T,
 ): Promise<ProjectJsonRead<T>> {
-	let bytes: Buffer;
-	try {
-		bytes = await fsPromises.readFile(file);
-	} catch (error) {
-		// none: the read failure is the returned kind (`missing` or `error`).
-		return failedRead(error);
-	}
-	return parseProjectJsonBytes(bytes, file, parse);
+	return parseBoundedRead(await readBoundedFileAsync(file), file, parse);
 }
 
 /**
@@ -325,7 +309,29 @@ export function readOwnJsonUnrecorded<T>(
 	file: string,
 	validate: (parsed: unknown) => T | undefined,
 ): OwnJsonUnrecordedRead<T> {
-	return classifyOwnJson(readProjectJsonFile(file), validate);
+	return classifyOwnJson(readOwnJsonFile<T>(file), validate);
+}
+
+/** Whole and unlimited: refusing a store for its size would lose its records. */
+function readOwnJsonFile<T>(file: string): JsonTextRead<ProjectJsonRead<T>> {
+	let bytes: Buffer;
+	try {
+		bytes = fs.readFileSync(file);
+	} catch (error) {
+		// none: the read failure is the returned kind (`missing` or `error`).
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		return {
+			read:
+				code === "ENOENT" || code === "ENOTDIR"
+					? { kind: "missing" }
+					: { kind: "error", error },
+		};
+	}
+	return parseProjectJsonBytesWithText(
+		bytes,
+		file,
+		(text) => JSON.parse(text) as T,
+	);
 }
 
 function classifyOwnJson<T>(

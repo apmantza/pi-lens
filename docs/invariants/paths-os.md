@@ -12,8 +12,9 @@
   (maintainer decision 2026-10-24; shape 1). A walk or key derived from a caller
   spelling instead answers for the link's project, not the file's.
 - A path a host tool was given resolves through `resolveHostToolPath` (the
-  base expansion) or `resolveToolCallFilePath` (base plus pi's variant
-  ladder), never a bare `path.resolve(base, raw)`; see shape 74.
+  base expansion) or `resolveToolCallFilePath` (base plus the spellings the
+  tool tries), both in `clients/host-tool-path.ts`, which follow the running
+  pi version; never a bare `path.resolve(base, raw)`; see shape 74.
 - Windows-shaped paths use `path.win32` functions. Use `toPosix`,
   `splitPathSegments`, `isUnderDir`, `isSameOrWithin`, `relativeInside`
   (lexical containment with the relative text), `isWithinIdentity`

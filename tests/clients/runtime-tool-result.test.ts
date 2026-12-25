@@ -80,8 +80,8 @@ import {
 import {
 	normalizeFilePath,
 	normalizeMapKey,
-	resolveHostToolPath,
 } from "../../clients/path-utils.js";
+import { resolveHostToolPath } from "../../clients/host-tool-path.js";
 import { pinFixtureHome, writeLinkedWorktree } from "./test-utils.js";
 import {
 	captureFileStats,
@@ -4131,7 +4131,9 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 	});
 	it(
 		"a dispatch settling after the 10 s inner bound queues its withheld line for the calling scope while that session lives, and for no one after a replacement (#5108)",
-		{ timeout: 40_000 },
+		{
+			timeout: 40_000,
+		},
 		async () => {
 			// RECURRENCE GUARDED: #5108 remainder. The bound abandons the dispatch, and
 			// the continuation that hands its withheld line to the agent runs after an
@@ -5324,60 +5326,6 @@ describe("runtime-tool-result inline behavior warnings", () => {
 		}
 	});
 
-	it("returns authoritative full content after immediate write autofix", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-runtime-tool-post-mutation-");
-		try {
-			const filePath = createTempFile(
-				env.tmpDir,
-				"src/app.ts",
-				"const value = 1;\n",
-			);
-			vi.mocked(runPipeline).mockResolvedValue({
-				output: "",
-				hasBlockers: false,
-				isError: false,
-				fileModified: true,
-				checkedClean: false,
-				changedFiles: [filePath],
-				postMutation: {
-					filePath,
-					content: fs.readFileSync(filePath, "utf-8"),
-					source: "autofix",
-				},
-			});
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const returned = await handleToolResult({
-				event: {
-					toolName: "write",
-					input: { path: filePath },
-					content: [{ type: "text", text: "base" }],
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			// #1590: the attachment block carries the bytes and the trailing
-			// notice block states the authority — one sentence, one author.
-			const attachment = returned?.content.find((part) =>
-				part.text?.startsWith("pi-lens applied autofix to"),
-			);
-			expect(attachment?.text).toContain(fs.readFileSync(filePath, "utf-8"));
-			expect(returned?.content.at(-1)?.text).toContain(
-				"is authoritative after autofix",
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	it("does not stamp an ambiguous side-effect write as the target identity (#2499 HIGH)", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const env = setupTestEnvironment("pi-lens-2499-ambiguous-write-");
@@ -6007,7 +5955,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 		},
 	);
 
-	it("runs bash synthetic writes immediately and returns authoritative content", async () => {
+	it("runs bash synthetic writes immediately and says to re-read", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const env = setupTestEnvironment("pi-lens-runtime-tool-bash-write-");
 		try {
@@ -6054,7 +6002,9 @@ describe("runtime-tool-result inline behavior warnings", () => {
 				"immediate",
 			);
 			expect(
-				returned?.content.some((part) => part.text?.includes("authoritative")),
+				returned?.content.some((part) =>
+					part.text?.includes("Re-read it before you edit it again."),
+				),
 			).toBe(true);
 		} finally {
 			env.cleanup();
@@ -6286,61 +6236,6 @@ describe("runtime-tool-result inline behavior warnings", () => {
 		}
 	});
 
-	it("shares one authoritative-content budget across a multi-file bash write", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-runtime-tool-bash-budget-");
-		try {
-			// Each file's post-fix content fits the per-attachment cap (2 MiB) on
-			// its own, but the pair exceeds it — the second attachment must
-			// degrade to the re-read warning instead of inflating the aggregate
-			// tool result without bound.
-			const bigContent = "x".repeat(1.5 * 1024 * 1024);
-			const fileA = createTempFile(env.tmpDir, "budget-a.ts", bigContent);
-			const fileB = createTempFile(env.tmpDir, "budget-b.ts", bigContent);
-			vi.mocked(runPipeline).mockImplementation(async (ctx) => ({
-				output: "",
-				hasBlockers: false,
-				isError: false,
-				fileModified: true,
-				checkedClean: false,
-				changedFiles: [ctx.filePath],
-				postMutation: {
-					filePath: ctx.filePath,
-					content: bigContent,
-					source: "autofix",
-				},
-			}));
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const returned = await handleToolResult({
-				event: {
-					toolName: "bash",
-					input: { command: `echo x > "${fileA}"; echo x > "${fileB}"` },
-					content: [],
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			const authoritative = returned?.content.filter((part) =>
-				part.text?.startsWith("pi-lens applied autofix to"),
-			);
-			const warnings = returned?.content.filter((part) =>
-				part.text?.includes("aggregate authoritative content"),
-			);
-			expect(authoritative).toHaveLength(1);
-			expect(warnings).toHaveLength(1);
-		} finally {
-			env.cleanup();
-		}
-	});
-
 	it("demotes a bash write followed by an edit through the handler", async () => {
 		const { runPipeline } = await import("../../clients/pipeline.js");
 		const formatEventsPublish =
@@ -6563,100 +6458,6 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			} as any);
 			expect(runtime.consumeDeferredFormatFiles()[0].kinds).toEqual(
 				new Set(["autofix", "format"]),
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("does not attach authoritative content above the LSP byte limit", async () => {
-		const { runPipeline } = await import("../../clients/pipeline.js");
-		const env = setupTestEnvironment("pi-lens-runtime-tool-large-content-");
-		try {
-			logLatency.mockClear();
-			const boundaryPath = createTempFile(env.tmpDir, "boundary.ts", "x\n");
-			const filePath = createTempFile(env.tmpDir, "large.ts", "x\n");
-			const boundaryContent = "x".repeat(2 * 1024 * 1024);
-			const content = `${boundaryContent}x`;
-			vi.mocked(runPipeline)
-				.mockResolvedValueOnce({
-					output: "",
-					hasBlockers: false,
-					isError: false,
-					fileModified: true,
-					checkedClean: false,
-					changedFiles: [boundaryPath],
-					postMutation: {
-						filePath: boundaryPath,
-						content: boundaryContent,
-						source: "autofix",
-					},
-				})
-				.mockResolvedValueOnce({
-					output: "",
-					hasBlockers: false,
-					isError: false,
-					fileModified: true,
-					checkedClean: false,
-					changedFiles: [filePath],
-					postMutation: { filePath, content, source: "autofix" },
-				});
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = env.tmpDir;
-			const boundaryReturned = await handleToolResult({
-				event: {
-					toolName: "write",
-					input: { path: boundaryPath },
-					content: [],
-				},
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			const returned = await handleToolResult({
-				event: { toolName: "write", input: { path: filePath }, content: [] },
-				getFlag: () => false,
-				dbg: () => {},
-				runtime,
-				cacheManager: { addModifiedRange: () => {}, readTurnState: () => ({}) },
-				biomeClient: {},
-				ruffClient: {},
-				resetLSPService: () => {},
-				agentBehaviorRecord: () => [],
-				formatBehaviorWarnings: () => "",
-			} as any);
-			expect(
-				boundaryReturned?.content.some((part) =>
-					part.text?.includes(boundaryContent),
-				),
-			).toBe(true);
-			expect(
-				returned?.content.some((part) => part.text?.includes(content)),
-			).toBe(false);
-			expect(returned?.content.at(-1)?.text).toContain("too large to attach");
-			expect(logLatency).toHaveBeenCalledWith(
-				expect.objectContaining({
-					phase: "authoritative_content_attachment_decision",
-					metadata: expect.objectContaining({
-						bytes: boundaryContent.length,
-						decision: "attached",
-					}),
-				}),
-			);
-			expect(logLatency).toHaveBeenCalledWith(
-				expect.objectContaining({
-					phase: "authoritative_content_attachment_decision",
-					metadata: expect.objectContaining({
-						bytes: content.length,
-						decision: "size-capped",
-					}),
-				}),
 			);
 		} finally {
 			env.cleanup();

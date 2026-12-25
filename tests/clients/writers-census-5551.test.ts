@@ -353,6 +353,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		why: "writes a whole file through a temporary file and a rename, for any caller's path",
 		exports: ["writeFileAtomic", "writeFileAtomicAsync"],
 	},
+	"clients/bounded-file-read.ts": {
+		sites: 3,
+		cls: "no-write",
+		why: "every open passes numeric O_RDONLY | O_NONBLOCK flags (#195, #6585), read-only; no string flag spells a non-blocking read",
+	},
 	"clients/bounded-pid-file-lock.ts": {
 		sites: 11,
 		cls: "state",
@@ -422,6 +427,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 2,
 		cls: "scratch",
 		why: "a temporary render directory, removed after the run",
+	},
+	"clients/dispatch/runners/javac.ts": {
+		sites: 2,
+		cls: "scratch",
+		why: "a temporary compile output folder, removed after the run",
 	},
 	"clients/dispatch/runners/psscriptanalyzer.ts": {
 		sites: 2,
@@ -645,11 +655,6 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 8,
 		cls: "state",
 		why: "the merged ast-grep rule directory and sgconfig under the scanner report directory",
-	},
-	"clients/shell-dialect.ts": {
-		sites: 1,
-		cls: "no-write",
-		why: "readRegularFileHead opens with numeric O_RDONLY | O_NONBLOCK flags (#195), read-only; no string flag spells a non-blocking read",
 	},
 	"clients/staged-delta.ts": {
 		sites: 6,

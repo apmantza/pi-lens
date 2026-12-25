@@ -51,6 +51,8 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// is removed; the machine LSP budget bounds the live servers that make them.
 	"clients/lsp/opengrep-private-root.ts#SESSION_DIR:b8f2c2f2":
 		"one folder per live server process, removed with it; the exit sweep must never evict a folder that still exists",
+	"clients/lsp/index.ts#documentIsOpenOn:fd70f423":
+		"#6597: WeakMap keyed by live LSP client objects, one boolean each; an entry is reclaimed with its client, so it cannot grow with files, paths or sessions",
 	"clients/lsp/capabilities.ts#1e3511a9":
 		"adapter cache is keyed by live LSPService objects and reclaimed with them; it cannot retain path or user-key growth",
 	// #6322: the wire observer's per-method outcome counters. The class caps
@@ -62,6 +64,9 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// the scan so a cache-hit lookup compares strings.
 	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
 		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
+	// #6586: FILE_BINDINGS (the key borrows the preceding declaration name).
+	"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_IMPORTS:f629e1db":
+		"WeakMap keyed by one parsed tree's root node object; an entry is reclaimed with the root, so it cannot grow with files, paths or sessions",
 	// #4496: one literal requirement per loaded ast-grep rule object.
 	"clients/dispatch/runners/ast-grep-literal-anchors.ts#satisfied:c607e2fd":
 		"WeakMap keyed by the YamlRule objects the rule loaders cache; entries are reclaimed with those objects, so it cannot grow with files, paths or sessions",

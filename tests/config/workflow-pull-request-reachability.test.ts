@@ -236,6 +236,8 @@ const EXEMPTIONS: Readonly<Record<string, string>> = {
 		"the verdict on a Unit shard set that is not green: this model reads every needs.*.result as success, and a pull request starts the job when a shard fails, is cancelled, or is missing (#5182)",
 	".github/workflows/close-keyword-verification.yml::verify":
 		"pull_request_target gated on github.event.pull_request.merged == true: it verifies what the close keywords DID once the PR is merged, which cannot be observed before the merge",
+	".github/workflows/install-smoke.yml::lsp-handshake":
+		"dispatch only (#5182): tool-smoke.yml's nightly runs the same handshake command on master and files an issue on red; a branch proves it by dispatching install-smoke.yml",
 	".github/workflows/tla-nightly.yml::report":
 		"the #3878 nightly tracking-issue writer reads merged history and files, updates or closes one issue; only scheduled or manual master runs may write that record. PRs exercise the TLC shard runner and the drift reporter tests without an issue-write token",
 };
@@ -252,6 +254,7 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 				".github/workflows/ci.yml::tla-models",
 				".github/workflows/ci.yml::unit-tests",
 				".github/workflows/close-keyword-verification.yml::verify",
+				".github/workflows/install-smoke.yml::lsp-handshake",
 				".github/workflows/tla-nightly.yml::report",
 			]);
 			assertSortedRegistry(
@@ -302,8 +305,8 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 		() => {
 			const { flagged, advisoryJobs } =
 				findUndeclaredAdvisoryJobs(repoWorkflowFiles());
-			// Dead-sweep floor (AGENTS.md shape 10): measured 2 on 2026-09-25
-			// (ci.yml::changed-tests-shuffled, install-smoke.yml::mise-repro).
+			// Dead-sweep floor (AGENTS.md shape 10): measured 4 on 2026-12-25 (the
+			// three jobs of final-checks.yml and install-smoke.yml::mise-repro).
 			expect(advisoryJobs.length).toBeGreaterThanOrEqual(2);
 			expect(
 				flagged,

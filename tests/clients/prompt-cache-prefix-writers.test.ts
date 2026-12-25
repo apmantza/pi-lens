@@ -57,6 +57,7 @@ import {
 	seed,
 	step,
 	writeTarget,
+	stripToolTexts,
 } from "../support/pi-session-commit-gate.js";
 import {
 	fauxAssistantMessage,
@@ -784,11 +785,16 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 			"writer-open-blocker",
 			CLEAN_FILE,
 		);
-		const handle = await openGuardedSession(fixture.root, proj, [
-			step(writeTarget(target, BLOCKING_FILE), "writing"),
-			endTurn("first answer"),
-			endTurn("second answer"),
-		]);
+		const handle = await openGuardedSession(
+			fixture.root,
+			proj,
+			[
+				step(writeTarget(target, BLOCKING_FILE), "writing"),
+				endTurn("first answer"),
+				endTurn("second answer"),
+			],
+			[stripToolTexts(fixture.root)],
+		);
 		await handle.prompt("first question");
 		const before = handle.requests.at(-1);
 		await handle.prompt("second question");

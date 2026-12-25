@@ -272,6 +272,33 @@ export function classifySeededPath({
 	);
 }
 
+/**
+ * #6592: the answers to repeated checks of one unchanged broken file after its
+ * manifest was touched: `found`, `unconfirmed`, or `empty` (answered, with no
+ * finding). The server dropped nothing, so an empty answer is a false clean,
+ * and answers that never reach the finding leave the file without a verdict.
+ */
+export function classifyRecheck(answers) {
+	const seen = answers.join(" ");
+	if (answers.includes("empty"))
+		return row(
+			"fail",
+			"false-clean",
+			`recheck: a check of the unchanged broken file was confirmed empty (${seen}) (false-clean)`,
+		);
+	if (answers.at(-1) !== "found")
+		return row(
+			"fail",
+			"never-settled",
+			`recheck: no check of the unchanged broken file found the seeded finding again (${seen}) (never-settled)`,
+		);
+	return row(
+		"pass",
+		"found",
+		`recheck: every check found the seeded finding or stayed unconfirmed (${seen})`,
+	);
+}
+
 /** (b) Turn end: delivered inline, collected late from pending coverage, or lost. */
 export function classifyTurnEndCell({ inlineFound, pendingCollected }) {
 	if (inlineFound) {

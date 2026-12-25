@@ -4,7 +4,7 @@
 // (tests/fixtures/rpc-load-check/fake-pi.mjs); an in-process call of the
 // classifier cannot prove that a pi that exits, or a signal that arrives on the
 // wire, turns the exit code red.
-// lane: wall-clock-budget (serialized); no wall-clock assertion. The 24 runs
+// lane: wall-clock-budget; each run has a real 5 s budget. The 24 runs
 // of the script go through a width-5 pool in beforeAll and each case asserts
 // its own settled run.
 /**

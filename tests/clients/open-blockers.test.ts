@@ -268,7 +268,9 @@ describe("#5905: a stored entry with a damaged row", () => {
 		const view = readTranscript(session);
 		expect(view.committed("d")).toBe(true);
 		expect(view.visible("d")).toBe(true);
-		expect(view.showsBlocker("ok.ts", "ok")).toBe(Array.isArray(blockers));
+		expect(view.shownFindings("ok.ts")).toEqual(
+			Array.isArray(blockers) ? [{ id: "ok", line: undefined }] : [],
+		);
 		expect(drawn(details)).toContain(
 			Array.isArray(blockers) ? "2 errors in ok.ts" : "turn-end findings",
 		);
@@ -417,7 +419,9 @@ describe("#5905: the late answers' entry", () => {
 		const toldBy = lateAnswerBlockers(runtime, reader());
 		raise("late.ts", "late error");
 		expect((await owed())?.content).toContain("late.ts");
-		commit(lateFindingsMessage("late.ts: late error", toldBy()));
+		commit(
+			lateFindingsMessage("late.ts: late error", toldBy("late.ts: late error")),
+		);
 		expect(await owed()).toBeUndefined();
 	});
 
@@ -426,7 +430,9 @@ describe("#5905: the late answers' entry", () => {
 		raise("both.ts", "early error");
 		const toldBy = lateAnswerBlockers(runtime, reader());
 		raise("both.ts", "early error\nlate error");
-		commit(lateFindingsMessage("both.ts: late error", toldBy()));
+		commit(
+			lateFindingsMessage("both.ts: late error", toldBy("both.ts: late error")),
+		);
 		expect((await owed())?.content).toContain("early error");
 	});
 
@@ -449,7 +455,9 @@ describe("#5905: the late answers' entry", () => {
 		);
 		const toldBy = lateAnswerBlockers(runtime, reader());
 		raise("both.ts", "early error\nlate error");
-		commit(lateFindingsMessage("both.ts: late error", toldBy()));
+		commit(
+			lateFindingsMessage("both.ts: late error", toldBy("both.ts: late error")),
+		);
 		session.appendCompaction("summary", session.getLeafId(), 100);
 		expect((await owed())?.content).toContain("early error");
 	});

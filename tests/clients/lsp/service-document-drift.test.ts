@@ -485,13 +485,13 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 
 	describe("coverage contract (review round 1, F1/F2)", () => {
 		/** Primary + auxiliary, both holding the same document. */
-		async function primeTwoServers() {
+		async function primeTwoServers(reportsSent = false) {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
 			const primaryOpen = new Set<string>();
 			const auxOpen = new Set<string>();
-			const primary = makeClient(primaryOpen);
-			const aux = makeClient(auxOpen);
+			const primary = makeClient(primaryOpen, { reportsSent });
+			const aux = makeClient(auxOpen, { reportsSent });
 			getServersForFileWithConfig.mockReturnValue([
 				makeServer(dir, "typescript", "language"),
 				makeServer(dir, "opengrep", "auxiliary"),
@@ -813,12 +813,128 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			expect(passes).toBe(5);
 		});
 
-		it("reports a failed resync as failed, never as healed", async () => {
+		// Recurrence #6600: the pass sends nothing to a server that has the text,
+		// so the servers' own records decide. One of two is no heal, and a server
+		// that exited holds no view to heal.
+		it("heals once every server still alive has the text", async () => {
+			const { service, primary, aux } = await primeTwoServers(true);
+			aux.notify.open = vi.fn(async () => {
+				throw new Error("notify write rejected");
+			});
+
+			await bulkEditOnDisk();
+			const oneBehind = [
+				await service.sweepDocumentDrift({ force: true }),
+				await service.sweepDocumentDrift({ force: true }),
+			];
+			aux.isAlive = () => false;
+			const survivorHasIt = await service.sweepDocumentDrift({ force: true });
+
+			expect({
+				oneBehind: oneBehind.map((pass) => pass?.failed),
+				survivorHasIt: survivorHasIt?.failed,
+				primary: primary.received,
+			}).toEqual({
+				oneBehind: [1, 1],
+				survivorHasIt: 0,
+				primary: [ORIGINAL, BULK_EDITED],
+			});
+		});
+
+		// Recurrence #6600: the pass never saves an importer, yet it asked its
+		// server for a save, so a healed importer read as failed on every pass.
+		it("heals an importer whose last send was not a save", async () => {
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			const importer = path.join(dir, "consumer.ts");
+			const TEXT = "import { answer } from './stdio';\n";
+			await fs.writeFile(importer, TEXT, "utf-8");
+			const primary = makeClient(new Set(), { reportsSent: true });
+			const save = vi.fn(async () => true);
+			Object.assign(primary, { getSaveOptions: () => ({}) });
+			Object.assign(primary.notify, { save });
+			// The scanner never took the file, so no pass has recorded it as synced.
+			const aux = makeClient(new Set(), {
+				reportsSent: true,
+				onOpen: () => {
+					throw new Error("notify write rejected");
+				},
+			});
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer(dir, "typescript", "language"),
+				makeServer(dir, "opengrep", "auxiliary"),
+			]);
+			createLSPClient.mockResolvedValueOnce(primary).mockResolvedValueOnce(aux);
+			await service.touchFile(importer, TEXT, {
+				diagnostics: "none",
+				clientScope: "all",
+				source: "lsp_sync",
+			});
+			loadReverseDependencyIndexFromSnapshot.mockReturnValue({} as any);
+			getReverseDepsFromIndex.mockReturnValue([importer]);
+
+			const heal = (options = {}) =>
+				service.resyncGitChangedFiles([file], options);
+			const queued = async () =>
+				(await service.sweepDocumentDrift({ force: true }))?.failed;
+			await heal();
+			expect(await queued()).toBe(0);
+			expect(save).not.toHaveBeenCalled();
+			expect(primary.received).toEqual([TEXT]);
+
+			// The same text queued as a save owes one, and its save has not landed.
+			getReverseDepsFromIndex.mockReturnValue([]);
+			const asSave = await service.resyncGitChangedFiles([importer], {
+				saved: true,
+			});
+			expect([...asSave.values()]).toEqual(["failed"]);
+			expect(save).toHaveBeenCalled();
+			expect(primary.received).toEqual([TEXT]);
+		});
+
+		// Recurrence #6600: an importer heal asks for no save, so it must leave the
+		// one that the same file's change on disk still owes.
+		it("still owes a disk change its save after an importer heal", async () => {
+			const { service, primary, aux } = await primeTwoServers(true);
+			const save = vi.fn(async () => true);
+			Object.assign(primary, { getSaveOptions: () => ({}) });
+			Object.assign(primary.notify, { save });
+			aux.notify.open = vi.fn(async () => {
+				throw new Error("notify write rejected");
+			});
+			await bulkEditOnDisk();
+			await service.touchFile(file, BULK_EDITED, {
+				diagnostics: "none",
+				clientScope: "all",
+				source: "lsp_sync",
+			});
+			aux.isAlive = () => false;
+			loadReverseDependencyIndexFromSnapshot.mockReturnValue({} as any);
+			getReverseDepsFromIndex.mockReturnValue([file]);
+
+			await service.resyncGitChangedFiles([path.join(dir, "dependency.ts")]);
+			expect(save).not.toHaveBeenCalled();
+			const next = await service.sweepDocumentDrift({ force: true });
+
+			expect({ failed: next?.failed, saves: save.mock.calls.length }).toEqual({
+				failed: 1,
+				saves: 1,
+			});
+			expect(primary.received).toEqual([ORIGINAL, BULK_EDITED]);
+		});
+
+		// The second row (#6582): with no server left holding the file, no record
+		// shows that a server was sent these bytes.
+		it.each([
+			["the write fails", true],
+			["the server exits", false],
+		])("reports a resync as failed when %s", async (_name, alive) => {
 			const { service, client } = await primeService();
 			const { getDegradationSummary, resetDegradationLedger } =
 				await import("../../../clients/degradation-ledger.js");
 			resetDegradationLedger();
 			client.notify.open = vi.fn(async () => {
+				client.isAlive = () => alive;
 				throw new Error("server died");
 			});
 

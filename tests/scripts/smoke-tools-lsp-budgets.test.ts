@@ -1175,6 +1175,49 @@ const DIRTY = [
 ];
 const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
 
+// #6592: rust-analyzer lost its cargo check finding when the manifest got a new
+// date, and the second check of the unchanged file was confirmed empty.
+describe("the recheck cell", () => {
+	const recheck = async (answers: unknown[]) => {
+		let asked = 0;
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, recheckManifest: MARKS_FX.file },
+			touches: [],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			answer: (sent, options) => {
+				if (!sent.includes("missing")) return confirmed([]);
+				return "saved" in options && options.saved === false
+					? answers[Math.min(asked++, answers.length - 1)]
+					: confirmed(DIRTY);
+			},
+		});
+		return { failures, asked, row: text.match(/^.*\[recheck\].*$/m)?.[0] };
+	};
+	const unconfirmed = {
+		diags: [],
+		inconclusive: true,
+		confirmation: "unconfirmed",
+	};
+
+	it("fails on a confirmed empty answer to a later check", async () => {
+		const { failures, row } = await recheck([unconfirmed, confirmed([])]);
+		expect(failures).toBeGreaterThan(0);
+		expect(row).toMatch(/^✗ .*\(unconfirmed empty empty.*\(false-clean\)/);
+	});
+
+	it("fails when no check finds the finding again", async () => {
+		const { row, asked } = await recheck([unconfirmed]);
+		expect(row).toMatch(/^✗ .*\(never-settled\)/);
+		expect(asked).toBe(8);
+	});
+
+	it("passes when an unconfirmed check is followed by the finding", async () => {
+		const { row, asked } = await recheck([unconfirmed, confirmed(DIRTY)]);
+		expect(row).toMatch(/^✓ .*\(unconfirmed found\)/);
+		expect(asked).toBe(2);
+	});
+});
+
 // #6475 slice 5b: go's sweep found its finding after 13649 ms of a 1500 ms
 // budget (run 51444950914) and the row passed.
 describe("a late seeded finding is never a plain pass (#6475)", () => {

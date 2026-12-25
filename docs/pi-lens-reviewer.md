@@ -78,7 +78,8 @@ produce zero confirmed rows with `matched: []`.
    Screen the diff against the `AGENTS.md` defect catalog.
 3. Verify the red-first claim: run `node scripts/prove-diff.mjs --base
    origin/master --json <file>` on the head and compare its per-file verdicts
-   with the fixer's pasted report (#5854); it reverts, rebuilds and runs the
+   with the fixer's pasted report (#5854); CI runs it only after your verdict
+   (#5182), so a head under review has no such check. It reverts, rebuilds and runs the
    changed tests in its own detached tree, so a hand revert is for a head it
    cannot run, with the reason said. A `still_passes`, `red_at_head` or
    unaccepted `compile_only` is a finding (`AGENTS.md` covers the
@@ -345,8 +346,8 @@ instead of rebuilding the probe.
   cache key, hash input) compares code units, not `localeCompare`.
 - **Flake shapes.** A new real spawn, elapsed-time assertion, raw timer wait,
   or `vi.waitFor(` outside `vi.useFakeTimers()` needs a
-  `// flake-shape: <detector> — <reason>` header and `wallClockBudgetInclude`
-  membership (#2547). The baseline counts are ceilings (#6207): a pinned file
+  `// flake-shape: <detector> — <reason>` header (#2547), and an elapsed-time
+  assertion also needs `wallClockBudgetInclude` membership. The baseline counts are ceilings (#6207): a pinned file
   whose count falls needs no edit, and the regrowth up to the old count is the
   accepted residual.
 - **Flake fixes, budget raises and flake closes.** On a PR that changes the

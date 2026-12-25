@@ -1067,3 +1067,47 @@ describe("formal/ models (#3447)", () => {
 		expect(TLA_TOOLS.url).toContain(`/download/${TLA_TOOLS.release}/`);
 	});
 });
+
+describe("selectConfigs --dirs (#5182)", () => {
+	const all = listModelConfigs(REPO_ROOT);
+	const inDirs = (names: string[]) =>
+		all.filter((config) => names.includes(path.basename(path.dirname(config))));
+	const union = (dirs: string) =>
+		[1, 2, 3, 4, 5]
+			.flatMap((i) =>
+				selectConfigs(["--shard", `${i}/5`, "--dirs", dirs], REPO_ROOT),
+			)
+			.sort();
+
+	// Recurrence: a narrowed run that drops a config, or checks one twice.
+	it("covers exactly the named folders across the five shards", () => {
+		const want = inDirs(["file-locks", "read-guard"]);
+		expect(want.length).toBeGreaterThan(5);
+		expect(union("file-locks,read-guard")).toEqual(want.sort());
+	});
+
+	// Recurrence: an empty or unreadable classification, or a removed or
+	// misspelt folder, reading as "nothing to check".
+	it.each(["", "all", "no-such-model", "file-locks,no-such-model", "../x"])(
+		"checks every model for --dirs %j",
+		(dirs) => {
+			expect(union(dirs)).toEqual([...all].sort());
+		},
+	);
+
+	// A folder with fewer configs than shards leaves shards with no work.
+	it("lets a narrowed shard be empty, and only a narrowed one", () => {
+		const one = all.filter(
+			(config) => path.basename(path.dirname(config)) === "format-drain",
+		);
+		const picked = union("format-drain");
+		expect(picked).toEqual(one.sort());
+		const beyond = `${all.length + 5}/${all.length + 5}`;
+		expect(() => selectConfigs(["--shard", beyond], REPO_ROOT)).toThrow(
+			/selects no formal/,
+		);
+		expect(
+			selectConfigs(["--shard", beyond, "--dirs", "file-locks"], REPO_ROOT),
+		).toEqual([]);
+	});
+});

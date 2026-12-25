@@ -2487,9 +2487,9 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"tree-sitter-post-filters.ts": {
 		ownerKey:
-			"process-wide: a WeakMap of parsed-root import sets, keyed by the root node and collected with the tree",
+			"process-wide: WeakMaps of parsed-root import sets and file bindings, keyed by the root node and collected with the tree",
 		reason:
-			"a memo of one parsed file's TypeScript import specifiers, keyed by its root node; the entry dies with the tree and no value outlives it",
+			"memos of one parsed file's TypeScript import specifiers and const/import bindings, keyed by its root node; each entry dies with the tree and no value outlives it",
 	},
 	"tree-sitter-query-loader.ts": {
 		ownerKey:
@@ -2828,7 +2828,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #6369: 15 -> 11. The wait-pressure, fast-answer, demotion and budget
 	// containers are deleted; slow auxiliaries keep their collect-later pairs.
 	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
-	"lsp/index.ts": 12,
+	// #6597 added `repliedNullToAsk` (12 → 13): a fact about one connection, not
+	// about a session, so nothing resets it. A weak map: it goes with its client.
+	"lsp/index.ts": 13,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
@@ -3051,7 +3053,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// report set) was missed by the blanked-source scan until this file changed.
 	"tree-sitter-client.ts": 27,
 	// #277: the WeakMap of parsed-root import sets moved here with the post-filters.
-	"tree-sitter-post-filters.ts": 1,
+	// #6586: 1 to 2 with the file-bindings memo.
+	"tree-sitter-post-filters.ts": 2,
 	// #2636 review F6: getBundledQueriesRootHealth's memo (a bare module-scope
 	// `let`) plus its `_resetBundledQueriesRootHealthForTests` export (the
 	// scan's reset-signal detector) — see this file's EXEMPT_SESSION_STATE_FILES

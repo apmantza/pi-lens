@@ -18,7 +18,7 @@
  *    never clean, and returns before the check publishes (no extra wait);
  *  - next edit: a re-touch after the publish returns the error (a staged
  *    finding reaching the next request is witnessed in
- *    `tests/index-4921-session-owned-blockers.test.ts`, not here);
+ *    `tests/index-two-session-blockers.test.ts`, not here);
  *  - turn end: the marked primary pair drains through `handleTurnEnd` and
  *    delivers, recording the blocker;
  *  - commit gate: `absorbLatePrimaryBlockers` records it and
@@ -2864,8 +2864,16 @@ interface ReplayStep {
 	when: string;
 	atMs: number;
 	messages: string[];
-	/** What tsserver's sync command says, when it differs from the publish. */
-	sync?: { messages?: string[]; refused?: boolean; atMs?: number };
+	/** A second publication for the same text. */
+	then?: { atMs: number; messages: string[] };
+	/** What tsserver's sync command says, when it differs from the publish.
+	 *  `asVtsls`: `null`, as vtsls 0.3.0 replies to every ask. */
+	sync?: {
+		messages?: string[];
+		refused?: boolean;
+		atMs?: number;
+		asVtsls?: boolean;
+	};
 }
 
 /**
@@ -2891,11 +2899,11 @@ function simReplayServer(
 		};
 		const step = stepFor(text);
 		if (!step) return;
-		setTimeout(() => {
+		const publish = (messages: string[]) =>
 			void peer.sendNotification("textDocument/publishDiagnostics", {
 				uri,
 				...(!versionless && { version }),
-				diagnostics: step.messages.map((message, line) => ({
+				diagnostics: messages.map((message, line) => ({
 					severity: message.startsWith("WARN") ? 2 : 1,
 					source: "sim",
 					code: "1",
@@ -2906,16 +2914,22 @@ function simReplayServer(
 					},
 				})),
 			});
-			published();
-		}, step.atMs);
+		for (const { atMs, messages } of [step, ...(step.then ? [step.then] : [])])
+			setTimeout(() => {
+				publish(messages);
+				published();
+			}, atMs);
 	};
 	const onCommand = async (sub: string) => {
 		if (!open || sub === "projectInfo") throw new Error("No Project.");
+		const said = stepFor(open.text);
+		const asVtsls = said?.sync?.asVtsls === true;
 		const step =
-			sub === "semanticDiagnosticsSync" ? stepFor(open.text) : undefined;
+			asVtsls || sub === "semanticDiagnosticsSync" ? said : undefined;
 		if (step && step.sync?.atMs === undefined) await open.published;
 		const waitMs = step?.sync?.atMs ? open.at + step.sync.atMs - Date.now() : 0;
 		if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+		if (asVtsls) return null;
 		const messages = step?.sync?.messages ?? step?.messages ?? [];
 		return {
 			success: step?.sync?.refused !== true,
@@ -2943,11 +2957,13 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	let file: string;
 	/** The running simulated servers, to end them with the test. */
 	let servers: ReturnType<typeof simReplayServer>[] = [];
-	/** `typescript` can be asked again; any other id only publishes. */
+	/** `push-only` only publishes; a server under any other id can be asked. */
 	let serverId: string;
+	let offersCommand: boolean;
 
 	beforeEach(() => {
 		serverId = "typescript";
+		offersCommand = true;
 		_setServersForFileForTests(getServersForFileWithConfig);
 		env = setupTestEnvironment("pi-lens-6417-");
 		service = new LSPService();
@@ -2972,13 +2988,13 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 
 	/**
 	 * What the server publishes for a document holding `when`, and what its sync
-	 * command says of it (the same by default). A TypeScript server with no version
-	 * has that command, as typescript-language-server does.
+	 * command says of it (the same by default). A server with no version has that
+	 * command, as typescript-language-server does, unless it is `push-only`.
 	 */
 	function serve(steps: ReplayStep[], versionless = false) {
 		const sim = simReplayServer(steps, {
 			versionless,
-			syncCommand: versionless && serverId === "typescript",
+			syncCommand: versionless && offersCommand && serverId !== "push-only",
 		});
 		servers.push(sim);
 		const server = {
@@ -3244,7 +3260,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		}
 	}, 40_000);
 
-	it.each(["typescript", "push-only"])(
+	it.each(["typescript", "my-tsls", "push-only"])(
 		"%s with no version: one late clean answer drops the row",
 		async (id) => {
 			serverId = id;
@@ -3411,14 +3427,214 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		30_000,
 	);
 
-	it("a server too busy to confirm keeps the row, inside the gate's second", async () => {
-		await errorThenLateAnswer([], true, [], { atMs: 600_000 });
+	// Recurrence (#6597): under any id but `typescript` the empty publication
+	// was the answer, and dropped the row.
+	it.each(["typescript", "my-tsls"])(
+		"%s, too busy to confirm, keeps the row, inside the gate's second",
+		async (id) => {
+			serverId = id;
+			await errorThenLateAnswer([], true, [], { atMs: 600_000 });
+			await published();
+			expect(LATE_CONFIRM_BUDGET_MS).toBeLessThan(
+				HOOK_WALL_BUDGET_MS.agent_end,
+			);
+			// The ask takes ten minutes: waiting it out would read its clean answer.
+			expect(await commitBlocked()).toBe(true);
+			expect(rows()).toEqual([`lsp/${serverId}: ERR-ONE`]);
+		},
+		30_000,
+	);
+
+	/** How the last turn end counted the late answers it read. */
+	const lastDrain = () =>
+		getRecentLoggedPhases()
+			.filter((entry) => entry.phase === "late_auxiliary_findings")
+			.at(-1)?.metadata;
+	const errorPublished = async () => {
+		let held = 0;
+		const read = async () => {
+			const cached = await service.readCachedDiagnosticsForServers(
+				file,
+				new Set([serverId]),
+			);
+			held = cached.get(serverId)?.diags.length ?? 0;
+		};
+		expect(
+			await clocked(
+				until(() => {
+					void read();
+					return held > 0;
+				}, 15_000),
+			),
+		).toBe(true);
+	};
+
+	// Recurrence (#6597): a typescript-language-server under a custom id. Its
+	// empty publication before the error read as the clean answer at turn end.
+	it.each(["typescript", "my-tsls"])(
+		"%s: an empty publication before the error is not clean while the ask has no reply",
+		async (id) => {
+			serverId = id;
+			serve(
+				[
+					{
+						when: "'x'",
+						atMs: 1300,
+						messages: [],
+						then: { atMs: 6000, messages: ["ERR-ONE"] },
+						sync: { atMs: 600_000 },
+					},
+				],
+				true,
+			);
+			await clocked(service.getClientForFile(file));
+			await warmPipeline();
+			fakeClock();
+			expect(await edit(BROKEN)).not.toContain("clean ·");
+			await published();
+			const requests = vi.spyOn(
+				(await service.getWarmClientForFile(file))!.client,
+				"executeReadOnlyCommand",
+			);
+			expect(await turnEnd()).not.toContain("ERR");
+			expect(lastDrain()).toMatchObject({ cleanConfirmed: 0, unconfirmed: 1 });
+			expect(requests).not.toHaveBeenCalled();
+			await errorPublished();
+			// No edit since, so the settle at the end of the run is what tells it.
+			expect(await settle()).toContain("ERR-ONE");
+			expect(await commitBlocked()).toBe(true);
+		},
+		40_000,
+	);
+
+	// Recurrence (#6094): a read answer that left no mark was told as missing.
+	it("settle marks an unconfirmed answer as read, and keeps the pair", async () => {
+		serverId = "my-tsls";
+		serve([{ when: "= 2", atMs: LATE_MS, messages: [] }], true);
+		await clocked(service.getClientForFile(file));
+		await warmPipeline();
+		fakeClock();
+		await edit(FIXED);
 		await published();
-		expect(LATE_CONFIRM_BUDGET_MS).toBeLessThan(HOOK_WALL_BUDGET_MS.agent_end);
-		// The ask takes ten minutes: waiting it out would read its clean answer.
-		expect(await commitBlocked()).toBe(true);
-		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(await settle()).toBeUndefined();
+		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
+		expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 	}, 30_000);
+
+	// Recurrence (#6597): the file was broken before and still is. Its empty
+	// early publication said "Resolved" and opened the commit gate.
+	it.each(["typescript", "my-tsls"])(
+		"%s: an empty publication before the error drops no recorded error",
+		async (id) => {
+			serverId = id;
+			await errorThenLateAnswer([], true, [
+				{
+					when: "'yy'",
+					atMs: 1300,
+					messages: [],
+					then: { atMs: 6000, messages: ["ERR-TWO"] },
+					sync: { atMs: 600_000 },
+				},
+			]);
+			await edit("export const a: number = 'yy';\n");
+			await published();
+			expect(await turnEnd()).not.toContain("Resolved");
+			expect(rows()).toEqual([`lsp/${serverId}: ERR-ONE`]);
+			expect(await commitBlocked()).toBe(true);
+			await errorPublished();
+			expect(await settle()).toContain("ERR-TWO");
+			expect(await commitBlocked()).toBe(true);
+		},
+		40_000,
+	);
+
+	// Recurrence (#6534 review 2, F6): a typescript-language-server too old to
+	// offer the command publishes its syntax verdict first all the same.
+	it("the built-in server without the command: an empty publication drops no row", async () => {
+		offersCommand = false;
+		await errorThenLateAnswer([], true);
+		await published();
+		await turnEnd();
+		expect(rows()).toEqual(["lsp/typescript: ERR-ONE"]);
+		expect(await commitBlocked()).toBe(true);
+	}, 30_000);
+
+	// vtsls 0.3.0 offers the command and replies `null` to every ask, so its
+	// publication is all there will be (#6597). The built-in id runs it through
+	// `serverOverrides.typescript.command`.
+	describe("a server that replied null to the ask", () => {
+		const asVtsls = { asVtsls: true, atMs: 0 };
+
+		it.each(["vtsls", "typescript"])(
+			"%s: its late clean publication drops the row, and nobody asks again",
+			async (id) => {
+				serverId = id;
+				await errorThenLateAnswer([], true, [], asVtsls);
+				await published();
+				const ask = vi.spyOn(service, "confirmCachedAnswer");
+				await turnEnd();
+				expect(rows()).toEqual([]);
+				expect(lastDrain()).toMatchObject({ unconfirmed: 0 });
+				expect(await commitBlocked()).toBe(false);
+				expect(ask).not.toHaveBeenCalled();
+			},
+			30_000,
+		);
+
+		// Without the second look one commit of a fixed file is refused.
+		it.each([
+			["the commit gate", commitBlocked],
+			["turn end", turnEnd],
+			["settle", settle],
+		])(
+			"a first null, heard by %s, lets that same read take the publication",
+			async (_reader, read) => {
+				serverId = "vtsls";
+				// Too slow for the touch to hear it, as while a project loads.
+				const sync = { ...asVtsls, atMs: 600_000 };
+				await errorThenLateAnswer([], true, [], sync);
+				await published();
+				sync.atMs = 0;
+				const ask = vi.spyOn(service, "confirmCachedAnswer");
+				await read();
+				expect(rows()).toEqual([]);
+				expect(ask).toHaveBeenCalledTimes(1);
+			},
+			30_000,
+		);
+
+		const confirmable = async () =>
+			(
+				await service.readCachedDiagnosticsForServers(file, new Set([serverId]))
+			).get(serverId)?.confirmable === true;
+		const askAgain = () =>
+			clocked(service.confirmCachedAnswer(file, serverId, Date.now() + 1000));
+
+		it("an ask with no reply keeps what the last reply showed, and a response replaces it", async () => {
+			serverId = "vtsls";
+			const sync: NonNullable<ReplayStep["sync"]> = { ...asVtsls };
+			await errorThenLateAnswer([], true, [], sync);
+			await published();
+			expect(await confirmable()).toBe(false);
+			sync.atMs = 600_000;
+			expect(await askAgain()).toBeUndefined();
+			expect(await confirmable()).toBe(false);
+			sync.atMs = 0;
+			sync.asVtsls = false;
+			expect(await askAgain()).toMatchObject({ diags: [] });
+			expect(await confirmable()).toBe(true);
+		}, 30_000);
+
+		it("a restarted server is asked anew", async () => {
+			serverId = "vtsls";
+			await errorThenLateAnswer([], true, [], asVtsls);
+			await published();
+			expect(await confirmable()).toBe(false);
+			await clocked(service.restartPrimaryClientsUnder(env.tmpDir));
+			expect(await clocked(service.getClientForFile(file))).toBeDefined();
+			expect(await confirmable()).toBe(true);
+		}, 30_000);
+	});
 
 	it("an answer that did not come yet costs no ask", async () => {
 		await errorThenLateAnswer([], true);

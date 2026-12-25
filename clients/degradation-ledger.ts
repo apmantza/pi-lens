@@ -88,7 +88,7 @@ export type DegradationKind =
 	| "actionable-warnings-quickfix-uncredited"
 	/** `adopted-root-binary-refused`: #4309: a resolved executable belongs to the adopted or session project. */
 	| "adopted-root-binary-refused"
-	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit or `lens_diagnostic_mark`) is refused. */
+	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit, `lens_diagnostic_mark` or a restored edit) is refused. */
 	| "adopted-root-writer-skipped"
 	/**
 	 * `agent-advisory-dropped`: #3748: a model-facing advisory (`clients/agent-nudge.ts`'s queue) never
@@ -274,15 +274,6 @@ export type DegradationKind =
 	 * per session.
 	 */
 	| "blocker-position-unaligned"
-	/**
-	 * `blocker-repeat-capped`: #5532: a live inline blocker the session did not clear was delivered in full
-	 * `BLOCKER_FULL_DELIVERY_CAP` times, so later deliveries get a one-line
-	 * pointer instead (`consumeTurnEndFindings`). The blocker stays in
-	 * `lens_diagnostics` and the commit gate. Subject is
-	 * `inline-blocker-repeat:<file>`; counted, written on the blocker's first
-	 * delivered pointer only.
-	 */
-	| "blocker-repeat-capped"
 	/**
 	 * `blocker-replay-suppressed`: #5784: a per-write blocker line (the withheld line, `Still unfixed`)
 	 * whose blockers were all carried without a verdict, and which this
@@ -851,6 +842,12 @@ export type DegradationKind =
 	 * process.
 	 */
 	| "host-file-mutation-queue-unavailable"
+	/**
+	 * `host-path-probe-failed`: #6579: looking up a spelling of a pi tool's path
+	 * failed with something other than "no such file". pi stops on that spelling,
+	 * so pi-lens does too. Once per error code.
+	 */
+	| "host-path-probe-failed"
 	/**
 	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
 	 * store, and the commit gate with it, because its own file changed on disk
@@ -1688,6 +1685,12 @@ export type DegradationKind =
 	 */
 	| "lsp-stale-launch-kill-failed"
 	/**
+	 * `lsp-tsserver-reply-unreadable`: #6581: a server that advertises
+	 * `typescript.tsserverRequest` replied `null`, as vtsls does, so its
+	 * publications decide as for a server that cannot be asked.
+	 */
+	| "lsp-tsserver-reply-unreadable"
+	/**
 	 * `lsp-unheld-dependency-unreadable`: #4532 gap 13: a module a diagnostics call's target imports, open in no
 	 * server, could not be read to compare its bytes with the ones last seen
 	 * (clients/lsp/index.ts `unheldBytesMoved`). Its stat alone is compared, so
@@ -2117,6 +2120,16 @@ export type DegradationKind =
 	 */
 	| "project-delta-generatedat-unparseable"
 	/**
+	 * `project-file-unreadable`: #6585: a file of the project (a manifest, a
+	 * tsconfig, `.gitignore`, a TypeScript build cache, ...) exists but
+	 * `clients/bounded-file-read.ts` did not read it: `too-large`,
+	 * `not-regular` (a directory, a named pipe, a device) or `unreadable` (a
+	 * read error such as EACCES), in `metadata.fault`. What the file declares
+	 * does not apply. Once per file per session; subject is the file path. A
+	 * settings file or a lockfile is reported by its own reader instead.
+	 */
+	| "project-file-unreadable"
+	/**
 	 * `project-json-unreadable-encoding`: #5980: a JSON file the user owns
 	 * (`tsconfig.json`, `package.json`, `.pi-lens.json`, ...) is UTF-16, which
 	 * Windows PowerShell 5.1 writes for a `>` redirect. pi-lens reads UTF-8
@@ -2171,13 +2184,6 @@ export type DegradationKind =
 	 * project root; the reason names the interpreter and the failure.
 	 */
 	| "python-project-launch-failed"
-	/**
-	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
-	 * `pyproject.toml` through the same reader (#5978). Subject is
-	 * the manifest path; reason carries the error message.
-	 */
-	| "python-target-version-unreadable"
 	| "query-predicates-invalid"
 	/** `read-guard-authorship-cap`: Counted authorship-cap evictions; read-guard.log is rising-edge only. */
 	| "read-guard-authorship-cap"

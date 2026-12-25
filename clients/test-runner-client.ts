@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { readBoundedFile } from "./bounded-file-read.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import {
 	LEDGER_FIELD_MAX,
@@ -1159,15 +1160,11 @@ export class TestRunnerClient {
 			const found = config.configFiles.some((cf) => {
 				if (name === "pytest" && cf === "pyproject.toml") {
 					const pyprojectPath = path.join(cwd, cf);
-					if (!fs.existsSync(pyprojectPath)) return false;
-					try {
-						const pyproject = fs.readFileSync(pyprojectPath, "utf-8");
-						const matches = pyproject.includes("[tool.pytest.ini_options]");
-						if (matches) configEvidencePath = pyprojectPath;
-						return matches;
-					} catch {
-						return false;
-					}
+					const pyproject = readBoundedFile(pyprojectPath).text;
+					const matches =
+						pyproject?.includes("[tool.pytest.ini_options]") ?? false;
+					if (matches) configEvidencePath = pyprojectPath;
+					return matches;
 				}
 				if (name === "phpunit" && cf === "composer.json") {
 					const composerPath = path.join(cwd, cf);
@@ -3444,8 +3441,9 @@ export class TestRunnerClient {
 			return `[Tests] ✓ ${result.passed}/${total} passed${durationStr} — ${result.runner}`;
 		}
 
-		// Has failures
-		let output = `[Tests] ✗ ${result.failed}/${total} failed, ${result.passed} passed${durationStr} — ${result.runner}\n`;
+		// Has failures. No duration here: an unchanged batch then reads the same,
+		// and the transcript does not take its details twice (#6599).
+		let output = `[Tests] ✗ ${result.failed}/${total} failed, ${result.passed} passed — ${result.runner}\n`;
 
 		for (const failure of result.failures.slice(0, 5)) {
 			output += `  ✗ ${failure.name}\n`;

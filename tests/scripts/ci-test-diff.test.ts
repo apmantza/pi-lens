@@ -113,7 +113,16 @@ describe("ci-test-diff failure extraction", () => {
 		).toThrow("has 1 failure IDs; Vitest summary reports 2");
 	});
 
-	it("returns 0 for unchanged, 1 for NEW, and 2 for invalid job logs", () => {
+	// One run of the CLI per case: six in one case came near its 5 s limit (#3801).
+	// A to GREEN is clean, while GREEN to B is NEW; direction is the CLI contract.
+	it.each([
+		["1", "1", 0, []],
+		["1", "2", 1, []],
+		["0", "1", 2, []],
+		["1", "3", 0, []],
+		["3", "2", 1, []],
+		["3", "4", 1, ["NEW (1)", "unhandled error 1"]],
+	])("job %s against job %s exits %i", (a, b, status, stdout) => {
 		const scratch = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-ci-test-diff-"),
 		);
@@ -131,22 +140,13 @@ describe("ci-test-diff failure extraction", () => {
 		);
 		fs.chmodSync(gh, 0o755);
 		const env = { ...process.env, PATH: `${scratch}:${process.env.PATH}` };
-		const run = (a: string, b: string) =>
-			spawnSync(process.execPath, ["scripts/ci-test-diff.mjs", a, b], {
-				cwd: path.resolve("."),
-				encoding: "utf8",
-				env,
-			});
-		expect(run("1", "1").status).toBe(0);
-		expect(run("1", "2").status).toBe(1);
-		expect(run("0", "1").status).toBe(2);
-		// A→GREEN is clean, while GREEN→B is NEW; direction is the CLI contract.
-		expect(run("1", "3").status).toBe(0);
-		expect(run("3", "2").status).toBe(1);
-		const unhandled = run("3", "4");
-		expect(unhandled.status).toBe(1);
-		expect(unhandled.stdout).toContain("NEW (1)");
-		expect(unhandled.stdout).toContain("unhandled error 1");
+		const result = spawnSync(
+			process.execPath,
+			["scripts/ci-test-diff.mjs", a, b],
+			{ cwd: path.resolve("."), encoding: "utf8", env },
+		);
+		expect(result.status).toBe(status);
+		for (const text of stdout) expect(result.stdout).toContain(text);
 		fs.rmSync(scratch, { recursive: true, force: true });
 	});
 });

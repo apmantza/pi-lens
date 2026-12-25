@@ -125,6 +125,7 @@ import {
 	classifyLandingUnconfirmed,
 	primaryConfirmed,
 	unconfirmedHelpers,
+	classifyRecheck,
 	classifySeededPath,
 	isValidTiming,
 	classifyServerCeiling,
@@ -1652,6 +1653,7 @@ const LSP_FIXTURES = [
 		dir: "tests/fixtures/tool-smoke/rust-borrow",
 		file: "src/main.rs",
 		serverHint: "rust-analyzer (cargo check)",
+		recheckManifest: "Cargo.toml",
 		tools: ["rust-analyzer"],
 	},
 	{
@@ -3272,6 +3274,8 @@ const AUX_TOUCH_ATTEMPTS = 3;
 const AUX_RETRY_SETTLE_MS =
 	(Number.parseInt(process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS ?? "1500", 10) ||
 		1500) + 250;
+/** #6592: checks of the unchanged file before its finding counts as lost. */
+const RECHECK_LIMIT = 8;
 // Total bounds for the budget layer's own polls (run 49394921505: the
 // r3 landing poll and the instant-unconfirmed re-touch loops had no
 // wall-clock ceiling — the re-touch loop counted only touch time toward
@@ -7757,6 +7761,40 @@ export async function runLspBudgets({
 					undefined,
 					settleNote,
 				);
+			}
+			// #6592: the full check's touch, repeated on the unchanged broken file
+			// after its manifest got a new date, as a build or a checkout does.
+			// The touch is judged and not the tool's text, which also prints a
+			// finding an earlier check stored. The date is set here, so the age of
+			// the fixture copy does not matter.
+			if (fx.recheckManifest) {
+				if (serverExhausted()) {
+					pushCeiling("recheck");
+				} else {
+					const now = new Date();
+					fs.utimesSync(path.join(workspace, fx.recheckManifest), now, now);
+					const answers = [];
+					const recheckOptions = { ...judgedOptions, saved: false };
+					for (;;) {
+						const answer = await lsp.touchFile(
+							absFile,
+							heldText,
+							recheckOptions,
+						);
+						answers.push(
+							seededIn(touchAnsweredDiagnostics(answer, recheckOptions, lsp))
+								? "found"
+								: answer?.inconclusive
+									? "unconfirmed"
+									: "empty",
+						);
+						if (answers.length >= RECHECK_LIMIT || serverExhausted()) break;
+						if (answers.length < 2) continue;
+						if (answers.at(-1) === "found") break;
+						await countedSleep(AUX_RETRY_SETTLE_MS);
+					}
+					pushCell(fx, "recheck", classifyRecheck(answers));
+				}
 			}
 			// (c) Auxiliary: ONE production touch, no retries. An auxiliary
 			// whose tool never installed is a skip/fail by its own install

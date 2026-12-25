@@ -1,6 +1,10 @@
 import "./clients/console-guard-install.js";
 import { BoundedSet } from "./clients/bounded-cache.js";
 import {
+	readBoundedFile,
+	TSBUILDINFO_MAX_BYTES,
+} from "./clients/bounded-file-read.js";
+import {
 	bounded,
 	combineAbortSignals,
 	withDeadline,
@@ -139,11 +143,8 @@ import {
 	rebindableProcessBridgeDeps,
 	type BridgeActivation,
 } from "./clients/process-bridge.js";
-import {
-	isExternalOrVendorFile,
-	resolveToolCallFilePath,
-	toPosix,
-} from "./clients/path-utils.js";
+import { isExternalOrVendorFile, toPosix } from "./clients/path-utils.js";
+import { resolveTypedFilePath } from "./clients/host-tool-path.js";
 import {
 	isPathIgnoredByProject,
 	isRecordableProjectPath,
@@ -262,6 +263,8 @@ import {
 	isModelAnswer,
 	lateFindingsMessage,
 	readTranscript,
+	type ToldText,
+	withToldTexts,
 	renderFindingMessage,
 } from "./clients/transcript-delivery.js";
 import {
@@ -847,7 +850,11 @@ function cleanStaleTsBuildInfo(cwd: string): string[] {
 
 		for (const infoPath of candidates) {
 			try {
-				const data = JSON.parse(nodeFs.readFileSync(infoPath, "utf-8"));
+				const { text } = readBoundedFile(infoPath, {
+					maxBytes: TSBUILDINFO_MAX_BYTES,
+				});
+				if (text === undefined) continue;
+				const data = JSON.parse(text);
 				const root: string[] = data.root ?? [];
 				const dir = path.dirname(infoPath);
 				const isStale = root.some(
@@ -2309,18 +2316,16 @@ function activateExtension(
 			"Allow one edit to a file without a prior read. Usage: /lens-allow-edit <path>",
 		handler: async (args, ctx) => {
 			const [rawTarget] = normalizeCommandArgs(args);
-			// Shape 74: the exemption is keyed like the edit's own tool call, so the
-			// path resolves through the same host seam (`~`, `@`, `file://`).
-			const target = resolveToolCallFilePath(
+			// Shape 74: the exemption is keyed like the edit's own tool call.
+			const targetPath = resolveTypedFilePath(
 				rawTarget,
 				ctx.cwd,
 				runtime.projectRoot,
 			);
-			if (!target) {
+			if (!targetPath) {
 				notifyUi(ctx, "Usage: /lens-allow-edit <path>", "warning");
 				return;
 			}
-			const targetPath = target.path;
 			runtime.readGuardFor(getStableSessionId(ctx)).addExemption(targetPath);
 			notifyUi(
 				ctx,
@@ -3623,8 +3628,11 @@ function activateExtension(
 			const budgetMs = editClass
 				? HOOK_WALL_BUDGET_MS.tool_result_edit
 				: HOOK_WALL_BUDGET_MS.tool_result_read_only;
+			const toldTexts: ToldText[] = [];
 			const work = handleToolResult({
 				signal: ctx.signal,
+				transcript: readTranscript(ctx.sessionManager),
+				toldTexts,
 				event: event as any,
 				getFlag: (name: string, filePath?: string) =>
 					getLensFlag(name, filePath),
@@ -3717,7 +3725,10 @@ function activateExtension(
 					},
 				);
 			}
-			return result;
+			if (result?.content === undefined) return result;
+			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
+			const details = withToldTexts((event as any).details, toldTexts);
+			return details ? { ...result, details } : result;
 		} finally {
 			setAmbientAbortSignal(undefined);
 		}
@@ -4533,7 +4544,7 @@ function activateExtension(
 						...event.entries,
 						{
 							type: "custom_message" as const,
-							...lateFindingsMessage(content, toldBy()),
+							...lateFindingsMessage(content, toldBy(content)),
 						},
 					],
 					continue: true,

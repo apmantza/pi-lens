@@ -24,6 +24,7 @@ import {
 	TRUST_BOUNDARY_PATHS,
 	TRUST_LABEL,
 	ghPrFiles,
+	gitCostTables,
 	gitPushFiles,
 	run,
 } from "../../scripts/ci-changed-files.mjs";
@@ -907,6 +908,7 @@ describe("run (the CLI the changes job calls)", () => {
 			expect(outputs(files.output)).toEqual({
 				code: "false",
 				formal: "false",
+				formal_dirs: "all",
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
@@ -933,6 +935,7 @@ describe("run (the CLI the changes job calls)", () => {
 			expect(outputs(files.output)).toEqual({
 				code: "false",
 				formal: "false",
+				formal_dirs: "all",
 				smoke: "false",
 				hotpath: "false",
 				install: "false",
@@ -963,6 +966,7 @@ describe("run (the CLI the changes job calls)", () => {
 				expect(outputs(files.output)).toEqual({
 					code: "true",
 					formal: "true",
+					formal_dirs: "all",
 					smoke: "true",
 					hotpath: "true",
 					install: "true",
@@ -988,6 +992,7 @@ describe("run (the CLI the changes job calls)", () => {
 			expect(outputs(files.output)).toEqual({
 				code: "true",
 				formal: "true",
+				formal_dirs: "all",
 				smoke: "true",
 				hotpath: "true",
 				install: "true",
@@ -1092,6 +1097,7 @@ describe("run on a push (#3878)", () => {
 		AFTER,
 	];
 	const FULL = {
+		formal_dirs: "all",
 		code: "true",
 		smoke: "true",
 		hotpath: "true",
@@ -1290,5 +1296,188 @@ describe("gitPushFiles (#3878)", () => {
 		expect(() => gitPushFiles(BEFORE, ref, exec)).toThrow(
 			"not a full commit id",
 		);
+	});
+});
+
+// #5182: a pull request model-checks only the formal/ folders its diff moves.
+// Recurrence: every formal/ edit ran all models, about 22 runner minutes a head.
+describe("classifyChangedFiles: which TLA+ model folders a diff moves (#5182)", () => {
+	it.each([
+		// The diff of merge 4e0537505 (PR #6578) for formal/ plus its code.
+		[
+			"one model folder",
+			[
+				"clients/dispatch/dispatcher.ts",
+				"formal/blocker-pending/BlockerPending.tla",
+				"formal/blocker-pending/CarryGateB.cfg",
+				"formal/blocker-pending/README.md",
+			],
+			"blocker-pending",
+		],
+		[
+			"two folders and the two non-model files",
+			[
+				"formal/read-guard/ReadGuard.cfg",
+				"formal/file-locks/FileLock.tla",
+				"formal/coverage-map.json",
+				"formal/switch-pins.json",
+			],
+			"file-locks,read-guard",
+		],
+		["no formal path", ["clients/index.ts"], "all"],
+		[
+			"the checker",
+			["formal/read-guard/A.cfg", "scripts/check-tla-models.mjs"],
+			"all",
+		],
+		[
+			"the cost table",
+			["formal/read-guard/A.cfg", "scripts/tla-model-costs.json"],
+			"all",
+		],
+		["ci.yml", ["formal/read-guard/A.cfg", ".github/workflows/ci.yml"], "all"],
+		[
+			"the classifier",
+			["formal/read-guard/A.cfg", "scripts/ci-changed-files.mjs"],
+			"all",
+		],
+		["the shard packer", ["scripts/lib/test-shard-assignment.mjs"], "all"],
+		[
+			"a file at formal/ root",
+			["formal/read-guard/A.cfg", "formal/new.json"],
+			"all",
+		],
+		["an unknown extension", ["formal/file-locks/repro.mjs"], "all"],
+		["a nested path", ["formal/read-guard/sub/A.cfg"], "all"],
+		["a traversal", ["formal/read-guard/../A.cfg"], "all"],
+		["a non-ASCII folder", ["formal/\u00e9/M.cfg"], "all"],
+	])("%s", (_label, paths, dirs) => {
+		expect(classifyChangedFiles(paths).formalDirs).toBe(dirs);
+	});
+
+	it.each([
+		["scripts/ci-changed-files.mjs"],
+		["scripts/lib/test-shard-assignment.mjs"],
+	])("model-checks a diff of %s", (path) => {
+		expect(classifyChangedFiles([path]).formal).toBe(true);
+	});
+});
+
+// #5182: most model changes also touch the cost table. Only its rows may
+// narrow the run; every doubt about the table checks every model.
+describe("the TLA+ cost table selects the folders of its changed rows (#5182)", () => {
+	const TABLE = "scripts/tla-model-costs.json";
+	const base = {
+		note: "n",
+		files: { "formal/file-locks/A.cfg": 1, "formal/read-guard/B.cfg": 2 },
+		states: { "formal/file-locks/A.cfg": 10 },
+	};
+	const dirsFor = (head: unknown, before: unknown = base) => {
+		const text = (value: unknown) =>
+			typeof value === "string" ? value : JSON.stringify(value);
+		return classifyChangedFiles([TABLE], {
+			costTables: { base: text(before), head: text(head) },
+		}).formalDirs;
+	};
+
+	it.each([
+		[
+			"a changed row",
+			{ ...base, files: { ...base.files, "formal/read-guard/B.cfg": 3 } },
+			"read-guard",
+		],
+		[
+			"an added row",
+			{ ...base, files: { ...base.files, "formal/lsp-crash/C.cfg": 1 } },
+			"lsp-crash",
+		],
+		[
+			"a removed row",
+			{ ...base, files: { "formal/file-locks/A.cfg": 1 } },
+			"read-guard",
+		],
+		[
+			"a changed state count",
+			{ ...base, states: { "formal/file-locks/A.cfg": 11 } },
+			"file-locks",
+		],
+	])("narrows to %s", (_name, head, dirs) => {
+		expect(dirsFor(head)).toBe(dirs);
+	});
+
+	const moved = { ...base.files, "formal/read-guard/B.cfg": 3 };
+	it.each([
+		["a head that does not parse", "{", base],
+		["a base that does not parse", { ...base, files: moved }, "{"],
+		["a change outside the rows", { ...base, files: moved, note: "m" }, base],
+		["a new key", { ...base, files: moved, max: 1 }, base],
+		["rows that are not an object", { ...base, files: 5 }, base],
+		["a table that is not an object", "null", base],
+		[
+			"a row that names no model config",
+			{ ...base, files: { ...moved, "formal/x.cfg": 1 } },
+			base,
+		],
+		["no changed row", base, base],
+	])("checks every model for %s", (_name, head, before) => {
+		expect(dirsFor(head, before)).toBe("all");
+	});
+
+	// `sources` names the runs the timings came from; no model is picked by it.
+	it("ignores `sources` beside a changed row, which alone selects no folder", () => {
+		const sourced = { ...base, sources: ["run-2"] };
+		expect(dirsFor({ ...sourced, files: moved })).toBe("read-guard");
+		expect(dirsFor(sourced)).toBe("all");
+		expect(
+			classifyChangedFiles([TABLE, "formal/lsp-crash/C.tla"], {
+				costTables: {
+					base: JSON.stringify(base),
+					head: JSON.stringify(sourced),
+				},
+			}).formalDirs,
+		).toBe("lsp-crash");
+	});
+
+	it("checks every model when no tables were read", () => {
+		expect(classifyChangedFiles([TABLE]).formalDirs).toBe("all");
+	});
+
+	const outputFor = (fetchCostTables: () => { base: string; head: string }) => {
+		const lines: string[] = [];
+		run(["--event", "pull_request", "--repo", "o/r", "--pr", "1"], {
+			env: {},
+			fetchFiles: () => [TABLE, "formal/blocker-pending/X.tla"],
+			fetchCostTables,
+			log: (line: string) => lines.push(line),
+		});
+		return lines.join("\n");
+	};
+
+	it("adds the rows' folders to the diff's own in the CLI", () => {
+		const head = { ...base, files: moved };
+		expect(
+			outputFor(() => ({
+				base: JSON.stringify(base),
+				head: JSON.stringify(head),
+			})),
+		).toContain("formal_dirs=blocker-pending,read-guard");
+	});
+
+	it("checks every model in the CLI when the base cannot be read", () => {
+		expect(
+			outputFor(() => {
+				throw new Error("no base");
+			}),
+		).toContain("formal_dirs=all");
+	});
+
+	it("reads both sides of the pull request merge commit", () => {
+		const calls: string[] = [];
+		const tables = gitCostTables((_file: string, args: string[]) => {
+			calls.push(args.join(" "));
+			return args[0] === "show" ? args[1] : "";
+		});
+		expect(calls[0]).toBe("rev-parse --verify --quiet HEAD^2");
+		expect(tables).toEqual({ base: `HEAD^1:${TABLE}`, head: `HEAD:${TABLE}` });
 	});
 });

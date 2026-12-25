@@ -8,7 +8,11 @@ import { isMainModule } from "./lib/is-main-module.mjs";
 
 export const GATES = [
 	["build", ["npm", "run", "build"], CI_JOB_NAMES.LINT_AND_TYPECHECK],
-	["self-scan", ["npm", "run", "astgrep:self-scan"], CI_JOB_NAMES.UNIT_TESTS],
+	[
+		"self-scan",
+		["npm", "run", "astgrep:self-scan"],
+		CI_JOB_NAMES.LINT_AND_TYPECHECK,
+	],
 	["lint", ["npm", "run", "lint"], CI_JOB_NAMES.LINT_AND_TYPECHECK],
 	["fmt:check", ["npm", "run", "fmt:check"], CI_JOB_NAMES.LINT_AND_TYPECHECK],
 	["changelog:check", ["npm", "run", "changelog:check"], "Unit tests"],

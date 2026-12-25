@@ -1,4 +1,4 @@
-// flake-shape: real-process-spawn — the cancel and the busy count are observed through a real JSON-RPC connection to a real child; lsp-spawn-heavy serializes it.
+// flake-shape: real-process-spawn — the cancel and the busy count are observed through a real JSON-RPC connection to a real child.
 // flake-shape: elapsed-time-assertion — acceptance 3 of #5097 is a wall bound: Esc returns within 500 ms of the abort, measured from the abort to the caller's resume against a server that never answers.
 // flake-shape: ungoverned-wait-for — the abort must land after the request is on the wire, and only the server's own trace shows that; the poll is bounded by its timeout.
 /**

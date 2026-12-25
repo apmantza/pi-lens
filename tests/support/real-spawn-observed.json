@@ -438,6 +438,12 @@
       "spawn:opengrep via tests/clients/lsp/opengrep-offline-findings-4765.integration.test.ts:346"
     ]
   },
+  "clients/lsp/pull-empty-standing-finding-6592.test.ts": {
+    "reason": "the empty pull, the save-triggered push and the re-send that drops it are ordered by a real server process over stdio; a mocked connection would script the order the test asserts",
+    "routes": [
+      "spawn:node via tests/clients/lsp/pull-empty-standing-finding-6592.test.ts:60"
+    ]
+  },
   "clients/lsp/pyright-settings-effect-4758.integration.test.ts": {
     "reason": "real pyright-langserver child through launchLSP at tests/clients/lsp/pyright-settings-effect-4758.integration.test.ts:149: the #4758 claim is that an initializationOptions setting changes what the server reports, which only the real server can answer. Lane: lsp-spawn-heavy (#4758 added the file after the census was cut; it reaches spawn through launchLSP, not a named child_process import).",
     "routes": [
@@ -1561,31 +1567,10 @@
       "spawn:git via tests/support/pi-session.ts:1173"
     ]
   },
-  "index-4698-mark-only-turn-gate.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1173",
-      "spawn:bash via tests/support/pi-session.ts:1173"
-    ]
-  },
   "index-4723-two-session-lazy-memory.test.ts": {
     "reason": "starts real `ast-grep` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
       "spawn:ast-grep via tests/support/pi-session.ts:1173"
-    ]
-  },
-  "index-4725-stale-gate-record.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1173",
-      "spawn:bash via tests/support/pi-session.ts:1173"
-    ]
-  },
-  "index-4941-commit-gate-by-repo.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1173",
-      "spawn:bash via tests/support/pi-session.ts:1173"
     ]
   },
   "index-4942-read-guard-per-session.test.ts": {
@@ -1655,13 +1640,6 @@
       "spawn:bash via tests/support/pi-session.ts:1244"
     ]
   },
-  "index-5997-damaged-gate-record.test.ts": {
-    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1244",
-      "spawn:bash via tests/support/pi-session.ts:1244"
-    ]
-  },
   "index-5998-own-format-keeps-blocker.test.ts": {
     "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
     "routes": [
@@ -1690,6 +1668,19 @@
     "routes": [
       "spawn:git via tests/support/pi-session.ts:1298",
       "spawn:bash via tests/support/pi-session.ts:1298"
+    ]
+  },
+  "index-6599-agent-text-cost.test.ts": {
+    "reason": "starts a real pi session in a real git repository, reached through tests/support/pi-session.ts: what a session costs is what its real formatter, linter and turn end write into its transcript, and a mocked one would hold only the texts the test supplied.",
+    "routes": [
+      "spawnSync:git via tests/support/pi-session.ts:1278"
+    ]
+  },
+  "index-commit-gate-records.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1278",
+      "spawn:bash via tests/support/pi-session.ts:1278"
     ]
   },
   "index-project-code-admission.test.ts": {
@@ -2134,18 +2125,6 @@
     ]
   },
   "tools/diagnostics-route-switch-matrix-cols-5.test.ts": {
-    "reason": "constructs McpHarness (tests/mcp/harness.ts, direct or through tests/support/diagnostics-route-matrix-kit.ts) so the tool calls answer from the in-place-compiled MCP server: the parity under test is between the pi tool registry and the server's real responses, and a mocked child_process would compare the registry with itself.",
-    "routes": [
-      "spawn:node via tests/mcp/harness.ts:98"
-    ]
-  },
-  "tools/diagnostics-route-switch-matrix-cols-6.test.ts": {
-    "reason": "constructs McpHarness (tests/mcp/harness.ts, direct or through tests/support/diagnostics-route-matrix-kit.ts) so the tool calls answer from the in-place-compiled MCP server: the parity under test is between the pi tool registry and the server's real responses, and a mocked child_process would compare the registry with itself.",
-    "routes": [
-      "spawn:node via tests/mcp/harness.ts:98"
-    ]
-  },
-  "tools/diagnostics-route-switch-matrix-cols-7.test.ts": {
     "reason": "constructs McpHarness (tests/mcp/harness.ts, direct or through tests/support/diagnostics-route-matrix-kit.ts) so the tool calls answer from the in-place-compiled MCP server: the parity under test is between the pi tool registry and the server's real responses, and a mocked child_process would compare the registry with itself.",
     "routes": [
       "spawn:node via tests/mcp/harness.ts:98"

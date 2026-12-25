@@ -1,17 +1,28 @@
 /**
  * #5905: the finding entry as pi draws it when the user opts in, through pi's
- * own `CustomMessageComponent`.
+ * own `CustomMessageComponent`. #6599: what a transcript says of a blocker that a
+ * tool result told, read from pi's own `SessionManager`.
  */
 import { stripVTControlCharacters } from "node:util";
 import {
 	CustomMessageComponent,
 	initTheme,
+	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { blockerSection } from "../../clients/open-blockers.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+	openFindings,
 	findingMessage,
+	readTranscript,
 	renderFindingMessage,
+	sectionId,
+	splitTold,
+	toldBlocker,
+	type ToldText,
+	withToldTexts,
 } from "../../clients/transcript-delivery.js";
 
 beforeAll(() => initTheme("dark"));
@@ -72,5 +83,268 @@ describe("#5905: a shown finding", () => {
 		for (const expanded of [false, true])
 			for (const line of draw(undefined, expanded, 20))
 				expect(visibleWidth(line)).toBeLessThanOrEqual(20);
+	});
+});
+
+describe("#6599: the blockers a tool result told", () => {
+	const CWD = "/proj";
+	const FILE = "/proj/src/a.ts";
+	const finding = (message: string, line = 3): Diagnostic => ({
+		id: `${message}:${line}`,
+		message,
+		filePath: FILE,
+		line,
+		severity: "error",
+		semantic: "blocking",
+		tool: "biome",
+		rule: "noDebugger",
+	});
+	/** The findings as the turn end asks for them. */
+	const asked = (...rows: Diagnostic[]) =>
+		openFindings(rows, { editedFile: FILE, root: CWD });
+	const session = () => {
+		const manager = SessionManager.inMemory(CWD);
+		const split = (...rows: Diagnostic[]) =>
+			splitTold(
+				asked(...rows),
+				readTranscript(manager).shownFindings("src/a.ts"),
+			);
+		return {
+			/** One tool result; `shown` replaces the text pi-lens added. */
+			tell: (
+				texts: Omit<ToldText, "text">,
+				{ shown = "STOP", details = undefined as unknown } = {},
+			) =>
+				manager.appendMessage({
+					role: "toolResult",
+					toolCallId: "call",
+					toolName: "write",
+					content: [
+						{ type: "text", text: "written" },
+						{ type: "text", text: shown },
+					],
+					details: withToldTexts(details, [{ text: "STOP", ...texts }]),
+					isError: false,
+					timestamp: 0,
+				} as never),
+			shows: (...rows: Diagnostic[]) => split(...rows).fresh.length === 0,
+			/** Told at this line, and nothing else is told of the file. */
+			knows: (...rows: Diagnostic[]) => split(...rows).known,
+			showsSection: (text: string) =>
+				readTranscript(manager).showsSection(sectionId(text)),
+		};
+	};
+	/** The record of a text that prints every row and names every held one. */
+	const told = (
+		shown: Diagnostic[],
+		still: Diagnostic[] = [],
+		text = [
+			...shown.map((row) => `L${row.line}: ${row.message}`),
+			"still",
+		].join("\n"),
+		cut = false,
+	) => ({
+		blockers: [
+			toldBlocker(text, {
+				file: "src/a.ts",
+				fresh: asked(...shown),
+				still: asked(...still).map((one) => ({ ...one, was: undefined })),
+				stillLine: "still",
+				cut,
+			}),
+		],
+	});
+
+	it("shows the same finding at another line, and no other finding", () => {
+		// RECURRENCE GUARDED: a changed blocker must be told in full. A second
+		// equal finding is one more problem, not the one already told.
+		const { tell, shows } = session();
+		tell(told([finding("Debugger statement")]));
+		expect(shows(finding("Debugger statement", 40))).toBe(true);
+		expect(shows(finding("Another message"))).toBe(false);
+		expect(
+			shows(finding("Debugger statement"), finding("Debugger statement", 9)),
+		).toBe(false);
+	});
+
+	it("adds up what several edits told, and only what one of them showed in full", () => {
+		// RECURRENCE GUARDED: "still unfixed" names a finding without its message, so
+		// it may keep a told finding and never vouch for an untold one.
+		const { tell, shows } = session();
+		tell(told([finding("one")]));
+		tell(told([finding("two")], [finding("one")]));
+		expect(shows(finding("one"), finding("two"))).toBe(true);
+		tell(told([], [finding("one"), finding("two"), finding("three")]));
+		expect(shows(finding("one"), finding("two"))).toBe(true);
+		expect(shows(finding("three"))).toBe(false);
+	});
+
+	it("knows the lines the last text named", () => {
+		// RECURRENCE GUARDED: #5998: pi-lens's own format moved a told blocker, and
+		// with no word of it the agent looks at the old line.
+		const { tell, knows } = session();
+		tell(told([finding("one", 3)]));
+		expect(knows(finding("one", 3))).toBe(true);
+		expect(knows(finding("one", 5))).toBe(false);
+		tell(told([], [finding("one", 5)]));
+		expect(knows(finding("one", 5))).toBe(true);
+	});
+
+	it("does not show a finding a later result no longer names", () => {
+		// RECURRENCE GUARDED: a blocker that was fixed and came back is news.
+		const { tell, shows } = session();
+		tell(told([finding("one")]));
+		tell(told([]));
+		tell(told([], [finding("one")]));
+		expect(shows(finding("one"))).toBe(false);
+	});
+
+	it("counts a finding only when the text as sent prints its row", () => {
+		// RECURRENCE GUARDED: #6599 review F1, F4: the ids came from the list that
+		// went into the text, so a row the cap cut, or left to "... and 2 more",
+		// was "reported earlier" though the agent never saw it.
+		const rows = [finding("a", 1), finding("b", 2), finding("b c", 3)];
+		const { tell, shows } = session();
+		tell(told(rows, [], "STOP\n  L1: a\n  L2: b\n  L3: b"));
+		expect(shows(finding("a", 1), finding("b", 2))).toBe(true);
+		expect(shows(finding("b c", 3))).toBe(false);
+		// One row for two equal findings tells one of them.
+		tell(told([finding("a", 1), finding("a", 1)], [], "L1: a"));
+		expect(shows(finding("a", 1))).toBe(true);
+		expect(shows(finding("a", 1), finding("a", 1))).toBe(false);
+	});
+
+	it("counts a first row that is longer than the message cap", () => {
+		// It can never be whole: not counted, it would come at every prompt.
+		const { tell, shows } = session();
+		tell(told([finding("long row"), finding("two")], [], "L3: long", true));
+		expect(shows(finding("long row"))).toBe(true);
+		expect(shows(finding("two"))).toBe(false);
+	});
+
+	it("knows a new line only from a text that prints it", () => {
+		// RECURRENCE GUARDED: #6599 review F4: the short line names five places,
+		// and all the lines counted as told.
+		const at = (shift: number) =>
+			Array.from({ length: 6 }, (_, i) => finding(`m${i}`, i + shift));
+		const { tell, knows } = session();
+		tell(told(at(1)));
+		expect(knows(...at(1))).toBe(true);
+		const retold = (shift: number) => {
+			const { still } = splitTold(
+				asked(...at(shift)),
+				at(1).map((row, i) => ({
+					id: asked(row)[0]?.id ?? "",
+					line: String(i + 1),
+				})),
+			);
+			return {
+				blockers: [
+					toldBlocker("still", {
+						file: "src/a.ts",
+						fresh: [],
+						still,
+						stillLine: "still",
+					}),
+				],
+			};
+		};
+		tell(retold(20));
+		expect(knows(...at(20))).toBe(false);
+		expect(knows(...at(20).slice(0, 5), finding("m5", 6))).toBe(true);
+	});
+
+	it("keeps the old line when the cap cut the short line away", () => {
+		// RECURRENCE GUARDED: #6599 review N1: the record would name a line the
+		// agent never read, and the next turn would call that line known.
+		const { tell, knows } = session();
+		tell(told([finding("one", 3)]));
+		tell({
+			blockers: [
+				toldBlocker("STOP (truncated)", {
+					file: "src/a.ts",
+					fresh: [],
+					still: asked(finding("one", 7)).map((one) => ({ ...one, was: "3" })),
+					stillLine: "still",
+				}),
+			],
+		});
+		expect(knows(finding("one", 7))).toBe(false);
+		expect(knows(finding("one", 3))).toBe(true);
+	});
+
+	it("tells equal findings apart by their lines", () => {
+		// RECURRENCE GUARDED: an equal new finding above an old one must not make
+		// the old one news.
+		const { tell, knows } = session();
+		tell(told([finding("one", 3)]));
+		tell(told([finding("one", 2)], [finding("one", 4)]));
+		expect(knows(finding("one", 2), finding("one", 4))).toBe(true);
+		expect(knows(finding("one", 4))).toBe(false);
+	});
+
+	it("shows nothing once another extension replaced the text", () => {
+		// RECURRENCE GUARDED: pi keeps the details when a later handler swaps the
+		// content, so the record alone does not prove the agent has the text.
+		const { tell, shows, showsSection } = session();
+		tell(
+			{ ...told([finding("one")]), sections: [sectionId("a hint")] },
+			{
+				shown: "replaced",
+			},
+		);
+		expect(shows(finding("one"))).toBe(false);
+		expect(showsSection("a hint")).toBe(false);
+	});
+
+	it("keeps the tool's own details, and adds nothing to details it cannot extend", () => {
+		// RECURRENCE GUARDED: pi draws the diff of an edit from its details.
+		const { tell, shows } = session();
+		tell(told([finding("one")]), { details: { diff: "+x" } });
+		expect(shows(finding("one"))).toBe(true);
+		expect(withToldTexts({ diff: "+x" }, [{ text: "t" }])).toMatchObject({
+			diff: "+x",
+		});
+		expect(withToldTexts("text", [{ text: "t" }])).toBeUndefined();
+		expect(withToldTexts(undefined, [])).toBeUndefined();
+	});
+});
+
+describe("#6599: a blocker due for the prompt reminder", () => {
+	it("moved only when the short line can say the new line", () => {
+		// RECURRENCE GUARDED: review B2 made a moved blocker due. A demoted one
+		// has no short line, and an entry from before #6599 names no line: either
+		// read as moved would be sent at every prompt past the named places.
+		const row: Diagnostic = {
+			id: "a",
+			tool: "biome",
+			rule: "r",
+			message: "one",
+			filePath: "/w/a.ts",
+			line: 5,
+			severity: "error",
+			semantic: "blocking",
+		};
+		const [open] = openFindings([row], { editedFile: "/w/a.ts", root: "/w" });
+		const moved = (line: string | undefined, dead?: number[]) =>
+			blockerSection(
+				"/w",
+				{ filePath: "/w/a.ts" },
+				{
+					body: "b",
+					candidates: 1,
+					kept: 1,
+					suppressed: 0,
+					unstructured: false,
+					keptDiagnostics: [row],
+				},
+				"pi",
+				{ shownFindings: () => [{ id: open?.id ?? "", line }] } as never,
+				dead,
+			).moved;
+		expect(moved("L3")).toBe(true);
+		expect(moved(open?.line)).toBe(false);
+		expect(moved(undefined)).toBe(false);
+		expect(moved("L3", [])).toBe(false);
 	});
 });
