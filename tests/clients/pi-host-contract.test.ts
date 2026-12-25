@@ -1122,6 +1122,11 @@ describe("#6579 — one tool path, the host's file", () => {
 			disk: ["d\u2019e.ts"],
 			typed: "URL:d'e.ts",
 		},
+		{
+			label: "a file URL whose name needs decoding to vary",
+			disk: ["s 1\u202fPM.png"],
+			typed: "URL:s 1 PM.png",
+		},
 		{ label: "a tilde path", disk: ["home/t.ts"], typed: "~/t.ts" },
 		{
 			label: "a dangling link as written",
