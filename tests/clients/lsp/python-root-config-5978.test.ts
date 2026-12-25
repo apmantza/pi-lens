@@ -633,7 +633,7 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 		expect(await rootOf(root, file)).toBe(root);
 		expect(
 			getDegradationSummary().filter(
-				(entry) => entry.kind === "python-target-version-unreadable",
+				(entry) => entry.kind === "project-file-unreadable",
 			),
 		).toHaveLength(1);
 	});

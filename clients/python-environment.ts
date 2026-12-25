@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import os from "node:os";
 import path, { dirname, join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
 	parseTomlScalarString,
 	parseTomlStringArray,
 } from "./cargo-manifest.js";
+import { readBoundedFileAsync } from "./bounded-file-read.js";
 import { readProjectJsonAsync } from "./json-cache-read.js";
 import { resolveLanguage } from "./language-registry.js";
 import { parseJsonc } from "./review-graph/tsconfig-paths.js";
@@ -88,12 +89,10 @@ async function findUvWorkspace(
 	let nearestProject: string | undefined;
 	for (const dir of walkUpDirs(startDir, { homeDir })) {
 		walkStart ??= dir;
-		let content: string;
-		try {
-			content = await readFile(path.join(dir, "pyproject.toml"), "utf8");
-		} catch {
-			continue;
-		}
+		const content = (
+			await readBoundedFileAsync(path.join(dir, "pyproject.toml"))
+		).text;
+		if (content === undefined) continue;
 
 		if (!nearestProject) nearestProject = dir;
 		if (hasTomlTable(content, UV_WORKSPACE_TABLE)) {
@@ -707,37 +706,6 @@ function withSource(
 	return level ? { ...level, source, file } : undefined;
 }
 
-/** Record one unreadable manifest or config, once per file (not a missing one). */
-function recordDeclarationUnreadable(filePath: string, err: unknown): void {
-	recordDegradationOnce({
-		kind: "python-target-version-unreadable",
-		subject: filePath,
-		reason: `Python manifest or config could not be read (target version or checker-config probe): ${err instanceof Error ? err.message : String(err)}`,
-	});
-}
-
-/**
- * Read a declaration file. A missing file declares nothing, which is what the
- * walk is for; any other read failure is recorded once and also declares
- * nothing, so a probe never throws over an unreadable manifest.
- */
-export async function readDeclarationFile(
-	filePath: string,
-): Promise<string | undefined> {
-	try {
-		return await readFile(filePath, "utf-8");
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException).code;
-		if (code === "ENOENT" || code === "ENOTDIR") {
-			// none: a manifest that is not there declares nothing, and the walk exists
-			// to keep looking; every other failure is recorded just below.
-			return undefined;
-		}
-		recordDeclarationUnreadable(filePath, err);
-		return undefined;
-	}
-}
-
 /**
  * pyright's `pythonVersion` out of its parsed JSON config. The file is read
  * through the shared project-JSON reader (BOM dropped, UTF-16 named and
@@ -785,7 +753,7 @@ async function readRuffTier(
 	let config: string | undefined;
 	for (const name of [".ruff.toml", "ruff.toml"]) {
 		const candidatePath = join(dir, name);
-		config = await readDeclarationFile(candidatePath);
+		config = (await readBoundedFileAsync(candidatePath)).text;
 		if (config !== undefined) {
 			configPath = candidatePath;
 			break;
@@ -833,10 +801,11 @@ async function readPyrightTier(
 	// The file owns the directory whether or not it declares a level: text that
 	// does not parse, or UTF-16 (recorded by the reader), is no declaration but
 	// still pyright's config. A read that failed (EACCES, a directory) is
-	// recorded and falls through, as `readDeclarationFile` does.
-	if (read.kind === "error" && read.sourceText === undefined) {
-		recordDeclarationUnreadable(configPath, read.error);
-	} else if (read.kind !== "missing") {
+	// recorded by the reader too, and falls through like a missing file.
+	const unread =
+		read.kind === "missing" ||
+		(read.kind === "error" && read.sourceText === undefined);
+	if (!unread) {
 		return {
 			declaration: withSource(
 				read.kind === "ok" ? pyrightJsonVersion(read.value) : undefined,
@@ -888,7 +857,7 @@ function readRequiresPythonTier(
 /** Tier 4, the first line of `.python-version`; the file itself owns the directory. */
 async function readVersionFileTier(dir: string): Promise<TierRead> {
 	const levelFilePath = join(dir, ".python-version");
-	const content = await readDeclarationFile(levelFilePath);
+	const content = (await readBoundedFileAsync(levelFilePath)).text;
 	if (content === undefined) return { declaration: undefined, owned: false };
 	const firstLine = (content.split(/\r?\n/, 1)[0] ?? "").trim();
 	return {
@@ -930,7 +899,7 @@ async function readPythonDeclarationInDirectory(
 	open: ReadonlySet<PythonTargetVersionSource>,
 ): Promise<DirectoryDeclarations> {
 	const pyprojectPath = join(dir, "pyproject.toml");
-	const pyproject = await readDeclarationFile(pyprojectPath);
+	const pyproject = (await readBoundedFileAsync(pyprojectPath)).text;
 	const tiers: Array<[PythonTargetVersionSource, () => Promise<TierRead>]> = [
 		["ruff-target-version", () => readRuffTier(dir, pyproject, pyprojectPath)],
 		[

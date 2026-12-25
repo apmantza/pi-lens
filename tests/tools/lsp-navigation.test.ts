@@ -32,6 +32,7 @@ import {
 	getRecentLoggedPhases,
 } from "../../clients/latency-logger.js";
 import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
+import { _resetHostVersionFloorForTests } from "../../clients/host-version.js";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { normalizeMapKey, toDisplayPath } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
@@ -2526,82 +2527,105 @@ describe("lsp_navigation tool", () => {
 			}
 		});
 
-		it("drops a leading @ mention prefix on the destination, as pi's write path does", async () => {
-			const env = setupTestEnvironment("pi-lens-lsp-nav-4578-at-prefix-");
-			const oldPath = path.join(env.tmpDir, "old.ts");
-			fs.writeFileSync(oldPath, "export const value = 1;\n");
-			const harness = makeRenameHarness();
+		// pi before 1.11.0 drops a leading `@` and folds its unicode space class
+		// before it opens a path; 1.11.0 keeps both (#6579). The version is named
+		// here, so the rows do not follow whichever pi is installed (#6596).
+		describe.each([
+			{ version: "1.10.0", rewrites: true },
+			{ version: "1.11.0", rewrites: false },
+		])("on pi $version", ({ version, rewrites }) => {
+			let host: ReturnType<typeof setupTestEnvironment>;
 
-			try {
-				// pi's `normalizePath` drops ONE leading `@` (its file-mention prefix),
-				// so a destination spelled `@renamed.ts` names the file `renamed.ts`.
-				// A file genuinely called `@renamed.ts` stays reachable as
-				// `./@renamed.ts`, exactly as it does for pi's own write tool.
-				const result = await renameThroughTool(
-					harness,
-					env.tmpDir,
-					"rename-file-at-prefix",
-					oldPath,
-					"@renamed.ts",
+			beforeEach(() => {
+				host = setupTestEnvironment("pi-lens-lsp-nav-4578-host-");
+				fs.writeFileSync(
+					path.join(host.tmpDir, "package.json"),
+					JSON.stringify({
+						name: "@earendil-works/pi-coding-agent",
+						version,
+					}),
 				);
+				vi.stubEnv("PI_PACKAGE_DIR", host.tmpDir);
+				_resetHostVersionFloorForTests();
+			});
 
-				expect(result.isError).toBeUndefined();
-				expect(fs.existsSync(path.join(env.tmpDir, "renamed.ts"))).toBe(true);
-				expect(fs.existsSync(path.join(env.tmpDir, "@renamed.ts"))).toBe(false);
+			afterEach(() => {
+				vi.unstubAllEnvs();
+				_resetHostVersionFloorForTests();
+				host.cleanup();
+			});
 
-				// Only a LEADING `@` is pi's mention prefix, so the `./@…` spelling keeps
-				// the character: a file genuinely called `@kept.ts` stays reachable,
-				// exactly as it does for pi's own write tool.
-				const literal = await renameThroughTool(
-					harness,
-					env.tmpDir,
-					"rename-file-at-literal",
-					path.join(env.tmpDir, "renamed.ts"),
-					"./@kept.ts",
-				);
+			it("reads a leading @ on the destination as pi's write path does", async () => {
+				const env = setupTestEnvironment("pi-lens-lsp-nav-4578-at-prefix-");
+				const oldPath = path.join(env.tmpDir, "old.ts");
+				fs.writeFileSync(oldPath, "export const value = 1;\n");
+				const harness = makeRenameHarness();
+				const landed = rewrites ? "renamed.ts" : "@renamed.ts";
+				const other = rewrites ? "@renamed.ts" : "renamed.ts";
 
-				expect(literal.isError).toBeUndefined();
-				expect(fs.existsSync(path.join(env.tmpDir, "@kept.ts"))).toBe(true);
-				expect(fs.existsSync(path.join(env.tmpDir, "kept.ts"))).toBe(false);
-				expectNoServerStarted(harness, []);
-				expect(harness.touchFile).toHaveBeenCalled();
-			} finally {
-				await harness.stop();
-				env.cleanup();
-			}
-		});
+				try {
+					const result = await renameThroughTool(
+						harness,
+						env.tmpDir,
+						"rename-file-at-prefix",
+						oldPath,
+						"@renamed.ts",
+					);
 
-		it("folds pi's unicode space class on the destination, as pi's write path does", async () => {
-			const env = setupTestEnvironment("pi-lens-lsp-nav-4578-nbsp-");
-			const oldPath = path.join(env.tmpDir, "old.ts");
-			fs.writeFileSync(oldPath, "export const value = 1;\n");
-			const foldedPath = path.join(env.tmpDir, "renamed a.ts");
-			const harness = makeRenameHarness();
+					expect(result.isError).toBeUndefined();
+					expect(fs.existsSync(path.join(env.tmpDir, landed))).toBe(true);
+					expect(fs.existsSync(path.join(env.tmpDir, other))).toBe(false);
 
-			try {
-				// U+00A0 is in pi's unicode space class, which folds to U+0020 before
-				// resolution, so a destination typed with it names the plain-space file.
-				const result = await renameThroughTool(
-					harness,
-					env.tmpDir,
-					"rename-file-unicode-space",
-					oldPath,
-					`renamed${String.fromCharCode(0x00a0)}a.ts`,
-				);
+					// Only a LEADING `@` is ever a mention prefix, so a file genuinely
+					// called `@kept.ts` stays reachable as `./@kept.ts` on any pi.
+					const literal = await renameThroughTool(
+						harness,
+						env.tmpDir,
+						"rename-file-at-literal",
+						path.join(env.tmpDir, landed),
+						"./@kept.ts",
+					);
 
-				expect(result.isError).toBeUndefined();
-				expect(fs.existsSync(foldedPath)).toBe(true);
-				expect(
-					fs.existsSync(
-						path.join(env.tmpDir, `renamed${String.fromCharCode(0x00a0)}a.ts`),
-					),
-				).toBe(false);
-				expectNoServerStarted(harness, []);
-				expect(harness.touchFile).toHaveBeenCalled();
-			} finally {
-				await harness.stop();
-				env.cleanup();
-			}
+					expect(literal.isError).toBeUndefined();
+					expect(fs.existsSync(path.join(env.tmpDir, "@kept.ts"))).toBe(true);
+					expect(fs.existsSync(path.join(env.tmpDir, "kept.ts"))).toBe(false);
+					expectNoServerStarted(harness, []);
+					expect(harness.touchFile).toHaveBeenCalled();
+				} finally {
+					await harness.stop();
+					env.cleanup();
+				}
+			});
+
+			it("reads a unicode space on the destination as pi's write path does", async () => {
+				const env = setupTestEnvironment("pi-lens-lsp-nav-4578-nbsp-");
+				const oldPath = path.join(env.tmpDir, "old.ts");
+				fs.writeFileSync(oldPath, "export const value = 1;\n");
+				const harness = makeRenameHarness();
+				// U+00A0 is in pi's unicode space class, which folds to U+0020.
+				const typed = `renamed${String.fromCharCode(0x00a0)}a.ts`;
+				const landed = rewrites ? "renamed a.ts" : typed;
+				const other = rewrites ? typed : "renamed a.ts";
+
+				try {
+					const result = await renameThroughTool(
+						harness,
+						env.tmpDir,
+						"rename-file-unicode-space",
+						oldPath,
+						typed,
+					);
+
+					expect(result.isError).toBeUndefined();
+					expect(fs.existsSync(path.join(env.tmpDir, landed))).toBe(true);
+					expect(fs.existsSync(path.join(env.tmpDir, other))).toBe(false);
+					expectNoServerStarted(harness, []);
+					expect(harness.touchFile).toHaveBeenCalled();
+				} finally {
+					await harness.stop();
+					env.cleanup();
+				}
+			});
 		});
 	});
 

@@ -352,7 +352,7 @@ describe("getLastLoggedPhase (loop_block attribution, #1122/#1123)", () => {
 
 	// #4751: `session_handoff_turn_state` is the zero-duration row of a
 	// primary's turn_start claim of the turn-state worklist (read back by
-	// tests/index-4751-newsession-turn-end-scope). Pins the
+	// tests/index-two-session-blockers). Pins the
 	// `LAST_PHASE_EXCLUDED` entry so deleting it reds here.
 	it("does not let the turn-state hand-off record own stall attribution (#4751)", () => {
 		logLatency({

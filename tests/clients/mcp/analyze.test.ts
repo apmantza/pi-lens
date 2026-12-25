@@ -62,6 +62,10 @@ import {
 	renderWidget,
 } from "../../../clients/widget-state.js";
 import { analyzeFile } from "../../../clients/mcp/analyze.js";
+import {
+	_resetHostVersionFloorForTests,
+	declareNoPiHost,
+} from "../../../clients/host-version.js";
 import { invalidateProjectIgnoreMatcherForPath } from "../../../clients/file-utils.js";
 import { verdictUncheckedReason } from "../../../clients/dispatch/types.js";
 import { createLensDiagnosticMarkTool } from "../../../tools/lens-diagnostic-mark.js";
@@ -933,23 +937,27 @@ describe("analyzeFile", () => {
 	});
 
 	// RECURRENCE GUARDED: shape 74. `pilens_analyze` joined its `path` argument
-	// onto the cwd with a bare `path.resolve`, so `@app.ts` and `~/app.ts` named
-	// `<cwd>/@app.ts` and `<cwd>/~/app.ts`, files that cannot exist, while the
-	// sibling MCP tools resolve the same argument through `resolveHostToolPath`.
+	// onto the cwd with a bare `path.resolve`, so `~/app.ts` named
+	// `<cwd>/~/app.ts`, while the sibling MCP tools resolve the same argument
+	// through `resolveHostToolPath`. No pi runs an MCP process
+	// (`declareNoPiHost`), so a leading `@` stays part of the name (#6579).
 	it.each(["@app.ts", "~/app.ts"])(
 		"analyzes the file a host spelling names: %s (shape 74)",
 		async (spelling) => {
 			vi.mocked(dispatchForFile).mockResolvedValue(emptyResult);
 			const { home, restore } = pinFixtureHome("mcp-analyze-host-path");
+			declareNoPiHost();
 			try {
 				const homeFile = path.join(home, "app.ts");
 				fs.writeFileSync(homeFile, "export const a = 1;\n");
+				const atFile = path.join(tmpDir, "@app.ts");
+				fs.writeFileSync(atFile, "export const a = 1;\n");
 				const result = await analyzeFile(spelling, tmpDir);
-				// `@` strips to a cwd-relative name; `~/` is the pinned home.
 				expect(result.filePath).toBe(
-					spelling === "@app.ts" ? tsFile : homeFile,
+					spelling === "@app.ts" ? atFile : homeFile,
 				);
 			} finally {
+				_resetHostVersionFloorForTests();
 				restore();
 			}
 		},

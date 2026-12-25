@@ -1685,6 +1685,12 @@ export type DegradationKind =
 	 */
 	| "lsp-stale-launch-kill-failed"
 	/**
+	 * `lsp-tsserver-reply-unreadable`: #6581: a server that advertises
+	 * `typescript.tsserverRequest` replied `null`, as vtsls does, so its
+	 * publications decide as for a server that cannot be asked.
+	 */
+	| "lsp-tsserver-reply-unreadable"
+	/**
 	 * `lsp-unheld-dependency-unreadable`: #4532 gap 13: a module a diagnostics call's target imports, open in no
 	 * server, could not be read to compare its bytes with the ones last seen
 	 * (clients/lsp/index.ts `unheldBytesMoved`). Its stat alone is compared, so
@@ -2114,6 +2120,16 @@ export type DegradationKind =
 	 */
 	| "project-delta-generatedat-unparseable"
 	/**
+	 * `project-file-unreadable`: #6585: a file of the project (a manifest, a
+	 * tsconfig, `.gitignore`, a TypeScript build cache, ...) exists but
+	 * `clients/bounded-file-read.ts` did not read it: `too-large`,
+	 * `not-regular` (a directory, a named pipe, a device) or `unreadable` (a
+	 * read error such as EACCES), in `metadata.fault`. What the file declares
+	 * does not apply. Once per file per session; subject is the file path. A
+	 * settings file or a lockfile is reported by its own reader instead.
+	 */
+	| "project-file-unreadable"
+	/**
 	 * `project-json-unreadable-encoding`: #5980: a JSON file the user owns
 	 * (`tsconfig.json`, `package.json`, `.pi-lens.json`, ...) is UTF-16, which
 	 * Windows PowerShell 5.1 writes for a `>` redirect. pi-lens reads UTF-8
@@ -2168,13 +2184,6 @@ export type DegradationKind =
 	 * project root; the reason names the interpreter and the failure.
 	 */
 	| "python-project-launch-failed"
-	/**
-	 * `python-target-version-unreadable`: #4638: a Python syntax-level declaration file could not be read (beyond a
-	 * plain absence), so the walk treated it as declaring nothing; the Python root probe reads
-	 * `pyproject.toml` through the same reader (#5978). Subject is
-	 * the manifest path; reason carries the error message.
-	 */
-	| "python-target-version-unreadable"
 	| "query-predicates-invalid"
 	/** `read-guard-authorship-cap`: Counted authorship-cap evictions; read-guard.log is rising-edge only. */
 	| "read-guard-authorship-cap"

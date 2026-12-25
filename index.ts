@@ -1,6 +1,10 @@
 import "./clients/console-guard-install.js";
 import { BoundedSet } from "./clients/bounded-cache.js";
 import {
+	readBoundedFile,
+	TSBUILDINFO_MAX_BYTES,
+} from "./clients/bounded-file-read.js";
+import {
 	bounded,
 	combineAbortSignals,
 	withDeadline,
@@ -846,7 +850,11 @@ function cleanStaleTsBuildInfo(cwd: string): string[] {
 
 		for (const infoPath of candidates) {
 			try {
-				const data = JSON.parse(nodeFs.readFileSync(infoPath, "utf-8"));
+				const { text } = readBoundedFile(infoPath, {
+					maxBytes: TSBUILDINFO_MAX_BYTES,
+				});
+				if (text === undefined) continue;
+				const data = JSON.parse(text);
 				const root: string[] = data.root ?? [];
 				const dir = path.dirname(infoPath);
 				const isStale = root.some(

@@ -547,7 +547,6 @@
    "\"no-read-guard\"",
    "`${bridge}-bridge`",
    "\".tsbuildinfo\"",
-   "\"utf-8\"",
    "`activation-${++_nextTestRunnerDeliveryOwnerId}`",
    "`secondary:${randomUUID()}`",
    "\"disposed\"",

@@ -1561,31 +1561,10 @@
       "spawn:git via tests/support/pi-session.ts:1173"
     ]
   },
-  "index-4698-mark-only-turn-gate.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1173",
-      "spawn:bash via tests/support/pi-session.ts:1173"
-    ]
-  },
   "index-4723-two-session-lazy-memory.test.ts": {
     "reason": "starts real `ast-grep` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
       "spawn:ast-grep via tests/support/pi-session.ts:1173"
-    ]
-  },
-  "index-4725-stale-gate-record.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1173",
-      "spawn:bash via tests/support/pi-session.ts:1173"
-    ]
-  },
-  "index-4941-commit-gate-by-repo.test.ts": {
-    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1173",
-      "spawn:bash via tests/support/pi-session.ts:1173"
     ]
   },
   "index-4942-read-guard-per-session.test.ts": {
@@ -1655,13 +1634,6 @@
       "spawn:bash via tests/support/pi-session.ts:1244"
     ]
   },
-  "index-5997-damaged-gate-record.test.ts": {
-    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
-    "routes": [
-      "spawn:git via tests/support/pi-session.ts:1244",
-      "spawn:bash via tests/support/pi-session.ts:1244"
-    ]
-  },
   "index-5998-own-format-keeps-blocker.test.ts": {
     "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
     "routes": [
@@ -1696,6 +1668,13 @@
     "reason": "starts a real pi session in a real git repository, reached through tests/support/pi-session.ts: what a session costs is what its real formatter, linter and turn end write into its transcript, and a mocked one would hold only the texts the test supplied.",
     "routes": [
       "spawnSync:git via tests/support/pi-session.ts:1278"
+    ]
+  },
+  "index-commit-gate-records.test.ts": {
+    "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1278",
+      "spawn:bash via tests/support/pi-session.ts:1278"
     ]
   },
   "index-project-code-admission.test.ts": {
