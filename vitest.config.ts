@@ -1032,6 +1032,9 @@ export const wallClockBudgetInclude = [
 	// #5553: real `sed`, ast-grep, git and fake-LSP children behind a real pi
 	// session; the gate reads the writers' baselines (flake-shape admission).
 	"tests/index-5553-writer-baselines.test.ts",
+	// #6585: the warm-file read runs inside the session-start warm promise
+	// (flake-shape admission).
+	"tests/index-6585-start-read-limits.test.ts",
 	// The start-up scan of a real pi session settles inside the loaded extension
 	// copy; the witness joins its marker or log row with vi.waitFor
 	// (flake-shape admission).

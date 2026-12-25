@@ -213,6 +213,9 @@
 		"protobufjs"
 	],
 	"overrides": {
+		"@earendil-works/pi-coding-agent": {
+			"semver": "7.8.6"
+		},
 		"@stryker-mutator/core": {
 			"minimatch": "$minimatch"
 		},

@@ -24,6 +24,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readBoundedFile } from "../bounded-file-read.js";
 import { readProjectJson } from "../json-cache-read.js";
 import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
@@ -758,13 +759,11 @@ function findGoModule(
 	// Spelled climb, bounded by `cwd` on the same spelling (see `pythonRoots`).
 	for (const dir of walkUpDirs(start, { spelling: true })) {
 		if (dir !== start && !isWithin(cwd, dir)) break;
-		try {
-			const content = fs.readFileSync(path.join(dir, "go.mod"), "utf-8");
-			const m = content.match(/^[^\S\n\r\u2028\u2029]*module\s+(\S+)/m);
-			if (m) return { moduleDir: dir, modulePath: m[1] };
-		} catch {
-			// no go.mod here — keep climbing
-		}
+		// No go.mod here, or none that names a module: keep climbing.
+		const m = readBoundedFile(path.join(dir, "go.mod")).text?.match(
+			/^[^\S\n\r\u2028\u2029]*module\s+(\S+)/m,
+		);
+		if (m) return { moduleDir: dir, modulePath: m[1] };
 		if (dir === root) break;
 	}
 	return null;

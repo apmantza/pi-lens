@@ -2696,6 +2696,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a collect-later runner answer settles inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the latency row the dispatcher logs when it lands",
 	},
+	// 2026-12-25 (#6585): the warm-file read runs inside that same promise.
+	"ungoverned-wait-for:index-6585-start-read-limits.test.ts": {
+		detector: "ungoverned-wait-for",
+		reason:
+			"the session-start warm is a fire-and-forget promise inside the loaded extension copy and exposes no awaitable, so vi.waitFor joins the record it writes",
+	},
 	// 2026-12-24: the start-up scan's project-code admission.
 	"ungoverned-wait-for:index-project-code-admission.test.ts": {
 		detector: "ungoverned-wait-for",
