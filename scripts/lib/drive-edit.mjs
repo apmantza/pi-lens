@@ -283,6 +283,62 @@ export function createEditDriver({
 	return driveEdit;
 }
 
+/**
+ * #6541: `driveDelete(file, cwd)`, one file deleted as the agent's bash call
+ * deletes it: both production bash hooks around the delete, over the built
+ * modules. The hooks alone decide who hears of it.
+ */
+export async function loadDeleteDriver(repoRoot) {
+	const load = (name) =>
+		import(pathToFileURL(path.join(repoRoot, "dist", "clients", name)).href);
+	const [toolCall, toolResult, coordinator, cache] = await Promise.all([
+		load("runtime-tool-call.js"),
+		load("runtime-tool-result.js"),
+		load("runtime-coordinator.js"),
+		load("cache-manager.js"),
+	]);
+	const runtime = new coordinator.RuntimeCoordinator();
+	const cacheManager = new cache.CacheManager(false);
+	let calls = 0;
+	return async (file, cwd) => {
+		runtime.projectRoot = cwd;
+		const input = { command: `rm "${file}"` };
+		const toolCallId = `drive-delete-${process.pid}-${++calls}`;
+		const shared = {
+			getFlag: () => undefined,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			resetLSPService: () => {},
+			readGuard: runtime.readGuard,
+			sessionId: "drive-delete",
+		};
+		await toolCall.handleToolCall({
+			...shared,
+			event: { toolName: "bash", toolCallId, input },
+			ctx: { cwd },
+			lensEnabled: true,
+			ensureLSPConfigInitialized: async () => {},
+			updateLspStatus: () => {},
+		});
+		fs.unlinkSync(file);
+		await toolResult.handleToolResult({
+			...shared,
+			event: {
+				toolName: "bash",
+				toolCallId,
+				input,
+				content: [{ type: "text", text: "" }],
+			},
+			biomeClient: {},
+			ruffClient: {},
+			testRunnerClient: {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+		});
+	};
+}
+
 /** The driver over the built production modules (`npm run build:dist`). */
 export async function loadEditDriver(repoRoot, lsp) {
 	const load = (...parts) =>

@@ -157,7 +157,9 @@ vi.mock("../../clients/pipeline.js", () => ({
 	runPipeline: vi.fn(),
 }));
 
-const notifyExternalFileChange = vi.hoisted(() => vi.fn(async () => undefined));
+const notifyExternalFileChange = vi.hoisted(() =>
+	vi.fn(async (_filePath: string, _type: number) => undefined),
+);
 const readdirMock = vi.mocked(fsp.readdir);
 const realReaddir = readdirMock.getMockImplementation()!;
 
@@ -223,7 +225,13 @@ beforeEach(async () => {
 	// `notifyExternalFileChange` is the spy above: the double answers it for the
 	// production export. The install is not eager, so `peekLSPService()` stays
 	// undefined until a case builds a service (#4504 r1 builds one below).
-	await installLspServiceDouble({ notifyExternalFileChange });
+	await installLspServiceDouble({
+		notifyExternalFileChange,
+		// A delete goes out as one batch (#6541); the spy sees each file of it.
+		sendDeletedFiles: (files: string[]) => {
+			for (const file of files) void notifyExternalFileChange(file, 3);
+		},
+	});
 	requestBootstrapClients.mockClear();
 	readdirMock.mockImplementation(realReaddir);
 	readdirMock.mockClear();
@@ -2762,6 +2770,8 @@ describe("bash grep searchReads registration", () => {
 describe("bash external-delete detection (#1668)", () => {
 	beforeEach(() => {
 		notifyExternalFileChange.mockClear();
+		// `peekLSPService` answers only for a service something has built.
+		getLSPService();
 	});
 
 	function makeBase(
@@ -2864,25 +2874,29 @@ describe("bash external-delete detection (#1668)", () => {
 		}
 	});
 
-	it("a failed bash tool result is NOT treated as a real delete", async () => {
+	it("a failed bash command that deleted nothing tells no server, and one that deleted a file does (#6541)", async () => {
 		const env = setupTestEnvironment("pi-lens-bash-rm-failed-");
 		try {
 			const filePath = path.join(env.tmpDir, "gone.ts");
 			fs.writeFileSync(filePath, "export const x = 1;\n");
-			fs.rmSync(filePath);
 			const base = makeBase(env);
+			const failed = () =>
+				handleToolResult({
+					...base,
+					event: {
+						toolName: "bash",
+						isError: true,
+						input: { command: `rm ${filePath} && false` },
+						content: [{ type: "text", text: "exit 1" }],
+					},
+				});
 
-			await handleToolResult({
-				...base,
-				event: {
-					toolName: "bash",
-					isError: true,
-					input: { command: `rm ${filePath}` },
-					content: [{ type: "text", text: "rm: permission denied" }],
-				},
-			});
-
+			await failed();
 			expect(notifyExternalFileChange).not.toHaveBeenCalled();
+
+			fs.rmSync(filePath);
+			await failed();
+			expect(notifyExternalFileChange).toHaveBeenCalledTimes(1);
 		} finally {
 			env.cleanup();
 		}

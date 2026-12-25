@@ -2430,6 +2430,7 @@ const HELPER_EXEMPTION_REASON =
  */
 const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/actionable-warnings.ts",
+	"clients/agent-delete.ts",
 	"clients/ast-grep-client.ts",
 	"clients/blocker-freshness.ts",
 	"clients/bootstrap.ts",
@@ -2922,6 +2923,12 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 		signal:
 			"Observed duplicate-claim joins use the same ToolResultDeps.signal and " +
 			"edit budget; the local alias keeps this call site distinct for the sweep.",
+	},
+	"call:clients/runtime-tool-result.ts#handleToolResult:54f2f05e~b4f8a98d": {
+		work: "outlives:publishAgentDeletes store writes (a cut publish still marks the importers, #6541)",
+		signal:
+			"ToolResultDeps.signal and the edit budget, as the bash-write primary " +
+			"phase does; a missing signal is an explicit standalone-harness case.",
 	},
 	"call:clients/runtime-tool-result.ts#handleToolResult:861069ce~b4f8a98d": {
 		work: "outlives:resyncHeadMove head record (the record update lives inside the work)",

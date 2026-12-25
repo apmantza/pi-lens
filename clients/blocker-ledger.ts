@@ -218,6 +218,7 @@ export function rearmOnReobservation(
 		rewrittenAtMs: _rewrittenAtMs,
 		analysisAnchor: _analysisAnchor,
 		outsideChangeRefused: _outsideChangeRefused,
+		goneImport: _goneImport,
 		...kept
 	} = existing;
 	return {
@@ -342,6 +343,21 @@ export interface InlineBlockerRecord {
 	 * still changed retires the record. A re-arm or a new verdict drops it.
 	 */
 	outsideChangeRefused?: true;
+	/**
+	 * #6541: the absolute path of the deleted file this record's file imports
+	 * ({@link BlockerLedger.markImportGone}). While that path is missing, the
+	 * commit gate names it once and asks for a re-check, then no longer counts
+	 * the record. A re-arm or a new verdict drops it.
+	 */
+	goneImport?: string | undefined;
+	/**
+	 * #6541: the file was renamed after its verdict
+	 * ({@link BlockerLedger.carryMovedBlockers}), and nothing has settled it at
+	 * its new path since. A run over the same bytes clears it only when the
+	 * runners that raised it answered: a language server that said nothing
+	 * about a moved file has not found it clean.
+	 */
+	moved?: true;
 	/**
 	 * #5998: when pi-lens's own write last moved `recordedHash`
 	 * (`followOwnWrite`). A run marked before it read the bytes that write
@@ -480,6 +496,18 @@ export interface BlockerLedgerOwner {
 	 * module's freshness record, so importing it here would close a cycle.
 	 */
 	retireWidgetCitedRows(filePath: string, rows: readonly Diagnostic[]): void;
+}
+
+/** Whether every runner that raised a finding of `blocked` is in `answered`. */
+function raisersAnswered(
+	blocked: InlineBlockerRecord,
+	answered: readonly string[] | undefined,
+): boolean {
+	const rows = blocked.diagnostics ?? [];
+	return (
+		rows.length > 0 &&
+		rows.every((row) => answered?.includes(row.runnerId ?? row.tool) === true)
+	);
 }
 
 /**
@@ -764,6 +792,9 @@ export class BlockerLedger {
 				...(existing?.lines ?? []),
 				...inlineBlockerLines(added, filePath),
 			],
+			// #6541: the added findings are no result of the deleted import, so the
+			// gate no longer releases the file for it.
+			goneImport: undefined,
 			// The turn-end policy verdict was about the OLD set; the added findings
 			// passed the policy already and the next turn end re-derives the rest.
 			policySuppressed: false,
@@ -966,6 +997,8 @@ export class BlockerLedger {
 			sha256: string | undefined;
 			/** #5932: the size of the bytes `sha256` is of. */
 			size?: number | undefined;
+			/** #6541: the runners that reached a verdict (`verdictRunnerIds`). */
+			answered?: readonly string[] | undefined;
 			blocking?: number;
 			/** #5932: when the clearing run read the file (`analysisReadAtMs`). */
 			readAtMs?: number | undefined;
@@ -1003,7 +1036,8 @@ export class BlockerLedger {
 		if (
 			existing &&
 			analysis &&
-			!analysis.authored &&
+			(!analysis.authored ||
+				(existing.moved && !raisersAnswered(existing, analysis.answered))) &&
 			analysis.sha256 !== undefined &&
 			existing.recordedHash === analysis.sha256
 		) {
@@ -1013,8 +1047,9 @@ export class BlockerLedger {
 			incrementDegradationCount({
 				kind: "blocker-clear-refused",
 				subject: normalizeMapKey(filePath),
-				reason:
-					"an analysis without authorship read the bytes an authored verdict is about; its clean result does not retire the record (#4137)",
+				reason: analysis.authored
+					? "an analysis read the bytes of a renamed file without an answer from the runners that raised its blocker; it does not retire the record (#6541)"
+					: "an analysis without authorship read the bytes an authored verdict is about; its clean result does not retire the record (#4137)",
 			});
 			return false;
 		}
@@ -1059,6 +1094,54 @@ export class BlockerLedger {
 			staleReason: reason,
 		});
 		return true;
+	}
+
+	/**
+	 * #6541: an import of the file resolves to `gone`, an absolute path that was
+	 * deleted, so its verdict needs a new check. The dependency-drift demotion,
+	 * plus the path the commit gate checks and quotes; it also covers a record
+	 * another gate demoted already. Only a resolved import may be passed: the
+	 * gate releases on it.
+	 */
+	markImportGone(filePath: string, gone: string): boolean {
+		const existing = this._pendingInlineBlockers.get(filePath);
+		if (!existing || existing.goneImport === gone) return false;
+		this._pendingInlineBlockers.set(filePath, {
+			...existing,
+			stale: true,
+			staleReason: "dependency-drift",
+			goneImport: gone,
+		});
+		return true;
+	}
+
+	/**
+	 * #6541: a renamed file keeps its finding. `movedTo` names the file that now
+	 * holds the bytes the record is about, asked once per record whose own file
+	 * is gone; without a name the record drops as a deleted file's does. The
+	 * next check of the new path settles the record as it settles any other.
+	 */
+	carryMovedBlockers(
+		movedTo: (blocked: InlineBlockerRecord) => string | undefined,
+	): void {
+		for (const [from, blocked] of this._pendingInlineBlockers.entries()) {
+			if (statFindingPath(from).state !== "missing") continue;
+			const to = movedTo(blocked);
+			if (to === undefined) continue;
+			const fromKey = normalizeMapKey(from);
+			this._pendingInlineBlockers.set(to, {
+				...blocked,
+				filePath: to,
+				moved: true,
+				...(blocked.diagnostics && {
+					diagnostics: blocked.diagnostics.map((d) =>
+						d.filePath && normalizeMapKey(d.filePath) === fromKey
+							? { ...d, filePath: to }
+							: d,
+					),
+				}),
+			});
+		}
 	}
 
 	/**
@@ -1570,6 +1653,11 @@ export class BlockerLedger {
 	 * The session read and the commit gate call this before they read the
 	 * store, each for its own session, as `retireForeignRowsOfMissingFiles`.
 	 *
+	 * #6541: a record whose import was deleted (`goneImport`) takes the same two
+	 * steps at the gate, while the import is still missing: once it is back the
+	 * verdict is about this project again. The session read leaves it: it shows
+	 * as stale there.
+	 *
 	 * @returns the retired records, with their owners, so the caller can bring
 	 * the persisted record back in line, and the files refused this time.
 	 */
@@ -1579,16 +1667,26 @@ export class BlockerLedger {
 		gate?: { inScope: ((filePath: string) => boolean) | undefined };
 	}): {
 		retired: Array<{ filePath: string; owner: string | undefined }>;
-		refused: string[];
+		refused: Array<{ filePath: string; goneImport?: string | undefined }>;
 	} {
 		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
-		const refused: string[] = [];
+		const refused: Array<{
+			filePath: string;
+			goneImport?: string | undefined;
+		}> = [];
 		for (const existing of this.getInlineBlockersSnapshot(of)) {
 			if (this._ownWritesRunning.has(existing.filePath)) continue;
 			const inScope = of.gate?.inScope;
 			if (inScope && !inScope(existing.filePath)) continue;
 			const change = outsideChangeOf(existing);
-			if (change !== "changed") continue;
+			const goneImport =
+				change !== "changed" &&
+				of.gate &&
+				existing.goneImport !== undefined &&
+				statFindingPath(existing.goneImport).state === "missing"
+					? existing.goneImport
+					: undefined;
+			if (change !== "changed" && goneImport === undefined) continue;
 			if (
 				of.gate &&
 				!existing.policySuppressed &&
@@ -1598,7 +1696,7 @@ export class BlockerLedger {
 					...existing,
 					outsideChangeRefused: true,
 				});
-				refused.push(existing.filePath);
+				refused.push({ filePath: existing.filePath, goneImport });
 				continue;
 			}
 			this._pendingInlineBlockers.delete(existing.filePath);
@@ -1610,7 +1708,9 @@ export class BlockerLedger {
 				kind: "inline-blocker-file-changed",
 				subject: normalizeMapKey(existing.filePath),
 				reason:
-					"the file changed on disk after the verdict read it, so its recorded blocker no longer holds the all-clear or the commit gate (#5932)",
+					goneImport === undefined
+						? "the file changed on disk after the verdict read it, so its recorded blocker no longer holds the all-clear or the commit gate (#5932)"
+						: "a file it imported was deleted after the verdict, so its recorded blocker no longer holds the commit gate (#6541)",
 			});
 		}
 		return { retired, refused };
