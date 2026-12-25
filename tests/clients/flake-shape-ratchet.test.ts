@@ -1538,6 +1538,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"real children receive ambient abort signals through the OS boundary, not an in-process double; #3375 adds two more - the default output cap needs a real pipe delivering tens of megabytes, and killTree's POSIX group arm is selected by /proc verifying that a REAL pid is this process's child, which no fabricated pid can satisfy; #5097 adds two more - an install spawn inside an aborted tool-call scope, and a single flight's spawn started from one, must each run a real child to exit",
 	},
+	"real-process-spawn:clients/safe-spawn-blocked-loop.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"libuv hands over a real child's exit before its pipe data only when both are pending in a blocked loop; a fake child cannot show that order",
+	},
 	"real-process-spawn:clients/safe-spawn-failure-taxonomy.test.ts": {
 		detector: "real-process-spawn",
 		reason:

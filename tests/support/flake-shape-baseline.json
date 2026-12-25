@@ -109,6 +109,7 @@
     "clients/runtime-turn-knip-checkout-root.test.ts": 1,
     "clients/runtime-turn-test-worktree-root.test.ts": 1,
     "clients/safe-spawn-ambient-signal.test.ts": 12,
+    "clients/safe-spawn-blocked-loop.test.ts": 1,
     "clients/safe-spawn-failure-taxonomy.test.ts": 4,
     "clients/safe-spawn-group-ledger-5985.test.ts": 6,
     "clients/safe-spawn-input.test.ts": 4,
