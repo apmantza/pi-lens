@@ -800,7 +800,7 @@ jobs:
   #                                   median of five runs)
   #
   # Since #3801 only the files that measure time run one at a time, and the plan
-  # for N=8 is 272 s. Measure the shards again before you change the count.
+  # for N=8 is 277 s. Measure the shards again before you change the count.
   #
   # Before that, the measured median was 83% of the 13-minute cap, so about 3 in 100 runs were
   # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There
