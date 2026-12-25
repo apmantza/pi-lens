@@ -67,8 +67,6 @@ const readers = [
 ] as const;
 
 const canChmod = process.platform !== "win32" && process.getuid?.() !== 0;
-// Opening a directory fails on Windows, before its type can be asked.
-const DIRECTORY = process.platform === "win32" ? "unreadable" : "not-regular";
 
 describe.each(readers)("readBoundedFile (%s)", (_form, read) => {
 	it("answers a file of any size up to the limit whole, and refuses one past it", async () => {
@@ -102,8 +100,8 @@ describe.each(readers)("readBoundedFile (%s)", (_form, read) => {
 
 		const dir = path.join(root, "dir");
 		fs.mkdirSync(dir);
-		expect((await read(dir)).kind).toBe(DIRECTORY);
-		expect((await read(dir)).kind).toBe(DIRECTORY);
+		expect((await read(dir)).kind).toBe("not-regular");
+		expect((await read(dir)).kind).toBe("not-regular");
 		expect(unreadRows()).toMatchObject([
 			{
 				kind: "project-file-unreadable",
