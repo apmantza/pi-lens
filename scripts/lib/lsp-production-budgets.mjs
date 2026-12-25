@@ -249,12 +249,20 @@ export function classifySeededPath({
 	elapsedMs,
 	budgetMs,
 	from,
+	unconfirmed,
 }) {
 	if (found) {
 		return row(
 			"pass",
 			"found",
 			`${pathCell} path returned the seeded finding in ${elapsedMs}ms${from ? ` from ${from}` : ""} (budget ${budgetMs}ms)`,
+		);
+	}
+	if (unconfirmed) {
+		return row(
+			"fail",
+			"unconfirmed",
+			`${pathCell} path answer was unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms) (unconfirmed)`,
 		);
 	}
 	return row(

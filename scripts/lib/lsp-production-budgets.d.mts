@@ -108,6 +108,8 @@ export function classifySeededPath(obs: {
 	found: boolean;
 	elapsedMs: number;
 	budgetMs: number;
+	from?: string;
+	unconfirmed?: boolean;
 }): BudgetRowVerdict;
 
 export function classifyRecheck(
