@@ -101,6 +101,7 @@ function runHook(
 	command: string,
 	env: NodeJS.ProcessEnv = BASE_ENV,
 	cwd: string = PAYLOAD_CWD,
+	processCwd?: string,
 ) {
 	return spawnSync(process.execPath, [HOOK], {
 		input: JSON.stringify({
@@ -113,6 +114,7 @@ function runHook(
 		}),
 		encoding: "utf8",
 		env,
+		cwd: processCwd,
 	});
 }
 
@@ -1188,6 +1190,20 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 			}
 		},
 	);
+
+	// Spawned: hookVerdict calls the classifier itself, so only this case reds
+	// when run() stops handing it the payload's cwd (#6553). The child starts in
+	// tmpdir(), so its own cwd cannot stand in for the payload's.
+	it("denies `npm ci` in a linked lane through the spawned hook", () => {
+		const { tree, cleanup } = makeLane(true);
+		try {
+			const result = runHook("npm ci", BASE_ENV, tree, tmpdir());
+			expect(result.status).toBe(2);
+			expect(result.stderr).toContain("#4044");
+		} finally {
+			cleanup();
+		}
+	});
 
 	it.skipIf(process.platform === "win32")(
 		"denies npm writers and deletes through a two-hop node_modules symlink (#4080)",

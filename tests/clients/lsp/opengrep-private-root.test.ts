@@ -156,14 +156,10 @@ function scriptedOpengrep() {
 	connections.push(server);
 	const child = Object.assign(new PassThrough(), {
 		pid: 4_000_000,
-		exitCode: null as number | null,
+		exitCode: null,
 		signalCode: null,
 		killed: false,
 		kill: () => true,
-	});
-	server.onNotification("exit", () => {
-		child.exitCode = 0;
-		child.emit("exit", 0, null);
 	});
 	return {
 		process: {

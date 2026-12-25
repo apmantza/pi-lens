@@ -10,7 +10,6 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -69,7 +68,6 @@ async function restart(): Promise<void> {
 	// Host-boundary stub: a project-configured server needs pi's trust (#4248).
 	trust.setProjectTrustState("trusted");
 	const config = await import("../../clients/lsp/config.js");
-	(await import("../support/skip-answer-holds.js")).skipAnswerHolds("reading");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	lsp.resetLSPService();
@@ -307,12 +305,7 @@ describe.skipIf(process.platform === "win32")(
 	"a TypeScript file whose server published but did not answer (#6547)",
 	() => {
 		const launcher = "node_modules/.bin/typescript-language-server";
-		let stopClock: (() => void) | undefined;
-		beforeAll(async () => {
-			await configure({}, []);
-			stopClock = startFastClock(REAL_CHILD_SPEED);
-		});
-		afterAll(() => stopClock?.());
+		beforeAll(() => configure({}, []));
 		afterEach(() => {
 			vi.unstubAllEnvs();
 		});
