@@ -53,6 +53,7 @@ jobs:
     outputs:
       formal: ${{ steps.classify.outputs.formal }}
       formal_dirs: ${{ steps.classify.outputs.formal_dirs }}
+      tests: ${{ steps.tests.outputs.touched }}
       hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
       # #3801: no checkout in this file sets `ref`. Each job then tests the commit
@@ -88,6 +89,21 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --before "$BEFORE" --after "$AFTER"
+
+      # #6614: `Test growth` starts only for a pull request that touches a test
+      # file. A diff that cannot be read starts it, so it can say why.
+      - name: Note whether test files changed
+        id: tests
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- 'tests/*.test.*'; then
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # Compare the PR head with the event base. The merge ref also contains
       # master commits made after a stale PR base; diffing it would count those
@@ -983,6 +999,51 @@ jobs:
             --check-step "${SHARD_CENSUS_CHECK_STEP}" \
             --repository "${GITHUB_REPOSITORY}" \
             --run "${GITHUB_RUN_ID}"
+
+  # #6614: the test time a pull request adds, from the shard artifacts. It runs
+  # no test. Not in `CI gate` and named `(advisory)`, so it holds no merge; a
+  # crash still reds the row. PR file names reach the script through a file.
+  test-growth:
+    name: Test growth (advisory)
+    needs: [changes, test]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.tests == 'true' }}
+    runs-on: ubuntu-latest
+    # A checkout, two downloads and one `node`; 10 min is the repo's floor.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Depth 2: the merge commit and its base parent.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '22'
+      - name: List the changed test files
+        run: git diff --name-status -z -M HEAD^1 HEAD -- tests > "$RUNNER_TEMP/test-changes"
+      # A failed download or fetch is left to the script, which reports it as
+      # "not measured".
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: unit-test-results-linux-shard-*
+          path: ${{ runner.temp }}/shards
+      - name: Read the test history
+        run: |
+          git fetch --depth=1 origin data/test-history &&
+            git show FETCH_HEAD:history/test-daily.ndjson > "$RUNNER_TEMP/test-daily.ndjson" ||
+            echo "::warning::test history unreadable"
+      - name: Report the added test time
+        run: >-
+          node scripts/test-growth.mjs --changes "$RUNNER_TEMP/test-changes"
+          --artifacts "$RUNNER_TEMP/shards" --shards 8
+          --journal "$RUNNER_TEMP/test-daily.ndjson"
 
   # GATING since #4518 (maintainer decision, 2026-10-17): the Windows unit leg
   # runs the real `win32` gates, and advisory reds were waved through (#4566

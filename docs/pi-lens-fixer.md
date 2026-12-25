@@ -387,6 +387,8 @@ run `node scripts/check-prose.mjs --comment --body-file <f>`
   family instead. The script exits 2 when the map is unreadable or a row is
   unclassifiable.
   Read the script's stderr for a failing test file it could not place.
+- When `Test growth (advisory)` marks the PR (more than 20 s of test time
+  added, or a test over 5 s), the body states the reason.
 - The PR body follows `.github/PULL_REQUEST_TEMPLATE.md`, which a reader must
   be able to scan (#5003): `## Summary` (at most three sentences, with the
   closing keyword, which GitHub ignores in a title, and with counted sentences

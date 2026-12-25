@@ -39,6 +39,8 @@ import { isMainModule } from "./lib/is-main-module.mjs";
 
 export const HISTORY_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 export const HISTORY_MAX_BYTES = 95 * 1024 * 1024;
+const SLOWEST_COUNT = 20;
+const SLOWEST_DAYS = 7;
 
 /**
  * The single source of truth for the producer/consumer artifact contract.
@@ -605,6 +607,11 @@ export function rollupTestHistory({
 	fs.writeFileSync(summaryPath, `${JSON.stringify(output, null, 2)}\n`);
 	return {
 		...output,
+		// #6614: the monthly look at test time. Recent days only, so a file made
+		// faster leaves the list within a week.
+		slowestFiles: summarize(days.slice(-SLOWEST_DAYS))
+			.files.sort((a, b) => b.meanDurationMs - a.meanDurationMs)
+			.slice(0, SLOWEST_COUNT),
 		bytes,
 		ingestedParts,
 		duplicateParts,
@@ -644,7 +651,7 @@ export function runCli(argv) {
 		if (process.env.GITHUB_STEP_SUMMARY)
 			fs.appendFileSync(
 				process.env.GITHUB_STEP_SUMMARY,
-				`## Test history\n\nRows: ${output.rowCount}\n\nIngest: ${ingest}\n\n### Flake candidates\n\n${output.flakeCandidates.length ? output.flakeCandidates.map(({ file, headSha }) => `- \`${file}\` on \`${headSha}\``).join("\n") : "None"}\n`,
+				`## Test history\n\nRows: ${output.rowCount}\n\nIngest: ${ingest}\n\n### Flake candidates\n\n${output.flakeCandidates.length ? output.flakeCandidates.map(({ file, headSha }) => `- \`${file}\` on \`${headSha}\``).join("\n") : "None"}\n\n### ${SLOWEST_COUNT} slowest test files\n\nMean seconds per run over the newest ${SLOWEST_DAYS} day lines.\n\n${output.slowestFiles.map(({ file, meanDurationMs }) => `- ${(meanDurationMs / 1000).toFixed(1)} s \`${file}\``).join("\n")}\n`,
 			);
 		return 0;
 	} catch (error) {
