@@ -48,6 +48,7 @@ import { logExtension } from "../extension-log.js";
 import { freshnessFromMtime } from "../freshness.js";
 import { recordLspChild, removeLspChild } from "../instance-registry.js";
 import {
+	noteWatchedEventSent,
 	noteWorkspaceFileCreated,
 	workspaceDiagnosticsCacheSessionStart,
 } from "./workspace-diagnostics-session.js";
@@ -9342,7 +9343,7 @@ export async function createLSPClient(options: {
 
 	// #271: batch per-file workspace/didChangeWatchedFiles into one notification
 	// per debounce window, so an N-file turn re-indexes the server once, not N×.
-	// One clock for a batch: its Created records and its `event` records.
+	// One clock for a batch: its Created records and its event proofs.
 	let flushedAt = 0;
 	state.watchQueue = new WatchedFilesQueue(
 		(changes) => {
@@ -9371,7 +9372,7 @@ export async function createLSPClient(options: {
 					.filter(({ type }) => type !== FILE_DELETED)
 					.map(({ uri }) => uriToPath(uri))
 					.filter((filePath) => covers(basename(filePath)));
-				noteWorkspaceFileCreated(state.serverId, state.root, told, at, "event");
+				noteWatchedEventSent(state.serverId, state.root, told, at);
 			});
 		},
 		undefined,

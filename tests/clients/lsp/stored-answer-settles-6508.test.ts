@@ -45,7 +45,6 @@ import {
 	noteWorkspaceFilesChangedOnDisk,
 	resetWorkspaceDiagnosticsCacheSession,
 	watchedEventSentAt,
-	workspaceFileCreatedAtFor,
 } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createLspDiagnosticsTool } from "../../../tools/lsp-diagnostics.js";
@@ -1045,10 +1044,16 @@ describe("#6574 a closed file changes under a clean file", () => {
 		["before an edit of another file", true],
 	])("asks again after a closed file was deleted, %s", async (_name, edit) => {
 		const server = await openedBeside("silent");
+		const { serverId, root } = server.client;
+		const proof = () =>
+			watchedEventSentAt(serverId, root, normalizeMapKey(server.other));
+		const before = proof();
 		fs.rmSync(server.other);
 		expect(await server.look()).toBe(1);
 		await server.drained();
 		expect(server.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		// The Deleted event is no proof either, whenever its flush runs.
+		expect(proof()).toBe(before);
 		if (edit) {
 			await advance(100);
 			fs.writeFileSync(path.join(server.root, "c.stub"), "c: 1\n");
@@ -1107,23 +1112,73 @@ describe("#6574 a closed file changes under a clean file", () => {
 		await expectAskedAgain(server);
 	});
 
-	// Recurrence: an event record that counts as a change refuses the cached
-	// answers of every server, also when the bounded map drops it.
-	it("keeps an event record out of the change clock", () => {
-		const latest = () =>
-			workspaceFileCreatedAtFor(
-				() => true,
-				() => true,
-			);
-		const before = latest();
-		const paths = Array.from(
-			{ length: MAX_FILE_CREATIONS + 1 },
-			(_, index) => `/r/${index}.stub`,
+	// Recurrence #6576 round 3: the proofs shared the change record's bound, so
+	// 512 events for 512 changed files pushed a real change out, and the file
+	// was sent again.
+	it("keeps the clean answer after 512 files changed at once", async () => {
+		const server = await openedBeside("silent");
+		const files = Array.from({ length: MAX_FILE_CREATIONS / 2 }, (_, index) =>
+			path.join(server.root, "many", String(index) + ".stub"),
 		);
-		noteWorkspaceFileCreated("s", "/r", paths, Date.now() + 1, "event");
-		expect(watchedEventSentAt("s", "/r", "/r/1.stub")).toBe(Date.now() + 1);
-		expect(latest()).toBe(before);
+		fs.mkdirSync(path.join(server.root, "many"));
+		for (const file of files) fs.writeFileSync(file, "m: 1\n");
+		const sent = await service.syncClosedFiles(
+			normalizeMapKey(server.root),
+			files.map((filePath) => {
+				const { size, mtimeMs } = fs.statSync(filePath);
+				return { filePath, key: normalizeMapKey(filePath), size, mtimeMs };
+			}),
+			service.closedFileWatchers(),
+		);
+		expect(sent).toBe(files.length);
+		await server.drained();
+		const { serverId, root } = server.client;
+		for (const file of files)
+			expect(
+				watchedEventSentAt(serverId, root, normalizeMapKey(file)),
+			).toBeGreaterThan(0);
+		const result = await expectSettlesAfter(server.ask(), BUDGET_MS);
+		expect(result?.confirmation).toBe("confirmed");
+		expect(sends(server.received, "didChange")).toEqual([]);
 	});
+
+	// Recurrence #6576 round 3: an edit and a deletion of one file in the same
+	// millisecond, and the deletion's write fails. The edit's event is no proof
+	// about the deletion, also when its write lands after the deletion is noted.
+	it.each([
+		["before it", false],
+		["after it", true],
+	])(
+		"asks again after a deletion when an edit's event landed %s",
+		async (_name, landsAfter) => {
+			const server = await openedBeside("silent");
+			const send = vi.spyOn(server.client.connection, "sendNotification");
+			let land = () => {};
+			if (landsAfter)
+				send.mockReturnValueOnce(
+					new Promise<void>((resolve) => {
+						land = resolve;
+					}),
+				);
+			const at = Date.now();
+			server.client.notify.watchedFileChange(server.other, 2);
+			server.client.notify.flushWatched?.();
+			if (!landsAfter) await server.drained();
+			send.mockRejectedValueOnce(new Error("write failed"));
+			fs.rmSync(server.other);
+			expect(await server.look()).toBe(1);
+			land();
+			await server.drained();
+			expect(Date.now()).toBe(at);
+			expect(
+				send.mock.calls.map(([, params]: any) => params.changes[0].type),
+			).toEqual([2, 3]);
+			send.mockRestore();
+			server.received.length = 0;
+			await advance(5);
+			await expectAskedAgain(server);
+		},
+	);
 
 	// Recurrence #6576 BA3: the event is one client's; a second root of the same
 	// server was not told.

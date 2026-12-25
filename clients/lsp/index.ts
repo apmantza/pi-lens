@@ -3166,13 +3166,16 @@ export class LSPService {
 		for (const [{ client }, list] of told) {
 			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
 			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
-			// Dated now: an event sent since `at` is no proof about a deletion.
+			// An edit is dated now, the time of its own event. An older event can
+			// share that millisecond, so a deletion is dated one later.
 			if (client.resendRecheck === "silent")
-				noteWorkspaceFileCreated(
-					client.serverId,
-					client.root,
-					list.map(({ file }) => file.key),
-				);
+				for (const { file, type } of list)
+					noteWorkspaceFileCreated(
+						client.serverId,
+						client.root,
+						[file.key],
+						Date.now() + (type === FILE_DELETED ? 1 : 0),
+					);
 			for (const { file, type } of list)
 				client.notify.watchedFileChange(file.filePath, type);
 			client.notify.flushWatched?.();
