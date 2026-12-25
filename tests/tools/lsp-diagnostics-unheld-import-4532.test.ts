@@ -38,6 +38,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const PREFIX = "pi-lens-4532-unheld-import-";
 const fakeServer = fileURLToPath(
@@ -162,6 +163,7 @@ beforeAll(async () => {
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
+	skipAnswerHolds("closed-ts");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService() as unknown as typeof service;
