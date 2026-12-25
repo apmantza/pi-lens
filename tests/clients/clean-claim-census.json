@@ -1280,8 +1280,6 @@
    "\"drainPendingRunnerFindings\"",
    "`: ${result.failureMessage}`",
    "`❌ Deferred runner ${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${detail}`",
-   "` ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`",
-   "`; suppressed by disposition: ${verdict.suppressed} finding(s)`",
    "\"late_runner_findings\"",
    "\"blocker_past_eof_sweep\"",
    "`inline-blocker:${displayPath}`",
@@ -1385,7 +1383,9 @@
    "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
-			"`\\n${row}\\n`",
+   "`\\n${head}`",
+   "\"] \"",
+   "\" [\"",
 			"`\\n${joined.slice(0, keptChars)}\\n`",
    "\"recheckBlockersOfChangedImports\"",
    "\"abort\"",
@@ -1438,7 +1438,6 @@
    "`${evicted} evicted: more lanes had cut items parked than the carry bound keeps`",
    "\"the cap cut items this lane had already re-offered once\"",
    "\"the cap cut a part that showed only items it had already re-offered once\"",
-   "`⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\\n${fresh.map(({ line }) => line).join(\"\\n\")}`",
    "`⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : \"\"}`",
    "`file shrank past cited line(s) ${deadLines.join(\", \")}; retired after one degraded delivery`",
    "`capped after ${deliveryCount} deliveries of a ${reason} advisory with no re-run; re-run can still confirm`",

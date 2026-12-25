@@ -40,6 +40,8 @@ vi.mock("../../clients/latency-logger.js", async (importOriginal) => {
 	};
 });
 
+import { collectSettledLateAnswers } from "../../clients/late-answer-drain.js";
+import type { ToldRow } from "../../clients/transcript-delivery.js";
 import {
 	CacheManager,
 	DEFAULT_MAX_AGE_MS,
@@ -3037,25 +3039,28 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		(text ?? "").split(needle).length - 1;
 	const LONG = (name: string) => `${name} ${"q".repeat(90)} ${name}-END`;
 
-	it("tells a held part's printed row once and its cut row next turn", async () => {
-		// RECURRENCE GUARDED: #6623. The whole part was held and requeued, printed rows too.
+	it.each([
+		{ how: "cut after its rule counts as told", room: 720, again: false },
+		{ how: "cut away whole is told next turn", room: 800, again: true },
+	])("a held part's second row $how", async ({ room, again }) => {
+		// RECURRENCE GUARDED: #6623. The whole part was held and requeued, printed
+		// rows too; a row cut mid-text was then sent a second time in full.
 		const rig = makeRig("pi-lens-6623-held-");
 		try {
 			const host = piHost(rig);
-			const filler = fillerBlocker(rig, 720);
+			const filler = fillerBlocker(rig, room);
 			late(rig, [
 				[1, "r1", LONG("one")],
 				[2, "r2", LONG("two")],
 			]);
 			const first = await lateTurn(rig, host);
 			expect(first?.content).toContain("one-END");
-			// The second row is cut in the middle.
-			expect(first?.content).toContain("[r2] two");
 			expect(first?.content).not.toContain("two-END");
+			expect(first?.content?.includes("[r2] ")).toBe(!again);
 			clearFiller(rig, filler);
-			const second = await lateTurn(rig, host);
-			expect(second?.content).toContain("two-END");
-			expect(second?.content).not.toContain("one-END");
+			const second = (await lateTurn(rig, host))?.content ?? "";
+			expect(second.includes("two-END")).toBe(again);
+			expect(second).not.toContain("one-END");
 		} finally {
 			rig.cleanup();
 		}
@@ -3094,7 +3099,67 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			let told = "";
 			for (let turn = 0; turn < 6; turn++)
 				told += (await lateTurn(rig, host))?.content ?? "";
-			for (let i = 0; i < 12; i++) expect(count(told, `n${i}-END`)).toBe(1);
+			for (let i = 0; i < 12; i++) expect(count(told, `] n${i} `)).toBe(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each([
+		{ how: "printed in part by the turn end starts no request", room: 750 },
+		{ how: "cut away by the turn end is told once when idle", room: 900 },
+	])("a late scanner row $how", async ({ room }) => {
+		// RECURRENCE GUARDED: #6623. One opengrep row, cut by the turn-end cap,
+		// was sent again in full by the idle-time message.
+		const rig = makeRig("pi-lens-6623-idle-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, room);
+			markAux(rig, "aux-a.ts");
+			const rule =
+				"RegExp() called with a pattern function argument, this might allow an attacker to cause a Regular Expression Denial-of-Service (ReDoS) within your application.";
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"opengrep",
+							{
+								diags: [
+									auxDiag(0, `${rule} For this reason, use a literal. ENDAUX`),
+								],
+								publishedAt: Date.now(),
+							},
+						],
+					]),
+			);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const atTurnEnd =
+				host.commit(host.entries.draft(host.reader()))?.content ?? "";
+			expect(atTurnEnd).toContain("STOP");
+			const printed = atTurnEnd.includes("[opengrep:rule-x] ");
+			expect(atTurnEnd).not.toContain("your application.");
+			expect(printed).toBe(room < 800);
+			const rows: ToldRow[] = [];
+			const idle = await collectSettledLateAnswers({
+				cwd: rig.cwd,
+				sessionId: SESSION,
+				signal: undefined,
+				isCurrent: () => true,
+				runtime: rig.runtime,
+				cacheManager: rig.cacheManager,
+				lensGuardEnabled: false,
+				transcript: host.reader().transcript,
+				rows,
+			});
+			if (printed) {
+				expect(idle).toBeUndefined();
+				return;
+			}
+			expect(idle).toContain(
+				`opengrep found 1 warning:\n  aux-a.ts:1:1 [opengrep:rule-x] ${rule}`,
+			);
+			expect(idle).not.toContain("For this reason");
+			expect(rows).toHaveLength(1);
 		} finally {
 			rig.cleanup();
 		}

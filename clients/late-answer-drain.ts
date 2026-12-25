@@ -3,6 +3,12 @@
  * turn end, final settlement and the commit gate ({@link judgeLateAnswer}).
  * Each reader keeps its own store writes; those differ on purpose.
  */
+import {
+	lateFindingsPart,
+	type ToldRow,
+	toldRow,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import { classifyAnalysisRoot } from "./analysis-root.js";
 import type { CacheManager } from "./cache-manager.js";
 import { checkoutInScopeAt, resyncGitGuardAfterRetire } from "./git-guard.js";
@@ -342,32 +348,20 @@ export function deliveredLateAnswer(
 }
 
 /** The one wording of a late answer's findings (#6471). */
-export function formatLateAnswerPart(args: {
+export const formatLateAnswerPart = (args: {
 	serverId: string;
-	role: PendingAuxCoverageEntry["role"];
 	displayPath: string;
 	findings: readonly Diagnostic[];
 	suppressed: number;
 	carried?: boolean | undefined;
-}): string {
-	const [population, when] = args.carried
-		? [
-				"primary",
-				"found these before your last edit and has published nothing since; they may be fixed",
-			]
-		: args.role === "primary"
-			? ["primary", "answered after its touch verdict"]
-			: ["auxiliary", "answered after its grace window"];
-	const note =
-		args.suppressed > 0
-			? `; suppressed by disposition: ${args.suppressed} finding(s)`
-			: "";
-	const lines = args.findings.map(
-		(f) =>
-			`  ${args.displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
-	);
-	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${lines.join("\n")}`;
-}
+}): string =>
+	lateFindingsPart({
+		tool: args.serverId,
+		file: args.displayPath,
+		findings: args.findings,
+		suppressed: args.suppressed,
+		carried: args.carried,
+	});
 
 const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
 
@@ -846,6 +840,10 @@ export async function collectSettledLateAnswers(args: {
 	scope?: SessionScope | undefined;
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
+	/** #6623: what the session's transcript already shows. */
+	transcript?: Pick<TranscriptView, "showsRow"> | undefined;
+	/** #6623: filled with the rows the returned text prints. */
+	rows?: ToldRow[] | undefined;
 }): Promise<string | undefined> {
 	const started = Date.now();
 	const deadline = deadlineAfter(LATE_AUX_SETTLE_BOUND_MS);
@@ -863,6 +861,7 @@ export async function collectSettledLateAnswers(args: {
 		let waiting = claimed;
 		if (waiting.length === 0) return undefined;
 		const parts: string[] = [];
+		const composed = new Set<string>();
 		let auxParts = 0;
 		let deliveredPrimaryParts = 0;
 		let auxGaps = 0;
@@ -1167,15 +1166,23 @@ export async function collectSettledLateAnswers(args: {
 					isPrimary: isPrimaryPair,
 					notCovered: entry?.notCovered === true,
 				});
-				const untold = untoldLateFindings(pair, kept);
+				const displayPath = toDisplayPath(
+					toRunnerDisplayPath(args.cwd, pair.filePath),
+				);
+				// #6623: a row the transcript shows, or this message carries, is
+				// not told again.
+				const untold = untoldLateFindings(pair, kept).filter((finding) => {
+					const row = toldRow(finding, displayPath);
+					if (composed.has(row.id) || args.transcript?.showsRow(row.id))
+						return false;
+					composed.add(row.id);
+					args.rows?.push(row);
+					return true;
+				});
 				if (untold.length > 0) {
-					const displayPath = toDisplayPath(
-						toRunnerDisplayPath(args.cwd, pair.filePath),
-					);
 					parts.push(
 						formatLateAnswerPart({
 							serverId: pair.serverId,
-							role: pair.role,
 							displayPath,
 							findings: untold,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,

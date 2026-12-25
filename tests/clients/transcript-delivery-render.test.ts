@@ -61,18 +61,18 @@ function draw(
 
 describe("#5905: a shown finding", () => {
 	it("is one line until the user expands it", () => {
+		const head = (blockers: Parameters<typeof draw>[0]) =>
+			plain(draw(blockers, false, 120)).map((line) =>
+				line.replace(/ \(.* to expand\)$/, ""),
+			);
 		const one = [{ file: "src/app.ts", id: "x", errors: 2 }];
-		expect(plain(draw(one, false))).toEqual([
+		expect(head(one)).toEqual([
 			"pi-lens told the agent: 2 errors in src/app.ts",
 		]);
 		const two = [...one, { file: "b.ts", id: "y", errors: 1 }];
-		expect(plain(draw(two, false))).toEqual([
-			"pi-lens told the agent: 3 errors in 2 files",
-		]);
+		expect(head(two)).toEqual(["pi-lens told the agent: 3 errors in 2 files"]);
 		// An entry from before #6623, or one with only an advisory.
-		expect(plain(draw(undefined, false))).toEqual([
-			"pi-lens told the agent: advisory notes",
-		]);
+		expect(head(undefined)).toEqual(["pi-lens told the agent: advisory notes"]);
 	});
 
 	it("names what was told when no blocker is in it", () => {
@@ -437,5 +437,22 @@ describe("#6623: a shown line for a tool result", () => {
 			blockers: [{ file: "src/a.ts", id: "x@1", errors: 1 }],
 		});
 		expect(readTranscript(session).shownFindings("src/a.ts")).toEqual([]);
+	});
+});
+
+describe("#6623: the collapsed line names the expand key", () => {
+	// RECURRENCE GUARDED: #6623. No message said it could be expanded.
+	const hint = (width: number) =>
+		draw([{ file: "src/app.ts", id: "x", errors: 2 }], false, width)
+			.map((line) => stripVTControlCharacters(line).trim())
+			.join("\n");
+
+	it("on the same line, or on its own when the terminal is narrow", () => {
+		expect(hint(100)).toMatch(/errors in src\/app\.ts \(.* to expand\)$/);
+		expect(hint(50)).toMatch(/errors in src\/app\.ts\n\(.* to expand\)$/);
+	});
+
+	it("draws no hint once expanded", () => {
+		expect(plain(draw(undefined, true)).join(" ")).not.toContain("to expand");
 	});
 });

@@ -1266,7 +1266,7 @@ describe("late-runner drain honors dispositions (#3248)", () => {
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
 			const text = turnEndText(cacheManager, cwd, runtime);
-			expect(text).not.toContain("Late runner diagnostics");
+			expect(text).not.toContain(" found ");
 			expect(text).not.toContain("marked finding");
 			expect(latencyRow("late_runner_findings")).toMatchObject({
 				dispositionSuppressed: 1,

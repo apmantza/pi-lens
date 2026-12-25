@@ -756,7 +756,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			// CR J3: the blocking survivor is delivered by the blocker replay
 			// and the persisted record claims it — not advisory-only text.
 			expect(stored?.hasBlockers).toBe(true);
-			expect(content).not.toContain("Late primary diagnostics");
+			expect(content).not.toContain(" found ");
 			expect(content).toContain("borrow of moved value");
 			// The same record the commit gate reads now holds the blocker.
 			expect(

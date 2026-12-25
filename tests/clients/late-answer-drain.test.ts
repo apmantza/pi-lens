@@ -443,7 +443,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const content = await collectSettledLateAnswers(args);
-		expect(content).toContain("Late primary diagnostics (rust-analyzer");
+		expect(content).toContain("rust-analyzer found ");
 		expect(content).toContain("late primary warning");
 		expect(probe).toHaveBeenCalledTimes(1);
 		expect(probe.mock.calls[0]?.[1]).toEqual(new Set(["rust-analyzer"]));
@@ -566,7 +566,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const content = await collectSettledLateAnswers(args);
-		expect(content).toContain("Late primary diagnostics (rust-analyzer");
+		expect(content).toContain("rust-analyzer found ");
 		expect(content).toContain("borrow of moved value");
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
@@ -1414,7 +1414,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const first = await collectSettledLateAnswers(args);
-		expect(first).toContain("Late primary diagnostics");
+		expect(first).toContain("rust-analyzer found ");
 		const beforeRows = (await settleRows()).length;
 		publishedAt = t2;
 		const second = await collectSettledLateAnswers(args);
@@ -1735,7 +1735,7 @@ describe("settlement late-answer drain", () => {
 		);
 		expect(guardDuringWait.block).toBe(true);
 		releaseGate?.();
-		expect(await settlePromise).toContain("Late primary diagnostics");
+		expect(await settlePromise).toContain("rust-analyzer found ");
 	});
 
 	it("retires the persisted git-guard record when a settle clean answer clears a primary blocker", async () => {
@@ -1827,7 +1827,7 @@ describe("settlement late-answer drain", () => {
 			...args,
 			sessionId: "settling-session-B",
 		});
-		expect(content).toContain("Late primary diagnostics (rust-analyzer");
+		expect(content).toContain("rust-analyzer found ");
 		expect(content).toContain("late primary warning");
 		const [kept] = peekLatePrimaryPairsToSettle();
 		expect(kept?.deliveredAnswerAtMs).toBe(t1);
@@ -1995,7 +1995,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const text = await collectSettledLateAnswers(args);
-		expect(text).toContain("Late primary diagnostics (rust-analyzer");
+		expect(text).toContain("rust-analyzer found ");
 		expect(text).toContain("blocking A");
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
@@ -2064,7 +2064,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const text = await collectSettledLateAnswers(args);
-		expect(text).toContain("Late primary diagnostics (rust-analyzer");
+		expect(text).toContain("rust-analyzer found ");
 		expect(text).toContain("warning A");
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? [],
@@ -2293,7 +2293,7 @@ describe("settlement late-answer drain", () => {
 			answerRecoveryOwed: false,
 		};
 		const delivered = await collectSettledLateAnswers(args);
-		expect(delivered).toContain("Late primary diagnostics (rust-analyzer");
+		expect(delivered).toContain("rust-analyzer found ");
 		expect(delivered).toContain("LATE_WARNING_AFTER_CLEAN");
 		const [kept] = peekLatePrimaryPairsToSettle();
 		expect(kept?.deliveredAnswerAtMs).toBe(t2);

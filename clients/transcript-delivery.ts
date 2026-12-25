@@ -20,7 +20,7 @@ import type {
 	ExtensionContext,
 	MessageRenderer,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "./deps/pi-tui.js";
+import { Text, visibleWidth } from "./deps/pi-tui.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { DEAD_LINE_ANNOTATION } from "./demoted-finding-render.js";
 import { normalizeRuleId } from "./dispatch/rule-id-normalize.js";
@@ -34,7 +34,7 @@ import {
 	MAX_SHOWN_PLACES,
 } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
-import { fittedLines } from "./tui-fit.js";
+import { fitLines, fittedLines } from "./tui-fit.js";
 import { isFields, isText } from "./turn-end-deliveries.js";
 
 export const FINDING_CUSTOM_TYPE = "pilens:finding";
@@ -44,7 +44,7 @@ export const FINDING_CUSTOM_TYPE = "pilens:finding";
  */
 export const TOLD_LINE_ENTRY_TYPE = "pilens:told";
 /** The answers that landed as a run settled; the user has always seen these. */
-const LATE_FINDINGS_CUSTOM_TYPE = "late-auxiliary-findings";
+export const LATE_FINDINGS_CUSTOM_TYPE = "late-auxiliary-findings";
 
 /** What one text tells of one file's blockers. Only `toldBlocker` builds it. */
 export interface ToldBlocker {
@@ -75,7 +75,7 @@ export interface ToldTopic {
 	id: string;
 }
 
-const ROW_KINDS = ["typo", "warn", "style"] as const;
+const ROW_KINDS = ["error", "typo", "warn", "style"] as const;
 
 /** #6623: one late linter row, as far as the transcript needs to know it. */
 export interface ToldRow {
@@ -109,9 +109,11 @@ export function toldRow(finding: Diagnostic, file: string): ToldRow {
 		kind:
 			finding.tool === "typos" || rule.startsWith("typos:")
 				? "typo"
-				: finding.severity === "warning" || finding.severity === "error"
-					? "warn"
-					: "style",
+				: finding.severity === "error"
+					? "error"
+					: finding.severity === "warning"
+						? "warn"
+						: "style",
 		file,
 	};
 }
@@ -561,6 +563,7 @@ export function findingMessage(
 export const lateFindingsMessage = (
 	content: string,
 	blockers: ToldBlocker[],
+	rows: ToldRow[] = [],
 ): FindingMessage => ({
 	customType: LATE_FINDINGS_CUSTOM_TYPE,
 	content,
@@ -568,6 +571,7 @@ export const lateFindingsMessage = (
 	details: {
 		deliveries: [{ id: hashText(content), source: "late-findings" }],
 		blockers,
+		...(rows.length === 0 ? {} : { rows }),
 	},
 });
 
@@ -578,6 +582,7 @@ const SOURCE_TITLES: Record<string, string> = {
 };
 
 const KIND_NAMES: Record<ToldRow["kind"], [string, string]> = {
+	error: ["error", "errors"],
 	typo: ["possible typo", "possible typos"],
 	warn: ["warning", "warnings"],
 	style: ["style note", "style notes"],
@@ -587,6 +592,62 @@ const inFiles = (files: readonly string[]): string => {
 	const names = [...new Set(files)];
 	return names.length === 1 ? `${names[0]}` : `${names.length} files`;
 };
+
+/** "1 error and 2 warnings". */
+const countRows = (rows: readonly Pick<ToldRow, "kind">[]): string =>
+	ROW_KINDS.flatMap((kind) => {
+		const count = rows.filter((row) => row.kind === kind).length;
+		return count ? [`${count} ${KIND_NAMES[kind][count === 1 ? 0 : 1]}`] : [];
+	}).join(" and ");
+
+/** A rule's text up to its first full stop before a new sentence. */
+const firstSentence = (message: string): string =>
+	oneLine(message).split(/(?<=[.!?]) (?=[A-Z])/u)[0] ?? "";
+
+/**
+ * #6623: one late finding as its message prints it: place, rule and the first
+ * sentence, so a long rule text does not push the row past the message cap.
+ */
+export const lateRowLine = (file: string, finding: Diagnostic): string =>
+	`  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${firstSentence(finding.message)}`;
+
+/**
+ * #6623: the late findings of one file under the tool that found them, in the
+ * words the user reads too.
+ */
+export function lateFindingsPart(args: {
+	file: string;
+	findings: readonly Diagnostic[];
+	/** The server that answered; absent: each finding names its tool. */
+	tool?: string | undefined;
+	suppressed: number;
+	/** Found before the last edit and not reported since. */
+	carried?: boolean | undefined;
+}): string {
+	const byTool = new Map<string, Diagnostic[]>();
+	for (const finding of args.findings) {
+		const tool =
+			args.tool ??
+			(finding.tool === "lsp"
+				? (finding.rule?.split(":")[0] ?? "the language server")
+				: finding.tool);
+		byTool.set(tool, [...(byTool.get(tool) ?? []), finding]);
+	}
+	const note =
+		args.suppressed > 0
+			? `; suppressed by disposition: ${args.suppressed} finding(s)`
+			: "";
+	return [...byTool]
+		.map(([tool, findings]) => {
+			const counts = countRows(findings.map((one) => toldRow(one, args.file)));
+			const before = args.carried
+				? ` before your last edit and has not reported since; ${findings.length === 1 ? "it" : "they"} may be fixed`
+				: "";
+			const rows = findings.map((one) => lateRowLine(args.file, one));
+			return `${tool} found ${counts}${before}${note}:\n${rows.join("\n")}`;
+		})
+		.join("\n\n");
+}
 
 function headline(raw: unknown, file?: string): string {
 	const {
@@ -602,13 +663,7 @@ function headline(raw: unknown, file?: string): string {
 			return `${errors} ${errors === 1 ? "error" : "errors"} in ${where}`;
 		}
 		if (rows.length > 0) {
-			const counts = ROW_KINDS.flatMap((kind) => {
-				const count = rows.filter((row) => row.kind === kind).length;
-				return count
-					? [`${count} ${KIND_NAMES[kind][count === 1 ? 0 : 1]}`]
-					: [];
-			});
-			return `${counts.join(" and ")} in ${inFiles(rows.map(({ file }) => file))}`;
+			return `${countRows(rows)} in ${inFiles(rows.map(({ file }) => file))}`;
 		}
 		if (resolved.length > 0) return `resolved blockers in ${inFiles(resolved)}`;
 		return file ? `advisory notes in ${file}` : "advisory notes";
@@ -626,26 +681,38 @@ const hasRows = (value: unknown): boolean =>
 const drawTold = (
 	content: string | undefined,
 	what: string,
-	expanded: boolean,
+	{ expanded, keyHint }: Partial<Parameters<MessageRenderer>[1]>,
 	theme: Parameters<MessageRenderer>[2],
 ) => {
 	const title = theme.fg("accent", `pi-lens told the agent: ${what}`);
 	// Wrapped, never cut: the expanded text is all of what the agent got.
-	return expanded && content !== undefined
-		? new Text(`${title}\n${content}`, 0, 0)
-		: fittedLines([title]);
+	if (expanded && content !== undefined)
+		return new Text(`${title}\n${content}`, 0, 0);
+	// An older host passes no key hints.
+	const hint = keyHint?.("app.tools.expand", "to expand");
+	if (expanded || !hint) return fittedLines([title]);
+	const line = `${title} (${hint})`;
+	// On a narrow terminal the hint takes its own line, so it is not cut off.
+	return {
+		render: (width: number) =>
+			fitLines(
+				visibleWidth(line) <= width ? [line] : [title, `(${hint})`],
+				width,
+			),
+		invalidate: () => {},
+	};
 };
 
 /** A finding entry, as pi draws it. */
 export const renderFindingMessage: MessageRenderer<FindingDetails> = (
 	message,
-	{ expanded },
+	options,
 	theme,
 ) => {
 	return drawTold(
 		typeof message.content === "string" ? message.content : undefined,
 		headline(message.details),
-		expanded,
+		options,
 		theme,
 	);
 };
@@ -724,7 +791,7 @@ export const renderToldLine: EntryRenderer<ToldLine> = (
 		data.blocked === true && !hasRows(data.blockers)
 			? `a blocker${data.file && ` in ${data.file}`}`
 			: headline({ deliveries: [], blockers: data.blockers ?? [] }, data.file),
-		options.expanded,
+		options,
 		theme,
 	);
 };

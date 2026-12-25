@@ -261,7 +261,9 @@ import {
 import {
 	FINDING_CUSTOM_TYPE,
 	isModelAnswer,
+	LATE_FINDINGS_CUSTOM_TYPE,
 	lateFindingsMessage,
+	type ToldRow,
 	readTranscript,
 	type ToldText,
 	withToldTexts,
@@ -1782,6 +1784,7 @@ function activateExtension(
 			renderTurnSummaryMessage,
 		);
 		pi.registerMessageRenderer(FINDING_CUSTOM_TYPE, renderFindingMessage);
+		pi.registerMessageRenderer(LATE_FINDINGS_CUSTOM_TYPE, renderFindingMessage);
 		pi.registerEntryRenderer(TOLD_LINE_ENTRY_TYPE, renderToldLine);
 	} catch (registerRendererErr) {
 		dbg(`message renderer registration failed: ${registerRendererErr}`);
@@ -4529,9 +4532,12 @@ function activateExtension(
 				// The run's last turn end may have told what this would tell again.
 				transcriptEntries.settle(reader);
 				const toldBy = lateAnswerBlockers(runtime, reader);
+				const rows: ToldRow[] = [];
 				const content = await bounded(
 					(signal) =>
 						collectSettledLateAnswers({
+							transcript: reader.transcript,
+							rows,
 							cwd: ctx.cwd,
 							sessionId,
 							signal,
@@ -4562,7 +4568,7 @@ function activateExtension(
 						...event.entries,
 						{
 							type: "custom_message" as const,
-							...lateFindingsMessage(content, toldBy(content)),
+							...lateFindingsMessage(content, toldBy(content), rows),
 						},
 					],
 					continue: true,
