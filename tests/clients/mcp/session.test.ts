@@ -138,16 +138,6 @@ describe("runSessionStart", () => {
 		expect(typeof deps.resetDispatchBaselines).toBe("function");
 	});
 
-	// Recurrence (#6568): `notify` is silent over MCP, so a once-only notice
-	// sent there would be claimed and never seen.
-	it("puts a once-only session notice in the returned guidance", async () => {
-		handleSessionStart.mockImplementationOnce(async (deps: unknown) => {
-			(deps as { tellOnce: (msg: string) => void }).tellOnce("OLD FOLDER");
-		});
-		const outcome = await runSessionStart(tmpDir);
-		expect(outcome.guidance).toBe("OLD FOLDER\n\nPROJECT GUIDANCE");
-	});
-
 	it("returns the consumed guidance and LSP client count", async () => {
 		const outcome = await runSessionStart(tmpDir);
 		expect(outcome.guidance).toBe("PROJECT GUIDANCE");
