@@ -323,6 +323,7 @@ describe("review-graph: a file's hash and imports come from one read (#6617)", (
 	 */
 	it.each([
 		["JS, seq fast path", "ts", "seq"],
+		["JS, seq fast path then sweep", "ts", "seq then sweep"],
 		["JS, sweep", "ts", "sweep"],
 		["JS, reload from disk", "ts", "disk"],
 		["non-JS, seq fast path", "py", "seq"],
@@ -350,7 +351,7 @@ describe("review-graph: a file's hash and imports come from one read (#6617)", (
 						env.tmpDir,
 						changed,
 						facts,
-						path_ === "seq" ? hint : undefined,
+						path_.startsWith("seq") ? hint : undefined,
 					);
 				clearGraphCache();
 				await build();
@@ -376,7 +377,10 @@ describe("review-graph: a file's hash and imports come from one read (#6617)", (
 					await waitForReviewGraphPersistsForTests();
 					clearReviewGraphWorkspaceCache();
 				}
-				const graph = await build();
+				const graph =
+					path_ === "seq then sweep"
+						? await buildOrUpdateGraph(env.tmpDir, [], facts)
+						: await build();
 				expect(hasImport(graph, user, target)).toBe(true);
 			} finally {
 				env.cleanup();

@@ -442,7 +442,7 @@ function stampUnread(
 ): Map<string, string> {
 	let stamped: Map<string, string> | undefined;
 	for (const [file, hash] of hashes ?? []) {
-		if (hash === "missing" && signatures.has(file)) {
+		if (hash === "missing") {
 			stamped ??= new Map(signatures);
 			stamped.set(file, "unread");
 		}
