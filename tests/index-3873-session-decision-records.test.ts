@@ -43,11 +43,11 @@ import {
 } from "vitest";
 import extension from "../index.js";
 import {
-	consumeAgentNudge,
 	queueAgentAdvisory,
 	recordCrossProcessTouches,
 	_resetAgentNudgeForTests,
 } from "../clients/agent-nudge.js";
+import { takeAgentNudge } from "./support/agent-nudges.js";
 import { hashText } from "../clients/finding-identity.js";
 import { _seedProcessSingletonCellForTests } from "../clients/process-singletons.js";
 import { getProjectDataDir } from "../clients/file-utils.js";
@@ -357,6 +357,7 @@ async function turnEnd(runtime: AgentSessionRuntime): Promise<void> {
 			timestamp: Date.now(),
 		},
 		toolResults: [],
+		entries: [],
 	} as never);
 	await sidecarSettled(runtime.session.sessionManager.getSessionId());
 }
@@ -1023,16 +1024,20 @@ describe("#3873 O7: the agent_nudge row names what it delivered", () => {
 	// origin session or queue epoch.
 	it("carries hashed file keys, the writers' session ids, the consuming scope and a drain epoch", async () => {
 		const scope = beginScope({ role: "primary" });
-		recordCrossProcessTouches([
-			// Not in key form: the row hashes the accumulator key, not this spelling.
-			{ path: "/repo/./a.ts", reason: "format", sessionId: "other-session" },
-			{ path: "/repo/b.ts", reason: "autofix" },
-		]);
-		consumeAgentNudge(undefined, scope);
-		recordCrossProcessTouches([
-			{ path: "/repo/a.ts", reason: "format", sessionId: "other-session" },
-		]);
-		consumeAgentNudge(undefined, scope);
+		recordCrossProcessTouches(
+			[
+				// Not in key form: the row hashes the accumulator key, not this spelling.
+				{ path: "/repo/./a.ts", reason: "format", sessionId: "other-session" },
+				{ path: "/repo/b.ts", reason: "autofix" },
+			],
+			scope.capture(),
+		);
+		takeAgentNudge(scope);
+		recordCrossProcessTouches(
+			[{ path: "/repo/a.ts", reason: "format", sessionId: "other-session" }],
+			scope.capture(),
+		);
+		takeAgentNudge(scope);
 
 		const nudges = await rows("agent_nudge");
 		expect(nudges).toHaveLength(2);
@@ -1059,15 +1064,17 @@ describe("#3873 round 2: the agent_nudge row's bounds and producers", () => {
 	// F1. Recurrence: unbounded row growth on a repeat decision. A drain of
 	// many files, from many writer sessions, still writes one bounded row.
 	it("names at most 8 file keys and 4 writer sessions in one row", async () => {
+		const scope = beginScope({ role: "primary" });
 		recordCrossProcessTouches(
 			Array.from({ length: 9 }, (_, i) => ({
 				path: `/repo/f${i}.ts`,
 				reason: "format" as const,
 				sessionId: `writer-${i % 5}`,
 			})),
+			scope.capture(),
 		);
 
-		consumeAgentNudge(undefined, beginScope({ role: "primary" }));
+		takeAgentNudge(scope);
 
 		const [row] = await rows("agent_nudge");
 		expect(row).toMatchObject({ filesTotal: 9 });
@@ -1105,7 +1112,7 @@ describe("#3873 round 2: the agent_nudge row's bounds and producers", () => {
 		return file;
 	}
 
-	// Each turn emits a context event and reads the nudge rows; the wait is
+	// Each turn starts a prompt and reads the nudge rows; the wait is
 	// bounded by waitFor's real-clock deadline, not a turn count (#4865).
 	//
 	// Both callers pass `scaledTestTimeout(30_000)` as their per-test timeout,
@@ -1117,9 +1124,10 @@ describe("#3873 round 2: the agent_nudge row's bounds and producers", () => {
 		let nudge: Row | undefined;
 		const row = await waitFor(() => nudge, Boolean, {
 			yieldControl: async () => {
-				await runtime.session.extensionRunner.emitContext([
-					{ role: "user", content: "keep working", timestamp: Date.now() },
-				] as never);
+				await runtime.session.extensionRunner.emitBeforeAgentStart(
+					{ prompt: "keep working" } as never,
+					{ cwd } as never,
+				);
 				[nudge] = await rows("agent_nudge");
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			},

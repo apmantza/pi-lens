@@ -32,10 +32,8 @@ import {
 	AgentBehaviorClient,
 	type BehaviorWarning,
 } from "../../clients/agent-behavior-client.js";
-import {
-	_resetAgentNudgeForTests,
-	consumeAgentNudge,
-} from "../../clients/agent-nudge.js";
+import { _resetAgentNudgeForTests } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { PI_LENS_SYNTHETIC_MUTATION_FIELD } from "../../clients/mutating-tool.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import {
@@ -279,14 +277,12 @@ it("notices once when an edit is outside the session root (#4218)", async () => 
 				(entry) => entry.kind === "tool-result-outside-project-root",
 			),
 		).toHaveLength(1);
-		expect(
-			consumeAgentNudge(undefined, runtime.sessionScope)?.messages,
-		).toEqual([
+		expect(takeAgentNudge(runtime.sessionScope)?.messages).toEqual([
 			expect.objectContaining({
 				content: expect.stringContaining(outsidePath),
 			}),
 		]);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	} finally {
 		env.cleanup();
 		fs.rmSync(captureRoot, { recursive: true, force: true });
@@ -324,7 +320,7 @@ it("keeps intended vendor skips silent (#4218)", async () => {
 				(entry) => entry.kind === "tool-result-outside-project-root",
 			),
 		).toBe(false);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	} finally {
 		env.cleanup();
 	}
@@ -448,16 +444,12 @@ it(
 			).toEqual([1]);
 			// The run produced nothing, so silence would be ambiguous: the agent is
 			// told the analysis RAN and found nothing.
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope)?.messages,
-			).toEqual([
+			expect(takeAgentNudge(runtime.sessionScope)?.messages).toEqual([
 				expect.objectContaining({
 					content: expect.stringContaining(path.basename(worktree)),
 				}),
 			]);
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 
 			// Bounded: a second silent run in the same worktree is covered by the
 			// first row and advisory, not by a second pair. Each later edit writes
@@ -476,9 +468,7 @@ it(
 					(entry) => entry.kind === "tool-result-linked-worktree",
 				),
 			).toHaveLength(1);
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 
 			// The same clean line from a run that recorded a warning, or that no
 			// language server answered, states nothing: the line is not the verdict.
@@ -489,9 +479,7 @@ it(
 			fs.writeFileSync(worktreeFile, "export const value = 3;\n");
 			await handleToolResult(editResult());
 			expect(vi.mocked(runPipeline).mock.calls).toHaveLength(runsBefore + 3);
-			expect(
-				consumeAgentNudge(undefined, runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		} finally {
 			vi.mocked(runPipeline).mockReset();
 			env.cleanup();
@@ -531,9 +519,9 @@ it("states nothing for a linked-worktree format-only change whose primary did no
 				.map((entry) => entry.kind),
 		).toEqual(["tool-result-linked-worktree"]);
 		expect(
-			(
-				consumeAgentNudge(undefined, runtime.sessionScope)?.messages ?? []
-			).filter((message) => String(message.content).includes("found nothing")),
+			(takeAgentNudge(runtime.sessionScope)?.messages ?? []).filter((message) =>
+				String(message.content).includes("found nothing"),
+			),
 		).toEqual([]);
 	} finally {
 		vi.mocked(runPipeline).mockReset();
@@ -610,8 +598,8 @@ describe("tool_result advisories follow the caller's advisory scope (#5108 F1)",
 				advisoryScope: secondary.capture(),
 			} as never);
 			return {
-				secondary: consumeAgentNudge(undefined, secondary)?.messages ?? [],
-				primary: consumeAgentNudge(undefined, runtime.sessionScope),
+				secondary: takeAgentNudge(secondary)?.messages ?? [],
+				primary: takeAgentNudge(runtime.sessionScope),
 			};
 		} finally {
 			vi.mocked(runPipeline).mockReset();
@@ -712,7 +700,7 @@ it("a linked-worktree result settling after a replacement records nothing in the
 				.filter((entry) => entry.kind.startsWith("tool-result-linked-worktree"))
 				.map((entry) => entry.kind),
 		).toEqual([]);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	} finally {
 		vi.mocked(runPipeline).mockReset();
 		env.cleanup();
@@ -852,7 +840,7 @@ it("classifies outside-root path families through the real tool-result seam (#42
 				(entry) => entry.kind === "tool-result-outside-project-root",
 			);
 			expect(notified, label).toBe(shouldNotify);
-			const advisory = consumeAgentNudge(undefined, runtime.sessionScope);
+			const advisory = takeAgentNudge(runtime.sessionScope);
 			if (shouldNotify) expect(advisory).toBeDefined();
 			else expect(advisory).toBeUndefined();
 		}
@@ -4275,11 +4263,8 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 								filePath: "edit",
 								metadata: { notices: 1, late: "inner-bound" },
 							});
-							expect(
-								consumeAgentNudge(undefined, runtime.sessionScope),
-							).toBeUndefined();
-							const delivered =
-								consumeAgentNudge(undefined, secondary)?.messages ?? [];
+							expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+							const delivered = takeAgentNudge(secondary)?.messages ?? [];
 							expect(delivered).toEqual([
 								expect.objectContaining({
 									content: expect.stringMatching(
@@ -4297,9 +4282,7 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 							settle.get("gone.ts")?.resolve();
 							await new Promise((resolve) => setImmediate(resolve));
 							expect(lateRows()).toHaveLength(1);
-							expect(
-								consumeAgentNudge(undefined, runtime.sessionScope),
-							).toBeUndefined();
+							expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 						} finally {
 							retireScope(secondary, "shutdown");
 						}

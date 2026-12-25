@@ -102,6 +102,8 @@ const CRITICAL_STEPS: [
 	// #5182: the former `oxfmt format check` and `knip` jobs.
 	["ci.yml", "lint-and-typecheck", "Check formatting"],
 	["ci.yml", "lint-and-typecheck", "Run knip"],
+	// #5182: the self-scan the eight Unit shards each ran.
+	["ci.yml", "lint-and-typecheck", "Ast-grep self-scan"],
 	// #5182: the former `Changelog fragment (fast-fail)` job.
 	["ci.yml", "changes", "Validate changelog fragments"],
 ];
@@ -148,6 +150,11 @@ const PRODUCERS: Producer[] = [
 			{ id: "Run knip", stepClass: "verdict" },
 			{ id: "Build compiled clients", stepClass: "setup" },
 			{ id: "Check client dependency boundaries", stepClass: "verdict" },
+			{
+				id: "Fetch PR base for advisory self-scan",
+				stepClass: "best-effort",
+			},
+			{ id: "Ast-grep self-scan", stepClass: "verdict" },
 		],
 	},
 ];
@@ -156,7 +163,7 @@ const PRODUCER_STEP_COUNTS: Record<
 	`${StepWorkflow}:${string}`,
 	Record<StepClass, number>
 > = {
-	"ci.yml:lint-and-typecheck": { verdict: 10, setup: 4, "best-effort": 0 },
+	"ci.yml:lint-and-typecheck": { verdict: 11, setup: 4, "best-effort": 1 },
 };
 
 describe("#3920 sharded required-check failure policy", () => {

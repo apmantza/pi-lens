@@ -140,8 +140,8 @@ the host allows.
 - `activate`: `pi_lens_activate_tools` in a live scope (`rememberLazyTools`,
   `index.ts`), atomic.
 
-A `Context` action is a context call of a live scope (`consumeAgentNudge`,
-`clients/agent-nudge.ts`): under #3757 it prunes the retired scopes'
+A `Context` action is a live scope's drafted entry that pi took (#5905:
+`waitingAgentNudges`, then `settleAgentNudge`, `clients/agent-nudge.ts`): under #3757 it prunes the retired scopes'
 advisories, each with a counted record, and takes its own.
 
 **Which entry a read-guard writer holds** is the constant `LateHandlers`.

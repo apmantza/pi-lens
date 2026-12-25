@@ -16,14 +16,14 @@ name: install-smoke
 #            installs it under npm, Bun and pnpm as pi's `git:` install does,
 #            ending in pi loading the clone.
 #
-# - scope / lsp-handshake: the deep pull-request run (#4291). `scope` reads the PR's
-#            changed files through scripts/ci-changed-files.mjs and says whether
-#            they touch PR_SMOKE_PATHS (RPC, install, LSP launch, trust). If so,
-#            pi-load runs all four pi-install cells on the PR (ubuntu only), and
-#            `lsp-handshake` runs scripts/smoke-tools.mjs --lsp (the tool-smoke
-#            handshake layer) as an advisory check. Any other PR that reaches
-#            this workflow keeps the one pnpm-global cell. One list, so the two
-#            cannot drift: tests/config/pr-smoke-paths.test.ts.
+# - scope: the deep pull-request run (#4291). `scope` reads the PR's changed
+#            files through scripts/ci-changed-files.mjs and says whether they
+#            touch PR_SMOKE_PATHS (RPC, install, LSP launch, trust). If so,
+#            pi-load runs all four pi-install cells on the PR (ubuntu only).
+#            Any other PR that reaches this workflow keeps the one pnpm-global
+#            cell.
+#
+# - lsp-handshake: by dispatch only (#5182); the tool-smoke nightly runs it.
 #
 # Together they reproduce the #285 (pnpm symlink store) / #335 (nested npm)
 # conditions end to end. Resolution failures are hard failures; the build-script
@@ -202,7 +202,8 @@ env:
 
 jobs:
   # #4291: classify the diff once. `smoke` is true when a pull request touches
-  # PR_SMOKE_PATHS and on every other event; pi-load and lsp-handshake read it.
+  # PR_SMOKE_PATHS and on every other event; pi-load and lsp-handshake read it
+  # (the latter only on a dispatch).
   # Fail-open: the script exits 0 on an unreadable file list, and a failed job
   # (continue-on-error) leaves the output empty, which pi-load reads as "not
   # false", so the full matrix runs. "(advisory)" is load-bearing (#3087).
@@ -411,22 +412,19 @@ jobs:
           git add -A && git commit -qm init
           node "$GITHUB_WORKSPACE/scripts/rpc-load-check.mjs" "$(command -v pi)"
 
-  # #4291: the tool-smoke LSP handshake layer (install + spawn + initialize each
-  # server) on a pull request that touches PR_SMOKE_PATHS, so a break in LSP
-  # launch or the installer shows on the PR and not only in the nightly. Same
-  # command and fixtures as tool-smoke.yml's "LSP handshake layer" step; the
-  # gating diagnostics gate and the other layers stay nightly-only. ADVISORY:
-  # continue-on-error keeps the workflow run green, and its check row can still
-  # read failure (run 38641583432), so the "(advisory)" name is what tells
-  # ci-verdict not to gate on it (#3087). The failing rows are the signal, in
-  # the step summary and as warning annotations. A PR runner provisions node, python
-  # and the Elixir toolchain, so a server whose other toolchain is absent
-  # reports a skipped row, as it does on a dev box; tool-smoke.yml provisions
-  # the full set.
+  # #4291, #5182: the tool-smoke LSP handshake layer (install + spawn +
+  # initialize each server). By hand only: tool-smoke.yml's nightly "LSP
+  # handshake layer" step runs the same command on master with more toolchains,
+  # and files a tracking issue when it reds. A dispatch of this workflow runs it
+  # on a branch. ADVISORY: continue-on-error keeps the run green, and the
+  # "(advisory)" name tells ci-verdict not to gate on it (#3087). The failing
+  # rows are in the step summary and as warning annotations. This runner
+  # provisions node, python and the Elixir toolchain, so a server whose other
+  # toolchain is absent reports a skipped row.
   lsp-handshake:
     name: LSP handshake (advisory)
     needs: scope
-    if: github.event_name == 'pull_request' && needs.scope.outputs.smoke == 'true'
+    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.smoke == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
     # The longest of 27 runs in 2026-12 took 5.6 minutes (#5182).

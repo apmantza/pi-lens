@@ -539,8 +539,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `turn-end-findings` row. 65 -> 67 (#4750): the top partition's write
 		// stamp and its shape check read the same row. 67 -> 69 (#5790 r3): the
 		// own-session remedy and the final refusal pass the same row to
-		// `unattributedRecordRemedy`.
-		"clients/git-guard.ts": 69,
+		// `unattributedRecordRemedy`. 69 -> 76 (#5905): `recordedBlockerText`
+		// reads the same row for the blocker reminder.
+		"clients/git-guard.ts": 76,
 		"clients/govulncheck-client.ts": 4,
 		"clients/inline-blocker-dispositions.ts": 3,
 		// #3654: the unified bridge's own `record()` API (RFC §3) — a method
@@ -592,7 +593,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 7 (#6208): the turn-end writer's `record` parameter moved to the
 		// record owner, clients/test-run-record.ts, as `base`.
 		// 7 -> 8 (#5905): a live replay hands its ledger entry on whole.
-		"clients/runtime-turn.ts": 8,
+		"clients/runtime-turn.ts": 9, // +1 (#5905): the same row, handed to its settle
 		"clients/search-read-registration.ts": 1,
 		"clients/test-runner-client.ts": 4,
 		// 15 -> 16 (#5259): the stage-time idle read writes its failure through

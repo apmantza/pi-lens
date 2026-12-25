@@ -11,9 +11,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
 	_resetAgentNudgeForTests,
 	agentAdvisoryStore,
-	consumeAgentNudge,
 	queueAgentAdvisory,
 } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -35,7 +35,7 @@ function ctx(source: AdoptContext["source"]): AdoptContext {
 }
 
 function texts(scope: ReturnType<typeof beginScope>): string[] {
-	return (consumeAgentNudge(undefined, scope)?.messages ?? []).map(
+	return (takeAgentNudge(scope)?.messages ?? []).map(
 		(message) => message.content,
 	);
 }
@@ -58,7 +58,9 @@ describe("#3612 the agent-advisories store", () => {
 		queueAgentAdvisory("mine", own.capture());
 		queueAgentAdvisory("theirs", other.capture());
 
-		expect(agentAdvisoryStore.snapshot(own)).toEqual(["mine"]);
+		expect(agentAdvisoryStore.snapshot(own)).toEqual([
+			{ id: expect.any(String), text: "mine" },
+		]);
 	});
 
 	it("re-tags the predecessor's advisory from the slot, with no drop record", () => {
@@ -80,7 +82,7 @@ describe("#3612 the agent-advisories store", () => {
 		const payload = agentAdvisoryStore.snapshot(before);
 		retireScope(before, "reload");
 		// A context call between the shutdown and the start prunes it.
-		expect(consumeAgentNudge(undefined, before)).toBeUndefined();
+		expect(takeAgentNudge(before)).toBeUndefined();
 		const after = beginScope({ role: "primary" });
 
 		void agentAdvisoryStore.restore(after, payload, ctx("slot"));

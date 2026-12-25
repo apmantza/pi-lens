@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ProjectDiskStamp } from "../../clients/project-disk-stamp.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -33,6 +34,7 @@ import {
 } from "../../clients/project-trust.js";
 import { CREATED_IMPORT_SCAN_MAX_FILES } from "../../clients/lsp/created-import-targets.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { unchangedStamp } from "../support/unchanged-cache-context.js";
 import { withEnv } from "../support/with-env.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -46,7 +48,8 @@ const fakeServer = fileURLToPath(
 );
 const env = setupTestEnvironment(PREFIX);
 const workspace = env.tmpDir;
-const trace = path.join(workspace, "server.trace");
+// Outside the workspace: a file written there is a project change (#6547).
+const trace = path.join(setupTestEnvironment(PREFIX).tmpDir, "server.trace");
 
 async function diagnose(
 	args: { paths: string[] } | { path: string },
@@ -126,6 +129,10 @@ let service:
 				content: string,
 				options: { diagnostics: "document" | "none"; source: string },
 			) => Promise<unknown>;
+			runWorkspaceDiagnostics: (
+				cwd: string,
+				options: { files: string[]; diskStamp: ProjectDiskStamp },
+			) => Promise<Array<{ filePath: string; diagnostics: unknown[] }>>;
 	  }
 	| undefined;
 
@@ -513,28 +520,49 @@ describe("review round 3 on #4926 (#4532 gap 13)", () => {
 	// importers (the cap) a call resolves. In one call over the batch in order,
 	// a full cap of clean files ahead of a file with a finding left that file's
 	// import unchecked, and its changed import was never sent.
-	it("resolves a file with a finding after a full cap of clean entries", async () => {
-		const dir = path.join(workspace, "split-clean");
-		fs.mkdirSync(dir, { recursive: true });
-		const clean = Array.from(
-			{ length: CREATED_IMPORT_SCAN_MAX_FILES },
-			(_, index) => {
-				const file = path.join(dir, `clean${index}.ts`);
-				fs.writeFileSync(file, `export const c${index} = 1;\n`);
-				return file;
-			},
-		);
-		const { user, dep } = pair("split");
-		age(dep);
-		expect((await diagnose({ paths: [...clean, user] })).findings).toBe(1);
+	// #6547: a change in the project refuses all the clean entries at once, so
+	// they come after the others also when nothing is served from them.
+	it.each(["batch", "sweep"])(
+		"resolves a file with a finding after a full cap of clean entries, %s",
+		async (route) => {
+			const dir = path.join(workspace, `split-clean-${route}`);
+			fs.mkdirSync(dir, { recursive: true });
+			const clean = Array.from(
+				{ length: CREATED_IMPORT_SCAN_MAX_FILES },
+				(_, index) => {
+					const file = path.join(dir, `clean${index}.ts`);
+					fs.writeFileSync(file, `export const c${index} = 1;\n`);
+					return file;
+				},
+			);
+			const { user, dep } = pair(`split-${route}`);
+			age(dep);
+			const files = [...clean, user];
+			let digest = 0;
+			const ask = async () => {
+				if (route === "batch")
+					return (await diagnose({ paths: files })).findings;
+				const results = await service?.runWorkspaceDiagnostics(workspace, {
+					files,
+					// Each call after a change, as `lookBeforeAnswer` would say.
+					diskStamp: {
+						...unchangedStamp(workspace),
+						digest: String(digest++),
+					},
+				});
+				return results?.find(({ filePath }) => filePath === user)?.diagnostics
+					.length;
+			};
+			expect(await ask()).toBe(1);
 
-		const mark = traceLines().length;
-		fs.writeFileSync(dep, "export const NEW = 1;\n");
-		const first = await diagnose({ paths: [...clean, user] });
+			const mark = traceLines().length;
+			fs.writeFileSync(dep, "export const NEW = 1;\n");
 
-		expect(first.findings).toBe(0);
-		// Each live client gets one on the one shared trace, so the count says
-		// only that the check sent.
-		expect(changedEventsFor(dep, mark)).toBeGreaterThan(0);
-	}, 120_000);
+			expect(await ask()).toBe(0);
+			// Each live client gets one on the one shared trace, so the count says
+			// only that the check sent.
+			expect(changedEventsFor(dep, mark)).toBeGreaterThan(0);
+		},
+		120_000,
+	);
 });

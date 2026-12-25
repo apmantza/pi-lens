@@ -164,9 +164,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :71, :92, :218 (#5932: `statFindingPath` moved to the kernel, with a `none:` line)
 	"clients/agent-nudge.ts": {
 		silent: 3,
-		sites: "fdfd1f788e476be6",
+		sites: "539b07ee3a06fd20",
 		reason: PRE_RULE,
-	}, // :427, :431, :615
+	}, // :579, :583, :636
 	"clients/analysis-root.ts": {
 		silent: 1,
 		sites: "982e4bf7cbf8077f",
@@ -1293,7 +1293,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :196, :204, :228, :333, :572
 	"index.ts": {
 		silent: 47,
-		sites: "a74df071abd990e7",
+		sites: "907c895d5c9bd8c0",
 		reason: SHARP_HOST,
 	},
 	"mcp/analyze-cli.ts": {

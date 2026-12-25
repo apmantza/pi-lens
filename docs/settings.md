@@ -91,8 +91,7 @@ column is the effective behavior when nothing is set.
 | `--no-read-guard` | `readGuard.enabled` | global | read-before-edit monitor **on** |
 | `--no-read-expansion` | `readGuard.expandReads` | global | read widening **on** (guard stays active when disabled) |
 | `--no-lens-context` | `contextInjection.enabled` | global | context injection **on** |
-| `/lens-context-show-toggle` (session only) | `contextInjection.show` | global | turn-end findings in your terminal **off** |
-| `--lens-retain-injections` | `contextInjection.retain` | global | **off**, except **on** when unset for `anthropic-messages` and `claude-bridge` models (#5770, #5931), for locally served models: pi's `llama.cpp` provider or a base URL on this machine or its own network (#5852), and once the session's own usage records show the provider served a cached prompt for that provider and model (#6109) |
+| `/lens-context-show-toggle` (session only) | `contextInjection.show` | global | what pi-lens told the agent, in your terminal **off** |
 | `--lens-turn-summary` | `turnSummary.enabled` | global | **off** |
 | `--lens-actionable-warnings` | `actionableWarnings.enabled` | global | **off** |
 | `--lens-actionable-warning-actions` | `actionableWarnings.includeLspCodeActions` | global | **off** |
@@ -132,6 +131,9 @@ non-disableable names emit `PILENS_CFG_0009`.
 
 When a lower-precedence supported global config file is shadowed by the
 winning file, pi-lens records the notice once with `PILENS_CFG_0010`.
+
+The `contextInjection.retain*` keys of earlier releases still load and have no
+effect. pi-lens names the ones it finds in one notice, `PILENS_CFG_0011`.
 
 Valid names for `tools.<name>.enabled` include `ast_grep_search`,
 `ast_grep_replace`, `ast_grep_outline`, `lsp_navigation`,

@@ -8,11 +8,11 @@ import {
 } from "../../clients/late-answer-drain.js";
 import {
 	_resetAgentNudgeForTests,
-	consumeAgentNudge,
 	queueAgentAdvisory,
 	agentAdvisoryStore,
 	queueMissingAnswerLine,
 } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import {
 	adoptHandoff,
 	beginScope,
@@ -622,7 +622,7 @@ describe("settlement late-answer drain", () => {
 			const result = collectSettledLateAnswers({ ...args, scope });
 			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS);
 			expect(await result).toBeUndefined();
-			return (consumeAgentNudge(undefined, scope)?.messages ?? []).map(
+			return (takeAgentNudge(scope)?.messages ?? []).map(
 				(message) => message.content,
 			);
 		};
@@ -694,7 +694,7 @@ describe("settlement late-answer drain", () => {
 		return { settle, carry };
 	}
 	const drain = (scope: ReturnType<typeof beginScope>) =>
-		consumeAgentNudge(undefined, scope)?.messages.length ?? 0;
+		takeAgentNudge(scope)?.messages.length ?? 0;
 
 	it("names a server again when the full advisory queue dropped its line", async () => {
 		const { settle } = await missingPrimary();
@@ -794,9 +794,9 @@ describe("settlement late-answer drain", () => {
 			);
 			expect((rows[0]!.metadata as any).source).toBe("late-primary");
 			// An abort is a transition too: the next message still says so.
-			expect(
-				consumeAgentNudge(undefined, args.runtime.sessionScope)?.messages,
-			).toHaveLength(1);
+			expect(takeAgentNudge(args.runtime.sessionScope)?.messages).toHaveLength(
+				1,
+			);
 			if (!abort) {
 				const settleMetadata = (await settleRows()).slice(beforeRows)[0]!
 					.metadata as Record<string, unknown>;
@@ -1283,9 +1283,7 @@ describe("settlement late-answer drain", () => {
 		const again = collectSettledLateAnswers(args);
 		await vi.advanceTimersByTimeAsync(3000);
 		expect(await again).toBeUndefined();
-		expect(
-			consumeAgentNudge(undefined, args.runtime.sessionScope),
-		).toBeUndefined();
+		expect(takeAgentNudge(args.runtime.sessionScope)).toBeUndefined();
 	});
 
 	it("a scope retired during recovery emits no bound gap", async () => {

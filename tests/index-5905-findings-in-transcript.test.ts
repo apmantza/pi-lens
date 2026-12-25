@@ -129,12 +129,16 @@ describe("#6552: a finding after a tool result is a session entry", () => {
 			const at = after[0]?.[0]?.at ?? 0;
 			expect(last(handle)[at - 1]?.role).toBe("toolResult");
 			const rows = (await handle.latencyRows()).rows.filter(
-				(row) => row.phase === "transcript_delivery" && row.filePath === proj,
+				(row) =>
+					row.phase === "transcript_delivery" &&
+					row.filePath === proj &&
+					(row.metadata as { kind?: string } | undefined)?.kind !==
+						"session-guidance",
 			);
 			expect(rows.map((row) => row.metadata)).toEqual([
 				{
 					kind: "turn-end",
-					deliveryId: entry?.details.deliveryId,
+					deliveryId: entry?.details.deliveries[0]?.id,
 					chars: entry?.content.length,
 					blockers: 1,
 				},
@@ -223,8 +227,8 @@ describe("#5905: a transcript that lost the entry gets an open blocker back", ()
 			expect(back[0]?.text).toContain(BAD);
 			expect(back[0]?.text).not.toContain("Historical finding");
 			expect(reminders(handle)).toHaveLength(1);
-			expect(reminders(handle)[0]?.details.deliveryId).not.toBe(
-				first?.details.deliveryId,
+			expect(reminders(handle)[0]?.details.deliveries[0]?.id).not.toBe(
+				first?.details.deliveries[0]?.id,
 			);
 			await handle.prompt("p4");
 			expect(toldIn(last(handle))).toEqual(back);
@@ -258,7 +262,7 @@ describe("#5905: a transcript that lost the entry gets an open blocker back", ()
 	);
 
 	it(
-		"/tree away from the entry of a run's last turn: it is not told again",
+		"/tree away from the entry of a run's last turn: only the gate's stale blocker is told",
 		{ timeout: CASE_TIMEOUT_MS },
 		async () => {
 			// No request follows that entry. Settled only by the next one, a message
@@ -278,7 +282,13 @@ describe("#5905: a transcript that lost the entry gets an open blocker back", ()
 			expect(findingEntries(handle)).toHaveLength(2);
 			await handle.session.navigateTree(entryIdOf(handle, "user"));
 			await handle.prompt("p2");
-			expect(toldIn(last(handle))).toEqual([]);
+			// The file was repaired outside pi, so the gate still refuses the commit
+			// for it, and the reminder says so (A7). The turn-end message, which the
+			// other branch holds, does not come again.
+			const told = toldIn(last(handle));
+			expect(told).toHaveLength(1);
+			expect(told[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
+			expect(told[0]?.text).toContain("stale");
 			expect(handle.errors).toEqual([]);
 		},
 	);
@@ -305,9 +315,11 @@ describe("#5905: a transcript that lost the entry gets an open blocker back", ()
 			await forked.prompt("p3");
 			await forked.prompt("p4");
 			const told = toldIn(last(forked));
-			expect(told).toHaveLength(fixed ? 0 : 1);
-			if (!fixed) expect(told[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
-			// Only a check of the new bytes clears the record the parent left.
+			// Only a check of the new bytes clears the record the parent left, so
+			// the gate blocks both, and the reminder names both (A7).
+			expect(told).toHaveLength(1);
+			expect(told[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
+			expect(told[0]?.text.includes("stale")).toBe(fixed);
 			expect(gateAnswer(forked)).toBe("blocked");
 			expect(forked.errors).toEqual([]);
 		},
@@ -411,7 +423,13 @@ describe("#5905: an entry pi did not take is not delivered", () => {
 				.flatMap((entry) =>
 					entry.type === "custom_message" ? [entry.customType] : [],
 				);
-			expect(types).toEqual(["other", "pilens:finding", "other"]);
+			// The first is the session's guidance.
+			expect(types).toEqual([
+				"pilens:finding",
+				"other",
+				"pilens:finding",
+				"other",
+			]);
 		},
 	);
 });

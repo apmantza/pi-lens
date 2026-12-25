@@ -119,6 +119,10 @@ const HANG_PROJECT_INFO = ["1", "cancel"].includes(
 // #5943: advertise typescript.tsserverRequest and resolve its file argument
 // the way typescript-language-server 5.3.0's toOpenDocument does (URI-parsed).
 const TSSERVER_SYNC = process.env.FAKE_LSP_TSSERVER_SYNC === "1";
+// #6547: how long it takes to answer a sync diagnostics request (a large file).
+const TSSERVER_SYNC_DELAY_MS = Number(
+	process.env.FAKE_LSP_TSSERVER_SYNC_DELAY_MS ?? "0",
+);
 // #5097: "FAKE_LSP_HANG_METHODS=a,b" accepts those request methods and never
 // answers them, and ignores a `$/cancelRequest` for them, like a wedged server.
 // The trace file shows what arrived. Empty by default.
@@ -752,6 +756,8 @@ function exportsOf(text, dir) {
 }
 
 function checkerDiagnostics(uri) {
+	// #6547: tsserver's shape: no registered watcher, it reads the disk itself.
+	if (process.env.FAKE_LSP_READS_DISK === "1") closedViews.clear();
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
 	const diagnostics = [];
@@ -3199,18 +3205,22 @@ function handle(raw) {
 					sub === "syntacticDiagnosticsSync" ||
 					sub === "suggestionDiagnosticsSync"
 				) {
-					send({
-						jsonrpc: "2.0",
-						id: data.id,
-						result: {
-							seq: 0,
-							type: "response",
-							command: sub,
-							request_seq: 1,
-							success: true,
-							body: [],
-						},
-					});
+					const answer = () =>
+						send({
+							jsonrpc: "2.0",
+							id: data.id,
+							result: {
+								seq: 0,
+								type: "response",
+								command: sub,
+								request_seq: 1,
+								success: true,
+								body: [],
+							},
+						});
+					if (TSSERVER_SYNC_DELAY_MS > 0)
+						setTimeout(answer, TSSERVER_SYNC_DELAY_MS);
+					else answer();
 					return;
 				}
 				if (sub === "projectInfo") {

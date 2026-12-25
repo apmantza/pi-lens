@@ -163,10 +163,14 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 			entry.run?.includes("check-tla-models.mjs"),
 		);
 		expect(step?.env?.SHARD).toBe("${{ matrix.shard }}");
+		// #5182: unwired, the empty variable checks every model again.
+		expect(step?.env?.FORMAL_DIRS).toBe(
+			"${{ needs.changes.outputs.formal_dirs }}",
+		);
 		expect(step?.run?.trim().split("\n")).toEqual([
 			"java -version",
 			'test "${SHARD##*/}" = "${{ strategy.job-total }}"',
-			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }"',
+			'node scripts/check-tla-models.mjs --shard "${SHARD#shard }" --dirs "$FORMAL_DIRS"',
 		]);
 	});
 

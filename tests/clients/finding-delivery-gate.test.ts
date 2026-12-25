@@ -101,7 +101,7 @@ const EXPECTED_SURFACE_IDS = [
 	"lens-diagnostics:mode-all",
 	"lens-diagnostics:mode-delta",
 	"widget-state:footer",
-	"agent-nudge:context-message",
+	"agent-nudge:transcript-entry",
 	"test-runner-delivery:custom-entry",
 	"project-diagnostics:persisted-snapshot",
 	// #2028: the remaining agent-facing surfaces.
@@ -698,7 +698,7 @@ const FINDING_READS: ReadonlyArray<{ module: string; names: string[] }> = [
 	{ module: "clients/diagnostic-tracker.ts", names: ["getDiagnosticTracker"] },
 	{
 		module: "clients/test-runner-delivery.ts",
-		names: ["consumeStagedTestRunnerFindings"],
+		names: ["waitingTestRunnerFindings"],
 	},
 	{
 		module: "clients/runtime-context.ts",

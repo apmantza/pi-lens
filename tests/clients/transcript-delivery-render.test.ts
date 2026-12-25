@@ -31,7 +31,11 @@ function draw(
 	width = 60,
 ) {
 	const message = findingMessage(
-		{ deliveryId: "d", content: CONTENT, blockers },
+		{
+			deliveries: [{ id: "d", source: "turn-end" }],
+			content: CONTENT,
+			blockers,
+		},
 		true,
 	);
 	const component = new CustomMessageComponent(

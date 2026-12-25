@@ -302,7 +302,14 @@ async function runRow(
 		fs.mkdirSync(path.dirname(absFile), { recursive: true });
 		fs.renameSync(path.join(workspace, typescript.file), absFile);
 	}
-	const row = { ...typescript, file, phases, noCleanAnswer };
+	// The grid only: the stored-answer witness (#6547) has its own tests.
+	const row = {
+		...typescript,
+		file,
+		phases,
+		noCleanAnswer,
+		storedReplay: undefined,
+	};
 	const roots = new Set<string>();
 	const calls: string[] = [];
 	const advance = lagMs || editLagMs ? fakeClock() : () => {};

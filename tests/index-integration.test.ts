@@ -21,7 +21,6 @@ import {
 import {
 	makeContextWithSystemEvent,
 	makeSessionStartEvent,
-	makeSystemHead,
 } from "./support/host-event-factory.js";
 // #2146: process-scope state (the primary-session registration, the instance
 // registry's mutation tail) now lives on `globalThis`, so `vi.resetModules()`
@@ -1930,136 +1929,8 @@ describe("index.ts integration", () => {
 		expect(context).toBeTypeOf("function");
 		return context as IntegrationHook;
 	}
-	const injectedMatcher = expect.objectContaining({
-		role: "user",
-		content: expect.stringContaining(
-			"[pi-lens automated context — not a user request]",
-		),
-	});
-
 	it(
-		"context handler appends guidance to the active user prompt (#3693)",
-		async () => {
-			const context = await loadContextHandler();
-
-			const cacheManager = new CacheManager(false);
-			cacheManager.writeCache(
-				"session-start-guidance",
-				{ content: "Use pi-lens tools when useful." },
-				tmpDir,
-			);
-
-			// A realistic multi-turn transcript: assistant + prior user turns precede
-			// the current user prompt.
-			const firstUser = { role: "user", content: "Start the task" };
-			const assistant = { role: "assistant", content: "On it." };
-			const finalUser = { role: "user", content: "Fix the bug" };
-			const existing = [firstUser, assistant, finalUser];
-			// #4631 round 6 (R6-1): the host's `context_with_system` event leads
-			// with the system head, and the handler must hand it back untouched.
-			const head = makeSystemHead();
-
-			const result = (await context(
-				makeContextWithSystemEvent(existing, head),
-				{ cwd: tmpDir },
-			)) as { messages: Array<{ role: string; content: unknown }> };
-
-			// Full expected ordering: the host's head, prior turns, then the
-			// updated final user prompt with guidance appended —
-			// [head, firstUser, assistant, updatedFinalUser].
-			expect(result.messages).toHaveLength(4);
-			// #4631 round 6 (R6-1): the host's shape is a SYSTEM message at index
-			// 0, exactly as the builder sends it; a handler that dropped it would
-			// shift every turn below.
-			// Compared against a FRESH builder output, not the event's own object: a
-			// handler that mutated the head in place would pass the reference check.
-			expect(result.messages[0]).toEqual(makeSystemHead());
-			expect(result.messages[0].role).toBe("system");
-			expect(result.messages[1]).toEqual(firstUser);
-			expect(result.messages[2]).toEqual(assistant);
-
-			const last = result.messages[3];
-			expect(last.role).toBe("user");
-			expect(last.content).toContain(
-				"Fix the bug\n\n[pi-lens automated context — not a user request]",
-			);
-			expect(last.content).toContain("Use pi-lens tools when useful.");
-
-			// Original user message is not mutated in place (#3693 constraint 1)
-			expect(finalUser.content).toBe("Fix the bug");
-			expect(last).not.toBe(finalUser);
-
-			// Non-empty input preserved (fe0ed5da)
-			expect(result.messages.length).toBeGreaterThan(0);
-		},
-		INTEGRATION_TIMEOUT_MS,
-	);
-
-	it(
-		"context injection keeps the prior-conversation prefix byte-identical across turns (#1016 & #3693 cache win)",
-		async () => {
-			const firstUser = { role: "user", content: "Start the task" };
-			const assistant = { role: "assistant", content: "On it." };
-			const finalUser = { role: "user", content: "Fix the bug" };
-			// #4631 round 6 (R6-1): the same host head leads BOTH turns, so the
-			// prefix comparison below measures the real cached bytes.
-			const head = makeSystemHead();
-			const baseTranscript = () =>
-				makeContextWithSystemEvent(
-					[{ ...firstUser }, { ...assistant }, { ...finalUser }],
-					head,
-				);
-
-			// Turn A
-			const contextA = await loadContextHandler();
-			new CacheManager(false).writeCache(
-				"session-start-guidance",
-				{ content: "Finding A" },
-				tmpDir,
-			);
-			const resultA = (await contextA(baseTranscript(), { cwd: tmpDir })) as {
-				messages: Array<{ role: string; content: unknown }>;
-			};
-
-			// Turn B — same base transcript, different injected finding. Fresh module
-			// registration to mirror a second independent turn.
-			vi.resetModules();
-			const contextB = await loadContextHandler();
-			new CacheManager(false).writeCache(
-				"session-start-guidance",
-				{ content: "Completely different Finding B" },
-				tmpDir,
-			);
-			const resultB = (await contextB(baseTranscript(), { cwd: tmpDir })) as {
-				messages: Array<{ role: string; content: unknown }>;
-			};
-
-			// The prior conversation prefix (everything up to the trailing user prompt)
-			// is identical between the two turns — this is what prefix-caching providers reuse.
-			const prefixA = resultA.messages.slice(0, -1);
-			const prefixB = resultB.messages.slice(0, -1);
-			// Assert that turn 2's prefix equals turn 1's prefix byte-for-byte:
-			expect(prefixB).toEqual(prefixA);
-			// #4631 round 6 (R6-1): the prefix the providers cache is the host's
-			// head plus the prior turns — the user message sits at index 1.
-			expect(prefixA).toEqual([makeSystemHead(), firstUser, assistant]);
-
-			// The trailing message starts with the same user prompt text across turns
-			const lastA = resultA.messages[resultA.messages.length - 1];
-			const lastB = resultB.messages[resultB.messages.length - 1];
-			expect((lastA.content as string).startsWith("Fix the bug\n\n")).toBe(
-				true,
-			);
-			expect((lastB.content as string).startsWith("Fix the bug\n\n")).toBe(
-				true,
-			);
-			expect(lastA.content).not.toEqual(lastB.content);
-		},
-		INTEGRATION_TIMEOUT_MS,
-	);
-
-	it(
-		"context handler falls back to prepend for an empty transcript (fe0ed5da: never empty input)",
+		"context handler never changes a request, also while guidance waits (#5905)",
 		async () => {
 			const context = await loadContextHandler();
 			new CacheManager(false).writeCache(
@@ -2067,91 +1938,15 @@ describe("index.ts integration", () => {
 				{ content: "Use pi-lens tools when useful." },
 				tmpDir,
 			);
-
-			const result = (await context({ messages: [] }, { cwd: tmpDir })) as {
-				messages: Array<{ role: string; content: unknown }>;
-			};
-
-			// Degenerate case: no trailing message to sit before, so we emit just the
-			// injected block (identical to pre-#1016 behavior) — never empty input.
-			// #4631 round 6 (R6-1): this cell stays HEADLESS on purpose. The branch
-			// it reaches (`existingMessages.length === 0`) is unreachable from a
-			// host, which always leads the transcript with the system head; giving
-			// it a head would delete its only coverage.
-			expect(result.messages.length).toBeGreaterThan(0);
-			expect(result.messages[0]).toEqual(injectedMatcher);
-		},
-		INTEGRATION_TIMEOUT_MS,
-	);
-
-	it(
-		"context handler appends (does NOT splice before) a trailing tool_result so tool_use/tool_result adjacency survives mid-loop (#1016 guard)",
-		async () => {
-			const context = await loadContextHandler();
-			new CacheManager(false).writeCache(
-				"session-start-guidance",
-				{ content: "Use pi-lens tools when useful." },
-				tmpDir,
-			);
-
-			// Mid-agentic-loop continuation: the tail is an assistant `tool_use` block
-			// immediately followed by the matching `user` `tool_result`. The `context`
-			// event fires on this call too, and splicing an injected `user` message
-			// BETWEEN them yields a 400 ("tool_use ids were found without tool_result
-			// blocks") on Anthropic/Bedrock/OpenAI. The injected findings must therefore
-			// be APPENDED after the tool_result, never inserted before it.
-			const firstUser = { role: "user", content: "Start the task" };
-			const toolUse = {
-				role: "assistant",
-				content: [{ type: "tool_use", id: "tu_1", name: "read", input: {} }],
-			};
-			const toolResult = {
-				role: "user",
-				content: [{ type: "tool_result", tool_use_id: "tu_1", content: "ok" }],
-			};
-			const existing = [firstUser, toolUse, toolResult];
-			// #4631 round 6 (R6-1): the host's transcript leads with the system head.
-			const head = makeSystemHead();
-
-			const result = (await context(
-				makeContextWithSystemEvent(existing, head),
-				{ cwd: tmpDir },
-			)) as { messages: Array<{ role: string; content: unknown }> };
-
-			// tool_result stays IMMEDIATELY after its tool_use — nothing spliced between.
-			const toolUseIdx = result.messages.findIndex((m) => m === toolUse);
-			expect(toolUseIdx).toBeGreaterThanOrEqual(0);
-			expect(result.messages[toolUseIdx + 1]).toBe(toolResult);
-
-			// The findings are appended AFTER the whole transcript, not before the tail.
-			expect(result.messages.slice(1, 1 + existing.length)).toEqual(existing);
-			expect(result.messages[result.messages.length - 1]).toEqual(
-				injectedMatcher,
-			);
-
-			// index-0 stability still holds (cache prefix preserved): the host's
-			// head is still at index 0, and the first user turn follows it.
-			// Compared against a FRESH builder output, not the event's own object: a
-			// handler that mutated the head in place would pass the reference check.
-			expect(result.messages[0]).toEqual(makeSystemHead());
-			expect(result.messages[0].role).toBe("system");
-			expect(result.messages[1]).toEqual(firstUser);
-		},
-		INTEGRATION_TIMEOUT_MS,
-	);
-
-	it(
-		"context handler is a no-op when there is nothing to inject",
-		async () => {
-			const context = await loadContextHandler();
-			// No cache written → nothing to inject → handler returns undefined (no
-			// override), so a non-injecting turn is byte-identical to no handler.
+			// The text goes to the transcript (`index-5905-one-seam.test.ts`). An
+			// answer here would replace pi's list for this one request only.
 			const finalUser = { role: "user", content: "Fix the bug" };
 			// #4631 round 6 (R6-1): a real request, head included, so the no-op
 			// answer is measured on the shape the host sends.
-			const result = await context(makeContextWithSystemEvent([finalUser]), {
-				cwd: tmpDir,
-			});
+			const result = await context(
+				makeContextWithSystemEvent([finalUser]),
+				makeCtx({ cwd: tmpDir }),
+			);
 			expect(result).toBeUndefined();
 		},
 		INTEGRATION_TIMEOUT_MS,
@@ -3265,6 +3060,12 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 		autofixTools: ["ruff:1"],
 	});
 
+	/** A session with no id and nothing said yet. */
+	const EMPTY_TRANSCRIPT = {
+		getBranch: () => [],
+		buildContextEntries: () => [],
+	};
+
 	async function driveEditThenTurnEnd(
 		handlers: ReturnType<typeof createMockPi>["handlers"],
 		filePath: string,
@@ -3295,9 +3096,10 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 		const turnEnd = handlers.turn_end?.[0];
 		expect(turnEnd).toBeTypeOf("function");
 		await turnEnd?.(
-			{},
+			{ entries: [] },
 			{
 				cwd: tmpDir,
+				sessionManager: EMPTY_TRANSCRIPT,
 				ui: {
 					notify: vi.fn(),
 					setStatus: () => {},
@@ -3311,7 +3113,11 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 		handlers: ReturnType<typeof createMockPi>["handlers"],
 		// #2884: a caller driving two concurrent activations needs each settle to
 		// carry its OWN session ctx. Default unchanged for every existing caller.
-		ctx: unknown = { cwd: tmpDir, isIdle: () => true },
+		ctx: unknown = {
+			cwd: tmpDir,
+			isIdle: () => true,
+			sessionManager: EMPTY_TRANSCRIPT,
+		},
 	) {
 		const settled = handlers.agent_settled?.[0];
 		expect(settled).toBeTypeOf("function");
@@ -3397,17 +3203,14 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 			await fireAgentSettled(handlers);
 			// The production session-start path clears in-memory delivery state.
 			// Eligibility must survive that reset and reach the next context build.
-			await mock.emit(
-				"session_start",
-				{},
-				makeCtx({ cwd: tmpDir, sessionId: stagedSessionId }),
-			);
+			const ctx = makeCtx({ cwd: tmpDir, sessionId: stagedSessionId });
+			await mock.emit("session_start", {}, ctx);
 
 			expect(sentMessages).toHaveLength(0);
 			const firstContext = await mock.emit(
 				"context_with_system",
 				makeContextWithSystemEvent([{ role: "user", content: "continue" }]),
-				{ cwd: tmpDir },
+				ctx,
 			);
 			const messages = (
 				firstContext as { messages?: Array<{ content: string }> }
@@ -3424,7 +3227,7 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 				makeContextWithSystemEvent([
 					{ role: "user", content: "continue again" },
 				]),
-				{ cwd: tmpDir },
+				ctx,
 			);
 			expect(secondContext).toBeUndefined();
 		},
@@ -3461,20 +3264,17 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 			fs.writeFileSync(filePath, "export const x = 1;\n");
 			await driveEditThenTurnEnd(handlers, filePath);
 			await fireAgentSettled(handlers);
-			await mock.emit(
-				"session_start",
-				{},
-				makeCtx({
-					cwd: tmpDir,
-					sessionId: "replacement-session",
-					isProjectTrusted: true,
-				}),
-			);
+			const ctx = makeCtx({
+				cwd: tmpDir,
+				sessionId: "replacement-session",
+				isProjectTrusted: true,
+			});
+			await mock.emit("session_start", {}, ctx);
 
 			const result = await mock.emit(
 				"context_with_system",
 				makeContextWithSystemEvent([{ role: "user", content: "continue" }]),
-				{ cwd: tmpDir },
+				ctx,
 			);
 			expect(result).toBeUndefined();
 			expect(
@@ -3540,8 +3340,8 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 
 			await primary.trigger("session_start", {}, primaryCtx);
 			await secondary.trigger("session_start", {}, secondaryCtx);
-			await primary.trigger("turn_end", {}, primaryCtx);
-			await secondary.trigger("turn_end", {}, secondaryCtx);
+			await primary.trigger("turn_end", { entries: [] }, primaryCtx);
+			await secondary.trigger("turn_end", { entries: [] }, secondaryCtx);
 
 			// Staging during a run never marks anything eligible — the idle
 			// boundary does that, per activation.
@@ -3592,8 +3392,8 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 
 			await primary.trigger("session_start", {}, primaryCtx);
 			await secondary.trigger("session_start", {}, secondaryCtx);
-			await primary.trigger("turn_end", {}, primaryCtx);
-			await secondary.trigger("turn_end", {}, secondaryCtx);
+			await primary.trigger("turn_end", { entries: [] }, primaryCtx);
+			await secondary.trigger("turn_end", { entries: [] }, secondaryCtx);
 
 			const own = seen.get("primary-scope");
 			const sub = seen.get("secondary-scope");
@@ -4004,6 +3804,8 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 				{
 					message: {
 						role: "assistant",
+						// #5905: an answer settles waiting notes, which reads the ctx.
+						stopReason: "stop",
 						provider: "provider",
 						model: "model",
 						usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },

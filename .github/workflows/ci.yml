@@ -52,6 +52,7 @@ jobs:
       pull-requests: read
     outputs:
       formal: ${{ steps.classify.outputs.formal }}
+      formal_dirs: ${{ steps.classify.outputs.formal_dirs }}
       hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
       # #3801: no checkout in this file sets `ref`. Each job then tests the commit
@@ -386,10 +387,13 @@ jobs:
       - name: Model-check formal/ against each config's expected verdict
         env:
           SHARD: ${{ matrix.shard }}
+          # #5182: the folders a pull request moves; empty or `all` is every
+          # model. The nightly (tla-nightly.yml) passes none.
+          FORMAL_DIRS: ${{ needs.changes.outputs.formal_dirs }}
         run: |
           java -version
           test "${SHARD##*/}" = "${{ strategy.job-total }}"
-          node scripts/check-tla-models.mjs --shard "${SHARD#shard }"
+          node scripts/check-tla-models.mjs --shard "${SHARD#shard }" --dirs "$FORMAL_DIRS"
 
   # #3918: `TLA+ models` judges the shards for CI gate.
   # A job whose `needs` failed is SKIPPED by default, and
@@ -548,6 +552,28 @@ jobs:
       - name: Check client dependency boundaries
         if: ${{ !cancelled() }}
         run: npm run depcruise:check
+
+      # #3684: the advisory registry-subset rule reports only in files the PR
+      # changed. The checkout is the PR merge commit at depth 1, so fetch the
+      # base tip; the wrapper diffs the working tree against origin/<base ref>
+      # (GITHUB_BASE_REF is set on pull_request runs). Advisory never gates.
+      - name: Fetch PR base for advisory self-scan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
+
+      # #1718: dogfoods the pi-lens-self-scan ast-grep rule subset (recurring
+      # AI-authorship defect shapes from #1158) against pi-lens's own
+      # clients/ + tests/ trees. ~3.5s on 1073 files — cheap enough for every
+      # PR rather than nightly. Fails on any finding not already triaged into
+      # the committed rules/ast-grep-rules/self-scan-baseline.json. The
+      # registered-or-fail proof that this scan mechanism actually executes
+      # lives in tests/scripts/astgrep-self-scan.test.ts (the Unit shards). It
+      # runs here once (#5182): each Unit shard used to run the same scan.
+      - name: Ast-grep self-scan
+        if: ${{ !cancelled() }}
+        run: npm run astgrep:self-scan
 
   # The three advisory jobs below wait for a green `CI gate` (#5182). They never
   # decide a merge, and they held 3 of the 20 runners, up to 14 minutes each,
@@ -840,26 +866,6 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      # #3684: the advisory registry-subset rule reports only in files the PR
-      # changed. The checkout is the PR merge commit at depth 1, so fetch the
-      # base tip; the wrapper diffs the working tree against origin/<base ref>
-      # (GITHUB_BASE_REF is set on pull_request runs). Advisory never gates.
-      - name: Fetch PR base for advisory self-scan
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
-
-      # #1718: dogfoods the pi-lens-self-scan ast-grep rule subset (recurring
-      # AI-authorship defect shapes from #1158) against pi-lens's own
-      # clients/ + tests/ trees. ~3.5s on 1073 files — cheap enough for every
-      # PR rather than nightly. Fails on any finding not already triaged into
-      # the committed rules/ast-grep-rules/self-scan-baseline.json. The
-      # registered-or-fail proof that this scan mechanism actually executes
-      # lives in tests/support/astgrep-self-scan.test.ts (Run tests, below).
-      - name: Ast-grep self-scan
-        run: npm run astgrep:self-scan
 
       # #2042: the size of the box the fork pool is budgeted against. The suite
       # was OOM-killed here repeatedly and no log line said how much memory the

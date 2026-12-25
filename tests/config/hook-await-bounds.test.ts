@@ -1857,6 +1857,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"walking reachability.",
 		owner: "#2523 slice 2",
 	},
+	"index.ts#activateExtension:3465a224~27004a95": {
+		family: "hook-await",
+		site: "before_agent_start",
+		reason:
+			"`draftForPrompt` awaits one thing, the blocker reminder, and only " +
+			"through the `bounded()` this same call hands it; the rest is " +
+			"synchronous, and what already waits is told when the bound ends.",
+		owner: "#5905",
+	},
 	"index.ts#activateExtension:38efb539~455b59f1": {
 		family: "hook-await",
 		site: "agent_settled",
@@ -1939,7 +1948,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"agent_end's measured p90 is 10043ms against a 1000ms budget.",
 		owner: "#2523 slice 2",
 	},
-	"index.ts#activateExtension:69dd02da~1a567346": {
+	"index.ts#activateExtension:69dd02da~a84dc9db": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:

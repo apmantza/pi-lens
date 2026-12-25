@@ -11,9 +11,10 @@ import {
 	walkUpDirs,
 } from "../path-utils.js";
 import { loadReverseDependencyIndexFromSnapshot } from "../reverse-deps.js";
-import { freshnessFromMtime } from "../freshness.js";
+import { freshnessFromMtime, statFindingPath } from "../freshness.js";
 import { CONTENT_HASH_MAX_BYTES, hashFileBytes } from "../content-stamp.js";
 import { logLatency } from "../latency-logger.js";
+import { type ProjectDiskStamp, stampCovers } from "../project-disk-stamp.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import { compareOrdinal } from "../string-utils.js";
 import {
@@ -174,6 +175,12 @@ export interface WorkspaceDiagnosticsCacheEntry {
 	 * same reason — a pre-#1793 entry on disk simply lacks it.
 	 */
 	depIndexAtScan?: boolean;
+	/**
+	 * #6547: the project's disk stamp, read before this answer was computed. The
+	 * entry is replayed only while the project still has it. Absent on an entry
+	 * of an older version, and where the stamp was unknown; neither is replayed.
+	 */
+	diskStamp?: string;
 }
 
 export interface WorkspaceDiagnosticsCache {
@@ -480,7 +487,7 @@ export function classifyWorkspaceDiagnosticsCacheExpiry(
  * True when `filePath`'s cached entry is still trustworthy enough to reuse
  * instead of paying for a fresh `touchFile`.
  *
- * Two invalidation layers:
+ * Two invalidation layers, after the project stamp `lookup` checks (#6547):
  * 1. The file's OWN mtime must be unchanged since it was scanned, unless the
  *    entry carries a content stamp that proves the bytes are unchanged — a
  *    touch must not discard a valid result (#4541). A stat failure
@@ -685,6 +692,13 @@ export interface WorkspaceDiagnosticsCacheContext {
 	 */
 	servesClean(filePath: string, scopeKey: string): boolean;
 	/**
+	 * #6547: whether `filePath` was clean when it last held the bytes on disk,
+	 * even if that answer is refused now. The created-import scan resolves these
+	 * files after the others: any change in the project refuses all of them at
+	 * once, and they would use up its cap before a file that has a finding.
+	 */
+	wasClean(filePath: string, scopeKey: string): boolean;
+	/**
 	 * #4346: `filePath`'s imports as this call resolved them (the created-module
 	 * producer, `importTargetsToAnnounce`). A finding entry's dependency scope
 	 * is complete only for a file noted here with `complete` (the producer saw
@@ -755,6 +769,8 @@ interface ImportScope {
 
 export function createWorkspaceDiagnosticsCacheContext(
 	cwd: string,
+	/** From `lookBeforeAnswer`, read before this call's first answer (#6547). */
+	diskStamp: ProjectDiskStamp | undefined,
 ): WorkspaceDiagnosticsCacheContext {
 	const root = path.resolve(cwd);
 	if (_registeredCwds.size < MAX_REGISTERED_CWDS || _registeredCwds.has(root)) {
@@ -844,7 +860,9 @@ export function createWorkspaceDiagnosticsCacheContext(
 		const findings = serverIds.size > 0;
 		const scope = importScopes.get(key);
 		// Asked once per entry, not once per creation record: a sweep looks up
-		// thousands of entries past up to MAX_FILE_CREATIONS records (#4370).
+		// thousands of entries past up to MAX_FILE_CREATIONS records (#4370). And
+		// `implicit` only past a record: most sweeps have none (#6547).
+		let asked: { implicit: DependencyScope["implicit"] } | undefined;
 		let indexed: ReadonlySet<string> | undefined;
 		const dependencies: DependencyScope = {
 			self: key,
@@ -853,7 +871,11 @@ export function createWorkspaceDiagnosticsCacheContext(
 				return indexed.has(created) || scope?.targets.has(created) === true;
 			},
 			unresolvedNames: scope?.unresolvedNames,
-			implicit: implicitScopeOf(key, feedsGlobalScopeOf),
+			get implicit() {
+				return (asked ??= {
+					implicit: implicitScopeOf(key, feedsGlobalScopeOf),
+				}).implicit;
+			},
 			complete: scope?.complete === true,
 		};
 		// Roots are per client, so few; `isUnderDir` canonicalizes both sides.
@@ -931,12 +953,15 @@ export function createWorkspaceDiagnosticsCacheContext(
 	// their scan, because no created file was in their dependency scope. The
 	// decision acceptance item 4 makes; counted, never one record per entry.
 	let servedPastCreationCount = 0;
+	// #6547: entries refused because the project changed since their scan.
+	let projectChangedCount = 0;
 
 	const flushExpiryTelemetry = (): void => {
 		if (
 			expiredCount === 0 &&
 			depIndexColdRefusalCount === 0 &&
-			servedPastCreationCount === 0
+			servedPastCreationCount === 0 &&
+			projectChangedCount === 0
 		) {
 			return;
 		}
@@ -953,6 +978,7 @@ export function createWorkspaceDiagnosticsCacheContext(
 				fileCreated: expiredByReason["file-created"],
 				depIndexColdRefusals: depIndexColdRefusalCount,
 				servedPastCreation: servedPastCreationCount,
+				projectChanged: projectChangedCount,
 				sessionStartedAt: workspaceDiagnosticsCacheSessionStart(),
 				maxAgeMs: WORKSPACE_DIAGNOSTICS_FINDING_MAX_AGE_MS,
 			},
@@ -964,6 +990,7 @@ export function createWorkspaceDiagnosticsCacheContext(
 		expiredByReason["file-created"] = 0;
 		depIndexColdRefusalCount = 0;
 		servedPastCreationCount = 0;
+		projectChangedCount = 0;
 	};
 
 	const lookup = (
@@ -1045,6 +1072,21 @@ export function createWorkspaceDiagnosticsCacheContext(
 			depIndexColdRefusalCount += 1;
 			return undefined;
 		}
+		// #6547: nothing in the project may have changed since the answer. The
+		// import checks of `isEntryFresh` know direct imports only, so a module
+		// deleted behind a re-export left its importer clean. They still run: they
+		// see what the stamp's walk skips and a change made after it was read. An
+		// unknown stamp refuses the entry, as does a file outside the walk.
+		if (diskStamp === undefined || !stampCovers(diskStamp, key))
+			return undefined;
+		if (entry.diskStamp !== diskStamp.digest) {
+			// A stamp the project left never comes back (it carries ctimes), so the
+			// entry is dropped, not kept to be refused at every check.
+			delete entries[key];
+			dirty = true;
+			projectChangedCount += 1;
+			return undefined;
+		}
 		if (!isEntryFresh(filePath, entry, getImports)) return undefined;
 		if (goPackageChangedSince(key, entry.scannedAt)) return undefined;
 		if (pastCreation) servedPastCreationCount += 1;
@@ -1072,6 +1114,14 @@ export function createWorkspaceDiagnosticsCacheContext(
 			return (
 				answer !== undefined && answer.binding.boundToCurrentDisk !== false
 			);
+		},
+		wasClean(filePath, scopeKey) {
+			const entry = entries[cacheKeyFor(filePath)];
+			if (entry?.diagnostics.length !== 0 || entry.scopeKey !== scopeKey)
+				return false;
+			// Never throws: one file it cannot stat must not end a whole batch.
+			const now = statFindingPath(filePath);
+			return now.state === "present" && now.mtimeMs === entry.mtimeMs;
 		},
 		noteImportScope(filePath, { targets, unresolved, complete: enumerated }) {
 			const unresolvedNames = new Set<string>();
@@ -1111,6 +1161,7 @@ export function createWorkspaceDiagnosticsCacheContext(
 				depIndexAtScan: hasDepKnowledge(filePath),
 				...(contentHash !== undefined && { contentHash }),
 				...(sizeBytes !== undefined && { sizeBytes }),
+				...(diskStamp !== undefined && { diskStamp: diskStamp.digest }),
 			};
 			dirty = true;
 		},

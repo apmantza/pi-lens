@@ -27,14 +27,9 @@
  * ## What this module actually covers
  *
  * Not every `pi.on` registration in `index.ts` goes through here, and the doc
- * used to read as if they all did. Seven do today:
- *
- * - {@link wrapSessionEventHandler} — `tool_result`, `turn_start`,
- *   `agent_end`, `turn_end`, `agent_settled` (#1925) and `session_start`
- *   (#1929). All six return nothing, so a skipped event resolving to
- *   `undefined` is exactly their own early-exit value.
- * - {@link wrapSessionEventHandlerWithResult} — `context` (#1929), which must
- *   hand the host back a message list on the live path.
+ * used to read as if they all did. The ones that do ({@link wrapSessionEventHandler}: #1925,
+ * #1929) return nothing or an optional contribution, so a skipped event
+ * resolving to `undefined` is exactly their own early-exit value.
  *
  * Four registrations stay unwrapped on purpose: `resources_discover`,
  * `tool_call`, `session_shutdown`, and `message_end`.
@@ -227,7 +222,6 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 function guardSessionEvent<E, C, R>(
 	eventName: string,
 	handler: (event: E, ctx: C) => R,
-	onStaleResult: (event: E) => Awaited<R>,
 	options: SessionEventGuardOptions,
 ): (event: E, ctx: C) => R {
 	const defaultBudgetKey = (eventName: string): HookBudgetKey | undefined => {
@@ -241,7 +235,7 @@ function guardSessionEvent<E, C, R>(
 			return eventName;
 		return undefined;
 	};
-	const skip = (event: E, detectedAt: StaleDetectionPoint): Awaited<R> => {
+	const skip = (detectedAt: StaleDetectionPoint): Awaited<R> => {
 		recordStaleSkip(eventName, detectedAt);
 		try {
 			options.dbg?.(
@@ -250,7 +244,9 @@ function guardSessionEvent<E, C, R>(
 		} catch {
 			// A debug sink must never decide whether an event is handled.
 		}
-		return onStaleResult(event);
+		// SAFETY: `undefined` is pi's "this extension contributed nothing" for
+		// every event, and every handler wrapped here returns it itself.
+		return undefined as Awaited<R>;
 	};
 
 	return (event: E, ctx: C): R => {
@@ -264,14 +260,14 @@ function guardSessionEvent<E, C, R>(
 			// either awaits the result or ignores it, so both forms behave the
 			// same at the call site. The same reasoning covers the two casts
 			// below.
-			return skip(event, "pre-dispatch") as unknown as R;
+			return skip("pre-dispatch") as unknown as R;
 		try {
 			let signal: AbortSignal | undefined;
 			try {
 				signal = (ctx as { signal?: AbortSignal } | undefined)?.signal;
 			} catch (err) {
 				if (isStaleExtensionCtxError(err))
-					return Promise.resolve(skip(event, "mid-handler")) as R;
+					return Promise.resolve(skip("mid-handler")) as R;
 				// The signal read moved out of each handler's own try/catch and
 				// into the guard (#2523 hook budgets), so a ctx whose `signal`
 				// accessor throws for a NON-stale reason is a crashed handler and
@@ -285,14 +281,14 @@ function guardSessionEvent<E, C, R>(
 				const crashOptions: SessionEventGuardOptions = {};
 				if (options.dbg !== undefined) crashOptions.dbg = options.dbg;
 				surfaceHandlerCrash(eventName, err, crashOptions);
-				return Promise.resolve(onStaleResult(event)) as R;
+				return Promise.resolve(undefined) as R;
 			}
 			const result = runWithTurnContext(stableSessionId(ctx), () =>
 				handler(event, ctx),
 			);
 			if (isThenable(result)) {
 				const recovered = Promise.resolve(result).catch((err: unknown) => {
-					if (isStaleExtensionCtxError(err)) return skip(event, "mid-handler");
+					if (isStaleExtensionCtxError(err)) return skip("mid-handler");
 					throw err;
 				});
 				const budget =
@@ -315,7 +311,7 @@ function guardSessionEvent<E, C, R>(
 			if (isStaleExtensionCtxError(err))
 				// SAFETY: a synchronous handler's `R` is already its settled form,
 				// so `Awaited<R>` and `R` coincide here — see the note above.
-				return skip(event, "mid-handler") as R;
+				return skip("mid-handler") as R;
 			throw err;
 		}
 	};
@@ -329,9 +325,6 @@ function guardSessionEvent<E, C, R>(
  * value, so a wrapped registration is a drop-in for the bare one. A skipped
  * event resolves to `undefined`, which is what every handler wrapped this way
  * already returns on its early-exit paths.
- *
- * Use {@link wrapSessionEventHandlerWithResult} when `undefined` is NOT the
- * handler's own no-op value.
  */
 export function wrapSessionEventHandler<H extends SessionEventHandler>(
 	eventName: string,
@@ -341,42 +334,6 @@ export function wrapSessionEventHandler<H extends SessionEventHandler>(
 	return guardSessionEvent<never, never, unknown>(
 		eventName,
 		handler,
-		() => undefined,
 		options,
 	) as H;
-}
-
-export interface SessionEventResultGuardOptions<
-	E,
-	R,
-> extends SessionEventGuardOptions {
-	/**
-	 * The value the host receives when the event is skipped. It takes the
-	 * EVENT, never the ctx: the ctx is the thing that just proved dead, and
-	 * reading it here would throw inside the guard that exists to absorb that
-	 * throw.
-	 *
-	 * State the value deliberately per event. `context` returns `undefined`,
-	 * pi's "this extension contributed nothing" answer, so the host keeps its
-	 * own message list untouched — never a partially built injection.
-	 */
-	onStaleResult: (event: E) => Awaited<R>;
-}
-
-/**
- * {@link wrapSessionEventHandler} for a handler whose return value the host
- * consumes (#1929).
- *
- * The live path returns exactly what the handler returned. The stale path
- * returns `onStaleResult(event)` instead of assuming `undefined`, so a handler
- * whose no-op value is something else does not get one silently substituted.
- * Probe, classification, and the bounded record are identical to the void
- * wrapper's — they are the same function underneath.
- */
-export function wrapSessionEventHandlerWithResult<E, C, R>(
-	eventName: string,
-	handler: (event: E, ctx: C) => R,
-	options: SessionEventResultGuardOptions<E, R>,
-): (event: E, ctx: C) => R {
-	return guardSessionEvent(eventName, handler, options.onStaleResult, options);
 }
