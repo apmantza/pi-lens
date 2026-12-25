@@ -3826,7 +3826,6 @@ describe("#6625 a late scanner answer obeys delta at turn end", () => {
 		const error: LSPDiagnostic = {
 			...diag(2, "reported before"),
 			severity: 1,
-			source: "custom",
 		};
 		const text = await lateText([error], error);
 		expect(text).toContain(
@@ -3838,7 +3837,6 @@ describe("#6625 a late scanner answer obeys delta at turn end", () => {
 		const error: LSPDiagnostic = {
 			...diag(2, "reported before"),
 			severity: 1,
-			source: "custom",
 		};
 		setRequirePreExistingFixes(false);
 		try {

@@ -1340,6 +1340,51 @@ describe("#6625 late linter rows obey delta", () => {
 		await s.end();
 	});
 
+	it("created file, second write: an unchanged line's row is not new", async () => {
+		// RECURRENCE GUARDED: the note that the file did not exist outlives its
+		// first write, and would call every later late row new.
+		const s = await openSession("l7", "scripts/l7.sh", "#!/bin/sh\n");
+		fs.rmSync(s.target);
+		slowShellcheck();
+		await s.create("l7-create", {
+			path: s.target,
+			content: "#!/bin/sh\nWARN_SH\necho a\n",
+		});
+		await s.turnEnd();
+		slowShellcheck();
+		await s.edit("echo a", "echo INFO_SH");
+		const out = await s.turnEnd();
+		expect(out).toContain("l7.sh:3:1 [SC2016]");
+		expect(out).not.toContain("[SC2086]");
+		await s.end();
+	});
+
+	it("only old rows: turn end says nothing of the run", async () => {
+		const s = await openSession(
+			"l8",
+			"scripts/l8.sh",
+			"#!/bin/sh\nWARN_SH\necho a\n",
+		);
+		await s.edit("echo a", "echo b");
+		slowShellcheck();
+		await s.edit("echo b", "echo c");
+		expect(await s.turnEnd()).not.toContain("shellcheck");
+		await s.end();
+	});
+
+	it("a gitignored file's creation pays for no capture", async () => {
+		const s = await openSession("l9", "scripts/l9.sh", "#!/bin/sh\n");
+		const ignored = path.join(tmpDir, "scripts/l9-ignored.sh");
+		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "l9-ignored.sh\n");
+		try {
+			await s.create("l9-create", { path: ignored, content: "WARN_SH\n" });
+			expect(await rows(ignored, "pre_edit_capture")).toHaveLength(0);
+		} finally {
+			fs.rmSync(path.join(tmpDir, ".gitignore"));
+		}
+		await s.end();
+	});
+
 	it("two edits while one run is pending: each run's answer names only its own line", async () => {
 		const s = await openSession(
 			"l5",
@@ -1384,6 +1429,8 @@ describe("#6625 late linter rows obey delta", () => {
  * told.
  */
 describe("#6625 a scanner's error is told whatever its age", () => {
+	/** What the server adds to each message; its own words can change. */
+	let reworded = "";
 	/** opengrep's rows for `text`, by marker. */
 	const scan = (text: string): unknown[] =>
 		text.split("\n").flatMap((line, i): unknown[] => {
@@ -1397,7 +1444,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 				: [
 						{
 							severity,
-							message: line.match(/says \w+/)?.[0] ?? "untrusted input",
+							message:
+								(line.match(/says \w+/)?.[0] ?? "untrusted input") + reworded,
 							code: "rule-x",
 							source: "Semgrep",
 							serverId: "opengrep",
@@ -1428,6 +1476,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		});
 	});
 	afterEach(() => {
+		reworded = "";
 		boundary.lsp.diagnose = diagnose;
 	});
 
@@ -1554,6 +1603,63 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		late(s.target);
 		const out = await s.turnEnd();
 		expect(out).toContain(":2:1 [Semgrep:rule-x] says new");
+		await s.end();
+	});
+
+	it("a reworded warning on a line no edit named is not told as new", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"w2",
+			"scripts/w2.sh",
+			"#!/bin/sh\necho a # SCAN_WARN\necho b\n",
+		);
+		await s.edit("echo b", "echo c");
+		boundary.lsp.enabled = false;
+		reworded = " (see docs)";
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		const out = await s.turnEnd();
+		expect(out).toContain(cannotTell(1));
+		expect(out).not.toContain("see docs");
+		await s.end();
+	});
+
+	it("only old scanner warnings: turn end says nothing of the answer", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"w3",
+			"scripts/w3.sh",
+			"#!/bin/sh\necho a # SCAN_WARN\necho b\n",
+		);
+		await s.edit("echo b", "echo c");
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		expect(await s.turnEnd()).not.toContain("Late");
+		await s.end();
+	});
+
+	it("at turn end: a row the message cap cut is told in full the next time", async () => {
+		const errors = Array.from(
+			{ length: 40 },
+			(_, i) => `echo b # SCAN_ERR says w${i}w`,
+		);
+		const s = await openSession(
+			"t2",
+			"scripts/t2.sh",
+			["#!/bin/sh", "echo a", ...errors, ""].join("\n"),
+		);
+		reworded = " word".repeat(40);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(first).toContain("says w0w");
+		const row = "says w3w" + reworded;
+		expect(first).not.toContain(row);
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		const second = await s.turnEnd();
+		expect(second).toContain(row);
+		expect(second).not.toContain("says w0w");
 		await s.end();
 	});
 });

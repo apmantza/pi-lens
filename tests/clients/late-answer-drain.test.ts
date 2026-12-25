@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
+import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
 import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2963,6 +2964,7 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 		severity: 1 | 2,
 		reportedBefore: boolean,
 		dispatched = "",
+		beforeAnswer = () => {},
 	) {
 		const args = fixture();
 		const content = "value = 1\n".repeat(4);
@@ -2973,7 +2975,7 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 			severity,
 			message: "from july",
 			code: "rule-x",
-			source: severity === 1 ? "custom" : "opengrep",
+			source: "opengrep",
 			range: {
 				start: { line: 2, character: 0 },
 				end: { line: 2, character: 5 },
@@ -2988,6 +2990,7 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 				? convertLspDiagnostics([found], args.file, { tool: "opengrep" })
 				: [],
 		);
+		beforeAnswer();
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: async () =>
 				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
@@ -3007,6 +3010,13 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 		// RECURRENCE GUARDED: the bounded map dropped the file's evidence, and its
 		// old warnings came back as new.
 		expect(await idle(2, false, "other.py")).toBe("null");
+	});
+
+	it("judges nothing by the last session's writes", async () => {
+		// RECURRENCE GUARDED: the map has no session in its key, so a missing or
+		// partial reset hides a finding the new session was never told.
+		const text = await idle(2, true, "", resetDispatchBaselines);
+		expect(text).toContain("from july");
 	});
 
 	it("starts no request for an old error when the setting is false, and keeps it for turn end", async () => {
