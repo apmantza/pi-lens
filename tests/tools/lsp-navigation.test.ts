@@ -1838,6 +1838,39 @@ describe("lsp_navigation tool", () => {
 		}
 	});
 
+	// #6592: an auxiliary that stayed silent does not lower the primary's clean
+	// answer, and this tool has no waitMs to advise.
+	it("names a silent auxiliary beside a file its primary confirmed clean", async () => {
+		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+		const filePath = path.join(tmpDir, "diag.sh");
+		fs.writeFileSync(filePath, "echo hi\n");
+		(mocked.service as { touchFile: unknown }).touchFile = vi
+			.fn()
+			.mockResolvedValue({
+				diags: [],
+				confirmation: "partial",
+				primaryAnswered: true,
+				unconfirmedServerIds: ["opengrep"],
+			});
+		try {
+			const result = await tool.execute(
+				"silent-auxiliary",
+				{ operation: "workspaceDiagnostics", path: filePath },
+				new AbortController().signal,
+				null,
+				{ cwd: "." },
+			);
+			const text = String(result.content[0]?.text);
+			expect(result.details).toMatchObject({ resultCount: 0 });
+			expect(result.details).not.toHaveProperty("unconfirmed");
+			expect(text).toContain("Auxiliary coverage INCOMPLETE — opengrep");
+			expect(text).not.toContain("waitMs");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("renders the diagnostics timeout note under its native display path on win32", async () => {
 		await withPlatform("win32", async () => {
 			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
