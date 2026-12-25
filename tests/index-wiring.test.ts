@@ -150,6 +150,7 @@ import {
 	recordDiagnostics,
 	recordRunner,
 	setRenderCallback,
+	STALE_RECONCILE_DEBOUNCE_MS,
 	scheduleStaleReconcile,
 	setSessionLanguages,
 } from "../clients/widget-state.js";
@@ -180,6 +181,7 @@ import { drainRegisteredBackgroundWritesForTests } from "./support/background-wr
 import { endMockSessions } from "./support/mock-session-teardown.js";
 import { createPiMock, makeCtx, makeStaleCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
+import { shortenTimer } from "./support/shorten-timer.js";
 import {
 	removeTempDirSync,
 	setupTestEnvironment,
@@ -1660,6 +1662,7 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 	it.each(["a store change", "a drawn frame"])(
 		"hands the host's flags to the stale sweep on %s",
 		async (trigger) => {
+			shortenTimer(STALE_RECONCILE_DEBOUNCE_MS, 20);
 			const { tmpDir, cleanup } = setupTestEnvironment("pi-lens-sweep-flags-");
 			const file = path.join(tmpDir, "a.ts");
 			fs.writeFileSync(file, "export const value = 1;\n");
@@ -1702,6 +1705,7 @@ describe("ui.compactWidget mount seam (#3959)", () => {
 					{ hasFinalSnapshot: false, diagnostics: [] },
 				]);
 			} finally {
+				vi.mocked(globalThis.setTimeout).mockRestore();
 				clearWidgetState();
 				cleanup();
 			}

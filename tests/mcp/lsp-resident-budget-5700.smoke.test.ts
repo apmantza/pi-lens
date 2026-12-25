@@ -27,6 +27,7 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { boundUnixSocketPath, ipcPathForCwd } from "../../clients/mcp/ipc.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
@@ -99,7 +100,27 @@ function luaWorkspace(prefix: string) {
 
 /** Session idle window of the MCP child: its 60 s sweep margin plus the 1 s the
  *  two knobs below leave, on the subagent (shortened) path. */
-const IDLE_WINDOW_MS = 61_000;
+const PRODUCTION_WINDOW_MS = 61_000;
+/** What that one timer waits here. The preload below shortens it inside the real
+ *  child; every arm, reset and release stays production's own. */
+const IDLE_WINDOW_MS = 12_000;
+
+/** A `--import` preload that maps the 61 s timer to {@link IDLE_WINDOW_MS}. */
+function shortWindowPreload(dir: string): string {
+	const file = path.join(dir, "short-window.mjs");
+	fs.writeFileSync(
+		file,
+		[
+			"const real = globalThis.setTimeout;",
+			"globalThis.setTimeout = Object.assign(",
+			`	(fn, ms, ...args) => real(fn, ms === ${PRODUCTION_WINDOW_MS} ? ${IDLE_WINDOW_MS} : ms, ...args),`,
+			"	real,",
+			");",
+			"",
+		].join("\n"),
+	);
+	return pathToFileURL(file).href;
+}
 
 function residentRustWorkspace(
 	prefix: string,
@@ -176,6 +197,7 @@ function residentChild(workspace: ReturnType<typeof residentRustWorkspace>) {
 		env: {
 			PATH: [workspace.binDir, process.env.PATH ?? ""].join(path.delimiter),
 			PI_SUBAGENT_CHILD: "1",
+			NODE_OPTIONS: `--import=${shortWindowPreload(workspace.env.tmpDir)}`,
 			PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS: "1000",
 			PI_LENS_LSP_BUDGET_IDLE_TIMEOUT_MS: "1000",
 			// The warm route's staleness gate answers an error when the build trails
@@ -265,12 +287,12 @@ describe.skipIf(process.platform === "win32")(
 		// so a call that started inside its last seconds had the service reset under
 		// it and returned `inconclusive` where the same call alone returns the
 		// finding. The first call arms the window at once (a text file reaches no
-		// server); the second starts 9 s before the window ends and holds 12 s.
+		// server); the second starts 6 s before the window ends and holds 8 s.
 		it("does not reset the service under a call that starts inside the idle window", async () => {
 			const workspace = residentRustWorkspace("pi-lens-mcp-5700-mid-", [
 				'process.env.FAKE_LSP_PUSH_DIAGNOSTIC = "0";',
 				'process.env.FAKE_LSP_PUBLISH_SEQUENCE = "dirty";',
-				'process.env.FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS = "12000";',
+				'process.env.FAKE_LSP_PUBLISH_SEQUENCE_FIRST_MS = "8000";',
 			]);
 			const { env, file } = workspace;
 			const notes = path.join(env.tmpDir, "notes.txt");
@@ -280,7 +302,7 @@ describe.skipIf(process.platform === "win32")(
 				await turnEnd(child, 5710, env.tmpDir);
 				await child.request(5711, "tools/call", diagnoseParams(notes, 3000));
 				await new Promise((resolve) =>
-					setTimeout(resolve, IDLE_WINDOW_MS - 9_000),
+					setTimeout(resolve, IDLE_WINDOW_MS - 6_000),
 				);
 				const reply = await child.request(
 					5712,
@@ -289,7 +311,7 @@ describe.skipIf(process.platform === "win32")(
 					60_000,
 				);
 				const text = JSON.stringify(reply);
-				// Pre-fix: the reset landed 9 s into the call and it returned
+				// Pre-fix: the reset landed 6 s into the call and it returned
 				// "inconclusive: no language server answer arrived".
 				expect(text).toContain("fake-indexing");
 				expect(text).toContain("findings=1");
@@ -303,17 +325,17 @@ describe.skipIf(process.platform === "win32")(
 		// Recurrence (review r1 F1): the PostToolUse hook's warm `analyze` route
 		// spawns the same resident server but never armed the idle window, so a
 		// session that only sent analyze requests after its last tool call had the
-		// server shut down about 61 s after that call. The turn end is that last tool
-		// call (it arms the window once). The server starts 12 s late, so the one
-		// analyze request that follows spawns it and holds ~13 s, and the server is
-		// live when the turn end's window ends at 61 s. The check reads the trace 5 s
+		// server shut down one idle window after that call. The turn end is that last tool
+		// call (it arms the window once). The server starts 6 s late, so the one
+		// analyze request that follows spawns it and holds ~7 s, and the server is
+		// live when the turn end's window ends. The check reads the trace 3 s
 		// past that end, and the request's own arms must have moved the window by
-		// then. Run time: about 70 s.
+		// then. Run time: about 15 s.
 		it.skipIf(ambientSocketNameIsShared())(
 			"keeps the server while only the hook's analyze route uses it",
 			async () => {
 				const workspace = residentRustWorkspace("pi-lens-mcp-5700-ipc-", [
-					"await new Promise((resolve) => setTimeout(resolve, 12000));",
+					"await new Promise((resolve) => setTimeout(resolve, 6000));",
 				]);
 				const { env, file, wire } = workspace;
 				const child = residentChild(workspace);
@@ -331,10 +353,10 @@ describe.skipIf(process.platform === "win32")(
 					await new Promise((resolve) =>
 						setTimeout(
 							resolve,
-							windowArmedAt + IDLE_WINDOW_MS + 5_000 - Date.now(),
+							windowArmedAt + IDLE_WINDOW_MS + 3_000 - Date.now(),
 						),
 					);
-					// Pre-fix: the window the turn end armed ended at 61 s and the live
+					// Pre-fix: the window the turn end armed ended and the live
 					// server got `shutdown`.
 					expect(wire()).not.toContain("shutdown");
 					expect(

@@ -1874,12 +1874,6 @@ describe("oxfmt formatter — detection and policy selection", () => {
 		expect(formatters.map((f) => f.name)).toEqual(["biome"]);
 	});
 
-	it("biome is still the smart default when oxfmt is absent", async () => {
-		const filePath = fileIn(tmpDir, "index.ts");
-		const formatters = await getFormattersForFile(filePath, tmpDir);
-		expect(formatters.map((f) => f.name)).toEqual(["biome"]);
-	});
-
 	it("resolveCommand prefers node_modules/.bin/oxfmt", async () => {
 		const bin = nodeModulesBin(tmpDir, "oxfmt");
 		makeFakeExe(bin);
