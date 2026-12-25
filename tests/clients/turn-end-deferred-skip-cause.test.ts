@@ -29,7 +29,10 @@ import {
 	RunnerRegistry,
 } from "../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
-import { preEditSeedFactKey } from "../../clients/dispatch/pre-edit-seed.js";
+import {
+	preEditSeedFactKey,
+	seedFromCapture,
+} from "../../clients/dispatch/pre-edit-seed.js";
 import {
 	deferRunnerFindings,
 	resetPendingRunnerFindings,
@@ -464,9 +467,16 @@ describe("#6625 a deferred run's old rows", () => {
 			[{ start: 1, end: 1 }],
 		);
 		Object.defineProperty(ctx, "writeIndex", { value: 1 });
+		// The integration path's fact providers set this before a dispatch.
+		facts.setFileFact(
+			ctx.filePath,
+			"file.content",
+			"const a = 1;\nconst b = 2;\n",
+		);
+		fs.writeFileSync(path.join(cwd, "other.ts"), "const z = 1;\n");
 		const row = (at: string, line: number, rule: string) => ({
 			id: rule,
-			tool: "lsp",
+			tool: "eslint",
 			filePath: at,
 			line,
 			column: 1,
@@ -476,16 +486,21 @@ describe("#6625 a deferred run's old rows", () => {
 			rule,
 		});
 		const seeded = row(ctx.filePath, 1, "seeded-warn");
-		facts.setBoundedSessionFact(preEditSeedFactKey(ctx.filePath), [seeded]);
+		facts.setBoundedSessionFact(
+			preEditSeedFactKey(ctx.filePath),
+			seedFromCapture([], "const a = 1;\nconst b = 2;\n", false, [
+				{ ...seeded, runnerId: "eslint" },
+			]),
+		);
 		observeRunnerLatency({
 			projectRoot: cwd,
-			runnerId: "lsp",
+			runnerId: "eslint",
 			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
 		});
 		const registry = new RunnerRegistry();
 		registry.register(
 			asRunner({
-				id: "lsp",
+				id: "eslint",
 				appliesTo: ["jsts"],
 				priority: 1,
 				run: async (): Promise<RunnerResult> => ({
@@ -498,7 +513,11 @@ describe("#6625 a deferred run's old rows", () => {
 				}),
 			}),
 		);
-		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["lsp"] }], registry);
+		await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: ["eslint"] }],
+			registry,
+		);
 		await settle();
 		cacheManager.addModifiedRange(
 			filePath,
