@@ -22,7 +22,7 @@ import { HELD_SEND } from "../../support/lsp-service-double.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -73,6 +73,13 @@ import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
+
+let stopFastClock: () => void;
+beforeEach(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
+});
 
 afterEach(() => {
 	if (previous.nav === undefined)
@@ -250,6 +257,7 @@ describe("one request sender owns cancel and release (#5097)", () => {
 	// ("aborted", as the push phase does), which every consumer reads as
 	// unanswered.
 	it("an aborted wait lapses and never answers, however fast the abort lands", async () => {
+		stopFastClock();
 		await withHangingServer("textDocument/diagnostic", async (ctx) => {
 			const abort = new AbortController();
 			const startedAt = Date.now();
@@ -270,6 +278,7 @@ describe("one request sender owns cancel and release (#5097)", () => {
 	}, 15_000);
 
 	it("an aborted liveness ping is cancelled and released and answers dead, never alive", async () => {
+		stopFastClock();
 		await withHangingServer("workspace/symbol", async (ctx) => {
 			const abort = new AbortController();
 			const ping = ctx.client.pingLiveness?.(undefined, abort.signal);
@@ -299,6 +308,7 @@ describe("one request sender owns cancel and release (#5097)", () => {
 	}, 15_000);
 
 	it("Esc during a codeAction/resolve the server never answers returns the lightweight action within 500 ms", async () => {
+		stopFastClock();
 		await withHangingServer("codeAction/resolve", async (ctx) => {
 			const abort = new AbortController();
 			const call = spawnAbortScope.run(abort.signal, () =>
@@ -329,6 +339,7 @@ describe("one request sender owns cancel and release (#5097)", () => {
 	}, 15_000);
 
 	it("Esc returns a silent navigation call within 500 ms with one cancel and the busy count released", async () => {
+		stopFastClock();
 		await withHangingServer("textDocument/documentSymbol", async (ctx) => {
 			const abort = new AbortController();
 			const call = spawnAbortScope.run(abort.signal, () =>
@@ -348,6 +359,7 @@ describe("one request sender owns cancel and release (#5097)", () => {
 	}, 15_000);
 
 	it("an lsp_navigation tool call on a silent server returns within 500 ms of Esc", async () => {
+		stopFastClock();
 		await withHangingServer("textDocument/documentSymbol", async (ctx) => {
 			const service = new LSPService();
 			(
@@ -591,6 +603,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	// in the bound's scope; before the fix the pull it sent read no abort, so
 	// the request stayed on the server until its own 4 s ceiling.
 	it("the persistent re-verify touch cancels its pull when the turn is aborted", async () => {
+		stopFastClock();
 		const filePath = register("textDocument/diagnostic");
 		const past = new Date(Date.now() - 60_000);
 		fs.utimesSync(filePath, past, past);
@@ -614,6 +627,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	// The `boundedLspCall` row in actionable-warnings: `getDiagnostics` is the
 	// pull the bound's scope is meant to cancel.
 	it("the enrichment's getDiagnostics pull is cancelled when the loop's signal aborts", async () => {
+		stopFastClock();
 		const filePath = register("textDocument/diagnostic");
 		const loop = new AbortController();
 		const args: BuildActionableWarningsArgs = {
@@ -660,6 +674,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	// its own timeout (the #5550 audit: "a bound that fires on its DEADLINE
 	// aborts nothing").
 	it("the persistent re-verify touch cancels its pull when the bound's deadline fires", async () => {
+		stopFastClock();
 		const filePath = register("textDocument/diagnostic");
 		await service.openFile(filePath, "fn main() {}\n");
 		const past = new Date(Date.now() - 60_000);
@@ -680,6 +695,8 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	}, 20_000);
 
 	it("the enrichment's getDiagnostics pull is cancelled when the per-trip bound's deadline fires", async () => {
+		// The server must see the request before the 700 ms deadline.
+		stopFastClock();
 		const filePath = register("textDocument/diagnostic");
 		const args: BuildActionableWarningsArgs = {
 			cwd: tmp,
@@ -720,6 +737,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	it.each(["primary", "all", "with-auxiliary"] as const)(
 		"the %s-scope clean-confirm ping is cancelled when the bound aborts, and the touch stays unconfirmed",
 		async (clientScope) => {
+			stopFastClock();
 			const filePath = register("workspace/symbol", "lua");
 			// Every gate refuses a collecting touch on a client it started itself
 			// (#5775 review F2, all three gates since #6055), so a cold touch never
@@ -891,6 +909,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	// a bound that never lapsed. An abort is a transition of its own: the touch
 	// ends at once, reads inconclusive with no confirmation, and records no timeout.
 	it("Esc during a pull a healthy server is still answering ends the touch at once with no timeout row", async () => {
+		stopFastClock();
 		const filePath = register("", "fake-rust", {
 			FAKE_LSP_DELAY_FIRST_PULL: "1",
 			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "800",
@@ -931,6 +950,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	// (#5487) waits for quiescence on its own listener and timer, which read no
 	// abort, so an Esc left the wait to run out the touch's whole budget.
 	it("Esc while a loading server holds the pull ends the wait at once", async () => {
+		stopFastClock();
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "function greet() {}\n");
 		fs.writeFileSync(path.join(tmp, "package.json"), "{}");
@@ -1046,6 +1066,7 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 	// `lens_diagnostics mode=full` sweep left the request on the server, and the
 	// sweep waited out the pull's whole budget before it noticed.
 	it("Esc during a sweep's workspace pull ends the sweep at once and cancels the pull", async () => {
+		stopFastClock();
 		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL", "1");
 		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PULL_MS", "6000");
 		try {
@@ -1087,6 +1108,7 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 	// repeat pull must not stack behind a server that ignored the cancel), no
 	// timeout row, no failure-history row, and never a clean report.
 	it("Esc during a workspace pull the server never answers returns at once, cancels it and records no timeout", async () => {
+		stopFastClock();
 		resetDegradationLedger();
 		await withHangingServer(
 			"workspace/diagnostic",
@@ -1161,6 +1183,7 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 	// `ClientRegistry` from evicting the client. An Esc is no degradation: no
 	// `lsp-readonly-command-released` row, and `executed:false`, never a result.
 	it("Esc during a read-only tsserver command returns at once, cancelled and released, with no released row", async () => {
+		stopFastClock();
 		resetDegradationLedger();
 		await withHangingServer(
 			"",
@@ -1262,6 +1285,7 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 	// way it ends the touch: one cancel on the wire and the busy count released
 	// (the probe's own latency row is kept out of the recent-phase ring).
 	it("Esc after a touch opened a typescript document cancels its detached projectInfo probe", async () => {
+		stopFastClock();
 		await withHangingServer(
 			"",
 			async (ctx) => {
@@ -1293,6 +1317,7 @@ describe("the workspace pull and the read-only probe read the tool call's abort 
 
 describe("fake-lsp-server typescript.tsserverRequest URI resolution (#5943)", () => {
 	it("misses on a raw path and confirms clean when attemptTsserverSyncDiagnostics sends a file:// URI", async () => {
+		stopFastClock();
 		await withHangingServer(
 			"",
 			async (ctx) => {

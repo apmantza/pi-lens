@@ -246,6 +246,10 @@ import {
 	type SettledRunnerObservation,
 } from "./deferred-runner-blockers.js";
 import {
+	IMPORT_RECHECK_WAIT_MS,
+	recheckBlockersOfChangedImports,
+} from "./blocker-recheck.js";
+import {
 	applyInlineBlockerPolicy,
 	type InlineBlockerPolicyTallyEntry,
 	summarizeInlineBlockerPolicy,
@@ -1920,6 +1924,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// restarted by `resetForSession`), so a carry crosses every later turn end
 	// even after a primary reset rewinds the per-session `turnKey`.
 	const deliveryTurnOrder = nextOrderTurn();
+	// #6560: a blocker of an unchanged file whose import changed is checked
+	// again first, so the drain below settles the answer in this turn.
+	const recheckSignal = deps.signal;
+	await bounded(
+		recheckBlockersOfChangedImports(runtime, cwd, {
+			pi: { getFlag },
+			sessionId,
+			deliverySessionId,
+			sessionGeneration: holdScope,
+		}),
+		{
+			ms: IMPORT_RECHECK_WAIT_MS,
+			signal: recheckSignal,
+			hook: "turn_end",
+			label: "recheckBlockersOfChangedImports",
+		},
+	);
 	// Turn-end delivery is deliberately non-blocking. Collect already-settled
 	// results and requeue the rest; the edit path already paid the deferral
 	// decision, so another 2s wait would charge every turn while a runner is

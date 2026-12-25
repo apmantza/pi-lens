@@ -173,6 +173,8 @@ export interface Diagnostic {
 	 * observed copy never has it. The delivery gate
 	 * (`clients/finding-delivery-gate.ts`) reads it to word the blocker as
 	 * unconfirmed and to suppress an identical replay. Never part of identity.
+	 * #6560: `markImportsChanged` sets it too, when an import of the file changed
+	 * after the source's verdict.
 	 */
 	unconfirmedBy?: string;
 	/**
@@ -1339,6 +1341,13 @@ export interface DispatchContext {
 	 * (napi's Gate B).
 	 */
 	readonly recordedRunnerIds?: ReadonlySet<string>;
+	/**
+	 * #6560: this dispatch runs the recorded blockers' own runners again over an
+	 * unchanged file, because an import changed (`recheckRecordedRunners`). Every
+	 * run is collect-later, and it speaks for the recorded blockers and for a
+	 * blocker the import change caused, not for what the file held before.
+	 */
+	readonly importRecheck?: true;
 	/**
 	 * #5410 (#6201 decision B): did `lane` answer this file earlier in the
 	 * runner's own group, in this dispatch? `runGroup` sets it from what ran;

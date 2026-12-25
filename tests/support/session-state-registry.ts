@@ -134,10 +134,12 @@ import {
 	resetTreeSitterClientLoadState,
 } from "../../clients/tree-sitter-shared.js";
 import {
+	noteWatchedEventSent,
 	noteWorkspaceFileCreated,
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceDiagnosticsCacheSessionStart,
 	workspaceFileCreatedAtFor,
+	watchedEventSentAt,
 } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	noteAtomicReplace,
@@ -1163,6 +1165,24 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		probe: {
 			arm: () => resetWorkspaceDiagnosticsCacheSession(0),
 			isArmed: () => workspaceDiagnosticsCacheSessionStart() > 0,
+			reset: () => resetWorkspaceDiagnosticsCacheSession(),
+		},
+	},
+	{
+		id: "lsp-workspace-diagnostics-cache:watchedEventsSent",
+		module: "lsp/workspace-diagnostics-session.ts",
+		state: "_watchedEventsSent",
+		policy: "session_start",
+		ownerKey:
+			"process-wide: shared LSP pool: the latest landed watched-file event per client, root and path",
+		resetName: "resetWorkspaceDiagnosticsCacheSession",
+		reason:
+			"#6574: proof that a silent server was told of a change recorded in `_fileCreations`; it goes with the changes it is about.",
+		probe: {
+			arm: () =>
+				noteWatchedEventSent("probe-server", "/", ["/probe-told.cue"], 1),
+			isArmed: () =>
+				watchedEventSentAt("probe-server", "/", "/probe-told.cue") === 0,
 			reset: () => resetWorkspaceDiagnosticsCacheSession(),
 		},
 	},
@@ -2838,7 +2858,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/workspace-diagnostics-cache.ts": 1,
 	// #4320 r2: `_fileCreations`, the bounded Created markers (per server,
 	// root and path since #4346), registered above with `_allFilesChangedAt`.
-	"lsp/workspace-diagnostics-session.ts": 1,
+	// 1 -> 2, #6574: `_watchedEventsSent`, registered above.
+	"lsp/workspace-diagnostics-session.ts": 2,
 	"lsp/workspace-sweep-hold.ts": 0,
 	// #2455 fix round 2: `warmGraphFacts` (`new FactStore("mcp-analyze")`) is now
 	// counted (1 → 2) under the widened "declared in clients/" predicate. See

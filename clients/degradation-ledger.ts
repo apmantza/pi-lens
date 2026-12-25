@@ -260,6 +260,13 @@ export type DegradationKind =
 	 */
 	| "blocker-clear-refused"
 	/**
+	 * `blocker-import-recheck-failed`: #6560: an import of an unchanged file with a recorded blocker
+	 * changed, and its runners could not be started to check it again. The rows
+	 * stay blockers and read "not checked". Subject is the file's map key; once
+	 * per file per session.
+	 */
+	| "blocker-import-recheck-failed"
+	/**
 	 * `blocker-position-unaligned`: #4484 round 3: a write could not align its bytes to the bytes the file's
 	 * recorded blockers were read from (no stored line hashes, a file over the
 	 * alignment caps, or a rewrite past `MAX_ALIGNMENT_EDITS`). Each recorded
@@ -1492,6 +1499,13 @@ export type DegradationKind =
 	 * keys on kind and subject).
 	 */
 	| "lsp-project-refresh-retries-exhausted"
+	/**
+	 * `lsp-project-stamp-unknown`: #6547: the disk stamp of a project could not
+	 * be read (over its file cap, an unreadable folder, or the home folder), so
+	 * no stored diagnostics are replayed for it and each full check asks its
+	 * servers again. Subject is the walked root, once per session.
+	 */
+	| "lsp-project-stamp-unknown"
 	/**
 	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every

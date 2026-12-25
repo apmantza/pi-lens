@@ -38,8 +38,16 @@ import {
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import { GroovyServer } from "../../../clients/lsp/servers/jvm.js";
-import { noteWorkspaceFileCreated } from "../../../clients/lsp/workspace-diagnostics-session.js";
+import {
+	MAX_FILE_CREATIONS,
+	noteWorkspaceDependenciesChanged,
+	noteWorkspaceFileCreated,
+	noteWorkspaceFilesChangedOnDisk,
+	resetWorkspaceDiagnosticsCacheSession,
+	watchedEventSentAt,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { createLspDiagnosticsTool } from "../../../tools/lsp-diagnostics.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 /** What the touch asks for; the stub server has no strategy row (1500 ms). */
@@ -69,6 +77,7 @@ afterEach(async () => {
 	await service.shutdown().catch(() => {});
 	for (const close of peers.splice(0)) close();
 	resetLSPConfigStateForTests();
+	resetWorkspaceDiagnosticsCacheSession();
 	env.cleanup();
 });
 
@@ -78,13 +87,13 @@ afterAll(() => {
 
 async function arm(
 	traits: Pick<LSPServerInfo, "resendRecheck" | "deviations"> = {},
+	root = env.tmpDir,
 ) {
-	const root = env.tmpDir;
 	const server = {
 		id: "stub-6508",
 		name: "stub",
 		extensions: [".stub"],
-		root: async () => root,
+		root: async (filePath: string) => path.dirname(filePath),
 		spawn: async () => undefined,
 		...traits,
 	} as unknown as LSPServerInfo;
@@ -101,7 +110,7 @@ async function arm(
 	const note = (method: string) =>
 		peer.onNotification(method, (params: any) => {
 			received.push(
-				`${method.split("/")[1]} ${path.basename(params.textDocument?.uri ?? params.changes[0].uri)}`,
+				`${method.split("/")[1]} ${path.basename(params.textDocument?.uri ?? params.changes[0].uri)}${params.forceRebuild && params.wantDiagnostics ? " forced" : ""}`,
 			);
 		});
 	for (const method of [
@@ -131,6 +140,7 @@ async function arm(
 	const client = await createLSPClient({
 		serverId: server.id,
 		...(traits.deviations && { deviations: traits.deviations }),
+		resendRecheck: traits.resendRecheck,
 		root,
 		process: {
 			process: child,
@@ -160,10 +170,24 @@ async function arm(
 		await drained();
 	};
 	return {
+		root,
 		file,
 		other,
 		client,
+		toServer,
 		received,
+		/** The server asks to be told of changed `.stub` files. */
+		async watchStubs() {
+			await peer.sendRequest("client/registerCapability", {
+				registrations: [
+					{
+						id: "w",
+						method: "workspace/didChangeWatchedFiles",
+						registerOptions: { watchers: [{ globPattern: "**/*.stub" }] },
+					},
+				],
+			});
+		},
 		drained,
 		publishUnsettled,
 		async publish(diagnostics: unknown[], version?: number) {
@@ -622,9 +646,10 @@ describe("#6508 a stored answer ends a wait that sent nothing", () => {
 	});
 });
 
+const sends = (received: string[], method = "did(Open|Change|Save)") =>
+	received.filter((m) => new RegExp("^" + method + " a").test(m));
+
 describe("#6508 two writers with the same text send it once", () => {
-	const sends = (received: string[], method = "did(Open|Change|Save)") =>
-		received.filter((m) => new RegExp("^" + method + " a").test(m));
 	const NEXT = "a: 2 // longer\n";
 
 	/**
@@ -718,6 +743,29 @@ describe("#6508 two writers with the same text send it once", () => {
 		expect(sends(server.received, "didChange")).toHaveLength(2);
 	});
 
+	// Recurrence #6574: a second send clears the rival's clean answer, and a
+	// server that is silent on the same text gives no other. Before that answer
+	// nothing is known, so the text goes again (#6576 round 2).
+	it.each([
+		["answered clean", true, 1],
+		["not answered yet", false, 2],
+	])(
+		"decides on the rival's send to a silent server: %s",
+		async (_name, answered, count) => {
+			const server = await openedClean({ resendRecheck: "silent" });
+			await server.watchStubs();
+			await touchOvertakenBy(server, async () => {
+				await server.sync(server.file, NEXT);
+				if (answered) await server.publish([], 1);
+				server.client.notify.watchedFileChange(server.other, 1);
+				server.client.notify.flushWatched?.();
+				await server.drained();
+			});
+			expect(server.received).toContain("didChangeWatchedFiles b.stub");
+			expect(sends(server.received, "didChange")).toHaveLength(count);
+		},
+	);
+
 	// Recurrence #6524: groovy clears a file nobody sent; a clear after the
 	// rival's send leaves the file owed a send of its own.
 	it("sends again when an unexplained clear followed the rival's send", async () => {
@@ -759,5 +807,402 @@ describe("#6508 two writers with the same text send it once", () => {
 		await touch;
 		await server.drained();
 		expect(sends(server.received)).toEqual(["didChange a.stub"]);
+	});
+});
+
+describe("#6574 a closed file changes under a clean file", () => {
+	/** `a.stub` answered with `stored`, beside a closed `b.stub`. */
+	async function openedBeside(
+		resendRecheck: LSPServerInfo["resendRecheck"],
+		stored: unknown[] | null = [],
+		root?: string,
+		watches = true,
+	) {
+		const server = await arm({ resendRecheck }, root);
+		if (watches) await server.watchStubs();
+		/** The look that finds what another program did to closed files. */
+		const look = () =>
+			service.syncClosedFiles(
+				normalizeMapKey(server.root),
+				["b.stub", "c.stub"].flatMap((name) => {
+					const filePath = path.join(server.root, name);
+					const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+					if (!stat) return [];
+					const { size, mtimeMs } = stat;
+					return [{ filePath, key: normalizeMapKey(filePath), size, mtimeMs }];
+				}),
+				service.closedFileWatchers(),
+			);
+		fs.writeFileSync(server.other, "b: 1\n");
+		await look();
+		await advance(1000);
+		await server.sync(server.file, CLEAN);
+		if (stored) await server.publish(stored, 0);
+		await advance(5000);
+		server.received.length = 0;
+		return { ...server, look };
+	}
+
+	/** `a.stub` confirmed clean, then another program rewrites `b.stub`. */
+	async function closedFileChanged(
+		resendRecheck: LSPServerInfo["resendRecheck"],
+		stored: unknown[] | null = [],
+	) {
+		const server = await openedBeside(resendRecheck, stored);
+		fs.writeFileSync(server.other, "b: 22\n");
+		expect(await server.look()).toBe(1);
+		await server.drained();
+		expect(server.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		server.received.length = 0;
+		return server;
+	}
+
+	// Recurrence #6574: cue answers a changed text only, so the re-send emptied
+	// the stored clean and the file read "check timed out" on every later ask.
+	it("keeps the clean answer of a server that is silent on the same text", async () => {
+		const server = await closedFileChanged("silent");
+
+		const first = await expectSettlesAfter(server.ask(), BUDGET_MS);
+		expect(first).toMatchObject({ confirmation: "confirmed", diags: [] });
+		const again = await expectSettlesAfter(server.ask(), 0);
+		expect(again).toMatchObject({ confirmation: "confirmed", diags: [] });
+		expect(server.received).toEqual([]);
+	});
+
+	// Recurrence: cue checks its open files itself after the event and publishes
+	// about 600 ms later (a lower language version in module.cue); a stored
+	// clean read at once would hide that finding.
+	it("reports the finding such a server publishes after the event", async () => {
+		const server = await closedFileChanged("silent");
+
+		const touch = server.ask();
+		await advance(600);
+		expect(touch.settled).toBe(false);
+		await server.publish([FINDING], undefined);
+		await runClock(() => touch.settled);
+		expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
+			"late finding",
+		]);
+	});
+
+	// Recurrence #6574, clangd: silent on the same text while no input changed,
+	// but it must be asked, because it registers no watched files.
+	it.each([
+		["clean", []],
+		["a finding", [FINDING]],
+	])(
+		"forces the check of a server that answers only then: %s",
+		async (_name, diagnostics) => {
+			const server = await closedFileChanged("when-forced");
+
+			const touch = server.ask();
+			await runClock(() => server.received.length >= 2);
+			expect(server.received).toEqual([
+				"didChange a.stub forced",
+				"didSave a.stub",
+			]);
+			await server.publish(diagnostics, 1);
+			await runClock(() => touch.settled);
+			expect(await touch.result).toMatchObject({
+				confirmation: "confirmed",
+				diags: diagnostics.map(() => ({ message: "late finding" })),
+			});
+		},
+	);
+
+	// Recurrence: the workspace sweep opens files without a content hash, so its
+	// re-send of the same text went out plain and got no answer.
+	it("forces the check for a sender that names no content hash", async () => {
+		const server = await closedFileChanged("when-forced");
+		await server.client.notify.open(server.file, CLEAN, "stub");
+		await server.drained();
+		expect(server.received).toEqual(["didChange a.stub forced"]);
+	});
+
+	// Recurrence: a forced rebuild on each edit makes clangd parse every header
+	// again, 0.5 s with eight standard headers.
+	it("does not force the check of a new text", async () => {
+		const server = await closedFileChanged("when-forced");
+		await server.sync(server.file, "a: 2\n", false);
+		await server.drained();
+		expect(server.received).toEqual(["didChange a.stub"]);
+	});
+
+	// Recurrence #4320/#6540: the importers of a changed file are not known, so
+	// every other server is still asked again.
+	it.each(["unmeasured", "rechecks"] as const)(
+		"still sends the same text to a server that is %s",
+		async (resendRecheck) => {
+			const server = await closedFileChanged(resendRecheck);
+			// The bounded map keeps event records for a silent server only.
+			const other = normalizeMapKey(server.other);
+			const { serverId, root } = server.client;
+			expect(watchedEventSentAt(serverId, root, other)).toBe(0);
+			const touch = server.ask();
+			await runClock(() => server.received.length >= 2);
+			expect(server.received).toEqual(["didChange a.stub", "didSave a.stub"]);
+			await server.publish([], 1);
+			await runClock(() => touch.settled);
+			expect((await touch.result)?.confirmation).toBe("confirmed");
+		},
+	);
+
+	/** The server was asked again and stayed silent: never a clean. */
+	async function expectAskedAgain(
+		server: Awaited<ReturnType<typeof openedBeside>>,
+	) {
+		const touch = server.ask();
+		await runClock(() => touch.settled);
+		const result = await touch.result;
+		expect(result?.confirmation).not.toBe("confirmed");
+		expect(result?.diags ?? []).toEqual([]);
+		expect(sends(server.received, "didChange")).toEqual(["didChange a.stub"]);
+	}
+
+	// Recurrence: a second reader in the same wait must not read the clean early.
+	it("makes two asks at the same time wait for the same event", async () => {
+		const server = await closedFileChanged("silent");
+		await advance(500);
+		const second = server.ask();
+		const first = await expectSettlesAfter(server.ask(), BUDGET_MS - 500);
+		await runClock(() => second.settled);
+		expect(first?.confirmation).toBe("confirmed");
+		expect((await second.result)?.confirmation).toBe("confirmed");
+		expect(server.received).toEqual([]);
+	});
+
+	it("keeps the clean answer after another file was created", async () => {
+		const server = await openedBeside("silent");
+		fs.writeFileSync(path.join(server.root, "c.stub"), "c: 1\n");
+		expect(await server.look()).toBe(1);
+		await server.drained();
+		expect(server.received[0]).toBe("didChangeWatchedFiles c.stub");
+		server.received.length = 0;
+		const result = await expectSettlesAfter(server.ask(), BUDGET_MS);
+		expect(result?.confirmation).toBe("confirmed");
+		expect(server.received).toEqual([]);
+	});
+
+	// Recurrence #6576 F1: pi-lens tells cue of .cue files only, so a changed
+	// `@embed` JSON file read "confirmed clean", and that clean retires a blocker.
+	it("asks again after a change the server was not told of", async () => {
+		const server = await openedBeside("silent");
+		const json = normalizeMapKey(path.join(server.root, "d.json"));
+		noteWorkspaceFilesChangedOnDisk(normalizeMapKey(server.root), [json]);
+		const retired = vi.fn();
+		const tool = createLspDiagnosticsTool(undefined, retired, () => service);
+		let text: string | undefined;
+		void tool
+			.execute(
+				"x",
+				{ path: server.file, waitMs: BUDGET_MS, serverScope: "primary" },
+				undefined,
+				null,
+				{ cwd: server.root },
+			)
+			.then((result) => {
+				text = result.content[0]?.text;
+			});
+		await runClock(() => text !== undefined);
+		expect(text).not.toContain("confirmed clean");
+		expect(retired).not.toHaveBeenCalled();
+		expect(sends(server.received, "didChange")).toEqual(["didChange a.stub"]);
+	});
+
+	// Recurrence #6576 F1: an event for a file no registered pattern covers says
+	// nothing about what the server read.
+	it.each([
+		["outside the server's patterns", true],
+		["to a server with no patterns", false],
+	])("asks again after an event %s", async (_name, watches) => {
+		const server = await openedBeside("silent", [], undefined, watches);
+		const json = normalizeMapKey(path.join(server.root, "d.json"));
+		noteWorkspaceFilesChangedOnDisk(normalizeMapKey(server.root), [json]);
+		server.client.notify.watchedFileChange(json, 2);
+		server.client.notify.flushWatched?.();
+		await server.drained();
+		expect(server.received).toEqual(["didChangeWatchedFiles d.json"]);
+		await expectAskedAgain(server);
+	});
+
+	// Recurrence #6576 F2: the module version was corrected, and the finding it
+	// had caused was replayed as current.
+	it("asks again when the stored answer is a finding", async () => {
+		const server = await closedFileChanged("silent", [FINDING]);
+		await expectAskedAgain(server);
+	});
+
+	it("asks again when nothing is stored", async () => {
+		const server = await closedFileChanged("silent", null);
+		await expectAskedAgain(server);
+	});
+
+	// Recurrence #6576 F3: a deleted dependency with no publish read confirmed.
+	// The later edit of another file proves nothing about it.
+	it.each([
+		["alone", false],
+		["before an edit of another file", true],
+	])("asks again after a closed file was deleted, %s", async (_name, edit) => {
+		const server = await openedBeside("silent");
+		const { serverId, root } = server.client;
+		const proof = () =>
+			watchedEventSentAt(serverId, root, normalizeMapKey(server.other));
+		const before = proof();
+		fs.rmSync(server.other);
+		expect(await server.look()).toBe(1);
+		await server.drained();
+		expect(server.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		// The Deleted event is no proof either, whenever its flush runs.
+		expect(proof()).toBe(before);
+		if (edit) {
+			await advance(100);
+			fs.writeFileSync(path.join(server.root, "c.stub"), "c: 1\n");
+			expect(await server.look()).toBe(1);
+			await server.drained();
+		}
+		await expectAskedAgain(server);
+	});
+
+	// Recurrence #6576 round 2: an announced deletion is recorded for no single
+	// server, at the root the client's own record uses, and must still count.
+	it("asks again after an announced deletion", async () => {
+		const server = await openedBeside("silent");
+		fs.rmSync(server.other);
+		await service.notifyExternalFileChange(server.other, 3);
+		await advance(200);
+		await server.drained();
+		expect(server.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		await expectAskedAgain(server);
+	});
+
+	// Recurrence #6576 round 2: an event whose write failed, or has not landed
+	// yet, told nobody.
+	it.each([
+		["failed", new Error("write EPIPE")],
+		["has not landed", undefined],
+	])("reads no clean while the event's write %s", async (_name, error) => {
+		const server = await openedBeside("silent");
+		const proof = () =>
+			watchedEventSentAt(
+				server.client.serverId,
+				server.client.root,
+				normalizeMapKey(server.other),
+			);
+		const before = proof();
+		expect(before).toBeGreaterThan(0);
+		vi.spyOn(server.toServer, "write").mockImplementation(
+			(_chunk: any, encoding: any, done?: any) => {
+				if (error) (done ?? encoding)(Object.assign(error, { code: "EPIPE" }));
+				return true;
+			},
+		);
+		fs.writeFileSync(server.other, "b: 22\n");
+		expect(await server.look()).toBe(1);
+		await advance(1);
+		expect(proof()).toBe(before);
+		const touch = server.ask();
+		await runClock(() => touch.settled);
+		expect((await touch.result)?.confirmation).not.toBe("confirmed");
+	});
+
+	// Recurrence #6576 F1: an install names no file, so no event can answer it.
+	it("asks again after a dependency install", async () => {
+		const server = await closedFileChanged("silent");
+		noteWorkspaceDependenciesChanged();
+		await expectAskedAgain(server);
+	});
+
+	// Recurrence #6576 round 3: the proofs shared the change record's bound, so
+	// 512 events for 512 changed files pushed a real change out, and the file
+	// was sent again.
+	it("keeps the clean answer after 512 files changed at once", async () => {
+		const server = await openedBeside("silent");
+		const files = Array.from({ length: MAX_FILE_CREATIONS / 2 }, (_, index) =>
+			path.join(server.root, "many", String(index) + ".stub"),
+		);
+		fs.mkdirSync(path.join(server.root, "many"));
+		for (const file of files) fs.writeFileSync(file, "m: 1\n");
+		const sent = await service.syncClosedFiles(
+			normalizeMapKey(server.root),
+			files.map((filePath) => {
+				const { size, mtimeMs } = fs.statSync(filePath);
+				return { filePath, key: normalizeMapKey(filePath), size, mtimeMs };
+			}),
+			service.closedFileWatchers(),
+		);
+		expect(sent).toBe(files.length);
+		await server.drained();
+		const { serverId, root } = server.client;
+		for (const file of files)
+			expect(
+				watchedEventSentAt(serverId, root, normalizeMapKey(file)),
+			).toBeGreaterThan(0);
+		const result = await expectSettlesAfter(server.ask(), BUDGET_MS);
+		expect(result?.confirmation).toBe("confirmed");
+		expect(sends(server.received, "didChange")).toEqual([]);
+	});
+
+	// Recurrence #6576 round 3: an edit and a deletion of one file in the same
+	// millisecond, and the deletion's write fails. The edit's event is no proof
+	// about the deletion, also when its write lands after the deletion is noted.
+	it.each([
+		["before it", false],
+		["after it", true],
+	])(
+		"asks again after a deletion when an edit's event landed %s",
+		async (_name, landsAfter) => {
+			const server = await openedBeside("silent");
+			const send = vi.spyOn(server.client.connection, "sendNotification");
+			let land = () => {};
+			if (landsAfter)
+				send.mockReturnValueOnce(
+					new Promise<void>((resolve) => {
+						land = resolve;
+					}),
+				);
+			const at = Date.now();
+			server.client.notify.watchedFileChange(server.other, 2);
+			server.client.notify.flushWatched?.();
+			if (!landsAfter) await server.drained();
+			send.mockRejectedValueOnce(new Error("write failed"));
+			fs.rmSync(server.other);
+			expect(await server.look()).toBe(1);
+			land();
+			await server.drained();
+			expect(Date.now()).toBe(at);
+			expect(
+				send.mock.calls.map(([, params]: any) => params.changes[0].type),
+			).toEqual([2, 3]);
+			send.mockRestore();
+			server.received.length = 0;
+			await advance(5);
+			await expectAskedAgain(server);
+		},
+	);
+
+	// Recurrence #6576 BA3: the event is one client's; a second root of the same
+	// server was not told.
+	it("does not let one root's event decide for another root", async () => {
+		const roots = ["one", "two"].map((name) => {
+			const dir = path.join(env.tmpDir, name);
+			fs.mkdirSync(dir);
+			return dir;
+		});
+		const one = await openedBeside("silent", [], roots[0]);
+		const two = await openedBeside("silent", [], roots[1]);
+		one.received.length = 0;
+		const changed = normalizeMapKey(one.other);
+		for (const root of roots)
+			noteWorkspaceFilesChangedOnDisk(normalizeMapKey(root), [changed]);
+		one.client.notify.watchedFileChange(one.other, 2);
+		one.client.notify.flushWatched?.();
+		await one.drained();
+		expect(one.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		one.received.length = 0;
+
+		const kept = await expectSettlesAfter(one.ask(), BUDGET_MS);
+		expect(kept?.confirmation).toBe("confirmed");
+		expect(one.received).toEqual([]);
+		await expectAskedAgain(two);
 	});
 });

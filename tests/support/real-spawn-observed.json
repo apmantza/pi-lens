@@ -1685,6 +1685,13 @@
       "exec:getconf via tests/support/pi-session.ts:1266"
     ]
   },
+  "index-6560-import-recheck.test.ts": {
+    "reason": "starts real `git`, `bash` child process(es) (spawn), reached through tests/support/pi-session.ts, which the file builds on. The case's verdict is whether a real `git commit` tool call is refused or reaches the shell, so a mocked child would not show it.",
+    "routes": [
+      "spawn:git via tests/support/pi-session.ts:1298",
+      "spawn:bash via tests/support/pi-session.ts:1298"
+    ]
+  },
   "index-project-code-admission.test.ts": {
     "reason": "the claim is that a project's own config never runs in an untrusted project; only a real child that loads the config can leave the marker the test reads, and a mocked spawn would show the argv and not the effect.",
     "routes": [
@@ -2333,6 +2340,12 @@
       "spawn:git via tests/tools/project-report.test.ts:28",
       "exec:getconf via tests/tools/project-report.test.ts:28",
       "execFile:getconf via tests/tools/project-report.test.ts:28"
+    ]
+  },
+  "tools/stored-clean-replay-6547.test.ts": {
+    "reason": "whether a server published, answered a request or stayed silent, and in which order, exists only on a real stdio wire; the case is that a publication was read as the answer, which a mock client would restate. The child is the shared fake server behind a shim, git is the full check's own changed-file read; lsp-spawn-heavy serializes the file.",
+    "routes": [
+      "spawn:git via tests/tools/stored-clean-replay-6547.test.ts:121"
     ]
   },
   "tools/symbol-search.test.ts": {

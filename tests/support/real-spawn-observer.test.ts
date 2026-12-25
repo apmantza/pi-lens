@@ -273,6 +273,17 @@ describe("classifyFrame", () => {
 		).toBe("harness");
 	});
 
+	// #6561 review F5: a product timer the fast clock fires was charged to the
+	// test file that started the clock, unlike the same timer on the real one.
+	it("counts a fast clock frame as no caller", () => {
+		expect(
+			classifyFrame(
+				"    at tick (/repo/tests/support/fast-clock.ts:66:6)",
+				ROOT,
+			),
+		).toBe("other");
+	});
+
 	// #5100 r3 F7: the class was a `/tests/` substring of the ABSOLUTE path, so a
 	// checkout under /home/dev/tests/pi-lens read every production frame as
 	// harness and lost the timer exemption. The path under the root decides.

@@ -1146,6 +1146,19 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["detectVite:75ccced2"],
 			reason: CONFIG_LOOKUP,
 		},
+		"clients/project-disk-stamp.ts#marker-list": {
+			sites: [
+				"BUILD_OUTPUT_DIR:478cbc8e",
+				"STAMP_CONCURRENCY:2ca0e145",
+				"stampRoot:f53de5a2",
+			],
+			// The first two name folders the walk leaves out; neither finds a root.
+			reason: GIT_BOUNDARY,
+		},
+		"clients/project-disk-stamp.ts#root-climb": {
+			sites: ["bc578df8", "stampRoot:f53de5a2"],
+			reason: GIT_BOUNDARY,
+		},
 		"clients/project-lens-config.ts#root-climb": {
 			sites: ["03f954f3", "findNestedProjectMutationValue:48e90702"],
 			reason: CONFIG_LOOKUP,

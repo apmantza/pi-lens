@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { childClock } from "../support/fast-clock.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { McpHarness } from "./harness.js";
 
@@ -160,6 +161,7 @@ describe("a fallback's answer never confirms a primary that did not answer (#501
 					path.delimiter,
 				),
 				PI_LENS_DISABLE_LSP_INSTALL: "1",
+				NODE_OPTIONS: childClock(),
 			},
 		});
 		try {

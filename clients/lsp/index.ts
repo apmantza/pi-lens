@@ -30,7 +30,9 @@ import {
 import {
 	noteWorkspaceFileCreated,
 	noteWorkspaceFilesChangedOnDisk,
+	watchedEventSentAt,
 	workspaceFileCreatedAtFor,
+	type FileCreation,
 } from "./workspace-diagnostics-session.js";
 import { emitCreatedImportScanRollupAtSessionEnd } from "./created-import-targets.js";
 import {
@@ -251,8 +253,10 @@ import {
 	summarizeWorkspaceEdit,
 	validateWorkspaceEdit,
 } from "./edits.js";
+import { publicationLeavesErrorsOpen } from "./diagnostic-evidence.js";
 import {
 	attemptTsserverSyncDiagnostics,
+	TSSERVER_REQUEST_COMMAND,
 	type TsserverHeldSend,
 } from "./tsserver-sync.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
@@ -763,8 +767,8 @@ export interface LSPTouchFileOptions {
 	/**
 	 * #6015 r3 (CodeRabbit CMzPf): the `Date.now()` instant after which the
 	 * caller no longer reads this touch's answer, for a caller with a clock of
-	 * its own (the warm-attach incumbent's IPC reply window). It bounds the
-	 * tsserver sync requests the way a hook's wall budget does; the waits keep
+	 * its own (the warm-attach incumbent's IPC reply window, the full sweep's
+	 * per-file budget). It bounds the tsserver sync requests the way a hook's wall budget does; the waits keep
 	 * the caller's relative caps.
 	 */
 	replyDeadlineAt?: number;
@@ -1405,7 +1409,7 @@ export class LSPService {
 		// #6524: the server cleared this file without being sent it, so the
 		// stored answer is unproven either way. Ask again.
 		if (client.owesRecheck?.(filePath)) return false;
-		if (this.createdSince(client, previous.touchedAt)) return false;
+		if (this.createdSince(client, filePath, previous.touchedAt)) return false;
 		// F3: `getSentContent` is optional only so a client shape that cannot
 		// report a record can exist at all. Such a client, and one that reports
 		// no record for this document, are both "not known to hold these bytes".
@@ -1434,21 +1438,39 @@ export class LSPService {
 	 * after an announced edit; #6289 r2, a HEAD move's record after its
 	 * saved push). An unsaved push re-checks no dependent, so the record
 	 * counts for it (CR1/CR2).
+	 * #6574: a `silent` server answers no re-send of a clean text, but checks
+	 * its open files after a watched-file event. So one more record is passed
+	 * over for it, and only while the stored answer of `filePath` is clean: a
+	 * change it was sent the event for (`watchedEventSentAt`). A deletion, an
+	 * event no pattern covers or whose write did not land, and a file it is never
+	 * told of all count, as does everything beside a finding or no answer.
 	 */
-	private createdSince(client: LSPClientInfo, at: number): boolean {
+	private createdSince(
+		client: LSPClientInfo,
+		filePath: string,
+		at: number,
+	): boolean {
+		const silentClean =
+			client.resendRecheck === "silent" &&
+			client.getDiagnosticsVersionForPath(filePath) > 0 &&
+			client.getDiagnostics(filePath).length === 0;
+		const { serverId, root } = client;
+		const checkedByServer = (change: FileCreation): boolean =>
+			// `syncClosedFiles` notes each path beside the record of its root.
+			(change.serverId === serverId && change.path === root) ||
+			watchedEventSentAt(serverId, root, change.path) >= change.at;
 		// #6541: a disk change names its root as `normalizeMapKey` spells it, a
 		// client's own record as the client spells it. Both are this root.
 		// Spelled only for a record that the client's own spelling does not match.
 		let rootKey: string | undefined;
 		return (
 			workspaceFileCreatedAtFor(
-				(id) => id === client.serverId,
-				(root) =>
-					root === client.root ||
-					root === (rootKey ??= normalizeMapKey(client.root)),
+				(id) => id === serverId,
+				(held) => held === root || held === (rootKey ??= normalizeMapKey(root)),
 				(creation) =>
 					creation.sentTo !== "holders" &&
-					!lastPushSavedOn(client, creation.path),
+					!lastPushSavedOn(client, creation.path) &&
+					!(silentClean && checkedByServer(creation)),
 			) >= at
 		);
 	}
@@ -3241,6 +3263,17 @@ export class LSPService {
 			}
 		for (const [{ client }, list] of told) {
 			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
+			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
+			// An edit is dated now, the time of its own event. An older event can
+			// share that millisecond, so a deletion is dated one later.
+			if (client.resendRecheck === "silent")
+				for (const { file, type } of list)
+					noteWorkspaceFileCreated(
+						client.serverId,
+						client.root,
+						[file.key],
+						Date.now() + (type === FILE_DELETED ? 1 : 0),
+					);
 			for (const { file, type } of list)
 				client.notify.watchedFileChange(file.filePath, type);
 			client.notify.flushWatched?.();
@@ -4527,7 +4560,7 @@ export class LSPService {
 											!wantsResend(entry) &&
 											sentAtMs >= sendDecidedAt &&
 											!entry.client.owesRecheck?.(filePath) &&
-											!this.createdSince(entry.client, sentAtMs),
+											!this.createdSince(entry.client, filePath, sentAtMs),
 									)
 									.then((sent) => sent !== false),
 						);
@@ -4743,6 +4776,9 @@ export class LSPService {
 			// read the same fact, so it is derived once, here.
 			const isWarmupTouch = source === "lsp_sweep_warmup";
 			let tsserverSyncConfirmed: AnswerAtMerge | undefined;
+			// #6547: the race asked the primary and got no answer. What the server
+			// published, or did not, is then no proof of a clean file.
+			let askUnanswered = false;
 			let diagnosticsUnsupportedServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
 				// Resolution: env wins so users can tune the cap without rebuilding.
@@ -4993,13 +5029,16 @@ export class LSPService {
 				// it whenever an auxiliary is enabled, which is the default, so a clean
 				// edit read 1000 ms of silence as its confirm. The confirm answers for
 				// the touch's one primary (`primaryEntries[0]`); the auxiliaries keep
-				// their own waits and grace.
+				// their own waits and grace. #6547: so does the "all" scope, the full
+				// sweep's: it read each clean file from 1000 ms of silence, which made
+				// a sweep of 597 files take 435 s. Its auxiliaries are still awaited
+				// in full (`pushWait` below).
 				if (
 					!notifyWriteTimedOut &&
 					(options.collectDiagnostics === true || isWarmupTouch) &&
 					(clientScope === "primary"
 						? spawned.length === 1
-						: clientScope === "with-auxiliary") &&
+						: clientScope === "with-auxiliary" || clientScope === "all") &&
 					primaryEntries.length === 1 &&
 					primaryEntries[0].client.serverId === "typescript" &&
 					getStrategy(
@@ -5022,8 +5061,7 @@ export class LSPService {
 				// slow auxiliary no longer holds the push wait to its own deadline.
 				// Primary waits resolve on their own per-server budget; once ALL primaries
 				// have settled the auxiliaries get at most auxGraceMs before we proceed.
-				// Primary-only and "all"/"primary" scopes are completely unaffected —
-				// they fall through to the original Promise.all path below.
+				// The "all" and "primary" scopes have no grace: they await every wait.
 				//
 				// "Primary" here = a server whose LSPServerInfo.role is not "auxiliary".
 				// In the with-auxiliary spawn list, `getClientForFile` returns the
@@ -5153,9 +5191,15 @@ export class LSPService {
 				// ends, so that auxiliary is still latched as on master (#5911 state
 				// table row 9, R-auxlatch).
 				const firstContactUnmeasuredServerIds = new Set<string>();
+				/** #6547: the primary was asked, did not answer, and published no error. */
+				const onlyAskSettles = (entry: (typeof spawned)[number]): boolean =>
+					askUnanswered &&
+					entry === primaryEntries[0] &&
+					publicationLeavesErrorsOpen(entry.client.getDiagnostics(filePath));
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
+					if (onlyAskSettles(entry)) return false;
 					// #6015: the sync confirm answered for the primary it raced, which
 					// published nothing.
 					if (
@@ -5632,13 +5676,11 @@ export class LSPService {
 						});
 				});
 
-				// #6015: the primaries' phase: every non-auxiliary wait (every wait
-				// when no auxiliary grace applies). The #707 sync confirm decides it
-				// on either scope, and the auxiliary grace starts once it is decided.
+				// #6015: the primaries' phase: every non-auxiliary wait. The #707 sync
+				// confirm decides it on every scope, and the auxiliary grace starts
+				// once it is decided.
 				const primaryPhase: Promise<void> = Promise.all(
-					hasTouchAuxiliaries
-						? perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info))
-						: perServerWaits,
+					perServerWaits.filter((_, i) => !isAuxiliary(spawned[i].info)),
 				).then(() => {});
 				const primaryDecided: Promise<void> = tsserverSyncEligible
 					? (async () => {
@@ -5701,9 +5743,14 @@ export class LSPService {
 												contentHash,
 											);
 								if (answer === undefined) {
-									// Unavailable, failed, cut at the deadline or aborted: the push
-									// wait decides on its own budget, and the end-of-wait fallback
-									// below still gets its shot on a timed-out empty result.
+									// Unavailable, failed, cut at the deadline or aborted. A server
+									// that cannot be asked is decided by the push wait on its own
+									// budget. For one that can (#6547), the push wait ends, and
+									// without a published error the end-of-wait fallback below asks
+									// once more.
+									askUnanswered = primaryClient
+										.getAdvertisedCommands()
+										.includes(TSSERVER_REQUEST_COMMAND);
 									await primaryPhase;
 									return;
 								}
@@ -5943,7 +5990,13 @@ export class LSPService {
 								});
 							});
 						})()
-					: primaryDecided;
+					: // #6547: no grace on this scope: the auxiliaries run to their own
+						// budgets, beside or after the primaries' phase.
+						primaryDecided.then(async () => {
+							await Promise.all(
+								perServerWaits.filter((_, i) => isAuxiliary(spawned[i].info)),
+							);
+						});
 				await pushWait;
 				const waitedMs = Date.now() - waitStartedAt;
 				const firstContactCustomServerIds = spawned
@@ -6072,7 +6125,8 @@ export class LSPService {
 				if (
 					waitedMs + 20 >= timeoutMs ||
 					firstContactErroredServerIds.size > 0 ||
-					expiredWaitServerIds.size > 0
+					expiredWaitServerIds.size > 0 ||
+					primaryEntries.some(onlyAskSettles)
 				) {
 					// #5895 r9: something lapsed besides a dead client's wait. Only
 					// then are the timeout records below true.
@@ -6264,10 +6318,13 @@ export class LSPService {
 								);
 								return silentServerOf(
 									entry,
-									classifyServerWaitTier(
-										entry.client.serverId,
-										capabilities,
-									) === "tier3-silent",
+									// #6547: a primary that can be asked is never read from its
+									// silence; the end-of-wait request below asks once more.
+									!onlyAskSettles(entry) &&
+										classifyServerWaitTier(
+											entry.client.serverId,
+											capabilities,
+										) === "tier3-silent",
 									capabilities,
 								);
 							});
@@ -6616,9 +6673,9 @@ export class LSPService {
 				touchAbortSignal?.aborted !== true &&
 				syncClient !== undefined &&
 				collected !== undefined &&
-				// #6015: the primary contributed nothing; an auxiliary's findings
+				// #6015: the primary said nothing of an error; an auxiliary's findings
 				// beside it do not answer for the primary.
-				syncClient.getDiagnostics(filePath).length === 0
+				publicationLeavesErrorsOpen(syncClient.getDiagnostics(filePath))
 			) {
 				try {
 					// #6015 (WQ): ends at the hook's deadline or the caller's reply

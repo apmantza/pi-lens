@@ -119,6 +119,10 @@ const HANG_PROJECT_INFO = ["1", "cancel"].includes(
 // #5943: advertise typescript.tsserverRequest and resolve its file argument
 // the way typescript-language-server 5.3.0's toOpenDocument does (URI-parsed).
 const TSSERVER_SYNC = process.env.FAKE_LSP_TSSERVER_SYNC === "1";
+// #6547: how long it takes to answer a sync diagnostics request (a large file).
+const TSSERVER_SYNC_DELAY_MS = Number(
+	process.env.FAKE_LSP_TSSERVER_SYNC_DELAY_MS ?? "0",
+);
 // #5097: "FAKE_LSP_HANG_METHODS=a,b" accepts those request methods and never
 // answers them, and ignores a `$/cancelRequest` for them, like a wedged server.
 // The trace file shows what arrived. Empty by default.
@@ -752,6 +756,8 @@ function exportsOf(text, dir) {
 }
 
 function checkerDiagnostics(uri) {
+	// #6547: tsserver's shape: no registered watcher, it reads the disk itself.
+	if (process.env.FAKE_LSP_READS_DISK === "1") closedViews.clear();
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
 	const diagnostics = [];
@@ -1343,7 +1349,8 @@ function scheduleGateRefresh() {
 // `FAKE_LSP_LOADING_AFTER_PULL_MS=N` (#6073): the server is silent until it has
 // answered a pull. It answers that one EMPTY, then starts the loading phase
 // above N ms later, so the client already holds the empty answer when
-// `quiescent:false` arrives. `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
+// `quiescent:false` arrives; with 0 the notice travels with the answer.
+// `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
 // every pull and never finds anything: a server that never settles.
 // `FAKE_LSP_LOADING_PUBLISH_BEFORE_START=1` publishes an empty set right before
 // the notice: still in the client's quiet window when loading is announced.
@@ -1388,7 +1395,7 @@ function loadAfterPull(uri) {
 	if (LOADING_AFTER_PULL_MS < 0) return;
 	if (loadingAfterPullSpent && !LOADING_AFTER_EVERY_PULL) return;
 	loadingAfterPullSpent = true;
-	setTimeout(() => {
+	const start = () => {
 		if (process.env.FAKE_LSP_LOADING_PUBLISH_BEFORE_START === "1") {
 			send({
 				jsonrpc: "2.0",
@@ -1397,7 +1404,9 @@ function loadAfterPull(uri) {
 			});
 		}
 		startLoading();
-	}, LOADING_AFTER_PULL_MS).unref?.();
+	};
+	if (LOADING_AFTER_PULL_MS === 0) start();
+	else setTimeout(start, LOADING_AFTER_PULL_MS).unref?.();
 }
 function startLoading() {
 	if (!(LOADING_MS > 0)) return;
@@ -3196,18 +3205,22 @@ function handle(raw) {
 					sub === "syntacticDiagnosticsSync" ||
 					sub === "suggestionDiagnosticsSync"
 				) {
-					send({
-						jsonrpc: "2.0",
-						id: data.id,
-						result: {
-							seq: 0,
-							type: "response",
-							command: sub,
-							request_seq: 1,
-							success: true,
-							body: [],
-						},
-					});
+					const answer = () =>
+						send({
+							jsonrpc: "2.0",
+							id: data.id,
+							result: {
+								seq: 0,
+								type: "response",
+								command: sub,
+								request_seq: 1,
+								success: true,
+								body: [],
+							},
+						});
+					if (TSSERVER_SYNC_DELAY_MS > 0)
+						setTimeout(answer, TSSERVER_SYNC_DELAY_MS);
+					else answer();
 					return;
 				}
 				if (sub === "projectInfo") {

@@ -23,7 +23,15 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
 	getServersForFileWithConfig: vi.fn(),
@@ -40,6 +48,13 @@ import { createLspDiagnosticsTool } from "../../../tools/lsp-diagnostics.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { REAL_CHILD_SPEED, startFastClock } from "../../support/fast-clock.js";
+
+let stopFastClock: () => void;
+beforeEach(() => {
+	stopFastClock = startFastClock(REAL_CHILD_SPEED);
+	onTestFinished(stopFastClock);
+});
 
 const CLEAN = "# A\n\nSee b.\n";
 const DIRTY = "# A\n\nERROR [[nope]]\n";
@@ -242,6 +257,7 @@ describe("silence reads clean only when the client holds no unwithdrawn finding 
 	it.each(["primary", "all"] as const)(
 		"a held, live primary whose probe answers after an idle wake still confirms a clean %s-scope touch",
 		async (clientScope) => {
+			stopFastClock();
 			const filePath = register(".md", false, "default", {
 				FAKE_LSP_WORKSPACE_SYMBOL_DELAY_MS: "700",
 			});
