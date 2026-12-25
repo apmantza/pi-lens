@@ -3384,9 +3384,8 @@ export function renderWidget(
 	}
 
 	// Diagnostics — blocking (or dependency-drift-demoted) only, from the most
-	// recently touched file that has them. Vertical mode keeps the divider/filename
-	// context; horizontal already shows the filename on the packed row above, so
-	// we drop the extra header noise there.
+	// recently touched file that has them. Both layouts name that file above its
+	// rows: the packed row lists several files, so it names none of them (#6626).
 	//
 	// #1631 review F10: `isBlocking` answers false for a demoted (`stale`) finding
 	// by design (#1419 demote-not-drop) — but this render loop used that same
@@ -3415,10 +3414,8 @@ export function renderWidget(
 		// (scheduleStaleReconcile) already re-derives that aggregate on its own
 		// cadence, so this is a bounded, self-correcting gap, not a silent one.
 		applyPastEofGate(rec);
-		if (!useHorizontal) {
-			lines.push(fitLine(dim("─".repeat(Math.min(w, 60))), w));
-			lines.push(fitLine(` ${dim(labelOf(rec))}`, w));
-		}
+		lines.push(fitLine(dim("─".repeat(Math.min(w, 60))), w));
+		lines.push(fitLine(` ${dim(labelOf(rec))}`, w));
 		const blockers = rec.diagnostics.filter(isBlockingOrDemoted).slice(0, 5);
 		// #2275 review F1: THIS is the point where a demoted row is delivered to
 		// a human — after the `withBlocking[0]` pick and the top-five slice, not
