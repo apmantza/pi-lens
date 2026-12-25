@@ -95,7 +95,7 @@ let previousTestMode: string | undefined;
 let capturedReads: CapturedRead[];
 let forgetCalls: string[];
 let isRecordableSpy: Mock<(filePath: string) => void>;
-let notifySpy: Mock<(filePath: string, type: number) => void>;
+let notifySpy: Mock<(filePath: string, lsp: boolean) => void>;
 let publishSpy: Mock<(args: unknown) => void>;
 
 const ioDeps: IOBridgeDeps = {
@@ -116,7 +116,7 @@ const ioDeps: IOBridgeDeps = {
 	getFlag: (name) => currentFlags.get(name),
 	isExternalOrVendorFile: (filePath) => currentExternal(filePath),
 	isPathIgnoredByProject: (filePath) => currentIgnored(filePath),
-	notifyExternalFileChange: (...args) => notifySpy(...args),
+	publishDelete: async (filePath, lsp) => notifySpy(filePath, lsp),
 	nodeFs: {
 		existsSync: (filePath) => currentExists(filePath),
 		statSync: (filePath) => ({ size: currentStatSize(filePath) }),
@@ -177,7 +177,7 @@ describe("io-bridge v2", () => {
 		capturedReads = [];
 		forgetCalls = [];
 		isRecordableSpy = vi.fn<(filePath: string) => void>();
-		notifySpy = vi.fn<(filePath: string, type: number) => void>();
+		notifySpy = vi.fn<(filePath: string, lsp: boolean) => void>();
 		publishSpy = vi.fn<(args: unknown) => void>();
 		currentIsRecordable = () => true;
 		currentFlags = new Map();
@@ -789,7 +789,8 @@ describe("io-bridge v2", () => {
 			accepted: true,
 		});
 		expect(forgetCalls).toEqual([filePath]);
-		expect(notifySpy).not.toHaveBeenCalled();
+		// Every other store still hears of it (#6541).
+		expect(notifySpy).toHaveBeenCalledWith(filePath, false);
 	});
 
 	it("returns out-of-scope for an external path and ignored for an ignored one", () => {
@@ -853,9 +854,30 @@ describe("io-bridge v2", () => {
 		});
 		expect(forgetCalls).toEqual([filePath]);
 		expect(currentReadGuard.hasKnownPath(filePath)).toBe(false);
-		expect(notifySpy).toHaveBeenCalledWith(filePath, 3);
+		expect(notifySpy).toHaveBeenCalledWith(filePath, true);
 		expect(addModifiedRange).not.toHaveBeenCalled();
 		expect(recordProjectMutation).not.toHaveBeenCalled();
+	});
+
+	it("records a delete whose publish failed, and still accepts it", async () => {
+		const filePath = writeFile();
+		currentReadGuard.recordRead(readRecordFor(filePath), {
+			captureLineHashes: false,
+		});
+		fs.rmSync(filePath);
+		notifySpy.mockImplementationOnce(() => {
+			throw new Error("no module");
+		});
+		expect(record({ filePath, mutate: { kind: "delete" } }).mutate).toEqual({
+			accepted: true,
+		});
+		// The rejection is a microtask; one event-loop turn runs them all.
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(
+			(await ledgerRows()).filter(
+				(entry) => entry.kind === "agent-delete-publish-failed",
+			),
+		).toHaveLength(1);
 	});
 
 	// ── 5. F5 ledger ────────────────────────────────────────────────────────

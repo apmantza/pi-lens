@@ -930,8 +930,8 @@ export interface ForwardImportMtimes {
  * Resolve `filePath`'s forward imports and stat each, returning the imports that
  * exist together with their mtime. Shared by the inline-blocker sweep and the
  * widget-store dependency reconcile so both gates weigh drift identically. A path
- * that cannot be stat'ed (deleted/unreadable) is omitted — a deleted dependency is
- * not a content drift this gate reports.
+ * that cannot be stat'ed (deleted/unreadable) is omitted: a delete pi-lens saw
+ * marks the importers itself (`gone-importers.ts`, #6541).
  */
 export async function collectForwardImportMtimes(
 	cwd: string,
@@ -963,8 +963,9 @@ export async function collectForwardImportMtimes(
  * Detect drift for one blocker entry. Returns the set of paths (the file itself plus
  * any forward import) whose mtime is strictly newer than the verdict baseline. A
  * missing/unstat-able path contributes nothing here — a DELETED blocker file is
- * already dropped by `reconcileInlineBlockers`, and a deleted dependency is not a
- * content drift this gate is responsible for.
+ * already dropped by `reconcileInlineBlockers`, and the
+ * importers of a deleted dependency are marked by the delete itself
+ * (`gone-importers.ts`, #6541).
  *
  * +50ms tolerance. The verdict baseline is `Date.now()`, but on Windows a file's
  * mtime can LEAD `Date.now()` by a measurable margin — not just sub-millisecond

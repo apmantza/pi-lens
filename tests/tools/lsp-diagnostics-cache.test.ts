@@ -50,7 +50,8 @@ const { reconcileScanDiagnostics } = vi.hoisted(() => ({
 	// the rejected arm production never takes (#2154 round 3, v3 T3).
 	reconcileScanDiagnostics: vi.fn((..._args: unknown[]) => true),
 }));
-vi.mock("../../clients/widget-state.js", () => ({
+vi.mock("../../clients/widget-state.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../clients/widget-state.js")>()),
 	reconcileScanDiagnostics,
 	retireWidgetCitedRows: () => 0,
 }));

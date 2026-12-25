@@ -1791,6 +1791,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"tool history and edit counts of the agent's recent calls, held on one process-wide client",
 	},
+	"agent-delete.ts": {
+		ownerKey:
+			"process-wide: keyed by the host's tool call id, which no two calls share",
+		reason:
+			"operandsBefore: the delete operands one bash call found on disk, set at its tool_call and taken at its tool_result; bounded, and a call id is never used again (#6541)",
+	},
 	"agent-nudge.ts": {
 		ownerKey: "session",
 		sessionSeamException:
@@ -2548,6 +2554,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
  */
 export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"agent-behavior-client.ts": 3,
+	"agent-delete.ts": 1,
 	"agent-nudge.ts": 1,
 	"ast-grep-client.ts": 2,
 	"blocker-freshness.ts": 4,
@@ -2794,7 +2801,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `WorkspaceSweep` itself holds only its host reference and no mutable state.
 	// #6369: 15 -> 11. The wait-pressure, fast-answer, demotion and budget
 	// containers are deleted; slow auxiliaries keep their collect-later pairs.
-	"lsp/index.ts": 11,
+	// #6541: 11 -> 12, `goneRustModules`, a bounded field of the service.
+	"lsp/index.ts": 12,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

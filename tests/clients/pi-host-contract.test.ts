@@ -1017,15 +1017,18 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 		// projection. Counting the command string's consumers across both
 		// handlers (`extractWrittenPathsFromCommand` runs in the tool_call
 		// handler), it is the seventh; this list pins the six here.
+		// `takeDeletedOperands` (#6541) stands where `extractDeletedPathsFromCommand`
+		// did: it calls that one extractor and keeps the operands the command
+		// removed, so it lexes nothing itself.
 		// Any FUTURE addition here is a path source until proven
 		// otherwise — pin it, then justify it in one line like this.
 		expect([...callees].sort()).toEqual([
-			"extractDeletedPathsFromCommand",
 			"extractGrepSearchReadsFromOutput",
 			"extractReadPathsFromCommand",
 			"isGitIntegrationCommand",
 			"resolveOpaqueRecoveryRoots",
 			"scanShellWriteScopes",
+			"takeDeletedOperands",
 		]);
 
 		// Writes resolve from the host session root, matching its baseline (#5896 CR9).
@@ -1033,11 +1036,15 @@ describe("#1655 review F3 — the bash-side path source, pinned by use", () => {
 		expect(source).toMatch(
 			/scanRoot = opaquePrescanRoot\(deps.cwd, workspaceRoot\)/,
 		);
+		// A delete's operands resolve from the folder the command ran in, as its
+		// tool_call half resolved them (#6541).
+		expect(source).toMatch(
+			/takeDeletedOperands\(\s*toolCallId,\s*command,\s*scanRoot,/,
+		);
 		// The remaining read extractors retain their workspace-root contract.
 		for (const extractor of [
 			"extractReadPathsFromCommand",
 			"extractGrepSearchReadsFromOutput",
-			"extractDeletedPathsFromCommand",
 		]) {
 			expect(source).toMatch(
 				new RegExp(`${extractor}\\([\\s\\S]{0,80}?workspaceRoot`),

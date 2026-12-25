@@ -69,7 +69,7 @@ function bridge(entry: Record<string, unknown>): void {
 		getFlag: () => undefined,
 		isExternalOrVendorFile: () => false,
 		isPathIgnoredByProject: () => false,
-		notifyExternalFileChange: () => {},
+		publishDelete: async () => {},
 		nodeFs: fs,
 	};
 	const result = recordIOEntry(
