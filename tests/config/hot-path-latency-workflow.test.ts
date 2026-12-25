@@ -104,8 +104,11 @@ describe("hot-path latency workflow (#4363)", () => {
 		// GitHub counts as passing but ci-verdict does not read as a literal
 		// success (#2618); the check name must stay the required context.
 		// #5182: `!cancelled()` also keeps it running after a red `changes`.
-		expect(job.if).toBe("${{ !cancelled() }}");
-		expect(job.needs).toBe("changes");
+		// #3801: a master push that relies on a pull request run is the one skip.
+		expect(job.if).toBe(
+			"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}",
+		);
+		expect(job.needs).toEqual(["changes", "reuse-pr-run"]);
 		const changes = workflow.jobs.changes;
 		expect(changes.outputs?.hotpath).toBe(
 			"${{ steps.classify.outputs.hotpath }}",

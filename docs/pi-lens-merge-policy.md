@@ -552,7 +552,9 @@ operator's private notes, so a different orchestrator can run the same train.
   it verbatim makes this file itself red the typos lane, which is the same
   detector-versus-prose problem the testing rules already name.) Gate on the exit code; read the advisory failures on the exact head
   before the merge and dispose of each one (fix as a trailing commit routed by
-  "Round routing", or say why it is noise).
+  "Round routing", or say why it is noise). `Prove diff`, `Changed tests
+  shuffled` and `Diff coverage` start only after `CI gate` is green, so wait for
+  those three rows before you read them.
 - **`gh run rerun` replays the ORIGINAL merge commit; it does not pick up a
   moved base (2026-09-12).** A pull-request CI run tests `refs/pull/N/merge`,
   master merged into the branch. When master moves — say a fix for the very
