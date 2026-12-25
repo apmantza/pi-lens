@@ -77,6 +77,7 @@ import {
 	heldWorkspaces,
 	unexpectedServerExits,
 	FIXTURE_COPY,
+	ageFixtureCopy,
 	launchVariantMismatch,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
@@ -3419,10 +3420,11 @@ export function sweepLeftovers() {
 	return sweepScratchDirs(SCRATCH_DIR_ROOT, TMP_PREFIX);
 }
 
-function copyDirToTemp(srcRel) {
+export function copyDirToTemp(srcRel) {
 	const src = path.join(repoRoot, srcRel);
 	const dest = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
 	fs.cpSync(src, dest, { recursive: true });
+	ageFixtureCopy(dest);
 	return dest;
 }
 
@@ -7664,6 +7666,15 @@ export async function runLspBudgets({
 							found: sweepFound,
 							elapsedMs: sweep.elapsedMs,
 							budgetMs: spec.primaryMs,
+							// #6475: the answer's own word that it is incomplete, for
+							// the file or for the finding's own auxiliary lane.
+							unconfirmed:
+								sDetails.lspFilesUnconfirmed > 0 ||
+								Boolean(
+									sDetails.unconfirmedLspServerIds?.includes(
+										fx.finding?.server,
+									),
+								),
 						}),
 						tookMs: sweep.elapsedMs,
 						budgetMs: spec.primaryMs,

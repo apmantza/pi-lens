@@ -179,6 +179,25 @@ export const FIXTURE_COPY = {
 	filter: (source) => path.basename(source) !== "_build",
 };
 
+/** How far in the past a copied fixture file is dated. */
+const FIXTURE_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * Date every file of a fixture copy in the past (#6475). A copy is made just
+ * before its server starts, inside the slack of production's first look, which
+ * then reports the manifest as changed: the rust-borrow sweep re-sent the same
+ * bytes and read unconfirmed. A user's project files are older than the server.
+ * A file a cell writes afterwards is still new.
+ */
+export function ageFixtureCopy(dir) {
+	const past = new Date(Date.now() - FIXTURE_AGE_MS);
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const file = path.join(dir, entry.name);
+		if (entry.isDirectory()) ageFixtureCopy(file);
+		else if (entry.isFile()) fs.utimesSync(file, past, past);
+	}
+}
+
 /**
  * #2670 (folds #2658). The one "copy fixture → register session root →
  * optional `.pi-lens/lsp.json` disable + reload → optional `git init` →
@@ -235,6 +254,7 @@ export async function bootstrapFixtureWorkspace(fx, opts) {
 		workspace = claimScratchDir(SCRATCH_DIR_ROOT, tmpPrefix);
 	}
 	fs.cpSync(path.join(repoRoot, fx.dir), workspace, FIXTURE_COPY);
+	ageFixtureCopy(workspace);
 	// #6117: `serverOverrides` is the built-in server's explicit-command
 	// override (the `lsp.serverOverrides` namespace of the project config),
 	// written into the fixture workspace's `.pi-lens/lsp.json` beside the
