@@ -19,7 +19,6 @@ import {
 	pathsFromPrFiles,
 	HOT_PATH_PATHS,
 	POSIX_PROCESS_PATHS,
-	MACOS_PATHS,
 	PR_FILES_API_CAP,
 	PR_SMOKE_PATHS,
 	TRUST_BOUNDARY_PATHS,
@@ -1492,11 +1491,6 @@ describe("the TLA+ cost table selects the folders of its changed rows (#5182)", 
 describe("classifyChangedFiles macos", () => {
 	const macos = (paths: string[]) => classifyChangedFiles(paths).macos;
 
-	it.each(MACOS_PATHS)("is true for %s", (entry) => {
-		const file = entry.replace("**", "x/y.ts").replace("*", "x");
-		expect(macos([file])).toBe(true);
-	});
-
 	it.each([
 		"package.json",
 		"clients/installer/index.ts",
@@ -1506,6 +1500,11 @@ describe("classifyChangedFiles macos", () => {
 		"clients/runtime-session.ts",
 		"clients/path-utils.ts",
 		"clients/lsp/launch.ts",
+		"clients/lsp/client.ts",
+		"clients/process-bridge.ts",
+		"clients/diagnostic-dispositions.ts",
+		"clients/host-tool-path.ts",
+		"clients/spawn-abort-scope.ts",
 		"index.ts",
 	])("covers the install, startup or process file %s", (file) => {
 		expect(macos(["docs/a.md", file])).toBe(true);

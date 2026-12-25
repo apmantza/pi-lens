@@ -591,7 +591,11 @@ describe("a skipped macOS leg is not tested, never passed (#3801)", () => {
 			status: "completed",
 			conclusion: "skipped",
 		});
-		const result = await verdict({ leg });
+		const result = await verdict({
+			leg,
+			// A skipped row of another job is not a macOS statement.
+			others: [row("TLA+ models (shard 1/4)", "skipped", 2)],
+		});
 		expect(result.code).toBe(EXIT_SUCCESS);
 		expect(untested(result.lines)).toEqual([
 			`Untested on macOS: ${MACOS} (skipped; it runs nightly)`,

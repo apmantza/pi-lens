@@ -26,7 +26,12 @@ function judge(
 		now: () => NOW,
 		log: (line: string) => lines.push(line),
 		ghExec: (args: string[]) => {
+			expect(args[0]).toBe("api");
 			const endpoint = args[1] ?? "";
+			if (!endpoint.includes("/jobs"))
+				expect(endpoint).toBe(
+					"repos/o/r/actions/workflows/install-smoke.yml/runs?branch=master&status=completed&per_page=30",
+				);
 			const id = /runs\/(\d+)\/jobs/.exec(endpoint)?.[1];
 			return JSON.stringify(
 				id ? { jobs: jobs[Number(id)] ?? [] } : { workflow_runs: runs },
@@ -58,6 +63,29 @@ describe("last-macos-pass", () => {
 		});
 		expect(code).toBe(0);
 		expect(lines[0]).toContain("2026-12-24");
+	});
+
+	// Recurrence: a Linux cell or the continue-on-error mise probe deciding a
+	// macOS verdict.
+	it("reads only the macOS legs, and counts a dispatch at three days", () => {
+		const { code, lines } = judge(
+			[
+				{
+					...runRow(2, 23, "workflow_dispatch"),
+					created_at: "2026-12-23T12:00:00Z",
+				},
+			],
+			{
+				2: [
+					job(NIGHTLY, "success"),
+					job("pi-load · ubuntu-latest · curl", "failure"),
+					job("mise-repro · macos-latest · mise-node", "failure"),
+					job("Deep smoke scope (advisory)", "skipped"),
+				],
+			},
+		);
+		expect(code).toBe(0);
+		expect(lines[0]).toContain("2026-12-23");
 	});
 
 	it("warns (exit 1) when the last pass is older than three days", () => {
