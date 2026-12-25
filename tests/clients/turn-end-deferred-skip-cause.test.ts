@@ -450,7 +450,9 @@ describe("#6625 a deferred run's old rows", () => {
 
 	it("lists the old error, leaves out the old warning and counts the unplaced one", async () => {
 		const text = await lateText(false);
-		expect(text).toContain("[old-error] old-error message");
+		expect(text).toContain(
+			"[old-error] old-error message (already in the file before this edit; fix it too)",
+		);
 		expect(text).not.toContain("old-warn");
 		expect(text).not.toContain("unplaced-warn");
 		expect(text).toContain("cannot tell whether 1 more note is new");
