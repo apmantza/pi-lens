@@ -1,3 +1,4 @@
+// flake-shape: service-double — one edit must be answered, the next missed, and the publication must arrive late; no real scanner does that on demand
 /**
  * #6626: a scanner that answers after its wait reached the agent but never the
  * panel or `lens_diagnostics`, and the write that missed it dropped its earlier
