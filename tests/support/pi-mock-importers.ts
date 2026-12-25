@@ -98,7 +98,6 @@ export const PI_MOCK_IMPORTERS: Readonly<Record<string, string>> = {
 	"tools/diagnostics-route-switch-matrix-cols-7.test.ts": "internal-seam",
 	"clients/handler-verdict-helper.test.ts": "internal-seam",
 	// unproducible-payload
-	"clients/context-append-to-last-user.test.ts": "unproducible-payload",
 	"index-session-start-classification-wiring.test.ts": "unproducible-payload",
 	// real-ui-harness
 	"lens-toggle-command.test.ts": "real-ui-harness",

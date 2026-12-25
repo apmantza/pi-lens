@@ -16,6 +16,7 @@
  * that form and no other outside this file.
  */
 
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import type { CacheManager } from "./cache-manager.js";
 import {
@@ -94,7 +95,7 @@ export function beginTurnDeferrals(args: {
 /** The outcome fields a batch publishes; the lists are the owner's. */
 type PublishedFields = Omit<
 	TestRunnerFindingsCache,
-	"deferredTargets" | "retiredTargets" | "deliveryEligible"
+	"deferredTargets" | "retiredTargets" | "deliveryEligible" | "deliveryId"
 >;
 
 /**
@@ -132,11 +133,10 @@ export type TestRunChange =
 				content?: string | undefined;
 			};
 	  }
-	/** #2542: prefix the stale-verdict notice and queue the re-runs. */
+	/** #2542: queue the re-runs of the stale verdicts a delivery named. */
 	| {
 			kind: "requeue-stale";
 			sessionId: string;
-			notice: string;
 			rerun: DeferredTestTarget[];
 	  }
 	/** #5259: a host-confirmed idle window made this generation's result eligible. */
@@ -227,7 +227,12 @@ function nextRecord(
 				change.cut,
 			);
 		case "publish":
-			return withTurnLists({ ...change.fields }, live, change.turn, change.cut);
+			return withTurnLists(
+				{ ...change.fields, deliveryId: randomUUID() },
+				live,
+				change.turn,
+				change.cut,
+			);
 		case "publish-clean": {
 			const base = live ?? { content: "" };
 			return withTurnLists(
@@ -245,7 +250,6 @@ function nextRecord(
 			if (!live) return undefined;
 			return {
 				...live,
-				content: `${change.notice}\n${live.content}`,
 				deferredTargets: boundDeferredTargets(
 					mergeDeferredTargets(live.deferredTargets ?? [], change.rerun),
 					TEST_RUNNER_MAX_PERSISTED_TARGETS,

@@ -65,7 +65,7 @@ const UNWRAPPED_HANDLER_REASONS: Readonly<Record<string, string>> = {
 	model_select:
 		"The registration body reads no ctx property: it hands ctx to applyToolSetPlan, which plans from `event.model` (#4687) and reads `ctx.cwd` for that session's project config (#6443) inside its total try/catch, so a stale accessor cannot throw out of the handler.",
 	message_end:
-		"The handler body is a total try/catch, and its only ctx reader is getStableSessionId (its own try/catch); activation-owned role classification reads closure state and its pre-session fallback is probe-based. Nothing throws and nothing is skipped: a stale ctx degrades the cache_usage row to an unattributed sessionId instead. Wrapping it would DROP a row whose `message` payload is still valid, so the handler records the attribution loss as a bounded `cache-usage-attribution-stale` ledger entry (subject `message_end`) when `probeCtxActive` confirms the stale ctx, while the row keeps writing. (#1956)",
+		"The handler body is a total try/catch, and its ctx readers are getStableSessionId (its own try/catch) and the settle of an answered request, which a confirmed-stale ctx skips (#5905); activation-owned role classification reads closure state and its pre-session fallback is probe-based. Nothing throws and nothing is skipped: a stale ctx degrades the cache_usage row to an unattributed sessionId instead. Wrapping it would DROP a row whose `message` payload is still valid, so the handler records the attribution loss as a bounded `cache-usage-attribution-stale` ledger entry (subject `message_end`) when `probeCtxActive` confirms the stale ctx, while the row keeps writing. (#1956)",
 };
 
 /** One `pi.on("<event>", ...)` registration found in index.ts. */
@@ -111,14 +111,12 @@ function scanRegistrations(): Registration[] {
 			event,
 			line: source.slice(0, match.index).split("\n").length,
 			// The wrapper must name the SAME event, or the ledger subject lies.
-			// Both entry points count (#1929): `wrapSessionEventHandlerWithResult`
-			// is the same policy with a stated stale-path value, for a handler
-			// whose return the host consumes. Matched with a regex rather than a
+			// Matched with a regex rather than a
 			// substring because the formatter puts the event name on its own line
 			// once the call gets long enough.
-			wrapped: new RegExp(
-				`wrapSessionEventHandler(?:WithResult)?\\s*\\(\\s*"${event}"`,
-			).test(args),
+			wrapped: new RegExp(`wrapSessionEventHandler\\s*\\(\\s*"${event}"`).test(
+				args,
+			),
 		});
 		match = opener.exec(source);
 	}
@@ -150,7 +148,7 @@ describe("session-event stale-ctx guard sweep (#1925)", () => {
 			scannedCount: registrations.length,
 			minScanned: 14,
 			remediation:
-				"Wrap it with wrapSessionEventHandler(<event>, handler, { dbg }) from clients/session-event-guard.ts — or wrapSessionEventHandlerWithResult(<event>, handler, { dbg, onStaleResult }) when the host consumes the handler's return value — or add the event to UNWRAPPED_HANDLER_REASONS with the mechanism that makes a stale ctx unreachable for it.",
+				"Wrap it with wrapSessionEventHandler(<event>, handler, { dbg }) from clients/session-event-guard.ts — or add the event to UNWRAPPED_HANDLER_REASONS with the mechanism that makes a stale ctx unreachable for it.",
 		});
 		expect(audit.problems).toEqual([]);
 	});

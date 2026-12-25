@@ -3609,7 +3609,8 @@ export async function handleSessionStart(
 				content: agentStartupGuidance.join("\n"),
 				sessionId: runtime.telemetrySessionId,
 			},
-			analysisRoot,
+			// The folder pi runs in, which its reader asks for; not the project's root.
+			cwd,
 		);
 	}
 

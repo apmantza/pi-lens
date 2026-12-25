@@ -5342,6 +5342,7 @@ export async function handleToolResult(
 		noteAuthoritativeContentAttachment(
 			postMutation.filePath,
 			attachAuthoritativeContent,
+			advisoryScope,
 		);
 		// #3519: the attached bytes are "authoritative for subsequent edits",
 		// so they are the agent's whole-file view: hashed from the attachment,

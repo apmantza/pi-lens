@@ -100,7 +100,11 @@ import {
 	readTranscript,
 	type TranscriptView,
 } from "../../clients/transcript-delivery.js";
-import { createTurnFindingEntries } from "../../clients/turn-finding-entries.js";
+import {
+	beginTurnDeferrals,
+	commitTestRunRecord,
+} from "../../clients/test-run-record.js";
+import { createTranscriptEntries } from "../../clients/turn-finding-entries.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "session-3813";
@@ -2945,15 +2949,17 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 
 	/** The pi host's hooks around one rig, against pi's own session manager. */
 	const piHost = (rig: Rig) => {
-		const entries = createTurnFindingEntries({
+		const entries = createTranscriptEntries({
 			runtime: rig.runtime,
 			cacheManager: rig.cacheManager,
+			testRunnerOwnerId: "owner-3813",
 			isShown: () => false,
 		});
 		let session = SessionManager.inMemory(rig.cwd);
 		const reader = () => ({
 			cwd: rig.cwd,
 			sessionId: SESSION,
+			scope: rig.runtime.sessionScope,
 			transcript: readTranscript(session),
 		});
 		const commit = (entry: FindingMessage | undefined) => {
@@ -3031,7 +3037,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			touch(rig, "filler.ts");
 			const again = await host.turnEnd();
 			expect(again?.content).toBe(first?.content);
-			expect(again?.details.deliveryId).not.toBe(first?.details.deliveryId);
+			expect(again?.details.deliveries).not.toEqual(first?.details.deliveries);
 		} finally {
 			rig.cleanup();
 		}
@@ -3044,10 +3050,13 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		try {
 			const host = piHost(rig);
 			fillerBlocker(rig, 300);
-			const prompt = (signal?: AbortSignal) =>
-				host.entries.draftForPrompt(host.reader(), signal);
-			expect(await prompt(AbortSignal.abort())).toBeUndefined();
-			expect((await prompt())?.details.blockers).toHaveLength(1);
+			const prompt = (inTime: boolean) =>
+				host.entries.draftForPrompt(host.reader(), async (work) => {
+					const answer = await work(undefined);
+					return inTime ? answer : undefined;
+				});
+			expect(await prompt(false)).toBeUndefined();
+			expect((await prompt(true))?.details.blockers).toHaveLength(1);
 		} finally {
 			rig.cleanup();
 		}
@@ -3062,11 +3071,54 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			fillerBlocker(rig, 300);
 			expect(await host.turnEnd()).toBeDefined();
 			expect(waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION)).toBeDefined();
+			// Not even a draft that no settle ran before tells it twice.
+			expect(host.entries.draft(host.reader())).toBeUndefined();
 			const prompt = () =>
-				host.entries.draftForPrompt(host.reader(), undefined);
+				host.entries.draftForPrompt(host.reader(), (work) => work(undefined));
 			expect(await prompt()).toBeUndefined();
 			expect(
 				waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION),
+			).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells a failed batch once when the commit gate's record repeats it", async () => {
+		// RECURRENCE GUARDED: #5905. With `--lens-guard` the turn-end message
+		// carries the record, so the batch came again as its own test finding.
+		const rig = makeRig("pi-lens-5905-gate-batch-");
+		rig.lensGuard = true;
+		const FAILED = "FAIL tests/sum.test.ts > adds";
+		try {
+			const host = piHost(rig);
+			mergeGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, FAILED, [
+				path.join(rig.cwd, "filler.ts"),
+			]);
+			commitTestRunRecord(rig.cacheManager, rig.cwd, {
+				kind: "publish",
+				turn: beginTurnDeferrals({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					prior: undefined,
+					dbg: () => undefined,
+				}),
+				cut: [],
+				fields: { content: FAILED, testRunGeneration: 1 },
+			});
+			fillerBlocker(rig, 300);
+			const entry = await host.turnEnd();
+			expect(entry?.content.split(FAILED)).toHaveLength(2);
+			commitTestRunRecord(rig.cacheManager, rig.cwd, {
+				kind: "mark-eligible",
+				sessionId: SESSION,
+				generation: 1,
+				eligibleAt: Date.now(),
+			});
+			expect(
+				await host.entries.draftForPrompt(host.reader(), (work) =>
+					work(undefined),
+				),
 			).toBeUndefined();
 		} finally {
 			rig.cleanup();

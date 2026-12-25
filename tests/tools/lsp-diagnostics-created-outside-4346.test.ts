@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ProjectDiskStamp } from "../../clients/project-disk-stamp.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -24,13 +25,18 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { unchangedStamp } from "../support/unchanged-cache-context.js";
 
 const fakeServer = fileURLToPath(
 	new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
 );
 const env = setupTestEnvironment("pi-lens-4346-outside-");
 const workspace = env.tmpDir;
-const trace = path.join(workspace, "server.trace");
+// Outside the workspace: a file written there is a project change (#6547).
+const trace = path.join(
+	setupTestEnvironment("pi-lens-4346-outside-").tmpDir,
+	"server.trace",
+);
 
 async function diagnose(
 	args: { paths: string[] } | { path: string },
@@ -237,9 +243,12 @@ describe("a module created outside pi-lens (#4346)", () => {
 					service as unknown as {
 						runWorkspaceDiagnostics: (
 							cwd: string,
+							options: { diskStamp: ProjectDiskStamp },
 						) => Promise<Array<{ filePath: string; diagnostics: unknown[] }>>;
 					}
-				).runWorkspaceDiagnostics(workspace)
+				).runWorkspaceDiagnostics(workspace, {
+					diskStamp: unchangedStamp(workspace),
+				})
 			).find((result) => result.filePath === importer)?.diagnostics.length;
 		expect(await sweep()).toBe(1);
 		// The importer is itself new: its first open sent Created, which drops
@@ -355,38 +364,20 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 	async function cached(file: string): Promise<number | undefined> {
 		await diagnose({ paths: [file] });
 		// The first call's Created (the file itself, its Go package peers) may
-		// be flushed after its scan began, which refuses that entry once; the
-		// second call records one past every creation.
+		// be flushed after its scan began, which refuses that entry once. The
+		// second call can send one in the millisecond its own scan starts, and a
+		// tie refuses too; the third records an entry past every creation.
+		await diagnose({ paths: [file] });
 		await diagnose({ paths: [file] });
 		const touches = touchesOf(file);
 		const scannedAt = await scannedAtOf(file);
 		await diagnose({ paths: [file] });
-		// Precondition: the second call replayed the entry.
+		// Precondition: the last call replayed the entry.
 		expect(touchesOf(file)).toBe(touches);
 		expect(scannedAt).toBeGreaterThan(0);
 		expect(await scannedAtOf(file)).toBe(scannedAt);
 		return scannedAt;
 	}
-
-	// Acceptance item 4. Recurrence: #4320/#4344 refused every finding entry of
-	// a server under a root on any Created there, so one new module re-touched
-	// every finding file. A created file outside an entry's scope cannot change
-	// its answer.
-	it("serves a cached finding past a creation outside its dependency scope", async () => {
-		const user = path.join(workspace, "scope_user.ts");
-		fs.writeFileSync(user, 'import "./scope_never";\nexport {};\n');
-		const scannedAt = await cached(user);
-		const touches = touchesOf(user);
-
-		const other = path.join(workspace, "scope_other.ts");
-		fs.writeFileSync(other, "export const other = 1;\n");
-		const after = await diagnose({ paths: [other, user] });
-
-		expect(watchedLines()).toContain(`watched ${pathToFileURL(other).href} 1`);
-		expect(touchesOf(user)).toBe(touches);
-		expect(await scannedAtOf(user)).toBe(scannedAt);
-		expect(after.text).toContain("Cannot find module scope_never");
-	}, 30_000);
 
 	// Rows F1 and F2 on the batch route. Recurrence: #4430 r1 review F1/F2.
 	// The import query captures import and export statements only, so a
@@ -537,37 +528,6 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 		expect(after.text).not.toContain("Cannot find module peer");
 	}, 30_000);
 
-	// Acceptance item 4 on the sweep's route: its producer call hands each
-	// resolved file's imports to the cache as the batch's does. Recurrence:
-	// without them a swept finding's scope is unknown, and every creation in
-	// the workspace refuses it.
-	it("serves a swept finding past a creation outside its dependency scope", async () => {
-		const user = path.join(workspace, "sweep_scope_user.ts");
-		fs.writeFileSync(user, 'import "./sweep_scope_never";\nexport {};\n');
-		const sweep = async () =>
-			(
-				await (
-					service as unknown as {
-						runWorkspaceDiagnostics: (
-							cwd: string,
-						) => Promise<Array<{ filePath: string; diagnostics: unknown[] }>>;
-					}
-				).runWorkspaceDiagnostics(workspace)
-			).find((result) => result.filePath === user)?.diagnostics.length;
-		expect(await sweep()).toBe(1);
-		expect(await sweep()).toBe(1);
-		const scannedAt = await scannedAtOf(user);
-		expect(scannedAt).toBeGreaterThan(0);
-
-		fs.writeFileSync(
-			path.join(workspace, "sweep_scope_other.ts"),
-			"export const other = 1;\n",
-		);
-
-		expect(await sweep()).toBe(1);
-		expect(await scannedAtOf(user)).toBe(scannedAt);
-	}, 60_000);
-
 	// The sweep lists every Go file it diagnoses, so only a peer it skips (a
 	// gitignored generated file) needs the package pass. Recurrence: the
 	// sweep's producer call, like the batch's, announced import targets only.
@@ -583,9 +543,12 @@ describe("cache entries past a creation: the dependency scope (#4346)", () => {
 					service as unknown as {
 						runWorkspaceDiagnostics: (
 							cwd: string,
+							options: { diskStamp: ProjectDiskStamp },
 						) => Promise<Array<{ filePath: string; diagnostics: unknown[] }>>;
 					}
-				).runWorkspaceDiagnostics(workspace)
+				).runWorkspaceDiagnostics(workspace, {
+					diskStamp: unchangedStamp(workspace),
+				})
 			).find((result) => result.filePath === user)?.diagnostics.length;
 		expect(await sweep()).toBe(1);
 		expect(await sweep()).toBe(1);

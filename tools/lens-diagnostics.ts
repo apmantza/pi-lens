@@ -61,6 +61,10 @@ import {
 	type PythonVerdictRow,
 	recordPythonCompileVerdictDrop,
 } from "../clients/python-environment.js";
+import {
+	type AnswerEvidence,
+	lookBeforeAnswer,
+} from "../clients/out-of-band-changes.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
 import {
 	crossLaneKey,
@@ -234,6 +238,7 @@ type LSPServiceLike = ReturnType<typeof getLSPService> & {
 			excludeServerIdsForFile?: (
 				filePath: string,
 			) => ReadonlySet<string> | undefined;
+			diskStamp?: AnswerEvidence["diskStamp"];
 		},
 	) => Promise<WorkspaceLspDiagnosticResult[]>;
 };
@@ -2805,6 +2810,16 @@ async function formatFullMode(
 		pathsScope && !pathsScope.hasDirectoryEntries
 			? pathsScope.existingEntries
 			: undefined;
+	// #6547: bring the servers up to date with what other programs changed, and
+	// learn whether the project is still the one the stored answers describe.
+	// Before the scans below start: their CPU work would delay the sweep's first
+	// request while this look waits for the disk.
+	const { diskStamp } = await lookBeforeAnswer(
+		cwd,
+		pathsScope?.existingEntries ?? [cwd],
+		lspService,
+		signal,
+	);
 	// #613: the heavyweight-analyzer fresh-fetch (below) used to be `await`ed
 	// AFTER this Promise.all had already fully resolved — sequentially eating
 	// into the SAME wall-clock ceiling (`FULL_SCAN_WALL_CLOCK_MS`) the LSP sweep
@@ -2870,6 +2885,7 @@ async function formatFullMode(
 			onServerReady: options.onServerReady,
 			nextWriteIndex: options.nextWriteIndex,
 			files: explicitFiles,
+			diskStamp,
 			...(excludeServerIdsForFile
 				? { excludeServerIdsForFile }
 				: { excludeServerIds: options.excludeServerIds }),

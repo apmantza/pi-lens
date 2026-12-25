@@ -153,7 +153,9 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 			mode: "push-only" as const,
 			diagnosticProviderKind: "none",
 		}),
-		getOperationSupport: () => ({}),
+		getOperationSupport: () => ({ documentSymbol: true }),
+		hasUnwithdrawnPushFindings: () => false,
+		pingLiveness: async () => true,
 		getAdvertisedCommands: () => ["typescript.tsserverRequest"],
 		getLaunchVariant: () => undefined, // classic (not native-ts7)
 		getRawCapabilityKeys: () => [],
@@ -1523,6 +1525,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			file = FILE,
 			content = "export const a: number = 1;\n",
 			advanceMs = 5_000,
+			clientScope: "with-auxiliary" | "all" = "with-auxiliary",
 		) {
 			createLSPClient.mockImplementation(
 				async (options: { serverId: string }) =>
@@ -1535,8 +1538,10 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
 			const touch = service.touchFile(file, content, {
-				clientScope: "with-auxiliary",
-				auxiliaryServerIds: ["typos"],
+				clientScope,
+				...(clientScope === "with-auxiliary" && {
+					auxiliaryServerIds: ["typos"],
+				}),
 				collectDiagnostics: true,
 				diagnostics: "document",
 				source,
@@ -1583,6 +1588,219 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(result?.diags.map((d) => d.message)).toEqual(["aux finding"]);
 			expect(result?.inconclusive).toBeFalsy();
 			expect(result?.confirmation).toBe("confirmed");
+		});
+
+		// #6547: the full sweep touches with `clientScope: "all"`. The race left
+		// that scope out, so each clean file read 1000 ms of silence as its
+		// answer and a full check of 597 files took 435 s.
+		describe("#6547: the sync confirm on the all scope", () => {
+			const touchAll = (
+				primary: ReturnType<typeof makeClient>,
+				aux: ReturnType<typeof makeClient>,
+				source: string,
+			) =>
+				touchWithAuxiliary(
+					primary,
+					aux,
+					source,
+					FILE,
+					"export const a: number = 1;\n",
+					5_000,
+					"all",
+				);
+
+			it("asks the server at once, and still awaits the auxiliary past that answer", async () => {
+				const rows = captureRows([
+					"lsp_tsserver_sync_confirm",
+					"lsp_silent_clean_confirm",
+				]);
+				const auxSignals: AbortSignal[] = [];
+				const primary = tsPrimary(
+					lapsingWait([]),
+					makeSyncResponse({ semanticDiagnosticsSync: [SYNC_FINDING] }),
+				);
+				// Publishes after the server's answer: a touch that ended with the
+				// answer would lose it.
+				const aux = typosAux(auxSignals, 400);
+
+				const result = await touchAll(primary, aux, "test-6547-all-answer");
+
+				expect(rows.map((row) => row.metadata)).toEqual([
+					expect.objectContaining({ clientScope: "all", mode: "race" }),
+				]);
+				expect(rows[0]!.metadata.savedVsBudgetMs).toBeGreaterThan(0);
+				expect(auxSignals.some((signal) => signal.aborted)).toBe(false);
+				expect(result?.diags.map((d) => d.message).sort()).toEqual([
+					"Type 'string' is not assignable to type 'number'.",
+					"aux finding",
+				]);
+				expect(result?.confirmation).toBe("confirmed");
+			});
+
+			/** A client a first touch started, so its silence would otherwise
+			 * pass every check of the aggregate silence gate. */
+			async function touchHeldSilent(
+				executeReadOnlyCommand: (
+					command: string,
+					args: unknown[],
+				) => Promise<unknown>,
+				advertised: string[] = ["typescript.tsserverRequest"],
+			) {
+				const rows = captureRows([
+					"lsp_tsserver_sync_confirm",
+					"lsp_silent_clean_confirm",
+				]);
+				const primary = tsPrimary(lapsingWait([]), executeReadOnlyCommand);
+				primary.getAdvertisedCommands = () => advertised;
+				createLSPClient.mockResolvedValue(primary);
+				getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+				const { LSPService } = await import("../../../clients/lsp/index.js");
+				const service = new LSPService();
+				const touch = async (content: string) => {
+					const done = service.touchFile(FILE, content, {
+						clientScope: "all",
+						collectDiagnostics: true,
+						diagnostics: "document",
+						source: "test-6547-all-silence",
+					});
+					await vi.advanceTimersByTimeAsync(20_000);
+					return done;
+				};
+				await touch("export const a: number = 1;\n");
+				rows.length = 0;
+				return { result: await touch("export const a: number = 2;\n"), rows };
+			}
+
+			// 112 errors in 12 large files read clean this way (a 597-file
+			// project against `tsc`): the check outlasted the silence budget.
+			it("a server that can be asked and does not answer is never read clean from its silence", async () => {
+				const { result, rows } = await touchHeldSilent(
+					vi.fn(async () => {
+						throw new Error("tsserver busy");
+					}),
+				);
+				expect(rows).toEqual([]);
+				expect(result?.inconclusive).toBe(true);
+				expect(result?.confirmation).toBeUndefined();
+			});
+
+			it("an answer that outlasts the race is taken from the request at the end of the wait", async () => {
+				const answer = makeSyncResponse({
+					semanticDiagnosticsSync: [SYNC_FINDING],
+				});
+				let asked = 0;
+				const { result, rows } = await touchHeldSilent(
+					vi.fn(async (command: string, args: unknown[]) => {
+						// Each touch asks three commands per request; only the second
+						// touch's end-of-wait request answers.
+						if (++asked <= 9) throw new Error("tsserver busy");
+						return answer(command, args);
+					}),
+				);
+				expect(rows.map((row) => row.metadata.mode)).toEqual(["end-of-wait"]);
+				expect(result?.diags.map((d) => d.message)).toEqual([
+					"Type 'string' is not assignable to type 'number'.",
+				]);
+				expect(result?.inconclusive).toBeFalsy();
+			});
+
+			it("a server without the command is still read from its silence", async () => {
+				const { result, rows } = await touchHeldSilent(
+					vi.fn(async () => ({ executed: false })),
+					[],
+				);
+				expect(rows.map((row) => row.phase)).toEqual([
+					"lsp_silent_clean_confirm",
+				]);
+				expect(result?.inconclusive).toBeFalsy();
+				expect(result?.diags).toEqual([]);
+			});
+
+			// Recurrence: #6566 review F1. tsserver publishes its syntax verdict
+			// first. That empty set settled the wait inside the budget, so a file
+			// `tsc` rejects read clean and was stored.
+			const HINT = 4;
+			const ERROR = 1;
+			it.each([
+				["empty, no answer", [], "none", "all", { inconclusive: true }],
+				["empty, no answer", [], "none", "primary", { inconclusive: true }],
+				["hints, no answer", [HINT], "none", "all", { inconclusive: true }],
+				["an error, no answer", [ERROR], "none", "all", { confirmed: true }],
+				// The protocol leaves a missing severity to the client: it is an error.
+				[
+					"no severity, no answer",
+					[undefined],
+					"none",
+					"all",
+					{ confirmed: true },
+				],
+				["empty, a late answer", [], "late", "all", { asked: true }],
+				["hints, a late answer", [HINT], "late", "all", { asked: true }],
+				["empty, no command", [], "no-command", "all", { confirmed: true }],
+				// A warm-up asks no second time; a server that published is not cold.
+				["empty, a warm-up", [], "none", "primary", { warmUp: true }],
+			] as const)(
+				"a server that published at once: %s (%s, %s, scope %s)",
+				async (_name, severities, ask, clientScope, expected) => {
+					const published = severities.map((severity) => ({
+						severity,
+						message: `published ${severity}`,
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+					}));
+					const rows = captureRows(["lsp_touch_file"]);
+					const answer = makeSyncResponse({
+						semanticDiagnosticsSync: [SYNC_FINDING],
+					});
+					let asked = 0;
+					let version = 0;
+					const primary = tsPrimary(
+						vi.fn(async () => {
+							version += 1;
+							return "answered";
+						}),
+						async (command: string, args: unknown[]) => {
+							if (ask !== "late" || ++asked <= 3)
+								throw new Error("tsserver busy");
+							return answer(command, args);
+						},
+					);
+					if (ask === "no-command") primary.getAdvertisedCommands = () => [];
+					primary.getDiagnosticsVersionForPath = () => version;
+					primary.getDiagnostics = () => published;
+					createLSPClient.mockResolvedValue(primary);
+					getServersForFileWithConfig.mockReturnValue([
+						makeServer("typescript"),
+					]);
+					const { LSPService } = await import("../../../clients/lsp/index.js");
+					const done = new LSPService().touchFile(FILE, "const a = 1;\n", {
+						clientScope,
+						collectDiagnostics: !("warmUp" in expected),
+						diagnostics: "document",
+						maxDiagnosticsWaitMs: 5_000,
+						source:
+							"warmUp" in expected
+								? "lsp_sweep_warmup"
+								: "test-6547-first-publish",
+					});
+					await vi.advanceTimersByTimeAsync(20_000);
+					const result = await done;
+
+					expect(rows.map((row) => row.metadata.inconclusive)).toEqual([
+						"inconclusive" in expected,
+					]);
+					expect(result?.inconclusive === true).toBe(
+						"inconclusive" in expected,
+					);
+					expect(result?.diags.map((d) => d.message)).toEqual(
+						"asked" in expected
+							? [SYNC_FINDING.message]
+							: published.map((d) => d.message),
+					);
+				},
+			);
 		});
 
 		// #1095 (P3-b) on the new scope: the confirm answers for the buffer, not

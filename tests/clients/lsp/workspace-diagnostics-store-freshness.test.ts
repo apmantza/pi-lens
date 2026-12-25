@@ -67,6 +67,7 @@ import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.j
 import type { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
+import { unchangedStamp } from "../../support/unchanged-cache-context.js";
 
 const PREFIX = "pi-lens-wsd-store-freshness-";
 const T_READ = 1_900_000_000_000;
@@ -149,7 +150,10 @@ describe("formal/store-freshness workspace-cache replays (#3505)", () => {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			services.push(new LSPService());
 		}
-		await services[0].runWorkspaceDiagnostics(tmp, { files: [other, file] });
+		await services[0].runWorkspaceDiagnostics(tmp, {
+			files: [other, file],
+			diskStamp: unchangedStamp(tmp),
+		});
 	}
 
 	/** Import facts for both swept files, so a scoped cache hit is eligible. */

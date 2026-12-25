@@ -34,7 +34,11 @@
  * blocks: the slow models cluster in a few `formal/` directories, and
  * stepping through the list spreads each directory across the shards.
  *
- * Usage: node scripts/check-tla-models.mjs [--jar <tla2tools.jar>] [--concurrency <n>] [--shard <i/N>]
+ * `--dirs a,b` (#5182) runs only the configs of those `formal/` folders, which
+ * ci.yml passes from a pull request's diff. An empty value, `all`, or any name
+ * that is not a folder with configs runs every config. The nightly passes none.
+ *
+ * Usage: node scripts/check-tla-models.mjs [--jar <tla2tools.jar>] [--concurrency <n>] [--shard <i/N>] [--dirs <a,b>]
  * Every flag's value may use the space or the equals form (`--shard 1/4` and
  * `--shard=1/4` are the same). An unknown flag, a missing value, or a
  * positional argument is rejected before any download or JVM spawn, so a typo
@@ -538,6 +542,7 @@ const CLI_OPTIONS = Object.freeze({
 	jar: { type: "string" },
 	concurrency: { type: "string" },
 	shard: { type: "string" },
+	dirs: { type: "string" },
 });
 
 /**
@@ -559,13 +564,28 @@ export function parseCliArgs(argv) {
 }
 
 /**
- * The configs one run covers: every `.cfg` under `formal/`, narrowed by `--shard`
- * when present. Throws on an empty selection so a shard with nothing to run
- * (more shards than configs) is loud, not a green no-op.
+ * `configs` narrowed to the folders in `raw` (#5182), or all of them when `raw`
+ * does not name only folders that hold configs.
+ */
+function narrowToDirs(configs, raw) {
+	if (!raw || raw === "all") return configs;
+	const names = new Set(raw.split(","));
+	const folderOf = (config) => path.basename(path.dirname(config));
+	const known = new Set(configs.map(folderOf));
+	if ([...names].some((name) => !known.has(name))) return configs;
+	return configs.filter((config) => names.has(folderOf(config)));
+}
+
+/**
+ * The configs one run covers: every `.cfg` under `formal/`, narrowed by `--dirs`
+ * and then `--shard` when present. Throws on an empty selection so a shard with
+ * nothing to run is loud, not a green no-op; only a `--dirs` run with fewer
+ * configs than shards may leave one empty.
  */
 export function selectConfigs(argv, root) {
-	const { shard } = parseCliArgs(argv);
-	const all = listModelConfigs(root);
+	const { shard, dirs } = parseCliArgs(argv);
+	const every = listModelConfigs(root);
+	const all = narrowToDirs(every, dirs);
 	if (shard === undefined) {
 		if (all.length === 0) throw new Error("no formal/*/*.cfg found");
 		return all;
@@ -577,7 +597,7 @@ export function selectConfigs(argv, root) {
 		root,
 		...table,
 	});
-	if (configs.length === 0)
+	if (configs.length === 0 && all.length === every.length)
 		throw new Error(`--shard ${shard} selects no formal/*/*.cfg`);
 	return configs;
 }
@@ -777,8 +797,11 @@ async function main() {
 		jar: jarArg,
 		concurrency: concurrencyRaw,
 		shard,
+		dirs,
 	} = parseCliArgs(argv);
 	const configs = selectConfigs(argv, root);
+	console.log(`--dirs ${dirs || "all"}: ${configs.length} config(s) here`);
+	if (configs.length === 0) return;
 	// #4672: with a shard, the run also prints how the measured work split
 	// across ALL shards -- the balance is otherwise invisible until a shard
 	// loses its race against `timeout-minutes` and reports `cancelled`.

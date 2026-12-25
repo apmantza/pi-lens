@@ -3046,6 +3046,56 @@ export function mergeGitGuardTestFailure(
 	});
 }
 
+/**
+ * #5905: the paragraphs of the record that this session's commit is refused
+ * for, past its inline blockers (`inlineFiles`): a cascade's blocker in a file
+ * that uses the edited one, a lane's report, a test failure. The blocker
+ * reminder names them, so it reads the record by the gate's own rule: a record
+ * whose files changed since names no blocker there either.
+ */
+export function recordedBlockerText(
+	cacheManager: CacheManager,
+	cwd: string,
+	sessionId: string,
+	inlineFiles: readonly string[],
+): string[] {
+	const record = cacheRecord(cacheManager, cwd);
+	if (
+		record?.hasBlockers !== true ||
+		cacheManager.inspectCacheDetail("turn-end-findings", cwd).inspection !==
+			"fresh"
+	)
+		return [];
+	const inline = new Set(inlineFiles.map((file) => guardPathKey(file, cwd)));
+	const text = [
+		recordPartitions(record).find((part) => part.sessionId === sessionId)
+			?.blockerContent,
+		record.sessionId === sessionId ? record.testFailureContent : undefined,
+	]
+		.flatMap((content) => content?.split("\n\n") ?? [])
+		.map((paragraph) => {
+			const lines = attributedLines(paragraph, cwd);
+			return lines
+				? lines
+						.filter(({ key }) => !inline.has(key))
+						.map(({ line }) => line)
+						.join("\n")
+				: paragraph;
+		})
+		.filter((paragraph) => paragraph.trim() !== "");
+	if (text.length === 0) return [];
+	const current = record.affectedFiles
+		.map((file) => ({
+			recorded: record.fileContentHashes[guardPathKey(file, cwd)],
+			now: currentFileFingerprint(resolveGuardPath(file, cwd)),
+		}))
+		.filter(({ now }) => now !== "missing");
+	return current.length > 0 &&
+		current.every(({ recorded, now }) => recorded === now)
+		? text
+		: [];
+}
+
 /** A passing test run resolves only its own previous test failures. */
 export function clearGitGuardTestFailure(
 	cacheManager: CacheManager,

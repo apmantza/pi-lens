@@ -527,8 +527,6 @@
    "`turn-summary sendMessage failed: ${sendErr}`",
    "\"cache-usage-attribution-stale\"",
    "\"message_end met a stale extension ctx; cache_usage row wrote without a stable session id\"",
-   "\"test-findings\"",
-   "`context event error: ${err}`",
    "`dynamic tool set restore failed: ${toolSetErr}`"
   ],
   "neutral": [
@@ -781,20 +779,7 @@
    "\"ndjson-writers\"",
    "\"message_end\"",
    "\"unknown\"",
-   "`${content}\\n\\n${injectedText}`",
-   "\"text\"",
    "\"lens-retain-injections\"",
-   "\"none\"",
-   "\"session-guidance\"",
-   "\"agent-nudge\"",
-   "\"prepend\"",
-   "`${message.content}\\n\\n${snapshotLabel}`",
-   "\"after\"",
-   "\"append\"",
-   "\"\\n\\n\"",
-   "`${joinedText}\\n\\n${snapshotLabel}`",
-   "\"user-text\"",
-   "\"append-to-last-user\"",
    "\"context_with_system\"",
    "`pi-lens-issues publish skipped: ${err instanceof Error ? err.message : String(err)}`",
    "\"agent_before_settle\"",
@@ -805,7 +790,9 @@
    "\"pi host floor\"",
    "\"codemode-exposure-unavailable\"",
    "`tools stay declared: ${codemodeExposure.condition}`",
-   "\"codemode_exposure\""
+   "\"codemode_exposure\"",
+   "\"Retired in 4.9.0: accepted, with no effect. What pi-lens tells the agent now stays in the conversation, so nothing has to be sent again.\"",
+   "\"pi-lens: --lens-retain-injections no longer has an effect: what pi-lens tells the agent now stays in the conversation. You can remove it.\""
   ]
  },
  "clients/widget-state.ts": {
@@ -1303,7 +1290,6 @@
    "\"blocker_past_eof_sweep\"",
    "`inline-blocker:${displayPath}`",
    "\"blocker_freshness_sweep\"",
-   "`${STALE_LINE_MARKER} ${toDisplayPath(displayPath)}${suppressedByDispositionNote(policy.suppressed)}:\\n${degraded.body}`",
    "` • ${toDisplayPath(toRunnerDisplayPath(cwd, pending.entry.filePath))}: ${pending.errors} error(s) unresolved (${pendingAge(pending.entry.checkedAt)})`",
    "`📐 Cascade errors from an earlier turn, not re-checked this turn — still unresolved until a cascade or an edit shows them gone:\\n${lines.join(\"\\n\")}`",
    "` • ${toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath))}: ${entry.errorCount} error(s) changed since checked (${pendingAge(entry.checkedAt)}), not re-checked`",

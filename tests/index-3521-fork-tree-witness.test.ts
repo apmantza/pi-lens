@@ -1810,11 +1810,25 @@ function coordinators(): RuntimeCoordinator[] {
 
 /** The next request: what the session's transcript holds, then a prompt. */
 async function contextText(runtime: AgentSessionRuntime): Promise<string> {
+	const held = runtime.session.sessionManager.buildSessionContext().messages;
+	return JSON.stringify(held) + (await newlyTold(runtime));
+}
+
+/** The entry pi-lens drafts for the next prompt, committed as pi commits it. */
+async function newlyTold(runtime: AgentSessionRuntime): Promise<string> {
 	const { extensionRunner, sessionManager } = runtime.session;
-	const messages = await extensionRunner.emitContext([
-		...sessionManager.buildSessionContext().messages,
-		{ role: "user", content: "keep working", timestamp: Date.now() },
-	] as never);
+	const drafted = await extensionRunner.emitBeforeAgentStart(
+		{ prompt: "keep working" } as never,
+		{ cwd } as never,
+	);
+	const messages = drafted?.messages ?? [];
+	for (const { customType, content, display, details } of messages)
+		sessionManager.appendCustomMessageEntry(
+			customType,
+			content as never,
+			display ?? false,
+			details,
+		);
 	return JSON.stringify(messages);
 }
 
@@ -1833,8 +1847,8 @@ describe("#3612 a queued agent advisory follows /reload", () => {
 
 		await reload(runtime);
 
-		expect(await contextText(runtime)).toContain("lost edit in a.rs");
-		expect(await contextText(runtime)).not.toContain("lost edit in a.rs");
+		expect(await newlyTold(runtime)).toContain("lost edit in a.rs");
+		expect(await newlyTold(runtime)).not.toContain("lost edit in a.rs");
 	});
 
 	it("still drops an advisory whose session ended with /new", async () => {

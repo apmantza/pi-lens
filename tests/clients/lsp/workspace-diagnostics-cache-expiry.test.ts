@@ -21,10 +21,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	unchangedCacheContext,
+	unchangedStamp,
+} from "../../support/unchanged-cache-context.js";
+import {
 	buildScopeKey,
 	cacheKeyFor,
 	classifyWorkspaceDiagnosticsCacheExpiry,
-	createWorkspaceDiagnosticsCacheContext,
 	loadWorkspaceDiagnosticsCache,
 	saveWorkspaceDiagnosticsCache,
 	WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
@@ -90,6 +93,7 @@ function seedEntry(
 				mtimeMs,
 				scannedAt: Date.now(),
 				scopeKey: SCOPE,
+				diskStamp: "unchanged",
 				...entry,
 			},
 		},
@@ -105,6 +109,7 @@ describe("classifyWorkspaceDiagnosticsCacheExpiry — the policy, in isolation",
 		mtimeMs: 1,
 		scannedAt,
 		scopeKey: SCOPE,
+		diskStamp: "unchanged",
 	});
 
 	it("expires a finding-bearing entry recorded before the session started", () => {
@@ -163,6 +168,7 @@ describe("classifyWorkspaceDiagnosticsCacheExpiry — the policy, in isolation",
 			mtimeMs: 1,
 			scannedAt: now - 5,
 			scopeKey: SCOPE,
+			diskStamp: "unchanged",
 		};
 		expect(
 			classifyWorkspaceDiagnosticsCacheExpiry(clean, now, now - 10, now),
@@ -179,6 +185,7 @@ describe("classifyWorkspaceDiagnosticsCacheExpiry — the policy, in isolation",
 			mtimeMs: 1,
 			scannedAt: 0,
 			scopeKey: SCOPE,
+			diskStamp: "unchanged",
 		};
 		expect(
 			classifyWorkspaceDiagnosticsCacheExpiry(clean, now, now),
@@ -196,7 +203,7 @@ describe("lookup() serve-time expiry (#1782)", () => {
 			scannedAt: sessionStart - 28 * 60 * 60_000,
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(filePath, SCOPE)).toBeUndefined();
 	});
 
@@ -207,7 +214,7 @@ describe("lookup() serve-time expiry (#1782)", () => {
 			scannedAt: sessionStart + 1,
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		const hit = ctx.lookup(filePath, SCOPE);
 		expect(hit?.count).toBe(1);
 		// #1093: a hit is still a replay, stamped with its ORIGINAL scan time.
@@ -221,7 +228,7 @@ describe("lookup() serve-time expiry (#1782)", () => {
 			scannedAt: sessionStart - 28 * 60 * 60_000,
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(filePath, SCOPE)).toBeDefined();
 	});
 
@@ -236,7 +243,7 @@ describe("lookup() serve-time expiry (#1782)", () => {
 			scannedAt: longAgo + 1,
 		});
 
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(filePath, SCOPE)).toBeUndefined();
 	});
 
@@ -256,7 +263,7 @@ describe("lookup() serve-time expiry (#1782)", () => {
 		// dogfood situation, where the cache file was rewritten hours later and
 		// still carried the ghosts.
 		for (let i = 0; i < 2; i += 1) {
-			const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+			const ctx = unchangedCacheContext(tmp);
 			// A real sweep looks the ghost up (it is in the swept file set) and,
 			// on a hit, never touches it. Post-fix the lookup misses, so the file
 			// goes back through a fresh touch.
@@ -269,9 +276,7 @@ describe("lookup() serve-time expiry (#1782)", () => {
 		expect(Object.keys(persisted?.entries ?? {})).not.toContain(
 			cacheKeyFor(ghost),
 		);
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(ghost, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(ghost, SCOPE)).toBeUndefined();
 	});
 });
 
@@ -306,6 +311,7 @@ describe("expiry observability (#1782 AC4)", () => {
 					mtimeMs: fs.statSync(older).mtimeMs,
 					scannedAt: start - 30 * 60 * 60_000,
 					scopeKey: SCOPE,
+					diskStamp: "unchanged",
 				},
 				[cacheModule.cacheKeyFor(newer)]: {
 					diagnostics: [blockingDiagnostic()],
@@ -313,11 +319,15 @@ describe("expiry observability (#1782 AC4)", () => {
 					mtimeMs: fs.statSync(newer).mtimeMs,
 					scannedAt: start - 60_000,
 					scopeKey: SCOPE,
+					diskStamp: "unchanged",
 				},
 			},
 		});
 
-		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(
+			tmp,
+			unchangedStamp(tmp),
+		);
 		ctx.lookup(older, SCOPE);
 		ctx.lookup(newer, SCOPE);
 		ctx.persist();
@@ -371,6 +381,7 @@ describe("expiry observability (#1782 AC4)", () => {
 					mtimeMs: fs.statSync(file).mtimeMs,
 					scannedAt: start + 1,
 					scopeKey: SCOPE,
+					diskStamp: "unchanged",
 				},
 			},
 		});
@@ -381,7 +392,10 @@ describe("expiry observability (#1782 AC4)", () => {
 			start + 10,
 		);
 
-		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = cacheModule.createWorkspaceDiagnosticsCacheContext(
+			tmp,
+			unchangedStamp(tmp),
+		);
 		expect(ctx.lookup(file, SCOPE)).toBeUndefined();
 		ctx.persist();
 
@@ -423,6 +437,7 @@ describe("lookup() after a file creation (#4320)", () => {
 			mtimeMs: fs.statSync(file).mtimeMs,
 			scannedAt: sessionStart + 1,
 			scopeKey: SCOPE,
+			diskStamp: "unchanged",
 		});
 		saveWorkspaceDiagnosticsCache(tmp, {
 			version: WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
@@ -437,16 +452,14 @@ describe("lookup() after a file creation (#4320)", () => {
 	it("drops a finding-bearing entry scanned before the creation and keeps a clean one", () => {
 		const { importer, clean } = seedTwo();
 		noteWorkspaceFileCreated("typescript", tmp, created(), sessionStart + 10);
-		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		const ctx = unchangedCacheContext(tmp);
 		expect(ctx.lookup(importer, SCOPE)).toBeUndefined();
 		expect(ctx.lookup(clean, SCOPE)).toBeDefined();
 	});
 
 	it("serves the same entry when no file was created", () => {
 		const { importer } = seedTwo();
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(importer, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(importer, SCOPE)).toBeDefined();
 	});
 
 	// #4320 r2 (F3): round 1 dropped every finding entry in the process on any
@@ -456,9 +469,7 @@ describe("lookup() after a file creation (#4320)", () => {
 	it("keeps serving a finding entry when the creation reached another server", () => {
 		const { importer } = seedTwo();
 		noteWorkspaceFileCreated("pyrefly", tmp, created(), sessionStart + 10);
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(importer, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(importer, SCOPE)).toBeDefined();
 	});
 
 	it("keeps serving a finding entry when its server heard of a creation under another root", () => {
@@ -473,9 +484,7 @@ describe("lookup() after a file creation (#4320)", () => {
 				created(),
 				sessionStart + 10,
 			);
-			expect(
-				createWorkspaceDiagnosticsCacheContext(tmp).lookup(importer, SCOPE),
-			).toBeDefined();
+			expect(unchangedCacheContext(tmp).lookup(importer, SCOPE)).toBeDefined();
 		} finally {
 			fs.rmSync(elsewhere, { recursive: true, force: true });
 		}
@@ -494,9 +503,7 @@ describe("lookup() after a file creation (#4320)", () => {
 				sessionStart + 2,
 			);
 		}
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(importer, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(importer, SCOPE)).toBeUndefined();
 	});
 
 	// #4320: a marker that outlived its session would drop every finding entry of
@@ -505,9 +512,7 @@ describe("lookup() after a file creation (#4320)", () => {
 		const { importer } = seedTwo();
 		noteWorkspaceFileCreated("typescript", tmp, created(), sessionStart + 10);
 		resetWorkspaceDiagnosticsCacheSession(sessionStart);
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(importer, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(importer, SCOPE)).toBeDefined();
 	});
 });
 
@@ -515,7 +520,7 @@ describe("session clock re-arm (#1782)", () => {
 	it("an entry recorded in the previous session stops serving once the clock re-arms", () => {
 		const filePath = path.join(tmp, "a.ts");
 		fs.writeFileSync(filePath, "export const a = 1;\n");
-		const first = createWorkspaceDiagnosticsCacheContext(tmp);
+		const first = unchangedCacheContext(tmp);
 		first.record(
 			filePath,
 			SCOPE,
@@ -524,9 +529,7 @@ describe("session clock re-arm (#1782)", () => {
 		);
 		first.persist();
 		// Same session: it serves.
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, SCOPE),
-		).toBeDefined();
+		expect(unchangedCacheContext(tmp).lookup(filePath, SCOPE)).toBeDefined();
 
 		// A new session begins. Without the re-arm, the clock keeps the FIRST
 		// session's value for the life of the extension host and the entry keeps
@@ -535,9 +538,7 @@ describe("session clock re-arm (#1782)", () => {
 		expect(workspaceDiagnosticsCacheSessionStart()).toBeGreaterThan(
 			sessionStart,
 		);
-		expect(
-			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, SCOPE),
-		).toBeUndefined();
+		expect(unchangedCacheContext(tmp).lookup(filePath, SCOPE)).toBeUndefined();
 	});
 });
 
@@ -576,6 +577,7 @@ describe("runWorkspaceDiagnostics honors the expiry bound end to end (#1782 AC3)
 					count: 1,
 					mtimeMs: fs.statSync(file).mtimeMs,
 					scannedAt: start - 28 * 60 * 60_000,
+					diskStamp: "unchanged",
 					scopeKey,
 				},
 			},
@@ -613,7 +615,9 @@ describe("runWorkspaceDiagnostics honors the expiry bound end to end (#1782 AC3)
 		});
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const results = await new LSPService().runWorkspaceDiagnostics(tmpSweep);
+		const results = await new LSPService().runWorkspaceDiagnostics(tmpSweep, {
+			diskStamp: unchangedStamp(tmpSweep),
+		});
 
 		// The stale blocker was NOT replayed: the file went through a fresh touch,
 		// and the sweep's answer for it is the CURRENT (clean) one, stamped now.

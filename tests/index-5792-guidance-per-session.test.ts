@@ -4,7 +4,7 @@
  *
  * The defect: a full `session_start` writes the guidance to the per-project
  * `session-start-guidance` record, and the `context` hook of the next request
- * consumed it (`consumeSessionStartGuidance`, `clients/runtime-context.ts`)
+ * consumed it (`clients/runtime-context.ts`)
  * with no reader identity. Two sessions in one workspace (an in-process
  * subagent, #473) share that record: whichever session prompted first took
  * it, and the session that wrote it received nothing.

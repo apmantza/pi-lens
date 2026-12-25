@@ -1088,12 +1088,12 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["reconcileStaleWidgetFiles", "isBlocking"],
 		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles(undefined, getFlag)"],
 	),
-	"agent-nudge:context-message": labeled(
+	"agent-nudge:transcript-entry": labeled(
 		"clients/agent-nudge.ts",
-		"Post-edit file-touch nudge injected via `context`.",
+		"Post-edit file-touch nudge in a transcript entry.",
 		"Not a scanner finding store: no severity, no cited line, no cache — the " +
-			"accumulator is drained and cleared at the moment of injection, so the " +
-			"content IS the current state by construction.",
+			"line says that files changed and asks for a fresh read, which stays " +
+			"true for the reader of an entry that is told later.",
 		"live",
 	),
 	"test-runner-delivery:custom-entry": labeled(
@@ -1129,7 +1129,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"`lsp_diagnostics` batch/directory sweep results. Cache hits replay through " +
 			"the shared workspace-diagnostics cache: createWorkspaceDiagnosticsCacheContext " +
 			"is the tool's entry, and its lookup() applies the #671/#672 freshness stack " +
-			"(own-file mtime + reverse-dependency mtimes via isEntryFresh) plus the " +
+			"(the #6547 project disk stamp, own-file mtime and reverse-dependency mtimes, via isEntryFresh) plus the " +
 			"#1095 content binding. #3088: every route out of this tool — fresh, " +
 			"cache replay, single file, directory — also passes applyProbeFindingPolicy, " +
 			"the stored-disposition / .pi-lens.json rule-policy / inline pi-lens-ignore " +
@@ -1141,7 +1141,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"applyProbeFindingPolicy",
 		],
 		[
-			"createWorkspaceDiagnosticsCacheContext(resolvedCwd)",
+			"createWorkspaceDiagnosticsCacheContext(",
 			"cacheCtx.lookup(file, scopeKey)",
 			"applyProbeFindingPolicy(",
 		],
