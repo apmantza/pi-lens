@@ -7668,6 +7668,15 @@ export async function runLspBudgets({
 							found: sweepFound,
 							elapsedMs: sweep.elapsedMs,
 							budgetMs: spec.primaryMs,
+							// #6475: the answer's own word that it is incomplete, for
+							// the file or for the finding's own auxiliary lane.
+							unconfirmed:
+								sDetails.lspFilesUnconfirmed > 0 ||
+								Boolean(
+									sDetails.unconfirmedLspServerIds?.includes(
+										fx.finding?.server,
+									),
+								),
 						}),
 						tookMs: sweep.elapsedMs,
 						budgetMs: spec.primaryMs,
@@ -7754,8 +7763,8 @@ export async function runLspBudgets({
 			// #6592: the full check's touch, repeated on the unchanged broken file
 			// after its manifest got a new date, as a build or a checkout does.
 			// The touch is judged and not the tool's text, which also prints a
-			// finding an earlier check stored. The date is set here, so the age of
-			// the fixture copy does not matter.
+			// finding an earlier check stored. Keep the fixture copy fresh: its new
+			// date is what makes the server read the manifest again.
 			if (fx.recheckManifest) {
 				if (serverExhausted()) {
 					pushCeiling("recheck");
