@@ -527,6 +527,7 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 				oldPath: oldFolder,
 				newPath: newFolder,
 				sent: true,
+				operations: ["will", "did"],
 			},
 			{
 				name: "file kind rejects a probed folder",

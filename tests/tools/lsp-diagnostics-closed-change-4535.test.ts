@@ -408,6 +408,9 @@ describe("what each server is told (#4535)", () => {
 		await lookForOutOfBandChanges(parent, "tool_result");
 
 		expect(await diagnose({ path: two("main.zed") }, parent)).toContain(GONE);
+		// Narrower than "no watched line at all": server one is also told of
+		// pair/two/main.zed, outside its root. With the shorter answer holds that
+		// second notice can land after the mark, so only dep.ts is judged here.
 		const changed = pathToFileURL(two("dep.ts")).href;
 		expect(
 			traceLines(one(""))

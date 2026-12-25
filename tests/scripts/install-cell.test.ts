@@ -11,7 +11,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { main, resolvePi, runCell } from "../../scripts/install-cell.mjs";
+import {
+	main,
+	resolvePi,
+	runCell,
+	START_BUDGETS,
+} from "../../scripts/install-cell.mjs";
 
 // Recurrence: #6486 F2 and F3. Every verdict could be removed from the cell with
 // the tests green, and a 9 s cost paid only on the first start after an install
@@ -54,6 +59,9 @@ describe("runCell, against a stand-in pi (#6481)", () => {
 		fs.copyFileSync(FAKE_PI, path.join(pkg, "pi", "cli.js"));
 		process.env.FAKE_CELL_FAULT = fault;
 		process.env.FAKE_CELL_PACKAGE = pkg;
+		process.env.FAKE_CELL_DELAY_MS = String(
+			START_BUDGETS[process.platform as "linux"].ms + 500,
+		);
 		return runCell({
 			pm: "npm",
 			pi: path.join(pkg, "pi", "cli.js"),
@@ -66,12 +74,11 @@ describe("runCell, against a stand-in pi (#6481)", () => {
 		expect(await cell("none")).toEqual([]);
 	}, 60_000);
 
-	// The start-time budget is one more line of the function the `core` row
-	// drives; `rpc-load-check.test.ts` holds it without the real wait.
 	it.each([
 		["install", "pi install failed: exit 1"],
 		["host-package", "host package resolves from the install: typebox"],
 		["selftest", "install-selftest failed: exit 1"],
+		["slow-first", "first start took"],
 		["memory", "peak memory 900 MB"],
 		["core", "pi transformed a 6000000-byte file"],
 		["no-commands", "start: pi did not start cleanly"],
