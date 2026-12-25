@@ -113,8 +113,8 @@ holds `pull-requests: write`, calls `create-pull-request` or
   that key.
 - **Not covered.** A dispatched run is not a `pull_request` run: it tests the
   branch head, not the merge with master, and the PR-only checks (the changelog
-  check, shuffled changed tests, diff coverage, red-first proof, the PR body
-  lint) do not run.
+  check, the PR body lint) do not run. The final checks (`docs/ci.md`) start from
+  a label, so they run on a bot PR too.
   The hot-path run compares the head with its first parent (`HEAD^1`), not with
   the merge ref a `pull_request` run times.
   `ci-infra-kill-rerun.yml` reacts to `pull_request` and `push` runs only, so a

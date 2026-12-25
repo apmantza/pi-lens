@@ -411,6 +411,20 @@ export const MarksmanServer: LSPServerInfo = launchedServer({
 	id: "marksman",
 	idleEviction: "transparent",
 	role: "language",
+	deviations: {
+		REPUBLISH_ON_CHANGE: {
+			rule: "REPUBLISH_ON_CHANGE",
+			observed:
+				"marksman 2026-02-08 publishes nothing for a changed text whose diagnostics equal the last set",
+			measuredIn: {
+				probe: "republish-on-change",
+				server: "marksman 2026-02-08",
+				asOf: "2026-12-16",
+				evidence:
+					"tests/fixtures/lsp-conformance/marksman-2026-02-08.jsonl: v2 sent at 6946 ms and silent for 6 s, v3 answered in 209 ms",
+			},
+		},
+	},
 	name: "Marksman",
 	extensions: KIND_EXTENSIONS["markdown"],
 	// Index at the workspace root so cross-file checks (broken intra-repo links,

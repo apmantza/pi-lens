@@ -1,3 +1,6 @@
+- name: ci:final
+  color: 1d76db
+  description: Starts the final checks on the current head (final-checks.yml); add it again after a push
 # Type labels
 - name: bug
   color: d73a4a
