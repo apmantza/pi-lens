@@ -15,8 +15,11 @@
  *
  * Lane: ubuntu Unit tests.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { CacheManager } from "../clients/cache-manager.js";
+import type { TurnEndFindingsCache } from "../clients/git-guard.js";
 import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
 	activateMarkTool,
@@ -321,6 +324,7 @@ describe("#6599: a blocker its tool result shows makes no entry beside it", () =
 	const openWhole = (
 		name: string,
 		build: (proj: string) => PiFauxReply[],
+		after: string[] = [],
 	): Promise<PiSession> => {
 		const { proj } = seed(fixture.root, name, CLEAN_FILE);
 		return startPiSession({
@@ -328,6 +332,7 @@ describe("#6599: a blocker its tool result shows makes no entry beside it", () =
 			cwd: proj,
 			flags: new Map(GUARDED_FLAGS),
 			responses: build(proj),
+			extraExtensions: { after },
 		});
 	};
 	const commit = (): PiFauxReply[] => [
@@ -348,22 +353,42 @@ describe("#6599: a blocker its tool result shows makes no entry beside it", () =
 		"told once, held by the gate, and told again only when its content changed",
 		async () => {
 			// RECURRENCE GUARDED: #6599: the turn end repeated each STOP block beside
-			// the tool result that held it. The gate's record is written all the same:
-			// a silent turn end that skipped it would let the commit through.
-			const handle = await openWhole("whole", (proj) => [
-				...write(proj, "bad.ts"),
-				...commit(),
-				...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
-				...listen(),
-			]);
+			// the tool result that held it. The gate's record holds it all the same:
+			// it is what another process, or a restart, refuses the commit from.
+			// Other extensions still hear of the turn's findings, once per change.
+			const heard = path.join(fixture.root, "heard.txt");
+			const listener = path.join(fixture.root, "listener.mjs");
+			fs.writeFileSync(
+				listener,
+				`import { appendFileSync } from "node:fs";
+export default (pi) => pi.events.on("pi-lens/turn-findings", () => appendFileSync(@@, "x"));
+`.replace("@@", JSON.stringify(heard)),
+			);
+			const handle = await openWhole(
+				"whole",
+				(proj) => [
+					...write(proj, "bad.ts"),
+					...commit(),
+					...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
+					...listen(),
+				],
+				[listener],
+			);
 			await run(handle, 2);
 			expect(timesTold(handle)).toBe(1);
 			expect(toolResults(lastRequest(handle), "bash")[0]?.text).toContain(
 				GATE_BLOCK,
 			);
+			const record = new CacheManager(false).readCache<TurnEndFindingsCache>(
+				"turn-end-findings",
+				path.join(fixture.root, "whole", "proj"),
+			)?.data;
+			expect(record?.blockerContent).toContain(section("bad.ts"));
+			expect(record?.hasBlockers).toBe(true);
 			await run(handle, 2);
 			expect(timesTold(handle)).toBe(2);
 			expect(findingEntries(handle)).toEqual([]);
+			expect(fs.readFileSync(heard, "utf8")).toBe("xx");
 			expect(handle.errors).toEqual([]);
 		},
 		CASE_TIMEOUT_MS,

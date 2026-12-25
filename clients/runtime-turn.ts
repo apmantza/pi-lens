@@ -7253,21 +7253,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const gateBlockerParts = blockerParts.flatMap((part) =>
 			noFindingParts.has(part) ? [] : [part],
 		);
-		/** The files the commit gate's record speaks for: the kept record's, then this turn's. */
-		const gateAffectedFiles = (
-			existing: Partial<TurnEndFindingsCache> | undefined,
-		): string[] => [
-			...new Set([...(existing?.affectedFiles ?? []), ...turnAffectedFiles()]),
-		];
-		const turnAffectedFiles = (): string[] => [
-			...files.map((file) => resolveRunnerPath(cwd, file)),
-			...cascadeResults.flatMap((result) =>
-				result.neighbors
-					.filter((neighbor) => neighbor.diagnostics.length > 0)
-					.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
-			),
-		];
-		const emitTurnFindings = (text: string): void =>
+		const emitTurnFindings = (): void =>
 			emitLensTurnFindings({
 				cwd,
 				filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
@@ -7275,7 +7261,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				turnIndex: runtime.turnIndex,
 				blockerSections: blockerParts.length,
 				advisorySections: advisoryParts.length,
-				content: text,
+				content,
 			});
 		const waiting = duplicate
 			? waitingTurnEnd(cacheManager, cwd, deliverySessionId, deliveryAddress)
@@ -7290,7 +7276,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				updateDeliverySlot(cwd, deliveryAddress, {
 					last: { signature, sessionId: deliverySessionId },
 				});
-				emitTurnFindings(content);
+				emitTurnFindings();
 				runtime.clearActionableWarnings(sessionId);
 				runtime.clearCodeQualityWarnings(sessionId);
 			}
@@ -7301,8 +7287,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					carried,
 					dropped,
 				} = readTurnEndGuardRecord(cacheManager, runtime, cwd, sessionId);
-				if (existingGuard || gateBlockerParts.length > 0) {
-					const affectedFiles = gateAffectedFiles(existingGuard);
+				if (existingGuard) {
 					// #4733 r5 F21: this session's blocker sections lead the record, so
 					// it is this session's; another session's are carried (#4738).
 					const own: BlockerPartition[] =
@@ -7313,15 +7298,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 										blockerContent: capTurnEndMessage(
 											gateBlockerParts.join("\n\n"),
 										),
-										blockingFiles: affectedFiles,
+										blockingFiles: existingGuard.affectedFiles ?? [],
 										blockerWrittenAt: Date.now(),
 									},
 								]
 							: [];
 					const blockers = blockerPartitionFields([...own, ...carried]);
 					writeGitGuardRecord(cacheManager, runtime, cwd, {
-						...existingGuard,
-						affectedFiles,
+						...(existingGuard as TurnEndFindingsCache),
 						sessionId: blockers.owner ?? deliverySessionId,
 						content,
 						blockerContent: blockers.blockerContent,
@@ -7329,7 +7313,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						blockerWrittenAt: blockers.blockerWrittenAt,
 						hasBlockers:
 							blockers.owner !== undefined ||
-							existingGuard?.testFailures === true,
+							existingGuard.testFailures === true,
 						blockingFiles: blockers.blockingFiles,
 						projectSeqStart: runtime.turnStartProjectSeq,
 						projectSeqEnd: runtime.projectSeq,
@@ -7509,7 +7493,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				getFlag("lens-guard") && gateBlockerParts.length > 0
 					? capTurnEndMessage(gateBlockerParts.join("\n\n"))
 					: undefined;
-			const affectedFiles = gateAffectedFiles(existingGuard);
+			const affectedFiles = [
+				...(existingGuard?.affectedFiles ?? []),
+				...files.map((file) => resolveRunnerPath(cwd, file)),
+				...cascadeResults.flatMap((result) =>
+					result.neighbors
+						.filter((neighbor) => neighbor.diagnostics.length > 0)
+						.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
+				),
+			];
 			const own: BlockerPartition[] = blockingContent
 				? [
 						{
@@ -7552,13 +7544,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				testFailureFiles: existingGuard?.testFailureFiles,
 			});
 		} else {
-			const allAffectedFiles = new Set(turnAffectedFiles());
-			const affectedFiles = [...allAffectedFiles].slice(
+			const allAffectedFiles = [
+				...files.map((file) => resolveRunnerPath(cwd, file)),
+				...cascadeResults.flatMap((result) =>
+					result.neighbors
+						.filter((neighbor) => neighbor.diagnostics.length > 0)
+						.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
+				),
+			];
+			const affectedFiles = [...new Set(allAffectedFiles)].slice(
 				0,
 				MAX_ADVISORY_AFFECTED_FILES,
 			);
 			const affectedFilesTruncated =
-				allAffectedFiles.size > affectedFiles.length;
+				new Set(allAffectedFiles).size > affectedFiles.length;
 			const staged: StagedTurnEnd = {
 				content,
 				provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
@@ -7580,7 +7579,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #4750: either write above replaced the record; it, not the read,
 		// records what it left out of the other sessions' sections.
 		logCarriedDrops(cwd, dropped);
-		emitTurnFindings(content);
+		emitTurnFindings();
 	}
 	if (blockerParts.length === 0) {
 		clearOwnedTurnState();
