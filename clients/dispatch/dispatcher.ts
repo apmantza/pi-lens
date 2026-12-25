@@ -526,38 +526,38 @@ const SEVERITY_RANK: Record<Diagnostic["severity"], number> = {
 };
 
 /**
- * One row for one problem that two tools report on a line (#131, #6590). A
- * language server's finding stands for a lint finding that
- * `restatesFinding` matches, and hadolint's for a `trivy config` one. A
- * blocking or error lint finding always stands. The server copy takes the
- * lint copy's tier when that is higher (a TypeScript hint over an ESLint
- * warning). trivy's copy is dropped only when hadolint's tier is as high.
- * Runs on the live set and on the delta baseline alike. Exported for tests.
+ * One row for one problem that two tools report on a line (#131, #6590):
+ * `restatesFinding` says which pairs are one. Of a language server's finding
+ * and a lint finding, the higher severity stands (a class member counts at its
+ * class tier), the server's on a tie; a blocking or error finding is never
+ * dropped for its equal. hadolint's copy stands for `trivy config`'s only at
+ * the same tier or higher. It runs after the policy and disposition filters,
+ * so a finding the user silenced stands for nothing. Exported for tests.
  */
 export function suppressRestatedFindings(
 	diagnostics: Diagnostic[],
 ): Diagnostic[] {
-	const standing = diagnostics.flatMap((d, index) =>
-		d.tool === "lsp" || d.tool === "hadolint" ? [index] : [],
+	const standing = diagnostics.filter(
+		(d) => d.tool === "lsp" || d.tool === "hadolint",
 	);
 	if (standing.length === 0) return diagnostics;
-	const out: (Diagnostic | undefined)[] = [...diagnostics];
-	diagnostics.forEach((d, index) => {
-		const trivy = d.tool === "trivy-config";
-		if (!trivy && (d.semantic === "blocking" || d.severity === "error")) return;
-		const at = standing.find((i) =>
-			restatesFinding(diagnostics[i] as Diagnostic, d),
-		);
-		if (at === undefined) return;
-		const kept = out[at] as Diagnostic;
-		if (trivy) {
-			if (semanticRank(kept.semantic) < semanticRank(d.semantic)) return;
-		} else if (SEVERITY_RANK[d.severity] > SEVERITY_RANK[kept.severity]) {
-			out[at] = { ...kept, severity: d.severity, semantic: d.semantic };
+	const dropped = new Set<Diagnostic>();
+	for (const d of diagnostics) {
+		const other = standing.find((s) => restatesFinding(s, d));
+		if (other === undefined) continue;
+		if (d.tool === "trivy-config") {
+			if (semanticRank(other.semantic) >= semanticRank(d.semantic))
+				dropped.add(d);
+		} else if (
+			SEVERITY_RANK[withClassSeverity(d).severity] >
+			SEVERITY_RANK[other.severity]
+		) {
+			dropped.add(other);
+		} else if (d.semantic !== "blocking" && d.severity !== "error") {
+			dropped.add(d);
 		}
-		out[index] = undefined;
-	});
-	return out.flatMap((d) => (d ? [d] : []));
+	}
+	return diagnostics.filter((d) => !dropped.has(d));
 }
 
 function isUnusedValueDiagnostic(d: Diagnostic): boolean {
@@ -2295,7 +2295,6 @@ export async function dispatchForFile(
 		isPromotableWarning(d) &&
 		(seenBefore.has(crossLaneKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
-		const overlap = suppressRestatedFindings(diags);
 		// #5044: inline comments and dispositions belong to the file a finding
 		// NAMES, not the edited one (see `applyFindingPolicyByOwner`).
 		// The STOP block renders `L<n>: <message>` with no tool (and often the
@@ -2307,7 +2306,7 @@ export async function dispatchForFile(
 		// identity, or a tool-less weak mark would hide it at any line (#5711
 		// review r1 F1). A warning this dispatch may promote takes them too,
 		// matched as a blocker is: only by the strict anchor of its own line.
-		const { disposed: disposition } = applyFindingPolicyByOwner(overlap, {
+		const { disposed: disposition } = applyFindingPolicyByOwner(diags, {
 			cwd: rulePolicyRoot,
 			filePath: ctx.filePath,
 			content: fileContent,
@@ -2328,10 +2327,12 @@ export async function dispatchForFile(
 				];
 			},
 		});
-		return applyRulePolicy(disposition, rulePolicy, {
-			root: rulePolicyRoot,
-			filePath: ctx.filePath,
-		});
+		return suppressRestatedFindings(
+			applyRulePolicy(disposition, rulePolicy, {
+				root: rulePolicyRoot,
+				filePath: ctx.filePath,
+			}),
+		);
 	};
 	let visibleDiagnostics = applyOutputFilters(dedupedDiagnostics);
 	let resolvedCount = 0;
@@ -2373,7 +2374,15 @@ export async function dispatchForFile(
 			applyOutputFilters(previousBaseline),
 			{ key: crossLaneKey, lane: (d) => d.tool },
 		);
-		const isNew = new Set(filtered.new);
+		// #6590: a server finding a lint copy stood for last time is not new
+		// when the linter says nothing this time.
+		const added = filtered.new.filter(
+			(d) =>
+				d.tool !== "lsp" ||
+				d.semantic === "blocking" ||
+				!previousBaseline.some((b) => restatesFinding(d, b)),
+		);
+		const isNew = new Set(added);
 		heldBackBlockers = visibleDiagnostics.filter(
 			(d) => d.semantic === "blocking" && !isNew.has(d),
 		);
@@ -2399,7 +2408,7 @@ export async function dispatchForFile(
 			),
 			{ unused: true, ...(heldBackWarnings && { warnings: () => true }) },
 		).map(withClassSeverity);
-		visibleDiagnostics = promoteDeltaFindingsToBlockers(filtered.new, {
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(added, {
 			unused: true,
 			warnings: warningsAsErrors,
 		});

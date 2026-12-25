@@ -222,25 +222,19 @@ type Problem =
 
 /**
  * TypeScript codes, as the TypeScript, Vue/Svelte (`ts`) and Deno servers
- * publish them. `wholeStatement`: TypeScript reports one finding for every
- * name of a statement, at the statement's column.
+ * publish them. The codes that report every name of a statement at once
+ * (6192, 6198, 6199) are left out: a linter may report only some of them.
  */
-const TS_CODES: ReadonlyMap<
-	string,
-	{ problems: readonly Problem[]; wholeStatement?: true }
-> = new Map([
-	["1117", { problems: ["duplicate-key"] }],
-	["2304", { problems: ["undefined-name"] }],
-	["2451", { problems: ["redeclare"] }],
-	["2552", { problems: ["undefined-name"] }],
-	["2588", { problems: ["const-assign"] }],
-	["6133", { problems: ["unused-variable", "unused-import"] }],
-	["6192", { problems: ["unused-import"], wholeStatement: true }],
-	["6196", { problems: ["unused-variable", "unused-import"] }],
-	["6198", { problems: ["unused-variable"], wholeStatement: true }],
-	["6199", { problems: ["unused-variable"], wholeStatement: true }],
-	["7027", { problems: ["unreachable-code"] }],
-	["7028", { problems: ["unused-label"] }],
+const TS_CODES: ReadonlyMap<string, readonly Problem[]> = new Map([
+	["1117", ["duplicate-key"]],
+	["2304", ["undefined-name"]],
+	["2451", ["redeclare"]],
+	["2552", ["undefined-name"]],
+	["2588", ["const-assign"]],
+	["6133", ["unused-variable", "unused-import"]],
+	["6196", ["unused-variable", "unused-import"]],
+	["7027", ["unreachable-code"]],
+	["7028", ["unused-label"]],
 ]);
 const TS_SOURCES = ["typescript", "ts", "deno-ts"];
 
@@ -253,6 +247,7 @@ const LINT_PROBLEMS: ReadonlyMap<string, Problem> = new Map([
 		[`${tool} no-redeclare`, "redeclare"],
 		[`${tool} no-unused-labels`, "unused-label"],
 	]),
+	["biome lint/correctness/noUnusedFunctionParameters", "unused-variable"],
 	["biome lint/correctness/noUnreachable", "unreachable-code"],
 	["biome lint/suspicious/noDuplicateObjectKeys", "duplicate-key"],
 	["biome lint/correctness/noConstAssign", "const-assign"],
@@ -312,8 +307,13 @@ export function restatesFinding(
 	if (standing.tool !== "lsp") return false;
 	if (standing.rule === sameAnalyzerRule(tool, rule)) return true;
 	const [source, code] = standing.rule.split(":");
-	const ts = TS_SOURCES.includes(source) ? TS_CODES.get(code) : undefined;
+	const problems = TS_SOURCES.includes(source) ? TS_CODES.get(code) : undefined;
 	const problem = findingClassOf(copy) ?? LINT_PROBLEMS.get(`${tool} ${rule}`);
-	if (!ts || !problem || !ts.problems.includes(problem)) return false;
-	return ts.wholeStatement === true || standing.column === copy.column;
+	if (!problem || !problems?.includes(problem)) return false;
+	// TypeScript puts an unused import declaration at its first column, a
+	// linter at the name.
+	return (
+		standing.column === copy.column ||
+		(code === "6133" && standing.column === 1)
+	);
 }

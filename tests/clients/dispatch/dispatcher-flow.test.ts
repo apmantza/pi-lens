@@ -9,6 +9,9 @@
  * - Conditional runners (when)
  */
 
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clearCoverageNoticeState,
@@ -594,7 +597,7 @@ describe("Dispatch Flow", () => {
 			);
 		});
 
-		it("suppresses overlapping non-blocking lint warnings when LSP reports same span/class", async () => {
+		it("lists an unused value the server and eslint both report once", async () => {
 			registerRunner(
 				asRunner({
 					id: "lsp",
@@ -657,7 +660,7 @@ describe("Dispatch Flow", () => {
 			const result = await dispatchForFile(ctx, groups);
 
 			expect(result.diagnostics).toHaveLength(1);
-			expect(result.diagnostics[0].tool).toBe("lsp");
+			expect(result.diagnostics[0].tool).toBe("eslint");
 		});
 
 		// Recurrence: #6590, a finding was dropped because another shared its
@@ -700,7 +703,9 @@ describe("Dispatch Flow", () => {
 				tool,
 				rule,
 			});
-			const dispatched = async (...diagnostics: Diagnostic[]) => {
+			const dispatched = (...diagnostics: Diagnostic[]) =>
+				dispatchedIn("/project", diagnostics);
+			const dispatchedIn = async (cwd: string, diagnostics: Diagnostic[]) => {
 				const ids = [...new Set(diagnostics.map((d) => d.tool))];
 				for (const id of ids)
 					registerRunner(
@@ -717,9 +722,15 @@ describe("Dispatch Flow", () => {
 							},
 						}),
 					);
-				const result = await dispatchForFile(createMockContext("test.ts"), [
-					{ mode: "all", runnerIds: ids },
-				]);
+				const result = await dispatchForFile(
+					createDispatchContext(
+						"test.ts",
+						cwd,
+						{ getFlag: () => false },
+						new FactStore(),
+					),
+					[{ mode: "all", runnerIds: ids }],
+				);
 				return result.diagnostics.map((d) => `${d.rule} ${d.severity}`).sort();
 			};
 			const unused = "'x' is declared but its value is never read.";
@@ -746,22 +757,38 @@ describe("Dispatch Flow", () => {
 			});
 
 			it.each([
-				["eslint", "no-unused-vars", 6133],
-				["eslint", "@typescript-eslint/no-unused-vars", 6196],
-				["oxlint", "no-unused-vars", 6133],
-				["eslint", "no-unreachable", 7027],
-				["eslint", "no-unused-labels", 7028],
+				["eslint", "no-unused-vars", 6133, "error"],
+				["eslint", "@typescript-eslint/no-unused-vars", 6196, "error"],
+				["oxlint", "no-unused-vars", 6133, "error"],
+				[
+					"biome",
+					"lint/correctness/noUnusedFunctionParameters",
+					6133,
+					"warning",
+				],
+				["eslint", "no-unreachable", 7027, "warning"],
+				["eslint", "no-unused-labels", 7028, "warning"],
 			])(
-				"lists %s %s once with TS %i, at the warning tier",
-				async (tool, rule, code) => {
+				"lists %s %s once beside the TS %i hint, at the %s tier",
+				async (tool, rule, code, severity) => {
 					expect(
 						await dispatched(
 							...server([[code, 4, 5, unused]]),
 							finding(tool, rule, 5),
 						),
-					).toEqual([`typescript:${code} warning`]);
+					).toEqual([`${rule} ${severity}`]);
 				},
 			);
+
+			// TypeScript reports a sole unused import at the declaration.
+			it("lists an unused import once when TS reports it at column 1", async () => {
+				expect(
+					await dispatched(
+						...server([[6133, 4, 1, unused]]),
+						finding("biome", "lint/correctness/noUnusedImports", 8),
+					),
+				).toEqual(["lint/correctness/noUnusedImports error"]);
+			});
 
 			it.each([
 				["biome", "lint/correctness/noUndeclaredVariables", 2304],
@@ -790,27 +817,22 @@ describe("Dispatch Flow", () => {
 			it("keeps an unused variable beside an unused import hint", async () => {
 				expect(
 					await dispatched(
-						...server([[6192, 4, 1, "All imports are unused."]]),
-						finding("ruff", "F841", 1),
+						...server([[6133, 4, 1, unused]]),
+						finding("eslint", "no-console", 1),
 					),
-				).toEqual(["F841 error", "typescript:6192 hint"]);
+				).toEqual(["no-console warning", "typescript:6133 hint"]);
 			});
 
+			// A linter may report only some names of the statement.
 			it.each([[6192], [6198], [6199]])(
-				"lets the whole-statement TS %i cover every column of its line",
+				"keeps the whole-statement TS %i beside a lint finding",
 				async (code) => {
-					const rule =
-						code === 6192
-							? "lint/correctness/noUnusedImports"
-							: "no-unused-vars";
-					const tool = code === 6192 ? "biome" : "eslint";
 					expect(
 						await dispatched(
 							...server([[code, 4, 1, "All are unused."]]),
-							finding(tool, rule, 10),
-							finding(tool, rule, 13),
+							finding("eslint", "no-unused-vars", 1),
 						),
-					).toEqual([`typescript:${code} warning`]);
+					).toEqual(["no-unused-vars error", `typescript:${code} hint`]);
 				},
 			);
 
@@ -832,7 +854,7 @@ describe("Dispatch Flow", () => {
 							...server([[code, 3, 3, "same analyzer", source]]),
 							finding(tool, rule, 9),
 						),
-					).toEqual([`${source}:${code} warning`]);
+					).toEqual([`${rule} warning`]);
 				},
 			);
 
@@ -843,6 +865,26 @@ describe("Dispatch Flow", () => {
 						finding("shellcheck", "SC2034", 3),
 					),
 				).toEqual(["SC2034 warning", "shellcheck:SC2086 info"]);
+			});
+
+			it("does not let a disabled lint rule hide the server's copy", async () => {
+				const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6590-"));
+				fs.writeFileSync(
+					path.join(tmp, ".pi-lens.json"),
+					JSON.stringify({
+						rules: { "no-unused-vars": { disable: ["no-unused-vars"] } },
+					}),
+				);
+				try {
+					expect(
+						await dispatchedIn(tmp, [
+							...server([[6133, 4, 5, unused]]),
+							finding("eslint", "no-unused-vars", 5),
+						]),
+					).toEqual(["typescript:6133 hint"]);
+				} finally {
+					fs.rmSync(tmp, { recursive: true, force: true });
+				}
 			});
 
 			it("never drops a blocking lint finding", async () => {
