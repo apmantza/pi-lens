@@ -78,9 +78,8 @@ interface TranscriptReplay {
 
 /**
  * pi-ai's transcript replay, through the handle the tier-2 helper already
- * loaded from the certified host's own install (see
- * `tests/clients/context-injection-cache-head.test.ts` for the same rule: no
- * `@earendil-works/pi-ai` import specifier may exist in this tree).
+ * loaded from the certified host's own install: no `@earendil-works/pi-ai`
+ * import specifier may exist in this tree.
  */
 const piAi = piAiModule() as unknown as TranscriptReplay;
 

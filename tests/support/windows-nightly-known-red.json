@@ -414,11 +414,6 @@
 			"intermittent": true
 		},
 		{
-			"file": "tests/index-5770-retain-default-by-api.test.ts",
-			"reason": "failed file-level in the full-suite run 50040407953 ('prime still running after the bounded wait') and passes alone (windows-repeat-probe 50055681976, whose prime took 9.8 s): the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
-			"intermittent": true
-		},
-		{
 			"file": "tests/index-1892-scanner-freshness-witness.test.ts",
 			"reason": "passes alone on windows-latest (windows-repeat-probe 50037200930) and failed once in the full-suite run 50021718199: the golden's degradation ledger section gained one `resource-sampler-tick-overlapped` record, which the resource sampler writes when a tick outlasts its interval on a loaded runner; the witness pins the whole ledger, so a real record on a slow host is a diff",
 			"intermittent": true,
@@ -559,11 +554,6 @@
 		{
 			"file": "tests/index-5792-guidance-per-session.test.ts",
 			"reason": "passes alone (windows-repeat-probe 50011575706) and fails file-level 'prime still running after the bounded wait' under shard load: the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
-			"intermittent": true
-		},
-		{
-			"file": "tests/index-5852-retain-default-local.test.ts",
-			"reason": "passes alone on windows-latest (windows-repeat-probe 50112754208) and fails file-level 'prime still running after the bounded wait' under shard load (full-suite runs 49998063975 and 50040407953): the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
 			"intermittent": true
 		},
 		{
