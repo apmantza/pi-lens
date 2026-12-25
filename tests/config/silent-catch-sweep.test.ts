@@ -612,10 +612,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :261, :385, :400, :420, :1844
 	"clients/io-bridge.ts": {
-		silent: 5,
-		sites: "35c59d6798760d0b",
+		silent: 3,
+		sites: "4a8e7e7b55930893",
 		reason: PRE_RULE,
-	}, // :362, :477, :521, :528, :611
+	}, // :359, :474, :596 (5 -> 3, #6541: the delete facet's two went with its hand-written notification)
 	"clients/json-cache-read.ts": {
 		silent: 4,
 		sites: "d5778b4b63af3c2e",
@@ -768,6 +768,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "7595faa34a90381e",
 		reason: PRE_RULE,
 	}, // :18, :28, :81, :100, :124, :132
+	"clients/lsp/missing-modules.ts": {
+		silent: 1,
+		sites: "4e3deff8c7f9f4e5",
+		reason:
+			"#6541: a Rust file that cannot be read may hold the `mod` line, so the module reads as declared and the answer as unconfirmed; the touch reports that with the module's path.",
+	}, // :87
 	"clients/lsp/ruby-drive-dirs.ts": {
 		silent: 2,
 		sites: "c6b6f7c48f5f1b86",
@@ -1108,10 +1114,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 8,
-		sites: "ae99a96ae3865af0",
+		silent: 7,
+		sites: "7e87862df80a8a1e",
 		reason: SHARP_TOOL_RESULT,
-	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
+	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes)
 	"clients/runtime-turn.ts": {
 		silent: 20,
 		sites: "cf090aac0d2d543c",
@@ -1413,7 +1419,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
 // 1111 -> 1109 (#6425): direct message_end/agent_settled registration removed
 // two silent handlers.
-const PINNED_TOTAL = 1109;
+const PINNED_TOTAL = 1107;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

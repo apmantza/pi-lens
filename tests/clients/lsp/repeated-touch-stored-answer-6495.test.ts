@@ -483,6 +483,28 @@ describe("#6495 a repeated touch of the same text", () => {
 		expect(scanner.wait).toHaveBeenCalledTimes(1);
 	});
 
+	// Recurrence: #6541, a drift heal's record names the root as
+	// `normalizeMapKey` spells it; compared with the client's own spelling
+	// (backslashes on Windows) it matched no client, and the touch did not wait.
+	it("waits for a save recorded under another spelling of the root", async () => {
+		const scanner = await arm();
+		scanner.wait.mockImplementationOnce(async () => scanner.publish([]));
+		await scanner.touch(V1);
+		scanner.wait.mockClear();
+		const root = normalizeMapKey(scanner.client.root);
+		Object.defineProperty(scanner.client, "root", { value: `${root}/.` });
+		noteWorkspaceFileCreated(
+			"",
+			root,
+			[path.join(env.tmpDir, "src", "other.ts")],
+			Date.now(),
+			"holders",
+		);
+
+		await scanner.touch(V1);
+		expect(scanner.wait).toHaveBeenCalledTimes(1);
+	});
+
 	// Recurrence #6495 F3: the aggregate row, used when no grace wait ran,
 	// losing the stored answer.
 	it("reports the stored answer on the aggregate outcome row", async () => {

@@ -36,7 +36,8 @@ import {
 } from "./disk-changes.js";
 import type { DriftDisposition } from "./lsp/document-drift.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
-import { peekLSPService } from "./lsp/capabilities.js";
+import type { LspCapabilities } from "./lsp/capabilities.js";
+import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import {
 	noteWorkspaceDependenciesChanged,
 	noteWorkspaceFilesChangedOnDisk,
@@ -85,6 +86,12 @@ function diagnosticsCacheSubscriber(change: DiskChange): void {
 		noteWorkspaceDependenciesChanged(change.at);
 	if (change.paths === "unknown") return;
 	if (change.paths.length === 0) return;
+	// #6541: a gone path resolves to nothing, so no entry can still say it read
+	// it. The whole root is named, one record for a file or a folder of any size.
+	if (change.origin === "agent-delete") {
+		noteWorkspaceFilesChangedOnDisk(change.root, [change.root], change.at);
+		return;
+	}
 	noteWorkspaceFilesChangedOnDisk(
 		change.root,
 		change.paths,
@@ -211,7 +218,7 @@ async function sendToHeldPrimaries(
 	failed: boolean;
 	drained: boolean;
 }> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service || candidates.length === 0)
 		return { targets: [], primary: 0, failed: false, drained: true };
 	const held = new Set(service.getOpenDocumentPaths(root));
@@ -272,7 +279,7 @@ async function sendToHeldPrimaries(
  * recorded once per root and the phase goes on.
  */
 function notifyUnheldPaths(
-	service: NonNullable<ReturnType<typeof peekLSPService>>,
+	service: LspCapabilities,
 	change: DiskChange,
 	held: ReadonlySet<string>,
 ): number {
@@ -327,7 +334,7 @@ async function resyncHeldDocuments(
 	change: DiskChange,
 	options: { drift: boolean; maxPasses?: number; drainMs: number },
 ): Promise<HeldDocumentsAnswer> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service) return NO_HELD_DOCUMENTS;
 	const held = new Set(service.getOpenDocumentPaths(change.root));
 	const candidates =
@@ -377,7 +384,7 @@ async function resyncHeldDocuments(
  * 2 filed as F2.
  */
 function driftRecoveredFiles(change: DiskChange): HeldDocumentsAnswer {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service) return NO_HELD_DOCUMENTS;
 	const population =
 		change.paths === "unknown"
@@ -406,7 +413,7 @@ function driftRecoveredFiles(change: DiskChange): HeldDocumentsAnswer {
 async function outOfBandLsp(
 	change: DiskChange,
 ): Promise<{ restarted: number }> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LspCapabilities>();
 	if (!service) return { restarted: 0 };
 	let restarted = 0;
 	if (change.sources.includes("install"))
@@ -420,6 +427,16 @@ async function outOfBandLsp(
 		})),
 	);
 	return { restarted };
+}
+
+/**
+ * #6541: a delete the agent made. Each file goes out as `Deleted`, held or
+ * not, which closes an open document (#6538).
+ */
+async function deletedLsp(change: DiskChange): Promise<void> {
+	peekOwnedLspService<LspCapabilities>()?.sendDeletedFiles(
+		(change.pathChanges ?? []).map(({ filePath }) => filePath),
+	);
 }
 
 /**
@@ -459,6 +476,8 @@ async function lspSubscriber(change: DiskChange): Promise<unknown> {
 			// service's own resync, and a second resync of the same bytes would
 			// race the first.
 			return undefined;
+		case "agent-delete":
+			return deletedLsp(change);
 	}
 	const unreachable: never = change.origin;
 	return unreachable;

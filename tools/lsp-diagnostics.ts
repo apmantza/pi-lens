@@ -697,6 +697,40 @@ export function createLspDiagnosticsTool(
 				};
 			}
 
+			// #6541: a batch the call refuses asks no server anything, so it is
+			// refused before the look below, which may send events and closes.
+			let rawPaths: string[] = [];
+			if (Array.isArray(typedParams.paths) && typedParams.paths.length > 0) {
+				if (typedParams.paths.length > MAX_BATCH_FILES) {
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text: `paths accepts at most ${MAX_BATCH_FILES} files; received ${typedParams.paths.length}.`,
+							},
+						],
+						isError: true,
+						details: { mode: "batch", filesChecked: 0 },
+					};
+				}
+				rawPaths = typedParams.paths.filter(
+					(entry): entry is string =>
+						typeof entry === "string" && entry.trim().length > 0,
+				);
+				if (rawPaths.length !== typedParams.paths.length) {
+					return {
+						content: [
+							{
+								type: "text" as const,
+								text: "paths must contain non-empty file paths.",
+							},
+						],
+						isError: true,
+						details: { mode: "batch", filesChecked: 0 },
+					};
+				}
+			}
+
 			// #4532 gap 5: the `tool_call` look walks at most once per
 			// `PI_LENS_DECLARATION_LOOK_MS` (2 s), so a declaration file created
 			// inside that window reached no server before this answer: the importer
@@ -739,35 +773,7 @@ export function createLspDiagnosticsTool(
 			// document whose bytes are unchanged.
 			await lspService.sweepDocumentDrift({ force: true, full: true });
 
-			if (Array.isArray(typedParams.paths) && typedParams.paths.length > 0) {
-				if (typedParams.paths.length > MAX_BATCH_FILES) {
-					return {
-						content: [
-							{
-								type: "text" as const,
-								text: `paths accepts at most ${MAX_BATCH_FILES} files; received ${typedParams.paths.length}.`,
-							},
-						],
-						isError: true,
-						details: { mode: "batch", filesChecked: 0 },
-					};
-				}
-				const rawPaths = typedParams.paths.filter(
-					(entry): entry is string =>
-						typeof entry === "string" && entry.trim().length > 0,
-				);
-				if (rawPaths.length !== typedParams.paths.length) {
-					return {
-						content: [
-							{
-								type: "text" as const,
-								text: "paths must contain non-empty file paths.",
-							},
-						],
-						isError: true,
-						details: { mode: "batch", filesChecked: 0 },
-					};
-				}
+			if (rawPaths.length > 0) {
 				// Preserve input order (including duplicate entries); normalize each
 				// path before grouping so Windows separators and dot segments cannot
 				// change cache/group identity. `paths` is documented as "Files or
@@ -918,7 +924,7 @@ export function createLspDiagnosticsTool(
  * load, the server's message.
  */
 type ServerNotReady = {
-	reason: "server-loading" | "server-load-failed";
+	reason: "server-loading" | "server-load-failed" | "missing-module";
 	detail?: string;
 };
 
@@ -927,7 +933,11 @@ function serverNotReadyOf(
 ): ServerNotReady | undefined {
 	// Only an inconclusive touch carries a reason.
 	const reason = touched?.inconclusiveReason;
-	if (reason !== "server-loading" && reason !== "server-load-failed") {
+	if (
+		reason !== "server-loading" &&
+		reason !== "server-load-failed" &&
+		reason !== "missing-module"
+	) {
 		return undefined;
 	}
 	return {
@@ -947,6 +957,9 @@ function serverNotReadyText(notReady: ServerNotReady): string {
 		return "server still loading the workspace; retry shortly";
 	}
 	const detail = notReady.detail;
+	if (notReady.reason === "missing-module") {
+		return `a deleted module is still declared${detail ? ` (${detail})` : ""}, and the compiler leaves out the errors that follow from it; remove its \`mod\` line or restore the file`;
+	}
 	return `workspace failed to load${detail ? ` (${detail})` : ""}; fix the project manifest`;
 }
 
