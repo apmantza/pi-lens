@@ -9,7 +9,9 @@
  * "Runtime vs cap" report. The required set is branch protection, read through
  * ci-verdict's `resolveRequiredCheckNames`; the caps are `readJobTimeCaps`.
  * This file only does the host reads: the last N completed master push runs of
- * each workflow that holds a required job, and each run's job rows.
+ * each workflow that holds a required job, and each run's job rows. A master run
+ * that relied on a pull request run (#3801) is measured with that run's rows for
+ * the jobs it skipped.
  *
  * It warns and never gates: exit 0 whenever the data was read, one `::warning`
  * annotation per job over the ratio, and one per required context or gate
@@ -34,6 +36,7 @@ import {
 	RUNTIME_CAP_WARN_RATIO,
 } from "./lib/ci-runtime-cap.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { reusedRunId } from "./reuse-pr-run.mjs";
 
 const DEFAULT_RUNS = 20;
 const MAX_RUNS = 100;
@@ -89,6 +92,16 @@ function jobRowsOf(runId) {
 		.map((line) => JSON.parse(line));
 }
 
+/** The rows of a master run. A job it ran itself keeps its own row. */
+function measuredRowsOf(runId) {
+	const own = jobRowsOf(runId);
+	const reused = reusedRunId(own);
+	if (reused === null) return own;
+	const ran = own.filter((job) => job.conclusion !== "skipped");
+	const names = new Set(ran.map((job) => job.name));
+	return [...ran, ...jobRowsOf(reused).filter((job) => !names.has(job.name))];
+}
+
 function listMasterRuns(workflow, count) {
 	const body = JSON.parse(
 		gh([
@@ -99,7 +112,7 @@ function listMasterRuns(workflow, count) {
 	return (body.workflow_runs ?? []).map((run) => ({
 		id: run.id,
 		created_at: run.created_at,
-		jobs: jobRowsOf(run.id),
+		jobs: measuredRowsOf(run.id),
 	}));
 }
 

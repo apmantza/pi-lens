@@ -20,6 +20,7 @@ import {
 	recordPublicationReceipt,
 	readStoredAnswer,
 } from "../../../clients/lsp/diagnostic-evidence.js";
+import { TSSERVER_REQUEST_COMMAND } from "../../../clients/lsp/tsserver-sync.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -151,6 +152,106 @@ describe("#6230 L2 send ledger", () => {
 			rule: "PUBLISH_VERSION",
 			reason: "unattributed",
 		});
+	});
+
+	// Recurrence (#6549): the empty answer to an older send arrived after the
+	// latest one and read as its clean answer.
+	describe("an empty set while an older send is owed its answer", () => {
+		const send = (state: LSPClientState, text: string) =>
+			handleNotifyChange(state, FILE, text);
+		/** Opened and answered, then `b1` sent and not answered. */
+		async function oneOwed(advertised: string[] = []) {
+			const h = harness();
+			for (const command of advertised) h.state.advertisedCommands.add(command);
+			await open(h.state, "b0");
+			h.publish({ uri: URI, diagnostics: [] });
+			await send(h.state, "b1");
+			const empty = async () => {
+				h.publish({ uri: URI, diagnostics: [] });
+				await vi.advanceTimersByTimeAsync(QUIET_MS);
+				return readStoredAnswer(h.state, KEY).kind;
+			};
+			return { ...h, empty };
+		}
+
+		it("is no answer until each send has its own", async () => {
+			const { state, empty } = await oneOwed();
+			await send(state, "b2");
+			expect(await empty()).toBe("unconfirmed");
+			expect(await empty()).toBe("clean");
+		});
+
+		it("a finding counts at once, whichever send it answers", async () => {
+			const { state, publish } = await oneOwed();
+			await send(state, "b2");
+			const range = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			};
+			publish({
+				uri: URI,
+				diagnostics: [{ severity: 1, message: "E", range }],
+			});
+			await vi.advanceTimersByTimeAsync(QUIET_MS);
+			expect(readStoredAnswer(state, KEY)).toMatchObject({
+				kind: "finding",
+				pushBinding: "current",
+			});
+		});
+
+		// Measured: taplo publishes three empty sets for each clean change, so
+		// their count says nothing about which change the last one answers.
+		it("from a server that says one answer several times is one after a quiet spell", async () => {
+			const { state, publish, empty } = await oneOwed();
+			publish({ uri: URI, diagnostics: [] });
+			publish({ uri: URI, diagnostics: [] });
+			await send(state, "b2");
+			await send(state, "b3");
+			await vi.advanceTimersByTimeAsync(600);
+			expect(await empty()).toBe("unconfirmed");
+			const wait = clientWaitForDiagnostics(state, FILE, 5_000, {
+				minVersion: diagnosticsVersionForPath(state, KEY),
+			});
+			const startedAt = Date.now();
+			const settledAt = wait.then(() => Date.now() - startedAt);
+			expect(await empty()).toBe("unconfirmed");
+			// Waiting makes it count, so nobody has to send the file again.
+			expect(answerBacklogForPath(state, KEY).recoveryOwed).toBe(false);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(await wait).toBe("answered");
+			expect(await settledAt).toBeLessThan(2_000);
+			expect(readStoredAnswer(state, KEY).kind).toBe("clean");
+		});
+
+		it.each([
+			["twice as long as the answer took", 1_200, "clean"],
+			["for less", 1_100, "unconfirmed"],
+		])(
+			"a server quiet since its last answer, %s: the next empty set reads %s",
+			async (_case, quietMs, kind) => {
+				const { state, empty } = await oneOwed();
+				await send(state, "b2");
+				await vi.advanceTimersByTimeAsync(600);
+				expect(await empty()).toBe("unconfirmed");
+				await vi.advanceTimersByTimeAsync(quietMs - QUIET_MS);
+				await send(state, "b3");
+				expect(await empty()).toBe(kind);
+			},
+		);
+
+		it.each([
+			["", [], 9_999, "unconfirmed"],
+			["", [], 10_000, "clean"],
+			[" that can be asked", [TSSERVER_REQUEST_COMMAND], 10_000, "unconfirmed"],
+		])(
+			"a server%s that never answered a send",
+			async (_case, commands, quietMs, kind) => {
+				const { state, empty } = await oneOwed(commands);
+				await vi.advanceTimersByTimeAsync(quietMs);
+				await send(state, "b2");
+				expect(await empty()).toBe(kind);
+			},
+		);
 	});
 
 	it("does not count a receipt against a send made after it arrived", async () => {

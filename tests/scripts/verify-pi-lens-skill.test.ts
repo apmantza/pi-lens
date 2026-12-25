@@ -233,8 +233,14 @@ describe("answer-binding drive refusals (#6352)", () => {
 		["slow-answer-versioned", syntax(1)],
 		["silence-refused", "nope-0"],
 	])("refuses stale confirmed clean in %s", async (variant, warm) => {
-		const { rows } = await probe(variant, [warm, clean, clean]);
-		expect(rows.some((row) => !row.ok)).toBe(true);
+		// A's clean answer came before B's send, or after it (#6549).
+		for (const a of [clean, "check timed out"]) {
+			const { rows } = await probe(variant, [warm, a, clean]);
+			expect(rows).toContainEqual({
+				name: "B (dirty) does not read confirmed clean",
+				ok: false,
+			});
+		}
 	});
 
 	it.each([true, false])(

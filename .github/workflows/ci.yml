@@ -54,6 +54,11 @@ jobs:
       formal: ${{ steps.classify.outputs.formal }}
       hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
+      # #3801: no checkout in this file sets `ref`. Each job then tests the commit
+      # this run was started for, `github.sha`. A ref can move or go while a job
+      # waits for a runner (`refs/pull/<n>/merge`, or master on a push), and then
+      # the jobs of one run fail or test different code (#3926).
+      # tests/config/heavy-advisory-gate-workflow.test.ts checks every checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -68,6 +73,10 @@ jobs:
         with:
           package-manager-cache: false
           node-version: '22'
+      # `reuse-pr-run` reads the commit from this name, through the jobs API: the
+      # run object names only the pull request's head.
+      - name: Tested commit ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Classify the changed files
         id: classify
         env:
@@ -89,6 +98,59 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/check-changelog-fragments.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
 
+  # #3801: a push to master whose exact code a pull request run already passed
+  # does not test it again. `scripts/reuse-pr-run.mjs` has the rules, and only its
+  # `full_ci=false` skips a job. The output is empty on every doubt, and on every
+  # other event, where this job is skipped. Still run on every push: `changes`,
+  # `actionlint-markdownlint` (it saves the actionlint cache) and the install
+  # legs, which a pull request may pass without installing.
+  reuse-pr-run:
+    name: Reuse a pull request run
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The CI runs of the merged head and their jobs.
+      actions: read
+    outputs:
+      full_ci: ${{ steps.decide.outputs.full_ci }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '22'
+
+      # A pull request can restore only a cache that master saved, and the Unit
+      # shards that save this one may be skipped. So a new lockfile fills it here,
+      # before the decision: if this fails, the full CI runs.
+      - name: Look up the npm cache of the Unit shards
+        id: npm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node-22-${{ hashFiles('package-lock.json') }}
+          lookup-only: true
+      - name: Fill the npm cache
+        if: steps.npm-cache.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Find the pull request run
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/reuse-pr-run.mjs
+
+      # The scripts that read master runs as a baseline take the run from this
+      # name (`reusedRunId`).
+      - name: Reused run ${{ steps.decide.outputs.run_id }}
+        if: steps.decide.outputs.run_id != ''
+        run: echo "The job summary has the link."
+
   # Keep both linters reporting when one fails (#5002).
   actionlint-markdownlint:
     name: actionlint & markdownlint
@@ -99,7 +161,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Download and verify actionlint v1.7.12 (linux_amd64)
@@ -138,8 +199,8 @@ jobs:
 
   latency:
     name: Hot-path latency
-    needs: changes
-    if: ${{ !cancelled() }}
+    needs: [changes, reuse-pr-run]
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     # The sampler's own budget is six minutes (#4363), so a slow runner still
     # gets its report. The longest of 139 runs in 2026-12 took 2.4 (#5182).
@@ -205,6 +266,7 @@ jobs:
     if: always()
     needs:
       - changes
+      - reuse-pr-run
       - actionlint-markdownlint
       - latency
       - lint-and-typecheck
@@ -219,17 +281,19 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     env:
+      # A reused run already passed the jobs in the inner group (#3801).
       PASSED: >-
         ${{ needs.changes.result == 'success' &&
             needs.actionlint-markdownlint.result == 'success' &&
-            needs.latency.result == 'success' &&
-            needs.lint-and-typecheck.result == 'success' &&
-            (needs.test.result == 'success' || needs.unit-tests.result == 'success') &&
-            needs.unit-tests-windows.result == 'success' &&
-            needs.prod-install-build.result == 'success' &&
             needs.install-test.result == 'success' &&
-            (needs.tla-shards.result == 'success' || needs.tla-models.result == 'success' ||
-             (needs.tla-shards.result == 'skipped' && needs.changes.outputs.formal == 'false')) }}
+            (needs.reuse-pr-run.outputs.full_ci == 'false' ||
+             (needs.latency.result == 'success' &&
+              needs.lint-and-typecheck.result == 'success' &&
+              (needs.test.result == 'success' || needs.unit-tests.result == 'success') &&
+              needs.unit-tests-windows.result == 'success' &&
+              needs.prod-install-build.result == 'success' &&
+              (needs.tla-shards.result == 'success' || needs.tla-models.result == 'success' ||
+               (needs.tla-shards.result == 'skipped' && needs.changes.outputs.formal == 'false')))) }}
     steps:
       - name: Require passing checks
         run: test "$PASSED" = true
@@ -259,13 +323,13 @@ jobs:
   tla-shards:
     # GitHub appends the axis value on a run but prints the raw name on skip.
     name: TLA+ checks
-    needs: changes
+    needs: [changes, reuse-pr-run]
     # #3801 (verify r2 V1): failed classification must not skip the model
     # shards. Empty `formal` output runs every config; only a proven 'false'
     # skips them. #5082: the skip is at JOB level so the shards start no
     # runner when formal/ is unchanged; the `tla-models` aggregate below reports
     # the required check either way and reds when a shard that ran is red.
-    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       # One red shard must not cancel its siblings: the log of every red shard
@@ -298,7 +362,6 @@ jobs:
       # formal/ skips; an unreadable classification runs the full check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -351,9 +414,9 @@ jobs:
   # ("a shard row is missing from the evidence").
   tla-models:
     name: TLA+ models
-    needs: [changes, tla-shards]
+    needs: [changes, reuse-pr-run, tla-shards]
     if: >-
-      always() && needs.tla-shards.result != 'success' &&
+      always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' &&
       (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')
     runs-on: ubuntu-latest
     # Runs a checkout, one `node` and one API read; 10 min is the repo's floor
@@ -392,6 +455,8 @@ jobs:
 
   lint-and-typecheck:
     name: Lint & type-check
+    needs: reuse-pr-run
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 32s; timeout = floor of
@@ -403,7 +468,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -717,6 +781,8 @@ jobs:
   # `[shard-balance]` line in every shard's log.
   test:
     name: Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: reuse-pr-run
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       # One red shard must not cancel its siblings: ci-verdict then names the
@@ -742,7 +808,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       # #5082: this job restored ~/.npm twice. setup-node auto-caches npm
@@ -1052,8 +1117,8 @@ jobs:
   # (#3753) moves the matrix and nothing here.
   unit-tests:
     name: Unit tests
-    needs: test
-    if: always() && needs.test.result != 'success'
+    needs: [reuse-pr-run, test]
+    if: always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'
     runs-on: ubuntu-latest
     # Runs a checkout, one `node` and one API read; 10 min is the repo's floor
     # (refs #3123).
@@ -1102,11 +1167,12 @@ jobs:
 
   # GATING since #4518 (maintainer decision, 2026-10-17): the Windows unit leg
   # runs the real `win32` gates, and advisory reds were waved through (#4566
-  # r14's `.cmd` branch, #4551). It therefore starts on every event like the
-  # Unit shards, and it is not named `(advisory)` any more, so
-  # both CI gate and ci-verdict check its result.
+  # r14's `.cmd` branch, #4551). It therefore starts whenever the Unit shards do,
+  # and it is not named `(advisory)` any more, so both CI gate and ci-verdict check its result.
   unit-tests-windows:
     name: Unit tests Windows
+    needs: reuse-pr-run
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: windows-latest
     outputs:
       windows_vitest: ${{ steps.windows-vitest.outcome }}
@@ -1116,11 +1182,6 @@ jobs:
       contents: read
 
     steps:
-      # #3926: leave `ref` unset. The pinned action then fetches the captured
-      # commit (`github.sha`, the validated test-merge tree), so this checkout
-      # survives a merge that deletes the mutable `refs/pull/<n>/merge` while
-      # the lane is queued.
-      # Do not restore `ref: ${{ github.ref }}`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -1232,8 +1293,8 @@ jobs:
   # Unit shards, which take longest, ask for a runner first (#5182).
   prod-install-build:
     name: Production install build (--omit=dev, from source)
-    needs: changes
-    if: ${{ !cancelled() }}
+    needs: [changes, reuse-pr-run]
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 72s; timeout = floor of
@@ -1245,7 +1306,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1449,7 +1509,6 @@ jobs:
     steps: &install-test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

@@ -173,6 +173,21 @@ describe("evaluateWorkflowRunEvidence: the quoted branch run (#3085)", () => {
 		);
 	});
 
+	// Recurrence (#3801): the refusal asked for "its run id", and a body that said
+	// "run 51670562191" was refused again.
+	it.each([
+		["a dispatchable workflow", {}],
+		["a workflow with no dispatch trigger", noDispatch],
+	])("prints a line that passes once it is filled in: %s", (_case, files) => {
+		const [refusal] = run("nothing", [FILE], files);
+		const line = /`gh workflow run [^`]+`[^.;]*/.exec(refusal)?.[0] ?? "";
+		const filled = line
+			.replace("<branch>", "ci/3801")
+			.replace("<number>", "51670562191");
+		expect(filled).toContain("51670562191");
+		expect(run(filled, [FILE], files)).toEqual([]);
+	});
+
 	it("passes a fenced command followed by its run id", () => {
 		const body =
 			"```text\n$ gh workflow run shuffle-census-nightly.yml --ref test/x\n✓ Created workflow_dispatch event\nhttps://github.com/o/r/actions/runs/12345678901\n```";
