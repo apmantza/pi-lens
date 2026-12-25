@@ -485,13 +485,13 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 
 	describe("coverage contract (review round 1, F1/F2)", () => {
 		/** Primary + auxiliary, both holding the same document. */
-		async function primeTwoServers() {
+		async function primeTwoServers(reportsSent = false) {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
 			const primaryOpen = new Set<string>();
 			const auxOpen = new Set<string>();
-			const primary = makeClient(primaryOpen);
-			const aux = makeClient(auxOpen);
+			const primary = makeClient(primaryOpen, { reportsSent });
+			const aux = makeClient(auxOpen, { reportsSent });
 			getServersForFileWithConfig.mockReturnValue([
 				makeServer(dir, "typescript", "language"),
 				makeServer(dir, "opengrep", "auxiliary"),
@@ -811,6 +811,34 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			}
 			expect(healed).toBe(20);
 			expect(passes).toBe(5);
+		});
+
+		// Recurrence #6600: the pass sends nothing to a server that has the text,
+		// so the servers' own records decide. One of two is no heal, and a server
+		// that exited holds no view to heal.
+		it("heals once every server still alive has the text", async () => {
+			const { service, primary, aux } = await primeTwoServers(true);
+			aux.notify.open = vi.fn(async () => {
+				throw new Error("notify write rejected");
+			});
+
+			await bulkEditOnDisk();
+			const oneBehind = [
+				await service.sweepDocumentDrift({ force: true }),
+				await service.sweepDocumentDrift({ force: true }),
+			];
+			aux.isAlive = () => false;
+			const survivorHasIt = await service.sweepDocumentDrift({ force: true });
+
+			expect({
+				oneBehind: oneBehind.map((pass) => pass?.failed),
+				survivorHasIt: survivorHasIt?.failed,
+				primary: primary.received,
+			}).toEqual({
+				oneBehind: [1, 1],
+				survivorHasIt: 0,
+				primary: [ORIGINAL, BULK_EDITED],
+			});
 		});
 
 		// The second row (#6582): with no server left holding the file, no record
