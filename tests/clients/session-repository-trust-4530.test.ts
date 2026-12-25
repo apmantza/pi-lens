@@ -21,6 +21,7 @@
  * POSIX cells run on every POSIX lane; the planted scripts are `#!/bin/sh`.
  * The Windows cells (F13) run on the Windows lane only.
  */
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,7 @@ import {
 } from "../../clients/installer/index.js";
 import {
 	launchLSP,
+	type LSPProcess,
 	withLspProjectCodePermission,
 } from "../../clients/lsp/launch.js";
 import {
@@ -161,6 +163,28 @@ function plant(dir: string, marker: string, name = TOOL): string {
 
 function ran(marker: string): boolean {
 	return fs.existsSync(marker);
+}
+
+/**
+ * #4909: a stand-in that exits can outlive `launchLSP`'s startup window on a
+ * loaded host, so the launch resolves instead of rejecting. Either outcome
+ * proves a start; a resolved one waits for the exit, so the marker is written.
+ */
+async function startedAndExited(
+	launch: Promise<{ process: LSPProcess } | undefined>,
+): Promise<void> {
+	let launched: { process: LSPProcess } | undefined;
+	try {
+		launched = await launch;
+	} catch (error) {
+		expect(String(error)).toMatch(/exited immediately/);
+		return;
+	}
+	const child = launched?.process.process;
+	expect(child).toBeDefined();
+	if (child && child.exitCode === null && child.signalCode === null) {
+		await once(child, "exit");
+	}
 }
 
 /** The lines a stand-in appended to `log`, oldest first; none when it never ran. */
@@ -851,11 +875,11 @@ describe.skipIf(!POSIX)("package-manager global lookups (#4530)", () => {
 		// Control: trusted and permitted, the same candidate starts (it exits,
 		// so the launch itself fails after the marker is written).
 		setProjectTrustState("trusted");
-		await expect(
+		await startedAndExited(
 			withLspProjectCodePermission(true, () =>
 				GoServer.spawn(layout.main, { allowInstall: false }),
 			),
-		).rejects.toThrow(/exited immediately/);
+		);
 		expect(ran(marker)).toBe(true);
 	});
 
@@ -1536,7 +1560,7 @@ describe.skipIf(!POSIX)("toolchain-dir candidates in an adopted root", () => {
 			]);
 			// Control: with permission the same candidate is started (the stand-in
 			// exits, so the launch fails after the marker is written).
-			await expect(start(true)).rejects.toThrow(/exited immediately/);
+			await startedAndExited(start(true));
 			expect(ran(marker)).toBe(true);
 		},
 	);
@@ -1567,11 +1591,11 @@ describe.skipIf(!POSIX)("toolchain-dir candidates in an adopted root", () => {
 			serverOverrides: { go: { command: [target] } },
 		}).registeredServers.find((entry) => entry.id === "go");
 
-		await expect(
+		await startedAndExited(
 			withLspProjectCodePermission(false, async () =>
 				server?.spawn(root, { allowInstall: false }),
 			),
-		).rejects.toThrow(/exited immediately/);
+		);
 		expect(ran(marker)).toBe(true);
 		expect(trustRefusals()).toEqual([]);
 	});

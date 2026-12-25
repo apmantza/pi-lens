@@ -7,6 +7,7 @@ import { constants as zlibConstants, gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../atomic-write.js";
 import { hashContentBytes, hashFileBytes } from "../content-stamp.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
 	type GzipStageWorkerResult,
 	readGzipStageWorkerResult,
@@ -16,7 +17,6 @@ import {
 } from "../gzip-stage-write.js";
 import type { CallGraphEvidenceCoverage } from "../call-graph.js";
 import { FactStore, type ReadonlyFactStore } from "../dispatch/fact-store.js";
-import { fileContentProvider } from "../dispatch/facts/file-content.js";
 import type { FunctionSummary } from "../dispatch/facts/function-facts.js";
 import type {
 	ImportEntry,
@@ -167,7 +167,9 @@ import {
 // v10 (#6444): package.json `#` subpath imports now resolve to in-project
 // files. A v9 snapshot has no edges for those importers, so serving it after
 // upgrade would keep the reported missing dependent until a full rebuild.
-export const REVIEW_GRAPH_VERSION = "v10";
+// v11 (#6617): an incremental update hashed one read of a file and parsed a
+// second, so a stored v10 graph can lack a file's imports under its real hash.
+export const REVIEW_GRAPH_VERSION = "v11";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -428,16 +430,37 @@ function stampWasmTrapped(
 	return stamped ?? entries;
 }
 
-function stampWasmTrappedFiles<
+/**
+ * #6617: give each file that was never read a signature no stat equals, so the
+ * sweep and the exact-signature tiers check it again. Its "missing" hash
+ * already differs from any later read, and keeps a still-unreadable file from
+ * being parsed again.
+ */
+function stampUnread(
+	signatures: Map<string, string>,
+	hashes: Map<string, string> | undefined,
+): Map<string, string> {
+	let stamped: Map<string, string> | undefined;
+	for (const [file, hash] of hashes ?? []) {
+		if (hash === "missing") {
+			stamped ??= new Map(signatures);
+			stamped.set(file, "unread");
+		}
+	}
+	return stamped ?? signatures;
+}
+
+/** Stamp what the next build must look at again (#3605, #6617). */
+function stampRetryFiles<
 	T extends {
 		signature: string;
 		fileSignatures: Map<string, string>;
 		fileHashes?: Map<string, string> | undefined;
 	},
 >(stored: T, includeCharged: boolean): T {
-	const fileSignatures = stampWasmTrapped(
-		stored.fileSignatures,
-		includeCharged,
+	const fileSignatures = stampUnread(
+		stampWasmTrapped(stored.fileSignatures, includeCharged),
+		stored.fileHashes,
 	);
 	if (fileSignatures === stored.fileSignatures) return stored;
 	return {
@@ -481,7 +504,7 @@ function setWorkspaceGraph(
 	// over-budget repo never accumulates an unbounded graph across the process.
 	const boundedGraph = retainedGraph(key, entry.graph);
 	const resident: WorkspaceGraphCacheEntry = {
-		...stampWasmTrappedFiles(entry, false),
+		...stampRetryFiles(entry, false),
 		graph: boundedGraph,
 		lastUsedAt: Date.now(),
 	};
@@ -1327,6 +1350,33 @@ function contentHashEntry(file: string): string {
 		return hashFileBytes(file);
 	} catch {
 		return "missing";
+	}
+}
+
+/**
+ * #6617: one read gives the bytes that are parsed and the hash recorded for
+ * them. A second read can see the file gone or half written, and its graph node
+ * would then be stored under the first read's hash.
+ */
+function readHashedContent(file: string): {
+	content: string | null;
+	hash: string;
+} {
+	try {
+		const bytes = fs.readFileSync(file);
+		return { content: bytes.toString("utf-8"), hash: hashContentBytes(bytes) };
+	} catch (error) {
+		// A deleted file is normal here. Any other failure drops the file's
+		// imports, so a later "no neighbours" needs a trace.
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT") {
+			recordDegradationOnce({
+				kind: "review-graph-file-unreadable",
+				subject: file,
+				reason: `read failed (${code ?? "unknown"}); the graph has no imports for this file`,
+			});
+		}
+		return { content: null, hash: "missing" };
 	}
 }
 
@@ -3019,7 +3069,7 @@ function persistGraph(
 		cacheDir,
 		cachePath,
 		// #3605: a restart re-extracts every trapped file.
-		...stampWasmTrappedFiles({ signature, fileSignatures, fileHashes }, true),
+		...stampRetryFiles({ signature, fileSignatures, fileHashes }, true),
 		graph: persistedGraph,
 		gitStamp,
 		elementCount,
@@ -3895,14 +3945,10 @@ async function ensureReviewGraphFacts(
 	filePath: string,
 	cwd: string,
 	facts: FactStore,
-	contentOverride?: string | null,
+	contentOverride: string | null,
 ): Promise<void> {
 	const ctx = makeCtx(filePath, cwd, facts);
-	if (contentOverride === undefined) {
-		await fileContentProvider.run(ctx, facts);
-	} else {
-		facts.setFileFact(filePath, "file.content", contentOverride);
-	}
+	facts.setFileFact(filePath, "file.content", contentOverride);
 	// The import/function fact providers parse via the shared tree-sitter client
 	// (#419/#402 — no `typescript` compiler). Loaded on demand + run here so
 	// file.imports / file.reexports / file.functionSummaries are populated before
@@ -4224,7 +4270,7 @@ async function getExtractor(
 async function extractTreeSitterSymbols(
 	filePath: string,
 	languageId: string,
-	contentOverride?: string | null,
+	content: string | null,
 ): Promise<ExtractedSymbols & { wasmTrap?: WasmTrapState | undefined }> {
 	const empty: ExtractedSymbols = {
 		symbols: [],
@@ -4236,14 +4282,13 @@ async function extractTreeSitterSymbols(
 			imports: "unavailable",
 		},
 	};
-	if (contentOverride === null) return empty;
+	if (content === null) return empty;
 	const treeSitterClient = getSharedTreeSitterClient();
 	if (!treeSitterClient) return empty;
 	const initialized = await treeSitterClient.init();
 	if (!initialized) return empty;
 	const extractor = await getExtractor(languageId);
 	if (!extractor) return empty;
-	const content = contentOverride ?? fs.readFileSync(filePath, "utf-8");
 	const extracted = await treeSitterClient.withParsedTree(
 		filePath,
 		languageId,
@@ -4699,17 +4744,9 @@ function addCxxIncludeEdges(
 	graph: ReviewGraph,
 	cwd: string,
 	filePath: string,
-	ignoredIds?: ReadonlySet<string>,
-	contentOverride?: string | null,
+	ignoredIds: ReadonlySet<string> | undefined,
+	content: string | null,
 ): void {
-	let content = contentOverride;
-	if (content === undefined) {
-		try {
-			content = fs.readFileSync(filePath, "utf-8");
-		} catch {
-			return;
-		}
-	}
 	if (content === null) return;
 	const fromNode = ensureFileNode(graph, filePath, cwd, "cpp");
 	for (const line of content.split(/\r?\n/)) {
@@ -4805,8 +4842,8 @@ async function addFileToGraph(
 	graph: ReviewGraph,
 	cwd: string,
 	file: string,
-	ignoredIds?: ReadonlySet<string>,
-	contentOverride?: string | null,
+	ignoredIds: ReadonlySet<string> | undefined,
+	contentOverride: string | null,
 ): Promise<void> {
 	const kind = detectFileKind(file);
 	if (!kind || !MAIN_KINDS.has(kind)) return;
@@ -5131,9 +5168,18 @@ async function updateGraphFiles(
 	graph: ReviewGraph,
 	cwd: string,
 	files: string[],
+	hashes: Map<string, string>,
 	facts: FactStore,
 	ignoredIds?: ReadonlySet<string>,
 ): Promise<GraphFileImportChange[]> {
+	// #6617: replaces the caller's change-check hash with the parsed bytes' hash.
+	const addFromDisk = async (file: string): Promise<void> => {
+		const { content, hash } = readHashedContent(file);
+		hashes.set(file, hash);
+		await addFileToGraph(graph, cwd, file, ignoredIds, content);
+		// The sync read and a warm parse never leave the microtask queue.
+		await yieldToLoop();
+	};
 	// #2074: index ONCE, up front, then keep the indexes live through the update.
 	// This is the same single O(graph) pass the terminal `rebuildIndexes` used to
 	// cost, moved to the front, and it buys three things: the two
@@ -5159,7 +5205,7 @@ async function updateGraphFiles(
 		preservedIncoming.push(
 			...removeFileOwnedGraphData(graph, file, removedEdges),
 		);
-		await addFileToGraph(graph, cwd, file, ignoredIds);
+		await addFromDisk(file);
 	}
 	// #4346: a file new to the graph can resolve an import another file left
 	// unresolved, and only that importer's own parse adds the edge a full build
@@ -5189,7 +5235,7 @@ async function updateGraphFiles(
 			preservedIncoming.push(
 				...removeFileOwnedGraphData(graph, importer, removedEdges),
 			);
-			await addFileToGraph(graph, cwd, importer, ignoredIds);
+			await addFromDisk(importer);
 		}
 	}
 	if (removedEdges.size > 0) {
@@ -5428,19 +5474,13 @@ async function tryIncrementalFromCache(
 		return graph;
 	}
 
-	// Record content hashes for the newly-added files too, so the next run can
-	// tell their future drift from a real change (otherwise they would re-confirm
-	// as changed on every build until the next full rebuild).
-	for (const file of added) {
-		hashes.set(file, contentHashEntry(file));
-	}
-
 	const priorGeneration = cached.graph.buildGeneration;
 	const graph = cloneGraph(cached.graph);
 	const importChanges = await updateGraphFiles(
 		graph,
 		ctx.cwd,
 		filesToUpdate,
+		hashes,
 		ctx.facts,
 		ctx.ignoredIds,
 	);
@@ -5561,6 +5601,10 @@ async function trySeqFastpath(
 	for (const file of _wasmTrappedFiles.keys()) {
 		if (cached.fileSignatures.has(file)) changedSet.add(file);
 	}
+	// #6617: so is a file that was never read; its mtime may not move again.
+	for (const [file, hash] of cached.fileHashes ?? []) {
+		if (hash === "missing") changedSet.add(file);
+	}
 	const changed = [...changedSet];
 	if (changed.length > SEQ_FASTPATH_MAX_CHANGES) {
 		return { fallback: "too-many-changes" };
@@ -5624,8 +5668,9 @@ async function trySeqFastpath(
 		for (const [file, stat] of candidateStats) {
 			nextSignatures.set(file, stat);
 		}
-		cached.signature = sourceSignatureFromMap(nextSignatures);
-		cached.fileSignatures = nextSignatures;
+		const stored = stampUnread(nextSignatures, hashes);
+		cached.signature = sourceSignatureFromMap(stored);
+		cached.fileSignatures = stored;
 		cached.fileHashes = hashes;
 		cached.builtAtProjectSeq = seqAtBuildStart;
 		cached.fastPathSinceVerify = sinceVerify + 1;
@@ -5653,6 +5698,7 @@ async function trySeqFastpath(
 			graph,
 			cwd,
 			filesToUpdate,
+			hashes,
 			facts,
 			ignoredIds,
 		);
@@ -6076,15 +6122,8 @@ async function _doBuildGraph(
 	let extractedCount = 0;
 	const extractFiles = async (): Promise<void> => {
 		for (const file of filesToExtract) {
-			let content: string | null;
-			try {
-				const bytes = fs.readFileSync(file);
-				content = bytes.toString("utf-8");
-				fileHashes.set(file, hashContentBytes(bytes));
-			} catch {
-				content = null;
-				fileHashes.set(file, "missing");
-			}
+			const { content, hash } = readHashedContent(file);
+			fileHashes.set(file, hash);
 			await addFileToGraph(graph, cwd, file, ignoredIds, content);
 			if (normalizedChangedSet.has(file)) {
 				upsertChangedSymbols(graph, facts, file);
