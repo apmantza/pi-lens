@@ -75,7 +75,8 @@ function knownFilesUnder(
 ): GonePath[] {
 	const targets = gone.map((filePath) => ({
 		filePath,
-		key: normalizeMapKey(filePath),
+		// Folded as `keyOf` folds: on Windows it lowercases every known file.
+		key: normalizeEphemeralMapKey(normalizeMapKey(filePath)),
 		files: new Map<string, string>(),
 	}));
 	// A folder's files share their folder's real path. Asked per file, a folder
@@ -110,21 +111,23 @@ function knownFilesUnder(
 }
 
 /**
- * Where the bytes a finding is about are now: the arrived file, or the file at
+ * Where the bytes a finding is about may be now: each arrived file, or file at
  * the same place under an arrived folder, that holds them. The recorded hash
- * decides, so `cp` then `rm` is found as `mv` is.
+ * decides, so `cp` then `rm` is found as `mv` is. Two moved files with the same
+ * bytes cannot be told apart, so each destination is named.
  */
 function movedToAmong(
 	arrived: readonly string[],
 	gone: readonly string[],
-): (blocked: InlineBlockerRecord) => string | undefined {
+): (blocked: InlineBlockerRecord) => string[] {
 	return ({ filePath, recordedHash, recordedSize }) => {
-		if (recordedHash === undefined) return undefined;
+		if (recordedHash === undefined) return [];
 		const key = normalizeMapKey(filePath);
 		const inside =
 			gone
 				.map((dir) => relativeInside(normalizeMapKey(dir), key))
 				.find((relative) => relative !== undefined) ?? "";
+		const places = new Set<string>();
 		for (const place of arrived)
 			for (const candidate of [place, path.join(place, inside)])
 				try {
@@ -134,11 +137,11 @@ function movedToAmong(
 						stat.size === recordedSize &&
 						hashContentBytes(nodeFs.readFileSync(candidate)) === recordedHash
 					)
-						return candidate;
+						places.add(candidate);
 				} catch {
 					// none: not this one, it is gone again or not readable.
 				}
-		return undefined;
+		return [...places];
 	};
 }
 
@@ -158,9 +161,14 @@ export async function publishAgentDeletes(args: AgentDeletes): Promise<void> {
 				movedToAmong(args.arrived, args.gone),
 			);
 		const paths = knownFilesUnder(args.gone, args.root, args.readGuard);
+		// A path that is back keeps what was read of it since: the bridge forgot
+		// it when it was told, and this can run after its next record.
+		const forget = (file: string): void => {
+			if (!nodeFs.existsSync(file)) args.readGuard?.forgetPath(file);
+		};
 		for (const { filePath, files } of paths) {
-			for (const file of files) args.readGuard?.forgetPath(file);
-			if (!files.includes(filePath)) args.readGuard?.forgetPath(filePath);
+			for (const file of files) forget(file);
+			if (!files.includes(filePath)) forget(filePath);
 		}
 		for (
 			let from = 0;

@@ -1116,32 +1116,82 @@ export class BlockerLedger {
 	}
 
 	/**
-	 * #6541: a renamed file keeps its finding. `movedTo` names the file that now
-	 * holds the bytes the record is about, asked once per record whose own file
-	 * is gone; without a name the record drops as a deleted file's does. The
+	 * #6541: a renamed file keeps its finding. `movedTo` names the files that now
+	 * hold the bytes the record is about, asked once per record whose own file
+	 * is gone; without a name the record drops as a deleted file's does. A
+	 * destination that has a record keeps its findings too. The
 	 * next check of the new path settles the record as it settles any other.
 	 */
 	carryMovedBlockers(
-		movedTo: (blocked: InlineBlockerRecord) => string | undefined,
+		movedTo: (blocked: InlineBlockerRecord) => readonly string[],
 	): void {
 		for (const [from, blocked] of this._pendingInlineBlockers.entries()) {
 			if (statFindingPath(from).state !== "missing") continue;
-			const to = movedTo(blocked);
-			if (to === undefined) continue;
 			const fromKey = normalizeMapKey(from);
-			this._pendingInlineBlockers.set(to, {
-				...blocked,
-				filePath: to,
-				moved: true,
-				...(blocked.diagnostics && {
-					diagnostics: blocked.diagnostics.map((d) =>
-						d.filePath && normalizeMapKey(d.filePath) === fromKey
-							? { ...d, filePath: to }
-							: d,
-					),
-				}),
-			});
+			for (const to of movedTo(blocked)) {
+				const held = this._pendingInlineBlockers.get(to);
+				this._pendingInlineBlockers.set(to, {
+					...blocked,
+					filePath: to,
+					moved: true,
+					...(blocked.diagnostics && {
+						diagnostics: blocked.diagnostics.map((d) =>
+							d.filePath && normalizeMapKey(d.filePath) === fromKey
+								? { ...d, filePath: to }
+								: d,
+						),
+					}),
+				});
+				if (held) this.keepHeldFindings(to, held);
+			}
 		}
+	}
+
+	/**
+	 * #6541: add the findings `to` held before a moved record was carried onto
+	 * it. The result is a live record of the bytes now there, held until every
+	 * runner that raised either set answers. A record with text only keeps the
+	 * text of both, and no runner's answer covers it.
+	 */
+	private keepHeldFindings(to: string, held: InlineBlockerRecord): void {
+		const carried = this._pendingInlineBlockers.get(to);
+		if (!carried) return;
+		const {
+			staleReason: _staleReason,
+			analysisAnchor: _analysisAnchor,
+			diagnostics,
+			...rest
+		} = carried;
+		const live = {
+			...rest,
+			stale: false,
+			goneImport: undefined,
+			policySuppressed: false,
+		};
+		if (!diagnostics || !held.diagnostics) {
+			this._pendingInlineBlockers.set(to, {
+				...live,
+				summary: [held.summary, carried.summary].join("\n"),
+				sources: [
+					...new Set([
+						...(held.sources ?? ["unknown"]),
+						...(carried.sources ?? ["unknown"]),
+					]),
+				],
+			});
+			return;
+		}
+		this._pendingInlineBlockers.set(to, { ...live, diagnostics });
+		// A row of other bytes has no line in these: the past-EOF sweep would
+		// retire the whole record on it (#4509).
+		const older = held.recordedHash !== carried.recordedHash;
+		this.recordDeferredInlineBlockers(
+			to,
+			held.diagnostics.map((d) =>
+				older ? { ...d, positionStale: true as const } : d,
+			),
+			{ recordedAtMs: Date.now() },
+		);
 	}
 
 	/**
