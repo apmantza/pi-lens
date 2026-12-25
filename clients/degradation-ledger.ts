@@ -1694,6 +1694,12 @@ export type DegradationKind =
 	 */
 	| "lsp-stale-launch-kill-failed"
 	/**
+	 * `lsp-tsserver-reply-unreadable`: #6581: a server that advertises
+	 * `typescript.tsserverRequest` replied `null`, as vtsls does, so its
+	 * publications decide as for a server that cannot be asked.
+	 */
+	| "lsp-tsserver-reply-unreadable"
+	/**
 	 * `lsp-unheld-dependency-unreadable`: #4532 gap 13: a module a diagnostics call's target imports, open in no
 	 * server, could not be read to compare its bytes with the ones last seen
 	 * (clients/lsp/index.ts `unheldBytesMoved`). Its stat alone is compared, so
