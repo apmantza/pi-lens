@@ -183,6 +183,24 @@ describe("import re-check (#6560)", () => {
 		expect(await settle()).toEqual(["b.ts"]);
 	});
 
+	it("clears the mark of the rows the answer spoke for, not a server's", async () => {
+		const file = record("b.ts", WITH_DEBUGGER, [
+			debuggerRow(),
+			debuggerRow({
+				rule: "2304",
+				tool: "lsp",
+				runnerId: "lsp",
+				serverId: "typescript",
+			}),
+		]);
+		await recheck();
+		await settle();
+		expect(marks(file)).toEqual([
+			["debugger-statement", undefined, undefined],
+			["2304", "typescript", undefined],
+		]);
+	});
+
 	it("runs nothing when no import changed", async () => {
 		touchImport(3_600_000);
 		const file = record("b.ts", WITHOUT, [debuggerRow()]);
