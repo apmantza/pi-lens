@@ -2352,10 +2352,10 @@ export async function checkFile(
 		severity: string;
 		source: "lsp_diagnostics" | "lsp_navigation";
 		sessionId: string | undefined;
-		waitMs?: number;
+		waitMs?: number | undefined;
 		serverScope?: "primary" | "all";
 		/** #4323: see `BatchOptions.excludeServerIds`. */
-		excludeServerIds?: ReadonlySet<string>;
+		excludeServerIds?: ReadonlySet<string> | undefined;
 		/** #4535: see `lookBeforeAnswer`. */
 		mayBeStale?: boolean;
 	},
@@ -2396,8 +2396,8 @@ export async function checkFile(
 export function primaryVerdictLine(
 	absPath: string,
 	{ verdict, collected }: FileCheck,
-	/** The primary's rows the caller shows; only a confirmed or stale line reads it. */
-	primaryRows: number,
+	/** The rows the caller shows; only a confirmed or stale line counts them. */
+	primaryRows: readonly LSPDiagnostic[],
 	/** False where the tool has no `waitMs` parameter to point at. */
 	takesWaitMs = true,
 ): string {
@@ -2437,10 +2437,7 @@ export function primaryVerdictLine(
 		return (
 			"Primary LSP: check timed out — NOT the same as 0 diagnostics; the " +
 			"file may still have errors that just hadn't been reported yet. " +
-			"Re-check after the server settles" +
-			(takesWaitMs
-				? `, or pass a larger waitMs (this single-file query honours it up to ${RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs} ms).`
-				: ".")
+			`Re-check after the server settles${takesWaitMs ? `, or pass a larger waitMs (this single-file query honours it up to ${RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs} ms)` : ""}.`
 		);
 	}
 	if (rootFallback) {
@@ -2456,8 +2453,8 @@ export function primaryVerdictLine(
 	if (verdict.unanswered) return noAnswerLine;
 	if (staleRisk) {
 		const listed =
-			primaryRows > 0
-				? `${primaryRows} diagnostic${primaryRows === 1 ? "" : "s"}, `
+			primaryRows.length > 0
+				? `${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}, `
 				: "";
 		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`;
 	}
@@ -2467,16 +2464,15 @@ export function primaryVerdictLine(
 		// A file no primary handles has no primary verdict to prove.
 		scope: primaryId ? 1 : 0,
 		proven: unconfirmed ? 0 : 1,
-		findings: primaryRows,
+		findings: primaryRows.length,
 	});
 	const notCleanLine = unconfirmed
 		? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
 			"cannot confirm clean (push-only, silent-on-clean, e.g. classic " +
 			"typescript-language-server never publishes on a clean re-check). " +
-			"NOT the same as 0 diagnostics; re-check after an edit" +
-			(takesWaitMs ? ", or use waitMs to wait longer." : ".")
-		: primaryRows > 0
-			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryRows} diagnostic${primaryRows === 1 ? "" : "s"}.`
+			`NOT the same as 0 diagnostics; re-check after an edit${takesWaitMs ? ", or use waitMs to wait longer" : ""}.`
+		: primaryRows.length > 0
+			? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? "" : "s"}.`
 			: noAnswerLine;
 	return primaryClean
 		? `Primary LSP${primaryId ? ` (${primaryId})` : ""}: confirmed clean.`
@@ -2647,7 +2643,7 @@ async function runFileDiagnostics(
 	// Primary confirmation is always its own line, independent of how many
 	// auxiliary findings exist — a wall of ast-grep/opengrep noise must never
 	// bury whether the actual language server confirmed the file clean.
-	const primaryLine = primaryVerdictLine(absPath, check, primaryRows.length);
+	const primaryLine = primaryVerdictLine(absPath, check, primaryRows);
 
 	const coverageLine = auxiliaryCoverageLine(unconfirmedServerIds);
 

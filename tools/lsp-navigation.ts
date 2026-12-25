@@ -1469,7 +1469,7 @@ export function createLspNavigationTool(
 					// A passed deadline has its own note, `timedOutNote`.
 					const unconfirmedNote =
 						unconfirmed && !diagnosticsTimedOut
-							? `\nNote: ${collected.tooLargeReason ?? primaryVerdictLine(filePath, check, resultCount, false)}`
+							? `\nNote: ${collected.tooLargeReason ?? primaryVerdictLine(filePath, check, diagnostics, false)}`
 							: "";
 					const coverageLine = auxiliaryCoverageLine(
 						collected.unconfirmedServerIds,

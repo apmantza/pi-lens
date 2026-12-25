@@ -6,6 +6,7 @@
  * confirmed a broken file clean. Real `LSPService`, real client, and a real
  * server process that checks only on a save.
  */
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -273,8 +274,10 @@ describe(
 			await start();
 			fs.writeFileSync(file, BROKEN);
 			expect(await readings()).toEqual(all("1 found"));
+			const exited = once(proc!.process, "exit");
 			await killProcessTree(proc!.process, proc!.pid);
-			await vi.waitFor(() => expect(client.isAlive()).toBe(false));
+			await exited;
+			expect(client.isAlive()).toBe(false);
 			expect(await readings()).toEqual(all("unconfirmed"));
 		});
 	},
