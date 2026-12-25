@@ -2460,7 +2460,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const policySuppressedPaths: string[] = [];
 	const inlinePolicyStart = Date.now();
 	for (const record of unresolvedBlockers) {
-		const { filePath: bPath, stale, staleReason } = record;
+		const { filePath: bPath, stale, staleReason, staleCountedFiles } = record;
 		const displayPath = toRunnerDisplayPath(cwd, bPath);
 		const tally = { displayPath, sources: record.sources };
 		if (stale) {
@@ -2512,7 +2512,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// wrote the files of the last one counted: such a repeat never did. A
 			// past-EOF note is always composed: that is what ends its record.
 			if (!section.untold && driftAxis !== undefined) {
-				if (record.staleCountedFiles !== writtenFileSet)
+				if (staleCountedFiles !== writtenFileSet)
 					silentDriftCounts.push(
 						countDriftDeliveryOnDelivery(bPath, displayPath, driftAxis),
 					);
