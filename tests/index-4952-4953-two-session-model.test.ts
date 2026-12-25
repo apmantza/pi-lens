@@ -10,7 +10,7 @@
  * secondary committing in repository B was refused for a blocker the primary
  * wrote in repository A. The key the gate needed was the tree, not the session.
  *
- * The hand test (`index-4941-commit-gate-by-repo.test.ts`) pins one hand-picked
+ * The hand test (`index-commit-gate-records.test.ts`) pins one hand-picked
  * order. This file replaces the order with a model: writers P (the coordinator's
  * session) and S (the concurrent secondary), actions write-bad, write-clean and
  * commit, generated as sequences, run through the BUILT extension in real pi

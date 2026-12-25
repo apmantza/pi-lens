@@ -175,7 +175,7 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		// one session's reply wait on the other's prompt. Recurrence prevented:
 		// a host whose faux provider stops awaiting a reply factory hands pi the
 		// pending promise in place of the scripted message, and the interleaving
-		// in tests/index-4943-turn-end-delivery-slot.test.ts no longer runs.
+		// in tests/index-two-session-blockers.test.ts no longer runs.
 		let release: (() => void) | undefined;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
