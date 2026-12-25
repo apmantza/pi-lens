@@ -9,5 +9,6 @@ area: lsp
   again and lost the compiler error that rust-analyzer had already sent. Every
   later check then called the file clean. Now pi-lens asks for the error again,
   and says the file is unconfirmed until rust-analyzer has answered.
-  `lsp_navigation workspaceDiagnostics` says the same for a single file, instead
-  of "0 diagnostics". (refs #6592)
+  `lsp_navigation workspaceDiagnostics` now gives a single file the same verdict
+  as `lens_diagnostics source=lsp`. It no longer says "0 diagnostics" for an
+  unconfirmed file, or "timed out" for one the server confirmed. (refs #6592)
