@@ -397,9 +397,9 @@ describe("test-growth: the workflow and the history job", () => {
 			history,
 			`${[
 				dayLine("2026-12-10", { "tests/old-slow.test.ts": 999 }),
-				...[11, 12, 13, 14, 15, 16, 17].map((d) =>
-					dayLine(`2026-12-${d}`, many),
-				),
+				// The oldest of the seven days counts too.
+				dayLine("2026-12-11", { ...many, "tests/week-slow.test.ts": 500 }),
+				...[12, 13, 14, 15, 16, 17].map((d) => dayLine(`2026-12-${d}`, many)),
 			].join("\n")}\n`,
 		);
 		const artifacts = path.join(dir, "none");
@@ -412,8 +412,8 @@ describe("test-growth: the workflow and the history job", () => {
 		});
 		expect(slowestFiles).toHaveLength(20);
 		expect(slowestFiles.slice(0, 2).map((row) => row.file)).toEqual([
+			"tests/week-slow.test.ts",
 			"tests/f24.test.ts",
-			"tests/f23.test.ts",
 		]);
 	});
 });
