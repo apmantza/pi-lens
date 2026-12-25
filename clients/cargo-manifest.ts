@@ -42,9 +42,9 @@
  * of {@link resolveCargoPackageEdition}'s own checks below) now shares.
  */
 
-import { readFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { readBoundedFileAsync } from "./bounded-file-read.js";
 import { logExtension } from "./extension-log.js";
 import { normalizeToLF, stripBom } from "./host-edit-normalize.js";
 import {
@@ -52,16 +52,6 @@ import {
 	realpathOrResolve,
 	walkUpDirs,
 } from "./path-utils.js";
-
-export async function readTextFileOrUndefined(
-	filePath: string,
-): Promise<string | undefined> {
-	try {
-		return await readFile(filePath, "utf-8");
-	} catch {
-		return undefined;
-	}
-}
 
 /**
  * Strip a `#`-to-end-of-line TOML comment from one line, leaving a `#`
@@ -464,9 +454,9 @@ export async function resolveCargoPackageEdition(
 	});
 	if (!packageDir) return undefined;
 
-	const packageContent = await readTextFileOrUndefined(
-		path.join(packageDir, "Cargo.toml"),
-	);
+	const packageContent = (
+		await readBoundedFileAsync(path.join(packageDir, "Cargo.toml"))
+	).text;
 	if (packageContent === undefined) return undefined;
 
 	const packageSection = extractTomlTableSection(packageContent, "package");
@@ -499,9 +489,9 @@ export async function resolveCargoPackageEdition(
 		homeDir,
 		maxDepth: 64,
 	})) {
-		const ancestorContent = await readTextFileOrUndefined(
-			path.join(current, "Cargo.toml"),
-		);
+		const ancestorContent = (
+			await readBoundedFileAsync(path.join(current, "Cargo.toml"))
+		).text;
 		// Cargo's own rule: the workspace root is the nearest ancestor
 		// Cargo.toml that DECLARES `[workspace]`. An intermediate manifest for
 		// an unrelated package (no `[workspace]` table) is not it — keep

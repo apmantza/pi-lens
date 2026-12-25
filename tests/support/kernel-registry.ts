@@ -707,7 +707,7 @@ const PROJECT_JSON_READ: Kernel = {
 			reason: NOT_A_FILE + " (a test runner's JSON stdout)",
 		},
 		"index.ts#json-parse-of-file-text": {
-			sites: ["cleanStaleTsBuildInfo:53113920"],
+			sites: ["cleanStaleTsBuildInfo:a3321aff"],
 			reason:
 				"the .tsbuildinfo tsc wrote: a build artifact, never hand-authored, and tsc writes it without a byte order mark",
 		},
