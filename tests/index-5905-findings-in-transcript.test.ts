@@ -8,7 +8,9 @@
  *
  * Tier 2 (#4632): the BUILT extension in a real pi `AgentSession`, the model
  * scripted at the provider boundary. The entries are read from pi's own
- * session manager. `PI_LENS_PI_HOST_PACKAGE` runs the file on another host.
+ * session manager. A tool result that shows the finding makes no entry
+ * (#6599, `index-5240-blocker-repeat.test.ts`), so `stripToolTexts` takes that
+ * text out here. `PI_LENS_PI_HOST_PACKAGE` runs the file on another host.
  *
  * Lane: ubuntu Unit tests.
  */
@@ -29,6 +31,7 @@ import {
 	toolResults,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import { findingEntries, toldIn } from "./support/pi-session-findings.js";
 import {
@@ -78,6 +81,13 @@ async function open(
 		flags: new Map(GUARDED_FLAGS),
 		responses: build(proj),
 		...options,
+		extraExtensions: {
+			...options.extraExtensions,
+			after: [
+				stripToolTexts(fixture.root),
+				...(options.extraExtensions?.after ?? []),
+			],
+		},
 	});
 	return { handle, proj };
 }

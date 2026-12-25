@@ -408,10 +408,10 @@ describe("#5999 S1: a store another process holds", () => {
 		expect(ask("P")).toBeUndefined();
 	});
 
-	it("takes the record's text while the lock is held, never the older slot after, and counts it once", () => {
+	it("takes the record's text while the lock is held, never the older slot after", () => {
 		// RECURRENCE GUARDED: PR #6075 review F1/B3. The record was settled and
 		// the slot was not, so the request after the lock was released replayed
-		// the superseded text and counted the blocker's delivery twice.
+		// the superseded text.
 		const runtime = new RuntimeCoordinator();
 		runtime.setTelemetryIdentity({ sessionId: "P" });
 		const file = path.join(env.tmpDir, "a.ts");
@@ -439,7 +439,6 @@ describe("#5999 S1: a store another process holds", () => {
 			expect(request()).toContain("REWRITTEN-SINCE");
 		});
 		expect(request()).toBeUndefined();
-		expect(runtime.blockers.peekBlockerFullDeliveryCount(file)).toBe(1);
 	});
 
 	it("holds an MCP acknowledge that could not empty the slot, and shows the next message", () => {

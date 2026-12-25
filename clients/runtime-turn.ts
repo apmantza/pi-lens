@@ -36,7 +36,6 @@ import {
 	type TurnEndFindingsCache,
 } from "./git-guard.js";
 import {
-	cappedBlockerLine,
 	commitDeferredSkipCauses,
 	hasDeferredSkipNoticed,
 	waitingTurnEnd,
@@ -1600,15 +1599,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 */
 	const noFindingParts = new Set<string>();
 	/**
-	 * #5532: the inline-blocker replay parts of this turn by part, and the
-	 * pointer line each capped one reads as in the message (`blockerParts` keeps
-	 * the section).
+	 * The inline-blocker replay parts of this turn by part, and the one line each
+	 * one reads as that the transcript still shows in full (`blockerParts` keeps
+	 * the section, #6599).
 	 */
 	const replayedBlockers = new Map<
 		string,
 		ToldBlocker & { filePath: string }
 	>();
-	const cappedBlockerText = new Map<string, string>();
+	const shortBlockerText = new Map<string, string>();
 	/**
 	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
 	 * after a clean settle, by the snapshot record's own `filePath`. The
@@ -2375,35 +2374,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		at = blockerParts.length,
 	): void => {
 		const { filePath: bPath } = blocker;
-		const { text: replayPart, told } = liveBlockerSection(
-			cwd,
-			blocker,
-			policy,
-			host,
-		);
+		const {
+			text: replayPart,
+			short,
+			told,
+		} = liveBlockerSection(cwd, blocker, policy, host);
 		// @delivery-surface: runtime-turn:unresolved-inline-blocker
 		blockerParts.splice(at, 0, replayPart);
 		// #4617: the replay is about this file, which a no-write turn did not
 		// edit; a late runner's blocking survivor is pending, not resolved.
 		citePart(replayPart, [bPath]);
-		// #5532: a blocker the model has had in full 3 times renders as one
-		// pointer line. The part stays in `blockerParts` as pushed: it is the
-		// commit gate's blocker text and the key of the stamp's citations. Only
-		// a pi delivery counts (`blockerDeliveries`), so an MCP count stays 0.
-		// #5905: the pointer needs a full text to point at, so a blocker the
-		// transcript no longer shows comes in full.
+		// #6599: a blocker the transcript still shows in full, from the tool result
+		// that raised it or an earlier entry, is one line here. The part stays in
+		// `blockerParts` as pushed: it is the commit gate's blocker text and the
+		// key of the stamp's citations. The MCP host has no transcript to ask.
 		replayedBlockers.set(replayPart, { filePath: bPath, ...told });
-		if (
-			admitBlockerReplay({
-				surface: "turn-end-replay",
-				fullDeliveries: runtime.blockers.peekBlockerFullDeliveryCount(bPath),
-			}).shown === "collapse" &&
-			deps.transcript?.showsBlocker(told.file, told.id) !== false
-		)
-			cappedBlockerText.set(
-				replayPart,
-				cappedBlockerLine(toDisplayPath(told.file)),
-			);
+		if (deps.transcript?.showsBlocker(told.file, told.id) === true)
+			shortBlockerText.set(replayPart, short);
 	};
 
 	// Re-surface inline blockers from this turn that the agent didn't fix.
@@ -6418,7 +6405,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
 		if (replaced !== undefined) {
 			replayedBlockers.delete(replaced);
-			cappedBlockerText.delete(replaced);
+			shortBlockerText.delete(replaced);
 		}
 		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
@@ -7080,7 +7067,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		...resolvedParts.map(asIs),
 		...blockerParts.map((raw) => ({
 			raw,
-			text: cappedBlockerText.get(raw) ?? raw,
+			text: shortBlockerText.get(raw) ?? raw,
 		})),
 		...staleSecretParts.map(asIs),
 		// #3814: a blocking late-runner finding never reaches `advisoryParts`; it
@@ -7217,18 +7204,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					.sort((a, b) => compareOrdinal(a, b))
 					.join("|")
 			: "";
-		// #5532: what the agent was TOLD is the section, not how the cap renders it:
-		// a blocker collapsing to its pointer after its 3rd delivery is not news.
-		// The signature reads a collapsed blocker as the section it stood for, so
-		// the turn that changed only that is a duplicate; with nothing collapsed
-		// it is `content`, as before.
+		// #5532: what the agent was TOLD is the section, not how this message words
+		// it: the signature reads a blocker's one line as the section it stands for.
 		const signature = `${countDrivenFileSet}::${
-			cappedBlockerText.size === 0
+			shortBlockerText.size === 0
 				? content
 				: capTurnEndMessage(
 						composedParts
 							.map((part) =>
-								cappedBlockerText.has(part.raw) ? part.raw : part.text,
+								shortBlockerText.has(part.raw) ? part.raw : part.text,
 							)
 							.join("\n\n"),
 						holdPlan.heldCount,
@@ -7239,7 +7223,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const sameAsLast =
 			last?.signature === signature && last.sessionId === deliverySessionId;
 		// #5905: on pi, told means the transcript still replays it: the whole
-		// message, or each of its blockers from whichever entries show them (a fork
+		// message, or each of its blockers, at the lines they have now (the deferred
+		// format moves them, #5998), from whichever entries show them (a fork
 		// copies those, and a reminder brings them back after a compaction).
 		const told =
 			transcript === undefined
@@ -7252,7 +7237,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							const blocker = replayedBlockers.get(part.raw);
 							return (
 								blocker !== undefined &&
-								transcript.showsBlocker(blocker.file, blocker.id)
+								transcript.showsBlocker(blocker.file, blocker.id) &&
+								transcript.showsLines(blocker.file, blocker.lines)
 							);
 						}));
 		const duplicate =
@@ -7267,6 +7253,30 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const gateBlockerParts = blockerParts.flatMap((part) =>
 			noFindingParts.has(part) ? [] : [part],
 		);
+		/** The files the commit gate's record speaks for: the kept record's, then this turn's. */
+		const gateAffectedFiles = (
+			existing: Partial<TurnEndFindingsCache> | undefined,
+		): string[] => [
+			...new Set([...(existing?.affectedFiles ?? []), ...turnAffectedFiles()]),
+		];
+		const turnAffectedFiles = (): string[] => [
+			...files.map((file) => resolveRunnerPath(cwd, file)),
+			...cascadeResults.flatMap((result) =>
+				result.neighbors
+					.filter((neighbor) => neighbor.diagnostics.length > 0)
+					.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
+			),
+		];
+		const emitTurnFindings = (text: string): void =>
+			emitLensTurnFindings({
+				cwd,
+				filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
+				sessionId: deliverySessionId,
+				turnIndex: runtime.turnIndex,
+				blockerSections: blockerParts.length,
+				advisorySections: advisoryParts.length,
+				content: text,
+			});
 		const waiting = duplicate
 			? waitingTurnEnd(cacheManager, cwd, deliverySessionId, deliveryAddress)
 			: undefined;
@@ -7274,6 +7284,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			dbg(
 				"turn_end: duplicate findings detected (same session), suppressing re-prompt",
 			);
+			// #6599: the tool results told all of it, so no entry repeats it; the
+			// turn's bus event and the MCP-side dedupe see the turn all the same.
+			if (!sameAsLast) {
+				updateDeliverySlot(cwd, deliveryAddress, {
+					last: { signature, sessionId: deliverySessionId },
+				});
+				emitTurnFindings(content);
+				runtime.clearActionableWarnings(sessionId);
+				runtime.clearCodeQualityWarnings(sessionId);
+			}
 			if (getFlag("lens-guard")) {
 				// #4738: read whatever its age; another session's sections ride along.
 				const {
@@ -7281,7 +7301,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					carried,
 					dropped,
 				} = readTurnEndGuardRecord(cacheManager, runtime, cwd, sessionId);
-				if (existingGuard) {
+				if (existingGuard || gateBlockerParts.length > 0) {
+					const affectedFiles = gateAffectedFiles(existingGuard);
 					// #4733 r5 F21: this session's blocker sections lead the record, so
 					// it is this session's; another session's are carried (#4738).
 					const own: BlockerPartition[] =
@@ -7292,14 +7313,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 										blockerContent: capTurnEndMessage(
 											gateBlockerParts.join("\n\n"),
 										),
-										blockingFiles: existingGuard.affectedFiles ?? [],
+										blockingFiles: affectedFiles,
 										blockerWrittenAt: Date.now(),
 									},
 								]
 							: [];
 					const blockers = blockerPartitionFields([...own, ...carried]);
 					writeGitGuardRecord(cacheManager, runtime, cwd, {
-						...(existingGuard as TurnEndFindingsCache),
+						...existingGuard,
+						affectedFiles,
 						sessionId: blockers.owner ?? deliverySessionId,
 						content,
 						blockerContent: blockers.blockerContent,
@@ -7307,7 +7329,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						blockerWrittenAt: blockers.blockerWrittenAt,
 						hasBlockers:
 							blockers.owner !== undefined ||
-							existingGuard.testFailures === true,
+							existingGuard?.testFailures === true,
 						blockingFiles: blockers.blockingFiles,
 						projectSeqStart: runtime.turnStartProjectSeq,
 						projectSeqEnd: runtime.projectSeq,
@@ -7353,25 +7375,25 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// delivery-count increments the per-blocker loop above only tentatively
 		// computed, and hand back whatever the cap cut (#3813).
 		settleHolds(false);
-		// #5532: how this message renders each blocker the cap lets through. They
-		// count once the transcript holds the message (`settleTurnEndFindings`),
-		// never at this staging: a staged message may never reach the model
-		// (injection toggled off, overwritten first). A pi delivery only: the MCP
-		// host keeps its blockers whole on every delivery.
+		// How this message tells each blocker the cap lets through, for its
+		// transcript entry. A pi delivery only: the MCP host has no transcript.
 		const blockerDeliveries =
 			deps.deliveryAddress === undefined
-				? holdPlan.reachedParts.flatMap((part) => {
+				? holdPlan.reachedParts.flatMap<
+						NonNullable<StagedTurnEnd["blockerDeliveries"]>[number]
+					>((part) => {
 						const replayed = replayedBlockers.get(part.raw);
-						return replayed === undefined
-							? []
-							: [
+						if (replayed === undefined) return [];
+						return shortBlockerText.has(part.raw)
+							? [
 									{
 										...replayed,
-										shown: cappedBlockerText.has(part.raw)
-											? ("collapsed" as const)
-											: ("full" as const),
+										id: "",
+										still: replayed.id,
+										shown: "collapsed",
 									},
-								];
+								]
+							: [{ ...replayed, shown: "full" }];
 					})
 				: undefined;
 		const messageFields = {
@@ -7487,15 +7509,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				getFlag("lens-guard") && gateBlockerParts.length > 0
 					? capTurnEndMessage(gateBlockerParts.join("\n\n"))
 					: undefined;
-			const affectedFiles = [
-				...(existingGuard?.affectedFiles ?? []),
-				...files.map((file) => resolveRunnerPath(cwd, file)),
-				...cascadeResults.flatMap((result) =>
-					result.neighbors
-						.filter((neighbor) => neighbor.diagnostics.length > 0)
-						.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
-				),
-			];
+			const affectedFiles = gateAffectedFiles(existingGuard);
 			const own: BlockerPartition[] = blockingContent
 				? [
 						{
@@ -7538,20 +7552,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				testFailureFiles: existingGuard?.testFailureFiles,
 			});
 		} else {
-			const allAffectedFiles = [
-				...files.map((file) => resolveRunnerPath(cwd, file)),
-				...cascadeResults.flatMap((result) =>
-					result.neighbors
-						.filter((neighbor) => neighbor.diagnostics.length > 0)
-						.map((neighbor) => resolveRunnerPath(cwd, neighbor.filePath)),
-				),
-			];
-			const affectedFiles = [...new Set(allAffectedFiles)].slice(
+			const allAffectedFiles = new Set(turnAffectedFiles());
+			const affectedFiles = [...allAffectedFiles].slice(
 				0,
 				MAX_ADVISORY_AFFECTED_FILES,
 			);
 			const affectedFilesTruncated =
-				new Set(allAffectedFiles).size > affectedFiles.length;
+				allAffectedFiles.size > affectedFiles.length;
 			const staged: StagedTurnEnd = {
 				content,
 				provenance: stampProvenance(affectedFiles, affectedFilesTruncated),
@@ -7573,15 +7580,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #4750: either write above replaced the record; it, not the read,
 		// records what it left out of the other sessions' sections.
 		logCarriedDrops(cwd, dropped);
-		emitLensTurnFindings({
-			cwd,
-			filePaths: files.map((file) => resolveRunnerPath(cwd, file)),
-			sessionId: deliverySessionId,
-			turnIndex: runtime.turnIndex,
-			blockerSections: blockerParts.length,
-			advisorySections: advisoryParts.length,
-			content,
-		});
+		emitTurnFindings(content);
 	}
 	if (blockerParts.length === 0) {
 		clearOwnedTurnState();

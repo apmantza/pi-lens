@@ -158,6 +158,11 @@ import { hashFileBytes } from "./content-stamp.js";
 import { scheduleWordIndexPersist } from "./word-index.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import {
+	toldBlocker,
+	type ToldText,
+	type TranscriptView,
+} from "./transcript-delivery.js";
+import {
 	type LineageHandle,
 	sessionFencedFixedThisTurn,
 } from "./session-scope.js";
@@ -781,6 +786,13 @@ interface ToolResultDeps {
 	) => unknown[];
 	formatBehaviorWarnings: (warnings: unknown[]) => string;
 	readGuard?: ReadGuard;
+	/** #6599: what the session's transcript still shows. Absent (MCP): nothing. */
+	transcript?: TranscriptView;
+	/**
+	 * #6599: collects each text this call adds and what it tells; the caller
+	 * stores them with the tool result (`withToldTexts`).
+	 */
+	toldTexts?: ToldText[];
 	/**
 	 * The STABLE pi session id for the ctx this tool_result fired on
 	 * (`ctx.sessionManager.getSessionId()`), when the host supplies one.
@@ -1886,6 +1898,7 @@ async function dispatchPipelineAnalysis(args: {
 			modifiedRanges,
 			// #4484 r2: read when the dispatch returns, so a collect-later answer
 			// absorbed meanwhile is part of what the run carries forward.
+			transcript: deps.transcript,
 			priorInlineBlockers: () =>
 				runtime.blockers.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
@@ -5341,6 +5354,14 @@ export async function handleToolResult(
 
 	commitDeliveredBlockerReplay(result, isLive, deps);
 	if (!output) return;
+	if (result.told) {
+		const { sections, findings } = result.told;
+		deps.toldTexts?.push({
+			text: output,
+			sections,
+			blockers: findings && [toldBlocker(turnStateCwd, filePath, findings)],
+		});
+	}
 
 	return {
 		content: [...event.content, { type: "text", text: output }],

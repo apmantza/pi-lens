@@ -3,9 +3,11 @@
  * fixed.
  *
  * Recurrence prevented: a stuck blocker came in full at every later prompt
- * (28 full deliveries in 21 prompts, #5532). As a transcript entry (#5905) it
- * needs no repeat, so a text comes back only inside a message that other news
- * makes, in full at most 3 times and then as one pointer line.
+ * (28 full deliveries in 21 prompts, #5532), and the turn end repeated what the
+ * tool result beside it had just said (#6599). The transcript replays both, so
+ * a blocker it shows comes back only inside a message that other news makes, as
+ * one line. The first two blocks take the tool results' text away
+ * (`stripToolTexts`), so the entries tell; the last one leaves it.
  * `index-5905-findings-in-transcript.test.ts` holds the replay and return rows.
  *
  * Tier 2 (#4632): the BUILT extension in a real pi `AgentSession`, the model
@@ -15,11 +17,7 @@
  */
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { toPosix } from "../clients/path-utils.js";
-import {
-	BLOCKER_CAPPED_MARK,
-	BLOCKER_REMINDER_HEADING,
-} from "../clients/runtime-context.js";
+import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
 	activateMarkTool,
 	BLOCKING_FILE,
@@ -34,9 +32,16 @@ import {
 	step,
 	toolResults,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
-import { findingEntries, toldIn } from "./support/pi-session-findings.js";
 import {
+	entriesWith,
+	findingEntries,
+	stageTestBatch,
+	toldIn,
+} from "./support/pi-session-findings.js";
+import {
+	fauxAssistantMessage,
 	fauxToolCall,
 	type PiFauxReply,
 	type PiProviderRequest,
@@ -78,6 +83,7 @@ async function open(
 		cwd: proj,
 		flags: new Map(flags),
 		responses: build(proj),
+		extraExtensions: { after: [stripToolTexts(fixture.root)] },
 	});
 }
 
@@ -88,7 +94,7 @@ async function run(handle: PiSession, prompts: number): Promise<void> {
 const section = (name: string): string =>
 	`Unresolved from this turn — ${path.join("src", name)}`;
 const pointer = (name: string): string =>
-	`${path.join("src", name)}: ${BLOCKER_CAPPED_MARK}`;
+	`Still unfixed in ${path.join("src", name)}: `;
 /** For each finding entry that names `src/<name>`: how it renders it. */
 const rendered = (handle: PiSession, name: string): string[] =>
 	findingEntries(handle).flatMap(({ content }) =>
@@ -101,26 +107,7 @@ const rendered = (handle: PiSession, name: string): string[] =>
 const lastRequest = (handle: PiSession): PiProviderRequest =>
 	handle.requests.at(-1) as PiProviderRequest;
 
-/** The subjects of this project's cap rows. The log is shared by the file. */
-async function cappedSubjects(
-	handle: PiSession,
-	from: number,
-): Promise<{ total: number; subjects: unknown[] }> {
-	const { rows, skipped } = await handle.latencyRows();
-	expect(skipped).toBe(0);
-	const capped = rows
-		.filter((row) => row.phase === "degradation_ledger")
-		.map((row) => row.metadata as Record<string, unknown>)
-		.filter((metadata) => metadata.kind === "blocker-repeat-capped");
-	return {
-		total: capped.length,
-		subjects: capped.slice(from).map((metadata) => metadata.subject),
-	};
-}
-const capSubject = (name: string): string =>
-	`inline-blocker-repeat:${toPosix(path.join("src", name))}`;
-
-describe("#5532: a stuck blocker comes in full at most 3 times", () => {
+describe("#5532, #6599: a stuck blocker comes in full once", () => {
 	it(
 		"while the session raises and fixes others, and stays held by the tools",
 		async () => {
@@ -143,20 +130,16 @@ describe("#5532: a stuck blocker comes in full at most 3 times", () => {
 				step(commitAttempt(), "committing"),
 				endTurn("done"),
 			]);
-			const { total } = await cappedSubjects(handle, 0);
 			await run(handle, 10);
 			const bad = rendered(handle, "bad.ts");
-			expect(bad.slice(0, 3)).toEqual(["full", "full", "full"]);
-			expect(new Set(bad.slice(3))).toEqual(new Set(["pointer"]));
-			// The transient blocker is its own count: a fix ends it.
+			expect(bad[0]).toBe("full");
+			expect(new Set(bad.slice(1))).toEqual(new Set(["pointer"]));
+			// The transient blocker is its own: a fix ends it, its return is news.
 			expect(rendered(handle, "a.ts")).toEqual([
 				"full",
 				"full",
 				"full",
 				"full",
-			]);
-			expect((await cappedSubjects(handle, total)).subjects).toEqual([
-				capSubject("bad.ts"),
 			]);
 			const last = lastRequest(handle);
 			expect(toolResults(last, "lens_diagnostics")[0]?.text).toContain(
@@ -169,11 +152,11 @@ describe("#5532: a stuck blocker comes in full at most 3 times", () => {
 	);
 
 	it(
-		"counts each blocker alone, and changed content starts again",
+		"each blocker alone, and in full again when its content changed",
 		async () => {
-			// RECURRENCE GUARDED: #5532 review r1 Q1: a per-set count let a joiner
-			// lift the cap of the other blocker; a cap that outlived the blocker's
-			// content would point at a text the agent was never given.
+			// RECURRENCE GUARDED: #5532 review r1 Q1: a joiner brought the other
+			// blocker back in full; a line that outlived the blocker's content would
+			// point at a text the agent was never given.
 			const handle = await open("alone", (proj) => [
 				...write(proj, "bad.ts"),
 				...write(proj, "b.ts"),
@@ -184,8 +167,8 @@ describe("#5532: a stuck blocker comes in full at most 3 times", () => {
 			await run(handle, 5);
 			expect(rendered(handle, "bad.ts")).toEqual([
 				"full",
-				"full",
-				"full",
+				"pointer",
+				"pointer",
 				"pointer",
 				"full",
 			]);
@@ -223,7 +206,7 @@ describe("#5532: a stuck blocker comes in full at most 3 times", () => {
 	);
 
 	it(
-		"counts no delivery while /lens-context-toggle holds the findings back",
+		"tells nothing while /lens-context-toggle holds the findings back",
 		async () => {
 			// RECURRENCE GUARDED: #5532 review r3: a turn end counted its blockers
 			// when it staged them, so the first message after the toggle carried only
@@ -299,6 +282,7 @@ describe("#5905: what the transcript does not show comes with the next prompt", 
 					cwd: proj,
 					flags: new Map(GUARDED_FLAGS),
 					responses,
+					extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				});
 			const theirs = path.join(proj, "src", "theirs.ts");
 			const primary = await session(write(proj, "mine.ts"));
@@ -327,6 +311,166 @@ describe("#5905: what the transcript does not show comes with the next prompt", 
 				await secondary.dispose();
 				await primary.dispose();
 			}
+		},
+		CASE_TIMEOUT_MS,
+	);
+});
+
+describe("#6599: a blocker its tool result shows makes no entry beside it", () => {
+	/** A session whose tool results keep the pi-lens text. */
+	const openWhole = (
+		name: string,
+		build: (proj: string) => PiFauxReply[],
+	): Promise<PiSession> => {
+		const { proj } = seed(fixture.root, name, CLEAN_FILE);
+		return startPiSession({
+			root: fixture.root,
+			cwd: proj,
+			flags: new Map(GUARDED_FLAGS),
+			responses: build(proj),
+		});
+	};
+	const commit = (): PiFauxReply[] => [
+		step(commitAttempt(), "committing"),
+		endTurn("commit done"),
+	];
+	const FULL = "issue(s) must be fixed";
+	/** How often the last request states a blocker in full. */
+	const timesTold = (handle: PiSession): number =>
+		toolResults(lastRequest(handle), "write").filter(({ text }) =>
+			text.includes(FULL),
+		).length +
+		toldIn(lastRequest(handle)).filter(({ text }) =>
+			text.includes(section("bad.ts")),
+		).length;
+
+	it(
+		"told once, held by the gate, and told again only when its content changed",
+		async () => {
+			// RECURRENCE GUARDED: #6599: the turn end repeated each STOP block beside
+			// the tool result that held it. The gate's record is written all the same:
+			// a silent turn end that skipped it would let the commit through.
+			const handle = await openWhole("whole", (proj) => [
+				...write(proj, "bad.ts"),
+				...commit(),
+				...write(proj, "bad.ts", CHANGED_BLOCKING_FILE),
+				...listen(),
+			]);
+			await run(handle, 2);
+			expect(timesTold(handle)).toBe(1);
+			expect(toolResults(lastRequest(handle), "bash")[0]?.text).toContain(
+				GATE_BLOCK,
+			);
+			await run(handle, 2);
+			expect(timesTold(handle)).toBe(2);
+			expect(findingEntries(handle)).toEqual([]);
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it.each(["compaction", "tree"] as const)(
+		"%s took the tool result away: the next prompt tells it in full, once",
+		async (how) => {
+			// RECURRENCE GUARDED: #6599 acceptance 3: with no entry, only the replayed
+			// tool result shows the blocker; a record that outlived it would leave the
+			// agent with a refused commit and no reason.
+			const handle = await openWhole(`lost-${how}`, (proj) => [
+				...write(proj, "bad.ts"),
+				...listen(),
+				...(how === "compaction" ? [endTurn("summary")] : []),
+				...listen(2),
+			]);
+			await handle.prompt("p1");
+			if (how === "compaction") {
+				await handle.prompt(LONG_PROMPT);
+				await handle.compact();
+			} else {
+				await handle.prompt("p2");
+				const first = handle.session.sessionManager
+					.getBranch()
+					.find(
+						(entry) =>
+							entry.type === "message" && entry.message.role === "user",
+					);
+				await handle.session.navigateTree(first?.id as string);
+			}
+			await handle.prompt("p3");
+			await handle.prompt("p4");
+			const told = toldIn(lastRequest(handle)).filter(({ text }) =>
+				text.includes(section("bad.ts")),
+			);
+			expect(told).toHaveLength(1);
+			expect(told[0]?.text).toContain(BLOCKER_REMINDER_HEADING);
+			expect(told[0]?.text).toContain("L3");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it.each(["a failed request", "a resume"] as const)(
+		"%s keeps the tool result: the next request holds it, and nothing repeats it",
+		async (how) => {
+			// RECURRENCE GUARDED: #6599: told means the next request replays it, not
+			// that an answer came. An entry here would be the repeat again.
+			const handle = await openWhole(`kept-${how.slice(2, 4)}`, (proj) => [
+				step(
+					writeTarget(path.join(proj, "src", "bad.ts"), BLOCKING_FILE),
+					"writing",
+				),
+				how === "a resume"
+					? endTurn("turn done")
+					: fauxAssistantMessage("", {
+							stopReason: "error",
+							errorMessage: "invalid request",
+						}),
+				...listen(),
+			]);
+			await handle.prompt("p1");
+			const next = how === "a resume" ? await handle.resume(listen()) : handle;
+			await next.prompt("p2");
+			expect(timesTold(next)).toBe(1);
+			expect(findingEntries(next)).toEqual([]);
+			expect(next.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"a failing test batch is told in full once, then by its failed tests",
+		async () => {
+			// RECURRENCE GUARDED: #6599: an unchanged failing batch came whole at
+			// every prompt. A changed one is news, and the short form keeps the name
+			// of every failed test.
+			const failing = (name: string, reason: string) =>
+				`[Tests] ✗ 1/12 failed, 11 passed — vitest\n  ✗ ${name}\n    ${reason}\n    at sum.test.ts:4:21\n  → Fix failing tests before proceeding`;
+			const { proj } = seed(fixture.root, "batch", CLEAN_FILE);
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: listen(4),
+			});
+			const batches = [
+				failing("sum", "expected 3 to be 4"),
+				failing("sum", "expected 3 to be 4"),
+				failing("sum", "expected 3 to be 5"),
+			];
+			for (const [turn, batch] of batches.entries()) {
+				await handle.prompt(`p${turn}`);
+				stageTestBatch(handle, proj, batch);
+			}
+			await handle.prompt("last");
+			const told = entriesWith(handle, "test-findings").map(
+				(row) => row.content,
+			);
+			expect(told).toHaveLength(3);
+			expect(told[0]).toContain("expected 3 to be 4");
+			expect(told[1]).toContain("Same test result as reported earlier:");
+			expect(told[1]).toContain("✗ sum");
+			expect(told[1]).not.toContain("expected 3");
+			expect(told[2]).toContain("expected 3 to be 5");
+			expect(handle.errors).toEqual([]);
 		},
 		CASE_TIMEOUT_MS,
 	);

@@ -21,6 +21,9 @@
  * runner's delivery is made eligible for the session whose turn end ran it,
  * and the request hook must read it as that session (#4961 review F1).
  *
+ * A blocker its tool result still shows makes no turn-end message (#6599), so
+ * the sessions here lose those texts (`stripToolTexts`).
+ *
  * Lane: ubuntu Unit tests.
  */
 import * as fs from "node:fs";
@@ -47,6 +50,7 @@ import {
 	GUARDED_FLAGS,
 	endTurn,
 	step,
+	stripToolTexts,
 	textBlocks,
 	writeTarget,
 } from "./support/pi-session-commit-gate.js";
@@ -133,6 +137,7 @@ async function stageSubagentBlocker(
 	const theirs = path.join(proj, "src", "theirs.ts");
 	const primary = await startPiSession({
 		root: fixture.root,
+		extraExtensions: { after: [stripToolTexts(fixture.root)] },
 		cwd: proj,
 		flags: new Map(flags),
 		responses: [
@@ -143,6 +148,7 @@ async function stageSubagentBlocker(
 	});
 	const secondary = await startPiSession({
 		root: fixture.root,
+		extraExtensions: { after: [stripToolTexts(fixture.root)] },
 		cwd: proj,
 		flags: new Map([...flags, ["no-lens-context", true]]),
 		responses: [
@@ -369,12 +375,14 @@ describe("#4943 R1: a staged turn-end message reaches only the session that stag
 			const proj = project("test-runner");
 			const primary = await startPiSession({
 				root: fixture.root,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				cwd: proj,
 				flags: new Map(GUARDED_FLAGS),
 				responses: [endTurn("primary looks")],
 			});
 			const secondary = await startPiSession({
 				root: fixture.root,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				cwd: proj,
 				flags: new Map(GUARDED_FLAGS),
 				responses: [endTurn("secondary reads its own")],

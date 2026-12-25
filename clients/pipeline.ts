@@ -27,7 +27,9 @@ import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
 import { resolveProjectRoot } from "./tool-cwd.js";
 import {
 	inlineBlockerLines,
-	inlineBlockerPlacement,
+	formatBlockerPlaces,
+	noteSuffix,
+	stillUnfixedLine,
 	inlineBlockerSources,
 } from "./inline-blocker-fields.js";
 import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
@@ -56,6 +58,7 @@ import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
+import { sectionId, type TranscriptView } from "./transcript-delivery.js";
 import {
 	type AvailabilityLatch,
 	classifyProbeFailure,
@@ -88,6 +91,7 @@ import {
 	crossFileRowLabel,
 	formatDiagnostics,
 	formatPromotionNotes,
+	MAX_SHOWN_FINDINGS,
 	type RenderedFor,
 	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./dispatch/utils/format-utils.js";
@@ -274,6 +278,8 @@ async function diffProjectSnapshot(
 export interface PipelineContext {
 	/** Root classification is carried from the single analysis-root seam. */
 	analysisRootMode?: AnalysisRootMode;
+	/** #6599: what the session's transcript still shows. Absent: tell in full. */
+	transcript?: Pick<TranscriptView, "showsSection"> | undefined;
 	/** Live tool_result signal for aggregate formatter and dispatch bounds. */
 	signal?: AbortSignal;
 	filePath: string;
@@ -450,6 +456,15 @@ export interface PipelineResult {
 	analysisReadAtMs?: number;
 	/** Files modified by pi-lens format/autofix, including side-effect files. */
 	changedFiles?: string[];
+	/**
+	 * #6599: what `output` tells, for the transcript's reader: the general texts
+	 * given in full, and the file's open blockers by how the output names them.
+	 * `findings` is absent when the file has none and had none.
+	 */
+	told?: {
+		sections: string[];
+		findings?: { shown: Diagnostic[]; still: Diagnostic[] };
+	};
 	/** Blocking-only formatted output for turn_end re-surfacing if agent didn't fix */
 	inlineBlockerSummary?: string;
 	/**
@@ -1887,6 +1902,9 @@ type DispatchResult = Awaited<
 		(typeof import("./dispatch/integration.js"))["dispatchLintWithResult"]
 	>
 >;
+/** `text`, or `short` while the transcript still shows `text` (#6599). */
+type OnceText = (text: string, short: string) => string;
+
 /**
  * The line a write with nothing else to say ends with. #4403: "clean" only
  * when the file's primary group checked it; otherwise one line naming why not
@@ -1899,6 +1917,7 @@ function buildAllClearOutput(
 	dispatchResult: DispatchResult,
 	elapsed: number,
 	filePath: string,
+	once: OnceText,
 ): string {
 	const kind = detectFileKind(filePath);
 	const langLabel = kind
@@ -1909,73 +1928,10 @@ function buildAllClearOutput(
 	if (!verdict.checked && verdict.repeat) return "";
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
-		: `\u26a0 ${langLabel} unconfirmed — ${verdict.reason} · ${elapsed}ms`;
-}
-
-/**
- * #5008: the bounded place list both delta lines end with. `total` is the whole
- * blocker population (what the record and the commit gate count), and every one
- * of them is accounted for exactly once: a shown place, the `+N more`
- * remainder, or one of the two counted causes `inlineBlockerPlacement` names.
- * At most five places are shown.
- */
-function formatBlockerPlaces(
-	blockers: readonly Diagnostic[],
-	filePath: string,
-): string {
-	const { places, unplaced } = inlineBlockerPlacement(blockers, filePath);
-	const shown = places
-		.slice(0, 5)
-		.map((place) => `L${place.line} ${shortBlockerRule(place.rule)}`);
-	const more = places.length - shown.length;
-	if (more > 0) shown.push(`+${more} more`);
-	const parts: string[] = [];
-	if (shown.length > 0) parts.push(` (${shown.join(", ")})`);
-	// Review r2 (CodeRabbit PRRT_kwDORt8rec6x4fNi): the count names its SCOPE.
-	// Review r3 (F6): and each cause gets its own clause, because they disagree
-	// about whether this file has a line at all. A same-file stale carry has one
-	// (from older bytes), so counting it as "no line in this file" denied what
-	// the row holds; another file's row and a line-less blocker have none here.
-	// Verify r4: positionStale only says the carry could not re-place the row in
-	// these bytes (the line may be unchanged, e.g. past the hash cap), so the
-	// clause claims that and not a move.
-	if (unplaced.movedLine > 0)
-		parts.push(
-			`; ${unplaced.movedLine} whose line could not be re-placed in these bytes`,
-		);
-	if (unplaced.noLineInThisFile > 0)
-		parts.push(`; ${unplaced.noLineInThisFile} with no line in this file`);
-	return parts.join("");
-}
-
-/** Longest rule id rendered beside a place, so five places stay one line. */
-const MAX_SHOWN_RULE_CHARS = 32;
-
-/** #5008: the rule id beside a place, bounded so five places fit one line. */
-function shortBlockerRule(rule: string): string {
-	return rule.length > MAX_SHOWN_RULE_CHARS
-		? `${rule.slice(0, MAX_SHOWN_RULE_CHARS - 1)}\u2026`
-		: rule;
-}
-
-/**
- * #4484: the one line a write gets for blockers that are still on the file
- * but not new to it (the delta held them back). Bounded: at most five places,
- * then a count. #5008: each place carries its rule id, and a blocker the count
- * includes but these bytes cannot place is named rather than dropped.
- */
-function formatStillUnfixedLine(
-	blockers: readonly Diagnostic[],
-	filePath: string,
-	display: string,
-): string {
-	const count = blockers.length;
-	return `🔴 Still unfixed: ${count} blocker${count === 1 ? "" : "s"} reported earlier${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(unconfirmedBlockerNote(blockers, display))}`;
-}
-
-/** #5784: a sentence appended to a line, with its leading space, or nothing. */
-function noteSuffix(note: string | undefined): string {
-	return note === undefined ? "" : ` ${note}`;
+		: once(
+				`\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`,
+				`\u26a0 ${langLabel} unconfirmed, for the same reason as before.`,
+			);
 }
 
 /**
@@ -2028,9 +1984,14 @@ export function formatWithheldBlockerLine(
 function formatPreExistingLine(
 	findings: readonly Diagnostic[],
 	filePath: string,
+	display: string,
+	once: OnceText,
 ): string {
-	const count = findings.length;
-	return `ℹ Pre-existing: ${count} linter error${count === 1 ? "" : "s"} already in this file before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`;
+	const count = `${findings.length} linter error${findings.length === 1 ? "" : "s"}`;
+	return once(
+		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
+		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
+	);
 }
 
 export interface FormatPhaseResult {
@@ -2202,8 +2163,9 @@ export async function runFormatPhase(
  */
 function buildEnrichedBlockerOutput(
 	blockers: Diagnostic[],
-	fileContent = "",
-	renderedFor?: RenderedFor,
+	fileContent: string,
+	renderedFor: RenderedFor,
+	once: OnceText,
 ): string {
 	// #3188: no blockers, no banner. The delivery gate above can retract every
 	// blocker (all cited files deleted), and the header interpolates the count,
@@ -2219,7 +2181,7 @@ function buildEnrichedBlockerOutput(
 	const MAX_SNIPPET = 120; // chars — keep it tight in context
 
 	let out = `\n\n🔴 STOP — ${blockers.length} issue(s) must be fixed:\n`;
-	const shown = blockers.slice(0, 10);
+	const shown = blockers.slice(0, MAX_SHOWN_FINDINGS);
 
 	for (const d of shown) {
 		const lineNo = d.line ?? 1;
@@ -2228,8 +2190,8 @@ function buildEnrichedBlockerOutput(
 		// line is that file's, so the edited file's line N is not its snippet.
 		const label = crossFileRowLabel(
 			d,
-			renderedFor?.editedFile,
-			renderedFor?.root,
+			renderedFor.editedFile,
+			renderedFor.root,
 		);
 		out += `  ${label}L${lineNo}: ${d.message}${nodeCtx}\n`;
 		// Prefer the exact matched node text (tree-sitter); fall back to the
@@ -2240,14 +2202,20 @@ function buildEnrichedBlockerOutput(
 				? undefined
 				: fileLines[lineNo - 1]?.trim().slice(0, MAX_SNIPPET);
 		if (snippet) out += `      → ${snippet}\n`;
-		if (d.fixSuggestion) out += `      💡 ${d.fixSuggestion}\n`;
+		// The promotion's hint is general, so it is told once like its note.
+		const fix =
+			d.fixSuggestion && d.promotionNote
+				? once(d.fixSuggestion, "")
+				: d.fixSuggestion;
+		if (fix) out += `      💡 ${fix}\n`;
 	}
 
-	if (blockers.length > 10) {
-		out += `  ... and ${blockers.length - 10} more\n`;
+	if (blockers.length > shown.length) {
+		out += `  ... and ${blockers.length - shown.length} more\n`;
 	}
 
-	out += formatPromotionNotes(blockers);
+	const notes = formatPromotionNotes(blockers);
+	if (notes) out += once(notes, "");
 
 	return out;
 }
@@ -3003,14 +2971,23 @@ async function analysePipeline(
 			: dispatchResult.output;
 	// #4484 round 3 (F4): a promoted held-back blocker opens the STOP block too.
 	const rendersStop = newBlockers.size > 0;
+	const sections: string[] = [];
+	const once: OnceText = (text, short) => {
+		const id = sectionId(text);
+		if (sections.includes(id) || ctx.transcript?.showsSection(id)) return short;
+		sections.push(id);
+		return text;
+	};
 	if (rendersStop && fileContent) {
 		// Enrich blocker output with a code snippet so the agent can see the
 		// exact line it wrote that caused each violation — no re-read needed.
 		if (deliverableBlockers.length > 0) {
-			output += buildEnrichedBlockerOutput(deliverableBlockers, fileContent, {
-				editedFile: filePath,
-				root: ctx.projectRoot ?? cwd,
-			});
+			output += buildEnrichedBlockerOutput(
+				deliverableBlockers,
+				fileContent,
+				{ editedFile: filePath, root: ctx.projectRoot ?? cwd },
+				once,
+			);
 		}
 		// Append fixed/coverage parts from the original output (slice off the
 		// blocker section we're replacing).
@@ -3026,10 +3003,12 @@ async function analysePipeline(
 			rendersStop &&
 			deliverableBlockers.length !== dispatchResult.blockers.length
 		) {
-			let gatedOut = buildEnrichedBlockerOutput(deliverableBlockers, "", {
-				editedFile: filePath,
-				root: ctx.projectRoot ?? cwd,
-			});
+			let gatedOut = buildEnrichedBlockerOutput(
+				deliverableBlockers,
+				"",
+				{ editedFile: filePath, root: ctx.projectRoot ?? cwd },
+				once,
+			);
 			const rest = dispatchResult.output.slice(
 				dispatchResult.blockerOutput.length,
 			);
@@ -3057,10 +3036,10 @@ async function analysePipeline(
 			? stillUnfixed.length > 0
 			: liveBlockers.length > 0);
 	if (stillUnfixed.length > 0 && !replaySuppressed) {
-		output += `\n\n${formatStillUnfixedLine(stillUnfixed, filePath, toRunnerDisplayPath(cwd, filePath))}`;
+		output += `\n\n${stillUnfixedLine(stillUnfixed, filePath, unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)))}`;
 	}
 	if (preExisting.length > 0) {
-		output += `\n\n${formatPreExistingLine(preExisting, filePath)}`;
+		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), once)}`;
 	}
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below
@@ -3177,7 +3156,7 @@ async function analysePipeline(
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	if (!output && !postAutofixNotice && !replaySuppressed) {
-		output = buildAllClearOutput(dispatchResult, elapsed, filePath);
+		output = buildAllClearOutput(dispatchResult, elapsed, filePath, once);
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a warning renders no text) and no blocker it keeps (a held-back one
@@ -3217,6 +3196,14 @@ async function analysePipeline(
 
 	return {
 		output,
+		told: {
+			sections,
+			...(allowAutonomousWriters &&
+				(recordBlockers.length > 0 ||
+					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {
+					findings: { shown: deliverableBlockers, still: stillUnfixed },
+				}),
+		},
 		// #3190: the verdict every consumer reads — `updateGitGuardStatus`'s commit
 		// latch above all — is what was DELIVERED, not what the dispatch found. The
 		// two disagreed whenever the deleted-path gate retracted every blocker: the

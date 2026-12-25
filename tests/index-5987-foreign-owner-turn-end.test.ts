@@ -21,6 +21,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getProjectDataDir } from "../clients/file-utils.js";
 import { normalizeLoggedPath } from "../clients/path-utils.js";
+import {} from "./support/pi-session-findings.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -30,6 +31,7 @@ import {
 	step,
 	textBlocks,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import { piSessionFixture, startPiSession } from "./support/pi-session.js";
 
@@ -79,6 +81,7 @@ describe("#5987: pi's turn end beside a live worklist holder", () => {
 				root: fixture.root,
 				cwd: proj,
 				flags: new Map(GUARDED_FLAGS),
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				responses: [
 					step(writeTarget(target, BLOCKING_FILE), "writing"),
 					endTurn("written"),

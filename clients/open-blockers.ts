@@ -17,11 +17,13 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { degradeDemotedFindingBody } from "./demoted-finding-render.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { unconfirmedBlockerNote } from "./finding-delivery-gate.js";
+import { hashText } from "./finding-identity.js";
 import { recordedBlockerText } from "./git-guard.js";
 import {
 	applyInlineBlockerPolicy,
 	type InlineBlockerPolicyOutcome,
 } from "./inline-blocker-dispositions.js";
+import { stillUnfixedLine } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
 import { toDisplayPath } from "./path-utils.js";
 import { blockerReminderContent } from "./runtime-context.js";
@@ -34,8 +36,10 @@ import {
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { LensToolHost } from "./tool-config.js";
 import {
-	blockerId,
+	blockerLines,
+	findingIds,
 	sectionId,
+	shownIds,
 	type ToldBlocker,
 	type TranscriptView,
 } from "./transcript-delivery.js";
@@ -60,15 +64,15 @@ export function suppressedByDispositionNote(suppressed: number): string {
 }
 
 /**
- * The one renderer of a live (not demoted) blocker: the turn end's section and
- * the reminder. `told` is what an entry that shows the section records.
+ * The one renderer of a live (not demoted) blocker: the turn end's section, its
+ * `short` line and the reminder. `told` is what an entry that shows the section records.
  */
 export function liveBlockerSection(
 	cwd: string,
 	blocker: Pick<InlineBlockerRecord, "filePath">,
 	policy: InlineBlockerPolicyOutcome & { body: string },
 	host: LensToolHost,
-): { text: string; told: ToldBlocker } {
+): { text: string; short: string; told: ToldBlocker } {
 	const file = toRunnerDisplayPath(cwd, blocker.filePath);
 	const shownPath = toDisplayPath(file);
 	// #5784: the gate's sentence for blockers carried without a verdict,
@@ -79,12 +83,21 @@ export function liveBlockerSection(
 		on: "its latest write",
 		host,
 	});
+	const { keptDiagnostics: rows } = policy;
 	return {
 		text: `Unresolved from this turn — ${shownPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`,
+		// #6599: what a message says of it while the transcript shows it in full.
+		short: stillUnfixedLine(rows, blocker.filePath, note, ` in ${shownPath}`),
 		told: {
 			file,
-			id: blockerId(policy.body),
+			id:
+				rows.length > 0
+					? shownIds(
+							findingIds(rows, { editedFile: blocker.filePath, root: cwd }),
+						)
+					: hashText(policy.body),
 			errors: Math.max(1, policy.kept),
+			lines: blockerLines(rows, blocker.filePath),
 		},
 	};
 }

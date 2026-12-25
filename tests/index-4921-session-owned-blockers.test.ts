@@ -31,6 +31,7 @@ import {
 	step,
 	textBlocks,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import { findingEntries } from "./support/pi-session-findings.js";
 import {
@@ -115,11 +116,13 @@ describe("#4921: a concurrent session's turn end admits only its own inline bloc
 			const bad = path.join(projB, "src", "bbad.ts");
 			const primary = await startPiSession({
 				root: fixture.root,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				cwd: projB,
 				responses: [...writeTurn(bad, BLOCKING_FILE), endTurn("primary idle")],
 			});
 			const secondary = await startPiSession({
 				root: fixture.root,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				cwd: projA,
 				responses: [
 					...writeTurn(path.join(projA, "src", "a1.ts"), CLEAN_FILE),
@@ -189,12 +192,14 @@ describe("#4921: a concurrent session's turn end admits only its own inline bloc
 			const theirs = path.join(proj, "src", "theirs.ts");
 			const primary = await startPiSession({
 				root: fixture.root,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				cwd: proj,
 				flags: new Map(GUARDED_FLAGS),
 				responses: [...writeTurn(mine, BLOCKING_FILE), endTurn("idle")],
 			});
 			const secondary = await startPiSession({
 				root: fixture.root,
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
 				cwd: proj,
 				flags: new Map(GUARDED_FLAGS),
 				responses: [

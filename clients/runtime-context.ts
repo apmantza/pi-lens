@@ -22,7 +22,6 @@ import {
 	type StagedTurnEnd,
 } from "./turn-end-deliveries.js";
 import { logLatency } from "./latency-logger.js";
-import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { commitTestRunRecord } from "./test-run-record.js";
 import {
 	resolveLensToolName,
@@ -58,18 +57,6 @@ export const blockerReminderContent = (blockers: string): string =>
 		`${BLOCKER_REMINDER_HEADING}\n\n${blockers}\n\n${allBlockersPointer()}`,
 		true,
 	).content;
-
-/** #5532: how a blocker past its delivery cap reads; `cappedBlockerLine` builds it. */
-export const BLOCKER_CAPPED_MARK = "older blocker still open";
-
-/**
- * #5532: the one line that replaces a capped blocker's section. It names the
- * file and the pull that lists every blocker; the full text stays in
- * `lens_diagnostics` and the commit gate.
- */
-export function cappedBlockerLine(displayPath: string): string {
-	return `${displayPath}: ${BLOCKER_CAPPED_MARK} (already reported, not new). ${allBlockersPointer()}`;
-}
 
 /** The message text is capped, so it names the pull that lists every blocker. */
 function allBlockersPointer(): string {
@@ -459,16 +446,6 @@ export function settleTurnEndFindings(
 		sessionId,
 		addressee,
 	});
-	// #5532: the one count site. In full toward the cap, as its pointer line
-	// toward the cap's one row. A record from before #5532, or an MCP turn end's,
-	// lists none.
-	if (Array.isArray(message.blockerDeliveries))
-		for (const { filePath, shown, file } of message.blockerDeliveries)
-			runtime?.blockers.recordBlockerDelivery(
-				filePath,
-				shown,
-				file ?? toRunnerDisplayPath(cwd, filePath),
-			);
 }
 
 /**

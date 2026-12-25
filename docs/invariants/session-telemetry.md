@@ -176,6 +176,25 @@
   | host died between draft and commit | the finding at the next turn end or prompt | the later entry |
   | context injection off | older entries only | nothing; the message waits, 30 minutes at most |
 
+  A tool result counts as well (#6599). `details` of the result name the
+  blockers its text shows, the lines it gives them and a hash of the text, so a
+  result another extension rewrote counts for nothing. An entry never repeats
+  what the next request would replay; what it says then depends on what is held:
+
+  | The next request replays | The agent is told |
+  | --- | --- |
+  | nothing of this blocker | file, line and reason in full |
+  | an older version (other message, tool or rule, or one more of the same) | the new one in full |
+  | the same blocker at the same line, and nothing else is new | nothing; the commit gate still gets its record |
+  | the same blocker at the same line, beside other news | one line with file, line and rule |
+  | the same blocker at a line pi-lens itself moved | one line with the new line |
+  | the same blocker, resolved since and back | full again |
+  | the same failing test result | the header and the failing names |
+  | the same reason a check did not run | one line that still says `unconfirmed` |
+
+  The MCP host and a nested call have no transcript to read, so they always get
+  the full text.
+
   Accepted gap (`Open5905CrashRetells`): a slot write refused under a held lock
   and a crash before the next hook can tell one finding twice.
 - Every session-scope hand-off decision leaves one `latency.log` row per

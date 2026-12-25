@@ -254,8 +254,8 @@ describe.skipIf(process.platform === "win32")(
 				.flat()
 				.filter((message) => message.role === "user")
 				.flatMap((message) => textBlocks(message))
-				.filter((text) => text.includes("Unresolved from this turn"));
-			expect(told.join("\n")).toContain("L5:");
+				.filter((text) => text.includes("Still unfixed in src/target.ts"));
+			expect(told.join("\n")).toContain("(L5 ");
 			expect(told.join("\n")).not.toContain("stale — re-run");
 			expect(handle.errors).toEqual([]);
 		});

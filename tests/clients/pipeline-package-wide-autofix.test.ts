@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type PostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -430,10 +431,12 @@ describe("package-wide autofix trust and explicit opt-in (#5851)", () => {
 			},
 		);
 
-		expect(inlineResult.output).toContain("sibling.dart");
-		expect(inlineResult.postAutofixNotice?.changedFiles).toContain(
-			"sibling.dart",
-		);
+		// The notice the tool result ends with names them once (#6599).
+		expect(
+			renderPostAutofixNotice(
+				inlineResult.postAutofixNotice as PostAutofixNotice,
+			),
+		).toContain("sibling.dart");
 
 		// Deferred output via handleAgentEnd
 		const runtime = new RuntimeCoordinator();

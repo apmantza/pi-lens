@@ -70,9 +70,8 @@ diagnostics available.
 **Auto-fix timing depends on the tool.** A `write` (new file, full overwrite,
 or a bash-authored write like `sed -i`/a redirect) still gets pipeline autofix
 immediately, in the same tool result; when it changes the file, the result
-carries the full authoritative post-fix content (capped at 2 MiB per file, one
-shared budget across a multi-file bash write — past that it degrades to a
-re-read warning). An `edit` defers autofix to `agent_end`, where it joins the
+shows the lines that changed. When the change is too long to show, or the
+write was a bash command, it says to read the file again. An `edit` defers autofix to `agent_end`, where it joins the
 same per-file deferred-mutation queue as deferred formatting — one coalesced
 record per file (`kinds: {autofix, format}`), autofix draining before format
 so the final state is formatter-stable. A `write` immediately followed by an

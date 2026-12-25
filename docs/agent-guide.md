@@ -79,8 +79,8 @@ Only **one** reaches you, the model:
 | When | What | Source |
 |---|---|---|
 | **Session start** | Guidance / project notices to orient you. | `clients/runtime-turn.ts`, context injection |
-| **Turn end** | **Findings** for the turn: 🔴 blockers and advisories from LSP + dispatch + cascade + scanners, deduped against prior turns. | `handleTurnEnd` (`clients/runtime-turn.ts`) |
-| **Turn end / next turn** | **Test findings** from related/affected tests fired after your edit. | `handleTurnEnd` |
+| **Turn end** | **Findings** for the turn: 🔴 blockers and advisories from LSP + dispatch + cascade + scanners. A blocker a tool result already showed you is not repeated; one you were told earlier comes back as one `Still unfixed in <file>` line. It comes back in full once the conversation no longer holds it. | `handleTurnEnd` (`clients/runtime-turn.ts`) |
+| **Turn end / next turn** | **Test findings** from related/affected tests fired after your edit. A result you already have is named in short. | `handleTurnEnd` |
 | **After autofix/format** | A nudge like *"N file(s) were autofixed after your last turn: a.ts, b.ts — re-read before editing"* — mainly for deferred `edit` autofix/format at `agent_end` (may include files touched by an automatic run outside your turn). A `write`'s own tool result already showed you what autofix changed, so you only need the nudge there if the change was too long to show. | `clients/agent-nudge.ts` |
 
 **Treat every injected pi-lens message as a finding to act on, not as the user

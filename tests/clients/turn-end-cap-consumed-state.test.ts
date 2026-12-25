@@ -82,7 +82,6 @@ import {
 	updateDeliverySlot,
 } from "../../clients/turn-end-deliveries.js";
 import {
-	BLOCKER_CAPPED_MARK,
 	acknowledgeTurnEndFindings,
 	consumeTurnEndFindings,
 	hasDeferredSkipNoticed,
@@ -2688,35 +2687,34 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			session,
 			address,
 		)?.messages[0]?.content;
-	it("counts a delivery only for a blocker the turn end showed, not one it held back", async () => {
-		// RECURRENCE GUARDED: #5532 count site. A blocker cut whole by the turn-end
-		// cap was counted as delivered, so a blocker the model never saw collapsed
-		// to a pointer the first turn it had room.
+	it("lists as told only a blocker the turn end showed in full, not one it held back", async () => {
+		// RECURRENCE GUARDED: #5532. A blocker cut whole by the turn-end cap was
+		// recorded as told, so the agent got one line for a text it never saw.
 		const rig = makeRig("pi-lens-5532-held-");
 		try {
 			const filler = fillerBlocker(rig, 1000);
-			const second = linesBlocker(rig, "second.ts", 400, 4);
-			expect(await endTurn(rig)).not.toContain("second.ts");
-			const { blockers } = rig.runtime;
-			expect(blockers.peekBlockerFullDeliveryCount(filler)).toBe(1);
-			expect(blockers.peekBlockerFullDeliveryCount(second)).toBe(0);
+			linesBlocker(rig, "second.ts", 400, 4);
+			await readOnlyTurn(rig);
+			const stored = rig.cacheManager.readCache<{
+				blockerDeliveries?: { filePath: string }[];
+			}>("turn-end-findings", rig.cwd, Number.POSITIVE_INFINITY)?.data;
+			expect(stored?.blockerDeliveries?.map((row) => row.filePath)).toEqual([
+				filler,
+			]);
 		} finally {
 			rig.cleanup();
 		}
 	});
 
-	const freshTurnEnds = async (mcp: boolean): Promise<void> => {
-		// RECURRENCE GUARDED: #5532 review r1 F1. A fresh turn end (the set
-		// changed) re-sent every live blocker in full, so the cap on the repeat
-		// alone left a stuck blocker at 28 full deliveries in 21 prompts. The MCP
-		// host (`deliveryAddress`) keeps its blockers whole.
+	it("keeps a blocker whole on every fresh turn end under the MCP address", async () => {
+		// RECURRENCE GUARDED: #5532 review r1 F1, #6599. The MCP host has no
+		// transcript that says what the agent still holds, so a short line there
+		// could point at a text the agent lost.
 		const rig = makeRig("pi-lens-5532-fresh-");
 		try {
 			fillerBlocker(rig, 300);
-			const delivered: string[] = [];
-			for (let turn = 1; turn <= 5; turn++) {
-				// A different side blocker each turn changes the set, so the turn end
-				// is fresh, never a duplicate.
+			for (let turn = 1; turn <= 4; turn++) {
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
 				const side = touch(rig, `side-${turn}.ts`);
 				rig.runtime.blockers.recordInlineBlockers(
 					side,
@@ -2725,50 +2723,20 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 					["eslint"],
 					[1],
 				);
-				rig.runtime.beginTurn();
-				await handleTurnEnd({
-					...makeDeps(
-						rig.runtime,
-						rig.cacheManager,
-						rig.cwd,
-						undefined,
-						rig.lensGuard,
-					),
-					...(mcp ? { deliveryAddress: "host-address" } : {}),
-				});
-				delivered.push(
+				await readOnlyTurn(rig, "host-address");
+				expect(
 					consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
-						?.messages?.[0]?.content ?? "",
-				);
+						?.messages[0]?.content,
+				).toContain("Unresolved from this turn — filler.ts");
 				rig.runtime.blockers.clearInlineBlockers(
 					side,
 					rig.runtime.nextWriteIndex(),
 				);
 			}
-			// A turn end can stay silent (it dedupes against the last one); judge
-			// the deliveries that reached the agent.
-			const reached = delivered.flatMap((text) => (text === "" ? [] : [text]));
-			expect(reached.length).toBeGreaterThanOrEqual(4);
-			const full = reached.map((text) =>
-				text.includes("Unresolved from this turn — filler.ts"),
-			);
-			const collapsed = reached.map((text) =>
-				text.includes(BLOCKER_CAPPED_MARK),
-			);
-			expect(full.slice(0, 4)).toEqual(
-				mcp ? [true, true, true, true] : [true, true, true, false],
-			);
-			expect(collapsed.slice(0, 4)).toEqual(
-				mcp ? [false, false, false, false] : [false, false, false, true],
-			);
 		} finally {
 			rig.cleanup();
 		}
-	};
-	it("collapses a blocker delivered in full 3 times by a fresh turn end", () =>
-		freshTurnEnds(false));
-	it("keeps a blocker whole on a fresh turn end under the MCP address", () =>
-		freshTurnEnds(true));
+	});
 
 	/** A live blocker whose section is `Unresolved from this turn — <name>:\n<body>`, its body unique. */
 	function namedBlocker(rig: Rig, name: string, chars: number) {
@@ -2988,9 +2956,9 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		};
 	};
 
-	it("shows a blocker past its delivery cap in full once the transcript lost it", async () => {
-		// RECURRENCE GUARDED: #5905. The pointer line needs a full text to point
-		// at, and an entry that holds the pointer alone does not show the blocker.
+	it("names a blocker the transcript shows in one line, and in full once the transcript lost it", async () => {
+		// RECURRENCE GUARDED: #5905, #6599. The line needs a full text to point at,
+		// and an entry that holds the line alone does not show the blocker.
 		const rig = makeRig("pi-lens-5905-pointer-");
 		try {
 			const host = piHost(rig);
@@ -3003,12 +2971,20 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				linesBlocker(rig, name, 80, 1);
 				const entry = await host.turnEnd();
 				host.entries.settle(host.reader());
-				told.push(entry?.details.blockers?.map(({ file }) => file));
-				expect(entry?.content.includes(FULL)).toBe(name !== "four.ts");
+				told.push(
+					entry?.details.blockers?.flatMap(({ file, id }) =>
+						id ? [file] : [],
+					),
+				);
+				expect(entry?.content.includes(FULL)).toBe(name === "one.ts");
+				expect(entry?.content).toContain("filler.ts");
 			}
-			expect(told[2]).toContain("filler.ts");
-			expect(told[3]).toContain("four.ts");
-			expect(told[3]).not.toContain("filler.ts");
+			expect(told).toEqual([
+				["filler.ts", "one.ts"],
+				["two.ts"],
+				["three.ts"],
+				["four.ts"],
+			]);
 			host.lose();
 			rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
 			touch(rig, "other.ts");

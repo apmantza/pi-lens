@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { toPosix } from "../clients/path-utils.js";
 import { readDeliverySlot } from "../clients/turn-end-deliveries.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import {} from "./support/pi-session-findings.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -31,6 +32,7 @@ import {
 	textBlocks,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
 	type PiFauxReply,
@@ -70,6 +72,7 @@ function open(
 		cwd: proj,
 		flags: new Map(flags),
 		responses,
+		extraExtensions: { after: [stripToolTexts(fixture.root)] },
 	});
 }
 

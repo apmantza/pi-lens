@@ -1692,6 +1692,12 @@
       "spawn:bash via tests/support/pi-session.ts:1298"
     ]
   },
+  "index-6599-agent-text-cost.test.ts": {
+    "reason": "starts a real pi session in a real git repository, reached through tests/support/pi-session.ts: what a session costs is what its real formatter, linter and turn end write into its transcript, and a mocked one would hold only the texts the test supplied.",
+    "routes": [
+      "spawnSync:git via tests/support/pi-session.ts:1278"
+    ]
+  },
   "index-project-code-admission.test.ts": {
     "reason": "the claim is that a project's own config never runs in an untrusted project; only a real child that loads the config can leave the marker the test reads, and a mocked spawn would show the argv and not the effect.",
     "routes": [
