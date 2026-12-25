@@ -1,4 +1,6 @@
 import * as fs from "node:fs";
+import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
+import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -3005,6 +3007,27 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 		// RECURRENCE GUARDED: the bounded map dropped the file's evidence, and its
 		// old warnings came back as new.
 		expect(await idle(2, false, "other.py")).toBe("null");
+	});
+
+	it("starts no request for an old error when the setting is false, and keeps it for turn end", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			expect(await idle(1, true)).toBe("null");
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+
+	it("still starts a request for an error of unknown age when the setting is false", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			const text = await idle(1, false);
+			expect(text).toContain("from july");
+			expect(text).not.toContain("already in the file");
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
 	});
 
 	it("starts a request for an error the file already had, and asks for a fix", async () => {

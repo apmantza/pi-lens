@@ -17,6 +17,7 @@
  *      the TTL or with a dead client the pair drops.
  */
 // flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
+import { setRequirePreExistingFixes } from "../../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
@@ -3827,5 +3828,23 @@ describe("#6625 a late scanner answer obeys delta at turn end", () => {
 		expect(text).toContain(
 			"reported before (already in the file before this edit; fix it too)",
 		);
+	});
+
+	it("shows the old error without asking for a fix when the setting is false", async () => {
+		const error: LSPDiagnostic = {
+			...diag(2, "reported before"),
+			severity: 1,
+			source: "custom",
+		};
+		setRequirePreExistingFixes(false);
+		try {
+			const text = await lateText([error], error);
+			expect(text).toContain(
+				"reported before (already in the file before this edit)",
+			);
+			expect(text).not.toContain("fix it too");
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
 	});
 });

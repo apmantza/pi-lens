@@ -960,14 +960,14 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "late-delta:byFile",
 		module: "dispatch/late-delta.ts",
-		state: "byFile, deltaSession",
+		state: "byFile, deltaSession, requestOldErrorFixes",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
 			"one process BoundedLruCache keyed by normalized file path, with no session in the key; it places a late scanner answer's rows by the file's last write (shape 72 member, no open issue)",
 		resetName: "resetDispatchBaselines",
 		reason:
-			"#6625: what marks a late scanner row old. A closure from a previous session would call its rows old for the next session's agent.",
+			"#6625: what marks a late scanner row old. A closure from a previous session would call its rows old for the next session's agent. requestOldErrorFixes is not cleared here: handleSessionStart sets it from the global config at every start.",
 	},
 	{
 		id: "latency-logger:liveBrackets",

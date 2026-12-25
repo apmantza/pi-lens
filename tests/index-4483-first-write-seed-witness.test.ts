@@ -476,6 +476,37 @@ const OLD_ERROR = "#!/bin/sh\nBAD_SH\necho a\n";
 
 const setGlobalConfig = useGlobalConfig();
 
+/**
+ * #6625: `requirePreExistingFixes` from the global config reaches the on-edit
+ * block. Recurrence it prevents: a user who scoped old debt out of the task is
+ * still told to fix it.
+ */
+describe("#6625 requirePreExistingFixes on the edit", () => {
+	it.each([
+		["asks for the fix by default", {}, true],
+		[
+			"lists the old error without asking when the setting is false",
+			{ contextInjection: { requirePreExistingFixes: false } },
+			false,
+		],
+	])("%s", async (_name, config, asks) => {
+		const s = await openSession(
+			`q${asks ? 1 : 2}`,
+			"scripts/q.sh",
+			OLD_ERROR,
+			config,
+		);
+		const first = await s.edit("echo a", "echo b");
+		expect(first).toMatch(alreadyThere("2"));
+		expect(first).toContain("BAD_SH");
+		expect(first.includes("Fix it too")).toBe(asks);
+		const repeat = await s.edit("echo b", "echo c");
+		expect(repeat).toContain("The same 1 error as before is still in");
+		expect(repeat.includes("fix it too")).toBe(asks);
+		await s.end();
+	});
+});
+
 describe("#4483 witness: a linter blocks on the delta at a file's first write", () => {
 	it("does not stop on a linter error the file had before its first edit (acceptance 1)", async () => {
 		const s = await openSession("a1", "scripts/a1.sh", OLD_ERROR);

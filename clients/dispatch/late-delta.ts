@@ -121,7 +121,7 @@ export function splitLateRows(rows: readonly Diagnostic[]): {
 /** The words after an old error's row. */
 export function inFileBeforeNote(d: Diagnostic): string {
 	return d.severity === "error" && d.lateDelta === "old"
-		? " (already in the file before this edit; fix it too)"
+		? ` (already in the file before this edit${requestOldErrorFixes ? "; fix it too" : ""})`
 		: "";
 }
 
@@ -158,6 +158,21 @@ export function markLateAnswerRows(
 	return deltaSession
 		? diagnostics.map((d) => ({ ...d, lateDelta: "unknown" as const }))
 		: diagnostics;
+}
+
+/**
+ * `contextInjection.requirePreExistingFixes`, set by `handleSessionStart` from
+ * the global config it is given. It decides whether an old error's text asks
+ * for a fix, and whether a late one starts a request.
+ */
+let requestOldErrorFixes = true;
+
+export function setRequirePreExistingFixes(value: boolean | undefined): void {
+	requestOldErrorFixes = value !== false;
+}
+
+export function asksOldErrorFixes(): boolean {
+	return requestOldErrorFixes;
 }
 
 export function resetLateDelta(): void {

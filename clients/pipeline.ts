@@ -58,6 +58,7 @@ import {
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
+import { asksOldErrorFixes } from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	findingIds,
@@ -2021,9 +2022,17 @@ function formatPreExistingBlock(
 		undefined,
 		owner,
 	);
+	const them = one ? "it" : "them";
+	const asks = asksOldErrorFixes();
+	const does = one ? "it does" : "they do";
+	const request = asks
+		? `Fix ${them} too; ${does}`
+		: one
+			? "It does"
+			: "They do";
 	return tellOnce(
-		`ℹ ${count} ${one ? "was" : "were"} already in ${display} before this session's first edit. Fix ${one ? "it" : "them"} too; ${one ? "it does" : "they do"} not block.\n${rows.trimEnd()}`,
-		`ℹ The same ${count} as before ${one ? "is" : "are"} still in ${display}; fix ${one ? "it" : "them"} too.`,
+		`ℹ ${count} ${one ? "was" : "were"} already in ${display} before this session's first edit. ${request} not block.\n${rows.trimEnd()}`,
+		`ℹ The same ${count} as before ${one ? "is" : "are"} still in ${display}${asks ? `; fix ${them} too` : ""}.`,
 		{
 			// The file itself: two packages can name theirs alike.
 			topic: `pre-existing ${filePath}`,

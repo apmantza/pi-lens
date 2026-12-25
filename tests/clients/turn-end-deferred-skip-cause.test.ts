@@ -13,6 +13,7 @@
  * turn-end text the agent would receive.
  */
 
+import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -456,6 +457,19 @@ describe("#6625 a deferred run's old rows", () => {
 		expect(text).not.toContain("old-warn");
 		expect(text).not.toContain("unplaced-warn");
 		expect(text).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("lists the old error without asking for a fix when the setting is false", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			const text = await lateText(false);
+			expect(text).toContain(
+				"[old-error] old-error message (already in the file before this edit)",
+			);
+			expect(text).not.toContain("fix it too");
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
 	});
 
 	it("does not list an old warning an edit above it moved", async () => {

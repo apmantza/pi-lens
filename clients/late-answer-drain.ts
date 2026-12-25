@@ -32,6 +32,7 @@ import {
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
 import {
+	asksOldErrorFixes,
 	inFileBeforeNote,
 	markLateAnswerRows,
 	splitLateRows,
@@ -893,6 +894,8 @@ export async function collectSettledLateAnswers(args: {
 			publishedAt: number | undefined;
 			isPrimary: boolean;
 			notCovered: boolean;
+			/** #6625: an old error nobody is asked to fix; turn end lists it. */
+			held: boolean;
 		}> = [];
 		// Pairs no poll can answer (gone or demoted): read once, gapped, released.
 		const unreachable = new Map<PendingAuxCoverageEntry, "gone" | "demoted">();
@@ -1167,19 +1170,28 @@ export async function collectSettledLateAnswers(args: {
 						});
 					}
 				}
-				processed.push({
+				const item = {
 					pair,
 					answer,
 					publishedAt: entry?.publishedAt,
 					isPrimary: isPrimaryPair,
 					notCovered: entry?.notCovered === true,
-				});
+					held: false,
+				};
+				processed.push(item);
 				const untold = untoldLateFindings(pair, kept);
 				// #6625: an old or unplaced warning starts no request.
 				const told = isPrimaryPair
 					? untold
 					: splitLateRows(markLateAnswerRows(pair.filePath, untold)).listed;
-				if (told.length > 0) {
+				// Old rows left in `told` are errors, and start a request only to
+				// have them fixed.
+				item.held =
+					!isPrimaryPair &&
+					!asksOldErrorFixes() &&
+					told.length > 0 &&
+					told.every((d) => "lateDelta" in d && d.lateDelta === "old");
+				if (told.length > 0 && !item.held) {
 					const displayPath = toDisplayPath(
 						toRunnerDisplayPath(args.cwd, pair.filePath),
 					);
@@ -1238,10 +1250,10 @@ export async function collectSettledLateAnswers(args: {
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
 		for (const item of processed) {
-			const { pair, answer, publishedAt, isPrimary, notCovered } = item;
+			const { pair, answer, publishedAt, isPrimary, notCovered, held } = item;
 			if (!isPrimary) {
 				// #6506: "not covered" is not final, a later publish clears it.
-				if (notCovered) releaseClaimedSettledPairs([pair]);
+				if (notCovered || held) releaseClaimedSettledPairs([pair]);
 				else consumeSettledPendingPair(pair);
 				continue;
 			}
