@@ -50,8 +50,9 @@ describe("final-checks.yml (#5182)", () => {
 		}
 	});
 
-	// Recurrence: `labels.yml` prunes every live label its manifest does not
-	// list. A pruned label starts nothing, and then no pull request can merge.
+	// Recurrence: the syncer creates only the labels its manifest lists, and it
+	// never deletes (#2553). A label left out of the manifest is never created,
+	// and an absent `ci:final` starts no checks, so no pull request can merge.
 	it("uses a label that the manifest declares", () => {
 		const labels = load(".github/labels.yml") as Array<{ name: string }>;
 		expect(labels.map((label) => label.name)).toContain(FINAL_CHECKS_LABEL);

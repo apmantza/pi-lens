@@ -54,11 +54,6 @@
   description: Test suite, harnesses, and coverage
 
 # Priority labels
-# NOTE (#2553): .github/workflows/labels.yml runs the label syncer with
-# prune: true on every master push that touches this file — it DELETES any live
-# label that is not listed in THIS file. A label added by hand (`gh label
-# create`) or only through the GitHub UI is removed on the next sync. Add a
-# label by editing this file, never by any other means.
 - name: priority:p1
   color: B60205
   description: Blocks users or the train

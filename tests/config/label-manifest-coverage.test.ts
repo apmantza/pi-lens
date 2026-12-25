@@ -8,25 +8,22 @@ import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { docsSectionLines } from "../support/docs-section.js";
 
 /**
- * `.github/workflows/labels.yml` runs `micnncim/action-label-syncer` with
- * `prune: true`, run on every master push that touches
- * `.github/labels.yml`, against that manifest. Prune means the manifest is the label set: any live
- * label absent from it is DELETED on the next sync. #2553's manifest never
- * listed `priority:p1`/`p2`/`p3`, so every sync silently stripped the
- * priority label off every open issue (run 34042925533's log, verbatim:
- * "label: priority:p3 deleted from: apmantza/pi-lens", then p1, p2).
+ * `.github/workflows/labels.yml` runs `micnncim/action-label-syncer` against
+ * `.github/labels.yml` on every master push that touches it. The syncer only
+ * creates and updates (`prune: false`, #2553, #2614), so a label the manifest
+ * omits is never created: the manifest must list every label one of this
+ * repo's own written rules requires to exist.
  *
  * This sweep is the backstop: it fails loud, before the syncer ever runs,
- * whenever the manifest drops a label one of this repo's own written rules
- * requires to exist.
+ * whenever the manifest drops such a label.
  *
  * #2553 review round 1 F1: the first cut of this sweep only derived 19 of
  * the manifest's 30 labels (the AREA set plus a HAND-COPIED
  * `REQUIRED_NON_AREA_LABELS` list) — removing `bug` (AGENTS.md's mandatory
  * TYPE label) or `help wanted` (AGENTS.md's "reuse GitHub defaults" list)
- * left it green while the syncer would still delete either on the next
- * sync (shape 38: a guard whose admission a convenient omission satisfies
- * away). The fix derives EVERY required label from the text and tooling
+ * left it green while the sync would stop creating either label (shape 38:
+ * a guard whose admission a convenient omission satisfies away). The fix
+ * derives EVERY required label from the text and tooling
  * that actually reference it, rather than hand-copying a second list that
  * can silently drift from what those sources say — the TYPE, AREA and
  * "reuse GitHub defaults" labels come from AGENTS.md's own
@@ -47,10 +44,8 @@ function readFile(relPath: string): string {
 	return readFileSync(resolve(REPO_ROOT, relPath), "utf8");
 }
 
-function readLabelManifest(): { raw: string; labels: LabelEntry[] } {
-	const raw = readFile(".github/labels.yml");
-	const labels = yaml.load(raw) as LabelEntry[];
-	return { raw, labels };
+function readLabelManifest(): LabelEntry[] {
+	return yaml.load(readFile(".github/labels.yml")) as LabelEntry[];
 }
 
 // ── AGENTS.md's "Issue triage & labels" section, block-parsed ──────────────
@@ -222,7 +217,7 @@ function requiredLabels(): string[] {
 
 describe("label manifest coverage (#2553)", () => {
 	it("contains every label this repo's rules require to exist", () => {
-		const { labels } = readLabelManifest();
+		const labels = readLabelManifest();
 		// Floor kept near the manifest's current size (30): a scan that
 		// silently read a truncated or empty YAML file must not pass as
 		// "nothing missing" just because nothing was required of it either.
@@ -246,25 +241,5 @@ describe("label manifest coverage (#2553)", () => {
 		const missing = required.filter((name) => !names.has(name));
 
 		expect(missing).toEqual([]);
-	});
-
-	it("documents the syncer's prune behavior above the priority block", () => {
-		const { raw } = readLabelManifest();
-		const lines = raw.split("\n");
-		const priorityIndex = lines.findIndex((line) =>
-			/^-\s*name:\s*priority:p1\s*$/.test(line.trim()),
-		);
-		expect(priorityIndex).toBeGreaterThan(-1);
-
-		// The documenting comment must sit ABOVE the priority block (so the
-		// next person adding a label by hand sees it before they skip this
-		// file), and must name both "prune" and the issue that found the gap
-		// (#2553) — a comment naming neither is not documentation, just prose.
-		const commentBlockAbove = lines
-			.slice(0, priorityIndex)
-			.filter((line) => /^\s*#/.test(line));
-		const commentText = commentBlockAbove.join("\n");
-		expect(commentText).toMatch(/prune/i);
-		expect(commentText).toMatch(/#2553/);
 	});
 });

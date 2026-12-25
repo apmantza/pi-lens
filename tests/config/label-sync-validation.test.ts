@@ -4,38 +4,34 @@ import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
 
 /**
- * `.github/workflows/labels.yml` runs `micnncim/action-label-syncer` with
- * `prune: true`, which DELETES any live label absent from the manifest
- * (#2553). The deletion is otherwise silent: run 34042925533 logged
- * "label: priority:p3 deleted from: apmantza/pi-lens" (then p1, p2) while
- * the post-merge validation recorded success — twice for the priority
- * labels (#2614).
+ * `.github/workflows/labels.yml` runs `micnncim/action-label-syncer`. Its
+ * `prune` input must be exactly `false`: with `prune: true` the syncer DELETES
+ * every live label the manifest does not list, and a deletion takes the label
+ * off every issue and pull request and cannot be undone. Recurrences: #2553
+ * (run 34042925533 stripped priority:p1..p3 from every open issue), #2614 (the
+ * same deletions, logged, while the validation recorded success), and run
+ * 51803488041 (2026-12-25, after #6606 touched the manifest: six live labels
+ * deleted, review:synopsis and review:final among them, so the bot requests on
+ * #6609 failed with "'review:synopsis' not found").
  *
- * This pin holds the post-merge validation in place. Three shapes would
- * silently re-open the recurrence:
- *
- * - A missing validation step: the syncer's deletions go unexamined again.
- * - A validation step that never runs (a later `continue-on-error`): the
- *   failure is recorded but the job still reports green, and the merge
- *   train's post-merge validation records "succeeded" over a deletion.
- * - The pre-sync snapshot step missing or demoted: deletion is only
- *   observable as before-vs-after drift, because the deleted labels are
- *   absent from the manifest by definition (#2553's priority labels were
- *   not in the manifest), so a manifest-only diff cannot see them.
+ * The missing check runs after the syncer and fails the job when a manifest
+ * label is absent afterwards. The pins below keep it in place: a check that is
+ * missing, runs before the syncer, or is demoted by `continue-on-error` lets a
+ * broken sync report success.
  */
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOW_PATH = ".github/workflows/labels.yml";
 
 const SYNCER_USES = "action-label-syncer";
-/** The validation step's one failure needle; the sync job must exit non-zero through it. */
-const FAILURE_NEEDLE = "::error::label sync deleted or missing labels:";
-const SNAPSHOT_NEEDLE = "labels-before.txt";
+/** The missing check's one failure needle; the sync job must exit non-zero through it. */
+const FAILURE_NEEDLE = "::error::label sync missing labels:";
 
 type WorkflowStep = {
 	name?: string;
 	uses?: string;
 	run?: string;
+	with?: Record<string, unknown>;
 	"continue-on-error"?: boolean;
 };
 
@@ -43,43 +39,49 @@ type Workflow = {
 	jobs?: Record<string, { steps?: WorkflowStep[] }>;
 };
 
-describe("label sync post-merge validation (#2614)", () => {
-	it("fails the sync job when the syncer deletes or loses any label", () => {
-		const workflow = yaml.load(
-			readFileSync(resolve(REPO_ROOT, WORKFLOW_PATH), "utf8"),
-		) as Workflow;
-		const steps = workflow.jobs?.sync?.steps ?? [];
+function syncJobSteps(): WorkflowStep[] {
+	const workflow = yaml.load(
+		readFileSync(resolve(REPO_ROOT, WORKFLOW_PATH), "utf8"),
+	) as Workflow;
+	return workflow.jobs?.sync?.steps ?? [];
+}
 
-		const syncerIndex = steps.findIndex((step) =>
+describe("label sync never deletes (#2553, #2614, run 51803488041)", () => {
+	it("pins the syncer's prune input to exactly false", () => {
+		const syncer = syncJobSteps().find((step) =>
 			(step.uses ?? "").includes(SYNCER_USES),
 		);
-		const snapshotIndex = steps.findIndex((step) =>
-			(step.run ?? "").includes(SNAPSHOT_NEEDLE),
+		expect(syncer).toBeDefined();
+		// The pinned action defaults `prune` to true, so an absent key, or the
+		// string "false", would delete again. Only the boolean false passes.
+		expect(syncer?.with?.prune).toBe(false);
+	});
+
+	it("runs the missing check after the syncer, and fails the job through it", () => {
+		const steps = syncJobSteps();
+		const syncerIndex = steps.findIndex((step) =>
+			(step.uses ?? "").includes(SYNCER_USES),
 		);
 		const validationIndex = steps.findIndex((step) =>
 			(step.run ?? "").includes(FAILURE_NEEDLE),
 		);
 
 		expect(syncerIndex).toBeGreaterThan(-1);
-		expect(snapshotIndex).toBeGreaterThan(-1);
-		// Deletion is only visible as before-vs-after drift, so the snapshot
-		// must be taken before the syncer runs.
-		expect(snapshotIndex).toBeLessThan(syncerIndex);
+		// A manifest label is checked only after the syncer has had its chance
+		// to create it.
 		expect(validationIndex).toBeGreaterThan(syncerIndex);
 
 		// A `continue-on-error` step records its failure without failing the
-		// job — the exact "silent deletion recorded as success" defect.
-		expect(steps[snapshotIndex]?.["continue-on-error"]).toBeUndefined();
+		// job, the "silent failure recorded as success" shape of #2614.
 		expect(steps[validationIndex]?.["continue-on-error"]).toBeUndefined();
 
-		// Two one-token neuterings survive the pins above (review r1 on
-		// #2788): `exit 1` -> `true` defangs the step's only failure path —
-		// the #2553 silent shape again — and comparing labels-after.txt
-		// against itself turns the before-vs-after diff into a decorative
-		// no-op. Pin the needles the validation depends on.
-		expect(steps[validationIndex]?.run).toContain("labels-before.txt");
+		// Two one-token neuterings survive the pins above (review r1 on #2788):
+		// `exit 1` -> `true` defangs the step's only failure path, and comparing
+		// the manifest with itself turns the check into a no-op. Pin the needles
+		// the check depends on.
+		expect(steps[validationIndex]?.run).toContain("manifest-labels.txt");
+		expect(steps[validationIndex]?.run).toContain("labels-after.txt");
 		expect(steps[validationIndex]?.run).toContain("exit 1");
-		expect(steps[snapshotIndex]?.run).toContain("set -euo pipefail");
 		expect(steps[validationIndex]?.run).toContain("set -euo pipefail");
 	});
 });

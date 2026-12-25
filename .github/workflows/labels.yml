@@ -16,8 +16,8 @@ permissions: {}
 
 jobs:
   sync:
-    # #4053: the syncer below prunes (deletes) labels, so a branch dispatch
-    # must not run it.
+    # #4053: only master's manifest syncs the labels. A branch dispatch would
+    # create labels that have not merged, so the job skips it.
     if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
@@ -34,44 +34,23 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
-      # #2614: the syncer below DELETES labels with `prune: true`, and its
-      # deletions are otherwise silent — run 34042925533 logged "label:
-      # priority:p3 deleted from: apmantza/pi-lens" (then p1, p2) while the
-      # post-merge validation recorded success. Snapshot the live label set
-      # first so the validation step after the syncer can detect a deletion
-      # as before-vs-after drift: the deleted labels are absent from the
-      # manifest by definition, so a manifest-only diff cannot see them.
-      - name: Snapshot live labels before sync
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh label list --repo "$GITHUB_REPOSITORY" --limit 1000 \
-            --json name --jq '.[].name' \
-            | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort \
-            > "$RUNNER_TEMP/labels-before.txt"
-
       # yamllint disable-line rule:line-length
       - uses: micnncim/action-label-syncer@3abd5ab72fda571e69fffd97bd4e0033dd5f495c # v1
         with:
           manifest: .github/labels.yml
           token: ${{ secrets.GITHUB_TOKEN }}
-          # Explicit, though the pinned action already defaults `prune` to
-          # true: any live label absent from the manifest above is DELETED
-          # on every run of this workflow (#2553).
-          prune: true
+          # #2553, #2614, run 51803488041: keep this `false`. The pinned
+          # action defaults `prune` to true, and that deletes every live
+          # label the manifest does not list. The sync only creates and
+          # updates. Pinned by tests/config/label-sync-validation.test.ts.
+          prune: false
 
-      # #2614: fail the sync when it deleted or lost any label. `deleted`
-      # is before-vs-after drift (the #2553 recurrence — pruned labels are
-      # manifest-absent, so this is the only observable they leave);
-      # `missing` is a manifest label the live set does not carry after the
-      # sync. Names are case-folded before comparison because GitHub label
-      # names are unique case-insensitively. Listing here fails closed: if
-      # the live set cannot be read, the step fails rather than reads as
-      # clean. `LC_ALL=C` pins the sorts and comm to the same byte order:
-      # under a non-C locale sort collates while comm compares bytes, so a
-      # non-ASCII label name leaves the files unsorted for comm and the
-      # named-labels report is lost (exit 1, no ::error:: line).
+      # Fail the job when a manifest label is still absent after the sync.
+      # Names are case-folded because GitHub label names are unique
+      # case-insensitively. Listing fails closed: if the live set cannot be
+      # read, the step fails rather than reads as clean. `LC_ALL=C` pins the
+      # sorts and comm to one byte order; under a non-C locale a non-ASCII
+      # label name leaves the files unsorted for comm and the report is lost.
       - name: Validate label sync results
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -85,18 +64,10 @@ jobs:
             .github/labels.yml \
             | tr -d "\"'" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort \
             > "$RUNNER_TEMP/manifest-labels.txt"
-          deleted="$(LC_ALL=C comm -23 "$RUNNER_TEMP/labels-before.txt" \
-            "$RUNNER_TEMP/labels-after.txt")"
           missing="$(LC_ALL=C comm -23 "$RUNNER_TEMP/manifest-labels.txt" \
             "$RUNNER_TEMP/labels-after.txt")"
-          names=""
-          if [[ -n "$deleted" ]]; then
-            names="deleted: $(printf '%s\n' "$deleted" | paste -sd, -)"
-          fi
           if [[ -n "$missing" ]]; then
-            names="${names:+$names }missing: $(printf '%s\n' "$missing" | paste -sd, -)"
-          fi
-          if [[ -n "$names" ]]; then
-            echo "::error::label sync deleted or missing labels: $names"
+            list="$(printf '%s\n' "$missing" | paste -sd, -)"
+            echo "::error::label sync missing labels: $list"
             exit 1
           fi
