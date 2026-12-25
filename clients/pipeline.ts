@@ -2864,6 +2864,8 @@ async function analysePipeline(
 		analysisReadAtMs,
 		// #5258: the footer reads the same verdict as the write's line.
 		recordedUnchecked(dispatchResult.verdict),
+		// #6626: a server that gave no answer keeps the rows it left.
+		new Set(dispatchResult.inconclusiveSources?.serverIds),
 	);
 	// #502: emit the write batch's FINAL diagnostic state immediately after
 	// recordDiagnostics commits it — this call site runs after format,

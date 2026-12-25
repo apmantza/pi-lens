@@ -637,6 +637,8 @@ export async function analyzeFile(
 			observedAt,
 			// #5258: the footer reads the same verdict the dispatch gave.
 			recordedUnchecked(result.verdict),
+			// #6626: a server that gave no answer keeps the rows it left.
+			new Set(result.inconclusiveSources?.serverIds),
 		);
 		if (result.diagnostics.length > 0) {
 			getDiagnosticTracker().trackShown(result.diagnostics);

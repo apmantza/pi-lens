@@ -1443,12 +1443,16 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
+	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
 	// A marked row is not a finding to keep: `retainSuppressedRows` owns it.
+	// Nor is one this write carries itself (a recorded blocker does).
+	const carried = new Set(incoming.map(placeOf));
 	let unasked = rec.allDiagnostics.filter(
 		(d) =>
 			d.disposition === undefined &&
 			d.serverId !== undefined &&
-			keepServerIds?.has(d.serverId),
+			keepServerIds?.has(d.serverId) &&
+			!carried.has(placeOf(d)),
 	);
 	if (unasked.length > 0) {
 		// Each kept row is judged by its own read: this write moves `touchedAt`.
@@ -1466,14 +1470,51 @@ export function recordDiagnostics(
 			);
 		}
 	}
+	commitDiagnostics(rec, filePath, [...incoming, ...unasked], observedTs, key);
+	return true;
+}
+
+/**
+ * #6626: fold one server's late answer into the file's record: its rows replace
+ * the ones it left, or join them while its check is still running (`partial`).
+ * `readAtMs` is when the answered text was read; a file changed since then
+ * belongs to a later write, and the answer is not recorded.
+ */
+export function recordLateServerAnswer(
+	filePath: string,
+	serverId: string,
+	diagnostics: readonly RawWidgetDiagnostic[],
+	{ readAtMs, partial }: { readAtMs: number; partial: boolean },
+): void {
+	const facts = statFindingPath(filePath);
+	if (
+		facts.state === "present" &&
+		freshnessFromMtime({ mtimeMs: facts.mtimeMs, referenceMs: readAtMs })
+			.verdict === "stale"
+	)
+		return;
+	const rows = diagnostics.map((d) => ({ ...d, serverId }));
+	if (partial) {
+		addIncompleteScanRows(filePath, rows);
+		return;
+	}
+	const key = fileMapKey(filePath);
+	if (rows.length === 0 && !files.has(key)) return;
+	const rec = getOrCreate(filePath, key);
+	const observedTs = Date.now();
 	commitDiagnostics(
 		rec,
 		filePath,
-		[...normalizeDiagnostics(filePath, diagnostics, observedTs), ...unasked],
+		[
+			...normalizeDiagnostics(filePath, rows, observedTs),
+			// An auxiliary's row names its server as the tool.
+			...rec.allDiagnostics.filter(
+				(d) => d.serverId !== serverId && d.tool !== serverId,
+			),
+		],
 		observedTs,
 		key,
 	);
-	return true;
 }
 
 /** #6536: a row that no check asked about, in a file changed since its read. */

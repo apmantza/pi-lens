@@ -58,7 +58,10 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { ownsRow } from "./blocker-ledger.js";
-import { recordDeferredRunnerOutcome } from "./widget-state.js";
+import {
+	recordDeferredRunnerOutcome,
+	recordLateServerAnswer,
+} from "./widget-state.js";
 
 /** What one reader's probe of a pair's client cache returned. */
 export interface LateAnswerEntry {
@@ -126,8 +129,33 @@ interface LateAnswerFindings {
 	carried?: boolean;
 }
 
-/** `entry` undefined means the probe answered and holds nothing for the pair. */
-export function judgeLateAnswer(args: {
+/**
+ * `entry` undefined means the probe answered and holds nothing for the pair.
+ * #6626: a reader that delivers also records the accepted answer for the panel
+ * and `lens_diagnostics`. Findings an edit carried are older than the record.
+ */
+export function judgeLateAnswer(
+	args: Parameters<typeof judgeAnswer>[0],
+): LateAnswerVerdict {
+	const verdict = judgeAnswer(args);
+	const accepted =
+		verdict.kind === "answered"
+			? !verdict.carried && verdict.missing === 0
+			: verdict.kind === "clean" && args.entry?.notCovered !== true;
+	if (accepted && args.quiet !== true)
+		recordLateServerAnswer(
+			args.pair.filePath,
+			args.pair.serverId,
+			verdict.kind === "answered" ? verdict.kept : [],
+			{
+				readAtMs: args.pair.markedAtMs,
+				partial: verdict.kind === "answered" && verdict.partial,
+			},
+		);
+	return verdict;
+}
+
+function judgeAnswer(args: {
 	pair: PendingAuxCoverageEntry;
 	entry: LateAnswerEntry | undefined;
 	cwd: string;
@@ -193,7 +221,7 @@ export function judgeLateAnswer(args: {
  * them. `undefined`: nothing to tell now.
  */
 function judgeCarriedFindings(
-	args: Parameters<typeof judgeLateAnswer>[0],
+	args: Parameters<typeof judgeAnswer>[0],
 ): LateAnswerVerdict | undefined {
 	const { pair } = args;
 	const { carried } = pair;

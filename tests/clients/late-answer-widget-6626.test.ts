@@ -1,0 +1,333 @@
+/**
+ * #6626: a scanner that answers after its wait reached the agent but never the
+ * panel or `lens_diagnostics`, and the write that missed it dropped its earlier
+ * rows. A new file because no existing one drives the real `runPipeline` and
+ * then the real `handleTurnEnd` over one widget record. Doubled only at the
+ * language-server boundary.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { FormatService } from "../../clients/format-service.js";
+import {
+	judgeLateAnswer,
+	type LateAnswerEntry,
+} from "../../clients/late-answer-drain.js";
+import type { LSPDiagnostic } from "../../clients/lsp/client.js";
+import {
+	markPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
+import { runPipeline } from "../../clients/pipeline.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	cancelLSPIdleReset,
+	handleTurnEnd,
+} from "../../clients/runtime-turn.js";
+import {
+	clearWidgetState,
+	getFileDiagnostics,
+} from "../../clients/widget-state.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+const SESSION = "late-widget-6626";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let file: string;
+let runtime: RuntimeCoordinator;
+let cacheManager: CacheManager;
+/** What the scanner does on the next send, and what it publishes late. */
+let touch: "answers" | "misses" | "primary silent";
+let primaryError: boolean;
+/** What pi hands the write as the file's recorded blockers. */
+let recorded: unknown[];
+let late: LSPDiagnostic[] | undefined;
+let notCovered: boolean;
+
+const row = (message: string, line = 0): LSPDiagnostic => ({
+	range: {
+		start: { line, character: 0 },
+		end: { line, character: 5 },
+	},
+	severity: 2,
+	code: "rule-late",
+	source: "opengrep",
+	serverId: "opengrep",
+	message,
+});
+
+beforeEach(async () => {
+	env = setupTestEnvironment("pi-lens-6626-late-widget-");
+	file = path.join(env.tmpDir, "hooks.ts");
+	fs.writeFileSync(file, "export const hooks = 1;\n");
+	const past = new Date(Date.now() - 60_000);
+	fs.utimesSync(file, past, past);
+	runtime = new RuntimeCoordinator();
+	runtime.projectRoot = env.tmpDir;
+	runtime.setTelemetryIdentity({ sessionId: SESSION });
+	cacheManager = new CacheManager(false);
+	touch = "answers";
+	primaryError = false;
+	recorded = [];
+	late = undefined;
+	notCovered = false;
+	clearWidgetState();
+	resetPendingAuxiliaryCoverage();
+	await installLspServiceDouble({
+		supportsLSP: () => true,
+		touchFile: async () => {
+			if (touch === "answers")
+				return {
+					diags: primaryError
+						? [{ ...typed, severity: 1 }]
+						: [row("earlier row")],
+					fileContent: undefined,
+				};
+			if (touch === "primary silent")
+				return { diags: [], unconfirmedServerIds: ["typescript"] };
+			markPendingAuxiliaryCoverage(
+				file,
+				["opengrep"],
+				Date.now() - 1_000,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				SESSION,
+			);
+			return {
+				diags: [typed],
+				unconfirmedServerIds: ["opengrep"],
+				deferredServerIds: ["opengrep"],
+			};
+		},
+		readCachedDiagnosticsForServers: async () =>
+			new Map(
+				late === undefined
+					? [["opengrep", { diags: [] }]]
+					: [
+							[
+								"opengrep",
+								{ diags: late, publishedAt: Date.now(), notCovered },
+							],
+						],
+			),
+	} as never);
+});
+
+afterEach(() => {
+	cancelLSPIdleReset();
+	resetPendingAuxiliaryCoverage();
+	clearWidgetState();
+	env.cleanup();
+});
+
+async function edit(): Promise<void> {
+	await runPipeline(
+		{
+			filePath: file,
+			cwd: env.tmpDir,
+			toolName: "write",
+			priorInlineBlockers: () => recorded,
+			getFlag: (name: string) =>
+				name === "no-autoformat" || name === "no-autofix",
+			dbg: () => {},
+		} as never,
+		{
+			biomeClient: {},
+			ruffClient: {},
+			testRunnerClient: {},
+			metricsClient: {},
+			getFormatService: () => new FormatService(SESSION),
+			fixedThisTurn: new Set<string>(),
+		} as never,
+	);
+}
+
+async function turnEnd(): Promise<void> {
+	runtime.beginTurn();
+	cacheManager.addModifiedRange(
+		file,
+		{ start: 1, end: 1 },
+		false,
+		env.tmpDir,
+		SESSION,
+	);
+	await handleTurnEnd({
+		ctxCwd: env.tmpDir,
+		getFlag: () => false,
+		dbg: () => {},
+		runtime,
+		cacheManager,
+		knipClient: { ensureAvailable: async () => false },
+		deadCodeClients: [],
+		depChecker: { ensureAvailable: async () => false },
+		testRunnerClient: { getTestRunTarget: () => null },
+		resetLSPService: () => {},
+		resetFormatService: () => {},
+	} as never);
+}
+
+const messages = () =>
+	(getFileDiagnostics(file) ?? []).map((d) => d.message).sort();
+
+async function listed(): Promise<string> {
+	const tool = createLensDiagnosticsTool(cacheManager, () => env.tmpDir);
+	const result = await tool.execute(
+		"call",
+		{ mode: "all" },
+		new AbortController().signal,
+		undefined,
+		{ cwd: env.tmpDir },
+	);
+	return result.content.map((c) => ("text" in c ? c.text : "")).join("\n");
+}
+
+/** The primary's row, which no late scanner answer may touch. */
+const typed: LSPDiagnostic = {
+	...row("typed row", 0),
+	code: "2305",
+	source: "ts",
+	serverId: "typescript",
+};
+
+/** A first write the scanner answers, then one it misses. */
+async function missedOnce(): Promise<void> {
+	await edit();
+	expect(messages()).toContain("earlier row");
+	touch = "misses";
+	await edit();
+}
+
+describe("a late scanner answer and the widget record (#6626)", () => {
+	it("keeps an unanswered server's rows, once", async () => {
+		await missedOnce();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+	});
+
+	it("lists once a row the write itself still carries", async () => {
+		// The silent primary's blocker is carried into the next write, which also
+		// keeps that server's rows.
+		primaryError = true;
+		await edit();
+		recorded = (getFileDiagnostics(file) ?? []).map((d) => ({
+			...d,
+			id: d.rule,
+			filePath: file,
+			column: d.col,
+		}));
+		touch = "primary silent";
+		await edit();
+		expect(messages()).toEqual(["typed row"]);
+	});
+
+	it("leaves the record on a scan that says it covered nothing", async () => {
+		await missedOnce();
+		late = [];
+		notCovered = true;
+		await turnEnd();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+	});
+
+	it("replaces that server's rows with the late answer", async () => {
+		await missedOnce();
+		late = [row("late row")];
+		await turnEnd();
+		expect(messages()).toEqual(["late row", "typed row"]);
+		expect(await listed()).toContain("late row");
+	});
+
+	it("retires that server's rows on a late clean answer", async () => {
+		await missedOnce();
+		late = [];
+		await turnEnd();
+		expect(messages()).toEqual(["typed row"]);
+	});
+
+	it("leaves the record when the file changed after the read", async () => {
+		await missedOnce();
+		late = [];
+		const future = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, future, future);
+		await turnEnd();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+	});
+});
+
+// The reader-shared judgement: what it records per verdict.
+describe("judgeLateAnswer and the widget record (#6626)", () => {
+	const judge = (
+		entry: Partial<LateAnswerEntry>,
+		args: {
+			quiet?: boolean;
+			carried?: boolean;
+			aux?: boolean;
+			content?: string;
+		} = {},
+	) =>
+		judgeLateAnswer({
+			pair: {
+				filePath: file,
+				serverId: args.aux ? "opengrep" : "typescript",
+				role: args.aux ? "auxiliary" : "primary",
+				markedAtMs: Date.now() - 1_000,
+				...(args.carried && {
+					noAnswerDue: true,
+					carried: [row("carried row")],
+				}),
+			},
+			entry: { diags: [], ...entry },
+			cwd: env.tmpDir,
+			readContent: () => args.content ?? "export const hooks = 1;\n",
+			final: true,
+			...(args.quiet && { quiet: true }),
+		});
+	const published = (diags: LSPDiagnostic[]) => ({
+		diags,
+		publishedAt: Date.now(),
+	});
+
+	beforeEach(async () => {
+		await edit();
+	});
+
+	it("adds a running check's findings and removes none", () => {
+		judge(published([row("first")]));
+		judge({ ...published([row("second", 1)]), progressActive: true });
+		expect(messages()).toContain("first");
+		expect(messages()).toContain("second");
+	});
+
+	it("retires rows the late answer only repeats under a suppression", () => {
+		judge(published([row("first")]), { aux: true });
+		expect(messages()).toContain("first");
+		judge(published([row("first")]), {
+			aux: true,
+			content: "export const hooks = 1; // nosemgrep\n",
+		});
+		expect(messages()).not.toContain("first");
+	});
+
+	it("leaves the record on findings it cannot place", () => {
+		judge(published([row("first")]), { aux: true });
+		judge(published([{ ...row("second"), range: undefined } as never]), {
+			aux: true,
+		});
+		expect(messages()).toContain("first");
+	});
+
+	it("records nothing for a reader that only peeks", () => {
+		judge(published([row("peeked")]), { quiet: true });
+		expect(messages()).not.toContain("peeked");
+	});
+
+	it("records nothing from findings an edit carried", () => {
+		judge(published([row("first")]));
+		judge({}, { carried: true });
+		expect(messages()).toContain("first");
+		expect(messages()).not.toContain("carried row");
+	});
+});
