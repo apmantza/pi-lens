@@ -19,12 +19,18 @@ import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
+	renderToldLine,
+	TOLD_LINE_ENTRY_TYPE,
+	type ToldLine,
+} from "../clients/transcript-delivery.js";
+import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
 	commitAttempt,
 	endTurn,
 	GATE_BLOCK,
 	GUARDED_FLAGS,
+	readTarget,
 	RAN_MARKER,
 	seed,
 	step,
@@ -540,6 +546,135 @@ describe("#5905: the user can have the findings shown", () => {
 			expect(handle.notifications.at(-1)?.message).toMatch(
 				/context injection is off/i,
 			);
+		},
+	);
+});
+
+describe("#6623: the terminal shows what pi-lens added to an edit", () => {
+	// RECURRENCE GUARDED: #6623. A blocker in a tool result was in the
+	// transcript, but nothing told the user that pi-lens had added it.
+	const toldEntries = (handle: PiSession) =>
+		handle.session.sessionManager
+			.getEntries()
+			.flatMap((entry) =>
+				entry.type === "custom" && entry.customType === TOLD_LINE_ENTRY_TYPE
+					? [entry.data as ToldLine]
+					: [],
+			);
+	const drawn = (handle: PiSession, data: ToldLine | undefined): string => {
+		expect(handle.errors).toEqual([]);
+		return (
+			renderToldLine(
+				{ data } as never,
+				{ expanded: false, outputPad: 0 } as never,
+				{ fg: (_: string, text: string) => text } as never,
+			)
+				?.render(200)
+				.join("")
+				.trim() ?? ""
+		);
+	};
+	async function start(
+		name: string,
+		responses: (proj: string) => PiFauxReply[],
+	) {
+		const { proj } = seed(fixture.root, name, CLEAN_FILE);
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: proj,
+			// With the delta on, a repeat is the short "still unfixed" line.
+			flags: new Map([...GUARDED_FLAGS, ["no-delta", false]]),
+			responses: responses(proj),
+		});
+		return { handle, proj };
+	}
+
+	it(
+		"draws a blocker and a pre-existing note, not the clean line, and only while on",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const bad = (proj: string, tail = "") =>
+				step(
+					writeTarget(
+						path.join(proj, "src", "bad.ts"),
+						BLOCKING_FILE.concat(tail),
+					),
+				);
+			const { handle } = await start("told-line", (proj) => [
+				// First in the session, so no other note joins its clean line.
+				...write(proj, "good.yaml", "a: 1\n"),
+				...write(proj, "off.ts", BLOCKING_FILE),
+				bad(proj),
+				bad(proj, "// again\n"),
+				endTurn("done"),
+				...write(proj, "late.ts", BLOCKING_FILE),
+			]);
+			await handle.prompt("off");
+			await handle.prompt("off, a blocker");
+			expect(toldEntries(handle)).toEqual([]);
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("twice");
+			const lines = toldEntries(handle);
+			expect(lines.map((line) => drawn(handle, line))).toEqual([
+				"pi-lens told the agent: 1 error in src/bad.ts",
+				"pi-lens told the agent: 1 error in src/bad.ts",
+			]);
+			expect(lines[1]?.text).toContain("Still unfixed");
+			// The text is the one the agent got, and the model never got the entry.
+			const results = toolResults(last(handle), "write");
+			expect(results.at(-1)?.text).toContain(lines[1]?.text.trim());
+			expect(JSON.stringify(last(handle))).not.toContain(TOLD_LINE_ENTRY_TYPE);
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("off again");
+			expect(toldEntries(handle)).toHaveLength(2);
+		},
+	);
+
+	it(
+		"draws nothing for a write that only gets the clean line",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// Read first, or the blind-write note joins the clean line.
+			const { handle } = await start("told-line-clean", (root) => {
+				const file = path.join(root, "src", "good.yaml");
+				fs.writeFileSync(file, "a: 0\n");
+				return [step(readTarget(file)), ...write(root, "good.yaml", "a: 1\n")];
+			});
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("p1");
+			expect(toolResults(last(handle), "write")[0]?.text).toContain(
+				"YAML clean",
+			);
+			expect(toldEntries(handle)).toEqual([]);
+		},
+	);
+
+	it(
+		"a session that refuses the entry still gets the result, and records it",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await start("told-line-refused", (proj) => [
+				...write(proj, "bad.ts", BLOCKING_FILE),
+			]);
+			const manager = handle.session.sessionManager;
+			const real = manager.appendCustomEntry.bind(manager);
+			vi.spyOn(manager, "appendCustomEntry").mockImplementation(
+				(type, data) => {
+					if (type === TOLD_LINE_ENTRY_TYPE) throw new Error("disk full");
+					return real(type, data);
+				},
+			);
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("p1");
+			expect(toolResults(last(handle), "write")[0]?.text).toContain("bad.ts");
+			expect(toldEntries(handle)).toEqual([]);
+			const rows = (await handle.latencyRows()).rows.filter(
+				(row) =>
+					row.phase === "degradation_ledger" &&
+					(row.metadata as { kind?: string }).kind ===
+						"told-line-append-failed",
+			);
+			expect(rows).toHaveLength(1);
 		},
 	);
 });

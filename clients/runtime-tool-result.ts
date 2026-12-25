@@ -5353,9 +5353,10 @@ export async function handleToolResult(
 	commitDeliveredBlockerReplay(result, isLive, deps);
 	if (!output) return;
 	if (result.told) {
-		const { sections, topics, findings } = result.told;
+		const { sections, topics, findings, allClear } = result.told;
 		deps.toldTexts?.push({
 			text: output,
+			allClear: allClear && output === result.output,
 			sections,
 			topics,
 			blockers: findings && [

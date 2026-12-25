@@ -19,6 +19,8 @@ import {
 	readTranscript,
 	renderFindingMessage,
 	sectionId,
+	renderToldLine,
+	TOLD_LINE_ENTRY_TYPE,
 	splitTold,
 	toldBlocker,
 	type ToldText,
@@ -396,5 +398,44 @@ describe("#6599: a blocker due for the prompt reminder", () => {
 		expect(moved(open?.line)).toBe(false);
 		expect(moved(undefined)).toBe(false);
 		expect(moved("L3", [])).toBe(false);
+	});
+});
+
+describe("#6623: a shown line for a tool result", () => {
+	// RECURRENCE GUARDED: the line counted as something the agent was told, or
+	// a damaged session entry broke the transcript view.
+	const line = (data: unknown, expanded = false): string[] =>
+		plain(
+			renderToldLine(
+				{ data } as never,
+				{ expanded } as never,
+				{ fg: (_: string, text: string) => text } as never,
+			)?.render(100) ?? [],
+		);
+	const data = {
+		file: "src/a.ts",
+		text: "a note",
+		blockers: [] as unknown[],
+		blocked: false,
+	};
+
+	it("names the file, and shows the agent's text when expanded", () => {
+		expect(line(data)).toEqual([
+			"pi-lens told the agent: advisory notes in src/a.ts",
+		]);
+		expect(line(data, true).at(-1)).toBe("a note");
+		expect(line({ ...data, blocked: true })).toEqual([
+			"pi-lens told the agent: a blocker in src/a.ts",
+		]);
+		expect(line({ text: 1 })).toEqual([]);
+	});
+
+	it("is not something the transcript reader counts", () => {
+		const session = SessionManager.inMemory();
+		session.appendCustomEntry(TOLD_LINE_ENTRY_TYPE, {
+			...data,
+			blockers: [{ file: "src/a.ts", id: "x@1", errors: 1 }],
+		});
+		expect(readTranscript(session).shownFindings("src/a.ts")).toEqual([]);
 	});
 });

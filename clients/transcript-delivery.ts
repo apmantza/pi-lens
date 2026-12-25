@@ -15,14 +15,18 @@
  * The state table is in `docs/invariants/session-telemetry.md`.
  */
 import type {
+	EntryRenderer,
+	ExtensionAPI,
 	ExtensionContext,
 	MessageRenderer,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "./deps/pi-tui.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import { DEAD_LINE_ANNOTATION } from "./demoted-finding-render.js";
 import { normalizeRuleId } from "./dispatch/rule-id-normalize.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import type { RenderedFor } from "./dispatch/utils/format-utils.js";
+import { errorClassName } from "./error-class.js";
 import { hashText } from "./finding-identity.js";
 import {
 	inlineBlockerLines,
@@ -34,6 +38,11 @@ import { fittedLines } from "./tui-fit.js";
 import { isFields, isText } from "./turn-end-deliveries.js";
 
 export const FINDING_CUSTOM_TYPE = "pilens:finding";
+/**
+ * #6623: the terminal's line for what pi-lens added to a tool result. A custom
+ * entry: it never reaches the model, and `readTranscript` does not read it.
+ */
+export const TOLD_LINE_ENTRY_TYPE = "pilens:told";
 /** The answers that landed as a run settled; the user has always seen these. */
 const LATE_FINDINGS_CUSTOM_TYPE = "late-auxiliary-findings";
 
@@ -390,6 +399,8 @@ export interface ToldText extends Pick<
 	"blockers" | "sections" | "topics"
 > {
 	text: string;
+	/** #6623: the text is only the clean line; not stored. */
+	allClear?: boolean | undefined;
 }
 
 /**
@@ -404,10 +415,12 @@ export function withToldTexts(
 ): Record<string, unknown> | undefined {
 	if (told.length === 0 || (details !== undefined && !isFields(details)))
 		return undefined;
-	const rows: FindingDetails[] = told.map(({ text, ...rest }) => ({
-		deliveries: [{ id: hashText(text), source: "tool-result" }],
-		...rest,
-	}));
+	const rows: FindingDetails[] = told.map(
+		({ text, allClear: _allClear, ...rest }) => ({
+			deliveries: [{ id: hashText(text), source: "tool-result" }],
+			...rest,
+		}),
+	);
 	return { ...details, [TOOL_RESULT_KEY]: rows };
 }
 
@@ -575,7 +588,7 @@ const inFiles = (files: readonly string[]): string => {
 	return names.length === 1 ? `${names[0]}` : `${names.length} files`;
 };
 
-function headline(raw: unknown): string {
+function headline(raw: unknown, file?: string): string {
 	const {
 		deliveries = [],
 		blockers = [],
@@ -598,7 +611,7 @@ function headline(raw: unknown): string {
 			return `${counts.join(" and ")} in ${inFiles(rows.map(({ file }) => file))}`;
 		}
 		if (resolved.length > 0) return `resolved blockers in ${inFiles(resolved)}`;
-		return "advisory notes";
+		return file ? `advisory notes in ${file}` : "advisory notes";
 	};
 	const titles = deliveries.map(
 		({ source }) => SOURCE_TITLES[source] ?? findings(),
@@ -606,18 +619,112 @@ function headline(raw: unknown): string {
 	return [...new Set(titles.length > 0 ? titles : [findings()])].join(", ");
 }
 
+const hasRows = (value: unknown): boolean =>
+	Array.isArray(value) && value.length > 0;
+
 /** Collapsed: what the agent was told, in one line. Expanded: the exact text. */
+const drawTold = (
+	content: string | undefined,
+	what: string,
+	expanded: boolean,
+	theme: Parameters<MessageRenderer>[2],
+) => {
+	const title = theme.fg("accent", `pi-lens told the agent: ${what}`);
+	// Wrapped, never cut: the expanded text is all of what the agent got.
+	return expanded && content !== undefined
+		? new Text(`${title}\n${content}`, 0, 0)
+		: fittedLines([title]);
+};
+
+/** A finding entry, as pi draws it. */
 export const renderFindingMessage: MessageRenderer<FindingDetails> = (
 	message,
 	{ expanded },
 	theme,
 ) => {
-	const title = theme.fg(
-		"accent",
-		`pi-lens told the agent: ${headline(message.details)}`,
+	return drawTold(
+		typeof message.content === "string" ? message.content : undefined,
+		headline(message.details),
+		expanded,
+		theme,
 	);
-	// Wrapped, never cut: the expanded text is all of what the agent got.
-	return expanded && typeof message.content === "string"
-		? new Text(`${title}\n${message.content}`, 0, 0)
-		: fittedLines([title]);
+};
+
+/** #6623: the data of a `TOLD_LINE_ENTRY_TYPE` entry. */
+export interface ToldLine {
+	/** As the result's own texts name it; "" when the call names none. */
+	file: string;
+	/** Exactly the text pi-lens added. */
+	text: string;
+	blockers: ToldBlocker[];
+	/** The result was turned into an error, and no count says why. */
+	blocked: boolean;
+}
+
+/**
+ * #6623: what one edit or write result tells the agent that the host's own
+ * result did not: every text block pi-lens added, less the clean line.
+ * Undefined: nothing to draw.
+ */
+function toldLine(of: {
+	/** The result's text blocks as the host sent them. */
+	before: ReadonlySet<unknown>;
+	content: readonly { text?: string }[];
+	told: readonly ToldText[];
+	file: string;
+	blocked: boolean;
+}): ToldLine | undefined {
+	const clear = new Set(
+		of.told.filter((one) => one.allClear).map((one) => one.text),
+	);
+	const added = of.content.flatMap(({ text }) =>
+		text && !of.before.has(text) && !clear.has(text) ? [text] : [],
+	);
+	if (added.length === 0) return undefined;
+	// A block that names no open finding (a fixed file) counts no error.
+	const blockers = of.told
+		.flatMap((one) => one.blockers ?? [])
+		.filter(({ id, still }) => id || still);
+	return {
+		file: blockers[0]?.file ?? of.file,
+		text: added.join("\n\n"),
+		blockers,
+		blocked: of.blocked,
+	};
+}
+
+/** Appends the line for a result; its failure costs only the line. */
+export function appendToldLine(
+	pi: Pick<ExtensionAPI, "appendEntry">,
+	of: Parameters<typeof toldLine>[0],
+): void {
+	try {
+		const line = toldLine(of);
+		if (line) pi.appendEntry(TOLD_LINE_ENTRY_TYPE, line);
+	} catch (err) {
+		recordDegradationOnce({
+			kind: "told-line-append-failed",
+			subject: "tool_result",
+			reason: `appending the shown line threw ${errorClassName(err)}`,
+		});
+	}
+}
+
+/** Draws a `ToldLine` as a finding entry is drawn; a damaged one draws nothing. */
+export const renderToldLine: EntryRenderer<ToldLine> = (
+	entry,
+	options,
+	theme,
+) => {
+	const data: unknown = entry.data;
+	if (!isFields(data) || !isText(data.text) || !isText(data.file))
+		return undefined;
+	return drawTold(
+		data.text,
+		data.blocked === true && !hasRows(data.blockers)
+			? `a blocker${data.file && ` in ${data.file}`}`
+			: headline({ deliveries: [], blockers: data.blockers ?? [] }, data.file),
+		options.expanded,
+		theme,
+	);
 };

@@ -2703,6 +2703,11 @@ export type DegradationKind =
 	 */
 	| "test-target-foreign-checkout"
 	/**
+	 * `told-line-append-failed`: #6623: pi refused the entry that draws what
+	 * pi-lens added to a tool result; the result itself is unaffected.
+	 */
+	| "told-line-append-failed"
+	/**
 	 * `tool-call-handler-throw`: A pi-lens `tool_call` handler threw. pi's `emitToolCall` has no
 	 * per-handler catch, so an escaped throw blocks the user's tool call —
 	 * this kind means the total guard absorbed one (#1655 item 1).

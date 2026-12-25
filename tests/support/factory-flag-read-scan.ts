@@ -83,6 +83,7 @@ const HOST_REGISTRARS = new Set([
 	"registerFlag",
 	"registerCommand",
 	"registerMessageRenderer",
+	"registerEntryRenderer",
 ]);
 
 /**
@@ -148,6 +149,7 @@ const DEFERRING_METHODS = new Set([
 	"registerFlag",
 	"registerShortcut",
 	"registerMessageRenderer",
+	"registerEntryRenderer",
 	"registerProvider",
 	"then",
 	"catch",

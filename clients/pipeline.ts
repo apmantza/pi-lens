@@ -473,6 +473,8 @@ export interface PipelineResult {
 	 * `findings` is absent when the file has none and had none.
 	 */
 	told?: {
+		/** #6623: `output` is only the clean line. */
+		allClear?: boolean;
 		sections: string[];
 		topics: ToldTopic[];
 		findings?: Omit<Parameters<typeof toldBlocker>[1], "file" | "cut">;
@@ -3225,10 +3227,13 @@ async function analysePipeline(
 	// layer up. Treat it as output here, or a format-only change would newly
 	// gain an "all clear" line it never had while the sentence lived inline.
 	let checkedClean = false;
+	// #6623: the clean line alone is no news to show.
+	let allClear = false;
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	if (!output && !postAutofixNotice && !replaySuppressed) {
 		output = buildAllClearOutput(dispatchResult, elapsed, filePath, tellOnce);
+		allClear = dispatchResult.verdict.checked && formattersRefused.length === 0;
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
 		// (a warning renders no text) and no blocker it keeps (a held-back one
@@ -3271,6 +3276,7 @@ async function analysePipeline(
 		told: {
 			sections,
 			topics,
+			allClear,
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||
 					(ctx.priorInlineBlockers?.() ?? []).length > 0) && {

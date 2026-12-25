@@ -265,6 +265,9 @@ import {
 	readTranscript,
 	type ToldText,
 	withToldTexts,
+	renderToldLine,
+	appendToldLine,
+	TOLD_LINE_ENTRY_TYPE,
 	renderFindingMessage,
 } from "./clients/transcript-delivery.js";
 import {
@@ -1779,6 +1782,7 @@ function activateExtension(
 			renderTurnSummaryMessage,
 		);
 		pi.registerMessageRenderer(FINDING_CUSTOM_TYPE, renderFindingMessage);
+		pi.registerEntryRenderer(TOLD_LINE_ENTRY_TYPE, renderToldLine);
 	} catch (registerRendererErr) {
 		dbg(`message renderer registration failed: ${registerRendererErr}`);
 	}
@@ -3629,6 +3633,8 @@ function activateExtension(
 				? HOOK_WALL_BUDGET_MS.tool_result_edit
 				: HOOK_WALL_BUDGET_MS.tool_result_read_only;
 			const toldTexts: ToldText[] = [];
+			const hostContent: { text?: string }[] = (event as any).content ?? [];
+			const before = new Set(hostContent.map(({ text }) => text));
 			const work = handleToolResult({
 				signal: ctx.signal,
 				transcript: readTranscript(ctx.sessionManager),
@@ -3726,6 +3732,18 @@ function activateExtension(
 				);
 			}
 			if (result?.content === undefined) return result;
+			if (findingsShown && rtMutation) {
+				const cwd = ctx.cwd ?? runtime.projectRoot ?? process.cwd();
+				appendToldLine(pi, {
+					before,
+					content: result.content,
+					told: toldTexts,
+					file: rtMutation.path
+						? toRunnerDisplayPath(cwd, path.resolve(cwd, rtMutation.path))
+						: "",
+					blocked: "isError" in result && result.isError === true,
+				});
+			}
 			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
 			const details = withToldTexts((event as any).details, toldTexts);
 			return details ? { ...result, details } : result;
