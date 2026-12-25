@@ -355,9 +355,8 @@ describe("javac output folder (#6584)", () => {
 		expect(result.status).toBe("skipped");
 		expect(result.skipFault).toBe("did-not-run");
 		expect(safeSpawnAsync).not.toHaveBeenCalled();
-		expect(JSON.stringify(getDegradationSummary())).toContain(
-			"javac: no output folder",
-		);
+		const recorded = JSON.stringify(getDegradationSummary());
+		expect(recorded).toContain("no output folder: ENOENT");
 	});
 
 	// Root ignores directory permissions, and Windows has no such mode.

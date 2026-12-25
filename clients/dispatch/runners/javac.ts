@@ -1,7 +1,6 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { incrementDegradationCount } from "../../degradation-ledger.js";
 import { logLatency } from "../../latency-logger.js";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -15,7 +14,6 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { faultSkip } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import {
 	entriesOnly,
@@ -89,6 +87,44 @@ function discardOutputDir(outputDir: string, filePath: string): void {
 	}
 }
 
+/**
+ * Run javac into a fresh folder outside the project: without `-d` it writes
+ * class files beside the source (#6584). Concurrent checks share nothing and no
+ * class file of an earlier check survives. With no folder, javac is not spawned
+ * and the answer is a run that never started, which `parseToolRun` records and
+ * skips as `did-not-run`.
+ */
+async function compile(
+	cmd: string,
+	absPath: string,
+	cwd: string,
+	filePath: string,
+): Promise<Awaited<ReturnType<typeof safeSpawnAsync>>> {
+	let outputDir: string;
+	try {
+		outputDir = fs.mkdtempSync(
+			path.join(scannerReportParentDir(), "pi-lens-javac-"),
+		);
+	} catch (error) {
+		const cause = error instanceof Error ? error.message : String(error);
+		return {
+			error: new Error(`no output folder: ${cause}`),
+			status: null,
+			stdout: "",
+			stderr: "",
+		};
+	}
+	try {
+		return await safeSpawnAsync(
+			cmd,
+			["-Xlint:none", "-proc:none", "-d", outputDir, absPath],
+			{ cwd, timeout: 30000 },
+		);
+	} finally {
+		discardOutputDir(outputDir, filePath);
+	}
+}
+
 const javacRunner: RunnerDefinition = {
 	id: "javac",
 	appliesTo: ["java"],
@@ -124,35 +160,7 @@ const javacRunner: RunnerDefinition = {
 		if (!cmd) {
 			return toolAbsentSkip(cwd, { checker: javac });
 		}
-		// #6584: without `-d`, javac writes class files beside the source. A fresh
-		// folder per run: concurrent checks share nothing and no class file of an
-		// earlier check survives.
-		let outputDir: string;
-		try {
-			outputDir = fs.mkdtempSync(
-				path.join(scannerReportParentDir(), "pi-lens-javac-"),
-			);
-		} catch (error) {
-			incrementDegradationCount({
-				kind: "runner-empty-result",
-				subject: "javac",
-				reason: `javac: no output folder, not run: ${error instanceof Error ? error.message : String(error)}`,
-			});
-			return faultSkip("did-not-run");
-		}
-		let result: Awaited<ReturnType<typeof safeSpawnAsync>>;
-		try {
-			result = await safeSpawnAsync(
-				cmd,
-				["-Xlint:none", "-proc:none", "-d", outputDir, absPath],
-				{
-					cwd,
-					timeout: 30000,
-				},
-			);
-		} finally {
-			discardOutputDir(outputDir, ctx.filePath);
-		}
+		const result = await compile(cmd, absPath, cwd, ctx.filePath);
 		const raw = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim();
 
 		const parsed = parseToolRun(
