@@ -826,6 +826,15 @@ export function hasAnyAnswer(state: LSPClientState): boolean {
 	);
 }
 
+/** #6547: with the request unanswered, may the file still hold an error the
+ *  server has not published? An error it did publish stands; an empty set or
+ *  hints alone do not rule one out. */
+export function publicationLeavesErrorsOpen(
+	published: readonly LSPDiagnostic[],
+): boolean {
+	return !published.some(({ severity }) => (severity ?? 1) === 1);
+}
+
 /** #6041: what a touch reads from {@link answerBacklogForPath}. */
 export interface AnswerBacklog {
 	/** Sends still owed an answer (`sent - answered`). */

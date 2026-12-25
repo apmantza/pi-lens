@@ -10,6 +10,7 @@ import {
 	runCreatedModuleWitness,
 	lspGatePopulation,
 	runLspGate,
+	runStoredReplayWitness,
 	runVenvInstallWitness,
 } from "../../scripts/smoke-tools.mjs";
 import yaml from "../../clients/deps/js-yaml.js";
@@ -646,16 +647,17 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		expect(output.join("\n")).toContain("LSP created-module witness");
 		expect(output.join("\n")).toContain("pyright createdModule");
 		// Every row after `appears` stays red: the scripted server reports a
-		// finding for every file and every import missing. 9 = the 5 grid
+		// finding for every file and every import missing. 12 = the 5 grid
 		// phases python runs (#5949: fixToClean, repeatWriteSilent,
 		// createdModule over both creation cases, secondProject,
 		// confirmedClean) + 3 born-after-start config rows
 		// (`runBornAfterStartConfigWitness`: config file, root marker, root
 		// marker with no ancestor marker, added by #4532's gap 14) + 1
-		// lockfile-less venv install row (`runVenvInstallWitness`, #4532 gap 3).
+		// lockfile-less venv install row (`runVenvInstallWitness`, #4532 gap 3)
+		// + 3 stored-answer rows (`runStoredReplayWitness`, #6547).
 		expect(output.join("\n")).toContain("born after start (config file)");
 		expect(output.join("\n")).toContain("venv install (no lockfile)");
-		expect(failures).toBe(9);
+		expect(failures).toBe(12);
 	});
 
 	// Recurrence: the one-call witness red-flaked locally (2 of 5 pyright runs
@@ -958,5 +960,41 @@ describe("LSP gate asked-for rows (#6475)", () => {
 			/✗ +typescript +probe-primary fixToClean .*produced no row/,
 		);
 		expect(code).toBe(1);
+	});
+});
+
+// #6547: the nightly row must red on the defect it is named after. The real
+// route's own cases are in tests/tools/lsp-diagnostics-closed-change-4535.
+describe("stored-answer witness (#6547)", () => {
+	it.each([
+		["passes a product that asks again", false, "pass"],
+		["reds a product that replays the clean answer", true, "fail"],
+	])("%s", async (_name, replays, state) => {
+		const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript");
+		const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6547-"));
+		tempHomes.push(workspace);
+		const rows = await runStoredReplayWitness(typescript as never, {
+			workspace,
+			execute: async (...[, params]: never[]) => {
+				const user = (params as { paths: string[] }).paths[0] as string;
+				const module = user.replace("_user.ts", ".ts");
+				const whole =
+					fs.existsSync(module) &&
+					fs.readFileSync(module, "utf8").includes("VALUE");
+				return {
+					content: [
+						{
+							text:
+								whole || replays
+									? "Outcomes: clean=1, findings=0"
+									: "Outcomes: clean=0, findings=1\nhas no exported member 'VALUE'",
+						},
+					],
+				};
+			},
+			deadlineMs: 200,
+			intervalMs: 5,
+		});
+		expect(rows.map((row) => row.state)).toEqual([state, state, state]);
 	});
 });

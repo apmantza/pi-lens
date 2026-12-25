@@ -263,6 +263,11 @@ async function sample(tree, scratch) {
 	);
 
 	const cache = await imp("clients/lsp/workspace-diagnostics-cache.js");
+	// #6547: a replay reads the project stamp first. A build from before it has
+	// no such module and ignores the argument.
+	const { readProjectDiskStamp } = await imp(
+		"clients/project-disk-stamp.js",
+	).catch(() => ({ readProjectDiskStamp: () => undefined }));
 	for (const [metric, count] of [
 		["replay_small", REPLAY_SMALL],
 		["replay_large", REPLAY_LARGE],
@@ -276,7 +281,10 @@ async function sample(tree, scratch) {
 			files.push(file);
 		}
 		const scope = cache.buildScopeKey("all");
-		const writer = cache.createWorkspaceDiagnosticsCacheContext(dir);
+		const writer = cache.createWorkspaceDiagnosticsCacheContext(
+			dir,
+			await readProjectDiskStamp(dir),
+		);
 		for (const [i, file] of files.entries()) {
 			const stat = fs.statSync(file);
 			// Every fourth entry carries a finding, so the expiry policy runs.
@@ -306,7 +314,10 @@ async function sample(tree, scratch) {
 		writer.persist();
 		let served = 0;
 		result[metric] = await timed(async () => {
-			const reader = cache.createWorkspaceDiagnosticsCacheContext(dir);
+			const reader = cache.createWorkspaceDiagnosticsCacheContext(
+				dir,
+				await readProjectDiskStamp(dir),
+			);
 			for (const file of files) {
 				if (reader.lookup(file, scope)) served++;
 			}

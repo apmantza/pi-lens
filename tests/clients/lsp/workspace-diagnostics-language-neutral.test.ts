@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { unchangedStamp } from "../../support/unchanged-cache-context.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import {
 	PROJECT_SNAPSHOT_VERSION,
@@ -25,7 +26,6 @@ import {
 	saveWorkspaceDiagnosticsCache,
 	WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
 } from "../../../clients/lsp/workspace-diagnostics-cache.js";
-import { CacheManager } from "../../../clients/cache-manager.js";
 import { importFactsApplyTo } from "../../../clients/dispatch/facts/import-facts.js";
 import { LANGUAGES } from "../../../clients/language-registry.js";
 import { LSP_SERVERS } from "../../../clients/lsp/server.js";
@@ -228,7 +228,9 @@ describe("language-neutral workspace resync (#2817)", () => {
 			// reaches the separate uncovered-facts fallback after the same cache hit.
 			scannedAt: Date.now(),
 			scopeKey,
-			depIndexAtScan: true,
+			diskStamp: "unchanged",
+			// A claim the no-facts row cannot make: the lookup would refuse it first.
+			depIndexAtScan: filePath === factsImporter,
 		});
 		saveWorkspaceDiagnosticsCache(workspace, {
 			version: WORKSPACE_DIAGNOSTICS_CACHE_VERSION,
@@ -237,24 +239,16 @@ describe("language-neutral workspace resync (#2817)", () => {
 				[cacheKeyFor(fallbackImporter)]: stale(fallbackImporter),
 			},
 		});
-		const { createLensDiagnosticsTool } =
-			await import("../../../tools/lens-diagnostics.js");
-		const result = await createLensDiagnosticsTool(
-			new CacheManager(),
-			() => workspace,
-			() => service,
-		).execute(
-			"language-neutral-2817",
-			{
-				mode: "full",
-				paths: [factsImporter, fallbackImporter],
-				refreshRunners: "none",
-			},
-			new AbortController().signal,
-			null,
-			{ cwd: workspace },
-		);
-		const text = String((result as any).content?.[0]?.text);
+		// The sweep itself: a full check first looks at every held document (#6547),
+		// which would send the didChange below whatever the sweep does.
+		const diskStamp = unchangedStamp(workspace);
+		const results = await service.runWorkspaceDiagnostics(workspace, {
+			files: [factsImporter, fallbackImporter],
+			diskStamp,
+		});
+		const text = JSON.stringify(results);
+		// The control: its entry was replayed, so the lookup served a hit.
+		expect(text).toContain(`stale ${path.basename(factsImporter)}`);
 		expect(text).not.toContain(`stale ${path.basename(fallbackImporter)}`);
 		const dependencyUri = `file://${factsDependency}`;
 		expect(fs.readFileSync(traceFile, "utf8")).toContain(
@@ -284,6 +278,7 @@ describe("language-neutral workspace resync (#2817)", () => {
 		});
 		await service.runWorkspaceDiagnostics(workspace, {
 			files: [factsImporter],
+			diskStamp,
 		});
 		expect(fs.readFileSync(traceFile, "utf8")).not.toContain(
 			`textDocument/didChange ${dependencyUri}`,
