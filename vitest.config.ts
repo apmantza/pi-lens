@@ -690,6 +690,8 @@ export const realHarnessInclude = [
 // tests load is a reason too. A real child, a timer or a slow case is not: such a
 // file goes to the default project (or, with a language server, to lsp-spawn-heavy).
 export const wallClockBudgetInclude = [
+	// The product answers "not checked" for an importer it did not read in 300 ms.
+	"tests/clients/agent-delete-6541.test.ts",
 	// #4148: a 199K-blank-line rule is a real event-loop occupancy witness for
 	// validateRule's synchronous language extraction, so it runs serialized.
 	"tests/clients/ast-grep-rule-regex-budget.test.ts",

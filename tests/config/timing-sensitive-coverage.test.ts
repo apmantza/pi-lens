@@ -52,6 +52,8 @@ const timingSensitiveNonSamplerMembers: Readonly<Record<string, string>> = {
 // verdict, the file changes what other tests load, or its own children fill the
 // 4-core runner. A slow test is no reason.
 const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
+	"tests/clients/agent-delete-6541.test.ts":
+		"clients/gone-importers.ts stops reading importers after GONE_IMPORTERS_BUDGET_MS (300 ms), and beside two files and a busy host a case read that answer",
 	"tests/clients/cascade-graph-occupancy.test.ts":
 		"asserts the ratio t(4N)/t(N) of two real durations (#4046)",
 	"tests/clients/lsp/service-notify-cpu-liveness.test.ts":
