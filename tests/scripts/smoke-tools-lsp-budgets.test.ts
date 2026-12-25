@@ -165,6 +165,26 @@ describe("classifySeededPath", () => {
 	});
 });
 
+// Recurrence: #6475, an unconfirmed sweep answer has its own verdict, never a
+// pass, and a finding that did arrive still passes.
+describe("classifySeededPath with an unconfirmed answer", () => {
+	const seen = {
+		pathCell: "sweep",
+		elapsedMs: 10,
+		budgetMs: 1500,
+		unconfirmed: true,
+	};
+	it("fails as unconfirmed when the finding is missing", () => {
+		expect(classifySeededPath({ ...seen, found: false })).toMatchObject({
+			state: "fail",
+			verdict: "unconfirmed",
+		});
+	});
+	it("passes when the finding is there", () => {
+		expect(classifySeededPath({ ...seen, found: true }).state).toBe("pass");
+	});
+});
+
 describe("classifyTurnEndCell", () => {
 	it("passes when the finding was delivered inline (nothing to collect)", () => {
 		const row = classifyTurnEndCell({
