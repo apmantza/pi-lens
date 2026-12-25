@@ -1723,6 +1723,7 @@ export class ClientRegistry {
 					echoesOwnNotice: server.echoesOwnNotice,
 					// #6230: the measured departures the evidence reading applies.
 					deviations: server.deviations,
+					resendRecheck: server.resendRecheck,
 					onDiagnosticsPublished: (serverId) => {
 						this.hooks.noteDiagnosticsPublished(serverId);
 					},

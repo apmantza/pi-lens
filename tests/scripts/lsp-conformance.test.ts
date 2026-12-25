@@ -2888,7 +2888,7 @@ describe("per-flag evidence (#6279)", () => {
 		expect(of("typescript")).toContain("silentOnClean");
 		// yaml also declares its measured idle-eviction behaviour.
 		expect(of("yaml")).toEqual(["diagnosticsFence", "idleEviction"]);
-		expect(of("cpp")).toEqual(["idleEviction"]);
+		expect(of("cpp")).toEqual(["resendRecheck", "idleEviction"]);
 		// An `unmeasured` declaration is the default, not a carried flag.
 		expect(of("go")).not.toContain("idleEviction");
 		expect(of("ast-grep")).toEqual(
@@ -3160,6 +3160,21 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 			matrixRules,
 		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
 		expect(of).toMatchObject({ conforms: [], notExercised: ["typescript"] });
+	});
+
+	// Recurrence #6574: clangd's declared silence read as a departure, and cue's
+	// answer to the text with the finding read as one from its silence on a
+	// clean text (run 51670562191 has both).
+	it("reads the re-send against the value the server declares", () => {
+		const read = FLAG_RULES.find((rule) => rule.flag === "resendRecheck")!
+			.subject!.read!;
+		const answered = { lastAnswered: true, answers: 1 };
+		const silent = { lastAnswered: true, answers: 0 };
+		expect(read(silent, "when-forced")).toBe("yes");
+		expect(read(answered, "when-forced")).toBe("no");
+		expect(read(answered, "silent")).toBeNull();
+		expect(read(silent, "rechecks")).toBe("no");
+		expect(read({ ...silent, lastAnswered: false }, "when-forced")).toBeNull();
 	});
 
 	it("reads a clean-to-clean silence no later answer confirms as not exercised, never a departure", () => {

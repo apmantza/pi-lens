@@ -1542,6 +1542,7 @@ export function createTreeBinaryServer(spec: {
 	args?: string[];
 	/** Idle-eviction policy override; defaults to `unmeasured` (resident). */
 	idleEviction?: "transparent" | "resident" | "unmeasured";
+	resendRecheck?: LSPServerInfo["resendRecheck"];
 }): LSPServerInfo {
 	return {
 		orphanProcess: {
@@ -1552,6 +1553,7 @@ export function createTreeBinaryServer(spec: {
 		name: spec.name,
 		extensions: spec.extensions,
 		idleEviction: spec.idleEviction ?? "unmeasured",
+		...(spec.resendRecheck && { resendRecheck: spec.resendRecheck }),
 		// The spec declares no role, so the factory applies the stated default
 		// (#1488) — see `createInteractiveServer`.
 		role: DEFAULT_LSP_SERVER_ROLE,

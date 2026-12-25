@@ -293,6 +293,10 @@ export const LuaServer: LSPServerInfo = createTreeBinaryServer({
 export const CppServer: LSPServerInfo = createTreeBinaryServer({
 	id: "cpp",
 	idleEviction: "transparent",
+	// #6574: clangd 22.1.0 over raw JSON-RPC, a didChange of the same text and a
+	// didSave: no publish 4/4 with no header changed, a publish 2/2 with one
+	// changed. With both fields: a publish 6/6, about 120 ms after the send.
+	resendRecheck: "when-forced",
 	name: "clangd",
 	extensions: KIND_EXTENSIONS["cxx"],
 	root: serverRoot("cpp"),
@@ -455,6 +459,11 @@ export const CueServer: LSPServerInfo = launchedServer({
 	orphanProcess: { names: ["cue"], images: ["cue.exe"] },
 	id: "cue",
 	idleEviction: "unmeasured",
+	// #6574: cue 0.18.1 over raw JSON-RPC: a clean text sent again got no publish
+	// in 38 of 38 sends. A change of the module's language version was published
+	// for the open file after the watched-file event: a new finding after 600 ms,
+	// a cleared one after 2 ms.
+	resendRecheck: "silent",
 	role: "language",
 	name: "CUE Language Server",
 	extensions: KIND_EXTENSIONS["cue"],

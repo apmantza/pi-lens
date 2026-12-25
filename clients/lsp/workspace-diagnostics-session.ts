@@ -31,6 +31,7 @@ export function resetWorkspaceDiagnosticsCacheSession(
 ): void {
 	_sessionStartedAt = startedAt;
 	_fileCreations.clear();
+	_watchedEventsSent.clear();
 	_allFilesChangedAt = 0;
 }
 
@@ -91,6 +92,14 @@ const _fileCreations = new BoundedFifoMap<string, FileCreation>(
 	MAX_FILE_CREATIONS,
 );
 let _allFilesChangedAt = 0;
+/**
+ * #6574: when each `silent` client was last sent a watched-file event for a
+ * path. Its own bound: a proof must not push a change out of the record above.
+ * A proof the bound drops leaves its change counted.
+ */
+const _watchedEventsSent = new BoundedFifoMap<string, number>(
+	MAX_FILE_CREATIONS,
+);
 
 /** Record that the client for `serverId` at `root` just sent `paths` as Created. */
 export function noteWorkspaceFileCreated(
@@ -98,7 +107,7 @@ export function noteWorkspaceFileCreated(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
-	sentTo?: "holders",
+	sentTo?: FileCreation["sentTo"],
 ): void {
 	// A record a sender already delivered keys apart, so it never absorbs
 	// another origin's record for the same path and hides that one from the
@@ -166,4 +175,27 @@ export function workspaceFileCreatedAtFor(
 		}
 	}
 	return latest;
+}
+
+/**
+ * #6574: the client for `serverId` at `root` was sent an event at `at` that
+ * `paths` were created or edited, and the write landed.
+ */
+export function noteWatchedEventSent(
+	serverId: string,
+	root: string,
+	paths: readonly string[],
+	at: number,
+): void {
+	for (const path of paths)
+		_watchedEventsSent.set(`${serverId}\0${root}\0${path}`, at);
+}
+
+/** When {@link noteWatchedEventSent} last named `path` for this client (0: never). */
+export function watchedEventSentAt(
+	serverId: string,
+	root: string,
+	path: string,
+): number {
+	return _watchedEventsSent.get(`${serverId}\0${root}\0${path}`) ?? 0;
 }
