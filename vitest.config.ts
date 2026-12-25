@@ -533,6 +533,9 @@ const lspSpawnHeavyInclude = [
 	// a real stdio fake-server child in its closed-file cache profile; waits on
 	// a real handshake and a push round per call, like #4346's.
 	"tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
+	// #6547: both production diagnostics tools and LSPService over real stdio
+	// fake-server children, restarted between checks.
+	"tests/tools/stored-clean-replay-6547.test.ts",
 ];
 
 // Real pi RPC sessions execute the built extension and a real host tool. Keep

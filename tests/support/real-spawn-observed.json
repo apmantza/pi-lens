@@ -2342,6 +2342,12 @@
       "execFile:getconf via tests/tools/project-report.test.ts:28"
     ]
   },
+  "tools/stored-clean-replay-6547.test.ts": {
+    "reason": "whether a server published, answered a request or stayed silent, and in which order, exists only on a real stdio wire; the case is that a publication was read as the answer, which a mock client would restate. The child is the shared fake server behind a shim, git is the full check's own changed-file read; lsp-spawn-heavy serializes the file.",
+    "routes": [
+      "spawn:git via tests/tools/stored-clean-replay-6547.test.ts:121"
+    ]
+  },
   "tools/symbol-search.test.ts": {
     "reason": "starts real `git` child process(es) (spawn), called from the file itself (tests/tools/symbol-search.test.ts:259), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

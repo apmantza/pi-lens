@@ -1508,6 +1508,13 @@ export type DegradationKind =
 	 */
 	| "lsp-project-refresh-retries-exhausted"
 	/**
+	 * `lsp-project-stamp-unknown`: #6547: the disk stamp of a project could not
+	 * be read (over its file cap, an unreadable folder, or the home folder), so
+	 * no stored diagnostics are replayed for it and each full check asks its
+	 * servers again. Subject is the walked root, once per session.
+	 */
+	| "lsp-project-stamp-unknown"
+	/**
 	 * `lsp-pull-diagnostic-timeout`: A `textDocument/diagnostic` or `workspace/diagnostic` pull's per-request
 	 * `withDeadline` abandoned a GENUINELY dispatched request (#1771). Every
 	 * pull timeout emits a detailed `lsp_pull_diagnostic_timeout` latency.log

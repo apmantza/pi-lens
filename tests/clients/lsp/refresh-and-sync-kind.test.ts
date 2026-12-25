@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { unchangedCacheContext } from "../../support/unchanged-cache-context.js";
 
 import {
 	killProcessTree,
@@ -34,10 +35,7 @@ import { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { wireSummaryFor } from "../../../clients/lsp/wire-observability.js";
-import {
-	createWorkspaceDiagnosticsCacheContext,
-	loadWorkspaceDiagnosticsCache,
-} from "../../../clients/lsp/workspace-diagnostics-cache.js";
+import { loadWorkspaceDiagnosticsCache } from "../../../clients/lsp/workspace-diagnostics-cache.js";
 import { negotiateSyncKind } from "../../../clients/lsp/sync-kind.js";
 import { getRecentLoggedPhases } from "../../../clients/latency-logger.js";
 import type { PositionEncoding } from "../../../clients/lsp/position-encoding.js";
@@ -90,7 +88,7 @@ describe("workspace/diagnostic/refresh handler (#1669)", () => {
 		// review F1) knows to clear. A raw `saveWorkspaceDiagnosticsCache` call
 		// writes the file without ever registering it, which would prove
 		// nothing about the refresh handler's real behavior.
-		const ctx = createWorkspaceDiagnosticsCacheContext(root);
+		const ctx = unchangedCacheContext(root);
 		ctx.record(path.join(root, "app.ts"), "all|", [], 1);
 		ctx.persist();
 		expect(
@@ -1917,7 +1915,7 @@ describe("workspace/diagnostic/refresh reaches an unregistered cwd's on-disk cac
 
 			// A LATER sweep for this cwd (its first `createWorkspaceDiagnosticsCacheContext`
 			// call in this process) must not resurrect the stale entry either.
-			const ctx = createWorkspaceDiagnosticsCacheContext(root);
+			const ctx = unchangedCacheContext(root);
 			expect(ctx.lookup(filePath, "all|")).toBeUndefined();
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
@@ -1987,7 +1985,7 @@ describe("createWorkspaceDiagnosticsCacheContext.lookup() honors a mid-sweep cle
 			const mtimeMs = fs.statSync(filePath).mtimeMs;
 
 			// A sweep starts and records+persists a fresh entry for `a.ts`.
-			const ctx = createWorkspaceDiagnosticsCacheContext(root);
+			const ctx = unchangedCacheContext(root);
 			ctx.record(
 				filePath,
 				"all|",

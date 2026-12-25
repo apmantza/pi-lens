@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unchangedStamp } from "../../support/unchanged-cache-context.js";
 import type {
 	LSPClientInfo,
 	LSPDiagnostic,
@@ -486,7 +487,10 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 			});
 			const { createWorkspaceDiagnosticsCacheContext } =
 				await import("../../../clients/lsp/workspace-diagnostics-cache.js");
-			const seed = createWorkspaceDiagnosticsCacheContext(dir);
+			const seed = createWorkspaceDiagnosticsCacheContext(
+				dir,
+				unchangedStamp(dir),
+			);
 			seed.record(
 				cachedFile,
 				oldKey,
@@ -524,6 +528,7 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 			const sweep = new WorkspaceSweep(ctx.host);
 			const results = await sweep.runWorkspaceDiagnostics(dir, {
 				files: [pullFile, cachedFile],
+				diskStamp: unchangedStamp(dir),
 				excludeServerIdsForFile: () => new Set(switchedOff ? ["ast-grep"] : []),
 			});
 			const entry =
@@ -580,6 +585,7 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 						sizeBytes: fs.statSync(b).size,
 						scannedAt: Date.now(),
 						scopeKey: SWEEP_SCOPE,
+						diskStamp: "unchanged",
 					},
 				},
 			});
@@ -663,6 +669,7 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 			});
 			return new WorkspaceSweep(ctx.host).runWorkspaceDiagnostics(tmpDir, {
 				files: [a, b],
+				diskStamp: unchangedStamp(tmpDir),
 			});
 		}
 

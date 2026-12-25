@@ -18,6 +18,7 @@ import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -93,8 +94,8 @@ function project(
 	files: Record<string, string>,
 ): (file: string) => string {
 	const at = (file: string) => path.resolve(workspace, name, file);
-	for (const [file, text] of Object.entries({ "package.json": "{}", ...files }))
-		write(at(file), text, true);
+	const all = { ...REPOSITORY, "package.json": "{}", ...files };
+	for (const [file, text] of Object.entries(all)) write(at(file), text, true);
 	return at;
 }
 
@@ -106,6 +107,12 @@ function write(file: string, text: string, old = false): void {
 		fs.utimesSync(file, past, past);
 	}
 }
+
+/**
+ * Makes a project a repository of its own. Without it the disk stamp (#6547)
+ * covers the folder above, where the servers write their traces.
+ */
+const REPOSITORY = { ".git/HEAD": "ref: refs/heads/main\n" };
 
 /** An importer pi-lens cannot resolve, and the module it reads. */
 const unresolved = (name: string) =>
@@ -588,8 +595,9 @@ describe("an unchanged project (#4535)", () => {
 		try {
 			expect(await ask()).toContain("clean=1,");
 			expect(reads.mock.calls.filter(([f]) => f === at("dep.ts"))).toEqual([]);
-			// One walk: the project's own root is not looked at a second time.
-			expect(lists.mock.calls.filter(([d]) => d === at("src"))).toHaveLength(1);
+			// Two walks, the stamp's (#6547) and the look's: the project's own root
+			// is not looked at a second time.
+			expect(lists.mock.calls.filter(([d]) => d === at("src"))).toHaveLength(2);
 		} finally {
 			reads.mockRestore();
 			lists.mockRestore();
@@ -912,7 +920,8 @@ describe("the bounds of the look (#4535)", () => {
 			await lookForOutOfBandChanges(root, "tool_call");
 			await lookForOutOfBandChanges(root, "tool_call");
 			release();
-			expect((await answer)(path.join(root, "a.ts")), name).toBe(stale);
+			const { mayBeStale } = await answer;
+			expect(mayBeStale(path.join(root, "a.ts")), name).toBe(stale);
 		} finally {
 			release();
 			spy.mockRestore();
@@ -920,6 +929,56 @@ describe("the bounds of the look (#4535)", () => {
 			syncBuiltinESMExports();
 		}
 	});
+
+	// Recurrence: #6566 round 4. The stamp's walk took no abort, so a cancelled
+	// call waited for its whole length and then swept every held document.
+	it("lets go of a walk, and sweeps nothing, once its caller aborts", async () => {
+		const slow = path.join(workspace, "aborted-walk");
+		fs.mkdirSync(path.join(slow, ".git"), { recursive: true });
+		let walkEnded = false;
+		const abort = new AbortController();
+		const spy = vi.spyOn(fsp, "readdir").mockImplementation((async () => {
+			abort.abort();
+			// Ends by itself, so a call that waits for it fails and hangs nothing.
+			for (let turn = 0; turn < 50; turn++) await setImmediate();
+			walkEnded = true;
+			return [];
+		}) as never);
+		syncBuiltinESMExports();
+		const sweepDocumentDrift = vi.fn();
+		try {
+			const { diskStamp } = await lookBeforeAnswer(
+				slow,
+				[slow],
+				{ sweepDocumentDrift },
+				abort.signal,
+			);
+			expect(walkEnded).toBe(false);
+			expect(diskStamp).toBeUndefined();
+			expect(sweepDocumentDrift).not.toHaveBeenCalled();
+		} finally {
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	// Recurrence: #6566 round 4. `wasClean` threw on a file it could not stat,
+	// and the whole call failed with it.
+	// lane: every POSIX lane that is not root; win32 has no mode bits.
+	it("answers for the others when one stored file cannot be read", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		const at = project("unreadable", { "locked/a.ts": OLD, "b.ts": OLD });
+		const ask = () =>
+			diagnose({ paths: [at("locked/a.ts"), at("b.ts")] }, at(""));
+		expect(await ask()).toContain("clean=2,");
+		fs.chmodSync(at("locked"), 0o000);
+		try {
+			expect(await ask()).toContain("clean=1,");
+		} finally {
+			fs.chmodSync(at("locked"), 0o755);
+		}
+	}, 60_000);
 
 	// Recurrence: the batch route served and recorded a clean entry for a file
 	// the look could not vouch for, so it stayed clean once the tree shrank.
@@ -952,23 +1011,27 @@ describe("the bounds of the look (#4535)", () => {
 			serves: (file: string) => file.endsWith(".ts"),
 			wants: (file: string) => file.endsWith(".ts"),
 		}));
-		const look = (live: typeof roots) =>
-			lookBeforeAnswer(
-				path.join(workspace, "many"),
-				[path.join(workspace, "many")],
-				{
-					livePrimaryClientRoots: () => live,
-					closedFileWatchers: () => watchers,
-				},
-			);
+		const many = path.join(workspace, "many");
+		// A project of its own, so the stamp's walk is this folder only.
+		fs.mkdirSync(path.join(many, ".git"));
+		const look = (live: typeof roots, cwd = "") =>
+			lookBeforeAnswer(path.join(many, cwd), [many], {
+				livePrimaryClientRoots: () => live,
+				closedFileWatchers: () => watchers,
+			});
 		// An earlier look at the two vouches for nothing now.
 		await look(roots.slice(8));
-		const mayBeStale = await look(roots);
+		const { mayBeStale, diskStamp } = await look(roots);
 
 		expect(
 			roots.map(({ root }) => mayBeStale(path.join(root, "a.ts"))),
 		).toEqual([...Array(8).fill(false), true, true]);
 		expect(mayBeStale(path.join(roots[9]?.root ?? "", "a.md"))).toBe(false);
+		// #6547: so no stored answer of this project is replayed, and those of a
+		// project with no such root still are.
+		expect(diskStamp).toBeUndefined();
+		fs.mkdirSync(path.join(many, "r0", ".git"));
+		expect((await look(roots, "r0")).diskStamp).toBeDefined();
 		expect(
 			getDegradationSummary()
 				.filter((entry) => entry.kind === "lsp-source-look-capped")

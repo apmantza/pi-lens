@@ -32,6 +32,7 @@ import {
 	normalizeMapKey,
 	realpathOrResolve,
 } from "../path-utils.js";
+import type { ProjectDiskStamp } from "../project-disk-stamp.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { isWarmAttached, tryWarmAttachedDiagnostics } from "../warm-attach.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
@@ -39,6 +40,7 @@ import type { SpawnedServer } from "./client-registry.js";
 import { getServersForFileWithConfig } from "./config.js";
 import {
 	goPackageFilesToAnnounce,
+	type ImportScope,
 	importTargetsToAnnounce,
 } from "./created-import-targets.js";
 import {
@@ -435,6 +437,7 @@ export interface WorkspaceSweepTouchOptions {
 	source?: string;
 	maxClientWaitMs?: number;
 	maxDiagnosticsWaitMs?: number;
+	replyDeadlineAt?: number;
 	excludeServerIds?: ReadonlySet<string>;
 	sweepIndexGate?: SweepIndexGate;
 	warmupOverride?: boolean;
@@ -501,6 +504,11 @@ export interface WorkspaceSweepOptions {
 	excludeServerIdsForFile?: (
 		filePath: string,
 	) => ReadonlySet<string> | undefined;
+	/**
+	 * #6547: the project's disk stamp from `lookBeforeAnswer`, read before this
+	 * sweep. Without it every file is asked again and no stored answer is served.
+	 */
+	diskStamp?: ProjectDiskStamp | undefined;
 }
 
 /**
@@ -1022,8 +1030,10 @@ export class WorkspaceSweep {
 		// module's doc comment for the invalidation rules (own-mtime +
 		// best-effort cross-file dependency staleness) and why `scopeKey` exists
 		// (this sweep's `excludeServerIds` differs from that tool's).
-		const workspaceDiagnosticsCacheCtx =
-			createWorkspaceDiagnosticsCacheContext(root);
+		const workspaceDiagnosticsCacheCtx = createWorkspaceDiagnosticsCacheContext(
+			root,
+			options.diskStamp,
+		);
 		// #6418: pair each recorded entry with the scope key its touch actually
 		// used, so a project switch that flips mid-sweep cannot key rows under a
 		// scope that did not produce them.
@@ -1072,21 +1082,28 @@ export class WorkspaceSweep {
 		// the last sweep must reach its servers first. #4346: so must one only
 		// a file's imports name (created outside pi-lens), for every file a
 		// fresh clean entry will not answer (#4368 r1 F1), and a Go file's
-		// package files; each resolved file's imports go to the cache.
+		// package files; each resolved file's imports go to the cache. #6547: the
+		// files that were clean until the project changed go in their own capped
+		// call, as in the batch, so they displace none of the others.
+		const wasClean: string[] = [];
+		const others: string[] = [];
+		for (const filePath of files) {
+			const scopeKey = sweepScopeKeyForFile(filePath);
+			const group = workspaceDiagnosticsCacheCtx.wasClean(filePath, scopeKey)
+				? wasClean
+				: others;
+			// Asked second: it drops the entry it refuses.
+			if (!workspaceDiagnosticsCacheCtx.servesClean(filePath, scopeKey))
+				group.push(filePath);
+		}
+		const noteScope = (filePath: string, scope: ImportScope) =>
+			workspaceDiagnosticsCacheCtx.noteImportScope(filePath, scope);
 		this.host.announceCreatedFiles(
 			[...files, ...goPackageFilesToAnnounce(files)],
-			await importTargetsToAnnounce(
-				root,
-				files.filter(
-					(filePath) =>
-						!workspaceDiagnosticsCacheCtx.servesClean(
-							filePath,
-							sweepScopeKeyForFile(filePath),
-						),
-				),
-				(filePath, scope) =>
-					workspaceDiagnosticsCacheCtx.noteImportScope(filePath, scope),
-			),
+			[
+				...(await importTargetsToAnnounce(root, others, noteScope)),
+				...(await importTargetsToAnnounce(root, wasClean, noteScope)),
+			],
 		);
 		const cachedResults: LSPWorkspaceDiagnosticResult[] = [];
 		const filesToTouch: string[] = [];
@@ -1501,6 +1518,10 @@ export class WorkspaceSweep {
 								collectDiagnostics: true,
 								clientScope: "all",
 								source: "lens_diagnostics_full",
+								// #6547: a slow file's answer is worth this file's whole
+								// budget. Cut short, the same check starts over on every
+								// sweep and the file is never confirmed.
+								replyDeadlineAt: Date.now() + perFileMs,
 								// #584: opengrep's findings for a full sweep come from the
 								// `opengrep-client.ts` CLI extractor (one project-wide scan,
 								// cached, read via extractors.ts) instead — see the
