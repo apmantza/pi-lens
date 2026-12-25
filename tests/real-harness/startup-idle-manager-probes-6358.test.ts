@@ -65,6 +65,8 @@ const PI_ENTRY = (() => {
 	return path.join(PI_PACKAGE_DIR, manifest.bin.pi);
 })();
 
+// Longer than the 30 s startup timers (managed-tool refresh, orphan backstop),
+// so a spawn from either lands inside the window.
 const WINDOW_MS = 32_000;
 const STOP_GRACE_MS = 3_000;
 const MANAGER_NAMES = new Set(["npm", "pnpm", "yarn", "bun"]);
@@ -455,8 +457,10 @@ describe.skipIf(process.platform !== "linux")(
 				gitExecFileSync("git", ["init", "-q"], { cwd: repo });
 				fs.writeFileSync(path.join(repo, "main.py"), "value = 1\n");
 
-				const withExtension = await runIdle(env.tmpDir, repo, "with", true);
-				const control = await runIdle(env.tmpDir, repo, "without", false);
+				const [withExtension, control] = await Promise.all([
+					runIdle(env.tmpDir, repo, "with", true),
+					runIdle(env.tmpDir, repo, "without", false),
+				]);
 
 				const trustLog = readNdjsonRows<{
 					message?: string;

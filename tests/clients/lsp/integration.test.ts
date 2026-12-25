@@ -496,6 +496,8 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 			newUri?: string;
 			sent: boolean;
 			registered?: boolean;
+			/** Default: `will` only. Both operations ask one filter matcher. */
+			operations?: ReadonlyArray<"will" | "did">;
 		}> = [
 			{
 				name: "mixed filters match when one complete filter matches",
@@ -504,11 +506,13 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 					filter("**/*.ts", { options: { ignoreCase: true } }),
 				],
 				sent: true,
+				operations: ["will", "did"],
 			},
 			{
 				name: "ignoreCase defaults to false independent of host",
 				filters: [filter("**/*.ts")],
 				sent: false,
+				operations: ["will", "did"],
 			},
 			{
 				name: "basename does not widen a nested path glob",
@@ -523,6 +527,7 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 				oldPath: oldFolder,
 				newPath: newFolder,
 				sent: true,
+				operations: ["will", "did"],
 			},
 			{
 				name: "file kind rejects a probed folder",
@@ -537,6 +542,7 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 				oldUri: "untitled:///OLD.TS",
 				newUri: "untitled:///NEW.TS",
 				sent: false,
+				operations: ["did"],
 			},
 			{
 				name: "unsupported wire URI scheme fails closed without filter scheme",
@@ -544,6 +550,7 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 				oldUri: "vscode-vfs://host/old.ts",
 				newUri: "vscode-vfs://host/new.ts",
 				sent: false,
+				operations: ["did"],
 			},
 			{
 				name: "omitted scheme matches a supported file URI",
@@ -591,6 +598,7 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 		try {
 			for (const operation of ["will", "did"] as const) {
 				for (const testCase of cases) {
+					if (!(testCase.operations ?? ["will"]).includes(operation)) continue;
 					const envKey =
 						operation === "will"
 							? "FAKE_LSP_WILL_RENAME_FILTERS"

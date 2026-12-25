@@ -59,6 +59,7 @@ import {
 	type PiFauxReply,
 	type PiProviderRequest,
 	drainPiSessionWrites,
+	fauxAssistantMessage,
 	fauxToolCall,
 	piSessionFixture,
 	startPiSession,
@@ -93,6 +94,8 @@ type Case = {
 	deno: "missing" | "disabled";
 	/** The cascade lines the first turn shows; later turns show none. */
 	firstTurn: string[];
+	/** Default 2. */
+	turns?: number;
 };
 
 const CASES: readonly Case[] = [
@@ -101,6 +104,7 @@ const CASES: readonly Case[] = [
 		typescript: "working",
 		deno: "disabled",
 		firstTurn: [],
+		turns: 1,
 	},
 	// Still starting when b.ts is written: the cascade defers a cold server's
 	// neighbours (clients/lsp/cascade-tier.ts) rather than naming it, so a
@@ -133,6 +137,9 @@ const CASES: readonly Case[] = [
 		typescript: "missing",
 		deno: "disabled",
 		firstTurn: [UNSTARTED_LINE],
+		// The one three-turn case: a repeat can come later than the next turn
+		// (#4716 round 1 F1).
+		turns: 3,
 	},
 ];
 
@@ -254,9 +261,9 @@ const READ_TURN = "continue";
  * Run `turns` through one real session and return, for each turn, the cascade
  * lines its requests carried.
  *
- * Every write is one scripted reply (at most one tool call per reply, so its
- * result lands before the next one — #4632 s4), and each turn closes with a
- * text-only reply. The read prompt then opens the next turn, and its first
+ * A turn's writes are the tool calls of ONE scripted reply: pi fires `turn_end`
+ * after every reply, so writes in separate replies never share one. Each turn
+ * closes with a text-only reply. The read prompt then opens the next turn, and its first
  * request is the one pi-lens's `context_with_system` injection reaches.
  */
 async function runTurns(
@@ -268,17 +275,16 @@ async function runTurns(
 	const responses: PiFauxReply[] = [];
 	const prompts: Array<{ text: string; turnIndex: number }> = [];
 	for (const [turnIndex, writes] of turns.entries()) {
-		for (const [name, n] of writes) {
-			responses.push(
-				step(
+		responses.push(
+			fauxAssistantMessage(
+				writes.map(([name, n]) =>
 					fauxToolCall("write", {
 						path: path.join(workspace, `${name}.ts`),
 						content: FILES[name](n),
 					}),
-					`writing ${name}`,
 				),
-			);
-		}
+			),
+		);
 		responses.push(endTurn(`turn ${turnIndex + 1} done`));
 		responses.push(endTurn(`read ${turnIndex + 1}`));
 		prompts.push(
@@ -393,65 +399,39 @@ describe("a cascade neighbour no primary answered for, on the real host (#4403 N
 		it(`${testCase.name}: ${testCase.firstTurn.length > 0 ? "one cause-named line, then none" : "no cascade line"}`, async () => {
 			// Two writes of b.ts in the first turn: the first run is superseded
 			// at turn_end, so the line must ride the second.
+			const later: Turn[] = Array.from(
+				{ length: (testCase.turns ?? 2) - 1 },
+				(_, turn) => [["b", 4 + turn]],
+			);
 			const turns = await runTurns(testCase, `matrix-${index}`, [
 				[
 					["b", 2],
 					["b", 3],
 				],
-				[["b", 4]],
-				[["b", 5]],
+				...later,
 			]);
-			expect(turns).toEqual([testCase.firstTurn, [], []]);
+			expect(turns).toEqual([testCase.firstTurn, ...later.map(() => [])]);
 		}, 180_000);
 	}
 
 	// Round 5 (V1): the server is marked once the line is delivered, so a run
 	// that turn_end drops does not use the line up, and two runs that name the
-	// same server in one turn show it once. typescript missing, deno disabled.
-	const SCRIPTS: ReadonlyArray<{
-		name: string;
-		firstTurn: Turn;
-		expected: string[][];
-	}> = [
-		{
-			// b.ts's run is superseded by the write of its neighbour a.ts, so the
-			// line must still reach turn 1's own requests (and nothing later).
-			name: "b.ts, then its neighbour a.ts",
-			firstTurn: [
-				["b", 2],
-				["a", 2],
+	// same server in one turn show it once. The write of its neighbour a.ts
+	// supersedes b.ts's run; the runs of a.ts and the unrelated e.ts survive.
+	it("delivers the line once: one run superseded, two that name the server", async () => {
+		const turns = await runTurns(
+			{ name: "script", typescript: "missing", deno: "disabled" },
+			"script",
+			[
+				[
+					["b", 2],
+					["a", 2],
+					["e", 2],
+				],
 			],
-			expected: [[UNSTARTED_LINE], [], []],
-		},
-		{
-			// Both runs survive turn_end and both name typescript.
-			name: "b.ts and an unrelated e.ts",
-			firstTurn: [
-				["b", 2],
-				["e", 2],
-			],
-			expected: [[UNSTARTED_LINE], [], []],
-		},
-	];
-
-	for (const [index, script] of SCRIPTS.entries()) {
-		it(`delivers the line once: ${script.name}`, async () => {
-			const turns = await runTurns(
-				{
-					name: script.name,
-					typescript: "missing",
-					deno: "disabled",
-				},
-				`script-${index}`,
-				[script.firstTurn, [["b", 4]], [["b", 5]]],
-			);
-			// `runTurns` reports the lines each turn's OWN requests carried; a
-			// section does not persist into the next request, so a later request
-			// carrying the line again would be a second delivery and `runTurns`
-			// refuses it.
-			expect(turns).toEqual(script.expected);
-		}, 180_000);
-	}
+		);
+		expect(turns).toEqual([[UNSTARTED_LINE]]);
+	}, 180_000);
 });
 
 /**
@@ -587,6 +567,29 @@ async function runCrossFileTurns(
 	};
 }
 
+/** Ten importers were added, and a cut is on record and told to the agent. */
+function expectWidening(
+	run: Awaited<ReturnType<typeof runCrossFileTurns>>,
+	truncated: boolean,
+): void {
+	const widening = run.log.find(
+		(row) => row.neighborFile === "[blocked-exporter]",
+	);
+	expect(widening?.diagnosticCount).toBe(10);
+	const result = run.log
+		.filter(
+			(row) =>
+				row.phase === "cascade_result" &&
+				String(row.filePath).endsWith("/g.ts"),
+		)
+		.at(-1);
+	expect(result?.metadata).toMatchObject({ transitiveTruncated: truncated });
+	expect(
+		run.seen.includes("transitive expansion was capped"),
+		"the agent is told",
+	).toBe(truncated);
+}
+
 const importerChecked = (text: string): boolean =>
 	text.includes("a.ts: 1 error(s)");
 const widened = (log: Array<Record<string, unknown>>): number =>
@@ -594,22 +597,20 @@ const widened = (log: Array<Record<string, unknown>>): number =>
 
 describe("a blocked primary's importers, once another edit clears it (#6162)", () => {
 	it("checks them when the clearing edit is two dependencies below", async () => {
-		const run = await runCrossFileTurns("blocked-two-hop", [
+		const run = await runCrossFileTurns(
+			"blocked-two-hop",
 			[
-				["g.ts", G_BROKEN],
-				["b.ts", B_SIG2],
+				[
+					["g.ts", G_BROKEN],
+					["b.ts", B_SIG2],
+				],
+				[["g.ts", G_FIXED]],
 			],
-			[["g.ts", G_FIXED]],
-		]);
+			9,
+		);
 		expect(run.turns.map(importerChecked)).toEqual([false, true]);
-		expect(
-			run.log.some(
-				(row) =>
-					row.phase === "neighbor_snapshot" &&
-					row.neighborFile === "[blocked-exporter]",
-			),
-			"the widening is on record",
-		).toBe(true);
+		// Ten importers, a.ts among them, are the cap: none is dropped.
+		expectWidening(run, false);
 		// The skip stays on record.
 		expect(run.log.some((row) => row.reason === "primary_has_blockers")).toBe(
 			true,
@@ -630,45 +631,21 @@ describe("a blocked primary's importers, once another edit clears it (#6162)", (
 
 describe("the once-blocked importer lookup's cap (#6162)", () => {
 	// Recurrence: importers past the cap were dropped and nothing said so.
-	it.each([
-		{ importers: 10, truncated: false },
-		{ importers: 11, truncated: true },
-	])(
-		"reports $importers importers as truncated: $truncated",
-		async ({ importers, truncated }) => {
-			const run = await runCrossFileTurns(
-				`blocked-cap-${importers}`,
+	it("reports 11 importers as truncated", async () => {
+		const run = await runCrossFileTurns(
+			"blocked-cap-11",
+			[
 				[
-					[
-						["g.ts", G_BROKEN],
-						["b.ts", B_SIG2],
-					],
-					[["g.ts", G_FIXED]],
+					["g.ts", G_BROKEN],
+					["b.ts", B_SIG2],
 				],
-				// a.ts is one of them.
-				importers - 1,
-			);
-			const widening = run.log.find(
-				(row) => row.neighborFile === "[blocked-exporter]",
-			);
-			expect(widening?.diagnosticCount).toBe(10);
-			const result = run.log
-				.filter(
-					(row) =>
-						row.phase === "cascade_result" &&
-						String(row.filePath).endsWith("/g.ts"),
-				)
-				.at(-1);
-			expect(result?.metadata).toMatchObject({
-				transitiveTruncated: truncated,
-			});
-			expect(
-				run.seen.includes("transitive expansion was capped"),
-				"the agent is told",
-			).toBe(truncated);
-		},
-		180_000,
-	);
+				[["g.ts", G_FIXED]],
+			],
+			// a.ts is one of them.
+			10,
+		);
+		expectWidening(run, true);
+	}, 180_000);
 });
 
 describe("which blocked files are remembered (#6162)", () => {

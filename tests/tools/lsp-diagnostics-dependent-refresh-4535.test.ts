@@ -26,6 +26,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../clients/test-utils.js";
+import { skipAnswerHolds } from "../support/skip-answer-holds.js";
 
 const PREFIX = "pi-lens-4535-dependent-refresh-";
 const fakeServer = fileURLToPath(
@@ -137,8 +138,9 @@ beforeAll(async () => {
 			'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
 			'process.env.FAKE_LSP_DEPENDENTS_ON_SAVE = "1";',
 			'process.env.FAKE_LSP_SAVE = "true";',
-			// #6294: a dependent's re-check lands after the save, as clangd's does.
-			'process.env.FAKE_LSP_DEFER_DEPENDENTS_MS = "300";',
+			// #6294: a dependent's re-check lands after the save, as clangd's does
+			// (55 to 60 ms measured).
+			'process.env.FAKE_LSP_DEFER_DEPENDENTS_MS = "60";',
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(trace)};`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
 			"",
@@ -165,6 +167,7 @@ beforeAll(async () => {
 		}),
 	);
 	const config = await import("../../clients/lsp/config.js");
+	skipAnswerHolds("save-ts");
 	await config.initLSPConfig(workspace);
 	const lsp = await import("../../clients/lsp/index.js");
 	service = lsp.getLSPService() as unknown as typeof service;

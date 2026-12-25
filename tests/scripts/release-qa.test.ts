@@ -2319,8 +2319,15 @@ describe("release-QA --mode call site (#6239 review F1)", () => {
 				fakePi,
 				[
 					"#!/usr/bin/env node",
+					'import fs from "node:fs";',
+					'import path from "node:path";',
 					"const args = process.argv.slice(2);",
 					'if (args[0] === "install") process.exit(0);',
+					// A failed warm ends the runner's 10 s watch of the log at once; no
+					// row of this baseline judges the warm.
+					"const home = process.env.PI_LENS_HOME;",
+					"fs.mkdirSync(home, { recursive: true });",
+					'fs.appendFileSync(path.join(home, "extension.log"), JSON.stringify({ ts: new Date().toISOString(), message: "warm failed" }) + "\\n");',
 					'process.stdin.setEncoding("utf8");',
 					'let buf = "";',
 					'process.stdin.on("data", (chunk) => {',
