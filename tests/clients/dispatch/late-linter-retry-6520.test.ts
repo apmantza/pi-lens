@@ -471,6 +471,9 @@ describe("a runner whose own child times out (#6520)", () => {
 			"slow-lint:reserved",
 			"slow-lint:started",
 		]);
+		expect(getDegradationSummary().map((group) => group.kind)).toContain(
+			"runner-timeout-retry",
+		);
 	});
 
 	it("ends after a second timeout: no third attempt, across project roots", async () => {
