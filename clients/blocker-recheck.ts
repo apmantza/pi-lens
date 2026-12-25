@@ -49,8 +49,8 @@ export const MAX_IMPORT_RECHECK_RUNS = 8;
 export const IMPORT_RECHECK_WAIT_MS = 1_500;
 
 /** When the record's rows last had an answer about the imports. */
-function checkedAtMs(record: InlineBlockerRecord): number {
-	return Math.max(record.recordedAtMs ?? 0, record.importsCheckedAtMs ?? 0);
+function checkedAtMs(entry: InlineBlockerRecord): number {
+	return Math.max(entry.recordedAtMs ?? 0, entry.importsCheckedAtMs ?? 0);
 }
 
 /** The runners to ask again, each with its recorded rows. */
@@ -121,10 +121,10 @@ export async function recheckBlockersOfChangedImports(
 	const candidates = runtime.blockers
 		.getInlineBlockersSnapshot({ sessionId: options.sessionId })
 		.filter(
-			(record) =>
-				!record.stale &&
-				!record.policySuppressed &&
-				rowsByRunner(record.diagnostics ?? []).size > 0,
+			(entry) =>
+				!entry.stale &&
+				!entry.policySuppressed &&
+				rowsByRunner(entry.diagnostics ?? []).size > 0,
 		)
 		.sort((a, b) => checkedAtMs(a) - checkedAtMs(b));
 	if (candidates.length === 0) return;
@@ -135,12 +135,12 @@ export async function recheckBlockersOfChangedImports(
 	let files = 0;
 	let waiting = 0;
 	let notStarted = 0;
-	for (const record of candidates) {
-		const { filePath } = record;
+	for (const entry of candidates) {
+		const { filePath } = entry;
 		// A file whose own bytes changed has its own rules (the sweep, the gate).
-		if (outsideChangeOf(record) !== "fresh") continue;
-		if (!(await importChanged(filePath, checkedAtMs(record)))) continue;
-		const rows = rowsByRunner(record.diagnostics ?? []);
+		if (outsideChangeOf(entry) !== "fresh") continue;
+		if (!(await importChanged(filePath, checkedAtMs(entry)))) continue;
+		const rows = rowsByRunner(entry.diagnostics ?? []);
 		const runnerIds = new Set(rows.keys());
 		files += 1;
 		if (runs + runnerIds.size > MAX_IMPORT_RECHECK_RUNS) {

@@ -7,7 +7,6 @@
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -31,6 +30,10 @@ import type { Diagnostic, PiAgentAPI } from "../../clients/dispatch/types.js";
 import { createGenerationSource } from "../../clients/generation-guard.js";
 import { HOOK_WALL_BUDGET_MS } from "../../clients/hook-budgets.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	getTmpRootRegistry,
+	registerTmpRoot,
+} from "../support/tmp-root-registry.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "s1";
@@ -192,11 +195,12 @@ describe("import re-check (#6560)", () => {
 				runnerId: "lsp",
 				serverId: "typescript",
 			}),
-			// An auxiliary server's row reads its own file; nobody owns the last.
+			// An auxiliary server's late row reads its own file and names the server
+			// as its runner; nobody owns the last.
 			debuggerRow({
 				rule: "secret",
 				tool: "opengrep",
-				runnerId: "lsp",
+				runnerId: "opengrep",
 				serverId: "opengrep",
 			}),
 			debuggerRow({ rule: "orphan", tool: "x", runnerId: undefined }),
@@ -226,9 +230,14 @@ describe("import re-check (#6560)", () => {
 		]);
 	});
 
-	it("starts no project tool on a file outside the project", async () => {
-		// #6105: an adopted root never runs its own binaries.
-		const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6560-other-"));
+	it("starts no refused runner on a file outside the project", async () => {
+		// An adopted root admits a short list of runners; tree-sitter is not on it.
+		// Under the checkout: pi-lens refuses its own temp dirs outright (#4867).
+		fs.mkdirSync(path.join(process.cwd(), ".probe-home"), { recursive: true });
+		const other = fs.mkdtempSync(
+			path.join(process.cwd(), ".probe-home", "pi-lens-6560-adopted-"),
+		);
+		registerTmpRoot(getTmpRootRegistry(), other, "registered");
 		try {
 			fs.mkdirSync(path.join(other, ".git"));
 			fs.writeFileSync(path.join(other, "go.mod"), "module x\n\ngo 1.22\n");
@@ -237,7 +246,7 @@ describe("import re-check (#6560)", () => {
 			const file = record(
 				"b.go",
 				"package x\n\nvar B = 1\n",
-				[debuggerRow({ runnerId: "golangci-lint", tool: "golangci-lint" })],
+				[debuggerRow()],
 				other,
 			);
 			runtime.recordProjectMutation({
@@ -246,7 +255,7 @@ describe("import re-check (#6560)", () => {
 			});
 			await recheck();
 			expect(marks(file)).toEqual([
-				["debugger-statement", "golangci-lint", undefined],
+				["debugger-statement", "tree-sitter", undefined],
 			]);
 		} finally {
 			fs.rmSync(other, { recursive: true, force: true });
