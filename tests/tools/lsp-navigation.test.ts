@@ -1854,32 +1854,40 @@ describe("lsp_navigation tool", () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
 		const filePath = path.join(tmpDir, "diag.ts");
 		fs.writeFileSync(filePath, 'const value: number = "a";\n');
-		Object.assign(mocked.service as object, {
-			touchFile: answered([]),
-			getAdvertisedCommands: vi
-				.fn()
-				.mockResolvedValue(["typescript.tsserverRequest"]),
-			executeCommand: vi.fn(
-				async (_file: string, _command: string, [ask]: unknown[]) => ({
-					executed: true,
-					result: {
-						success: true,
-						body:
-							ask === "semanticDiagnosticsSync"
-								? [
-										{
-											message: "Type 'string' is not assignable",
-											category: "error",
-											code: 2322,
-											startLocation: { line: 1, offset: 7 },
-											endLocation: { line: 1, offset: 12 },
-										},
-									]
-								: [],
-					},
-				}),
-			),
-		});
+		mocked.service = installLspService(
+			makeLspServiceDouble({
+				supportsLSP: vi.fn().mockReturnValue(true),
+				hasLSP: vi.fn().mockResolvedValue(true),
+				getWorkspaceDiagnosticsSupport: vi
+					.fn()
+					.mockResolvedValue({ mode: "push-only" }),
+				getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+				touchFile: answered([]),
+				getAdvertisedCommands: vi
+					.fn()
+					.mockResolvedValue(["typescript.tsserverRequest"]),
+				executeCommand: vi.fn(
+					async (_file: string, _command: string, [ask]: unknown[]) => ({
+						executed: true,
+						result: {
+							success: true,
+							body:
+								ask === "semanticDiagnosticsSync"
+									? [
+											{
+												message: "Type 'string' is not assignable",
+												category: "error",
+												code: 2322,
+												startLocation: { line: 1, offset: 7 },
+												endLocation: { line: 1, offset: 12 },
+											},
+										]
+									: [],
+						},
+					}),
+				),
+			}),
+		);
 		try {
 			const result = await tool.execute(
 				"sync-only-rows",
