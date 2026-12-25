@@ -1438,11 +1438,14 @@ export class LSPService {
 	private createdSince(client: LSPClientInfo, at: number): boolean {
 		// #6541: a disk change names its root as `normalizeMapKey` spells it, a
 		// client's own record as the client spells it. Both are this root.
-		const rootKey = normalizeMapKey(client.root);
+		// Spelled only for a record that the client's own spelling does not match.
+		let rootKey: string | undefined;
 		return (
 			workspaceFileCreatedAtFor(
 				(id) => id === client.serverId,
-				(root) => root === client.root || root === rootKey,
+				(root) =>
+					root === client.root ||
+					root === (rootKey ??= normalizeMapKey(client.root)),
 				(creation) =>
 					creation.sentTo !== "holders" &&
 					!lastPushSavedOn(client, creation.path),
