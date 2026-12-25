@@ -53,6 +53,7 @@ const { handleTurnEnd } = await import("../../../clients/runtime-turn.js");
 const { safeSpawnAsync } = await import("../../../clients/safe-spawn.js");
 const {
 	isInSpawnTimeoutCooldown,
+	noteSpawnTimeout,
 	reserveSpawnTimeoutRetry,
 	resetSpawnTimeoutCooldowns,
 	retargetSpawnTimeoutRetry,
@@ -893,4 +894,145 @@ describe("a retry checks the present before it starts (#6520)", () => {
 		expect(next.output).toContain(PENDING);
 		expect(state.starts).toBe(3);
 	}, 30_000);
+});
+
+// Recurrence (F12, #6520): a retry with no cached probe verdict (here: it moved
+// to a file under another config root) read the cooldown its own first run had
+// armed, so a linter resolved from PATH was never started again.
+describe("the retry of a PATH-resolved linter (#6520 F12)", () => {
+	const savedPath = process.env.PATH;
+	afterEach(() => {
+		process.env.PATH = savedPath;
+		vi.useRealTimers();
+	});
+
+	const LINTERS = [
+		{
+			id: "phpstan",
+			command: "phpstan",
+			file: "a.php",
+			config: ["phpstan.neon", "parameters:\n\tlevel: 1\n"],
+			marker: "composer.json",
+			clean: '{"totals":{"errors":0},"files":[],"errors":[]}',
+			isLint: (args: string[]) => args.includes("analyse"),
+			load: () => import("../../../clients/dispatch/runners/phpstan.js"),
+		},
+		{
+			id: "credo",
+			command: "mix",
+			file: "a.ex",
+			config: ["mix.exs", "defmodule A.MixProject do\n  # :credo\nend\n"],
+			clean: '{"issues":[]}',
+			isLint: (args: string[]) => args.includes("--strict"),
+			load: () => import("../../../clients/dispatch/runners/credo.js"),
+		},
+		{
+			id: "shellcheck",
+			command: "shellcheck",
+			file: "a.sh",
+			config: [".shellcheckrc", ""],
+			clean: "[]",
+			isLint: (args: string[]) => args.some((arg) => arg.endsWith("a.sh")),
+			load: () => import("../../../clients/dispatch/runners/shellcheck.js"),
+		},
+	];
+
+	/** The real runner, held after its first run so a later edit can land. */
+	async function arrange(linter: (typeof LINTERS)[number]) {
+		pinFixtureHome("late-linter-retry-6520-path");
+		const dir = project();
+		const bin = path.join(dir, "bin");
+		fs.mkdirSync(bin);
+		fs.writeFileSync(path.join(bin, linter.command), "#!/bin/sh\n", {
+			mode: 0o755,
+		});
+		process.env.PATH = [bin, savedPath].join(path.delimiter);
+		const root = (name: string) => {
+			const at = path.join(dir, name);
+			fs.mkdirSync(at);
+			fs.writeFileSync(path.join(at, linter.config[0]), linter.config[1]);
+			if (linter.marker) fs.writeFileSync(path.join(at, linter.marker), "{}");
+			return write(at, linter.file);
+		};
+		const real = (await linter.load()).default;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		let noteAnswered!: () => void;
+		const answered = new Promise<void>((resolve) => (noteAnswered = resolve));
+		let runs = 0;
+		const registry = new RunnerRegistry();
+		registry.register({
+			...real,
+			run: async (ctx) => {
+				const result = await real.run(ctx);
+				if (++runs === 1) {
+					noteAnswered();
+					await held;
+				}
+				return result;
+			},
+		});
+		let lintStarts = 0;
+		let noteFirst!: () => void;
+		const first = new Promise<void>((resolve) => (noteFirst = resolve));
+		spawnMock.mockImplementation((_command: unknown, args: string[]) => {
+			const child = makeFakeChild();
+			const lint = linter.isLint(args);
+			if (lint) lintStarts += 1;
+			const exit = (code: number | null, signal: string | null) => {
+				child.emit("exit", code, signal);
+				child.emit("close", code, signal);
+			};
+			child.kill = vi.fn(() => {
+				setImmediate(() => exit(null, "SIGTERM"));
+				return true;
+			});
+			if (lint && lintStarts === 1) noteFirst();
+			else
+				setImmediate(() => {
+					if (lint) child.stdout.emit("data", Buffer.from(linter.clean));
+					exit(0, null);
+				});
+			return child;
+		});
+		/** Time out the first child, edit under another root, then let go. */
+		const retried = async (between?: () => void) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const edit = dispatch(registry, dir, root("one"), true, linter.id);
+			await first;
+			await vi.advanceTimersByTimeAsync(31_000);
+			await answered;
+			await dispatch(registry, dir, root("two"), true, linter.id);
+			between?.();
+			release();
+			await edit;
+			await idle(dir, linter.id);
+			return lintStarts;
+		};
+		return { retried };
+	}
+
+	it.skipIf(process.platform === "win32").each(LINTERS)(
+		"starts $id once more after its own child timed out",
+		async (linter) => {
+			const run = await arrange(linter);
+			expect(await run.retried()).toBe(2);
+			expect(retryRows()).toContain([linter.id, "recovered"].join(":"));
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"starts nothing after another run's timeout cooled the linter down",
+		async () => {
+			const run = await arrange(LINTERS[0]);
+			const another = () =>
+				noteSpawnTimeout({
+					tool: "phpstan",
+					command: "phpstan",
+					phase: "autofix",
+				});
+			expect(await run.retried(another)).toBe(1);
+			expect(retryRows()).toContain("phpstan:exhausted");
+		},
+	);
 });

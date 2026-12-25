@@ -50,6 +50,8 @@ export interface SpawnCooldownIdentity {
 	 * dispatcher reports the runner as not run whatever the runner made of it.
 	 */
 	startRefused?: boolean;
+	/** #6520: on a retry's run, the identity of the first run it retries. */
+	retryOf?: SpawnCooldownIdentity;
 }
 
 /**

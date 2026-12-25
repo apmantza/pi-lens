@@ -22,8 +22,8 @@
  *
  * One exception (#6520): a runner whose child timed out gets one background
  * retry per session, reserved here (`reserveSpawnTimeoutRetry`). Only that
- * reservation's lint run passes the dispatcher's cooldown check; the
- * availability probe and autofix keep reading the cooldown.
+ * reservation's lint run passes the dispatcher's cooldown check; its
+ * availability probe passes the record the first run armed and no other.
  *
  * Durability contract: SESSION. A hot loop of edits must not retry (a wedged
  * `.cmd` shim does not heal between edits), but a new session may — the
@@ -36,12 +36,18 @@ import path from "node:path";
 import { logLatency } from "./latency-logger.js";
 import { normalizeLoggedPath } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
+import {
+	type SpawnCooldownIdentity,
+	spawnCooldownScope,
+} from "./spawn-abort-scope.js";
 
 interface SpawnTimeoutRecord {
 	tool: string;
 	command: string;
 	phase: string;
 	atMs: number;
+	/** The run whose spawn armed it (#6520). */
+	by?: SpawnCooldownIdentity;
 }
 
 /**
@@ -90,6 +96,8 @@ export interface NoteSpawnTimeoutInput {
 	phase: string;
 	/** The timeout budget that was consumed, when known. */
 	durationMs?: number;
+	/** The run whose spawn timed out, when a scope carried one (#6520). */
+	by?: SpawnCooldownIdentity;
 	/**
 	 * #2010: how the process tree died after the budget expired, from the
 	 * spawn result's own measurement - distinct evidence from the budget
@@ -123,6 +131,7 @@ export function noteSpawnTimeout(input: NoteSpawnTimeoutInput): void {
 		command: input.command,
 		phase: input.phase,
 		atMs: Date.now(),
+		by: input.by,
 	});
 	// #2229 review round 1, F3, reverted in round 3 (R2-F2): normalizing
 	// `filePath` here is fine (it is `logLatency`'s emit-seam field, a
@@ -164,9 +173,15 @@ export function noteSpawnTimeout(input: NoteSpawnTimeoutInput): void {
  * True while `command` is cooling down after a spawn timeout. Every
  * invocation path for this command should skip WITHOUT spawning and report
  * an honest "not checked" outcome (skipped / 0-fixes), never clean.
+ *
+ * A retry does not read the record its own first run armed (#6520); any other
+ * run's record stops it too.
  */
 export function isInSpawnTimeoutCooldown(command: string): boolean {
-	return cooldowns().has(cooldownKey(command));
+	const record = cooldowns().get(cooldownKey(command));
+	if (!record) return false;
+	const retryOf = spawnCooldownScope.getStore()?.retryOf;
+	return !retryOf || record.by !== retryOf;
 }
 
 /** A runner's one background retry; `target` is what it will run on. */

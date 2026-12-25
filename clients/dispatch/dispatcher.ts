@@ -2913,6 +2913,7 @@ async function attemptTimeoutRetry(
 	runner: RunnerDefinition,
 	target: LateRunTarget,
 	retry: SpawnTimeoutRetry<LateRunTarget>,
+	retryOf: SpawnCooldownIdentity,
 ): Promise<RunnerResult> {
 	const { ctx, markedAtMs } = target;
 	const gap = (why: string) => retryGap(ctx, why);
@@ -2942,6 +2943,7 @@ async function attemptTimeoutRetry(
 		const result = await runRunner(ctx, runner, target.semantic, {
 			holdFlightUntilSettled: true,
 			retry,
+			retryOf,
 		});
 		if (hasUsableResult(result) && result.inconclusive !== true)
 			return { ...result, timeoutRetry: true };
@@ -2973,6 +2975,7 @@ function queueTimeoutRetry(
 	runner: RunnerDefinition,
 	retry: SpawnTimeoutRetry<LateRunTarget>,
 	announced: LateRunTarget,
+	firstRun: SpawnCooldownIdentity,
 ): void {
 	const { ctx } = announced;
 	recordTimeoutRetry(runner.id, "reserved");
@@ -2984,7 +2987,7 @@ function queueTimeoutRetry(
 			const gap = retryGap(ctx, `Timed out; the retry moved to ${to}.`);
 			publishLateResult(announced, runner.id, gap);
 		}
-		const result = await attemptTimeoutRetry(runner, target, retry);
+		const result = await attemptTimeoutRetry(runner, target, retry, firstRun);
 		const recovered = result.timeoutRetry === true;
 		settleSpawnTimeoutRetry(retry, recovered);
 		recordTimeoutRetry(runner.id, recovered ? "recovered" : "exhausted");
@@ -3010,6 +3013,8 @@ async function runRunner(
 		dispatch?: DispatchContext;
 		/** #6520: this run is the reserved retry; it passes the cooldown. */
 		retry?: SpawnTimeoutRetry<LateRunTarget>;
+		/** #6520: the identity of the run `retry` follows. */
+		retryOf?: SpawnCooldownIdentity;
 	} = {},
 ): Promise<RunnerResult> {
 	const startedAtMs = Date.now();
@@ -3086,6 +3091,7 @@ async function runRunner(
 			subject: runner.id,
 			phase: "lint",
 			onTimeout,
+			retryOf: options.retryOf,
 		};
 		const runnerPromise = spawnCooldownScope
 			.run(identity, () => runner.run(ctx))
@@ -3098,7 +3104,7 @@ async function runRunner(
 				hasUsableResult(run.value.value)
 			)
 				settleSpawnTimeoutRetry(reserved, false);
-			else queueTimeoutRetry(runner, reserved, target);
+			else queueTimeoutRetry(runner, reserved, target, identity);
 		});
 		// Claim before the first await: concurrent first writes must see this run,
 		// even before its budget observation promotes it to collect-later (#5547).

@@ -3618,6 +3618,7 @@ export async function safeSpawnAsync(
 			command,
 			subject: cooldown.subject,
 			phase: cooldown.phase,
+			by: cooldown,
 			durationMs: timeout,
 			...(result.timeoutTeardown && { teardown: result.timeoutTeardown }),
 		});
