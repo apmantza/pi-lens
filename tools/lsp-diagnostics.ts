@@ -990,9 +990,9 @@ const NO_ANSWER_REASON =
 	"no language server answer for this file's current content arrived";
 
 /** #6592: the line both tools print for a primary that gave no answer. */
-export function primaryNoAnswerLine(serverId: string | undefined): string {
+export function primaryNoAnswerLine(primaryId: string | undefined): string {
 	return (
-		`Primary LSP${serverId ? ` (${serverId})` : ""}: unconfirmed — ` +
+		`Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ` +
 		`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after ` +
 		"the next edit."
 	);
