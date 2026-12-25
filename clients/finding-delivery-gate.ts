@@ -1240,9 +1240,15 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"Persisted turn-end and test-runner findings replayed into the next " +
 			"context message, the MCP turn_end tool and the Stop hook.",
 		["validateAdvisoryProvenance"],
-		// peekTurnEndFindings, consumeTurnEndFindings, peekTestFindings.
+		// peekTurnEndFindings, renderTurnEndFindings, peekTestFindings.
 		["validateAdvisoryProvenance("],
 		{ evidenceMin: 3 },
+	),
+	"open-blockers:reminder": gated(
+		"clients/open-blockers.ts",
+		"Open inline blockers the transcript no longer shows, told again with the next prompt.",
+		["sweepInlineBlockerFreshness"],
+		["sweepInlineBlockerFreshness(runtime, cwd, {"],
 	),
 	"index:settle-late-auxiliary": gated(
 		"index.ts",

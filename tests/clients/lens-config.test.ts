@@ -466,6 +466,17 @@ describe("global pi-lens config", () => {
 		expect(resolvePiLensFlag("no-lens-context", false, {})).toBe(false);
 	});
 
+	it("parses contextInjection.show, and drops a value that is no boolean (#5905)", () => {
+		const shown = (value: unknown) =>
+			loadPiLensGlobalConfig(
+				writeConfig(
+					makeTempHome(),
+					JSON.stringify({ contextInjection: { show: value } }),
+				),
+			)?.contextInjection?.show;
+		expect([true, false, "yes"].map(shown)).toEqual([true, false, undefined]);
+	});
+
 	it("parses contextInjection.requirePreExistingFixes (#2967)", () => {
 		const home = makeTempHome();
 		const configPath = writeConfig(

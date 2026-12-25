@@ -322,8 +322,8 @@ describe("host-floor warning (#6362)", () => {
 		return ctx.notifications.filter(
 			(n) =>
 				n.type === "warning" &&
-				n.message.includes("1.5.0") &&
-				n.message.includes("1.4.9"),
+				n.message.includes("1.8.0") &&
+				n.message.includes("1.7.9"),
 		);
 	}
 
@@ -374,13 +374,13 @@ describe("host-floor warning (#6362)", () => {
 	it.each(["tui", "rpc"] as const)(
 		"delivers one version-naming warning per process and records the ledger row per session in %s mode",
 		async (mode) => {
-			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.4.9"));
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.7.9"));
 			const first = await startSession(mode);
 
 			expect(warningNotices(first)).toHaveLength(1);
 			expect(unsupportedRows()).toHaveLength(1);
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.8.0");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.7.9");
 
 			const second = await startSession(mode);
 
@@ -392,13 +392,13 @@ describe("host-floor warning (#6362)", () => {
 	it.each(["print", "json"] as const)(
 		"records the refusal text once per session without a UI notice in %s mode",
 		async (mode) => {
-			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.4.9"));
+			vi.stubEnv("PI_PACKAGE_DIR", hostManifest("1.7.9"));
 			const first = await startSession(mode);
 
 			expect(warningNotices(first)).toEqual([]);
 			expect(unsupportedRows()).toHaveLength(1);
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.5.0");
-			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.4.9");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.8.0");
+			expect(unsupportedRows()[0]?.latestReasons[0]?.reason).toContain("1.7.9");
 
 			const second = await startSession(mode);
 
@@ -407,7 +407,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["not-a-version", "1.5.0garbage", "1.4.9garbage"])(
+	it.each(["not-a-version", "1.8.0garbage", "1.7.9garbage"])(
 		"records a malformed manifest version %s as unreadable once per session",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -426,7 +426,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["1.5.0", "1.5.0+build.7", "1.6.0-rc.1", "v1.5.0"])(
+	it.each(["1.8.0", "1.8.0+build.7", "1.9.0-rc.1", "v1.8.0"])(
 		"accepts the valid supported release %s",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -438,7 +438,7 @@ describe("host-floor warning (#6362)", () => {
 		},
 	);
 
-	it.each(["1.5.0-rc.1", "1.5.0-alpha"])(
+	it.each(["1.8.0-rc.1", "1.8.0-alpha"])(
 		"warns on the prerelease %s of the floor and records pi-host-unsupported",
 		async (version) => {
 			vi.stubEnv("PI_PACKAGE_DIR", hostManifest(version));
@@ -459,7 +459,7 @@ describe("host-floor warning (#6362)", () => {
 		const dir = tmpProject();
 		fs.writeFileSync(
 			path.join(dir, "package.json"),
-			JSON.stringify({ name: "not-the-host", version: "1.4.9" }),
+			JSON.stringify({ name: "not-the-host", version: "1.7.9" }),
 		);
 		vi.stubEnv("PI_PACKAGE_DIR", dir);
 		const ctx = await startSession();

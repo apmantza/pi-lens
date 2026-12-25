@@ -151,8 +151,15 @@ describe("#5999 S1: a replaced turn-end message still reaches its own session", 
 			const proj = project("ends");
 			const p = await open(proj, GUARDED_FLAGS, raise(proj, P_FILE));
 			const s = await open(proj, GUARDED_FLAGS, raise(proj, S_FILE));
-			await p.prompt("raise");
-			await s.prompt("raise another");
+			// With injection off the message waits (#5905: on, pi's transcript takes
+			// it at the turn end).
+			for (const [session, prompt] of [
+				[p, "raise"],
+				[s, "raise another"],
+			] as const) {
+				await session.prompt("/lens-context-toggle");
+				await session.prompt(prompt);
+			}
 			const pId = p.session.sessionManager.getSessionId();
 			const sId = s.session.sessionManager.getSessionId();
 			expect(readDeliverySlot(proj, pId).staged?.content).toContain(
@@ -197,10 +204,17 @@ describe("#5999 S1: a blocker that is gone leaves its session's waiting message"
 				step(writeTarget(path.join(proj, S_FILE), BLOCKING_FILE), "own"),
 				endTurn("s wrote"),
 			]);
-			const raised = await ask(p, "raise two");
-			expect(raised).toContain(HEADER(toPosix(fixed)));
-			expect(raised).toContain(HEADER(toPosix(P_FILE)));
+			// With injection off the message waits; on, pi's transcript has it.
+			await p.prompt("/lens-context-toggle");
+			await p.prompt("raise two");
+			const waiting = readDeliverySlot(
+				proj,
+				p.session.sessionManager.getSessionId(),
+			).staged?.content;
+			expect(waiting).toContain(HEADER(toPosix(fixed)));
+			expect(waiting).toContain(HEADER(toPosix(P_FILE)));
 			await ask(s, "fix one, raise another");
+			await p.prompt("/lens-context-toggle");
 
 			const next = await ask(p, "anything new?");
 			expect({

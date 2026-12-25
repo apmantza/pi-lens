@@ -44,6 +44,7 @@ import {
 	gitVerbIndex,
 } from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
+import type { ToldBlocker } from "./transcript-delivery.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import {
@@ -76,31 +77,24 @@ export interface TurnEndFindingsCache {
 	/** Context has consumed the message, but the guard still owns the state. */
 	consumed?: boolean;
 	/**
-	 * #5240: `content` is the repeat of blockers the model was already told
-	 * about (`blockerRepeatContent`), staged by a duplicate turn end. A pi
-	 * request takes it only as the first request of a prompt; any other request
-	 * leaves it staged. Absent on every record released before #5240.
-	 */
-	repeat?: boolean | undefined;
-	/**
-	 * #5532: each blocker section behind a repeat, in full, for the retained-
-	 * injection check, whatever the repeat renders (a collapsed blocker is a
-	 * pointer line, not its text). Absent on every record released before #5532.
-	 */
-	repeatBodies?: string[] | undefined;
-	/**
 	 * #5532: how `content` renders each inline blocker it carries within the
-	 * turn-end cap, written by a pi turn end only. The request that takes the
-	 * message counts these (`consumeTurnEndFindings`), the one count site.
-	 * Absent on every record released before #5532: such a record counts nothing.
+	 * turn-end cap, written by a pi turn end only; they count when the transcript
+	 * holds the message (`settleTurnEndFindings`). #5905: `file`, `id` and
+	 * `errors` go into the transcript entry. Absent on every record released
+	 * before #5532, and without `id` on every one before #5905.
 	 */
 	blockerDeliveries?:
-		| Array<{
-				filePath: string;
-				displayPath: string;
-				shown: "full" | "collapsed";
-		  }>
+		| Array<
+				{ filePath: string; shown: "full" | "collapsed" } & Partial<ToldBlocker>
+		  >
 		| undefined;
+	/**
+	 * #5905: names the transcript entry that will hold `content`; the slot's copy
+	 * carries the same id. Absent on every record released before #5905.
+	 */
+	deliveryId?: string | undefined;
+	/** #5905: files whose blocker `content` calls resolved. */
+	resolvedFiles?: string[] | undefined;
 	/**
 	 * #6145 / #6368 T6: deferred-runner skip cause keys (`runnerId` NUL cause)
 	 * the staged message rendered. The request that takes the message commits
@@ -2063,7 +2057,8 @@ function carriedTurnEndBlockers(
  * The only fields a record that makes NO claim carries (#4733 r1 F3): what the
  * `--lens-guard`-off turn-end writer stores for delivery
  * (`clients/runtime-turn.ts`, the `else` branch), and 3.8.74's `{ content }`.
- * `deliverTo` (#4943) addresses the content; it claims nothing.
+ * `deliverTo` (#4943) addresses the content, and `deliveryId` and
+ * `resolvedFiles` (#5905) describe its transcript entry; they claim nothing.
  */
 const NO_CLAIM_FIELDS = [
 	"content",
@@ -2071,6 +2066,8 @@ const NO_CLAIM_FIELDS = [
 	"affectedFilesTruncated",
 	"provenance",
 	"deliverTo",
+	"deliveryId",
+	"resolvedFiles",
 ] as const;
 
 /**
@@ -2154,14 +2151,10 @@ function withoutGone(
 			.join("\n\n");
 	const content = live(message.content);
 	if (content === message.content) return message;
-	const repeatBodies = message.repeatBodies?.map(live).filter(Boolean);
-	// A repeat holds blockers only, under a heading of its own.
-	if (!content || (message.repeat === true && !repeatBodies?.length))
-		return undefined;
+	if (!content) return undefined;
 	return {
 		...message,
 		content,
-		repeatBodies,
 		blockerDeliveries: message.blockerDeliveries?.filter(
 			({ filePath }) => !gone.files.has(guardPathKey(filePath, cwd)),
 		),
