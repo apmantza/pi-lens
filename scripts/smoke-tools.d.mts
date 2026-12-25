@@ -509,8 +509,6 @@ export function classify(outcome: unknown): {
 };
 /** Remove dead or old scratch workspaces from previous smoke runs. */
 export function sweepLeftovers(): number;
-/** Copy a repo fixture into a new scratch workspace, its files dated in the past. */
-export function copyDirToTemp(srcRel: string): string;
 /** One TOOLS registry entry, as far as this classification cares. */
 export interface SmokeToolDefinition {
 	installStrategy?: string;

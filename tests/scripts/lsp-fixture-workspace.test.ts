@@ -113,30 +113,6 @@ describe("bootstrapFixtureWorkspace (#2670/#2658)", () => {
 		fs.writeFileSync(path.join(fakeRepoRoot, "fx-dir", "a.txt"), "hello\n");
 	});
 
-	// Recurrence: #6475, a manifest copied just before its server started read
-	// as changed, and the nightly rust-borrow sweep answered unconfirmed.
-	it("dates the copied files in the past, nested ones too, and not a later write", async () => {
-		fs.mkdirSync(path.join(fakeRepoRoot, "fx-dir", "src"));
-		fs.writeFileSync(path.join(fakeRepoRoot, "fx-dir", "src", "main.rs"), "");
-		const floor = Date.now() - 60_000;
-		const { workspace, cleanup } = await bootstrapFixtureWorkspace(fx, {
-			initLSPConfig,
-			repoRoot: fakeRepoRoot,
-			tmpPrefix: "pi-lens-fixture-age-",
-		});
-		try {
-			const copied = path.join(workspace, "src", "main.rs");
-			expect(fs.statSync(copied).mtimeMs).toBeLessThan(floor);
-			expect(fs.statSync(path.join(workspace, "a.txt")).mtimeMs).toBeLessThan(
-				floor,
-			);
-			fs.writeFileSync(copied, "edited");
-			expect(fs.statSync(copied).mtimeMs).toBeGreaterThan(floor);
-		} finally {
-			cleanup();
-		}
-	});
-
 	// Recurrence: #6475, a local dune build's `_build` went into the copy and
 	// ocamllsp answered from its recorded paths.
 	it("leaves a local build's _build out of the copy", async () => {

@@ -13,9 +13,6 @@ export const FIXTURE_COPY: {
 	filter: (source: string) => boolean;
 };
 
-/** Date every file under `dir` in the past, so a new server sees no change. */
-export function ageFixtureCopy(dir: string): void;
-
 export interface DisableServersContext {
 	workspace: string;
 	absFile: string;

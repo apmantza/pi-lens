@@ -77,7 +77,6 @@ import {
 	heldWorkspaces,
 	unexpectedServerExits,
 	FIXTURE_COPY,
-	ageFixtureCopy,
 	launchVariantMismatch,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
@@ -3424,11 +3423,10 @@ export function sweepLeftovers() {
 	return sweepScratchDirs(SCRATCH_DIR_ROOT, TMP_PREFIX);
 }
 
-export function copyDirToTemp(srcRel) {
+function copyDirToTemp(srcRel) {
 	const src = path.join(repoRoot, srcRel);
 	const dest = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
 	fs.cpSync(src, dest, { recursive: true });
-	ageFixtureCopy(dest);
 	return dest;
 }
 
@@ -7765,8 +7763,8 @@ export async function runLspBudgets({
 			// #6592: the full check's touch, repeated on the unchanged broken file
 			// after its manifest got a new date, as a build or a checkout does.
 			// The touch is judged and not the tool's text, which also prints a
-			// finding an earlier check stored. The date is set here, so the age of
-			// the fixture copy does not matter.
+			// finding an earlier check stored. Keep the fixture copy fresh: its new
+			// date is what makes the server read the manifest again.
 			if (fx.recheckManifest) {
 				if (serverExhausted()) {
 					pushCeiling("recheck");
