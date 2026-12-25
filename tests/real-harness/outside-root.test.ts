@@ -136,14 +136,23 @@ describe("real pi: out-of-root write notice and exemptions", () => {
 					expect(rows).toHaveLength(1);
 					expect(JSON.stringify(rows)).not.toContain(directTmpFile);
 					expect(rows[0]?.subject).toBe(outside);
+					// #5905: told once, the note stays in the transcript, so every request
+					// from then on holds the one copy.
 					const advisories = pi
 						.providerObservations()
-						.filter((observation) =>
-							JSON.stringify(observation).includes("separate project"),
+						.map(
+							(observation) =>
+								JSON.stringify(observation).split("separate project").length -
+								1,
 						);
-					expect(advisories).toHaveLength(1);
-					expect(JSON.stringify(advisories[0])).toContain("separate project");
-					expect(JSON.stringify(advisories)).not.toContain(directTmpFile);
+					const told = advisories.indexOf(1);
+					expect(told).toBeGreaterThan(-1);
+					expect(advisories.slice(told)).toEqual(
+						advisories.slice(told).map(() => 1),
+					);
+					expect(JSON.stringify(pi.providerObservations())).not.toContain(
+						directTmpFile,
+					);
 				},
 			);
 		} finally {
