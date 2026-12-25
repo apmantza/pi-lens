@@ -25,6 +25,7 @@ import {
 	neighbourShowsFinding,
 	neighbourVerdict,
 } from "../../scripts/lib/lsp-cascade-smoke.mjs";
+import { largeProjectFiles } from "../../scripts/lib/cascade-large-project.mjs";
 import { CASCADE_GRAPH_KINDS } from "../../clients/dispatch/integration.js";
 import {
 	LSP_FIXTURES,
@@ -228,6 +229,7 @@ describe("cascadeRow (#1712)", () => {
 	// against that shape.
 	const go: CascadeFixture = {
 		...(CASCADE_FIXTURES.find((f) => f.lang === "go") as CascadeFixture),
+		large: undefined,
 		expectDefect: {
 			skipReason: "indeterminate",
 			reason: "#6500: importer errors published before the cascade starts",
@@ -534,6 +536,22 @@ describe("cascade fixtures (#1712)", () => {
 		},
 	);
 
+	it.each(CASCADE_FIXTURES.map((f) => [f.lang, f] as const))(
+		"%s: writes a large project whose importers all use the exporter",
+		(_lang, f) => {
+			// Recurrence: #6627, two short importers check so fast that a request
+			// cut after 24 ms still got its answer.
+			const { files, neighbours } = largeProjectFiles(f);
+			expect(neighbours.length).toBeGreaterThanOrEqual(6);
+			for (const rel of neighbours)
+				expect(files[rel]).toContain(`${f.symbol}(`);
+			expect(
+				neighbours.filter((rel) => files[rel].split("\n").length >= 500).length,
+			).toBeGreaterThanOrEqual(3);
+			expect(new Set(neighbours).size).toBe(neighbours.length);
+		},
+	);
+
 	it("lists every fixture's language in the cascade graph unless it declares the skip", () => {
 		// Recurrence: tool-smoke run 41027095385, jdtls answered every warm touch
 		// and the cascade still returned skipReason=non_code for java, because
@@ -653,10 +671,13 @@ describe("runLspCascade (#1712)", () => {
 		run: (workspace: string, attempt: number) => CascadeRunLike;
 		/** cascade.log as the lane reads it, after the last attempt. */
 		cascadeLog?: (workspace: string, ranAt: number) => string;
+		/** The large project's phase (#6627): its latency rows, per cascade. */
+		large?: { mode: "pull" | "push"; rows?: (workspace: string) => unknown[] };
 	}) {
 		const base = CASCADE_FIXTURES[0];
 		const fixture = {
 			...base,
+			...(!opts.large && { large: undefined }),
 			// The deadline is below one retry interval: one attempt, no sleeping.
 			conclusiveDeadlineMs: 10,
 			warmDeadlineMs: 10,
@@ -735,7 +756,10 @@ describe("runLspCascade (#1712)", () => {
 		let ranAt = 0;
 		const deps = {
 			readCascadeLog: async () => opts.cascadeLog?.(workspace, ranAt) ?? "",
-			driveEdit: editDriverDouble(() => makeLspServiceDouble({ touchFile })),
+			driveEdit: editDriverDouble(
+				() => makeLspServiceDouble({ touchFile }),
+				() => opts.large?.rows?.(workspace) ?? [],
+			),
 			fixtures: [fixture],
 			touchFile,
 			renameFile,
@@ -744,7 +768,10 @@ describe("runLspCascade (#1712)", () => {
 					touchFile,
 					renameFile,
 					getCapabilitySnapshots: vi.fn(async () => [
-						{ launchVariant: opts.launchVariant ?? "native-ts7" },
+						{
+							launchVariant: opts.launchVariant ?? "native-ts7",
+							workspaceDiagnosticsSupport: { mode: opts.large?.mode },
+						},
 					]),
 					shutdown: vi.fn(async () => undefined),
 				}),
@@ -1238,6 +1265,151 @@ describe("runLspCascade (#1712)", () => {
 					}),
 			});
 			expect(deps.renameFile).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("large project (#6627)", () => {
+		const large = (n: number) => `src/large${n}.ts`;
+		const importers = [
+			"src/b.ts",
+			"src/c.ts",
+			...[1, 2, 3, 4, 5, 6, 7, 8].map(large),
+		];
+		/** Every importer answers for the exporter's bytes on disk. */
+		const answers = (workspace: string, silent: string[] = []) => {
+			const broken = fs
+				.readFileSync(path.join(workspace, "src/a.ts"), "utf8")
+				.includes("x: string");
+			return liveRun({
+				observedNeighborPaths: importers
+					.filter((rel) => !silent.includes(rel))
+					.map((rel) => path.join(workspace, rel)),
+				result: {
+					formatted: broken
+						? importers
+								.map((rel) => block(rel, "'number' is not assignable to x"))
+								.join("")
+						: "",
+				},
+			});
+		};
+		/** The phase paces its edits, so it runs on a fake clock. */
+		async function runLarge(opts: Parameters<typeof runLane>[0]) {
+			vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+			try {
+				const lane = runLane({
+					census: "pass",
+					fixture: { rename: undefined },
+					...opts,
+				});
+				let settled = false;
+				void lane.finally(() => {
+					settled = true;
+				});
+				while (!settled) await vi.advanceTimersByTimeAsync(100);
+				return await lane;
+			} finally {
+				vi.useRealTimers();
+			}
+		}
+		const lostWait = (workspace: string) => [
+			{
+				ts: "2026-12-24T19:27:54.000Z",
+				phase: "lsp_diagnostics_timeout",
+				filePath: path.join(workspace, large(3)),
+				durationMs: 1000,
+			},
+		];
+
+		it("breaks and repairs the exporter in turn and passes when each first cascade answers", async () => {
+			const seen: boolean[] = [];
+			const { failures, output, times, workspace } = await runLarge({
+				large: { mode: "pull" },
+				run: (ws) => {
+					const run = answers(ws);
+					seen.push(run.result?.formatted !== "");
+					return run;
+				},
+			});
+			expect(output).toContain("9 edits concluded on the first cascade");
+			expect(output).toContain("waits without a request: 0");
+			expect(failures).toBe(0);
+			// The small project's edit, then break and fix in turn.
+			expect(seen).toEqual([
+				true,
+				false,
+				true,
+				false,
+				true,
+				false,
+				true,
+				false,
+				true,
+				false,
+			]);
+			expect(times.rows[0].large).toMatchObject({
+				state: "concluded",
+				waitsWithoutRequest: 0,
+			});
+			expect(
+				fs.readFileSync(path.join(workspace, large(1)), "utf8").split("\n")
+					.length,
+			).toBeGreaterThan(500);
+		});
+
+		it("reds an importer the first cascade left open, and asks no second time", async () => {
+			// Recurrence: #6627, seven importers got no answer after an edit while
+			// this lane, which asked again until it had one, stayed green.
+			let runs = 0;
+			const { failures, output } = await runLarge({
+				large: { mode: "pull" },
+				run: (ws, attempt) => {
+					runs = attempt;
+					return answers(ws, attempt === 4 ? [large(3)] : []);
+				},
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(output).toMatch(
+				/edit 3 \(fix, [^)]*\): src\/large3\.ts unconfirmed/,
+			);
+			expect(runs).toBe(10);
+		});
+
+		it("reds a wait with no request behind it although every cascade concluded", async () => {
+			// Recurrence: #6627, 21:28:26: the request was skipped, the wait ran.
+			const { failures, output } = await runLarge({
+				large: { mode: "pull", rows: lostWait },
+				run: (ws) => answers(ws),
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(output).toContain("waited without a request for large3.ts");
+			expect(output).toContain("waits without a request: 9");
+		});
+
+		it("does not count requests for a server that is not asked", async () => {
+			const { failures, output } = await runLarge({
+				large: { mode: "push", rows: lostWait },
+				run: (ws) => answers(ws),
+			});
+			expect(failures).toBe(0);
+			expect(output).toContain("n/a, the server is not asked");
+		});
+
+		it("reds an importer that keeps its finding after the repair", async () => {
+			const { failures, output } = await runLarge({
+				large: { mode: "pull" },
+				run: (ws, attempt) =>
+					attempt === 2
+						? {
+								...answers(ws),
+								result: { formatted: block(large(2), "is not assignable") },
+							}
+						: answers(ws),
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(output).toContain(
+				"src/large2.ts still reported a finding after the export was repaired",
+			);
 		});
 	});
 
