@@ -62,10 +62,10 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// the scan so a cache-hit lookup compares strings.
 	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
 		"WeakMap keyed by the CircularDep objects one madge parse produced; an entry is reclaimed with its cycle when the next publish replaces the published list, so it cannot grow with files, paths or sessions",
-	// #4496: one literal requirement per loaded ast-grep rule object.
 	// #6586: FILE_BINDINGS (the key borrows the preceding declaration name).
 	"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_IMPORTS:f629e1db":
 		"WeakMap keyed by one parsed tree's root node object; an entry is reclaimed with the root, so it cannot grow with files, paths or sessions",
+	// #4496: one literal requirement per loaded ast-grep rule object.
 	"clients/dispatch/runners/ast-grep-literal-anchors.ts#satisfied:c607e2fd":
 		"WeakMap keyed by the YamlRule objects the rule loaders cache; entries are reclaimed with those objects, so it cannot grow with files, paths or sessions",
 	// #3968: the runner-id identity leaf — written once per runner definition

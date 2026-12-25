@@ -28,10 +28,10 @@ async function getQuery(id: string) {
 }
 
 /**
- * Runs ts-ssrf and counts reads of the parsed root's children: each
- * whole-tree walk reads them once, and query matching does not.
+ * Runs ts-ssrf and counts reads of a node type's children. For the parsed
+ * root, each whole-tree walk reads them once, and query matching does not.
  */
-async function ssrfRun(source: string) {
+async function ssrfRun(source: string, counted = "program") {
 	const client = getSharedTreeSitterClient()!;
 	const query = await getQuery("ts-ssrf");
 	const filePath = writeTempFile("ts", source);
@@ -45,7 +45,7 @@ async function ssrfRun(source: string) {
 	const spy = vi
 		.spyOn(Node.prototype, "children", "get")
 		.mockImplementation(function (this: InstanceType<typeof Node>) {
-			if (this.type === "program") walks++;
+			if (this.type === counted) walks++;
 			return read.call(this);
 		});
 	try {
@@ -1374,6 +1374,17 @@ def accessible_lessons(session: Session):
 		// One name's write must not refuse another name's literal const.
 		expect(
 			await ssrfRun(literal + "other = req.q;\nfetch(userUrl);\n"),
+		).toEqual({ findings: 0, walks: 1 });
+	});
+
+	// #6586: reading every sibling once per declarator made one long
+	// `const a = 1, b = 2, …` list quadratic (65 s at 8,000 names).
+	it("reads a declaration's list once, however many names it declares (#6586)", async () => {
+		expect(
+			await ssrfRun(
+				'const userUrl = "https://a.example", b = 2, c = 3, d = 4;\nfetch(userUrl);\n',
+				"lexical_declaration",
+			),
 		).toEqual({ findings: 0, walks: 1 });
 	});
 

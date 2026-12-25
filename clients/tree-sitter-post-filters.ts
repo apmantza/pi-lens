@@ -483,7 +483,7 @@ function fileBindings(rootNode: TreeSitterNode): FileBindings {
 				const decl = node.parent;
 				const isConst =
 					decl?.type === "lexical_declaration" &&
-					(decl.children ?? []).some((c) => c.type === "const");
+					decl.childForFieldName?.("kind")?.type === "const";
 				if (isConst) {
 					const found = constDeclarators.get(nameNode.text);
 					if (found) found.push(node);
