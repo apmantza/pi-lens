@@ -17,10 +17,16 @@
  *                      unit leg included, still runs (#4518).
  *   formal=true|false  true when the diff touches the TLA+ models or what runs
  *                      them; `TLA+ models` model-checks only then.
+ *   formal_dirs=all|a,b
+ *                      the formal/ folders a pull_request moves, for
+ *                      check-tla-models.mjs --dirs (#5182). `all` for any
+ *                      other event, for any doubt, and for any model trigger
+ *                      outside `formal/<folder>/<file>.{tla,cfg,md}`, except
+ *                      the cost table, whose changed rows name their folders.
  *   smoke=true|false   true when the diff touches PR_SMOKE_PATHS (RPC, install,
  *                      LSP launch, trust; #4291). install-smoke.yml reads it:
- *                      true runs every pi-load cell and the LSP handshake on
- *                      the pull request, false keeps the one pnpm-global cell.
+ *                      true runs every pi-load cell on the pull request,
+ *                      false keeps the one pnpm-global cell.
  *                      ci.yml ignores it.
  *   hotpath=true|false true when the diff touches HOT_PATH_PATHS (#4363).
  *                      ci.yml reports without timing on a proven cold diff.
@@ -66,12 +72,12 @@ const DOCS_ALLOWLIST = [
 ];
 
 /**
- * The paths that decide the deep install smoke (#4291). One list drives both
- * the all-cells pi-load matrix and the LSP handshake job of install-smoke.yml,
- * through `smoke` below. An entry is a file or a `dir/**` prefix, nothing else;
- * every entry must also sit verbatim in install-smoke.yml's pull_request
- * `paths:`, or a PR touching only that path never starts the workflow
- * (tests/config/pr-smoke-paths.test.ts pins both).
+ * The paths that decide the deep install smoke (#4291). One list drives the
+ * all-cells pi-load matrix of install-smoke.yml, through `smoke` below. An
+ * entry is a file or a `dir/**` prefix, nothing else; every entry must also sit
+ * verbatim in install-smoke.yml's pull_request `paths:`, or a PR touching only
+ * that path never starts the workflow (tests/config/pr-smoke-paths.test.ts
+ * pins both).
  */
 export const PR_SMOKE_PATHS = [
 	// RPC driver and its fake host.
@@ -413,7 +419,116 @@ const FORMAL_TRIGGERS = [
 	// (regeneration) diff runs the model shards too.
 	(path) => path === "scripts/tla-model-costs.json",
 	(path) => path === ".github/workflows/ci.yml",
+	// They pick which models a shard runs (#5182).
+	(path) => path === "scripts/ci-changed-files.mjs",
+	(path) => path === "scripts/lib/test-shard-assignment.mjs",
 ];
+
+/** A file inside one model folder; the folder is the first group (#5182). */
+const MODEL_FOLDER_FILE =
+	/^formal\/([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:tla|cfg|md)$/;
+
+const MODEL_COSTS_PATH = "scripts/tla-model-costs.json";
+/** A row key of the cost table; the folder is the first group. */
+const COST_ROW =
+	/^formal\/([a-z0-9][a-z0-9-]*)\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.cfg$/;
+/** The table's per-config maps. Every other key is outside the rows. */
+const COST_ROW_MAPS = new Set(["files", "states"]);
+/** Names the runs the timings came from; no model is picked by it. */
+const COST_PROVENANCE_KEY = "sources";
+
+const isPlainObject = (value) =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The model folders of the cost-table rows that were added, removed or changed
+ * between the two sides, or null when anything else differs or either side
+ * cannot be read as a table (#5182).
+ *
+ * @param {{ base: string, head: string } | undefined} tables
+ * @returns {string[] | null}
+ */
+function costRowDirs(tables) {
+	let base;
+	let head;
+	try {
+		base = JSON.parse(tables.base);
+		head = JSON.parse(tables.head);
+	} catch {
+		return null;
+	}
+	if (!isPlainObject(base) || !isPlainObject(head)) return null;
+	const dirs = new Set();
+	for (const key of new Set([...Object.keys(base), ...Object.keys(head)])) {
+		if (key === COST_PROVENANCE_KEY) continue;
+		if (!COST_ROW_MAPS.has(key)) {
+			if (JSON.stringify(base[key]) !== JSON.stringify(head[key])) return null;
+			continue;
+		}
+		const before = base[key] ?? {};
+		const after = head[key] ?? {};
+		if (!isPlainObject(before) || !isPlainObject(after)) return null;
+		for (const row of new Set([
+			...Object.keys(before),
+			...Object.keys(after),
+		])) {
+			if (before[row] === after[row]) continue;
+			const folder = COST_ROW.exec(row)?.[1];
+			if (folder === undefined) return null;
+			dirs.add(folder);
+		}
+	}
+	return [...dirs];
+}
+
+/**
+ * Both sides of the cost table on a pull_request run, whose checkout is the
+ * merge commit: HEAD^1 is the base branch. Throws on any other checkout, since
+ * HEAD^1 would then be only the previous commit.
+ *
+ * @param {(file: string, args: string[], options: { encoding: string; timeout: number; maxBuffer: number }) => string} [exec]
+ * @returns {{ base: string, head: string }}
+ */
+export function gitCostTables(exec = execFileSync) {
+	const git = (...args) =>
+		exec("git", args, {
+			encoding: "utf8",
+			timeout: 60_000,
+			maxBuffer: 64 * 1024 * 1024,
+		});
+	git("rev-parse", "--verify", "--quiet", "HEAD^2");
+	return {
+		base: git("show", `HEAD^1:${MODEL_COSTS_PATH}`),
+		head: git("show", `HEAD:${MODEL_COSTS_PATH}`),
+	};
+}
+
+/**
+ * The model folders the triggers in `paths` sit in, comma-joined. Every
+ * trigger must be a model folder's own file or the cost table with only rows
+ * changed; anything else (the checker, ci.yml, a new file kind) is `all`.
+ * A table with no changed row (only `sources`, or formatting) adds no folder:
+ * the other triggers decide, and with none the answer is `all`.
+ *
+ * @param {readonly string[]} paths
+ * @param {{ base: string, head: string } | undefined} costTables
+ */
+function formalDirsOf(paths, costTables) {
+	const dirs = new Set();
+	for (const path of paths) {
+		if (!FORMAL_TRIGGERS.some((matches) => matches(path))) continue;
+		if (path === MODEL_COSTS_PATH) {
+			const rows = costRowDirs(costTables);
+			if (rows === null) return "all";
+			for (const row of rows) dirs.add(row);
+			continue;
+		}
+		const folder = MODEL_FOLDER_FILE.exec(path)?.[1];
+		if (folder === undefined) return "all";
+		dirs.add(folder);
+	}
+	return dirs.size === 0 ? "all" : [...dirs].sort().join(",");
+}
 
 /**
  * A path is docs only if it is on the allowlist and does not walk back out of
@@ -466,13 +581,14 @@ function isKnownRepoPath(path) {
  * @param {string[]} paths every path the diff touches (a rename contributes
  *   both its old and new path)
  * @param {{ labels?: readonly string[] }} [options]
- * @returns {{ code: boolean, formal: boolean, smoke: boolean, hotpath: boolean, install: boolean, trust: boolean, reason: string }}
+ * @returns {{ code: boolean, formal: boolean, formalDirs: string, smoke: boolean, hotpath: boolean, install: boolean, trust: boolean, reason: string }}
  */
 export function classifyChangedFiles(paths, options = {}) {
 	if (!Array.isArray(paths) || paths.length === 0)
 		return {
 			code: true,
 			formal: true,
+			formalDirs: "all",
 			smoke: true,
 			hotpath: true,
 			install: true,
@@ -484,6 +600,7 @@ export function classifyChangedFiles(paths, options = {}) {
 		return {
 			code: true,
 			formal: true,
+			formalDirs: "all",
 			smoke: true,
 			hotpath: true,
 			install: true,
@@ -511,10 +628,12 @@ export function classifyChangedFiles(paths, options = {}) {
 	const formal = paths.some((path) =>
 		FORMAL_TRIGGERS.some((matches) => matches(path)),
 	);
+	const formalDirs = formalDirsOf(paths, options.costTables);
 	if (nonDocs.length > 0)
 		return {
 			code: true,
 			formal,
+			formalDirs,
 			smoke,
 			hotpath,
 			install,
@@ -525,6 +644,7 @@ export function classifyChangedFiles(paths, options = {}) {
 	return {
 		code: false,
 		formal,
+		formalDirs,
 		smoke,
 		hotpath,
 		install,
@@ -656,7 +776,7 @@ export function gitPushFiles(before, after, exec = execFileSync) {
 
 /**
  * @param {string[]} argv
- * @param {{ env?: NodeJS.ProcessEnv, fetchFiles?: (repo: string, pr: string) => string[], fetchPushFiles?: (before: string, after: string) => string[], log?: (line: string) => void }} [io]
+ * @param {{ env?: NodeJS.ProcessEnv, fetchFiles?: (repo: string, pr: string) => string[], fetchPushFiles?: (before: string, after: string) => string[], fetchCostTables?: () => { base: string, head: string }, log?: (line: string) => void }} [io]
  * @returns {number} exit code
  */
 export function run(argv, io = {}) {
@@ -664,6 +784,7 @@ export function run(argv, io = {}) {
 		env = process.env,
 		fetchFiles = ghPrFiles,
 		fetchPushFiles = gitPushFiles,
+		fetchCostTables = gitCostTables,
 		log = console.log,
 	} = io;
 	let options;
@@ -678,6 +799,7 @@ export function run(argv, io = {}) {
 		result = {
 			code: true,
 			formal: true,
+			formalDirs: "all",
 			smoke: true,
 			hotpath: true,
 			install: true,
@@ -704,14 +826,27 @@ export function run(argv, io = {}) {
 		}
 	} else {
 		try {
-			result = classifyChangedFiles(fetchFiles(options.repo, options.pr), {
+			const paths = fetchFiles(options.repo, options.pr);
+			let costTables;
+			if (paths.includes(MODEL_COSTS_PATH)) {
+				try {
+					costTables = fetchCostTables();
+				} catch (error) {
+					const message =
+						error instanceof Error ? error.message : String(error);
+					log(`changes: cost table unread: ${message.split("\n")[0]}`);
+				}
+			}
+			result = classifyChangedFiles(paths, {
 				labels: options.labels,
+				costTables,
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			result = {
 				code: true,
 				formal: true,
+				formalDirs: "all",
 				smoke: true,
 				hotpath: true,
 				install: true,
@@ -721,12 +856,12 @@ export function run(argv, io = {}) {
 			};
 		}
 	}
-	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} posix=${result.posix} trust=${result.trust} -- ${result.reason}`;
+	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} posix=${result.posix} trust=${result.trust} -- ${result.reason}; formal_dirs=${result.formalDirs}`;
 	log(line);
 	if (env.GITHUB_OUTPUT)
 		fs.appendFileSync(
 			env.GITHUB_OUTPUT,
-			`code=${result.code}\nformal=${result.formal}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\nposix=${result.posix}\ntrust=${result.trust}\n`,
+			`code=${result.code}\nformal=${result.formal}\nformal_dirs=${result.formalDirs}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\nposix=${result.posix}\ntrust=${result.trust}\n`,
 		);
 	if (env.GITHUB_STEP_SUMMARY)
 		fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
