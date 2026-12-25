@@ -3162,19 +3162,20 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 		expect(of).toMatchObject({ conforms: [], notExercised: ["typescript"] });
 	});
 
-	// Recurrence #6574: cue starts to answer the same text and nobody sees that
-	// its declared silence is wrong, or the silence itself reads as a departure.
-	it.each(["silent", "when-forced"])(
-		"reads an answer to the same text as a departure of a server declared %s",
-		(value) => {
-			const read = FLAG_RULES.find((rule) => rule.flag === "resendRecheck")!
-				.subject!.read!;
-			expect(read({ lastAnswered: true, answers: 0 }, value)).toBe("yes");
-			expect(read({ lastAnswered: true, answers: 1 }, value)).toBe("no");
-			expect(read({ lastAnswered: false, answers: 0 }, value)).toBeNull();
-			expect(read({ lastAnswered: true, answers: 0 }, "rechecks")).toBe("no");
-		},
-	);
+	// Recurrence #6574: clangd's declared silence read as a departure, and cue's
+	// answer to the text with the finding read as one from its silence on a
+	// clean text (run 51670562191 has both).
+	it("reads the re-send against the value the server declares", () => {
+		const read = FLAG_RULES.find((rule) => rule.flag === "resendRecheck")!
+			.subject!.read!;
+		const answered = { lastAnswered: true, answers: 1 };
+		const silent = { lastAnswered: true, answers: 0 };
+		expect(read(silent, "when-forced")).toBe("yes");
+		expect(read(answered, "when-forced")).toBe("no");
+		expect(read(answered, "silent")).toBeNull();
+		expect(read(silent, "rechecks")).toBe("no");
+		expect(read({ ...silent, lastAnswered: false }, "when-forced")).toBeNull();
+	});
 
 	it("reads a clean-to-clean silence no later answer confirms as not exercised, never a departure", () => {
 		// Recurrence: round 3 read rust (run 49848293687) and expert (run
