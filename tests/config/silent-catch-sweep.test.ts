@@ -575,6 +575,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "0e5bdc0ac8a00dd4",
 		reason: PRE_RULE,
 	}, // :63, :176
+	"clients/host-tool-path.ts": {
+		silent: 1,
+		sites: "df65e19fbd8c254f",
+		reason:
+			"#6579 pi's lstat probe: the failure code is the answer (ENOENT is absent, any other stops on this spelling)",
+	}, // namesEntry
 	"clients/installer/download.ts": {
 		silent: 2,
 		sites: "d4d39028d4446f87",

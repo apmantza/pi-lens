@@ -1153,6 +1153,7 @@ describe("#6579 — one tool path, the host's file", () => {
 					? pathToFileURL(path.join(env.tmpDir, typed.slice(4))).href
 					: typed;
 				const host = await hostPathUtils();
+				const kind = tool === "read" ? undefined : (tool as "edit" | "write");
 				const hostLooksUp =
 					tool === "read" ||
 					(tool === "edit" && host.readCandidates !== undefined);
@@ -1161,7 +1162,7 @@ describe("#6579 — one tool path, the host's file", () => {
 					raw,
 					env.tmpDir,
 					env.tmpDir,
-					tool,
+					kind,
 				)?.path;
 
 				expect(found).toBe(
@@ -1174,7 +1175,7 @@ describe("#6579 — one tool path, the host's file", () => {
 					fs.mkdirSync(path.dirname(found), { recursive: true });
 					fs.writeFileSync(found, "x\n");
 					expect(
-						resolveToolCallFilePath(raw, env.tmpDir, env.tmpDir, tool)?.path,
+						resolveToolCallFilePath(raw, env.tmpDir, env.tmpDir, kind)?.path,
 					).toBe(found);
 				}
 			} finally {

@@ -894,12 +894,8 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	) {
 		const observedRawPath = readMutationPathField(event);
 		const observedPath = observedRawPath
-			? resolveToolCallFilePath(
-					observedRawPath,
-					ctx.cwd,
-					runtime.projectRoot,
-					toolName,
-				)?.path
+			? resolveToolCallFilePath(observedRawPath, ctx.cwd, runtime.projectRoot)
+					?.path
 			: undefined;
 		if (observedPath) {
 			// #4131: as for a bash write (above), the replay of what this tool
@@ -1050,7 +1046,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		rawFilePath,
 		ctx.cwd,
 		runtime.projectRoot,
-		toolName,
+		mutation?.kind,
 	);
 	filePath = pathResolution?.path;
 	if (pathResolution?.variant) {

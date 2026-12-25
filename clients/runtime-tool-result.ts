@@ -2783,7 +2783,7 @@ export async function handleToolResult(
 					rawFilePath,
 					resolutionBasis,
 					workspaceRoot,
-					event.toolName,
+					classifyMutatingTool(event)?.kind,
 				)?.path;
 	// The class and its root, answered once: the rows below name the root the
 	// class served, never a second rule's answer (#4734 Sourcery thread 3).

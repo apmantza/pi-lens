@@ -7,6 +7,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import * as path from "node:path";
 import { checkHostVersionFloor, isHostAtLeast } from "./host-version.js";
+import type { MutationKind } from "./mutating-tool.js";
 import { HOST_UNICODE_SPACES, normalizeHostToolPath } from "./path-utils.js";
 
 /**
@@ -68,7 +69,8 @@ export interface HostPathVariantResolution {
 		| "nfd"
 		| "curly-quote"
 		| "nfd-curly-quote"
-		| "plain-space";
+		| "plain-space"
+		| undefined;
 	/**
 	 * The naive resolve did not exist and no variant did either. Distinct from
 	 * "the naive resolve existed": callers that expect the file to be there use
@@ -196,9 +198,10 @@ function resolveAsWrittenCandidates(
 	rawFilePath: string,
 	baseDir: string,
 ): HostPathVariantResolution {
-	const spelled = rawFilePath.startsWith("file://")
-		? normalizeHostToolPath(rawFilePath)
-		: rawFilePath;
+	// A URL varies its decoded path; a `~` spelling varies before it expands.
+	const spelled = rawFilePath.startsWith("~")
+		? rawFilePath
+		: normalizeHostToolPath(rawFilePath);
 	const plain = spelled.replace(HOST_UNICODE_SPACES, " ");
 	const candidates = [
 		...macOsVariants(spelled),
@@ -216,8 +219,9 @@ function resolveAsWrittenCandidates(
 }
 
 /**
- * Resolve a host tool's raw path to the file pi will actually touch. `toolName`
- * picks pi's rule for that tool; without it, the rule of `read` applies.
+ * Resolve a host tool's raw path to the file pi will actually touch. `mutation`
+ * (the mutating-tool seam's verdict) picks pi's rule for `write` and `edit`;
+ * without it, the rule of `read` applies.
  *
  * This is the ONE resolver for a host-supplied tool path, shared by the
  * `tool_call` and `tool_result` seams (#4576: they used to disagree on tilde
@@ -246,7 +250,7 @@ export function resolveToolCallFilePath(
 	rawFilePath: string | undefined,
 	cwd: string | undefined,
 	projectRoot: string,
-	toolName?: string,
+	mutation?: MutationKind,
 ): HostPathVariantResolution | undefined {
 	if (!rawFilePath) return undefined;
 	const baseDir = cwd ?? projectRoot;
@@ -254,7 +258,7 @@ export function resolveToolCallFilePath(
 	const resolved = resolveHostToolPath(rawFilePath, baseDir);
 	// pi's `write`, and its `edit` before 1.11.0, open the path as resolved and
 	// try no other spelling, so a new file never takes a neighbour's name.
-	if (toolName === "write" || (toolName === "edit" && rewrites)) {
+	if (mutation === "write" || (mutation === "edit" && rewrites)) {
 		return {
 			path: resolved,
 			unresolved: !existsSync(resolved),
