@@ -526,6 +526,7 @@ function readWorkflow() {
 			{
 				name?: string;
 				if?: string;
+				needs?: string | string[];
 				"continue-on-error"?: boolean;
 				"timeout-minutes"?: number;
 				steps?: Array<{
@@ -655,7 +656,11 @@ describe("targeted advisory workflow contract (#3215)", () => {
 	it("runs the changed-test shuffle on every PR with a full checkout and no gating power", () => {
 		const job = readWorkflow().jobs["changed-tests-shuffled"];
 		expect(job?.name).toBe("Changed tests shuffled (advisory)");
-		expect(job?.if).toBe("github.event_name == 'pull_request'");
+		// #5182: after a green gate, so it holds no runner a gating job waits for.
+		expect(job?.needs).toBe("ci-gate");
+		expect(job?.if).toBe(
+			"${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}",
+		);
 		expect(job?.["continue-on-error"]).toBe(true);
 		const checkout = job?.steps?.find((step) =>
 			step.uses?.startsWith("actions/checkout@"),

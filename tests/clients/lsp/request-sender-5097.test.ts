@@ -18,6 +18,7 @@
  * stated there.
  */
 
+import { HELD_SEND } from "../../support/lsp-service-double.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1341,6 +1342,7 @@ describe("fake-lsp-server typescript.tsserverRequest URI resolution (#5943)", ()
 				// Real request builder sends a file:// URI and confirms clean.
 				const diags = await attemptTsserverSyncDiagnostics(ctx.file, {
 					getAdvertisedCommands: async () => ctx.client.getAdvertisedCommands(),
+					...HELD_SEND,
 					executeCommand: async (_file, cmd, args) =>
 						ctx.client.executeCommand(cmd, args),
 				});

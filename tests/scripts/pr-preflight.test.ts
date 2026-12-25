@@ -22,7 +22,7 @@ describe("pr preflight", () => {
 		const { GATES } = await import("../../scripts/pr-preflight.mjs");
 		expect(
 			GATES.find(([name]) => name === "check-changelog-fragments")?.[2],
-		).toBe(CI_JOB_NAMES.CHANGELOG_FRAGMENT);
+		).toBe(CI_JOB_NAMES.CHANGED_FILES);
 		expect(GATES.find(([name]) => name === "check:lockfile")?.[2]).toBe(
 			CI_JOB_NAMES.LINT_AND_TYPECHECK,
 		);
@@ -38,7 +38,7 @@ describe("pr preflight", () => {
 			"scripts/run-knip.mjs",
 		]);
 		expect(GATES.find(([name]) => name === "knip")?.[2]).toBe(
-			CI_JOB_NAMES.KNIP,
+			CI_JOB_NAMES.LINT_AND_TYPECHECK,
 		);
 	});
 	it("gates the self-scan just after the build and mirrors Unit tests (#3886)", async () => {

@@ -31,8 +31,13 @@ import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { provesNotPullRequestEligible } from "../support/workflow-pull-request-reachability.js";
 import {
 	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CONTEXTS,
+	CI_JOB_NAMES,
 	isAdvisoryCheck,
 } from "../../scripts/lib/ci-checks.mjs";
+import {
+	REUSED_RUN_STEP,
+	TESTED_COMMIT_STEP,
+} from "../../scripts/reuse-pr-run.mjs";
 
 const byCodeUnit = (a = "", b = "") => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -340,10 +345,13 @@ describe("required-context and CI-shape census", () => {
 	});
 
 	// Recurrence: #3756's aggregate lesson. A skipped required check counts as
-	// passing, so the `Unit tests` aggregate must keep its name and `always()`.
-	it("keeps the Unit tests aggregate name and always()", () => {
+	// passing, so the `Unit tests` aggregate keeps its name and `always()`, and
+	// skips on green shards alone (#5182).
+	it("keeps the Unit tests aggregate name and starts it on every red shard set", () => {
 		expect(CI.jobs["unit-tests"].name).toBe("Unit tests");
-		expect(CI.jobs["unit-tests"].if).toBe("always()");
+		expect(CI.jobs["unit-tests"].if).toBe(
+			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'",
+		);
 	});
 });
 
@@ -351,22 +359,55 @@ describe("required-context and CI-shape census", () => {
 // `github.ref` names before a late-starting job checks out. A checkout must
 // rely on the action's default captured commit (`github.sha`, the validated
 // test-merge tree), never on the ephemeral ref.
-describe("#3926 the Windows unit job's checkout pins the captured commit", () => {
-	const checkoutRefs = (id: string): Array<string | undefined> =>
-		checkoutStepsOf(CI.jobs[id] ?? {}).map((step) => step.with?.ref);
+describe("#3926 every ci.yml checkout pins the captured commit", () => {
+	// #3801: a master push can rely on a pull request run, so all jobs of a run
+	// must test one commit. Recurrence: six jobs took `github.ref`, which moves
+	// while they wait for a runner.
+	it("sets no ref on any checkout", () => {
+		const checkouts = Object.entries(CI.jobs).flatMap(([id, job]) =>
+			checkoutStepsOf(job).map((step) => [id, step.with?.ref]),
+		);
+		assertNonEmptyScan("ci.yml checkouts", checkouts.length, 8);
+		expect(checkouts.filter(([, ref]) => ref !== undefined)).toEqual([]);
+	});
 
-	// #4518: `unit-tests-windows` is a required row, so a checkout that cannot
-	// find its tree leaves the row red. Its checkout keeps the default
-	// (`github.sha`), not a deleted merge ref.
-	it("keeps the Windows job's checkout on the captured commit", () => {
-		expect(checkoutRefs("unit-tests-windows")).not.toContain(
-			"${{ github.ref }}",
+	// Recurrence: a renamed step reads as "no record", and then every master push
+	// runs the full CI again with nothing red.
+	it("records the tested commit and the reused run under the names the readers look for", () => {
+		const { changes, "reuse-pr-run": reuse } = CI.jobs;
+		expect([changes.name, reuse.name]).toEqual([
+			CI_JOB_NAMES.CHANGED_FILES,
+			CI_JOB_NAMES.REUSE_PR_RUN,
+		]);
+		const step = (job: Job, name: string) =>
+			job.steps?.find((entry) => entry.name === name);
+		expect(step(changes, `${TESTED_COMMIT_STEP}\${{ github.sha }}`)?.run).toBe(
+			'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
 		);
 		expect(
-			checkoutRefs("unit-tests-windows").every(
-				(ref) => ref === undefined || ref === "${{ github.sha }}",
-			),
-		).toBe(true);
+			step(reuse, `${REUSED_RUN_STEP}\${{ steps.decide.outputs.run_id }}`),
+		).toHaveProperty("if", "steps.decide.outputs.run_id != ''");
+		expect(reuse.outputs).toEqual({
+			full_ci: "${{ steps.decide.outputs.full_ci }}",
+		});
+		expect(reuse.permissions).toEqual({ actions: "read", contents: "read" });
+	});
+
+	// Recurrence: a pull request restores only what master saved. With the Unit
+	// shards skipped, nothing else saves this cache after a lockfile change.
+	it("looks up the cache of the Unit shards before the reuse decision", () => {
+		const cacheOf = (id: string) =>
+			CI.jobs[id].steps?.find((step) => step.uses?.startsWith("actions/cache@"))
+				?.with;
+		expect(cacheOf("reuse-pr-run")).toEqual({
+			...cacheOf("test"),
+			"lookup-only": true,
+		});
+		const names = CI.jobs["reuse-pr-run"].steps?.map((step) => step.name) ?? [];
+		expect(names.indexOf("Fill the npm cache")).toBeGreaterThan(0);
+		expect(names.indexOf("Fill the npm cache")).toBeLessThan(
+			names.indexOf("Find the pull request run"),
+		);
 	});
 });
 

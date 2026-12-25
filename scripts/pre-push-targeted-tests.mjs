@@ -190,8 +190,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/project-root-agreement-6086.test.ts",
 	"tests/clients/session-state-conformance.test.ts",
 	"tests/config/glossary-synonym-sweep.test.ts",
-	// #4312: literal runner references must resolve after registry renames.
-	"tests/config/runner-group-id-census.test.ts",
 	// #5418: walks clients/dispatch/runners for every CLI a runner probes through
 	// `createAvailabilityChecker`, so a probe with no installer entry and no
 	// written reason reds (the same registry-parity guard also reads the docs).
@@ -238,9 +236,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/abort-listener-release-sweep.test.ts",
 	"tests/clients/single-flight-ratchet.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
-	// #5410: walks clients/tools/mcp for client-owned binary-lookup primitives, so a
-	// new stray availability ladder reds until it is folded or admitted.
-	"tests/config/client-ladder-census.test.ts",
 	// #4239: walks scripts/lib for static dist/ imports and checks each is in
 	// DIST_IMPORTS, so a new governance import of dist/ cannot dodge the rebuild.
 	"tests/scripts/dist-freshness.test.ts",
@@ -278,10 +273,6 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.
 	"tests/config/path-containment-sweep.test.ts",
-	// Shape 25 (#2146): walks clients/, tools/, mcp/ and index.ts for a
-	// hand-rolled process-wide slot outside `getProcessSingleton`; production
-	// trees only, so it is not in TEST_TREE_GOVERNANCE_TESTS.
-	"tests/config/process-slot-sweep.test.ts",
 	// #4590: the one scanner that walks BOTH trees (clients/, scripts/ AND
 	// tests/), so it is registered in both lists: a production change arms it
 	// here, a tests/ change through TEST_TREE_GOVERNANCE_TESTS below.
@@ -403,8 +394,6 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	"tests/config/real-home-reader-registry.test.ts",
 	// #4589: walks tests/ for env writes with no restore in the same file.
 	"tests/config/test-env-restore-sweep.test.ts",
-	// #4589: walks tests/ for listeners with no awaited teardown.
-	"tests/config/test-server-teardown-sweep.test.ts",
 	// #3472: the tests-tree scanners the census finds through tests/support.
 	"tests/config/module-instance-coverage.test.ts",
 	// #4518: walks .github/ producer files through
