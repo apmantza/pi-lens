@@ -35,7 +35,8 @@
  */
 
 import type { LSPDiagnostic } from "./client.js";
-import type { LspLaunchVariant } from "./server-traits.js";
+import { isTsgoLaunchVariant, type LspLaunchVariant } from "./server-traits.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import { type FileUri, normalizeMapKey, pathToUri } from "../path-utils.js";
 
@@ -120,6 +121,22 @@ export type TsserverFileRequestArgs = [
 
 /** The command only `typescript-language-server`-shaped servers advertise. */
 export const TSSERVER_REQUEST_COMMAND = "typescript.tsserverRequest";
+
+/**
+ * #6581: whether this server can be asked for a file's diagnostics. Decided by
+ * what it advertises, never by its id: a custom `servers.<id>` or a
+ * `serverOverrides.typescript.command` launch runs the same server under a name
+ * or a launch variant no id test admits. The native TS7 server is left out.
+ */
+export function canAskTsserver(
+	advertisedCommands: readonly string[] | undefined,
+	launchVariant: LspLaunchVariant | undefined,
+): boolean {
+	return (
+		advertisedCommands?.includes(TSSERVER_REQUEST_COMMAND) === true &&
+		!isTsgoLaunchVariant(launchVariant)
+	);
+}
 
 export interface TsserverProjectIdentityCommandChannel {
 	executeCommand?: (
@@ -416,7 +433,8 @@ function tsserverSyncDiagnosticToLsp(
  * `executeCommand`. Returns the raw diagnostic array from the response body,
  * or `undefined` if: the service has no `executeCommand`, the command wasn't
  * executed, the response envelope isn't `{success:true, body:[...]}`, or
- * any error is thrown.
+ * any error is thrown. `"unreadable"` (#6581): the server replied with no
+ * tsserver envelope at all, as vtsls 0.3.0 does (`result: null`).
  */
 async function runTsserverSyncCommand(
 	svc: TsserverSyncCapableService,
@@ -425,7 +443,7 @@ async function runTsserverSyncCommand(
 		| "semanticDiagnosticsSync"
 		| "syntacticDiagnosticsSync"
 		| "suggestionDiagnosticsSync",
-): Promise<TsserverSyncRawDiagnostic[] | undefined> {
+): Promise<TsserverSyncRawDiagnostic[] | "unreadable" | undefined> {
 	if (typeof svc.executeCommand !== "function") return undefined;
 	const outcome = await svc.executeCommand(file, TSSERVER_REQUEST_COMMAND, [
 		command,
@@ -433,10 +451,12 @@ async function runTsserverSyncCommand(
 	]);
 	if (!outcome.executed) return undefined;
 	const result = outcome.result as
-		| { success?: boolean; body?: unknown }
+		| { success?: unknown; body?: unknown }
+		| null
 		| undefined;
-	if (!result || result.success !== true || !Array.isArray(result.body)) {
-		return undefined;
+	if (result?.success === false) return undefined;
+	if (result?.success !== true || !Array.isArray(result.body)) {
+		return "unreadable";
 	}
 	return result.body.filter(isTsserverSyncRawDiagnostic);
 }
@@ -516,6 +536,8 @@ export async function attemptTsserverSyncDiagnostics(
 	svc: TsserverSyncCapableService &
 		Required<Pick<TsserverSyncCapableService, "getAdvertisedCommands">>,
 	aboutHash?: string,
+	/** #6581: the server replies in a shape this module does not read. */
+	onUnreadableReply?: () => void,
 ): Promise<LSPDiagnostic[] | undefined> {
 	try {
 		const advertised = await svc.getAdvertisedCommands(file);
@@ -529,6 +551,20 @@ export async function attemptTsserverSyncDiagnostics(
 			runTsserverSyncCommand(svc, file, "syntacticDiagnosticsSync"),
 			runTsserverSyncCommand(svc, file, "suggestionDiagnosticsSync"),
 		]);
+		if (
+			semantic === "unreadable" ||
+			syntactic === "unreadable" ||
+			suggestion === "unreadable"
+		) {
+			// One record a session: the subject is the command, not the file.
+			recordDegradationOnce({
+				kind: "lsp-tsserver-reply-unreadable",
+				subject: TSSERVER_REQUEST_COMMAND,
+				reason: `replied without a tsserver response for ${file}; the publication decides`,
+			});
+			onUnreadableReply?.();
+			return undefined;
+		}
 		if (
 			semantic === undefined ||
 			syntactic === undefined ||
