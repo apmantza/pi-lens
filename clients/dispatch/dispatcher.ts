@@ -81,7 +81,11 @@ import {
 } from "./adopted-root-runners.js";
 
 import { laneCopyStandsFor, semanticRank } from "./lane-copies.js";
-import { findingClassKey, withClassSeverity } from "./rule-id-normalize.js";
+import {
+	findingClassKey,
+	restatesFinding,
+	withClassSeverity,
+} from "./rule-id-normalize.js";
 import {
 	applyRulePolicy,
 	projectRulePolicy,
@@ -415,14 +419,25 @@ export function deltaBaselineFactKey(filePath: string): string {
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
  *    message there is another finding (#5816);
- * 4. the same id, the weakest: it may name no place, and the words changed.
+ * 4. the same id, the weakest: it may name no place, and the words changed;
+ * 5. the same problem under another tool's rule (`copyOf.restates`, #6590), at
+ *    the same column first. The earlier row is then not fixed, and the later
+ *    one is held back only where `copyOf.takesOver` accepts it.
  *
- * What is left is new after, and fixed before.
+ * What is left is new after, and fixed before, unless a paired row at its
+ * column stated its problem beside it: that problem is still reported.
  */
-function filterDelta<T extends { id: string; message: string }>(
+function filterDelta<
+	T extends { id: string; message: string; column?: number | undefined },
+>(
 	after: T[],
 	before: T[],
-	copyOf: { key: (d: T) => string; lane: (d: T) => string },
+	copyOf: {
+		key: (d: T) => string;
+		lane: (d: T) => string;
+		restates: (a: T, b: T) => boolean;
+		takesOver: (d: T) => boolean;
+	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
 	let fresh = after;
@@ -448,7 +463,31 @@ function filterDelta<T extends { id: string; message: string }>(
 	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
 	pair((d) => d.id);
 
-	return { new: fresh, fixed: [...unpaired] };
+	const restated = new Set<T>();
+	const sameColumn = (a: T, b: T) => a.column === b.column;
+	for (const anyColumn of [false, true]) {
+		for (const d of fresh) {
+			if (restated.has(d)) continue;
+			const earlier = before.find(
+				(b) =>
+					unpaired.has(b) &&
+					(anyColumn || sameColumn(d, b)) &&
+					copyOf.restates(d, b),
+			);
+			if (earlier === undefined) continue;
+			unpaired.delete(earlier);
+			restated.add(d);
+		}
+	}
+
+	const stillReported = before.filter((b) => !unpaired.has(b));
+	return {
+		new: fresh.filter((d) => !restated.has(d) || !copyOf.takesOver(d)),
+		fixed: [...unpaired].filter(
+			(b) =>
+				!stillReported.some((s) => sameColumn(s, b) && copyOf.restates(s, b)),
+		),
+	};
 }
 
 function toolPriority(tool: string, defectClass: string): number {
@@ -514,66 +553,47 @@ function mergeFindingClasses(
 	return merged;
 }
 
-function suppressLintOverlapsWithLsp(diagnostics: Diagnostic[]): Diagnostic[] {
-	const lspBySpanClass = new Set<string>();
-	const lspByLine = new Set<string>();
-	const isLintTool = (tool: string): boolean => {
-		return getToolProfile(tool).lintLike;
-	};
-
-	for (const d of diagnostics) {
-		if (d.tool !== "lsp") continue;
-		const line = d.line ?? 1;
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		lspBySpanClass.add(`${d.filePath}:${line}:${defectClass}`);
-		lspByLine.add(`${d.filePath}:${line}`);
-	}
-
-	if (lspByLine.size === 0) return diagnostics;
-
-	return diagnostics.filter((d) => {
-		if (d.tool === "lsp") return true;
-		if (!isLintTool(d.tool)) return true;
-		if (d.semantic === "blocking" || d.severity === "error") return true;
-
-		const line = d.line ?? 1;
-		const defectClass = d.defectClass ?? classifyDiagnostic(d);
-		const key = `${d.filePath}:${line}:${defectClass}`;
-		if (lspBySpanClass.has(key)) return false;
-
-		// Conservative fallback for unclassified overlap at same line.
-		if (defectClass === "unknown") {
-			return !lspByLine.has(`${d.filePath}:${line}`);
-		}
-
-		return true;
-	});
-}
+/** Lowest first. */
+const SEVERITY_ORDER: readonly Diagnostic["severity"][] = [
+	"hint",
+	"info",
+	"warning",
+	"error",
+];
 
 /**
- * Dockerfile overlap dedup (#131 Mode 2): hadolint and `trivy config` both flag
- * a few of the same Dockerfile issues (e.g. `:latest`, running as root) with
- * different rule ids, which the rule-keyed `dedupeOverlappingDiagnostics` can't
- * collapse. Keep hadolint authoritative on the lines it covers and drop the
- * trivy-config finding there — trivy still contributes the security checks
- * hadolint lacks (on other lines), and all Kubernetes findings (no hadolint
- * diagnostics exist for YAML, so none are suppressed). Exported for unit tests.
+ * One row for one problem that two tools report on a line (#131, #6590):
+ * `restatesFinding` says which pairs are one. Of a language server's finding
+ * and a lint finding, the higher severity stands (a class member counts at its
+ * class tier), the server's on a tie; a blocking or error finding is never
+ * dropped for its equal. hadolint's copy stands for `trivy config`'s only at
+ * the same tier or higher. It runs after the policy and disposition filters,
+ * so a finding the user silenced stands for nothing. Exported for tests.
  */
-export function suppressTrivyConfigDockerOverlap(
+export function suppressRestatedFindings(
 	diagnostics: Diagnostic[],
 ): Diagnostic[] {
-	const hadolintLines = new Set<string>();
+	const standing = diagnostics.filter(
+		(d) => d.tool === "lsp" || d.tool === "hadolint",
+	);
+	if (standing.length === 0) return diagnostics;
+	const dropped = new Set<Diagnostic>();
 	for (const d of diagnostics) {
-		if (d.tool === "hadolint") {
-			hadolintLines.add(`${d.filePath}:${d.line ?? 1}`);
+		const other = standing.find((s) => restatesFinding(s, d));
+		if (other === undefined) continue;
+		if (d.tool === "trivy-config") {
+			if (semanticRank(other.semantic) >= semanticRank(d.semantic))
+				dropped.add(d);
+		} else if (
+			SEVERITY_ORDER.indexOf(withClassSeverity(d).severity) >
+			SEVERITY_ORDER.indexOf(other.severity)
+		) {
+			dropped.add(other);
+		} else if (d.semantic !== "blocking" && d.severity !== "error") {
+			dropped.add(d);
 		}
 	}
-	if (hadolintLines.size === 0) return diagnostics;
-	return diagnostics.filter(
-		(d) =>
-			d.tool !== "trivy-config" ||
-			!hadolintLines.has(`${d.filePath}:${d.line ?? 1}`),
-	);
+	return diagnostics.filter((d) => !dropped.has(d));
 }
 
 function isUnusedValueDiagnostic(d: Diagnostic): boolean {
@@ -2274,7 +2294,7 @@ export async function dispatchForFile(
 			? { filePath: ctx.filePath, map: ctx.rulePolicy }
 			: undefined,
 	);
-	// The output-only filter pipeline: LSP/docker overlap suppression + inline
+	// The output-only filter pipeline: restated-finding suppression + inline
 	// `pi-lens-ignore` + agent/user dispositions + project rule policy. Applied
 	// AFTER dedupe so the pi renderer, widget, and delta all see one filtered
 	// set. #690: dispositions drop false-positive/suppress marks and anything
@@ -2311,8 +2331,6 @@ export async function dispatchForFile(
 		isPromotableWarning(d) &&
 		(seenBefore.has(crossLaneKey(d)) || warningsAsErrors?.(d) === true);
 	const applyOutputFilters = (diags: Diagnostic[]): Diagnostic[] => {
-		const dockerOverlap = suppressTrivyConfigDockerOverlap(diags);
-		const overlap = suppressLintOverlapsWithLsp(dockerOverlap);
 		// #5044: inline comments and dispositions belong to the file a finding
 		// NAMES, not the edited one (see `applyFindingPolicyByOwner`).
 		// The STOP block renders `L<n>: <message>` with no tool (and often the
@@ -2324,7 +2342,7 @@ export async function dispatchForFile(
 		// identity, or a tool-less weak mark would hide it at any line (#5711
 		// review r1 F1). A warning this dispatch may promote takes them too,
 		// matched as a blocker is: only by the strict anchor of its own line.
-		const { disposed: disposition } = applyFindingPolicyByOwner(overlap, {
+		const { disposed: disposition } = applyFindingPolicyByOwner(diags, {
 			cwd: rulePolicyRoot,
 			filePath: ctx.filePath,
 			content: fileContent,
@@ -2345,10 +2363,12 @@ export async function dispatchForFile(
 				];
 			},
 		});
-		return applyRulePolicy(disposition, rulePolicy, {
-			root: rulePolicyRoot,
-			filePath: ctx.filePath,
-		});
+		return suppressRestatedFindings(
+			applyRulePolicy(disposition, rulePolicy, {
+				root: rulePolicyRoot,
+				filePath: ctx.filePath,
+			}),
+		);
 	};
 	let visibleDiagnostics = applyOutputFilters(dedupedDiagnostics);
 	let resolvedCount = 0;
@@ -2388,7 +2408,16 @@ export async function dispatchForFile(
 		const filtered = filterDelta(
 			visibleDiagnostics,
 			applyOutputFilters(previousBaseline),
-			{ key: crossLaneKey, lane: (d) => d.tool },
+			{
+				key: crossLaneKey,
+				lane: (d) => d.tool,
+				restates: (a, b) => restatesFinding(a, b) || restatesFinding(b, a),
+				// #6590: a server finding a lint copy stood for last time is not
+				// new when the linter says nothing this time. A blocking one is,
+				// and so is a lint copy: the pending record names a blocker by
+				// tool and rule, so holding it back would drop the blocker.
+				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
+			},
 		);
 		const isNew = new Set(filtered.new);
 		heldBackBlockers = visibleDiagnostics.filter(
