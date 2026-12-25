@@ -272,7 +272,7 @@ describe("#5905: a stored entry with a damaged row", () => {
 			Array.isArray(blockers) ? [{ id: "ok", line: undefined }] : [],
 		);
 		expect(drawn(details)).toContain(
-			Array.isArray(blockers) ? "2 errors in ok.ts" : "turn-end findings",
+			Array.isArray(blockers) ? "2 errors in ok.ts" : "advisory notes",
 		);
 		expect(droppedRows()).toEqual([
 			expect.objectContaining({ subject: "pilens:finding entry", count: 1 }),

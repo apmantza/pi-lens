@@ -66,7 +66,7 @@ export interface ToldTopic {
 	id: string;
 }
 
-const ROW_KINDS = ["typo", "warning", "style"] as const;
+const ROW_KINDS = ["typo", "warn", "style"] as const;
 
 /** #6623: one late linter row, as far as the transcript needs to know it. */
 export interface ToldRow {
@@ -101,7 +101,7 @@ export function toldRow(finding: Diagnostic, file: string): ToldRow {
 			finding.tool === "typos" || rule.startsWith("typos:")
 				? "typo"
 				: finding.severity === "warning" || finding.severity === "error"
-					? "warning"
+					? "warn"
 					: "style",
 		file,
 	};
@@ -566,7 +566,7 @@ const SOURCE_TITLES: Record<string, string> = {
 
 const KIND_NAMES: Record<ToldRow["kind"], [string, string]> = {
 	typo: ["possible typo", "possible typos"],
-	warning: ["warning", "warnings"],
+	warn: ["warning", "warnings"],
 	style: ["style note", "style notes"],
 };
 

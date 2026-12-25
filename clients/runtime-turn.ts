@@ -219,6 +219,7 @@ import {
 	SKIP_FAULT_PHRASE,
 	SKIP_REASON_PHRASE,
 	type RunnerResult,
+	type Diagnostic,
 } from "./dispatch/types.js";
 import {
 	PRIMARY_UNAVAILABLE_CAUSE,
@@ -1790,6 +1791,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const isPrinted = (row: string): boolean =>
 		printedText.includes(`\n${row}\n`);
 	let runnerFindingsAlreadyTold = 0;
+	// #6623: a row the transcript still shows, or this message already
+	// carries (the ast-grep twin), is not told again.
+	const untoldRows = (kept: Diagnostic[], file: string) =>
+		kept.flatMap((finding) => {
+			const told = toldRow(finding, file);
+			if (composedRowIds.has(told.id) || deps.transcript?.showsRow(told.id)) {
+				runnerFindingsAlreadyTold += 1;
+				return [];
+			}
+			composedRowIds.add(told.id);
+			const line = `  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`;
+			lateRows.set(line, told);
+			return [{ finding, line }];
+		});
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
 	const projectDiagnosticsSources = new Set<string>();
 
@@ -2182,20 +2197,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const advisoryKept = runnerKept.flatMap((finding) =>
 			finding.semantic === "blocking" ? [] : [finding],
 		);
-		// #6623: a row the transcript still shows, or this message already
-		// carries (the ast-grep twin), is not told again.
-		const fresh = advisoryKept.flatMap((finding) => {
-			const file = toDisplayPath(displayPath);
-			const told = toldRow(finding, file);
-			if (composedRowIds.has(told.id) || deps.transcript?.showsRow(told.id)) {
-				runnerFindingsAlreadyTold += 1;
-				return [];
-			}
-			composedRowIds.add(told.id);
-			const line = `  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`;
-			lateRows.set(line, told);
-			return [{ finding, line }];
-		});
+		const fresh = untoldRows(advisoryKept, toDisplayPath(displayPath));
 		if (!hasEntries(fresh)) continue;
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
@@ -2222,6 +2224,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				deliveryReplay: true,
 			});
 		};
+		// @delivery-surface: runtime-turn:late-runner-findings
+		advisoryParts.push(lateRunnerPart);
 		deliveryHolds.push({
 			part: lateRunnerPart,
 			// #6623: a part that leads the message and cannot fit counts as
@@ -2233,8 +2237,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			},
 			onHeld: () => requeue(fresh),
 		});
-		// @delivery-surface: runtime-turn:late-runner-findings
-		advisoryParts.push(lateRunnerPart);
 		// #4617: the part is about these files, which a no-write turn did not
 		// edit. A kept advisory can name a file other than the deferred one
 		// (the freshness gate reads each finding's own `filePath`), so cite

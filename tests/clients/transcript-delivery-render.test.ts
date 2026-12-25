@@ -104,7 +104,7 @@ describe("#5905: a shown finding", () => {
 			"pi-lens told the agent: 1 possible typo in a.ts",
 		);
 		expect(
-			head({ rows: [row("warning", "a.ts", "w"), row("style", "a.ts", "s")] }),
+			head({ rows: [row("warn", "a.ts", "w"), row("style", "a.ts", "s")] }),
 		).toBe("pi-lens told the agent: 1 warning and 1 style note in a.ts");
 		expect(head({ resolved: ["a.ts"] })).toBe(
 			"pi-lens told the agent: resolved blockers in a.ts",
@@ -115,6 +115,10 @@ describe("#5905: a shown finding", () => {
 		// A damaged row is dropped; the rest still names the entry.
 		expect(head({ rows: [{ id: "x" }, row("style", "a.ts", "s")] })).toBe(
 			"pi-lens told the agent: 1 style note in a.ts",
+		);
+		// A row of an unknown kind, from a damaged session file, is not counted.
+		expect(head({ rows: [row("bogus", "a.ts", "x")] })).toBe(
+			"pi-lens told the agent: advisory notes",
 		);
 	});
 

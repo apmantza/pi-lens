@@ -3155,7 +3155,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				entry?.details.rows?.map(({ kind, file }) => [kind, file]),
 			).toEqual([
 				["typo", "run.ts"],
-				["warning", "run.ts"],
+				["warn", "run.ts"],
 			]);
 		} finally {
 			rig.cleanup();
