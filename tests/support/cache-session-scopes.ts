@@ -41,3 +41,10 @@ export function recordToolResultDelivery(
 	bindSession(args.sessionId, args.sessionRole);
 	cacheObservability.recordToolResultDelivery(args);
 }
+
+export function recordDeliveredText(
+	...args: Parameters<typeof cacheObservability.recordDeliveredText>
+): void {
+	bindSession(args[0]);
+	cacheObservability.recordDeliveredText(...args);
+}

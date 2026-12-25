@@ -12,13 +12,13 @@ import {
 	emitCacheUsageSummaryAtSessionEnd,
 	MAX_ROLLING_DIGEST_CHARS,
 	MAX_ROLLING_DIGEST_MESSAGES,
-	rollingDigestAt,
 	rollingMessageDigests,
 } from "../../clients/cache-observability.js";
 import {
 	logCacheUsage,
 	observeCacheContext,
 	observeCachePrefix,
+	recordDeliveredText,
 	recordToolResultDelivery,
 	resetCachePrefixObservation,
 } from "../support/cache-session-scopes.js";
@@ -98,7 +98,6 @@ describe("cache-observability — response-side usage (#1018)", () => {
 					cacheTtlThresholdMs: 300_000,
 					cacheTtlBasis: "inferred-5m",
 					priorCacheRead: null,
-					injectedCharsSinceLastTurn: 0,
 					newTranscriptCharsSinceLastTurn: 0,
 					attributionCharsCapped: false,
 					injectedBytes: {
@@ -148,29 +147,21 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 		resetCachePrefixObservation();
 	});
 
-	it("logs a no-injection observation with bounded structural metadata", () => {
+	it("logs one observation with bounded structural metadata", () => {
 		observeCacheContext({
 			sessionId: "session-alpha",
 			turnIndex: 3,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "private prompt" }],
+			messages: [{ role: "user", content: "private prompt" }],
 		});
 
 		expect(latencyEntries).toHaveLength(1);
 		expect(latencyEntries[0]).toMatchObject({
 			phase: "cache_context",
 			metadata: {
-				version: 1,
+				version: 2,
 				sessionId: "session-alpha",
 				turnIndex: 3,
-				injectionEnabled: false,
-				injectionSources: [],
-				injectedMessageCount: 0,
-				injectedChars: 0,
-				injectedBytes: 0,
-				existingMessageCount: 1,
-				resultMessageCount: 1,
-				placement: "none",
+				messageCount: 1,
 			},
 		});
 		// #1938: the prefix/first-message pair was removed — it always reported
@@ -181,63 +172,6 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 		expect(latencyEntries[0].metadata?.observationId).toMatch(/^ctx-/);
 	});
 
-	it.each([
-		["prepend", [], [{ role: "user", content: "injected" }]],
-		[
-			"insert-before-final",
-			[
-				{ role: "user", content: "old" },
-				{ role: "user", content: "prompt" },
-			],
-			[
-				{ role: "user", content: "old" },
-				{ role: "user", content: "injected" },
-				{ role: "user", content: "prompt" },
-			],
-		],
-		[
-			"append",
-			[
-				{ role: "user", content: "old" },
-				{ role: "toolResult", content: "result" },
-			],
-			[
-				{ role: "user", content: "old" },
-				{ role: "toolResult", content: "result" },
-				{ role: "user", content: "injected" },
-			],
-		],
-	] as const)(
-		"records %s placement and source",
-		(placement, existing, result) => {
-			observeCacheContext({
-				sessionId: "s",
-				turnIndex: 1,
-				injectionEnabled: true,
-				injectionSlices: [
-					{
-						source: "session-guidance",
-						messages: [{ role: "user", content: "injected" }],
-					},
-					{ source: "turn-findings", messages: [] },
-					{ source: "test-findings", messages: [] },
-					{ source: "agent-nudge", messages: [] },
-				],
-				existingMessages: existing,
-				resultMessages: result,
-				placement,
-			});
-			const metadata = latencyEntries[0].metadata;
-			expect(metadata?.placement).toBe(placement);
-			// Empty slices are not contributors: the derived source list names only
-			// what actually produced a message (#1071).
-			expect(metadata?.injectionSources).toEqual(["session-guidance"]);
-			expect(metadata?.injectedMessageCount).toBe(1);
-			expect(metadata?.existingMessageCount).toBe(existing.length);
-			expect(metadata?.resultMessageCount).toBe(result.length);
-		},
-	);
-
 	it("cache_prefix_break still distinguishes a baseline from a later first-message change (#1938: cache_context no longer echoes this)", () => {
 		const first = { role: "user", content: "first" };
 		const changed = { role: "user", content: "changed" };
@@ -246,16 +180,14 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 		observeCacheContext({
 			sessionId: "s",
 			turnIndex: 0,
-			injectionEnabled: false,
-			existingMessages: [first],
+			messages: [first],
 		});
 		const actualChange = observeCachePrefix([changed], 1, "s");
 		expect(actualChange).toBe("changed");
 		observeCacheContext({
 			sessionId: "s",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [changed],
+			messages: [changed],
 		});
 
 		// #1938: cache_context records no longer carry prefixObservation /
@@ -278,31 +210,9 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 		).toBeDefined();
 	});
 
-	it("names the request hook and the message the prefix anchors on (#4631)", () => {
-		// A pi 0.87+ request: the hook that sees the full transcript reports which
-		// one it is, and the prefix hash names the SYSTEM head it anchored on, so a
-		// rewritten head is readable instead of a stable-looking conversation.
-		observeCacheContext({
-			sessionId: "s",
-			turnIndex: 0,
-			injectionEnabled: true,
-			existingMessages: [{ role: "system", content: "BASE" }],
-			placement: "append",
-			injectionHook: "context_with_system",
-		});
-		expect(latencyEntries[0].metadata?.injectionHook).toBe(
-			"context_with_system",
-		);
-
-		// A caller that does not name its hook records `null`, never a guess.
-		observeCacheContext({
-			sessionId: "s",
-			turnIndex: 0,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "private" }],
-		});
-		expect(latencyEntries[1].metadata?.injectionHook).toBeNull();
-
+	it("names the message the prefix anchors on (#4631)", () => {
+		// The prefix hash names the SYSTEM head it anchored on, so a rewritten head
+		// is readable instead of a stable-looking conversation.
 		observeCachePrefix([{ role: "system", content: "BASE" }], 0, "s");
 		observeCachePrefix(
 			[{ role: "system", content: "BASE\n\nMERGED SECTION" }],
@@ -398,28 +308,20 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 		observeCacheContext({
 			sessionId: "s",
 			turnIndex: 2,
-			injectionEnabled: true,
-			injectionSlices: [
-				{
-					source: "turn-findings",
-					messages: [{ role: "user", content: privateText }],
-				},
+			messages: [
+				{ role: "user", content: privateText },
+				...Array.from({ length: 70 }, (_, i) => ({
+					role: "user",
+					content: `m${i}`,
+				})),
 			],
-			existingMessages: Array.from({ length: 70 }, (_, i) => ({
-				role: "user",
-				content: `m${i}`,
-			})),
-			resultMessages: [{ role: "user", content: privateText }],
-			placement: "prepend",
 		});
 
 		const entry = latencyEntries[0];
-		expect(entry.metadata?.injectedChars).toBe(16_384);
-		expect(entry.metadata?.injectedBytes).toBeLessThanOrEqual(65_536);
-		expect(entry.metadata?.injectedCountsCapped).toBe(true);
-		expect(entry.metadata?.sequenceHashTruncated).toBe(true);
-		expect(entry.metadata?.beforeSequenceHash).toMatch(/^[a-f0-9]{64}$/);
-		expect(entry.metadata?.afterSequenceHash).toMatch(/^[a-f0-9]{64}$/);
+		expect(entry.metadata?.messageCount).toBe(71);
+		expect(entry.metadata?.sequenceMessageCountTruncated).toBe(true);
+		expect(entry.metadata?.sequenceContentHashTruncated).toBe(true);
+		expect(entry.metadata?.sequenceHash).toMatch(/^[a-f0-9]{64}$/);
 		expect(JSON.stringify(entry.metadata)).not.toContain(
 			"DO_NOT_LOG_THIS_PROMPT",
 		);
@@ -430,16 +332,10 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 			role: "user",
 			content: `${"a".repeat(2048)}-suffix-a`,
 		};
-		const changedSuffix = {
-			role: "user",
-			content: `${"a".repeat(2048)}-suffix-b`,
-		};
 		observeCacheContext({
 			sessionId: "s",
 			turnIndex: 5,
-			injectionEnabled: false,
-			existingMessages: [existing],
-			resultMessages: [changedSuffix],
+			messages: [existing],
 		});
 
 		const metadata = latencyEntries[0].metadata as Record<string, unknown>;
@@ -471,8 +367,7 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 		observeCacheContext({
 			sessionId: "s",
 			turnIndex: 100,
-			injectionEnabled: false,
-			existingMessages,
+			messages: existingMessages,
 		});
 
 		const metadata = latencyEntries[0].metadata as Record<string, unknown>;
@@ -497,8 +392,7 @@ describe("cache-observability — context observations (#1018 follow-up)", () =>
 			sessionId: "secondary",
 			sessionRole: "concurrent-secondary",
 			turnIndex: 99,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "private" }],
+			messages: [{ role: "user", content: "private" }],
 		});
 		expect(latencyEntries[0].metadata).toMatchObject({
 			observedStage: "pi-lens-context-handler",
@@ -758,26 +652,24 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId,
 			turnIndex: 0,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "prompt" }],
+			messages: [{ role: "user", content: "prompt" }],
 		});
 	}
 
-	/** Feed one `context` observation so the ledger sees real injected content. */
-	function observeInjection(chars: number, sessionId = "attr") {
+	/** The conversation grew by `chars` between two requests. */
+	function observeGrowth(chars: number, sessionId = "attr") {
+		observeRequest(sessionId);
+		// Bounded messages, so the sequence hash reads each one whole (#1996).
+		const parts = Array.from({ length: Math.ceil(chars / 2_000) }, (_, i) =>
+			"x".repeat(Math.min(2_000, chars - i * 2_000)),
+		);
 		observeCacheContext({
 			sessionId,
 			turnIndex: 0,
-			injectionEnabled: true,
-			existingMessages: [{ role: "user", content: "prompt" }],
-			resultMessages: [{ role: "user", content: "prompt" }],
-			injectionSlices: [
-				{
-					source: "turn-findings",
-					messages: [{ role: "user", content: "x".repeat(chars) }],
-				},
-			],
-			placement: "insert-before-final",
+			messages: ["prompt", ...parts].map((content) => ({
+				role: "user",
+				content,
+			})),
 		});
 	}
 
@@ -1169,8 +1061,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "x".repeat(3_000) }],
+			messages: [{ role: "user", content: "x".repeat(3_000) }],
 		});
 		logCacheUsage(
 			assistantMessage({
@@ -1228,7 +1119,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("does not infer partial eviction when provider/model identity is unavailable", () => {
 		logUsage(8_000, 100);
-		observeInjection(200);
+		observeGrowth(200);
 		logCacheUsage(
 			assistantMessage({
 				provider: undefined,
@@ -1267,8 +1158,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "x".repeat(3_000) }],
+			messages: [{ role: "user", content: "x".repeat(3_000) }],
 		});
 		logCacheUsage(
 			assistantMessage({
@@ -1724,14 +1614,14 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("attributes a low read with fresh input far above new content to partial-eviction", () => {
 		logUsage(8_000, 100);
-		observeInjection(200);
+		observeGrowth(200);
 		vi.setSystemTime(BASE_MS + 1_000);
 		logUsage(3_000, 20_000);
 		expect(lastUsageMetadata()).toMatchObject({
 			cacheMissCause: "partial-eviction",
 			cacheMissKind: "low-read",
 			priorCacheRead: 8_000,
-			injectedCharsSinceLastTurn: 200,
+			newTranscriptCharsSinceLastTurn: 200,
 			attributionCharsCapped: false,
 		});
 	});
@@ -1741,7 +1631,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 	// made eviction unreachable there and the miss fell through to `unknown`.
 	it("attributes an eviction the provider re-wrote to partial-eviction", () => {
 		logUsage(8_000, 100);
-		observeInjection(200);
+		observeGrowth(200);
 		vi.setSystemTime(BASE_MS + 1_000);
 		logWrite(3_000, 20_000, 100);
 		expect(lastUsageMetadata()).toMatchObject({
@@ -1753,7 +1643,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("does not call it eviction when fresh input matches the new content", () => {
 		logUsage(8_000, 100);
-		observeInjection(8_000);
+		observeGrowth(8_000);
 		vi.setSystemTime(BASE_MS + 1_000);
 		// The 4,100 written tokens keep the prompt at the old prefix's size, so
 		// this is a miss and not a shrink (#4718 review F8).
@@ -1882,8 +1772,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "x".repeat(3_000) }],
+			messages: [{ role: "user", content: "x".repeat(3_000) }],
 		});
 		logUsage(0, 9_000);
 		expect(lastUsageMetadata()).toMatchObject({
@@ -1903,8 +1792,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [
+			messages: [
 				{ role: "user", content: "prompt" },
 				{ role: "toolResult", content: "t".repeat(20_000) },
 			],
@@ -1922,8 +1810,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "x".repeat(3_000) }],
+			messages: [{ role: "user", content: "x".repeat(3_000) }],
 		});
 		logUsage(3_000, 20_000);
 		expect(lastUsageMetadata()).toMatchObject({
@@ -1978,8 +1865,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 			observeCacheContext({
 				sessionId: "attr",
 				turnIndex: 1,
-				injectionEnabled: false,
-				existingMessages: [{ role: "user", content: make() }],
+				messages: [{ role: "user", content: make() }],
 			});
 			const contextMetadata = [...latencyEntries]
 				.reverse()
@@ -2000,8 +1886,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 			observeCacheContext({
 				sessionId: "attr",
 				turnIndex: 1,
-				injectionEnabled: false,
-				existingMessages: [{ role: "user", content: make() }],
+				messages: [{ role: "user", content: make() }],
 			});
 			const contextMetadata = [...latencyEntries]
 				.reverse()
@@ -2061,8 +1946,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionRole: "primary",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "prompt" }],
+			messages: [{ role: "user", content: "prompt" }],
 		});
 		logCacheUsage(usageMessage(0, 9_000), undefined, {
 			sessionRole: "primary",
@@ -2167,7 +2051,7 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("suppresses the eviction verdict when the char accumulators were capped", () => {
 		logUsage(8_000, 100);
-		observeInjection(40_000);
+		observeGrowth(1_100_000);
 		vi.setSystemTime(BASE_MS + 1_000);
 		logUsage(3_000, 900_000);
 		expect(lastUsageMetadata()).toMatchObject({
@@ -2186,27 +2070,18 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 0,
-			injectionEnabled: true,
-			existingMessages: [{ role: "user", content: "prompt" }],
+			messages: [{ role: "user", content: "prompt" }],
 		});
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: true,
-			existingMessages: [
+			messages: [
 				{ role: "user", content: "prompt" },
 				...Array.from({ length: 10 }, () => ({
 					role: "toolResult",
 					content: "t".repeat(2_000),
 				})),
 			],
-			injectionSlices: [
-				{
-					source: "turn-findings",
-					messages: [{ role: "user", content: "f".repeat(200) }],
-				},
-			],
-			placement: "insert-before-final",
 		});
 		vi.setSystemTime(BASE_MS + 1_000);
 		logUsage(3_000, 30_000);
@@ -2214,7 +2089,6 @@ describe("cache-observability — miss attribution (#1071)", () => {
 			cacheMissCause: "partial-eviction",
 			cacheMissKind: "low-read",
 			newTranscriptCharsSinceLastTurn: 20_000,
-			injectedCharsSinceLastTurn: 200,
 			attributionCharsCapped: false,
 		});
 	});
@@ -2254,14 +2128,13 @@ describe("cache-observability — miss attribution (#1071)", () => {
 
 	it("resets the per-turn char accumulators at each usage record", () => {
 		logUsage(8_000, 100);
-		observeInjection(200);
+		observeGrowth(200);
 		logUsage(8_000, 100);
 		expect(lastUsageMetadata()).toMatchObject({
-			injectedCharsSinceLastTurn: 200,
+			newTranscriptCharsSinceLastTurn: 200,
 		});
 		logUsage(8_000, 100);
 		expect(lastUsageMetadata()).toMatchObject({
-			injectedCharsSinceLastTurn: 0,
 			newTranscriptCharsSinceLastTurn: 0,
 		});
 	});
@@ -2271,14 +2144,12 @@ describe("cache-observability — miss attribution (#1071)", () => {
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 0,
-			injectionEnabled: false,
-			existingMessages: [{ role: "user", content: "1234" }],
+			messages: [{ role: "user", content: "1234" }],
 		});
 		observeCacheContext({
 			sessionId: "attr",
 			turnIndex: 1,
-			injectionEnabled: false,
-			existingMessages: [
+			messages: [
 				{ role: "user", content: "1234" },
 				{ role: "user", content: "567890" },
 			],
@@ -2341,7 +2212,6 @@ describe("cache-observability — miss attribution (#1071)", () => {
 				"system-prompt-changed": 0,
 				"partial-eviction": 0,
 				"model-provider-changed": 0,
-				"injection-dropped": 0,
 				"prefix-shrunk": 0,
 				unknown: 1,
 			},
@@ -2367,123 +2237,22 @@ describe("cache-observability — miss attribution (#1071)", () => {
 	});
 });
 
-describe("cache-observability — per-source injection attribution (#1071)", () => {
+describe("cache-observability — per-source delivered text (#1071)", () => {
 	beforeEach(() => {
 		latencyEntries.length = 0;
 		resetCachePrefixObservation();
-	});
-
-	it("splits a mixed payload by contributing source", () => {
-		observeCacheContext({
-			sessionId: "mixed",
-			turnIndex: 1,
-			injectionEnabled: true,
-			existingMessages: [{ role: "user", content: "prompt" }],
-			resultMessages: [{ role: "user", content: "prompt" }],
-			injectionSlices: [
-				{
-					source: "turn-findings",
-					messages: [{ role: "user", content: "12345678" }],
-				},
-				{
-					source: "agent-nudge",
-					messages: [
-						{ role: "user", content: "abc" },
-						{ role: "user", content: "de" },
-					],
-				},
-			],
-			placement: "insert-before-final",
-		});
-
-		const metadata = latencyEntries[0].metadata as Record<string, unknown>;
-		expect(metadata.injectionSourceBreakdown).toEqual([
-			{
-				source: "turn-findings",
-				messageCount: 1,
-				chars: 8,
-				bytes: 8,
-				estimatedTokens: 2,
-				countsCapped: false,
-			},
-			{
-				source: "agent-nudge",
-				messageCount: 2,
-				chars: 5,
-				bytes: 5,
-				estimatedTokens: 2,
-				countsCapped: false,
-			},
-		]);
-		expect(metadata.injectionSources).toEqual(["turn-findings", "agent-nudge"]);
-		expect(metadata.injectedChars).toBe(13);
-		expect(metadata.injectedEstimatedTokens).toBe(4);
-		expect(metadata.injectionOccurred).toBe(true);
-	});
-
-	it("labels the token figure as an estimate, never as provider usage", () => {
-		observeCacheContext({
-			sessionId: "mixed",
-			turnIndex: 1,
-			injectionEnabled: true,
-			injectionSlices: [
-				{
-					source: "test-findings",
-					messages: [{ role: "user", content: "ab" }],
-				},
-			],
-		});
-		expect(latencyEntries[0].metadata?.injectedTokenBasis).toBe(
-			"chars-per-token-4-estimate-not-provider-measured",
-		);
-	});
-
-	it("reports no injection and no sources for an empty payload", () => {
-		observeCacheContext({
-			sessionId: "mixed",
-			turnIndex: 2,
-			injectionEnabled: true,
-			injectionSlices: [{ source: "turn-findings", messages: [] }],
-		});
-		const metadata = latencyEntries[0].metadata as Record<string, unknown>;
-		expect(metadata.injectionOccurred).toBe(false);
-		expect(metadata.injectionSources).toEqual([]);
-		expect(metadata.injectionSourceBreakdown).toEqual([]);
-	});
-
-	it("keeps the per-source split free of injected content", () => {
-		observeCacheContext({
-			sessionId: "mixed",
-			turnIndex: 3,
-			injectionEnabled: true,
-			injectionSlices: [
-				{
-					source: "turn-findings",
-					messages: [{ role: "user", content: "SECRET_FINDING_TEXT" }],
-				},
-			],
-		});
-		expect(JSON.stringify(latencyEntries[0].metadata)).not.toContain(
-			"SECRET_FINDING_TEXT",
-		);
 	});
 
 	it("carries UTF-8 bytes and repeated findings onto the existing turn row", () => {
 		const finding = "src/例.ts:7 no-unused-vars";
 		const sources = [
 			["session-guidance", "src/guidance.ts:1 guidance-rule"],
-			["turn-findings", finding],
+			["turn-end", finding],
 			["test-findings", "tests/a.py:2 rule=E501"],
 			["agent-nudge", "src/nudge.go:3 nudge-rule"],
 		] as const;
-		for (const [source, content] of sources) {
-			observeCacheContext({
-				sessionId: "bytes",
-				turnIndex: 1,
-				injectionEnabled: true,
-				injectionSlices: [{ source, messages: [{ role: "user", content }] }],
-			});
-		}
+		for (const [source, content] of sources)
+			recordDeliveredText("bytes", source, content);
 		logCacheUsage(assistantMessage(), undefined, { sessionId: "bytes" });
 		const first = latencyEntries.find((entry) => entry.phase === "cache_usage");
 		expect(first?.metadata?.injectedBytes).toEqual({
@@ -2496,17 +2265,7 @@ describe("cache-observability — per-source injection attribution (#1071)", () 
 		});
 		expect(first?.metadata?.injectedFindingsRepeated).toBe(0);
 
-		observeCacheContext({
-			sessionId: "bytes",
-			turnIndex: 2,
-			injectionEnabled: true,
-			injectionSlices: [
-				{
-					source: "turn-findings",
-					messages: [{ role: "user", content: finding }],
-				},
-			],
-		});
+		recordDeliveredText("bytes", "reminder", finding);
 		logCacheUsage(assistantMessage(), undefined, { sessionId: "bytes" });
 		const second = latencyEntries.filter(
 			(entry) => entry.phase === "cache_usage",
@@ -2514,12 +2273,8 @@ describe("cache-observability — per-source injection attribution (#1071)", () 
 		expect(second?.metadata?.injectedFindingsRepeated).toBe(1);
 	});
 
-	it("writes zero source bytes when context injection is disabled", () => {
-		observeCacheContext({
-			sessionId: "disabled",
-			turnIndex: 1,
-			injectionEnabled: false,
-		});
+	it("writes zero source bytes for a turn that delivered nothing", () => {
+		observeCacheContext({ sessionId: "disabled", turnIndex: 1, messages: [] });
 		logCacheUsage(assistantMessage(), undefined, { sessionId: "disabled" });
 		expect(
 			latencyEntries.find((entry) => entry.phase === "cache_usage")?.metadata,
@@ -2541,23 +2296,11 @@ describe("cache-observability — per-source injection attribution (#1071)", () 
 	// new scope and counts nothing it saw before as repeated.
 	it("resets repeated-finding identities at a session_start boundary", () => {
 		const finding = "src/reset.ts:7 rule=E1";
-		const observe = (turnIndex: number) =>
-			observeCacheContext({
-				sessionId: "reset",
-				turnIndex,
-				injectionEnabled: true,
-				injectionSlices: [
-					{
-						source: "turn-findings",
-						messages: [{ role: "user", content: finding }],
-					},
-				],
-			});
 
-		observe(1);
+		recordDeliveredText("reset", "turn-end", finding);
 		logCacheUsage(assistantMessage(), undefined, { sessionId: "reset" });
 		resetCachePrefixObservation();
-		observe(2);
+		recordDeliveredText("reset", "turn-end", finding);
 		logCacheUsage(assistantMessage(), undefined, { sessionId: "reset" });
 
 		const rows = latencyEntries.filter(
@@ -2642,41 +2385,18 @@ describe("cache-observability — where a request stops repeating the last one (
 	const first = { role: "user", content: "first question" };
 	const answer = { role: "assistant", content: "first answer" };
 	const second = { role: "user", content: "second question" };
-	/** `second` as request N carried it: pi-lens extended the prompt. */
-	const secondInjected = {
-		role: "user",
-		content:
-			"second question\n\n[pi-lens automated context — not a user request]",
-	};
 	const later = { role: "assistant", content: "second answer" };
 
 	function observe(
-		resultMessages: ReadonlyArray<{ role: string; content: unknown }>,
-		injectedPositions: number[] = [],
+		messages: ReadonlyArray<{ role: string; content: unknown }>,
 	) {
 		observeCacheContext({
 			sessionId: SID,
 			turnIndex: 0,
-			injectionEnabled: true,
-			existingMessages: resultMessages,
-			resultMessages,
-			injectedPositions,
+			messages,
 		});
 		return latencyEntries
 			.filter((entry) => entry.phase === "cache_context")
-			.at(-1)?.metadata;
-	}
-
-	function usage(cacheRead: number, input: number) {
-		logCacheUsage(
-			assistantMessage({
-				usage: { input, output: 10, cacheRead, cacheWrite: 0 },
-			}),
-			undefined,
-			{ sessionId: SID, turnIndex: 0 },
-		);
-		return latencyEntries
-			.filter((entry) => entry.phase === "cache_usage")
 			.at(-1)?.metadata;
 	}
 
@@ -2686,57 +2406,21 @@ describe("cache-observability — where a request stops repeating the last one (
 		resetDegradationLedger();
 	});
 
-	it("names a miss after a request that dropped pi-lens's span `injection-dropped`", () => {
+	it("names the message where a request stops repeating the previous one", () => {
 		expect(observe([head, first])).toMatchObject({
 			prefixDivergence: "baseline",
 		});
-		usage(10_000, 100);
-		// Request N: pi-lens extended the new prompt at position 3.
-		expect(observe([head, first, answer, secondInjected], [3])).toMatchObject({
+		expect(observe([head, first, answer, second])).toMatchObject({
 			prefixDivergence: "append-only",
-			injectedSpanCount: 1,
+			firstDifferingMessageIndex: null,
 		});
-		usage(10_000, 100);
-		// Request N+1 is pi's own transcript: it stops repeating N at position 3.
-		expect(observe([head, first, answer, second, later])).toMatchObject({
-			prefixDivergence: "diverged",
-			firstDifferingMessageIndex: 3,
-			previousRequestMessageCount: 4,
-			divergedAtInjection: true,
-		});
-		expect(usage(0, 10_100)).toMatchObject({
-			cacheMissCause: "injection-dropped",
-			cacheMissKind: "zero-read",
-		});
-	});
-
-	it("does not blame an injection for a break where pi-lens added nothing", () => {
-		observe([head, first]);
-		usage(10_000, 100);
-		observe([head, first, answer, secondInjected], [3]);
-		usage(10_000, 100);
-		// The transcript changed at position 1, before the pi-lens span.
 		expect(
 			observe([head, { role: "user", content: "summary" }, second, later]),
 		).toMatchObject({
 			prefixDivergence: "diverged",
 			firstDifferingMessageIndex: 1,
-			divergedAtInjection: false,
+			previousRequestMessageCount: 4,
 		});
-		expect(usage(0, 10_100)?.cacheMissCause).not.toBe("injection-dropped");
-	});
-
-	it("reads a request that repeats the previous one whole as append-only, with no cause", () => {
-		observe([head, first, answer, secondInjected], [3]);
-		usage(10_000, 100);
-		expect(
-			observe([head, first, answer, secondInjected, later], [3]),
-		).toMatchObject({
-			prefixDivergence: "append-only",
-			firstDifferingMessageIndex: null,
-			divergedAtInjection: false,
-		});
-		expect(usage(10_050, 100)?.cacheMissCause).toBeNull();
 	});
 
 	it("reports an unhashable request as unavailable, and the request after it too", () => {
@@ -2756,6 +2440,16 @@ describe("cache-observability — where a request stops repeating the last one (
 });
 
 describe("rollingMessageDigests bounds (#4743)", () => {
+	/** The digest of the first `index + 1` messages. */
+	const rollingDigestAt = (
+		rolling: ReturnType<typeof rollingMessageDigests>,
+		index: number,
+	): string | undefined => {
+		if (!rolling.complete || index >= rolling.count) return undefined;
+		const size = rolling.digests.length / rolling.count;
+		return rolling.digests.toString("hex", index * size, (index + 1) * size);
+	};
+
 	it("hashes up to MAX_ROLLING_DIGEST_MESSAGES messages and refuses one more", () => {
 		const messages = Array.from(
 			{ length: MAX_ROLLING_DIGEST_MESSAGES },

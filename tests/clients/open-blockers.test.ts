@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -17,6 +18,11 @@ import {
 	lateAnswerBlockers,
 	openBlockerReminder,
 } from "../../clients/open-blockers.js";
+import {
+	evaluateGitGuard,
+	syncGitGuardRecord,
+	writeGitGuardRecord,
+} from "../../clients/git-guard.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
 	listSessionStores,
@@ -72,6 +78,7 @@ const raise = (name: string, summary: string): void => {
 const reader = () => ({
 	cwd: env.tmpDir,
 	sessionId: SESSION,
+	scope: runtime.sessionScope,
 	transcript: readTranscript(session),
 });
 const commit = ({
@@ -83,7 +90,13 @@ const commit = ({
 	session.appendCustomMessageEntry(customType, content, display, details);
 };
 const owed = () =>
-	openBlockerReminder({ runtime, ...reader(), signal: undefined });
+	openBlockerReminder({
+		runtime,
+		cacheManager: new CacheManager(false),
+		...reader(),
+		alreadyTold: "",
+		signal: undefined,
+	});
 
 describe("#5905: the hand-off to the next session", () => {
 	const store = listSessionStores().find(
@@ -178,6 +191,23 @@ describe("#5905: the hand-off to the next session", () => {
 		).toContain("… and 2 more");
 	});
 
+	it("a reminder after a cut hand-off says how many it does not hold", async () => {
+		// #5905 A8: the agent took a list cut at 64 for the whole of it.
+		holdLedger(runtime);
+		for (let index = 0; index < 66; index += 1)
+			raise(`f${index}.ts`, `error ${index}`);
+		const line = "2 older blocker(s) were left out";
+		expect((await owed())?.content).not.toContain(line);
+		const payload = store.snapshot(runtime.sessionScope);
+		runtime = new RuntimeCoordinator();
+		runtime.setTelemetryIdentity({ sessionId: SESSION });
+		holdLedger(runtime);
+		expect(
+			store.restore(runtime.sessionScope, payload, {} as never),
+		).toMatchObject({ itemsKept: 64 });
+		expect((await owed())?.content).toContain(line);
+	});
+
 	it("does not carry a stale or a policy-suppressed blocker", () => {
 		// RECURRENCE GUARDED: #6567 R3. A restored row has neither mark, so the
 		// next session would tell a blocker that no longer blocks as a live one.
@@ -246,6 +276,81 @@ describe("#5905: a stored entry with a damaged row", () => {
 	});
 });
 
+describe("#5905 A7: the reminder names what the commit gate refuses for", () => {
+	const inFile = (name: string) => path.join(env.tmpDir, name);
+	const cacheManager = new CacheManager(false);
+	/** The record a turn end leaves, by its own writer. */
+	const hold = (extra: { blockerContent?: string; tests?: string }): void => {
+		runtime.projectRoot = env.tmpDir;
+		writeGitGuardRecord(cacheManager, runtime, env.tmpDir, {
+			content: extra.blockerContent ?? "",
+			blockerContent: extra.blockerContent,
+			testFailureContent: extra.tests,
+			testFailures: extra.tests !== undefined,
+			hasBlockers: true,
+			blockingFiles: [inFile("dependent.ts")],
+			affectedFiles: [inFile("edited.ts"), inFile("dependent.ts")],
+			sessionId: SESSION,
+			projectSeqStart: 0,
+			projectSeqEnd: 0,
+			fileSeqByPath: {},
+			fileContentHashes: {},
+			consumed: false,
+		});
+	};
+	beforeEach(() => {
+		for (const name of ["edited.ts", "dependent.ts"])
+			fs.writeFileSync(inFile(name), "export {};\n");
+	});
+	const cascade = "🔴 dependent.ts uses edited.ts:\n  line 3: missing export";
+	const refused = () => evaluateGitGuard(runtime, cacheManager, env.tmpDir);
+
+	it("a blocker in a file that uses the edited one, and a failed test, once each", async () => {
+		// RECURRENCE GUARDED: the reminder read the inline blockers only, so a
+		// compaction lost what the gate went on refusing for.
+		hold({ blockerContent: cascade, tests: "FAIL edited.test.ts" });
+		expect(refused().block).toBe(true);
+		const reminder = await owed();
+		expect(reminder?.content).toContain("missing export");
+		expect(reminder?.content).toContain("FAIL edited.test.ts");
+		commit(
+			findingMessage(
+				{
+					deliveries: [{ id: "d", source: "reminder" }],
+					content: reminder?.content ?? "",
+					sections: reminder?.sections,
+				},
+				false,
+			),
+		);
+		expect(await owed()).toBeUndefined();
+	});
+
+	it("says nothing the gate no longer knows: another session's record, or changed bytes", async () => {
+		hold({ blockerContent: cascade });
+		const other = await openBlockerReminder({
+			runtime,
+			cacheManager,
+			...reader(),
+			sessionId: "s2",
+			alreadyTold: "",
+			signal: undefined,
+		});
+		expect(other).toBeUndefined();
+		expect((await owed())?.content).toContain("missing export");
+		fs.writeFileSync(inFile("dependent.ts"), "export const fixed = 1;\n");
+		expect(await owed()).toBeUndefined();
+	});
+
+	it("names an inline blocker once, not again from the record", async () => {
+		raise("a.ts", "inline error");
+		runtime.projectRoot = env.tmpDir;
+		syncGitGuardRecord(runtime, cacheManager, env.tmpDir, inFile("a.ts"));
+		expect(refused().block).toBe(true);
+		expect((await owed())?.content.split("inline error")).toHaveLength(2);
+	});
+});
+
 describe("#5905: the late answers' entry", () => {
 	it("tells the blockers they added, so the next prompt does not", async () => {
 		// RECURRENCE GUARDED: the blocker ledger does not say which entry told a
@@ -275,7 +380,11 @@ describe("#5905: the late answers' entry", () => {
 		expect(reminder?.content).toContain("early error");
 		commit(
 			findingMessage(
-				{ deliveryId: "early", content: "", blockers: reminder?.blockers },
+				{
+					deliveries: [{ id: "early", source: "reminder" }],
+					content: "",
+					blockers: reminder?.blockers,
+				},
 				false,
 			),
 		);
@@ -295,7 +404,12 @@ describe("#5905: the reminder under the turn-end cap", () => {
 		const tell = async (id: string): Promise<string[] | undefined> => {
 			const reminder = await owed();
 			if (!reminder) return undefined;
-			commit(findingMessage({ deliveryId: id, ...reminder }, false));
+			commit(
+				findingMessage(
+					{ deliveries: [{ id, source: "reminder" }], ...reminder },
+					false,
+				),
+			);
 			return reminder.blockers.map(({ file }) => file);
 		};
 		expect(await tell("first")).toEqual(["one.ts", "two.ts"]);
@@ -308,7 +422,11 @@ describe("#5905: the reminder under the turn-end cap", () => {
 		const first = await owed();
 		commit(
 			findingMessage(
-				{ deliveryId: "d", content: "", blockers: first?.blockers },
+				{
+					deliveries: [{ id: "d", source: "reminder" }],
+					content: "",
+					blockers: first?.blockers,
+				},
 				false,
 			),
 		);

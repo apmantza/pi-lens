@@ -111,14 +111,12 @@ function scanRegistrations(): Registration[] {
 			event,
 			line: source.slice(0, match.index).split("\n").length,
 			// The wrapper must name the SAME event, or the ledger subject lies.
-			// Both entry points count (#1929): `wrapSessionEventHandlerWithResult`
-			// is the same policy with a stated stale-path value, for a handler
-			// whose return the host consumes. Matched with a regex rather than a
+			// Matched with a regex rather than a
 			// substring because the formatter puts the event name on its own line
 			// once the call gets long enough.
-			wrapped: new RegExp(
-				`wrapSessionEventHandler(?:WithResult)?\\s*\\(\\s*"${event}"`,
-			).test(args),
+			wrapped: new RegExp(`wrapSessionEventHandler\\s*\\(\\s*"${event}"`).test(
+				args,
+			),
 		});
 		match = opener.exec(source);
 	}

@@ -256,8 +256,8 @@ Set to `1` to disable automatic context injection (equivalent to
 `--no-lens-context` or `contextInjection.enabled: false` in
 `~/.pi-lens/config.json`). Tools, LSP, read-guard, and formatting stay
 active; findings are still cached for `lens_diagnostics` and
-`/lens-health`. Useful when prompt-cache invalidation from injected
-messages is hurting throughput in long, cache-sensitive sessions.
+`/lens-health`. Useful when a session must hold nothing that you or the
+agent did not write.
 
 This variable is bound into the flag registry, where **the env tier is highest**:
 `PI_LENS_NO_CONTEXT_INJECTION=1` outranks the `--no-lens-context` CLI flag and the

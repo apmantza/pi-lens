@@ -453,6 +453,8 @@ describe("#4632 s4: a record written in one session answers the next one", () =>
 		expect(second.requests[0]?.map((message) => message.role)).toEqual([
 			"system",
 			"user",
+			// The new session's own guidance.
+			"user",
 		]);
 		// The record names the session that wrote it, and that is not this one.
 		expectRefused(bashResults(second.requests).at(-1), "session_mismatch");

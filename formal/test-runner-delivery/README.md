@@ -27,11 +27,10 @@ Issue: #5259 (a failing result reached the model one agent run late).
 - **Settle.** `agent_settled` makes the host idle. The delivery is dropped
   when a newer generation published, or marked eligible and persisted when the
   record still holds its content.
-- **Prompt.** The next prompt's context build delivers an eligible delivery
-  whose generation still matches, rehydrating it from the marker after a
-  restart, and retires the content.
-- **Build.** A later context build of the same run goes through the same
-  consume.
+- **Prompt.** The next prompt's entry, taken by pi (#5905), delivers an
+  eligible delivery whose generation still matches, rehydrating it from the
+  marker after a restart, and retires the content.
+- **Build.** A later turn end of the same run goes through the same draft.
 - **Restart.** A primary session replacement clears the in-memory map; the
   marker survives. A delivery that was not eligible yet is lost by design
   (#2366) and is no longer owed.
@@ -50,7 +49,7 @@ Issue: #5259 (a failing result reached the model one agent run late).
   content or a restart before eligibility took it away.
 - `NoStaleDelivery`: a delivery never hands over content another generation
   published.
-- `NoMidRunDelivery`: a context build inside a run never delivers (#2366: the
+- `NoMidRunDelivery`: a turn end inside a run never delivers (#2366: the
   result reaches the model at a prompt, not mid-work).
 
 ## Configs
@@ -65,6 +64,9 @@ Issue: #5259 (a failing result reached the model one agent run late).
 
 ## What the model cannot see
 
+- An entry that pi drops. `Prompt` is the draft and its settle as one step;
+  the shared settle rule is `SettleAtBranch` of
+  `formal/session-lifecycle/TurnEndDelivery.tla`.
 - The idle rechecks inside `deliverTestRunnerFindings` (a prompt racing the
   settle) and the provenance validation `peekTestFindings` applies.
 - A result that publishes during a run waits for that run's settle, the next

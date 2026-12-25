@@ -15,9 +15,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
 	_resetAgentNudgeForTests,
-	consumeAgentNudge,
 	queueAgentAdvisory,
 } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -31,7 +31,7 @@ function dropped(): Array<{ subject: string; reason: string }> {
 		.flatMap((group) => group.latestReasons);
 }
 
-function texts(result: ReturnType<typeof consumeAgentNudge>): string[] {
+function texts(result: ReturnType<typeof takeAgentNudge>): string[] {
 	return (result?.messages ?? []).map((message) => message.content);
 }
 
@@ -46,8 +46,8 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 		queueAgentAdvisory("lost edit in a.rs", runtime.captureSessionGeneration());
 		const secondary = beginScope({ role: "secondary" });
 
-		expect(consumeAgentNudge(undefined, secondary)).toBeUndefined();
-		expect(texts(consumeAgentNudge(undefined, runtime.sessionScope))).toEqual([
+		expect(takeAgentNudge(secondary)).toBeUndefined();
+		expect(texts(takeAgentNudge(runtime.sessionScope))).toEqual([
 			expect.stringContaining("lost edit in a.rs"),
 		]);
 	});
@@ -58,22 +58,12 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 		queueAgentAdvisory("for first", first.captureSessionGeneration());
 		queueAgentAdvisory("for second", second.captureSessionGeneration());
 
-		expect(texts(consumeAgentNudge(undefined, second.sessionScope))).toEqual([
+		expect(texts(takeAgentNudge(second.sessionScope))).toEqual([
 			expect.stringContaining("for second"),
 		]);
-		expect(texts(consumeAgentNudge(undefined, first.sessionScope))).toEqual([
+		expect(texts(takeAgentNudge(first.sessionScope))).toEqual([
 			expect.stringContaining("for first"),
 		]);
-	});
-
-	it("drains no advisory for a call that has no scope yet", () => {
-		const runtime = new RuntimeCoordinator();
-		queueAgentAdvisory("lost edit", runtime.captureSessionGeneration());
-
-		expect(consumeAgentNudge()).toBeUndefined();
-		expect(
-			texts(consumeAgentNudge(undefined, runtime.sessionScope)),
-		).toHaveLength(1);
 	});
 
 	it("drops and counts an advisory whose scope retired, and never delivers it to the next scope", () => {
@@ -82,7 +72,7 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 		queueAgentAdvisory("old conversation", retiring);
 		runtime.resetForSession();
 
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		expect(dropped()).toEqual([
 			expect.objectContaining({
 				subject: `scope-retired:${retiring.scopeId}`,
@@ -97,10 +87,8 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 		const runtime = new RuntimeCoordinator();
 		queueAgentAdvisory("lost edit", runtime.captureSessionGeneration());
 
-		expect(
-			texts(consumeAgentNudge(undefined, runtime.sessionScope)),
-		).toHaveLength(1);
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(texts(takeAgentNudge(runtime.sessionScope))).toHaveLength(1);
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	});
 
 	it("does not let a retired scope's advisories occupy the cap", () => {
@@ -111,7 +99,7 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 
 		queueAgentAdvisory("new", runtime.captureSessionGeneration());
 
-		expect(texts(consumeAgentNudge(undefined, runtime.sessionScope))).toEqual([
+		expect(texts(takeAgentNudge(runtime.sessionScope))).toEqual([
 			expect.stringContaining("new"),
 		]);
 	});
@@ -123,7 +111,7 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 
 		queueAgentAdvisory("late drain", stale);
 
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		expect(dropped()).toEqual([
 			expect.objectContaining({
 				subject: `scope-retired:${stale.scopeId}`,
@@ -137,9 +125,7 @@ describe("#3748 agent advisory queue is drained per scope", () => {
 		const scope = runtime.captureSessionGeneration();
 		for (let i = 0; i < 10; i++) queueAgentAdvisory(`advisory ${i}`, scope);
 
-		expect(
-			texts(consumeAgentNudge(undefined, runtime.sessionScope)),
-		).toHaveLength(8);
+		expect(texts(takeAgentNudge(runtime.sessionScope))).toHaveLength(8);
 		expect(dropped()).toEqual([
 			expect.objectContaining({
 				subject: `cap:${scope.scopeId}`,

@@ -100,7 +100,7 @@ import {
 	readTranscript,
 	type TranscriptView,
 } from "../../clients/transcript-delivery.js";
-import { createTurnFindingEntries } from "../../clients/turn-finding-entries.js";
+import { createTranscriptEntries } from "../../clients/turn-finding-entries.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "session-3813";
@@ -2945,15 +2945,17 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 
 	/** The pi host's hooks around one rig, against pi's own session manager. */
 	const piHost = (rig: Rig) => {
-		const entries = createTurnFindingEntries({
+		const entries = createTranscriptEntries({
 			runtime: rig.runtime,
 			cacheManager: rig.cacheManager,
+			testRunnerOwnerId: "owner-3813",
 			isShown: () => false,
 		});
 		let session = SessionManager.inMemory(rig.cwd);
 		const reader = () => ({
 			cwd: rig.cwd,
 			sessionId: SESSION,
+			scope: rig.runtime.sessionScope,
 			transcript: readTranscript(session),
 		});
 		const commit = (entry: FindingMessage | undefined) => {
@@ -3031,7 +3033,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			touch(rig, "filler.ts");
 			const again = await host.turnEnd();
 			expect(again?.content).toBe(first?.content);
-			expect(again?.details.deliveryId).not.toBe(first?.details.deliveryId);
+			expect(again?.details.deliveries).not.toEqual(first?.details.deliveries);
 		} finally {
 			rig.cleanup();
 		}
@@ -3044,10 +3046,13 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		try {
 			const host = piHost(rig);
 			fillerBlocker(rig, 300);
-			const prompt = (signal?: AbortSignal) =>
-				host.entries.draftForPrompt(host.reader(), signal);
-			expect(await prompt(AbortSignal.abort())).toBeUndefined();
-			expect((await prompt())?.details.blockers).toHaveLength(1);
+			const prompt = (inTime: boolean) =>
+				host.entries.draftForPrompt(host.reader(), async (work) => {
+					const answer = await work(undefined);
+					return inTime ? answer : undefined;
+				});
+			expect(await prompt(false)).toBeUndefined();
+			expect((await prompt(true))?.details.blockers).toHaveLength(1);
 		} finally {
 			rig.cleanup();
 		}
@@ -3063,7 +3068,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(await host.turnEnd()).toBeDefined();
 			expect(waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION)).toBeDefined();
 			const prompt = () =>
-				host.entries.draftForPrompt(host.reader(), undefined);
+				host.entries.draftForPrompt(host.reader(), (work) => work(undefined));
 			expect(await prompt()).toBeUndefined();
 			expect(
 				waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION),

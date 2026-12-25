@@ -122,8 +122,13 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		expect(handle.requests).toHaveLength(1);
 		const transcript = handle.requests[0];
 		expect(transcript[0]).toMatchObject({ role: "system" });
-		expect(transcript.at(-1)).toMatchObject({ role: "user" });
-		expect(JSON.stringify(transcript.at(-1))).toContain("hello");
+		// #5905: pi-lens's guidance is its own message, right after the prompt.
+		expect(transcript.map(({ role }) => role)).toEqual([
+			"system",
+			"user",
+			"user",
+		]);
+		expect(JSON.stringify(transcript[1])).toContain("hello");
 
 		// No handler error from the loaded copy.
 		expect(handle.errors).toEqual([]);
@@ -153,10 +158,12 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		expect(second.map((message) => message.role)).toEqual([
 			"system",
 			"user",
+			// pi-lens's guidance.
+			"user",
 			"assistant",
 			"toolResult",
 		]);
-		const toolResult = second[3] as { content?: unknown; isError?: unknown };
+		const toolResult = second[4] as { content?: unknown; isError?: unknown };
 		const resultText = textBlocks(toolResult.content).join("\n");
 		// The diagnostics tool's own answer, not a value this test supplied.
 		expect(resultText).toContain("No new findings in the current turn delta.");
@@ -313,16 +320,18 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		expect(transcript.map((message) => message.role)).toEqual([
 			"system",
 			"user",
+			// The first run's guidance, replayed and not told again (#5905).
+			"user",
 			"assistant",
 			"user",
 		]);
 		expect(textBlocks(transcript[1].content).join("\n")).toContain(
 			"first question",
 		);
-		expect(textBlocks(transcript[2].content).join("\n")).toContain(
+		expect(textBlocks(transcript[3].content).join("\n")).toContain(
 			"first answer",
 		);
-		expect(textBlocks(transcript[3].content).join("\n")).toContain(
+		expect(textBlocks(transcript[4].content).join("\n")).toContain(
 			"second question",
 		);
 		// The resumed session continued the SAME conversation identity.
@@ -455,13 +464,13 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		await handle.prompt("hello");
 
 		// The guidance pi-lens staged at `session_start` reaches the model on
-		// the first request — appended to the prompt, not as its own message.
+		// the first request, as its own message after the prompt (#5905).
 		const transcript = handle.requests[0];
-		expect(transcript).toHaveLength(2);
-		const blocks = textBlocks(transcript[1].content);
-		expect(blocks[0]).toBe("hello");
-		expect(blocks[1]).toContain(INJECTION_DELIMITER);
-		expect(blocks[1]).toContain("pi-lens active");
+		expect(transcript).toHaveLength(3);
+		expect(textBlocks(transcript[1].content)).toEqual(["hello"]);
+		const [guidance] = textBlocks(transcript[2].content);
+		expect(guidance).toContain(INJECTION_DELIMITER);
+		expect(guidance).toContain("pi-lens active");
 	});
 
 	it("replaces the session: the old conversation ends, and the next one starts empty under a new id", async () => {
@@ -493,6 +502,8 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 		await second.prompt("second question");
 		expect(second.requests[0].map((message) => message.role)).toEqual([
 			"system",
+			"user",
+			// The new session's own guidance.
 			"user",
 		]);
 		expect(fs.readFileSync(firstFile ?? "", "utf8")).toContain("first answer");
@@ -1027,49 +1038,6 @@ describe("pi-session: the built extension in a real AgentSession (#4632)", () =>
 			if (priorThreshold === undefined)
 				delete process.env.PI_LENS_SLOW_FS_THRESHOLD_US;
 			else process.env.PI_LENS_SLOW_FS_THRESHOLD_US = priorThreshold;
-		}
-	});
-
-	it("pins each session's retention default on its own, whatever an earlier session pinned", async () => {
-		// #6109 (PR #6111 review): the pin stays in `PI_LENS_CONFIG_PATH` until
-		// `afterAll`, and a later start read it as a case's own config, so every
-		// session inherited the retention of the first one in the file. A path a
-		// case sets itself still wins.
-		const pinned = (): unknown =>
-			JSON.parse(
-				fs.readFileSync(process.env.PI_LENS_CONFIG_PATH as string, "utf8"),
-			);
-		const startIn = (name: string, retainInjectionsDefault?: boolean) =>
-			startPiSession({
-				root: fixture.root,
-				cwd: path.join(fixture.root, name, "proj"),
-				...(retainInjectionsDefault === undefined
-					? {}
-					: { retainInjectionsDefault }),
-				responses: [],
-			});
-		const first = await startIn("retain-pin-default", true);
-		expect(pinned()).toEqual({});
-		await first.dispose();
-		const second = await startIn("retain-pin-off");
-		expect(pinned()).toEqual({ contextInjection: { retain: false } });
-		await second.dispose();
-		const third = await startIn("retain-pin-default-again", true);
-		expect(pinned()).toEqual({});
-		await third.dispose();
-
-		const own = path.join(fixture.root, "retain-pin-own-config.json");
-		fs.writeFileSync(
-			own,
-			JSON.stringify({ contextInjection: { retain: true } }),
-		);
-		vi.stubEnv("PI_LENS_CONFIG_PATH", own);
-		try {
-			const fourth = await startIn("retain-pin-own");
-			expect(process.env.PI_LENS_CONFIG_PATH).toBe(own);
-			await fourth.dispose();
-		} finally {
-			vi.unstubAllEnvs();
 		}
 	});
 

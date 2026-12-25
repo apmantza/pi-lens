@@ -1,8 +1,8 @@
 /**
- * #3748 item 1, the pi host ADAPTER: `index.ts`'s `context` handler drains the
- * agent advisory queue for the scope its own activation serves.
+ * #3748 item 1, the pi host ADAPTER: `index.ts` drafts the agent
+ * advisories of the scope its own activation serves.
  *
- * The recurrence this prevents: `consumeAgentNudge(dbg)` passing no scope. The
+ * The recurrence this prevents: an `entryReader` that names no scope. The
  * queue is drained per scope (`tests/clients/agent-advisory-scope.test.ts`),
  * so that call would silently stop delivering the primary's own advisory, such
  * as the #3741 fix-run loss notice, while every unit test stayed green.

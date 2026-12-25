@@ -691,7 +691,13 @@ describe("index.ts extension wiring", () => {
 			const pi = createPiMock();
 			extension(pi.asExtensionAPI());
 
-			expect([...pi.flags.keys()]).toEqual(EXPECTED_FLAGS);
+			// #5905: retired, and kept only because pi refuses to start on a flag
+			// that no extension registers. It is no setting, so it has no spec.
+			const retired = "lens-retain-injections";
+			expect([...pi.flags.keys()].filter((name) => name !== retired)).toEqual(
+				EXPECTED_FLAGS,
+			);
+			expect(pi.flags.has(retired)).toBe(true);
 			for (const spec of LENS_FLAGS) {
 				expect(pi.flags.get(spec.name), `flag: ${spec.name}`).toEqual({
 					description: spec.description,

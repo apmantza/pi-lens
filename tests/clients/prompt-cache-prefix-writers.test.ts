@@ -19,8 +19,8 @@
  *     shrinks the host's initial all-active set before the first request.
  *   - activation (`pi_lens_activate_tools`): pi appends the tool delta as a new
  *     system message, which the collapse folds into the head exactly once.
- *   - injection (`context_with_system`): the payload rides the last user
- *     message, so neither head moves.
+ *   - delivery (`before_agent_start`, `turn_end`): the text is an entry of the
+ *     transcript after the last message, so neither head moves.
  *
  * Item 2's causes are red-first through the same real sessions. `fauxProvider`
  * caches the RAW transcript, so its numbers stay healthy even where a
@@ -384,7 +384,7 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 		}
 	});
 
-	it("settlement: a slow auxiliary appends one entry and continues once while retaining injected bytes", async () => {
+	it("settlement: a slow auxiliary appends one entry, continues once and keeps every sent byte", async () => {
 		const { CacheManager } = await import("../../clients/cache-manager.js");
 		const { markPendingAuxiliaryCoverage, resetPendingAuxiliaryCoverage } =
 			await import("../../clients/lsp/pending-aux-coverage.js");
@@ -395,7 +395,6 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 			root: fixture.root,
 			cwd: projectDir("writer-settlement"),
 			startupMode: "quick",
-			flags: new Map([["lens-retain-injections", true]]),
 			responses: [
 				fauxAssistantMessage("first answer"),
 				fauxAssistantMessage("last answer before scan"),
@@ -521,7 +520,8 @@ describe("#4687 prefix writers keep the provider's cached head", () => {
 			expect(lines(handle.requests[1])).toBe(1);
 			await handle.prompt("third question");
 			expect(handle.requests).toHaveLength(3);
-			expect(lines(handle.requests[2])).toBe(0);
+			// #5905: the line stays in the conversation, and is not told again.
+			expect(lines(handle.requests[2])).toBe(1);
 		} finally {
 			resetPendingAuxiliaryCoverage();
 		}

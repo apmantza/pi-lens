@@ -402,6 +402,8 @@ export const SESSION_STORE_REGISTRY: Readonly<
  *   pending computes, write/edit turn state, reported files and cut-advisory
  *   lanes; two uses: the scope cell read/write helper and the secondary carry
  *   in `beginTurn`, #6296)
+ * - `open-blockers-omitted`: `clients/open-blockers.ts` (how many blockers the
+ *   session's restore left out; two uses, the write and the reminder's read)
  * - `read-guard`, `blocker-ledger`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
@@ -409,7 +411,11 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 	"clients/agent-nudge.ts": ["late-answer-missing-told"],
 	"clients/cache-observability.ts": ["cache-observability"],
 	"clients/memory-sampler.ts": ["memory-turn-end", "memory-turn-end"],
-	"clients/open-blockers.ts": ["blocker-ledger"],
+	"clients/open-blockers.ts": [
+		"blocker-ledger",
+		"open-blockers-omitted",
+		"open-blockers-omitted",
+	],
 	"clients/read-guard-branch.ts": ["read-guard"],
 	"clients/runtime-context.ts": [
 		"deferred-runner-skip-noticed",
@@ -1794,7 +1800,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"agent-nudge.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"the module Map _touched accumulates the agent's touched files and is keyed by path alone, so a second live session reads and clears the first one's entries; it is cleared only inside consumeAgentNudge",
+			"the module Map _touched accumulates the agent's touched files and is keyed by session scope, so a second live session keeps its own (#5905); a scope's entries become its waiting line at its next draft (freezeTouchedNudge)",
 		reason:
 			"the nudge accumulator deliberately spans runs by design (see its own doc comment)",
 	},

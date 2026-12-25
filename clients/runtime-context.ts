@@ -539,26 +539,26 @@ export function peekTestFindings(
 		cwd,
 	);
 	if (!findings?.data?.content) return;
-	const validation = validateAdvisoryProvenance(findings.data, cwd, runtime);
+	const content = renderTestFindings(findings.data, cwd, runtime, logDelivery);
+	return content === undefined
+		? undefined
+		: { messages: [{ role: "user", content }] };
+}
+
+/** A test batch as the agent reads it; undefined when every file it is about is gone. */
+export function renderTestFindings(
+	batch: TestRunnerFindingsCache,
+	cwd: string,
+	runtime?: RuntimeCoordinator,
+	logDelivery = false,
+): string | undefined {
+	const validation = validateAdvisoryProvenance(batch, cwd, runtime);
 	if (logDelivery)
-		logProvenanceDecision(
-			validation,
-			findings.data.provenance,
-			"test-findings",
-			cwd,
-		);
-	if (validation.allFilesDeleted) return;
-	const current = validation.status === "current";
-	return {
-		messages: [
-			{
-				role: "user",
-				content: current
-					? `${AUTOMATION_FRAMING}${testFindingsCurrentPrefix(findings.data.runnerErrorOnly)}\n\n${findings.data.content}`
-					: `${AUTOMATION_FRAMING}${historicalTestContent(findings.data.content, findings.data.provenance)}`,
-			},
-		],
-	};
+		logProvenanceDecision(validation, batch.provenance, "test-findings", cwd);
+	if (validation.allFilesDeleted) return undefined;
+	return validation.status === "current"
+		? `${AUTOMATION_FRAMING}${testFindingsCurrentPrefix(batch.runnerErrorOnly)}\n\n${batch.content}`
+		: `${AUTOMATION_FRAMING}${historicalTestContent(batch.content, batch.provenance)}`;
 }
 
 /**
@@ -649,7 +649,7 @@ export interface SessionStartGuidanceRecord {
 }
 
 /**
- * Take the guidance the reading session's own `session_start` wrote. `reader`
+ * The guidance the reading session's own `session_start` wrote. `reader`
  * names the request's session (`sessionId`) and the process coordinator's id
  * (`coordinatorId`, the writer's identity): only a declined concurrent
  * secondary reads as a different id, and it never writes guidance. A record
@@ -660,12 +660,12 @@ export interface SessionStartGuidanceRecord {
  * record no session has taken, and a session end or next full start replaces
  * the one record per project, so nothing accumulates (#4943's slot rule).
  */
-export function consumeSessionStartGuidance(
+export function waitingSessionGuidance(
 	cacheManager: CacheManager,
 	cwd: string,
 	reader: { sessionId: string; coordinatorId: string },
-	host: LensToolHost = "pi",
-): ContextResult | undefined {
+	host: LensToolHost,
+): string | undefined {
 	const guidance = cacheManager.readCache<SessionStartGuidanceRecord>(
 		"session-start-guidance",
 		cwd,
@@ -688,6 +688,17 @@ export function consumeSessionStartGuidance(
 		return;
 	}
 
+	// #2535: the stored guidance names pi tools; MCP agents receive the
+	// registry-translated rendering. The stored record keeps its shape;
+	// resolution happens here, at delivery.
+	return `[pi-lens automated context — not a user request]\n\n${translateGuidanceToolNames(guidance.data.content, host)}`;
+}
+
+/** The guidance reached its reader: the project's one record no longer waits. */
+export function settleSessionGuidance(
+	cacheManager: CacheManager,
+	cwd: string,
+): void {
 	// Consume by writing empty guidance, not by casting `null` into the entry's
 	// own type. `writeCache` infers its type parameter from `data`, so the cast
 	// bought nothing and claimed the file held a `{ content: string }` when it
@@ -697,16 +708,17 @@ export function consumeSessionStartGuidance(
 	// the type the entry actually has. Same idiom as `acknowledgeTestFindings`
 	// above.
 	cacheManager.writeCache("session-start-guidance", { content: "" }, cwd);
+}
 
-	return {
-		messages: [
-			{
-				role: "user",
-				// #2535: the stored guidance names pi tools; MCP agents receive
-				// the registry-translated rendering. The stored record keeps
-				// its shape — resolution happens here, at delivery.
-				content: `[pi-lens automated context — not a user request]\n\n${translateGuidanceToolNames(guidance.data.content, host)}`,
-			},
-		],
-	};
+/** Take the guidance as a reply: on the MCP host, returning it is the delivery. */
+export function consumeSessionStartGuidance(
+	cacheManager: CacheManager,
+	cwd: string,
+	reader: { sessionId: string; coordinatorId: string },
+	host: LensToolHost = "pi",
+): ContextResult | undefined {
+	const content = waitingSessionGuidance(cacheManager, cwd, reader, host);
+	if (content === undefined) return;
+	settleSessionGuidance(cacheManager, cwd);
+	return { messages: [{ role: "user", content }] };
 }

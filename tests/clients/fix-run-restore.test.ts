@@ -38,10 +38,8 @@ import {
 } from "../../clients/pipeline.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
-import {
-	_resetAgentNudgeForTests,
-	consumeAgentNudge,
-} from "../../clients/agent-nudge.js";
+import { _resetAgentNudgeForTests } from "../../clients/agent-nudge.js";
+import { takeAgentNudge } from "../support/agent-nudges.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { HOOK_WALL_BUDGET_MS } from "../../clients/hook-budgets.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -700,10 +698,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		);
 		// The agent, not only the UI, is told: the next `context` call of THIS
 		// session carries it, and another session's call (#3748) does not.
-		expect(
-			consumeAgentNudge(undefined, beginScope({ role: "secondary" })),
-		).toBeUndefined();
-		const nudge = consumeAgentNudge(undefined, runtime.sessionScope);
+		expect(takeAgentNudge(beginScope({ role: "secondary" }))).toBeUndefined();
+		const nudge = takeAgentNudge(runtime.sessionScope);
 		expect(nudge?.messages[0]?.content).toContain("a.rs");
 	});
 
@@ -764,8 +760,8 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		proceed.open();
 		await drain;
 
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
-		const nudge = consumeAgentNudge(undefined, secondary);
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		const nudge = takeAgentNudge(secondary);
 		expect(nudge?.messages[0]?.content).toContain("a.rs");
 	});
 
@@ -818,7 +814,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		await drain;
 
 		expect(
-			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
+			takeAgentNudge(runtime.sessionScope)?.messages[0]?.content,
 		).toContain("a.rs");
 		const group = getDegradationSummary().find(
 			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
@@ -876,7 +872,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			saved.files["crate/src/b.rs"]?.modifiedRanges.length,
 		).toBeGreaterThan(0);
 		expect(
-			consumeAgentNudge(undefined, runtime.sessionScope)?.messages[0]?.content,
+			takeAgentNudge(runtime.sessionScope)?.messages[0]?.content,
 		).toContain("b.rs");
 		const group = getDegradationSummary().find(
 			(candidate) => candidate.kind === "fix-run-loss-notice-failed",
@@ -1128,7 +1124,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		proceed.open();
 		await drain;
 
-		expect(consumeAgentNudge(undefined, runtime.sessionScope)).toBeUndefined();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 	});
 
 	it("reports a lost write when the tool overwrote it before the capture", async () => {
@@ -2687,7 +2683,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 							);
 						}
 					}
-					const nudge = consumeAgentNudge(undefined, runtime.sessionScope);
+					const nudge = takeAgentNudge(runtime.sessionScope);
 					if (mode === "clean" || mode === "session-replaced") {
 						expect(nudge).toBeUndefined();
 					} else {
@@ -2698,9 +2694,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 								"cannot confirm your edit survived",
 							);
 					}
-					expect(
-						consumeAgentNudge(undefined, runtime.sessionScope),
-					).toBeUndefined();
+					expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 					await latencyLogger.flushLatencyLog();
 					const read = readNdjsonRows(logPath, fromByte);
 					expect(read.skipped).toBe(0);
@@ -2888,7 +2882,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			await delivery;
 			await restoreSettled();
 
-			const nudge = consumeAgentNudge(undefined, edit.runtime.sessionScope);
+			const nudge = takeAgentNudge(edit.runtime.sessionScope);
 			expect(nudge?.messages[0]?.content).toContain("a.rs");
 		});
 
@@ -2935,9 +2929,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			await holder;
 			await restoreSettled();
 
-			expect(
-				consumeAgentNudge(undefined, edit.runtime.sessionScope),
-			).toBeUndefined();
+			expect(takeAgentNudge(edit.runtime.sessionScope)).toBeUndefined();
 		});
 
 		// Recurrence: #3914 r2, C3. The loss notice was attached after dispatch, so
@@ -2973,7 +2965,7 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 			await delivery;
 			await restoreSettled();
 
-			const nudge = consumeAgentNudge(undefined, edit.runtime.sessionScope);
+			const nudge = takeAgentNudge(edit.runtime.sessionScope);
 			expect(nudge?.messages[0]?.content).toContain("a.rs");
 		});
 	});

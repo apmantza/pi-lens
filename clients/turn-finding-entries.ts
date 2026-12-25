@@ -1,154 +1,322 @@
 /**
- * #5905: the pi host's side of the turn findings. A turn end stages a message
- * (`turn-end-deliveries.ts`); this module drafts it as a transcript entry, and
- * settles it once pi's branch holds that entry (`transcript-delivery.ts`). An
- * entry pi did not take stays staged, and the next hook drafts it again under
- * the same id. The MCP host has no transcript: `consumeTurnEndFindings` serves
- * it.
+ * #5905: the pi host's one path from "pi-lens has something to tell the agent"
+ * to an entry of the session's transcript (`transcript-delivery.ts`).
+ *
+ * Four sources wait here: session guidance, the turn-end message or the
+ * blocker reminder, test findings and agent nudges. Each names its waiting
+ * text with an id that a restart keeps. A turn end and a new prompt draft every
+ * waiting text as ONE entry; the next hook that finds an id on pi's branch
+ * settles that source. An entry pi did not take leaves its texts waiting, and
+ * the next draft repeats them under the same ids. The MCP host has no
+ * transcript: it takes each text as a reply (`runtime-context.ts`).
  */
+import {
+	freezeTouchedNudge,
+	settleAgentNudge,
+	waitingAgentNudges,
+} from "./agent-nudge.js";
 import type { CacheManager } from "./cache-manager.js";
+import { recordDeliveredText } from "./cache-observability.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { hashText } from "./finding-identity.js";
 import { logLatency } from "./latency-logger.js";
-import { openBlockerReminder } from "./open-blockers.js";
+import { openBlockerReminder, recordSections } from "./open-blockers.js";
 import {
 	renderTurnEndFindings,
+	settleSessionGuidance,
 	settleTurnEndFindings,
+	waitingSessionGuidance,
 	waitingTurnEnd,
 } from "./runtime-context.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
+import type { SessionScope } from "./session-scope.js";
 import {
+	publishedTestBatch,
+	waitingTestRunnerFindings,
+} from "./test-runner-delivery.js";
+import {
+	type DeliverySource,
+	type EntryDelivery,
 	type FindingMessage,
 	findingMessage,
+	type ToldBlocker,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import { deliveryId } from "./turn-end-deliveries.js";
 
 /** The session one hook runs for, and its transcript as that hook finds it. */
-export interface FindingReader {
+export interface EntryReader {
 	cwd: string;
 	sessionId: string;
+	/** The session's own scope, which owns its nudges. */
+	scope: SessionScope | undefined;
 	transcript: TranscriptView;
 }
 
-export interface TurnFindingEntries {
-	/** Settles the waiting message if the branch holds it. */
-	settle(reader: FindingReader): void;
-	/** The entry for the waiting message, if one waits. */
-	draft(reader: FindingReader): FindingMessage | undefined;
+interface Text {
+	content: string;
+	blockers?: ToldBlocker[] | undefined;
+	resolved?: string[] | undefined;
+}
+
+/** One text a source has for this session. Only `settle` changes its record. */
+interface Waiting extends EntryDelivery {
+	/** The agent has the text: it must be settled, and not told again. */
+	told: boolean;
+	/** The text now, or undefined when it no longer applies. */
+	render(): Text | undefined;
+	settle(): void;
+}
+
+type Part = EntryDelivery & Text;
+
+const READING_ORDER: readonly DeliverySource[] = [
+	"session-guidance",
+	"turn-end",
+	"reminder",
+	"test-findings",
+	"agent-nudge",
+];
+
+/** Runs the reminder's sweeps inside the hook's budget; undefined past it. */
+export type Bounded = <T>(
+	work: (signal: AbortSignal | undefined) => Promise<T>,
+) => Promise<T | undefined>;
+
+export interface TranscriptEntries {
+	/** Settles every waiting text the branch holds. */
+	settle(reader: EntryReader): void;
+	/** One entry for all that waits, if anything does. */
+	draft(reader: EntryReader): FindingMessage | undefined;
 	/**
-	 * The entry for a new prompt: the waiting message, else the due reminder.
-	 * Settles first: a host that died after a commit left the message waiting.
+	 * The entry for a new prompt: all that waits, and the due reminder unless a
+	 * turn-end message is among it. Settles first: a host that died after a
+	 * commit left the text waiting.
 	 */
 	draftForPrompt(
-		reader: FindingReader,
-		signal: AbortSignal | undefined,
+		reader: EntryReader,
+		bounded: Bounded,
 	): Promise<FindingMessage | undefined>;
 }
 
-export function createTurnFindingEntries(host: {
+export function createTranscriptEntries(host: {
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;
+	/** This activation's key in `test-runner-delivery.ts`. */
+	testRunnerOwnerId: string;
 	/** Whether new entries are drawn in the user's terminal, asked per entry. */
 	isShown: () => boolean;
-}): TurnFindingEntries {
+	dbg?: (message: string) => void;
+}): TranscriptEntries {
 	const { runtime, cacheManager } = host;
-	/** The last id drafted per session, for the one row a refusal leaves. */
-	const drafted = new Map<string, string>();
+	/** The ids last drafted per session, for the one row a refusal leaves. */
+	const drafted = new Map<string, string[]>();
 
-	const entry = (
-		reader: FindingReader,
-		kind: "turn-end" | "reminder",
-		finding: Parameters<typeof findingMessage>[0],
-	): FindingMessage => {
-		drafted.set(reader.sessionId, finding.deliveryId);
-		logLatency({
-			type: "phase",
-			toolName: "transcript_delivery",
-			phase: "transcript_delivery",
-			filePath: reader.cwd,
-			durationMs: 0,
-			metadata: {
-				kind,
-				deliveryId: finding.deliveryId,
-				chars: finding.content.length,
-				blockers: finding.blockers?.length ?? 0,
-			},
-		});
-		return findingMessage(finding, host.isShown());
-	};
+	/** What waits for this session. */
+	const waiting = (reader: EntryReader): Waiting[] => {
+		const { cwd, sessionId, scope, transcript } = reader;
+		const found: Waiting[] = [];
 
-	const waitingFor = ({ cwd, sessionId }: FindingReader) =>
-		waitingTurnEnd(cacheManager, cwd, sessionId);
-
-	const draft = (reader: FindingReader): FindingMessage | undefined => {
-		const { cwd, sessionId } = reader;
-		const waiting = waitingFor(reader);
-		if (!waiting) return undefined;
-		const content = renderTurnEndFindings(
+		const guidance = waitingSessionGuidance(
 			cacheManager,
 			cwd,
-			runtime,
-			waiting,
-			sessionId,
+			{ sessionId, coordinatorId: runtime.telemetrySessionId },
+			"pi",
 		);
-		if (content === undefined) return undefined;
-		const { blockerDeliveries, resolvedFiles } = waiting.message;
-		return entry(reader, "turn-end", {
-			deliveryId: waiting.id,
-			content,
-			blockers: blockerDeliveries?.flatMap(({ shown, file, id, errors }) =>
-				shown === "full" && file !== undefined && id !== undefined
-					? [{ file, id, errors: errors ?? 1 }]
-					: [],
-			),
-			resolved: resolvedFiles,
+		if (guidance !== undefined) {
+			// Named by its text: a restart writes the same guidance again, and the
+			// entry that holds it is still there. Compacted away, it is told anew.
+			const id = hashText(`session-guidance\0${guidance}`);
+			found.push({
+				id,
+				source: "session-guidance",
+				told: transcript.visible(id),
+				render: () => ({ content: guidance }),
+				settle: () => settleSessionGuidance(cacheManager, cwd),
+			});
+		}
+
+		const turnEnd = waitingTurnEnd(cacheManager, cwd, sessionId);
+		if (turnEnd)
+			found.push({
+				id: turnEnd.id,
+				source: "turn-end",
+				told: transcript.committed(turnEnd.id),
+				render: () => {
+					const content = renderTurnEndFindings(
+						cacheManager,
+						cwd,
+						runtime,
+						turnEnd,
+						sessionId,
+					);
+					const { blockerDeliveries, resolvedFiles } = turnEnd.message;
+					return content === undefined
+						? undefined
+						: {
+								content,
+								blockers: blockerDeliveries?.flatMap(
+									({ shown, file, id, errors }) =>
+										shown === "full" && file !== undefined && id !== undefined
+											? [{ file, id, errors: errors ?? 1 }]
+											: [],
+								),
+								resolved: resolvedFiles,
+							};
+				},
+				settle: () =>
+					settleTurnEndFindings(
+						cacheManager,
+						cwd,
+						runtime,
+						turnEnd,
+						sessionId,
+						sessionId,
+					),
+			});
+
+		const tests = waitingTestRunnerFindings({
+			cwd,
+			sessionId,
+			ownerId: host.testRunnerOwnerId,
+			cacheManager,
+			runtime,
 		});
+		if (tests)
+			found.push({
+				id: tests.id,
+				source: "test-findings",
+				told: transcript.committed(tests.id),
+				render: () => {
+					const content = tests.render();
+					return content === undefined ? undefined : { content };
+				},
+				settle: tests.settle,
+			});
+
+		for (const { id, content } of scope ? waitingAgentNudges(scope) : [])
+			found.push({
+				id,
+				source: "agent-nudge",
+				told: transcript.committed(id),
+				render: () => ({ content }),
+				settle: () => scope && settleAgentNudge(scope, id),
+			});
+		return found;
 	};
 
-	const settle = (reader: FindingReader): void => {
-		const { cwd, sessionId, transcript } = reader;
-		const id = drafted.get(sessionId);
+	const settle = (reader: EntryReader): void => {
+		const { sessionId, transcript } = reader;
+		const ids = drafted.get(sessionId) ?? [];
 		drafted.delete(sessionId);
-		const waiting = waitingFor(reader);
-		if (waiting && transcript.committed(waiting.id))
-			settleTurnEndFindings(
-				cacheManager,
-				cwd,
-				runtime,
-				waiting,
-				sessionId,
-				sessionId,
-			);
-		else if (id !== undefined && !transcript.committed(id))
+		for (const text of waiting(reader)) if (text.told) text.settle();
+		if (ids.some((id) => !transcript.committed(id)))
 			recordDegradationOnce({
 				kind: "transcript-delivery-refused",
 				subject: sessionId,
 				reason:
-					"pi did not take the finding entry that pi-lens returned (another extension replaced the list, or pi could not validate it); the finding is offered again at the next turn end or prompt",
+					"pi did not take the entry that pi-lens returned (another extension replaced the list, or pi could not validate it); its text is offered again at the next turn end or prompt",
 			});
+	};
+
+	const take = (reader: EntryReader): Part[] => {
+		if (reader.scope) freezeTouchedNudge(reader.scope, host.dbg);
+		return waiting(reader).flatMap(({ id, source, told, render }) => {
+			const text = told ? undefined : render();
+			return text ? [{ id, source, ...text }] : [];
+		});
+	};
+
+	/**
+	 * With `--lens-guard` the commit gate's record repeats a failed batch, and
+	 * the turn-end message carries the record. That text then delivers the batch
+	 * too, eligible or not, so the agent reads it once.
+	 */
+	const foldTestBatch = (reader: EntryReader, parts: Part[]): Part[] => {
+		const turnEnd = parts.find(({ source }) => source === "turn-end");
+		const batch = turnEnd && publishedTestBatch(cacheManager, reader.cwd);
+		if (!batch || !turnEnd.content.includes(batch.content)) return parts;
+		return [
+			...parts.filter(({ id }) => id !== batch.id),
+			{ id: batch.id, source: "test-findings", content: "" },
+		];
+	};
+
+	const compose = (
+		reader: EntryReader,
+		taken: Part[],
+		sections: readonly string[] = [],
+	): FindingMessage | undefined => {
+		const parts = foldTestBatch(reader, taken).sort(
+			(a, b) =>
+				READING_ORDER.indexOf(a.source) - READING_ORDER.indexOf(b.source),
+		);
+		if (parts.length === 0) return undefined;
+		const content = parts.flatMap((part) => part.content || []).join("\n\n");
+		drafted.set(
+			reader.sessionId,
+			parts.map(({ id }) => id),
+		);
+		for (const part of parts) {
+			recordDeliveredText(reader.sessionId, part.source, part.content);
+			logLatency({
+				type: "phase",
+				toolName: "transcript_delivery",
+				phase: "transcript_delivery",
+				filePath: reader.cwd,
+				durationMs: 0,
+				metadata: {
+					kind: part.source,
+					deliveryId: part.id,
+					chars: part.content.length,
+					blockers: part.blockers?.length ?? 0,
+				},
+			});
+		}
+		const shown = recordSections(runtime, cacheManager, reader)
+			.filter(({ text }) => content.includes(text))
+			.map(({ id }) => id);
+		return findingMessage(
+			{
+				content,
+				deliveries: parts.map(({ id, source }) => ({ id, source })),
+				blockers: parts.flatMap((part) => part.blockers ?? []),
+				resolved: parts.flatMap((part) => part.resolved ?? []),
+				sections: [...new Set([...sections, ...shown])],
+			},
+			host.isShown(),
+		);
 	};
 
 	return {
 		settle,
-		draft,
-		async draftForPrompt(reader, signal) {
+		draft: (reader) => compose(reader, take(reader)),
+		async draftForPrompt(reader, inBudget) {
 			settle(reader);
-			const waiting = draft(reader);
-			if (waiting) return waiting;
-			const { cwd, sessionId, transcript } = reader;
-			const reminder = await openBlockerReminder({
-				runtime,
-				cwd,
-				sessionId,
-				transcript,
-				signal,
-			});
+			const parts = take(reader);
+			if (parts.some(({ source }) => source === "turn-end"))
+				return compose(reader, parts);
+			const { cwd, sessionId } = reader;
 			// Past the hook's budget nobody reads the answer; the blockers stay due.
-			if (!reminder || signal?.aborted) return undefined;
-			return entry(reader, "reminder", {
-				deliveryId: deliveryId(sessionId, Date.now()),
-				...reminder,
+			const reminder = await inBudget((signal) =>
+				openBlockerReminder({
+					...reader,
+					runtime,
+					cacheManager,
+					cwd,
+					sessionId,
+					alreadyTold: parts.map(({ content }) => content).join("\n\n"),
+					signal,
+				}),
+			);
+			if (!reminder) return compose(reader, parts);
+			const { sections, ...text } = reminder;
+			parts.push({
+				id: deliveryId(sessionId, Date.now()),
+				source: "reminder",
+				...text,
 			});
+			return compose(reader, parts, sections);
 		},
 	};
 }

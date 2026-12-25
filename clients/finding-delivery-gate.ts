@@ -1088,12 +1088,12 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["reconcileStaleWidgetFiles", "isBlocking"],
 		["isBlocking(diagnostic)", "reconcileStaleWidgetFiles(undefined, getFlag)"],
 	),
-	"agent-nudge:context-message": labeled(
+	"agent-nudge:transcript-entry": labeled(
 		"clients/agent-nudge.ts",
-		"Post-edit file-touch nudge injected via `context`.",
+		"Post-edit file-touch nudge in a transcript entry.",
 		"Not a scanner finding store: no severity, no cited line, no cache — the " +
-			"accumulator is drained and cleared at the moment of injection, so the " +
-			"content IS the current state by construction.",
+			"line says that files changed and asks for a fresh read, which stays " +
+			"true for the reader of an entry that is told later.",
 		"live",
 	),
 	"test-runner-delivery:custom-entry": labeled(

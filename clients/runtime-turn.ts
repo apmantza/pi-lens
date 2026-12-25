@@ -137,10 +137,7 @@ import {
 import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import {
-	liveBlockerSection,
-	suppressedByDispositionNote,
-} from "./open-blockers.js";
+import { liveBlockerSection, demotedBlockerSection } from "./open-blockers.js";
 import type { ToldBlocker, TranscriptView } from "./transcript-delivery.js";
 import {
 	capTurnEndMessage,
@@ -272,11 +269,9 @@ import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import {
-	degradeDemotedFindingBody,
 	formatDeliveryCapNote,
 	formatRetirementNote,
 } from "./demoted-finding-render.js";
-import { STALE_LINE_MARKER } from "./stale-marker.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import { bounded } from "./deadline-utils.js";
 import { timerDelay } from "./env-utils.js";
@@ -2433,7 +2428,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				continue;
 			}
 			const deadLines = blockerPastEof.deadLinesByPath.get(bPath) ?? [];
-			const degraded = degradeDemotedFindingBody(policy.body, { deadLines });
 			// #3813: asked, not retired. The retire runs once the cap has let
 			// this part through (the hold below); a cut part leaves it pending.
 			const retires = runtime.blockers.wouldRetireDemotedPastEofBlocker(
@@ -2448,8 +2442,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
 			const advisoryPart =
-				`${STALE_LINE_MARKER} ${toDisplayPath(displayPath)}${suppressedByDispositionNote(policy.suppressed)}:\n${degraded.body}` +
-				(retirementNote ? `\n${retirementNote}` : "");
+				demotedBlockerSection(
+					cwd,
+					record,
+					{ ...policy, body: policy.body },
+					deadLines,
+				) + (retirementNote ? `\n${retirementNote}` : "");
 			// @delivery-surface: runtime-turn:unresolved-inline-blocker
 			advisoryParts.push(advisoryPart);
 			// #4617: the demoted advisory is about this file, which a no-write turn

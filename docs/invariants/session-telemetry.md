@@ -145,13 +145,17 @@
   read and write the record alone, whose shape is unchanged, so an older
   process in the same project cannot take a newer session's message but
   still loses its own when the record is replaced.
-- On pi, a turn finding is an entry of the session's transcript (#5905,
-  `clients/transcript-delivery.ts`, `clients/turn-finding-entries.ts`), so pi
-  itself sends it again in each request. pi does not say whether it took an
-  entry, so each hook first reads the active branch: a waiting message whose
-  `details.deliveryId` is there is settled, any other is drafted again under
-  the same id. The slot, the record and the last-delivery signature carry that
-  one id. A blocker the next request would not replay comes back once with the
+- On pi, everything pi-lens tells the agent on its own is an entry of the
+  session's transcript (#5905, `clients/transcript-delivery.ts`,
+  `clients/turn-finding-entries.ts`): session guidance, turn findings and the
+  blocker reminder, test findings, agent nudges. pi itself sends it again in
+  each request, and no request is changed. One hook drafts one entry for all
+  that waits; `details.deliveries` names each text in it. pi does not say
+  whether it took an entry, so each hook first reads the active branch: a
+  waiting text whose id is there is settled, any other is drafted again under
+  the same id. Guidance is named by its text and settles only while the next
+  request would replay it, so a compaction brings it back once. A turn
+  finding's slot, record and last-delivery signature carry its one id. A blocker the next request would not replay comes back once with the
   next prompt (`clients/open-blockers.ts`). The commit gate reads the blocker
   ledger and the record, never the transcript.
 

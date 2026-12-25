@@ -198,6 +198,8 @@ export const CONFIG_DIAGNOSTIC_CODES = {
 	PILENS_CFG_0009: "unknown or non-disableable tool config key ignored",
 	/** A lower-precedence supported global config file was shadowed by the winner. */
 	PILENS_CFG_0010: "lower-precedence global config file shadowed",
+	/** A key of an earlier release still loads, and nothing reads it (#5905). */
+	PILENS_CFG_0011: "retired config key accepted; it has no effect",
 } as const satisfies Record<`PILENS_CFG_${string}`, string>;
 
 export type ConfigDiagnosticCode = keyof typeof CONFIG_DIAGNOSTIC_CODES;

@@ -23,7 +23,7 @@ EXTENDS Naturals
 \*   (`Take`). "pi" (#5905): a hook drafts it as a session entry, and pi keeps
 \*   the entry or drops it without a word (`Hook`, `Answer`).
 \* SettleAtBranch: the pi host settles a message once the session branch holds
-\*   its entry (TRUE, as-built: `createTurnFindingEntries`). FALSE settles it
+\*   its entry (TRUE, as-built: `createTranscriptEntries`). FALSE settles it
 \*   when the hook drafts it, as a request's own message was settled before.
 \* OwnIds: both copies of a message carry one id (TRUE, as-built).
 CONSTANTS KeepFailed, SlotFirst, ReadRule, GateEditsSlot, Host, SettleAtBranch,

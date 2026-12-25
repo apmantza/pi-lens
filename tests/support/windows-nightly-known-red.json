@@ -876,16 +876,6 @@
 			"shape": "undiagnosed-other"
 		},
 		{
-			"file": "tests/clients/context-append-to-last-user.test.ts",
-			"shape": "undiagnosed-other",
-			"intermittent": true
-		},
-		{
-			"file": "tests/clients/context-injection-tail-stability.test.ts",
-			"shape": "undiagnosed-other",
-			"intermittent": true
-		},
-		{
 			"file": "tests/clients/deferred-runner-blockers.test.ts",
 			"shape": "undiagnosed-other"
 		},
