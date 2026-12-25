@@ -1215,7 +1215,7 @@
    "`${findings.length} linter error${findings.length === 1 ? \"\" : \"s\"}`",
    "` 💡 ${fix}\\n`",
    "`unconfirmed ${langLabel}`",
-   "`pre-existing ${display}`",
+   "`pre-existing ${filePath}`",
    "\" \"",
    "`${text}\\0${about.facts ?? \"\"}`"
   ]
