@@ -46,6 +46,7 @@ import {
 } from "vitest";
 import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { startFastClock } from "../../support/fast-clock.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { heldSendDouble } from "../../support/lsp-client-notify-double.js";
@@ -652,6 +653,178 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		if (result !== undefined) {
 			expect(result?.inconclusive).toBe(true);
 		}
+	});
+
+	// Recurrence (#6581): the question was gated on the id `typescript` and its
+	// row's `silentOnClean`, so a custom `servers.<id>` or an overridden command
+	// running the same server was never asked and every clean re-check read
+	// "check timed out".
+	// Only the diagnostics asks: the warm-attach membership probe sends
+	// `projectInfo` over the same command, at a time the case does not control.
+	const syncAsks = (command: Mock) =>
+		command.mock.calls.filter(([, args]) =>
+			String((args as unknown[])[0]).endsWith("DiagnosticsSync"),
+		).length;
+
+	async function touchSilentPrimary(
+		serverId: string,
+		overrides: Record<string, unknown> = {},
+		waitMs = 1,
+	) {
+		const executeReadOnlyCommand = makeSyncResponse({});
+		const client = makeClient({
+			serverId,
+			executeReadOnlyCommand,
+			...overrides,
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer(serverId)]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const result = await new LSPService().touchFile(FILE, "const x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: waitMs,
+			source: "test-6581",
+		});
+		return { result, asked: syncAsks(executeReadOnlyCommand as Mock) };
+	}
+
+	// The push wait answers at once with an empty publication.
+	const publishedEmpty = (executeReadOnlyCommand: Mock) => ({
+		executeReadOnlyCommand,
+		waitForDiagnostics: vi.fn().mockResolvedValue("answered"),
+		getAllDiagnostics: () => new Map([[normalizeMapKey(FILE), {}]]),
+	});
+
+	it.each([
+		["a custom server id", "my-tsls", undefined],
+		["an overridden command", "typescript", "override"],
+	])("asks %s that advertises the command (#6581)", async (_n, id, variant) => {
+		const { result, asked } = await touchSilentPrimary(id, {
+			getLaunchVariant: () => variant,
+		});
+
+		expect(asked).toBe(3);
+		expect(result?.inconclusive).toBeFalsy();
+		expect(result?.diags).toEqual([]);
+	});
+
+	it.each([
+		["a native TS7 launch", { getLaunchVariant: () => "native-ts7" }],
+		[
+			"a pull server, which answers by its pull",
+			{
+				getWorkspaceDiagnosticsSupport: () => ({
+					advertised: true,
+					mode: "pull" as const,
+					diagnosticProviderKind: "object",
+				}),
+			},
+		],
+	])("does not ask %s (#6581)", async (_n, overrides) => {
+		const { asked } = await touchSilentPrimary("my-tsls", overrides);
+
+		expect(asked).toBe(0);
+	});
+
+	// vtsls 0.3.0 advertises the command and replies `null`. Read as an unanswered
+	// ask (#6547), the empty publish that confirmed a fix before #6581 would
+	// become "check timed out".
+	it("a reply with no tsserver response leaves the publication to decide (#6581)", async () => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: null });
+		// The wait answers at once: a lapsed budget would name the touch itself.
+		const { result } = await touchSilentPrimary(
+			"my-vtsls",
+			publishedEmpty(executeReadOnlyCommand),
+			30_000,
+		);
+
+		expect(syncAsks(executeReadOnlyCommand)).toBe(3);
+		expect(result?.inconclusive).toBeFalsy();
+		const { getDegradationSummary } =
+			await import("../../../clients/degradation-ledger.js");
+		expect(
+			getDegradationSummary().some(
+				(group) => group.kind === "lsp-tsserver-reply-unreadable",
+			),
+		).toBe(true);
+	});
+
+	// Recurrence (#6594 review F1): every reply without `success` read as
+	// vtsls's `null`, so tsserver's cancelled or failed ask let an empty
+	// publish confirm a file that has an error.
+	it.each([
+		["an undefined result (ServerCancelled, ContentModified)", undefined],
+		["a cancelled response", { type: "cancelled" }],
+	])("does not confirm on %s", async (_n, reply) => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: reply });
+		const { result } = await touchSilentPrimary(
+			"typescript",
+			publishedEmpty(executeReadOnlyCommand),
+			30_000,
+		);
+
+		expect(result?.inconclusive).toBe(true);
+		// An unanswered ask is asked once more at the end of the wait.
+		expect(syncAsks(executeReadOnlyCommand)).toBe(6);
+	});
+
+	// Recurrence (#6594 review F3): a lapsed wait asked a server that had just
+	// replied `null` the same three commands again.
+	it("does not ask again after a reply with no tsserver response", async () => {
+		const executeReadOnlyCommand = vi
+			.fn()
+			.mockResolvedValue({ executed: true, result: null });
+		await touchSilentPrimary("my-vtsls", { executeReadOnlyCommand });
+
+		expect(syncAsks(executeReadOnlyCommand)).toBe(3);
+	});
+
+	// Recurrence (#6581): the warm-attach membership probe asked the file's first
+	// live client. A custom server's row comes after the auxiliaries, so an
+	// auxiliary refused the command and a file outside every tsconfig kept its
+	// finding at error.
+	it("a read-only command goes to the live client that advertises it (#6581)", async () => {
+		const double = (
+			serverId: string,
+			executeReadOnlyCommand: Mock,
+			commands: string[],
+		) =>
+			makeClient({
+				serverId,
+				executeReadOnlyCommand,
+				getAdvertisedCommands: () => commands,
+			});
+		const auxiliary = double("ast-grep", vi.fn(), []);
+		const primary = double("my-tsls", makeSyncResponse({}), [
+			"typescript.tsserverRequest",
+		]);
+		createLSPClient.mockImplementation(async (o: { serverId: string }) =>
+			o.serverId === "ast-grep" ? auxiliary : primary,
+		);
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("ast-grep", [".ts"], "auxiliary"),
+			makeServer("my-tsls"),
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.touchFile(FILE, "const x = 1;\n", {
+			clientScope: "all",
+			diagnostics: "none",
+		});
+		const outcome = await service.executeReadOnlyCommandOnLiveClient(
+			FILE,
+			"typescript.tsserverRequest",
+			["projectInfo", {}],
+		);
+
+		expect(outcome.executed).toBe(true);
+		expect(auxiliary.executeReadOnlyCommand).not.toHaveBeenCalled();
 	});
 
 	// #6043 (CR7b of #6026 verify round 4): on a raced edit the sync decides, so
