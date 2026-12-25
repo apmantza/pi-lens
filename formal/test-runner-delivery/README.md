@@ -66,7 +66,9 @@ Issue: #5259 (a failing result reached the model one agent run late).
 
 - An entry that pi drops. `Prompt` is the draft and its settle as one step;
   the shared settle rule is `SettleAtBranch` of
-  `formal/session-lifecycle/TurnEndDelivery.tla`.
+  `formal/session-lifecycle/TurnEndDelivery.tla`. The code settles a batch
+  later, when the model answers a request that held it (#5905), so a `/tree`
+  before that answer offers the batch again.
 - The idle rechecks inside `deliverTestRunnerFindings` (a prompt racing the
   settle) and the provenance validation `peekTestFindings` applies.
 - A result that publishes during a run waits for that run's settle, the next

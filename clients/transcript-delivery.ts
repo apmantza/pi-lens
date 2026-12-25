@@ -155,6 +155,15 @@ function detailsOf(
 	});
 }
 
+const ANSWERED: ReadonlySet<unknown> = new Set(["stop", "length", "toolUse"]);
+
+/**
+ * Whether a message is the model's answer to a request: only an assistant
+ * message has a stop reason, and a failed or an interrupted request another one.
+ */
+export const isModelAnswer = (message: unknown): boolean =>
+	isFields(message) && ANSWERED.has(message.stopReason);
+
 /** Reads the session on the first question, once: a view lasts one hook. */
 export function readTranscript(session: SessionReader): TranscriptView {
 	let branch: Set<string> | undefined;

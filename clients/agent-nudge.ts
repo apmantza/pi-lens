@@ -20,7 +20,7 @@
  * knowingly modify, because pi-lens autoformatted them at a PREVIOUS run's
  * turn_end. The accumulator therefore survives across agent_end/agent_settled;
  * it empties only into the waiting line (`freezeTouchedNudge`), and the line
- * waits until the session's transcript holds it.
+ * waits until the model answered a request that held it.
  *
  * Three channels, three audiences (doctrine, see AGENTS.md):
  *   - bus events    -> EXTENSIONS (#482)
@@ -156,6 +156,11 @@ interface QueuedAdvisory {
 	readonly touched?: boolean;
 	/** A missing-answer line's servers, told once it is drained (#6471). */
 	readonly servers?: readonly string[];
+	/**
+	 * The next request replays the text, and none that did was answered yet. It
+	 * stays here in case `/tree` leaves its entry; nothing else waits for it.
+	 */
+	placed?: boolean;
 }
 
 const _advisories: QueuedAdvisory[] = [];
@@ -199,7 +204,7 @@ export function queueAgentAdvisory(
 ): void {
 	pruneRetiredAdvisories();
 	if (
-		_advisories.filter((entry) => !entry.touched).length >=
+		_advisories.filter((entry) => !entry.touched && !entry.placed).length >=
 		MAX_QUEUED_ADVISORIES
 	) {
 		countDroppedAdvisory("cap", scope.scopeId);
@@ -240,17 +245,21 @@ defineSessionStore<string[]>({
 
 /**
  * Take the scope's queued line, if any, and return the untold servers it and
- * `serverIds` name, with their one line.
+ * `serverIds` name, with their one line. The servers of a placed line are told.
  */
 function takeMissingAnswers(
 	scope: SessionScope,
 	serverIds: readonly string[],
 ): { line: string; servers: string[] } | undefined {
 	const at = _advisories.findIndex(
-		(entry) => entry.servers && entry.scope.scopeId === scope.scopeId,
+		(entry) =>
+			entry.servers && !entry.placed && entry.scope.scopeId === scope.scopeId,
 	);
 	const queued = at === -1 ? [] : (_advisories.splice(at, 1)[0]?.servers ?? []);
-	const told = toldServers(scope);
+	const told = new Set([
+		...toldServers(scope),
+		...queuedBy(scope).flatMap(({ servers }) => servers ?? []),
+	]);
 	const servers = [...new Set([...queued, ...serverIds])].filter(
 		(id) => !told.has(id),
 	);
@@ -306,7 +315,7 @@ export function buildWithheldAdvisory(
 }
 
 /**
- * #3612, #5905: what a scope queued and its transcript does not hold yet, as a
+ * #3612, #5905: what a scope queued and the model did not answer yet, as a
  * session store. It continues with the conversation: a `/reload` moves it to
  * the new scope, and a restart or a resume reads the session's own sidecar.
  * The sidecar can be older than the last entry, so every item keeps its id and
@@ -599,7 +608,15 @@ export function waitingAgentNudges(
 	}));
 }
 
-/** The session's transcript holds `id`: only now are a line's servers told. */
+/** Notes which waiting lines the session's next request replays. */
+export function notePlacedNudges(
+	scope: SessionScope,
+	isPlaced: (id: string) => boolean,
+): void {
+	for (const entry of queuedBy(scope)) entry.placed = isPlaced(entry.id);
+}
+
+/** The model answered a request with `id`: only now are a line's servers told. */
 export function settleAgentNudge(scope: SessionScope, id: string): void {
 	const at = _advisories.findIndex(
 		(entry) => entry.id === id && entry.scope.scopeId === scope.scopeId,
@@ -611,15 +628,16 @@ export function settleAgentNudge(scope: SessionScope, id: string): void {
 
 /**
  * Turn the files touched so far into one waiting line, so a later touch cannot
- * change a text the transcript may already hold. While an earlier line still
- * waits, the touches stay in the accumulator: one line at a time.
+ * change a text the transcript may already hold. While an earlier line waits
+ * for an entry, the touches stay in the accumulator: one such line at a time.
  */
 export function freezeTouchedNudge(
 	scope: SessionScope,
 	dbg?: (msg: string) => void,
 ): void {
 	const held = _touched.get(scope.scopeId);
-	if (!held || queuedBy(scope).some((entry) => entry.touched)) return;
+	if (!held || queuedBy(scope).some((entry) => entry.touched && !entry.placed))
+		return;
 	_touched.delete(scope.scopeId);
 	if (!isAgentNudgeEnabled() || held.files.size === 0) return;
 	_queueEpoch += 1;

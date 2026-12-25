@@ -6,12 +6,16 @@
  * blocker reminder, test findings and agent nudges. Each names its waiting
  * text with an id that a restart keeps. A turn end and a new prompt draft every
  * waiting text as ONE entry; the next hook that finds an id on pi's branch
- * settles that source. An entry pi did not take leaves its texts waiting, and
- * the next draft repeats them under the same ids. The MCP host has no
+ * settles that source. A test finding and a nudge have no reminder that brings
+ * them back, so those settle only when the model answered a request that held
+ * them: `/tree` can leave an entry that no request ever carried. An entry pi did
+ * not take leaves its texts waiting, and the next draft repeats them under the
+ * same ids. The MCP host has no
  * transcript: it takes each text as a reply (`runtime-context.ts`).
  */
 import {
 	freezeTouchedNudge,
+	notePlacedNudges,
 	settleAgentNudge,
 	waitingAgentNudges,
 } from "./agent-nudge.js";
@@ -61,8 +65,10 @@ interface Text {
 
 /** One text a source has for this session. Only `settle` changes its record. */
 interface Waiting extends EntryDelivery {
-	/** The agent has the text: it must be settled, and not told again. */
+	/** The transcript holds the text: it is not drafted again. */
 	told: boolean;
+	/** Settle it only when the model answered a request that held it. */
+	needsAnswer?: true;
 	/** The text now, or undefined when it no longer applies. */
 	render(): Text | undefined;
 	settle(): void;
@@ -84,8 +90,11 @@ export type Bounded = <T>(
 ) => Promise<T | undefined>;
 
 export interface TranscriptEntries {
-	/** Settles every waiting text the branch holds. */
-	settle(reader: EntryReader): void;
+	/**
+	 * Settles the waiting texts the transcript holds. `answered`: the model just
+	 * answered a request built from `reader.transcript`.
+	 */
+	settle(reader: EntryReader, answered?: boolean): void;
 	/** One entry for all that waits, if anything does. */
 	draft(reader: EntryReader): FindingMessage | undefined;
 	/**
@@ -186,7 +195,8 @@ export function createTranscriptEntries(host: {
 			found.push({
 				id: tests.id,
 				source: "test-findings",
-				told: transcript.committed(tests.id),
+				told: transcript.visible(tests.id),
+				needsAnswer: true,
 				render: () => {
 					const content = tests.render();
 					return content === undefined ? undefined : { content };
@@ -198,18 +208,21 @@ export function createTranscriptEntries(host: {
 			found.push({
 				id,
 				source: "agent-nudge",
-				told: transcript.committed(id),
+				told: transcript.visible(id),
+				needsAnswer: true,
 				render: () => ({ content }),
 				settle: () => scope && settleAgentNudge(scope, id),
 			});
 		return found;
 	};
 
-	const settle = (reader: EntryReader): void => {
-		const { sessionId, transcript } = reader;
+	const settle = (reader: EntryReader, answered = false): void => {
+		const { sessionId, scope, transcript } = reader;
 		const ids = drafted.get(sessionId) ?? [];
 		drafted.delete(sessionId);
-		for (const text of waiting(reader)) if (text.told) text.settle();
+		if (scope) notePlacedNudges(scope, transcript.visible);
+		for (const text of waiting(reader))
+			if (text.told && (answered || !text.needsAnswer)) text.settle();
 		if (ids.some((id) => !transcript.committed(id)))
 			recordDegradationOnce({
 				kind: "transcript-delivery-refused",

@@ -259,6 +259,7 @@ import {
 } from "./clients/open-blockers.js";
 import {
 	FINDING_CUSTOM_TYPE,
+	isModelAnswer,
 	lateFindingsMessage,
 	readTranscript,
 	renderFindingMessage,
@@ -4699,7 +4700,9 @@ function activateExtension(
 	}
 	const onAgentSettled = async (_event: unknown, ctx: DeferredDrainCtx) => {
 		if (!lensEnabled) return;
-		// #5905: no request follows the entry a run's last turn end returned.
+		// #5905: no request follows the entry a run's last turn end returned. The
+		// turn-end message in it is settled; a test finding or a nudge waits for
+		// the first answer.
 		transcriptEntries.settle(entryReader(ctx as ExtensionContext));
 		// #3521: pi marks the run inactive before it awaits this handler, so a
 		// /tree can land while the sweep below awaits. Captured before the first
@@ -5217,11 +5220,16 @@ function activateExtension(
 			if (ctxActive === true) {
 				noteLiveMessageEndSessionId(sessionId);
 			}
-			logCacheUsage((event as { message?: unknown })?.message, dbg, {
+			const message = (event as { message?: unknown })?.message;
+			logCacheUsage(message, dbg, {
 				sessionId,
 				sessionRole: classifyOwnedSessionEmission(ctx, sessionId),
 				turnIndex: runtime.turnIndex,
 			});
+			// #5905: pi stores the answer after this hook, so the transcript is still
+			// the one the answered request was built from.
+			if (!staleCtx && isModelAnswer(message))
+				transcriptEntries.settle(entryReader(ctx as ExtensionContext), true);
 			if (staleCtx) {
 				const degradation = {
 					kind: "cache-usage-attribution-stale",
@@ -5245,8 +5253,9 @@ function activateExtension(
 		}
 	});
 
-	// Every request, before it leaves: settle what the transcript already holds,
-	// and record what the request looks like to a prompt cache (#1018). pi-lens
+	// Every request, before it leaves: settle what the transcript already holds
+	// (a test finding or a nudge only at the answer, in `message_end`), and
+	// record what the request looks like to a prompt cache (#1018). pi-lens
 	// returns no list. What it has to say is an entry of the transcript, placed
 	// once where the agent got it (`clients/turn-finding-entries.ts`, #5905), so no
 	// request differs from the one before it but by its new tail.

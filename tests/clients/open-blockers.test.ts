@@ -36,6 +36,8 @@ import {
 	readTranscript,
 	renderFindingMessage,
 } from "../../clients/transcript-delivery.js";
+import { capTurnEndMessage } from "../../clients/turn-end/message-cap.js";
+import { createTranscriptEntries } from "../../clients/turn-finding-entries.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SESSION = "s1";
@@ -280,10 +282,15 @@ describe("#5905 A7: the reminder names what the commit gate refuses for", () => 
 	const inFile = (name: string) => path.join(env.tmpDir, name);
 	const cacheManager = new CacheManager(false);
 	/** The record a turn end leaves, by its own writer. */
-	const hold = (extra: { blockerContent?: string; tests?: string }): void => {
+	const hold = (extra: {
+		blockerContent?: string;
+		tests?: string;
+		/** The turn-end message, when it differs from the gate's text. */
+		content?: string;
+	}): void => {
 		runtime.projectRoot = env.tmpDir;
 		writeGitGuardRecord(cacheManager, runtime, env.tmpDir, {
-			content: extra.blockerContent ?? "",
+			content: extra.content ?? extra.blockerContent ?? "",
 			blockerContent: extra.blockerContent,
 			testFailureContent: extra.tests,
 			testFailures: extra.tests !== undefined,
@@ -342,6 +349,55 @@ describe("#5905 A7: the reminder names what the commit gate refuses for", () => 
 		expect(other).toBeUndefined();
 		expect((await owed())?.content).toContain("missing export");
 		fs.writeFileSync(inFile("dependent.ts"), "export const fixed = 1;\n");
+		expect(await owed()).toBeUndefined();
+	});
+
+	it("as the gate does, it passes over a deleted file and keeps the blocker of the other", async () => {
+		// RECURRENCE GUARDED: PR #6577 F3. The gate went on refusing for the file
+		// that is left; a deleted file counted as changed silenced the reminder.
+		hold({ blockerContent: cascade });
+		fs.rmSync(inFile("edited.ts"));
+		expect(refused().block).toBe(true);
+		expect((await owed())?.content).toContain("missing export");
+		fs.rmSync(inFile("dependent.ts"));
+		expect(refused().block).toBe(false);
+		expect(await owed()).toBeUndefined();
+	});
+
+	const entries = () =>
+		createTranscriptEntries({
+			runtime,
+			cacheManager,
+			testRunnerOwnerId: "none",
+			isShown: () => false,
+		});
+
+	it("a prompt with a waiting turn-end message gets no reminder beside it", async () => {
+		// RECURRENCE GUARDED: PR #6577 F3. The message names the open blockers, so
+		// a reminder in the same entry tells each of them twice.
+		raise("a.ts", "inline error");
+		hold({ blockerContent: "🔴 a.ts:\n  inline error" });
+		const entry = await entries().draftForPrompt(reader(), (work) =>
+			work(undefined),
+		);
+		expect(entry?.details.deliveries.map(({ source }) => source)).toEqual([
+			"turn-end",
+		]);
+		expect(entry?.content.split("inline error")).toHaveLength(2);
+	});
+
+	it("a paragraph told under another cap marker is not told again", async () => {
+		// RECURRENCE GUARDED: PR #6577 F3. The turn-end message says how many
+		// parts it holds back and the gate's record does not, so the cut paragraph
+		// differs in its last line alone.
+		const long = `${cascade}\n${"  more\n".repeat(40)}`;
+		hold({
+			blockerContent: capTurnEndMessage(long),
+			content: capTurnEndMessage(long, 2),
+		});
+		const entry = entries().draft(reader());
+		expect(entry?.content).toContain("2 held for the next turn");
+		commit(entry as FindingMessage);
 		expect(await owed()).toBeUndefined();
 	});
 

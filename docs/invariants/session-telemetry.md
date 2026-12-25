@@ -155,7 +155,10 @@
   waiting text whose id is there is settled, any other is drafted again under
   the same id. Guidance is named by its text and settles only while the next
   request would replay it, so a restart after a compaction tells it again,
-  once. A turn finding's slot, record and last-delivery signature carry its
+  once. A test finding and a changed-file nudge have no reminder behind them.
+  While the next request would replay one, it is not drafted again; its record
+  settles when the model answers such a request (`message_end`). A failed or
+  interrupted request, or a run that ends at the entry, settles neither. A turn finding's slot, record and last-delivery signature carry its
   one id. A blocker the next request would not replay comes back once with the
   next prompt (`clients/open-blockers.ts`). The commit gate reads the blocker
   ledger and the record, never the transcript.
@@ -164,9 +167,10 @@
   | --- | --- | --- |
   | pending (staged) | nothing yet | nothing |
   | drafted, no answer from pi | nothing yet | the next hook, if the branch holds the id |
-  | on the branch | the entry, at its place | settled; the blockers in it count as told |
+  | on the branch | the entry, at its place | settled; the blockers in it count as told; a test finding or nudge at the first answer to a request that held it |
   | compacted away | an open blocker once more, with the next prompt | the reminder is a delivery of its own |
   | off the branch after `/tree`, or a fork from before it | the same | the same |
+  | the same two states, for a test finding or nudge no request with it was answered | the text once more, with the next prompt; a fork leaves it with the parent | the first answer |
   | forked after it, resumed, restarted | the entry, same bytes | stays settled |
   | replaced by another extension, or refused by pi | the finding at the next turn end or prompt | the later entry; one `transcript-delivery-refused` record |
   | host died between draft and commit | the finding at the next turn end or prompt | the later entry |

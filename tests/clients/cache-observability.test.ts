@@ -2050,12 +2050,16 @@ describe("cache-observability — miss attribution (#1071)", () => {
 	});
 
 	it("suppresses the eviction verdict when the char accumulators were capped", () => {
+		// Several requests of at most 64 bounded messages, as a long tool loop
+		// sends: one request past that limit is refused by the sequence hash, and
+		// never reaches the cap.
 		logUsage(8_000, 100);
-		observeGrowth(1_100_000);
+		for (let request = 0; request < 3; request += 1) observeGrowth(120_000);
 		vi.setSystemTime(BASE_MS + 1_000);
 		logUsage(3_000, 900_000);
 		expect(lastUsageMetadata()).toMatchObject({
 			cacheMissCause: "unknown",
+			cacheMissUnknownReason: "no-local-explanation",
 			cacheMissKind: "low-read",
 			attributionCharsCapped: true,
 		});

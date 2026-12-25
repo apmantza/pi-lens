@@ -147,7 +147,7 @@ describe("real pi: out-of-root write notice and exemptions", () => {
 								JSON.stringify(observation).split("separate project").length -
 								1,
 						);
-					const told = advisories.indexOf(1);
+					const told = advisories.findIndex((count) => count > 0);
 					expect(told).toBeGreaterThan(-1);
 					expect(advisories.slice(told)).toEqual(
 						advisories.slice(told).map(() => 1),

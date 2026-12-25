@@ -44,6 +44,8 @@ import {
 	type PiFauxReply,
 	type PiProviderRequest,
 	type PiSession,
+	fauxAssistantMessage,
+	fauxText,
 	piSessionFixture,
 	startPiSession,
 } from "./support/pi-session.js";
@@ -266,6 +268,180 @@ describe("#5905 A2: a test finding and a nudge", () => {
 			expect(again.errors).toEqual([]);
 		},
 	);
+});
+
+/** A run whose last turn end tells a test finding and a note. */
+async function toldByLastTurn(name: string, ...rest: PiFauxReply[]) {
+	let during: () => Promise<void> = async () => undefined;
+	const opened = await open(name, (root) => [
+		step(readTarget(path.join(root, "src", "target.ts")), "reading"),
+		async () => {
+			await during();
+			return endTurn("read it") as never;
+		},
+		...rest,
+	]);
+	const { handle, proj, target } = opened;
+	during = async () => {
+		stageTestBatch(handle, proj, FAILURE);
+		await handle.prompt(`/touched ${target}`);
+	};
+	await handle.prompt("p1");
+	for (const source of ["test-findings", "agent-nudge"] as const)
+		expect(entriesWith(handle, source)).toHaveLength(1);
+	return opened;
+}
+
+/** `/tree` to the branch point before the newest prompt. */
+async function treeBeforePrompt(handle: PiSession): Promise<void> {
+	const prompt = handle.session.sessionManager
+		.getBranch()
+		.filter((item) => item.type === "message" && item.message.role === "user")
+		.at(-1);
+	await handle.session.navigateTree(prompt?.id as string);
+}
+
+/** An answer that the model did not give: a refused or an interrupted request. */
+const unanswered = (stopReason: "error" | "aborted"): PiFauxReply =>
+	fauxAssistantMessage(fauxText(""), {
+		stopReason,
+		errorMessage: "invalid request",
+	});
+
+describe("#5905: a test finding and a nudge count as told once a request with them was answered", () => {
+	it(
+		"/tree away from the entry of a run's last turn: the next prompt tells both, once",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: PR #6577 F1. The settle of the run's end counted
+			// them as told, no request ever carried them, and /tree lost both.
+			const { handle } = await toldByLastTurn("tree", ...listen(2));
+			await treeBeforePrompt(handle);
+			for (const needle of [FAILURE, NUDGE])
+				for (const request of handle.requests)
+					expect(found(request, needle)).toEqual([]);
+			await handle.prompt("p2");
+			await handle.prompt("p3");
+			for (const needle of [FAILURE, NUDGE]) {
+				const [first, second] = handle.requests
+					.slice(2)
+					.map((request) => found(request, needle));
+				expect(first).toHaveLength(1);
+				expect(second).toEqual(first);
+			}
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it.each(["error", "aborted"] as const)(
+		"/tree away after a request that ended as %s: the next prompt tells both, once",
+		{ timeout: CASE_TIMEOUT_MS },
+		async (stopReason) => {
+			// The user stops a prompt or the provider refuses it, and goes back.
+			const { handle, proj, target } = await open(stopReason, (root) => [
+				...reads(root),
+				unanswered(stopReason),
+				...listen(2),
+			]);
+			await handle.prompt("p1");
+			stageTestBatch(handle, proj, FAILURE);
+			await handle.prompt(`/touched ${target}`);
+			await handle.prompt("p2");
+			expect(entriesWith(handle, "test-findings")).toHaveLength(1);
+			await treeBeforePrompt(handle);
+			await handle.prompt("p3");
+			await handle.prompt("p4");
+			for (const needle of [FAILURE, NUDGE])
+				for (const request of handle.requests.slice(3))
+					expect(found(request, needle)).toHaveLength(1);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"compacted away before any answer: the next prompt tells both, once",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// The entry is on the branch, and no request replays it any more.
+			const { handle, proj, target } = await open("unread", (root) => [
+				...reads(root),
+				unanswered("error"),
+				unanswered("error"),
+				endTurn("summary"),
+				...listen(2),
+			]);
+			await handle.prompt("p1");
+			stageTestBatch(handle, proj, FAILURE);
+			await handle.prompt(`/touched ${target}`);
+			await handle.prompt("p2");
+			await handle.prompt(LONG_PROMPT);
+			expect(entriesWith(handle, "test-findings")).toHaveLength(1);
+			await handle.compact();
+			await handle.prompt("p4");
+			await handle.prompt("p5");
+			for (const needle of [FAILURE, NUDGE])
+				for (const request of handle.requests.slice(-2))
+					expect(found(request, needle)).toHaveLength(1);
+			expect(entriesWith(handle, "test-findings")).toHaveLength(2);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"/tree away after the answer: not told again",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await toldByLastTurn("answered", ...listen(2));
+			await handle.prompt("p2");
+			for (const needle of [FAILURE, NUDGE])
+				expect(found(last(handle), needle)).toHaveLength(1);
+			await treeBeforePrompt(handle);
+			await treeBeforePrompt(handle);
+			await handle.prompt("p3");
+			for (const needle of [FAILURE, NUDGE])
+				expect(found(last(handle), needle)).toEqual([]);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"a note placed and not yet answered does not hold back a later one",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle, target } = await toldByLastTurn("later", ...listen(2));
+			await handle.prompt(`/touched ${target}`);
+			await handle.prompt("p2");
+			expect(found(last(handle), NUDGE)).toHaveLength(2);
+			expect(found(last(handle), FAILURE)).toHaveLength(1);
+			await handle.prompt("p3");
+			expect(found(last(handle), NUDGE)).toHaveLength(2);
+			expect(entriesWith(handle, "agent-nudge")).toHaveLength(2);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+});
+
+describe("#5905: a session started in a subfolder", () => {
+	it("gets its guidance, once", { timeout: CASE_TIMEOUT_MS }, async () => {
+		// RECURRENCE GUARDED: PR #6577 F7. The record was written under the
+		// project's root and read under the folder pi runs in.
+		const { proj } = seed(fixture.root, "subfolder", CLEAN_FILE);
+		fs.mkdirSync(path.join(proj, ".git"));
+		fs.writeFileSync(path.join(proj, "package.json"), "{}\n");
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: path.join(proj, "src"),
+			git: false,
+			startupMode: "full",
+			flags: new Map(GUARDED_FLAGS),
+			responses: listen(2),
+		});
+		await handle.prompt("p1");
+		await handle.prompt("p2");
+		for (const request of handle.requests)
+			expect(found(request, GUIDANCE)).toHaveLength(1);
+		expect(handle.errors).toEqual([]);
+	});
 });
 
 describe("#6552 A3: a request holds what the branch holds", () => {

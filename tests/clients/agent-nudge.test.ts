@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	_resetAgentNudgeForTests,
+	claimMissingAnswerLine,
 	freezeTouchedNudge,
+	notePlacedNudges,
 	noteAuthoritativeContentAttachment,
+	queueAgentAdvisory,
+	queueMissingAnswerLine,
 	recordCrossProcessTouches,
 	settleAgentNudge,
 	waitingAgentNudges,
@@ -358,6 +362,53 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		expect(held[0]?.content).not.toContain("b.ts");
 		settleAgentNudge(NUDGE_SCOPE, held[0]?.id ?? "");
 		expect(takeAgentNudge(NUDGE_SCOPE)?.messages[0]?.content).toContain("b.ts");
+	});
+
+	/** Eight advisories fill the queue; the ninth falls to the cap. */
+	const fill = (upTo: number) => {
+		for (let index = 0; index < upTo; index += 1)
+			queueAgentAdvisory(`advisory ${index}`, NUDGE_SCOPE.capture());
+	};
+	const texts = () =>
+		waitingAgentNudges(NUDGE_SCOPE).map(({ content }) => content);
+
+	it("the touched line takes no place of the eight an advisory can have (#5905)", () => {
+		// RECURRENCE GUARDED: PR #6577 F3. An advisory says that an edit may be
+		// gone; a line about a reformatted file must not push it out.
+		recordCrossProcessTouches(
+			[{ path: "/repo/src/a.ts", reason: "format", sessionId: "other" }],
+			NUDGE_SCOPE.capture(),
+		);
+		freezeTouchedNudge(NUDGE_SCOPE);
+		fill(9);
+		expect(texts()).toHaveLength(9);
+		expect(texts().at(-1)).toContain("advisory 7");
+	});
+
+	it("placed advisories take no place either, until /tree leaves their entry (#5905)", () => {
+		// RECURRENCE GUARDED: PR #6577 F1. They wait only for the first answer. A
+		// run's end can queue more, and those must not fall to the cap.
+		fill(8);
+		notePlacedNudges(NUDGE_SCOPE, () => true);
+		queueAgentAdvisory("after the run", NUDGE_SCOPE.capture());
+		expect(texts().at(-1)).toContain("after the run");
+		notePlacedNudges(NUDGE_SCOPE, () => false);
+		queueAgentAdvisory("one too many", NUDGE_SCOPE.capture());
+		expect(texts()).toHaveLength(9);
+	});
+
+	it("a server a placed line names is not named again (#5905)", () => {
+		// RECURRENCE GUARDED: PR #6577 F1. The run's last turn end told the line
+		// and no request followed; the late answers of the same run asked next.
+		queueMissingAnswerLine(NUDGE_SCOPE, ["opengrep"]);
+		notePlacedNudges(NUDGE_SCOPE, () => true);
+		expect(claimMissingAnswerLine(NUDGE_SCOPE, ["opengrep"])).toBeUndefined();
+		queueMissingAnswerLine(NUDGE_SCOPE, ["opengrep", "typos"]);
+		expect(texts()).toHaveLength(2);
+		expect(texts()[1]).toContain("from typos:");
+		// Off the branch again, the first line is still there to be told.
+		notePlacedNudges(NUDGE_SCOPE, () => false);
+		expect(texts()[0]).toContain("from opengrep:");
 	});
 
 	it("survives across a run boundary: accumulated at run A's turn_end, injected at run B's first turn_start-equivalent context call", () => {
