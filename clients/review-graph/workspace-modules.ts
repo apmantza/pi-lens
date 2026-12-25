@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readBoundedFile } from "../bounded-file-read.js";
 import { readProjectJson } from "../json-cache-read.js";
 import {
 	hasCargoWorkspaceTable,
@@ -87,15 +88,13 @@ function detectWorkspaceType(cwd: string): WorkspaceType | null {
 	if (markers.hasPnpmWorkspaceYaml) return "pnpm";
 	if (markers.hasGoWork) return "go";
 	if (markers.hasCargoToml) {
-		try {
-			const content = fs.readFileSync(path.join(cwd, "Cargo.toml"), "utf-8");
-			// The shared presence check (#2498) — see its own doc comment in
-			// cargo-manifest.ts for why a bare `.includes`/regex reimplementation
-			// of this test is wrong (comment/sentinel handling).
-			if (hasCargoWorkspaceTable(content)) {
-				return "cargo";
-			}
-		} catch {}
+		const content = readBoundedFile(path.join(cwd, "Cargo.toml")).text;
+		// The shared presence check (#2498) — see its own doc comment in
+		// cargo-manifest.ts for why a bare `.includes`/regex reimplementation
+		// of this test is wrong (comment/sentinel handling).
+		if (content !== undefined && hasCargoWorkspaceTable(content)) {
+			return "cargo";
+		}
 	}
 	if (markers.hasPackageJson) {
 		const pkgJson = readJsonSafe(path.join(cwd, "package.json"));
@@ -214,18 +213,9 @@ function moduleFromPackageJson(
 }
 
 function scanPnpmModules(cwd: string): WorkspaceModule[] {
-	let patterns: string[] = [];
-	try {
-		const content = fs.readFileSync(
-			path.join(cwd, "pnpm-workspace.yaml"),
-			"utf-8",
-		);
-		patterns = extractYamlList(content, "packages");
-	} catch {
-		return [];
-	}
-
-	return patterns
+	const content = readBoundedFile(path.join(cwd, "pnpm-workspace.yaml")).text;
+	if (content === undefined) return [];
+	return extractYamlList(content, "packages")
 		.flatMap((pattern) => expandWorkspacePattern(cwd, pattern))
 		.map((pkgRoot) => moduleFromPackageJson(cwd, pkgRoot))
 		.filter((mod): mod is WorkspaceModule => mod !== null);
@@ -243,27 +233,15 @@ function scanNpmModules(cwd: string): WorkspaceModule[] {
 }
 
 function scanCargoModules(cwd: string): WorkspaceModule[] {
-	let members: string[] = [];
-	try {
-		const content = fs.readFileSync(path.join(cwd, "Cargo.toml"), "utf-8");
-		members = readCargoWorkspaceMembers(content);
-	} catch {
-		return [];
-	}
+	const rootToml = readBoundedFile(path.join(cwd, "Cargo.toml")).text;
+	if (rootToml === undefined) return [];
 
 	const modules: WorkspaceModule[] = [];
-	for (const member of members) {
+	for (const member of readCargoWorkspaceMembers(rootToml)) {
 		const pkgRoot = path.resolve(cwd, member);
-		const memberToml = path.join(pkgRoot, "Cargo.toml");
-		let name = "";
-		let deps: string[] = [];
-		try {
-			const content = fs.readFileSync(memberToml, "utf-8");
-			name = readCargoPackageName(content) ?? "";
-			deps = readCargoDependencyNames(content);
-		} catch {
-			continue;
-		}
+		const memberToml = readBoundedFile(path.join(pkgRoot, "Cargo.toml")).text;
+		if (memberToml === undefined) continue;
+		const name = readCargoPackageName(memberToml);
 		if (!name) continue;
 		modules.push({
 			name,
@@ -271,32 +249,25 @@ function scanCargoModules(cwd: string): WorkspaceModule[] {
 			relativePath: toPosix(path.relative(cwd, pkgRoot)),
 			entrypoints: ["src/lib.rs", "src/main.rs"],
 			internalDeps: [],
-			externalDeps: deps,
+			externalDeps: readCargoDependencyNames(memberToml),
 		});
 	}
 	return modules;
 }
 
 function scanGoModules(cwd: string): WorkspaceModule[] {
-	let dirs: string[] = [];
-	try {
-		const content = fs.readFileSync(path.join(cwd, "go.work"), "utf-8");
-		dirs = [...content.matchAll(/(?:^|\s)(\.\/?[^\s)]+)/gm)].map((m) => m[1]);
-	} catch {
-		return [];
-	}
+	const content = readBoundedFile(path.join(cwd, "go.work")).text;
+	if (content === undefined) return [];
+	const dirs = [...content.matchAll(/(?:^|\s)(\.\/?[^\s)]+)/gm)].map(
+		(m) => m[1],
+	);
 
 	const modules: WorkspaceModule[] = [];
 	for (const dir of dirs) {
 		const pkgRoot = path.resolve(cwd, dir);
-		let name = "";
-		try {
-			const content = fs.readFileSync(path.join(pkgRoot, "go.mod"), "utf-8");
-			const match = content.match(/^module\s+(\S+)/m);
-			if (match) name = match[1];
-		} catch {
-			continue;
-		}
+		const name = readBoundedFile(path.join(pkgRoot, "go.mod")).text?.match(
+			/^module\s+(\S+)/m,
+		)?.[1];
 		if (!name) continue;
 		modules.push({
 			name,

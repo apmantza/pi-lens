@@ -485,6 +485,7 @@
     "clients/word-index.test.ts": 7,
     "index-4316-lsp-warm-record.test.ts": 1,
     "index-4943-telemetry-session-stamp.test.ts": 1,
+    "index-6585-start-read-limits.test.ts": 1,
     "index-project-code-admission.test.ts": 2,
     "mcp/lsp-host-exit-5699.test.ts": 3,
     "mcp/lsp-resident-budget-5700.smoke.test.ts": 1,

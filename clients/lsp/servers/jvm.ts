@@ -22,10 +22,10 @@ import {
 	withRootMarkers,
 	type RootFunction,
 } from "../server-roots.js";
+import { readBoundedFileAsync } from "../../bounded-file-read.js";
 import type { RootMarkerGroups } from "../../tool-cwd.js";
 import type { LSPServerInfo } from "../server.js";
 import { statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 async function declaresMavenModule(
@@ -33,31 +33,27 @@ async function declaresMavenModule(
 	parentPomPath: string,
 	childDir: string,
 ): Promise<boolean> {
-	try {
-		const content = stripXmlComments(await readFile(parentPomPath, "utf-8"));
-		const modulesBlock = content.match(/<modules>([\s\S]*?)<\/modules>/);
-		if (!modulesBlock) return false;
-		const resolvedChild = path.resolve(childDir);
-		// `[^<]*` then `trim`, not `\s*([^<]+?)\s*`: the three adjacent whitespace
-		// quantifiers took cubic time on a `<module>` followed by a long blank run
-		// (SonarCloud typescript:S8786, #6253).
-		for (const match of modulesBlock[1].matchAll(
-			/<module>([^<]*)<\/module>/g,
-		)) {
-			// A blank entry resolves to `parentDir` itself, and `childDir` is always
-			// a strict descendant of it, so a blank entry never matches.
-			const declared = match[1].trim();
-			// Case-insensitive / realpath-aware compare (#1671 F8): a declared
-			// `<module>Foo</module>` must still match a directory actually named
-			// `foo` on a case-insensitive filesystem, the same class of check the
-			// rest of this codebase does via `pathsEqual` (#1139/#1150).
-			if (pathsEqual(path.resolve(parentDir, declared), resolvedChild))
-				return true;
-		}
-		return false;
-	} catch {
-		return false;
+	const { text } = await readBoundedFileAsync(parentPomPath);
+	if (text === undefined) return false;
+	const content = stripXmlComments(text);
+	const modulesBlock = content.match(/<modules>([\s\S]*?)<\/modules>/);
+	if (!modulesBlock) return false;
+	const resolvedChild = path.resolve(childDir);
+	// `[^<]*` then `trim`, not `\s*([^<]+?)\s*`: the three adjacent whitespace
+	// quantifiers took cubic time on a `<module>` followed by a long blank run
+	// (SonarCloud typescript:S8786, #6253).
+	for (const match of modulesBlock[1].matchAll(/<module>([^<]*)<\/module>/g)) {
+		// A blank entry resolves to `parentDir` itself, and `childDir` is always
+		// a strict descendant of it, so a blank entry never matches.
+		const declared = match[1].trim();
+		// Case-insensitive / realpath-aware compare (#1671 F8): a declared
+		// `<module>Foo</module>` must still match a directory actually named
+		// `foo` on a case-insensitive filesystem, the same class of check the
+		// rest of this codebase does via `pathsEqual` (#1139/#1150).
+		if (pathsEqual(path.resolve(parentDir, declared), resolvedChild))
+			return true;
 	}
+	return false;
 }
 
 /** The `maven-modules` hoist of the `lsp:java` row (clients/tool-cwd.ts). */

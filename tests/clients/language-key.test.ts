@@ -11,7 +11,7 @@ import {
 	SHELL_DIALECT_KEYS,
 } from "../../clients/language-key.js";
 import { LANGUAGES } from "../../clients/language-registry.js";
-import { readRegularFileHead } from "../../clients/shell-dialect.js";
+import { readRegularFileHead } from "../../clients/bounded-file-read.js";
 
 let dir: string;
 
