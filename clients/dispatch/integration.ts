@@ -3876,11 +3876,7 @@ export async function capturePreEditLinterFindings(
 		],
 		before && { dir: nodePath.dirname(filePath), read: () => before(signal) },
 	);
-	if ("skip" in prepared) {
-		if (prepared.skip === "absent-before")
-			sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
-		return { outcome: "skipped", reason: prepared.skip };
-	}
+	if ("skip" in prepared) return { outcome: "skipped", reason: prepared.skip };
 	const run = prepared.run;
 	const { ctx, content } = run;
 	const controller = new AbortController();
