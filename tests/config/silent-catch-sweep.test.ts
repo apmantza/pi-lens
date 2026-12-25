@@ -1055,10 +1055,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :306, :343
 	"clients/review-graph/builder.ts": {
-		silent: 19,
-		sites: "7bf6367a781b7000",
+		silent: 18,
+		sites: "6b1a428d06869970",
 		reason: PRE_RULE,
-	}, // :1254, :1303, :1399, :1989, :2019, :2025, :2040, :2046, :2138, :2503, :2601, :2727, :2769, :3200, :4676, :5529, :5608, :6031, :6363
+	}, // :1282, :1329, :1346, :1438, :2028, :2058, :2064, :2079, :2085, :2177, :2542, :2640, :2766, :2808, :3241, :5586, :5666, :6412 (#6617 removed a fallback read's handler)
 	"clients/review-graph/git-identity.ts": {
 		silent: 9,
 		sites: "aa9bd11c27a7a5d4",
