@@ -813,12 +813,18 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			expect(passes).toBe(5);
 		});
 
-		it("reports a failed resync as failed, never as healed", async () => {
+		// The second row (#6582): with no server left holding the file, no record
+		// shows that a server was sent these bytes.
+		it.each([
+			["the write fails", true],
+			["the server exits", false],
+		])("reports a resync as failed when %s", async (_name, alive) => {
 			const { service, client } = await primeService();
 			const { getDegradationSummary, resetDegradationLedger } =
 				await import("../../../clients/degradation-ledger.js");
 			resetDegradationLedger();
 			client.notify.open = vi.fn(async () => {
+				client.isAlive = () => alive;
 				throw new Error("server died");
 			});
 

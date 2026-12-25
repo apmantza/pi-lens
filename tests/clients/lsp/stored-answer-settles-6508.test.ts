@@ -1336,9 +1336,15 @@ describe("#6582 the same text is not sent twice for nothing", () => {
 
 	// Recurrence: a write that lands past its budget leaves no touch mark, so
 	// every later pass sent the text again or reported a failed heal.
-	it("a drift pass leaves an edit alone that landed late", async () => {
+	it.each([
+		["a touch", false],
+		["the code-action pass", true],
+	])("leaves a late edit alone after %s opened it", async (_name, opened) => {
 		const server = await armUnsaved();
-		await server.sync(server.file, CLEAN);
+		if (opened) {
+			fs.writeFileSync(server.file, CLEAN);
+			await service.openFile(server.file, CLEAN);
+		} else await server.sync(server.file, CLEAN);
 		await advance(20_000);
 		const { connection } = server.client;
 		const send = connection.sendNotification.bind(connection) as (
