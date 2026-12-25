@@ -63,6 +63,8 @@ const wallClockUndetectedMembers: Readonly<Record<string, string>> = {
 		"samples a wedged child's CPU and asserts a lower bound on its real wedge time (#2358)",
 	"tests/clients/markdownlint-api.test.ts":
 		"asserts the largest event-loop delay while a wrapper child runs (#5119)",
+	"tests/clients/safe-spawn-timeout-teardown.test.ts":
+		"its child must install a SIGTERM handler inside the 250 ms before the teardown starts",
 	"tests/clients/startup-overhead.test.ts":
 		"asserts a reported start-up span against 500 ms (#1920)",
 	"tests/index-5553-writer-baselines.test.ts":

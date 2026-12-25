@@ -743,6 +743,8 @@ export const wallClockBudgetInclude = [
 	// backtracking against a long non-matching path; the test measures the real
 	// synchronous matcher cost and belongs in the quiet serialized phase.
 	"tests/clients/read-guard-glob-nonbacktracking.test.ts",
+	// The child must install its SIGTERM handler inside the 250 ms before the teardown.
+	"tests/clients/safe-spawn-timeout-teardown.test.ts",
 	// #3403: real scratch-tree rotation performs cold-disk filesystem work;
 	// measured p95 is 3.63s under six workers and eight CPU hogs, so the 10s
 	// assertion/budget leaves bounded CI scheduling headroom.
