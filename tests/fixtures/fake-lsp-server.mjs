@@ -1343,7 +1343,8 @@ function scheduleGateRefresh() {
 // `FAKE_LSP_LOADING_AFTER_PULL_MS=N` (#6073): the server is silent until it has
 // answered a pull. It answers that one EMPTY, then starts the loading phase
 // above N ms later, so the client already holds the empty answer when
-// `quiescent:false` arrives. `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
+// `quiescent:false` arrives; with 0 the notice travels with the answer.
+// `FAKE_LSP_LOADING_AFTER_EVERY_PULL=1` does so after
 // every pull and never finds anything: a server that never settles.
 // `FAKE_LSP_LOADING_PUBLISH_BEFORE_START=1` publishes an empty set right before
 // the notice: still in the client's quiet window when loading is announced.
@@ -1388,7 +1389,7 @@ function loadAfterPull(uri) {
 	if (LOADING_AFTER_PULL_MS < 0) return;
 	if (loadingAfterPullSpent && !LOADING_AFTER_EVERY_PULL) return;
 	loadingAfterPullSpent = true;
-	setTimeout(() => {
+	const start = () => {
 		if (process.env.FAKE_LSP_LOADING_PUBLISH_BEFORE_START === "1") {
 			send({
 				jsonrpc: "2.0",
@@ -1397,7 +1398,9 @@ function loadAfterPull(uri) {
 			});
 		}
 		startLoading();
-	}, LOADING_AFTER_PULL_MS).unref?.();
+	};
+	if (LOADING_AFTER_PULL_MS === 0) start();
+	else setTimeout(start, LOADING_AFTER_PULL_MS).unref?.();
 }
 function startLoading() {
 	if (!(LOADING_MS > 0)) return;

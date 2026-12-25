@@ -2,7 +2,16 @@
 // flake-shape: ungoverned-wait-for — the publication comes from that child process; no fake clock delivers it
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
+import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
 import {
 	collectSettledLateAnswers,
 	LATE_AUX_SETTLE_BOUND_MS,
@@ -72,6 +81,10 @@ async function gaps() {
 			String((r.metadata as any)?.source).startsWith("late-"),
 	);
 }
+
+beforeEach(() => {
+	onTestFinished(startFastClock(REAL_CHILD_SPEED));
+});
 
 describe("a real send's auxiliary allowance (#6369)", () => {
 	let service: LSPService | undefined;

@@ -17,7 +17,7 @@ import {
 // the scratch home. An immediate recursive `rm` then throws EPERM/ENOTEMPTY.
 // Node's in-call `maxRetries` does not recover that on Node 22 (it stalls
 // ~3 s and still throws), so this loops over FRESH `rmSync` calls, each one
-// re-walking the directory, for at most REMOVE_BUDGET_MS in total. If the dir
+// re-walking the directory, for about REMOVE_BUDGET_MS of waits in total. If the dir
 // is STILL there, a leftover temp dir under the OS temp root is harmless (the
 // OS reclaims it eventually) while failing the whole test run over teardown
 // is not — so the final failure warns instead of throwing. This is the ONE
@@ -26,6 +26,7 @@ import {
 // teardown through this instead of hand-rolling retries per suite.
 const REMOVE_BUDGET_MS = 2_000;
 const REMOVE_RETRY_MS = 50;
+const REMOVE_ATTEMPTS = REMOVE_BUDGET_MS / REMOVE_RETRY_MS;
 // The errnos Node's own `maxRetries` retries; anything else is not transient.
 const RETRYABLE_REMOVE_CODES = new Set([
 	"EBUSY",
@@ -35,8 +36,9 @@ const RETRYABLE_REMOVE_CODES = new Set([
 	"EPERM",
 ]);
 export function removeTempDirSync(dir: string): void {
-	const deadline = Date.now() + REMOVE_BUDGET_MS;
-	for (;;) {
+	// Counted, not timed: a test that fakes `Date` freezes it for the whole of
+	// this synchronous loop, so a deadline read from it never passes (#6561).
+	for (let attempt = 1; ; attempt++) {
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });
 			return;
@@ -45,7 +47,7 @@ export function removeTempDirSync(dir: string): void {
 			if (
 				code === undefined ||
 				!RETRYABLE_REMOVE_CODES.has(code) ||
-				Date.now() >= deadline
+				attempt >= REMOVE_ATTEMPTS
 			) {
 				process.stderr.write(
 					`[test cleanup] could not remove temp dir ${dir}: ${
