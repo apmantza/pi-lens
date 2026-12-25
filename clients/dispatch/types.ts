@@ -136,6 +136,11 @@ export interface Diagnostic {
 	 */
 	promotionNote?: string;
 	/**
+	 * #6625: set on a deferred run's warning, info or hint row that turn end
+	 * does not list as new (`clients/dispatch/late-delta.ts`).
+	 */
+	lateDelta?: "old" | "unknown";
+	/**
 	 * #4484 round 2: the dispatcher runner whose run produced this finding,
 	 * stamped by `dispatchForFile`. A recorded blocker leaves the record only
 	 * when a conclusive run of this runner no longer observes it. Never part of

@@ -51,6 +51,7 @@ import { classifyObservedRunner } from "./collect-later-tier.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
+	preEditAbsentFactKey,
 	preEditSeedFactKey,
 	seedFromCapture,
 } from "./pre-edit-seed.js";
@@ -3852,6 +3853,12 @@ export async function capturePreEditLinterFindings(
 		});
 		return { outcome: "skipped", reason: "capacity" };
 	}
+	// #6625: noted before any lane is picked. A file whose every linter runs
+	// late has no lane, and turn end must still know this write created it.
+	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
+		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		return { outcome: "skipped", reason: "absent-before" };
+	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.
 	const admit = (id: string): boolean =>
@@ -3869,7 +3876,11 @@ export async function capturePreEditLinterFindings(
 		],
 		before && { dir: nodePath.dirname(filePath), read: () => before(signal) },
 	);
-	if ("skip" in prepared) return { outcome: "skipped", reason: prepared.skip };
+	if ("skip" in prepared) {
+		if (prepared.skip === "absent-before")
+			sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		return { outcome: "skipped", reason: prepared.skip };
+	}
 	const run = prepared.run;
 	const { ctx, content } = run;
 	const controller = new AbortController();

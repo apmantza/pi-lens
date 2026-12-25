@@ -22,17 +22,18 @@
 			// docs recommend disabling this rule for such repos. Explicit
 			// project biome.json(c) configs remain authoritative and unaffected.
 			"useImportType": "off",
-			"useConst": "error",
-				"useTemplate": "error",
-				"noNegationElse": "error",
-				"noNestedTernary": "error",
-				"noParameterAssign": "error",
+			// #6625: a style preference is a warning, so it obeys delta mode.
+			"useConst": "warn",
+				"useTemplate": "warn",
+				"noNegationElse": "warn",
+				"noNestedTernary": "warn",
+				"noParameterAssign": "warn",
 				"noNonNullAssertion": "warn",
 				"useBlockStatements": "warn",
 				"useCollapsedElseIf": "warn"
 			},
 			"complexity": {
-				"noForEach": "error",
+				"noForEach": "warn",
 				"noExcessiveCognitiveComplexity": {
 					"level": "warn",
 					"options": {

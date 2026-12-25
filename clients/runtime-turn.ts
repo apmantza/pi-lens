@@ -263,6 +263,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { splitLateRows } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -1967,6 +1968,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let runnerFindingsStale = 0;
 	let runnerFindingsFailed = 0;
 	let runnerFindingsDropped = 0;
+	/** #6625: delivered rows delta left out, and rows it could not place. */
+	let runnerFindingsOld = 0;
+	let runnerFindingsUnknown = 0;
 	/** #3814: blocking survivors newly entered into the blocker map this turn end. */
 	let runnerBlockersRecorded = 0;
 	/** #4484 r2: recorded blockers a settled run of their runner retired. */
@@ -2169,7 +2173,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			finding.semantic === "blocking" ? [] : [finding],
 		);
 		if (!hasEntries(advisoryKept)) continue;
-		const lines = advisoryKept.map(
+		// #6625: warnings obey delta here too.
+		const late = splitLateRows(advisoryKept);
+		runnerFindingsOld += late.old;
+		runnerFindingsUnknown += late.unknown;
+		if (late.listed.length === 0 && late.unknown === 0) continue;
+		const lines = late.listed.map(
 			(finding) =>
 				`  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,
 		);
@@ -2179,7 +2188,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			verdict.suppressed > 0
 				? `; suppressed by disposition: ${verdict.suppressed} finding(s)`
 				: "";
-		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${lines.join("\n")}`;
+		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${[...lines, late.unknownLine].filter(Boolean).join("\n")}`;
 		// #3813: the drain above removed this settled entry for good. If the cap
 		// cuts this part, hand back only the NON-blocking half this advisory
 		// carried; the blocking survivors live in the blocker map (#3814), which
@@ -2220,6 +2229,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			stale: runnerFindingsStale,
 			failed: runnerFindingsFailed,
 			dropped: runnerFindingsDropped,
+			deltaOld: runnerFindingsOld,
+			deltaUnknown: runnerFindingsUnknown,
 			blockersRecorded: runnerBlockersRecorded,
 			blockersRetired: runnerBlockersRetired,
 			dispositionSuppressed: runnerFindingsDispositionSuppressed,

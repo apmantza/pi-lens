@@ -122,6 +122,14 @@ export function preEditSeedFactKey(filePath: string): string {
 }
 
 /**
+ * #6625: the session fact saying a file did not exist when its first writer
+ * was about to run, so every finding of its first dispatch is new.
+ */
+export function preEditAbsentFactKey(filePath: string): string {
+	return `session.preEditAbsent.${filePath}`;
+}
+
+/**
  * The seed a capture installs: its blocking findings from seeded runners,
  * each stamped with the hash of its own line in the captured bytes, bounded.
  * #5910 review: `warnings` are the capture's warnings that
@@ -150,7 +158,7 @@ export function seedFromCapture(
 }
 
 /** Whether `ranges` together cover lines 1 to `lineCount`. */
-function coversEveryLine(
+export function coversEveryLine(
 	ranges: readonly ModifiedRange[],
 	lineCount: number,
 ): boolean {

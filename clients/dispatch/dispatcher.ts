@@ -107,6 +107,7 @@ import {
 	orderLintFallback,
 } from "./language-lint.js";
 import { getToolProfile } from "./tool-profile.js";
+import { lateDeltaAnswer } from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -1769,9 +1770,15 @@ async function runGroup(
 				writeIndex: ctx.writeIndex,
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
-				promise: ctx.importRecheck
-					? deferred.then(importRecheckAnswer(ctx, runner.id))
-					: deferred,
+				promise: deferred.then(
+					ctx.importRecheck
+						? importRecheckAnswer(ctx, runner.id)
+						: lateDeltaAnswer(
+								runnerCtx,
+								runner.id,
+								deltaBaselineFactKey(ctx.filePath),
+							),
+				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
 			});

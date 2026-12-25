@@ -1996,22 +1996,34 @@ export function formatWithheldBlockerLine(
 }
 
 /**
- * #4483: the one line a write gets for linter errors the file already held
- * before its first edit this session (`DispatchResult.preExisting`). They do
- * not stop the agent or shut the commit gate. Bounded and counted the same way
- * as the still-unfixed line (#5008).
+ * #4483, #6625: what a write gets for linter errors the file already held
+ * before its first edit this session (`DispatchResult.preExisting`). Errors
+ * always show, so each is told in full once (line, rule, message, bounded as
+ * the blocker block is). They do not stop the agent or shut the commit gate.
  */
-function formatPreExistingLine(
+function formatPreExistingBlock(
 	findings: readonly Diagnostic[],
 	filePath: string,
 	display: string,
 	owner: RenderedFor,
 	tellOnce: OnceText,
 ): string {
-	const count = `${findings.length} linter error${findings.length === 1 ? "" : "s"}`;
+	const one = findings.length === 1;
+	const count = `${findings.length} error${one ? "" : "s"}`;
+	const rows = formatDiagnostics(
+		findings.map((d) =>
+			d.rule && !d.message.includes(d.rule)
+				? { ...d, message: `[${d.rule}] ${d.message}` }
+				: d,
+		),
+		// No header semantic: the sentence above the rows is the header.
+		"none",
+		undefined,
+		owner,
+	);
 	return tellOnce(
-		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
-		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
+		`ℹ ${count} ${one ? "was" : "were"} already in ${display} before this session's first edit. Fix ${one ? "it" : "them"} too; ${one ? "it does" : "they do"} not block.\n${rows.trimEnd()}`,
+		`ℹ The same ${count} as before ${one ? "is" : "are"} still in ${display}; fix ${one ? "it" : "them"} too.`,
 		{
 			// The file itself: two packages can name theirs alike.
 			topic: `pre-existing ${filePath}`,
@@ -3111,7 +3123,7 @@ async function analysePipeline(
 		output += `\n\n${stillLine}`;
 	}
 	if (preExisting.length > 0) {
-		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
+		output += `\n\n${formatPreExistingBlock(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
 	}
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below

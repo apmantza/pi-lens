@@ -29,6 +29,7 @@ import {
 	RunnerRegistry,
 } from "../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { preEditSeedFactKey } from "../../clients/dispatch/pre-edit-seed.js";
 import {
 	deferRunnerFindings,
 	resetPendingRunnerFindings,
@@ -365,5 +366,160 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 		expect(changedCause).toContain("not configured");
 		expect(otherRunner).toContain("Deferred runner biome skipped");
 		expect(otherRunner).toContain("not configured");
+	});
+});
+
+/**
+ * #6625: the late drain's delta over rows a real dispatch deferred. Recurrence
+ * it prevents: turn end listing a warning the file already held as news, or
+ * dropping an old error along with it.
+ */
+describe("#6625 a deferred run's old rows", () => {
+	/** An inline run takes the baseline, then a slow one reports at turn end. */
+	async function lateText(noDelta: boolean): Promise<string> {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const a = 1;\nconst b = 2;\nconst c = 3;\n");
+		const facts = new FactStore();
+		const row = (
+			line: number,
+			severity: "error" | "warning",
+			rule: string,
+		) => ({
+			id: rule,
+			tool: "lsp",
+			filePath,
+			line,
+			column: 1,
+			severity,
+			semantic: "warning" as const,
+			message: rule + " message",
+			rule,
+		});
+		let rows = [row(1, "error", "old-error"), row(2, "warning", "old-warn")];
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (): Promise<RunnerResult> => ({
+					status: "succeeded",
+					diagnostics: rows,
+					semantic: "warning",
+				}),
+			}),
+		);
+		const dispatch = (writeIndex: number) => {
+			const ctx = createDispatchContext(
+				filePath,
+				cwd,
+				{ getFlag: (name: string) => noDelta && name === "no-delta" },
+				facts,
+			);
+			Object.defineProperty(ctx, "writeIndex", { value: writeIndex });
+			return dispatchForFile(
+				ctx,
+				[{ mode: "all", runnerIds: ["lsp"] }],
+				registry,
+			);
+		};
+		await dispatch(1);
+		observeRunnerLatency({
+			projectRoot: cwd,
+			runnerId: "lsp",
+			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
+		});
+		rows = [...rows, row(3, "warning", "unplaced-warn")];
+		await dispatch(2);
+		await settle();
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 3 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		return turnEndText(cacheManager, cwd, runtime);
+	}
+
+	it("lists the old error, leaves out the old warning and counts the unplaced one", async () => {
+		const text = await lateText(false);
+		expect(text).toContain("[old-error] old-error message");
+		expect(text).not.toContain("old-warn");
+		expect(text).not.toContain("unplaced-warn");
+		expect(text).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("leaves out a warning the pre-edit seed holds, and lists another file's row as unplaced", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const a = 1;\nconst b = 2;\n");
+		const facts = new FactStore();
+		const ctx = createDispatchContext(
+			filePath,
+			cwd,
+			{ getFlag: () => false },
+			facts,
+			false,
+			[{ start: 1, end: 1 }],
+		);
+		Object.defineProperty(ctx, "writeIndex", { value: 1 });
+		const row = (at: string, line: number, rule: string) => ({
+			id: rule,
+			tool: "lsp",
+			filePath: at,
+			line,
+			column: 1,
+			severity: "warning" as const,
+			semantic: "warning" as const,
+			message: rule + " message",
+			rule,
+		});
+		const seeded = row(ctx.filePath, 1, "seeded-warn");
+		facts.setBoundedSessionFact(preEditSeedFactKey(ctx.filePath), [seeded]);
+		observeRunnerLatency({
+			projectRoot: cwd,
+			runnerId: "lsp",
+			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
+		});
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (): Promise<RunnerResult> => ({
+					status: "succeeded",
+					diagnostics: [
+						seeded,
+						row(path.join(cwd, "other.ts"), 1, "other-warn"),
+					],
+					semantic: "warning",
+				}),
+			}),
+		);
+		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["lsp"] }], registry);
+		await settle();
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+
+		const text = turnEndText(cacheManager, cwd, runtime);
+		expect(text).not.toContain("seeded-warn");
+		expect(text).not.toContain("other-warn");
+		expect(text).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("lists every row under --no-delta", async () => {
+		const text = await lateText(true);
+		expect(text).toContain("[old-error]");
+		expect(text).toContain("[old-warn]");
+		expect(text).toContain("[unplaced-warn]");
+		expect(text).not.toContain("cannot tell");
 	});
 });
