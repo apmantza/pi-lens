@@ -280,3 +280,31 @@ export function resolveToolCallFilePath(
 		? resolveHostPathVariants(resolved)
 		: resolveAsWrittenCandidates(rawFilePath, baseDir);
 }
+
+/**
+ * Resolve a path a person typed, for a command argument (`/lens-allow-edit`).
+ * pi's editor writes `@` before a file mention, and from pi 1.11.0 the tool
+ * rule keeps it (#6579). So the file named as typed wins; else, for a mention,
+ * the file named without the `@`; else the tool rule's answer.
+ */
+export function resolveTypedFilePath(
+	typedPath: string | undefined,
+	cwd: string | undefined,
+	projectRoot: string,
+): string | undefined {
+	if (!typedPath) return undefined;
+	const literal = path.resolve(
+		normalizeHostToolPath(cwd ?? projectRoot),
+		normalizeHostToolPath(typedPath),
+	);
+	if (existsSync(literal)) return literal;
+	if (typedPath.startsWith("@")) {
+		const mentioned = resolveToolCallFilePath(
+			typedPath.slice(1),
+			cwd,
+			projectRoot,
+		);
+		if (mentioned && !mentioned.unresolved) return mentioned.path;
+	}
+	return resolveToolCallFilePath(typedPath, cwd, projectRoot)?.path;
+}

@@ -198,10 +198,11 @@ describe("host-range-smoke runs the pi host contract test (#6579)", () => {
 	it("in every cell, before the step that classifies a failure", () => {
 		const steps = (loadWorkflow().jobs?.["host-range-smoke"]?.steps ??
 			[]) as Array<Step & { if?: unknown }>;
-		const at = steps.findIndex((step) =>
-			String(step.run).includes(
-				"vitest run tests/clients/pi-host-contract.test.ts",
-			),
+		// The whole script, so a shell `if` or `|| true` around the command reds.
+		const at = steps.findIndex(
+			(step) =>
+				step.run ===
+				"npm run build && node_modules/.bin/vitest run tests/clients/pi-host-contract.test.ts",
 		);
 		const classify = steps.findIndex((step) =>
 			String(step.name).startsWith("Classify"),
