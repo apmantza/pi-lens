@@ -5517,6 +5517,10 @@ export class LSPService {
 							}),
 							...cancelOptions,
 						};
+						// #6627: a server that is asked owes its answer from the ask, not
+						// from that save, so it keeps the whole budget.
+						const asked =
+							entry.client.getWorkspaceDiagnosticsSupport().mode === "pull";
 						const answerDueMs =
 							timeoutMs === undefined
 								? 0
@@ -5537,7 +5541,7 @@ export class LSPService {
 									  Number.isFinite(baseline)
 									? entry.client.waitForDiagnostics(
 											filePath,
-											answerDueMs > 0 ? answerDueMs : timeoutMs,
+											answerDueMs > 0 && !asked ? answerDueMs : timeoutMs,
 											{
 												minVersion: baseline,
 												...(pullOnly && { pullOnly: true }),
