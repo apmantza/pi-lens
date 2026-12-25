@@ -2299,6 +2299,7 @@ export function captureGetCommands({
 	// and the git-install capture pass false: they judge no warm record.
 	awaitWarm = true,
 	warmWaitMs = WARM_LOG_WAIT_MS,
+	askAfterMs = 3000,
 }) {
 	return new Promise((resolve) => {
 		// The session boundary is fixed before the child exists, so a record the
@@ -2382,7 +2383,7 @@ export function captureGetCommands({
 			}),
 		);
 		// Extensions register asynchronously; ask once they have had a moment.
-		setTimeout(() => pi.send({ type: "get_commands" }), 3000);
+		setTimeout(() => pi.send({ type: "get_commands" }), askAfterMs);
 	});
 }
 

@@ -125,7 +125,12 @@ async function arm(traits: { resendRecheck?: "rechecks" } = {}) {
 	peers.push(() => peer.dispose());
 	const child = Object.assign(new EventEmitter(), {
 		killed: false,
+		exitCode: null as number | null,
 		kill: () => true,
+	});
+	peer.onNotification("exit", () => {
+		child.exitCode = 0;
+		child.emit("exit", 0, null);
 	});
 	const client = await createLSPClient({
 		serverId: "opengrep",

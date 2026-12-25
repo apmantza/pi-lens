@@ -37,7 +37,9 @@ if (fault === "extension-error")
 		error: "boom at start",
 	});
 const delay =
-	fault === "slow-first" && firstRun
+	fault === "slow-first" &&
+	firstRun &&
+	fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR, "npm"))
 		? Number(process.env.FAKE_CELL_DELAY_MS)
 		: 0;
 
