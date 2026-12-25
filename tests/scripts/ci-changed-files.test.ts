@@ -1411,7 +1411,7 @@ describe("the TLA+ cost table selects the folders of its changed rows (#5182)", 
 		["a base that does not parse", { ...base, files: moved }, "{"],
 		["a change outside the rows", { ...base, files: moved, note: "m" }, base],
 		["a new key", { ...base, files: moved, max: 1 }, base],
-		["rows that are not an object", { ...base, files: [1] }, base],
+		["rows that are not an object", { ...base, files: 5 }, base],
 		["a table that is not an object", "null", base],
 		[
 			"a row that names no model config",
