@@ -18,6 +18,7 @@ import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -905,19 +906,13 @@ describe("the bounds of the look (#4535)", () => {
 	it("lets go of a walk, and sweeps nothing, once its caller aborts", async () => {
 		const slow = path.join(workspace, "aborted-walk");
 		fs.mkdirSync(path.join(slow, ".git"), { recursive: true });
-		// Ends by itself, so a call that waits for it fails here and hangs nothing.
 		let walkEnded = false;
-		let release = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		}).then(() => {
-			walkEnded = true;
-		});
-		const timer = setTimeout(release, 1_000);
 		const abort = new AbortController();
 		const spy = vi.spyOn(fsp, "readdir").mockImplementation((async () => {
 			abort.abort();
-			await held;
+			// Ends by itself, so a call that waits for it fails and hangs nothing.
+			for (let turn = 0; turn < 50; turn++) await setImmediate();
+			walkEnded = true;
 			return [];
 		}) as never);
 		syncBuiltinESMExports();
@@ -933,8 +928,6 @@ describe("the bounds of the look (#4535)", () => {
 			expect(diskStamp).toBeUndefined();
 			expect(sweepDocumentDrift).not.toHaveBeenCalled();
 		} finally {
-			clearTimeout(timer);
-			release();
 			spy.mockRestore();
 			syncBuiltinESMExports();
 		}
