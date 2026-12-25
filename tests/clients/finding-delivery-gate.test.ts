@@ -114,6 +114,7 @@ const EXPECTED_SURFACE_IDS = [
 	// #2423: the shape adapters promoted out of `read-guard-tool-lines.ts` carry
 	// their blocking preflight text with them.
 	"mutating-tool:adapter-preflight-errors",
+	"open-blockers:reminder",
 	// #2007: the shared-checkout refusal, the same live-preflight shape as
 	// `git-guard:commit-blocked`.
 	"shared-checkout-guard:worktree-mutation-blocked",
@@ -488,6 +489,14 @@ type Classification = { delivers: string[] } | { noFindings: string };
 const SINK_FILES: Record<string, Classification> = {
 	"clients/gzip-stage-write.ts": {
 		noFindings: "`Atomics.notify` between two threads, not a host notification",
+	},
+	"clients/transcript-delivery.ts": {
+		// #5905: the one builder of a finding's transcript entry.
+		delivers: [
+			"runtime-context:persisted-findings",
+			"open-blockers:reminder",
+			"index:settle-late-auxiliary",
+		],
 	},
 	"clients/runtime-session.ts": {
 		noFindings:

@@ -1550,7 +1550,7 @@ describe("session-state registry — owner key on every list (#5027)", () => {
 	});
 
 	it("every declared session store row declares an admitted owner key", () => {
-		expect(storeRows()).toHaveLength(6);
+		expect(storeRows()).toHaveLength(7);
 		expect(auditOwnerKeys(storeRows(), { declaredStores: true })).toEqual([]);
 	});
 

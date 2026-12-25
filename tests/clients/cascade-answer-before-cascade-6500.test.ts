@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BiomeClient } from "../../clients/biome-client.js";
+import { listCascadePendingNeighbors } from "../../clients/cascade-format.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetCascadePendingNeighbors } from "../../clients/cascade-format.js";
 import {
@@ -292,13 +293,14 @@ it("keeps the importer error pending after an outside write the cascade read", a
 		env.tmpDir,
 	);
 	runtime.appendCascadeRun(run!);
-	const turns: string[] = [];
 	for (let turn = 1; turn <= 3; turn++) {
-		turns.push(await turnEnd(runtime, cacheManager));
+		await turnEnd(runtime, cacheManager);
 		runtime.beginTurn();
 	}
 
-	expect(turns[2]).toMatch(/importer\.go: 1 error\(s\) unresolved/);
+	expect(
+		listCascadePendingNeighbors().map((entry) => entry.errorCount),
+	).toEqual([1]);
 });
 
 // Recurrence (#6528 verify): turn end moved a replayed blocker behind the

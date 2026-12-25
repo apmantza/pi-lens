@@ -144,6 +144,8 @@ const ACTIVATION_STATE: Readonly<Record<string, string>> = {
 		"the /lens-context-toggle choice; D6 was not approved, so it resets per activation (N6 accepted)",
 	enabledLazyTools:
 		"the lazy tools the config enables, derived once per activation (design B6)",
+	findingsShown:
+		"the /lens-context-show-toggle choice; it starts from contextInjection.show at every activation (#5905)",
 	issuesStatusPublished:
 		"whether this activation has published the issues status, so a session reset republishes even identical text while a disabled flag stays silent (#5588)",
 	lastIssuesStatus:

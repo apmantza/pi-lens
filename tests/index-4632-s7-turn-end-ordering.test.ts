@@ -54,7 +54,7 @@ import { getLSPService, resetLSPService } from "../clients/lsp/index.js";
 import { normalizeMapKey } from "../clients/path-utils.js";
 import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
-import { endTurn, step } from "./support/pi-session-commit-gate.js";
+import { endTurn, step, textBlocks } from "./support/pi-session-commit-gate.js";
 import {
 	type PiFauxReply,
 	type PiProviderRequest,
@@ -230,23 +230,14 @@ function makeWorkspace(testCase: Setup, slug: string): string {
 
 /** Every text block of one request, as one string. */
 function requestText(request: PiProviderRequest): string {
-	return request
-		.map((message) =>
-			typeof message.content === "string"
-				? message.content
-				: JSON.stringify(message.content),
-		)
-		.join("\n");
+	return request.flatMap(textBlocks).join("\n");
 }
 
 /**
  * The cascade lines one request carries, in order and with repeats kept.
  *
- * An injected section rides the request it was composed for and not the next
- * one: measured on this provenance, turn 1's request 1 carried the line and
- * request 2 did not, so a request that carries a line is the request that
- * DELIVERED it — no delta against an earlier request is needed, and a repeat
- * on any later request is a second delivery.
+ * A section is an entry of the transcript (#5905), so every later request holds
+ * it again: `runTurns` counts what a request adds.
  *
  * Repeats inside ONE request are kept for the same reason (#4716 round 3 F7):
  * a message that carries the line twice composed it twice, and de-duplicating
@@ -326,7 +317,16 @@ async function runTurns(
 		if (window.from < 0) window.from = before;
 		window.to = session.requests.length;
 	}
-	const perRequest = session.requests.map(cascadeLinesIn);
+	// #5905: an entry stays in every later request, so a delivery is the lines a
+	// request holds beyond the ones the request before it held.
+	const perRequest = session.requests.map((request, index) => {
+		const earlier = cascadeLinesIn(session.requests[index - 1] ?? []);
+		return cascadeLinesIn(request).filter((line) => {
+			const at = earlier.indexOf(line);
+			if (at >= 0) earlier.splice(at, 1);
+			return at < 0;
+		});
+	});
 	expect(
 		perRequest[0] ?? [],
 		"the first request carries no cascade line",

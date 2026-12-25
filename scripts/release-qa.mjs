@@ -140,7 +140,7 @@ export const PUBLISH_TOOLCHAIN_ROW_ID = "publish-toolchain-pinned";
  * script's nested `tools.edit` goes through pi-lens's `tool_call` and
  * `tool_result` hooks like a top-level call, so the read guard still blocks an
  * edit with no read and the turn_end check still reaches the next request.
- * Reachable on every supported host (the floor is pi 1.5.0, above the 0.99.0
+ * Reachable on every supported host (the floor is pi 1.8.0, above the 0.99.0
  * that introduced codemode).
  */
 export const CODEMODE_NESTED_ROW_ID = "codemode-nested-guard";
@@ -1119,7 +1119,7 @@ export function parsePiVersion(text) {
 /**
  * Is the `codemode-nested-guard` row reachable on this pi? Decided BEFORE the
  * run (hard rule 2): the row runs on every supported host (the floor is pi
- * 1.5.0, above the 0.99.0 that introduced codemode), and a pi whose pi-ai the
+ * 1.8.0, above the 0.99.0 that introduced codemode), and a pi whose pi-ai the
  * scripted provider cannot be pointed at (a compiled binary carries no
  * node_modules) cannot be given a scripted turn. Either way the row is
  * SKIPPED with the reason, never a PASS that measured nothing.

@@ -522,8 +522,8 @@ export async function fetchFreshProjectDiagnostics(
 	async function task(id: string, run: () => Promise<void>): Promise<void> {
 		try {
 			// `test-runner` starts nothing: it reads the cache turn_end wrote. A
-			// refused project's turn end writes none, so what is there is the
-			// repository's own `.pi-lens`, or an answer from another trust.
+			// refused project's turn end writes none, so what is there is an
+			// answer from another trust.
 			const refusal = await admission.run(id, analysisRoot, run);
 			if (refusal) markCold(id, refusal);
 		} finally {

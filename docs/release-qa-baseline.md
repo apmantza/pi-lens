@@ -168,13 +168,14 @@ without anyone bumping a range. `tests/packaging.test.ts` derives the window
 from the floor and pins it against the hosts this matrix has passed on. A
 release-QA run on a newer host extends the `Verified hosts` table below: the
 table is evidence about a host, no longer a gate on the lane.
-P1 is one verified host per minor line from 1.5 onward; 1.5 onward are in-window,
-and every minor line below 1.5 falls outside the window entirely, so none needs
+P1 is one verified host per minor line from 1.8 onward; 1.8 onward are in-window,
+and every minor line below 1.8 falls outside the window entirely, so none needs
 a dedicated host. A minor line above the newest verified one is inside the window
 and tested by the gating lane, but not release-QA verified until its row lands.
 
-The floor is 1.5.0 (#6362, maintainer decision 2026-12-19). Hosts below 1.5.0
-are out of the window: pi-lens loads on them and warns in interactive modes
+The floor is 1.8.0 (#5905, maintainer decision 2026-12-24): the first pi that
+keeps the entries a `turn_end` handler returns, which carry the findings. Hosts
+below 1.8.0 are out of the window: pi-lens loads on them and warns in interactive modes
 (`tui` and `rpc`) with a message naming the version it found, while `print` and
 `json` modes receive no warning. The `pi-host-unsupported` degradation record is
 written once per session in every mode. A host whose package manifest or
@@ -183,20 +184,15 @@ without naming a version.
 
 ### Verified hosts
 
-The certified policy is `>=1.5.0`, with no upper end (the newest stable pi is
+The certified policy is `>=1.8.0`, with no upper end (the newest stable pi is
 inside the window the day it ships, #5749), and this table is the whole verified set:
 `tests/packaging.test.ts` fails when it and the workflow's floor disagree. Each
-listed minor line 1.6 to 1.8 and 1.10 has a release-QA witness; 1.5
-was certified by maintainer decision on 2026-11-02, with its witness blocked by
-the lane npm guard, and 1.9 has no release-QA witness and is intentionally
+listed minor line has a release-QA witness; 1.9 has none and is intentionally
 absent. Add a host here, together with that test's list, after release-QA has
 run on it.
 
 | host | date | pi-lens commit | result |
 | --- | --- | --- | --- |
-| 1.5.0 | 2026-11-02 | e5017388815d476e783fc850b3d05c6ce98bd85e | Maintainer certification; release QA blocked by npm guard (17 untested) |
-| 1.6.1 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
-| 1.7.0 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
 | 1.8.0 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
 | 1.10.0 | 2026-12-14 | 659d352b6ebad6d11f053a2aad0d9cb91b4beca3 | 17 pass / 1 skipped (git-install-loads) |
 

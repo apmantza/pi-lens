@@ -90,7 +90,9 @@ describe("language-neutral workspace resync (#2817)", () => {
 		// custom server to exercise workspace resynchronization.
 		setProjectTrustState("trusted");
 		originalPiLensHome = process.env.PI_LENS_HOME;
-		fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
+		// The snapshot saved below is read from the same home.
+		process.env.PI_LENS_HOME = path.join(root, ".pi-lens-home");
+		fs.mkdirSync(workspace, { recursive: true });
 		for (const [file, content] of [
 			[factsDependency, "value = 1\n"],
 			[factsImporter, "from dependency import value\n"],
@@ -151,7 +153,6 @@ describe("language-neutral workspace resync (#2817)", () => {
 			reverseDeps: {},
 			cachedExports: [],
 		});
-		process.env.PI_LENS_HOME = path.join(root, ".pi-lens-home");
 		process.env.FAKE_LSP_TRACE_FILE = traceFile;
 		fs.writeFileSync(traceFile, "");
 		const { initLSPConfig, primaryServerId } =

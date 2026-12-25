@@ -14,20 +14,14 @@
  *
  * Tier 2 (#4632): the BUILT extension in a real pi `AgentSession`, the model
  * scripted at the provider boundary. Every scripted reply is one pi turn (a
- * tool-call step ends in its own `turn_end`). pi-lens injects a finding into
- * one provider request and pi does not carry it into the next, so one request
- * naming the blocker is one delivery. The commit gate's answer is read from
+ * tool-call step ends in its own `turn_end`). One entry of the session that
+ * names the blocker is one delivery (#5905). The commit gate's answer is read from
  * the bash result the model received.
  *
  * Lane: ubuntu Unit tests.
  */
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-	AUTOMATION_FRAMING,
-	BLOCKER_CAPPED_MARK,
-	BLOCKER_REPEAT_HEADING,
-} from "../clients/runtime-context.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -39,10 +33,10 @@ import {
 	openGuardedSession,
 	seed,
 	step,
-	textBlocks,
 	toolResults,
 	writeTarget,
 } from "./support/pi-session-commit-gate.js";
+import { findingEntries } from "./support/pi-session-findings.js";
 import {
 	type PiFauxReply,
 	type PiSession,
@@ -80,31 +74,10 @@ function listen(): PiFauxReply[] {
 	return [endTurn("listening")];
 }
 
-/**
- * The requests that carry an injected pi-lens message naming `needle`. A
- * repeat of an already-delivered blocker (#5240, the first request of a later
- * prompt) is not a delivery: `tests/index-5240-blocker-repeat.test.ts` counts it.
- * Neither is the one-line pointer to a blocker already delivered in full 3
- * times (#5532).
- */
+/** The findings the session told the agent that name `needle`, by entry. */
 function injected(handle: PiSession, needle: string): number {
-	return handle.requests.filter((request) =>
-		request.some((message) =>
-			textBlocks(message).some((text) => {
-				// A pointer line is not a delivery: read the message without them.
-				const delivered = text
-					.split("\n\n")
-					.flatMap((paragraph) =>
-						paragraph.includes(BLOCKER_CAPPED_MARK) ? [] : [paragraph],
-					)
-					.join("\n\n");
-				return (
-					text.startsWith(AUTOMATION_FRAMING) &&
-					delivered.includes(needle) &&
-					!text.includes(BLOCKER_REPEAT_HEADING)
-				);
-			}),
-		),
+	return findingEntries(handle).filter(({ content }) =>
+		content.includes(needle),
 	).length;
 }
 
@@ -179,14 +152,9 @@ describe("#4921: a stuck blocker reaches the model once", () => {
 			const read = await handle.latencyRows();
 			expect(read.skipped).toBe(0);
 			const rows = read.rows.filter((row) => row.toolName === "turn_end");
-			// #5240: a duplicate turn that still holds a blocker stages a repeat for
-			// the next prompt and carries `blockerRepeat` instead.
 			const suppressed = rows.filter((row) => {
 				const metadata = row.metadata as Record<string, unknown> | undefined;
-				return (
-					metadata?.deliverySuppressed === "duplicate" ||
-					metadata?.blockerRepeat === true
-				);
+				return metadata?.deliverySuppressed === "duplicate";
 			});
 			// The three clean-file write steps repeat the delivered blocker, and
 			// the first write step, which delivered it, carries no field.
@@ -196,13 +164,9 @@ describe("#4921: a stuck blocker reaches the model once", () => {
 			// The field lives on the turn_end row alone: no row of another kind
 			// (a new phase) carries it.
 			expect(
-				read.rows.filter((row) => {
-					const text = JSON.stringify(row);
-					return (
-						text.includes("deliverySuppressed") ||
-						text.includes("blockerRepeat")
-					);
-				}).length,
+				read.rows.filter((row) =>
+					JSON.stringify(row).includes("deliverySuppressed"),
+				).length,
 			).toBe(suppressed.length);
 			expect(sections(handle, "bad.ts")).toBe(1);
 			expect(handle.errors).toEqual([]);
@@ -226,24 +190,12 @@ describe("#4921: a stuck blocker reaches the model once", () => {
 			]);
 			await run(handle, 6);
 			expect(sections(handle, "second.ts")).toBe(1);
-			// The joined set is delivered whole, once: the first blocker rides it. It
-			// was delivered in full 3 times by then (the original and two repeats), so
-			// it rides as its pointer line and the joiner is in full (#5532: a joiner
-			// does not restart a capped blocker).
-			expect(sections(handle, "bad.ts")).toBe(1);
-			const joined = handle.requests.flatMap((request) =>
-				request.flatMap((message) =>
-					textBlocks(message).flatMap((text) =>
-						text.includes(`${SECTION}${path.join("src", "second.ts")}`) &&
-						!text.includes(BLOCKER_REPEAT_HEADING)
-							? [text]
-							: [],
-					),
-				),
-			);
-			expect(joined).toHaveLength(1);
-			expect(joined[0]).toContain(
-				`${path.join("src", "bad.ts")}: ${BLOCKER_CAPPED_MARK}`,
+			// The joined set is delivered whole, once: the first blocker rides it.
+			expect(sections(handle, "bad.ts")).toBe(2);
+			const [, joined] = findingEntries(handle);
+			expect(joined?.content).toContain(SECTION + path.join("src", "bad.ts"));
+			expect(joined?.content).toContain(
+				SECTION + path.join("src", "second.ts"),
 			);
 			expect(handle.errors).toEqual([]);
 		},

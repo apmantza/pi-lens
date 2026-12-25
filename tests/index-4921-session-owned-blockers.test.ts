@@ -23,7 +23,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getProjectDataDir } from "../clients/file-utils.js";
-import { BLOCKER_REPEAT_HEADING } from "../clients/runtime-context.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -33,6 +32,7 @@ import {
 	textBlocks,
 	writeTarget,
 } from "./support/pi-session-commit-gate.js";
+import { findingEntries } from "./support/pi-session-findings.js";
 import {
 	type PiFauxReply,
 	type PiSession,
@@ -217,13 +217,13 @@ describe("#4921: a concurrent session's turn end admits only its own inline bloc
 			);
 			// The secondary is told about its own blocker once, and only that one:
 			// its last delivery is its own slot's (#5999 S1), so its
-			// unchanged second turn is not delivered again. #5240: the two later
-			// prompts each open with one repeat of it.
+			// unchanged second turn is not delivered again.
 			const theirsHeader = `Unresolved from this turn — ${path.join("src", "theirs.ts")}`;
-			expect(userTexts(secondary).split(theirsHeader)).toHaveLength(4);
-			expect(userTexts(secondary).split(BLOCKER_REPEAT_HEADING)).toHaveLength(
-				3,
-			);
+			expect(
+				findingEntries(secondary).filter(({ content }) =>
+					content.includes(theirsHeader),
+				),
+			).toHaveLength(1);
 			expect(userTexts(secondary)).not.toContain("mine.ts");
 			const slots = deliverySlots(proj);
 			expect(slots[secondaryId]?.last?.sessionId).toBe(secondaryId);
