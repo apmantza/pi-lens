@@ -2802,7 +2802,11 @@ describe("#4509 witness: a recorded blocker is judged by a run of its own runner
 			w2 = await edit;
 		}
 		expect(w2).not.toMatch(/✓ .*clean/);
-		expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier \(L3\b/);
+		// The gate took the blocker in; no text has told it (#6599). The turn end
+		// below does.
+		expect(w2).toMatch(
+			/Still unfixed: 1 blocker, 1 not told in full yet \(L3\b/,
+		);
 		expect(await s.commitBlocked()).toBe(true);
 		// The turn end drains napi's settled answer, as it would; left in the
 		// store, the next consult would judge it against the fix's bytes, and

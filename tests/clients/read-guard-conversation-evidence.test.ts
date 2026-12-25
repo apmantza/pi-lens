@@ -496,7 +496,7 @@ describe("#3519: the attached post-autofix bytes are a read", () => {
 			const attached = await writeWithAutofix(runtime, file, WRITTEN);
 			// Its own text plus the change: line 2 = "const b = 2;".
 			expect(attached).toContain(
-				"It holds what you wrote, with this change:\n@@ -1,1 +1,0 @@\n-import unused;",
+				"It holds what you wrote, with this change:\n@@ -1,1 +0,0 @@\n-import unused;",
 			);
 			const one = await positionalEdit(runtime, file, [
 				[2, 2, "const b = 20;"],
