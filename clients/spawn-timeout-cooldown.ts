@@ -131,7 +131,7 @@ export function noteSpawnTimeout(input: NoteSpawnTimeoutInput): void {
 		command: input.command,
 		phase: input.phase,
 		atMs: Date.now(),
-		by: input.by,
+		...(input.by && { by: input.by }),
 	});
 	// #2229 review round 1, F3, reverted in round 3 (R2-F2): normalizing
 	// `filePath` here is fine (it is `logLatency`'s emit-seam field, a
@@ -174,14 +174,14 @@ export function noteSpawnTimeout(input: NoteSpawnTimeoutInput): void {
  * invocation path for this command should skip WITHOUT spawning and report
  * an honest "not checked" outcome (skipped / 0-fixes), never clean.
  *
- * A retry does not read the record its own first run armed (#6520); any other
- * run's record stops it too.
+ * A retry does not read the record its own first run armed (#6520); another
+ * run's cooldown stops it.
  */
 export function isInSpawnTimeoutCooldown(command: string): boolean {
-	const record = cooldowns().get(cooldownKey(command));
-	if (!record) return false;
+	const armed = cooldowns().get(cooldownKey(command));
+	if (!armed) return false;
 	const retryOf = spawnCooldownScope.getStore()?.retryOf;
-	return !retryOf || record.by !== retryOf;
+	return !retryOf || armed.by !== retryOf;
 }
 
 /** A runner's one background retry; `target` is what it will run on. */

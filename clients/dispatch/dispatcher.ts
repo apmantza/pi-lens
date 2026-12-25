@@ -3091,7 +3091,7 @@ async function runRunner(
 			subject: runner.id,
 			phase: "lint",
 			onTimeout,
-			retryOf: options.retryOf,
+			...(options.retryOf && { retryOf: options.retryOf }),
 		};
 		const runnerPromise = spawnCooldownScope
 			.run(identity, () => runner.run(ctx))
