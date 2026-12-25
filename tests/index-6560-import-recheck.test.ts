@@ -205,9 +205,9 @@ const NOT_CHECKED = "oxlint gave no verdict";
 // A case runs up to six real pi turns, and each edit starts a linter and a knip
 // process (knip took 0.4 to 0.8 s of each turn). Nothing in it is a fixed wait:
 // 3.9 s on a green CI run and 5.06 s on a red one, over the default 5 s (#3801).
-const PI_TURNS = { timeout: scaledTestTimeout(15_000) };
+const BUDGET = scaledTestTimeout(15_000);
 
-describe("a blocker whose import changed (#6560)", PI_TURNS, () => {
+describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 	it("goes away on every surface once its linter answers clean", async () => {
 		const run = await fixInImport("fixed", "ok");
 		expect(run.commits[0]).toContain(GATE_BLOCK);
