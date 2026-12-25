@@ -52,8 +52,8 @@ describe("label sync never deletes (#2553, #2614, run 51803488041)", () => {
 			(step.uses ?? "").includes(SYNCER_USES),
 		);
 		expect(syncer).toBeDefined();
-		// The pinned action defaults `prune` to true, so an absent key, or the
-		// string "false", would delete again. Only the boolean false passes.
+		// The pinned action defaults `prune` to true, so an absent key would
+		// delete again.
 		expect(syncer?.with?.prune).toBe(false);
 	});
 
@@ -77,10 +77,11 @@ describe("label sync never deletes (#2553, #2614, run 51803488041)", () => {
 
 		// Two one-token neuterings survive the pins above (review r1 on #2788):
 		// `exit 1` -> `true` defangs the step's only failure path, and comparing
-		// the manifest with itself turns the check into a no-op. Pin the needles
-		// the check depends on.
-		expect(steps[validationIndex]?.run).toContain("manifest-labels.txt");
-		expect(steps[validationIndex]?.run).toContain("labels-after.txt");
+		// the manifest with itself turns the check into a no-op. Pin what the
+		// check depends on.
+		expect(steps[validationIndex]?.run).toMatch(
+			/comm -23 "\$RUNNER_TEMP\/manifest-labels\.txt" \\\n\s*"\$RUNNER_TEMP\/labels-after\.txt"/,
+		);
 		expect(steps[validationIndex]?.run).toContain("exit 1");
 		expect(steps[validationIndex]?.run).toContain("set -euo pipefail");
 	});
