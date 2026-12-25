@@ -45,6 +45,7 @@ import {
 	setProjectTrustState,
 } from "../clients/project-trust.js";
 import { gateStagedDelta } from "../clients/staged-delta.js";
+import { waitFor } from "./clients/interleaving-kit.js";
 import { execFileSync } from "./support/git-fixture-env.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import {
@@ -1629,15 +1630,25 @@ describe("#6621 a read that lands while the event loop is blocked", () => {
 			write(proj, B, ADDED);
 			git(proj, "add", "-A");
 
-			// The forced order is missed about one time in ten; retry those.
+			// The forced order is missed about one time in ten. Each yield is one
+			// more attempt, until one of them raced.
 			let order = "";
-			for (let i = 0; i < 4 && order !== "exit-first"; i++) {
-				const forced = forceDryRunRace();
-				expectOutcome(await decide(proj, 'git commit -m "x"'), `refuses ${B}`);
-				childProcess.spawn = realSpawn;
-				order = forced.order;
-			}
-			expect(order).toBe("exit-first");
+			await waitFor(
+				() => order,
+				(seen) => seen === "exit-first",
+				{
+					timeoutMs: 30_000,
+					yieldControl: async () => {
+						const forced = forceDryRunRace();
+						expectOutcome(
+							await decide(proj, 'git commit -m "x"'),
+							`refuses ${B}`,
+						);
+						childProcess.spawn = realSpawn;
+						order = forced.order;
+					},
+				},
+			);
 		},
 		60_000,
 	);

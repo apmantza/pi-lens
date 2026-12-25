@@ -26,10 +26,11 @@ describe("safeSpawnAsync with a blocked event loop (#6621)", () => {
 		async () => {
 			const run = (script: string) =>
 				safeSpawnAsync("sh", ["-c", script], { timeout: 20_000, input: "" });
+			// macOS awaits before the first spawn of a process. After this one,
+			// both children below are spawned by the time `run` returns.
+			await run(":");
 			const first = run("sleep 0.2; echo x").then(() => block(200));
 			const second = run("sleep 0.7; echo y");
-			// Let both children start before the loop is held.
-			for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
 			fs.stat("/", () => block(700));
 			block(400);
 
