@@ -23,6 +23,7 @@ import {
 	retireSettledRunnerBlockers,
 } from "../../clients/deferred-runner-blockers.js";
 import {
+	deferRunnerFindings,
 	drainPendingRunnerFindings,
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
@@ -179,6 +180,35 @@ describe("import re-check (#6560)", () => {
 		expect(marks(file)).toEqual([["debugger-statement", undefined, undefined]]);
 		expect(rowsOf(file)[0].lineHash).toBeDefined();
 		touchImport(-60_000);
+		await recheck();
+		expect(await settle()).toEqual(["b.ts"]);
+	});
+
+	it("keeps asking about the row a write's own late answer left", async () => {
+		// The same recurrence for the answer of a slow linter's write, whose copy
+		// comes from the runner itself.
+		const file = record("b.ts", WITH_DEBUGGER, [
+			debuggerRow(),
+			debuggerRow({ rule: "gone-rule", message: "Gone", line: 1 }),
+		]);
+		deferRunnerFindings({
+			filePath: file,
+			cwd: env.tmpDir,
+			projectRoot: env.tmpDir,
+			runnerId: "tree-sitter",
+			markedAtMs: Date.now() - 300_000,
+			writeIndex: 1,
+			promise: Promise.resolve({
+				status: "failed",
+				failureKind: "blocking_diagnostics",
+				semantic: "blocking",
+				diagnostics: [debuggerRow({ filePath: file, runnerId: undefined })],
+			}),
+			session: generation.capture(),
+			sessionId: SESSION,
+		});
+		expect(await settle()).toEqual(["b.ts"]);
+		expect(marks(file)).toEqual([["debugger-statement", undefined, undefined]]);
 		await recheck();
 		expect(await settle()).toEqual(["b.ts"]);
 	});
