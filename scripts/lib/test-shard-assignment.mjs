@@ -68,17 +68,19 @@ export function median(values) {
 /**
  * Parallelism each vitest project runs with on the CI runner the snapshot was
  * measured on (4 vCPU: `scripts/lib/worker-budget.mjs` gives `maxWorkers` 3 and
- * `heavyMaxWorkers` 1; `timing-sensitive` is a literal 2, `waiting` a literal 3). Keyed by project NAME,
+ * `heavyMaxWorkers` 1; the rest are literals in vitest.config.ts). Keyed by project NAME,
  * never read from the host: every shard job recomputes the whole assignment, and
  * a divisor taken from `os.availableParallelism()` made two shard hosts of
  * different shapes disagree, so a file ran twice or nowhere (review r1 F4).
  * A project not listed is serialized (`maxWorkers: 1`): grammar-heavy,
- * lsp-spawn-heavy, real-harness, wall-clock-budget, tmp-fixture-hygiene.
+ * wall-clock-budget, tmp-fixture-hygiene.
  * tests/config/test-shard-assignment.test.ts pins this table to the config.
  */
 export const PROJECT_PARALLELISM = Object.freeze({
 	default: 3,
 	"timing-sensitive": 2,
+	"lsp-spawn-heavy": 3,
+	"real-harness": 2,
 	waiting: 3,
 });
 
