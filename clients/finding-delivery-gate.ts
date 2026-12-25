@@ -418,13 +418,6 @@ export function admitSessionAllClear(
 }
 
 /**
- * #5532: a live blocker's full turn-end section is delivered at most this many
- * times (the first delivery included); later deliveries render a one-line
- * pointer. The count is the coordinator's (`fullDeliveryCount`).
- */
-export const BLOCKER_FULL_DELIVERY_CAP = 3;
-
-/**
  * #1950: deliveries a `"dependency-drift"` demotion may re-serve before it
  * retires (`clients/blocker-freshness.ts` module doc, "Delivery cap"). Moved
  * here with the decision that reads it (#5784).
@@ -488,26 +481,19 @@ function replayIdentity(d: Diagnostic): string {
  *   an identical replay is held back and counted
  *   (`blocker-replay-suppressed`). The suppression is of the LINE only: the
  *   record, the commit gate, the widget and `lens_diagnostics` still hold it.
- * - `turn-end-replay` (#5532): the coordinator's count of full deliveries;
- *   at {@link BLOCKER_FULL_DELIVERY_CAP} the section collapses to a pointer.
  * - `turn-end-demoted` (#1950, #4990): the drift axis and the coordinator's
  *   count of deliveries so far; the delivery that reaches the axis's cap
  *   carries the retirement note.
  *
  * Every count is committed only once the line reached the agent: the
  * per-write latch by {@link commitBlockerReplay} from the tool result's
- * delivered return, the turn-end counts by the coordinator's own delivery
- * hooks (`recordBlockerDelivery`, the drift hold's `onDelivered`).
+ * delivered return, the turn-end count by the drift hold's `onDelivered`.
  */
 export function admitBlockerReplay(args: {
 	surface: PerWriteSurface;
 	filePath: string;
 	blockers: readonly Diagnostic[];
 }): { shown: "deliver" | "suppress"; commit?: BlockerReplayCommit };
-export function admitBlockerReplay(args: {
-	surface: "turn-end-replay";
-	fullDeliveries: number;
-}): { shown: "deliver" | "collapse" };
 export function admitBlockerReplay(args: {
 	surface: "turn-end-demoted";
 	axis: "dependency-drift" | "self-drift";
@@ -520,23 +506,15 @@ export function admitBlockerReplay(
 				filePath: string;
 				blockers: readonly Diagnostic[];
 		  }
-		| { surface: "turn-end-replay"; fullDeliveries: number }
 		| {
 				surface: "turn-end-demoted";
 				axis: "dependency-drift" | "self-drift";
 				staleDeliveries: number;
 		  },
 ): {
-	shown: "deliver" | "collapse" | "suppress" | "retire-note";
+	shown: "deliver" | "suppress" | "retire-note";
 	commit?: BlockerReplayCommit;
 } {
-	if (args.surface === "turn-end-replay")
-		return {
-			shown:
-				args.fullDeliveries >= BLOCKER_FULL_DELIVERY_CAP
-					? "collapse"
-					: "deliver",
-		};
 	if (args.surface === "turn-end-demoted") {
 		const cap =
 			args.axis === "self-drift"

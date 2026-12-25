@@ -134,7 +134,8 @@ import {
 } from "./pipeline.js";
 import { holdBlockersOverOwnWrite } from "./own-write-blockers.js";
 import {
-	type AuthoritativeAttachmentDecision,
+	briefChange,
+	type PostAutofixDecision,
 	renderPostAutofixNotice,
 } from "./post-autofix-notice.js";
 import { type ProjectChangeSource } from "./project-changes.js";
@@ -155,8 +156,12 @@ import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { hashFileBytes } from "./content-stamp.js";
 import { scheduleWordIndexPersist } from "./word-index.js";
-import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
+import {
+	toldBlocker,
+	type ToldText,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import {
 	type LineageHandle,
 	sessionFencedFixedThisTurn,
@@ -191,6 +196,7 @@ import {
 	rulePolicyMapFromResolution,
 	ruleThresholdFromResolution,
 } from "./dispatch/rule-policy.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	adviseOnEdit,
 	type Thresholds,
@@ -208,8 +214,6 @@ import {
 	resolveAnalysisRoot,
 	type AnalysisRootMode,
 } from "./analysis-root.js";
-
-const AUTHORITATIVE_CONTENT_MAX_BYTES = RUNTIME_CONFIG.pipeline.lspMaxFileBytes;
 
 // Keep same-turn analysis below the observed-directory capture bound so one
 // opaque codemod cannot monopolize the hook or analyzer fleet.
@@ -783,6 +787,13 @@ interface ToolResultDeps {
 	) => unknown[];
 	formatBehaviorWarnings: (warnings: unknown[]) => string;
 	readGuard?: ReadGuard;
+	/** #6599: what the session's transcript still shows. Absent (MCP): nothing. */
+	transcript?: TranscriptView;
+	/**
+	 * #6599: collects each text this call adds and what it tells; the caller
+	 * stores them with the tool result (`withToldTexts`).
+	 */
+	toldTexts?: ToldText[];
 	/**
 	 * The STABLE pi session id for the ctx this tool_result fired on
 	 * (`ctx.sessionManager.getSessionId()`), when the host supplies one.
@@ -845,17 +856,6 @@ interface ToolResultDeps {
 	_telemetryParticipantTotal?: number;
 	/** Receipt-time decision preserved across debounce replacement. */
 	_autofixMode?: "immediate" | "deferred";
-	/**
-	 * Internal: authoritative-content bytes still available to this tool result.
-	 *
-	 * A multi-file bash write drives one synthetic `handleToolResult` call per
-	 * written path, and all of those attachments land in ONE tool result. The
-	 * outer call therefore hands every synthetic call the same mutable budget
-	 * object so the attachment decision below reads the per-file cap and the
-	 * shared budget in one expression (#1590). Absent means "no shared budget"
-	 * — a direct write, bounded by the per-file cap alone.
-	 */
-	_attachmentBudget?: { remaining: number };
 	/** Internal test seam for making missing observation evidence reachable. */
 	_opaqueCaptureOptions?: Pick<CaptureOptions, "forcedUnknownReason">;
 	/**
@@ -1899,6 +1899,7 @@ async function dispatchPipelineAnalysis(args: {
 			modifiedRanges,
 			// #4484 r2: read when the dispatch returns, so a collect-later answer
 			// absorbed meanwhile is part of what the run carries forward.
+			transcript: deps.transcript,
 			priorInlineBlockers: () =>
 				runtime.blockers.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
@@ -2888,12 +2889,6 @@ export async function handleToolResult(
 				})
 			: undefined;
 	const syntheticWriteContent: Array<{ type: string; text?: string }> = [];
-	// #1590: one shared authoritative-content budget for every path this bash
-	// command wrote. It is handed DOWN to each synthetic call so the single
-	// attachment decision there sees both limits; nothing re-decides out here.
-	const syntheticAttachmentBudget = {
-		remaining: AUTHORITATIVE_CONTENT_MAX_BYTES,
-	};
 
 	// Bash writes (redirects, tee, sed -i, cp/mv, touch, git checkout/restore) —
 	// these change file content but never go through the edit tool, so bash
@@ -3778,7 +3773,6 @@ export async function handleToolResult(
 				// gate below asks the root that admitted the write.
 				_ownerRoot: ownerRootOf(wp),
 				_autofixMode: autofixMode,
-				_attachmentBudget: syntheticAttachmentBudget,
 				_mutationSourceOverride: isOpaque ? "opaque-script" : undefined,
 				// #5616: a credited script write is authored for the blocker channel
 				// and the gate, but no pre-write check covered its bytes, so the read
@@ -3807,10 +3801,8 @@ export async function handleToolResult(
 				_dispatchCapped: cappedWriteSet.has(wp),
 			});
 			if (syntheticResult) {
-				// #1590: forward verbatim. The synthetic call already charged the
-				// shared budget above and phrased its own notice from the decision
-				// it made, so a second verdict out here could only contradict it —
-				// which is exactly the defect this shape produced before.
+				// #1590: forward verbatim. The synthetic call phrased its own notice,
+				// so a second verdict out here could only contradict it.
 				syntheticWriteContent.push(
 					...syntheticResult.content.slice(event.content.length),
 				);
@@ -5280,48 +5272,29 @@ export async function handleToolResult(
 
 	runtime.recordReportedThisTurn(filePath, advisoryScope);
 
-	// --- The ONE authoritative-attachment decision (#1590) ---
-	// Everything downstream — the attached block, the telemetry row, the nudge
-	// suppression, and the notice sentence — reads this single verdict. It is
-	// the only place that sees both limits: the per-file cap and the shared
-	// per-command budget a multi-file bash write threads in.
+	// --- The ONE decision about a changed write target (#1590) ---
+	// The notice, the telemetry row and the nudge suppression all read it.
 	const postMutation = result.postMutation;
-	const attachmentText = postMutation
-		? `pi-lens applied autofix to ${postMutation.filePath}. The following full content is authoritative for subsequent edits:\n\n${postMutation.content}`
-		: "";
-	const contentBytes = postMutation
-		? Buffer.byteLength(postMutation.content, "utf-8")
-		: 0;
-	const withinPerFileCap = contentBytes <= AUTHORITATIVE_CONTENT_MAX_BYTES;
-	const budget = deps._attachmentBudget;
-	const withinSharedBudget =
-		!budget || Buffer.byteLength(attachmentText, "utf-8") <= budget.remaining;
-	const attachAuthoritativeContent =
-		postMutation !== undefined && withinPerFileCap && withinSharedBudget;
-	const attachmentDecision: AuthoritativeAttachmentDecision = !postMutation
+	// #6599: only a `write` has the whole text as `content`: a bash write has
+	// none, and an edit's autofix waits for the end of the run.
+	const written = (event.input as { content?: unknown } | undefined)?.content;
+	const change =
+		postMutation && typeof written === "string"
+			? briefChange(written, postMutation.content)
+			: undefined;
+	const decision: PostAutofixDecision = !postMutation
 		? "none"
-		: attachAuthoritativeContent
-			? "attached"
-			: withinPerFileCap
-				? "aggregate-budget-degraded"
-				: "size-capped";
-	// #1590: the pipeline hands up the changed-file data and this layer renders
-	// the sentence, so a size-capped write can no longer carry both "attached
-	// content is authoritative" and "too large to attach". The fallback covers
-	// a post-mutation with no notice data, which must still say re-read.
+		: change === undefined
+			? "re-read"
+			: "shown";
 	const notice =
 		result.postAutofixNotice ??
 		(postMutation
 			? { targetPath: postMutation.filePath, changedFiles: [] }
 			: undefined);
-	if (postMutation && attachAuthoritativeContent && budget) {
-		budget.remaining -= Buffer.byteLength(attachmentText, "utf-8");
-	}
-	// #1590 review F1: every mutation that produced a notice logs a row,
-	// INCLUDING the `none` decision a format-only change makes. Gating the row
-	// on `postMutation` made a legitimate "nothing was attachable here" verdict
-	// indistinguishable from missing instrumentation, which is the same
-	// empty-vs-errored confusion the read paths already guard against.
+	// #1590 review F1: every mutation that produced a notice logs a row, the
+	// `none` of a format-only change too. Without it, "nothing to show" reads
+	// like missing instrumentation.
 	if (postMutation || notice) {
 		logLatency({
 			type: "phase",
@@ -5330,25 +5303,25 @@ export async function handleToolResult(
 			durationMs: 0,
 			metadata: {
 				path: postMutation?.filePath ?? filePath,
-				bytes: contentBytes,
-				decision: attachmentDecision,
+				bytes: postMutation
+					? Buffer.byteLength(postMutation.content, "utf-8")
+					: 0,
+				chars: change?.length ?? 0,
+				decision,
 			},
 		});
 	}
 	if (postMutation) {
-		// #1464: the nudge suppresses exactly the paths this decision
-		// delivered. Same boolean the attachment below reads — the nudge layer
-		// never re-derives the cap or the budget for itself.
+		// #1464: the nudge skips exactly the paths this decision showed.
 		noteAuthoritativeContentAttachment(
 			postMutation.filePath,
-			attachAuthoritativeContent,
+			change !== undefined,
 			advisoryScope,
 		);
-		// #3519: the attached bytes are "authoritative for subsequent edits",
-		// so they are the agent's whole-file view: hashed from the attachment,
-		// not from a disk another writer may have moved since the pipeline read
-		// it. Only when delivered: without it the agent's view is its own write.
-		if (attachAuthoritativeContent && !getFlag("no-read-guard")) {
+		// #3519: the agent's own text plus the change is its whole-file view,
+		// hashed from the bytes the change was taken from, not from a disk another
+		// writer may have moved since. Not shown: its view is its own write.
+		if (change !== undefined && !getFlag("no-read-guard")) {
 			const evidence = deliveredLineEvidence(postMutation.content, 1);
 			deps.readGuard?.recordRead(
 				{
@@ -5374,20 +5347,28 @@ export async function handleToolResult(
 			);
 		}
 	}
-	const returnedContent = attachAuthoritativeContent
-		? [...event.content, { type: "text", text: attachmentText }]
-		: event.content;
-	if (notice) {
-		output = `${output ? `${output}\n\n` : ""}${renderPostAutofixNotice(notice, attachmentDecision)}`;
-	}
+	const told = notice && renderPostAutofixNotice(notice, change);
+	if (told) output = output ? `${output}\n\n${told}` : told;
 
 	commitDeliveredBlockerReplay(result, isLive, deps);
-	if (!output && !result.postMutation) return;
+	if (!output) return;
+	if (result.told) {
+		const { sections, topics, findings } = result.told;
+		deps.toldTexts?.push({
+			text: output,
+			sections,
+			topics,
+			blockers: findings && [
+				toldBlocker(output, {
+					file: toRunnerDisplayPath(turnStateCwd, filePath),
+					...findings,
+				}),
+			],
+		});
+	}
 
 	return {
-		content: output
-			? [...returnedContent, { type: "text", text: output }]
-			: returnedContent,
+		content: [...event.content, { type: "text", text: output }],
 		structuredContent: event.structuredContent,
 	};
 }

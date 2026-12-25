@@ -28,8 +28,40 @@ import { describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => {
 	/** shellcheck runs, by the bytes each read. */
 	const sh = { runs: [] as string[] };
-	const isDoubled = (c: string) => /(^|[\\/])shellcheck(\.exe)?$/i.test(c);
+	const isDoubled = (c: string) =>
+		/(^|[\\/])(shellcheck|ruff)(\.exe)?$/i.test(c);
+	/** ruff's JSON: F821 on each `BAD_PY` line. */
+	function ruffJson(file: string, text: string) {
+		const items = text.split("\n").flatMap((l, i) =>
+			l.includes("BAD_PY")
+				? [
+						{
+							code: "F821",
+							filename: file,
+							message: "Undefined name `BAD_PY`",
+							location: { row: i + 1, column: 1 },
+							end_location: { row: i + 1, column: 2 },
+							fix: null,
+						},
+					]
+				: [],
+		);
+		return {
+			stdout: JSON.stringify(items),
+			stderr: "",
+			status: items.length ? 1 : 0,
+		};
+	}
 	function run(command: string, args: readonly string[] = []) {
+		if (isDoubled(command) && args.includes("check") && args.includes("json")) {
+			const file = args.find((arg) => arg.endsWith(".py")) ?? "";
+			const nodeFs = (
+				process as unknown as {
+					getBuiltinModule: (m: "node:fs") => typeof import("node:fs");
+				}
+			).getBuiltinModule("node:fs");
+			return ruffJson(file, nodeFs.readFileSync(file, "utf8"));
+		}
 		if (isDoubled(command) && args.includes("--format")) {
 			const file = args[args.length - 1] ?? "";
 			const nodeFs = (
@@ -52,7 +84,7 @@ const boundary = vi.hoisted(() => {
 								endColumn: 2,
 								level: "error",
 								code: 1072,
-								message: "Unexpected BAD_SH token",
+								message: `Unexpected ${line}`,
 							},
 						]
 					: [],
@@ -112,18 +144,22 @@ const fixture = piSessionFixture();
 
 const OLD_ERROR = "#!/bin/sh\nBAD_SH\necho a\n";
 
+/** Always the double, with no language server: the shell cells need none. */
+async function noLanguageServer() {
+	await installLspServiceDouble({
+		supportsLSP: () => false,
+		hasLSP: async () => false,
+		touchFile: async () => ({ diags: [] }),
+	});
+}
+
 /**
  * One session over a shell script that already carries a linter error, and one
  * `edit` of a line the error is not on. `noDelta` is pi's `--no-delta`.
  */
 async function editOnce(slug: string, noDelta: boolean) {
 	boundary.sh.runs = [];
-	// Always the double, with no language server: the shell cell needs none.
-	await installLspServiceDouble({
-		supportsLSP: () => false,
-		hasLSP: async () => false,
-		touchFile: async () => ({ diags: [] }),
-	});
+	await noLanguageServer();
 	const cwd = path.join(fixture.root, slug, "proj");
 	const target = path.join(cwd, "scripts", `${slug}.sh`);
 	fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -188,5 +224,109 @@ describe("#4483 witness: --no-delta, where every finding is reported anyway", ()
 		expect(boundary.sh.runs[0]).toBe(OLD_ERROR);
 		const [capture] = await rows("pre_edit_capture");
 		expect(capture?.result).toBe("seeded");
+	});
+});
+
+describe("#6599: a file's old errors, told again", () => {
+	it(
+		"says the same only of the last full text, and only for the same findings",
+		{
+			// Three real sessions.
+			timeout: 60_000,
+		},
+		async () => {
+			// RECURRENCE GUARDED: with errors A, B, then A again, "the same 1 linter
+			// error as before" followed B's text. A and B share line and rule here, so
+			// the full lines read alike and only the finding tells them apart.
+			await noLanguageServer();
+			const cwd = path.join(fixture.root, "alternate", "proj");
+			const target = path.join(cwd, "scripts", "old.sh");
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			const script = (error: string, n: number) =>
+				`#!/bin/sh\nBAD_SH ${error}\necho ${n}\n`;
+			/** The file changed while no session ran; one edit per prompt follows. */
+			const reopened = (error: string, edits: number) => {
+				fs.writeFileSync(target, script(error, 0));
+				return [
+					step(readTarget(target)),
+					...Array.from({ length: edits }, (_, n) => [
+						step(
+							fauxToolCall("edit", {
+								path: target,
+								edits: [{ oldText: `echo ${n}`, newText: `echo ${n + 1}` }],
+							}),
+						),
+						endTurn(),
+					]).flat(),
+				];
+			};
+			let handle = await startPiSession({
+				root: fixture.root,
+				cwd,
+				flags: new Map([["no-delta", false]]),
+				inlineFactory: async () => (await import("../index.js")).default,
+				responses: reopened("one", 2),
+			});
+			await handle.prompt("p1");
+			await handle.prompt("p2");
+			handle = await handle.resume(reopened("two", 1));
+			await handle.prompt("p3");
+			handle = await handle.resume(reopened("one", 2));
+			await handle.prompt("p4");
+			await handle.prompt("p5");
+
+			const lines = toolResults(handle.requests.at(-1) ?? [], "edit").map(
+				({ text }) => /Pre-existing: (.*)/.exec(text)?.[1],
+			);
+			const full = expect.stringMatching(
+				/^1 linter error already in .*L2 SC1072/,
+			);
+			const same = "the same 1 linter error as before; not blocking.";
+			expect(lines).toEqual([full, same, full, full, same]);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+});
+
+describe("#6599: the old errors of two packages' files", () => {
+	it("names each file, never the same as before", async () => {
+		// RECURRENCE GUARDED: #6599 review B1's class: the short line's topic was
+		// the path under the package root, so packages/b/pkg/old.py read as
+		// "the same as before" after packages/a/pkg/old.py.
+		await noLanguageServer();
+		const cwd = path.join(fixture.root, "twins");
+		const targets = ["a", "b"].map((name) => {
+			const root = path.join(cwd, "packages", name);
+			fs.mkdirSync(path.join(root, "pkg"), { recursive: true });
+			fs.writeFileSync(path.join(root, "pyproject.toml"), "[project]\n");
+			const target = path.join(root, "pkg", "old.py");
+			fs.writeFileSync(target, "BAD_PY\nx = 1\n");
+			return target;
+		});
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd,
+			flags: new Map([["no-delta", false]]),
+			inlineFactory: async () => (await import("../index.js")).default,
+			responses: [
+				...targets.flatMap((target) => [
+					step(readTarget(target)),
+					step(
+						fauxToolCall("edit", {
+							path: target,
+							edits: [{ oldText: "x = 1", newText: "x = 2" }],
+						}),
+					),
+				]),
+				endTurn(),
+			],
+		});
+		await handle.prompt("p");
+		expect(handle.errors).toEqual([]);
+		const texts = toolResults(handle.requests.at(-1) ?? [], "edit").map(
+			({ text }) => text,
+		);
+		expect(texts).toHaveLength(2);
+		for (const text of texts) expect(text).toContain("already in pkg/old.py");
 	});
 });

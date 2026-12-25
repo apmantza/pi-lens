@@ -27,6 +27,7 @@ import {
 	toolResults,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
 	type PiFauxReply,
@@ -238,6 +239,7 @@ describe("#4913: --no-lens-context reaches the context hook", () => {
 			root: fixture.root,
 			cwd: proj,
 			responses: script(path.join(proj, "b.ts")),
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 		});
 		await handle.prompt("write b.ts");
 		expect(injectedSince(handle, 0)).toContain(FINDING);
@@ -250,6 +252,7 @@ describe("#4913: --no-lens-context reaches the context hook", () => {
 			cwd: proj,
 			flags: new Map<string, boolean>([["no-lens-context", true]]),
 			responses: script(path.join(proj, "b.ts")),
+			extraExtensions: { after: [stripToolTexts(fixture.root)] },
 		});
 		await handle.prompt("write b.ts");
 		expect(handle.requests.length, "turn 1 made its requests").toBeGreaterThan(

@@ -74,9 +74,11 @@ change.
     `injectCreationRead`). Since #3524's remainder it is hashed from the
     write's executed `content`, not from disk. The turn's first write then
     runs the immediate autofix (`clients/pipeline.ts` `runAutofix`), calls `recordWritten` again
-    (`clients/runtime-tool-result.ts` `handleToolResult`), and attaches the post-fix bytes as
-    "authoritative". Since #3519 the attachment, when delivered, is
-    recorded as a whole-file read hashed from the attached bytes.
+    (`clients/runtime-tool-result.ts` `handleToolResult`), and shows the agent
+    what the fix changed in the text it sent (#6599; the whole file before
+    that). With its own text the agent then holds the post-fix bytes: the
+    "attachment" of this model. Since #3519 the attachment, when delivered, is
+    recorded as a whole-file read hashed from the post-fix bytes.
   - **bash** (a recognized bash write, `BashWrite`): `recordWritten` with
     `stampFileTime: false` (#3525) and no creation read
     (`clients/runtime-tool-result.ts` `handleToolResult`). The command is in the
@@ -239,7 +241,7 @@ The model follows `checkEdit` step by step:
 |---|---|
 | `NoStaleAllow` | An allowed or relocated edit of lines the agent was shown lands on lines that still hold what it was shown. `read-guard.ts` header items 2-3; `importBranch` never re-hashes a record from today's disk. |
 | `NoBlindAllow` | An edit of lines this conversation never showed the agent is refused. Header item 1, "Read state from session 1 never authorises session 2". With `contextLines > 0` the guard admits ±contextLines by design (`ContextSlack`). |
-| `NoFalseBlock` | With hashes, an edit whose target lines hold exactly what the agent was shown is never refused. The attachment is "authoritative for subsequent edits". `recordWritten` exists so an own write "doesn't trigger file_modified". |
+| `NoFalseBlock` | With hashes, an edit whose target lines hold exactly what the agent was shown is never refused. The attachment tells the agent what the file holds now. `recordWritten` exists so an own write "doesn't trigger file_modified". |
 | `NoIdlessAuthoredRead` | The read the zero-read arm injects over an authorship that names a call names a call too (#4387 round 2, review F2), so no move keeps the authorship and drops the read that bounds it. It is a witness for the `InjectNamesAuthorship` switch: with the switch on it holds by construction, and `AuthorInjectIdlessPre4387R2` shows it fail with the switch off. |
 
 `NoStaleAllow` and `NoFalseBlock` are the two directions of catalog shape 54:

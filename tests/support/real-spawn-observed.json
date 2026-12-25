@@ -1664,6 +1664,12 @@
       "spawn:bash via tests/support/pi-session.ts:1298"
     ]
   },
+  "index-6599-agent-text-cost.test.ts": {
+    "reason": "starts a real pi session in a real git repository, reached through tests/support/pi-session.ts: what a session costs is what its real formatter, linter and turn end write into its transcript, and a mocked one would hold only the texts the test supplied.",
+    "routes": [
+      "spawnSync:git via tests/support/pi-session.ts:1278"
+    ]
+  },
   "index-commit-gate-records.test.ts": {
     "reason": "drives the built extension in a real pi session (tests/support/pi-session.ts) whose scripted model runs a real bash `git commit; echo <marker>`: the marker's absence is the only observable that the commit gate refused the tool call, so a mocked shell would test nothing.",
     "routes": [

@@ -67,6 +67,7 @@ import {
 	toolResults,
 	warmGuardedSession,
 	writeTarget,
+	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import {
 	type PiFauxReply,
@@ -197,17 +198,22 @@ function raiseThenMark(target: string): PiFauxReply[] {
 describe("#4632 s4: a blocked tool_call reaches the model (git guard)", () => {
 	it("shows the model the blocker and blocks the commit, then lets it through once the blocker is fixed", async () => {
 		const { proj, target } = seed(fixture.root, "gate-golden", CLEAN_FILE);
-		const handle = await openGuardedSession(fixture.root, proj, [
-			// Turn 1: raise the blockers, then try to commit them.
-			step(readTarget(target), "reading"),
-			step(writeTarget(target, BLOCKING_FILE), "writing"),
-			step(commitAttempt(), "committing"),
-			endTurn("turn 1 done"),
-			// Turn 2: fix the file the blockers named, then commit again.
-			step(editTarget(target, "\tdebugger;\n", ""), "fixing"),
-			step(commitAttempt(), "committing again"),
-			endTurn("turn 2 done"),
-		]);
+		const handle = await openGuardedSession(
+			fixture.root,
+			proj,
+			[
+				// Turn 1: raise the blockers, then try to commit them.
+				step(readTarget(target), "reading"),
+				step(writeTarget(target, BLOCKING_FILE), "writing"),
+				step(commitAttempt(), "committing"),
+				endTurn("turn 1 done"),
+				// Turn 2: fix the file the blockers named, then commit again.
+				step(editTarget(target, "\tdebugger;\n", ""), "fixing"),
+				step(commitAttempt(), "committing again"),
+				endTurn("turn 2 done"),
+			],
+			[stripToolTexts(fixture.root)],
+		);
 
 		await handle.prompt("write the file and commit it");
 		const turnTwoStarts = handle.requests.length;
@@ -293,15 +299,20 @@ describe("#4632 s4: a blocked tool_call reaches the model (git guard)", () => {
 			"write the notes and commit",
 			"edit the notes and commit again",
 		];
-		const handle = await openGuardedSession(fixture.root, proj, [
-			...raiseThenMark(target),
-			step(writeTarget(notes, "export const note = 1;\n"), "writing notes"),
-			step(commitAttempt(), "committing"),
-			endTurn("turn 3 done"),
-			step(editTarget(notes, "note = 1", "note = 2"), "editing notes"),
-			step(commitAttempt(), "committing again"),
-			endTurn("turn 4 done"),
-		]);
+		const handle = await openGuardedSession(
+			fixture.root,
+			proj,
+			[
+				...raiseThenMark(target),
+				step(writeTarget(notes, "export const note = 1;\n"), "writing notes"),
+				step(commitAttempt(), "committing"),
+				endTurn("turn 3 done"),
+				step(editTarget(notes, "note = 1", "note = 2"), "editing notes"),
+				step(commitAttempt(), "committing again"),
+				endTurn("turn 4 done"),
+			],
+			[stripToolTexts(fixture.root)],
+		);
 		// The request index each prompt starts at: an injection rides only the
 		// request pi built it for, so a turn's banner is read from that turn's
 		// own requests, never from the final transcript.

@@ -317,8 +317,10 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 	it("reads not checked, and still blocks, when the linter fails", async () => {
 		const run = await fixInImport("crash", "crash");
 		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
+		// The write's result showed it in full, so the note names it in one line.
+		expect(run.note).toContain("Still unfixed in src/b.ts: 1 blocker");
+		for (const text of run.reads) expect(text).toContain(HELD);
 		for (const text of [...run.reads, run.note]) {
-			expect(text).toContain(HELD);
 			expect(text).toContain(NOT_CHECKED);
 			expect(text).not.toContain("still running");
 		}
