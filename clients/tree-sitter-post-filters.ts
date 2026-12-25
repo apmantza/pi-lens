@@ -59,6 +59,16 @@ const TYPESCRIPT_SQL_IMPORTS = new WeakMap<
 	ReadonlySet<string>
 >();
 
+/** One parsed file's `const`/binding and import facts, by local name (#6586). */
+interface FileBindings {
+	constDeclarators: Map<string, TreeSitterNode[]>;
+	/** Names with a `let`/`var` declarator or a write that re-taints them. */
+	refused: Set<string>;
+	/** Import local name to imported name, first one in walk order. */
+	imports: Map<string, string | null>;
+}
+const FILE_BINDINGS = new WeakMap<TreeSitterNode, FileBindings>();
+
 export interface TreeSitterNode {
 	type: string;
 	text: string;
@@ -440,9 +450,28 @@ function resolveFileConstValueNode(
 	name: string,
 	rootNode: TreeSitterNode,
 ): TreeSitterNode | null {
-	const constDeclarators: TreeSitterNode[] = [];
-	let hasNonConstBinding = false;
-	let hasReassignment = false;
+	const { constDeclarators, refused } = fileBindings(rootNode);
+	const declarators = constDeclarators.get(name);
+	// Ambiguous (shadowed/duplicated), reassigned anywhere, or backed by a
+	// non-const binding somewhere in the file: refuse to resolve.
+	return !refused.has(name) && declarators?.length === 1
+		? (declarators[0].childForFieldName?.("value") ?? null)
+		: null;
+}
+
+/**
+ * The file's binding facts, from one tree walk per parsed root: a walk per
+ * rule match is quadratic in the file's size (#6586).
+ */
+function fileBindings(rootNode: TreeSitterNode): FileBindings {
+	const cached = FILE_BINDINGS.get(rootNode);
+	if (cached) return cached;
+	const constDeclarators = new Map<string, TreeSitterNode[]>();
+	const refused = new Set<string>();
+	const imports = new Map<string, string | null>();
+	const addImport = (local: string, imported: string | null): void => {
+		if (!imports.has(local)) imports.set(local, imported);
+	};
 
 	const stack: TreeSitterNode[] = [rootNode];
 	while (stack.length > 0) {
@@ -450,15 +479,17 @@ function resolveFileConstValueNode(
 		if (!node) continue;
 		if (node.type === "variable_declarator") {
 			const nameNode = node.childForFieldName?.("name");
-			if (nameNode?.type === "identifier" && nameNode.text === name) {
+			if (nameNode?.type === "identifier") {
 				const decl = node.parent;
 				const isConst =
 					decl?.type === "lexical_declaration" &&
-					(decl.children ?? []).some((c) => c.type === "const");
+					decl.childForFieldName?.("kind")?.type === "const";
 				if (isConst) {
-					constDeclarators.push(node);
+					const found = constDeclarators.get(nameNode.text);
+					if (found) found.push(node);
+					else constDeclarators.set(nameNode.text, [node]);
 				} else {
-					hasNonConstBinding = true;
+					refused.add(nameNode.text);
 				}
 			}
 		} else if (
@@ -466,13 +497,12 @@ function resolveFileConstValueNode(
 			node.type === "augmented_assignment_expression"
 		) {
 			const left = node.childForFieldName?.("left");
-			if (left?.type === "identifier" && left.text === name) {
-				hasReassignment = true;
+			if (left?.type === "identifier") {
+				refused.add(left.text);
 			} else if (
 				(left?.type === "member_expression" ||
 					left?.type === "subscript_expression") &&
-				left.childForFieldName?.("object")?.type === "identifier" &&
-				left.childForFieldName?.("object")?.text === name
+				left.childForFieldName?.("object")?.type === "identifier"
 			) {
 				// Property/subscript write to the bound receiver
 				// (`name.<prop> = …` / `name[…] = …`). Any origin/host/path/
@@ -485,20 +515,29 @@ function resolveFileConstValueNode(
 				const searchOnly =
 					left.type === "member_expression" &&
 					left.childForFieldName?.("property")?.text === "search";
-				if (!searchOnly) {
-					hasReassignment = true;
-				}
+				const object = left.childForFieldName?.("object")?.text;
+				if (!searchOnly && object !== undefined) refused.add(object);
+			}
+		} else if (node.type === "import_specifier") {
+			const nameNode = node.childForFieldName?.("name");
+			const local = (node.childForFieldName?.("alias") ?? nameNode)?.text;
+			if (local !== undefined) addImport(local, nameNode?.text ?? null);
+		} else if (
+			node.type === "namespace_import" ||
+			node.type === "import_clause"
+		) {
+			// `import X from …` / `import * as X from …` — default/namespace
+			// local binding is a direct identifier child.
+			for (const c of node.children ?? []) {
+				if (c.type === "identifier") addImport(c.text, c.text);
 			}
 		}
 		for (const child of node.children ?? []) stack.push(child);
 	}
 
-	// Ambiguous (shadowed/duplicated), reassigned anywhere, or backed by a
-	// non-const binding somewhere in the file: refuse to resolve.
-	if (hasNonConstBinding || hasReassignment || constDeclarators.length !== 1) {
-		return null;
-	}
-	return constDeclarators[0].childForFieldName?.("value") ?? null;
+	const bindings = { constDeclarators, refused, imports };
+	FILE_BINDINGS.set(rootNode, bindings);
+	return bindings;
 }
 
 /**
@@ -534,28 +573,7 @@ function isImportedBinding(name: string, rootNode: TreeSitterNode): boolean {
  * `importedAs("URL") === "URL"`). Returns `null` when `name` is not imported.
  */
 function importedAs(name: string, rootNode: TreeSitterNode): string | null {
-	const stack: TreeSitterNode[] = [rootNode];
-	while (stack.length > 0) {
-		const node = stack.pop();
-		if (!node) continue;
-		if (node.type === "import_specifier") {
-			const nameNode = node.childForFieldName?.("name");
-			const aliasNode = node.childForFieldName?.("alias");
-			const local = (aliasNode ?? nameNode)?.text;
-			if (local === name) return nameNode?.text ?? null;
-		} else if (
-			node.type === "namespace_import" ||
-			node.type === "import_clause"
-		) {
-			// `import X from …` / `import * as X from …` — default/namespace
-			// local binding is a direct identifier child.
-			for (const c of node.children ?? []) {
-				if (c.type === "identifier" && c.text === name) return name;
-			}
-		}
-		for (const child of node.children ?? []) stack.push(child);
-	}
-	return null;
+	return fileBindings(rootNode).imports.get(name) ?? null;
 }
 
 /**
@@ -1908,12 +1926,38 @@ export function evaluatePostFilter(
 				"delete",
 			]);
 			if (!allowedFns.has(fn)) return false;
+			// Only flag when the URL argument looks like it could carry external
+			// input: member expressions (req.url, ctx.query.x) or identifiers
+			// whose names suggest user/external provenance. Plain generic names
+			// like `url` or `path` in internal download utilities produce too
+			// many false positives — those need data-flow analysis to resolve.
+			const looksLikeExternalInput =
+				urlText.includes(".") ||
+				/user|external|remote|input|target|webhook|callback|redirect|untrusted|arbitrary/i.test(
+					urlText,
+				);
+			if (!looksLikeExternalInput) return false;
+			const sinkObject = obj
+				? new Set([
+						"axios",
+						"http",
+						"https",
+						"got",
+						"request",
+						"superagent",
+						"undici",
+					]).has(obj)
+				: fn === "fetch";
+			if (!sinkObject) return false;
+			// The two exemptions below read the file's bindings, so the name
+			// checks above run first: they rule out most `map.get(key)` calls
+			// without any tree walk (#6586).
 			// A bare identifier that provably resolves (in this file) to a
 			// `const` initialized with a fixed string/template literal is a
 			// genuinely fixed URL — exempt it regardless of naming
 			// convention (SCREAMING_SNAKE_CASE proves nothing about
 			// provenance; see #963). Anything we cannot definitively prove
-			// falls through to the existing broad heuristic below, so
+			// is reported, so
 			// member expressions, non-literal consts, reassigned
 			// bindings, and unresolved identifiers all keep being
 			// evaluated for taint as before — a false positive here is
@@ -1929,35 +1973,15 @@ export function evaluatePostFilter(
 			// `const u = new URL(<literalPath>, <fixedBase>)`. The origin+path are
 			// fully fixed; dynamic query params set later via
 			// `u.searchParams.set(...)` don't control the destination. Anything we
-			// cannot prove fixed (param/env/member/tainted base) falls through to
-			// the broad heuristic and still fires. See #1000.
+			// cannot prove fixed (param/env/member/tainted base) still fires. See
+			// #1000.
 			if (rootNode && captures.URL) {
 				const urlVar = newUrlBaseVarName(captures.URL);
 				if (urlVar && resolvesToFixedNewUrlConst(urlVar, rootNode)) {
 					return false;
 				}
 			}
-			// Only flag when the URL argument looks like it could carry external
-			// input: member expressions (req.url, ctx.query.x) or identifiers
-			// whose names suggest user/external provenance. Plain generic names
-			// like `url` or `path` in internal download utilities produce too
-			// many false positives — those need data-flow analysis to resolve.
-			const looksLikeExternalInput =
-				urlText.includes(".") ||
-				/user|external|remote|input|target|webhook|callback|redirect|untrusted|arbitrary/i.test(
-					urlText,
-				);
-			if (!looksLikeExternalInput) return false;
-			if (!obj) return fn === "fetch";
-			return new Set([
-				"axios",
-				"http",
-				"https",
-				"got",
-				"request",
-				"superagent",
-				"undici",
-			]).has(obj);
+			return true;
 		}
 		case "ts_weak_hash_algorithm":
 			return (
