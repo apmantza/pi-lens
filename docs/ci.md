@@ -72,16 +72,16 @@ non-advisory row: absent on a pull request, and a manual dispatch on a branch
 reads as advisory unless the PR author is a bot (#4090, #5062).
 
 On a pull request, `TLA+ models`
-model-checks only when `formal/` (or its checker or ci.yml) changed, but not for
+model-checks only when `formal/` (or its checker, the classifier, the shard
+packer or ci.yml) changed, but not for
 `formal/coverage-map.json` or `formal/switch-pins.json`, which it never reads:
 its shards skip at job level as `TLA+ checks`. The shards check only the
 `formal/<folder>/` folders the diff moves (`formal_dirs`,
 `check-tla-models.mjs --dirs`). A cost-table change adds the folders of its
 added, removed or changed `files` and `states` rows; an unreadable side or a
 change outside those rows (`sources`, the run ids, excepted) checks every
-model. So does a change to the checker, the
-classifier, the shard packer, ci.yml, or any other kind of file under `formal/`
-checks every model (#5182). A master push model-checks only when its own range changes `formal/` or what runs
+model. A change to the checker, the classifier, the shard packer, ci.yml, or any
+other kind of file under `formal/` also checks every model (#5182). A master push model-checks only when its own range changes `formal/` or what runs
 it (`changes` passes `--before` and `--after`, #3878); `tla-nightly.yml` runs
 every model nightly and reports note-only drift. Every other event, and a push
 whose range cannot be read, model-checks (`changes` sets `formal=true`). A
