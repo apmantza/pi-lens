@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { publishAgentDeletes } from "../../clients/agent-delete.js";
+import { sweepInlineBlockerPastEof } from "../../clients/blocker-past-eof.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
 import {
@@ -31,6 +32,7 @@ import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
 import { getLSPService, resetLSPService } from "../../clients/lsp/index.js";
 import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import type { LspMutationContext } from "../../clients/lsp-mutation.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -48,6 +50,7 @@ import {
 	addRenameClient,
 	makeRenameClient,
 } from "../support/lsp-rename-client-double.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 let env: ReturnType<typeof setupTestEnvironment>;
@@ -60,6 +63,14 @@ const notified = vi.fn(async (_filePath: string, _type: number) => undefined);
 let calls = 0;
 
 const at = (name: string): string => path.join(root, name);
+/** As a publish spells a path: the path-key form, forward-slashed on Windows. */
+const keys = (files: readonly string[]): string[] => files.map(normalizeMapKey);
+const publishedPaths = () =>
+	publishes.map(({ paths }) => (paths === "unknown" ? paths : keys(paths)));
+const toldDeleted = () =>
+	keys(
+		notified.mock.calls.filter(([, type]) => type === 3).map(([file]) => file),
+	);
 
 function write(name: string, text = "export const x = 1;\n"): string {
 	fs.mkdirSync(path.dirname(at(name)), { recursive: true });
@@ -280,11 +291,9 @@ describe("a deleted file is one published change (#6541)", () => {
 
 			await run();
 
-			expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+			expect(publishedPaths()).toEqual([keys([gone])]);
 			expect(runtime.projectSeq).toBeGreaterThan(before);
-			expect(notified.mock.calls.filter(([, type]) => type === 3)).toEqual([
-				[gone, 3],
-			]);
+			expect(toldDeleted()).toEqual(keys([gone]));
 		});
 
 	for (const [name, run] of FILE_ROUTES)
@@ -315,8 +324,9 @@ describe("a stored project check after a delete", () => {
 			const refusedAt = () =>
 				workspaceFileCreatedAtFor(
 					() => true,
-					(held) => held === root,
-					({ path: changed }) => changed === root,
+					// The form the publisher records and `createdSince` compares.
+					(held) => held === normalizeMapKey(root),
+					({ path: changed }) => changed === normalizeMapKey(root),
 				);
 			expect(refusedAt()).toBe(0);
 
@@ -338,10 +348,8 @@ describe("a deleted folder reaches every file pi-lens held under it", () => {
 
 			await run();
 
-			expect(publishes.map(({ paths }) => paths)).toEqual([[at("src")]]);
-			expect(
-				notified.mock.calls.filter(([, type]) => type === 3).map(([p]) => p),
-			).toEqual(files);
+			expect(publishedPaths()).toEqual([keys([at("src")])]);
+			expect(toldDeleted()).toEqual(keys(files));
 			expect(reads(importer)).toBe("not checked");
 			expect(reads(besides)).toBe("checked");
 		});
@@ -404,7 +412,7 @@ describe("a delete the hooks could miss", () => {
 		const gone = write("src/gone.ts");
 		const importer = clean("app.ts", 'import "./src/gone";\n');
 		await bash("rm src/gone.ts; false", { isError: true });
-		expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+		expect(publishedPaths()).toEqual([keys([gone])]);
 		expect(reads(importer)).toBe("not checked");
 	});
 
@@ -412,7 +420,7 @@ describe("a delete the hooks could miss", () => {
 		const gone = write("pkg/gone.ts");
 		const importer = clean("pkg/app.ts", 'import "./gone";\n');
 		await bash("rm gone.ts", { cwd: at("pkg") });
-		expect(publishes.map(({ paths }) => paths)).toEqual([[gone]]);
+		expect(publishedPaths()).toEqual([keys([gone])]);
 		expect(reads(importer)).toBe("not checked");
 	});
 });
@@ -576,15 +584,48 @@ describe("what a delete leaves in the records", () => {
 	it("importers past the time budget are not checked, and it is recorded", async () => {
 		write("gone.ts");
 		const unread = clean("app.ts", 'import "node:fs";\n');
-		// A TypeScript file is no dependency of it, judged or not.
+		// Of another language, and still not checked: its imports were not read.
 		const foreign = clean("Main.swift", "main()\n");
 		let now = 0;
 		vi.spyOn(performance, "now").mockImplementation(() => (now += 1_000));
 		await bash("rm gone.ts");
 		vi.mocked(performance.now).mockRestore();
 		expect(reads(unread)).toBe("not checked");
-		expect(reads(foreign)).toBe("checked");
+		expect(reads(foreign)).toBe("not checked");
 		expect(recorded("gone-importers-incomplete")).toHaveLength(1);
+	});
+
+	// Recurrence: the known files' keys were lowercased on Windows and the
+	// folder's was not, so a deleted folder held none of them.
+	it("matches a deleted folder to its files in one key form on Windows", async () => {
+		const forgotten: string[] = [];
+		await withPlatform("win32", () =>
+			publishAgentDeletes({
+				root,
+				gone: ["Repo/Src"],
+				source: "bash-delete",
+				readGuard: {
+					hasKnownPath: () => true,
+					getTrackedPaths: () => ["Repo/Src/a.ts"],
+					forgetPath: (file) => void forgotten.push(file),
+				},
+			}),
+		);
+		expect(forgotten).toContain("Repo/Src/a.ts");
+	});
+
+	// Recurrence: the bridge forgets the path, then its publisher runs after an
+	// import and forgot the read of the file written there since.
+	it("keeps the read of a file that is back before the publish ran", async () => {
+		const back = write("back.ts");
+		runtime.readGuard.recordWritten(back);
+		await publishAgentDeletes({
+			root,
+			gone: [back],
+			source: "bridge-delete",
+			readGuard: runtime.readGuard,
+		});
+		expect(runtime.readGuard.hasKnownPath(back)).toBe(true);
 	});
 
 	it("a publish that fails is recorded and does not throw", async () => {
@@ -727,8 +768,15 @@ describe("the commit gate after a delete", () => {
 			await run();
 			expect(commit().block).toBe(true);
 			expect(commit().block).toBe(true);
-			expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
-				{ filePath: at(to), diagnostics: [{ filePath: at(to) }] },
+			expect(
+				runtime.blockers
+					.getInlineBlockersSnapshot()
+					.map(({ filePath, diagnostics }) => ({
+						filePath: normalizeMapKey(filePath),
+						diagnostics: keys((diagnostics ?? []).map((d) => d.filePath ?? "")),
+					})),
+			).toEqual([
+				{ filePath: normalizeMapKey(at(to)), diagnostics: keys([at(to)]) },
 			]);
 		});
 
@@ -742,6 +790,101 @@ describe("the commit gate after a delete", () => {
 			});
 		});
 	}
+
+	const held = () =>
+		runtime.blockers
+			.getInlineBlockersSnapshot()
+			.map((r) => [
+				path.relative(root, r.filePath),
+				[...(r.sources ?? [])].sort().join("+"),
+			])
+			.sort();
+
+	// Recurrence: the first destination with the bytes took both findings, and
+	// the other was committed unchecked.
+	it("two moved files with the same bytes: each destination holds both findings", async () => {
+		blocked("a.ts", "bad();\n", "tree-sitter");
+		blocked("b.ts", "bad();\n", "lsp");
+		await bash("mv a.ts c.ts && mv b.ts d.ts");
+		expect(held()).toEqual([
+			["c.ts", "lsp+tree-sitter"],
+			["d.ts", "lsp+tree-sitter"],
+		]);
+	});
+
+	// Recurrence: the carried record replaced the destination's, whose finding
+	// no source had answered.
+	it("a move onto a blocked file keeps both findings until each source answers", async () => {
+		blocked("a.ts", "bad();\n", "tree-sitter");
+		blocked("b.ts", "bad();\nworse();\n", "lsp");
+		const b = at("b.ts");
+		runtime.blockers.recordDeferredInlineBlockers(
+			b,
+			[
+				{
+					id: "two",
+					message: "worse call",
+					filePath: b,
+					line: 5,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+					runnerId: "lsp",
+				},
+			],
+			{ recordedAtMs: Date.now() },
+		);
+		await bash("mv a.ts b.ts");
+		expect(held()).toEqual([["b.ts", "lsp+tree-sitter"]]);
+		// The overwritten file's line 5 is no line of these bytes.
+		expect(sweepInlineBlockerPastEof(runtime, root).demoted).toBe(0);
+		const answer = (runner: string) =>
+			runtime.blockers.clearInlineBlockers(b, undefined, undefined, {
+				authored: true,
+				sha256: hashContentBytes(Buffer.from("bad();\n")),
+				answered: [runner],
+			});
+		expect(answer("tree-sitter")).toBe(false);
+		expect(answer("lsp")).toBe(false);
+		expect(commit().block).toBe(true);
+	});
+
+	it("a move onto a blocked file whose record is text only keeps its text", async () => {
+		blocked("a.ts", "bad();\n", "lsp");
+		const b = write("b.ts", "old();\n");
+		runtime.blockers.recordInlineBlockers(b, "older finding");
+		await bash("mv a.ts b.ts");
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
+		expect(record?.summary).toContain("older finding");
+		expect(record?.summary).toContain("bad call");
+		// What raised the text is not known, so no server's answer retires it.
+		expect(
+			runtime.blockers.retireInlineBlockerOnConfirmedClean(b, undefined, [
+				"lsp",
+			]),
+		).toBe(false);
+	});
+
+	// Recurrence: a demotion or a policy verdict of one side outlived the merge,
+	// so the other side's findings were shown as out of date or not counted.
+	it("a merged record is live: no demotion or policy verdict of either side", async () => {
+		const a = blocked("a.ts", "bad();\n", "lsp");
+		blocked("b.ts", "bad();\n", "lsp");
+		runtime.blockers.markImportGone(a, at("missing.ts"));
+		runtime.blockers.applyInlineBlockerPolicyVerdicts([a]);
+		// No check of the new path, as for a workspace edit.
+		fs.renameSync(a, at("b.ts"));
+		await publishAgentDeletes({
+			root,
+			gone: [a],
+			arrived: [at("b.ts")],
+			source: "workspace-edit",
+			runtime,
+		});
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
+		expect(record).toMatchObject({ stale: false, policySuppressed: false });
+		expect(record?.goneImport).toBeUndefined();
+	});
 
 	it("a renamed file is released once the runner that raised its finding answers clean", async () => {
 		blocked("bad.ts", "bad();\n", "tree-sitter");

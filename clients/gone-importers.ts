@@ -163,7 +163,8 @@ async function judgeImporter(
 			: "unknown";
 	let answer: "unknown" | "out" = "out";
 	for (let at = 0; at < queue.length; at += 1) {
-		if (at >= MAX_REEXPORT_WALK || past()) return doubt;
+		// Its imports are not read, so not even their language is known.
+		if (at >= MAX_REEXPORT_WALK || past()) return "unknown";
 		const file = queue[at]!;
 		const key = normalizeMapKey(file);
 		const imports = await importsOf(file);
