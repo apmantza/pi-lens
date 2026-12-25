@@ -603,9 +603,14 @@ jobs:
   #   N=8  379 s   8.7 min  11.6 min   (measured: 597 to 661 s, 10.8 min at the
   #                                   median of five runs)
   #
-  # Since #3801 only the wall-clock-budget files run one at a time (the reasons
-  # are in docs/ci.md), and the plan for N=8 is 283 s. Measure the shards again
-  # before you change the count.
+  # Since #3801 `lsp-spawn-heavy` (three files at once) and `real-harness` (two)
+  # run several files at a time; the other lanes did not change. Only
+  # wall-clock-budget, grammar-heavy and tmp-fixture-hygiene run one file at a
+  # time (the reasons are in docs/ci.md). Measured on CI run 51803424203, the eight
+  # shards took 479, 461, 347, 430, 377, 334, 450 and 450 s: 55.5 min in sum, the
+  # slowest 479 s. Six recent PR runs without this change summed to 58.0 to 67.8
+  # min (median 61), the slowest 568 to 622 s. Measure the shards again before
+  # you change the count.
   #
   # Before that, the measured median was 83% of the 13-minute cap, so about 3 in 100 runs were
   # cut (projected from 144 five-shard runs) until #6553 shortens the suite. There

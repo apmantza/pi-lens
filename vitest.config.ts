@@ -354,10 +354,15 @@ const lspSpawnHeavyInclude = [
 	// diagnostics publish, one didChange round trip). Real child + real wire,
 	// same #1022/#2332 contention class as its lane siblings.
 	"tests/clients/dispatch/runners/shuck-lsp-smoke.test.ts",
-	// #4493: real git repositories and fake-LSP children driven through the
-	// tool_call/tool_result seams (flake-shape admission); #3801: the three
-	// describes run from three files over tests/support/head-move-resync-kit.ts.
+	// #4476, #4493, #4507 and the sibling-worktree case (#3801: 4476 and 4507 were
+	// split out of 4493): real git repositories and real fake-LSP children
+	// driven through the tool_call/tool_result seams (flake-shape admission). All
+	// four build their repositories and servers through
+	// tests/support/head-move-resync-kit.ts, which starts a real fake-LSP child.
 	"tests/clients/head-move-resync-4476.test.ts",
+	"tests/clients/head-move-resync-4493.test.ts",
+	"tests/clients/head-move-resync-4507.test.ts",
+	"tests/clients/head-move-resync-sibling-worktree.test.ts",
 	// #6369: a real touchFile send to the fake LSP child (flake-shape admission).
 	"tests/clients/late-answer-drain-real-child.test.ts",
 	// #5559: a real rust-analyzer child (skipped, with a named reason, when none
@@ -504,6 +509,10 @@ const lspSpawnHeavyInclude = [
 	// same project overrides, one held 8 s; the session adds pi's own turn loop
 	// on top of the wait.
 	"tests/index-4632-s7-turn-end-ordering.test.ts",
+	// #4913: the marker project's TypeScript server is a real fake-LSP child the
+	// extension spawns (tests/support/marker-lsp-project.ts), read off the marker
+	// file; the census misses it because the test names no spawn seam itself.
+	"tests/index-4913-no-lens-spawn.test.ts",
 	// #5248: lsp_navigation rename, rename_file and executeCommand through a REAL
 	// pi AgentSession over a real fake-LSP child; the commit gate reads the
 	// verdicts the multi-file dispatch publishes.
@@ -810,7 +819,9 @@ export const wallClockBudgetInclude = [
 // takes 5 s or more and its process tree uses at most half a core: run it alone under
 // `/usr/bin/time -v`, take off 2.3 s (user + system) for the vitest start, and
 // divide by the file's seconds. Three such files leave more than half of a 4-core
-// runner idle. A file that flakes here goes back by deleting its row.
+// runner idle. A file that flakes here moves to `wallClockBudgetInclude`, with a
+// written reason there. Deleting its row is not the fix: the file would then run
+// in the parallel `default` project.
 export const waitingInclude = [
 	"tests/clients/cascade-retouch-push-only-5675.test.ts",
 	"tests/clients/dispatch/runner-spawn-timeout-cooldown.test.ts",

@@ -265,6 +265,9 @@ beside other files took a case past its limit. A slow test or a real child alone
 no reason; that file goes to `default`, or to `lsp-spawn-heavy` with a language
 server. The roster and each reason are in `wallClockBudgetInclude` in
 `vitest.config.ts`, and `tests/config/timing-sensitive-coverage.test.ts` checks them.
+Since #3801, `lsp-spawn-heavy` (three files at once) and `real-harness` (two) run
+several files at a time; the other lanes did not change. `grammar-heavy` and
+`tmp-fixture-hygiene` also have one worker, next to `wall-clock-budget`.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
 A push that relied on a pull request run has no shard artifacts: download those of
 the run it names.
