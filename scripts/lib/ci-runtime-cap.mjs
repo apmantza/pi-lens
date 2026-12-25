@@ -349,6 +349,10 @@ export function p90CapReport({
 			if (job?.conclusion === "skipped") continue;
 			const seconds = checkRunSeconds(job);
 			if (seconds === null || seconds <= 0) continue;
+			// #3801: a newer master push cancels this job early, which is no
+			// runtime sample. A cancel at the cap is a timeout and stays one.
+			if (job?.conclusion === "cancelled" && seconds < entry.capMinutes * 60)
+				continue;
 			const group = byName.get(name) ?? { entry, context, samples: [] };
 			group.samples.push(seconds);
 			byName.set(name, group);

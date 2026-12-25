@@ -19,6 +19,7 @@ import {
 	pathsFromPrFiles,
 	HOT_PATH_PATHS,
 	POSIX_PROCESS_PATHS,
+	MACOS_PATHS,
 	PR_FILES_API_CAP,
 	PR_SMOKE_PATHS,
 	TRUST_BOUNDARY_PATHS,
@@ -914,9 +915,10 @@ describe("run (the CLI the changes job calls)", () => {
 				install: "false",
 				posix: "false",
 				trust: "false",
+				macos: "false",
 			});
 			expect(fs.readFileSync(files.summary, "utf8")).toMatch(
-				/^changes: code=false formal=false smoke=false hotpath=false install=false posix=false trust=false -- docs-only diff/,
+				/^changes: code=false formal=false smoke=false hotpath=false install=false posix=false trust=false macos=false -- docs-only diff/,
 			);
 		});
 	});
@@ -941,9 +943,10 @@ describe("run (the CLI the changes job calls)", () => {
 				install: "false",
 				posix: "false",
 				trust: "true",
+				macos: "false",
 			});
 			expect(fs.readFileSync(files.summary, "utf8")).toMatch(
-				/^changes: code=false formal=false smoke=false hotpath=false install=false posix=false trust=true -- docs-only diff/,
+				/^changes: code=false formal=false smoke=false hotpath=false install=false posix=false trust=true macos=false -- docs-only diff/,
 			);
 		});
 	});
@@ -972,6 +975,7 @@ describe("run (the CLI the changes job calls)", () => {
 					install: "true",
 					posix: "true",
 					trust: "true",
+					macos: "true",
 				});
 			});
 		},
@@ -998,6 +1002,7 @@ describe("run (the CLI the changes job calls)", () => {
 				install: "true",
 				posix: "true",
 				trust: "true",
+				macos: "true",
 			});
 		});
 	});
@@ -1104,6 +1109,7 @@ describe("run on a push (#3878)", () => {
 		install: "true",
 		posix: "true",
 		trust: "true",
+		macos: "true",
 	};
 	function push(
 		args: string[],
@@ -1479,5 +1485,43 @@ describe("the TLA+ cost table selects the folders of its changed rows (#5182)", 
 		});
 		expect(calls[0]).toBe("rev-parse --verify --quiet HEAD^2");
 		expect(tables).toEqual({ base: `HEAD^1:${TABLE}`, head: `HEAD:${TABLE}` });
+	});
+});
+
+// #3801: `macos` decides whether a pull request runs the macOS leg of ci.yml.
+describe("classifyChangedFiles macos", () => {
+	const macos = (paths: string[]) => classifyChangedFiles(paths).macos;
+
+	it.each(MACOS_PATHS)("is true for %s", (entry) => {
+		const file = entry.replace("**", "x/y.ts").replace("*", "x");
+		expect(macos([file])).toBe(true);
+	});
+
+	it.each([
+		"package.json",
+		"clients/installer/index.ts",
+		"clients/safe-spawn.ts",
+		"clients/spawn-output-cap.ts",
+		"clients/process-snapshot.ts",
+		"clients/runtime-session.ts",
+		"clients/path-utils.ts",
+		"clients/lsp/launch.ts",
+		"index.ts",
+	])("covers the install, startup or process file %s", (file) => {
+		expect(macos(["docs/a.md", file])).toBe(true);
+	});
+
+	it.each(["docs/a.md", "clients/formatters.ts", "tests/clients/foo.test.ts"])(
+		"is false for %s",
+		(file) => {
+			expect(macos([file])).toBe(false);
+		},
+	);
+
+	it("is true when the list cannot be trusted", () => {
+		expect(macos([])).toBe(true);
+		expect(
+			macos(Array.from({ length: PR_FILES_API_CAP }, (_, i) => `docs/${i}.md`)),
+		).toBe(true);
 	});
 });

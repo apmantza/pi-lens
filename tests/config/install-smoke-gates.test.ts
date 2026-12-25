@@ -490,7 +490,15 @@ describe.each(MATRIX_GATED_JOBS)(
 			expect(cellsFor("pull_request")).toEqual([...prCells]);
 		});
 
-		it.each(["push", "schedule", "workflow_dispatch"])(
+		// #3801: macOS legs got no machine on 14 of 38 pushes; the schedule
+		// and a dispatch still run every cell.
+		it("runs no macOS cell on a push to master", () => {
+			expect(cellsFor("push", "true").sort()).toEqual(
+				fullCells.filter((cell) => !cell.startsWith("macos-")).sort(),
+			);
+		});
+
+		it.each(["schedule", "workflow_dispatch"])(
 			"keeps the full matrix on %s",
 			(event) => {
 				expect(cellsFor(event).sort()).toEqual([...fullCells].sort());
@@ -614,5 +622,45 @@ describe("strict-install.yml writer split (#4077)", () => {
 				)?.[1];
 			expect(stepIds.has(id), `${output} -> ${source}`).toBe(true);
 		}
+	});
+});
+
+// #3801: pushes and most pull requests no longer run the ci.yml macOS leg, so
+// a scheduled run must. Recurrence: a leg that runs nowhere reads as passing.
+describe("install-smoke.yml macos-nightly (#3801)", () => {
+	const job = (
+		loadWorkflow() as unknown as {
+			jobs: Record<
+				string,
+				{
+					if?: string;
+					uses?: string;
+					with?: Record<string, unknown>;
+					permissions?: Record<string, string>;
+				}
+			>;
+		}
+	).jobs["macos-nightly"];
+
+	it("calls ci.yml for its macOS leg alone, on schedule and dispatch", () => {
+		expect(job?.uses).toBe("./.github/workflows/ci.yml");
+		expect(job?.with).toEqual({ macos_only: true });
+		expect(job?.if).toBe(
+			"github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+		);
+	});
+
+	// GitHub refuses the whole run at startup when a called job asks for more
+	// than its caller grants, skipped jobs included.
+	it("grants every permission a ci.yml job asks for", () => {
+		const ci = yaml.load(
+			readFileSync(
+				resolve(import.meta.dirname, "../../.github/workflows/ci.yml"),
+				"utf8",
+			),
+		) as { jobs: Record<string, { permissions?: Record<string, string> }> };
+		for (const [id, called] of Object.entries(ci.jobs))
+			for (const [scope, access] of Object.entries(called.permissions ?? {}))
+				expect(job?.permissions?.[scope], `${id}: ${scope}`).toBe(access);
 	});
 });

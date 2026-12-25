@@ -106,7 +106,7 @@ describe("hot-path latency workflow (#4363)", () => {
 		// #5182: `!cancelled()` also keeps it running after a red `changes`.
 		// #3801: a master push that relies on a pull request run is the one skip.
 		expect(job.if).toBe(
-			"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}",
+			"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}",
 		);
 		expect(job.needs).toEqual(["changes", "reuse-pr-run"]);
 		const changes = workflow.jobs.changes;

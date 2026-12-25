@@ -1284,6 +1284,15 @@ export function formatUntestedLines(rows) {
 		...rows
 			.filter((row) => row.untested)
 			.map((row) => `Untested on macOS: ${row.name} (${row.untested})`),
+		// #3801: a push and most pull requests skip the leg; skipped is not tested.
+		...rows
+			.filter(
+				(row) =>
+					row.name === INSTALL_TEST_MACOS && row.conclusion === "skipped",
+			)
+			.map(
+				(row) => `Untested on macOS: ${row.name} (skipped; it runs nightly)`,
+			),
 		...(missing ? ["Untested on macOS (no check ran)"] : []),
 	];
 }

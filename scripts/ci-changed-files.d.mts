@@ -3,6 +3,7 @@ export declare const PR_SMOKE_PATHS: string[];
 export declare const HOT_PATH_PATHS: string[];
 export declare const INSTALL_PATHS: string[];
 export declare const POSIX_PROCESS_PATHS: string[];
+export declare const MACOS_PATHS: string[];
 export declare const TRUST_LABEL: string;
 export declare const TRUST_BOUNDARY_PATHS: string[];
 export declare function classifyChangedFiles(
@@ -20,6 +21,7 @@ export declare function classifyChangedFiles(
 	install: boolean;
 	posix: boolean;
 	trust: boolean;
+	macos: boolean;
 	reason: string;
 };
 export declare function pathsFromPrFiles(

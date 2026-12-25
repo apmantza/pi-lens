@@ -186,6 +186,7 @@ const NO_CELL: Record<string, string> = {
 	"gen-cargo-modules-snapshot.mjs": "rewrites a tracked fixture on any argv",
 	"gen-language-snapshot.mjs": "rewrites a tracked fixture on any argv",
 	"lane-check.mjs": "runs `npm` in the working directory on any argv",
+	"last-macos-pass.mjs": "calls the GitHub API through `gh` on any argv",
 	"lib/mutation-touch-build.mjs": "touches build mtimes and prints nothing",
 	"lint-js-advisory.mjs": "runs oxlint over the tree on any argv",
 	"promote-lsp-idle-eviction.mjs": "rewrites the capability docs on any argv",

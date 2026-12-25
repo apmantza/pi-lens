@@ -349,7 +349,7 @@ describe("required-context and CI-shape census", () => {
 	it("keeps the Unit tests aggregate name and starts it on every red shard set", () => {
 		expect(CI.jobs["unit-tests"].name).toBe("Unit tests");
 		expect(CI.jobs["unit-tests"].if).toBe(
-			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'",
+			"${{ always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success' && !inputs.macos_only }}",
 		);
 	});
 });

@@ -58,6 +58,7 @@ type Ctx = {
 	results: Record<string, string>;
 	outputs: Record<string, Record<string, string>>;
 	matrixOs?: string;
+	macosOnly?: boolean;
 };
 
 function evaluate(rawExpression: string, ctx: Ctx): boolean {
@@ -79,6 +80,7 @@ function evaluate(rawExpression: string, ctx: Ctx): boolean {
 		if (token === "always()") return true;
 		if (token === "cancelled()") return false;
 		if (token === "github.event_name") return ctx.event;
+		if (token === "inputs.macos_only") return ctx.macosOnly ?? false;
 		if (token === "matrix.os") return ctx.matrixOs ?? "";
 		let match = /^needs\.([\w-]+)\.result$/.exec(token);
 		if (match) return ctx.results[match[1]] ?? "";
@@ -187,6 +189,7 @@ function simulate(
 	changesFails = false,
 	forced: Record<string, string> = {},
 	reuse: Record<string, string> = {},
+	macosOnly = false,
 ) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-docs-skip-"));
 	const output = path.join(dir, "output");
@@ -237,7 +240,7 @@ function simulate(
 			if (!id) throw new Error("needs cycle");
 			remaining.splice(remaining.indexOf(id), 1);
 			const job = CI[id];
-			const ctx: Ctx = { event, changes, results, outputs };
+			const ctx: Ctx = { event, changes, results, outputs, macosOnly };
 			const implicitSuccess = [...ancestorsOf(id)].every(
 				(ancestor) => results[ancestor] === "success",
 			);
@@ -359,7 +362,7 @@ describe("CI gate (#5505)", () => {
 		});
 
 	it("always judges the full job graph without a checkout or a tolerated exit", () => {
-		expect(gate?.if).toBe("always()");
+		expect(gate?.if).toBe("${{ always() && !inputs.macos_only }}");
 		expect(gate).toHaveProperty("permissions", {});
 		expect(asList(gate.needs).sort(byCodeUnit)).toEqual(inputs);
 		expect(gate).not.toHaveProperty("continue-on-error");
@@ -378,8 +381,7 @@ describe("CI gate (#5505)", () => {
 		expect([...ancestorsOf("ci-gate")]).not.toContain("install-test-macos");
 		expect(macos.name).toBe(CI["install-test"].name);
 		expect(macos.steps).toEqual(CI["install-test"].steps);
-		expect(macos.if).toBeUndefined();
-		expect(macos.needs).toBeUndefined();
+		expect(macos.needs).toBe("changes");
 		expect(macos).not.toHaveProperty("continue-on-error");
 		const text = fs.readFileSync(".github/workflows/ci.yml", "utf8");
 		expect(text).toContain("steps: *install-test-steps\n");
@@ -547,12 +549,15 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			install: "false",
 			posix: "false",
 			trust: "false",
+			macos: "false",
 		});
 		// Recurrence (#5082): the four shard jobs of a diff that cannot change
 		// formal/ held a runner slot each (72 of 73 audited pull requests).
 		expect(results[TLA_SHARDS]).toBe("skipped");
 		for (const id of ["changes", "lint-and-typecheck", ...TEST_JOBS]) {
-			expect(results[id], id).toBe("success");
+			expect(results[id], id).toBe(
+				id === "install-test-macos" ? "skipped" : "success",
+			);
 		}
 	});
 
@@ -591,8 +596,10 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		// #6483: the macOS leg is its own job running the same steps.
 		const run = (event: string, files: string[]) => {
 			const sim = simulate(event, files);
-			expect(sim.results["install-test-macos"]).toBe(
-				sim.results["install-test"],
+			// #3801: the macOS leg is skipped on a push and on a diff no macOS
+			// path touches; its steps are read as they would run when selected.
+			expect(["success", "skipped"]).toContain(
+				sim.results["install-test-macos"],
 			);
 			return {
 				job: sim.results["install-test"],
@@ -746,7 +753,13 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 	])("runs everything when %s joins a docs diff", (file) => {
 		const { changes, results } = simulate("pull_request", [...DOCS_ONLY, file]);
 		expect(changes.code).toBe("true");
-		for (const id of TEST_JOBS) expect(results[id], id).toBe("success");
+		// #3801: of these, only ci.yml is a macOS path.
+		for (const id of TEST_JOBS)
+			expect(results[id], id).toBe(
+				id === "install-test-macos" && file !== ".github/workflows/ci.yml"
+					? "skipped"
+					: "success",
+			);
 		// formal/, the checker and ci.yml itself are the formal triggers
 		expect(results[TLA_SHARDS], TLA_SHARDS).toBe(
 			["formal/file-locks/FileLock.tla", ".github/workflows/ci.yml"].includes(
@@ -778,6 +791,7 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 			install: "true",
 			posix: "true",
 			trust: "true",
+			macos: "true",
 		});
 		for (const id of [...TEST_JOBS, TLA_SHARDS]) {
 			expect(results[id], id).toBe("success");
@@ -807,9 +821,14 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 					install: "true",
 					posix: "true",
 					trust: "true",
+					macos: "true",
 				});
 				expect(results[TLA_SHARDS]).toBe("skipped");
-				for (const id of TEST_JOBS) expect(results[id], id).toBe("success");
+				// #3801: no macOS leg on a push.
+				for (const id of TEST_JOBS)
+					expect(results[id], id).toBe(
+						id === "install-test-macos" ? "skipped" : "success",
+					);
 			},
 		);
 
@@ -867,6 +886,8 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		(_label, event, files) => {
 			const { results } = simulate(event, files);
 			for (const [context, id] of Object.entries(REQUIRED_FROM_CI)) {
+				// #3801: the macOS leg is not a required check; it skips.
+				if (id === "install-test-macos") continue;
 				expect(results[id], `${context} <- ${id}`).toBe("success");
 			}
 			expect(CI["install-test"].strategy?.matrix?.os).toEqual([
@@ -967,15 +988,52 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 		expect(dependents).toEqual([
 			"ci-gate",
 			"install-test",
+			"install-test-macos",
 			"latency",
 			"prod-install-build",
 			"tla-models",
 			"tla-shards",
 		]);
-		expect(CI["install-test"].if).toBe("${{ !cancelled() }}");
+		expect(CI["install-test"].if).toBe(
+			"${{ !cancelled() && !inputs.macos_only }}",
+		);
 		for (const id of ["latency", "prod-install-build"])
 			expect(CI[id].if, id).toBe(
-				"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}",
+				"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}",
+			);
+	});
+});
+
+// #3801: macOS legs got no machine on 29 of 79 pull requests; they run where a
+// diff can change macOS behaviour and otherwise nightly.
+describe("#3801 when the ci.yml macOS leg runs", () => {
+	const macos = (event: string, files: string[]) =>
+		simulate(event, files).results["install-test-macos"];
+
+	it.each([
+		["docs-only", DOCS_ONLY, "skipped"],
+		["a test-only diff", ["tests/clients/foo.test.ts"], "skipped"],
+		["a formatter diff", ["clients/formatters.ts"], "skipped"],
+		["the installer", ["clients/installer/registry.ts"], "success"],
+		["the spawn helper", ["clients/safe-spawn.ts"], "success"],
+		["the entry point", ["index.ts"], "success"],
+		["an unreadable (empty) file list", [], "success"],
+	])("on a pull request with %s", (_label, files, result) => {
+		expect(macos("pull_request", files)).toBe(result);
+	});
+
+	it("never on a push, whatever moved, and always on a dispatch", () => {
+		expect(macos("push", ["clients/installer/registry.ts"])).toBe("skipped");
+		expect(macos("workflow_dispatch", DOCS_ONLY)).toBe("success");
+	});
+
+	// The nightly calls ci.yml for this one job; anything else running would
+	// repeat the suite and post a second `CI gate` on master's head.
+	it("runs only the macOS leg when the nightly calls ci.yml", () => {
+		const { results } = simulate("schedule", DOCS_ONLY, false, {}, {}, true);
+		for (const [id, result] of Object.entries(results))
+			expect(result, id).toBe(
+				id === "install-test-macos" ? "success" : "skipped",
 			);
 	});
 });

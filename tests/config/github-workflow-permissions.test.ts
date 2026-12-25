@@ -53,6 +53,13 @@ const EXPECTED_PERMISSIONS: Record<
 			scope: { contents: "read", "pull-requests": "read" },
 			// #6193: calls install-cells.yml, whose jobs read contents only.
 			"install-cells": { contents: "read" },
+			// #3801: calls ci.yml, which refuses to start unless its caller
+			// grants every permission a called job asks for.
+			"macos-nightly": {
+				contents: "read",
+				"pull-requests": "read",
+				actions: "read",
+			},
 			"pi-load": { contents: "read" },
 			"lsp-handshake": { contents: "read" },
 			"mise-repro": { contents: "read" },
