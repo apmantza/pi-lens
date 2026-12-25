@@ -44,6 +44,7 @@ import {
 } from "../../clients/git-guard.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -2951,5 +2952,54 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		expect(await reasons(args.file)).toEqual([
 			"late-auxiliary-no-current-answer-at-settle-bound",
 		]);
+	});
+});
+
+describe("#6625 an idle-time scanner answer obeys delta", () => {
+	/** What the settle drain says for one opengrep answer, unedited line 3. */
+	async function idle(severity: 1 | 2, reportedBefore: boolean) {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = {
+			severity,
+			message: "from july",
+			code: "rule-x",
+			source: severity === 1 ? "custom" : "opengrep",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 5 },
+			},
+		};
+		await dispatchEditedLine(
+			args.file,
+			args.cwd,
+			content,
+			1,
+			reportedBefore
+				? convertLspDiagnostics([found], args.file, { tool: "opengrep" })
+				: [],
+		);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		return JSON.stringify((await collectSettledLateAnswers(args)) ?? null);
+	}
+
+	it.each([
+		["a warning in the baseline", true],
+		["a warning pi-lens cannot place", false],
+	])("starts no request for %s", async (_name, reportedBefore) => {
+		expect(await idle(2, reportedBefore)).toBe("null");
+	});
+
+	it("starts a request for an error the file already had, and asks for a fix", async () => {
+		expect(await idle(1, true)).toContain(
+			"from july (already in the file before this edit; fix it too)",
+		);
 	});
 });

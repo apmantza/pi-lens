@@ -4,9 +4,9 @@
  * A late run's rows never enter the delta baseline, so turn end listed every
  * one as news, old ones included. {@link lateDeltaAnswer} marks each warning,
  * info and hint row when the run settles, from the evidence read when it
- * started; {@link splitLateRows} is turn end's reading of the mark. Error rows
- * are never marked (errors always show), and turn end reads no mark on a
- * blocker.
+ * started; {@link splitLateRows} is the reading of the mark. An error row is
+ * listed whatever its mark, and {@link inFileBeforeNote} asks for the old
+ * ones' fix.
  *
  * - `old`: the delta baseline has its `crossLaneKey`, or the pre-edit seed
  *   holds its identity on its line's text.
@@ -15,10 +15,11 @@
  * - `unknown`: neither. A baseline lacks every row of a runner that always
  *   runs late, so a row's absence there proves nothing.
  *
- * Nothing is stored: the evidence lives in the run's closure.
+ * A language server's late answer has no run to carry the mark, so each
+ * post-write dispatch keeps its file's closure ({@link rememberLateDelta}).
  */
 import { crossLaneKey } from "../finding-identity.js";
-import { pathsEqual } from "../path-utils.js";
+import { normalizeMapKey, pathsEqual } from "../path-utils.js";
 import {
 	classifyPreExisting,
 	coversEveryLine,
@@ -72,7 +73,6 @@ export function lateDeltaAnswer(
 		return {
 			...result,
 			diagnostics: rows.map((d): Diagnostic => {
-				if (d.severity === "error") return d;
 				if (seen.has(crossLaneKey(d)) || seeded.has(d))
 					return { ...d, lateDelta: "old" };
 				const onNamedLine =
@@ -98,8 +98,13 @@ export function splitLateRows(rows: readonly Diagnostic[]): {
 	unknown: number;
 	unknownLine: string;
 } {
-	const listed = rows.filter((d) => d.lateDelta === undefined);
-	const unknown = rows.filter((d) => d.lateDelta === "unknown").length;
+	// Errors always show, whatever their mark.
+	const listed = rows.filter(
+		(d) => d.severity === "error" || d.lateDelta === undefined,
+	);
+	const unknown = rows.filter(
+		(d) => d.severity !== "error" && d.lateDelta === "unknown",
+	).length;
 	return {
 		listed,
 		old: rows.length - listed.length - unknown,
@@ -109,4 +114,51 @@ export function splitLateRows(rows: readonly Diagnostic[]): {
 				? ""
 				: `  pi-lens cannot tell whether ${unknown} more note${unknown === 1 ? " is" : "s are"} new; not listed.`,
 	};
+}
+
+/** The words after an old error's row. */
+export function inFileBeforeNote(d: Diagnostic): string {
+	return d.severity === "error" && d.lateDelta === "old"
+		? " (already in the file before this edit; fix it too)"
+		: "";
+}
+
+const MAX_REMEMBERED_FILES = 256;
+const byFile = new Map<string, (result: RunnerResult) => RunnerResult>();
+/**
+ * The session's last dispatch mode, for a file no dispatch has seen. Before the
+ * first post-write dispatch pi-lens does not know the mode, and marks nothing.
+ */
+let deltaSession = false;
+
+export function rememberLateDelta(
+	ctx: DispatchContext,
+	baselineKey: string,
+): void {
+	deltaSession = ctx.deltaMode;
+	const key = normalizeMapKey(ctx.filePath);
+	byFile.delete(key);
+	byFile.set(key, lateDeltaAnswer(ctx, "lsp", baselineKey));
+	if (byFile.size > MAX_REMEMBERED_FILES)
+		byFile.delete(byFile.keys().next().value as string);
+}
+
+/** A late language-server answer's rows, marked by the file's last dispatch. */
+export function markLateAnswerRows(
+	filePath: string,
+	diagnostics: Diagnostic[],
+): readonly Diagnostic[] {
+	const mark = byFile.get(normalizeMapKey(filePath));
+	if (mark)
+		return mark({ status: "succeeded", diagnostics, semantic: "warning" })
+			.diagnostics;
+	// This file was never dispatched: nothing places its rows.
+	return deltaSession
+		? diagnostics.map((d) => ({ ...d, lateDelta: "unknown" as const }))
+		: diagnostics;
+}
+
+export function resetLateDelta(): void {
+	byFile.clear();
+	deltaSession = false;
 }

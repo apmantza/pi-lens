@@ -31,6 +31,11 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
+import {
+	inFileBeforeNote,
+	markLateAnswerRows,
+	splitLateRows,
+} from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -349,6 +354,8 @@ export function formatLateAnswerPart(args: {
 	findings: readonly Diagnostic[];
 	suppressed: number;
 	carried?: boolean | undefined;
+	/** #6625: the count of rows pi-lens cannot place. */
+	unknownLine?: string;
 }): string {
 	const [population, when] = args.carried
 		? [
@@ -364,9 +371,9 @@ export function formatLateAnswerPart(args: {
 			: "";
 	const lines = args.findings.map(
 		(f) =>
-			`  ${args.displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
+			`  ${args.displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}${inFileBeforeNote(f)}`,
 	);
-	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${lines.join("\n")}`;
+	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${[...lines, args.unknownLine].filter(Boolean).join("\n")}`;
 }
 
 const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
@@ -1168,7 +1175,11 @@ export async function collectSettledLateAnswers(args: {
 					notCovered: entry?.notCovered === true,
 				});
 				const untold = untoldLateFindings(pair, kept);
-				if (untold.length > 0) {
+				// #6625: an old or unplaced warning starts no request.
+				const told = isPrimaryPair
+					? untold
+					: splitLateRows(markLateAnswerRows(pair.filePath, untold)).listed;
+				if (told.length > 0) {
 					const displayPath = toDisplayPath(
 						toRunnerDisplayPath(args.cwd, pair.filePath),
 					);
@@ -1177,7 +1188,7 @@ export async function collectSettledLateAnswers(args: {
 							serverId: pair.serverId,
 							role: pair.role,
 							displayPath,
-							findings: untold,
+							findings: told,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 							carried: answer.kind === "answered" && answer.carried,
 						}),

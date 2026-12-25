@@ -107,7 +107,7 @@ import {
 	orderLintFallback,
 } from "./language-lint.js";
 import { getToolProfile } from "./tool-profile.js";
-import { lateDeltaAnswer } from "./late-delta.js";
+import { lateDeltaAnswer, rememberLateDelta } from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -2075,6 +2075,10 @@ export async function dispatchForFile(
 	const _overallStart = Date.now();
 	const generated = skipGeneratedFile(ctx);
 	if (generated) return generated;
+	// #6625: a post-write dispatch. Before any run, so the baseline read is the
+	// one the write found.
+	if (ctx.writeIndex !== undefined)
+		rememberLateDelta(ctx, deltaBaselineFactKey(ctx.filePath));
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
 	groups = orderLintFallback(groups, ctx.configuredLint);

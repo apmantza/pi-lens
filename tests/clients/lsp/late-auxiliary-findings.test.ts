@@ -94,6 +94,8 @@ import { pathToFileURL } from "node:url";
 import { createMockState } from "./mock-client-state.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { withPlatform } from "../../support/platform-stub.js";
+import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
+import { dispatchEditedLine } from "../../support/late-delta-dispatch.js";
 
 // The fixed behavior admits 20 detailed gap rows per turn. The regression uses
 // 24 pairs, so a half-fixed cap still exceeds this bound and turns the test red.
@@ -3759,5 +3761,71 @@ describe("turn-end ownership of auxiliary pairs tagged with a producing session 
 		} finally {
 			env.cleanup();
 		}
+	});
+});
+
+describe("#6625 a late scanner answer obeys delta at turn end", () => {
+	/** Turn end over one opengrep answer for a file whose line 1 was edited. */
+	async function lateText(
+		found: LSPDiagnostic[],
+		before: LSPDiagnostic = diag(2, "reported before"),
+	): Promise<string> {
+		const env = setupTestEnvironment("pi-lens-late-aux-delta-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-aux-delta" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "hooks.ts");
+			const content = "const a = 1;\n".repeat(9);
+			registerEdit(env, "late-aux-delta", cacheManager, file, content);
+			await dispatchEditedLine(
+				file,
+				env.tmpDir,
+				content,
+				1,
+				convertLspDiagnostics([before], file, {
+					tool: "opengrep",
+				}),
+			);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["opengrep", { diags: found, publishedAt: Date.now() }]]),
+			);
+			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
+			return turnEndContent(cacheManager, env.tmpDir);
+		} finally {
+			env.cleanup();
+		}
+	}
+
+	it("lists the edited line's warning, leaves out the reported one and counts the unplaced one", async () => {
+		const text = await lateText([
+			diag(0, "on the edited line"),
+			diag(2, "reported before"),
+			diag(6, "from july"),
+		]);
+		expect(text).toContain("on the edited line");
+		expect(text).not.toContain("reported before");
+		expect(text).not.toContain("from july");
+		expect(text).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("says nothing when only old warnings are left", async () => {
+		const text = await lateText([diag(2, "reported before")]);
+		expect(text).not.toContain("Late auxiliary diagnostics");
+	});
+
+	it("shows an error the file already had and asks for a fix", async () => {
+		const error: LSPDiagnostic = {
+			...diag(2, "reported before"),
+			severity: 1,
+			source: "custom",
+		};
+		const text = await lateText([error], error);
+		expect(text).toContain(
+			"reported before (already in the file before this edit; fix it too)",
+		);
 	});
 });

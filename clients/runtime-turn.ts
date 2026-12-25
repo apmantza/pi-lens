@@ -263,7 +263,11 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
-import { splitLateRows } from "./dispatch/late-delta.js";
+import {
+	inFileBeforeNote,
+	markLateAnswerRows,
+	splitLateRows,
+} from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -2173,14 +2177,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			finding.semantic === "blocking" ? [] : [finding],
 		);
 		if (!hasEntries(advisoryKept)) continue;
-		// #6625: warnings obey delta here too.
 		const late = splitLateRows(advisoryKept);
 		runnerFindingsOld += late.old;
 		runnerFindingsUnknown += late.unknown;
 		if (late.listed.length === 0 && late.unknown === 0) continue;
 		const lines = late.listed.map(
 			(finding) =>
-				`  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,
+				`  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}${inFileBeforeNote(finding)}`,
 		);
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
@@ -6787,7 +6790,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const advisoryKept = isPrimaryPair
 						? untold.filter((f) => f.semantic !== "blocking")
 						: untold;
-					if (advisoryKept.length === 0) {
+					// #6625: a scanner's warnings obey delta; a primary's answer does not.
+					const late = splitLateRows(
+						isPrimaryPair
+							? advisoryKept
+							: markLateAnswerRows(lateAuxPath, advisoryKept),
+					);
+					runnerFindingsOld += late.old;
+					runnerFindingsUnknown += late.unknown;
+					if (late.listed.length === 0 && late.unknown === 0) {
 						// Nothing new, or every finding was suppressed. This is a PUSH
 						// surface: silence after a mark is the mark working, not a clean
 						// verdict, so the count rides the bounded per-turn record below
@@ -6805,7 +6816,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						serverId: pair.serverId,
 						role: pair.role,
 						displayPath: displayLateAuxPath,
-						findings: advisoryKept,
+						findings: late.listed,
+						unknownLine: late.unknownLine,
 						suppressed: lateAuxSuppressedHere,
 						carried: lateAnswer.carried,
 					});

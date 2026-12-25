@@ -48,6 +48,7 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
+import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
@@ -598,6 +599,7 @@ export function resetDispatchBaselines(cwd?: string): void {
 	// shaped rejection is session-scoped state, not process-lifetime state.
 	resetTreeSitterClientLoadState();
 	sessionFacts.clearAll();
+	resetLateDelta();
 	// #4483: the pre-edit capture's file facts and availability go with them.
 	for (const controller of preEditCapturesInFlight.values()) controller.abort();
 	preEditCaptureFacts.clearAll();
