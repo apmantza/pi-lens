@@ -25,7 +25,8 @@ const MAX_DECLARING_FILES = 64;
 function moduleOf(gone: string): { name: string; dir: string } {
 	const stem = path.parse(gone).name;
 	const dir = path.dirname(gone);
-	return stem === "mod"
+	// A deleted `Mod.rs` keeps its capital on Windows (#6629).
+	return normalizeEphemeralMapKey(stem) === "mod"
 		? { name: path.basename(dir), dir: path.dirname(dir) }
 		: { name: stem, dir };
 }

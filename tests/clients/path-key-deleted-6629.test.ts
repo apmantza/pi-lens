@@ -6,9 +6,16 @@
  *
  * Each cell uses its own names: the spellings last as long as the process.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { LSPService } from "../../clients/lsp/index.js";
+import { goneUnder } from "../../clients/lsp/missing-modules.js";
+import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import { deletedMapKey, normalizeMapKey } from "../../clients/path-utils.js";
 import { useFakeWindowsDisk } from "../support/fake-windows-disk.js";
+import { setupTestEnvironment } from "./test-utils.js";
 
 let disk: ReturnType<typeof useFakeWindowsDisk> | undefined;
 afterEach(() => {
@@ -66,5 +73,97 @@ describe("one key for a Windows file before and after its deletion (#6629)", () 
 		disk.drop("C:\\p\\six\\Dep.ts");
 		disk.add("C:\\p\\six\\DEP.ts");
 		expect(normalizeMapKey("C:\\p\\six\\Dep.ts")).toBe("C:/p/six/DEP.ts");
+	});
+
+	it("keys a path that resolves to another name by its target", () => {
+		disk = useFakeWindowsDisk(["C:\\p\\seven\\target.ts"]);
+		disk.link("C:\\p\\seven\\link.ts", "C:\\p\\seven\\target.ts");
+		expect(deletedMapKey("C:\\p\\seven\\link.ts")).toBe("C:/p/seven/target.ts");
+	});
+
+	// Off Windows two names that differ in case are two files.
+	it.skipIf(process.platform !== "linux")(
+		"keys a link that differs from its target in case only by the target",
+		() => {
+			const env = setupTestEnvironment("pi-lens-6629-");
+			try {
+				const target = path.join(env.tmpDir, "dep.ts");
+				const link = path.join(env.tmpDir, "Dep.ts");
+				fs.writeFileSync(target, "");
+				fs.symlinkSync(target, link);
+				expect(deletedMapKey(link)).toBe(normalizeMapKey(target));
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+});
+
+// #6630 review F1: a deleted file's key carried an older spelling of its
+// folder than the folder's own key, so it read as outside its root.
+describe("a deleted file's key sits under its folder's key (#6629)", () => {
+	afterEach(() => _setServersForFileForTests(undefined));
+
+	/** Whether deleting `Foo.ts` refuses the stored answers of its root. */
+	const refuses = (
+		base: string,
+		change: (fake: ReturnType<typeof useFakeWindowsDisk>) => void,
+	): boolean => {
+		disk = useFakeWindowsDisk([`${base}\\Foo.ts`]);
+		const key = normalizeMapKey(`${base}\\Foo.ts`);
+		const root = normalizeMapKey(base);
+		change(disk);
+		const service = new LSPService();
+		_setServersForFileForTests(() => [{ id: "fake" }] as never);
+		// The server process is the boundary; only its root is read here.
+		(
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients.set(`fake:${root}`, {
+			isAlive: () => true,
+			root,
+			serverId: "fake",
+			notify: { watchedFileChange: vi.fn(), flushWatched: vi.fn() },
+		});
+		const since = Date.now() - 1;
+		service.sendDeletedFiles([key]);
+		return (
+			workspaceFileCreatedAtFor(
+				() => true,
+				(r) => r === root,
+			) > since
+		);
+	};
+
+	it("refuses when the folder came back in another casing", () => {
+		expect(
+			refuses("C:\\p\\rec\\App", (fake) => {
+				fake.drop("C:\\p\\rec\\App");
+				fake.add("C:\\p\\rec\\app\\Other.ts");
+			}),
+		).toBe(true);
+	});
+
+	it("refuses when the folder's row was evicted and the folder is gone", () => {
+		expect(
+			refuses("C:\\p\\evi\\App", (fake) => {
+				// Past the bound, while the file's own row stays recent.
+				for (let i = 0; i < 17_000; i++) {
+					const other = `C:\\p\\fill\\F${i}.ts`;
+					fake.add(other);
+					normalizeMapKey(other);
+					if (i % 100 === 0) normalizeMapKey("C:\\p\\evi\\App\\Foo.ts");
+				}
+				fake.drop("C:\\p\\evi\\App");
+			}),
+		).toBe(true);
+	});
+
+	it("finds a gone module of a recased crate folder", () => {
+		disk = useFakeWindowsDisk(["C:\\p\\rs\\Crate\\live.rs"]);
+		normalizeMapKey("C:\\p\\rs\\Crate\\live.rs");
+		disk.drop("C:\\p\\rs\\Crate");
+		disk.add("C:\\p\\rs\\crate\\main.rs");
+		const gone = normalizeMapKey("C:\\p\\rs\\crate\\live.rs");
+		expect(goneUnder([gone], "C:\\p\\rs\\crate")).toEqual([gone]);
 	});
 });

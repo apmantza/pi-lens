@@ -29,6 +29,7 @@ import {
 	killProcessTree,
 } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -327,6 +328,37 @@ describe("a deleted file's open document is closed (#6538)", () => {
 				.match(/(?<=did(?:Open|Close) ).+/g);
 			expect(uris).toEqual([uris![0], uris![0]]);
 			expect(client!.isDocumentOpen(file)).toBe(false);
+		});
+
+		// The gone-documents sweep names the open key, which a later lookup of
+		// the new spelling must not turn into another key.
+		it("closes an open name after a later lookup saw another spelling", async () => {
+			const windows = await startOnWindows("C:\\p\\z\\dep.ts");
+			windows.drop("C:\\p\\z\\dep.ts");
+			windows.add("C:\\p\\z\\Dep.ts");
+			normalizeMapKey("C:\\p\\z\\Dep.ts");
+			windows.drop("C:\\p\\z\\Dep.ts");
+			const [held] = client!.openDocumentPaths!();
+
+			client!.notify.watchedFileChange(held, DELETED);
+
+			await waitForWire("dep.ts", ["didOpen", "didClose"]);
+			expect(client!.openDocumentPaths!()).toEqual([]);
+		});
+
+		it("names the file on disk in a Changed for its old casing", async () => {
+			await startOnWindows("C:\\p\\e\\dep.ts");
+
+			client!.notify.watchedFileChange("C:\\p\\e\\Dep.ts", 2);
+			client!.notify.flushWatched?.();
+
+			await vi.waitFor(
+				() =>
+					expect(fs.readFileSync(trace, "utf8")).toMatch(
+						/^watched \S+\/dep\.ts \d$/m,
+					),
+				{ timeout: 3_000 },
+			);
 		});
 
 		it("closes the old name of a case-only rename, not the new one", async () => {

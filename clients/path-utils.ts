@@ -705,8 +705,8 @@ function rememberRealSpelling(canonical: string): void {
 
 /**
  * Resolve a non-existing path by finding the nearest existing parent,
- * getting its canonical casing, then appending the non-existent parts, each as
- * `realSpellings` holds it, else lowercased.
+ * getting its canonical casing, then appending the non-existent parts, each with
+ * the name `realSpellings` holds for it, else lowercased.
  *
  * Example: C:\Users\Foo\newdir\file.ts
  * - C:\Users\Foo exists → realpathSync gives C:\Users\Foo
@@ -726,11 +726,15 @@ function resolveNonExisting(filePath: string): string {
 			if (nonExistentParts.length === 0) {
 				return canonical.replace(/\\/g, "/");
 			}
+			// Only the last name of a remembered path is read: the folders above
+			// it take their current spelling, so a file's key starts with its
+			// folder's key.
 			return nonExistentParts.reduceRight((base, part) => {
-				const missing = win32.join(base, part.toLowerCase());
-				return (
-					realSpellings.get(toPosix(missing).toLowerCase()) ?? toPosix(missing)
-				);
+				const missing = toPosix(win32.join(base, part.toLowerCase()));
+				const held = realSpellings.get(missing.toLowerCase());
+				return held === undefined
+					? missing
+					: toPosix(win32.join(base, win32.basename(held)));
 			}, toPosix(canonical));
 		}
 

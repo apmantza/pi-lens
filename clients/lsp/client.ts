@@ -6534,8 +6534,14 @@ export function handleNotifyExternalChange(
 	type: number,
 ): void {
 	if (!isClientAlive(state)) return;
+	// A delete of a key this client holds open is about that document, however
+	// a later lookup spells the name (#6629).
 	const normalizedPath =
-		type === FILE_DELETED ? deletedMapKey(filePath) : normalizeMapKey(filePath);
+		type !== FILE_DELETED
+			? normalizeMapKey(filePath)
+			: state.openDocuments.has(filePath)
+				? filePath
+				: deletedMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
 	enqueueWatchedChange(state, normalizedPath, uri, type);
 	if (type === FILE_DELETED)

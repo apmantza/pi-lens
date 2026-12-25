@@ -46,9 +46,14 @@ export function useFakeWindowsDisk(files: readonly string[]) {
 	];
 	syncBuiltinESMExports();
 	setPlatform("win32");
+	/** A link or a short name: `asked` exists and resolves to `target`. */
+	const link = (asked: string, target: string): void => {
+		real.set(asked.toLowerCase(), target);
+	};
 	return {
 		add,
 		drop,
+		link,
 		restore(): void {
 			setPlatform(platform);
 			for (const spy of spies) spy.mockRestore();

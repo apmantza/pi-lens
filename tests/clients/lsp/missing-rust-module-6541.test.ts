@@ -116,6 +116,16 @@ describe("a deleted Rust module that is still declared", () => {
 		);
 	});
 
+	it("reads a deleted Mod.rs as its folder's module on Windows (#6629)", async () => {
+		// `model` holds `Mod` once case is folded, and declares nothing here.
+		write("src/main.rs", "#[cfg_attr(x, model)]\nstruct A;\n");
+		expect(
+			await withPlatform("win32", () =>
+				findMissingRustModule([at("src/foo/Mod.rs")]),
+			),
+		).toBeUndefined();
+	});
+
 	it("reads as declared when the files that could hold the line cannot be read", async () => {
 		write("src/main.rs", "live();\n");
 		vi.spyOn(getSharedTreeSitterClient()!, "init").mockResolvedValue(false);
