@@ -228,6 +228,8 @@ function repoWorkflowFiles(): WorkflowFile[] {
  * preferred answer when the lane's steps can run pre-merge at all.
  */
 const EXEMPTIONS: Readonly<Record<string, string>> = {
+	".github/workflows/ci.yml::reuse-pr-run":
+		"the decision whether a push to master relies on the pull request run of the same tree (#3801): it reads that finished run, which no pull request has of itself. PRs exercise the script in tests/scripts/reuse-pr-run.test.ts and the job graph in tests/config/docs-only-ci-skip.test.ts",
 	".github/workflows/ci.yml::tla-models":
 		"the verdict on a TLA+ shard set that is not green: this model reads every needs.*.result as success, and a pull request starts the job when a shard fails, is cancelled, or is missing (#5182)",
 	".github/workflows/ci.yml::unit-tests":
@@ -246,6 +248,7 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 			const { flagged, jobsExamined } = findPullRequestUnreachableJobs(files);
 			// #5505: neither a new exemption nor a missed job can replace these.
 			expect(flagged).toEqual([
+				".github/workflows/ci.yml::reuse-pr-run",
 				".github/workflows/ci.yml::tla-models",
 				".github/workflows/ci.yml::unit-tests",
 				".github/workflows/close-keyword-verification.yml::verify",

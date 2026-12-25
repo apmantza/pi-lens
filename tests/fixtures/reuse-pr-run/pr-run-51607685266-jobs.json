@@ -1,0 +1,202 @@
+{
+	"total_count": 24,
+	"jobs": [
+		{
+			"name": "knip",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:49:47Z",
+			"completed_at": "2026-12-24T14:50:07Z",
+			"steps": []
+		},
+		{
+			"name": "Install test (ubuntu-latest)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:54:37Z",
+			"completed_at": "2026-12-24T14:54:50Z",
+			"steps": []
+		},
+		{
+			"name": "Prove diff (advisory)",
+			"conclusion": "failure",
+			"started_at": "2026-12-24T14:50:39Z",
+			"completed_at": "2026-12-24T15:25:32Z",
+			"steps": []
+		},
+		{
+			"name": "actionlint & markdownlint",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:53:31Z",
+			"completed_at": "2026-12-24T14:53:51Z",
+			"steps": []
+		},
+		{
+			"name": "Changed files",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:52:22Z",
+			"completed_at": "2026-12-24T14:52:31Z",
+			"steps": [
+				{
+					"name": "Set up job",
+					"conclusion": "success"
+				},
+				{
+					"name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+					"conclusion": "success"
+				},
+				{
+					"name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+					"conclusion": "success"
+				},
+				{
+					"name": "Classify the changed files",
+					"conclusion": "success"
+				},
+				{
+					"name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+					"conclusion": "success"
+				},
+				{
+					"name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+					"conclusion": "success"
+				},
+				{
+					"name": "Complete job",
+					"conclusion": "success"
+				}
+			]
+		},
+		{
+			"name": "Changelog fragment (fast-fail)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:52:37Z",
+			"completed_at": "2026-12-24T14:53:32Z",
+			"steps": []
+		},
+		{
+			"name": "Changed tests shuffled (advisory)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:51:32Z",
+			"completed_at": "2026-12-24T14:56:53Z",
+			"steps": []
+		},
+		{
+			"name": "Lint & type-check",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:51:43Z",
+			"completed_at": "2026-12-24T14:52:44Z",
+			"steps": []
+		},
+		{
+			"name": "oxfmt format check",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:54:21Z",
+			"completed_at": "2026-12-24T14:54:48Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests (shard 2/5)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:51:18Z",
+			"completed_at": "2026-12-24T15:09:41Z",
+			"steps": []
+		},
+		{
+			"name": "Install test (macos-latest)",
+			"conclusion": "cancelled",
+			"started_at": "2026-12-24T14:45:51Z",
+			"completed_at": "2026-12-24T15:11:20Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests (shard 5/5)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:52:54Z",
+			"completed_at": "2026-12-24T15:06:27Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests (shard 1/5)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:52:47Z",
+			"completed_at": "2026-12-24T15:09:36Z",
+			"steps": []
+		},
+		{
+			"name": "Install test (windows-latest)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:53:17Z",
+			"completed_at": "2026-12-24T14:53:58Z",
+			"steps": []
+		},
+		{
+			"name": "Diff coverage (advisory)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:54:55Z",
+			"completed_at": "2026-12-24T14:57:58Z",
+			"steps": []
+		},
+		{
+			"name": "Production install build (--omit=dev, from source)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:56:58Z",
+			"completed_at": "2026-12-24T14:57:57Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests Windows",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:46:00Z",
+			"completed_at": "2026-12-24T14:51:13Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests (shard 3/5)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:56:29Z",
+			"completed_at": "2026-12-24T15:10:56Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests (shard 4/5)",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:56:27Z",
+			"completed_at": "2026-12-24T15:11:41Z",
+			"steps": []
+		},
+		{
+			"name": "Hot-path latency",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:57:57Z",
+			"completed_at": "2026-12-24T14:59:45Z",
+			"steps": []
+		},
+		{
+			"name": "TLA+ models",
+			"conclusion": "success",
+			"started_at": "2026-12-24T14:59:17Z",
+			"completed_at": "2026-12-24T14:59:20Z",
+			"steps": []
+		},
+		{
+			"name": "TLA+ checks",
+			"conclusion": "skipped",
+			"started_at": "2026-12-24T14:52:32Z",
+			"completed_at": "2026-12-24T14:52:32Z",
+			"steps": []
+		},
+		{
+			"name": "Unit tests",
+			"conclusion": "success",
+			"started_at": "2026-12-24T15:17:41Z",
+			"completed_at": "2026-12-24T15:17:49Z",
+			"steps": []
+		},
+		{
+			"name": "CI gate",
+			"conclusion": "success",
+			"started_at": "2026-12-24T15:18:39Z",
+			"completed_at": "2026-12-24T15:18:44Z",
+			"steps": []
+		}
+	]
+}
