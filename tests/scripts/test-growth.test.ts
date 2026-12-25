@@ -194,9 +194,12 @@ describe("test-growth: the added seconds", () => {
 				["2026-12-19", 100],
 				["2026-12-22", 3],
 				["2026-12-21", 9],
-			].map(([day, s]) =>
-				dayLine(String(day), { "tests/a.test.ts": Number(s) }),
-			),
+			]
+				.map(([day, s]) =>
+					dayLine(String(day), { "tests/a.test.ts": Number(s) }),
+				)
+				// Only the Linux lane is the shards' baseline.
+				.concat('{"day":"2026-12-24","lane":"win32","tests":{}}'),
 		});
 		expect(summary).toContain("| 10.0 s | 4.0 s | +6.0 s |");
 	});
@@ -328,6 +331,8 @@ describe("test-growth: not measured, never 0 s", () => {
 	it("throws on arguments it cannot use", () => {
 		expect(() => main([], {})).toThrow("usage:");
 		expect(() => main(["--shard", "1"], {})).toThrow("bad argument");
+		const flags = ["--changes", "c", "--artifacts", "a", "--journal", "j"];
+		expect(() => main([...flags, "--shards", "0"], {})).toThrow("usage:");
 	});
 });
 
