@@ -205,6 +205,7 @@ import {
 	holdsRecordedRow,
 	reconcileLateAnswer,
 	formatLateAnswerPart,
+	lateAnswerRow,
 	recordLateAnswerGap,
 } from "./late-answer-drain.js";
 import { queueMissingAnswerLine } from "./agent-nudge.js";
@@ -266,6 +267,7 @@ import {
 import {
 	inFileBeforeNote,
 	markLateAnswerRows,
+	noteLines,
 	splitLateRows,
 } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
@@ -1691,6 +1693,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * counter must not advance for it (`skipOnSuppressed`).
 	 */
 	const deliveryHolds: DeliveryHold[] = [];
+	// #6625: the late rows' error ids, for the text that prints them in full.
+	const errorRows: { row: string; id: string | undefined }[] = [];
 	/**
 	 * #4161/#4168: identity follows the store's owner, each taken here, at
 	 * entry. `turnScope` is the activation's scope (the coordinator's for the
@@ -2177,21 +2181,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			finding.semantic === "blocking" ? [] : [finding],
 		);
 		if (!hasEntries(advisoryKept)) continue;
-		const late = splitLateRows(advisoryKept);
+		const late = splitLateRows(advisoryKept, {
+			file: toDisplayPath(displayPath),
+			shows: deps.transcript?.showsSection,
+		});
 		runnerFindingsOld += late.old;
 		runnerFindingsUnknown += late.unknown;
-		if (late.listed.length === 0 && late.unknown === 0) continue;
-		const lines = late.listed.map(
-			(finding) =>
-				`  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}${inFileBeforeNote(finding)}`,
-		);
+		const notes = noteLines([late.repeatedLine, late.unknownLine]);
+		if (late.listed.length === 0 && notes.length === 0) continue;
+		const lines = late.listed.map((finding) => {
+			const row = `  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}${inFileBeforeNote(finding)}`;
+			errorRows.push({ row, id: late.idOf.get(finding) });
+			return row;
+		});
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
 		const runnerSuppressedNote =
 			verdict.suppressed > 0
 				? `; suppressed by disposition: ${verdict.suppressed} finding(s)`
 				: "";
-		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${[...lines, late.unknownLine].filter(Boolean).join("\n")}`;
+		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${[...lines, ...notes].join("\n")}`;
 		// #3813: the drain above removed this settled entry for good. If the cap
 		// cuts this part, hand back only the NON-blocking half this advisory
 		// carried; the blocking survivors live in the blocker map (#3814), which
@@ -6797,10 +6806,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						isPrimaryPair
 							? advisoryKept
 							: markLateAnswerRows(lateAuxPath, advisoryKept),
+						{
+							file: displayLateAuxPath,
+							shows: deps.transcript?.showsSection,
+						},
 					);
 					lateAuxOld += late.old;
 					lateAuxUnknown += late.unknown;
-					if (late.listed.length === 0 && late.unknown === 0) {
+					const notes = [late.repeatedLine, late.unknownLine];
+					if (late.listed.length === 0 && noteLines(notes).length === 0) {
 						// Nothing new, or every finding was suppressed. This is a PUSH
 						// surface: silence after a mark is the mark working, not a clean
 						// verdict, so the count rides the bounded per-turn record below
@@ -6814,12 +6828,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
+					for (const finding of late.listed)
+						errorRows.push({
+							row: lateAnswerRow(displayLateAuxPath, finding),
+							id: late.idOf.get(finding),
+						});
 					const lateAuxPart = formatLateAnswerPart({
 						serverId: pair.serverId,
 						role: pair.role,
 						displayPath: displayLateAuxPath,
 						findings: late.listed,
-						unknownLine: late.unknownLine,
+						notes,
 						suppressed: lateAuxSuppressedHere,
 						carried: lateAnswer.carried,
 					});
@@ -7409,6 +7428,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						];
 					})
 				: undefined;
+		// Only a row the cap left whole was told.
+		const shownErrors = errorRows.flatMap(({ row, id }) =>
+			id !== undefined && content.includes(row) ? [id] : [],
+		);
 		const messageFields = {
 			deliveryId: deliveryId(deliveryAddress, Date.now()),
 			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
@@ -7507,7 +7530,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// dies between the two leaves the copy no other session can replace.
 		const stageOwnCopy = (staged: StagedTurnEnd): void =>
 			updateDeliverySlot(cwd, deliveryAddress, {
-				staged,
+				staged: { ...staged, sections: shownErrors },
 				// #4921: the dedupe is per turn session (`last.sessionId` above).
 				last: {
 					signature,

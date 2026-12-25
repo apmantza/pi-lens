@@ -672,6 +672,7 @@ export function retagAuxiliaryDiagnostics(
 		d.tool = profile.tool;
 		d.semantic = profile.semantic(rawLspDiags[i], { blockingAllowed });
 		if (d.semantic !== "blocking" && d.severity === "error") {
+			d.reportedSeverity = "error";
 			d.severity = "warning";
 		}
 		const defectClass = profile.defectClass?.(rawLspDiags[i]);

@@ -179,7 +179,8 @@ export function createTranscriptEntries(host: {
 						turnEnd,
 						sessionId,
 					);
-					const { blockerDeliveries, resolvedFiles } = turnEnd.message;
+					const { blockerDeliveries, resolvedFiles, sections } =
+						turnEnd.message;
 					return content === undefined
 						? undefined
 						: {
@@ -193,6 +194,7 @@ export function createTranscriptEntries(host: {
 											: [],
 								),
 								resolved: resolvedFiles,
+								sections,
 							};
 				},
 				settle: () =>

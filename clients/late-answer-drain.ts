@@ -32,10 +32,12 @@ import {
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
 import {
-	asksOldErrorFixes,
 	inFileBeforeNote,
 	markLateAnswerRows,
+	noteLines,
 	splitLateRows,
+	startsRequest,
+	toldErrorIds,
 } from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
@@ -347,6 +349,10 @@ export function deliveredLateAnswer(
 	};
 }
 
+/** One finding's row in {@link formatLateAnswerPart}. */
+export const lateAnswerRow = (displayPath: string, f: Diagnostic): string =>
+	`  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}${inFileBeforeNote(f)}`;
+
 /** The one wording of a late answer's findings (#6471). */
 export function formatLateAnswerPart(args: {
 	serverId: string;
@@ -355,8 +361,8 @@ export function formatLateAnswerPart(args: {
 	findings: readonly Diagnostic[];
 	suppressed: number;
 	carried?: boolean | undefined;
-	/** #6625: the count of rows pi-lens cannot place. */
-	unknownLine?: string;
+	/** #6625: what `splitLateRows` says of the rows it does not list. */
+	notes?: readonly string[] | undefined;
 }): string {
 	const [population, when] = args.carried
 		? [
@@ -370,11 +376,8 @@ export function formatLateAnswerPart(args: {
 		args.suppressed > 0
 			? `; suppressed by disposition: ${args.suppressed} finding(s)`
 			: "";
-	const lines = args.findings.map(
-		(f) =>
-			`  ${args.displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}${inFileBeforeNote(f)}`,
-	);
-	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${[...lines, args.unknownLine].filter(Boolean).join("\n")}`;
+	const lines = args.findings.map((f) => lateAnswerRow(args.displayPath, f));
+	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${[...lines, ...noteLines(args.notes ?? [])].join("\n")}`;
 }
 
 const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
@@ -852,6 +855,11 @@ export async function collectSettledLateAnswers(args: {
 	lensGuardEnabled: boolean;
 	/** The settling session's scope; the coordinator's own when absent. */
 	scope?: SessionScope | undefined;
+	/**
+	 * #6625: the errors the transcript shows start no request; the ids of the
+	 * ones this answer tells go to `told`. Absent, every error starts one.
+	 */
+	openErrors?: { shows: (id: string) => boolean; told: string[] } | undefined;
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
@@ -1180,21 +1188,22 @@ export async function collectSettledLateAnswers(args: {
 				};
 				processed.push(item);
 				const untold = untoldLateFindings(pair, kept);
-				// #6625: an old or unplaced warning starts no request.
-				const told = isPrimaryPair
-					? untold
-					: splitLateRows(markLateAnswerRows(pair.filePath, untold)).listed;
-				// Old rows left in `told` are errors, and start a request only to
-				// have them fixed.
+				const displayPath = toDisplayPath(
+					toRunnerDisplayPath(args.cwd, pair.filePath),
+				);
+				// #6625: an old or unplaced warning starts no request, and neither
+				// does an error the agent still has in front of it.
+				const split = isPrimaryPair
+					? undefined
+					: splitLateRows(markLateAnswerRows(pair.filePath, untold), {
+							file: displayPath,
+							shows: args.openErrors?.shows,
+						});
+				const told = split?.listed ?? untold;
 				item.held =
-					!isPrimaryPair &&
-					!asksOldErrorFixes() &&
-					told.length > 0 &&
-					told.every((d) => "lateDelta" in d && d.lateDelta === "old");
+					split !== undefined && told.length > 0 && !startsRequest(told);
 				if (told.length > 0 && !item.held) {
-					const displayPath = toDisplayPath(
-						toRunnerDisplayPath(args.cwd, pair.filePath),
-					);
+					args.openErrors?.told.push(...toldErrorIds(split));
 					parts.push(
 						formatLateAnswerPart({
 							serverId: pair.serverId,
@@ -1203,6 +1212,7 @@ export async function collectSettledLateAnswers(args: {
 							findings: told,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 							carried: answer.kind === "answered" && answer.carried,
+							notes: split && [split.repeatedLine],
 						}),
 					);
 					if (isPrimaryPair) deliveredPrimaryParts += 1;

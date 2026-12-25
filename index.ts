@@ -4511,6 +4511,7 @@ function activateExtension(
 				// The run's last turn end may have told what this would tell again.
 				transcriptEntries.settle(reader);
 				const toldBy = lateAnswerBlockers(runtime, reader);
+				const toldErrors: string[] = [];
 				const content = await bounded(
 					(signal) =>
 						collectSettledLateAnswers({
@@ -4522,6 +4523,10 @@ function activateExtension(
 							cacheManager,
 							scope: scopeOfSession(sessionId),
 							lensGuardEnabled: Boolean(getLensFlag("lens-guard")),
+							openErrors: {
+								shows: reader.transcript.showsSection,
+								told: toldErrors,
+							},
 							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
 						}),
 					{
@@ -4544,7 +4549,7 @@ function activateExtension(
 						...event.entries,
 						{
 							type: "custom_message" as const,
-							...lateFindingsMessage(content, toldBy(content)),
+							...lateFindingsMessage(content, toldBy(content), toldErrors),
 						},
 					],
 					continue: true,

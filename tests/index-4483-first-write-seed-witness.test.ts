@@ -211,6 +211,7 @@ import { makeSessionStartEvent } from "./support/host-event-factory.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import { installLspServiceDouble } from "./support/lsp-service-seam.js";
+import { markPendingAuxiliaryCoverage } from "../clients/lsp/pending-aux-coverage.js";
 import { settlePendingRunnerFindingsForTests } from "../clients/dispatch/pending-runner-findings.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 
@@ -430,6 +431,15 @@ async function openSession(
 				tmpDir,
 			);
 			return scrub(record?.data.content ?? "");
+		},
+		/** The last event of an agent run: the entry it adds, if any. */
+		async idle(): Promise<string> {
+			const result = (await pi.emit(
+				"agent_before_settle",
+				{ type: "agent_before_settle", outcome: "completed", entries: [] },
+				ctx(),
+			)) as { entries?: Array<{ content: string }> } | undefined;
+			return scrub(result?.entries?.map((e) => e.content).join("\n") ?? "");
 		},
 		async commitBlocked(): Promise<boolean> {
 			const v = ((await pi.emit(
@@ -1363,6 +1373,187 @@ describe("#6625 late linter rows obey delta", () => {
 		const out = await s.turnEnd();
 		expect(out).toContain("Unexpected BAD_SH token");
 		expect(out).not.toContain("cannot tell");
+		await s.end();
+	});
+});
+
+/**
+ * #6625 round 3. pi-lens relabels an opengrep error to a warning in a project
+ * with no semgrep config, so that it does not block. Recurrence it prevents:
+ * delta read the relabel as the severity, and an old scanner error was never
+ * told.
+ */
+describe("#6625 a scanner's error is told whatever its age", () => {
+	/** opengrep's rows for `text`, by marker. */
+	const scan = (text: string): unknown[] =>
+		text.split("\n").flatMap((line, i): unknown[] => {
+			const severity = line.includes("SCAN_ERR")
+				? 1
+				: line.includes("SCAN_WARN")
+					? 2
+					: undefined;
+			return severity === undefined
+				? []
+				: [
+						{
+							severity,
+							message: line.match(/says \w+/)?.[0] ?? "untrusted input",
+							code: "rule-x",
+							source: "Semgrep",
+							serverId: "opengrep",
+							range: {
+								start: { line: i, character: 0 },
+								end: { line: i, character: 4 },
+							},
+						},
+					];
+		});
+	const diagnose = boundary.lsp.diagnose;
+	beforeEach(async () => {
+		boundary.lsp.diagnose = scan;
+		await installLspServiceDouble({
+			supportsLSP: () => boundary.lsp.enabled,
+			hasLSP: async () => boundary.lsp.enabled,
+			touchFile: boundary.lsp.touch,
+			readCachedDiagnosticsForServers: async (file: string) =>
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: scan(fs.readFileSync(file, "utf8")) as never,
+							publishedAt: Date.now(),
+						},
+					],
+				]),
+		});
+	});
+	afterEach(() => {
+		boundary.lsp.diagnose = diagnose;
+	});
+
+	/** opengrep still owes the file an answer when the edit returns. */
+	const late = (file: string) =>
+		markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1);
+	const SCANNED = "#!/bin/sh\necho a\necho b # SCAN_ERR\n";
+	const FULL = ":3:1 [Semgrep:rule-x] untrusted input";
+	const SHORT =
+		/The same 1 error as before is still in \S+ \(L3 Semgrep:rule-x\)/;
+	const QUIET = { contextInjection: { requirePreExistingFixes: false } };
+
+	it("on the edit: in full with its rule, then one short line, and no block", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e1", "scripts/e1.sh", SCANNED);
+		const first = await s.edit("echo a", "echo c");
+		expect(first).toContain(
+			"ℹ 1 error in scripts/e1.sh does not block:\n  L3: [Semgrep:rule-x] untrusted input",
+		);
+		expect(first).not.toContain("STOP");
+		expect(await s.commitBlocked()).toBe(false);
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toMatch(SHORT);
+		expect(second).toContain("; fix it too.");
+		expect(second).not.toContain("untrusted input");
+		await s.end();
+	});
+
+	it("on the edit: does not ask for the fix when the setting is false", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e2", "scripts/e2.sh", SCANNED, QUIET);
+		expect(await s.edit("echo a", "echo c")).toContain("untrusted input");
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toMatch(SHORT);
+		expect(second).not.toContain("fix it");
+		await s.end();
+	});
+
+	it("on the edit: tells a second equal error in full, and a warning not at all", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e3", "scripts/e3.sh", SCANNED);
+		await s.edit("echo a", "echo c # SCAN_WARN says less");
+		const out = await s.edit(
+			"echo c # SCAN_WARN says less",
+			"echo d # SCAN_ERR",
+		);
+		expect(out).toContain("L2: [Semgrep:rule-x] untrusted input");
+		expect(out).toMatch(SHORT);
+		await s.end();
+	});
+
+	it("at turn end: in full, then one short line", async () => {
+		const s = await openSession("t1", "scripts/t1.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(first).toContain(FULL);
+		expect(first).not.toContain("cannot tell");
+		expect(await s.commitBlocked()).toBe(false);
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		const second = await s.turnEnd();
+		expect(second).toMatch(SHORT);
+		expect(second).not.toContain("untrusted input");
+		await s.end();
+	});
+
+	it("at idle: three edits of other lines start one request and list the error once", async () => {
+		const s = await openSession(
+			"i1",
+			"scripts/i1.sh",
+			"#!/bin/sh\necho a\necho b # SCAN_ERR\necho x\n",
+		);
+		const told: string[] = [];
+		for (const [from, to] of [
+			["echo a", "echo c"],
+			["echo x", "echo y"],
+			["echo c", "echo d"],
+		] as const) {
+			await s.edit(from, to);
+			late(s.target);
+			told.push(await s.idle());
+		}
+		expect(told.map((t) => t.includes(FULL))).toEqual([true, false, false]);
+		expect(told.filter((t) => t !== "")).toHaveLength(1);
+		await s.end();
+	});
+
+	it("at idle: an error the edit told in full starts no request", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("i2", "scripts/i2.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toBe("");
+		await s.end();
+	});
+
+	it("at idle: a new error starts a request that names the old one in one line", async () => {
+		const s = await openSession("i3", "scripts/i3.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toContain(FULL);
+		await s.edit("echo c", "echo d # SCAN_ERR says more");
+		late(s.target);
+		const out = await s.idle();
+		expect(out).toContain(":2:1 [Semgrep:rule-x] says more");
+		expect(out).toMatch(SHORT);
+		await s.end();
+	});
+
+	it("a new warning at the place and rule of an old one is new", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"w1",
+			"scripts/w1.sh",
+			"#!/bin/sh\necho a # SCAN_WARN says old\necho b\n",
+		);
+		await s.edit("echo b", "echo c");
+		boundary.lsp.enabled = false;
+		await s.edit(
+			"echo a # SCAN_WARN says old",
+			"echo n # SCAN_WARN says new\necho a # SCAN_WARN says old",
+		);
+		late(s.target);
+		const out = await s.turnEnd();
+		expect(out).toContain(":2:1 [Semgrep:rule-x] says new");
 		await s.end();
 	});
 });

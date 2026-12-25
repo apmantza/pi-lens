@@ -94,6 +94,12 @@ export interface Diagnostic {
 	column?: number;
 	/** Severity level */
 	severity: "error" | "warning" | "info" | "hint";
+	/**
+	 * #6625: the tool reported an error, and `retagAuxiliaryDiagnostics` lowered
+	 * `severity` because the project has no config that lets the tool block. It
+	 * says nothing about blocking; {@link isReportedError} reads it.
+	 */
+	reportedSeverity?: "error";
 	/** Output semantic */
 	semantic: OutputSemantic;
 	/** Which tool produced this */
@@ -199,6 +205,13 @@ export interface Diagnostic {
 	runnerFault?: true;
 }
 
+/** #6625: the tool that found `d` called it an error, whether or not it blocks. */
+export function isReportedError(
+	d: Pick<Diagnostic, "severity" | "reportedSeverity">,
+): boolean {
+	return d.severity === "error" || d.reportedSeverity === "error";
+}
+
 /**
  * The output tier of a finding at this severity (#5412). Only `error` blocks.
  * `warning`, `info` and `hint` are advisory warnings: the tier every CLI runner
@@ -272,6 +285,12 @@ export interface DispatchResult {
 	 * reports them on one line. Absent when there are none.
 	 */
 	preExisting?: Diagnostic[];
+	/**
+	 * #6625: every other error of the file that does not block, new or old, with
+	 * its `lateDelta` mark. The delta does not hold it back: the write shows it.
+	 * Absent when there are none.
+	 */
+	openErrors?: readonly Diagnostic[];
 	/**
 	 * #4484 round 2: blocking findings an edit-range gate withheld because the
 	 * edit did not touch their lines. Not delivered and not recorded on their

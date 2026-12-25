@@ -115,6 +115,7 @@ import {
 	IN_FLIGHT_REASON,
 	isRunnerClaimSource,
 	isNotApplicableSkipReason,
+	isReportedError,
 	isRunnerSkipReason,
 	NO_ANALYZER_REASON,
 	NO_SERVER_REASON,
@@ -2077,8 +2078,8 @@ export async function dispatchForFile(
 	if (generated) return generated;
 	// #6625: a post-write dispatch. Before any run, so the baseline read is the
 	// one the write found.
-	if (ctx.writeIndex !== undefined)
-		rememberLateDelta(ctx, deltaBaselineFactKey(ctx.filePath));
+	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
+	if (ctx.writeIndex !== undefined) rememberLateDelta(ctx, place);
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
 	groups = orderLintFallback(groups, ctx.configuredLint);
@@ -2381,7 +2382,8 @@ export async function dispatchForFile(
 			}),
 		);
 	};
-	let visibleDiagnostics = applyOutputFilters(dedupedDiagnostics);
+	const reportable = applyOutputFilters(dedupedDiagnostics);
+	let visibleDiagnostics = reportable;
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
 	// enters the record alone. An edit-range gate decides delivery only, so the
@@ -2525,6 +2527,28 @@ export async function dispatchForFile(
 		ctx.facts.setBoundedSessionFact(seedKey, classified.nextSeed);
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
+
+	// #6625: the errors no blocker text names. The delta decides whether a
+	// warning is told, never whether an error is.
+	const named = new Set(
+		[
+			...visibleDiagnostics.filter((d) => d.semantic === "blocking"),
+			...heldBackBlockers,
+			...heldBackPromoted,
+			...preExisting,
+		].map(crossLaneKey),
+	);
+	const openErrors = place({
+		status: "succeeded",
+		semantic: "warning",
+		diagnostics: reportable.filter(
+			(d) =>
+				isReportedError(d) &&
+				(d.semantic === "warning" || d.semantic === "none") &&
+				d.runnerFault !== true &&
+				!named.has(crossLaneKey(d)),
+		),
+	}).diagnostics;
 
 	// Persist full current snapshot for next run (not delta-filtered subset).
 	// Gated on `baselinePathSafe` too: a non-absolute `ctx.filePath` already
@@ -2716,6 +2740,7 @@ export async function dispatchForFile(
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
 		...(preExisting.length > 0 && { preExisting }),
+		...(openErrors.length > 0 && { openErrors }),
 		...(stillObserved.length > 0 && { stillObserved }),
 		...(heldBackPromoted.length > 0 && { heldBackPromoted }),
 		...(editScopedRunnerIds.some((id) => !voidedCovers.has(id)) && {

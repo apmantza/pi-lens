@@ -58,7 +58,13 @@ import {
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
-import { asksOldErrorFixes } from "./dispatch/late-delta.js";
+import {
+	asksOldErrorFixes,
+	inFileBeforeNote,
+	type SplitRows,
+	splitLateRows,
+	toldErrorIds,
+} from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	findingIds,
@@ -1996,6 +2002,44 @@ export function formatWithheldBlockerLine(
 	return `\u26a0 ${count} blocking finding${count === 1 ? "" : "s"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`;
 }
 
+/** One row per error with its rule; the sentence above the rows is the header. */
+function errorRows(findings: readonly Diagnostic[], owner: RenderedFor) {
+	return formatDiagnostics(
+		findings.map((d) =>
+			d.rule && !d.message.includes(d.rule)
+				? { ...d, message: `[${d.rule}] ${d.message}` }
+				: d,
+		),
+		"none",
+		undefined,
+		owner,
+	).trimEnd();
+}
+
+/**
+ * #6625: what a write says of the file's errors that do not block and that no
+ * other block names (`DispatchResult.openErrors`).
+ */
+function formatOpenErrors(
+	split: SplitRows,
+	display: string,
+	owner: RenderedFor,
+): string {
+	const { listed, repeatedLine } = split;
+	const one = listed.length === 1;
+	const full = errorRows(
+		listed.map((d) => ({ ...d, message: d.message + inFileBeforeNote(d) })),
+		owner,
+	);
+	return [
+		full &&
+			`ℹ ${listed.length} error${one ? "" : "s"} in ${display} ${one ? "does" : "do"} not block:\n${full}`,
+		repeatedLine && `ℹ ${repeatedLine}`,
+	]
+		.filter(Boolean)
+		.join("\n");
+}
+
 /**
  * #4483, #6625: what a write gets for linter errors the file already held
  * before its first edit this session (`DispatchResult.preExisting`). Errors
@@ -2011,17 +2055,7 @@ function formatPreExistingBlock(
 ): string {
 	const one = findings.length === 1;
 	const count = `${findings.length} error${one ? "" : "s"}`;
-	const rows = formatDiagnostics(
-		findings.map((d) =>
-			d.rule && !d.message.includes(d.rule)
-				? { ...d, message: `[${d.rule}] ${d.message}` }
-				: d,
-		),
-		// No header semantic: the sentence above the rows is the header.
-		"none",
-		undefined,
-		owner,
-	);
+	const rows = errorRows(findings, owner);
 	const them = one ? "it" : "them";
 	const asks = asksOldErrorFixes();
 	const does = one ? "it does" : "they do";
@@ -2031,7 +2065,7 @@ function formatPreExistingBlock(
 			? "It does"
 			: "They do";
 	return tellOnce(
-		`ℹ ${count} ${one ? "was" : "were"} already in ${display} before this session's first edit. ${request} not block.\n${rows.trimEnd()}`,
+		`ℹ ${count} ${one ? "was" : "were"} already in ${display} before this session's first edit. ${request} not block.\n${rows}`,
 		`ℹ The same ${count} as before ${one ? "is" : "are"} still in ${display}${asks ? `; fix ${them} too` : ""}.`,
 		{
 			// The file itself: two packages can name theirs alike.
@@ -3133,6 +3167,16 @@ async function analysePipeline(
 	}
 	if (preExisting.length > 0) {
 		output += `\n\n${formatPreExistingBlock(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
+	}
+	if (dispatchResult.openErrors) {
+		const file = toRunnerDisplayPath(cwd, filePath);
+		const split = splitLateRows(dispatchResult.openErrors, {
+			file,
+			shows: ctx.transcript?.showsSection,
+		});
+		output += `\n\n${formatOpenErrors(split, file, owner)}`;
+		// The block prints this many rows and counts the rest.
+		sections.push(...toldErrorIds(split).slice(0, MAX_SHOWN_FINDINGS));
 	}
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below
