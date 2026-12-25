@@ -454,8 +454,9 @@ function resolveFileConstValueNode(
 	const declarators = constDeclarators.get(name);
 	// Ambiguous (shadowed/duplicated), reassigned anywhere, or backed by a
 	// non-const binding somewhere in the file: refuse to resolve.
-	if (refused.has(name) || declarators?.length !== 1) return null;
-	return declarators[0].childForFieldName?.("value") ?? null;
+	return !refused.has(name) && declarators?.length === 1
+		? (declarators[0].childForFieldName?.("value") ?? null)
+		: null;
 }
 
 /**
