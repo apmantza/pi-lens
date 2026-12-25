@@ -1635,6 +1635,8 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 
 	const EXPECTED_ADVISORY = new Set([
 		"PR body (advisory)",
+		// #6614: the added-test-time report; in no `CI gate` need.
+		"Test growth (advisory)",
 		"OSV scan (advisory)",
 		// #5002: Vale, jscpd, yamllint, typos, taplo, complexity and strictness
 		// are steps of this one advisory job.

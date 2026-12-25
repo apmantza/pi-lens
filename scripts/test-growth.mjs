@@ -75,7 +75,7 @@ export function parseNameStatus(text) {
  * The run's time and tests per file, from `<dir>/unit-test-results-linux-shard-<k>/`
  * for k in 1..shards. Any shard that cannot be read makes the whole run unusable.
  */
-export function readShards(dir, shards) {
+function readShards(dir, shards) {
 	const files = new Map();
 	const problems = [];
 	for (let shard = 1; shard <= shards; shard += 1) {
@@ -107,7 +107,7 @@ export function readShards(dir, shards) {
 }
 
 /** The baseline and the newest days' per-file seconds, from the journal file. */
-export function readBaseline(journal) {
+function readBaseline(journal) {
 	try {
 		const linux = fs
 			.readFileSync(journal, "utf8")
@@ -145,7 +145,7 @@ function dailyNoise(files, days) {
 	};
 }
 
-export function measure(changes, run, baseline) {
+function measure(changes, run, baseline) {
 	const rows = [];
 	for (const change of changes) {
 		let now = 0;
@@ -199,7 +199,7 @@ export function measure(changes, run, baseline) {
 const clean = (value) => String(value).replace(/[`|\r\n]+/g, " ");
 const signed = (seconds) => `${seconds < 0 ? "" : "+"}${seconds.toFixed(1)} s`;
 
-export function render({ rows, total, slowest, noise }) {
+function render({ rows, total, slowest, noise }) {
 	const out = ["## Test time this pull request adds", ""];
 	const marks = [];
 	if (rows.length === 0) {
