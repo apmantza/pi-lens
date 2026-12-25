@@ -48,6 +48,7 @@ type Ctx = {
 	changes: {
 		code: string;
 		formal: string;
+		formal_dirs?: string;
 		smoke?: string;
 		hotpath?: string;
 		install?: string;
@@ -769,6 +770,15 @@ describe("#3801 docs-only pull requests skip only the TLA+ shards", () => {
 				? "success"
 				: "skipped",
 		);
+	});
+
+	// Recurrence (#5182): a `changes` job that drops the folder list, so every
+	// pull request that touches formal/ pays for every model again.
+	it("hands the shards the folder a pull request moves", () => {
+		const { changes } = simulate("pull_request", [
+			"formal/file-locks/FileLock.tla",
+		]);
+		expect(changes.formal_dirs).toBe("file-locks");
 	});
 
 	it("runs the full suite for a dispatch even for a docs-only file list", () => {
