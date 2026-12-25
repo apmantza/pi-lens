@@ -8,4 +8,6 @@ area: lsp
   project file such as `Cargo.toml` got a new date, pi-lens checked the same text
   again and lost the compiler error that rust-analyzer had already sent. Every
   later check then called the file clean. Now pi-lens asks for the error again,
-  and says the file is unconfirmed until rust-analyzer has answered. (refs #6592)
+  and says the file is unconfirmed until rust-analyzer has answered.
+  `lsp_navigation workspaceDiagnostics` says the same for a single file, instead
+  of "0 diagnostics". (refs #6592)

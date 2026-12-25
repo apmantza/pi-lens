@@ -32,12 +32,13 @@ const env = setupTestEnvironment("pi-lens-4322-ready-");
 const workspace = fs.realpathSync(env.tmpDir);
 const probe = path.join(workspace, "probe.json");
 
-function writeShim(name: string, source: string): string {
+function writeShim(name: string, source: string, pullAnswer = ""): string {
 	const shim = path.join(workspace, `${name}-server.mjs`);
 	fs.writeFileSync(
 		shim,
 		[
 			`process.env.FAKE_LSP_DIAGNOSTIC_SOURCE = ${JSON.stringify(source)};`,
+			`process.env.FAKE_LSP_RESPOND_PULL_WITH = ${JSON.stringify(pullAnswer)};`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
 			"",
 		].join("\n"),
@@ -50,9 +51,13 @@ describe("the getDiagnostics health record names no unavailable language server 
 		| {
 				shutdown: () => Promise<void>;
 				getDiagnostics: (file: string, mode: "document") => Promise<unknown>;
-				getDiagnosticsHealth: (
-					file: string,
-				) => { unavailablePrimaryServerIds?: string[] } | undefined;
+				getDiagnosticsHealth: (file: string) =>
+					| {
+							partialTimeout?: boolean;
+							unavailablePrimaryServerIds?: string[];
+							unconfirmedPrimaryServerIds?: string[];
+					  }
+					| undefined;
 		  }
 		| undefined;
 	const savedInstall = process.env.PI_LENS_DISABLE_LSP_INSTALL;
@@ -63,7 +68,7 @@ describe("the getDiagnostics health record names no unavailable language server 
 		// #4248 admits only in a project pi has trusted.
 		setProjectTrustState("trusted");
 		const jsonShim = writeShim("json", "json");
-		const typosShim = writeShim("typos", "typos");
+		const typosShim = writeShim("typos", "typos", "timeout");
 		fs.writeFileSync(
 			path.join(workspace, "package.json"),
 			'{"name":"synthetic-json-fixture","private":true}\n',
@@ -109,5 +114,11 @@ describe("the getDiagnostics health record names no unavailable language server 
 		expect(
 			service!.getDiagnosticsHealth(probe)?.unavailablePrimaryServerIds,
 		).toEqual([]);
+		// #6592: typos gave no answer. An auxiliary speaks for its own scanner,
+		// so its silence must not leave the JSON file unconfirmed.
+		expect(service!.getDiagnosticsHealth(probe)?.partialTimeout).toBe(true);
+		expect(
+			service!.getDiagnosticsHealth(probe)?.unconfirmedPrimaryServerIds,
+		).toBeUndefined();
 	}, 30_000);
 });
