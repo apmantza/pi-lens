@@ -379,7 +379,7 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
  */
 describe("#6625 a deferred run's old rows", () => {
 	/** An inline run takes the baseline, then a slow one reports at turn end. */
-	async function lateText(noDelta: boolean): Promise<string> {
+	async function lateText(noDelta: boolean, moved = false): Promise<string> {
 		const filePath = path.join(cwd, "fixture.ts");
 		fs.writeFileSync(filePath, "const a = 1;\nconst b = 2;\nconst c = 3;\n");
 		const facts = new FactStore();
@@ -432,7 +432,9 @@ describe("#6625 a deferred run's old rows", () => {
 			runnerId: "lsp",
 			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
 		});
-		rows = [...rows, row(3, "warning", "unplaced-warn")];
+		rows = moved
+			? [row(3, "warning", "old-warn")]
+			: [...rows, row(3, "warning", "unplaced-warn")];
 		await dispatch(2);
 		await settle();
 		cacheManager.addModifiedRange(
@@ -451,6 +453,14 @@ describe("#6625 a deferred run's old rows", () => {
 		expect(text).toContain("[old-error] old-error message");
 		expect(text).not.toContain("old-warn");
 		expect(text).not.toContain("unplaced-warn");
+		expect(text).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("does not list an old warning an edit above it moved", async () => {
+		// RECURRENCE GUARDED: a shifted line misses the snapshot, and the old
+		// row came back as new.
+		const text = await lateText(false, true);
+		expect(text).not.toContain("old-warn");
 		expect(text).toContain("cannot tell whether 1 more note is new");
 	});
 
