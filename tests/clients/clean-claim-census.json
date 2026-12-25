@@ -1032,8 +1032,9 @@
    },
    "`\\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`",
    "`\\u26a0 ${langLabel} unconfirmed, for the same reason as before.`",
-   "`ℹ ${count} ${one ? \"was\" : \"were\"} already in ${display} before this session's first edit. Fix ${one ? \"it\" : \"them\"} too; ${one ? \"it does\" : \"they do\"} not block.\\n${rows.trimEnd()}`",
-   "`ℹ The same ${count} as before ${one ? \"is\" : \"are\"} still in ${display}; fix ${one ? \"it\" : \"them\"} too.`",
+   "`Fix ${them} too; ${does}`",
+   "`ℹ ${count} ${one ? \"was\" : \"were\"} already in ${display} before this session's first edit. ${request} not block.\\n${rows.trimEnd()}`",
+   "`ℹ The same ${count} as before ${one ? \"is\" : \"are\"} still in ${display}${asks ? `; fix ${them} too` : \"\"}.`",
    "` ... and ${blockers.length - shown.length} more\\n`",
    "`\\n\\n${stillLine}`",
    "`\\n\\n${formatPreExistingBlock(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`"
@@ -1217,7 +1218,11 @@
    "`unconfirmed ${langLabel}`",
    "`pre-existing ${filePath}`",
    "\" \"",
-   "`${text}\\0${about.facts ?? \"\"}`"
+   "`${text}\\0${about.facts ?? \"\"}`",
+   "\"it does\"",
+   "\"they do\"",
+   "\"It does\"",
+   "\"They do\""
   ]
  },
  "clients/runtime-turn.ts": {
