@@ -61,7 +61,9 @@ import {
 } from "../../clients/dispatch/pending-runner-findings.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
+	carryUntoldFindings,
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	MAX_LATE_AUX_REARMS,
 	pendingAuxiliaryCoverageSize,
 	resetPendingAuxiliaryCoverage,
@@ -1294,7 +1296,7 @@ function auxDiag(line: number, message: string) {
 			start: { line, character: 0 },
 			end: { line, character: 10 },
 		},
-		severity: 2,
+		severity: 2 as const,
 		code: "rule-x",
 		source: "opengrep",
 		message,
@@ -3102,6 +3104,67 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			for (let turn = 0; turn < 6; turn++)
 				told += (await lateTurn(rig, host))?.content ?? "";
 			for (let i = 0; i < 12; i++) expect(count(told, `] n${i} `)).toBe(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	const twelve = Array.from({ length: 12 }, (_, i) =>
+		auxDiag(i, LONG(`n${i}`)),
+	);
+	it.each([
+		{ how: "with no transcript to read", mark: "aux" },
+		{ how: "at its last re-arm", mark: "spent" },
+		{ how: "of a language server", mark: "primary" },
+		{ how: "found before the last edit", mark: "carried" },
+	])("a scanner answer $how loses no row to the cap", async ({ mark }) => {
+		// RECURRENCE GUARDED: #6623. A leading part counted as delivered, cut rows lost.
+		const rig = makeRig("pi-lens-6623-cut-");
+		try {
+			const file = markAux(rig, "aux-a.ts");
+			const primary = mark === "primary" || mark === "carried";
+			const server = primary ? "rust-analyzer" : "opengrep";
+			const at = Date.now() - 2000;
+			if (primary) {
+				resetPendingAuxiliaryCoverage();
+				const again = () =>
+					markPendingLatePrimaryCoverage(
+						file,
+						[server],
+						at,
+						undefined,
+						SESSION,
+						mark === "carried",
+					);
+				again();
+				if (mark === "carried") {
+					carryUntoldFindings(file, server, twelve, at + 1);
+					again();
+				}
+			}
+			if (mark === "spent")
+				markPendingAuxiliaryCoverage(
+					file,
+					[server],
+					at,
+					Date.now(),
+					MAX_LATE_AUX_REARMS,
+				);
+			const answer =
+				mark === "carried"
+					? { diags: [], publishedAt: undefined }
+					: { diags: twelve, publishedAt: Date.now() };
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([[server, answer]]),
+			);
+			let told = "";
+			for (let turn = 1; turn <= 5; turn++) {
+				nextTurn(rig, turn);
+				told += await endTurn(rig);
+			}
+			expect(twelve.map((_, i) => count(told, `] n${i} `))).toEqual(
+				twelve.map(() => 1),
+			);
 		} finally {
 			rig.cleanup();
 		}

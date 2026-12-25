@@ -110,6 +110,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
 	},
+	keepCutPair: {
+		file: "clients/runtime-turn.ts",
+		why: "the hold of a part the size cap cut puts its own pair back with the rows it printed (#6623)",
+	},
 	resetPendingAuxiliaryCoverage: {
 		file: "clients/runtime-session.ts",
 		why: "the session-boundary clear",

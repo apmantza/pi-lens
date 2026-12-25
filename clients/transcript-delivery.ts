@@ -643,7 +643,10 @@ export function lateFindingsPart(args: {
 	carried?: boolean | undefined;
 }): string {
 	const byTool = new Map<string, Diagnostic[]>();
-	for (const finding of args.findings) {
+	// Errors first: the size cap cuts from the end.
+	const rank = (one: Diagnostic) =>
+		ROW_KINDS.indexOf(toldRow(one, args.file).kind);
+	for (const finding of [...args.findings].sort((a, b) => rank(a) - rank(b))) {
 		const tool =
 			args.tool ??
 			(finding.tool === "lsp"

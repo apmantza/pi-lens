@@ -800,6 +800,25 @@ function restoreEntry(
 }
 
 /**
+ * #6623: the size cap cut rows from this drained pair's answer. The pair goes
+ * back with what the message printed, so the next reader judges the same answer
+ * again and tells the rest. No budget is spent, because the answer is here, and
+ * it ends because the rows run out. No watermark moves, and carried findings
+ * stay: they are not all told.
+ *
+ * @returns whether the pair went back.
+ */
+export function keepCutPair(
+	pair: PendingAuxCoverageEntry,
+	printedKeys: readonly string[],
+): boolean {
+	return restoreEntry({
+		...pair,
+		toldKeys: new Set([...(pair.toldKeys ?? []), ...printedKeys]),
+	});
+}
+
+/**
  * Is this drained pair another session's pair (primary or auxiliary)? The
  * drain takes the whole store, so it holds pairs it may not settle (CR J9,
  * #6427 C3.1: an incumbent's turn end must not deliver a peer's late

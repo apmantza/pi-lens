@@ -185,6 +185,7 @@ import {
 	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
+	keepCutPair,
 	isAuxBacklogPublished,
 	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
@@ -6842,12 +6843,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// primary pair's advisory carries only the rest. #6206 (6249 F1),
 					// #6471: of a kept pair's newer publication, only what is new.
 					const untold = untoldLateFindings(pair, lateAuxKept);
-					const advisoryKept = untoldRows(
+					const fresh = untoldRows(
 						isPrimaryPair
 							? untold.filter((f) => f.semantic !== "blocking")
 							: untold,
 						displayLateAuxPath,
-					).map(({ finding }) => finding);
+					);
+					const advisoryKept = fresh.map(({ finding }) => finding);
 					if (advisoryKept.length === 0) {
 						// Nothing new, or every finding was suppressed. This is a PUSH
 						// surface: silence after a mark is the mark working, not a clean
@@ -6899,16 +6901,29 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								holdsRecordedBlocker(pair),
 							);
 						},
-						...(delivered && {
-							onDelivered: () => {
-								const settled = settleDrainedPendingPair(pair, {
-									drainSessionId,
-									delivered,
-									holdsRecordedBlocker: holdsRecordedBlocker(pair),
-								});
-								if (settled === "kept") lateAuxHoldKept += 1;
-							},
-						}),
+						onDelivered: () => {
+							// #6623: a part that leads the message and cannot fit counts
+							// as delivered; the rows the cap cut come next.
+							const cut = new Set(
+								fresh.flatMap(({ finding, line }) =>
+									isPrinted(line) ? [] : [lateFindingKey(finding)],
+								),
+							);
+							if (cut.size > 0) {
+								const told = lateAuxKept
+									.map(lateFindingKey)
+									.filter((key) => !cut.has(key));
+								if (keepCutPair(pair, told)) lateAuxHoldRearmed += 1;
+								return;
+							}
+							if (!delivered) return;
+							const settled = settleDrainedPendingPair(pair, {
+								drainSessionId,
+								delivered,
+								holdsRecordedBlocker: holdsRecordedBlocker(pair),
+							});
+							if (settled === "kept") lateAuxHoldKept += 1;
+						},
 						onHeld: () => {
 							const settled = settleDrainedPendingPair(pair, {
 								drainSessionId,
