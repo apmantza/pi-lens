@@ -18,7 +18,7 @@ import {
 	PYTHON_SQLALCHEMY_RECEIVER_NAMES,
 	PYTHON_SQLALCHEMY_STATEMENT_BUILDERS,
 } from "./python-provenance.js";
-import { escapeRegExp } from "./string-utils.js";
+import { escapeRegExp, splitIdentifierWords } from "./string-utils.js";
 import type { TreeSitterNavigator } from "./tree-sitter-navigator.js";
 
 // Keep post-filter tree walks bounded. A malformed or unexpectedly huge tree
@@ -93,6 +93,76 @@ export interface PostFilterEnv {
 	reportMissing(postFilter: string): void;
 	/** Classify a thrown value; true when the wasm runtime is dead (#3605). */
 	reportWasmAbort(thrown: unknown): boolean;
+}
+
+// Words that hold a secret stem and name something else.
+const SECRET_FALSE_FRIENDS =
+	/passwordless|secretar(?:y|i)|tokeni[sz](?:e|ing|ation)/g;
+const SECRET_STEM =
+	/password|passwd|apikey|privatekey|credentials|secret|token/;
+// Any word ending in auth (`bearerauth`), so not `author` or `authority`.
+const AUTH_WORD =
+	/(?:auth(?:key|pass|pwd)?|(?:authentication|authorization)(?:key)?)$/;
+// A name ending in one of these holds the secret's type, name or location.
+const DESCRIPTOR_WORDS = new Set([
+	"type",
+	"name",
+	"field",
+	"url",
+	"uri",
+	"path",
+	"file",
+	"pattern",
+]);
+
+/** Whether a variable name means a secret, judged on its words (#6608). */
+function isSecretName(name: string): boolean {
+	const words = splitIdentifierWords(name).map((word) => word.toLowerCase());
+	if (DESCRIPTOR_WORDS.has(words.at(-1) ?? "")) return false;
+	// The joined form reads `passWord`, `APIkey` and `api_key` as one word.
+	const joined = words.join("").replace(SECRET_FALSE_FRIENDS, "");
+	return SECRET_STEM.test(joined) || words.some((word) => AUTH_WORD.test(word));
+}
+
+/**
+ * Whether a string node holds literal text other than whitespace. Its first and
+ * last children are the delimiters in every grammar these rules use. A string
+ * inside an interpolation counts too.
+ */
+function hasLiteralText(node: TreeSitterNode | undefined, depth = 0): boolean {
+	const children = node?.children ?? [];
+	const open = children[0];
+	const close = children.at(-1);
+	if (!node || !open || !close || open === close) return true;
+	let text = node.text.slice(open.text.length, -close.text.length);
+	for (const child of children) {
+		if (child.type === "interpolation") text = text.replace(child.text, "");
+	}
+	return (
+		text.trim().length > 0 ||
+		children.some(
+			(child) =>
+				child.type === "interpolation" && hasNestedLiteral(child, depth + 1),
+		)
+	);
+}
+
+/**
+ * Whether an interpolation holds a string literal with text. A lookup key
+ * (`ENV['PW']`) and a first call argument (`getenv("PW")`) do not count;
+ * every other shape does. Depth-bounded so a pathological nesting cannot blow
+ * the stack; past the bound the value counts as text, so the rule still fires.
+ */
+function hasNestedLiteral(node: TreeSitterNode, depth: number): boolean {
+	if (depth > 50) return true;
+	const lookup = node.type === "subscript" || node.type === "element_reference";
+	const named = (node.children ?? []).filter((child) => child.isNamed);
+	return named.some((child, i) => {
+		if (child.type !== "string") return hasNestedLiteral(child, depth + 1);
+		const isKey =
+			(lookup && i > 0) || (node.type === "argument_list" && i === 0);
+		return !isKey && hasLiteralText(child, depth + 1);
+	});
 }
 
 function hasChildToken(node: TreeSitterNode, token: string): boolean {
@@ -1665,28 +1735,16 @@ export function evaluatePostFilter(
 		}
 		case "check_secret_pattern": {
 			const varName = captures.VARNAME?.text ?? "";
-			const varNameLower = varName.toLowerCase();
 			// Skip UPPER_CASE constants — they're module-level constants
 			// (e.g. `GITHUB_TYPE_FOR_PERSONAL_API_KEY = "..."`), not secrets.
 			// A constant has no lowercase letters in its name.
 			if (varName === varName.toUpperCase() && /[A-Z]/.test(varName)) {
 				return false;
 			}
-			return [
-				/api[_-]?key/,
-				/api[_-]?secret/,
-				/password/,
-				/passwd/,
-				/secret/,
-				/token/,
-				/auth/,
-				/private[_-]?key/,
-				/access[_-]?token/,
-				/credentials/,
-				/aws[_-]?secret/,
-				/github[_-]?token/,
-				/client[_-]?secret/,
-			].some((p) => p.test(varNameLower));
+			return (
+				isSecretName(varName) &&
+				hasLiteralText(captures.VALUE ?? captures.SECRET)
+			);
 		}
 		case "returns_error": {
 			const first = Object.values(captures)[0];
