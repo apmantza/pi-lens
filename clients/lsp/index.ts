@@ -6912,6 +6912,10 @@ export class LSPService {
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						return false;
 					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6592: the server pushed a finding for this file, a send
+					// dropped it, and the empty pull does not speak for it.
+					if (entry.client.missesPushedFinding?.(filePath) === true)
+						return true;
 					// #6094 r13 (state table P3): the check published and ended
 					// its progress, but the client has not stored the publish yet
 					// (rust: 150 ms quiet window); the empty answer read here is

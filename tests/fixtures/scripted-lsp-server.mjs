@@ -23,12 +23,17 @@
 // `onSetChange` with `push` is docker-language-server as measured (#5961): a
 // `didChange` publishes only when the finding set differs from the last one
 // published, and `didClose` publishes a version-less empty set.
+// `checkOnSave` is rust-analyzer as measured (#6592): every pull answers an
+// empty set, `items` (under `whenText`) are only pushed, `delayMs` after a
+// `didSave`, a set that stays empty is not pushed again, and an open or change
+// pushes nothing.
 import fs from "node:fs";
 
 let buffer = Buffer.alloc(0);
 const documents = new Map();
 const saved = new Set();
 const published = new Map();
+const versions = new Map();
 let pulls = 0;
 // Keyed to the control file: a relaunch runs in another project's directory.
 const deadMarker = `${process.env.SCRIPTED_LSP_CONTROL}.dead`;
@@ -82,7 +87,32 @@ function publish(uri, version, onlyIfChanged) {
 	}, delayMs ?? 0);
 }
 
+function checkSaved(uri) {
+	const { delayMs, whenText, items = [], importers = [] } = control();
+	const found =
+		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
+	const diagnostics = found ? items.map(diagnostic) : [];
+	const version = versions.get(uri);
+	setTimeout(() => {
+		for (const target of [uri, ...importers]) {
+			if (diagnostics.length === 0 && !published.get(target)) continue;
+			published.set(target, diagnostics.length > 0);
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: target,
+					...(target === uri && { version }),
+					diagnostics,
+				},
+			});
+		}
+	}, delayMs ?? 0);
+}
+
 function handle(message) {
+	const doc = message.params?.textDocument;
+	if (doc?.version !== undefined) versions.set(doc.uri, doc.version);
 	if (message.method === "initialize") {
 		const { initDelayMs, exitOnInit, noProvider } = control();
 		if (exitOnInit) process.exit(1);
@@ -91,7 +121,7 @@ function handle(message) {
 			id: message.id,
 			result: {
 				capabilities: {
-					textDocumentSync: control().saveOnly
+					textDocumentSync: control().saveOnly || control().checkOnSave
 						? { openClose: true, change: 1, save: true }
 						: 1,
 					...(noProvider && { hoverProvider: true }),
@@ -117,6 +147,7 @@ function handle(message) {
 		publish(uri, version);
 	} else if (message.method === "textDocument/didSave") {
 		saved.add(message.params.textDocument.uri);
+		if (control().checkOnSave) checkSaved(message.params.textDocument.uri);
 	} else if (message.method === "textDocument/didChange") {
 		saved.delete(message.params.textDocument.uri);
 		documents.set(
@@ -147,7 +178,9 @@ function handle(message) {
 		const published =
 			!script.saveOnly || saved.has(message.params.textDocument.uri);
 		const items =
-			published && (whenText === undefined || text.includes(whenText))
+			!script.checkOnSave &&
+			published &&
+			(whenText === undefined || text.includes(whenText))
 				? script.items
 				: [];
 		setTimeout(
@@ -157,7 +190,7 @@ function handle(message) {
 					id: message.id,
 					result: { kind: "full", items: items.map(diagnostic) },
 				}),
-			delayMs ?? 0,
+			script.checkOnSave ? 0 : (delayMs ?? 0),
 		);
 	} else if (message.method === "textDocument/hover") {
 		if (!control().silent)

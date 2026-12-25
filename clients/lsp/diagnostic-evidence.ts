@@ -34,6 +34,7 @@ interface EvidenceState {
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	unwithdrawnPushFindings?: Set<string>;
+	standingPushFindings?: Set<string>;
 	answeredUnder?: WeakMap<readonly ReadonlyDiagnostic[], number | undefined>;
 	documentPullDiagnostics: Map<string, LSPDiagnostic[]>;
 	documentPullDiagnosticTimestamps: Map<string, number>;
@@ -114,6 +115,9 @@ export interface DiagnosticEvidence {
 		| ReadonlyMap<string, Readonly<OwnNoticeEcho>>
 		| undefined;
 	readonly unwithdrawnPushFindings: ReadonlySet<string> | undefined;
+	/** #6592: paths whose last publish, stored or not, carried a finding. By the
+	 *  protocol it stands until the server pushes again; a pull does not end it. */
+	readonly standingPushFindings: ReadonlySet<string> | undefined;
 	readonly answeredUnder:
 		| ReadonlyWeakMap<readonly ReadonlyDiagnostic[], number | undefined>
 		| undefined;
@@ -211,6 +215,9 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get unwithdrawnPushFindings() {
 			return data.unwithdrawnPushFindings;
+		},
+		get standingPushFindings() {
+			return data.standingPushFindings;
 		},
 		get answeredUnder() {
 			return data.answeredUnder;
@@ -1468,6 +1475,33 @@ export function noteUnwithdrawnPushFinding(
 	(dataOf(state).unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
 }
 
+/** #6592: every publish replaces the server's last one for the path, also one
+ *  this client goes on to drop: a server does not repeat an empty set because
+ *  the first named an older version or arrived while it was loading. */
+export function notePublishedSet(
+	state: LSPClientState,
+	normalizedPath: string,
+	diagnosticCount: number,
+): void {
+	if (diagnosticCount > 0)
+		(dataOf(state).standingPushFindings ??= new Set()).add(normalizedPath);
+	else dataOf(state).standingPushFindings?.delete(normalizedPath);
+}
+
+/** #6592: did a clear drop a finding that only another push can bring back?
+ *  True for a pull server that pushes some findings (rust-analyzer: those of
+ *  `cargo check`), until it publishes for the path again. */
+export function pushedFindingMissing(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	return (
+		state.workspaceDiagnosticsSupport.mode === "pull" &&
+		dataOf(state).standingPushFindings?.has(normalizedPath) === true &&
+		!dataOf(state).pushDiagnostics.get(normalizedPath)?.length
+	);
+}
+
 /** #5775 / #6230 L2 CR5: may a finding still stand so the server's silence is
  *  no clean answer? True while the server has not withdrawn a finding with a
  *  stored empty push, and while the stored reading is unconfirmed (an
@@ -1796,6 +1830,7 @@ export function carryExpectedPublicationsAcrossClose(
 // I2. Clean names its basis: an empty answer reads clean only when it is
 //     versioned to the current bytes, attributed by the send backlog, or every
 //     pull source is current; anything else is unconfirmed with the rule id.
+//     No basis covers a pushed finding a clear dropped (#6592).
 // I3. One reading: the path version is 0 and the binding undefined whenever
 //     the reading is neither finding nor clean.
 // I4. Specifics enter only by rule: this module reads no server id and no
@@ -2072,6 +2107,13 @@ export function readStoredAnswer(
 			publishedAt,
 			binding,
 			pushBinding,
+		};
+	// #6592: before any clean basis: the pulls never carried this finding.
+	if (pushedFindingMissing(state, normalizedPath))
+		return {
+			kind: "unconfirmed",
+			rule: "REPUBLISH_ON_CHANGE",
+			reason: "pushed-finding-missing",
 		};
 	if (allPullSourcesCurrent(state, normalizedPath))
 		return { kind: "clean", basis: "pull-current", publishedAt, binding };

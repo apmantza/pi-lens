@@ -1,0 +1,228 @@
+/**
+ * #6592: rust-analyzer pushes its cargo-check findings and answers every pull
+ * with an empty set. A re-send of the same text cleared the pushed finding, the
+ * empty pull was read as the whole answer, and every later check of that text
+ * confirmed a broken file clean. Real `LSPService`, real client, and a real
+ * server process that checks only on a save.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+	process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS = "60000";
+});
+
+import {
+	createLSPClient,
+	killProcessTree,
+	setLspWireTap,
+} from "../../../clients/lsp/client.js";
+import {
+	_setServersForFileForTests,
+	resetLSPConfigStateForTests,
+} from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import { launchLSP } from "../../../clients/lsp/launch.js";
+import type { LSPServerInfo } from "../../../clients/lsp/server.js";
+import {
+	noteWorkspaceDependenciesChanged,
+	resetWorkspaceDiagnosticsCacheSession,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { setupTestEnvironment } from "../test-utils.js";
+
+const SERVER = fileURLToPath(
+	new URL("../../fixtures/scripted-lsp-server.mjs", import.meta.url),
+);
+const BROKEN = "use after move\n";
+const FIXED = "fine\n";
+const FINDING = "borrow of moved value";
+
+let env: ReturnType<typeof setupTestEnvironment>;
+let service: LSPService;
+let proc: Awaited<ReturnType<typeof launchLSP>>;
+let client: Awaited<ReturnType<typeof createLSPClient>>;
+let file: string;
+let sent: string[];
+
+/** What the server does from now on. */
+const script = (control: Record<string, unknown> = {}) =>
+	fs.writeFileSync(
+		path.join(env.tmpDir, "control.json"),
+		JSON.stringify({
+			checkOnSave: true,
+			whenText: "after move",
+			items: [{ severity: 1, message: FINDING }],
+			...control,
+		}),
+	);
+
+const start = async () => {
+	proc = await launchLSP(process.execPath, [SERVER], {
+		cwd: env.tmpDir,
+		env: {
+			...process.env,
+			SCRIPTED_LSP_CONTROL: path.join(env.tmpDir, "control.json"),
+		},
+	});
+	client = await createLSPClient({
+		serverId: "stub-6592",
+		process: proc,
+		root: env.tmpDir,
+	});
+	(
+		service as unknown as { state: { clients: Map<string, unknown> } }
+	).state.clients.set(`stub-6592:${normalizeMapKey(env.tmpDir)}`, client);
+};
+
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-6592-");
+	service = new LSPService(undefined, env.tmpDir);
+	file = path.join(env.tmpDir, "a.stub");
+	sent = [];
+	setLspWireTap((_client, raw) => {
+		const record = raw as { type: string; message?: { method?: string } };
+		const method = record.message?.method ?? "";
+		if (record.type.startsWith("send") && /did(Open|Change|Save)$/.test(method))
+			sent.push(method.split("/")[1] as string);
+	});
+	_setServersForFileForTests(() => [
+		{
+			id: "stub-6592",
+			name: "stub",
+			extensions: [".stub"],
+			root: async () => env.tmpDir,
+			spawn: async () => undefined,
+		} as unknown as LSPServerInfo,
+	]);
+	script();
+});
+
+afterEach(async () => {
+	setLspWireTap(undefined);
+	await service.shutdown().catch(() => {});
+	await killProcessTree(proc.process, proc.pid);
+	resetLSPConfigStateForTests();
+	resetWorkspaceDiagnosticsCacheSession();
+	env.cleanup();
+});
+
+/** One check, as the full check does it (`saved: false`) or the edit route. */
+const check = async (text: string, saved = false, target = file) => {
+	const result = await service.touchFile(target, text, {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "primary",
+		saved,
+	});
+	if (result?.inconclusive) return "unconfirmed";
+	return result?.diags.map((d) => d.message).join() || "clean";
+};
+const edit = (text: string) => {
+	fs.writeFileSync(file, text);
+	return check(text, true);
+};
+/** Checks until the answer is `wanted`; every answer read on the way. */
+const checkUntil = async (text: string, wanted: string, target = file) => {
+	const seen: string[] = [];
+	await vi.waitFor(
+		async () => {
+			seen.push(await check(text, false, target));
+			expect(seen.at(-1)).toBe(wanted);
+		},
+		{ timeout: 5_000, interval: 25 },
+	);
+	return new Set(seen);
+};
+
+describe(
+	"#6592 an empty pull is no answer to a pushed finding",
+	{ timeout: 20_000 },
+	() => {
+		it("finds the error again after the project changed under the same text", async () => {
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			script({ delayMs: 400 });
+			noteWorkspaceDependenciesChanged();
+			sent.length = 0;
+
+			// The re-send clears the finding; the server's check answers late.
+			expect(await check(BROKEN)).toBe("unconfirmed");
+			// The next checks send nothing, and must not read the empty pull as clean.
+			expect(await check(BROKEN)).toBe("unconfirmed");
+			expect(await checkUntil(BROKEN, FINDING)).not.toContain("clean");
+			expect(sent).toEqual(["didChange", "didSave"]);
+		});
+
+		// Recurrence: cargo check reports a file the session never opened, and the
+		// first look at it opened it, dropped the finding and read it clean.
+		it("finds the error of a file it opens after the server reported it", async () => {
+			const other = path.join(env.tmpDir, "b.stub");
+			fs.writeFileSync(other, BROKEN);
+			script({ importers: [pathToFileURL(other).href] });
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			await vi.waitFor(() =>
+				expect(client.getDiagnostics(other)).toHaveLength(1),
+			);
+			script({ delayMs: 200 });
+
+			const seen = await checkUntil(BROKEN, FINDING, other);
+			expect(seen).not.toContain("clean");
+		});
+
+		// The save says "these bytes are on disk": it never goes out for others.
+		it("stays unconfirmed, and sends no save, for a text that is not on disk", async () => {
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			sent.length = 0;
+
+			expect(await check(`${BROKEN}\n`)).toBe("unconfirmed");
+			expect(await check(`${BROKEN}\n`)).toBe("unconfirmed");
+			expect(sent).toEqual(["didChange"]);
+			// Written, it gets its real verdict.
+			await edit(`${BROKEN}\n`);
+			await checkUntil(`${BROKEN}\n`, FINDING);
+		});
+
+		it("reads a fixed file clean once the server withdrew the finding", async () => {
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			script({ delayMs: 1500 });
+
+			expect(await edit(FIXED)).toBe("unconfirmed");
+			await checkUntil(FIXED, "clean");
+		});
+
+		// Recurrence: the withdrawal named an older version, so it was never stored,
+		// and the server does not publish an unchanged empty set again. Without the
+		// record of it the file would be unconfirmed for the rest of the session.
+		it("reads a fixed file clean when the withdrawal named an older version", async () => {
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			script({ delayMs: 300 });
+			await edit(FIXED);
+			noteWorkspaceDependenciesChanged();
+			await check(FIXED);
+
+			await checkUntil(FIXED, "clean");
+		});
+
+		it("reads an empty pull clean when the server pushed no finding", async () => {
+			await start();
+			expect(await edit(FIXED)).toBe("clean");
+			noteWorkspaceDependenciesChanged();
+			sent.length = 0;
+			expect(await check(FIXED)).toBe("clean");
+			expect(await check(FIXED)).toBe("clean");
+			expect(sent).toEqual(["didChange"]);
+		});
+	},
+);
