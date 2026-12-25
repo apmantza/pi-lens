@@ -1423,9 +1423,12 @@ export class LSPService {
 	 * after an announced edit; #6289 r2, a HEAD move's record after its
 	 * saved push). An unsaved push re-checks no dependent, so the record
 	 * counts for it (CR1/CR2).
+	 * #6574: no record counts for a `silent` server. It checks its open files
+	 * after the watched-file event and answers no re-send of a clean text.
 	 */
 	private createdSince(client: LSPClientInfo, at: number): boolean {
 		return (
+			client.resendRecheck !== "silent" &&
 			workspaceFileCreatedAtFor(
 				(id) => id === client.serverId,
 				(root) => root === client.root,

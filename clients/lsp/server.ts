@@ -335,7 +335,8 @@ export interface LSPServerInfo {
 	/**
 	 * #4782 unchanged-bytes re-check trait: whether a didChange carrying the
 	 * bytes the server holds makes it check the document again. Consumed by the
-	 * bash-write primary phase (`resyncHeldPrimaries` in clients/lsp/index.ts);
+	 * bash-write primary phase (`resyncHeldPrimaries` in clients/lsp/index.ts),
+	 * and by `createdSince` there and the didChange send for #6574's two values;
 	 * see {@link LspResendRecheck} for the measured evidence and the fail-safe
 	 * `unmeasured` default.
 	 */

@@ -1297,6 +1297,17 @@ const priv = (registry: ClientRegistry) =>
 		withClientSpawnGate<T>(operation: () => Promise<T>): Promise<T>;
 	};
 
+// Recurrence #6574: the row declares cue silent, but a client that is not told
+// is sent the same text again and loses its stored clean.
+it("hands the row's resendRecheck to the client", async () => {
+	const f = ensureFixture();
+	f.info.resendRecheck = "silent";
+	await f.ensure();
+	expect(createLSPClient).toHaveBeenCalledWith(
+		expect.objectContaining({ resendRecheck: "silent" }),
+	);
+});
+
 describe("ClientRegistry respawn breaker, consecutive early exits (#4449, #1127)", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();

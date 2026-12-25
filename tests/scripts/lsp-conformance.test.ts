@@ -2888,7 +2888,7 @@ describe("per-flag evidence (#6279)", () => {
 		expect(of("typescript")).toContain("silentOnClean");
 		// yaml also declares its measured idle-eviction behaviour.
 		expect(of("yaml")).toEqual(["diagnosticsFence", "idleEviction"]);
-		expect(of("cpp")).toEqual(["idleEviction"]);
+		expect(of("cpp")).toEqual(["resendRecheck", "idleEviction"]);
 		// An `unmeasured` declaration is the default, not a carried flag.
 		expect(of("go")).not.toContain("idleEviction");
 		expect(of("ast-grep")).toEqual(
@@ -3161,6 +3161,20 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
 		expect(of).toMatchObject({ conforms: [], notExercised: ["typescript"] });
 	});
+
+	// Recurrence #6574: cue starts to answer the same text and nobody sees that
+	// its declared silence is wrong, or the silence itself reads as a departure.
+	it.each(["silent", "when-forced"])(
+		"reads an answer to the same text as a departure of a server declared %s",
+		(value) => {
+			const read = FLAG_RULES.find((rule) => rule.flag === "resendRecheck")!
+				.subject!.read!;
+			expect(read({ lastAnswered: true, answers: 0 }, value)).toBe("yes");
+			expect(read({ lastAnswered: true, answers: 1 }, value)).toBe("no");
+			expect(read({ lastAnswered: false, answers: 0 }, value)).toBeNull();
+			expect(read({ lastAnswered: true, answers: 0 }, "rechecks")).toBe("no");
+		},
+	);
 
 	it("reads a clean-to-clean silence no later answer confirms as not exercised, never a departure", () => {
 		// Recurrence: round 3 read rust (run 49848293687) and expert (run

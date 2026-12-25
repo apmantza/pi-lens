@@ -115,6 +115,7 @@ import {
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
+	type LspResendRecheck,
 	type LspServerRole,
 } from "./server-traits.js";
 import {
@@ -881,6 +882,8 @@ export interface LSPClientInfo {
 	 *  Optional so hand-written client doubles need not implement it; the
 	 *  capability inventory reads it to answer "which servers get didSave". */
 	getSaveOptions?(): TextDocumentSaveOptions | undefined;
+	/** #6574: `LSPServerInfo.resendRecheck`. Absent reads as `unmeasured`. */
+	readonly resendRecheck?: LspResendRecheck;
 	/** See `LSPServerInfo.spawn`'s `launchVariant` (server.ts) — which concrete
 	 *  binary/protocol variant this client instance is actually running.
 	 *  Undefined = single-variant server or not yet reported (fail-safe:
@@ -1781,6 +1784,8 @@ export interface LSPClientState {
 	 *  once from its strategy row and declared deviations (`answerRulesFor`).
 	 *  Absent reads the conformant rules. */
 	answerRules?: AnswerRules;
+	/** #6574: `LSPServerInfo.resendRecheck`; `when-forced` marks each re-send. */
+	resendRecheck?: LspResendRecheck;
 	/** #6503: set while the server owes a `workspace/diagnostic/refresh`
 	 *  (`emptyUntilRefreshed`) for its start, or for a created file dropped at
 	 *  the cap, to when that was. No file's empty pull is an answer until then. */
@@ -7103,6 +7108,12 @@ async function sendDocumentChange(
 	saved: boolean,
 	contentHash?: string,
 ): Promise<boolean> {
+	// #6574: clangd 22.1.0 answers the same bytes only with both fields. Without
+	// `wantDiagnostics` the didSave that follows replaces the rebuild.
+	const forced =
+		state.resendRecheck === "when-forced" &&
+		state.documentContentHashes.get(normalizedPath)?.hash ===
+			(contentHash ?? hashDiagnosticContent(content));
 	const changeSent = await sendFenced(
 		state,
 		normalizedPath,
@@ -7111,6 +7122,7 @@ async function sendDocumentChange(
 		{
 			textDocument: { uri, version: documentVersion },
 			contentChanges: buildContentChanges(state, normalizedPath, content),
+			...(forced && { forceRebuild: true, wantDiagnostics: true }),
 		},
 	);
 	// #5961: the server keeps older text, so a waiting notice is not held.
@@ -9018,6 +9030,8 @@ export async function createLSPClient(options: {
 	/** #6230: `LSPServerInfo.deviations`, the measured departures from LSP
 	 *  rules that the evidence reading applies. */
 	deviations?: ServerDeviations;
+	/** #6574: `LSPServerInfo.resendRecheck`. */
+	resendRecheck?: LspResendRecheck;
 	onDiagnosticsPublished?: (serverId: string) => void;
 	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
 	openDocumentCap?: number;
@@ -9287,6 +9301,7 @@ export async function createLSPClient(options: {
 			options.deviations,
 			role,
 		),
+		...(options.resendRecheck && { resendRecheck: options.resendRecheck }),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		// #6077: one-shot, per client session.
@@ -9785,6 +9800,8 @@ export async function createLSPClient(options: {
 		getSaveOptions() {
 			return state.saveOptions ? { ...state.saveOptions } : undefined;
 		},
+
+		...(state.resendRecheck && { resendRecheck: state.resendRecheck }),
 
 		getLaunchVariant() {
 			return state.launchVariant;

@@ -7381,10 +7381,11 @@ export const FLAG_RULES = [
 		subject: {
 			field: "answers",
 			// Only once the last change was answered, as the cell reads it.
-			read: (raw) =>
+			// #6574: two values declare silence, so there silence is the match.
+			read: (raw, value) =>
 				raw.lastAnswered !== true || typeof raw.answers !== "number"
 					? null
-					: raw.answers > 0
+					: raw.answers > 0 === (value !== "silent" && value !== "when-forced")
 						? "yes"
 						: "no",
 		},

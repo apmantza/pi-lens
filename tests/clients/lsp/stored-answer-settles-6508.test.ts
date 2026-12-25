@@ -101,7 +101,7 @@ async function arm(
 	const note = (method: string) =>
 		peer.onNotification(method, (params: any) => {
 			received.push(
-				`${method.split("/")[1]} ${path.basename(params.textDocument?.uri ?? params.changes[0].uri)}`,
+				`${method.split("/")[1]} ${path.basename(params.textDocument?.uri ?? params.changes[0].uri)}${params.forceRebuild && params.wantDiagnostics ? " forced" : ""}`,
 			);
 		});
 	for (const method of [
@@ -131,6 +131,7 @@ async function arm(
 	const client = await createLSPClient({
 		serverId: server.id,
 		...(traits.deviations && { deviations: traits.deviations }),
+		resendRecheck: traits.resendRecheck,
 		root,
 		process: {
 			process: child,
@@ -164,6 +165,18 @@ async function arm(
 		other,
 		client,
 		received,
+		/** The server asks to be told of changed `.stub` files. */
+		async watchStubs() {
+			await peer.sendRequest("client/registerCapability", {
+				registrations: [
+					{
+						id: "w",
+						method: "workspace/didChangeWatchedFiles",
+						registerOptions: { watchers: [{ globPattern: "**/*.stub" }] },
+					},
+				],
+			});
+		},
 		drained,
 		publishUnsettled,
 		async publish(diagnostics: unknown[], version?: number) {
@@ -718,6 +731,17 @@ describe("#6508 two writers with the same text send it once", () => {
 		expect(sends(server.received, "didChange")).toHaveLength(2);
 	});
 
+	// Recurrence #6574: a second send clears the rival's answer, and a server
+	// that is silent on the same text gives no other.
+	it("lets the rival's send stand for a server silent on the same text", async () => {
+		const server = await openedClean({ resendRecheck: "silent" });
+		await touchOvertakenBy(server, async () => {
+			await server.sync(server.file, NEXT);
+			noteWorkspaceFileCreated("stub-6508", env.tmpDir, [server.other]);
+		});
+		expect(sends(server.received, "didChange")).toHaveLength(1);
+	});
+
 	// Recurrence #6524: groovy clears a file nobody sent; a clear after the
 	// rival's send leaves the file owed a send of its own.
 	it("sends again when an unexplained clear followed the rival's send", async () => {
@@ -760,4 +784,118 @@ describe("#6508 two writers with the same text send it once", () => {
 		await server.drained();
 		expect(sends(server.received)).toEqual(["didChange a.stub"]);
 	});
+});
+
+describe("#6574 a closed file changes under a clean file", () => {
+	/** `a.stub` confirmed clean, then another program rewrites `b.stub`. */
+	async function closedFileChanged(
+		resendRecheck: LSPServerInfo["resendRecheck"],
+	) {
+		const server = await arm({ resendRecheck });
+		await server.watchStubs();
+		const look = (text: string) => {
+			fs.writeFileSync(server.other, text);
+			const { size, mtimeMs } = fs.statSync(server.other);
+			return service.syncClosedFiles(
+				normalizeMapKey(env.tmpDir),
+				[
+					{
+						filePath: server.other,
+						key: normalizeMapKey(server.other),
+						size,
+						mtimeMs,
+					},
+				],
+				service.closedFileWatchers(),
+			);
+		};
+		await look("b: 1\n");
+		await advance(1000);
+		await server.sync(server.file, CLEAN);
+		await server.publish([], 0);
+		await advance(5000);
+		server.received.length = 0;
+		expect(await look("b: 22\n")).toBe(1);
+		await server.drained();
+		expect(server.received).toEqual(["didChangeWatchedFiles b.stub"]);
+		server.received.length = 0;
+		return server;
+	}
+
+	// Recurrence #6574: cue answers a changed text only, so the re-send emptied
+	// the stored clean and the file read "check timed out" on every later ask.
+	it("keeps the clean answer of a server that is silent on the same text", async () => {
+		const server = await closedFileChanged("silent");
+
+		const first = await expectSettlesAfter(server.ask(), BUDGET_MS);
+		expect(first).toMatchObject({ confirmation: "confirmed", diags: [] });
+		const again = await expectSettlesAfter(server.ask(), 0);
+		expect(again).toMatchObject({ confirmation: "confirmed", diags: [] });
+		expect(server.received).toEqual([]);
+	});
+
+	// Recurrence: cue checks its open files itself after the event and publishes
+	// about 600 ms later (a lower language version in module.cue); a stored
+	// clean read at once would hide that finding.
+	it("reports the finding such a server publishes after the event", async () => {
+		const server = await closedFileChanged("silent");
+
+		const touch = server.ask();
+		await advance(600);
+		expect(touch.settled).toBe(false);
+		await server.publish([FINDING], undefined);
+		await runClock(() => touch.settled);
+		expect((await touch.result)?.diags.map((d) => d.message)).toEqual([
+			"late finding",
+		]);
+	});
+
+	// Recurrence #6574, clangd: silent on the same text while no input changed,
+	// but it must be asked, because it registers no watched files.
+	it.each([
+		["clean", []],
+		["a finding", [FINDING]],
+	])(
+		"forces the check of a server that answers only then: %s",
+		async (_name, diagnostics) => {
+			const server = await closedFileChanged("when-forced");
+
+			const touch = server.ask();
+			await runClock(() => server.received.length >= 2);
+			expect(server.received).toEqual([
+				"didChange a.stub forced",
+				"didSave a.stub",
+			]);
+			await server.publish(diagnostics, 1);
+			await runClock(() => touch.settled);
+			expect(await touch.result).toMatchObject({
+				confirmation: "confirmed",
+				diags: diagnostics.map(() => ({ message: "late finding" })),
+			});
+		},
+	);
+
+	// Recurrence: a forced rebuild on each edit makes clangd parse every header
+	// again, 0.5 s with eight standard headers.
+	it("does not force the check of a new text", async () => {
+		const server = await closedFileChanged("when-forced");
+		await server.sync(server.file, "a: 2\n", false);
+		await server.drained();
+		expect(server.received).toEqual(["didChange a.stub"]);
+	});
+
+	// Recurrence #4320/#6540: the importers of a changed file are not known, so
+	// every other server is still asked again.
+	it.each(["unmeasured", "rechecks"] as const)(
+		"still sends the same text to a server that is %s",
+		async (resendRecheck) => {
+			const server = await closedFileChanged(resendRecheck);
+			const touch = server.ask();
+			await runClock(() => server.received.length >= 2);
+			expect(server.received).toEqual(["didChange a.stub", "didSave a.stub"]);
+			await server.publish([], 1);
+			await runClock(() => touch.settled);
+			expect((await touch.result)?.confirmation).toBe("confirmed");
+		},
+	);
 });

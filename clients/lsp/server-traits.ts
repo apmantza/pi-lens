@@ -192,16 +192,30 @@ export type LspReplyOrdering =
  * `rechecks` server is asked again and every other one is left as it was.
  * jdtls 1.63.0 is one (JavaServer carries the measurement).
  *
- * `"unmeasured"` = the default and the fail-safe: no re-send, which is what
- * every server got before the trait existed. A server that publishes nothing
- * for unchanged bytes must stay here: a re-send empties the client's answer for
- * the document with no answer coming, so the read ends inconclusive. clangd
- * 22.1.0 is one (measured: no publish 2/2 with nothing pending, 3/3 after it
- * had answered the burst; #3405 saw the same).
+ * `"silent"` (#6574) = it publishes nothing when a clean document's bytes come
+ * again, and it checks its open documents itself after a watched-file event.
+ * Both must be measured. A file created or changed elsewhere then causes no
+ * re-send, which would empty the stored answer for good. The event is sent, and
+ * the read waits for the server's own publish until the wait budget, counted
+ * from the event, runs out.
+ *
+ * `"when-forced"` (#6574) = it publishes nothing for the same bytes while no
+ * file it includes changed, unless the didChange carries clangd's `forceRebuild`
+ * and `wantDiagnostics`. The client adds both to each re-send of the same bytes.
+ *
+ * `"unmeasured"` = the default: the bash-write phase and the cascade send no
+ * unchanged bytes again. After a file is created or changed elsewhere
+ * (#4320, #6540) the next touch still does, because the importers are not
+ * known and the stored answer is older than the change: a server that is
+ * silent then reads unconfirmed, never clean.
  */
-export type LspResendRecheck = "rechecks" | "unmeasured";
+export type LspResendRecheck =
+	| "rechecks"
+	| "silent"
+	| "when-forced"
+	| "unmeasured";
 
-/** The fail-safe default: no re-send. */
+/** The fail-safe default: an answer older than a change is not kept. */
 export const DEFAULT_RESEND_RECHECK: LspResendRecheck = "unmeasured";
 
 /** The trait fields a server definition may declare. */
