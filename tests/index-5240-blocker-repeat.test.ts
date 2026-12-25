@@ -381,6 +381,92 @@ describe("#6599 review F1, F4: only what a text prints counts as told", () => {
 	);
 
 	it(
+		"the rest of a cut message comes with the next turn of the same prompt",
+		async () => {
+			// RECURRENCE GUARDED: a turn with the same files and blockers says
+			// nothing, and the part the cap cut waited for the next prompt.
+			const { proj } = project("same-prompt");
+			const [first = endTurn()] = write(proj, "long.ts", LONG_BLOCKING_FILE);
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [first, first, endTurn()],
+				extraExtensions: { after: [stripToolTexts(fixture.root)] },
+			});
+			await run(handle, 1);
+			expect(
+				toldLines(findingEntries(handle).map(({ content }) => content)),
+			).toEqual(linesFrom(2, 10));
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"an edit elsewhere does not call a blocker reported that no text printed",
+		async () => {
+			// RECURRENCE GUARDED: the edit counted the row the cap had cut among
+			// "10 blockers reported earlier".
+			const { proj } = project("held");
+			const file = path.join(proj, "src", "long.ts");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					step(writeTarget(file, LONG_BLOCKING_FILE)),
+					step(
+						fauxToolCall("edit", {
+							path: file,
+							edits: [{ oldText: "f() {", newText: "g() {" }],
+						}),
+					),
+					endTurn(),
+				],
+				extraExtensions: { after: [stripToolTexts(fixture.root, 1)] },
+			});
+			await run(handle, 1);
+			const [edited] = toolResults(lastRequest(handle), "edit");
+			expect(edited?.text).toContain(
+				"Still unfixed: 10 blockers, 1 not told in full yet (",
+			);
+			expect(
+				toldLines(findingEntries(handle).map(({ content }) => content)),
+			).toEqual(linesFrom(2, 10));
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
+		"a write tells in full a blocker it saw again that no text printed",
+		async () => {
+			// RECURRENCE GUARDED: the write held the row back as already seen, and
+			// counted it among "10 blockers reported earlier".
+			const { proj } = project("seen-again");
+			const file = path.join(proj, "src", "long.ts");
+			const handle = await startPiSession({
+				root: fixture.root,
+				cwd: proj,
+				flags: new Map(GUARDED_FLAGS),
+				responses: [
+					step(writeTarget(file, LONG_BLOCKING_FILE)),
+					step(writeTarget(file, `${LONG_BLOCKING_FILE}export const z = 1;\n`)),
+					endTurn(),
+				],
+				extraExtensions: { after: [stripToolTexts(fixture.root, 1)] },
+			});
+			await run(handle, 1);
+			const written = toolResults(lastRequest(handle), "write").at(-1)?.text;
+			expect(toldLines([written ?? ""])).toEqual(linesFrom(2, 10));
+			expect(written).not.toContain("reported earlier");
+			expect(handle.errors).toEqual([]);
+		},
+		CASE_TIMEOUT_MS,
+	);
+
+	it(
 		"a moved blocker past the fifth place is named at its new line",
 		async () => {
 			// RECURRENCE GUARDED: the short line prints five places, and the ones it

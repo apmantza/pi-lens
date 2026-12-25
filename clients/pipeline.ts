@@ -2945,7 +2945,8 @@ async function analysePipeline(
 	]);
 	// #6599: "reported earlier" is said of what the transcript shows. One this
 	// run saw again that no text printed (it was past the ten rows of its block,
-	// or its text is compacted away) is told in full.
+	// or its text is compacted away) is told in full. One this run did not look
+	// at is only counted: its line can be old, and the turn end tells it.
 	const toldFile = toRunnerDisplayPath(cwd, filePath);
 	const owner = { editedFile: filePath, root: ctx.projectRoot ?? cwd };
 	const splitHeld = (rows: readonly Diagnostic[]) =>
@@ -3101,6 +3102,8 @@ async function analysePipeline(
 			stillUnfixed,
 			filePath,
 			unconfirmedBlockerNote(stillUnfixed, toldFile),
+			undefined,
+			ctx.transcript ? held.fresh.length : 0,
 		);
 		output += `\n\n${stillLine}`;
 	}

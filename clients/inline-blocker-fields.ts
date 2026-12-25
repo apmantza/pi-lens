@@ -238,14 +238,18 @@ export function noteSuffix(note: string | undefined): string {
  * (#6599), where `where` names the file. Bounded: at most five places, then a
  * count. #5008: each place carries its rule id, and a blocker the count includes
  * but these bytes cannot place is named rather than dropped. A record without
- * rows counts as one blocker.
+ * rows counts as one blocker. `untold` of them no text holds in full yet: they
+ * are never "reported earlier".
  */
 export function stillUnfixedLine(
 	blockers: readonly Diagnostic[],
 	filePath: string,
 	note: string | undefined,
 	where = "",
+	untold = 0,
 ): string {
 	const count = Math.max(1, blockers.length);
-	return `🔴 Still unfixed${where}: ${count} blocker${count === 1 ? "" : "s"} reported earlier${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(note)}`;
+	const told =
+		untold === 0 ? " reported earlier" : `, ${untold} not told in full yet`;
+	return `🔴 Still unfixed${where}: ${count} blocker${count === 1 ? "" : "s"}${told}${formatBlockerPlaces(blockers, filePath)}.${noteSuffix(note)}`;
 }
