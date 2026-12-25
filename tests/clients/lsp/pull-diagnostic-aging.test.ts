@@ -178,9 +178,10 @@ async function armPullServer(answers: Array<Promise<unknown> | undefined>) {
 	// The waits run on a fake clock, the wire on the real loop between its
 	// steps, so `ms` is the time a wait took and not the machine's load.
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+	const drained = () =>
+		peer.sendRequest("workspace/configuration", { items: [] });
 	const step = async () => {
-		for (let turn = 0; turn < 5; turn += 1)
-			await new Promise((resolve) => setImmediate(resolve));
+		await drained();
 		await vi.advanceTimersByTimeAsync(5);
 	};
 	const timed = async <T>(run: () => Promise<T>) => {
@@ -199,7 +200,7 @@ async function armPullServer(answers: Array<Promise<unknown> | undefined>) {
 		exporter,
 		pulls,
 		step,
-		drained: () => peer.sendRequest("workspace/configuration", { items: [] }),
+		drained,
 		ask: (options?: { minVersion?: number }) =>
 			timed(() => client.waitForDiagnostics(file, BUDGET_MS, options)),
 		askWorkspace: () =>
