@@ -265,6 +265,26 @@ describe("#5905: the late answers' entry", () => {
 		commit(lateFindingsMessage("both.ts: late error", toldBy()));
 		expect((await owed())?.content).toContain("early error");
 	});
+
+	it("repeats the earlier blocker after a compaction drops its entry", async () => {
+		// RECURRENCE GUARDED: #6567 CodeRabbit B (D1). A compaction that kept the
+		// late entry and dropped the earlier one ended the reminder of the earlier
+		// blocker: the late entry told the new id, and its text names the new rows.
+		raise("both.ts", "early error");
+		const reminder = await owed();
+		expect(reminder?.content).toContain("early error");
+		commit(
+			findingMessage(
+				{ deliveryId: "early", content: "", blockers: reminder?.blockers },
+				false,
+			),
+		);
+		const toldBy = lateAnswerBlockers(runtime, reader());
+		raise("both.ts", "early error\nlate error");
+		commit(lateFindingsMessage("both.ts: late error", toldBy()));
+		session.appendCompaction("summary", session.getLeafId(), 100);
+		expect((await owed())?.content).toContain("early error");
+	});
 });
 
 describe("#5905: the reminder under the turn-end cap", () => {

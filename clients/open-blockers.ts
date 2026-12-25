@@ -148,16 +148,13 @@ export async function openBlockerReminder(args: {
 /**
  * The blockers the late answers of a settling run add. Called before they are
  * read; the returned function names, after, each blocker they changed. A file
- * whose earlier blocker the transcript does not show stays untold: the late
- * text names the new rows only.
+ * with an open blocker before the late answers stays untold. The late text
+ * names the new rows only, and a compaction can drop the entry that showed the
+ * earlier blocker, so the next prompt repeats the full section.
  */
 export function lateAnswerBlockers(
 	runtime: RuntimeCoordinator,
-	{
-		cwd,
-		sessionId,
-		transcript,
-	}: { cwd: string; sessionId: string; transcript: TranscriptView },
+	{ cwd, sessionId }: { cwd: string; sessionId: string },
 ): () => ToldBlocker[] {
 	const open = () =>
 		new Map(
@@ -167,14 +164,7 @@ export function lateAnswerBlockers(
 			]),
 		);
 	const before = open();
-	return () =>
-		[...open().values()].filter(({ file, id }) => {
-			const earlier = before.get(file)?.id;
-			return (
-				id !== earlier &&
-				(earlier === undefined || transcript.showsBlocker(file, earlier))
-			);
-		});
+	return () => [...open().values()].filter(({ file }) => !before.has(file));
 }
 
 export const BLOCKER_LEDGER_CELL = "blocker-ledger";
