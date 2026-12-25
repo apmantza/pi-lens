@@ -6433,6 +6433,23 @@ export async function clientWaitForDiagnostics(
 				if (synced) settleWhenSpent();
 			});
 
+		// #6592: a stored empty answer that counts only from a later time sends no
+		// event then, so this wait schedules the look itself. The held documents
+		// are checked first, as above. Anything sent after the answer may change
+		// it, so the wait then keeps its budget.
+		if ((msUntilEmptyAnswerCounts(state, normalizedPath) ?? 0) > 0)
+			void (options.syncHeldDocuments?.() ?? Promise.resolve(true)).then(
+				(synced) => {
+					if (
+						synced &&
+						state.pendingPushWaits.has(shutdownCancel) &&
+						(lastToldAtMs.get(state.connection) ?? 0) <=
+							(diagnosticsPublishedAtForPath(state, normalizedPath) ?? 0)
+					)
+						onDiagnostics(normalizedPath);
+				},
+			);
+
 		if (cancelSignal) {
 			if (cancelSignal.aborted) onAborted();
 			else cancelSignal.addEventListener("abort", onAborted, { once: true });
