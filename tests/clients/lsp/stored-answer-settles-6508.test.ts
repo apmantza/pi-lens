@@ -817,9 +817,10 @@ describe("#6574 a closed file changes under a clean file", () => {
 		resendRecheck: LSPServerInfo["resendRecheck"],
 		stored: unknown[] | null = [],
 		root?: string,
+		watches = true,
 	) {
 		const server = await arm({ resendRecheck }, root);
-		await server.watchStubs();
+		if (watches) await server.watchStubs();
 		/** The look that finds what another program did to closed files. */
 		const look = () =>
 			service.syncClosedFiles(
@@ -935,6 +936,10 @@ describe("#6574 a closed file changes under a clean file", () => {
 		"still sends the same text to a server that is %s",
 		async (resendRecheck) => {
 			const server = await closedFileChanged(resendRecheck);
+			// The bounded map keeps event records for a silent server only.
+			const other = normalizeMapKey(server.other);
+			const { serverId, root } = server.client;
+			expect(watchedEventSentAt(serverId, root, other)).toBe(0);
 			const touch = server.ask();
 			await runClock(() => server.received.length >= 2);
 			expect(server.received).toEqual(["didChange a.stub", "didSave a.stub"]);
@@ -1008,8 +1013,11 @@ describe("#6574 a closed file changes under a clean file", () => {
 
 	// Recurrence #6576 F1: an event for a file no registered pattern covers says
 	// nothing about what the server read.
-	it("asks again after an event outside the server's patterns", async () => {
-		const server = await openedBeside("silent");
+	it.each([
+		["outside the server's patterns", true],
+		["to a server with no patterns", false],
+	])("asks again after an event %s", async (_name, watches) => {
+		const server = await openedBeside("silent", [], undefined, watches);
 		const json = normalizeMapKey(path.join(server.root, "d.json"));
 		noteWorkspaceFilesChangedOnDisk(normalizeMapKey(server.root), [json]);
 		server.client.notify.watchedFileChange(json, 2);
