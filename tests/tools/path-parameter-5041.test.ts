@@ -20,6 +20,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { _resetHostVersionFloorForTests } from "../../clients/host-version.js";
 import { homeRelativePath } from "../../clients/path-utils.js";
 import { createAstGrepOutlineTool } from "../../tools/ast-grep-outline.js";
 import { createAstGrepReplaceTool } from "../../tools/ast-grep-replace.js";
@@ -344,24 +345,44 @@ describe("#5041 `path` is the canonical single-file parameter", () => {
 	// `<cwd>/@src/a.ts` and `~/...` for `<cwd>/~/...`. Both ghosts sit inside
 	// the cwd, so the containment check passed and the view explained a file
 	// that cannot exist. HOME is pinned so `~` names a file this test owns.
+	// The `@` rows name their pi: before 1.11.0 it is a mention prefix, from
+	// 1.11.0 it is part of the name (#6579, #6596).
 	it.each([
-		["@src/a.ts", "an @-prefixed path"],
-		["~/proj/src/a.ts", "a home-relative path"],
+		["@src/a.ts", "1.10.0", "src/a.ts"],
+		["@src/a.ts", "1.11.0", "@src/a.ts"],
+		["~/proj/src/a.ts", "1.11.0", "src/a.ts"],
 	])(
-		"resolves the %s spelling of effective_config `path` (%s) to the file pi opens",
-		async (spelling) => {
+		"resolves the %s spelling of effective_config `path` on pi %s to the file pi opens",
+		async (spelling, version, opened) => {
 			const { home, restore } = pinFixtureHome("effective-config-host-path");
 			try {
 				const proj = path.join(home, "proj");
-				fs.mkdirSync(path.join(proj, "src"), { recursive: true });
-				const target = path.join(proj, "src", "a.ts");
-				fs.writeFileSync(target, "export const value = 1;\n");
+				for (const dir of ["src", "@src"]) {
+					fs.mkdirSync(path.join(proj, dir), { recursive: true });
+					fs.writeFileSync(
+						path.join(proj, dir, "a.ts"),
+						"export const value = 1;\n",
+					);
+				}
+				fs.writeFileSync(
+					path.join(home, "package.json"),
+					JSON.stringify({
+						name: "@earendil-works/pi-coding-agent",
+						version,
+					}),
+				);
+				vi.stubEnv("PI_PACKAGE_DIR", home);
+				_resetHostVersionFloorForTests();
 				const tool = createEffectiveConfigTool(() => proj);
 				const result = await run(tool, { path: spelling }, proj);
 				expect(result.isError, text(result)).toBeFalsy();
 				// The view redacts home-relative paths by construction.
-				expect(result.details?.file).toBe(homeRelativePath(target, home));
+				expect(result.details?.file).toBe(
+					homeRelativePath(path.join(proj, opened), home),
+				);
 			} finally {
+				vi.unstubAllEnvs();
+				_resetHostVersionFloorForTests();
 				restore();
 			}
 		},
