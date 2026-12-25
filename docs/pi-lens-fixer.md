@@ -177,7 +177,7 @@ registry; other doubles only as `AGENTS.md` admits them.
 - A regression test is a new row in the file that already drives that seam. A new
   file named after an issue needs a line in the PR body that names the setup no
   existing file has. A case that waits on a real clock or starts a process
-  states its seconds, and uses `startFastClock` or an in-process call unless the
+  states its seconds, and uses a fake clock or an in-process call unless the
   real one is the point. A new census names the fix it would have caught, costs
   under 2 s, and deletes one that never fired.
 - For parsers, path keys, config merging and any round-trip or invariant code,
@@ -193,9 +193,10 @@ registry; other doubles only as `AGENTS.md` admits them.
 - A PR that adds or changes a detector (a ratchet, census or source scan)
   writes STATE_TABLE.md before the first edit: each form the detector
   admits, and the statement that every other form refuses. It then plants
-  the shipped defect and one spelling its author did not design for. Quote
-  each result. A plant that stays green is fixed. A stated residual names an
-  admitted form that is too broad, never an unread spelling (AGENTS.md shape 69).
+  three spellings its author did not design for: an alias, an indirect
+  call and a value reached through another binding. Quote each result. A
+  plant that stays green is fixed. A stated residual names an admitted
+  form that is too broad, never an unread spelling (AGENTS.md shape 69).
 - Every record the `Observability` section names is asserted by a test under
   `tests/` (any collected test, not only a file this PR touches) and quoted in
   the body (#2642, #2647, #2649, #2654). The body lint refuses a named record
