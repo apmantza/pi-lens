@@ -73,6 +73,8 @@ export interface BlockerSection {
 	text: string;
 	/** Some of them are in no replayed text. */
 	untold: boolean;
+	/** One the short line names is at another line than the agent last read. */
+	moved: boolean;
 	/** The transcript shows each at its line now, and none that is over. */
 	known: boolean;
 	/** What `sent`, the part of `text` the message cap kept, tells of them. */
@@ -127,6 +129,7 @@ export function blockerSection(
 				? stillUnfixedLine([], blocker.filePath, undefined, ` in ${shownPath}`)
 				: whole,
 			untold: !known,
+			moved: false,
 			known,
 			told: () => toldBlocker("", { file, fresh, still, cut: true }),
 		};
@@ -161,10 +164,16 @@ export function blockerSection(
 		return stillLine === undefined ? section : `${section}\n${stillLine}`;
 	};
 	const full = text();
+	// The short line names the moved ones first. An entry from before #6599
+	// names no line, so none of its findings reads as moved.
+	const moved =
+		stillLine !== undefined &&
+		still.some(({ line, was }) => was !== undefined && was !== line);
 	return {
 		whole,
 		text: full,
 		untold: fresh.length > 0,
+		moved,
 		known,
 		told: (sent) =>
 			toldBlocker(sent, {
@@ -242,8 +251,9 @@ export const recordSections = (
 	});
 
 /**
- * The open blockers of this session that the next request would not replay, as
- * one capped message, or undefined when it replays them all: the inline
+ * The open blockers of this session that the next request would not replay, or
+ * would replay at an old line, as one capped message, or undefined when there
+ * are none: the inline
  * blockers, then the rest of what the commit gate refuses for. `alreadyTold`
  * is the text the same prompt delivers anyway. The sweeps run only when an
  * inline blocker is missing: a prompt that owes nothing pays the policy pass of
@@ -265,7 +275,7 @@ export async function openBlockerReminder(args: {
 	const { runtime, cacheManager, cwd, sessionId, transcript, signal } = args;
 	const missing = (deadLines?: ReadonlyMap<string, readonly number[]>) =>
 		openSections(runtime, cwd, sessionId, transcript, deadLines).filter(
-			({ untold }) => untold,
+			({ untold, moved }) => untold || moved,
 		);
 	let inline = missing();
 	if (inline.length > 0) {

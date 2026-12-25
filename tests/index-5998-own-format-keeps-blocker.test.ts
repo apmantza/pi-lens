@@ -250,13 +250,40 @@ describe.skipIf(process.platform === "win32")(
 			for (const n of [1, 2, 3, 4]) await handle.prompt(`note ${n}`);
 			await handle.prompt("commit it");
 			expectBlocked(lastCommit(handle));
-			const told = handle.requests
+			const user = handle.requests
 				.flat()
 				.filter((message) => message.role === "user")
-				.flatMap((message) => textBlocks(message))
-				.filter((text) => text.includes("Still unfixed in src/target.ts"));
+				.flatMap((message) => textBlocks(message));
+			const told = user.filter((text) =>
+				text.includes("Still unfixed in src/target.ts"),
+			);
 			expect(told.join("\n")).toContain("(L5 ");
-			expect(told.join("\n")).not.toContain("stale — re-run");
+			expect(user.join("\n")).not.toContain("stale — re-run");
+			expect(handle.errors).toEqual([]);
+		});
+
+		it("tells the new line at the next prompt, once", async () => {
+			// #6599 review B2: the format moves the line after the turn end, so
+			// the transcript still says L3, and no turn end has run since.
+			const { proj, target } = project("reminded", {
+				replace: [["const  a  =  1;", "const a =\n\t1;\n"]],
+			});
+			const handle = await open(proj, [
+				...raise(target, RAGGED),
+				endTurn("noted"),
+				endTurn("noted again"),
+			]);
+			await handle.prompt("write the file");
+			await handle.prompt("and now?");
+			const lineTexts = () =>
+				(handle.requests.at(-1) ?? [])
+					.filter((message) => message.role === "user")
+					.flatMap((message) => textBlocks(message))
+					.filter((text) => text.includes("(L5 "));
+			expect(lineTexts()).toHaveLength(1);
+			expect(lineTexts()[0]).not.toContain("🔴 STOP");
+			await handle.prompt("and now again?");
+			expect(lineTexts()).toHaveLength(1);
 			expect(handle.errors).toEqual([]);
 		});
 

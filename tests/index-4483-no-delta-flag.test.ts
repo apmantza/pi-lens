@@ -28,8 +28,40 @@ import { describe, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => {
 	/** shellcheck runs, by the bytes each read. */
 	const sh = { runs: [] as string[] };
-	const isDoubled = (c: string) => /(^|[\\/])shellcheck(\.exe)?$/i.test(c);
+	const isDoubled = (c: string) =>
+		/(^|[\\/])(shellcheck|ruff)(\.exe)?$/i.test(c);
+	/** ruff's JSON: F821 on each `BAD_PY` line. */
+	function ruffJson(file: string, text: string) {
+		const items = text.split("\n").flatMap((l, i) =>
+			l.includes("BAD_PY")
+				? [
+						{
+							code: "F821",
+							filename: file,
+							message: "Undefined name `BAD_PY`",
+							location: { row: i + 1, column: 1 },
+							end_location: { row: i + 1, column: 2 },
+							fix: null,
+						},
+					]
+				: [],
+		);
+		return {
+			stdout: JSON.stringify(items),
+			stderr: "",
+			status: items.length ? 1 : 0,
+		};
+	}
 	function run(command: string, args: readonly string[] = []) {
+		if (isDoubled(command) && args.includes("check") && args.includes("json")) {
+			const file = args.find((arg) => arg.endsWith(".py")) ?? "";
+			const nodeFs = (
+				process as unknown as {
+					getBuiltinModule: (m: "node:fs") => typeof import("node:fs");
+				}
+			).getBuiltinModule("node:fs");
+			return ruffJson(file, nodeFs.readFileSync(file, "utf8"));
+		}
 		if (isDoubled(command) && args.includes("--format")) {
 			const file = args[args.length - 1] ?? "";
 			const nodeFs = (
@@ -254,4 +286,47 @@ describe("#6599: a file's old errors, told again", () => {
 			expect(handle.errors).toEqual([]);
 		},
 	);
+});
+
+describe("#6599: the old errors of two packages' files", () => {
+	it("names each file, never the same as before", async () => {
+		// RECURRENCE GUARDED: #6599 review B1's class: the short line's topic was
+		// the path under the package root, so packages/b/pkg/old.py read as
+		// "the same as before" after packages/a/pkg/old.py.
+		await noLanguageServer();
+		const cwd = path.join(fixture.root, "twins");
+		const targets = ["a", "b"].map((name) => {
+			const root = path.join(cwd, "packages", name);
+			fs.mkdirSync(path.join(root, "pkg"), { recursive: true });
+			fs.writeFileSync(path.join(root, "pyproject.toml"), "[project]\n");
+			const target = path.join(root, "pkg", "old.py");
+			fs.writeFileSync(target, "BAD_PY\nx = 1\n");
+			return target;
+		});
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd,
+			flags: new Map([["no-delta", false]]),
+			inlineFactory: async () => (await import("../index.js")).default,
+			responses: [
+				...targets.flatMap((target) => [
+					step(readTarget(target)),
+					step(
+						fauxToolCall("edit", {
+							path: target,
+							edits: [{ oldText: "x = 1", newText: "x = 2" }],
+						}),
+					),
+				]),
+				endTurn(),
+			],
+		});
+		await handle.prompt("p");
+		expect(handle.errors).toEqual([]);
+		const texts = toolResults(handle.requests.at(-1) ?? [], "edit").map(
+			({ text }) => text,
+		);
+		expect(texts).toHaveLength(2);
+		for (const text of texts) expect(text).toContain("already in pkg/old.py");
+	});
 });

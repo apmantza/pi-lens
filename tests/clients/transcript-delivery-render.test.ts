@@ -10,6 +10,7 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { blockerSection } from "../../clients/open-blockers.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
@@ -306,5 +307,44 @@ describe("#6599: the blockers a tool result told", () => {
 		});
 		expect(withToldTexts("text", [{ text: "t" }])).toBeUndefined();
 		expect(withToldTexts(undefined, [])).toBeUndefined();
+	});
+});
+
+describe("#6599: a blocker due for the prompt reminder", () => {
+	it("moved only when the short line can say the new line", () => {
+		// RECURRENCE GUARDED: review B2 made a moved blocker due. A demoted one
+		// has no short line, and an entry from before #6599 names no line: either
+		// read as moved would be sent at every prompt past the named places.
+		const row: Diagnostic = {
+			id: "a",
+			tool: "biome",
+			rule: "r",
+			message: "one",
+			filePath: "/w/a.ts",
+			line: 5,
+			severity: "error",
+			semantic: "blocking",
+		};
+		const [open] = openFindings([row], { editedFile: "/w/a.ts", root: "/w" });
+		const moved = (line: string | undefined, dead?: number[]) =>
+			blockerSection(
+				"/w",
+				{ filePath: "/w/a.ts" },
+				{
+					body: "b",
+					candidates: 1,
+					kept: 1,
+					suppressed: 0,
+					unstructured: false,
+					keptDiagnostics: [row],
+				},
+				"pi",
+				{ shownFindings: () => [{ id: open?.id ?? "", line }] } as never,
+				dead,
+			).moved;
+		expect(moved("L3")).toBe(true);
+		expect(moved(open?.line)).toBe(false);
+		expect(moved(undefined)).toBe(false);
+		expect(moved("L3", [])).toBe(false);
 	});
 });

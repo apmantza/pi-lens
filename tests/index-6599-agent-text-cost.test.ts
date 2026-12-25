@@ -193,6 +193,66 @@ it(
 	},
 );
 
+/** A workspace with two packages, each with its own manifest and biome. */
+function workspace(name: string): string {
+	const root = path.join(fixture.root, name);
+	for (const pkg of ["a", "b"]) biomeProject(path.join(name, "packages", pkg));
+	fs.writeFileSync(
+		path.join(root, "package.json"),
+		'{"name":"w","version":"1.0.0","private":true,"workspaces":["packages/*"]}\n',
+	);
+	return root;
+}
+
+it(
+	"tells a blocker in a nested package once",
+	{ timeout: 120_000 },
+	async () => {
+		// RECURRENCE GUARDED: #6599 review B1: the tool result recorded the file
+		// under the workspace root and looked it up under the package root, so
+		// each edit told a standing blocker in full again.
+		const root = workspace("nested");
+		const target = path.join(root, "packages/a/src/standing.ts");
+		fs.writeFileSync(target, standing(0).replace("\tdebugger;\n", ""));
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: root,
+			flags: new Map(AUTOFIX_FLAGS),
+			responses: [
+				step(readTarget(target)),
+				step(writeTarget(target, standing(1))),
+				...[1, 2].map((n) =>
+					step(
+						fauxToolCall("edit", {
+							path: target,
+							edits: [
+								{
+									oldText: "return a + " + n + ";",
+									newText: "return a + " + (n + 1) + ";",
+								},
+							],
+						}),
+					),
+				),
+				endTurn(),
+			],
+		});
+		await handle.prompt("p");
+		expect(handle.errors).toEqual([]);
+		const last = handle.requests.at(-1) ?? [];
+		const [written, ...edits] = [
+			...toolResults(last, "write"),
+			...toolResults(last, "edit"),
+		].map(({ text }) => text);
+		expect(written).toContain("🔴 STOP");
+		expect(edits).toHaveLength(2);
+		for (const text of edits) {
+			expect(text).not.toContain("🔴 STOP");
+			expect(text).toContain("Still unfixed");
+		}
+	},
+);
+
 it(
 	"shows a fixed CRLF file so that the next edit matches it",
 	{ timeout: 120_000 },

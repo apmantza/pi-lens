@@ -2013,7 +2013,8 @@ function formatPreExistingLine(
 		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
 		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
 		{
-			topic: `pre-existing ${display}`,
+			// The file itself: two packages can name theirs alike.
+			topic: `pre-existing ${filePath}`,
 			// The line and rule can be equal where the message is not.
 			facts: findingIds(findings, owner).join(" "),
 		},
@@ -2947,8 +2948,10 @@ async function analysePipeline(
 	// run saw again that no text printed (it was past the ten rows of its block,
 	// or its text is compacted away) is told in full. One this run did not look
 	// at is only counted: its line can be old, and the turn end tells it.
-	const toldFile = toRunnerDisplayPath(cwd, filePath);
 	const owner = { editedFile: filePath, root: ctx.projectRoot ?? cwd };
+	// The record's key: every writer and reader names a file from the workspace
+	// root. `cwd` is the package root, which the texts name the file from.
+	const toldFile = toRunnerDisplayPath(owner.root, filePath);
 	const splitHeld = (rows: readonly Diagnostic[]) =>
 		splitTold(
 			openFindings(rows, owner),
@@ -3101,7 +3104,7 @@ async function analysePipeline(
 		stillLine = stillUnfixedLine(
 			stillUnfixed,
 			filePath,
-			unconfirmedBlockerNote(stillUnfixed, toldFile),
+			unconfirmedBlockerNote(stillUnfixed, toRunnerDisplayPath(cwd, filePath)),
 			undefined,
 			ctx.transcript ? held.fresh.length : 0,
 		);
