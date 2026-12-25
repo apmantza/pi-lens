@@ -3067,6 +3067,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			fillerBlocker(rig, 300);
 			expect(await host.turnEnd()).toBeDefined();
 			expect(waitingTurnEnd(rig.cacheManager, rig.cwd, SESSION)).toBeDefined();
+			// Not even a draft that no settle ran before tells it twice.
+			expect(host.entries.draft(host.reader())).toBeUndefined();
 			const prompt = () =>
 				host.entries.draftForPrompt(host.reader(), (work) => work(undefined));
 			expect(await prompt()).toBeUndefined();

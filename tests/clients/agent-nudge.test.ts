@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	_resetAgentNudgeForTests,
+	freezeTouchedNudge,
 	noteAuthoritativeContentAttachment,
 	recordCrossProcessTouches,
+	settleAgentNudge,
+	waitingAgentNudges,
 	wireAgentNudgeSubscriber,
 } from "../../clients/agent-nudge.js";
 import { takeAgentNudge } from "../support/agent-nudges.js";
@@ -336,6 +339,25 @@ describe("agent-nudge — inline context nudge for out-of-view mutations (#485)"
 		expect(takeAgentNudge(NUDGE_SCOPE)).toBeDefined();
 		// Second consume in the same "next turn" sees nothing new.
 		expect(takeAgentNudge(NUDGE_SCOPE)).toBeUndefined();
+	});
+
+	it("holds one touched line at a time: a later touch waits for its own (#5905)", () => {
+		// RECURRENCE GUARDED: a refused draft offers the same line again. A line
+		// per turn end would pile up behind it, and other advisories fall to the cap.
+		const touch = (file: string) =>
+			recordCrossProcessTouches(
+				[{ path: file, reason: "format", sessionId: "other" }],
+				NUDGE_SCOPE.capture(),
+			);
+		touch("/repo/src/a.ts");
+		freezeTouchedNudge(NUDGE_SCOPE);
+		touch("/repo/src/b.ts");
+		freezeTouchedNudge(NUDGE_SCOPE);
+		const held = waitingAgentNudges(NUDGE_SCOPE);
+		expect(held).toHaveLength(1);
+		expect(held[0]?.content).not.toContain("b.ts");
+		settleAgentNudge(NUDGE_SCOPE, held[0]?.id ?? "");
+		expect(takeAgentNudge(NUDGE_SCOPE)?.messages[0]?.content).toContain("b.ts");
 	});
 
 	it("survives across a run boundary: accumulated at run A's turn_end, injected at run B's first turn_start-equivalent context call", () => {

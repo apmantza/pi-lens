@@ -154,8 +154,9 @@
   whether it took an entry, so each hook first reads the active branch: a
   waiting text whose id is there is settled, any other is drafted again under
   the same id. Guidance is named by its text and settles only while the next
-  request would replay it, so a compaction brings it back once. A turn
-  finding's slot, record and last-delivery signature carry its one id. A blocker the next request would not replay comes back once with the
+  request would replay it, so a restart after a compaction tells it again,
+  once. A turn finding's slot, record and last-delivery signature carry its
+  one id. A blocker the next request would not replay comes back once with the
   next prompt (`clients/open-blockers.ts`). The commit gate reads the blocker
   ledger and the record, never the transcript.
 

@@ -99,7 +99,9 @@ const isDelivery = (value: unknown): value is EntryDelivery =>
 	isFields(value) && isText(value.id) && isText(value.source);
 
 /** An entry written before one entry could carry several texts names its one id here. */
-const singleDelivery = (raw: Record<string, unknown>): unknown =>
+const singleDelivery = (
+	raw: Record<string, unknown>,
+): { id: unknown; source: unknown }[] | undefined =>
 	raw.deliveryId === undefined
 		? undefined
 		: [{ id: raw.deliveryId, source: raw.source ?? "turn-end" }];

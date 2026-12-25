@@ -89,12 +89,12 @@ const commit = ({
 }: FindingMessage): void => {
 	session.appendCustomMessageEntry(customType, content, display, details);
 };
-const owed = () =>
+const owed = (alreadyTold = "") =>
 	openBlockerReminder({
 		runtime,
 		cacheManager: new CacheManager(false),
 		...reader(),
-		alreadyTold: "",
+		alreadyTold,
 		signal: undefined,
 	});
 
@@ -310,6 +310,9 @@ describe("#5905 A7: the reminder names what the commit gate refuses for", () => 
 		// compaction lost what the gate went on refusing for.
 		hold({ blockerContent: cascade, tests: "FAIL edited.test.ts" });
 		expect(refused().block).toBe(true);
+		// What the same prompt tells as a test finding is not told twice in it.
+		const beside = await owed("FAIL edited.test.ts");
+		expect(beside?.content).not.toContain("FAIL edited.test.ts");
 		const reminder = await owed();
 		expect(reminder?.content).toContain("missing export");
 		expect(reminder?.content).toContain("FAIL edited.test.ts");
