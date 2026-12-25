@@ -3191,8 +3191,9 @@ export async function safeSpawnAsync(
 
 		// #1673 review round 3 (F2): registered HERE, at spawn time, alongside
 		// the other handlers above — not inside `waitForPipeIdle`. Real Node
-		// emits `close` a fraction of a millisecond after `exit` (both fire in
-		// the same "process exit" turn, well before any microtask), so a
+		// usually emits `close` a fraction of a millisecond after `exit`, in the
+		// same turn and before any microtask (not always: a child reaped before
+		// its pipe was read emits `exit` before its `data`, #6621), so a
 		// listener attached inside `waitForPipeIdle` — which `finalize` only
 		// reaches after `await killPromise`, at least one microtask later — is
 		// always attaching to an event that has already happened. That's why
@@ -3290,12 +3291,12 @@ export async function safeSpawnAsync(
 		// them firing, so unref'ing would let a short-lived host process (a
 		// one-shot CLI whose only other in-flight work was this spawn) exit
 		// the event loop before `finish` ever runs — silently abandoning this
-		// promise instead of merely leaking a handle. Both paths to `finish`
-		// clear both timers, so nothing outlives settlement either way.
+		// promise instead of merely leaking a handle. `finish` clears every
+		// timer and pending immediate, so nothing outlives settlement.
 		const waitForPipeIdle = (): Promise<void> => {
 			if (!child.stdout && !child.stderr) return Promise.resolve();
-			// #1673 review round 3 (F2): `close` fires a fraction of a
-			// millisecond after `exit` for a real Node child — well before
+			// #1673 review round 3 (F2): `close` usually fires a fraction of a
+			// millisecond after `exit` for a real Node child — before
 			// `finalize`'s `await killPromise` ever yields, i.e. before this
 			// function is even called. By the time we get here, `closeSeen`
 			// (set by the listener registered at spawn time, above) already
@@ -3306,8 +3307,15 @@ export async function safeSpawnAsync(
 			return new Promise((finishIdleWait) => {
 				let settled = false;
 				let graceTimer: ReturnType<typeof setTimeout> | undefined;
+				// #6621: a timer that expires while the event loop is blocked says
+				// nothing about the pipe, which no poll has read yet. Both timers
+				// therefore let one poll run (`setImmediate`) before they settle.
+				// New data cancels the grace's pending settle, never the cap's,
+				// so the cap still bounds the wait.
+				let graceSettle: ReturnType<typeof setImmediate> | undefined;
+				let capSettle: ReturnType<typeof setImmediate> | undefined;
 				const capTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
-					finish();
+					capSettle = setImmediate(finish);
 				}, EXIT_PIPE_IDLE_MAX_WAIT_MS);
 				const finish = (): void => {
 					if (settled) return;
@@ -3315,6 +3323,8 @@ export async function safeSpawnAsync(
 					rearmIdleGrace = undefined;
 					if (graceTimer) clearTimeout(graceTimer);
 					clearTimeout(capTimer);
+					clearImmediate(graceSettle);
+					clearImmediate(capSettle);
 					// Optional chaining, not a bare call: `child` is a real Node
 					// ChildProcess (always an EventEmitter, always has this) in
 					// production, but several existing test doubles across the
@@ -3343,7 +3353,10 @@ export async function safeSpawnAsync(
 				child.on("close", finish);
 				rearmIdleGrace = (): void => {
 					if (graceTimer) clearTimeout(graceTimer);
-					graceTimer = setTimeout(finish, EXIT_PIPE_IDLE_GRACE_MS);
+					clearImmediate(graceSettle);
+					graceTimer = setTimeout(() => {
+						graceSettle = setImmediate(finish);
+					}, EXIT_PIPE_IDLE_GRACE_MS);
 				};
 				rearmIdleGrace();
 			});

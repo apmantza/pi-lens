@@ -2313,6 +2313,12 @@ export type DegradationKind =
 	 */
 	| "resource-sampler-tick-overlapped"
 	/**
+	 * `review-graph-file-unreadable`: a graph build could not read a file that is
+	 * not simply gone, so the file is in the graph without its imports. Subject
+	 * is the file; the reason names the error code.
+	 */
+	| "review-graph-file-unreadable"
+	/**
 	 * `review-graph-memory-cap`: #3071: the live review graph exceeded its element/byte cap
 	 * (`clients/review-graph/builder.ts`) and centrality selection had to trim
 	 * to the cap. Subject is the cwd; reason carries the pre-trim size.

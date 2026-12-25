@@ -661,10 +661,11 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 	// "check timed out".
 	// Only the diagnostics asks: the warm-attach membership probe sends
 	// `projectInfo` over the same command, at a time the case does not control.
-	const syncAsks = (command: Mock) =>
-		command.mock.calls.filter(([, args]) =>
-			String((args as unknown[])[0]).endsWith("DiagnosticsSync"),
-		).length;
+	const syncQuestions = (command: Mock) =>
+		command.mock.calls
+			.map(([, args]) => String((args as unknown[])[0]))
+			.filter((question) => question.endsWith("DiagnosticsSync"));
+	const syncAsks = (command: Mock) => syncQuestions(command).length;
 
 	async function touchSilentPrimary(
 		serverId: string,
@@ -687,7 +688,8 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			maxDiagnosticsWaitMs: waitMs,
 			source: "test-6581",
 		});
-		return { result, asked: syncAsks(executeReadOnlyCommand as Mock) };
+		const questions = syncQuestions(executeReadOnlyCommand as Mock);
+		return { result, asked: questions.length, questions };
 	}
 
 	// The push wait answers at once with an empty publication.
@@ -701,11 +703,19 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		["a custom server id", "my-tsls", undefined],
 		["an overridden command", "typescript", "override"],
 	])("asks %s that advertises the command (#6581)", async (_n, id, variant) => {
-		const { result, asked } = await touchSilentPrimary(id, {
+		const { result, questions } = await touchSilentPrimary(id, {
 			getLaunchVariant: () => variant,
 		});
 
-		expect(asked).toBe(3);
+		// #4909: which questions, not how many. The 1 ms budget can lapse between
+		// two sends on a loaded host, and the end-of-wait fallback then asks again.
+		expect(new Set(questions)).toEqual(
+			new Set([
+				"semanticDiagnosticsSync",
+				"syntacticDiagnosticsSync",
+				"suggestionDiagnosticsSync",
+			]),
+		);
 		expect(result?.inconclusive).toBeFalsy();
 		expect(result?.diags).toEqual([]);
 	});
