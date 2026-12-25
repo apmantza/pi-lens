@@ -120,6 +120,8 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"contract fixture assertions, not a registered-or-fail source population sweep",
 	"tests/clients/formatter-probe-commands.test.ts":
 		"direct formatter probe behavior tests; the formatter registry sweep is formatter-policy-consistency",
+	"tests/clients/dispatch/runners/javac-build-descriptor-gate.test.ts":
+		"javac runner behaviour cells; readdirSync asserts the output folders a run left, not a source population",
 	"tests/clients/formatters.test.ts":
 		"formatter marker parity assertion; formatter registry coverage is tested by formatter-policy-consistency",
 	"tests/clients/runtime-tool-result.test.ts":
