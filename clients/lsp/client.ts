@@ -6435,8 +6435,10 @@ export async function clientWaitForDiagnostics(
 
 		// #6592: a stored empty answer that counts only from a later time sends no
 		// event then, so this wait schedules the look itself. The held documents
-		// are checked first, as above. Anything sent after the answer may change
-		// it, so the wait then keeps its budget.
+		// are checked first, as above. If something was already sent after the
+		// answer it may change, and the wait keeps its budget. A send of another
+		// file later in the wait does not cancel the look, as it does not for a
+		// publish that arrives during the wait.
 		if ((msUntilEmptyAnswerCounts(state, normalizedPath) ?? 0) > 0)
 			void (options.syncHeldDocuments?.() ?? Promise.resolve(true)).then(
 				(synced) => {

@@ -25,6 +25,7 @@ import {
 	type LSPService,
 	resetLSPService,
 } from "../../../clients/lsp/index.js";
+import { touchPrimaryAnswered } from "../../../clients/lsp/diagnostic-binding.js";
 import { launchLSP } from "../../../clients/lsp/launch.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import {
@@ -32,6 +33,7 @@ import {
 	resetWorkspaceDiagnosticsCacheSession,
 } from "../../../clients/lsp/workspace-diagnostics-session.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { createLspDiagnosticsTool } from "../../../tools/lsp-diagnostics.js";
 import { createLspNavigationTool } from "../../../tools/lsp-navigation.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
@@ -44,7 +46,7 @@ const FINDING = "borrow of moved value";
 
 let env: ReturnType<typeof setupTestEnvironment>;
 let service: LSPService;
-let proc: Awaited<ReturnType<typeof launchLSP>>;
+let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
 let client: Awaited<ReturnType<typeof createLSPClient>>;
 let file: string;
 let sent: string[];
@@ -61,7 +63,21 @@ const script = (control: Record<string, unknown> = {}) =>
 		}),
 	);
 
-const start = async () => {
+/** The server that answers for the test's file, by id: its rules follow the id. */
+const serve = (id: string, extension: string) => {
+	file = path.join(env.tmpDir, `a${extension}`);
+	_setServersForFileForTests(() => [
+		{
+			id,
+			name: id,
+			extensions: [extension],
+			root: async () => env.tmpDir,
+			spawn: async () => undefined,
+		} as unknown as LSPServerInfo,
+	]);
+};
+
+const start = async (serverId = "stub-6592") => {
 	proc = await launchLSP(process.execPath, [SERVER], {
 		cwd: env.tmpDir,
 		env: {
@@ -70,19 +86,18 @@ const start = async () => {
 		},
 	});
 	client = await createLSPClient({
-		serverId: "stub-6592",
+		serverId,
 		process: proc,
 		root: env.tmpDir,
 	});
 	(
 		service as unknown as { state: { clients: Map<string, unknown> } }
-	).state.clients.set(`stub-6592:${normalizeMapKey(env.tmpDir)}`, client);
+	).state.clients.set(`${serverId}:${normalizeMapKey(env.tmpDir)}`, client);
 };
 
 beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-6592-");
 	service = getLSPService();
-	file = path.join(env.tmpDir, "a.stub");
 	sent = [];
 	setLspWireTap((_client, raw) => {
 		const record = raw as { type: string; message?: { method?: string } };
@@ -90,15 +105,7 @@ beforeEach(() => {
 		if (record.type.startsWith("send") && /did(Open|Change|Save)$/.test(method))
 			sent.push(method.split("/")[1] as string);
 	});
-	_setServersForFileForTests(() => [
-		{
-			id: "stub-6592",
-			name: "stub",
-			extensions: [".stub"],
-			root: async () => env.tmpDir,
-			spawn: async () => undefined,
-		} as unknown as LSPServerInfo,
-	]);
+	serve("stub-6592", ".stub");
 	script();
 });
 
@@ -106,7 +113,8 @@ afterEach(async () => {
 	setLspWireTap(undefined);
 	await service.shutdown().catch(() => {});
 	resetLSPService();
-	await killProcessTree(proc.process, proc.pid);
+	if (proc) await killProcessTree(proc.process, proc.pid);
+	proc = undefined;
 	resetLSPConfigStateForTests();
 	resetWorkspaceDiagnosticsCacheSession();
 	env.cleanup();
@@ -139,6 +147,138 @@ const checkUntil = async (text: string, wanted: string, target = file) => {
 	);
 	return new Set(seen);
 };
+
+/** `lsp_navigation workspaceDiagnostics` on the file. */
+const ask = async () => {
+	const answer = await createLspNavigationTool(() => undefined).execute(
+		"6592",
+		{ operation: "workspaceDiagnostics", filePath: file },
+		undefined as never,
+		undefined as never,
+		{ cwd: env.tmpDir } as never,
+	);
+	return {
+		text: (answer.content[0] as { text: string }).text,
+		unconfirmed: answer.details?.unconfirmed === true,
+		count: answer.details?.resultCount,
+	};
+};
+
+/** What the three surfaces say about the file as it is on disk. */
+const readings = async () => {
+	const word = (unconfirmed: boolean, count: unknown) =>
+		unconfirmed ? "unconfirmed" : count === 0 ? "clean" : `${count} found`;
+	const navigation = await ask();
+	const lens = await createLspDiagnosticsTool().execute(
+		"6592",
+		{ filePath: file, path: file, severity: "all" },
+		undefined,
+		undefined,
+		{ cwd: env.tmpDir },
+	);
+	const details = lens.details as {
+		unconfirmed?: boolean;
+		totalDiagnostics?: number;
+	};
+	const touch = await service.touchFile(file, fs.readFileSync(file, "utf8"), {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "primary",
+		saved: true,
+	});
+	return {
+		workspaceDiagnostics: word(navigation.unconfirmed, navigation.count),
+		lens_diagnostics: word(
+			details.unconfirmed === true,
+			details.totalDiagnostics,
+		),
+		touchFile: word(!touchPrimaryAnswered(touch), touch?.diags.length),
+	};
+};
+const all = (word: string) => ({
+	workspaceDiagnostics: word,
+	lens_diagnostics: word,
+	touchFile: word,
+});
+
+// Recurrence: workspaceDiagnostics had a rule of its own and called clean files
+// of typescript, marksman and lua unconfirmed after every clean edit.
+describe(
+	"#6592 the three readings of a file agree",
+	{ timeout: 60_000 },
+	() => {
+		const push = { checkOnSave: false, push: true };
+		it.each([
+			["pulled", "stub-6592", ".stub", { checkOnSave: false }],
+			["publishes each version", "stub-6592", ".stub", push],
+			[
+				"publishes without a version",
+				"lua",
+				".lua",
+				{ ...push, noVersion: true },
+			],
+			["silent on clean", "marksman", ".md", { ...push, silentClean: true }],
+			[
+				"silent on clean, answers the sync request",
+				"typescript",
+				".ts",
+				{ ...push, silentClean: true, sync: true },
+			],
+			[
+				"skips an unchanged set",
+				"docker-official",
+				".dockerfile",
+				{ ...push, onSetChange: true },
+			],
+		])("%s", async (_class, id, extension, control) => {
+			serve(id, extension);
+			script(control);
+			await start(id);
+			const seen: Record<string, unknown> = {};
+			for (const [state, text] of [
+				["first read", FIXED],
+				["clean edit", `${FIXED}\n`],
+				["clean edit, asked again", `${FIXED}\n`],
+				["broken edit", BROKEN],
+				["fixed edit", FIXED],
+			] as const) {
+				fs.writeFileSync(file, text);
+				seen[state] = await readings();
+			}
+			expect(seen).toEqual({
+				"first read": all("clean"),
+				"clean edit": all("clean"),
+				"clean edit, asked again": all("clean"),
+				"broken edit": all("1 found"),
+				"fixed edit": all("clean"),
+			});
+			// The rows kept for a dead server go with the fix.
+			expect(service.getLastKnownDiagnostics(file)).toBeUndefined();
+		});
+
+		it("a server that never answers", async () => {
+			script({ ...push, silent: true });
+			await start();
+			fs.writeFileSync(file, BROKEN);
+			expect(await readings()).toEqual(all("unconfirmed"));
+		});
+
+		it("no server could be started", async () => {
+			fs.writeFileSync(file, BROKEN);
+			expect(await readings()).toEqual(all("unconfirmed"));
+		});
+
+		it("a server that exited and cannot be started again", async () => {
+			script(push);
+			await start();
+			fs.writeFileSync(file, BROKEN);
+			expect(await readings()).toEqual(all("1 found"));
+			await killProcessTree(proc!.process, proc!.pid);
+			await vi.waitFor(() => expect(client.isAlive()).toBe(false));
+			expect(await readings()).toEqual(all("unconfirmed"));
+		});
+	},
+);
 
 describe(
 	"#6592 an empty pull is no answer to a pushed finding",
@@ -188,25 +328,11 @@ describe(
 			await checkUntil(BROKEN, FINDING);
 			script({ delayMs: 1_000 });
 			noteWorkspaceDependenciesChanged();
-			const tool = createLspNavigationTool(() => undefined);
-			const ask = async () => {
-				const answer = await tool.execute(
-					"6592",
-					{ operation: "workspaceDiagnostics", filePath: file },
-					undefined as never,
-					undefined as never,
-					{ cwd: env.tmpDir } as never,
-				);
-				return {
-					text: (answer.content[0] as { text: string }).text,
-					unconfirmed: answer.details?.unconfirmed === true,
-				};
-			};
 
 			const early = await ask();
 			expect(early.unconfirmed).toBe(true);
 			expect(early.text).toContain("a.stub: unconfirmed");
-			expect(early.text).toContain("Primary LSP (stub-6592): unconfirmed");
+			expect(early.text).toContain("Primary LSP: check timed out");
 			expect(early.text).not.toContain("a.stub: 0 diagnostics");
 			// The rows kept for the widget are not dropped on such an answer.
 			expect(service.getLastKnownDiagnostics(file)).toHaveLength(1);

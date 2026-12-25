@@ -409,6 +409,19 @@ it.each([false, true])(
 				for (const client of clients)
 					await client.notify.change(filePath, "fake-lsp-clean");
 			}
+			await service.getDiagnostics(filePath);
+			expect(service.getDiagnosticsHealth(filePath)?.failureKind).toBe(
+				empty ? "ok_empty" : "success",
+			);
+			expect(service.getDiagnosticsHealth(filePath)?.partialTimeout).toBe(true);
+			expect(await lastAggregateMetadata(filePath)).toMatchObject({
+				failureKind: empty ? "ok_empty" : "success",
+				partialTimeout: true,
+			});
+			if (empty)
+				expect(
+					service.getLastKnownDiagnostics(filePath)?.length,
+				).toBeGreaterThan(0);
 			installLspService(service);
 			const result = await createLspNavigationTool(
 				(flag) => flag === "lens-lsp",
@@ -419,27 +432,16 @@ it.each([false, true])(
 				null,
 				{ cwd: fixture.tmpDir },
 			);
-			expect(service.getDiagnosticsHealth(filePath)?.failureKind).toBe(
-				empty ? "ok_empty" : "success",
-			);
-			expect(service.getDiagnosticsHealth(filePath)?.partialTimeout).toBe(true);
-			expect(await lastAggregateMetadata(filePath)).toMatchObject({
-				failureKind: empty ? "ok_empty" : "success",
-				partialTimeout: true,
-			});
 			expect(result.isError).not.toBe(true);
 			if (empty) {
 				expect(result.details?.resultCount).toBe(0);
-				expect(
-					service.getLastKnownDiagnostics(filePath)?.length,
-				).toBeGreaterThan(0);
 			} else {
 				expect(String(result.content[0]?.text)).toContain(
 					"real aggregate diagnostic",
 				);
 			}
 			expect(String(result.content[0]?.text)).toContain(
-				"LSP diagnostics timed out",
+				"Primary LSP (typescript): unconfirmed",
 			);
 		} finally {
 			_setServersForFileForTests(undefined);

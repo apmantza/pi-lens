@@ -23,6 +23,10 @@
 // `onSetChange` with `push` is docker-language-server as measured (#5961): a
 // `didChange` publishes only when the finding set differs from the last one
 // published, and `didClose` publishes a version-less empty set.
+// `noVersion` with `push` leaves the version out (lua-language-server), and
+// `silentClean` publishes an empty set only to withdraw a finding and answers a
+// hover (marksman). `sync` answers typescript-language-server's
+// `typescript.tsserverRequest` from the open text.
 // `checkOnSave` is rust-analyzer as measured (#6592): every pull answers an
 // empty set, `items` (under `whenText`) are only pushed, `delayMs` after a
 // `didSave`, a set that stays empty is not pushed again, and an open or change
@@ -66,13 +70,16 @@ function diagnostic({ severity, message, line = 0 }) {
 }
 
 function publish(uri, version, onlyIfChanged) {
-	const { push, delayMs, whenText, items = [], importers = [] } = control();
-	if (!push) return;
+	const script = control();
+	const { push, delayMs, whenText, items = [], importers = [] } = script;
+	if (!push || script.silent) return;
 	const found =
 		whenText === undefined || (documents.get(uri) ?? "").includes(whenText);
 	const diagnostics = found ? items.map(diagnostic) : [];
 	const set = JSON.stringify(diagnostics);
 	if (onlyIfChanged && published.get(uri) === set) return;
+	if (script.silentClean && set === (published.get(uri) ?? "[]") && !found)
+		return;
 	published.set(uri, set);
 	const notify = (target, targetVersion) =>
 		send({
@@ -81,7 +88,7 @@ function publish(uri, version, onlyIfChanged) {
 			params: { uri: target, version: targetVersion, diagnostics },
 		});
 	setTimeout(() => {
-		notify(uri, version);
+		notify(uri, script.noVersion ? undefined : version);
 		if (!found) return;
 		for (const importer of importers) notify(importer, undefined);
 	}, delayMs ?? 0);
@@ -124,7 +131,12 @@ function handle(message) {
 					textDocumentSync: control().saveOnly || control().checkOnSave
 						? { openClose: true, change: 1, save: true }
 						: 1,
-					...(noProvider && { hoverProvider: true }),
+					...((noProvider || control().silentClean) && { hoverProvider: true }),
+					...(control().sync && {
+						executeCommandProvider: {
+							commands: ["typescript.tsserverRequest"],
+						},
+					}),
 					...(!control().push && !noProvider && {
 						diagnosticProvider: {
 							identifier: "scripted",
@@ -192,6 +204,20 @@ function handle(message) {
 				}),
 			script.checkOnSave ? 0 : (delayMs ?? 0),
 		);
+	} else if (message.method === "workspace/executeCommand" && control().sync) {
+		const [command, { file }] = message.params.arguments;
+		const { whenText, items = [] } = control();
+		const found =
+			command === "semanticDiagnosticsSync" &&
+			(documents.get(file) ?? "").includes(whenText);
+		const body = (found ? items : []).map(({ message: text }) => ({
+			message: text,
+			category: "error",
+			code: 1,
+			startLocation: { line: 1, offset: 1 },
+			endLocation: { line: 1, offset: 2 },
+		}));
+		send({ jsonrpc: "2.0", id: message.id, result: { success: true, body } });
 	} else if (message.method === "textDocument/hover") {
 		if (!control().silent)
 			send({ jsonrpc: "2.0", id: message.id, result: { contents: "doc" } });

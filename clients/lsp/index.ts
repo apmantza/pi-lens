@@ -617,11 +617,6 @@ export interface LSPDiagnosticsHealth {
 	disabledPrimaryServerIds?: string[];
 	/** #4403: why `unavailablePrimaryServerIds` did not answer. */
 	primaryUnavailableCause?: PrimaryUnavailableCause;
-	/**
-	 * #6592: the acquired primaries whose stored answer reads as no answer
-	 * (`readStoredAnswer`), so an empty list is not a clean file.
-	 */
-	unconfirmedPrimaryServerIds?: string[];
 }
 
 /**
@@ -8015,20 +8010,6 @@ export class LSPService {
 			trustRefusedServerIds,
 		);
 		const unavailablePrimaryServerIds = unanswered.serverIds;
-		// #6592: the client lists a path only when its stored answer counts.
-		const unconfirmedPrimaryServerIds = spawned
-			.filter(
-				(entry) =>
-					!isAuxiliary(entry.info) &&
-					entry.client
-						.getAllDiagnostics?.(normalizedPath)
-						.has(normalizedPath) === false,
-			)
-			.map((entry) => entry.info.id);
-		const unconfirmed =
-			unconfirmedPrimaryServerIds.length > 0
-				? { unconfirmedPrimaryServerIds }
-				: {};
 		const timedOut = answeredCount === 0;
 		const partialTimeout = answeredCount > 0 && answeredCount < spawned.length;
 		const failureKind = timedOut
@@ -8054,7 +8035,6 @@ export class LSPService {
 			...(unavailablePrimaryServerIds.length > 0 && {
 				primaryUnavailableCause: unanswered.cause,
 			}),
-			...unconfirmed,
 		});
 
 		logLatency({
@@ -8078,7 +8058,6 @@ export class LSPService {
 					waitMs: entry.waitMs,
 					diagnosticCount: entry.diagnosticCount,
 				})),
-				...unconfirmed,
 				// #4322: present only when auxiliaries alone answered.
 				...(unavailablePrimaryServerIds.length > 0 && {
 					unavailablePrimaryServerIds,
@@ -8094,11 +8073,7 @@ export class LSPService {
 		// the unguarded widget read still gets last-known for display.
 		if (merged.length > 0) {
 			this.lastKnownDiagnostics.set(normalizedPath, merged);
-		} else if (
-			!timedOut &&
-			!partialTimeout &&
-			unconfirmedPrimaryServerIds.length === 0
-		) {
+		} else if (!timedOut && !partialTimeout) {
 			this.lastKnownDiagnostics.delete(normalizedPath);
 		}
 		this.lastKnownContentHash.delete(normalizedPath);
