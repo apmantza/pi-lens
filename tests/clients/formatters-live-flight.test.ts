@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { shortenTimer } from "../support/shorten-timer.js";
 import { formatFile, type FormatterInfo } from "../../clients/formatters.js";
 import { resetObservedRunnerLatency } from "../../clients/dispatch/collect-later-tier.js";
 import { resetSpawnTimeoutCooldowns } from "../../clients/spawn-timeout-cooldown.js";
@@ -20,6 +21,7 @@ const spawnCount = (countPath: string): number =>
 
 describe("formatFile live child flight", () => {
 	afterEach(() => {
+		vi.restoreAllMocks();
 		resetObservedRunnerLatency();
 		resetSpawnTimeoutCooldowns();
 		resetProjectTrust();
@@ -33,6 +35,7 @@ describe("formatFile live child flight", () => {
 		const env = setupTestEnvironment("pi-lens-format-live-flight-");
 		try {
 			setProjectTrustState("trusted");
+			shortenTimer(15_000, 1_500);
 			const { getDegradationSummary, resetDegradationLedger } =
 				await import("../../clients/degradation-ledger.js");
 			resetDegradationLedger();
@@ -68,7 +71,7 @@ describe("formatFile live child flight", () => {
 			await new Promise((resolve) => setTimeout(resolve, 500));
 			expect(spawnCount(countPath)).toBe(1);
 
-			// The child uses its own 15 s spawn budget, which arms the cooldown
+			// The child ends at its spawn budget (15 s, shortened here), which arms the cooldown
 			// before its turn ends; the two waiting calls then see it.
 			expect((await first!).outcome).toBe("failed");
 			const waiters = await Promise.race([

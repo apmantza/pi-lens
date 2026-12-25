@@ -140,7 +140,8 @@ files, because a `pull_request` run takes `ci.yml` from its merge commit.
 
 A push that relies on a run still runs `Changed files`, `actionlint &
 markdownlint`, all three `Install test` legs and `CI gate`. The install legs do
-their full work only on a push, and `actionlint & markdownlint` saves the cache
+their full work on a push, on a manual run, and on a pull request that changes
+an install path (`INSTALL_PATHS` in `scripts/ci-changed-files.mjs`), and `actionlint & markdownlint` saves the cache
 that pull requests restore. `reuse-pr-run` itself fills the npm cache of the
 Unit shards after a lockfile change. The job summary names the run and links it.
 
