@@ -5,7 +5,7 @@
  *   node scripts/ci-shuffle-changed-tests.mjs --base <sha> --head <sha>
  *   node scripts/ci-shuffle-changed-tests.mjs --files <a.test.ts,b.test.ts> [--cwd <dir>]
  *
- * The `Changed test files, alone and shuffled` step of ci.yml's
+ * The `Changed test files, alone and shuffled` step of final-checks.yml's
  * `Changed tests shuffled (advisory)` job (#3215 removed the targeted-selection
  * step that used to share it). A new test file that depends on order or on
  * a sibling file passes in CI's file order and reds on a reorder or a shard

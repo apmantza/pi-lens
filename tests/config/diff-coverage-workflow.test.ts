@@ -1,4 +1,4 @@
-// #5857: ci.yml's `Diff coverage (advisory)` job runs scripts/ci-diff-coverage.mjs.
+// #5857: final-checks.yml's `Diff coverage (advisory)` job runs scripts/ci-diff-coverage.mjs.
 // The job's posture and the one build step the script cannot work without are
 // pinned here; the script's own cases are tests/scripts/ci-diff-coverage.test.ts.
 import { readFileSync } from "node:fs";
@@ -26,7 +26,7 @@ type Job = {
 
 function diffCoverageJob(): Job | undefined {
 	const workflow = yaml.load(
-		readFileSync(resolve(ROOT, ".github/workflows/ci.yml"), "utf8"),
+		readFileSync(resolve(ROOT, ".github/workflows/final-checks.yml"), "utf8"),
 	) as { jobs: Record<string, Job> };
 	return workflow.jobs["diff-coverage"];
 }
@@ -45,19 +45,14 @@ const measurements = JSON.parse(
 	}>;
 };
 
-describe("ci.yml diff-coverage job (#5857)", () => {
+describe("final-checks.yml diff-coverage job (#5857)", () => {
 	// Recurrence: a lane that lists "uncovered lines" becoming a merge gate or a
 	// required name. It is advisory by the name suffix (ci-verdict reads that),
-	// by continue-on-error, and it only runs where a diff exists.
-	it("is advisory: suffixed name, continue-on-error, pull_request only", () => {
+	// by continue-on-error. final-checks-workflow.test.ts owns its
+	// trigger and its name.
+	it("is advisory: continue-on-error", () => {
 		const job = diffCoverageJob();
-		expect(job?.name).toBe("Diff coverage (advisory)");
 		expect(job?.["continue-on-error"]).toBe(true);
-		// #5182: after a green gate, so it holds no runner a gating job waits for.
-		expect(job?.needs).toBe("ci-gate");
-		expect(job?.if).toBe(
-			"${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}",
-		);
 	});
 
 	// Recurrence (#4456 shape): a self-bound at or above its step cap ends the

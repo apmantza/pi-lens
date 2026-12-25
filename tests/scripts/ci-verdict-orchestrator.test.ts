@@ -576,6 +576,59 @@ describe("run — gating and advisory reported apart (#3700)", () => {
 		);
 	});
 
+	// Recurrence (#5182): the final checks run only for a labeled head. A green
+	// verdict that does not mention them reads as "they passed", also when their
+	// only row is `skipped` or `cancelled`.
+	it.each([
+		[
+			"absent",
+			[],
+			"Changed tests shuffled (advisory), Diff coverage (advisory), Prove diff (advisory)",
+		],
+		[
+			"skipped or cancelled",
+			[
+				row("Changed tests shuffled (advisory)", "success", 31),
+				row("Diff coverage (advisory)", "cancelled", 32),
+				row("Prove diff (advisory)", "skipped", 33),
+			],
+			"Diff coverage (advisory), Prove diff (advisory)",
+		],
+	])(
+		"names the final checks that are %s, and stays green",
+		async (_label, rows, missing) => {
+			const w = world({ prs: [{ number: 5, checkRuns: [...GREEN, ...rows] }] });
+			const { exitCode, lines } = await cli(["5"], w);
+			expect(exitCode).toBe(EXIT_SUCCESS);
+			expect(lines).toContain(
+				`No result on this head (not a pass; the label ci:final starts them): ${missing}`,
+			);
+		},
+	);
+
+	it("does not name a final check that answered or still runs", async () => {
+		const running = {
+			...row("Prove diff (advisory)", "success", 33),
+			status: "in_progress",
+			conclusion: null,
+		};
+		const w = world({
+			prs: [
+				{
+					number: 5,
+					checkRuns: [
+						...GREEN,
+						row("Changed tests shuffled (advisory)", "success", 31),
+						row("Diff coverage (advisory)", "failure", 32),
+						running,
+					],
+				},
+			],
+		});
+		const { lines } = await cli(["5"], w);
+		expect(lines.filter((line) => line.startsWith("No result"))).toEqual([]);
+	});
+
 	it("includes the failed Vitest count for a red advisory row", async () => {
 		// #4592 review F7: the sample row names a live advisory job that runs
 		// Vitest. It used to say `Unit tests Windows (advisory)`, a name #4518

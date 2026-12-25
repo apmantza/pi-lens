@@ -1639,13 +1639,6 @@ describe("isAdvisoryCheck — every job name from a PR-triggered workflow is cla
 		// #5002: Vale, jscpd, yamllint, typos, taplo, complexity and strictness
 		// are steps of this one advisory job.
 		"Lint (advisory)",
-		"Changed tests shuffled (advisory)",
-		// #5857: lists the added lines no selected test runs; continue-on-error,
-		// so only the suffix marks it advisory.
-		"Diff coverage (advisory)",
-		// #5854: runs red-first and diff-scoped mutation per PR; continue-on-error,
-		// so only the suffix marks it advisory.
-		"Prove diff (advisory)",
 		// #3878: the nightly runner validates its own workflow edit on PRs;
 		// the issue writer remains restricted to scheduled/manual master runs.
 		...[1, 2, 3, 4, 5].map(

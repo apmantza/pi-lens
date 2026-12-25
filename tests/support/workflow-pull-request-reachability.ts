@@ -64,19 +64,23 @@
  * sweep's real signal in a registry nobody reads (#3085 gap 1).
  */
 import yaml from "../../clients/deps/js-yaml.js";
+import { FINAL_CHECKS_LABEL } from "../../scripts/lib/ci-checks.mjs";
 
 export interface PullRequestContext {
 	label: string;
 	eventName: string;
 	action: string;
 	merged: boolean;
+	/** The label that a `labeled` event added. */
+	addedLabel?: string;
 }
 
 // A job is PR-reachable if ANY of these makes its `if:` true. Two rows,
 // because one cannot serve both: `clear-stale-verdict-labels` requires
 // action `synchronize`, and a job restricted to other actions (as
 // `pr-body-lint` was before #3864 F2) needs a non-synchronize row; both kinds
-// are genuinely PR-reachable.
+// are genuinely PR-reachable. The third is the label that starts the final
+// checks (#5182): each pull request gets it before it merges.
 export const PR_CONTEXTS: readonly PullRequestContext[] = [
 	{
 		label: "pull_request / opened",
@@ -89,6 +93,13 @@ export const PR_CONTEXTS: readonly PullRequestContext[] = [
 		eventName: "pull_request",
 		action: "synchronize",
 		merged: false,
+	},
+	{
+		label: "pull_request / labeled ci:final",
+		eventName: "pull_request",
+		action: "labeled",
+		merged: false,
+		addedLabel: FINAL_CHECKS_LABEL,
 	},
 ];
 
@@ -106,6 +117,7 @@ const CONTEXT_PATHS: Array<
 	["github.event_name", (ctx) => ctx.eventName],
 	["github.ref", () => "refs/pull/123/merge"],
 	["github.event.action", (ctx) => ctx.action],
+	["github.event.label.name", (ctx) => ctx.addedLabel ?? null],
 	["github.event.pull_request.merged", (ctx) => ctx.merged],
 	// Same-repo PR by a human: the common case, and the permissive one for
 	// every fork / bot guard in the tree.
