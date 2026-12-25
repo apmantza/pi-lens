@@ -2,7 +2,7 @@
  * #5997: `CacheManager.inspectCacheDetail` and the commit gate's write of a
  * damaged `turn-end-findings` record.
  *
- * The tier-2 witness (`tests/index-5997-damaged-gate-record.test.ts`) drives
+ * The tier-2 witness (`tests/index-commit-gate-records.test.ts`) drives
  * the whole path through a pi session. This file holds the table the session
  * cannot cheaply reach: the meta file's states beside the data file's, the
  * rows each fault leaves, and a write that is not a clean verdict.

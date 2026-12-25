@@ -7,7 +7,7 @@
  * `_gitGuardUnansweredDispatches`) and a scan of every record's suppression
  * verdict, so a commit in repository B was refused for a blocker, a stored
  * record or an unanswered dispatch in repository A (census C3, tier 2:
- * `tests/index-4941-commit-gate-by-repo.test.ts`). These cases pin each reader
+ * `tests/index-commit-gate-records.test.ts`). These cases pin each reader
  * and, in `resolveCommitScope`, the one question that decides which tree a
  * command targets, with a real `RuntimeCoordinator` and git checkouts.
  * A form the scope does not read must judge EVERY blocker
