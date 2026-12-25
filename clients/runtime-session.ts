@@ -179,8 +179,8 @@ interface SessionStartDeps {
 	notify: (msg: string, level: "info" | "warning" | "error") => void;
 	/**
 	 * Where a notice told once per project goes (#6568): `notify` when absent.
-	 * `null` when this host shows its user nothing, so the notice is left
-	 * unclaimed for a session that can.
+	 * `null` leaves the notice unclaimed: this host shows its user nothing, or
+	 * claims it itself where it builds its reply (MCP).
 	 */
 	tellOnce?: ((msg: string) => void) | null;
 	projectTrustNotice?: string;
@@ -2669,6 +2669,24 @@ export function renderSessionStartGuidance(
 /** The all-enabled default: byte-identical to the pre-#2967 constant. */
 export const SESSION_START_GUIDANCE: string[] = renderSessionStartGuidance();
 
+/**
+ * The once-per-project notice that the project's `.pi-lens` folder no longer
+ * holds data (#6568): claims it, records it and returns its text, or nothing.
+ * Call it only where the returned text reaches a user.
+ */
+export function takeLegacyDataNotice(cwd: string): string | undefined {
+	// A subagent session shares the parent's project; the notice is for the
+	// session a user reads.
+	if (isSubagentSession() || !claimLegacyDataNotice(cwd)) return undefined;
+	recordDegradationOnce({
+		kind: "legacy-data-dir-ignored",
+		subject: getProjectDataDir(cwd).match(/([0-9a-f]{8})$/)?.[1] ?? "unknown",
+		reason:
+			"data in the project's own .pi-lens folder is no longer used; marks saved there no longer apply",
+	});
+	return `pi-lens no longer uses the project's .pi-lens folder for data. It now lives in ${displayProjectDataPath(cwd)}. Marks saved in the old folder (dismissed or suppressed findings) no longer apply. You can delete the old data; keep lsp.json and other configuration files.`;
+}
+
 export async function handleSessionStart(
 	deps: SessionStartDeps,
 ): Promise<void> {
@@ -3209,23 +3227,13 @@ export async function handleSessionStart(
 									: "using resolved directory after realpath fallback",
 		});
 	}
-	// #6568: a subagent session shares the parent's project; the notice is for
-	// the session a user reads.
 	const tellOnce =
 		deps.tellOnce === undefined
 			? (msg: string) => notify(msg, "warning")
 			: deps.tellOnce;
-	if (tellOnce && !isSubagentSession() && claimLegacyDataNotice(cwd)) {
-		const now = displayProjectDataPath(cwd);
-		tellOnce(
-			`pi-lens no longer uses the project's .pi-lens folder for data. It now lives in ${now}. Marks saved in the old folder (dismissed or suppressed findings) no longer apply. You can delete the old data; keep lsp.json and other configuration files.`,
-		);
-		recordDegradationOnce({
-			kind: "legacy-data-dir-ignored",
-			subject: projectDataDir.match(/([0-9a-f]{8})$/)?.[1] ?? "unknown",
-			reason:
-				"data in the project's own .pi-lens folder is no longer used; marks saved there no longer apply",
-		});
+	if (tellOnce) {
+		const message = takeLegacyDataNotice(cwd);
+		if (message) tellOnce(message);
 	}
 	// #1609 review F1: sweepOwnStagingFiles does not recurse, so the installer's
 	// bin/ and tools/ subdirectories (clients/installer/index.ts's

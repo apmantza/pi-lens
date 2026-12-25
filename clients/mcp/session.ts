@@ -315,9 +315,6 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 	}
 	const host = createMcpHost(undefined, cwd);
 
-	// #6568: `notify` is silent here, so a once-only notice goes in the reply.
-	const notices: string[] = [];
-
 	await bounded(
 		handleSessionStart({
 			ctxCwd: cwd,
@@ -331,7 +328,9 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 			startupModeOverride: "full",
 			getFlag: host.getFlag,
 			notify: noop,
-			tellOnce: (message) => notices.push(message),
+			// #6568: this run may be automatic or cut by its wall, so the
+			// explicit `pilens_session_start` reply claims the notice itself.
+			tellOnce: null,
 			dbg: noop,
 			log: noop,
 			runtime: ctx.runtime,
@@ -368,9 +367,8 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 			"mcp",
 		),
 	);
-	const guidance = [...notices, consumed].filter(Boolean).join("\n\n");
 	return {
-		guidance: guidance || undefined,
+		guidance: consumed,
 		errorDebtBaseline: baseline
 			? { testsPassed: baseline.testsPassed, buildPassed: baseline.buildPassed }
 			: undefined,

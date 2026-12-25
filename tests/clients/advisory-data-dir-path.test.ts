@@ -3,10 +3,9 @@
  * project-data path it made up.
  *
  * `formatActionableWarningsAdvisory` emitted a hardcoded
- * `.pi-lens/cache/actionable-warnings.json`. That spelling is correct ONLY in
- * `getProjectDataDir`'s legacy arm (a project that already has a `.pi-lens/`
- * directory). In every other project — the common case — the report is written
- * to `~/.pi-lens/projects/<slug>/cache/`, so an agent following the advisory
+ * `.pi-lens/cache/actionable-warnings.json`. The report is written to
+ * `~/.pi-lens/projects/<slug>/cache/` (or under `PILENS_DATA_DIR`), never the
+ * project folder (#6568), so an agent following the advisory
  * literally ran `cat .pi-lens/cache/actionable-warnings.json` and got
  * `No such file or directory` while the report sat unread. The code-quality
  * advisory carried the identical defect one cache key over.
