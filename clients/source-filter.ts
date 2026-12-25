@@ -227,6 +227,14 @@ export interface SourceCollectionOptions {
 	/** Inspect a small header prefix for generated-code banners (default: true) */
 	inspectGeneratedHeaders?: boolean;
 	/**
+	 * The caller's own keep rule, asked last, for a file every other check
+	 * kept. A rejected file is not returned and does not count toward
+	 * `maxFiles`, so the cap counts what the caller will use (#6620). It runs
+	 * inside the walk, so it must stay cheap: the async walk yields only
+	 * between entries. `maxScanEntries` still bounds the walk.
+	 */
+	includeFile?: (filePath: string) => boolean;
+	/**
 	 * Hard cap on the number of source files collected. When set, the walk stops
 	 * as soon as this many files are kept — so an over-broad root (e.g. one that
 	 * climbed to $HOME) can't enumerate the whole tree before a caller decides to
@@ -737,6 +745,7 @@ function classifyEntry(
 		if (classification.verdict === "override" && skipCounters) {
 			skipCounters.generatedNameOverrides += 1;
 		}
+		if (options?.includeFile?.(fullPath) === false) return {};
 		return { keepFile: fullPath };
 	}
 	return {};
