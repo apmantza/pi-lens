@@ -47,6 +47,9 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   finding, severity by the drift it allows (#6149 r3, maintainer
   decision 2026-12-14).
 - **Wait-deadline screen.** A hand-rolled wait deadline or sleep in a new change is a finding when the deadline seam (`clients/deadline-utils.ts`) covers it.
+- **Test-time mark.** When `Test growth (advisory)` marks the PR, accept or
+  refuse the reason its body states; a missing or refused reason is a finding.
+  So is a fixed wait where the test can wait for the event (`AGENTS.md`).
 - **Blind pass.** On the first review of a PR, read no bot output until you write
   your findings (step 6). Bot output is a bot review or review thread, the bot
   record, a bot-written block of the PR body, a bot-authored PR comment, and a

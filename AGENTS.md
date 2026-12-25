@@ -772,7 +772,8 @@ The build, packaging, and release rules live in
   with the harness, so a setup step that throws before the call site's
   `finally` cannot hand the next case a fixture directory.
 
-Every logic change has relevant tests. New tests use fake clocks and
+Every logic change has relevant tests. Extend an existing test file before you
+add one. A test waits for the event where it can, not for a fixed time. New tests use fake clocks and
 `tests/clients/interleaving-kit.ts` before real time, raw sleeps, or real child
 processes. Real elapsed-time assertions belong in the serialized
 `wallClockBudgetInclude` lane; a slow test does not. Real LSP child tests

@@ -159,6 +159,8 @@ const CELLS: Record<string, Cell> = {
 	"tool-smoke-windows-rows.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
+	// No arguments: the usage error, no file read.
+	"test-growth.mjs": { args: [] },
 	"test-history-rollup.mjs": {},
 	"test-smells/check-test-smells.mjs": {},
 	"update-contributors.mjs": {},
