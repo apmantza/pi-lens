@@ -305,8 +305,8 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 		() => {
 			const { flagged, advisoryJobs } =
 				findUndeclaredAdvisoryJobs(repoWorkflowFiles());
-			// Dead-sweep floor (AGENTS.md shape 10): measured 2 on 2026-09-25
-			// (ci.yml::changed-tests-shuffled, install-smoke.yml::mise-repro).
+			// Dead-sweep floor (AGENTS.md shape 10): measured 4 on 2026-12-25 (the
+			// three jobs of final-checks.yml and install-smoke.yml::mise-repro).
 			expect(advisoryJobs.length).toBeGreaterThanOrEqual(2);
 			expect(
 				flagged,

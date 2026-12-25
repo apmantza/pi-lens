@@ -4,7 +4,7 @@
  *
  *   node scripts/ci-diff-coverage.mjs --base <ref> --head <ref>
  *
- * The `Diff coverage (advisory)` job of ci.yml. CI reported no coverage for
+ * The `Diff coverage (advisory)` job of final-checks.yml. CI reported no coverage for
  * the lines a PR adds, so a reviewer could not see which new branches no test
  * runs without mutating each one by hand. This runs the tests that change or
  * reference the PR's source files once under V8 coverage, intersects the

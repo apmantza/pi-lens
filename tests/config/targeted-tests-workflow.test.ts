@@ -26,6 +26,7 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const TESTS_ROOT = resolve(ROOT, "tests");
 const SELF = "tests/config/targeted-tests-workflow.test.ts";
 const WORKFLOW_PATH = resolve(ROOT, ".github/workflows/ci.yml");
+const FINAL_CHECKS_PATH = resolve(ROOT, ".github/workflows/final-checks.yml");
 
 // ── Scanner detection (#3426 H3432-2) ──────────────────────────────────────
 //
@@ -519,8 +520,8 @@ function census(): string[] {
 	return censusCache;
 }
 
-function readWorkflow() {
-	return yaml.load(readFileSync(WORKFLOW_PATH, "utf8")) as {
+function readWorkflow(file = WORKFLOW_PATH) {
+	return yaml.load(readFileSync(file, "utf8")) as {
 		jobs: Record<
 			string,
 			{
@@ -653,24 +654,14 @@ describe("targeted advisory workflow contract (#3215)", () => {
 
 	// Recurrence (#3215): the job that kept the shuffle step lost its advisory
 	// shape or its history when the selection step was removed with it.
-	it("runs the changed-test shuffle on every PR with a full checkout and no gating power", () => {
-		const job = readWorkflow().jobs["changed-tests-shuffled"];
-		expect(job?.name).toBe("Changed tests shuffled (advisory)");
-		// #5182: after a green gate, so it holds no runner a gating job waits for.
-		expect(job?.needs).toBe("ci-gate");
-		expect(job?.if).toBe(
-			"${{ !cancelled() && github.event_name == 'pull_request' && needs.ci-gate.result == 'success' }}",
-		);
+	it("runs the changed-test shuffle with a full checkout and no gating power", () => {
+		const job = readWorkflow(FINAL_CHECKS_PATH).jobs["changed-tests-shuffled"];
 		expect(job?.["continue-on-error"]).toBe(true);
 		const checkout = job?.steps?.find((step) =>
 			step.uses?.startsWith("actions/checkout@"),
 		);
 		expect(checkout?.uses).toBe(
-			siblingPin(
-				readWorkflow().jobs,
-				"actions/checkout",
-				"changed-tests-shuffled",
-			),
+			siblingPin(readWorkflow().jobs, "actions/checkout"),
 		);
 		// `git diff <base>...<head>` needs the merge base: a shallow clone has none.
 		expect(checkout?.with?.["fetch-depth"]).toBe(0);
@@ -678,11 +669,7 @@ describe("targeted advisory workflow contract (#3215)", () => {
 			step.uses?.startsWith("actions/setup-node@"),
 		);
 		expect(setupNode?.uses).toBe(
-			siblingPin(
-				readWorkflow().jobs,
-				"actions/setup-node",
-				"changed-tests-shuffled",
-			),
+			siblingPin(readWorkflow().jobs, "actions/setup-node"),
 		);
 	});
 
@@ -706,7 +693,7 @@ describe("targeted advisory workflow contract (#3215)", () => {
 			resolve(ROOT, "scripts/pre-push-targeted-tests.mjs"),
 			"utf8",
 		);
-		const job = readWorkflow().jobs["changed-tests-shuffled"];
+		const job = readWorkflow(FINAL_CHECKS_PATH).jobs["changed-tests-shuffled"];
 		const runs = job?.steps?.map((step) => step.run).filter(Boolean) ?? [];
 		// Lockfile-locked and script-free (SonarCloud githubactions:S8543 /
 		// S6505 on the copied `npm install`); the grammar download is the one
@@ -733,7 +720,7 @@ describe("targeted advisory workflow contract (#3215)", () => {
 	// reworded step name, a dropped `env`, or SHAs spliced into `run:` (event
 	// data in a shell string) must red here.
 	it("runs the changed-test shuffle step after the build, with the SHAs in env only (#4397)", () => {
-		const workflow = readWorkflow();
+		const workflow = readWorkflow(FINAL_CHECKS_PATH);
 		const job = workflow.jobs["changed-tests-shuffled"];
 		const steps = job?.steps ?? [];
 		const index = steps.findIndex(

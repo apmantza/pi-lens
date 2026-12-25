@@ -98,9 +98,9 @@ mechanically enforced rather than relied on.
   Without it a local run uses half the logical CPUs, up to 8 forks.
 - **Mutation testing.** The PR proof is hand mutation of each new guard (see
   "Mutation output is quoted, not ticked" in `AGENTS.md`). The PR job
-  `Prove diff (advisory)` runs red-first, then mutates what it can reach before
-  its 10-minute deadline, and names what it left out (#5182). For the full
-  answer run `node scripts/prove-diff.mjs --base origin/master` locally.
+  `Prove diff (advisory)` runs on the head that is ready to merge (#5182): it
+  runs red-first, then mutates what it can reach before its 10-minute deadline,
+  and names what it left out. For the full answer run `node scripts/prove-diff.mjs --base origin/master` locally.
   `npm run mutation:diff` runs the diff-scoped driver locally
   (`scripts/stryker-diff.mjs --base origin/master --max-files 6`), bounded to a
   `--budget-minutes`/`MUTATION_BUDGET_MINUTES` wall-clock budget (60 minutes by
