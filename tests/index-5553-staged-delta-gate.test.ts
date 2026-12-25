@@ -16,7 +16,9 @@
  * dispatcher's lanes and real git repositories. Scripted is the model only,
  * at the provider boundary.
  */
+import childProcess from "node:child_process";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -1554,5 +1556,89 @@ describe("#5553 the read's scratch directory lands in the scanner temp root", ()
 				false,
 			);
 		},
+	);
+});
+
+describe("#6621 a read that lands while the event loop is blocked", () => {
+	const realSpawn = childProcess.spawn;
+	afterEach(() => {
+		childProcess.spawn = realSpawn;
+		syncBuiltinESMExports();
+	});
+
+	const block = (ms: number): void => {
+		const end = performance.now() + ms;
+		while (performance.now() < end);
+	};
+	/** Spin until the process has died and is waiting to be reaped. */
+	const untilDead = (pid: number | undefined): void => {
+		const end = performance.now() + 8_000;
+		while (performance.now() < end) {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+			if (stat.split(") ")[1]?.startsWith("Z")) return;
+		}
+	};
+
+	/**
+	 * Real children only. The first `git commit --dry-run` is stopped at birth
+	 * and finishes inside an I/O callback while another child's SIGCHLD is
+	 * pending, so Node emits its `exit` before its `data`; the helper's `exit`
+	 * then holds the loop past the grace. `order` says whether that happened.
+	 */
+	function forceDryRunRace(): { order: string } {
+		const forced = { order: "" };
+		let raced = false;
+		childProcess.spawn = ((
+			...call: Parameters<typeof realSpawn>
+		): ReturnType<typeof realSpawn> => {
+			const child = realSpawn(...call);
+			if (raced || !(call[1] as readonly string[]).includes("--dry-run"))
+				return child;
+			raced = true;
+			child.stdout?.once("data", () => {
+				forced.order ||= "data-first";
+			});
+			child.once("exit", () => {
+				forced.order ||= "exit-first";
+			});
+			process.kill(child.pid as number, "SIGSTOP");
+			setImmediate(() => {
+				const helper = realSpawn("true", [], { stdio: "ignore" });
+				helper.on("exit", () => block(200));
+				fs.stat("/", () => {
+					process.kill(child.pid as number, "SIGCONT");
+					untilDead(child.pid);
+				});
+				untilDead(helper.pid);
+				block(20);
+			});
+			return child;
+		}) as typeof realSpawn;
+		syncBuiltinESMExports();
+		return forced;
+	}
+
+	// Recurrence: the dry run's output was still in the pipe when the grace
+	// timer settled the call, the empty answer read as "carries nothing", and
+	// the commit passed with two blockers. Linux: the forcing reads /proc.
+	it.skipIf(process.platform !== "linux")(
+		"refuses when the dry run's output is still unread at the grace expiry",
+		async () => {
+			const proj = seedProject(`raced-${seeded++}`, { [A]: CLEAN, [B]: CLEAN });
+			write(proj, A, ADDED);
+			write(proj, B, ADDED);
+			git(proj, "add", "-A");
+
+			// The forced order is missed about one time in ten; retry those.
+			let order = "";
+			for (let i = 0; i < 4 && order !== "exit-first"; i++) {
+				const forced = forceDryRunRace();
+				expectOutcome(await decide(proj, 'git commit -m "x"'), `refuses ${B}`);
+				childProcess.spawn = realSpawn;
+				order = forced.order;
+			}
+			expect(order).toBe("exit-first");
+		},
+		60_000,
 	);
 });

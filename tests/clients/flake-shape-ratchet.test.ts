@@ -1744,7 +1744,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:index-5553-staged-delta-gate.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the subject is whether bytes nobody authored reach git's own commit judged on the staged delta, read by the gate's real git children and the real tree-sitter and ast-grep lanes; a stub answers only what it was told",
+			"the subject is whether bytes nobody authored reach git's own commit judged on the staged delta, read by the gate's real git children and the real tree-sitter and ast-grep lanes; a stub answers only what it was told, and the #6621 case needs a real child's exit-before-data order",
 	},
 	// 2026-11-14 (#5553): every writer that names a path must reach the commit
 	// gate with the inherited blocker already in its baseline; the writers are
