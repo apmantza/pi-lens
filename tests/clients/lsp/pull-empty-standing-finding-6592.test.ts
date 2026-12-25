@@ -147,6 +147,8 @@ describe(
 
 			// The re-send clears the finding; the server's check answers late.
 			expect(await check(BROKEN)).toBe("unconfirmed");
+			// Turn end and the commit gate read this list: no answer, not an empty one.
+			expect([...client.getAllDiagnostics().keys()]).toEqual([]);
 			// The next checks send nothing, and must not read the empty pull as clean.
 			expect(await check(BROKEN)).toBe("unconfirmed");
 			expect(await checkUntil(BROKEN, FINDING)).not.toContain("clean");
@@ -218,6 +220,19 @@ describe(
 			sent.length = 0;
 			expect(await check(FIXED)).toBe("clean");
 			expect(await check(FIXED)).toBe("clean");
+			expect(sent).toEqual(["didChange"]);
+		});
+
+		// A push-only server answers the change itself; an undeclared save would
+		// start its save-triggered checks on every re-send.
+		it("adds no save for a server that is not pulled", async () => {
+			script({ checkOnSave: false, push: true, saveOnly: true });
+			await start();
+			await edit(BROKEN);
+			await checkUntil(BROKEN, FINDING);
+			noteWorkspaceDependenciesChanged();
+			sent.length = 0;
+			await checkUntil(BROKEN, FINDING);
 			expect(sent).toEqual(["didChange"]);
 		});
 	},
