@@ -371,7 +371,7 @@ describe("javac output folder (#6584)", () => {
 					error: null,
 					status: 1,
 					stdout: "",
-					stderr: `:1: error: cannot find symbol`,
+					stderr: `${filePath}:1: error: cannot find symbol`,
 				};
 			});
 			const latency = await import("../../../../clients/latency-logger.js");
@@ -380,6 +380,7 @@ describe("javac output folder (#6584)", () => {
 				const result = await runJavac(filePath, path.dirname(filePath));
 
 				expect(result.status).toBe("failed");
+				expect(result.diagnostics[0]?.line).toBe(1);
 				expect(logged).toHaveBeenCalledWith(
 					expect.objectContaining({ phase: "javac_scratch_leak" }),
 				);
