@@ -95,13 +95,14 @@ export interface PostFilterEnv {
 	reportWasmAbort(thrown: unknown): boolean;
 }
 
-// A word that names a secret, alone or closing a joined lower-case name
-// (`dbpassword`, `authtoken`, `secretkey`). Anchored at the word's end, so
-// `tokenizer`, `secretary` and `passwordless` do not match.
-const SECRET_WORD =
-	/(?:password|passwd|secret|token|apikey|privatekey|credentials)s?(?:(?:access)?key|value|str|string|hash)?$/;
+// Words that hold a secret stem and name something else.
+const SECRET_FALSE_FRIENDS =
+	/passwordless|secretar[iy]|tokeni[sz](?:e|ing|ation)/g;
+const SECRET_STEM =
+	/password|passwd|apikey|privatekey|credentials|secret|token/;
+// Any word ending in auth (`bearerauth`), so not `author` or `authority`.
 const AUTH_WORD =
-	/^(?:(?:basic|proxy|http|o)?auth(?:key|pass|pwd)?|authorization)$/;
+	/(?:auth(?:key|pass|pwd)?|(?:authentication|authorization)(?:key)?)$/;
 // A name ending in one of these holds the secret's type, name or location.
 const DESCRIPTOR_WORDS = new Set([
 	"type",
@@ -111,34 +112,22 @@ const DESCRIPTOR_WORDS = new Set([
 	"uri",
 	"path",
 	"file",
-	"dir",
-	"label",
-	"regex",
 	"pattern",
-	"column",
-	"endpoint",
-	"method",
-	"mode",
-	"scheme",
-	"kind",
 ]);
 
 /** Whether a variable name means a secret, judged on its words (#6608). */
 function isSecretName(name: string): boolean {
 	const words = splitIdentifierWords(name).map((word) => word.toLowerCase());
 	if (DESCRIPTOR_WORDS.has(words.at(-1) ?? "")) return false;
-	return words.some(
-		(word, i) =>
-			SECRET_WORD.test(word) ||
-			AUTH_WORD.test(word) ||
-			// `api_key`, `privateKey`: the pair reads as one word.
-			(/^(?:api|private)$/.test(word) && /^keys?$/.test(words[i + 1] ?? "")),
-	);
+	// The joined form reads `passWord`, `APIkey` and `api_key` as one word.
+	const joined = words.join("").replace(SECRET_FALSE_FRIENDS, "");
+	return SECRET_STEM.test(joined) || words.some((word) => AUTH_WORD.test(word));
 }
 
 /**
  * Whether a string node holds literal text other than whitespace. Its first and
- * last children are the delimiters in every grammar these rules use.
+ * last children are the delimiters in every grammar these rules use. A string
+ * inside an interpolation counts too.
  */
 function hasLiteralText(node: TreeSitterNode | undefined): boolean {
 	const children = node?.children ?? [];
@@ -149,7 +138,28 @@ function hasLiteralText(node: TreeSitterNode | undefined): boolean {
 	for (const child of children) {
 		if (child.type === "interpolation") text = text.replace(child.text, "");
 	}
-	return text.trim().length > 0;
+	return (
+		text.trim().length > 0 ||
+		children.some(
+			(child) => child.type === "interpolation" && hasNestedLiteral(child),
+		)
+	);
+}
+
+/**
+ * Whether an interpolation holds a string literal with text. A lookup key
+ * (`ENV['PW']`) and a first call argument (`getenv("PW")`) do not count;
+ * every other shape does.
+ */
+function hasNestedLiteral(node: TreeSitterNode): boolean {
+	const lookup = node.type === "subscript" || node.type === "element_reference";
+	const named = (node.children ?? []).filter((child) => child.isNamed);
+	return named.some((child, i) => {
+		if (child.type !== "string") return hasNestedLiteral(child);
+		const isKey =
+			(lookup && i > 0) || (node.type === "argument_list" && i === 0);
+		return !isKey && hasLiteralText(child);
+	});
 }
 
 function hasChildToken(node: TreeSitterNode, token: string): boolean {

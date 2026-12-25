@@ -86,9 +86,15 @@ const QUIET = [
 	"tokenizerName",
 	"secretary",
 	"passwordless",
+	"passwordless_login",
+	"secretariat",
+	"tokenization",
+	"tokenizing",
+	"tokenised",
+	"secretaries",
 	"auth_type",
 	"auth_url",
-	"auth_method",
+	"auth_uri",
 	"token_type",
 	"token_url",
 	"password_field",
@@ -135,6 +141,25 @@ const FIRE = [
 	"authorization",
 	"authkey",
 	"auth_header",
+	// Fired before #6608 and must keep firing: mixed case and joined names.
+	"passWord",
+	"PassWord",
+	"dbPassWord",
+	"APIkey",
+	"passWd",
+	"authentication",
+	"authentication_key",
+	"authenticationkey",
+	"passwordconfirm",
+	"passwordprod",
+	"apikeyprod",
+	"privatekeypem",
+	"credentialsjson",
+	"secretb64",
+	"tokenprod",
+	"tokenissuer",
+	"bearerauth",
+	"dbauth",
 ];
 
 describe("hardcoded-secrets rules (#6608)", () => {
@@ -193,6 +218,35 @@ describe("hardcoded-secrets rules (#6608)", () => {
 			expect(await flaggedNames(lang, ["password"], value)).toEqual([
 				"password",
 			]);
+		},
+	);
+
+	it.each([
+		["python", "f\"{x or 'hunter2'}\""],
+		["python", "f\"{'hunter2'}\""],
+		["python", "f\"{os.getenv('PW', 'hunter2')}\""],
+		["python", "f\"{x if y else 'hunter2'}\""],
+		["ruby", "\"#{ENV['PW'] || 'hunter2'}\""],
+		["ruby", "\"#{ENV.fetch('PW') { 'hunter2' }}\""],
+	] as [Lang, string][])(
+		"%s: a literal fallback inside an interpolation (%s) fires",
+		async (lang, value) => {
+			expect(await flaggedNames(lang, ["password"], value)).toEqual([
+				"password",
+			]);
+		},
+	);
+
+	it.each([
+		["python", "f\"{os.environ['PW']}\""],
+		["python", "f\"{getenv('PW')}\""],
+		["python", "f\"{x or ''}\""],
+		["ruby", "\"#{ENV['PW']}\""],
+		["ruby", "\"#{ENV.fetch('PW')}\""],
+	] as [Lang, string][])(
+		"%s: a lookup key inside an interpolation (%s) is quiet",
+		async (lang, value) => {
+			expect(await flaggedNames(lang, ["password"], value)).toEqual([]);
 		},
 	);
 });
