@@ -41,11 +41,8 @@ import { getGlobalPiLensDir } from "../file-utils.js";
 import { resetFormatService } from "../format-service.js";
 import { getPiLensGlobalConfigPath } from "../lens-config.js";
 import { getLSPService, resetLSPService } from "../lsp/capabilities.js";
-import {
-	normalizeMapKey,
-	realpathOrResolve,
-	resolveHostToolPath,
-} from "../path-utils.js";
+import { normalizeMapKey, realpathOrResolve } from "../path-utils.js";
+import { resolveHostToolPath } from "../host-tool-path.js";
 import {
 	acknowledgeTestFindings,
 	acknowledgeTurnEndFindings,
@@ -583,7 +580,7 @@ async function runTurnEndNowImpl(
 
 	let registered = 0;
 	for (const file of files) {
-		// Shape 74: `file` is a host tool argument (`~`, `@`, `file://`).
+		// Shape 74: `file` is a tool argument (`~`, `file://`).
 		const abs = resolveHostToolPath(file, cwd);
 		let lineCount = 1;
 		try {

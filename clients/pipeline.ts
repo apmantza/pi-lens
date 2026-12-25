@@ -1073,6 +1073,7 @@ async function wholePackageChangedFiles(
 
 async function tryRustClippyFix(
 	filePath: string,
+	sessionRoot: string,
 	writeHold?: FileMutationHold,
 ): Promise<WholePackageFixOutcome> {
 	const none = { changedFiles: [] };
@@ -1087,7 +1088,12 @@ async function tryRustClippyFix(
 
 	const before = await snapshotProjectFiles(cargoDir);
 	const { result: changedFiles, restoring } = await runWithFixRestore(
-		{ tool: "rust-clippy", extension: ".rs", candidates: before.keys() },
+		{
+			tool: "rust-clippy",
+			extension: ".rs",
+			candidates: before.keys(),
+			sessionRoot,
+		},
 		() =>
 			safeSpawnAsync(
 				"cargo",
@@ -1102,6 +1108,7 @@ async function tryRustClippyFix(
 
 async function tryDartFix(
 	filePath: string,
+	sessionRoot: string,
 	writeHold?: FileMutationHold,
 ): Promise<WholePackageFixOutcome> {
 	const none = { changedFiles: [] };
@@ -1114,7 +1121,12 @@ async function tryDartFix(
 
 	const before = await snapshotProjectFiles(pubspecDir);
 	const { result: changedFiles, restoring } = await runWithFixRestore(
-		{ tool: "dart-analyze", extension: ".dart", candidates: before.keys() },
+		{
+			tool: "dart-analyze",
+			extension: ".dart",
+			candidates: before.keys(),
+			sessionRoot,
+		},
 		() =>
 			safeSpawnAsync("dart", ["fix", "--apply"], {
 				timeout: 30000,
@@ -1442,7 +1454,7 @@ export async function runAutofix(
 			}
 
 			if (toolName === "rust-clippy") {
-				const clippy = await tryRustClippyFix(filePath, hold);
+				const clippy = await tryRustClippyFix(filePath, sessionRoot, hold);
 				const clippyChangedFiles = clippy.changedFiles;
 				if (clippy.restoring)
 					restorings.push(displayLoss(cwd, clippy.restoring));
@@ -1461,7 +1473,7 @@ export async function runAutofix(
 			}
 
 			if (toolName === "dart-analyze") {
-				const dart = await tryDartFix(filePath, hold);
+				const dart = await tryDartFix(filePath, sessionRoot, hold);
 				const dartChangedFiles = dart.changedFiles;
 				if (dart.restoring) restorings.push(displayLoss(cwd, dart.restoring));
 				if (dartChangedFiles.length > 0) {

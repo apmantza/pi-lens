@@ -191,6 +191,28 @@ describe("install-smoke.yml job event gates (#2613 review T1)", () => {
 	}
 });
 
+// #6579: pi 1.11.0 changed how a tool path is read and no CI run saw it: the
+// unit lane holds only the development host. Dropping this step, or gating it
+// off the newest cell, brings that blind spot back.
+describe("host-range-smoke runs the pi host contract test (#6579)", () => {
+	it("in every cell, before the step that classifies a failure", () => {
+		const steps = (loadWorkflow().jobs?.["host-range-smoke"]?.steps ??
+			[]) as Array<Step & { if?: unknown }>;
+		// The whole script, so a shell `if` or `|| true` around the command reds.
+		const at = steps.findIndex(
+			(step) =>
+				step.run ===
+				"npm run build && node_modules/.bin/vitest run tests/clients/pi-host-contract.test.ts",
+		);
+		const classify = steps.findIndex((step) =>
+			String(step.name).startsWith("Classify"),
+		);
+		expect(at).toBeGreaterThan(-1);
+		expect(at).toBeLessThan(classify);
+		expect(steps[at]?.if).toBeUndefined();
+	});
+});
+
 // Round-2 review F3: every script on host-range-smoke/host-latest-smoke's
 // critical path must be in the push/pull_request `paths:` filter, or a PR
 // that touches ONLY that script gets zero install-smoke coverage at all --

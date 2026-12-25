@@ -88,7 +88,7 @@ export type DegradationKind =
 	| "actionable-warnings-quickfix-uncredited"
 	/** `adopted-root-binary-refused`: #4309: a resolved executable belongs to the adopted or session project. */
 	| "adopted-root-binary-refused"
-	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit or `lens_diagnostic_mark`) is refused. */
+	/** `adopted-root-writer-skipped`: #4309, #5417: a write outside the session's writable roots (a formatter, fixer, `ast_grep_replace`, a language-server edit, `lens_diagnostic_mark` or a restored edit) is refused. */
 	| "adopted-root-writer-skipped"
 	/**
 	 * `agent-advisory-dropped`: #3748: a model-facing advisory (`clients/agent-nudge.ts`'s queue) never
@@ -851,6 +851,12 @@ export type DegradationKind =
 	 * process.
 	 */
 	| "host-file-mutation-queue-unavailable"
+	/**
+	 * `host-path-probe-failed`: #6579: looking up a spelling of a pi tool's path
+	 * failed with something other than "no such file". pi stops on that spelling,
+	 * so pi-lens does too. Once per error code.
+	 */
+	| "host-path-probe-failed"
 	/**
 	 * `inline-blocker-file-changed`: #5932: an inline-blocker record left the
 	 * store, and the commit gate with it, because its own file changed on disk

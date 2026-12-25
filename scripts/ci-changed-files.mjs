@@ -122,6 +122,11 @@ export const PR_SMOKE_PATHS = [
 	"clients/safe-spawn.ts",
 	// Trust.
 	"clients/project-trust.ts",
+	// #6579: the pi host's path and version rules, and the contract test
+	// host-range-smoke runs against the newest pi in range.
+	"clients/host-tool-path.ts",
+	"clients/host-version.ts",
+	"tests/clients/pi-host-contract.test.ts",
 	// The workflow itself: its edited lines must run all of the above.
 	".github/workflows/install-smoke.yml",
 ];

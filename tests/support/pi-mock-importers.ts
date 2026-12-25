@@ -94,8 +94,6 @@ export const PI_MOCK_IMPORTERS: Readonly<Record<string, string>> = {
 	"tools/diagnostics-route-switch-matrix-cols-3.test.ts": "internal-seam",
 	"tools/diagnostics-route-switch-matrix-cols-4.test.ts": "internal-seam",
 	"tools/diagnostics-route-switch-matrix-cols-5.test.ts": "internal-seam",
-	"tools/diagnostics-route-switch-matrix-cols-6.test.ts": "internal-seam",
-	"tools/diagnostics-route-switch-matrix-cols-7.test.ts": "internal-seam",
 	"clients/handler-verdict-helper.test.ts": "internal-seam",
 	// unproducible-payload
 	"index-session-start-classification-wiring.test.ts": "unproducible-payload",

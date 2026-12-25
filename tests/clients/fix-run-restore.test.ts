@@ -556,6 +556,205 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		expect(overwrittenCount()).toBe(1);
 	});
 
+	/**
+	 * #6543: a restore puts a file back only inside the session's writable roots,
+	 * the rule every other writer of source files already follows.
+	 */
+	describe("the workspace rule for a restored edit (#6543)", () => {
+		let outsideDir: string;
+		let cleanupOutside: () => void;
+		beforeEach(() => {
+			const env = setupTestEnvironment("pi-lens-fix-run-elsewhere-", {
+				rootMarker: false,
+			});
+			outsideDir = env.tmpDir;
+			cleanupOutside = env.cleanup;
+		});
+		afterEach(() => cleanupOutside());
+
+		/** The writers the guard refused, by its rows' reasons (a long path is cut in the subject). */
+		const refusals = () =>
+			getDegradationSummary()
+				.filter((group) => group.kind === "adopted-root-writer-skipped")
+				.flatMap((group) => group.latestReasons)
+				.map((row) => row.reason.split(" ")[0]);
+
+		/** A run over the crate; `during` happens after the agent edits `file`. */
+		async function editDuringRun(
+			file: string,
+			during: () => void,
+			{
+				target,
+				sessionRoot,
+				cwd,
+			}: { target: string; sessionRoot: string; cwd?: string } = {
+				target: mainRs,
+				sessionRoot: tmpDir,
+			},
+		) {
+			const started = gate();
+			const proceed = gate();
+			fake.dartFix = fake.clippy = async () => {
+				started.open();
+				await proceed.p;
+				return 0;
+			};
+			const run = runPipelineSettled(
+				{
+					...pipelineContext(target),
+					cwd: cwd ?? sessionRoot,
+					projectRoot: sessionRoot,
+				},
+				pipelineDeps(),
+			);
+			await started.p;
+			const edit = agentEdit(file, "let AGENT = 1;");
+			edit.runtime.projectRoot = sessionRoot;
+			edit.write();
+			await edit.deliver();
+			during();
+			proceed.open();
+			await run;
+		}
+
+		it.skipIf(process.platform === "win32")(
+			"does not restore into a folder that moved out of the workspace, and names the file",
+			async () => {
+				const partDir = path.join(srcDir, "part");
+				fs.mkdirSync(partDir);
+				const cRs = path.join(partDir, "c.rs");
+				fs.writeFileSync(cRs, ORIGINAL);
+				const moved = path.join(outsideDir, "part");
+
+				await editDuringRun(cRs, () => {
+					fs.renameSync(partDir, moved);
+					fs.symlinkSync(moved, partDir);
+					fs.writeFileSync(path.join(moved, "c.rs"), "outside\n");
+				});
+
+				expect(fs.readFileSync(path.join(moved, "c.rs"), "utf-8")).toBe(
+					"outside\n",
+				);
+				expect(noticeText()).toContain("c.rs");
+				expect(noticeText()).toContain("cannot confirm your edit survived");
+				expect(refusals()).toEqual(["fix-run-restore"]);
+				expect(
+					getDegradationSummary().find((group) => group.kind === KIND)
+						?.latestReasons[0]?.reason,
+				).toContain("0 restored, 0 lost, 1 possibly lost");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"restores into a folder that moved within the workspace",
+			async () => {
+				const partDir = path.join(srcDir, "part");
+				fs.mkdirSync(partDir);
+				const cRs = path.join(partDir, "c.rs");
+				fs.writeFileSync(cRs, ORIGINAL);
+				const moved = path.join(tmpDir, "shared");
+
+				await editDuringRun(cRs, () => {
+					fs.renameSync(partDir, moved);
+					fs.symlinkSync(moved, partDir);
+					fs.writeFileSync(path.join(moved, "c.rs"), TOOL_FIXED);
+				});
+
+				expect(fs.readFileSync(path.join(moved, "c.rs"), "utf-8")).toBe(
+					"let AGENT = 1;\n",
+				);
+				expect(noticeText()).toBe("");
+				expect(refusals()).toEqual([]);
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"leaves a file that now names one outside the workspace as it is",
+			async () => {
+				const aRs = path.join(srcDir, "a.rs");
+				const target = path.join(outsideDir, "a.rs");
+				fs.writeFileSync(target, "outside\n");
+
+				await editDuringRun(aRs, () => {
+					fs.rmSync(aRs);
+					fs.symlinkSync(target, aRs);
+				});
+
+				expect(fs.readFileSync(target, "utf-8")).toBe("outside\n");
+				expect(fs.lstatSync(aRs).isSymbolicLink()).toBe(true);
+				expect(noticeText()).toContain("a.rs");
+			},
+		);
+
+		it.each([
+			["crate", "Cargo.toml", "rs"],
+			["Dart package", "pubspec.yaml", "dart"],
+		])(
+			"does not restore a %s file above a session opened in a subfolder, and names it",
+			async (_label, manifest, extension) => {
+				const pkgDir = path.join(tmpDir, "outer");
+				const sessionRoot = path.join(pkgDir, "src");
+				fs.mkdirSync(sessionRoot, { recursive: true });
+				fs.writeFileSync(path.join(pkgDir, manifest), "name: outer\n");
+				const target = path.join(sessionRoot, `main.${extension}`);
+				const sibling = path.join(pkgDir, `other.${extension}`);
+				fs.writeFileSync(target, ORIGINAL);
+				fs.writeFileSync(sibling, ORIGINAL);
+
+				await editDuringRun(
+					sibling,
+					() => fs.writeFileSync(sibling, TOOL_FIXED),
+					{ target, sessionRoot },
+				);
+
+				expect(fs.readFileSync(sibling, "utf-8")).toBe(TOOL_FIXED);
+				expect(noticeText()).toContain(path.basename(sibling));
+				expect(refusals()).toEqual(["fix-run-restore"]);
+			},
+		);
+
+		/**
+		 * The fence is the session root, not the run's cwd: a package below the
+		 * session holds a file that moved out of it and stayed in the session.
+		 * Passing `cwd` where `sessionRoot` belongs refuses this restore (#6543 r2).
+		 */
+		it.skipIf(process.platform === "win32").each([
+			["crate", "Cargo.toml", "rs"],
+			["Dart package", "pubspec.yaml", "dart"],
+		])(
+			"restores a %s file into a folder that moved out of its package but stayed in the session",
+			async (_label, manifest, extension) => {
+				const pkgDir = path.join(tmpDir, "pkg");
+				const libDir = path.join(pkgDir, "lib");
+				fs.mkdirSync(libDir, { recursive: true });
+				fs.writeFileSync(path.join(pkgDir, manifest), "name: pkg\n");
+				const target = path.join(libDir, `main.${extension}`);
+				fs.writeFileSync(target, ORIGINAL);
+				const partDir = path.join(libDir, "part");
+				fs.mkdirSync(partDir);
+				const file = path.join(partDir, `c.${extension}`);
+				fs.writeFileSync(file, ORIGINAL);
+				const moved = path.join(tmpDir, "shared");
+
+				await editDuringRun(
+					file,
+					() => {
+						fs.renameSync(partDir, moved);
+						fs.symlinkSync(moved, partDir);
+						fs.writeFileSync(path.join(moved, `c.${extension}`), TOOL_FIXED);
+					},
+					{ target, sessionRoot: tmpDir, cwd: pkgDir },
+				);
+
+				expect(
+					fs.readFileSync(path.join(moved, `c.${extension}`), "utf-8"),
+				).toBe("let AGENT = 1;\n");
+				expect(noticeText()).toBe("");
+				expect(refusals()).toEqual([]);
+			},
+		);
+	});
+
 	it("records exactly one degradation for a run that overwrote several edits", async () => {
 		const aRs = path.join(srcDir, "a.rs");
 		const bRs = path.join(srcDir, "b.rs");
@@ -3005,7 +3204,12 @@ describe("fix-run registry (#3598)", () => {
 			});
 			noteAgentCallEnd("ended-before-run");
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					fs.writeFileSync(sibling, "fn agent() {}\n");
 					noteAgentMutation(sibling, { content: "fn agent() {}\n" });
@@ -3036,7 +3240,12 @@ describe("fix-run registry (#3598)", () => {
 			fs.writeFileSync(sibling, "fn a() {}\n");
 			try {
 				const { restoring } = await runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [sibling],
+						sessionRoot: env.tmpDir,
+					},
 					async () => {
 						fs.writeFileSync(sibling, "fn one() {}\n");
 						noteAgentMutation(sibling, expected);
@@ -3062,7 +3271,12 @@ describe("fix-run registry (#3598)", () => {
 		fs.writeFileSync(sibling, "fn a() {}\n");
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					fs.writeFileSync(sibling, "fn one() {}\n");
 					noteAgentMutation(sibling, { content: "fn one() {}\n" });
@@ -3114,7 +3328,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row19-1", sibling, edit1);
 					fs.writeFileSync(sibling, "fn a() {}\nfn b() {}\n// one\n");
@@ -3165,7 +3384,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row20-1", sibling, edit1);
 					fs.writeFileSync(sibling, "fn one() {}\n");
@@ -3211,7 +3435,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row21-1", sibling, edit1);
 					fs.writeFileSync(sibling, "fn one() {}\n");
@@ -3259,7 +3488,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row24-1", sibling, edit1);
 					fs.writeFileSync(sibling, "fn one() {}\n");
@@ -3299,7 +3533,12 @@ describe("fix-run registry (#3598)", () => {
 		const fixerBytes = "fn fixed() {}\n";
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row25-1", sibling, edit1);
 					fs.writeFileSync(sibling, "fn one() {}\n");
@@ -3336,7 +3575,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row26-1", sibling, whole);
 					fs.writeFileSync(sibling, "fn one() {}\nfn b() {}\n");
@@ -3383,7 +3627,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					// A parallel batch: both calls start, both writes land, and only
 					// then the results are delivered, in order.
@@ -3430,7 +3679,12 @@ describe("fix-run registry (#3598)", () => {
 		};
 		try {
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					noteAgentCallStart("row28-1", sibling, edit1);
 					noteAgentCallStart("row28-2", sibling, edit2);
@@ -3473,7 +3727,12 @@ describe("fix-run registry (#3598)", () => {
 				content: "fn agent() {}\n",
 			});
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => fs.rmSync(sibling),
 				async () => {},
 			);
@@ -3495,7 +3754,12 @@ describe("fix-run registry (#3598)", () => {
 		try {
 			noteAgentCallStart("no-stated-write", sibling);
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {},
 				async () => {},
 			);
@@ -3522,7 +3786,12 @@ describe("fix-run registry (#3598)", () => {
 				content: "fn erased() {}\n",
 			});
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: env.tmpDir,
+				},
 				async () => {
 					fs.writeFileSync(sibling, "fn kept() {}\n");
 				},
@@ -3554,7 +3823,12 @@ describe("fix-run registry (#3598)", () => {
 	it("unregisters the run when the fixer settles and when it throws", async () => {
 		const before = activeRuns().size;
 		const { restoring } = await runWithFixRestore(
-			{ tool: "rust-clippy", extension: ".rs", candidates: [] },
+			{
+				tool: "rust-clippy",
+				extension: ".rs",
+				candidates: [],
+				sessionRoot: process.cwd(),
+			},
 			async () => {
 				expect(activeRuns().size).toBe(before + 1);
 			},
@@ -3564,7 +3838,12 @@ describe("fix-run registry (#3598)", () => {
 		expect(activeRuns().size).toBe(before);
 		await expect(
 			runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [],
+					sessionRoot: process.cwd(),
+				},
 				async () => {
 					throw new Error("spawn exploded");
 				},
@@ -3619,7 +3898,12 @@ describe("fix-run registry (#3598)", () => {
 			const before = activeRuns().size;
 			const held = await holdSibling();
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: dir,
+				},
 				toolRun,
 				async () => {},
 			);
@@ -3639,7 +3923,12 @@ describe("fix-run registry (#3598)", () => {
 		it("reads the capture inside the queue entry, after any wait for it", async () => {
 			const held = await holdSibling();
 			const { restoring } = await runWithFixRestore(
-				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				{
+					tool: "rust-clippy",
+					extension: ".rs",
+					candidates: [sibling],
+					sessionRoot: dir,
+				},
 				toolRun,
 				async () => {},
 			);
@@ -3673,7 +3962,12 @@ describe("fix-run registry (#3598)", () => {
 			});
 			try {
 				const { restoring } = await runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [sibling],
+						sessionRoot: dir,
+					},
 					toolRun,
 					async () => {},
 				);
@@ -3702,7 +3996,12 @@ describe("fix-run registry (#3598)", () => {
 			const held = await holdSibling();
 			await expect(
 				runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [sibling],
+						sessionRoot: dir,
+					},
 					async () => {
 						await toolRun();
 						throw new Error("spawn exploded");
@@ -3742,7 +4041,12 @@ describe("fix-run registry (#3598)", () => {
 				let readsDuringScan = -1;
 				let seenDuringScan = "";
 				const { restoring } = await runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [sibling],
+						sessionRoot: dir,
+					},
 					toolRun,
 					async () => {
 						const readsBefore = siblingReads;
@@ -3770,7 +4074,12 @@ describe("fix-run registry (#3598)", () => {
 		it("still restores when the caller's scan throws", async () => {
 			await expect(
 				runWithFixRestore(
-					{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+					{
+						tool: "rust-clippy",
+						extension: ".rs",
+						candidates: [sibling],
+						sessionRoot: dir,
+					},
 					toolRun,
 					async () => {
 						throw new Error("scan exploded");
@@ -3809,6 +4118,7 @@ describe("fix-run hash scope (#3598)", () => {
 			tool: "rust-clippy",
 			extension: ".rs",
 			candidates: [rs, big, md],
+			sessionRoot: dir,
 		});
 		const report = await run.finish().restore();
 
@@ -3834,6 +4144,7 @@ describe("fix-run hash scope (#3598)", () => {
 			tool: "rust-clippy",
 			extension: ".rs",
 			candidates: files,
+			sessionRoot: dir,
 			byteBudget: 16,
 		});
 		await run.finish().restore();

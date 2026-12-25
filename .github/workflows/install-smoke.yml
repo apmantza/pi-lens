@@ -94,6 +94,10 @@ on:
       - "clients/review-graph/builder.ts"
       - "clients/review-graph/persist-worker.ts"
       - "clients/lsp-lazy.ts"
+      # #6579: host-range-smoke runs the pi host contract test on its host.
+      - "clients/host-tool-path.ts"
+      - "clients/host-version.ts"
+      - "tests/clients/pi-host-contract.test.ts"
       - "scripts/resolve-newest-in-range-host.mjs"
       - "scripts/lib/resolve-newest-in-range-host.mjs"
       # Review F3: these four are used by host-range-smoke and by the
@@ -895,6 +899,14 @@ jobs:
           echo "::group::session smoke, snapshot worker forced to fail"
           node "$GITHUB_WORKSPACE/scripts/rpc-load-check.mjs" "$PI" --extension "$PKG" --fail-worker
           echo "::endgroup::"
+
+      # #6579: the unit lane runs the contract test against the development
+      # install only, so pi 1.11.0's new path rule went unseen. The workspace
+      # node_modules already holds this cell's host; `build` writes the
+      # in-place JS the test imports.
+      - name: pi host contract test (this cell's host)
+        timeout-minutes: 3
+        run: npm run build && node_modules/.bin/vitest run tests/clients/pi-host-contract.test.ts
 
       # Acceptance (#2613): a newest-in-range failure that ALSO fails on
       # master is upstream drift, not this PR's regression. Compares against

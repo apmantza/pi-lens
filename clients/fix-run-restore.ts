@@ -37,7 +37,13 @@
  * | an agent call on it is still in flight      | not written; possibly lost  |
  * | bytes equal the capture                     | nothing                     |
  * | changed again before the write (re-read)    | not written; possibly lost  |
+ * | outside the session's writable roots        | not written; possibly lost  |
  * | otherwise (the tool rewrote it after)       | capture written back        |
+ *
+ * The writable-root row is `refuseOutOfRootWrites`, the rule every other writer
+ * of source files follows (#6543). It is asked right before the write. In a
+ * session opened below the package root, a file above the session is not
+ * restored.
  *
  * ## Lock order (#3830)
  *
@@ -180,6 +186,7 @@ import { logLatency } from "./latency-logger.js";
 import { normalizeMapKey } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { compareOrdinal } from "./string-utils.js";
+import { refuseOutOfRootWrites } from "./write-source-file.js";
 
 /** A file over this size is not a hand-written source file; it is not covered. */
 export const FIX_RUN_MAX_FILE_BYTES = 1024 * 1024;
@@ -247,7 +254,10 @@ export interface FixRunReport {
 	restored: string[];
 	/** Files whose agent edit is known gone: the capture shows the tool's bytes. */
 	lost: string[];
-	/** Files whose agent edit may be gone: unverifiable, in flight, or moved again. */
+	/**
+	 * Files whose agent edit may be gone: unverifiable, in flight, moved again, or
+	 * outside the session's writable roots, where the restore does not write.
+	 */
 	possiblyLost: string[];
 	/** Files the agent mutated during the run, restored or not. */
 	agentEdited: string[];
@@ -326,6 +336,8 @@ export async function beginFixRun(args: {
 	extension: string;
 	/** Absolute paths the caller's project walk found under the root. */
 	candidates: Iterable<string>;
+	/** The session's project root: the restore writes only inside its roots. */
+	sessionRoot: string;
 	byteBudget?: number;
 }): Promise<FixRun> {
 	const startedAt = Date.now();
@@ -400,7 +412,7 @@ export async function beginFixRun(args: {
 				agentEdited: [...files.values()].flatMap((file) =>
 					file.capture ? [file.filePath] : [],
 				),
-				restore: () => restoreRun(args.tool, run, active),
+				restore: () => restoreRun(args.tool, args.sessionRoot, run, active),
 			};
 		},
 	};
@@ -601,6 +613,7 @@ function name(list: string[], filePath: string): void {
  */
 async function restoreRun(
 	tool: string,
+	sessionRoot: string,
 	run: ActiveRun,
 	active: Set<ActiveRun>,
 ): Promise<FixRunReport> {
@@ -633,7 +646,7 @@ async function restoreRun(
 			try {
 				await withHostFileMutationQueue(file.filePath, () => {
 					queueWaitMs += Date.now() - requestedAt;
-					return restoreFile(run, key, file, report, skipped);
+					return restoreFile(run, key, file, sessionRoot, report, skipped);
 				});
 			} catch {
 				name(report.lost, file.filePath);
@@ -690,6 +703,7 @@ async function restoreFile(
 	run: ActiveRun,
 	key: string,
 	file: CoveredFile,
+	sessionRoot: string,
 	report: FixRunReport,
 	skipped: string[],
 ): Promise<void> {
@@ -741,6 +755,13 @@ async function restoreFile(
 	if (!again.equals(current)) {
 		name(report.possiblyLost, file.filePath);
 		skipped.push(file.filePath);
+		return;
+	}
+	if (
+		refuseOutOfRootWrites([file.filePath], sessionRoot, "fix-run-restore")
+			.length > 0
+	) {
+		name(report.possiblyLost, file.filePath);
 		return;
 	}
 	let before: fs.Stats | undefined;
