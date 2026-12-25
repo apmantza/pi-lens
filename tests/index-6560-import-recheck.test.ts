@@ -90,12 +90,13 @@ const session = () =>
 	});
 
 /**
- * Turn: write `b.ts` with the unsafe call. Turn: edit only `a.ts` to `mode`.
- * Then read the session and try to commit.
+ * Turn: write `b.ts` with the unsafe call. Then edit only `a.ts`, once per mode
+ * of `modes`, each time reading the session and trying to commit; a last turn
+ * reads and tries once more.
  */
 async function fixInImport(
 	name: string,
-	mode: string,
+	modes: string | readonly string[],
 	{
 		before = B_BEFORE,
 		after = B_AFTER,
@@ -132,9 +133,13 @@ async function fixInImport(
 			step(fauxToolCall("read", { path: bFile })),
 			step(fauxToolCall("write", { path: bFile, content: after })),
 			step(commitAttempt()),
-			step(fauxToolCall("write", { path: aFile, content: a(mode) })),
-			step(session()),
-			step(commitAttempt()),
+			...[modes]
+				.flat()
+				.flatMap((mode) => [
+					step(fauxToolCall("write", { path: aFile, content: a(mode) })),
+					step(session()),
+					step(commitAttempt()),
+				]),
 			endTurn(),
 			step(session()),
 			step(commitAttempt()),
@@ -237,17 +242,49 @@ describe("a blocker whose import changed (#6560)", () => {
 		}
 	});
 
+	// The recurrence (review of #6560): an error an import change brings back
+	// stood at the last write of `b.ts`. A re-check that asked "did that write
+	// see it?" stayed quiet, and commits ran while the linter still reported it.
+	it.each([true, false])(
+		"blocks on an error that went away and came back (delta %s)",
+		async (delta) => {
+			const run = await fixInImport(
+				`returned-${delta}`,
+				["unsafe other", "unsafe value", "unsafe other", "ok"],
+				{ flags: { "no-delta": !delta } },
+			);
+			expect(run.commits.map((text) => text.includes(GATE_BLOCK))).toEqual([
+				true,
+				true,
+				true,
+				true,
+				// The linter finds nothing any more.
+				false,
+				false,
+			]);
+			expect(run.reads[1]).toContain(HELD);
+			expect(run.reads[2]).toContain("Unsafe call of other");
+			expect(run.rechecks).toHaveLength(4);
+		},
+	);
+
 	it("does not raise what the file held before the session", async () => {
 		const old = `${B_BEFORE}export const old = use("old");\n`;
-		const run = await fixInImport("pre-existing", "unsafe value", {
-			before: old,
-			after: old.replace('r = "hi"', 'r = use("hi")'),
-			flags: { "no-delta": false },
-		});
-		expect(run.rechecks).toHaveLength(1);
-		expect(run.reads[0]).toContain("L3");
-		expect(run.reads[0]).not.toMatch(/L4\b.*Unsafe call/);
-		expect(run.commits[1]).toContain(GATE_BLOCK);
+		const run = await fixInImport(
+			"pre-existing",
+			["unsafe value", "unsafe other", "unsafe value"],
+			{
+				before: old,
+				after: old.replace('r = "hi"', 'r = use("hi")'),
+				flags: { "no-delta": false },
+			},
+		);
+		expect(run.rechecks).toHaveLength(3);
+		for (const read of [run.reads[0], run.reads[2]]) {
+			expect(read).toContain("L3");
+			expect(read).not.toMatch(/L4\b.*Unsafe call/);
+		}
+		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
 	});
 
 	it("reads not checked, and still blocks, when the linter fails", async () => {

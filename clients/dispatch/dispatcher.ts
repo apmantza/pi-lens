@@ -55,7 +55,6 @@ import { createAvailabilityChecker } from "./runners/utils/runner-helpers.js";
 import type { FactStore } from "./fact-store.js";
 import {
 	crossLaneKey,
-	foldedFindingIdentity,
 	foldSpace,
 	standingFindings,
 } from "../finding-identity.js";
@@ -1380,36 +1379,47 @@ export function runnerDispatchContext(
 }
 
 /**
- * #6560: what an import re-check answers. The file's bytes did not change, so
- * a blocker its last dispatch already saw (the delta baseline) is not news: it
- * stays observed, which keeps a recorded copy, and is not recorded anew. The
- * match is the exact finding at its line, never `filterDelta`'s pairing by id,
- * which would hold back a finding whose message the import changed and leave
- * the file reading clean. A finding that blocks nothing was told at its write.
+ * #6560: what an import re-check of the context's file answers. A blocker the
+ * file held before its first edit this session is not news: the pre-edit seed
+ * tells it, as it does at a write. It stays observed, which keeps a recorded
+ * copy, and is not recorded anew. Every other blocker is, one that went away
+ * and came back too. The delta baseline cannot tell those apart: it holds what
+ * the last write saw, recorded or not. A finding that blocks nothing was told
+ * at its write.
+ *
+ * The seed and the bytes are read here, when the run starts, because a write
+ * may replace both before it answers. Only a write shrinks the seed, and with
+ * `--no-delta` there is none.
  */
-function recheckAnswer(
+function importRecheckAnswer(
 	ctx: DispatchContext,
-	result: RunnerResult,
-): RunnerResult {
-	const at = (d: Diagnostic) =>
-		JSON.stringify([foldedFindingIdentity(d), d.line]);
-	const seen = new Set(
-		(ctx.deltaMode
-			? ctx.facts.getBoundedSessionFact<Diagnostic[]>(
-					deltaBaselineFactKey(ctx.filePath),
-				)
-			: undefined
-		)?.map(at),
+	runnerId: string,
+): (result: RunnerResult) => RunnerResult {
+	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
+		preEditSeedFactKey(ctx.filePath),
 	);
-	const isNews = (d: Diagnostic) =>
-		d.semantic === "blocking" && !seen.has(at(d));
-	return {
-		...result,
-		diagnostics: result.diagnostics.filter(isNews),
-		outOfEditScope: [
-			...(result.outOfEditScope ?? []),
-			...result.diagnostics.filter((d) => !isNews(d)),
-		],
+	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
+	return (result) => {
+		const found = result.diagnostics.map((d) => ({
+			...d,
+			runnerId: d.runnerId ?? runnerId,
+		}));
+		const blocking = found.filter((d) => d.semantic === "blocking");
+		const old = new Set<Diagnostic>(
+			seed && content !== undefined
+				? classifyPreExisting(seed, blocking, content, new Set([runnerId]))
+						.preExisting
+				: [],
+		);
+		const isNews = (d: Diagnostic) => d.semantic === "blocking" && !old.has(d);
+		return {
+			...result,
+			diagnostics: found.filter(isNews),
+			outOfEditScope: [
+				...(result.outOfEditScope ?? []),
+				...found.filter((d) => !isNews(d)),
+			],
+		};
 	};
 }
 
@@ -1740,7 +1750,7 @@ async function runGroup(
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
 				promise: ctx.importRecheck
-					? deferred.then((result) => recheckAnswer(ctx, result))
+					? deferred.then(importRecheckAnswer(ctx, runner.id))
 					: deferred,
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
