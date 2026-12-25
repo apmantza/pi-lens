@@ -195,6 +195,7 @@ run on it.
 | --- | --- | --- | --- |
 | 1.8.0 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
 | 1.10.0 | 2026-12-14 | 659d352b6ebad6d11f053a2aad0d9cb91b4beca3 | 17 pass / 1 skipped (git-install-loads) |
+| 1.11.0 | 2026-12-25 | 16896cad81fbeb4ceeee74c73a17f5e7c5758157 | 21 pass |
 
 Re-run any row with `node scripts/release-qa.mjs --pi <host>` at the listed commit.
 
