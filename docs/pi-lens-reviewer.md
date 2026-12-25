@@ -346,8 +346,8 @@ instead of rebuilding the probe.
   cache key, hash input) compares code units, not `localeCompare`.
 - **Flake shapes.** A new real spawn, elapsed-time assertion, raw timer wait,
   or `vi.waitFor(` outside `vi.useFakeTimers()` needs a
-  `// flake-shape: <detector> — <reason>` header and `wallClockBudgetInclude`
-  membership (#2547). The baseline counts are ceilings (#6207): a pinned file
+  `// flake-shape: <detector> — <reason>` header (#2547), and an elapsed-time
+  assertion also needs `wallClockBudgetInclude` membership. The baseline counts are ceilings (#6207): a pinned file
   whose count falls needs no edit, and the regrowth up to the old count is the
   accepted residual.
 - **Flake fixes, budget raises and flake closes.** On a PR that changes the

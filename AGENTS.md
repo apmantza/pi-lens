@@ -775,9 +775,9 @@ The build, packaging, and release rules live in
 Every logic change has relevant tests. New tests use fake clocks and
 `tests/clients/interleaving-kit.ts` before real time, raw sleeps, or real child
 processes. Real elapsed-time assertions belong in the serialized
-`wallClockBudgetInclude` lane. Real LSP child tests belong in
-`lsp-spawn-heavy`. Any admitted real spawn or timer carries the flake-shape
-header, baseline row, and lane membership. Real `node:child_process` children are
+`wallClockBudgetInclude` lane; a slow test does not. Real LSP child tests
+belong in `lsp-spawn-heavy`. Any admitted real spawn or timer carries the
+flake-shape header and baseline row. Real `node:child_process` children are
 also caught at run time, not by name: `tests/support/real-spawn-observer.ts`,
 installed by `tests/support/vitest-setup.ts`, wraps every process-starting entry
 point and charges the child to the file whose call chain holds a `tests/` frame,

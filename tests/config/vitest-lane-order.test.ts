@@ -60,13 +60,13 @@ describe("Vitest lane registries (#2671)", () => {
 			.map(([file, lanes]) => `${file}: ${lanes.join(" + ")}`);
 		expect(duplicated, "a file in two lanes runs once per project").toEqual([]);
 	});
-	// Recurrence (#5182): the shape above again. A waiting file keeps its row in a
-	// serialized registry, so without the exclude both projects would run it, and
-	// a row with no such registry behind it would skip the lane admission.
-	it("runs every waiting file once: listed in a serialized lane, run by the waiting one", () => {
+	// Recurrence (#5182): the shape above again. A waiting file that launches a
+	// language server or asserts elapsed time keeps its row in the registry whose
+	// rule asks for it, so without the exclude both projects would run it.
+	it("runs every waiting file once, in the waiting lane", () => {
 		const waiting = laneEntries("waitingInclude");
 		expect(waiting.length).toBeGreaterThan(0);
-		const serialized = ["lsp-spawn-heavy", "wall-clock-budget"];
+		const registries = ["waiting", "lsp-spawn-heavy", "wall-clock-budget"];
 		// `npm run test:unit` leaves the integration files out of every project.
 		const unitOnly =
 			process.env.npm_lifecycle_event === "test:unit"
@@ -85,11 +85,11 @@ describe("Vitest lane registries (#2671)", () => {
 			const listed = projects.filter((project) =>
 				project.include?.includes(file),
 			);
-			expect(listed, file).toHaveLength(2);
+			expect(listed.length, file).toBeLessThanOrEqual(2);
 			expect(
-				listed.filter((project) => serialized.includes(project.name)),
-				file,
-			).toHaveLength(1);
+				registries,
+				`${file}: listed in a lane that has no rule for it`,
+			).toEqual(expect.arrayContaining(listed.map((project) => project.name)));
 			expect(
 				projects
 					.filter((project) => !project.exclude.includes(file))

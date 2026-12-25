@@ -258,7 +258,16 @@ shards' uploaded `vitest-results.json` (`--run <dir>`) or the nightly journal
 data/test-history`, then `git show FETCH_HEAD:history/test-daily.ndjson`).
 A file the snapshot does not know costs the median of its own Vitest project.
 Files that mostly wait run three at a time in the `waiting` project; the rule for
-adding one is at `waitingInclude` in `vitest.config.ts`.
+adding one is at `waitingInclude` in `vitest.config.ts`. A file runs alone, in
+`wall-clock-budget`, for one of four reasons: a real clock decides its verdict, its
+children fill the runner, it changes files that other tests load, or repeat runs
+beside other files took a case past its limit. A slow test or a real child alone is
+no reason; that file goes to `default`, or to `lsp-spawn-heavy` with a language
+server. The roster and each reason are in `wallClockBudgetInclude` in
+`vitest.config.ts`, and `tests/config/timing-sensitive-coverage.test.ts` checks them.
+Since #3801, `lsp-spawn-heavy` (three files at once) and `real-harness` (two) run
+several files at a time; the other lanes did not change. `grammar-heavy` and
+`tmp-fixture-hygiene` also have one worker, next to `wall-clock-budget`.
 Prefer `--run` over the journal, on the newest 10 or more green master pushes.
 A push that relied on a pull request run has no shard artifacts: download those of
 the run it names.

@@ -9,7 +9,7 @@
 // flag's meaning (add vs modify vs rename) is git's, so a double would restate
 // it; only a throwaway repo shows the default wiring orders the added file
 // first.
-// lane: wall-clock-budget (serialized); no wall-clock assertion, three short
+// No wall-clock assertion, three short
 // vitest starts over two-file fixtures and one throwaway-repo git diff.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

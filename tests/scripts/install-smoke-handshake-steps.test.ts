@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the subject is the shell text of two install-smoke.yml steps (the pipefail pipe into tee, and the failing-row report); only a real bash running the extracted `run:` can show that a red handshake exits non-zero or that a crash writes a crash line. The one stand-in is a fake `node` on PATH at the process boundary; the shell, tee, grep and sed are the real ones.
-// lane: wall-clock-budget (serialized); no wall-clock assertion, each case is a
+// No wall-clock assertion: each case is a
 // few-millisecond shell run.
 /**
  * #4291 review F2/F3. The first pins were string checks: a `set -o pipefail`

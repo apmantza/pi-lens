@@ -12,7 +12,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import {
 	flushLatencyLog,
@@ -53,7 +53,11 @@ async function editTo(
 	slug: string,
 	next: string,
 	projectConfig?: Record<string, unknown>,
-): Promise<{ out: string; rows: Array<Record<string, unknown>> }> {
+): Promise<{
+	out: string;
+	rows: Array<Record<string, unknown>>;
+	dispose: () => Promise<void>;
+}> {
 	await installLspServiceDouble({
 		supportsLSP: () => false,
 		hasLSP: async () => false,
@@ -110,8 +114,15 @@ async function editTo(
 			r.filePath === normalizeLoggedPath(target) &&
 			r.phase === "complexity_delta",
 	);
-	return { out: edits[0]?.text ?? "", rows };
+	return { out: edits[0]?.text ?? "", rows, dispose: () => handle.dispose() };
 }
+
+// The first session loads the extension, 2 to 4 s of work that no case is about.
+// Beside two other files it took the first case past its 5 s limit (#3801).
+beforeAll(async () => {
+	// No `afterEach` runs for a hook, and a live session makes the next secondary.
+	await (await editTo("warm-up", fn("handle", 6))).dispose();
+});
 
 describe("#5087 witness: the edit's tool result names a function it made worse than main", () => {
 	it("names the function, main's value and the threshold", async () => {
