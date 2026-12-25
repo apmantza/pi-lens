@@ -3804,6 +3804,8 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 				{
 					message: {
 						role: "assistant",
+						// #5905: an answer settles waiting notes, which reads the ctx.
+						stopReason: "stop",
 						provider: "provider",
 						model: "model",
 						usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
