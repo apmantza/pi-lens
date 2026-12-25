@@ -1361,7 +1361,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"an invented one.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-call.ts#handleToolCallImpl:a693b602~bc31c65c": {
+	"clients/runtime-tool-call.ts#handleToolCallImpl:a693b602~c358482c": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
 		reason:

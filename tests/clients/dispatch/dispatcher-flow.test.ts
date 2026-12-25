@@ -71,6 +71,58 @@ describe("Dispatch Flow", () => {
 		clearLatencyReports();
 	});
 
+	it("#6625: every error that does not block is open, and a blocker is not", async () => {
+		// RECURRENCE GUARDED: a linter's advisory error reached no text at all.
+		const row = (rule: string, line: number, more: object): Diagnostic => ({
+			id: rule,
+			tool: "lint",
+			rule,
+			message: rule,
+			filePath: "test.ts",
+			line,
+			column: 1,
+			severity: "error",
+			semantic: "warning",
+			...more,
+		});
+		registerRunner(
+			asRunner({
+				id: "lint",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => ({
+					status: "failed" as const,
+					semantic: "blocking" as const,
+					diagnostics: [
+						row("blocks", 1, { semantic: "blocking" }),
+						row("advisory", 2, {}),
+						row("relabelled", 3, {
+							severity: "warning",
+							reportedSeverity: "error",
+						}),
+						row("warns", 4, { severity: "warning" }),
+					],
+				}),
+			}),
+		);
+		const facts = new FactStore();
+		for (const age of ["unknown", "old"]) {
+			const ctx = createDispatchContext(
+				"test.ts",
+				"/project",
+				{ getFlag: () => false },
+				facts,
+			);
+			const { openErrors } = await dispatchForFile(ctx, [
+				{ mode: "all", runnerIds: ["lint"] },
+			]);
+			expect(openErrors?.map((d) => [d.rule, d.lateDelta])).toEqual([
+				["advisory", age],
+				["relabelled", age],
+			]);
+		}
+	});
+
 	describe("Runner Registration", () => {
 		it("refuses all dispatch runners for an adopted root at the dispatch entry", async () => {
 			// Recurrence: #4257 F1 allowed project-configured runners to execute

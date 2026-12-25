@@ -50,6 +50,7 @@ import { writeOrderToken } from "./write-ordering-guard.js";
 import { getDiagnosticLogger } from "./diagnostic-logger.js";
 import { getDiagnosticTracker } from "./diagnostic-tracker.js";
 import {
+	crossLaneKey,
 	ANY_POSITION,
 	hashText,
 	recordedFindingsStillReported,
@@ -3168,9 +3169,14 @@ async function analysePipeline(
 	if (preExisting.length > 0) {
 		output += `\n\n${formatPreExistingBlock(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
 	}
-	if (dispatchResult.openErrors) {
+	// #6625: a promoted copy of an error is told as the blocker it is.
+	const named = new Set([...heldBlockers, ...preExisting].map(crossLaneKey));
+	const openErrors = (dispatchResult.openErrors ?? []).filter(
+		(d) => !named.has(crossLaneKey(d)),
+	);
+	if (openErrors.length > 0) {
 		const file = toRunnerDisplayPath(cwd, filePath);
-		const split = splitLateRows(dispatchResult.openErrors, {
+		const split = splitLateRows(openErrors, {
 			file,
 			shows: ctx.transcript?.showsSection,
 		});

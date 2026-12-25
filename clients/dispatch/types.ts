@@ -286,8 +286,9 @@ export interface DispatchResult {
 	 */
 	preExisting?: Diagnostic[];
 	/**
-	 * #6625: every other error of the file that does not block, new or old, with
-	 * its `lateDelta` mark. The delta does not hold it back: the write shows it.
+	 * #6625: every error of the file whose own row does not block, new or old,
+	 * with its `lateDelta` mark. The delta does not hold it back: the write shows
+	 * it, unless a promoted copy of it is among the blockers it names.
 	 * Absent when there are none.
 	 */
 	openErrors?: readonly Diagnostic[];

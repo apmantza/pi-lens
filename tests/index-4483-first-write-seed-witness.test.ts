@@ -1372,19 +1372,6 @@ describe("#6625 late linter rows obey delta", () => {
 		await s.end();
 	});
 
-	it("a gitignored file's creation pays for no capture", async () => {
-		const s = await openSession("l9", "scripts/l9.sh", "#!/bin/sh\n");
-		const ignored = path.join(tmpDir, "scripts/l9-ignored.sh");
-		fs.writeFileSync(path.join(tmpDir, ".gitignore"), "l9-ignored.sh\n");
-		try {
-			await s.create("l9-create", { path: ignored, content: "WARN_SH\n" });
-			expect(await rows(ignored, "pre_edit_capture")).toHaveLength(0);
-		} finally {
-			fs.rmSync(path.join(tmpDir, ".gitignore"));
-		}
-		await s.end();
-	});
-
 	it("two edits while one run is pending: each run's answer names only its own line", async () => {
 		const s = await openSession(
 			"l5",
@@ -1496,7 +1483,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		expect(first).toContain(
 			"ℹ 1 error in scripts/e1.sh does not block:\n  L3: [Semgrep:rule-x] untrusted input",
 		);
-		expect(first).not.toContain("STOP");
+		expect(first).not.toMatch(/STOP|clean/);
 		expect(await s.commitBlocked()).toBe(false);
 		const second = await s.edit("echo c", "echo d");
 		expect(second).toMatch(SHORT);
@@ -1528,6 +1515,76 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.end();
 	});
 
+	it("on the edit: the rows past the ten it prints are told in full next", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"e4",
+			"scripts/e4.sh",
+			"#!/bin/sh\necho a\n" + "echo b # SCAN_ERR\n".repeat(12),
+		);
+		const first = await s.edit("echo a", "echo c");
+		expect(first).toContain("ℹ 12 errors in scripts/e4.sh do not block:");
+		expect(first).toContain("... and 2 more");
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toContain("ℹ 2 errors in scripts/e4.sh do not block:");
+		expect(second).toContain("The same 10 errors as before are still in");
+		await s.end();
+	});
+
+	it("on the edit: one the agent put back is told in full again", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e5", "scripts/e5.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		await s.edit("echo b # SCAN_ERR", "echo b");
+		const out = await s.edit("echo b", "echo b # SCAN_ERR");
+		expect(out).toContain("L3: [Semgrep:rule-x] untrusted input");
+		await s.end();
+	});
+
+	it("on the edit: --lens-warnings-as-errors names it once, as the blocker", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"e6",
+			"scripts/e6.sh",
+			"#!/bin/sh\necho a\necho b\n",
+			{ warningsAsErrors: { enabled: true } },
+		);
+		const out = await s.edit("echo a", "echo a # SCAN_ERR");
+		expect(out).toContain("🔴 STOP");
+		expect(out.match(/untrusted input/g)).toHaveLength(1);
+		expect(await s.commitBlocked()).toBe(true);
+		const next = await s.edit("echo b", "echo c");
+		expect(next).not.toContain("not block");
+		expect(next).not.toContain("The same 1 error as before is still in");
+		await s.edit("echo a # SCAN_ERR", "echo a");
+		await s.end();
+	});
+
+	it("on the edit: an old one still shows under --lens-warnings-as-errors", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e7", "scripts/e7.sh", SCANNED, {
+			warningsAsErrors: { enabled: true },
+		});
+		const first = await s.edit("echo a", "echo c");
+		expect(first).toContain("L3: [Semgrep:rule-x] untrusted input");
+		expect(await s.edit("echo c", "echo d")).toMatch(SHORT);
+		expect(await s.commitBlocked()).toBe(false);
+		await s.end();
+	});
+
+	it("at idle: a second equal error of unknown age starts its own request", async () => {
+		const s = await openSession("i4", "scripts/i4.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toContain(FULL);
+		await s.write(SCANNED + "echo z # SCAN_ERR\n");
+		late(s.target);
+		const out = await s.idle();
+		expect(out).toContain(":4:1 [Semgrep:rule-x] untrusted input");
+		expect(out).toMatch(SHORT);
+		await s.end();
+	});
+
 	it("at turn end: in full, then one short line", async () => {
 		const s = await openSession("t1", "scripts/t1.sh", SCANNED);
 		await s.edit("echo a", "echo c");
@@ -1540,6 +1597,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		late(s.target);
 		const second = await s.turnEnd();
 		expect(second).toMatch(SHORT);
+		// pi-lens cannot say that the file had it before, so it asks for nothing.
+		expect(second).not.toContain("fix it");
 		expect(second).not.toContain("untrusted input");
 		await s.end();
 	});

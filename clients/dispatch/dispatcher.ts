@@ -2528,25 +2528,13 @@ export async function dispatchForFile(
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
 
-	// #6625: the errors no blocker text names. The delta decides whether a
-	// warning is told, never whether an error is.
-	const named = new Set(
-		[
-			...visibleDiagnostics.filter((d) => d.semantic === "blocking"),
-			...heldBackBlockers,
-			...heldBackPromoted,
-			...preExisting,
-		].map(crossLaneKey),
-	);
+	// #6625: the delta decides whether a warning is told, never whether an
+	// error is.
 	const openErrors = place({
 		status: "succeeded",
 		semantic: "warning",
 		diagnostics: reportable.filter(
-			(d) =>
-				isReportedError(d) &&
-				(d.semantic === "warning" || d.semantic === "none") &&
-				d.runnerFault !== true &&
-				!named.has(crossLaneKey(d)),
+			(d) => isReportedError(d) && d.semantic !== "blocking",
 		),
 	}).diagnostics;
 

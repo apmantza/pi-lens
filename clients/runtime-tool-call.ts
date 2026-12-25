@@ -1152,7 +1152,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		}
 		// #6625: a write that creates its file has no bytes to seed. The capture
 		// notes the absence, so a late run's rows there are told as new.
-		if (mutation?.kind === "write" && !targetIgnored)
+		if (mutation?.kind === "write")
 			await captureWriterSeeds([filePath], writerSeedDeps(deps), false, "disk");
 		return;
 	}
