@@ -22,7 +22,7 @@ const block = (ms: number): void => {
 
 describe("safeSpawnAsync with a blocked event loop (#6621)", () => {
 	it.skipIf(process.platform === "win32")(
-		"keeps a finished command's output when the loop was blocked past the grace",
+		"keeps the output of a finished command when the loop was blocked past the grace",
 		async () => {
 			const run = (script: string) =>
 				safeSpawnAsync("sh", ["-c", script], { timeout: 20_000, input: "" });

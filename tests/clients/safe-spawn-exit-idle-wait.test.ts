@@ -232,7 +232,7 @@ describe("safeSpawnAsync post-exit pipe-idle wait (#1656)", () => {
 		["grace", 0],
 		["cap", 33],
 	])(
-		"leaves no pending settle behind when 'close' beats the %s's (#6621)",
+		"leaves no pending settle behind when close beats the %s timer (#6621)",
 		async (_timer, chunks) => {
 			const child = makeFakeChild(4242);
 			spawnMock.mockReturnValue(child);
