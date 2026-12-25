@@ -690,6 +690,13 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		return { result, asked: syncAsks(executeReadOnlyCommand as Mock) };
 	}
 
+	// The push wait answers at once with an empty publication.
+	const publishedEmpty = (executeReadOnlyCommand: Mock) => ({
+		executeReadOnlyCommand,
+		waitForDiagnostics: vi.fn().mockResolvedValue("answered"),
+		getAllDiagnostics: () => new Map([[normalizeMapKey(FILE), {}]]),
+	});
+
 	it.each([
 		["a custom server id", "my-tsls", undefined],
 		["an overridden command", "typescript", "override"],
@@ -731,11 +738,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		// The wait answers at once: a lapsed budget would name the touch itself.
 		const { result } = await touchSilentPrimary(
 			"my-vtsls",
-			{
-				executeReadOnlyCommand,
-				waitForDiagnostics: vi.fn().mockResolvedValue("answered"),
-				getAllDiagnostics: () => new Map([[normalizeMapKey(FILE), {}]]),
-			},
+			publishedEmpty(executeReadOnlyCommand),
 			30_000,
 		);
 
@@ -762,11 +765,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			.mockResolvedValue({ executed: true, result: reply });
 		const { result } = await touchSilentPrimary(
 			"typescript",
-			{
-				executeReadOnlyCommand,
-				waitForDiagnostics: vi.fn().mockResolvedValue("answered"),
-				getAllDiagnostics: () => new Map([[normalizeMapKey(FILE), {}]]),
-			},
+			publishedEmpty(executeReadOnlyCommand),
 			30_000,
 		);
 
