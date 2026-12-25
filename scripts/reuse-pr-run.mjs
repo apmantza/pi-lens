@@ -126,7 +126,13 @@ export async function findReusableRun({
 		let refusal = runRefusal(run, repository);
 		if (!refusal) {
 			const url = jobsUrl({ repository, run: String(run.id) });
-			const jobs = await readJobs({ url, token, fetchImpl });
+			// The other reads carry `githubGet`'s limit; `readJobs` sets none.
+			const jobs = await readJobs({
+				url,
+				token,
+				fetchImpl: (input, init) =>
+					fetchImpl(input, { ...init, signal: AbortSignal.timeout(10_000) }),
+			});
 			refusal = jobsRefusal(jobs);
 			const tested = stepValue(jobs, TESTED_COMMIT_STEP);
 			if (!refusal && !tested) refusal = "does not record its tested commit";

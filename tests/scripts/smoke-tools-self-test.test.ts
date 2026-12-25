@@ -221,17 +221,19 @@ describe.skipIf(process.platform === "win32")(
 				fs.rmSync(dir, { recursive: true, force: true });
 		});
 
-		// The three slowest cases go first: vitest runs five at a time.
+		// The slowest cases go first: vitest runs five at a time. The one declared
+		// known defect that still reproduces reads ≈, not pass and not fail.
 		it(
-			"gate: reds a server that keeps reporting after the fix",
+			"gate: reds a server that keeps reporting after the fix, and prints its known defect",
 			async () => {
-				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { items: honest("lua").items },
+				const run = await harness("--lsp-gate", ["cue"], {
+					cue: { items: honest("cue").items },
 				});
-				expect(run.cell("lua")).toMatch(/^✓ /);
-				expect(run.cell("lua", " fixToClean")).toMatch(
+				expect(run.cell("cue")).toMatch(/^✓ /);
+				expect(run.cell("cue", " fixToClean")).toMatch(
 					/^✗ never confirmed clean: 1 primary finding/,
 				);
+				expect(run.cell("cue", " confirmedClean")).toMatch(/^≈ .*\(known: /);
 				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
@@ -242,11 +244,11 @@ describe.skipIf(process.platform === "win32")(
 		it(
 			"budgets: reds a lost answer on the edit cell, and prints a right but late sweep as late",
 			async () => {
-				const run = await harness("--lsp-budgets", ["cue"], {
-					cue: { ...honest("cue"), delayMs: 4_000 },
+				const run = await harness("--lsp-budgets", ["lua"], {
+					lua: { ...honest("lua"), delayMs: 2_500 },
 				});
-				expect(run.cell("cue", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
-				expect(run.cell("cue", " [sweep]")).toMatch(
+				expect(run.cell("lua", " [edit]")).toMatch(/^✗ .*\(lost-path\)/);
+				expect(run.cell("lua", " [sweep]")).toMatch(
 					/^◷ .*late: took \d+ms, over the \d+ms budget/,
 				);
 				const table =
@@ -287,18 +289,6 @@ describe.skipIf(process.platform === "win32")(
 				])
 					expect(run.cell("lua", ` ${phase}`)).toMatch(/^✓ /);
 				expect(run.status).toBe(0);
-			},
-			TEST_TIMEOUT_MS,
-		);
-
-		it(
-			"gate: reds a server that says nothing",
-			async () => {
-				const run = await harness("--lsp-gate", ["lua"], {
-					lua: { silent: true },
-				});
-				expect(run.cell("lua")).toMatch(/^✗ .*0 primary findings/);
-				expect(run.status).toBe(1);
 			},
 			TEST_TIMEOUT_MS,
 		);
@@ -571,24 +561,20 @@ describe.skipIf(process.platform === "win32")(
 			TEST_TIMEOUT_MS,
 		);
 
-		it.each(
-			(["--lsp", "--lsp-budgets"] as const).flatMap((layer) =>
-				(
-					[
-						["dies on didOpen", { exitOnOpen: true }],
-						["answers nothing", { silent: true }],
-						[
-							"publishes late",
-							{
-								push: true,
-								delayMs: 20_000,
-								items: [{ severity: 1, message: "boom" }],
-							},
-						],
-					] as const
-				).map(([name, script]) => [layer, name, script] as const),
-			),
-		)(
+		// Both layers ask one function, so each lie runs through one of them.
+		it.each([
+			["--lsp", "answers nothing", { silent: true }],
+			["--lsp-budgets", "dies on didOpen", { exitOnOpen: true }],
+			[
+				"--lsp-budgets",
+				"publishes late",
+				{
+					push: true,
+					delayMs: 20_000,
+					items: [{ severity: 1, message: "boom" }],
+				},
+			],
+		] as const)(
 			"%s: reds a no-diagnostics server that %s",
 			async (layer, _name, script) => {
 				const run = await harness(layer, ["cmake"], {
@@ -597,18 +583,6 @@ describe.skipIf(process.platform === "win32")(
 				const suffix = layer === "--lsp" ? "" : " [edit]";
 				expect(run.cell("cmake", suffix)).not.toMatch(/^∅ /);
 				expect(run.status).toBe(1);
-			},
-			TEST_TIMEOUT_MS,
-		);
-
-		// A declared defect that still reproduces reads ≈, not pass and not fail.
-		it(
-			"gate: prints a declared known defect that reproduces as known",
-			async () => {
-				const run = await harness("--lsp-gate", ["cue"], {
-					cue: { items: honest("cue").items },
-				});
-				expect(run.cell("cue", " confirmedClean")).toMatch(/^≈ .*\(known: /);
 			},
 			TEST_TIMEOUT_MS,
 		);

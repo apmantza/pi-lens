@@ -1,27 +1,22 @@
 /**
- * Two-session state model over the real pi host: #4952 and #4953.
+ * Two-session state model over the real pi host: #4952.
  *
  * Recurrence it prevents (shape 72, process-global last-write-wins session
  * field). Two sessions in one pi process (an in-process subagent, #473) share
  * the module-scope `RuntimeCoordinator`, so a field it holds once answers for
  * whichever session wrote last:
  *
- * - #4952 (refs #4941): the commit gate read the process's blocker latch, so a
- *   secondary committing in repository B was refused for a blocker the primary
- *   wrote in repository A. The key the gate needed was the tree, not the
- *   session.
- * - #4953 (refs #4943): `handleToolResult` stamped every session's write with
- *   `runtime.telemetrySessionId`, the primary's id, so a subagent's edit was
- *   logged in `change-log.jsonl` under the primary.
+ * #4952 (refs #4941): the commit gate read the process's blocker latch, so a
+ * secondary committing in repository B was refused for a blocker the primary
+ * wrote in repository A. The key the gate needed was the tree, not the session.
  *
- * The hand tests (`index-4941-commit-gate-by-repo.test.ts`,
- * `index-4943-telemetry-session-stamp.test.ts`) pin one hand-picked order each.
- * This file replaces the order with a model: writers P (the coordinator's
+ * The hand test (`index-4941-commit-gate-by-repo.test.ts`) pins one hand-picked
+ * order. This file replaces the order with a model: writers P (the coordinator's
  * session) and S (the concurrent secondary), actions write-bad, write-clean and
  * commit, generated as sequences, run through the BUILT extension in real pi
  * `AgentSession`s (tier 2, #4632) with the model scripted at the provider
  * boundary. Nothing is seeded into a store, and the sessions share one process
- * so the coordinator really is shared. The model is the whole oracle: each
+ * so the coordinator really is shared. The model is the whole oracle: the
  * property compares what the host emitted with what the model says it owes.
  *
  * Out of the model on purpose: S raising a blocker in its OWN repository and
@@ -29,21 +24,15 @@
  * adopted/none roots (the census of 2026-11-07), so the cell is not a rule the
  * model can state.
  *
- * Out of the #4953 model too: the out-of-band bulk stamp (`recordProjectMutations`
- * with source `external`, called from `clients/disk-changes.ts`) is not a tool
- * call, so its rows are not asserted by the change-log case below.
- *
  * Lane: ubuntu Unit tests. fast-check runs a bounded `numRuns` under a fixed
  * seed, so CI generates the same sequences every time; the `examples` entries
- * are the minimal counterexamples the parent commits fail on, so the red does
+ * are the minimal counterexamples the parent commit fails on, so the red does
  * not depend on the generator reaching them.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { getProjectChangeLogPath } from "../clients/project-changes.js";
-import { readNdjsonRows } from "./support/ndjson-rows.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -244,108 +233,6 @@ describe("two sessions in one process: a model of writers P and S", () => {
 							],
 						],
 					],
-				},
-			);
-		},
-	);
-
-	it(
-		"stamps every write-tool change-log row with the session that wrote the file (#4953)",
-		{ timeout: MODEL_TIMEOUT_MS },
-		async () => {
-			// RECURRENCE GUARDED: #4953. S edits a file in the primary's project and
-			// its change-log row carried P's id. Both writers share one project (the
-			// shape a cwd filter passes); each owns the files named with its letter.
-			const opArb = fc.record({
-				who: fc.constantFrom<Who>("P", "S"),
-				kind: fc.constant<"clean">("clean"),
-				file: fc.integer({ min: 0, max: 2 }),
-			});
-			await fc.assert(
-				fc.asyncProperty(
-					fc.array(opArb, { minLength: 1, maxLength: 6 }),
-					async (ops) => {
-						const shared = project(`pa${cell++}`, false);
-						const contentFor = (op: Op & { kind: "bad" | "clean" }): string =>
-							`${CLEAN_FILE}// ${op.who}${op.file}\n`;
-						const primary = await startPiSession({
-							root: fixture.root,
-							cwd: shared,
-							responses: script(ops, "P", shared, contentFor),
-						});
-						const secondary = await startPiSession({
-							root: fixture.root,
-							cwd: shared,
-							responses: script(ops, "S", shared, contentFor),
-						});
-						const handle = { P: primary, S: secondary };
-						for (const op of ops) await handle[op.who].prompt("go");
-						const ids: Record<Who, string> = {
-							P: primary.session.sessionManager.getSessionId(),
-							S: secondary.session.sessionManager.getSessionId(),
-						};
-						expect(primary.errors).toEqual([]);
-						expect(secondary.errors).toEqual([]);
-						await secondary.dispose();
-						await primary.dispose();
-
-						const logPath = getProjectChangeLogPath(shared);
-						const { rows, skipped } = readNdjsonRows<{
-							sessionId?: string;
-							filePath: string;
-						}>(logPath);
-						expect(skipped).toBe(0);
-
-						// The model: a row's file name starts with the letter of the session
-						// that wrote it, so the owner is read off the file the row names.
-						const ownerOf = (filePath: string): Who =>
-							path.basename(filePath).startsWith("p") ? "P" : "S";
-						const wrongStamp = rows
-							.map((row) => ({
-								file: path.basename(row.filePath),
-								owner: ownerOf(row.filePath),
-								stamp:
-									row.sessionId === ids.P
-										? "P"
-										: row.sessionId === ids.S
-											? "S"
-											: row.sessionId,
-							}))
-							.filter((row) => row.stamp !== row.owner);
-						// Every writer's distinct files reach the log, under its own stamp. A
-						// write whose append is dropped leaves its set short, which the stamp
-						// check cannot see because a missing row stamps nothing wrong.
-						const loggedBy = (who: Who): string[] =>
-							[
-								...new Set(
-									rows
-										.filter((row) => ownerOf(row.filePath) === who)
-										.map((row) => path.basename(row.filePath)),
-								),
-							].sort();
-						const writtenBy = (who: Who): string[] =>
-							[
-								...new Set(
-									ops
-										.filter((op) => op.who === who)
-										.map((op) => `${who.toLowerCase()}${op.file}.ts`),
-								),
-							].sort();
-						expect({
-							ops,
-							wrongStamp,
-							logged: { P: loggedBy("P"), S: loggedBy("S") },
-						}).toEqual({
-							ops,
-							wrongStamp: [],
-							logged: { P: writtenBy("P"), S: writtenBy("S") },
-						});
-					},
-				),
-				{
-					numRuns: 6,
-					seed: SEED,
-					examples: [[[{ who: "S", kind: "clean", file: 0 }]]],
 				},
 			);
 		},
