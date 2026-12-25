@@ -67,9 +67,55 @@ describe("#5905: a shown finding", () => {
 		expect(plain(draw(two, false))).toEqual([
 			"pi-lens told the agent: 3 errors in 2 files",
 		]);
+		// An entry from before #6623, or one with only an advisory.
 		expect(plain(draw(undefined, false))).toEqual([
-			"pi-lens told the agent: turn-end findings",
+			"pi-lens told the agent: advisory notes",
 		]);
+	});
+
+	it("names what was told when no blocker is in it", () => {
+		// RECURRENCE GUARDED: #6623. "turn-end findings" said nothing.
+		const head = (details: Record<string, unknown>) =>
+			renderFindingMessage(
+				{
+					details: {
+						deliveries: [{ id: "d", source: "turn-end" }],
+						...details,
+					},
+				} as never,
+				{ expanded: false } as never,
+				{ fg: (_: string, text: string) => text } as never,
+			)
+				?.render(100)
+				.join("")
+				.trim();
+		const row = (kind: string, file: string, id: string) => ({
+			id,
+			kind,
+			file,
+		});
+		const notes = Array.from({ length: 7 }, (_, i) =>
+			row("style", i < 3 ? "a.ts" : "b.ts", String(i)),
+		);
+		expect(head({ rows: notes })).toBe(
+			"pi-lens told the agent: 7 style notes in 2 files",
+		);
+		expect(head({ rows: [row("typo", "a.ts", "t")] })).toBe(
+			"pi-lens told the agent: 1 possible typo in a.ts",
+		);
+		expect(
+			head({ rows: [row("warning", "a.ts", "w"), row("style", "a.ts", "s")] }),
+		).toBe("pi-lens told the agent: 1 warning and 1 style note in a.ts");
+		expect(head({ resolved: ["a.ts"] })).toBe(
+			"pi-lens told the agent: resolved blockers in a.ts",
+		);
+		expect(head({ resolved: ["a.ts", "b.ts"] })).toBe(
+			"pi-lens told the agent: resolved blockers in 2 files",
+		);
+		// A damaged row is dropped; the rest still names the entry.
+		expect(head({ rows: [{ id: "x" }, row("style", "a.ts", "s")] })).toBe(
+			"pi-lens told the agent: 1 style note in a.ts",
+		);
 	});
 
 	it("expands to the whole text the agent got", () => {

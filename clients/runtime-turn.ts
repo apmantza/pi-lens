@@ -141,7 +141,11 @@ import {
 	blockerSection,
 	demotedBlockerSection,
 } from "./open-blockers.js";
-import type { TranscriptView } from "./transcript-delivery.js";
+import {
+	type ToldRow,
+	toldRow,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import {
 	capTurnEndMessage,
 	sliceAtCodePointBoundaries,
@@ -1776,6 +1780,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				),
 		};
 	};
+	/**
+	 * #6623: the late linter rows this message composes, by the text of each,
+	 * and the text the cap keeps (set before the holds settle).
+	 */
+	const lateRows = new Map<string, ToldRow>();
+	const composedRowIds = new Set<string>();
+	let printedText = "";
+	const isPrinted = (row: string): boolean =>
+		printedText.includes(`\n${row}\n`);
+	let runnerFindingsAlreadyTold = 0;
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
 	const projectDiagnosticsSources = new Set<string>();
 
@@ -2168,18 +2182,28 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const advisoryKept = runnerKept.flatMap((finding) =>
 			finding.semantic === "blocking" ? [] : [finding],
 		);
-		if (!hasEntries(advisoryKept)) continue;
-		const lines = advisoryKept.map(
-			(finding) =>
-				`  ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,
-		);
+		// #6623: a row the transcript still shows, or this message already
+		// carries (the ast-grep twin), is not told again.
+		const fresh = advisoryKept.flatMap((finding) => {
+			const file = toDisplayPath(displayPath);
+			const told = toldRow(finding, file);
+			if (composedRowIds.has(told.id) || deps.transcript?.showsRow(told.id)) {
+				runnerFindingsAlreadyTold += 1;
+				return [];
+			}
+			composedRowIds.add(told.id);
+			const line = `  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`;
+			lateRows.set(line, told);
+			return [{ finding, line }];
+		});
+		if (!hasEntries(fresh)) continue;
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
 		const runnerSuppressedNote =
 			verdict.suppressed > 0
 				? `; suppressed by disposition: ${verdict.suppressed} finding(s)`
 				: "";
-		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${lines.join("\n")}`;
+		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${fresh.map(({ line }) => line).join("\n")}`;
 		// #3813: the drain above removed this settled entry for good. If the cap
 		// cuts this part, hand back only the NON-blocking half this advisory
 		// carried; the blocking survivors live in the blocker map (#3814), which
@@ -2189,14 +2213,25 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			failureMessage: _message,
 			...findingsOnly
 		} = result;
+		const requeue = (rows: readonly (typeof fresh)[number][]): void => {
+			const diagnostics = rows.map(({ finding }) => finding);
+			if (!hasEntries(diagnostics)) return;
+			requeueRunnerFindings({
+				...pending,
+				result: findingsResult(diagnostics, findingsOnly),
+				deliveryReplay: true,
+			});
+		};
 		deliveryHolds.push({
 			part: lateRunnerPart,
-			onHeld: () =>
-				requeueRunnerFindings({
-					...pending,
-					result: findingsResult(advisoryKept, findingsOnly),
-					deliveryReplay: true,
-				}),
+			// #6623: a part that leads the message and cannot fit counts as
+			// delivered; the rows the cap cut wait. With no whole row there is
+			// nothing to advance past, so it is not offered again.
+			onDelivered: () => {
+				const cut = fresh.filter(({ line }) => !isPrinted(line));
+				if (cut.length < fresh.length) requeue(cut);
+			},
+			onHeld: () => requeue(fresh),
 		});
 		// @delivery-surface: runtime-turn:late-runner-findings
 		advisoryParts.push(lateRunnerPart);
@@ -2205,7 +2240,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// (the freshness gate reads each finding's own `filePath`), so cite
 		// each file the part names, not only `pending.filePath`.
 		citePart(lateRunnerPart, [
-			...new Set(advisoryKept.map((f) => f.filePath ?? pending.filePath)),
+			...new Set(
+				fresh.map(({ finding }) => finding.filePath ?? pending.filePath),
+			),
 		]);
 	}
 	logLatency({
@@ -2217,6 +2254,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		metadata: {
 			pending: pendingRunnerFindings.length,
 			delivered: runnerFindingsDelivered,
+			alreadyTold: runnerFindingsAlreadyTold,
 			stale: runnerFindingsStale,
 			failed: runnerFindingsFailed,
 			dropped: runnerFindingsDropped,
@@ -7135,6 +7173,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// message is final: the marker names how many parts were held.
 		const joined = findingParts.join("\n\n");
 		const keptChars = turnEndKeptChars(joined);
+		printedText = `\n${joined.slice(0, keptChars)}\n`;
 		const holdPlan = planDeliveryHolds({
 			holds: deliveryHolds,
 			parts: composedParts,
@@ -7382,8 +7421,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						];
 					})
 				: undefined;
+		const printedRows = [...lateRows].flatMap(([line, told]) =>
+			isPrinted(line) ? [told] : [],
+		);
 		const messageFields = {
 			deliveryId: deliveryId(deliveryAddress, Date.now()),
+			...(printedRows.length === 0 ? {} : { rows: printedRows }),
 			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
 			...(resolvedBlockerFileList.length === 0
 				? {}

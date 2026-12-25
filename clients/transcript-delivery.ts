@@ -20,6 +20,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "./deps/pi-tui.js";
 import { DEAD_LINE_ANNOTATION } from "./demoted-finding-render.js";
+import { normalizeRuleId } from "./dispatch/rule-id-normalize.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import type { RenderedFor } from "./dispatch/utils/format-utils.js";
 import { hashText } from "./finding-identity.js";
@@ -65,6 +66,47 @@ export interface ToldTopic {
 	id: string;
 }
 
+const ROW_KINDS = ["typo", "warning", "style"] as const;
+
+/** #6623: one late linter row, as far as the transcript needs to know it. */
+export interface ToldRow {
+	id: string;
+	kind: (typeof ROW_KINDS)[number];
+	/** As the row names it. */
+	file: string;
+}
+
+/**
+ * #6623: names one late row by what it prints. The place is part of it: a row
+ * that moved names a line the agent does not hold. The ast-grep server's
+ * `ast-grep:<id>` and napi's `<id>` with its `[category]` label are one row.
+ */
+export function toldRow(finding: Diagnostic, file: string): ToldRow {
+	const rule = finding.rule ?? finding.id;
+	const message =
+		finding.tool === "ast-grep-napi"
+			? finding.message.replace(/^\[[^\]]*\] /, "")
+			: finding.message;
+	return {
+		id: hashText(
+			JSON.stringify([
+				file,
+				finding.line ?? 1,
+				finding.column ?? 1,
+				normalizeRuleId(rule),
+				message.trim(),
+			]),
+		),
+		kind:
+			finding.tool === "typos" || rule.startsWith("typos:")
+				? "typo"
+				: finding.severity === "warning" || finding.severity === "error"
+					? "warning"
+					: "style",
+		file,
+	};
+}
+
 export type DeliverySource =
 	| "session-guidance"
 	| "turn-end"
@@ -87,6 +129,8 @@ interface FindingDetails {
 	/** `sectionId` of each paragraph of the commit gate's record, and of each general text, in the text. */
 	sections?: string[] | undefined;
 	topics?: ToldTopic[] | undefined;
+	/** #6623: the late linter rows the text prints whole. */
+	rows?: ToldRow[] | undefined;
 }
 
 export interface FindingMessage {
@@ -259,6 +303,8 @@ export interface TranscriptView {
 	 * each with the line it was last named at.
 	 */
 	shownFindings(file: string): readonly ToldFinding[];
+	/** The next request replays this late linter row (`toldRow`). */
+	showsRow(id: string): boolean;
 	/** The next request replays this paragraph or general text. */
 	showsSection(id: string): boolean;
 	/** The last text on `topic` that the next request replays is this one. */
@@ -279,6 +325,12 @@ const isTold = (value: unknown): value is ToldBlocker =>
 
 const isTopic = (value: unknown): value is ToldTopic =>
 	isFields(value) && isText(value.topic) && isText(value.id);
+
+const isRow = (value: unknown): value is ToldRow =>
+	isFields(value) &&
+	isText(value.id) &&
+	isText(value.file) &&
+	ROW_KINDS.some((kind) => kind === value.kind);
 
 const isDelivery = (
 	value: unknown,
@@ -317,6 +369,7 @@ function readDetails(raw: unknown): FindingDetails | undefined {
 		resolved: rows(raw.resolved, isText),
 		sections: rows(raw.sections, isText),
 		topics: rows(raw.topics, isTopic),
+		rows: rows(raw.rows, isRow),
 	};
 	if (damaged)
 		recordOwnJsonFault(
@@ -425,6 +478,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 				blockers: Map<string, ToldFinding[]>;
 				sections: Set<string>;
 				topics: Map<string, string>;
+				rows: Set<string>;
 		  }
 		| undefined;
 	const replayed = () => {
@@ -433,9 +487,11 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		const blockers = new Map<string, ToldFinding[]>();
 		const sections = new Set<string>();
 		const topics = new Map<string, string>();
+		const rows = new Set<string>();
 		for (const details of detailsOf(session.buildContextEntries())) {
 			for (const { id } of details.deliveries) ids.add(id);
 			for (const id of details.sections ?? []) sections.add(id);
+			for (const { id } of details.rows ?? []) rows.add(id);
 			for (const { topic, id } of details.topics ?? []) topics.set(topic, id);
 			for (const file of details.resolved ?? []) blockers.delete(file);
 			// A later text about a file states what is open there: a finding it
@@ -450,7 +506,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 				blockers.set(file, [...named(id), ...kept]);
 			}
 		}
-		context = { ids, blockers, sections, topics };
+		context = { ids, blockers, sections, topics, rows };
 		return context;
 	};
 	return {
@@ -464,6 +520,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		},
 		visible: (id) => replayed().ids.has(id),
 		shownFindings: (file) => replayed().blockers.get(file) ?? [],
+		showsRow: (id) => replayed().rows.has(id),
 		showsSection: (id) => replayed().sections.has(id),
 		showsLast: ({ topic, id }) => replayed().topics.get(topic) === id,
 	};
@@ -507,15 +564,41 @@ const SOURCE_TITLES: Record<string, string> = {
 	"agent-nudge": "a note",
 };
 
+const KIND_NAMES: Record<ToldRow["kind"], [string, string]> = {
+	typo: ["possible typo", "possible typos"],
+	warning: ["warning", "warnings"],
+	style: ["style note", "style notes"],
+};
+
+const inFiles = (files: readonly string[]): string => {
+	const names = [...new Set(files)];
+	return names.length === 1 ? `${names[0]}` : `${names.length} files`;
+};
+
 function headline(raw: unknown): string {
-	const { deliveries = [], blockers = [] } = readDetails(raw) ?? {};
-	const [first] = blockers;
+	const {
+		deliveries = [],
+		blockers = [],
+		resolved = [],
+		rows = [],
+	} = readDetails(raw) ?? {};
 	const findings = () => {
-		if (!first) return "turn-end findings";
-		const errors = blockers.reduce((sum, told) => sum + told.errors, 0);
-		const where =
-			blockers.length === 1 ? first.file : `${blockers.length} files`;
-		return `${errors} ${errors === 1 ? "error" : "errors"} in ${where}`;
+		if (blockers.length > 0) {
+			const errors = blockers.reduce((sum, told) => sum + told.errors, 0);
+			const where = inFiles(blockers.map(({ file }) => file));
+			return `${errors} ${errors === 1 ? "error" : "errors"} in ${where}`;
+		}
+		if (rows.length > 0) {
+			const counts = ROW_KINDS.flatMap((kind) => {
+				const count = rows.filter((row) => row.kind === kind).length;
+				return count
+					? [`${count} ${KIND_NAMES[kind][count === 1 ? 0 : 1]}`]
+					: [];
+			});
+			return `${counts.join(" and ")} in ${inFiles(rows.map(({ file }) => file))}`;
+		}
+		if (resolved.length > 0) return `resolved blockers in ${inFiles(resolved)}`;
+		return "advisory notes";
 	};
 	const titles = deliveries.map(
 		({ source }) => SOURCE_TITLES[source] ?? findings(),

@@ -52,6 +52,7 @@ export type StagedTurnEnd = Pick<
 	| "provenance"
 	| "blockerDeliveries"
 	| "resolvedFiles"
+	| "rows"
 	| "skipCauses"
 >;
 
@@ -128,6 +129,7 @@ function isStaged(part: unknown): boolean {
 			(item) => isFields(item) && isText(item.filePath),
 		) &&
 		isListOf(part.resolvedFiles, isText) &&
+		isListOf(part.rows, isFields) &&
 		isListOf(part.skipCauses, isText)
 	);
 }

@@ -44,6 +44,7 @@ import {
 	type FindingMessage,
 	findingMessage,
 	type ToldBlocker,
+	type ToldRow,
 	type ToldTopic,
 	type TranscriptView,
 } from "./transcript-delivery.js";
@@ -64,6 +65,7 @@ interface Text {
 	resolved?: string[] | undefined;
 	sections?: string[] | undefined;
 	topics?: ToldTopic[] | undefined;
+	rows?: ToldRow[] | undefined;
 }
 
 /**
@@ -179,7 +181,7 @@ export function createTranscriptEntries(host: {
 						turnEnd,
 						sessionId,
 					);
-					const { blockerDeliveries, resolvedFiles } = turnEnd.message;
+					const { blockerDeliveries, resolvedFiles, rows } = turnEnd.message;
 					return content === undefined
 						? undefined
 						: {
@@ -193,6 +195,7 @@ export function createTranscriptEntries(host: {
 											: [],
 								),
 								resolved: resolvedFiles,
+								rows,
 							};
 				},
 				settle: () =>
@@ -334,6 +337,7 @@ export function createTranscriptEntries(host: {
 					]),
 				],
 				topics: parts.flatMap((part) => part.topics ?? []),
+				rows: parts.flatMap((part) => part.rows ?? []),
 			},
 			host.isShown(),
 		);
