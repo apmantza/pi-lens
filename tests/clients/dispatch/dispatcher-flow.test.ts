@@ -705,7 +705,12 @@ describe("Dispatch Flow", () => {
 			});
 			const dispatched = (...diagnostics: Diagnostic[]) =>
 				dispatchedIn("/project", diagnostics);
-			const dispatchedIn = async (cwd: string, diagnostics: Diagnostic[]) => {
+			const dispatchedIn = async (
+				cwd: string,
+				diagnostics: Diagnostic[],
+				facts = new FactStore(),
+			) => {
+				registry = new RunnerRegistry();
 				const ids = [...new Set(diagnostics.map((d) => d.tool))];
 				for (const id of ids)
 					registerRunner(
@@ -727,7 +732,7 @@ describe("Dispatch Flow", () => {
 						"test.ts",
 						cwd,
 						{ getFlag: () => false },
-						new FactStore(),
+						facts,
 					),
 					[{ mode: "all", runnerIds: ids }],
 				);
@@ -885,6 +890,57 @@ describe("Dispatch Flow", () => {
 				} finally {
 					fs.rmSync(tmp, { recursive: true, force: true });
 				}
+			});
+
+			it("keeps the same pair on two lines", async () => {
+				expect(
+					await dispatched(...server([[6133, 4, 5, unused]]), {
+						...finding("eslint", "no-unused-vars", 5),
+						line: 2,
+					}),
+				).toEqual(["no-unused-vars error", "typescript:6133 hint"]);
+			});
+
+			it("reads a TypeScript code only from a TypeScript server", async () => {
+				expect(
+					await dispatched(
+						...server([[6133, 4, 5, unused, "other"]]),
+						finding("eslint", "no-unused-vars", 5),
+					),
+				).toEqual(["no-unused-vars error", "other:6133 hint"]);
+			});
+
+			it("keeps both of two errors", async () => {
+				expect(
+					await dispatched(
+						...server([[2588, 1, 5, "Cannot assign."]]),
+						finding("eslint", "no-const-assign", 5, "error"),
+					),
+				).toEqual(["no-const-assign error", "typescript:2588 error"]);
+			});
+
+			it("does not call the server's copy new when the linter says nothing", async () => {
+				const facts = new FactStore();
+				const hint = server([[6133, 4, 5, unused]]);
+				await dispatchedIn(
+					"/project",
+					[...hint, finding("eslint", "no-unused-vars", 5)],
+					facts,
+				);
+				expect(await dispatchedIn("/project", hint, facts)).toEqual([]);
+			});
+
+			it("reports a server error that is new beside a seen lint finding", async () => {
+				const facts = new FactStore();
+				await dispatchedIn(
+					"/project",
+					[finding("eslint", "no-redeclare", 5)],
+					facts,
+				);
+				const error = server([[2451, 1, 5, "Cannot redeclare."]]);
+				expect(await dispatchedIn("/project", error, facts)).toEqual([
+					"typescript:2451 error",
+				]);
 			});
 
 			it("never drops a blocking lint finding", async () => {
