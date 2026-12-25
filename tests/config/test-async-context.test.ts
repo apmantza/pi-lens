@@ -37,35 +37,39 @@ describe("async context of the test workers (#6553)", () => {
 		expect(await straggler).toBe(frame ? "kept" : undefined);
 	});
 
-	const jobs = (file: string) =>
-		(
-			yaml.load(
-				readFileSync(
-					resolve(import.meta.dirname, "../../.github/workflows", file),
-					"utf8",
-				),
-			) as {
-				jobs: Record<
-					string,
-					{
-						env?: Record<string, string>;
-						steps: { id?: string; env?: Record<string, string> }[];
-					}
-				>;
-			}
-		).jobs;
+	const workflow = (file: string) =>
+		yaml.load(
+			readFileSync(
+				resolve(import.meta.dirname, "../../.github/workflows", file),
+				"utf8",
+			),
+		) as {
+			env?: Record<string, string>;
+			jobs: Record<
+				string,
+				{
+					env?: Record<string, string>;
+					steps: { id?: string; env?: Record<string, string> }[];
+				}
+			>;
+		};
 
 	// Recurrence: a job without the flag loses its opt-out, and nothing runs the
 	// hook-based implementation Node 22 users have.
 	it("keeps the Windows Vitest job on the hook-based implementation", () => {
-		const run = jobs("ci.yml")["unit-tests-windows"].steps.find(
+		const run = workflow("ci.yml").jobs["unit-tests-windows"].steps.find(
 			(step) => step.id === "windows-vitest",
 		);
 		expect(run?.env?.PI_LENS_TEST_ASYNC_HOOKS).toBe("1");
 	});
 
 	it("keeps the daily full suite on the hook-based implementation", () => {
-		const { coverage } = jobs("sonar-coverage.yml");
+		const { coverage } = workflow("sonar-coverage.yml").jobs;
 		expect(coverage.env?.PI_LENS_TEST_ASYNC_HOOKS).toBe("1");
+	});
+
+	it("keeps the weekly Windows full suite on the hook-based implementation", () => {
+		const { env } = workflow("unit-windows-nightly.yml");
+		expect(env?.PI_LENS_TEST_ASYNC_HOOKS).toBe("1");
 	});
 });

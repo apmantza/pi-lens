@@ -352,10 +352,10 @@ describe("vitest.config.ts wiring (#2042)", () => {
 	}
 
 	// The projects also carry the #6553 async-context flag, pinned in
-	// test-async-context.test.ts; these two cases judge the heap ceiling.
+	// test-async-context.test.ts. Any other extra flag still fails these cases.
 	const heapFlags = (execArgv: unknown) =>
-		(execArgv as string[]).filter((arg) =>
-			arg.startsWith("--max-old-space-size"),
+		(execArgv as string[]).filter(
+			(arg) => arg !== "--experimental-async-context-frame",
 		);
 
 	it("takes both worker caps from the resolver under CI", async () => {
