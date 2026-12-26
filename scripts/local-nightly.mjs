@@ -127,8 +127,7 @@ function ownImages() {
  * must then end it. Resolves to its exit code, or to what stopped it.
  */
 async function supervise(args, stdio, seconds, halt) {
-	// Its own process group: a Ctrl-C reaches this process alone.
-	const child = spawn(engine, args, { cwd: repo, detached: true, stdio });
+	let child;
 	let stopped = null;
 	const stop = (code) => {
 		stopped ??= code;
@@ -136,9 +135,13 @@ async function supervise(args, stdio, seconds, halt) {
 	};
 	const onSignal = () => stop(EXIT.interrupted);
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+	// Before the spawn: a signal between the two would end this process and
+	// leave the engine running.
 	for (const signal of signals) process.on(signal, onSignal);
 	const timer = setTimeout(() => stop(EXIT.timeout), seconds * 1000);
 	try {
+		// Its own process group: a Ctrl-C reaches this process alone.
+		child = spawn(engine, args, { cwd: repo, detached: true, stdio });
 		const code = await new Promise((resolve, reject) => {
 			child.on("error", reject);
 			child.on("close", resolve);
