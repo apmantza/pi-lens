@@ -216,6 +216,46 @@ describe("the Windows per-PR known-red comparison (#6122)", () => {
 		expect(verdict.verdict.refused.length).toBeGreaterThan(0);
 	});
 
+	it("exits 2 for a usage error or a refused baseline", () => {
+		const dir = makeTemp();
+		const baselineFile = join(dir, "baseline.json");
+		const reportFile = join(dir, "report.json");
+		const logFile = join(dir, "run.log");
+		const exitFile = join(dir, "exit.txt");
+		const report = reportFor([
+			fileResult("tests/clients/clean.test.ts", [
+				{ ancestorTitles: [], title: "passes", status: "passed" },
+			]),
+		]);
+		writeFileSync(reportFile, JSON.stringify(report));
+		writeFileSync(logFile, logOf(report));
+		writeFileSync(exitFile, "0\n");
+		writeFileSync(
+			baselineFile,
+			JSON.stringify({
+				platform: "macos",
+				rows: [{ file: "tests/clients/clean.test.ts", issue: 1 }],
+			}),
+		);
+		const io = { log: () => {}, error: () => {} };
+		expect(main(["--report", reportFile], io)).toBe(2);
+		expect(
+			main(
+				[
+					"--report",
+					reportFile,
+					"--log",
+					logFile,
+					"--exit-code-file",
+					exitFile,
+					"--baseline",
+					baselineFile,
+				],
+				io,
+			),
+		).toBe(2);
+	});
+
 	it("exits 0 for a known red, 1 for a new red, and writes the report", () => {
 		const dir = makeTemp();
 		const baselineFile = join(dir, "baseline.json");
