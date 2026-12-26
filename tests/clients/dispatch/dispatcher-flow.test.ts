@@ -2331,6 +2331,88 @@ describe("Dispatch Flow", () => {
 			);
 		});
 
+		// #6636: a write tells only the warnings it can call new. These rows are
+		// not such warnings, or have their own tool's word.
+		describe("what a write tells of rows with no snapshot row (#6636)", () => {
+			const row = (fields: Partial<Diagnostic>): Diagnostic => ({
+				id: "row",
+				message: "a row",
+				filePath: "test.ts",
+				line: 3,
+				severity: "warning",
+				semantic: "warning",
+				tool: "reporter",
+				rule: "some-rule",
+				...fields,
+			});
+			const edits = () => {
+				const facts = new FactStore();
+				return async (result: Partial<RunnerResult>) => {
+					registry = new RunnerRegistry();
+					registerRunner(
+						createMockRunner({
+							id: "reporter",
+							appliesTo: ["jsts"],
+							runResult: {
+								status: "succeeded",
+								diagnostics: [],
+								semantic: "warning",
+								...result,
+							},
+						}),
+					);
+					const ctx = createDispatchContext(
+						"test.ts",
+						"/project",
+						{ getFlag: () => false },
+						facts,
+						undefined,
+						[{ start: 9, end: 9 }],
+					);
+					facts.setFileFact(ctx.filePath, "file.content", "code\n".repeat(20));
+					const told = await dispatchForFile(ctx, [
+						{ mode: "all", runnerIds: ["reporter"] },
+					]);
+					return told.diagnostics.map((d) => d.message);
+				};
+			};
+
+			// Recurrence: a filter on the tier alone hid a tool's failure, an error
+			// its config does not let block, and an unused value that blocks.
+			it.each([
+				["a tool's fault", unusedNamingFault().diagnostics],
+				["an error that does not block", [row({ reportedSeverity: "error" })]],
+				[
+					"a warning its class makes a blocker",
+					[row({ tool: "eslint", rule: "no-unused-vars" })],
+				],
+			])("first edit elsewhere: tells %s", async (_, diagnostics) => {
+				expect(await edits()({ diagnostics })).toHaveLength(1);
+			});
+
+			const both = {
+				diagnostics: [
+					row({ message: "from one", serverId: "one" }),
+					row({ message: "from two", serverId: "two" }),
+				],
+			};
+			// Recurrence: a run is one answer of several servers, so a server that
+			// was slow on the last write had its old rows told as new.
+			it("next edit: tells no row of a server that was silent in a run that answered", async () => {
+				const edit = edits();
+				await edit({ unconfirmedServerIds: ["one"] });
+
+				expect(await edit(both)).toEqual(["from two"]);
+			});
+
+			it("next edit: tells a row of the server that answered in a run that did not", async () => {
+				const edit = edits();
+				await edit({ inconclusive: true, answeredServerIds: ["two"] });
+
+				expect(await edit(both)).toEqual(["from two"]);
+			});
+		});
+
 		it("does not cross-contaminate delta baselines across cwds sharing a relative path (refs #2489)", async () => {
 			// Simulates the warm `pilens_analyze` MCP route: one `FactStore`
 			// instance (production's module-scope `sessionFacts` singleton)

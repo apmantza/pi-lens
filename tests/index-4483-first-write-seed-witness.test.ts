@@ -1927,16 +1927,28 @@ describe("#6636 a file's old warnings are not told as new", () => {
 		await later.end();
 	});
 
-	it("a linter's answer on one file says nothing of the next file", async () => {
-		const s = await open("old-one", "echo a\n");
-		await s.edit("echo a", "echo b");
-		await readers(s);
-		s.target = path.join(tmpDir, "scripts", "old-two.sh");
-		fs.writeFileSync(s.target, SH);
-		boundary.sh.failNext = true;
-		await s.edit("echo a", "echo b", s.target);
+	it("first edit adds a second copy of an old warning: the copy is told", async () => {
+		const s = await open("old-copy", SH);
+		await s.edit("echo z", "echo far WARN_SH");
 
-		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		expect((await readers(s)).told).toEqual(["10:SC2086"]);
+		await s.end();
+	});
+
+	// Recurrence: what answered on one file was stored for every file.
+	it("a server's answer on one file says nothing of the next file", async () => {
+		boundary.lsp.enabled = true;
+		const s = await open("old-one", "const a = 1;\n", "ts");
+		await s.edit("const a = 1;", "const b = 1;");
+		await readers(s);
+		s.target = path.join(tmpDir, "scripts", "old-two.ts");
+		fs.writeFileSync(s.target, TS);
+		await s.edit("const a = 1;", "const b = 1;", s.target);
+
+		expect(await readers(s)).toMatchObject({
+			told: [],
+			panel: ["2:ts:6385", "6:ts:6385"],
+		});
 		await s.end();
 	});
 

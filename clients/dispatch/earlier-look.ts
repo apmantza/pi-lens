@@ -26,7 +26,7 @@ import type { lateDeltaAnswer } from "./late-delta.js";
 import type { Diagnostic, DispatchContext } from "./types.js";
 
 export interface EarlierLook {
-	/** The runners that read the file and gave a verdict. */
+	/** The runners that read the file and gave a verdict; a skip is none. */
 	runnerIds: ReadonlySet<string>;
 	/** Language servers that answered in a run that gave no verdict. */
 	serverIds: ReadonlySet<string>;

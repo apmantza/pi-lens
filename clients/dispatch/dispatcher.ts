@@ -2615,10 +2615,7 @@ export async function dispatchForFile(
 		);
 	if ((ctx.deltaMode || ctx.preEditCapture) && baselinePathSafe) {
 		const thisLook: EarlierLook = {
-			// A skipped run read nothing, so it is no answer.
-			runnerIds: new Set(
-				[...answerKindRunnerIds].filter((id) => !inconclusiveRunnerIds.has(id)),
-			),
+			runnerIds: answerKindRunnerIds,
 			serverIds: new Set([...answeredServerIds.values()].flat()),
 			silentServerIds: inconclusiveServerIds,
 			...(ctx.preEditCapture && {
