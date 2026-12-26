@@ -2600,6 +2600,33 @@ describe("Dispatch Flow", () => {
 				expect(result.heldBackBlockers?.map((d) => d.line)).toEqual([7]);
 			});
 
+			it("a changed message at a moved line is still a new blocker", async () => {
+				const write = pairWrites();
+				const errorAt = (line: number, message: string): Diagnostic => ({
+					...pairRow(line, "warning"),
+					id: `reporter:err-a:${line}`,
+					message,
+					rule: "err-a",
+					severity: "error",
+					semantic: "blocking",
+				});
+				await write(
+					"a\nb\nc\nd\ne\nERR\n",
+					[{ start: 1, end: 6 }],
+					[errorAt(6, "A error")],
+				);
+				const result = await write(
+					"a\nb\nc\nd\ne\nnew\nERR\n",
+					[{ start: 6, end: 6 }],
+					[errorAt(7, "B error")],
+				);
+				expect(result.blockers.map((d) => d.line)).toEqual([7]);
+				expect(result.blockerOutput).toContain(
+					"🔴 STOP — 1 issue(s) must be fixed:",
+				);
+				expect(result.heldBackBlockers ?? []).toEqual([]);
+			});
+
 			it("pairs an old row with the unwritten copy on its own line before another", async () => {
 				const write = pairWrites();
 				await write(
