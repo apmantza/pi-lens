@@ -1808,6 +1808,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const split = splitLateRows(found, {
 			file,
 			filePath,
+			fileOf: (path) => toDisplayPath(toRunnerDisplayPath(cwd, path)),
 			transcript: deps.transcript,
 			composed: composedRows,
 		});
@@ -7189,6 +7190,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))
 		);
 	};
+	// #6623: a late part with no never-told listed row waits behind the late
+	// parts that have one, so a row told at an earlier write cannot starve
+	// another server's never-told rows.
+	const latePartSlots = advisoryParts
+		.map((raw, index) => ({ raw, index }))
+		.filter(({ raw }) => lateParts.has(raw));
+	if (latePartSlots.length > 1) {
+		const hasUntold = (raw: string): boolean => {
+			const split = lateParts.get(raw)?.split;
+			return (
+				split !== undefined &&
+				split.listed.some((one) => !split.toldBefore.has(one))
+			);
+		};
+		const ranked = [...latePartSlots].sort(
+			(a, b) => Number(hasUntold(b.raw)) - Number(hasUntold(a.raw)),
+		);
+		for (const [index, slot] of latePartSlots.entries())
+			advisoryParts[slot.index] = ranked[index]!.raw;
+	}
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
 	// `raw` is the entry as the producer pushed it, which is what a delivery
@@ -7269,8 +7290,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						stop = true;
 						break;
 					}
-					for (const { finding } of printed)
-						printedLate.set(finding, split.rowOf.get(finding));
+					for (const row of printed) {
+						const rowTold = split.rowOf.get(row.finding);
+						printedLate.set(
+							row.finding,
+							rowTold && row.listed && start + row.end > keptChars
+								? { ...rowTold, cut: true }
+								: rowTold,
+						);
+					}
 					if (cutPart && printed.length === 0 && at > 0) {
 						keptChars = at - "\n\n".length;
 						break;

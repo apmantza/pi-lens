@@ -2426,9 +2426,12 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	);
 
 	it(
-		"CUT: three errors longer than a message end their sequence",
+		"CUT: an error longer than a message is cut again after each write, never as the short line",
 		{ timeout: 120_000 },
 		async () => {
+			// RECURRENCE GUARDED: #6623 G2. The clipped first row counted as full,
+			// so the next write called it "the same error as before" while the
+			// transcript never held its full text.
 			const s = await openSession(
 				"cut-big",
 				"scripts/cut-big.sh",
@@ -2452,13 +2455,16 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 					late(s.target);
 				}
 			}
-			const text = all.join("\n");
-			for (let i = 0; i < 3; i += 1)
-				expect(text).toContain(`:${i + 3}:1 [Semgrep:rule-x] says w${i}w `);
-			expect(all[all.length - 1]).toMatch(
-				/The same 3 errors as before are still in/,
-			);
-			expect(all[all.length - 1]).not.toContain("[Semgrep:rule-x] says");
+			for (const turn of all) {
+				expect(turn).toMatch(/:\d+:1 \[Semgrep:rule-x\] says w\dw /);
+				expect(turn).not.toContain(" END");
+				expect(turn).not.toMatch(/The same \d+ errors? as before/);
+			}
+			// #6623 round 10: each row longer than a message is cut in its own
+			// turn by place and rule, one per message, within the row count.
+			const firstThree = all.slice(0, 3).join("\n");
+			for (const i of [0, 1, 2])
+				expect(firstThree).toContain(`[Semgrep:rule-x] says w${i}w `);
 			await s.end();
 		},
 	);

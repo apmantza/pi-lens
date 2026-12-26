@@ -16,7 +16,10 @@
  * producer's own state and the NEXT turn's message. The cap is never mocked.
  */
 import { createHash } from "node:crypto";
-import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
+import {
+	rememberLateDelta,
+	resetLateDelta,
+} from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -60,7 +63,10 @@ import {
 	pendingRunnerFindingsSize,
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
-import type { Diagnostic } from "../../clients/dispatch/types.js";
+import type {
+	Diagnostic,
+	DispatchContext,
+} from "../../clients/dispatch/types.js";
 import {
 	carryUntoldFindings,
 	markPendingAuxiliaryCoverage,
@@ -3045,6 +3051,69 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 	};
 	const count = (text: string | undefined, needle: string) =>
 		(text ?? "").split(needle).length - 1;
+
+	it("names and keys late runner rows by each row's own file", async () => {
+		// RECURRENCE GUARDED: #6623 G1. splitLateRows named every row by
+		// pending.filePath, so an equal row in another file was dropped as told,
+		// and the row text named the pending file.
+		const rig = makeRig("pi-lens-6623-g1-");
+		try {
+			const host = piHost(rig);
+			const a = touch(rig, "run-a.ts", "export const a = 1;\n");
+			const b = touch(rig, "run-b.ts", "export const b = 1;\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(a, past, past);
+			fs.utimesSync(b, past, past);
+			const defer = () => {
+				deferRunnerFindings({
+					filePath: a,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "slow-runner",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: [a, b].map((file, i) => ({
+							...runnerDiagnostic(file, "same message"),
+							id: `rf-${i}`,
+							rule: "same-rule",
+							line: 1,
+							column: 1,
+						})),
+					}),
+				});
+			};
+			defer();
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("run-a.ts:1:1 [same-rule] same message");
+			expect(first?.content).toContain("run-b.ts:1:1 [same-rule] same message");
+			// Same write repeats: both rows are told, so neither comes again.
+			defer();
+			const repeat = await lateTurn(rig, host);
+			expect(repeat?.content ?? "").not.toContain("same-rule");
+			// Next write to b only: a stays told, b is news (its own mtime moved).
+			const later = new Date(Date.now() - 5_000);
+			fs.writeFileSync(b, "export const b = 2;\n");
+			fs.utimesSync(b, later, later);
+			rig.runtime.bumpFileSeq(b);
+			rig.cacheManager.addModifiedRange(
+				b,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				rig.runtime.telemetrySessionId,
+			);
+			defer();
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain(
+				"run-b.ts:1:1 [same-rule] same message",
+			);
+			expect(second?.content).not.toContain("run-a.ts:1:1 [same-rule]");
+		} finally {
+			rig.cleanup();
+		}
+	});
 	const LONG = (name: string) => `${name} ${"q".repeat(90)} ${name}-END`;
 
 	it.each([
@@ -3157,6 +3226,65 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		},
 	);
 
+	it("never turns a clipped first error into the short line after the next write", async () => {
+		// RECURRENCE GUARDED: #6623 G2. Turn-end fitting accepted the first listed
+		// row with only its place and rule, then recorded it as a full error row,
+		// so after the next write the agent got the short line pointing at text
+		// the transcript never held.
+		const rig = makeRig("pi-lens-6623-first-cut-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 780);
+			const message = `bad ${"k".repeat(250)} END`;
+			const defer = () => {
+				const file = path.join(rig.cwd, "run.ts");
+				deferRunnerFindings({
+					filePath: file,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "lsp",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: [
+							{
+								...runnerDiagnostic(file, message),
+								id: "lsp-1-r1",
+								rule: "r1",
+								line: 1,
+								severity: "error",
+								lateDelta: "unknown",
+							},
+						],
+					}),
+				});
+			};
+			const file = touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			defer();
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("run.ts:1:1 [r1] ");
+			expect(first?.content).not.toContain(" END");
+			expect(first?.details.rows).toHaveLength(1);
+			// Same write repeats: counts as told, so it does not come again.
+			defer();
+			const repeat = await lateTurn(rig, host);
+			expect(repeat?.content ?? "").not.toContain("run.ts:1:1 [r1]");
+			// Next write: the full text is not in the transcript, so it is told in
+			// full again, never as the short line.
+			clearFiller(rig, filler);
+			touch(rig, "run.ts", "export const a = 2;\n");
+			defer();
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain(" END");
+			expect(second?.content).not.toContain("The same 1 error as before");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("ends a result whose first row alone cannot fit", async () => {
 		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
 		// advance past: requeued, it would lead every message from then on.
@@ -3193,6 +3321,583 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		} finally {
 			rig.cleanup();
 		}
+	});
+
+	describe("#6623: a cut head row does not starve the rows behind it", () => {
+		type CellRow = {
+			tag: string;
+			line: number;
+			rule: string;
+			message: string;
+			severity: "error" | "warning";
+			long: boolean;
+		};
+		const longMessage = (tag: string) =>
+			`${tag} ${"k".repeat(1400)} ${tag}-END`;
+		const sizedMessage = (tag: string, chars: number) => {
+			const head = `${tag} `;
+			const tail = ` ${tag}-END`;
+			return `${head}${"k".repeat(chars - head.length - tail.length)}${tail}`;
+		};
+		const cellRow = (
+			tag: string,
+			line: number,
+			{
+				long = false,
+				severity = "error",
+				chars,
+			}: {
+				long?: boolean;
+				severity?: "error" | "warning";
+				chars?: number;
+			} = {},
+		): CellRow => ({
+			tag,
+			line,
+			rule: `rule-${tag}`,
+			message:
+				chars !== undefined
+					? sizedMessage(tag, chars)
+					: long
+						? longMessage(tag)
+						: `${tag}-END`,
+			severity,
+			long,
+		});
+		const cells: Array<{ name: string; rows: CellRow[] }> = [
+			{ name: "A alone", rows: [cellRow("A", 1, { long: true })] },
+			{
+				name: "A before B, C",
+				rows: [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2),
+					cellRow("C", 3),
+				],
+			},
+			{
+				name: "A, B, C where two are too long",
+				rows: [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2, { long: true }),
+					cellRow("C", 3),
+				],
+			},
+			{
+				name: "A too long as the last of several",
+				rows: [
+					cellRow("B", 1),
+					cellRow("C", 2),
+					cellRow("A", 3, { long: true }),
+				],
+			},
+			{
+				name: "a warning behind them",
+				rows: [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2),
+					cellRow("C", 3),
+					cellRow("W", 4, { severity: "warning" }),
+				],
+			},
+		];
+		const head = (row: CellRow) =>
+			`run.ts:${row.line}:1 [opengrep:${row.rule}]`;
+		const opengrepDiag = (row: CellRow) => ({
+			range: {
+				start: { line: row.line - 1, character: 0 },
+				end: { line: row.line - 1, character: 4 },
+			},
+			severity: row.severity === "error" ? (1 as const) : (2 as const),
+			code: row.rule,
+			source: "opengrep",
+			message: row.message,
+		});
+		const editRun = (rig: Rig, turn: number, edit: boolean, namedLine = 4) => {
+			const file = path.join(rig.cwd, "run.ts");
+			if (turn === 1) {
+				fs.writeFileSync(file, "export const a = 1;\n".repeat(20));
+				const at = new Date(Date.now() - 60_000);
+				fs.utimesSync(file, at, at);
+			}
+			if (!edit) {
+				touch(rig, `noise-${turn}.ts`, `export const n${turn} = ${turn};\n`);
+				return;
+			}
+			fs.writeFileSync(file, `export const v${turn} = ${turn};\n`.repeat(20));
+			const at = new Date(Date.now() - 60_000 + turn * 1_000);
+			fs.utimesSync(file, at, at);
+			rig.runtime.bumpFileSeq(file);
+			// The edit names `namedLine`; rows on other lines stay unknown.
+			rig.cacheManager.addModifiedRange(
+				file,
+				{ start: namedLine, end: namedLine },
+				false,
+				rig.cwd,
+				rig.runtime.telemetrySessionId,
+			);
+			noteCascadeWrite(file, ["lsp"]);
+		};
+		const headingHasRow = (text: string) => {
+			if (!/found \d+ (?:error|warning)/.test(text)) return true;
+			return /run\.ts:\d+:\d+ \[/.test(text);
+		};
+		/**
+		 * The late-answer mark a real dispatch leaves: rows off the edit's named
+		 * lines are `unknown` (hidden unless unread), rows on them are new.
+		 */
+		const markLateAnswer = (
+			file: string,
+			ranges?: ReadonlyArray<{ start: number; end: number }>,
+		) =>
+			rememberLateDelta(
+				{
+					filePath: file,
+					deltaMode: true,
+					...(ranges ? { modifiedRanges: ranges } : {}),
+				} as DispatchContext,
+				(result) => ({
+					...result,
+					diagnostics: result.diagnostics.map((one) =>
+						ranges?.some(
+							(at) =>
+								one.line !== undefined &&
+								one.line >= at.start &&
+								one.line <= at.end,
+						)
+							? one
+							: { ...one, lateDelta: "unknown" as const },
+					),
+				}),
+			);
+		const scannerTurn = async (
+			rig: Rig,
+			host: ReturnType<typeof piHost>,
+			rows: readonly CellRow[],
+			turn: number,
+			edit: boolean,
+			options: { namedLine?: number; noDelta?: boolean } = {},
+		) => {
+			const namedLine = options.namedLine ?? 4;
+			editRun(rig, turn, edit, namedLine);
+			const file = path.join(rig.cwd, "run.ts");
+			if (options.noDelta)
+				rememberLateDelta(
+					{ filePath: file, deltaMode: false } as DispatchContext,
+					(result) => result,
+				);
+			else
+				markLateAnswer(
+					file,
+					edit ? [{ start: namedLine, end: namedLine }] : undefined,
+				);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1_000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"opengrep",
+							{
+								diags: rows.map(opengrepDiag),
+								publishedAt: Date.now(),
+							},
+						],
+					]),
+			);
+			await handleTurnEnd({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				transcript: host.reader().transcript,
+			});
+			const entry = host.commit(host.entries.draft(host.reader()));
+			host.entries.settle(host.reader());
+			return entry?.content ?? "";
+		};
+
+		it.each(
+			cells.flatMap((cell) => [true, false].map((edit) => ({ ...cell, edit }))),
+		)(
+			"$name, $edit edit: every row is told within its bound",
+			async ({ name, rows, edit }) => {
+				const rig = makeRig(
+					`pi-lens-6623-starve-${name.replace(/\W+/g, "-")}-${edit}-`,
+				);
+				try {
+					const host = piHost(rig);
+					const bound = rows.length;
+					const told: string[] = [];
+					for (let turn = 1; turn <= bound; turn++)
+						told.push(await scannerTurn(rig, host, rows, turn, edit));
+					const all = told.join("\n");
+					for (const row of rows) {
+						const heads = count(all, head(row));
+						const whole = count(all, `${row.tag}-END`);
+						if (!edit && row.severity === "warning") {
+							// A warning on a line no edit named is `unknown`: pi-lens
+							// cannot tell whether it is new, so it is not listed.
+							expect(heads, `${row.tag} unplaced is not listed`).toBe(0);
+							expect(whole, `${row.tag} unplaced is not listed`).toBe(0);
+							continue;
+						}
+						expect(
+							heads,
+							`${name} ${edit}: ${row.tag} told by place and rule`,
+						).toBeGreaterThanOrEqual(1);
+						if (row.long)
+							expect(whole, `${row.tag} longer than a message`).toBe(0);
+						else
+							expect(
+								whole,
+								`${name} ${edit}: ${row.tag} told whole`,
+							).toBeGreaterThanOrEqual(1);
+						if (!edit) {
+							expect(
+								heads,
+								`${name}: ${row.tag} told once without an edit`,
+							).toBe(1);
+							expect(
+								whole,
+								`${row.tag} full once without an edit`,
+							).toBeLessThanOrEqual(1);
+						}
+					}
+					for (const text of told)
+						expect(
+							headingHasRow(text),
+							`${name} ${edit}: a heading has a row`,
+						).toBe(true);
+				} finally {
+					rig.cleanup();
+				}
+			},
+		);
+
+		it("a long row of part 1 does not starve part 2 (two servers)", async () => {
+			const rig = makeRig("pi-lens-6623-starve-two-servers-");
+			try {
+				const host = piHost(rig);
+				const file = path.join(rig.cwd, "run.ts");
+				const a = cellRow("A", 1, { long: true });
+				const b = cellRow("B", 2);
+				const told: string[] = [];
+				for (let turn = 1; turn <= 2; turn++) {
+					editRun(rig, turn, true);
+					markLateAnswer(file, [{ start: 1, end: 1 }]);
+					markPendingAuxiliaryCoverage(
+						file,
+						["opengrep", "ast-grep"],
+						Date.now() - 1_000,
+					);
+					readCachedDiagnosticsForServers.mockImplementation(
+						async () =>
+							new Map([
+								[
+									"opengrep",
+									{
+										diags: [opengrepDiag(a)],
+										publishedAt: Date.now(),
+									},
+								],
+								[
+									"ast-grep",
+									{
+										diags: [
+											{
+												...opengrepDiag(b),
+												source: "ast-grep",
+											},
+										],
+										publishedAt: Date.now(),
+									},
+								],
+							]),
+					);
+					await handleTurnEnd({
+						...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+						transcript: host.reader().transcript,
+					});
+					const entry = host.commit(host.entries.draft(host.reader()));
+					host.entries.settle(host.reader());
+					told.push(entry?.content ?? "");
+				}
+				const all = told.join("\n");
+				expect(count(all, "run.ts:1:1 [")).toBeGreaterThanOrEqual(1);
+				expect(count(all, "B-END")).toBeGreaterThanOrEqual(1);
+				for (const text of told)
+					expect(headingHasRow(text), "a heading has a row").toBe(true);
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("the idle message tells the rows a cut head row hid, once", async () => {
+			const rig = makeRig("pi-lens-6623-starve-idle-");
+			try {
+				const host = piHost(rig);
+				const file = touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+				const past = new Date(Date.now() - 10_000);
+				fs.utimesSync(file, past, past);
+				const rows = [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2),
+					cellRow("C", 3),
+				];
+				markLateAnswer(file);
+				markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2_000);
+				readCachedDiagnosticsForServers.mockImplementation(
+					async () =>
+						new Map([
+							[
+								"opengrep",
+								{
+									diags: rows.map(opengrepDiag),
+									publishedAt: Date.now(),
+								},
+							],
+						]),
+				);
+				await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+				const atTurnEnd =
+					host.commit(host.entries.draft(host.reader()))?.content ?? "";
+				expect(atTurnEnd).toContain("run.ts:1:1 [opengrep:rule-A] ");
+				expect(atTurnEnd).not.toContain("B-END");
+				const told: ToldRow[] = [];
+				const idle = await collectSettledLateAnswers({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					signal: undefined,
+					isCurrent: () => true,
+					runtime: rig.runtime,
+					cacheManager: rig.cacheManager,
+					lensGuardEnabled: false,
+					transcript: host.reader().transcript,
+					rows: told,
+				});
+				expect(idle).toContain("B-END");
+				expect(idle).toContain("C-END");
+				expect(idle).not.toContain("A-END");
+				expect(count(idle, "B-END")).toBe(1);
+				expect(count(idle, "C-END")).toBe(1);
+				expect(headingHasRow(idle ?? ""), "a heading has a row").toBe(true);
+				const again = await collectSettledLateAnswers({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					signal: undefined,
+					isCurrent: () => true,
+					runtime: rig.runtime,
+					cacheManager: rig.cacheManager,
+					lensGuardEnabled: false,
+					transcript: host.reader().transcript,
+				});
+				expect(again).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it.each([
+			{ how: "edit names A's line", noDelta: false },
+			{ how: "--no-delta", noDelta: true },
+		])(
+			"a row of 870 characters told whole waits behind B and C ($how)",
+			async ({ noDelta }) => {
+				// RECURRENCE GUARDED: #6623 F1. A told whole and new again after
+				// every edit still led every message, so B and C never came.
+				const rig = makeRig(`pi-lens-6623-whole-${noDelta}-`);
+				try {
+					const host = piHost(rig);
+					const rows = [
+						cellRow("A", 1, { chars: 870 }),
+						cellRow("B", 2),
+						cellRow("C", 3),
+					];
+					const options = { namedLine: 1, noDelta };
+					const bound = rows.length;
+					const told: string[] = [];
+					for (let turn = 1; turn <= bound; turn++)
+						told.push(await scannerTurn(rig, host, rows, turn, true, options));
+					const all = told.join("\n");
+					for (const row of rows) {
+						expect(
+							count(all, head(row)),
+							`${row.tag} head`,
+						).toBeGreaterThanOrEqual(1);
+						expect(
+							count(all, `${row.tag}-END`),
+							`${row.tag} whole`,
+						).toBeGreaterThanOrEqual(1);
+					}
+					for (const text of told)
+						expect(headingHasRow(text), "a heading has a row").toBe(true);
+					// Nothing repeats without an edit: the first quiet turn may
+					// tell what the last edit ended, the second tells nothing.
+					const quiet = [
+						await scannerTurn(rig, host, rows, bound + 1, false, options),
+						await scannerTurn(rig, host, rows, bound + 2, false, options),
+					];
+					const quietAll = quiet.join("\n");
+					for (const row of rows) {
+						expect(
+							count(quietAll, head(row)),
+							`${row.tag} quiet once`,
+						).toBeLessThanOrEqual(1);
+						expect(
+							count(quietAll, `${row.tag}-END`),
+							`${row.tag} quiet whole`,
+						).toBeLessThanOrEqual(1);
+					}
+					expect(quiet[1]).not.toMatch(/run\.ts:\d+:\d+ \[|The same \d+ error/);
+				} finally {
+					rig.cleanup();
+				}
+			},
+		);
+
+		it.each([
+			{ how: "edit names A's line", noDelta: false },
+			{ how: "--no-delta", noDelta: true },
+		])(
+			"three servers' parts of 870 characters each are told within 3 turns ($how)",
+			async ({ noDelta }) => {
+				// RECURRENCE GUARDED: #6623 F1. Three all-untold late parts of a
+				// whole-long row each starved parts 2 and 3.
+				const rig = makeRig(`pi-lens-6623-parts-${noDelta}-`);
+				try {
+					const host = piHost(rig);
+					const rows = [
+						cellRow("A", 1, { chars: 870 }),
+						cellRow("B", 2, { chars: 870 }),
+						cellRow("C", 3, { chars: 870 }),
+					];
+					const servers = ["opengrep", "ast-grep", "zizmor"] as const;
+					const bound = servers.length;
+					const told: string[] = [];
+					for (let turn = 1; turn <= bound; turn++) {
+						editRun(rig, turn, true, 1);
+						const file = path.join(rig.cwd, "run.ts");
+						if (noDelta)
+							rememberLateDelta(
+								{ filePath: file, deltaMode: false } as DispatchContext,
+								(result) => result,
+							);
+						else markLateAnswer(file, [{ start: 1, end: 1 }]);
+						markPendingAuxiliaryCoverage(
+							file,
+							[...servers],
+							Date.now() - 1_000,
+						);
+						readCachedDiagnosticsForServers.mockImplementation(
+							async () =>
+								new Map(
+									servers.map((server, i) => [
+										server,
+										{
+											diags: [
+												{
+													...opengrepDiag(rows[i]!),
+													source: server,
+												},
+											],
+											publishedAt: Date.now(),
+										},
+									]),
+								),
+						);
+						await handleTurnEnd({
+							...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+							transcript: host.reader().transcript,
+						});
+						const entry = host.commit(host.entries.draft(host.reader()));
+						host.entries.settle(host.reader());
+						told.push(entry?.content ?? "");
+					}
+					const all = told.join("\n");
+					for (const row of rows) {
+						expect(
+							count(all, `run.ts:${row.line}:1 [`),
+							`${row.tag} head`,
+						).toBeGreaterThanOrEqual(1);
+						expect(
+							count(all, `${row.tag}-END`),
+							`${row.tag} whole`,
+						).toBeGreaterThanOrEqual(1);
+					}
+					for (const text of told)
+						expect(headingHasRow(text), "a heading has a row").toBe(true);
+				} finally {
+					rig.cleanup();
+				}
+			},
+		);
+
+		it("one finding at two places, one cut and one whole, tells both whole within 3 turns", async () => {
+			// RECURRENCE GUARDED: #6623 F2. The cut place was short-lined from
+			// the other place's full text and never told whole after the edit.
+			const rig = makeRig("pi-lens-6623-two-places-");
+			try {
+				const host = piHost(rig);
+				const file = path.join(rig.cwd, "run.ts");
+				const message = sizedMessage("F", 500);
+				const rows = [
+					{ ...cellRow("A", 1), rule: "rule-dup", message },
+					{ ...cellRow("B", 2), rule: "rule-dup", message },
+				];
+				const wholeAt = (text: string, line: number) =>
+					text
+						.split("\n")
+						.some(
+							(one) =>
+								one.includes(`run.ts:${line}:1 [opengrep:rule-dup]`) &&
+								one.includes("F-END"),
+						);
+				const filler = fillerBlocker(rig, 720);
+				const run = async (turn: number, edit: boolean) => {
+					editRun(rig, turn, edit, 2);
+					if (edit) markLateAnswer(file, [{ start: 2, end: 2 }]);
+					else markLateAnswer(file, undefined);
+					markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1_000);
+					readCachedDiagnosticsForServers.mockImplementation(
+						async () =>
+							new Map([
+								[
+									"opengrep",
+									{
+										diags: rows.map(opengrepDiag),
+										publishedAt: Date.now(),
+									},
+								],
+							]),
+					);
+					await handleTurnEnd({
+						...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+						transcript: host.reader().transcript,
+					});
+					const entry = host.commit(host.entries.draft(host.reader()));
+					host.entries.settle(host.reader());
+					return entry?.content ?? "";
+				};
+				const told: string[] = [];
+				told.push(await run(1, true));
+				clearFiller(rig, filler);
+				// Same write: place 2 is told whole beside place 1's cut mark.
+				told.push(await run(2, false));
+				told.push(await run(3, true));
+				const all = told.join("\n");
+				for (const row of rows) {
+					expect(
+						count(all, `run.ts:${row.line}:1 [`),
+						`${row.tag} head`,
+					).toBeGreaterThanOrEqual(1);
+					expect(wholeAt(all, row.line), `${row.tag} whole at its place`).toBe(
+						true,
+					);
+				}
+				for (const text of told)
+					expect(headingHasRow(text), "a heading has a row").toBe(true);
+				const quiet = [await run(4, false), await run(5, false)];
+				expect(quiet[1]).not.toMatch(/run\.ts:\d+:\d+ \[|The same \d+ error/);
+			} finally {
+				rig.cleanup();
+			}
+		});
 	});
 
 	it.each(["pi", "mcp"])(
@@ -3782,6 +4487,155 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(await tell("mcp-session-1")).toContain("filler.ts");
 			expect(await tell("mcp-session-1")).toBeUndefined();
 			expect(await tell("mcp-session-2")).toContain("filler.ts");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("does not claim old rows when a retirement rewrite replaces the record text", async () => {
+		// RECURRENCE GUARDED: #6623 G3. Partition retirement spread the stored
+		// record, replaced content with the surviving partition's text and kept
+		// rows; a reader with no slot then recorded rows the text never held.
+		const rig = makeRig("pi-lens-6623-rewrite-rows-");
+		try {
+			const own = touch(rig, "own.ts", "export const a = 1;\n");
+			const otherFile = touch(rig, "other.ts", "export const b = 1;\n");
+			const ownText =
+				"Unresolved from this turn — own.ts:\n🔴 STOP — own blocker";
+			const otherText =
+				"Unresolved from this turn — other.ts:\n🔴 STOP — other blocker";
+			const row: ToldRow = {
+				id: "old-row@1:1",
+				kind: "error",
+				file: "run.ts",
+			};
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					content: `${ownText}\n\nrun.ts:1:1 [r] old row text`,
+					blockerContent: ownText,
+					blockingFiles: [own],
+					carriedBlockers: [
+						{
+							sessionId: "other-session",
+							blockerContent: otherText,
+							blockingFiles: [otherFile],
+							blockerWrittenAt: Date.now(),
+						},
+					],
+					hasBlockers: true,
+					affectedFiles: [own, otherFile],
+					sessionId: SESSION,
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+					rows: [row],
+					consumed: false,
+				},
+				rig.cwd,
+			);
+			rig.runtime.beginTurn();
+			await handleTurnEnd({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd, undefined, true),
+			});
+			const entries = createTranscriptEntries({
+				runtime: rig.runtime,
+				cacheManager: rig.cacheManager,
+				testRunnerOwnerId: "owner-3813",
+				isShown: () => false,
+			});
+			const entry = entries.draft({
+				cwd: rig.cwd,
+				sessionId: "other-session",
+				scope: rig.runtime.sessionScope,
+				transcript: readTranscript(SessionManager.inMemory(rig.cwd)),
+			});
+			expect(entry?.content).toContain("other blocker");
+			expect(entry?.content).not.toContain("old row text");
+			expect(entry?.details.rows ?? []).toEqual([]);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("drops staged slot rows when a gate rewrite shortens the staged text", async () => {
+		// RECURRENCE GUARDED: #6623 G3. withoutGone spread the staged message,
+		// replaced its content and kept the old rows.
+		const rig = makeRig("pi-lens-6623-slot-rows-");
+		try {
+			rig.lensGuard = true;
+			const filler = fillerBlocker(rig, 300);
+			late(rig, [[1, "r1", "bad row END"]], "lsp", "error");
+			await readOnlyTurn(rig);
+			expect(
+				readDeliverySlot(rig.cwd, SESSION).staged?.rows ?? [],
+			).toHaveLength(1);
+			const other = new RuntimeCoordinator();
+			other.setTelemetryIdentity({ sessionId: "session-other" });
+			other.beginTurn();
+			syncGitGuardRecord(
+				other,
+				rig.cacheManager,
+				rig.cwd,
+				filler,
+				undefined,
+				true,
+			);
+			const staged = readDeliverySlot(rig.cwd, SESSION).staged;
+			expect(staged?.content ?? "").not.toContain("filler blocker");
+			expect(staged?.rows ?? []).toEqual([]);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("drops rows when a passing test run rewrites the record text", () => {
+		// RECURRENCE GUARDED: #6623 G3. clearGitGuardTestFailure spread the old
+		// record, replaced its content with the blocker text and kept rows.
+		const rig = makeRig("pi-lens-6623-clear-rows-");
+		try {
+			const file = touch(rig, "own.ts");
+			const testFile = path.join(rig.cwd, "t.test.ts");
+			fs.writeFileSync(testFile, "test();\n");
+			const ownText =
+				"Unresolved from this turn — own.ts:\n🔴 STOP — own blocker";
+			const FAILURE = "❌ 1 test failed\n  adds";
+			const row: ToldRow = {
+				id: "old-row@1:1",
+				kind: "error",
+				file: "run.ts",
+			};
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					content: `${ownText}\n\n${FAILURE}`,
+					blockerContent: ownText,
+					blockingFiles: [file],
+					testFailures: true,
+					testFailureContent: FAILURE,
+					testFailureFiles: [testFile],
+					hasBlockers: true,
+					affectedFiles: [file, testFile],
+					sessionId: SESSION,
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+					rows: [row],
+				},
+				rig.cwd,
+			);
+			clearGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, [
+				testFile,
+			]);
+			const data = rig.cacheManager.readCache<Record<string, unknown>>(
+				"turn-end-findings",
+				rig.cwd,
+				Number.POSITIVE_INFINITY,
+			)?.data;
+			expect(data?.content).toBe(ownText);
+			expect(data?.rows).toBeUndefined();
 		} finally {
 			rig.cleanup();
 		}
