@@ -3045,6 +3045,69 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 	};
 	const count = (text: string | undefined, needle: string) =>
 		(text ?? "").split(needle).length - 1;
+
+	it("names and keys late runner rows by each row's own file", async () => {
+		// RECURRENCE GUARDED: #6623 G1. splitLateRows named every row by
+		// pending.filePath, so an equal row in another file was dropped as told,
+		// and the row text named the pending file.
+		const rig = makeRig("pi-lens-6623-g1-");
+		try {
+			const host = piHost(rig);
+			const a = touch(rig, "run-a.ts", "export const a = 1;\n");
+			const b = touch(rig, "run-b.ts", "export const b = 1;\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(a, past, past);
+			fs.utimesSync(b, past, past);
+			const defer = () => {
+				deferRunnerFindings({
+					filePath: a,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "slow-runner",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: [a, b].map((file, i) => ({
+							...runnerDiagnostic(file, "same message"),
+							id: `rf-${i}`,
+							rule: "same-rule",
+							line: 1,
+							column: 1,
+						})),
+					}),
+				});
+			};
+			defer();
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("run-a.ts:1:1 [same-rule] same message");
+			expect(first?.content).toContain("run-b.ts:1:1 [same-rule] same message");
+			// Same write repeats: both rows are told, so neither comes again.
+			defer();
+			const repeat = await lateTurn(rig, host);
+			expect(repeat?.content ?? "").not.toContain("same-rule");
+			// Next write to b only: a stays told, b is news (its own mtime moved).
+			const later = new Date(Date.now() - 5_000);
+			fs.writeFileSync(b, "export const b = 2;\n");
+			fs.utimesSync(b, later, later);
+			rig.runtime.bumpFileSeq(b);
+			rig.cacheManager.addModifiedRange(
+				b,
+				{ start: 1, end: 1 },
+				false,
+				rig.cwd,
+				rig.runtime.telemetrySessionId,
+			);
+			defer();
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain(
+				"run-b.ts:1:1 [same-rule] same message",
+			);
+			expect(second?.content).not.toContain("run-a.ts:1:1 [same-rule]");
+		} finally {
+			rig.cleanup();
+		}
+	});
 	const LONG = (name: string) => `${name} ${"q".repeat(90)} ${name}-END`;
 
 	it.each([
@@ -3156,6 +3219,65 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			}
 		},
 	);
+
+	it("never turns a clipped first error into the short line after the next write", async () => {
+		// RECURRENCE GUARDED: #6623 G2. Turn-end fitting accepted the first listed
+		// row with only its place and rule, then recorded it as a full error row,
+		// so after the next write the agent got the short line pointing at text
+		// the transcript never held.
+		const rig = makeRig("pi-lens-6623-first-cut-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 780);
+			const message = `bad ${"k".repeat(250)} END`;
+			const defer = () => {
+				const file = path.join(rig.cwd, "run.ts");
+				deferRunnerFindings({
+					filePath: file,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "lsp",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: [
+							{
+								...runnerDiagnostic(file, message),
+								id: "lsp-1-r1",
+								rule: "r1",
+								line: 1,
+								severity: "error",
+								lateDelta: "unknown",
+							},
+						],
+					}),
+				});
+			};
+			const file = touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			defer();
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("run.ts:1:1 [r1] ");
+			expect(first?.content).not.toContain(" END");
+			expect(first?.details.rows).toHaveLength(1);
+			// Same write repeats: counts as told, so it does not come again.
+			defer();
+			const repeat = await lateTurn(rig, host);
+			expect(repeat?.content ?? "").not.toContain("run.ts:1:1 [r1]");
+			// Next write: the full text is not in the transcript, so it is told in
+			// full again, never as the short line.
+			clearFiller(rig, filler);
+			touch(rig, "run.ts", "export const a = 2;\n");
+			defer();
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain(" END");
+			expect(second?.content).not.toContain("The same 1 error as before");
+		} finally {
+			rig.cleanup();
+		}
+	});
 
 	it("ends a result whose first row alone cannot fit", async () => {
 		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
@@ -3782,6 +3904,153 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(await tell("mcp-session-1")).toContain("filler.ts");
 			expect(await tell("mcp-session-1")).toBeUndefined();
 			expect(await tell("mcp-session-2")).toContain("filler.ts");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("does not claim old rows when a retirement rewrite replaces the record text", async () => {
+		// RECURRENCE GUARDED: #6623 G3. Partition retirement spread the stored
+		// record, replaced content with the surviving partition's text and kept
+		// rows; a reader with no slot then recorded rows the text never held.
+		const rig = makeRig("pi-lens-6623-rewrite-rows-");
+		try {
+			const own = touch(rig, "own.ts", "export const a = 1;\n");
+			const otherFile = touch(rig, "other.ts", "export const b = 1;\n");
+			const ownText =
+				"Unresolved from this turn — own.ts:\n🔴 STOP — own blocker";
+			const otherText =
+				"Unresolved from this turn — other.ts:\n🔴 STOP — other blocker";
+			const row: ToldRow = {
+				id: "old-row@1:1",
+				kind: "error",
+				file: "run.ts",
+			};
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					content: `${ownText}\n\nrun.ts:1:1 [r] old row text`,
+					blockerContent: ownText,
+					blockingFiles: [own],
+					carriedBlockers: [
+						{
+							sessionId: "other-session",
+							blockerContent: otherText,
+							blockingFiles: [otherFile],
+							blockerWrittenAt: Date.now(),
+						},
+					],
+					hasBlockers: true,
+					affectedFiles: [own, otherFile],
+					sessionId: SESSION,
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+					rows: [row],
+					consumed: false,
+				},
+				rig.cwd,
+			);
+			rig.runtime.beginTurn();
+			await handleTurnEnd({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd, undefined, true),
+			});
+			const entries = createTranscriptEntries({
+				runtime: rig.runtime,
+				cacheManager: rig.cacheManager,
+				testRunnerOwnerId: "owner-3813",
+				isShown: () => false,
+			});
+			const entry = entries.draft({
+				cwd: rig.cwd,
+				sessionId: "other-session",
+				scope: rig.runtime.sessionScope,
+				transcript: readTranscript(SessionManager.inMemory(rig.cwd)),
+			});
+			expect(entry?.content).toContain("other blocker");
+			expect(entry?.content).not.toContain("old row text");
+			expect(entry?.details.rows ?? []).toEqual([]);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("drops staged slot rows when a gate rewrite shortens the staged text", async () => {
+		// RECURRENCE GUARDED: #6623 G3. withoutGone spread the staged message,
+		// replaced its content and kept the old rows.
+		const rig = makeRig("pi-lens-6623-slot-rows-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 300);
+			late(rig, [[1, "r1", "bad row END"]], "lsp", "error");
+			const entry = await lateTurn(rig, host);
+			expect(entry?.details.rows).toHaveLength(1);
+			const other = new RuntimeCoordinator();
+			other.setTelemetryIdentity({ sessionId: "session-other" });
+			other.beginTurn();
+			syncGitGuardRecord(
+				other,
+				rig.cacheManager,
+				rig.cwd,
+				filler,
+				undefined,
+				true,
+			);
+			const staged = readDeliverySlot(rig.cwd, SESSION).staged;
+			expect(staged?.content ?? "").not.toContain("filler blocker");
+			expect(staged?.rows ?? []).toEqual([]);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("drops rows when a passing test run rewrites the record text", () => {
+		// RECURRENCE GUARDED: #6623 G3. clearGitGuardTestFailure spread the old
+		// record, replaced its content with the blocker text and kept rows.
+		const rig = makeRig("pi-lens-6623-clear-rows-");
+		try {
+			const file = touch(rig, "own.ts");
+			const testFile = path.join(rig.cwd, "t.test.ts");
+			fs.writeFileSync(testFile, "test();\n");
+			const ownText =
+				"Unresolved from this turn — own.ts:\n🔴 STOP — own blocker";
+			const FAILURE = "❌ 1 test failed\n  adds";
+			const row: ToldRow = {
+				id: "old-row@1:1",
+				kind: "error",
+				file: "run.ts",
+			};
+			rig.cacheManager.writeCache(
+				"turn-end-findings",
+				{
+					content: `${ownText}\n\n${FAILURE}`,
+					blockerContent: ownText,
+					blockingFiles: [file],
+					testFailures: true,
+					testFailureContent: FAILURE,
+					testFailureFiles: [testFile],
+					hasBlockers: true,
+					affectedFiles: [file, testFile],
+					sessionId: SESSION,
+					projectSeqStart: 0,
+					projectSeqEnd: 0,
+					fileSeqByPath: {},
+					fileContentHashes: {},
+					rows: [row],
+				},
+				rig.cwd,
+			);
+			clearGitGuardTestFailure(rig.cacheManager, rig.cwd, rig.runtime, [
+				testFile,
+			]);
+			const data = rig.cacheManager.readCache<Record<string, unknown>>(
+				"turn-end-findings",
+				rig.cwd,
+				Number.POSITIVE_INFINITY,
+			)?.data;
+			expect(data?.content).toBe(ownText);
+			expect(data?.rows).toBeUndefined();
 		} finally {
 			rig.cleanup();
 		}

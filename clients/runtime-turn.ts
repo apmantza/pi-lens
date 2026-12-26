@@ -1808,6 +1808,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const split = splitLateRows(found, {
 			file,
 			filePath,
+			fileOf: (path) => toDisplayPath(toRunnerDisplayPath(cwd, path)),
 			transcript: deps.transcript,
 			composed: composedRows,
 		});
@@ -7270,8 +7271,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						stop = true;
 						break;
 					}
-					for (const { finding } of printed)
-						printedLate.set(finding, split.rowOf.get(finding));
+					for (const row of printed) {
+						const rowTold = split.rowOf.get(row.finding);
+						printedLate.set(
+							row.finding,
+							rowTold && row.listed && start + row.end > keptChars
+								? { ...rowTold, cut: true }
+								: rowTold,
+						);
+					}
 					if (cutPart && printed.length === 0 && at > 0) {
 						keptChars = at - "\n\n".length;
 						break;

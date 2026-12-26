@@ -108,7 +108,9 @@ describe("#6623: a scanner answer too long for one message loses no row", () => 
 		handle.session.sessionManager.getBranch().flatMap((entry) => {
 			if (entry.type !== "custom_message") return [];
 			const rows = [
-				...String(entry.content).matchAll(/scanned\.ts:(\d+):1 \[/g),
+				...String(entry.content).matchAll(
+					/scanned\.ts:(\d+):1 \[[^\]]+\] row \1 q{100}/g,
+				),
 			].map((match) => Number(match[1]));
 			return rows.length === 0
 				? []

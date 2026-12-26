@@ -120,7 +120,7 @@ export class LateAnswerModel {
 	told(output: string, driver: LateAnswerDriver): void {
 		const held = new Set(driver.published().map((f) => f.message));
 		for (const part of output.split("\n\n")) {
-			const late = part.includes("rust-analyzer found ");
+			const late = /(?:^|\n)\S+ found \d+ /.test(part);
 			for (const message of new Set(part.match(/finding-\d+/g))) {
 				if (part.includes("before your last edit") && this.reached.has(message))
 					throw new Error(`rule 6: ${message} told again after an edit`);

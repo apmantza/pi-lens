@@ -11,18 +11,23 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
+	errorGoneAt,
 	resetLateDelta,
 	unreadIds,
 } from "../../clients/dispatch/late-delta.js";
 import { blockerSection } from "../../clients/open-blockers.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { setupTestEnvironment } from "./test-utils.js";
 import {
 	appendToldLine,
 	openFindings,
 	findingMessage,
 	lateRowLine,
 	noteDroppedRun,
+	noteLateAnswer,
 	readTranscript,
 	renderFindingMessage,
 	sectionId,
@@ -32,6 +37,7 @@ import {
 	TOLD_LINE_ENTRY_TYPE,
 	splitTold,
 	toldBlocker,
+	toldRow,
 	type ToldText,
 	withToldTexts,
 } from "../../clients/transcript-delivery.js";
@@ -581,5 +587,121 @@ describe("#6623: the record of warnings nobody read", () => {
 		);
 		noteDroppedRun(FILE, { diagnostics });
 		expect(unreadIds(FILE).size).toBe(512);
+	});
+
+	it("keys a row in another file by that row's own file", () => {
+		// RECURRENCE GUARDED: #6623 G1. A late runner can keep a row from a file
+		// other than the pending one; its answer and unread records must follow it.
+		const env = setupTestEnvironment("pi-lens-6623-g1-records-");
+		try {
+			const pending = path.join(env.tmpDir, "a.sh");
+			const OTHER = path.join(env.tmpDir, "b.sh");
+			fs.writeFileSync(pending, "echo a\n");
+			fs.writeFileSync(OTHER, "echo b\n");
+			const warning = { ...row("warning", 1), filePath: OTHER };
+			const error = { ...row("error", 2), filePath: OTHER };
+			noteDroppedRun(pending, { diagnostics: [warning] });
+			noteLateAnswer(OTHER, "lsp", []);
+			noteLateAnswer(pending, "lsp", [error]);
+			const id = toldRow(error, "", OTHER).id.split("@")[0] ?? "";
+			expect(unreadIds(OTHER).has(toldRow(warning, "", OTHER).id)).toBe(true);
+			expect(unreadIds(pending).size).toBe(0);
+			expect(errorGoneAt(OTHER, id)).toBeDefined();
+			expect(errorGoneAt(pending, id)).toBeUndefined();
+			// A cut warning of another file is recorded under that file too.
+			const split = splitLateRows([warning], {
+				file: "a.sh",
+				filePath: pending,
+				fileOf: () => "b.sh",
+			});
+			settleWarnings(pending, split, () => false);
+			expect(unreadIds(OTHER).has(toldRow(warning, "", OTHER).id)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("asks errorGoneAt about the row's own file", () => {
+		// RECURRENCE GUARDED: #6623 G1. A gone error in another file must be
+		// judged against that file's answers, not the pending file's.
+		const env = setupTestEnvironment("pi-lens-6623-g1-gone-");
+		try {
+			const pending = path.join(env.tmpDir, "a.sh");
+			const OTHER = path.join(env.tmpDir, "b.sh");
+			fs.writeFileSync(pending, "echo a\n");
+			fs.writeFileSync(OTHER, "echo b\n");
+			const t0 = new Date(Date.now() - 5_000);
+			fs.utimesSync(OTHER, t0, t0);
+			const error: Diagnostic = {
+				...row("error", 2),
+				filePath: OTHER,
+				lateDelta: "unknown",
+			};
+			noteLateAnswer(OTHER, "lsp", []);
+			const t1 = new Date(Date.now() - 1_000);
+			fs.utimesSync(OTHER, t1, t1);
+			noteLateAnswer(OTHER, "lsp", [error]);
+			const told = toldRow(error, "b.sh", OTHER);
+			const session = SessionManager.inMemory(env.tmpDir);
+			session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [{ ...told, mtimeMs: t0.getTime() - 1_000 }],
+			});
+			const split = splitLateRows([error], {
+				file: "a.sh",
+				filePath: pending,
+				fileOf: () => "b.sh",
+				transcript: readTranscript(session),
+			});
+			expect(split.listed).toContain(error);
+			expect(split.repeated).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#6623: an old row without the cut mark keeps its meaning", () => {
+	it("treats an old error row as its full text", () => {
+		// RECURRENCE GUARDED: #6623 G2. An entry from before the optional mark
+		// still counts as showing the error in full.
+		const env = setupTestEnvironment("pi-lens-6623-old-row-");
+		try {
+			const pending = path.join(env.tmpDir, "a.sh");
+			const file = path.join(env.tmpDir, "b.sh");
+			fs.writeFileSync(pending, "echo a\n");
+			fs.writeFileSync(file, "echo b\n");
+			const t0 = new Date(Date.now() - 5_000);
+			const t1 = new Date(Date.now() - 1_000);
+			fs.utimesSync(file, t1, t1);
+			const error: Diagnostic = {
+				id: "r",
+				tool: "t",
+				filePath: file,
+				line: 2,
+				severity: "error",
+				semantic: "warning",
+				message: "m",
+				lateDelta: "unknown",
+			};
+			const told = toldRow(error, "b.sh", file);
+			expect(told.cut).toBeUndefined();
+			const session = SessionManager.inMemory(env.tmpDir);
+			session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [{ ...told, mtimeMs: t0.getTime() }],
+			});
+			const split = splitLateRows([error], {
+				file: "a.sh",
+				filePath: pending,
+				fileOf: () => "b.sh",
+				transcript: readTranscript(session),
+			});
+			expect(split.repeated).toContain(error);
+			expect(split.listed).toEqual([]);
+			expect(split.rowOf.get(error)?.short).toBe(true);
+		} finally {
+			env.cleanup();
+		}
 	});
 });

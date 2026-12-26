@@ -2167,6 +2167,9 @@ function withoutGone(
 		blockerDeliveries: message.blockerDeliveries?.filter(
 			({ filePath }) => !gone.files.has(guardPathKey(filePath, cwd)),
 		),
+		// The new text no longer holds the old rows: claiming them would tell
+		// the transcript rows the agent never received. At most one repeat.
+		rows: undefined,
 	};
 }
 
@@ -2344,14 +2347,17 @@ function retireOwnPartition(
 	logCarriedDrops(cwd, dropped);
 	const fields = blockerPartitionFields(kept);
 	const owner = fields.owner ?? stored.sessionId;
+	const content = [
+		fields.blockerContent,
+		testFailures ? stored.testFailureContent : undefined,
+	]
+		.filter((value): value is string => !!value)
+		.join("\n\n");
 	settleGuardRecord(runtime, cacheManager, cwd, stored, {
 		...stored,
-		content: [
-			fields.blockerContent,
-			testFailures ? stored.testFailureContent : undefined,
-		]
-			.filter((value): value is string => !!value)
-			.join("\n\n"),
+		content,
+		// The rewritten text does not hold the old rows: claim only what it has.
+		rows: undefined,
 		blockerContent: fields.blockerContent,
 		blockingFiles: fields.blockingFiles,
 		carriedBlockers: fields.carriedBlockers,
@@ -3149,6 +3155,7 @@ export function clearGitGuardTestFailure(
 	settleGuardRecord(runtime, cacheManager, cwd, existing, {
 		...existing,
 		content: blockerContent,
+		rows: undefined,
 		blockerContent,
 		affectedFiles,
 		testFailures: remainingFiles.length > 0,
