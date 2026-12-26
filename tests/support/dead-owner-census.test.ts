@@ -159,7 +159,7 @@ describe("#5528 dead-owner census", () => {
 	it("bounds one file's lines and counts the rest", async () => {
 		const total = CENSUS_MAX_LINES_PER_FILE + 3;
 		const rows = Array.from({ length: total }, (_, i) => ({
-			pid: 8000 + i,
+			pid: FIXTURE_PID_3 - 1 - i,
 			ppid: 1,
 			command: "ast-grep lsp",
 		}));
