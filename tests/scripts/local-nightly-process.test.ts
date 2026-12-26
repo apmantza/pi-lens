@@ -282,8 +282,8 @@ esac`,
 	// Recurrence: #6634 review F2. The refresh removed every planned fixture's
 	// marker, and a plan without go left go's marker stale after gopls changed.
 	it.each([
-		["expert", ["expert", "go"], ["go", "rust-borrow"]],
-		["gopls", ["expert"], ["expert", "rust-borrow"]],
+		["expert", ["expert", "go"], ["go", "go-other", "rust-borrow"]],
+		["gopls", ["go", "expert"], ["expert", "rust-borrow"]],
 	] as const)(
 		"refreshes only the markers of fixtures that use %s",
 		(program, planned, left) => {
@@ -291,7 +291,7 @@ esac`,
 			const bin = join(root, "lens/bin");
 			const installed = join(root, "cache/installed");
 			mkdirSync(installed, { recursive: true });
-			for (const lang of ["expert", "go", "rust-borrow"])
+			for (const lang of ["expert", "go", "go-other", "rust-borrow"])
 				writeFileSync(join(installed, lang), "");
 			executable(join(bin, "expert"), "echo old");
 			executable(join(bin, "gopls"), "echo old");
@@ -303,7 +303,7 @@ esac`,
 					servers: [],
 					programs: {
 						expert: ["expert"],
-						gopls: ["go"],
+						gopls: ["go", "go-other"],
 						"rust-analyzer": ["rust", "rust-borrow"],
 					},
 				})}' ;;
@@ -314,6 +314,100 @@ esac`,
 			expect(readdirSync(installed).sort()).toEqual([...left].sort());
 		},
 	);
+
+	// Recurrence: #6634 round 4 G1. The recipe writes a regular launcher, so
+	// --refresh deleted it and the Java rows could not run.
+	it("refuses to refresh a launcher that the install recipe owns", () => {
+		const script = nightlyScript();
+		const bin = join(root, "lens/bin");
+		const jdk = join(root, "jdk25");
+		mkdirSync(join(root, "cache/installed"), { recursive: true });
+		executable(join(jdk, "bin/java"), "echo java");
+		mkdirSync(bin, { recursive: true });
+		const recipe = spawnSync(
+			"bash",
+			[
+				join(ROOT, "scripts/provision-lsp-servers.sh"),
+				"--step",
+				"publish_java",
+			],
+			{
+				encoding: "utf8",
+				env: {
+					PATH: [stubs, "/usr/bin", "/bin"].join(delimiter),
+					PI_LENS_HOME: join(root, "lens"),
+					JDTLS_JAVA_HOME: jdk,
+				},
+			},
+		);
+		expect(recipe.status, recipe.stderr).toBe(0);
+		executable(
+			join(stubs, "node"),
+			`case $1 in
+*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["java"] }, servers: [], programs: { jdtls: ["java"] } })}' ;;
+esac`,
+		);
+		const result = runNightlyScript(script, "jdtls");
+		expect(result.status, result.stdout + result.stderr).toBe(70);
+		expect(result.stdout + result.stderr).toContain(
+			"is not a program that pi-lens downloaded into the volume",
+		);
+		expect(existsSync(join(bin, "jdtls"))).toBe(true);
+	});
+
+	// Recurrence: #6634 round 4 G2. A stop between deleting the program and its
+	// markers left warm markers for a missing program.
+	it("clears refresh markers before the program and stops if a marker cannot go", () => {
+		const script = nightlyScript();
+		const bin = join(root, "lens/bin");
+		const installed = join(root, "cache/installed");
+		mkdirSync(installed, { recursive: true });
+		writeFileSync(join(installed, "expert"), "");
+		executable(join(bin, "expert"), "echo old");
+		executable(
+			join(stubs, "rm"),
+			'for a; do [ "$a" = expert ] && exit 1; done\nexec /bin/rm "$@"',
+		);
+		executable(
+			join(stubs, "node"),
+			`case $1 in
+*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [], programs: { expert: ["expert"] } })}' ;;
+esac`,
+		);
+		const result = runNightlyScript(script, "expert");
+		expect(result.status, result.stdout + result.stderr).toBe(70);
+		expect(result.stdout + result.stderr).toContain("refresh markers");
+		expect(existsSync(join(bin, "expert"))).toBe(true);
+		expect(existsSync(join(installed, "expert"))).toBe(true);
+	});
+
+	// Recurrence: #6634 round 4 G3. --refresh=expert with no planned Expert
+	// fixture deleted the program and nothing installed it again.
+	it("refuses a refresh that no planned fixture uses, before removing anything", () => {
+		const script = nightlyScript();
+		const bin = join(root, "lens/bin");
+		const installed = join(root, "cache/installed");
+		mkdirSync(installed, { recursive: true });
+		writeFileSync(join(installed, "expert"), "");
+		executable(join(bin, "expert"), "echo old");
+		executable(
+			join(stubs, "node"),
+			`case $1 in
+*plan.mjs) echo '${JSON.stringify({
+				layers: { lsp: ["go"] },
+				servers: [],
+				programs: { expert: ["expert"], gopls: ["go"] },
+			})}' ;;
+esac`,
+		);
+		const result = runNightlyScript(script, "expert");
+		expect(result.status, result.stdout + result.stderr).toBe(70);
+		expect(result.stdout + result.stderr).toContain(
+			"not used by any fixture in the plan",
+		);
+		expect(existsSync(join(bin, "expert"))).toBe(true);
+		expect(existsSync(join(installed, "expert"))).toBe(true);
+	});
 
 	// Recurrence: #6634 review F2. REFRESH_PROGRAM came from the env straight
 	// into a path, so a traversal removed a file outside $PI_LENS_HOME/bin.

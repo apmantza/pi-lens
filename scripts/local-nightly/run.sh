@@ -97,16 +97,26 @@ if [ -n "${REFRESH_PROGRAM:-}" ]; then
     stop "refresh program \"$REFRESH_PROGRAM\" is not a plain file name"
   fi
   program="$PI_LENS_HOME/bin/$REFRESH_PROGRAM"
-  if [ -L "$program" ] || [ ! -f "$program" ]; then
+  if [ -L "$program" ] || [ ! -f "$program" ] ||
+    grep -qxF '# provision-lsp-servers.sh owns this launcher; --refresh refuses it' "$program"; then
     stop "$REFRESH_PROGRAM is not a program that pi-lens downloaded into the volume"
   fi
-  say "refresh: $REFRESH_PROGRAM"
-  rm -- "$program" || stop "$REFRESH_PROGRAM could not be removed"
   mapfile -t refreshed < <(jq -r --arg program "$REFRESH_PROGRAM" \
     '.programs[$program][]?' /out/plan.json)
-  if [ "${#refreshed[@]}" -gt 0 ]; then
-    (cd /cache/installed && rm -f -- "${refreshed[@]}")
+  mapfile -t planned < <(jq -r '.layers[][]?' /out/plan.json)
+  used=
+  for fixture in "${refreshed[@]}"; do
+    for layer_fixture in "${planned[@]}"; do
+      [ "$fixture" = "$layer_fixture" ] && used=1 && break 2
+    done
+  done
+  if [ -z "$used" ]; then
+    stop "$REFRESH_PROGRAM is not used by any fixture in the plan"
   fi
+  say "refresh: $REFRESH_PROGRAM"
+  (cd /cache/installed && rm -f -- "${refreshed[@]}") ||
+    stop "the refresh markers for $REFRESH_PROGRAM could not be removed"
+  rm -- "$program" || stop "$REFRESH_PROGRAM could not be removed"
 fi
 
 # pi-lens installs the other servers on their first use, and an install can
