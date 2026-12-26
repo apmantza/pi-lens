@@ -148,10 +148,10 @@ export function judgeLateAnswer(
 }
 
 /**
- * #6626: findings an edit carried are older than the widget record, and a scan
- * that covered nothing answered nothing: neither is recorded. Only an answer
- * {@link mayRetireRecorded} would let retire a blocker removes a row there, so
- * the two never disagree; every other publication only adds.
+ * #6626: findings an edit carried are older than the widget record, so they are
+ * not recorded. Only an answer {@link mayRetireRecorded} would let retire a
+ * blocker removes a row there, so the two never disagree; every other
+ * publication only adds. A scan that covered nothing names no bytes.
  */
 function recordJudgedAnswer(
 	pair: PendingAuxCoverageEntry,
@@ -161,11 +161,10 @@ function recordJudgedAnswer(
 	const published =
 		verdict.kind === "answered"
 			? !verdict.carried
-			: verdict.kind === "clean"
-				? entry?.notCovered !== true
-				: verdict.kind === "stale" ||
-					verdict.kind === "unconfirmed" ||
-					entry?.unconfirmed === true;
+			: verdict.kind === "clean" ||
+				verdict.kind === "stale" ||
+				verdict.kind === "unconfirmed" ||
+				entry?.unconfirmed === true;
 	if (!published) return;
 	const bytes = readBytes(pair.filePath);
 	const answer =

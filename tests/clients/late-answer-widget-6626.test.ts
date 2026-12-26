@@ -308,6 +308,10 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		notCovered = true;
 		await turnEnd();
 		expect(messages()).toEqual(["earlier row", "typed row"]);
+		// The turn end consumed the pair, so "deferred" would promise nothing.
+		expect(note()).toBe(
+			"opengrep's late answer is not confirmed for the current file (diagnostics are incomplete)",
+		);
 	});
 
 	it("replaces that server's rows with the late answer", async () => {
@@ -645,8 +649,10 @@ describe("a late typescript answer nothing proves current (#6626)", () => {
 			},
 		],
 	])("keeps saying so after %s", async (_name, end) => {
-		answers([lateTs]);
+		// The pair stays for a newer answer.
+		answers([]);
 		await turnEnd();
+		expect(note()).toBe(unconfirmedNote);
 		await end();
 		expect(note()).toBe(unconfirmedNote);
 	});
@@ -729,8 +735,12 @@ describe("a late typescript answer nothing proves current (#6626)", () => {
 						semantic: "blocking",
 						tool: "ts",
 						serverId: "typescript",
+						runnerId: "lsp",
 					},
 				],
+				undefined,
+				undefined,
+				SESSION,
 			);
 			answers(diags);
 			await turnEnd();
