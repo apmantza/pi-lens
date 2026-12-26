@@ -78,19 +78,48 @@ export function writeLargeProject(fx, workspace) {
 }
 
 /**
- * What one cascade's latency rows say about the requests behind its waits, for
- * a server that is asked (`textDocument/diagnostic`):
+ * What one cascade's latency rows say about the requests behind its waits:
+ *
+ * - `unlogged`: files the rows cannot judge. Each importer leaves one complete
+ *   `lsp_touch_file` row, and a row that counts below has its fields.
+ *
+ * For a server that is asked (`textDocument/diagnostic`):
  *
  * - `waits`: importers whose unanswered wait ran on with no request behind it.
  *   A request that ran out covers its own time only.
  * - `cut`: importers whose request went out with too little time to be
  *   answered, or did not go out for that reason.
  */
-export function requestsBehindWaits(rows) {
+export function requestsBehindWaits(rows, importers) {
 	const at = (row) => Date.parse(row.ts);
 	const timedOut = rows.filter(
 		(row) => row.phase === "lsp_pull_diagnostic_timeout",
 	);
+	const complete = (row) =>
+		[at(row), row.durationMs].every(Number.isFinite) &&
+		(row.phase !== "lsp_pull_diagnostic_timeout" ||
+			Number.isFinite(row.metadata?.effectiveBudgetMs));
+	const touched = new Set(
+		rows
+			.filter(
+				(row) =>
+					row.phase === "lsp_touch_file" &&
+					row.metadata?.source === "cascade" &&
+					complete(row),
+			)
+			.map((row) => path.basename(row.filePath)),
+	);
+	const unlogged = [
+		...importers.filter((file) => !touched.has(path.basename(file))),
+		...rows
+			.filter(
+				(row) =>
+					(row.phase === "lsp_diagnostics_timeout" ||
+						row.phase === "lsp_pull_diagnostic_timeout") &&
+					!complete(row),
+			)
+			.map((row) => row.filePath),
+	];
 	const waits = rows.flatMap((row) => {
 		if (row.phase !== "lsp_diagnostics_timeout") return [];
 		const startedAt = at(row) - row.durationMs - WAIT_SLACK_MS;
@@ -111,21 +140,31 @@ export function requestsBehindWaits(rows) {
 			? [row.filePath]
 			: [],
 	);
-	return { waits, cut };
+	return { unlogged, waits, cut };
 }
 
 /**
- * The phase's verdict over its edits. Every first cascade must conclude; for a
- * server that is asked, no wait may run without a request and no request may be
- * cut short.
+ * The phase's verdict over its edits. The server must be in the mode its
+ * fixture expects, or the wrong checks would run. Every first cascade must
+ * conclude and leave its rows; for a server that is asked, no wait may run
+ * without a request and no request may be cut short.
  */
-export function judgeLargeEdits(edits, { asked }) {
+export function judgeLargeEdits(edits, { expected, modes }) {
+	const asked = expected === "pull";
 	const names = (files) =>
 		[...new Set(files.map((file) => path.basename(file)))].join(", ");
-	const problems = edits.flatMap((step, i) => {
+	const actual = [...new Set(modes)].join(" and ") || "not running";
+	const wrongMode =
+		actual === expected
+			? []
+			: [`the server is ${actual}, the fixture expects ${expected}`];
+	const wrongEdits = edits.flatMap((step, i) => {
 		const label = `edit ${i + 1} (${step.edit}, cascade ${step.startedMs} ms after the write)`;
 		return [
 			...(step.state === "conclusive" ? [] : [`${label}: ${step.detail}`]),
+			...(step.unlogged.length > 0
+				? [`${label}: no complete latency row for ${names(step.unlogged)}`]
+				: []),
 			...(asked && step.waits.length > 0
 				? [`${label}: waited without a request for ${names(step.waits)}`]
 				: []),
@@ -134,6 +173,7 @@ export function judgeLargeEdits(edits, { asked }) {
 				: []),
 		];
 	});
+	const problems = [...wrongMode, ...wrongEdits];
 	const total = (key) => edits.reduce((sum, step) => sum + step[key].length, 0);
 	const requests = asked
 		? `waits without a request: ${total("waits")}, requests cut short: ${total("cut")}`

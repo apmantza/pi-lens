@@ -676,7 +676,11 @@ describe("runLspCascade (#1712)", () => {
 		/** cascade.log as the lane reads it, after the last attempt. */
 		cascadeLog?: (workspace: string, ranAt: number) => string;
 		/** The large project's phase (#6627): its latency rows, per cascade. */
-		large?: { mode: "pull" | "push"; rows?: (workspace: string) => unknown[] };
+		large?: {
+			/** The mode the server reports; the fixture expects "pull". */
+			mode: "pull" | "push-only";
+			rows?: (workspace: string) => unknown[];
+		};
 	}) {
 		const base = CASCADE_FIXTURES[0];
 		const fixture = {
@@ -775,6 +779,11 @@ describe("runLspCascade (#1712)", () => {
 						{
 							launchVariant: opts.launchVariant ?? "native-ts7",
 							workspaceDiagnosticsSupport: { mode: opts.large?.mode },
+						},
+						// A helper server publishes beside every language server.
+						{
+							serverId: "typos",
+							workspaceDiagnosticsSupport: { mode: "push-only" },
 						},
 					]),
 					shutdown: vi.fn(async () => undefined),
@@ -1297,6 +1306,10 @@ describe("runLspCascade (#1712)", () => {
 				},
 			});
 		};
+		const pushFixture = {
+			...CASCADE_FIXTURES.find((f) => f.lang === "typescript7")!.large!,
+			mode: "push-only" as const,
+		};
 		/** The phase paces its edits, so it runs on a fake clock. */
 		async function runLarge(opts: Parameters<typeof runLane>[0]) {
 			vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
@@ -1316,7 +1329,17 @@ describe("runLspCascade (#1712)", () => {
 				vi.useRealTimers();
 			}
 		}
+		/** The row each importer's touch in a cascade leaves. */
+		const touchRows = (workspace: string) =>
+			importers.map((rel) => ({
+				ts: "2026-12-24T19:27:54.000Z",
+				phase: "lsp_touch_file",
+				filePath: path.join(workspace, rel),
+				durationMs: 20,
+				metadata: { source: "cascade" },
+			}));
 		const lostWait = (workspace: string) => [
+			...touchRows(workspace),
 			{
 				ts: "2026-12-24T19:27:54.000Z",
 				phase: "lsp_diagnostics_timeout",
@@ -1328,7 +1351,7 @@ describe("runLspCascade (#1712)", () => {
 		it("breaks and repairs the exporter in turn and passes when each first cascade answers", async () => {
 			const seen: boolean[] = [];
 			const { failures, output, times, workspace } = await runLarge({
-				large: { mode: "pull" },
+				large: { mode: "pull", rows: touchRows },
 				run: (ws) => {
 					const run = answers(ws);
 					seen.push(run.result?.formatted !== "");
@@ -1366,7 +1389,7 @@ describe("runLspCascade (#1712)", () => {
 			// this lane, which asked again until it had one, stayed green.
 			let runs = 0;
 			const { failures, output } = await runLarge({
-				large: { mode: "pull" },
+				large: { mode: "pull", rows: touchRows },
 				run: (ws, attempt) => {
 					runs = attempt;
 					return answers(ws, attempt === 4 ? [large(3)] : []);
@@ -1407,11 +1430,13 @@ describe("runLspCascade (#1712)", () => {
 				filePath: "a.ts",
 				durationMs: 1010,
 			};
-			expect(requestsBehindWaits([pull(1000, 1000), wait])).toEqual({
+			expect(requestsBehindWaits([pull(1000, 1000), wait], [])).toEqual({
+				unlogged: [],
 				waits: [],
 				cut: [],
 			});
-			expect(requestsBehindWaits([pull(24, 24), wait])).toEqual({
+			expect(requestsBehindWaits([pull(24, 24), wait], [])).toEqual({
+				unlogged: [],
 				waits: ["a.ts"],
 				cut: ["a.ts"],
 			});
@@ -1423,10 +1448,10 @@ describe("runLspCascade (#1712)", () => {
 						cascadeMs: 100,
 						state: "conclusive",
 						detail: "",
-						...requestsBehindWaits([pull(24, 24)]),
+						...requestsBehindWaits([pull(24, 24)], []),
 					},
 				],
-				{ asked: true },
+				{ expected: "pull", modes: ["pull"] },
 			);
 			expect(judged.state).toBe("failed");
 			expect(judged.detail).toContain("request cut short for a.ts");
@@ -1434,16 +1459,88 @@ describe("runLspCascade (#1712)", () => {
 
 		it("does not count requests for a server that is not asked", async () => {
 			const { failures, output } = await runLarge({
-				large: { mode: "push", rows: lostWait },
+				fixture: { rename: undefined, large: pushFixture },
+				large: { mode: "push-only", rows: lostWait },
 				run: (ws) => answers(ws),
 			});
 			expect(failures).toBe(0);
 			expect(output).toContain("n/a, the server is not asked");
 		});
 
+		// Recurrence: #6631 review F3. The request checks ran only for a server
+		// that said "pull", so one that fell back to publishing passed unchecked.
+		it.each([
+			["push-only", undefined, "pull"],
+			["pull", pushFixture, "push-only"],
+		] as const)(
+			"reds a server that is %s where the fixture expects the other mode",
+			async (mode, fixtureLarge, expected) => {
+				const { failures, output } = await runLarge({
+					fixture: {
+						rename: undefined,
+						...(fixtureLarge && { large: fixtureLarge }),
+					},
+					large: { mode, rows: touchRows },
+					run: (ws) => answers(ws),
+				});
+				expect(failures).toBeGreaterThan(0);
+				expect(output).toContain(
+					`the server is ${mode}, the fixture expects ${expected}`,
+				);
+			},
+		);
+
+		it("reads a timeout row without its numbers as one it cannot judge", () => {
+			// Recurrence: #6631 review CR2. A missing number compares as false, so
+			// the wait or the short request it stood for was not counted.
+			const row = { ts: "2026-12-24T19:28:24Z", filePath: "a.ts" };
+			for (const bad of [
+				{ ...row, phase: "lsp_diagnostics_timeout" },
+				{ ...row, phase: "lsp_pull_diagnostic_timeout", durationMs: 24 },
+			])
+				expect(requestsBehindWaits([bad], []).unlogged).toEqual(["a.ts"]);
+		});
+
+		it("reds a run in which no language server says its mode", () => {
+			const judged = judgeLargeEdits([], { expected: "pull", modes: [] });
+			expect(judged.state).toBe("failed");
+			expect(judged.detail).toContain(
+				"the server is not running, the fixture expects pull",
+			);
+		});
+
+		// Recurrence: #6631 review CR2. With no rows the judge counted 0 waits
+		// without a request and passed an edit it had not measured.
+		it.each<[string, (row: ReturnType<typeof touchRows>[number]) => unknown[]]>(
+			[
+				["no row", () => []],
+				["a row without a time", (row) => [{ ...row, ts: undefined }]],
+				[
+					"a row without a duration",
+					(row) => [{ ...row, durationMs: undefined }],
+				],
+				[
+					"only another caller's row",
+					(row) => [{ ...row, metadata: { source: "lsp_sync" } }],
+				],
+			],
+		)("reds an edit whose cascade left %s for an importer", async (_n, row) => {
+			const { failures, output } = await runLarge({
+				large: {
+					mode: "pull",
+					rows: (ws) => touchRows(ws).flatMap((r, i) => (i === 4 ? row(r) : r)),
+				},
+				run: (ws) => answers(ws),
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(output).toMatch(
+				/edit 1 \(fix, [^)]*\): no complete latency row for large3\.ts/,
+			);
+		});
+
 		it("reds an importer that keeps its finding after the repair", async () => {
 			const { failures, output } = await runLarge({
-				large: { mode: "pull" },
+				large: { mode: "pull", rows: touchRows },
 				run: (ws, attempt) =>
 					attempt === 2
 						? {

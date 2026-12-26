@@ -49,11 +49,12 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * `rename: { to, staleSpecifier, expectFindings }` adds the rename phase
  * (#1677): see `classifyRenameImporter`.
  *
- * `large: { importer, line, source, support }` writes the large project
- * (#6627, `cascade-large-project.mjs`): the path of importer `n`, its filler
- * line `i`, its text around those lines, and the files all of them need. The
- * lane then edits the exporter in quick succession and judges the first
- * cascade after each edit.
+ * `large: { mode, importer, line, source, support }` writes the large project
+ * (#6627, `cascade-large-project.mjs`): how the server gives its diagnostics
+ * (`pull`: it is asked, `push-only`: it publishes; another mode is red), the
+ * path of importer `n`, its filler line `i`, its text around those lines, and
+ * the files all of them need. The lane then edits the exporter in quick
+ * succession and judges the first cascade after each edit.
  *
  * `expectDefect: { skipReason, reason }` declares a known defect of the cascade
  * for this fixture, with its cause. The row is then a `known-defect` (its own
@@ -89,6 +90,7 @@ export const CASCADE_FIXTURES = [
 			expectFindings: "Cannot find module",
 		},
 		large: {
+			mode: "pull",
 			importer: (n) => `src/large${n}.ts`,
 			support: () => ({ "src/heavy.ts": typeHeavyModule(4) }),
 			line: typeHeavyLine,
@@ -105,6 +107,7 @@ export const CASCADE_FIXTURES = [
 		edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
 		expectFindings: "E0308|expected .* found",
 		large: {
+			mode: "pull",
 			importer: (n) => `src/large${n}.rs`,
 			support: (numbers) => ({
 				"src/lib.rs": ["a", "b", "c", ...numbers.map((n) => `large${n}`)]
@@ -125,6 +128,7 @@ export const CASCADE_FIXTURES = [
 		edit: { from: "(x int) int", to: "(x string) string" },
 		expectFindings: "cannot use",
 		large: {
+			mode: "push-only",
 			importer: (n) => `large${n}/large${n}.go`,
 			line: (i) => `func f${i}(x int) int { return x + ${i} }`,
 			source: (n, body) =>
@@ -140,6 +144,7 @@ export const CASCADE_FIXTURES = [
 		edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
 		expectFindings: "reportArgumentType|Argument of type",
 		large: {
+			mode: "pull",
 			importer: (n) => `large${n}.py`,
 			line: (i) => `def f${i}(x: int) -> int: return x + ${i}`,
 			source: (n, body) =>
@@ -159,6 +164,7 @@ export const CASCADE_FIXTURES = [
 		edit: { from: "int foo(int x)", to: "String foo(String x)" },
 		expectFindings: "not applicable|mismatch|cannot convert",
 		large: {
+			mode: "push-only",
 			importer: (n) => `src/app/Large${n}.java`,
 			line: (i) => `    static int f${i}(int x) { return x + ${i}; }`,
 			source: (n, body) =>

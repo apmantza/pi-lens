@@ -5961,9 +5961,9 @@ async function runLargeProject(
 		};
 	await sleep(LARGE_SETTLE_MS);
 	const snapshots = await lsp.getCapabilitySnapshots(exporter);
-	const asked = snapshots.some(
-		(s) => s.workspaceDiagnosticsSupport?.mode === "pull",
-	);
+	const modes = snapshots
+		.filter((s) => !driveEdit.auxiliaryIds.has(s.serverId))
+		.map((s) => s.workspaceDiagnosticsSupport?.mode);
 	const edits = [];
 	for (const { edit, startMs } of LARGE_EDITS) {
 		const mark = await driveEdit.rows.mark();
@@ -5977,15 +5977,15 @@ async function runLargeProject(
 			startedMs: cascadeAt - wroteAt,
 			cascadeMs: Date.now() - cascadeAt,
 			...classifyCascadeRun(run, { ...fx, neighbours }, workspace, edit),
-			...requestsBehindWaits(await driveEdit.rows.since(mark)),
+			...requestsBehindWaits(await driveEdit.rows.since(mark), neighbours),
 		};
 		edits.push(step);
 		if (verbose)
 			console.error(
-				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length}`,
+				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length}`,
 			);
 	}
-	return judgeLargeEdits(edits, { asked });
+	return judgeLargeEdits(edits, { expected: fx.large.mode, modes });
 }
 
 /**
