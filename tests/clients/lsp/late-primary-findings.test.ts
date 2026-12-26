@@ -60,6 +60,12 @@ import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { fingerprintDocumentContent } from "../../../clients/lsp/document-drift.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	readTranscript,
+	splitLateRows,
+	toldRow,
+} from "../../../clients/transcript-delivery.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
@@ -5018,5 +5024,197 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				(r) => (r.metadata as any)?.reason === "late-primary-sync-limit",
 			),
 		).toBe(true);
+	}, 30_000);
+	it("turn end records a primary clean answer so a later returning error is told", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-TURN-BACK",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		const session = SessionManager.inMemory(env.tmpDir);
+		session.appendCustomMessageEntry("pilens:finding", "old", false, {
+			deliveries: [{ id: "d", source: "turn-end" }],
+			rows: [{ ...toldRow(error, "main.ts", file), mtimeMs: t0.getTime() }],
+		});
+		session.appendMessage({
+			role: "user",
+			content: "new prompt",
+			timestamp: Date.now(),
+		} as never);
+		const transcript = readTranscript(session);
+		await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+		const t1 = new Date(t0.getTime() + 2_000);
+		fs.utimesSync(file, t1, t1);
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn",
+							{
+								diags: [],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime(),
+							},
+						],
+					]),
+			);
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn"],
+				t0.getTime() + 1_000,
+				undefined,
+				"cold",
+			);
+			markEdit();
+			await turnEnd();
+			const t2 = new Date(t1.getTime() + 200);
+			fs.utimesSync(file, t2, t2);
+			await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+			readSpy.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn",
+							{
+								diags: [found],
+								answerRecoveryOwed: false,
+								publishedAt: t2.getTime() + 100,
+							},
+						],
+					]),
+			);
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn"],
+				t2.getTime(),
+				undefined,
+				"cold",
+			);
+			const text = await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+				transcript,
+			});
+			expect(text).toContain("ERR-TURN-BACK");
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("turn end records a primary error answer so the error history knows it returned", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-TURN-NOTE",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		const session = SessionManager.inMemory(env.tmpDir);
+		session.appendCustomMessageEntry("pilens:finding", "old", false, {
+			deliveries: [{ id: "d", source: "turn-end" }],
+			rows: [{ ...toldRow(error, "main.ts", file), mtimeMs: t0.getTime() }],
+		});
+		session.appendMessage({
+			role: "user",
+			content: "new prompt",
+			timestamp: Date.now(),
+		} as never);
+		const transcript = readTranscript(session);
+		await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+		const t1 = new Date(t0.getTime() + 2_000);
+		fs.utimesSync(file, t1, t1);
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn2",
+							{
+								diags: [],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime(),
+							},
+						],
+					]),
+			);
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn2"],
+				t0.getTime() + 1_000,
+				undefined,
+				"cold",
+			);
+			await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+				transcript,
+			});
+			const t2 = new Date(t1.getTime() + 200);
+			fs.utimesSync(file, t2, t2);
+			await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+			readSpy.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn2",
+							{
+								diags: [found],
+								answerRecoveryOwed: false,
+								publishedAt: t2.getTime() + 100,
+							},
+						],
+					]),
+			);
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn2"],
+				t2.getTime(),
+				undefined,
+				"cold",
+			);
+			markEdit();
+			await turnEnd();
+			const split = splitLateRows([{ ...error, lateDelta: "old" }], {
+				file: "main.ts",
+				filePath: file,
+				transcript,
+			});
+			expect(split.listed.map((row) => row.message)).toContain("ERR-TURN-NOTE");
+		} finally {
+			readSpy.mockRestore();
+		}
 	}, 30_000);
 });

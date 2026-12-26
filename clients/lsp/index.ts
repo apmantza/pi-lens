@@ -2620,7 +2620,7 @@ export class LSPService {
 		}
 	}
 
-	/** #6645 r3: end a primary pair as a recorded gap and drop it. */
+	/** #6645: the primary pairs of this file and server still owed an answer. */
 	private pendingPrimaryPairs(
 		filePath: string,
 		serverId: string,
