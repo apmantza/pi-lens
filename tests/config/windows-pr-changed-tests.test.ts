@@ -96,6 +96,20 @@ describe("the Windows per-PR test selection (#6122)", () => {
 		expect(metadata.excluded).toEqual([]);
 	});
 
+	it("ignores non-test files and test files under tests/fixtures", () => {
+		const dir = plant({ "tests/fixtures/fixture.test.ts": TEST_SOURCE });
+		const { runFiles, metadata } = planChangedTestSelection({
+			root: dir,
+			changes: parseGitNameStatus(
+				status("M", "clients/a.ts", "A", "tests/fixtures/fixture.test.ts"),
+			),
+			baseFiles: [],
+		});
+		expect(runFiles).toEqual([]);
+		expect(metadata.added).toEqual([]);
+		expect(metadata.changed).toEqual([]);
+	});
+
 	it("runs a renamed test under its new name and drops its old name and a deleted test", () => {
 		const dir = plant({
 			"tests/new-name.test.ts": TEST_SOURCE,
