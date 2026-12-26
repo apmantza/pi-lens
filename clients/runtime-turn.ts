@@ -7239,7 +7239,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				const late = lateParts.get(part.raw);
 				if (late) {
 					const { split, render } = late;
-					const { rows } = render(end > keptChars ? shown : undefined);
+					const cutPart = end > keptChars;
+					const { rows } = render(cutPart ? shown : undefined);
 					const labelEnd = part.text.indexOf("\n") + 1;
 					const start = at + labelEnd;
 					const printed: typeof rows = [];
@@ -7250,6 +7251,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						const rowEnd = start + row.end;
 						const isFirstListed = row.listed && firstListed;
 						if (row.listed) firstListed = false;
+						if (cutPart && printed.length >= shown) {
+							if (rowStart < keptChars) keptChars = rowStart;
+							stop = true;
+							break;
+						}
 						if (rowEnd <= keptChars) {
 							printed.push(row);
 							continue;
@@ -7265,7 +7271,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					for (const { finding } of printed)
 						printedLate.set(finding, split.rowOf.get(finding));
-					if (printed.length !== Math.min(shown, rows.length)) {
+					if (cutPart && printed.length !== Math.min(shown, rows.length)) {
 						shown = printed.length;
 						const label = part.text.slice(0, labelEnd);
 						part.text = label + render(shown).text;

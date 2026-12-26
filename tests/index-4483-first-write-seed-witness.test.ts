@@ -2236,7 +2236,11 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 				const counts = [0, 1, 2, 3].map(
 					(i) => text.split(`says w${i}w${long}`).length - 1,
 				);
-				if (counts.some((n) => n !== 1)) missed.push(`${pad}:${counts.join()}`);
+				const places = [0, 1, 2, 3].map(
+					(i) => text.split(`:${i + 3}:1 [Semgrep:rule-x]`).length - 1,
+				);
+				if (counts.some((n) => n !== 1) || places.some((n) => n !== 1))
+					missed.push(`${pad}:${counts.join()}/${places.join()}`);
 				await s.end();
 			}
 			expect(missed).toEqual([]);
@@ -2280,7 +2284,11 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 				const counts = [0, 1, 2, 3].map(
 					(i) => text.split(`says w${i}w${long}`).length - 1,
 				);
-				if (counts.some((n) => n !== 1)) missed.push(`${pad}:${counts.join()}`);
+				const places = [0, 1, 2, 3].map(
+					(i) => text.split(`:${i + 3}:1 [Semgrep:rule-x]`).length - 1,
+				);
+				if (counts.some((n) => n !== 1) || places.some((n) => n !== 1))
+					missed.push(`${pad}:${counts.join()}/${places.join()}`);
 				await s.end();
 			}
 			expect(missed).toEqual([]);
