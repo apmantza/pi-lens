@@ -98,6 +98,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/lsp/index.ts",
 		why: "the late open marks an owed primary pair given up for turn end or settle to record its gap",
 	},
+	markPendingLatePrimaryServed: {
+		file: "clients/lsp/index.ts",
+		why: "the late open marks the pairs it sent as served so a later touch starts its own intent",
+	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
 		why: "settle and the commit gate keep a primary pair watermarked with the answer they read, without spending the re-arm budget",
@@ -155,6 +159,7 @@ const READ: ReadonlySet<string> = new Set([
 	"isForeignDrainedPair",
 	"isPendingAuxiliaryPastRearmTtl",
 	"napiFallbackCoveredSince",
+	"owedOpenIntent",
 	"peekLatePrimaryPairsToSettle",
 	"pendingAuxiliaryCoverageClaimCountForTests",
 	"pendingAuxiliaryCoverageSize",
@@ -168,6 +173,7 @@ const TYPE: ReadonlySet<string> = new Set([
 	"DrainedPairSettlement",
 	"PendingAuxCoverageEntry",
 	"PendingLateRole",
+	"PendingOpenIntent",
 ]);
 
 function namesModule(text: string): boolean {

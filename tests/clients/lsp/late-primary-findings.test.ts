@@ -4348,10 +4348,13 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		hangPull?: boolean;
 		onPull?: () => void;
 		save?: boolean;
+		didCreate?: boolean;
+		onInitialize?: () => void;
 	}) {
 		gates.push(opts.gate);
 		const didOpens: Array<{ uri: string; text: string }> = [];
 		const didSaves: Array<{ uri: string; text?: string }> = [];
+		const notifications: Array<{ method: string; params: any }> = [];
 		const pulls: string[] = [];
 		const message = opts.message ?? "COLD-ERR";
 		const line = opts.line ?? 0;
@@ -4375,14 +4378,34 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				});
 			},
 			{
+				onInitialize: opts.onInitialize,
 				onDidOpen: (uri, text) => {
 					didOpens.push({ uri, text });
 				},
 				onDidSave: (uri, text) => {
 					didSaves.push({ uri, text });
 				},
+				onNotification: (method, params) => {
+					notifications.push({ method, params });
+				},
 				...(opts.save && {
 					textDocumentSync: { openClose: true, change: 1, save: true },
+				}),
+				...(opts.didCreate && {
+					extraCapabilities: {
+						workspace: {
+							fileOperations: {
+								didCreate: {
+									filters: [
+										{
+											scheme: "file",
+											pattern: { glob: "**/*.ts" },
+										},
+									],
+								},
+							},
+						},
+					},
 				}),
 				...(opts.pull && {
 					onPull: async (uri: string) => {
@@ -4407,7 +4430,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return sim.spawn();
 			},
 		};
-		return { server, didOpens, didSaves, pulls };
+		return { server, didOpens, didSaves, pulls, notifications };
 	}
 
 	function register(servers: ReturnType<typeof coldServer>["server"][]) {
@@ -4531,6 +4554,32 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			return at > after;
 		}, 5_000);
 		expect(ok).toBe(true);
+	}
+
+	async function pauseFileOpen() {
+		const fsPromises = fs.promises;
+		const original = fsPromises.open;
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		let paused = false;
+		const spy = vi.spyOn(fsPromises, "open").mockImplementation(((
+			target: any,
+			...args: any[]
+		) => {
+			const invoke = () =>
+				(original as (...a: any[]) => Promise<any>).call(
+					fsPromises,
+					target,
+					...args,
+				);
+			if (!paused && target === file) {
+				paused = true;
+				entered.resolve();
+				return release.promise.then(invoke);
+			}
+			return invoke();
+		}) as typeof fsPromises.open);
+		return { entered, release, restore: () => spy.mockRestore() };
 	}
 
 	beforeEach(() => {
@@ -5852,5 +5901,236 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		} finally {
 			readSpy.mockRestore();
 		}
+	}, 30_000);
+
+	it("saved then unsaved touch keeps the save request for the late open", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-save-merge", gate, save: true });
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first, { saved: true });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		await touchWritten(second, { saved: false });
+		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
+			saved: true,
+			silent: false,
+		});
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didOpens[0]?.text).toBe(second);
+		expect(cold.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	it("a silent-only cascade late open stays silent", async () => {
+		const gate = deferred<void>();
+		const content = "export const a: number = 1;\n";
+		const cold = coldServer({
+			id: "cold-silent-only",
+			gate,
+			didCreate: true,
+			onInitialize: () => {
+				fs.rmSync(file, { force: true });
+				fs.writeFileSync(file, content);
+			},
+		});
+		register([cold.server]);
+		await touchWritten(content, { silent: true, source: "cascade" });
+		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
+			saved: false,
+			silent: true,
+		});
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(
+			cold.notifications.filter(
+				(row) => row.method === "workspace/didCreateFiles",
+			),
+		).toHaveLength(0);
+	}, 30_000);
+
+	it("a normal touch beside a silent one makes the late open visible", async () => {
+		const gate = deferred<void>();
+		const content = "export const a: number = 1;\n";
+		const cold = coldServer({
+			id: "cold-silent-mixed",
+			gate,
+			didCreate: true,
+			onInitialize: () => {
+				fs.rmSync(file, { force: true });
+				fs.writeFileSync(file, content);
+			},
+		});
+		register([cold.server]);
+		await touchWritten(content, { silent: true, source: "cascade" });
+		await touchWritten(content, { silent: false, source: "dispatch" });
+		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
+			saved: false,
+			silent: false,
+		});
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		const created = cold.notifications.filter(
+			(row) => row.method === "workspace/didCreateFiles",
+		);
+		expect(created).toHaveLength(1);
+	}, 30_000);
+
+	it("a touch replaced during the read supplies the send intent", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-replace", gate, save: true });
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first, { saved: false });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const pause = await pauseFileOpen();
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			fs.writeFileSync(file, second);
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-read-replace"],
+				Date.now(),
+				undefined,
+				"cold",
+				undefined,
+				undefined,
+				undefined,
+				{ saved: true, silent: false },
+			);
+			pause.release.resolve();
+			const recorded = await until(
+				() => (service as any).documentDrift.peek(file) !== undefined,
+				5_000,
+			);
+			expect(recorded).toBe(true);
+			const client = [...(service as any).state.clients.values()][0] as any;
+			await client.pingLiveness?.(5_000);
+			expect(cold.didOpens).toHaveLength(1);
+			expect(cold.didOpens[0]?.text).toBe(second);
+			expect(cold.didSaves).toHaveLength(1);
+		} finally {
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a re-arm during an over-limit read carries the give-up reason", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-rearm", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		const pause = await pauseFileOpen();
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			const drained = drainPendingAuxiliaryCoverage();
+			expect(drained).toHaveLength(1);
+			const settled = pairStore.settleDrainedPendingPair(drained[0]!, {
+				drainSessionId: "cold",
+				nowMs: Date.now(),
+			});
+			expect(settled).toBe("rearmed");
+			const clone = peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.serverId === "cold-read-rearm",
+			)!;
+			expect(clone).not.toBe(drained[0]);
+			pause.release.resolve();
+			const marked = await until(
+				() => givenUpReason("cold-read-rearm") === "late-primary-sync-limit",
+				5_000,
+			);
+			expect(marked).toBe(true);
+			expect(
+				pairStore.pendingPairGivenUpReason(
+					peekPendingLatePrimaryCoverage().find(
+						(pair) => pair.serverId === "cold-read-rearm",
+					)!,
+				),
+			).toBe("late-primary-sync-limit");
+		} finally {
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a pair consumed during the read sends nothing when the read returns", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-consumed", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const held = peekPendingLatePrimaryCoverage()[0]!;
+		const pause = await pauseFileOpen();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const released = deferred<void>();
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				released.resolve();
+			});
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			expect(consumeSettledPendingPair(held)).toBe(true);
+			pause.release.resolve();
+			await released.promise;
+			const client = [...(service as any).state.clients.values()][0] as any;
+			await client.pingLiveness?.(5_000);
+			expect(cold.didOpens).toHaveLength(0);
+		} finally {
+			releaseSpy.mockRestore();
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a touch after the late open sent starts from its own intent", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-served", gate, save: true });
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first, { saved: true });
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const opened = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-served",
+		)!;
+		expect(opened.served).toBe(true);
+		await touchWritten(second, { saved: false });
+		const after = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-served",
+		)!;
+		expect(after.intent).toEqual({ saved: false, silent: false });
+		expect(after.served).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
 	}, 30_000);
 });

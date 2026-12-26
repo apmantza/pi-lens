@@ -53,6 +53,10 @@ interface PeerRequests {
 	onDidOpen?: (uri: string, text: string, version: number) => void;
 	/** Each `textDocument/didSave`, with the text a server asking for it was sent. */
 	onDidSave?: (uri: string, text?: string) => void;
+	/** Called for every notification the client sends to this server. */
+	onNotification?: (method: string, params: any) => void;
+	/** Additional server capabilities merged into the initialize reply. */
+	extraCapabilities?: Record<string, unknown>;
 	/** The advertised `textDocumentSync`; defaults to the bare full-change number. */
 	textDocumentSync?: unknown;
 	/** The liveness probe of a silence that may read clean. */
@@ -70,6 +74,8 @@ export function simSpawn(
 		onInitialize,
 		onDidOpen,
 		onDidSave,
+		onNotification,
+		extraCapabilities,
 		textDocumentSync,
 		onProbe,
 		onCommand,
@@ -111,6 +117,7 @@ export function simSpawn(
 			return {
 				capabilities: {
 					textDocumentSync: textDocumentSync ?? 1,
+					...extraCapabilities,
 					documentSymbolProvider: true,
 					workspaceSymbolProvider: true,
 					...(onCommand && {
@@ -167,6 +174,9 @@ export function simSpawn(
 		});
 		peer.onNotification("textDocument/didSave", (p: any) => {
 			onDidSave?.(p.textDocument.uri, p.text);
+		});
+		peer.onNotification((method: string, params: any) => {
+			onNotification?.(method, params);
 		});
 		peer.listen();
 		peers.push(peer);

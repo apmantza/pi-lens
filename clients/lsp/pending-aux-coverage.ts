@@ -104,6 +104,15 @@ export function readLateAuxRearmTtlMs(): number {
 export type PendingLateRole = "auxiliary" | "primary";
 
 /**
+ * #6645 r6: what a touch asked a late primary open to pass to notify.open.
+ * The two flags travel together; only {@link mergeOpenIntent} combines them.
+ */
+export interface PendingOpenIntent {
+	readonly saved: boolean;
+	readonly silent: boolean;
+}
+
+/**
  * #6206: entries are frozen when stored and readonly in the type. Only this
  * module writes the store, through the named operations below; a caller
  * holding an entry (a peek, a drain) can read it but not change it.
@@ -137,10 +146,16 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly sessionId?: string;
 	/**
-	 * #6645 r5: the collecting touch declared this content a save, so a late
-	 * open sends didSave only when the touch that marked the pair would have.
+	 * #6645 r5/r6: what the touch(es) marking this pair asked a deferred open
+	 * to pass: saved and silent together. Merged while the document was never
+	 * opened; a served pair starts from the new touch alone.
 	 */
-	readonly saved?: boolean;
+	readonly intent?: PendingOpenIntent;
+	/**
+	 * #6645 r6: the document was already sent to this server, so a later touch
+	 * starts its own intent rather than combining with the old one.
+	 */
+	readonly served?: boolean;
 	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
@@ -214,6 +229,46 @@ export function pendingPairGivenUpReason(
 	pair: PendingAuxCoverageEntry,
 ): string | undefined {
 	return givenUpHeld.get(pair);
+}
+
+/**
+ * #6645 r6: the one place that combines two open intentions. Saved is
+ * requested by either touch; silent survives only when both were silent.
+ */
+function mergeOpenIntent(
+	existing: PendingOpenIntent | undefined,
+	next: PendingOpenIntent | undefined,
+): PendingOpenIntent | undefined {
+	if (!existing) return next;
+	if (!next) return existing;
+	return {
+		saved: existing.saved || next.saved,
+		silent: existing.silent && next.silent,
+	};
+}
+
+/**
+ * #6645 r6: a later touch merging into a pair whose document was never opened
+ * combines intents; a served pair (or a touch that already opened it) starts
+ * from the new touch alone; a re-arm with no new touch keeps the old intent.
+ */
+function intentForPair(
+	existing: PendingAuxCoverageEntry | undefined,
+	next: PendingOpenIntent | undefined,
+	servedNow = false,
+): PendingOpenIntent | undefined {
+	if (!next) return existing?.intent;
+	if (!existing || existing.served === true || servedNow) return next;
+	return mergeOpenIntent(existing.intent, next);
+}
+
+/** #6645 r6: the one intent one late-open send uses for the pairs owed now. */
+export function owedOpenIntent(
+	pairs: readonly PendingAuxCoverageEntry[],
+): PendingOpenIntent {
+	let merged: PendingOpenIntent | undefined;
+	for (const pair of pairs) merged = mergeOpenIntent(merged, pair.intent);
+	return merged ?? { saved: false, silent: false };
 }
 
 /**
@@ -490,8 +545,10 @@ export function markPendingAuxiliaryCoverage(
 	told?: DeliveredLateAnswer,
 	/** When the text the server holds last changed. */
 	textChangedAtMs?: number,
-	/** #6645 r5: the touching caller declared this content a save. */
-	saved?: boolean,
+	/** #6645 r6: the touching caller's saved and silent intent. */
+	intent?: PendingOpenIntent,
+	/** #6645 r6: this touch already opened the document on the server. */
+	served?: boolean,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
@@ -513,9 +570,12 @@ export function markPendingAuxiliaryCoverage(
 					lastRearmedAtMs: _rearmed,
 					rearmCount: _count,
 					deliveredAnswerAtMs: _delivered,
+					intent: _intent,
+					served: _served,
 					toldKeys,
 					...rest
 				} = pair;
+				const mergedIntent = intentForPair(pair, intent, served === true);
 				storeEntry(heldKey, {
 					...rest,
 					...(toldKeys && !textChanged && { toldKeys }),
@@ -523,9 +583,10 @@ export function markPendingAuxiliaryCoverage(
 					// The mark passes the changed file's time, and what this touch
 					// read is still untold there (#6528 V1).
 					...(told && { deliveredAnswerAtMs: owedSince }),
+					...(mergedIntent && { intent: mergedIntent }),
+					...((served === true || pair.served === true) && { served: true }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
-					...(saved === true && { saved: true }),
 				});
 			}
 			continue;
@@ -542,6 +603,8 @@ export function markPendingAuxiliaryCoverage(
 			// read as stale, permanently dropping current-revision findings.
 			// A re-arm form never moves the baseline — only the TTL anchor.
 			// #3482: the backlog travels with the baseline.
+			const mergedIntent = intentForPair(existing, intent, served === true);
+			const nowServed = served === true || existing.served === true;
 			storeEntry(
 				key,
 				rearmedAtMs === undefined
@@ -556,7 +619,8 @@ export function markPendingAuxiliaryCoverage(
 								...((sessionId ?? existing.sessionId)
 									? { sessionId: sessionId ?? existing.sessionId }
 									: {}),
-								...(saved === true && { saved: true }),
+								...(mergedIntent && { intent: mergedIntent }),
+								...(nowServed && { served: true }),
 								...(backlog && { backlog }),
 								...(noAnswerDue && { noAnswerDue }),
 								...(existing.carried && { carried: existing.carried }),
@@ -568,7 +632,8 @@ export function markPendingAuxiliaryCoverage(
 							serverId,
 							...(existing.role ? { role: existing.role } : {}),
 							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
-							...((saved ?? existing.saved) === true && { saved: true }),
+							...(mergedIntent && { intent: mergedIntent }),
+							...(nowServed && { served: true }),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
@@ -588,7 +653,8 @@ export function markPendingAuxiliaryCoverage(
 							markedAtMs,
 							...(role ? { role } : {}),
 							...(sessionId ? { sessionId } : {}),
-							...(saved === true && { saved: true }),
+							...(intent && { intent }),
+							...(served === true && { served: true }),
 							...(backlog && { backlog }),
 							...(noAnswerDue && { noAnswerDue }),
 						},
@@ -599,7 +665,8 @@ export function markPendingAuxiliaryCoverage(
 						serverId,
 						...(role ? { role } : {}),
 						...(sessionId ? { sessionId } : {}),
-						...(saved === true && { saved: true }),
+						...(intent && { intent }),
+						...(served === true && { served: true }),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
@@ -687,7 +754,8 @@ export function markPendingLatePrimaryCoverage(
 	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
 	textChangedAtMs?: number,
-	saved?: boolean,
+	intent?: PendingOpenIntent,
+	served?: boolean,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -701,7 +769,8 @@ export function markPendingLatePrimaryCoverage(
 		noAnswerDue,
 		told,
 		textChangedAtMs,
-		saved,
+		intent,
+		served,
 	);
 }
 
@@ -1034,6 +1103,24 @@ export function consumeSettledPendingPair(
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	if (pending.get(key) !== pair) return false;
 	return pending.delete(key);
+}
+
+/**
+ * #6645 r6: the late open sent this document; the pairs it served now start
+ * from a later touch's intent alone. Exact stored identity only, so a newer
+ * replacement marked during the send keeps its own state.
+ */
+export function markPendingLatePrimaryServed(
+	pairs: readonly PendingAuxCoverageEntry[],
+): void {
+	for (const pair of pairs) {
+		const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+		if (pending.get(key) !== pair || pair.served === true) continue;
+		storeEntry(
+			key,
+			clonePendingPair(pair, () => ({ ...pair, served: true })),
+		);
+	}
 }
 
 /**

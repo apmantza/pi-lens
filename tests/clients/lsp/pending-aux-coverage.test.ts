@@ -28,6 +28,7 @@ import {
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	markPendingLatePrimaryServed,
 	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	pendingAuxiliaryCoverageSize,
@@ -212,6 +213,78 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(
 			pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!),
 		).toBeUndefined();
+	});
+
+	// #6645 r6: saved and silent combine while the document was never opened;
+	// once the late open served it, a later touch starts from its own intent.
+	it("unserved intents merge, and a served pair takes the later touch alone", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: true },
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const [merged] = peekLatePrimaryPairsToSettle();
+		expect(merged?.intent).toEqual({ saved: true, silent: false });
+		markPendingLatePrimaryServed([merged!]);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			3000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: true },
+		);
+		const [served] = peekLatePrimaryPairsToSettle();
+		expect(served?.served).toBe(true);
+		expect(served?.intent).toEqual({ saved: false, silent: true });
+	});
+
+	it("a re-arm mark preserves intent and silent stays only when both asked", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: true },
+		);
+		markPendingAuxiliaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			2000,
+			undefined,
+			undefined,
+			"primary",
+			"session-x",
+		);
+		expect(peekLatePrimaryPairsToSettle()[0]?.intent).toEqual({
+			saved: false,
+			silent: true,
+		});
 	});
 
 	// Recurrence (#6528 V1): that touch moved the mark past an answer the session
