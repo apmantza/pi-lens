@@ -841,6 +841,7 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"gave up\"",
    "\"answered\"",
    "\"widget-disposition-reconcile-fallback\"",
    "\"utf8\"",
