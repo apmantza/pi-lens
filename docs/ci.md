@@ -264,8 +264,9 @@ ending `.integration.test.ts` is left out. Source text never decides: a
 POSIX-only or macOS-only file runs and its own Windows gate skips it. An
 unreadable or empty lane list fails the step. Excluded files and the reason for
 each are listed in the job summary. The diff is computed with `git merge-base`
-and `git diff --name-status -M -z`; a missing base or failed diff fails the
-enumeration step, which never falls back to the plain subset.
+and `git diff --name-status -M -z` between the pull request head and the merge
+base; a missing base or failed diff fails the enumeration step, which never
+falls back to the plain subset.
 
 At most 12 added or changed files are added to the subset (`WINDOWS_PR_EXTRA_FILE_CAP`).
 The last ten job durations read on 2026-12-26 with `gh run list --workflow ci.yml`
