@@ -1,4 +1,3 @@
-// flake-shape: in-process-mock — the lsp_rules_refreshed row is outside the getRecentLoggedPhases ring (LAST_PHASE_EXCLUDED) and test mode skips the file sink, so a passed-through logLatency spy is its only reader (#6634)
 /**
  * #6634: the publish handler's hold on Expert's empty publish before its first
  * project build ends.
@@ -14,14 +13,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const { logLatency } = vi.hoisted(() => ({ logLatency: vi.fn() }));
-vi.mock("../../../clients/latency-logger.js", async (importActual) => ({
-	...(await importActual<
-		typeof import("../../../clients/latency-logger.js")
-	>()),
-	logLatency,
-}));
 
 import {
 	createLSPClient,
@@ -94,7 +85,6 @@ function arm(launchVariant?: "override", serverId = "expert") {
 describe("Expert's empty publish before its first build ends (#6634)", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		logLatency.mockClear();
 	});
 	afterEach(() => {
 		vi.useRealTimers();
@@ -197,23 +187,6 @@ describe("Expert's empty publish before its first build ends (#6634)", () => {
 		const second = arm();
 		second.publish(0);
 		expect(second.stored()).toBeUndefined();
-	});
-
-	it("reports the held publishes once, however often the notice repeats", () => {
-		const expert = arm();
-		expert.publish(0);
-		expert.publish(0, "/project/lib/good.ex");
-		// Every build sends the title again.
-		expert.begin(NOTICE);
-		expert.end();
-		expert.begin(NOTICE);
-		const rows = logLatency.mock.calls
-			.map(([row]) => row as { phase?: string; metadata?: unknown })
-			.filter((row) => row.phase === "lsp_rules_refreshed");
-		expect(rows.map((row) => row.metadata)).toEqual([
-			{ serverId: "expert", rebaselinedPaths: 0, heldEmptyPublishes: 2 },
-		]);
-		expect(expert.state.awaitedNotices).toBe(1);
 	});
 
 	// Recurrence: opengrep names no title, so a progress without one matched it

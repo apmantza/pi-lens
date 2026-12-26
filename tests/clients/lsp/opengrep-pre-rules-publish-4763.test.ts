@@ -143,6 +143,34 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		vi.useRealTimers();
 	});
 
+	// Expert's hold (#6634) writes the same row. Every build sends its title
+	// again, so without the guard each build wrote one more.
+	it("reports Expert's held publishes once, however often its title repeats", () => {
+		const { state, publish } = armHandler("expert");
+		const progress = (
+			vi.mocked(state.connection.onNotification).mock.calls as unknown as Array<
+				[string, (params: unknown) => void]
+			>
+		).find((call) => call[0] === "$/progress")![1];
+		const begin = () =>
+			progress({
+				token: 1,
+				value: { kind: "begin", title: "Finding Completion Candidates" },
+			});
+		publish({ uri: uri(FILE), diagnostics: [] });
+		publish({ uri: uri("/project/other.ex"), diagnostics: [] });
+		begin();
+		progress({ token: 1, value: { kind: "end" } });
+		begin();
+		const rows = logLatency.mock.calls
+			.map(([row]) => row as { phase?: string; metadata?: unknown })
+			.filter((row) => row.phase === "lsp_rules_refreshed");
+		expect(rows.map((row) => row.metadata)).toEqual([
+			{ serverId: "expert", rebaselinedPaths: 0, heldEmptyPublishes: 2 },
+		]);
+		expect(state.awaitedNotices).toBe(1);
+	});
+
 	it("is marked on opengrep and on no other server (the measured population)", () => {
 		// Recurrence: a marker copied onto a server whose first publish IS its
 		// answer would hold that answer for a notification it never sends. The
