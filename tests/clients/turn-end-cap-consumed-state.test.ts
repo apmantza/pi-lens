@@ -3328,6 +3328,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			);
 			expect(second?.content).toContain("+3 more");
 			expect(second?.details.rows).toHaveLength(5);
+			// The three unnamed places stay untold and wait for the next turn.
+			expect(pendingRunnerFindingsSize()).toBe(1);
 		} finally {
 			rig.cleanup();
 		}
