@@ -674,6 +674,7 @@ export function reconcileLateAnswer(
 				replaceRunnerRows: false,
 				answeredServerIds: [serverId],
 				finishSnapshot: false,
+				observedAt: markedAtMs,
 			},
 		);
 	return { recorded, retired };

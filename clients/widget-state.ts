@@ -1501,7 +1501,9 @@ export function recordDiagnostics(
  * and about the bytes on disk): its rows replace the ones it left. Any other
  * answer joins them, removes none, and the note says it is not confirmed.
  * `readAtMs` is when the answered text was read; a file changed since then
- * belongs to a later write, and the rows are not recorded.
+ * belongs to a later write, and the rows are not recorded. A row of this server
+ * observed later is a scan's, which stands; so late rows carry `readAtMs`, or
+ * the next answer could not retire them.
  */
 export function recordLateServerAnswer(
 	filePath: string,
@@ -1518,24 +1520,36 @@ export function recordLateServerAnswer(
 		proven && !changed ? "answered" : "unproven",
 	);
 	if (changed) return;
-	const rows = diagnostics.map((d) => ({ ...d, serverId }));
+	const key = fileMapKey(filePath);
+	const held = files.get(key);
+	const newer = (held?.allDiagnostics ?? []).filter(
+		(d) =>
+			d.serverId === serverId &&
+			(d.observedAt ?? held?.touchedAt ?? 0) > readAtMs,
+	);
+	const told = new Set(newer.map(placeOf));
+	const own = diagnostics.map((d) => ({ ...d, serverId }));
+	const rows = own.filter((d) =>
+		normalizeDiagnostics(filePath, [d], readAtMs).every(
+			(row) => !told.has(placeOf(row)),
+		),
+	);
 	if (!proven) {
-		addIncompleteScanRows(filePath, rows);
+		addIncompleteScanRows(filePath, rows, undefined, readAtMs);
 		return;
 	}
-	const key = fileMapKey(filePath);
-	if (rows.length === 0 && !files.has(key)) return;
+	if (rows.length === 0 && !held) return;
 	const rec = getOrCreate(filePath, key);
-	const observedTs = Date.now();
 	commitDiagnostics(
 		rec,
 		filePath,
 		[
-			...normalizeDiagnostics(filePath, rows, observedTs),
+			...normalizeDiagnostics(filePath, rows, readAtMs),
+			...newer,
 			// Never by tool name: a linter can share a server's (`eslint`).
 			...rec.allDiagnostics.filter((d) => d.serverId !== serverId),
 		],
-		observedTs,
+		readAtMs,
 		key,
 	);
 }
@@ -2131,12 +2145,14 @@ export function recordDeferredRunnerOutcome(
 		owedCoverage?: DeferredCoverageOwed | undefined;
 		/** False keeps the snapshot unfinished (no-verdict / incomplete folds). */
 		finishSnapshot?: boolean;
+		/** #6626: when the text of a late answer was read; now for a run. */
+		observedAt?: number;
 	} = {},
 ): boolean {
 	const key = fileMapKey(filePath);
 	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return false;
 	runnerWriteGuard.shouldWrite(key, writeIndex);
-	const observedTs = Date.now();
+	const observedTs = options.observedAt ?? Date.now();
 	const rec = getOrCreate(filePath, key);
 	if (unchecked === "clear") {
 		delete rec.uncheckedReason;

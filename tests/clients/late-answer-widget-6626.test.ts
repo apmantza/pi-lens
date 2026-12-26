@@ -15,8 +15,10 @@ import { FormatService } from "../../clients/format-service.js";
 import {
 	judgeLateAnswer,
 	recordLateAnswerGap,
+	reconcileLateAnswer,
 	type LateAnswerEntry,
 } from "../../clients/late-answer-drain.js";
+import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import type { LSPDiagnostic } from "../../clients/lsp/client.js";
 import {
 	markPendingAuxiliaryCoverage,
@@ -37,6 +39,7 @@ import {
 	getWidgetSummary,
 	recordDeferredRunnerOutcome,
 	recordDiagnostics,
+	reconcileScanDiagnostics,
 	settleOwedServer,
 } from "../../clients/widget-state.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
@@ -118,7 +121,7 @@ beforeEach(async () => {
 				markPendingLatePrimaryCoverage(
 					file,
 					["typescript"],
-					Date.now() - 1_000,
+					Date.now(),
 					undefined,
 					SESSION,
 				);
@@ -127,7 +130,7 @@ beforeEach(async () => {
 			markPendingAuxiliaryCoverage(
 				file,
 				["opengrep"],
-				Date.now() - 1_000,
+				Date.now(),
 				undefined,
 				undefined,
 				undefined,
@@ -155,7 +158,7 @@ beforeEach(async () => {
 					? { diags: [], ...(spokeBefore && { publishedAt: 1 }) }
 					: {
 							diags: late,
-							publishedAt: Date.now(),
+							publishedAt: Date.now() + 1,
 							notCovered,
 							aboutHash: lateAbout === "disk" ? diskHash() : undefined,
 						};
@@ -579,6 +582,33 @@ describe("the deferred note of a late scanner (#6626)", () => {
 	});
 });
 
+/** A recorded blocker of typescript, from the edit `writeIndex` names. */
+const holdBlocker = (writeIndex?: number) =>
+	runtime.blockers.recordInlineBlockers(
+		file,
+		"old ts",
+		writeIndex,
+		undefined,
+		undefined,
+		{ size: fs.statSync(file).size, sha256: diskHash() },
+		[
+			{
+				id: "b",
+				message: "old ts",
+				filePath: file,
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+				tool: "ts",
+				serverId: "typescript",
+				runnerId: "lsp",
+			},
+		],
+		undefined,
+		Date.now() - 2_000,
+		SESSION,
+	);
+
 // F7: a real typescript-language-server names no bytes for its answer but can be
 // asked, so its late findings stood beside "typescript did not answer".
 describe("a late typescript answer nothing proves current (#6626)", () => {
@@ -595,7 +625,7 @@ describe("a late typescript answer nothing proves current (#6626)", () => {
 	) => {
 		lateTypescript = {
 			diags,
-			publishedAt: Date.now(),
+			publishedAt: Date.now() + 1,
 			confirmable: true,
 			aboutHash: undefined,
 			...more,
@@ -697,10 +727,46 @@ describe("a late typescript answer nothing proves current (#6626)", () => {
 		answers([]);
 		await turnEnd();
 		expect(note()).toBe(unconfirmedNote);
-		answers([], { aboutHash: diskHash(), publishedAt: Date.now() + 1 });
+		answers([], { aboutHash: diskHash(), publishedAt: Date.now() + 2 });
 		await turnEnd();
 		expect(messages()).toEqual([]);
 		expect(note()).toBeUndefined();
+	});
+
+	// Recurrence (#6534, again in #6626): an older edit's answer dropped the row
+	// a scan had found since.
+	describe("beside a row a scan found after the edit", () => {
+		const scan = (...found: string[]) =>
+			reconcileScanDiagnostics(
+				file,
+				convertLspDiagnostics(
+					found.map((message) => ({ ...typed, message })),
+					file,
+				),
+				true,
+				undefined,
+				Date.now() + 5,
+			);
+
+		it.each([
+			["nothing", [], ["scan ts"]],
+			["findings", [lateTs], ["late ts", "scan ts"]],
+			["the same finding", [{ ...typed, message: "scan ts" }], ["scan ts"]],
+		])("keeps it on a proven answer with %s", async (_name, diags, left) => {
+			scan("scan ts");
+			answers(diags, { aboutHash: diskHash() });
+			await turnEnd();
+			expect(messages()).toEqual(left);
+		});
+
+		it("keeps its time when an unproven answer repeats it", async () => {
+			scan("scan ts");
+			answers([{ ...typed, message: "scan ts" }]);
+			await turnEnd();
+			answers([], { aboutHash: diskHash(), publishedAt: Date.now() + 2 });
+			await turnEnd();
+			expect(messages()).toEqual(["scan ts"]);
+		});
 	});
 
 	it("clears on the next write the server answers", async () => {
@@ -718,30 +784,7 @@ describe("a late typescript answer nothing proves current (#6626)", () => {
 	])(
 		"says so when the server does not confirm %s over a held blocker",
 		async (_name, diags) => {
-			runtime.blockers.recordInlineBlockers(
-				file,
-				"old ts",
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				[
-					{
-						id: "b",
-						message: "old ts",
-						filePath: file,
-						line: 1,
-						severity: "error",
-						semantic: "blocking",
-						tool: "ts",
-						serverId: "typescript",
-						runnerId: "lsp",
-					},
-				],
-				undefined,
-				undefined,
-				SESSION,
-			);
+			holdBlocker();
 			answers(diags);
 			await turnEnd();
 			expect(messages()).toContain("old ts");
@@ -792,6 +835,37 @@ describe("judgeLateAnswer and the widget record (#6626)", () => {
 		judge({ ...published([row("second", 1)]), progressActive: true });
 		expect(messages()).toContain("first");
 		expect(messages()).toContain("second");
+	});
+
+	// A kept pair is judged again with the same mark, so a late row must not
+	// read as newer than the answer that follows it.
+	it("retires an unproven answer's row on the proven one after it", () => {
+		judge({ ...published([row("first")]), aboutHash: undefined });
+		expect(messages()).toContain("first");
+		judge(published([]));
+		expect(messages()).not.toContain("first");
+	});
+
+	it("retires the row of an answer that dropped a blocker", () => {
+		holdBlocker(runtime.nextWriteIndex());
+		const pair = {
+			filePath: file,
+			serverId: "typescript",
+			role: "primary" as const,
+			markedAtMs: Date.now() - 1_000,
+		};
+		const kept = convertLspDiagnostics([{ ...typed, message: "left" }], file);
+		expect(
+			reconcileLateAnswer(
+				runtime,
+				pair,
+				{ kept, partial: false, aboutHash: diskHash() },
+				SESSION,
+			).retired,
+		).toBe(1);
+		expect(messages()).toContain("left");
+		judge(published([]));
+		expect(messages()).not.toContain("left");
 	});
 
 	it("retires rows the late answer only repeats under a suppression", () => {
