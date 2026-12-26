@@ -117,8 +117,10 @@ describe("lsp_diagnostics batch and directory per-file auxiliary switch (#6418)"
 	});
 
 	function excludeFor(filePath: string): ReadonlySet<string> | undefined {
+		// The batch route touches the normalized key; the directory walk builds
+		// each file with native path.join. Compare both as the same file identity.
 		return touchCalls.find(
-			(entry) => entry.filePath === normalizeMapKey(filePath),
+			(entry) => normalizeMapKey(entry.filePath) === normalizeMapKey(filePath),
 		)?.options?.excludeServerIds;
 	}
 
