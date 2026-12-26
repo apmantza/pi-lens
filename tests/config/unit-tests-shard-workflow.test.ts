@@ -133,7 +133,7 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 		const aggregate = jobs["unit-tests"];
 		expect(asList(aggregate.needs)).toEqual(["reuse-pr-run", "test"]);
 		expect(aggregate.if).toBe(
-			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'",
+			"${{ always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success' && !inputs.macos_only }}",
 		);
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.test.result }}");
 		const verdictStep = step(

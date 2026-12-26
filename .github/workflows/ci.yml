@@ -8,9 +8,15 @@ on:
   # By hand, on any branch: the push-shaped full suite. A dispatched run never
   # satisfies a PR's required check (docs/ci-bot-pr-checks.md).
   workflow_dispatch:
+  # #3801: the install-smoke nightly calls this file for the macOS leg alone.
+  workflow_call:
+    inputs:
+      macos_only:
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ inputs.macos_only && 'macos-' || '' }}${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # #5420: one transient registry 5xx must not red npm ci or npx; npm's default
@@ -43,6 +49,7 @@ jobs:
   # (#5182). As its own job (#1844) it spent 50 of its 60 seconds on two fetches.
   changes:
     name: Changed files
+    if: ${{ !inputs.macos_only }}
     runs-on: ubuntu-latest
     # A sparse checkout, one API read and a script: 10 min is the repo's floor
     # (refs #3123).
@@ -52,6 +59,7 @@ jobs:
       pull-requests: read
     outputs:
       formal: ${{ steps.classify.outputs.formal }}
+      macos: ${{ steps.classify.outputs.macos }}
       formal_dirs: ${{ steps.classify.outputs.formal_dirs }}
       hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
@@ -116,6 +124,7 @@ jobs:
       actions: read
     outputs:
       full_ci: ${{ steps.decide.outputs.full_ci }}
+      newest: ${{ steps.head.outputs.newest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -152,9 +161,18 @@ jobs:
         if: steps.decide.outputs.run_id != ''
         run: echo "The job summary has the link."
 
+      # #3801: keep this last. The test jobs below join the cancelling `master`
+      # group only when master's head was still this commit just before them.
+      - name: Is this master's head?
+        id: head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/reuse-pr-run.mjs --newest
+
   # Keep both linters reporting when one fails (#5002).
   actionlint-markdownlint:
     name: actionlint & markdownlint
+    if: ${{ !inputs.macos_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -201,7 +219,7 @@ jobs:
   latency:
     name: Hot-path latency
     needs: [changes, reuse-pr-run]
-    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}
     runs-on: ubuntu-latest
     # The sampler's own budget is six minutes (#4363), so a slow runner still
     # gets its report. The longest of 139 runs in 2026-12 took 2.4 (#5182).
@@ -264,7 +282,7 @@ jobs:
   # capacity must not hold a PR. scripts/ci-verdict.mjs judges that leg.
   ci-gate:
     name: CI gate
-    if: always()
+    if: ${{ always() && !inputs.macos_only }}
     needs:
       - changes
       - reuse-pr-run
@@ -330,7 +348,7 @@ jobs:
     # skips them. #5082: the skip is at JOB level so the shards start no
     # runner when formal/ is unchanged; the `tla-models` aggregate below reports
     # the required check either way and reds when a shard that ran is red.
-    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' && needs.reuse-pr-run.outputs.full_ci != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.formal != 'false' && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}
     runs-on: ubuntu-latest
     strategy:
       # One red shard must not cancel its siblings: the log of every red shard
@@ -421,7 +439,8 @@ jobs:
     needs: [changes, reuse-pr-run, tla-shards]
     if: >-
       always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' &&
-      (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')
+      (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false') &&
+      !inputs.macos_only
     runs-on: ubuntu-latest
     # Runs a checkout, one `node` and one API read; 10 min is the repo's floor
     # (refs #3123).
@@ -460,7 +479,7 @@ jobs:
   lint-and-typecheck:
     name: Lint & type-check
     needs: reuse-pr-run
-    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 32s; timeout = floor of
@@ -621,7 +640,14 @@ jobs:
   test:
     name: Unit tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: reuse-pr-run
-    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}
+    # #3801: a newer push to master overtakes this job (10 of 19 full runs were
+    # overtaken). Only a first-attempt push shares the `master` group, so a
+    # rerun of an old run never cancels the newest. Cache-filling jobs and the
+    # release never cancel.
+    concurrency:
+      group: ${{ github.event_name == 'push' && github.run_attempt == 1 && needs.reuse-pr-run.outputs.newest == 'true' && 'master' || github.run_id }}-test-${{ matrix.shard }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     strategy:
       # One red shard must not cancel its siblings: ci-verdict then names the
@@ -937,7 +963,7 @@ jobs:
   unit-tests:
     name: Unit tests
     needs: [reuse-pr-run, test]
-    if: always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'
+    if: ${{ always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success' && !inputs.macos_only }}
     runs-on: ubuntu-latest
     # Runs a checkout, one `node` and one API read; 10 min is the repo's floor
     # (refs #3123).
@@ -991,7 +1017,7 @@ jobs:
   test-growth:
     name: Test growth (advisory)
     needs: test
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !inputs.macos_only }}
     runs-on: ubuntu-latest
     # A checkout, two downloads and one `node`; 10 min is the repo's floor.
     timeout-minutes: 10
@@ -1043,7 +1069,14 @@ jobs:
   unit-tests-windows:
     name: Unit tests Windows
     needs: reuse-pr-run
-    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}
+    # #3801: a newer push to master overtakes this job (10 of 19 full runs were
+    # overtaken). Only a first-attempt push shares the `master` group, so a
+    # rerun of an old run never cancels the newest. Cache-filling jobs and the
+    # release never cancel.
+    concurrency:
+      group: ${{ github.event_name == 'push' && github.run_attempt == 1 && needs.reuse-pr-run.outputs.newest == 'true' && 'master' || github.run_id }}-unit-tests-windows
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: windows-latest
     outputs:
       windows_vitest: ${{ steps.windows-vitest.outcome }}
@@ -1168,7 +1201,7 @@ jobs:
   prod-install-build:
     name: Production install build (--omit=dev, from source)
     needs: [changes, reuse-pr-run]
-    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}
+    if: ${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max over last 10 successful master runs: 72s; timeout = floor of
@@ -1343,7 +1376,7 @@ jobs:
   install-test:
     name: Install test (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.macos_only }}
     runs-on: ${{ matrix.os }}
     # refs #3123: bounds a hang against GitHub's 360-min default.
     # Measured max leg over last 10 successful master runs (30 matrix legs,
@@ -1815,10 +1848,15 @@ jobs:
   # fails on it: macOS runner capacity must not hold a PR. It keeps the check
   # name `Install test (macos-latest)` and runs install-test's steps (the alias
   # below). scripts/ci-verdict.mjs judges it: red on a runner gates, queued or
-  # no-runner is reported as untested on macOS. A master failure still reds the
-  # run.
+  # no-runner is reported as untested on macOS. A push runs no macOS leg
+  # (#3801): the install-smoke nightly calls this workflow for it.
   install-test-macos:
     name: Install test (${{ matrix.os }})
+    needs: changes
+    # #3801: not on a push (the install-smoke nightly runs it), and on a pull
+    # request only for install, process or startup code. `changes` is skipped in
+    # the nightly call, so its empty output runs the leg.
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.macos != 'false' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 13
     permissions: *install-test-permissions

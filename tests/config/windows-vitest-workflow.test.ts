@@ -256,7 +256,7 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 		expect(job?.permissions).toEqual({ contents: "read" });
 		expect(job?.needs).toBe("reuse-pr-run");
 		expect(job?.if).toBe(
-			"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' }}",
+			"${{ !cancelled() && needs.reuse-pr-run.outputs.full_ci != 'false' && !inputs.macos_only }}",
 		);
 	});
 

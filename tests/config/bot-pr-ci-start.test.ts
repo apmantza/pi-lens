@@ -335,6 +335,8 @@ const NON_OPENERS: Record<string, string> = {
 		"comments on a merged PR when a closing keyword did not close its issue",
 	"install-smoke.yml:install-cells":
 		"calls install-cells.yml, whose jobs clone, install and probe with contents: read; opens none",
+	"install-smoke.yml:macos-nightly":
+		"calls ci.yml for its macOS install leg with read-only permissions (#3801); opens none",
 	"release.yml:install-cells":
 		"calls install-cells.yml, whose jobs clone, install and probe with contents: read; opens none",
 	"release.yml:install-matrix":
