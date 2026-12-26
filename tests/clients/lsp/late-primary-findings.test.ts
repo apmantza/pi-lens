@@ -26,7 +26,6 @@
  */
 
 import { createHash } from "node:crypto";
-import { resetLateDelta } from "../../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -79,6 +78,7 @@ import {
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
+import { resetLateDelta } from "../../../clients/dispatch/late-delta.js";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
@@ -2867,8 +2867,9 @@ interface ReplayStep {
 	when: string;
 	atMs: number;
 	messages: string[];
-	/** A second publication for the same text. */
-	then?: { atMs: number; messages: string[] };
+	/** A second publication for the same text, after a progress that begins
+	 *  with the title `notice`. */
+	then?: { atMs: number; messages: string[]; notice?: string };
 	/** What tsserver's sync command says, when it differs from the publish.
 	 *  `asVtsls`: `null`, as vtsls 0.3.0 replies to every ask. */
 	sync?: {
@@ -2917,8 +2918,15 @@ function simReplayServer(
 					},
 				})),
 			});
-		for (const { atMs, messages } of [step, ...(step.then ? [step.then] : [])])
+		const answers: NonNullable<ReplayStep["then"]>[] = [step];
+		if (step.then) answers.push(step.then);
+		for (const { atMs, messages, notice } of answers)
 			setTimeout(() => {
+				if (notice !== undefined)
+					void peer.sendNotification("$/progress", {
+						token: 1,
+						value: { kind: "begin", title: notice },
+					});
 				publish(messages);
 				published();
 			}, atMs);
@@ -2986,6 +2994,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		servers = [];
 		vi.useRealTimers();
 		resetPendingAuxiliaryCoverage();
+		resetLateDelta();
 		env.cleanup();
 	});
 
@@ -3177,6 +3186,38 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			),
 		).toBe(true);
 	}
+
+	// Recurrence (#6634): Expert answered an edit during its engine's start with
+	// an empty publish after 1 ms. It read confirmed clean, so nothing was owed
+	// and the compile error never reached the agent.
+	it("an edit while Expert starts: unconfirmed, and the late error is told once", async () => {
+		serverId = "expert";
+		offersCommand = false;
+		serve(
+			[
+				{
+					when: "'x'",
+					atMs: 1,
+					messages: [],
+					then: {
+						atMs: LATE_MS,
+						messages: ["ERR-ONE"],
+						notice: "Finding Completion Candidates",
+					},
+				},
+			],
+			true,
+		);
+		await warmPipeline();
+		fakeClock();
+		expect(await edit(BROKEN)).not.toContain("ERR-ONE");
+		expect(rows()).toEqual([]);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		await published();
+		expect(await turnEnd()).toContain("ERR-ONE");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+		expect((await settle()) ?? "").not.toContain("ERR-ONE");
+	}, 40_000);
 
 	it("fix, clean answer late: turn end drops it and says Resolved once", async () => {
 		await errorThenLateAnswer([]);
