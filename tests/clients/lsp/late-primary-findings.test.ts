@@ -5080,8 +5080,15 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const givenUp = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-limit-turn",
 		)!;
+		const rootSpy = vi.spyOn(
+			(service as any).clientRegistry,
+			"resolveServerRoot",
+		);
+		rootSpy.mockClear();
 		await service.reconcilePendingPrimaryOpen(file, "cold-limit-turn");
 		await service.reconcilePendingPrimaryOpen(undefined, "cold-limit-turn");
+		expect(rootSpy).not.toHaveBeenCalled();
+		rootSpy.mockRestore();
 		expect(
 			peekPendingLatePrimaryCoverage().find(
 				(pair) => pair.serverId === "cold-limit-turn",
@@ -5100,6 +5107,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		await turnEnd();
 		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
 		expect(await gapRows("cold-limit-turn")).toHaveLength(1);
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-limit-turn",
+			),
+		).toEqual([]);
 		expect(cold.didOpens).toHaveLength(0);
 	}, 30_000);
 
@@ -5233,6 +5245,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				"late-primary-sync-limit",
 			);
 			expect(cold.didOpens).toHaveLength(0);
+			expect(
+				peekPendingLatePrimaryCoverage().filter(
+					(pair) => pair.serverId === "cold-held-up",
+				),
+			).toEqual([]);
 			markEdit();
 			await turnEnd();
 			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
