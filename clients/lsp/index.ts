@@ -2727,8 +2727,9 @@ export class LSPService {
 					documentIsOpenOn(client, filePath)
 				)
 					return;
+				// Pairs owed when the read starts, kept for the give-up targets even
+				// if a drain empties the store before the read returns.
 				const readPairs = this.pendingPrimaryPairs(filePath, server.id);
-				if (readPairs.length === 0) return;
 				const readStartedAt = Date.now();
 				const readStamp = performance.now();
 				const read = await readBoundedFileAsync(filePath, { ownRecord: true });

@@ -29,6 +29,7 @@ import {
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	markPendingLatePrimaryServed,
+	owedOpenIntent,
 	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	pendingAuxiliaryCoverageSize,
@@ -227,7 +228,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			false,
 			undefined,
 			undefined,
-			{ saved: false, silent: true },
+			{ saved: true, silent: true },
 		);
 		markPendingLatePrimaryCoverage(
 			"/w/a.ts",
@@ -238,7 +239,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			false,
 			undefined,
 			undefined,
-			{ saved: true, silent: false },
+			{ saved: false, silent: false },
 		);
 		const [merged] = peekLatePrimaryPairsToSettle();
 		expect(merged?.intent).toEqual({ saved: true, silent: false });
@@ -285,6 +286,14 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			saved: false,
 			silent: true,
 		});
+	});
+
+	it("pairs with no recorded intent default to unsaved and not silent", () => {
+		expect(
+			owedOpenIntent([
+				{ filePath: "/w/a.ts", serverId: "ts", markedAtMs: 1000 },
+			]),
+		).toEqual({ saved: false, silent: false });
 	});
 
 	// Recurrence (#6528 V1): that touch moved the mark past an answer the session
