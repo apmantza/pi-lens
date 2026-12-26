@@ -425,6 +425,8 @@ async function openSession(
 				),
 			);
 		},
+		/** A compaction took the tool results away, and left the messages. */
+		forgetToolResults: () => pi.forgetToolResults(),
 		/** `turn_end` once every deferred run settled: what it persists. */
 		async turnEnd(): Promise<string> {
 			await settlePendingRunnerFindingsForTests();
@@ -1375,26 +1377,48 @@ describe("#6625 late linter rows obey delta", () => {
 		await s.end();
 	});
 
-	it("two edits while one run is pending: each run's answer names only its own line", async () => {
-		const s = await openSession(
-			"l5",
-			"scripts/l5.sh",
-			"#!/bin/sh\necho a\necho c\n",
-		);
+	// #6623 G3. RECURRENCE GUARDED: the second edit makes the first one's run
+	// outdated, and the next run cannot place the first edit's row, so a new
+	// warning was only counted. The gap is past the file-time tolerance (50 ms),
+	// inside which both runs still count and the case passed by luck.
+	const PAST_TOLERANCE_MS = 200;
+	it.each([
+		{ how: "one warning", old: 0 },
+		{ how: "with equal old ones, which stay counted", old: 2 },
+	])(
+		"two edits while one run is pending: the next run lists the first edit's row ($how)",
+		async ({ old }) => {
+			const name = `l5-${old}`;
+			const s = await openSession(
+				name,
+				`scripts/${name}.sh`,
+				`#!/bin/sh\n${"WARN_SH\n".repeat(old)}echo a\necho c\n`,
+			);
+			slowShellcheck();
+			await s.edit("echo a", "echo WARN_SH");
+			await settlePendingRunnerFindingsForTests();
+			await new Promise((done) => setTimeout(done, PAST_TOLERANCE_MS));
+			slowShellcheck();
+			await s.edit("echo c", "echo d\necho INFO_SH");
+			const out = await s.turnEnd();
+			expect(out).toContain(`${name}.sh:${old + 2}:1 [SC2086]`);
+			expect(out).toContain(`${name}.sh:${old + 4}:1 [SC2016]`);
+			expect(out.match(/:1 \[SC2086\]/g)).toHaveLength(1);
+			if (old) expect(out).toContain(cannotTell(old));
+			else expect(out).not.toContain("cannot tell");
+			// Told once: the next run only counts it.
+			slowShellcheck();
+			await s.edit("echo d", "echo e");
+			expect(await s.turnEnd()).not.toContain("SC2086");
+			await s.end();
+		},
+	);
+
+	it("a row names its rule once", async () => {
+		const s = await openSession("l9", "scripts/l9.sh", "#!/bin/sh\necho a\n");
 		slowShellcheck();
-		let release!: () => void;
-		boundary.sh.settle = () =>
-			new Promise<void>((resolve) => (release = resolve));
 		await s.edit("echo a", "echo WARN_SH");
-		await s.edit("echo c", "echo INFO_SH");
-		release();
-		const out = await s.turnEnd();
-		expect(out).toContain("l5.sh:2:1 [SC2086]");
-		expect(out).toContain("l5.sh:3:1 [SC2016]");
-		// The newer run has no evidence for the older write's row. #6623: this
-		// message lists that row, so it is not one more.
-		expect(out.match(/\[SC2086\]/g)).toHaveLength(2);
-		expect(out).not.toContain("cannot tell");
+		expect(await s.turnEnd()).toMatch(/:2:1 \[SC2086\] Double quote/);
 		await s.end();
 	});
 
@@ -1827,6 +1851,122 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		expect([...told(turns[0]), ...told(turns[1])]).toEqual(
 			added.map((line) => /says \w+/.exec(line)?.[0]),
 		);
+		await s.end();
+	});
+
+	const LONG = " word".repeat(30);
+	/** The lines whose rows a message prints. */
+	const lines = (text: string) =>
+		[...text.matchAll(/\.sh:(\d+):1 \[/g)].map((match) => Number(match[1]));
+
+	// #6623 G1. RECURRENCE GUARDED: a cut row was remembered by its text alone,
+	// so its equals counted as cut too: each message printed the same first rows
+	// and the rest was never told.
+	it.each(["an edit between", "no edit between"])(
+		"40 equal errors: each is told in full once, %s",
+		async (how) => {
+			const name = `q-${how.slice(0, 2)}`;
+			const s = await openSession(
+				name,
+				`scripts/${name}.sh`,
+				`#!/bin/sh\necho a0\n${"echo b # SCAN_ERR\n".repeat(40)}`,
+			);
+			reworded = LONG;
+			const other = path.join(path.dirname(s.target), `${name}-other.sh`);
+			await s.edit("echo a0", "echo a1");
+			const told: number[] = [];
+			for (let n = 1; n < 12 && told.length < 40; n += 1) {
+				late(s.target);
+				told.push(...lines(await s.turnEnd()));
+				if (how === "an edit between") await s.edit(`a${n}`, `a${n + 1}`);
+				else await s.create(`${name}-${n}`, { path: other, content: `${n}\n` });
+			}
+			expect(told).toEqual(Array.from({ length: 40 }, (_, i) => i + 3));
+			await s.edit("echo a", "echo z");
+			late(s.target);
+			expect(await s.turnEnd()).toMatch(/The same 40 errors as before are/);
+			await s.end();
+		},
+	);
+
+	it("12 new warnings equal to 30 old ones: each new one is told once", async () => {
+		const row = "echo b # SCAN_WARN\n";
+		const s = await openSession(
+			"q-warn",
+			"scripts/q-warn.sh",
+			`#!/bin/sh\n${row.repeat(15)}echo a0\n${row.repeat(15)}`,
+		);
+		reworded = LONG;
+		await s.edit("echo a0", `echo a1\n${row.repeat(12).trimEnd()}`);
+		const told: number[] = [];
+		let all = "";
+		for (let n = 0; n < 6; n += 1) {
+			late(s.target);
+			const out = await s.turnEnd();
+			told.push(...lines(out).map((line) => line - n));
+			all += out;
+			// Each edit moves every row by one line.
+			await s.edit("#!/bin/sh", `#!/bin/sh\necho m${n}`);
+		}
+		expect(told).toEqual(Array.from({ length: 12 }, (_, i) => i + 18));
+		expect(all).toContain(cannotTell(42));
+		await s.end();
+	});
+
+	// #6623 G2. RECURRENCE GUARDED: a short line counted as the error's text. A
+	// compaction took the full text away, and the error was silent or short.
+	it("a short line alone does not count: the error is told in full again", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("g2", "scripts/g2.sh", SCANNED);
+		expect(await s.edit("echo a", "echo c")).toContain("untrusted input");
+		boundary.lsp.enabled = false;
+		const other = path.join(path.dirname(s.target), "g2-other.sh");
+		const again = async (n: number) => {
+			await s.create(`g2-${n}`, { path: other, content: `echo ${n}\n` });
+			late(s.target);
+			return s.turnEnd();
+		};
+		// The full text is there to read: short, and short again.
+		for (const [from, to] of [
+			["echo c", "echo d"],
+			["echo d", "echo e"],
+		] as const) {
+			await s.edit(from, to);
+			late(s.target);
+			expect(await s.turnEnd()).toMatch(SHORT);
+		}
+		expect(await again(1)).not.toContain("rule-x");
+		s.forgetToolResults();
+		expect(await again(2)).toContain(FULL);
+		expect(await again(3)).not.toContain("rule-x");
+		await s.end();
+	});
+
+	// #6623 G4. RECURRENCE GUARDED: "no action required" stood above an error,
+	// and above "fix it too".
+	it("the heading asks for nothing only when no error is below it", async () => {
+		const s = await openSession("g4", "scripts/g4.sh", SCANNED);
+		const heading = async (from: string, to: string) => {
+			await s.edit(from, to);
+			late(s.target);
+			return (await s.turnEnd()).split("\n")[0];
+		};
+		expect(await heading("echo a", "echo c")).toBe("ℹ️ Advisory:");
+		expect(await heading("echo c", "echo d")).toBe("ℹ️ Advisory:");
+		expect(await heading("echo b # SCAN_ERR", "echo b # SCAN_WARN")).toBe(
+			"ℹ️ Advisory — no action required this turn:",
+		);
+		await s.end();
+	});
+
+	it("a short line names the file once", async () => {
+		const s = await openSession("g5", "scripts/g5.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		await s.turnEnd();
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		expect((await s.turnEnd()).match(/g5\.sh/g)).toHaveLength(1);
 		await s.end();
 	});
 

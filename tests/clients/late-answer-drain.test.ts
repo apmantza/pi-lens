@@ -1161,7 +1161,7 @@ describe("settlement late-answer drain", () => {
 		const content = await collectSettledLateAnswers(args);
 		expect(content).toContain("kept finding");
 		expect(content).not.toContain("suppressed finding");
-		expect(content).toContain("suppressed by disposition: 1 finding(s)");
+		expect(content).toContain("; 1 hidden because you marked it");
 		const settleMetadata = (await settleRows()).slice(beforeRows)[0]!
 			.metadata as Record<string, unknown>;
 		expect(settleMetadata.deliveredParts).toBe(1);

@@ -142,9 +142,10 @@ import {
 	type SplitRows,
 	type ToldRow,
 	lateFindingsPart,
+	noteDroppedRun,
 	noteLateAnswer,
-	rowFinding,
 	saidRows,
+	settleWarnings,
 	splitLateRows,
 	type TranscriptView,
 } from "./transcript-delivery.js";
@@ -217,6 +218,7 @@ import {
 	findingsResult,
 	hasEntries,
 	hasUsableResult,
+	isReportedError,
 	SKIP_FAULT_PHRASE,
 	SKIP_REASON_PHRASE,
 	type RunnerResult,
@@ -269,7 +271,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
-import { markLateAnswerRows, noteOwedFindings } from "./dispatch/late-delta.js";
+import { markLateAnswerRows } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -1814,17 +1816,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		return split;
 	};
 	/**
-	 * The rows the cap cut. A warning among them is remembered: the agent's next
-	 * write makes it old or unplaced, though nobody read it.
+	 * The rows the cap cut. A warning among them is remembered
+	 * (`noteCutWarnings`); an error needs no record: the transcript lacks it.
 	 */
-	const settleLateRows = (split: SplitRows): Diagnostic[] => {
+	const settleLateRows = (filePath: string, split: SplitRows): Diagnostic[] => {
 		const printed = (one: Diagnostic) => printedLate.has(one);
-		const findings = (cut: boolean) =>
-			split.listed.flatMap((one) => {
-				const row = split.rowOf.get(one);
-				return row && printed(one) !== cut ? [rowFinding(row)] : [];
-			});
-		noteOwedFindings(findings(false), findings(true));
+		settleWarnings(filePath, split, printed);
 		return saidRows(split).filter((one) => !printed(one));
 	};
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
@@ -2114,6 +2111,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// The runner answered for bytes older than the latest edit. Do not
 			// re-arm this completed answer: only a new runner query can restore
 			// coverage for the refreshed bytes.
+			// Its new warnings are old or unplaced to that query, and nobody read
+			// them. A replay's cut rows are remembered already.
+			if (pending.deliveryReplay !== true)
+				noteDroppedRun(pending.filePath, {
+					...result,
+					diagnostics: verdict.stale,
+				});
 			dropStaleRunnerFindings(pending);
 			runnerFindingsDropped += 1;
 		}
@@ -2275,11 +2279,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// delivered; the rows the cap cut wait. With no whole row there is
 			// nothing to advance past, so it is not offered again.
 			onDelivered: () => {
-				const cut = settleLateRows(split);
+				const cut = settleLateRows(pending.filePath, split);
 				if (cut.length < said.length) requeue(cut);
 			},
 			onHeld: () => {
-				settleLateRows(split);
+				settleLateRows(pending.filePath, split);
 				requeue(said);
 			},
 		});
@@ -6831,7 +6835,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						countLateAuxSettlement(settleLateAux(pair));
 						continue;
 					}
-					if (!isPrimaryPair && !lateVerdict.partial)
+					if (!isPrimaryPair)
 						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
@@ -6946,7 +6950,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						onDelivered: () => {
 							// A part that leads the message and cannot fit counts as
 							// delivered, though the cap cut some of its rows.
-							const cut = settleLateRows(split);
+							const cut = settleLateRows(lateAuxPath, split);
 							if (cut.length > 0) {
 								keepUntold(cut);
 								return;
@@ -6964,7 +6968,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// Every row, printed or not: the entry may not reach the
 						// transcript, and the transcript leaves out the ones it shows.
 						onHeld: () => {
-							settleLateRows(split);
+							settleLateRows(lateAuxPath, split);
 							keepUntold(said);
 						},
 					});
@@ -7167,6 +7171,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
+	/** #6623: an error in the part asks for a fix. */
+	const tellsError = (raw: string): boolean => {
+		const split = lateParts.get(raw)?.split;
+		return (
+			split !== undefined &&
+			(hasEntries(split.repeated) || split.listed.some(isReportedError))
+		);
+	};
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
 	// `raw` is the entry as the producer pushed it, which is what a delivery
@@ -7189,7 +7201,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// rides the blocker replay, so every advisory part gets the label.
 		...advisoryParts.map((raw) => ({
 			raw,
-			text: `ℹ️ Advisory — no action required this turn:\n${raw}`,
+			text: `ℹ️ Advisory${tellsError(raw) ? "" : " — no action required this turn"}:\n${raw}`,
 		})),
 	];
 	/**

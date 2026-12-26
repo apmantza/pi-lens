@@ -3643,7 +3643,7 @@ describe("turn-end late-auxiliary advisory applies the finding policy (#3102)", 
 				disposition: "false-positive",
 			});
 			const content = await drain(env, file, [diag(0, MARKED), otherDiag(1)]);
-			expect(content).toContain("suppressed by disposition: 1 finding(s)");
+			expect(content).toContain("; 1 hidden because you marked it");
 			expect(lateAuxRecord()?.metadata).toMatchObject({
 				delivered: 1,
 				dispositionSuppressed: 1,

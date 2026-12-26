@@ -7,8 +7,8 @@ import {
 	lateFindingsPart,
 	type LateFindingsPart,
 	noteLateAnswer,
-	rowFinding,
 	type SplitRows,
+	settleWarnings,
 	splitLateRows,
 	type ToldRow,
 	type TranscriptView,
@@ -41,11 +41,7 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
-import {
-	markLateAnswerRows,
-	noteOwedFindings,
-	startsRequest,
-} from "./dispatch/late-delta.js";
+import { markLateAnswerRows, startsRequest } from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -876,7 +872,7 @@ export async function collectSettledLateAnswers(args: {
 		const parts: string[] = [];
 		const composed = new Map<string, ToldRow>();
 		// The pairs whose untold rows this message carries.
-		const telling = new Set<PendingAuxCoverageEntry>();
+		const telling = new Map<PendingAuxCoverageEntry, SplitRows>();
 		let auxParts = 0;
 		let deliveredPrimaryParts = 0;
 		let auxGaps = 0;
@@ -1133,8 +1129,7 @@ export async function collectSettledLateAnswers(args: {
 				const kept = answer.kind === "answered" ? answer.kept : [];
 				if (
 					!isPrimaryPair &&
-					(answer.kind === "clean" ||
-						(answer.kind === "answered" && !answer.partial))
+					(answer.kind === "clean" || answer.kind === "answered")
 				)
 					noteLateAnswer(pair.filePath, pair.serverId, kept);
 				// Reconcile before another await can absorb a newer clean answer. An
@@ -1215,7 +1210,7 @@ export async function collectSettledLateAnswers(args: {
 					split.listed.length + split.repeated.length + split.unknown.length >
 						0;
 				if (starts) {
-					telling.add(pair);
+					telling.set(pair, split);
 					for (const row of split.rowOf.values()) composed.set(row.id, row);
 					parts.push(
 						formatLateAnswerPart({
@@ -1282,7 +1277,8 @@ export async function collectSettledLateAnswers(args: {
 			deliveredPrimaryParts = 0;
 		} else {
 			args.rows?.push(...rows);
-			noteOwedFindings(rows.map(rowFinding), []);
+			for (const [{ filePath }, split] of telling)
+				settleWarnings(filePath, split, () => true);
 		}
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary, notCovered, held } = item;
