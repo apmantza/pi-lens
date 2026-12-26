@@ -263,12 +263,15 @@ esac`,
 		executable(
 			join(stubs, "node"),
 			`case $1 in
-*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [], programs: { expert: ["expert"] } })}' ;;
+*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [], programs: { expert: ["expert"], pinned: ["expert"] } })}' ;;
 scripts/smoke-tools.mjs) [ -e "${bin}/expert" ] || echo missing >>"${root}/first-use" ;;
 esac`,
 		);
 		const refused = runNightlyScript(script, "pinned");
 		expect(refused.status).toBe(70);
+		expect(refused.stdout + refused.stderr).toContain(
+			"pinned is not a program that pi-lens downloaded",
+		);
 		expect(readdirSync(bin).sort()).toEqual(["expert", "gopls", "pinned"]);
 
 		rmSync(join(root, "work"), { recursive: true });
