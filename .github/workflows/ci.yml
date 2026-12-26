@@ -1090,7 +1090,7 @@ jobs:
         with:
           persist-credentials: false
           # #6122: a pull request diffs against its merge base, which needs history.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
       # actionlint: the `runner` context is not available in job-level `env`,
       # so the probe home is pinned from a step (same value, exported for the

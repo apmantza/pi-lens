@@ -485,8 +485,8 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 		const checkout = steps.find((step) =>
 			step.uses?.startsWith("actions/checkout@"),
 		);
-		expect(String(checkout?.with?.["fetch-depth"])).toContain(
-			"github.event_name == 'pull_request'",
+		expect(checkout?.with?.["fetch-depth"]).toBe(
+			"${{ github.event_name == 'pull_request' && '0' || '1' }}",
 		);
 		const enumeration = steps.find(
 			(step) => step.name === "Enumerate Windows Vitest subset",
