@@ -17,6 +17,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { normalizeLoggedPath } from "../clients/path-utils.js";
 import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
 	renderToldLine,
@@ -148,7 +149,7 @@ describe("#6552: a finding after a tool result is a session entry", () => {
 			const rows = (await handle.latencyRows()).rows.filter(
 				(row) =>
 					row.phase === "transcript_delivery" &&
-					row.filePath === proj &&
+					row.filePath === normalizeLoggedPath(proj) &&
 					(row.metadata as { kind?: string } | undefined)?.kind !==
 						"session-guidance",
 			);
@@ -775,7 +776,11 @@ describe("#6623: a note about an outdated finding is told once", () => {
 	/** How many records each turn end of `proj` retired so far, summed. */
 	const retired = async (handle: PiSession, proj: string) =>
 		(await handle.latencyRows()).rows
-			.filter((row) => row.toolName === "turn_end" && row.filePath === proj)
+			.filter(
+				(row) =>
+					row.toolName === "turn_end" &&
+					row.filePath === normalizeLoggedPath(proj),
+			)
 			.reduce(
 				(sum, { metadata }) =>
 					sum +

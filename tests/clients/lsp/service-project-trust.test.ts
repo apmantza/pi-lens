@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { removeTempDirSync } from "../test-utils.js";
 import { normalizeLoggedPath } from "../../../clients/path-utils.js";
 import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 
@@ -196,7 +197,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			}),
 		);
 		trust.resetProjectTrust();
-		fs.rmSync(project, { recursive: true, force: true });
+		removeTempDirSync(project);
 	});
 
 	it("refuses a project-local LSP binary for an adopted root", async () => {
@@ -240,8 +241,8 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 		expect(client).toBeUndefined();
 		expect(spawn).not.toHaveBeenCalled();
 		trust.resetProjectTrust();
-		fs.rmSync(sessionRoot, { recursive: true, force: true });
-		fs.rmSync(project, { recursive: true, force: true });
+		removeTempDirSync(sessionRoot);
+		removeTempDirSync(project);
 	});
 
 	it("bounds adopted roots and evicts an idle adopted client", async () => {
@@ -332,7 +333,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 				),
 			).toHaveLength(1);
 			trust.resetProjectTrust();
-			fs.rmSync(project, { recursive: true, force: true });
+			removeTempDirSync(project);
 		},
 		scaledTestTimeout(60_000),
 	);
@@ -484,7 +485,7 @@ describe("LSPService project-trust gate (#1334 S5)", () => {
 			try {
 				await mixedWarmup(base, mixedFile);
 			} finally {
-				fs.rmSync(base, { recursive: true, force: true });
+				removeTempDirSync(base);
 			}
 		});
 

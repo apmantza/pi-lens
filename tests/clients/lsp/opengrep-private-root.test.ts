@@ -41,7 +41,7 @@ import {
 	VERSION_LIMIT,
 } from "../../../clients/lsp/opengrep-private-root.js";
 import { OpengrepServer } from "../../../clients/lsp/servers/auxiliary.js";
-import { pathToUri, uriToPath } from "../../../clients/path-utils.js";
+import { pathToUri, toPosix, uriToPath } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 let home: string;
@@ -143,7 +143,7 @@ function scriptedOpengrep() {
 			for (const name of readdirSync(dir, { recursive: true }) as string[]) {
 				const file = path.join(dir, name);
 				if (!/\.ts$/.test(name) || !statSync(file).isFile()) continue;
-				const ignored = skipped && name.startsWith(skipped.trim());
+				const ignored = skipped && toPosix(name).startsWith(skipped.trim());
 				files.push([
 					pathToUri(file),
 					ignored ? undefined : readFileSync(file, "utf8"),
@@ -261,8 +261,10 @@ describe("opengrep private root (#6506)", () => {
 		await edit(client, file, "eval(a);\n");
 		const base = path.join(home, "opengrep-roots");
 		const [session] = readdirSync(base);
-		for (const dir of [base, path.join(base, session!)])
-			expect(statSync(dir).mode & 0o777).toBe(0o700);
+		// POSIX mode bits do not exist on Windows; the removal below still runs.
+		if (process.platform !== "win32")
+			for (const dir of [base, path.join(base, session!)])
+				expect(statSync(dir).mode & 0o777).toBe(0o700);
 		// The answered version's folder goes at once, not at shutdown. A watch
 		// that starts after the removal finds the folder gone.
 		const answered = path.join(base, session!, "1");
