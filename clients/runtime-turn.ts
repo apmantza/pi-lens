@@ -2208,6 +2208,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			});
 		const lateRunnerPart = renderPart().text;
 		lateParts.set(lateRunnerPart, renderPart);
+		// @delivery-surface: runtime-turn:late-runner-findings
+		advisoryParts.push(lateRunnerPart);
+		// #4617: the part is about these files, which a no-write turn did not
+		// edit. A kept advisory can name a file other than the deferred one
+		// (the freshness gate reads each finding's own `filePath`), so cite
+		// each file the part names, not only `pending.filePath`.
+		citePart(lateRunnerPart, [
+			...new Set(fresh.map((finding) => finding.filePath ?? pending.filePath)),
+		]);
 		// #3813: the drain above removed this settled entry for good. If the cap
 		// cuts this part, hand back only the NON-blocking half this advisory
 		// carried; the blocking survivors live in the blocker map (#3814), which
@@ -2225,15 +2234,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				deliveryReplay: true,
 			});
 		};
-		// @delivery-surface: runtime-turn:late-runner-findings
-		advisoryParts.push(lateRunnerPart);
-		// #4617: the part is about these files, which a no-write turn did not
-		// edit. A kept advisory can name a file other than the deferred one
-		// (the freshness gate reads each finding's own `filePath`), so cite
-		// each file the part names, not only `pending.filePath`.
-		citePart(lateRunnerPart, [
-			...new Set(fresh.map((finding) => finding.filePath ?? pending.filePath)),
-		]);
 		deliveryHolds.push({
 			part: lateRunnerPart,
 			// #6623: a part that leads the message and cannot fit counts as
