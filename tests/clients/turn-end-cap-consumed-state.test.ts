@@ -3255,10 +3255,11 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				told += content;
 				headings.push(...(content.match(/^\S+ found \d.*$/gm) ?? []));
 			}
-			// F5: a heading that counts more rows than follow it says so.
+			// F5, #6623 round 7: whole rows only, so the cut row is not counted
+			// in the heading and comes whole in the next message.
 			expect(headings).toEqual([
-				"r1 found 12 warnings (8 of 12 here, the rest comes next):",
-				"r1 found 4 warnings:",
+				"r1 found 12 warnings (7 of 12 here, the rest comes next):",
+				"r1 found 5 warnings:",
 			]);
 			for (let i = 0; i < 12; i++) expect(count(told, `] n${i} `)).toBe(1);
 		} finally {

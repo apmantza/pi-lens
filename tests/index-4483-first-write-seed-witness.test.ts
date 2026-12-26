@@ -1877,7 +1877,9 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			const other = path.join(path.dirname(s.target), `${name}-other.sh`);
 			await s.edit("echo a0", "echo a1");
 			const told: number[] = [];
-			for (let n = 1; n < 12; n += 1) {
+			// #6623 round 7: whole rows only, so the growing repeated short line
+			// leaves fewer listed rows per message than the old partial-row rule.
+			for (let n = 1; n < 20; n += 1) {
 				if (n === 1 || how !== "one answer only") late(s.target);
 				told.push(...lines(await s.turnEnd()));
 				if (how === "an edit between") await s.edit(`a${n}`, `a${n + 1}`);
