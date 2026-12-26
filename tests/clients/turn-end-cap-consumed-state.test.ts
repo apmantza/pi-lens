@@ -3176,6 +3176,24 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			rig.cleanup();
 		}
 	});
+	it("leaves a leading part whose row cannot fit heading-only, without a count", async () => {
+		// RECURRENCE GUARDED: #6623 F2. A leading part with a short heading and a
+		// long rule prints no row; it keeps its heading as the accepted residual,
+		// never `(0 of N here, the rest comes next)`, and its row is not told.
+		const rig = makeRig("pi-lens-6623-leading-no-row-");
+		try {
+			const host = piHost(rig);
+			late(rig, [[1, "r".repeat(1300), "bad thing"]], "semgrep");
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("semgrep found 1 warning:");
+			expect(first?.content).not.toContain("0 of 1 here");
+			expect(first?.details.rows ?? []).toEqual([]);
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(await lateTurn(rig, host)).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
 
 	it.each(["pi", "mcp"])(
 		"a record of late rows and a blocker leaves the commit open after a clean turn (%s)",
