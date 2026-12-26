@@ -53,7 +53,14 @@ export type StagedTurnEnd = Pick<
 	| "blockerDeliveries"
 	| "resolvedFiles"
 	| "skipCauses"
->;
+> & {
+	/**
+	 * #6625: the ids of the errors whose row `content` prints in full, for the
+	 * transcript entry. Only the slot has them: the record's `content` is
+	 * rewritten by the commit gate, and a rewrite can drop the rows.
+	 */
+	sections?: string[] | undefined;
+};
 
 /** The content key of the last full delivery, and the session it was told to. */
 export interface LastDelivery {
@@ -128,7 +135,8 @@ function isStaged(part: unknown): boolean {
 			(item) => isFields(item) && isText(item.filePath),
 		) &&
 		isListOf(part.resolvedFiles, isText) &&
-		isListOf(part.skipCauses, isText)
+		isListOf(part.skipCauses, isText) &&
+		isListOf(part.sections, isText)
 	);
 }
 

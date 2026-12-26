@@ -1,4 +1,7 @@
 import * as fs from "node:fs";
+import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
+import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
+import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +47,7 @@ import {
 } from "../../clients/git-guard.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -2951,5 +2955,94 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		expect(await reasons(args.file)).toEqual([
 			"late-auxiliary-no-current-answer-at-settle-bound",
 		]);
+	});
+});
+
+describe("#6625 an idle-time scanner answer obeys delta", () => {
+	/** What the settle drain says for one opengrep answer, unedited line 3. */
+	async function idle(
+		severity: 1 | 2,
+		reportedBefore: boolean,
+		dispatched = "",
+		beforeAnswer = () => {},
+	) {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = {
+			severity,
+			message: "from july",
+			code: "rule-x",
+			source: "opengrep",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 5 },
+			},
+		};
+		await dispatchEditedLine(
+			dispatched ? path.join(args.cwd, dispatched) : args.file,
+			args.cwd,
+			content,
+			1,
+			reportedBefore
+				? convertLspDiagnostics([found], args.file, { tool: "opengrep" })
+				: [],
+		);
+		beforeAnswer();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		return JSON.stringify((await collectSettledLateAnswers(args)) ?? null);
+	}
+
+	it.each([
+		["a warning in the baseline", true],
+		["a warning pi-lens cannot place", false],
+	])("starts no request for %s", async (_name, reportedBefore) => {
+		expect(await idle(2, reportedBefore)).toBe("null");
+	});
+
+	it("starts no request for a warning on a file no dispatch has seen", async () => {
+		// RECURRENCE GUARDED: the bounded map dropped the file's evidence, and its
+		// old warnings came back as new.
+		expect(await idle(2, false, "other.py")).toBe("null");
+	});
+
+	it("judges nothing by the last session's writes", async () => {
+		// RECURRENCE GUARDED: the map has no session in its key, so a missing or
+		// partial reset hides a finding the new session was never told.
+		const text = await idle(2, true, "", resetDispatchBaselines);
+		expect(text).toContain("from july");
+	});
+
+	it("starts no request for an old error when the setting is false, and keeps it for turn end", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			expect(await idle(1, true)).toBe("null");
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+
+	it("still starts a request for an error of unknown age when the setting is false", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			const text = await idle(1, false);
+			expect(text).toContain("from july");
+			expect(text).not.toContain("already in the file");
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+
+	it("starts a request for an error the file already had, and asks for a fix", async () => {
+		expect(await idle(1, true)).toContain(
+			"from july (already in the file before this edit; fix it too)",
+		);
 	});
 });

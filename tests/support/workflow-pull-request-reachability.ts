@@ -115,6 +115,8 @@ const CONTEXT_PATHS: Array<
 	[string, (ctx: PullRequestContext) => ScalarLiteralValue]
 > = [
 	["github.event_name", (ctx) => ctx.eventName],
+	// #3801: set only by the nightly call of ci.yml.
+	["inputs.macos_only", () => false],
 	["github.ref", () => "refs/pull/123/merge"],
 	["github.event.action", (ctx) => ctx.action],
 	["github.event.label.name", (ctx) => ctx.addedLabel ?? null],

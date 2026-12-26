@@ -113,7 +113,9 @@ experimental decorator metadata (`emitDecoratorMetadata`) still needs and
 breaks decorator-based dependency injection (refs #2385). Every other
 recommended rule stays on, and an explicit project `biome.json(c)` remains
 authoritative: if you enable `useImportType` there, pi-lens does not override
-it. The ruff fallback selects no flake8-type-checking (TC) rules and applies
+it. It sets style preferences (`useConst`, `useTemplate`, `noForEach` and
+their kind) to `warn`, so they follow delta mode like any warning. A project
+config that sets one to `error` wins. The ruff fallback selects no flake8-type-checking (TC) rules and applies
 only safe fixes, so it never hoists imports into `TYPE_CHECKING` blocks.
 
 Deferred formatting (the `agent_end` default) runs with **bounded

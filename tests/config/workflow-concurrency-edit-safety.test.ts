@@ -45,12 +45,18 @@ function pushRunsOnMaster(push: PushTrigger | undefined): boolean {
 	return push.branches.some((pattern) => minimatch("master", pattern));
 }
 
-function cancelsMasterPush(workflow: Workflow): boolean {
+// #3801: a newer master push overtook 10 of 19 full runs, so these test jobs
+// alone (never the whole workflow, never a cache-filling job) cancel.
+const OVERTAKEN_JOBS = new Set(["ci.yml#test", "ci.yml#unit-tests-windows"]);
+
+function cancelsMasterPush(workflow: Workflow, file = ""): boolean {
 	if (!pushRunsOnMaster(pushTrigger(workflow.on))) return false;
 	if (cancelInProgressOn("push", workflow.concurrency?.["cancel-in-progress"]))
 		return true;
-	return Object.values(workflow.jobs ?? {}).some((job) =>
-		cancelInProgressOn("push", job.concurrency?.["cancel-in-progress"]),
+	return Object.entries(workflow.jobs ?? {}).some(
+		([id, job]) =>
+			!OVERTAKEN_JOBS.has(`${file}#${id}`) &&
+			cancelInProgressOn("push", job.concurrency?.["cancel-in-progress"]),
 	);
 }
 
@@ -65,7 +71,7 @@ describe("workflow concurrency edit safety", () => {
 			const workflow = loadWorkflow(file);
 			if (!pushRunsOnMaster(pushTrigger(workflow.on))) continue;
 			scanned++;
-			if (cancelsMasterPush(workflow)) {
+			if (cancelsMasterPush(workflow, file)) {
 				findings.push(file);
 			}
 		}
@@ -74,6 +80,53 @@ describe("workflow concurrency edit safety", () => {
 			findings,
 			"master-push workflows must let their runs finish",
 		).toEqual([]);
+	});
+
+	// Recurrence #3801: the older run's test jobs must stop, the newest push
+	// must keep its own run, and a rerun of an old run must not cancel it.
+	it("cancels only an older first-attempt push of the same test job", () => {
+		const jobs = loadWorkflow("ci.yml").jobs ?? {};
+		for (const id of ["test", "unit-tests-windows"]) {
+			const concurrency = jobs[id]?.concurrency;
+			const group = String(concurrency?.group);
+			const value = concurrency?.["cancel-in-progress"];
+			expect(cancelInProgressOn("push", value), id).toBe(true);
+			expect(cancelInProgressOn("pull_request", value), id).toBe(false);
+			expect(cancelInProgressOn("workflow_dispatch", value), id).toBe(false);
+			// Every clause: push, first attempt, and master's head when its
+			// decision job looked. Anything else gets the run's own group.
+			expect(group, id).toContain(
+				"${{ github.event_name == 'push' && github.run_attempt == 1 && needs.reuse-pr-run.outputs.newest == 'true' && 'master' || github.run_id }}-",
+			);
+		}
+		// The matrix shards must not cancel one another.
+		expect(String(jobs.test?.concurrency?.group)).toContain(
+			"-test-${{ matrix.shard }}",
+		);
+		expect(Object.keys(jobs).filter((id) => jobs[id]?.concurrency)).toEqual([
+			"test",
+			"unit-tests-windows",
+		]);
+	});
+
+	it("reads newest from the last step of the decision job", () => {
+		const job = loadWorkflow("ci.yml").jobs?.["reuse-pr-run"] as {
+			outputs?: Record<string, string>;
+			steps?: Array<{ id?: string; run?: string }>;
+		};
+		expect(job.outputs?.newest).toBe("${{ steps.head.outputs.newest }}");
+		expect(job.steps?.at(-1)).toMatchObject({
+			id: "head",
+			run: "node scripts/reuse-pr-run.mjs --newest",
+		});
+	});
+
+	// The nightly calls ci.yml on master's head: sharing the push run's group
+	// would let one cancel or queue the other.
+	it("gives a called (nightly) ci.yml its own workflow group", () => {
+		expect(String(loadWorkflow("ci.yml").concurrency?.group)).toContain(
+			"inputs.macos_only && 'macos-'",
+		);
 	});
 
 	it("keeps edited PR groups distinct without splitting pushed groups", () => {

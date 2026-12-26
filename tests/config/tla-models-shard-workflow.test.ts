@@ -79,7 +79,7 @@ describe("#3918 sharded TLA+ models workflow contract", () => {
 			"tla-shards",
 		]);
 		expect(aggregate.if).toBe(
-			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' && (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false')",
+			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.tla-shards.result != 'success' && (needs.tla-shards.result != 'skipped' || needs.changes.outputs.formal != 'false') && !inputs.macos_only",
 		);
 		expect(aggregate.env?.SHARDS_RESULT).toBe("${{ needs.tla-shards.result }}");
 		const step = aggregate.steps?.find(

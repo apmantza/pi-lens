@@ -31,6 +31,14 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
+import {
+	inFileBeforeNote,
+	markLateAnswerRows,
+	noteLines,
+	splitLateRows,
+	startsRequest,
+	toldErrorIds,
+} from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -401,6 +409,10 @@ export function deliveredLateAnswer(
 	};
 }
 
+/** One finding's row in {@link formatLateAnswerPart}. */
+export const lateAnswerRow = (displayPath: string, f: Diagnostic): string =>
+	`  ${displayPath}:${f.line ?? 1}:${f.column ?? 1} [${f.rule ?? f.id}] ${f.message}${inFileBeforeNote(f)}`;
+
 /** The one wording of a late answer's findings (#6471). */
 export function formatLateAnswerPart(args: {
 	serverId: string;
@@ -409,6 +421,8 @@ export function formatLateAnswerPart(args: {
 	findings: readonly Diagnostic[];
 	suppressed: number;
 	carried?: boolean | undefined;
+	/** #6625: what `splitLateRows` says of the rows it does not list. */
+	notes?: readonly string[] | undefined;
 }): string {
 	const [population, when] = args.carried
 		? [
@@ -422,11 +436,8 @@ export function formatLateAnswerPart(args: {
 		args.suppressed > 0
 			? `; suppressed by disposition: ${args.suppressed} finding(s)`
 			: "";
-	const lines = args.findings.map(
-		(f) =>
-			`  ${args.displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
-	);
-	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${lines.join("\n")}`;
+	const lines = args.findings.map((f) => lateAnswerRow(args.displayPath, f));
+	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${[...lines, ...noteLines(args.notes ?? [])].join("\n")}`;
 }
 
 const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
@@ -912,6 +923,11 @@ export async function collectSettledLateAnswers(args: {
 	lensGuardEnabled: boolean;
 	/** The settling session's scope; the coordinator's own when absent. */
 	scope?: SessionScope | undefined;
+	/**
+	 * #6625: the errors the transcript shows start no request; the ids of the
+	 * ones this answer tells go to `told`. Absent, every error starts one.
+	 */
+	openErrors?: { shows: (id: string) => boolean; told: string[] } | undefined;
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 }): Promise<string | undefined> {
@@ -954,6 +970,8 @@ export async function collectSettledLateAnswers(args: {
 			publishedAt: number | undefined;
 			isPrimary: boolean;
 			notCovered: boolean;
+			/** #6625: an old error nobody is asked to fix; turn end lists it. */
+			held: boolean;
 		}> = [];
 		// Pairs no poll can answer (gone or demoted): read once, gapped, released.
 		const unreachable = new Map<PendingAuxCoverageEntry, "gone" | "demoted">();
@@ -1228,26 +1246,41 @@ export async function collectSettledLateAnswers(args: {
 						});
 					}
 				}
-				processed.push({
+				const item = {
 					pair,
 					answer,
 					publishedAt: entry?.publishedAt,
 					isPrimary: isPrimaryPair,
 					notCovered: entry?.notCovered === true,
-				});
+					held: false,
+				};
+				processed.push(item);
 				const untold = untoldLateFindings(pair, kept);
-				if (untold.length > 0) {
-					const displayPath = toDisplayPath(
-						toRunnerDisplayPath(args.cwd, pair.filePath),
-					);
+				const displayPath = toDisplayPath(
+					toRunnerDisplayPath(args.cwd, pair.filePath),
+				);
+				// #6625: an old or unplaced warning starts no request, and neither
+				// does an error the agent still has in front of it.
+				const split = isPrimaryPair
+					? undefined
+					: splitLateRows(markLateAnswerRows(pair.filePath, untold), {
+							file: displayPath,
+							shows: args.openErrors?.shows,
+						});
+				const told = split?.listed ?? untold;
+				item.held =
+					split !== undefined && told.length > 0 && !startsRequest(told);
+				if (told.length > 0 && !item.held) {
+					args.openErrors?.told.push(...toldErrorIds(split));
 					parts.push(
 						formatLateAnswerPart({
 							serverId: pair.serverId,
 							role: pair.role,
 							displayPath,
-							findings: untold,
+							findings: told,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 							carried: answer.kind === "answered" && answer.carried,
+							notes: split && [split.repeatedLine],
 						}),
 					);
 					if (isPrimaryPair) deliveredPrimaryParts += 1;
@@ -1295,10 +1328,10 @@ export async function collectSettledLateAnswers(args: {
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
 		for (const item of processed) {
-			const { pair, answer, publishedAt, isPrimary, notCovered } = item;
+			const { pair, answer, publishedAt, isPrimary, notCovered, held } = item;
 			if (!isPrimary) {
 				// #6506: "not covered" is not final, a later publish clears it.
-				if (notCovered) releaseClaimedSettledPairs([pair]);
+				if (notCovered || held) releaseClaimedSettledPairs([pair]);
 				else consumeSettledPendingPair(pair);
 				continue;
 			}

@@ -958,6 +958,18 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	// exempted rather than falsely registered" - the closure site IS that
 	// registration now.
 	{
+		id: "late-delta:byFile",
+		module: "dispatch/late-delta.ts",
+		state: "byFile, deltaSession, requestOldErrorFixes",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"one process BoundedLruCache keyed by normalized file path, with no session in the key; it places a late scanner answer's rows by the file's last write (shape 72 member, no open issue)",
+		resetName: "resetDispatchBaselines",
+		reason:
+			"#6625: what marks a late scanner row old. A closure from a previous session would call its rows old for the next session's agent. requestOldErrorFixes is not cleared here: handleSessionStart sets it from the global config at every start.",
+	},
+	{
 		id: "latency-logger:liveBrackets",
 		module: "latency-logger.ts",
 		state:
@@ -2681,6 +2693,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (registration state, not session state); see the file-level exemption
 	// above and the bounded-container admission row.
 	"dispatch/known-runner-ids.ts": 1,
+	// #6625: the late-delta closures, registered above and reset by
+	// resetDispatchBaselines.
+	"dispatch/late-delta.ts": 1,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
@@ -2919,7 +2934,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4368 r1 row 13: `appearedPaths` (1 -> 2), registered above.
 	"path-birth.ts": 2,
 	// #4689: `pathIdentityFallbacks` and its exported reset, registered above.
-	"path-utils.ts": 1,
+	// #6629: `realSpellings` (1 -> 2) needs no reset: it holds what the disk
+	// answered, which no session owns, and is bounded. Clearing it at a session
+	// start would split the key of a file whose document is still open.
+	"path-utils.ts": 2,
 	"pipeline.ts": 1,
 	// #2506: the container key is a Symbol.for constant, so the scan sees no
 	// mutable module-scope container here — the same shape as

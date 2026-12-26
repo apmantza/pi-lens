@@ -48,9 +48,11 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
+import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
+	preEditAbsentFactKey,
 	preEditSeedFactKey,
 	seedFromCapture,
 } from "./pre-edit-seed.js";
@@ -597,6 +599,7 @@ export function resetDispatchBaselines(cwd?: string): void {
 	// shaped rejection is session-scoped state, not process-lifetime state.
 	resetTreeSitterClientLoadState();
 	sessionFacts.clearAll();
+	resetLateDelta();
 	// #4483: the pre-edit capture's file facts and availability go with them.
 	for (const controller of preEditCapturesInFlight.values()) controller.abort();
 	preEditCaptureFacts.clearAll();
@@ -3851,6 +3854,12 @@ export async function capturePreEditLinterFindings(
 			reason: "capacity",
 		});
 		return { outcome: "skipped", reason: "capacity" };
+	}
+	// #6625: noted before any lane is picked. A file whose every linter runs
+	// late has no lane, and turn end must still know this write created it.
+	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
+		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		return { outcome: "skipped", reason: "absent-before" };
 	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.

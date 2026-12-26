@@ -107,6 +107,7 @@ import {
 	orderLintFallback,
 } from "./language-lint.js";
 import { getToolProfile } from "./tool-profile.js";
+import { lateDeltaAnswer, rememberLateDelta } from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -114,6 +115,7 @@ import {
 	IN_FLIGHT_REASON,
 	isRunnerClaimSource,
 	isNotApplicableSkipReason,
+	isReportedError,
 	isRunnerSkipReason,
 	NO_ANALYZER_REASON,
 	NO_SERVER_REASON,
@@ -1770,9 +1772,15 @@ async function runGroup(
 				writeIndex: ctx.writeIndex,
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
-				promise: ctx.importRecheck
-					? deferred.then(importRecheckAnswer(ctx, runner.id))
-					: deferred,
+				promise: deferred.then(
+					ctx.importRecheck
+						? importRecheckAnswer(ctx, runner.id)
+						: lateDeltaAnswer(
+								runnerCtx,
+								runner.id,
+								deltaBaselineFactKey(ctx.filePath),
+							),
+				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
 			});
@@ -2069,6 +2077,10 @@ export async function dispatchForFile(
 	const _overallStart = Date.now();
 	const generated = skipGeneratedFile(ctx);
 	if (generated) return generated;
+	// #6625: a post-write dispatch. Before any run, so the baseline read is the
+	// one the write found.
+	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
+	if (ctx.writeIndex !== undefined) rememberLateDelta(ctx, place);
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
 	groups = orderLintFallback(groups, ctx.configuredLint);
@@ -2371,7 +2383,8 @@ export async function dispatchForFile(
 			}),
 		);
 	};
-	let visibleDiagnostics = applyOutputFilters(dedupedDiagnostics);
+	const reportable = applyOutputFilters(dedupedDiagnostics);
+	let visibleDiagnostics = reportable;
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
 	// enters the record alone. An edit-range gate decides delivery only, so the
@@ -2515,6 +2528,16 @@ export async function dispatchForFile(
 		ctx.facts.setBoundedSessionFact(seedKey, classified.nextSeed);
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
+
+	// #6625: the delta decides whether a warning is told, never whether an
+	// error is.
+	const openErrors = place({
+		status: "succeeded",
+		semantic: "warning",
+		diagnostics: reportable.filter(
+			(d) => isReportedError(d) && d.semantic !== "blocking",
+		),
+	}).diagnostics;
 
 	// Persist full current snapshot for next run (not delta-filtered subset).
 	// Gated on `baselinePathSafe` too: a non-absolute `ctx.filePath` already
@@ -2706,6 +2729,7 @@ export async function dispatchForFile(
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
 		...(preExisting.length > 0 && { preExisting }),
+		...(openErrors.length > 0 && { openErrors }),
 		...(stillObserved.length > 0 && { stillObserved }),
 		...(heldBackPromoted.length > 0 && { heldBackPromoted }),
 		...(editScopedRunnerIds.some((id) => !voidedCovers.has(id)) && {

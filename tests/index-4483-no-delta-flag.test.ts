@@ -218,7 +218,7 @@ describe("#4483 witness: --no-delta, where every finding is reported anyway", ()
 		const { out, rows } = await editOnce("delta", false);
 		expect(out).not.toContain("🔴 STOP");
 		expect(out).toMatch(
-			/Pre-existing: 1 linter error .*\(L2 [^)]*\); not blocking\./,
+			/1 error was already in \S+ before this session's first edit\. Fix it too; it does not block\./,
 		);
 		// The capture read the bytes before the edit; the record says so.
 		expect(boundary.sh.runs[0]).toBe(OLD_ERROR);
@@ -275,14 +275,14 @@ describe("#6599: a file's old errors, told again", () => {
 			await handle.prompt("p4");
 			await handle.prompt("p5");
 
-			const lines = toolResults(handle.requests.at(-1) ?? [], "edit").map(
-				({ text }) => /Pre-existing: (.*)/.exec(text)?.[1],
+			const told = toolResults(handle.requests.at(-1) ?? [], "edit").map(
+				({ text }) => {
+					const block = /\u2139 [^]*/.exec(text)?.[0] ?? "";
+					if (block.startsWith("\u2139 The same 1 error")) return "same";
+					return /already in [^]*SC1072/.test(block) ? "full" : block;
+				},
 			);
-			const full = expect.stringMatching(
-				/^1 linter error already in .*L2 SC1072/,
-			);
-			const same = "the same 1 linter error as before; not blocking.";
-			expect(lines).toEqual([full, same, full, full, same]);
+			expect(told).toEqual(["full", "same", "full", "full", "same"]);
 			expect(handle.errors).toEqual([]);
 		},
 	);
