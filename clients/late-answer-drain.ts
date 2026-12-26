@@ -1272,18 +1272,13 @@ export async function collectSettledLateAnswers(args: {
 				// #6623: a row the transcript shows, or this message carries, is
 				// not told again. #6625: an old or unplaced warning starts no
 				// request, and neither does an error the agent still has before it.
-				const split = splitLateRows(
-					isPrimaryPair ? untold : markLateAnswerRows(pair.filePath, untold),
-					{
-						file: displayPath,
-						filePath: pair.filePath,
-						transcript: args.transcript,
-						composed,
-					},
-				);
-				const starts =
-					split.listed.length > 0 &&
-					(isPrimaryPair || startsRequest(split.listed));
+				const split = splitLateRows(markLateAnswerRows(pair.filePath, untold), {
+					file: displayPath,
+					filePath: pair.filePath,
+					transcript: args.transcript,
+					composed,
+				});
+				const starts = split.listed.length > 0 && startsRequest(split.listed);
 				item.held =
 					!starts &&
 					split.listed.length + split.repeated.length + split.unknown.length >

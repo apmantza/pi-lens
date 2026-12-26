@@ -6906,11 +6906,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const advisoryKept = isPrimaryPair
 						? untold.filter((f) => f.semantic !== "blocking")
 						: untold;
-					// #6625: a scanner's warnings obey delta; a primary's answer does not.
 					const split = splitLate(
-						isPrimaryPair
-							? advisoryKept
-							: markLateAnswerRows(lateAuxPath, advisoryKept),
+						markLateAnswerRows(lateAuxPath, advisoryKept),
 						displayLateAuxPath,
 						lateAuxPath,
 						auxLate,

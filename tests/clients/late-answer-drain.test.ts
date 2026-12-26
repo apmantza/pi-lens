@@ -3051,3 +3051,71 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 		);
 	});
 });
+
+describe("#6644 a late primary answer obeys the same delta rule", () => {
+	async function primaryIdle(
+		severities: Array<1 | 2>,
+		{ reported = false }: { reported?: boolean } = {},
+	) {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = severities.map((severity, index) => ({
+			severity,
+			message: severity === 1 ? "ERR-LATE-6644" : "WARN-LATE-6644",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: index },
+				end: { line: 2, character: index + 1 },
+			},
+		}));
+		await dispatchEditedLine(
+			args.file,
+			args.cwd,
+			content,
+			1,
+			reported ? convertLspDiagnostics(found, args.file) : [],
+		);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: found, publishedAt: Date.now() }]]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		return {
+			args,
+			text: await collectSettledLateAnswers(args),
+		};
+	}
+
+	it("lists the unedited line 3 error and holds the warning", async () => {
+		const { text } = await primaryIdle([1, 2]);
+		expect(text).toContain("ERR-LATE-6644");
+		expect(text).not.toContain("WARN-LATE-6644");
+	});
+
+	it("starts no request for an old primary warning on an unedited line", async () => {
+		const { text } = await primaryIdle([2]);
+		expect(text).toBeUndefined();
+		expect(pendingAuxiliaryCoverageSize()).toBe(1);
+	});
+
+	it("holds an old primary error when requirePreExistingFixes is false", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			const { text } = await primaryIdle([1], { reported: true });
+			expect(text).toBeUndefined();
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+});
