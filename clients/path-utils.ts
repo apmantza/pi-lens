@@ -6,7 +6,8 @@
  *
  * Approach (inspired by OpenCode's Filesystem.normalizePath):
  * - On Windows: try realpathSync.native() for canonical casing
- * - Falls back to lowercase for files that don't exist yet
+ * - For a missing file: the on-disk spelling this process last resolved for it
+ *   (#6629), else lowercase
  * - On non-Windows: an absolute path keys by its path identity, the
  *   kernel-real path of the file or of its nearest existing ancestor plus the
  *   missing tail (#4689; this also carries the on-disk casing, #3098); a
@@ -29,7 +30,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BoundedFifoMap } from "./bounded-cache.js";
+import { BoundedFifoMap, BoundedLruCache } from "./bounded-cache.js";
 import { minimatch } from "./deps/minimatch.js";
 import { toDisplayPath } from "../scripts/lib/display-path.mjs";
 
@@ -195,8 +196,9 @@ function adoptCanonicalCasing(held: string, canonical: string): string {
  * On Windows:
  * - If the file exists: uses realpathSync.native() to get the canonical
  *   filesystem path (actual casing, resolved symlinks)
- * - If the file doesn't exist: resolves the path and lowercases
- *   (needed for new files where we haven't written yet)
+ * - If the file doesn't exist: the nearest existing ancestor's real path plus
+ *   the missing names, each spelled as this process last resolved it, else
+ *   lowercased (a new file, or one first resolved after its deletion)
  *
  * On POSIX:
  * - An ABSOLUTE path returns its **path identity** (#4689): the kernel-real
@@ -332,8 +334,9 @@ function normalizePathForm(filePath: string, identity: boolean): string {
 	// Windows: try realpathSync.native() for canonical casing
 	// This resolves symlinks and returns the actual filesystem casing
 	try {
-		const canonical = realpathSync.native(filePath);
-		return canonical.replace(/\\/g, "/");
+		const canonical = toPosix(realpathSync.native(filePath));
+		rememberRealSpelling(canonical);
+		return canonical;
 	} catch {
 		// File doesn't exist yet (new file) — resolve path and lowercase
 		// We need to walk up the directory tree to find the nearest existing
@@ -676,12 +679,38 @@ export function normalizeLoggedPath(value: string): string {
 }
 
 /**
+ * #6629: the on-disk spelling each Windows path last resolved to, by its
+ * lowercased form. A deleted file has no casing left on disk, so without this
+ * `Dep.ts` keyed as `Dep.ts` while it existed and as `dep.ts` once it was gone,
+ * and every record held for it was missed: its open document was never closed.
+ *
+ * Read for a missing name only, so the disk always wins over it. In memory
+ * only: a path this process did not resolve before the deletion, or whose row
+ * was evicted, takes the lowercase form.
+ */
+const realSpellings = new BoundedLruCache<string, string>(16_384);
+
+/** The folders too: a deleted `Lib` was often resolved only through its files. */
+function rememberRealSpelling(canonical: string): void {
+	let current = canonical;
+	while (true) {
+		const folded = current.toLowerCase();
+		if (realSpellings.get(folded) === current) return;
+		realSpellings.set(folded, current);
+		const parent = win32.dirname(current);
+		if (parent === current) return;
+		current = parent;
+	}
+}
+
+/**
  * Resolve a non-existing path by finding the nearest existing parent,
- * getting its canonical casing, then appending the non-existent parts lowercased.
+ * getting its canonical casing, then appending the non-existent parts, each with
+ * the name `realSpellings` holds for it, else lowercased.
  *
  * Example: C:\Users\Foo\newdir\file.ts
  * - C:\Users\Foo exists → realpathSync gives C:\Users\Foo
- * - newdir\file.ts doesn't exist → lowercased
+ * - newdir\file.ts doesn't exist and never did → lowercased
  * - Result: C:/Users/Foo/newdir/file.ts
  */
 function resolveNonExisting(filePath: string): string {
@@ -697,10 +726,16 @@ function resolveNonExisting(filePath: string): string {
 			if (nonExistentParts.length === 0) {
 				return canonical.replace(/\\/g, "/");
 			}
-			// Append non-existent parts (lowercased for consistency)
-			const tail = nonExistentParts.reverse().join("/").toLowerCase();
-			const base = canonical.replace(/\\/g, "/");
-			return base.endsWith("/") ? base + tail : `${base}/${tail}`;
+			// Only the last name of a remembered path is read: the folders above
+			// it take their current spelling, so a file's key starts with its
+			// folder's key.
+			return nonExistentParts.reduceRight((base, part) => {
+				const missing = toPosix(win32.join(base, part.toLowerCase()));
+				const held = realSpellings.get(missing.toLowerCase());
+				return held === undefined
+					? missing
+					: toPosix(win32.join(base, win32.basename(held)));
+			}, toPosix(canonical));
 		}
 
 		// Use win32.dirname (not the platform-default dirname) so a
@@ -841,6 +876,24 @@ export function pathToUri(filePath: string): FileUri {
  */
 export function normalizeMapKey(filePath: string): string {
 	return normalizeFilePath(filePath);
+}
+
+/**
+ * The key a delete of `filePath` is about (#6629). It is `normalizeMapKey`,
+ * except after a case-only rename on Windows: `Dep.ts` still resolves, to the
+ * `dep.ts` that replaced it, and a delete of the old name must not reach the
+ * new one's records.
+ */
+export function deletedMapKey(filePath: string): string {
+	const key = normalizeMapKey(filePath);
+	if (process.platform !== "win32") return key;
+	const name = win32.basename(filePath);
+	const onDisk = win32.basename(key);
+	return name !== onDisk &&
+		name.toLowerCase() === onDisk.toLowerCase() &&
+		existsSync(filePath)
+		? key.slice(0, -onDisk.length) + name
+		: key;
 }
 
 /**
