@@ -311,6 +311,16 @@ describe("judgeLinuxGroup", () => {
 		expect(judgeLinuxGroup(group, owner)).toBe("empty");
 	});
 
+	// Recurrence (#4909): a member can exit between the /proc member walk and
+	// its owner-tag read — the fast ladder's SIGTERM kills the group while the
+	// 1.5s escalation is about to run. The gone member is no longer in the
+	// group; it must not turn the emptied group into a foreign one and refuse
+	// the escalation signal.
+	it("reads a group whose members vanished before the tag read as empty, not foreign", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		expect(judgeLinuxGroup(ownGroup(), owner)).toBe("empty");
+	});
+
 	// V1 (#5985 r2 verify): with this process's start unreadable its children
 	// carry no tag, so a running group past a dead leader proves nothing.
 	it("reads a running group as unconfirmed when this process's start is unknown", (ctx) => {
