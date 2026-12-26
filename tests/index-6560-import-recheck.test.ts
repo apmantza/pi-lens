@@ -14,6 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { normalizeLoggedPath, toDisplayPath } from "../clients/path-utils.js";
 import {
 	commitAttempt,
 	endTurn,
@@ -155,7 +156,7 @@ async function fixInImport(
 	/** The latency log is shared by the cases of this file. */
 	const rowsOfProject = async () =>
 		(await handle.latencyRows()).rows.filter((r) =>
-			String(r.filePath).startsWith(proj),
+			String(r.filePath).startsWith(normalizeLoggedPath(proj)),
 		);
 	/** Every finished oxlint run the import change started on `b.ts`. */
 	const rechecksOf = (rows: Awaited<ReturnType<typeof rowsOfProject>>) =>
@@ -211,7 +212,9 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 	it("goes away on every surface once its linter answers clean", async () => {
 		const run = await fixInImport("fixed", "ok");
 		expect(run.commits[0]).toContain(GATE_BLOCK);
-		expect(run.note).toContain("Resolved this turn: src/b.ts");
+		expect(run.note).toContain(
+			`Resolved this turn: ${toDisplayPath("src/b.ts")}`,
+		);
 		for (const text of [...run.reads, run.note]) {
 			expect(text).not.toContain(HELD);
 			// The check answers for the blockers; it raises no advice of its own.
@@ -318,7 +321,9 @@ describe("a blocker whose import changed (#6560)", { timeout: BUDGET }, () => {
 		const run = await fixInImport("crash", "crash");
 		for (const text of run.commits) expect(text).toContain(GATE_BLOCK);
 		// The write's result showed it in full, so the note names it in one line.
-		expect(run.note).toContain("Still unfixed in src/b.ts: 1 blocker");
+		expect(run.note).toContain(
+			`Still unfixed in ${toDisplayPath("src/b.ts")}: 1 blocker`,
+		);
 		for (const text of run.reads) expect(text).toContain(HELD);
 		for (const text of [...run.reads, run.note]) {
 			expect(text).toContain(NOT_CHECKED);

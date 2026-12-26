@@ -3,6 +3,7 @@
  * #6230 L2: the per-path send ledger binds a version-less publish to its send
  * ordinal. The wait and the stored reading consume the same reading.
  */
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clientWaitForDiagnostics,
@@ -21,12 +22,12 @@ import {
 	readStoredAnswer,
 } from "../../../clients/lsp/diagnostic-evidence.js";
 import { TSSERVER_REQUEST_COMMAND } from "../../../clients/lsp/tsserver-sync.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
-const FILE = "/project/src/ledger.ts";
+const FILE = path.resolve("/project/src/ledger.ts");
 const KEY = normalizeMapKey(FILE);
-const URI = `file://${FILE}`;
+const URI = pathToUri(FILE);
 const QUIET_MS = 150;
 const OPENGREP_QUIET_MS = 300;
 const WAIT_MS = 2_000;

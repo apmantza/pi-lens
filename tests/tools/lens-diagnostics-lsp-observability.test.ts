@@ -18,6 +18,7 @@ vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
 	logLatency,
 }));
 
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
 
@@ -111,7 +112,7 @@ describe("lens_diagnostics source=lsp observability (#2860 F11)", () => {
 				{ cwd, sessionManager: { getSessionId: () => "session-a" } },
 			);
 			expect(service.touchFile).toHaveBeenCalledWith(
-				file,
+				normalizeMapKey(file),
 				expect.any(String),
 				expect.objectContaining({ sessionId: "session-a" }),
 			);

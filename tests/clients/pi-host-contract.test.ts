@@ -1205,10 +1205,12 @@ describe("#6579 — which host decides", () => {
 
 	it("records a probe that fails for another reason than absence, once", () => {
 		const env = setupTestEnvironment("pi-lens-6579-probe-");
-		createTempFile(env.tmpDir, "a.ts", "");
 		declareNoPiHost();
 		resetDegradationLedger();
-		for (const raw of ["a.ts/x", "a.ts/y"])
+		// A NUL byte fails the path lookup with a validation error on every
+		// platform; a child of a regular file is ENOTDIR on POSIX but ENOENT on
+		// Windows, which would read as absence and record nothing.
+		for (const raw of ["a\u0000/x", "a\u0000/y"])
 			resolveToolCallFilePath(raw, env.tmpDir, env.tmpDir);
 		const group = getDegradationSummary().find(
 			(entry) => entry.kind === "host-path-probe-failed",

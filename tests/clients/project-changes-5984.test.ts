@@ -354,10 +354,12 @@ describe("#5984 change-log replay, reader side and snapshot seq meta", () => {
 				const meta = readProjectSnapshotMeta(cwd);
 				expect(meta?.seq).toBe(100_000);
 				expect(meta?.logEntries).toBe(100_000);
+				const keyA = normalizeMapKey(path.resolve(liveA));
+				const keyB = normalizeMapKey(path.resolve(liveB));
 				const persisted = new Map(meta?.sequenceIndex?.fileSeqByPath ?? []);
-				expect([...persisted.keys()].sort()).toEqual([liveA, liveB].sort());
-				expect(persisted.get(liveA)).toBe(3);
-				expect(persisted.get(liveB)).toBe(2);
+				expect([...persisted.keys()].sort()).toEqual([keyA, keyB].sort());
+				expect(persisted.get(keyA)).toBe(3);
+				expect(persisted.get(keyB)).toBe(2);
 				expect(fs.statSync(logPath).ino).toBe(firstInode);
 				expect(fs.statSync(logPath).size).toBe(firstSize);
 				const logged = readProjectChanges(cwd);
