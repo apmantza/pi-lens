@@ -5000,6 +5000,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			2_000,
 		);
 		expect(cold.didOpens).toHaveLength(0);
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-limit",
+			),
+		).toEqual([]);
 		await flushLatencyLog();
 		const read = readNdjsonRows(getLatencyLogPath());
 		expect(read.skipped).toBe(0);
