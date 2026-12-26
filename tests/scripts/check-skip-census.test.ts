@@ -771,7 +771,7 @@ describe("skip census report identity and malformed entries (#6122 round 8)", ()
 		]);
 		expect(result.code, result.out).toBe(1);
 		expect(result.out).toContain("is outside root");
-		expect(result.out).toContain(outside);
+		expect(result.out).toContain(JSON.stringify(outside));
 	});
 
 	it("uses the report's own root when one is recorded", () => {
