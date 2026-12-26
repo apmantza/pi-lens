@@ -106,12 +106,20 @@ A tool disabled with `tools.<name>.enabled: false` is never advertised, so the
 orientation cannot direct the agent to a tool it cannot call. The tool roster is
 the same registry that drives registration; there is no second list.
 
-`contextInjection.requirePreExistingFixes` (default `true`) controls one
-sentence in that orientation: whether pre-existing blocking errors must be
-fixed. Set it to `false` when the task's scope excludes pre-existing debt. The
-orientation then requires fixes only for blocking errors the agent's own edits
-introduce; pre-existing ones are reported, not demanded. It is a global setting,
-like every `contextInjection` key.
+`contextInjection.requirePreExistingFixes` (default `true`) controls whether
+pi-lens asks the agent to fix errors its edits did not introduce. Set it to
+`false` when the task's scope excludes such debt. Two things change:
+
+- The orientation requires fixes only for blocking errors the agent's own edits
+  introduce; pre-existing ones are reported.
+- An old error from a linter or scanner (one the file held before the edit) is
+  still listed and marked as old, on the edit, at turn end and at idle time,
+  without a request to fix it. The full row comes once; while the conversation
+  holds it, later messages count it in one line. A late old error from a scanner starts no idle-time
+  request; it goes with the turn-end message. An error whose age pi-lens cannot
+  tell counts as new.
+
+It is a global setting, like every `contextInjection` key.
 
 ### `lsp.servers.<id>.covers` — declaring which runners a custom server subsumes
 

@@ -958,6 +958,18 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	// exempted rather than falsely registered" - the closure site IS that
 	// registration now.
 	{
+		id: "late-delta:byFile",
+		module: "dispatch/late-delta.ts",
+		state: "byFile, deltaSession, requestOldErrorFixes",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"one process BoundedLruCache keyed by normalized file path, with no session in the key; it places a late scanner answer's rows by the file's last write (shape 72 member, no open issue)",
+		resetName: "resetDispatchBaselines",
+		reason:
+			"#6625: what marks a late scanner row old. A closure from a previous session would call its rows old for the next session's agent. requestOldErrorFixes is not cleared here: handleSessionStart sets it from the global config at every start.",
+	},
+	{
 		id: "latency-logger:liveBrackets",
 		module: "latency-logger.ts",
 		state:
@@ -2681,6 +2693,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (registration state, not session state); see the file-level exemption
 	// above and the bounded-container admission row.
 	"dispatch/known-runner-ids.ts": 1,
+	// #6625: the late-delta closures, registered above and reset by
+	// resetDispatchBaselines.
+	"dispatch/late-delta.ts": 1,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups

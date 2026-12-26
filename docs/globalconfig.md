@@ -205,7 +205,7 @@ A 🔴 blocker found in an edited file that the model was told about is not repe
 
 `contextInjection.retain`, `retainMaxEntries`, `retainMaxBytes` and `retainMaxSessions`, and the flag `--lens-retain-injections`, no longer do anything (since 4.9.0): what pi-lens tells the agent stays in the session's own transcript, so nothing has to be sent again. An older config that holds them still loads, with one notice, and you can remove them.
 
-`contextInjection.requirePreExistingFixes` (default `true`) controls whether the session-start orientation tells the agent to fix pre-existing blocking errors; set `false` to scope that demand to errors its own edits introduce.
+`contextInjection.requirePreExistingFixes` (default `true`) controls whether the session-start orientation tells the agent to fix pre-existing blocking errors; set `false` to scope that demand to errors its own edits introduce. With `false`, an old linter or scanner error is still listed and marked as old, without a request to fix it, and a late old scanner error starts no idle-time request ([details](configuration.md)).
 
 `actionableWarnings.enabled` gates the turn_end report. `includeLspCodeActions` fetches LSP code actions for each warning (requires an active language server). `deltaOnly` (default `true`) limits the report to lines touched in the current turn. `autoFix.enabled` applies conservative LSP quickfixes at `agent_end`; `autoFix.maxFixes` caps the number applied per turn (default `5`, must be a non-negative whole number). `maxFixes: 0` keeps the report and applies nothing, which is a useful halfway step before enabling `autoFix` for real. Unlike the toggles in the table above there is no CLI counterpart, since it takes a number rather than being on or off.
 

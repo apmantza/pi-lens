@@ -122,6 +122,14 @@ export function preEditSeedFactKey(filePath: string): string {
 }
 
 /**
+ * #6625: the session fact saying a file did not exist when its first writer
+ * was about to run, so every finding of its first dispatch is new.
+ */
+export function preEditAbsentFactKey(filePath: string): string {
+	return `session.preEditAbsent.${filePath}`;
+}
+
+/**
  * The seed a capture installs: its blocking findings from seeded runners,
  * each stamped with the hash of its own line in the captured bytes, bounded.
  * #5910 review: `warnings` are the capture's warnings that
@@ -150,7 +158,7 @@ export function seedFromCapture(
 }
 
 /** Whether `ranges` together cover lines 1 to `lineCount`. */
-function coversEveryLine(
+export function coversEveryLine(
 	ranges: readonly ModifiedRange[],
 	lineCount: number,
 ): boolean {
@@ -196,36 +204,66 @@ export function classifyPreExisting(
 	reported: readonly Diagnostic[] = [],
 ): { preExisting: Diagnostic[]; nextSeed: Diagnostic[] } {
 	const lines = content.split(/\r?\n/);
-	const hashAt = (line: number | undefined): number | undefined => {
-		if (line === undefined) return undefined;
-		const text = lines[line - 1];
-		return text === undefined ? undefined : lineHashOf(text);
+	const candidates = [...current, ...reported];
+	const kept = seededFindings(
+		seed,
+		candidates,
+		{
+			count: lines.length,
+			hashAt: (line) => {
+				const text = lines[line - 1];
+				return text === undefined ? undefined : lineHashOf(text);
+			},
+		},
+		answered,
+		modifiedRanges,
+	);
+	const observed = new Set<Diagnostic>(candidates);
+	const blocking = new Set<Diagnostic>(current);
+	return {
+		preExisting: kept.filter((d) => blocking.has(d)),
+		nextSeed: stampLineHashes(kept, content, (d) => observed.has(d)),
 	};
+}
+
+/** The lines of the bytes `current` was observed in, by their text's hash. */
+export interface HashedLines {
+	count: number;
+	hashAt: (line: number) => number | undefined;
+}
+
+/**
+ * The matching half of {@link classifyPreExisting}: the entries of `current`
+ * the seed holds, and the seeded entries no answered runner has judged. #6625:
+ * it takes line hashes, so a late answer's evidence keeps no file text.
+ */
+export function seededFindings(
+	seed: readonly Diagnostic[],
+	current: readonly Diagnostic[],
+	lines: HashedLines,
+	answered: ReadonlySet<string>,
+	modifiedRanges?: readonly ModifiedRange[],
+): Diagnostic[] {
 	const spanGated =
 		modifiedRanges !== undefined &&
 		modifiedRanges.length > 0 &&
-		!coversEveryLine(modifiedRanges, lines.length);
+		!coversEveryLine(modifiedRanges, lines.count);
 	const usable = (d: Diagnostic): boolean =>
 		!spanGated ||
 		d.runnerId === undefined ||
 		!PRE_EDIT_EDIT_GATED_RUNNER_IDS.has(d.runnerId);
-	const candidates = [...current, ...reported].filter(
+	const candidates = current.filter(
 		(d) =>
 			d.runnerId !== undefined &&
 			PRE_EDIT_SEED_SPANLESS_RUNNER_IDS.has(d.runnerId),
 	);
-	const { kept } = retainRecordedFindings(seed.filter(usable), candidates, {
+	return retainRecordedFindings(seed.filter(usable), candidates, {
 		positionOf: () => ANY_POSITION,
 		keepUnobserved: (d) =>
 			d.runnerId === undefined || !answered.has(d.runnerId),
 		matchesAnywhere: (prior, observed) =>
-			prior.lineHash !== undefined && prior.lineHash === hashAt(observed.line),
-	});
-	const observed = new Set<Diagnostic>(candidates);
-	const blocking = new Set<Diagnostic>(current);
-	const preExisting = kept.filter((d) => blocking.has(d));
-	return {
-		preExisting,
-		nextSeed: stampLineHashes(kept, content, (d) => observed.has(d)),
-	};
+			prior.lineHash !== undefined &&
+			observed.line !== undefined &&
+			prior.lineHash === lines.hashAt(observed.line),
+	}).kept;
 }

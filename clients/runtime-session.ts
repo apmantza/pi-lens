@@ -25,6 +25,7 @@ import {
 import { resetDeferredDispositions } from "./diagnostic-dispositions.js";
 import { resetBlockerReplayState } from "./finding-delivery-gate.js";
 import { getDiagnosticTracker } from "./diagnostic-tracker.js";
+import { setRequirePreExistingFixes } from "./dispatch/late-delta.js";
 import { resetPsScriptAnalyzerAvailability } from "./dispatch/runners/psscriptanalyzer.js";
 import { resetInstallRetryLatches } from "./dispatch/runners/utils/availability-policy.js";
 import { resetDispatchAvailabilityState } from "./dispatch/runners/utils/runner-helpers.js";
@@ -2696,6 +2697,10 @@ export async function handleSessionStart(
 	deps: SessionStartDeps,
 ): Promise<void> {
 	resetDegradationLedger();
+	// #6625: a global setting, the same for every session of this process.
+	setRequirePreExistingFixes(
+		deps.globalConfig?.contextInjection?.requirePreExistingFixes,
+	);
 	// #4126: the generation the deferred quick-mode warmup publishes under. The
 	// warmup timer is armed before `runtime.resetForSession` below moves the
 	// scope, so this is reassigned right after that reset; the warmup reads it

@@ -491,6 +491,8 @@ export function findingMessage(
 export const lateFindingsMessage = (
 	content: string,
 	blockers: ToldBlocker[],
+	/** #6625: the ids of the errors `content` prints in full. */
+	sections: string[] = [],
 ): FindingMessage => ({
 	customType: LATE_FINDINGS_CUSTOM_TYPE,
 	content,
@@ -498,6 +500,7 @@ export const lateFindingsMessage = (
 	details: {
 		deliveries: [{ id: hashText(content), source: "late-findings" }],
 		blockers,
+		sections,
 	},
 });
 
