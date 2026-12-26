@@ -105,6 +105,7 @@ const INSTALL_LOCKFILES = [
 	"package-lock.json",
 	"npm-shrinkwrap.json",
 	"pnpm-lock.yaml",
+	"aube-lock.yaml",
 	"yarn.lock",
 	"bun.lock",
 	"bun.lockb",

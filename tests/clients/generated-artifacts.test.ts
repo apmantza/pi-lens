@@ -27,6 +27,7 @@ describe("generated-artifacts basename shape-coherence (refs #1161, sibling of #
 			"C:\\proj\\package-lock.json",
 			"C:\\proj\\yarn.lock",
 			"C:\\proj\\pnpm-lock.yaml",
+			"C:\\proj\\aube-lock.yaml",
 			"\\\\server\\share\\proj\\package-lock.json",
 		]) {
 			expect(isGeneratedOrArtifact(filePath)).toBe(true);
