@@ -313,6 +313,7 @@ async function openSession(
 	await pi.emit("session_start", makeSessionStartEvent(), ctx());
 	await pi.emit("turn_start", {}, ctx());
 	let call = 0;
+	let lastToolDetails: unknown;
 	const read = async () => {
 		const id = `${name}-read-${++call}`;
 		await pi.emit(
@@ -412,20 +413,22 @@ async function openSession(
 			const changed = newText
 				.split("\n")
 				.map((l, i) => `+${firstLine + i} ${l}`);
-			return text(
-				await pi.emit(
-					"tool_result",
-					{
-						toolName: "edit",
-						toolCallId: id,
-						input,
-						details: { diff: changed.join("\n") },
-						content: [{ type: "text", text: "edited" }],
-					},
-					ctx(),
-				),
+			const emitted = await pi.emit(
+				"tool_result",
+				{
+					toolName: "edit",
+					toolCallId: id,
+					input,
+					details: { diff: changed.join("\n") },
+					content: [{ type: "text", text: "edited" }],
+				},
+				ctx(),
 			);
+			lastToolDetails = (emitted as { details?: unknown } | undefined)?.details;
+			return text(emitted);
 		},
+		/** The details the last edit result carried. */
+		toolDetails: () => lastToolDetails,
 		/** A compaction took the tool results away, and left the messages. */
 		forgetToolResults: () => pi.forgetToolResults(),
 		/** `turn_end` once every deferred run settled: what it persists. */
@@ -1567,6 +1570,36 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		const second = await s.edit("echo c", "echo d");
 		expect(second).toContain("ℹ 2 errors in scripts/e4.sh do not block:");
 		expect(second).toContain("The same 10 errors as before are still in");
+		await s.end();
+	});
+
+	it("on the edit: the repeated line marks only the places it names as told", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"e4b",
+			"scripts/e4b.sh",
+			"#!/bin/sh\necho a\n" + "echo b # SCAN_ERR\n".repeat(12),
+		);
+		const rowsOf = (details: unknown) =>
+			(
+				(details as { "pi-lens"?: Array<{ rows?: Array<{ id: string }> }> })?.[
+					"pi-lens"
+				] ?? []
+			).flatMap((one) => one.rows ?? []);
+		const places = (details: unknown) =>
+			rowsOf(details).map((row) => row.id.split("@")[1]);
+		await s.edit("echo a", "echo c");
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toContain("The same 10 errors as before are still in");
+		expect(second).toContain("+5 more");
+		expect(places(s.toolDetails()).sort()).toEqual(
+			["13:1", "14:1", "3:1", "4:1", "5:1", "6:1", "7:1"].sort(),
+		);
+		const third = await s.edit("echo d", "echo e");
+		expect(third).toContain("The same 12 errors as before are still in");
+		expect(places(s.toolDetails()).sort()).toEqual(
+			["3:1", "4:1", "5:1", "6:1", "7:1"].sort(),
+		);
 		await s.end();
 	});
 

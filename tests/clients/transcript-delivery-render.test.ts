@@ -26,6 +26,7 @@ import {
 	appendToldLine,
 	openFindings,
 	findingMessage,
+	lateFindingsPart,
 	lateRowLine,
 	noteDroppedRun,
 	noteLateAnswer,
@@ -610,13 +611,16 @@ describe("#6623: the record of warnings nobody read", () => {
 			expect(errorGoneAt(OTHER, id)).toBeDefined();
 			expect(errorGoneAt(pending, id)).toBeUndefined();
 			// A cut warning of another file is recorded under that file too.
+			const warningId = toldRow(warning, "", OTHER).id;
+			noteCutWarnings(OTHER, [warningId], []);
+			expect(unreadIds(OTHER).size).toBe(0);
 			const split = splitLateRows([warning], {
 				file: "a.sh",
 				filePath: pending,
 				fileOf: () => "b.sh",
 			});
 			settleWarnings(pending, split, () => false);
-			expect(unreadIds(OTHER).has(toldRow(warning, "", OTHER).id)).toBe(true);
+			expect(unreadIds(OTHER).has(warningId)).toBe(true);
 			expect(unreadIds(pending).size).toBe(0);
 		} finally {
 			env.cleanup();
@@ -684,6 +688,225 @@ describe("#6623: the record of warnings nobody read", () => {
 			});
 			expect(split.listed).toContain(error);
 			expect(split.repeated).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#6623: a cut place covers an error only when it was told as one", () => {
+	it("does not let a cut warning cover a later error at the same place", () => {
+		const env = setupTestEnvironment("pi-lens-6623-cut-kind-");
+		try {
+			const file = path.join(env.tmpDir, "a.sh");
+			fs.writeFileSync(file, "echo a\n");
+			const at = new Date(Date.now() - 5_000);
+			fs.utimesSync(file, at, at);
+			const error: Diagnostic = {
+				id: "r",
+				tool: "t",
+				filePath: file,
+				line: 1,
+				severity: "error",
+				semantic: "warning",
+				message: "m",
+			};
+			const told = toldRow(error, "a.sh", file);
+			const session = SessionManager.inMemory(env.tmpDir);
+			session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [{ ...told, kind: "warn", cut: true }],
+			});
+			const split = splitLateRows([error], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(session),
+			});
+			expect(split.listed).toContain(error);
+			expect(split.alreadyTold).toBe(0);
+			// A cut error does cover the error at its place.
+			const second = SessionManager.inMemory(env.tmpDir);
+			second.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [{ ...told, cut: true }],
+			});
+			const covered = splitLateRows([error], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(second),
+			});
+			expect(covered.alreadyTold).toBe(1);
+			expect(covered.listed).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#6623: a write stamp is the same write only when it is equal", () => {
+	it("does not count an older stamp as fresh and agrees with toldBefore", () => {
+		const env = setupTestEnvironment("pi-lens-6623-stamp-");
+		try {
+			const file = path.join(env.tmpDir, "a.sh");
+			fs.writeFileSync(file, "echo a\n");
+			const t0 = new Date(Date.now() - 5_000);
+			const t1 = new Date(Date.now() - 1_000);
+			fs.utimesSync(file, t1, t1);
+			const error: Diagnostic = {
+				id: "r",
+				tool: "t",
+				filePath: file,
+				line: 1,
+				severity: "error",
+				semantic: "warning",
+				message: "m",
+			};
+			const toldAtT1 = toldRow(error, "a.sh", file);
+			const session = SessionManager.inMemory(env.tmpDir);
+			session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [toldAtT1],
+			});
+			// A restore moves the file's time backward: another write, not fresh.
+			fs.utimesSync(file, t0, t0);
+			const restored = toldRow(error, "a.sh", file);
+			const older = splitLateRows([error], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(session),
+			});
+			expect(older.alreadyTold).toBe(0);
+			expect([...older.listed, ...older.repeated]).toContain(error);
+			// A cut row at the older stamp is listed, and toldBefore says another
+			// write too.
+			const cutSession = SessionManager.inMemory(env.tmpDir);
+			cutSession.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [{ ...toldAtT1, cut: true }],
+			});
+			const cut = splitLateRows([error], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(cutSession),
+			});
+			expect(cut.listed).toContain(error);
+			expect(cut.toldBefore.has(error)).toBe(true);
+			// The same stamp is the same write.
+			fs.utimesSync(file, t1, t1);
+			expect(toldRow(error, "a.sh", file).mtimeMs).toBe(toldAtT1.mtimeMs);
+			expect(restored.mtimeMs).not.toBe(toldAtT1.mtimeMs);
+			const same = splitLateRows([error], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(session),
+			});
+			expect(same.alreadyTold).toBe(1);
+			expect([...same.listed, ...same.repeated]).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#6623: a cut place takes no full text from another place", () => {
+	it("leaves the cut row listed while an eligible moved row still pools", () => {
+		const env = setupTestEnvironment("pi-lens-6623-pool-");
+		try {
+			const file = path.join(env.tmpDir, "a.sh");
+			fs.writeFileSync(file, "echo a\n");
+			const t0 = new Date(Date.now() - 5_000);
+			const t1 = new Date(Date.now() - 1_000);
+			fs.utimesSync(file, t0, t0);
+			const error = (line: number): Diagnostic => ({
+				id: "r",
+				tool: "t",
+				filePath: file,
+				line,
+				severity: "error",
+				semantic: "warning",
+				message: "m",
+				lateDelta: "unknown",
+			});
+			const told = (line: number) => toldRow(error(line), "a.sh", file);
+			const session = SessionManager.inMemory(env.tmpDir);
+			session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [{ ...told(1), cut: true }, told(2), told(3)],
+			});
+			fs.utimesSync(file, t1, t1);
+			const cut = error(1);
+			const whole = error(2);
+			const split = splitLateRows([whole, cut], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(session),
+			});
+			expect(split.repeated).toContain(whole);
+			expect(split.repeated).not.toContain(cut);
+			expect(split.listed).toContain(cut);
+			expect(split.rowOf.get(cut)?.short).toBeUndefined();
+			// A moved error with no cut mark of its own still uses the pool.
+			const moved = error(4);
+			const pooled = splitLateRows([whole, moved], {
+				file: "a.sh",
+				filePath: file,
+				transcript: readTranscript(session),
+			});
+			expect(pooled.repeated).toContain(whole);
+			expect(pooled.repeated).toContain(moved);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+describe("#6623: tool headings keep the row order", () => {
+	it("renders contiguous tool groups and repeats a heading when the tool returns", () => {
+		const env = setupTestEnvironment("pi-lens-6623-order-");
+		try {
+			const file = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(file, "const a = 1;\n");
+			const t0 = new Date(Date.now() - 5_000);
+			const t1 = new Date(Date.now() - 1_000);
+			fs.utimesSync(file, t0, t0);
+			const row = (
+				line: number,
+				tool: string,
+				rule: string,
+				message: string,
+			): Diagnostic => ({
+				id: `${tool}-${line}`,
+				tool,
+				rule,
+				filePath: file,
+				line,
+				column: 1,
+				severity: "warning",
+				semantic: "warning",
+				message,
+			});
+			const a1 = row(1, "tool-one", "r1", "m1");
+			const b = row(2, "tool-two", "r2", "m2");
+			const a2 = row(3, "tool-one", "r1", "m1");
+			const session = SessionManager.inMemory(env.tmpDir);
+			session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+				deliveries: [{ id: "d", source: "turn-end" }],
+				rows: [toldRow(a2, "a.ts", file)],
+			});
+			fs.utimesSync(file, t1, t1);
+			const split = splitLateRows([a1, b, a2], {
+				file: "a.ts",
+				filePath: file,
+				transcript: readTranscript(session),
+			});
+			expect(split.listed).toEqual([a1, b, a2]);
+			const part = lateFindingsPart({ file: "a.ts", split, suppressed: 0 });
+			const at = (line: number) => part.text.indexOf(`a.ts:${line}:1`);
+			expect(at(1)).toBeGreaterThanOrEqual(0);
+			expect(at(1)).toBeLessThan(at(2));
+			expect(at(2)).toBeLessThan(at(3));
+			expect(part.text.match(/tool-one found 1 warning:/g)).toHaveLength(2);
+			expect(part.text).toContain("tool-two found 1 warning:");
 		} finally {
 			env.cleanup();
 		}

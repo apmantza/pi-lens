@@ -405,6 +405,7 @@ import {
 	PI_LENS_LOADED_FROM,
 } from "./clients/startup-timing.js";
 import { toRunnerDisplayPath } from "./clients/dispatch/runner-context.js";
+import { resolveToolCallFilePath } from "./clients/host-tool-path.js";
 import {
 	formatTurnSummaryLine,
 	TURN_SUMMARY_CUSTOM_TYPE,
@@ -3737,13 +3738,17 @@ function activateExtension(
 			if (result?.content === undefined) return result;
 			if (findingsShown && rtMutation) {
 				const cwd = ctx.cwd ?? runtime.projectRoot ?? process.cwd();
+				const resolved = resolveToolCallFilePath(
+					rtMutation.path,
+					ctx.cwd,
+					runtime.projectRoot || process.cwd(),
+					rtMutation.kind,
+				)?.path;
 				appendToldLine(pi, {
 					before,
 					content: result.content,
 					told: toldTexts,
-					file: rtMutation.path
-						? toRunnerDisplayPath(cwd, path.resolve(cwd, rtMutation.path))
-						: "",
+					file: resolved ? toRunnerDisplayPath(cwd, resolved) : "",
 					blocked: "isError" in result && result.isError === true,
 				});
 			}

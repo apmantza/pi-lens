@@ -3285,6 +3285,54 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it("a repeated short line records only the places it names", async () => {
+		// RECURRENCE GUARDED: #6623. The short line names five places and counts
+		// the rest, so recording every repeated row marked unseen places told.
+		const rig = makeRig("pi-lens-6623-repeat-named-");
+		try {
+			const host = piHost(rig);
+			const file = path.join(rig.cwd, "run.ts");
+			touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+			const rows = Array.from({ length: 8 }, (_, i) => ({
+				...runnerDiagnostic(file, "same message"),
+				id: `r-${i}`,
+				rule: "same-rule",
+				line: i + 1,
+				column: 1,
+				severity: "error" as const,
+				lateDelta: "unknown" as const,
+			}));
+			const defer = (at: number) => {
+				const stamp = new Date(Date.now() - 60_000 + at * 1_000);
+				fs.utimesSync(file, stamp, stamp);
+				deferRunnerFindings({
+					filePath: file,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "lsp",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: rows,
+					}),
+				});
+			};
+			defer(0);
+			const first = await lateTurn(rig, host);
+			expect(first?.details.rows).toHaveLength(8);
+			defer(1);
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain(
+				"The same 8 errors as before are still in",
+			);
+			expect(second?.content).toContain("+3 more");
+			expect(second?.details.rows).toHaveLength(5);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	it("ends a result whose first row alone cannot fit", async () => {
 		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
 		// advance past: requeued, it would lead every message from then on.
@@ -3318,6 +3366,56 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(first?.details.rows ?? []).toEqual([]);
 			expect(pendingRunnerFindingsSize()).toBe(0);
 			expect(await lateTurn(rig, host)).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("a leading answer whose row cannot fit does not hold later answers", async () => {
+		// RECURRENCE GUARDED: #6623. A heading-only leading auxiliary answer was
+		// restored every turn, so later ready answers never reached the addressee.
+		const rig = makeRig("pi-lens-6623-oversized-aux-");
+		try {
+			const longFile = touch(rig, "aux-long.ts", "export const a = 1;\n");
+			const nextFile = touch(rig, "aux-next.ts", "export const b = 1;\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(longFile, past, past);
+			fs.utimesSync(nextFile, past, past);
+			markPendingAuxiliaryCoverage(longFile, ["opengrep"], Date.now() - 2_000);
+			markPendingAuxiliaryCoverage(nextFile, ["opengrep"], Date.now() - 2_000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async (asked: string) => {
+					const name = path.basename(asked);
+					if (name === "aux-long.ts")
+						return new Map([
+							[
+								"opengrep",
+								{
+									diags: [
+										{ ...auxDiag(0, "long row"), code: "r".repeat(1300) },
+									],
+									publishedAt: Date.now(),
+								},
+							],
+						]);
+					if (name === "aux-next.ts")
+						return new Map([
+							[
+								"opengrep",
+								{ diags: [auxDiag(0, "next-END")], publishedAt: Date.now() },
+							],
+						]);
+					return new Map();
+				},
+			);
+			const first = await endTurn(rig);
+			expect(first).toContain("opengrep found 1 warning:");
+			expect(first).not.toContain("next-END");
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+			nextTurn(rig, 2);
+			const second = await endTurn(rig);
+			expect(second).toContain("next-END");
+			expect(pendingAuxiliaryCoverageSize()).toBe(0);
 		} finally {
 			rig.cleanup();
 		}
@@ -4252,6 +4350,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		{ of: "a late warning and a failed test", failed: "before", line: true },
 		{ of: "a late warning, then a failed test", failed: "after", line: true },
 		{ of: "a late warning an older slot holds", old: true, line: true },
+		{ of: "a failed deferred runner note", runner: "failed", line: false },
+		{ of: "a skipped deferred runner note", runner: "skipped", line: false },
 	] as const)("the line about blockers and $of: $line", async (row) => {
 		// RECURRENCE GUARDED: #6623. The line came with advisories alone; a text
 		// check instead of the composer's own word lost it for unmarked blockers.
@@ -4277,6 +4377,44 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				"lsp",
 				"severity" in row ? row.severity : "warning",
 			);
+			if ("runner" in row) {
+				const runnerFile = touch(
+					rig,
+					`runner-${row.runner}.ts`,
+					"export const r = 1;\n",
+				);
+				const past = new Date(Date.now() - 10_000);
+				fs.utimesSync(runnerFile, past, past);
+				if (row.runner === "failed")
+					deferRunnerFindings({
+						filePath: runnerFile,
+						cwd: rig.cwd,
+						projectRoot: rig.cwd,
+						runnerId: "broken-failed",
+						markedAtMs: Date.now(),
+						promise: Promise.resolve({
+							status: "failed",
+							failureKind: "spawn_failed",
+							semantic: "warning",
+							diagnostics: [],
+						}),
+					});
+				else
+					deferRunnerFindings({
+						filePath: runnerFile,
+						cwd: rig.cwd,
+						projectRoot: rig.cwd,
+						runnerId: "broken-skipped",
+						markedAtMs: Date.now(),
+						promise: Promise.resolve({
+							status: "skipped",
+							semantic: "none",
+							diagnostics: [],
+							skipReason: "not-installed",
+						}),
+					});
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
 			if (failed === "before") fail();
 			await readOnlyTurn(rig, undefined, host.reader().transcript);
 			if (failed === "after") fail();
@@ -4297,6 +4435,10 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(peeked?.includes("Address 🔴 blockers")).toBe(row.line);
 			const told = host.entries.draft(host.reader())?.content;
 			expect(told).toContain("[r1] bad");
+			if ("runner" in row)
+				expect(told).toContain(
+					`Deferred runner broken-${row.runner} ${row.runner}`,
+				);
 			expect(told?.includes("T-FAILED")).toBe(failed !== undefined);
 			expect(told?.includes("Address 🔴 blockers")).toBe(row.line);
 		} finally {
