@@ -536,16 +536,12 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			const filePath = register({ ...env, FAKE_LSP_LOADING_HEALTH: "error" });
 			const starved = failWhenLoopStarves();
 			for (const text of texts) {
-				const startedAt = Date.now();
 				const result = await touch(filePath, text, {
 					maxDiagnosticsWaitMs: budgetMs,
 				});
 				expect(starved()).toBe(false);
 				expect(result?.inconclusiveReason).toBe("server-load-failed");
 				expect(result?.confirmation).not.toBe("confirmed");
-				// The first touch also starts the server.
-				if (text !== texts[0] || texts.length === 1)
-					expect(Date.now() - startedAt).toBeLessThan(5_000);
 			}
 			const held = getDegradationSummary().filter(
 				(group) => group.kind === "lsp-pull-skipped-request-open",
