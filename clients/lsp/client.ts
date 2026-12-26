@@ -6239,7 +6239,10 @@ export async function clientWaitForDiagnostics(
 			!readingAnswers(readStoredAnswer(state, normalizedPath))
 		) {
 			noteReadinessGate(state);
-			return enterAgain(pullDeadlineAt);
+			// #6627: only a pass that sent a request may start again. One that sent
+			// nothing (the same content, the open limit, a used-up budget) would
+			// repeat at once, without a wait and without an end.
+			return unsent ? unansweredPullOutcome() : enterAgain(pullDeadlineAt);
 		}
 		if (outcome.status === "found" || sawClean)
 			return settlePull(pullSettleStartedAt);

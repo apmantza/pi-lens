@@ -99,6 +99,27 @@ function gatedLedgerCount(): number {
 	);
 }
 
+/** A loop that never yields would hang the runner past every test timeout, so
+ *  the clock it reads throws after 20,000 reads with no turn of the event loop.
+ *  Returns whether that happened. */
+function failWhenLoopStarves(): () => boolean {
+	const now = Date.now.bind(Date);
+	let reads = 0;
+	let starved = false;
+	const spy = vi.spyOn(Date, "now").mockImplementation(() => {
+		if (reads === 0) setImmediate(() => (reads = 0));
+		reads += 1;
+		if (reads > 20_000) {
+			starved = true;
+			reads = 1;
+			throw new Error("the event loop is starved");
+		}
+		return now();
+	});
+	onTestFinished(() => spy.mockRestore());
+	return () => starved;
+}
+
 describe("a server that is still loading is not a clean file (#5487)", () => {
 	let tmp: string;
 	let service: LSPService;
@@ -485,6 +506,54 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			message: "Failed to load workspaces.",
 		});
 	}, 40_000);
+
+	// Recurrence: #6631 review F1. A pull that did not go out on a server whose
+	// project failed to load started the wait again at once, without end and
+	// without yielding, so all of pi stopped. The guard ends such a loop here.
+	it.each<[string, Record<string, string>, string[], number]>([
+		[
+			"the same content is still asked",
+			{ FAKE_LSP_LOADING_MS: "100", FAKE_LSP_LOADING_IGNORE_PULL_AFTER: "1" },
+			[DIRTY, DIRTY, DIRTY],
+			600,
+		],
+		[
+			"two requests are open",
+			{ FAKE_LSP_LOADING_MS: "100", FAKE_LSP_LOADING_IGNORE_PULL_AFTER: "1" },
+			[DIRTY, `// 2\n`, `// 3\n`],
+			600,
+		],
+		[
+			"the first empty answer's hold used up the budget",
+			{ FAKE_LSP_LOADING_MS: "40", FAKE_LSP_LOADING_AFTER_PULL_MS: "20" },
+			[DIRTY],
+			300,
+		],
+	])(
+		"ends the touch on a failed load when %s (#6627)",
+		async (_name, env, texts, budgetMs) => {
+			stopFastClock();
+			const filePath = register({ ...env, FAKE_LSP_LOADING_HEALTH: "error" });
+			const starved = failWhenLoopStarves();
+			for (const text of texts) {
+				const startedAt = Date.now();
+				const result = await touch(filePath, text, {
+					maxDiagnosticsWaitMs: budgetMs,
+				});
+				expect(starved()).toBe(false);
+				expect(result?.inconclusiveReason).toBe("server-load-failed");
+				expect(result?.confirmation).not.toBe("confirmed");
+				// The first touch also starts the server.
+				if (text !== texts[0] || texts.length === 1)
+					expect(Date.now() - startedAt).toBeLessThan(5_000);
+			}
+			const held = getDegradationSummary().filter(
+				(group) => group.kind === "lsp-pull-skipped-request-open",
+			);
+			expect(held).toHaveLength(texts.length === 1 ? 0 : 1);
+		},
+		30_000,
+	);
 
 	// `health:"warning"` is a ready server (rust-analyzer says so for proc-macro
 	// and build-script problems): its answers stay verdicts. Recurrence (verify
