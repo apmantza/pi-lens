@@ -422,5 +422,3 @@ describe("stagePathFor across worker threads (#1217)", () => {
 		).toBe(false);
 	});
 });
-
-// temporary Windows proof touch (reverted in the next commit)
