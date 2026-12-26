@@ -12,6 +12,7 @@ import {
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
 	errorGoneAt,
+	noteCutWarnings,
 	resetLateDelta,
 	unreadIds,
 } from "../../clients/dispatch/late-delta.js";
@@ -616,6 +617,33 @@ describe("#6623: the record of warnings nobody read", () => {
 			});
 			settleWarnings(pending, split, () => false);
 			expect(unreadIds(OTHER).has(toldRow(warning, "", OTHER).id)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("reads the unread record of a row in another file from that file", () => {
+		// RECURRENCE GUARDED: #6623 G1. A cut warning of another file is listed
+		// again only when that file's own unread record holds it.
+		const env = setupTestEnvironment("pi-lens-6623-g1-unread-");
+		try {
+			const pending = path.join(env.tmpDir, "a.sh");
+			const OTHER = path.join(env.tmpDir, "b.sh");
+			fs.writeFileSync(pending, "echo a\n");
+			fs.writeFileSync(OTHER, "echo b\n");
+			const warning: Diagnostic = {
+				...row("warning", 1),
+				filePath: OTHER,
+				lateDelta: "unknown",
+			};
+			noteCutWarnings(OTHER, [], [toldRow(warning, "", OTHER).id]);
+			const split = splitLateRows([warning], {
+				file: "a.sh",
+				filePath: pending,
+				fileOf: () => "b.sh",
+			});
+			expect(split.listed).toContain(warning);
+			expect(split.unknown).toEqual([]);
 		} finally {
 			env.cleanup();
 		}
