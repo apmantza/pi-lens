@@ -8,6 +8,7 @@
  */
 
 import "./index.js";
+export { isGone } from "./index.js";
 import type {
 	LSPService,
 	LSPWorkspaceScopeAttribution,

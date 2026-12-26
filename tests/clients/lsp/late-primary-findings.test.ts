@@ -100,6 +100,7 @@ import {
 } from "../../support/sim-lsp-server.js";
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
 import { dispatchEditedLine } from "../../support/late-delta-dispatch.js";
+import { waitFor } from "../interleaving-kit.js";
 import { until } from "../../support/marker-lsp-project.js";
 import {
 	installLspService,
@@ -4298,6 +4299,8 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		diagnostics?: boolean;
 		severity?: 1 | 2;
 		line?: number;
+		hangPull?: boolean;
+		onPull?: () => void;
 	}) {
 		gates.push(opts.gate);
 		const didOpens: Array<{ uri: string; text: string }> = [];
@@ -4330,6 +4333,8 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				...(opts.pull && {
 					onPull: async (uri: string) => {
 						pulls.push(uri);
+						opts.onPull?.();
+						if (opts.hangPull) await new Promise<never>(() => {});
 						return opts.diagnostics === false ? [] : [diag];
 					},
 				}),
@@ -4605,6 +4610,70 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(opensForB).toHaveLength(0);
 	}, 30_000);
 
+	it("a file deleted before its primary is up drops its pair with no gap or missing-answer message", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-deleted",
+			gate,
+			message: "COLD-DELETED-ERR",
+		});
+		register([cold.server]);
+		const fileB = path.join(env.tmpDir, "deleted.ts");
+		const content = "export const a: number = 1;\n";
+		const bText = "export const b: number = 1;\n";
+		await touchWritten(content);
+		fs.writeFileSync(fileB, bText);
+		fs.utimesSync(fileB, new Date(), new Date());
+		await touch(fileB, bText);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
+		fs.unlinkSync(fileB);
+		const mark = peekPendingLatePrimaryCoverage().find(
+			(p) => p.filePath === file,
+		)!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-deleted", file, mark);
+		markEdit([file, fileB]);
+		const text = await turnEnd();
+		expect(text).toContain("COLD-DELETED-ERR");
+		expect(
+			peekPendingLatePrimaryCoverage().filter((p) => p.filePath === fileB),
+		).toEqual([]);
+		markPendingLatePrimaryCoverage(
+			fileB,
+			["cold-deleted"],
+			Date.now(),
+			undefined,
+			"cold",
+		);
+		await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		expect(
+			peekPendingLatePrimaryCoverage().filter((p) => p.filePath === fileB),
+		).toEqual([]);
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		const gaps = read.rows.filter(
+			(r) =>
+				r.phase === "lsp_scanner_coverage_gap" &&
+				(r.metadata as any)?.serverIds?.includes("cold-deleted"),
+		);
+		expect(gaps).toEqual([]);
+		const nudge = takeAgentNudge(runtime.sessionScope);
+		const message = nudge?.messages.map((m) => m.content).join("\n") ?? "";
+		expect(message).not.toContain("No current answer from cold-deleted");
+	}, 30_000);
+
 	it("a touch racing the ready hook sends one didOpen for the file", async () => {
 		const gate = deferred<void>();
 		const cold = coldServer({
@@ -4712,7 +4781,75 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			5_000,
 		);
 		expect(recorded).toBe(true);
+		const summary = getDegradationSummary();
+		expect(
+			summary.filter((group) => group.kind === "lsp-late-primary-open"),
+		).toMatchObject([{ count: 1 }]);
+		expect(
+			summary.filter((group) => group.kind === "project-file-unreadable"),
+		).toEqual([]);
 		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("shutdown during the ready hook's hanging pull settles the hook with no pending timer or rejection", async () => {
+		const gate = deferred<void>();
+		const pullStarted = deferred<void>();
+		const cold = coldServer({
+			id: "cold-hang",
+			gate,
+			pull: true,
+			hangPull: true,
+			onPull: () => pullStarted.resolve(),
+		});
+		register([cold.server]);
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		process.on("unhandledRejection", onUnhandled);
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const released = deferred<void>();
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: unknown[]) => {
+				(originalRelease as (...a: unknown[]) => void)(...args);
+				released.resolve();
+			});
+		try {
+			await touchWritten("export const a: number = 1;\n");
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			gate.resolve();
+			await onFakedClock(pullStarted.promise);
+			expect(cold.pulls).toHaveLength(1);
+			expect(vi.getTimerCount()).toBeGreaterThan(0);
+			let shutdownDone = false;
+			let releasedDone = false;
+			void service.shutdown().then(() => {
+				shutdownDone = true;
+			});
+			void released.promise.then(() => {
+				releasedDone = true;
+			});
+			await waitFor(
+				() => shutdownDone && releasedDone,
+				(settled) => settled,
+				{
+					timeoutMs: 4_000,
+					yieldControl: () => new Promise((resolve) => setImmediate(resolve)),
+				},
+			);
+			expect(shutdownDone).toBe(true);
+			expect(releasedDone).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(unhandled).toEqual([]);
+		} finally {
+			releaseSpy.mockRestore();
+			vi.useRealTimers();
+			process.off("unhandledRejection", onUnhandled);
+		}
 	}, 30_000);
 
 	it("a spawned primary that never comes up ends as a recorded coverage gap, not clean", async () => {

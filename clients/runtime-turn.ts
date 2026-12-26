@@ -184,7 +184,7 @@ import { getPrimaryDispatchGroup } from "./language-policy.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
-import { getLSPService } from "./lsp/capabilities.js";
+import { getLSPService, isGone } from "./lsp/capabilities.js";
 import {
 	type DeliveredLateAnswer,
 	type DrainedPairSettlement,
@@ -6696,7 +6696,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						settleOwedServer(pair, "gave up");
 						// #6644: a primary pair whose spawn failed (or client vanished)
 						// ends as a recorded gap, never as a clean answer.
-						if (isPrimaryPair && owesAnswer(pair))
+						if (isPrimaryPair && owesAnswer(pair) && !isGone(pair.filePath))
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,

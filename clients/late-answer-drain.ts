@@ -55,7 +55,7 @@ import {
 	claimMissingAnswerLine,
 	queueMissingAnswerLine,
 } from "./agent-nudge.js";
-import { getLSPService } from "./lsp/capabilities.js";
+import { getLSPService, isGone } from "./lsp/capabilities.js";
 import {
 	AUX_ANSWER_ALLOWANCE_MS,
 	auxiliaryAnswerDeadline,
@@ -1168,6 +1168,10 @@ export async function collectSettledLateAnswers(args: {
 				)
 					continue;
 				heldPart.set(pair, verdict.kind === "waiting" && verdict.partial);
+				if (verdict.kind === "gone" && isGone(pair.filePath)) {
+					consumeSettledPendingPair(pair);
+					continue;
+				}
 				if (verdict.kind === "gone" || verdict.kind === "demoted") {
 					unreachable.set(pair, verdict.kind);
 					continue;

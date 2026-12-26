@@ -974,7 +974,7 @@ export interface ClosedFileWatcher {
 }
 
 /** Whether the path is absent, as opposed to unreadable. */
-function isGone(filePath: string): boolean {
+export function isGone(filePath: string): boolean {
 	try {
 		return nodeFs.statSync(filePath, { throwIfNoEntry: false }) === undefined;
 	} catch {
@@ -2631,7 +2631,9 @@ export class LSPService {
 				)
 					continue;
 				const readStamp = performance.now();
-				const read = await readBoundedFileAsync(filePath);
+				const read = await readBoundedFileAsync(filePath, {
+					ownRecord: true,
+				});
 				if (this.checkDestroyed() || !client.isAlive()) return;
 				if (read.kind !== "ok") {
 					if (read.kind !== "missing") {
