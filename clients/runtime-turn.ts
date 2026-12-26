@@ -6867,7 +6867,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						countLateAuxSettlement(settleLateAux(pair));
 						continue;
 					}
-					noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
+					// #6645 r5: a partial answer holds only part of the error set; it
+					// cannot establish that an earlier error is gone, for either role.
+					if (!lateVerdict.partial)
+						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
 						// #6094: a finished one of a primary may still be replaced.

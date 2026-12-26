@@ -42,6 +42,7 @@ import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	LATE_AUX_SETTLE_BOUND_MS,
 	LATE_CONFIRM_BUDGET_MS,
 	reconcileLateAnswer,
 	recordLatePrimaryBlockers,
@@ -62,6 +63,7 @@ import { LSPService } from "../../../clients/lsp/index.js";
 import { fingerprintDocumentContent } from "../../../clients/lsp/document-drift.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+	noteLateAnswer,
 	readTranscript,
 	splitLateRows,
 	toldRow,
@@ -89,7 +91,10 @@ import { readNdjsonRows } from "../../support/ndjson-rows.js";
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
-import { resetLateDelta } from "../../../clients/dispatch/late-delta.js";
+import {
+	errorGoneAt,
+	resetLateDelta,
+} from "../../../clients/dispatch/late-delta.js";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
@@ -5625,6 +5630,141 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				transcript,
 			});
 			expect(split.listed.map((row) => row.message)).toContain("ERR-TURN-NOTE");
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a partial primary answer at settle leaves the earlier error in history", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-PARTIAL-SETTLE",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		noteLateAnswer(file, "cold-partial-settle", [error]);
+		const id = toldRow(error, "", file).id.split("@")[0]!;
+		expect(errorGoneAt(file, id)).toBeUndefined();
+		const t1 = new Date(t0.getTime() + 1000);
+		fs.utimesSync(file, t1, t1);
+		const warning = {
+			...found,
+			severity: 2 as const,
+			message: "WARN-PARTIAL-SETTLE",
+			code: "warn-x",
+		};
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-partial-settle",
+							{
+								diags: [warning],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime() + 100,
+								progressActive: true,
+							},
+						],
+					]),
+			);
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-partial-settle"],
+				t1.getTime(),
+				undefined,
+				"cold",
+			);
+			const pending = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS + 10);
+			await pending;
+			const t2 = new Date(t1.getTime() + 1000);
+			fs.utimesSync(file, t2, t2);
+			noteLateAnswer(file, "cold-partial-settle", [error]);
+			expect(errorGoneAt(file, id)).toBeUndefined();
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a partial primary answer at turn end leaves the earlier error in history", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-PARTIAL-TURN",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		noteLateAnswer(file, "cold-partial-turn", [error]);
+		const id = toldRow(error, "", file).id.split("@")[0]!;
+		expect(errorGoneAt(file, id)).toBeUndefined();
+		const t1 = new Date(t0.getTime() + 1000);
+		fs.utimesSync(file, t1, t1);
+		const warning = {
+			...found,
+			severity: 2 as const,
+			message: "WARN-PARTIAL-TURN",
+			code: "warn-x",
+		};
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-partial-turn",
+							{
+								diags: [warning],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime() + 100,
+								progressActive: true,
+							},
+						],
+					]),
+			);
+		vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "0");
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-partial-turn"],
+				t1.getTime(),
+				undefined,
+				"cold",
+			);
+			markEdit();
+			await turnEnd();
+			const t2 = new Date(t1.getTime() + 1000);
+			fs.utimesSync(file, t2, t2);
+			noteLateAnswer(file, "cold-partial-turn", [error]);
+			expect(errorGoneAt(file, id)).toBeUndefined();
 		} finally {
 			readSpy.mockRestore();
 		}

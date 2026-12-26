@@ -1224,7 +1224,10 @@ export async function collectSettledLateAnswers(args: {
 				}
 				const answer = verdict;
 				const kept = answer.kind === "answered" ? answer.kept : [];
-				if (answer.kind === "clean" || answer.kind === "answered")
+				if (
+					answer.kind === "clean" ||
+					(answer.kind === "answered" && !answer.partial)
+				)
 					noteLateAnswer(pair.filePath, pair.serverId, kept);
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
