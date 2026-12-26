@@ -66,7 +66,11 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { ownsRow } from "./blocker-ledger.js";
-import { recordDeferredRunnerOutcome } from "./widget-state.js";
+import {
+	recordDeferredRunnerOutcome,
+	recordLateServerAnswer,
+	settleOwedServer,
+} from "./widget-state.js";
 
 /** What one reader's probe of a pair's client cache returned. */
 export interface LateAnswerEntry {
@@ -84,7 +88,7 @@ export interface LateAnswerEntry {
 	aboutHash?: string | undefined;
 	/** #6417: the server can be asked for that proof. */
 	confirmable?: boolean;
-	/** #6417: it was asked and gave none, so its findings conclude nothing. */
+	/** #6417: it was asked and gave none, so its answer concludes nothing. */
 	unconfirmed?: boolean;
 	sentAtMs?: number | undefined;
 	/** #6094: false until the server first publishes, answers a pull or reports progress. */
@@ -134,8 +138,69 @@ interface LateAnswerFindings {
 	carried?: boolean;
 }
 
-/** `entry` undefined means the probe answered and holds nothing for the pair. */
-export function judgeLateAnswer(args: {
+/**
+ * `entry` undefined means the probe answered and holds nothing for the pair.
+ * #6626: a reader that delivers also records the accepted answer for the panel
+ * and `lens_diagnostics` ({@link recordJudgedAnswer}).
+ */
+export function judgeLateAnswer(
+	args: Parameters<typeof judgeAnswer>[0] & {
+		/** False once the reader's session was replaced: the record is not its. */
+		recordable?: boolean;
+	},
+): LateAnswerVerdict {
+	const verdict = judgeAnswer(args);
+	if (args.quiet !== true && args.recordable !== false)
+		recordJudgedAnswer(args.pair, args.entry, verdict);
+	return verdict;
+}
+
+/**
+ * #6626: findings an edit carried are older than the widget record, so they are
+ * not recorded. Only an answer {@link mayRetireRecorded} would let retire a
+ * blocker removes a row there, so the two never disagree; every other
+ * publication only adds. A scan that covered nothing names no bytes.
+ */
+function recordJudgedAnswer(
+	pair: PendingAuxCoverageEntry,
+	entry: LateAnswerEntry | undefined,
+	verdict: LateAnswerVerdict,
+): void {
+	const published =
+		verdict.kind === "answered"
+			? !verdict.carried
+			: verdict.kind === "clean" ||
+				verdict.kind === "stale" ||
+				verdict.kind === "unconfirmed" ||
+				entry?.unconfirmed === true;
+	if (!published) return;
+	const bytes = readBytes(pair.filePath);
+	const answer =
+		verdict.kind === "clean"
+			? { partial: false, aboutHash: verdict.aboutHash }
+			: verdict.kind === "answered" && verdict.missing === 0
+				? verdict
+				: undefined;
+	const diskHash = bytes && hashContentBytes(bytes);
+	const aboutHash = verdict.kind === "answered" ? verdict.aboutHash : undefined;
+	// Findings that name another text are not this file's.
+	const aboutOther =
+		diskHash !== undefined && aboutHash !== undefined && aboutHash !== diskHash;
+	recordLateServerAnswer(
+		pair.filePath,
+		pair.serverId,
+		verdict.kind === "answered" && !aboutOther ? verdict.kept : [],
+		{
+			readAtMs: pair.markedAtMs,
+			proven:
+				diskHash !== undefined &&
+				answer !== undefined &&
+				mayRetireRecorded(answer, diskHash),
+		},
+	);
+}
+
+function judgeAnswer(args: {
 	pair: PendingAuxCoverageEntry;
 	entry: LateAnswerEntry | undefined;
 	cwd: string;
@@ -201,7 +266,7 @@ export function judgeLateAnswer(args: {
  * them. `undefined`: nothing to tell now.
  */
 function judgeCarriedFindings(
-	args: Parameters<typeof judgeLateAnswer>[0],
+	args: Parameters<typeof judgeAnswer>[0],
 ): LateAnswerVerdict | undefined {
 	const { pair } = args;
 	const { carried } = pair;
@@ -387,13 +452,17 @@ const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
  * one detail row per session, server and file.
  */
 export function recordLateAnswerGap(args: {
-	pair: Pick<PendingAuxCoverageEntry, "filePath" | "serverId" | "role">;
+	pair: Pick<
+		PendingAuxCoverageEntry,
+		"filePath" | "serverId" | "role" | "markedAtMs"
+	>;
 	reason: string;
 	turnIndex: number;
 	sessionId: string;
 	/** #2356: the re-raise of a gap recorded at a notify-stall teardown. */
 	reRaised?: boolean;
 }): boolean {
+	settleOwedServer(args.pair, "gave up");
 	const { pair, reason } = args;
 	const filePath = normalizeMapKey(pair.filePath);
 	return emitBounded(
@@ -624,6 +693,7 @@ export function reconcileLateAnswer(
 				replaceRunnerRows: false,
 				answeredServerIds: [serverId],
 				finishSnapshot: false,
+				observedAt: markedAtMs,
 			},
 		);
 	return { recorded, retired };
@@ -699,9 +769,8 @@ export async function readLateAnswers(args: {
 		else
 			answers.set(pair.serverId, {
 				...entry,
-				...(entry.diags.length === 0
-					? { publishedAt: undefined }
-					: { unconfirmed: true }),
+				unconfirmed: true,
+				...(entry.diags.length === 0 && { publishedAt: undefined }),
 			});
 	}
 	return answers;
@@ -814,11 +883,18 @@ export async function absorbLatePrimaryBlockers(
 			// the same millisecond. A pair with findings stays as it is for the
 			// turn-end drain, which delivers them, and an auxiliary pair is turn
 			// end's to consume.
-			if (pair.role === "primary" && verdict.kind === "clean")
+			// #6626: no later reader judges an answer this watermark covers, so
+			// the panel's record is written here.
+			const entry = cached.get(pair.serverId);
+			if (
+				pair.role === "primary" &&
+				verdict.kind === "clean" &&
 				keepSettledPrimaryPair(pair, {
-					publishedAtMs: cached.get(pair.serverId)?.publishedAt,
+					publishedAtMs: entry?.publishedAt,
 					keys: [],
-				});
+				})
+			)
+				recordJudgedAnswer(pair, entry, verdict);
 		}
 	}
 	return { recorded, retired, retiredFiles };

@@ -2482,6 +2482,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"a language-server client is a spawned process; turn_end's registry peek is driven by what the client an outstanding touch holds has published",
 	},
 	// 2026-11-07 (#5379): the client double that goes with the mock above.
+	"service-double:clients/late-answer-widget-6626.test.ts::LSPService": {
+		detector: "service-double",
+		reason:
+			"language servers are spawned processes; one edit must get an answer, the next a miss, and the late publication must arrive at turn end, which no real scanner can be told to do on demand",
+	},
 	"service-double:clients/latency-age-not-duration-5379.test.ts::LSPClientInfo":
 		{
 			detector: "service-double",

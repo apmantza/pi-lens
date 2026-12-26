@@ -1356,6 +1356,7 @@
     "clients/cascade-pre-edit-answer-5040.test.ts::LSPClientInfo": 1,
     "clients/cascade-turn-merge.test.ts::LSPClientInfo": 1,
     "clients/format-drain-formal.test.ts::LSPClientInfo": 1,
+    "clients/late-answer-widget-6626.test.ts::LSPService": 1,
     "clients/latency-age-not-duration-5379.test.ts::LSPClientInfo": 1,
     "clients/lsp-document-symbols.test.ts::LSPClientInfo": 1,
     "clients/lsp/auxiliary-publication-gate.test.ts::LSPClientInfo": 1,
