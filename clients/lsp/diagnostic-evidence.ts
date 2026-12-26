@@ -26,7 +26,9 @@ interface AbandonedPull {
 	readonly request: Promise<unknown>;
 }
 
-/** #1889: how many abandoned pulls one source may leave open on a server. */
+/** #1889: with this many abandoned pulls open, a source sends no more. A pull
+ *  counts only once it is abandoned, so touches that overlap can each send one
+ *  first and leave more open than this (5 seen with four at once). */
 const MAX_ABANDONED_PULLS = 2;
 
 /**
@@ -1373,7 +1375,7 @@ export function trackAbandonedPullRequest(
 /**
  * #1889/#6627: why a source may not be pulled now, or `undefined` when it may.
  * An abandoned pull blocks a repeat of the same question; it never blocks a
- * question about newer content, up to {@link MAX_ABANDONED_PULLS} open ones.
+ * question about newer content until {@link MAX_ABANDONED_PULLS} are open.
  */
 export function abandonedPullBlocks(
 	state: LSPClientState,
