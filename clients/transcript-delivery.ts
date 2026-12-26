@@ -978,15 +978,24 @@ export const saidRows = (split: SplitRows): Diagnostic[] => [
 	...split.unknown,
 ];
 
+/** One row of a late-findings part, with its place in the part's text. */
+export interface LateFindingsRow {
+	finding: Diagnostic;
+	/** End of the place and rule: enough for the first row of a message. */
+	headEnd: number;
+	/** Start of the row line, before the newline that introduces it. */
+	start: number;
+	/** End of the whole row text (the count line for a counted row). */
+	end: number;
+	/** A listed finding; false for a counted line. */
+	listed: boolean;
+}
+
 /** #6623: a part of a message with late findings. */
 export interface LateFindingsPart {
 	text: string;
-	/**
-	 * In the order printed, each with the end of what tells it in `text`: its
-	 * place and rule, or the line it is counted on. A row cut after that is
-	 * told, for the agent can find it.
-	 */
-	rows: { finding: Diagnostic; headEnd: number }[];
+	/** In the order printed. */
+	rows: LateFindingsRow[];
 }
 
 /**
@@ -1025,9 +1034,16 @@ export function lateFindingsPart(args: {
 	let text = "";
 	const count = (line: string, findings: readonly Diagnostic[]) => {
 		if (!line) return;
+		const start = text.length;
 		text += line;
 		for (const finding of findings)
-			rows.push({ finding, headEnd: text.length });
+			rows.push({
+				finding,
+				headEnd: text.length,
+				start,
+				end: text.length,
+				listed: false,
+			});
 	};
 	const counted = [...split.repeated, ...split.unknown];
 	// The short line names the file itself.
@@ -1042,15 +1058,22 @@ export function lateFindingsPart(args: {
 			: "";
 		const here = (args.shown ?? Infinity) - rows.length;
 		const more =
-			here > 0 && here < findings.length
+			here >= 0 && here < findings.length
 				? ` (${here} of ${findings.length} here, the rest comes next)`
 				: "";
 		text += `${text && "\n\n"}${tool} found ${counts}${before}${note}${more}:`;
 		for (const finding of findings) {
 			const line = lateRowLine(args.file, finding);
 			const head = line.indexOf("] ", line.indexOf(" [")) + 2;
+			const start = text.length;
 			text += "\n";
-			rows.push({ finding, headEnd: text.length + head });
+			rows.push({
+				finding,
+				headEnd: text.length + head,
+				start,
+				end: text.length + line.length,
+				listed: true,
+			});
 			text += line;
 		}
 	}

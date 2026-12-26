@@ -2182,16 +2182,146 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		late(s.target);
 		const first = await s.turnEnd();
 		expect(first).toContain("says w0w");
-		// #6623: w3's row is cut after its place and rule, which counts as told;
-		// nothing of w4's is there.
+		// #6623 round 7: w3's row is cut after its place and rule, so the
+		// message ends before the row and the next message carries it whole.
 		const row = "says w4w" + reworded;
-		expect(first).toContain("says w3w");
+		expect(first).not.toContain("says w3w");
 		expect(first).not.toContain("says w4w");
 		await s.edit("echo c", "echo d");
 		late(s.target);
 		const second = await s.turnEnd();
+		expect(second).toContain("says w3w" + reworded);
 		expect(second).toContain(row);
 		expect(second).not.toContain("says w0w");
 		await s.end();
 	});
+
+	// #6623 round 7 H1. RECURRENCE GUARDED: the cap counted a row as told once
+	// its place and rule were printed, so the rest of its text never came and
+	// the next message called it the same error as before.
+	it(
+		"CUT: each of four new errors arrives whole once across message lengths",
+		{ timeout: 120_000 },
+		async () => {
+			const missed: string[] = [];
+			for (let pad = 0; pad <= 200; pad += 4) {
+				const name = `cut-err-${pad}`;
+				const s = await openSession(
+					name,
+					`scripts/${name}.sh`,
+					"#!/bin/sh\necho a\n",
+				);
+				const long = " " + "k".repeat(150 + pad) + " END";
+				await s.edit(
+					"echo a",
+					[
+						"echo a",
+						...[0, 1, 2, 3].map((i) => `echo b # SCAN_ERR says w${i}w`),
+					].join("\n"),
+				);
+				reworded = long;
+				late(s.target);
+				const all: string[] = [];
+				for (let turn = 0; turn < 5; turn += 1) {
+					all.push(await s.turnEnd());
+					if (turn < 4) {
+						await s.edit(
+							turn ? `echo a${turn - 1}` : "echo a",
+							`echo a${turn}`,
+						);
+						late(s.target);
+					}
+				}
+				const text = all.join("\n");
+				const counts = [0, 1, 2, 3].map(
+					(i) => text.split(`says w${i}w${long}`).length - 1,
+				);
+				if (counts.some((n) => n !== 1)) missed.push(`${pad}:${counts.join()}`);
+				await s.end();
+			}
+			expect(missed).toEqual([]);
+		},
+	);
+
+	it(
+		"CUT: each of four new warnings arrives whole once across message lengths",
+		{ timeout: 120_000 },
+		async () => {
+			const missed: string[] = [];
+			for (let pad = 0; pad <= 200; pad += 4) {
+				const name = `cut-warn-${pad}`;
+				const s = await openSession(
+					name,
+					`scripts/${name}.sh`,
+					"#!/bin/sh\necho a\n",
+				);
+				const long = " " + "k".repeat(150 + pad) + " END";
+				await s.edit(
+					"echo a",
+					[
+						"echo a",
+						...[0, 1, 2, 3].map((i) => `echo b # SCAN_WARN says w${i}w`),
+					].join("\n"),
+				);
+				reworded = long;
+				late(s.target);
+				const all: string[] = [];
+				for (let turn = 0; turn < 5; turn += 1) {
+					all.push(await s.turnEnd());
+					if (turn < 4) {
+						await s.edit(
+							turn ? `echo a${turn - 1}` : "echo a",
+							`echo a${turn}`,
+						);
+						late(s.target);
+					}
+				}
+				const text = all.join("\n");
+				const counts = [0, 1, 2, 3].map(
+					(i) => text.split(`says w${i}w${long}`).length - 1,
+				);
+				if (counts.some((n) => n !== 1)) missed.push(`${pad}:${counts.join()}`);
+				await s.end();
+			}
+			expect(missed).toEqual([]);
+		},
+	);
+
+	it(
+		"CUT: three errors longer than a message end their sequence",
+		{ timeout: 120_000 },
+		async () => {
+			const s = await openSession(
+				"cut-big",
+				"scripts/cut-big.sh",
+				"#!/bin/sh\necho a\n",
+			);
+			const long = " " + "k".repeat(3000) + " END";
+			await s.edit(
+				"echo a",
+				[
+					"echo a",
+					...[0, 1, 2].map((i) => `echo b # SCAN_ERR says w${i}w`),
+				].join("\n"),
+			);
+			reworded = long;
+			late(s.target);
+			const all: string[] = [];
+			for (let turn = 0; turn < 6; turn += 1) {
+				all.push(await s.turnEnd());
+				if (turn < 5) {
+					await s.edit(turn ? `echo a${turn - 1}` : "echo a", `echo a${turn}`);
+					late(s.target);
+				}
+			}
+			const text = all.join("\n");
+			for (let i = 0; i < 3; i += 1)
+				expect(text).toContain(`:${i + 3}:1 [Semgrep:rule-x] says w${i}w `);
+			expect(all[all.length - 1]).toMatch(
+				/The same 3 errors as before are still in/,
+			);
+			expect(all[all.length - 1]).not.toContain("[Semgrep:rule-x] says");
+			await s.end();
+		},
+	);
 });

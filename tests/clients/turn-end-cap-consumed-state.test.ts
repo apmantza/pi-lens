@@ -3048,7 +3048,13 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 	const LONG = (name: string) => `${name} ${"q".repeat(90)} ${name}-END`;
 
 	it.each([
-		{ how: "cut after its rule counts as told", room: 720, again: false },
+		// #6623 round 7: a row cut after its place and rule is cut before the
+		// row and carried whole by the next message, not counted as told.
+		{
+			how: "cut after its rule waits whole for next turn",
+			room: 720,
+			again: true,
+		},
 		{ how: "cut away whole is told next turn", room: 800, again: true },
 	])("a held part's second row $how", async ({ room, again }) => {
 		// RECURRENCE GUARDED: #6623. The whole part was held and requeued, printed

@@ -1793,9 +1793,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	>();
 	const composedRows = new Map<string, ToldRow>();
 	// The late findings the message tells, set before the holds settle, with
-	// the transcript's record of each; a counted warning has none. A row the cap
-	// cut after its place and rule is told: the agent has what it needs to find
-	// it, and no row is sent half and then again.
+	// the transcript's record of each; a counted warning has none. A listed row
+	// counts as told only when its whole text is kept, except the first listed
+	// row of the message, where place and rule are enough.
 	const printedLate = new Map<Diagnostic, ToldRow | undefined>();
 	let runnerFindingsAlreadyTold = 0;
 	/** #6623, #6625: what to say of these rows; nothing for an empty part. */
@@ -7216,42 +7216,67 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		})),
 	];
 	/**
-	 * #6623: the message, and what the cap keeps of it. The heading of the part
-	 * the cap cuts says how many rows are here; that makes it longer, which can
-	 * cut one more row, so the count only goes down until it holds.
+	 * #6623: the message, and what the cap keeps of it. A row is told only
+	 * when its whole text is kept, except the first listed row of the message
+	 * (place and rule are enough, or a row longer than a message repeats for
+	 * ever). Any other cut row ends the message before it, so no row shows in
+	 * part and the next message carries it whole. The heading of the part the
+	 * cap cuts says how many rows are here; that makes it longer, which can cut
+	 * one more row, so the count only goes down until it holds.
 	 */
 	const fitLateParts = (): { joined: string; keptChars: number } => {
 		for (let shown = Infinity; ;) {
 			const joined = composedParts.map(({ text }) => text).join("\n\n");
-			const keptChars = turnEndKeptChars(joined);
+			const capChars = turnEndKeptChars(joined);
+			let keptChars = capChars;
 			printedLate.clear();
 			let at = 0;
 			let fits = true;
+			let firstListed = true;
 			for (const part of composedParts) {
 				if (at >= keptChars) break;
 				const end = at + part.text.length;
-				at = end + "\n\n".length;
 				const late = lateParts.get(part.raw);
 				if (late) {
 					const { split, render } = late;
-					const { text, rows } = render(end > keptChars ? shown : undefined);
-					const start = end - text.length;
-					const printed = rows.filter(
-						({ headEnd }) => start + headEnd <= keptChars,
-					);
+					const { rows } = render(end > keptChars ? shown : undefined);
+					const labelEnd = part.text.indexOf("\n") + 1;
+					const start = at + labelEnd;
+					const printed: typeof rows = [];
+					let stop = false;
+					for (const row of rows) {
+						const rowStart = start + row.start;
+						const rowHead = start + row.headEnd;
+						const rowEnd = start + row.end;
+						const isFirstListed = row.listed && firstListed;
+						if (row.listed) firstListed = false;
+						if (rowEnd <= keptChars) {
+							printed.push(row);
+							continue;
+						}
+						if (row.listed && isFirstListed && rowHead <= keptChars) {
+							printed.push(row);
+							stop = true;
+							break;
+						}
+						if (row.listed && rowStart < keptChars) keptChars = rowStart;
+						stop = true;
+						break;
+					}
 					for (const { finding } of printed)
 						printedLate.set(finding, split.rowOf.get(finding));
-					if (
-						hasEntries(printed) &&
-						printed.length < Math.min(shown, rows.length)
-					) {
+					if (printed.length !== Math.min(shown, rows.length)) {
 						shown = printed.length;
-						const label = part.text.slice(0, -text.length);
+						const label = part.text.slice(0, labelEnd);
 						part.text = label + render(shown).text;
 						fits = false;
 						break;
 					}
+					if (stop) break;
+				} else if (end > keptChars) {
+					break;
 				}
+				at = end + "\n\n".length;
 			}
 			if (fits) return { joined, keptChars };
 		}
@@ -7355,7 +7380,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				});
 			}
 		};
-		const content = capTurnEndMessage(joined, holdPlan.heldCount);
+		const content = capTurnEndMessage(joined, holdPlan.heldCount, keptChars);
 		// #4921: the delivered content names its blockers (file, rule, line,
 		// message), so the content IS the identity of what the agent was told. The
 		// turn's written-file set is not part of it: keying on it re-delivered an
