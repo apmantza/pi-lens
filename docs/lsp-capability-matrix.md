@@ -326,10 +326,10 @@ carries the named admission until then.
 | html | vscode-html-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
 | rust | rust-analyzer | pull | — | n/a (pull) | 1 | dev+ci | 0.3.3162-standalone | global-path | — | — | — |
 | svelte | svelte-language-server | pull | — | n/a (pull) | 1 | dev+ci | — | pi-lens-auto | — | — | — |
-| deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.9 | global-path | — | — | — |
+| deno | deno (alt of typescript) | pull | — | n/a (pull) | 1 | dev+ci | 2.9.10 | global-path | — | — | — |
 | ruby | ruby-lsp | pull | — | n/a (pull) | 1 | ci | — | — | — | — | — |
 | typescript | typescript-language-server | push-only | silent | direct | 3 | dev+ci | 5.3.0 | pi-lens-auto | — | yes | publishes |
-| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | — | yes | silent |
+| markdown | marksman | push-only | silent | direct | 3 | ci | — | global-path | since 2026-12-26 | yes | silent |
 | lua | lua-language-server | push-only | silent | direct | 3 | dev+ci | — | archive-dist | — | yes | silent |
 | python | pyright | pull | — | n/a (pull) | 1 | dev+ci | 1.1.414 | pi-lens-auto | — | — | — |
 | jedi | jedi-language-server (alt of python) | push-only | publishes-versioned | direct | 2 | ci | 0.47.0 | global-path | — | yes | publishes |
@@ -354,7 +354,7 @@ carries the named admission until then.
 | go | gopls | push-only | publishes-versioned | direct | 2 | ci | — | — | — | yes | publishes |
 | kotlin | kotlin-language-server | push-only | publishes-unversioned | direct | 2* | ci | — | global-path | — | yes | publishes |
 | cpp | clangd | push-only | publishes-versioned | direct | 2 | ci | — | archive-dist | — | yes | publishes |
-| expert | Expert (alternate of ElixirLS) | push-only | publishes-unversioned | unknown | 2* | ci | 17.0.1 | global-path | — | — | — |
+| expert | Expert (alternate of ElixirLS) | push-only | publishes-unversioned | unknown | 2* | ci | 0.2.7 | global-path | — | — | — |
 | typst | tinymist | push-only | publishes-unversioned | direct | 2* | ci | 0.15.14 | global-path | — | yes | silent |
 | fish | fish-lsp | push-only | publishes-unversioned | direct | 2* | ci | 1.1.5 | pi-lens-auto | — | yes | publishes |
 | zizmor | zizmor (auxiliary) | push-only | publishes-versioned | direct | 2 | ci | 1.33.1 | global-path | — | — | — |
@@ -594,26 +594,26 @@ dispatched nightly replaces it on the first night that reaches the server.
 | cpp | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture cpp) |
 | lua | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture lua) |
 | python-jedi | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture jedi) |
-| gleam | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture gleam) |
-| go | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture go) |
-| zig | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture zig) |
+| gleam | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture gleam) |
+| go | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture go) |
+| zig | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture zig) |
 | rust | `save` | inconclusive | Measured: inconclusive — pull mode: every arm is a textDocument/diagnostic request, so no arm has the save as its only new input (arms: no-save silent (6000 ms), save alone 5 diagnostics, saved write silent (6000 ms)). Gated. | `node scripts/probe-save-verdict.mjs` (fixture rust-borrow) |
-| terraform | `save` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture terraform) |
+| terraform | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture terraform) |
 | fsharp | `save+text` | no | Measured: answers without a save (2 publish events on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture fsharp-script) |
 | zizmor | · (registered dynamically) | no | Source: `didSave` is registered dynamically and pi-lens does not map that registration, so no save is sent. Auxiliary, not gated. | zizmor `crates/zizmor/src/lsp.rs` (`initialized`); `clients/lsp/wait-policy/strategies.ts:400-410` (#3548) |
-| clojure | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 2 publish events. Gated. | `node scripts/probe-save-verdict.mjs` (fixture clojure) |
-| fish | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture fish) |
+| clojure | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture clojure) |
+| fish | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture fish) |
 | tinymist | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture typst) |
-| cue | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture cue) |
+| cue | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture cue) |
 | csharp | `save+text` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 1 diagnostic. Gated. | `node scripts/probe-save-verdict.mjs` (fixture csharp) |
 | deno | `save` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 1 diagnostic. Gated. | `node scripts/probe-save-verdict.mjs` (fixture deno) |
 | svelte | `save` | no (pull) | Measured: pull mode — no save needed; a later save+request answered: 3 diagnostics. Gated. | `node scripts/probe-save-verdict.mjs` (fixture svelte) |
-| powershell | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture powershell) |
+| powershell | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture powershell) |
 | cmake | `save` | inconclusive | Measured: inconclusive — no arm published, so this fixture does not distinguish a save-triggered server from one that never diagnoses it (arms: no-save silent (6000 ms), save alone silent (6000 ms), saved write silent (6000 ms)). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture cmake) |
 | elixir | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture elixir) |
 | fallow | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Auxiliary, not gated. | `node scripts/probe-save-verdict.mjs` (fixture fallow) |
-| lean | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture lean) |
-| ocaml | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: 1 publish event. Gated. | `node scripts/probe-save-verdict.mjs` (fixture ocaml) |
+| lean | `save+text` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Exempt from the clean gate. | `node scripts/probe-save-verdict.mjs` (fixture lean) |
+| ocaml | `save` | no | Measured: answers without a save (1 publish event on didOpen); a later save alone: silent (6000 ms). Gated. | `node scripts/probe-save-verdict.mjs` (fixture ocaml) |
 
 Notes.
 
@@ -683,7 +683,7 @@ Telemetry only — never a CI gate. Compares each probed server's observed
 marker; a mismatch means the marker may need a human update (#529). `unknown`
 observations are never compared (a slow/absent server is not evidence either way).
 
-- **[silent-not-marked]** observed silent on clean transitions but wait-policy/strategies.ts has no silentOnClean marker for "dockerfile-official" — cascade is burning the full in-lane wait it could skip (the pre-#458 situation)
+_None observed as of the last probe run._
 
 ## Capability matrix refresh state (nightly-generated)
 
@@ -696,5 +696,5 @@ the pending `idle-eviction-doc` flips (#5667).
 Regenerated every run; never a measurement.
 
 ```json
-{"clean-behavior":{"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1},"lean":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1}},"first-publish":{"fallow":{"pendingFirstPublish":"direct","runs":1},"lean":{"pendingFirstPublish":"empty-first","runs":1}},"open-clean":{"elixir":{"pendingValue":"publishes","runs":1,"day":"2026-12-22"},"ocaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-22"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"elixir":{"nights":[{"day":"2026-12-21","rssMb":123,"coldMs":2328},{"day":"2026-12-22","rssMb":119,"coldMs":2085}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]},"lean":{"nights":[{"day":"2026-12-21","rssMb":1249,"coldMs":1178},{"day":"2026-12-22","rssMb":1261,"coldMs":1063}]},"ocaml":{"nights":[{"day":"2026-12-21","rssMb":61,"coldMs":680},{"day":"2026-12-22","rssMb":61,"coldMs":678}]}},"save-verdict":{"powershell":{"pendingSaveVerdict":"yes","runs":1}}}
+{"clean-behavior":{"dockerfile-official":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1},"fallow":{"pendingBehavior":"silent","pendingTier":"3","runs":1},"lean":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1},"opengrep":{"pendingBehavior":"publishes-versioned","pendingTier":"2","runs":1}},"first-publish":{"lean":{"pendingFirstPublish":"empty-first","runs":1}},"withdrawal":{"dockerfile-official":{"pendingValue":"yes","runs":1,"day":"2026-12-26"},"elixir":{"pendingValue":"yes","runs":1,"day":"2026-12-26"}},"open-clean":{"elixir":{"pendingValue":"publishes","runs":1,"day":"2026-12-26"},"ocaml":{"pendingValue":"publishes","runs":1,"day":"2026-12-26"}},"idle-eviction":{"csharp":{"nights":[{"day":"2026-11-19","rssMb":236,"coldMs":2942},{"day":"2026-11-20","rssMb":237,"coldMs":2951}]},"dart":{"nights":[{"day":"2026-11-06","rssMb":75,"coldMs":511},{"day":"2026-11-07","rssMb":75,"coldMs":538}]},"elixir":{"nights":[{"day":"2026-12-21","rssMb":123,"coldMs":2328},{"day":"2026-12-22","rssMb":119,"coldMs":2085}]},"go":{"nights":[{"day":"2026-11-06","rssMb":89,"coldMs":567},{"day":"2026-11-07","rssMb":90,"coldMs":595}]},"lean":{"nights":[{"day":"2026-12-21","rssMb":1249,"coldMs":1178},{"day":"2026-12-22","rssMb":1261,"coldMs":1063}]},"ocaml":{"nights":[{"day":"2026-12-21","rssMb":61,"coldMs":680},{"day":"2026-12-22","rssMb":61,"coldMs":678}]}},"missed-probe":{"markdown":{"withdrawal":{"since":"2026-12-26","last":"2026-12-26","misses":1},"open-clean":{"since":"2026-12-26","last":"2026-12-26","misses":1}}}}
 ```
