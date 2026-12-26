@@ -3,6 +3,8 @@ export const CASCADE_WARM_DEADLINE_MS: number;
 export const CASCADE_RETRY_INTERVAL_MS: number;
 export const CASCADE_RENAME_EXTRA_DEADLINES: number;
 
+import type { LargeProject, LargeVerdict } from "./cascade-large-project.mjs";
+
 export interface CascadeFixture {
 	/** The LSP_FIXTURES row whose tools, setup and handshake-census entry this reuses. */
 	lang: string;
@@ -15,6 +17,8 @@ export interface CascadeFixture {
 	edit: { from: string; to: string };
 	/** Pattern the server's own message must match in each neighbour's block. */
 	expectFindings?: string;
+	/** How this language writes the large project (#6627). */
+	large?: LargeProject;
 	/** The rename phase (#1677): move the exporter, then ask the importers. */
 	rename?: RenameFixture;
 	/**
@@ -95,6 +99,7 @@ export interface CascadeMeasurement {
 	concluded?: CascadeClassification;
 	/** Neighbours whose post-edit answer the cascade discarded (#6500). */
 	discarded?: string[];
+	large?: Partial<LargeVerdict> & Pick<LargeVerdict, "state" | "detail">;
 	rename?: RenameMeasurement;
 }
 
@@ -127,6 +132,7 @@ export function classifyCascadeRun(
 	run: CascadeRunLike | undefined,
 	fx: Pick<CascadeFixture, "neighbours" | "expectFindings">,
 	workspace: string,
+	edit?: "break" | "fix",
 ): CascadeClassification;
 export function classifyRenameImporter(
 	rename: RenameFixture,

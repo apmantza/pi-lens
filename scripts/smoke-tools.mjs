@@ -98,6 +98,14 @@ import {
 	classifyRenameImporter,
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
+import {
+	judgeLargeEdits,
+	LARGE_EDITS,
+	LARGE_SETTLE_MS,
+	LARGE_WARM_DEADLINE_MS,
+	requestsBehindWaits,
+	writeLargeProject,
+} from "./lib/cascade-large-project.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import {
 	describeReadiness,
@@ -5908,6 +5916,79 @@ async function runCascadeRename(
 }
 
 /**
+ * The large project's phase of the live cascade layer (#6627): warm the
+ * generated importers, then edit the exporter in quick succession and judge the
+ * first cascade after each edit, with the waits production uses and no second
+ * try (`scripts/lib/cascade-large-project.mjs`).
+ */
+async function runLargeProject(
+	fx,
+	{
+		lsp,
+		workspace,
+		neighbours,
+		contents,
+		touchOptions,
+		driveEdit,
+		cascade,
+		verbose,
+	},
+) {
+	const abs = (rel) => path.join(workspace, rel);
+	const exporter = abs(fx.file);
+	const warm = await pollUntil(
+		async () => {
+			for (const rel of neighbours) {
+				const touched = await lsp.touchFile(
+					abs(rel),
+					fs.readFileSync(abs(rel), "utf8"),
+					touchOptions,
+				);
+				if (
+					touched?.inconclusive ||
+					touchAnsweredDiagnostics(touched, touchOptions, lsp) === undefined
+				)
+					return false;
+			}
+			return true;
+		},
+		{ deadlineMs: LARGE_WARM_DEADLINE_MS, intervalMs: 1000 },
+	);
+	if (!warm.ok)
+		return {
+			state: "failed",
+			detail: `large project: the importers did not all answer the warm-up (${warm.elapsedMs} ms)`,
+		};
+	await sleep(LARGE_SETTLE_MS);
+	const snapshots = await lsp.getCapabilitySnapshots(exporter);
+	const modes = snapshots
+		.filter((s) => !driveEdit.auxiliaryIds.has(s.serverId))
+		.map((s) => s.workspaceDiagnosticsSupport?.mode);
+	const edits = [];
+	for (const { edit, startMs } of LARGE_EDITS) {
+		const mark = await driveEdit.rows.mark();
+		const wroteAt = Date.now();
+		await driveEdit(exporter, contents[edit], { cwd: workspace });
+		await sleep(Math.max(0, startMs - (Date.now() - wroteAt)));
+		const cascadeAt = Date.now();
+		const run = await cascade(contents[edit]);
+		const step = {
+			edit,
+			startedMs: cascadeAt - wroteAt,
+			cascadeMs: Date.now() - cascadeAt,
+			...classifyCascadeRun(run, { ...fx, neighbours }, workspace, edit),
+			...requestsBehindWaits(await driveEdit.rows.since(mark), neighbours),
+		};
+		edits.push(step);
+		if (verbose)
+			console.error(
+				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length}`,
+			);
+	}
+	return judgeLargeEdits(edits, { expected: fx.large.mode, modes });
+}
+
+/**
  * Live cascade layer (`--lsp-cascade`, #1712). Per `CASCADE_FIXTURES` row:
  * warm the exporter and its importers through `LSPService.touchFile`, break the
  * exporter's signature on disk, then call the production
@@ -6074,6 +6155,7 @@ export async function runLspCascade({
 			}
 			const measured = { handshook, answered: false, warmMs: 0, attempts: 0 };
 			measurements[fx.lang] = measured;
+			const largeNeighbours = fx.large ? writeLargeProject(fx, workspace) : [];
 			// A server the handshake step could not start is unavailable on this
 			// runner (the gate's rule): waiting out the warm-up deadline for it
 			// would spend minutes proving nothing.
@@ -6153,19 +6235,22 @@ export async function runLspCascade({
 			}
 			const deadlineMs =
 				fx.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS;
-			const editStart = Date.now();
-			await driveEdit(absPrimary, after, { cwd: workspace });
-			for (;;) {
-				measured.attempts += 1;
+			const cascade = (fileContent) => {
 				seq += 1;
-				const cascadeStart = Date.now();
-				const run = await computeCascadeForFile(absPrimary, workspace, {
+				return computeCascadeForFile(absPrimary, workspace, {
 					// The bytes the edit sent, as the pipeline passes them (#6500).
-					fileContent: after,
+					fileContent,
 					turnSeq: seq,
 					writeSeq: seq,
 					projectRoot: workspace,
 				});
+			};
+			const editStart = Date.now();
+			await driveEdit(absPrimary, after, { cwd: workspace });
+			for (;;) {
+				measured.attempts += 1;
+				const cascadeStart = Date.now();
+				const run = await cascade(after);
 				if (measured.attempts === 1)
 					measured.firstCascadeMs = Date.now() - cascadeStart;
 				const prior = measured.concluded?.detail;
@@ -6183,6 +6268,17 @@ export async function runLspCascade({
 				if (measured.elapsedMs + CASCADE_RETRY_INTERVAL_MS > deadlineMs) break;
 				await sleep(CASCADE_RETRY_INTERVAL_MS);
 			}
+			if (fx.large && measured.concluded.state === "conclusive")
+				measured.large = await runLargeProject(fx, {
+					lsp,
+					workspace,
+					neighbours: largeNeighbours,
+					contents: { break: after, fix: before },
+					touchOptions,
+					driveEdit,
+					cascade,
+					verbose,
+				});
 			if (fx.rename && measured.concluded.state === "conclusive") {
 				measured.rename = await runCascadeRename(fx, {
 					lsp,

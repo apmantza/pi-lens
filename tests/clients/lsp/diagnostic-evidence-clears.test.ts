@@ -65,8 +65,9 @@ const K: Row = {
 
 /**
  * What each clear does to path P's entry in each field. Q is open for the
- * resync and retraction and closed for the refresh; its only change is the
- * refresh's whole-map drop of `workspacePullResultCache` (asserted below).
+ * resync and retraction and closed for the refresh; its only changes are the
+ * refresh's whole-map drop of `workspacePullResultCache` and the client-wide
+ * `toldRevision` (asserted below).
  * The WeakMaps are keyed by the answer object, so they keep their entry and
  * it goes with the answer.
  */
@@ -101,6 +102,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 	pullRequestSequences: K,
 	lastPullRequestSequence: K,
 	abandonedPullRequests: K,
+	toldRevision: { ...K, refresh: "bump" },
 	workspacePullResultCache: { ...K, resync: "drop", refresh: "drop" },
 	pullAnswerVersions: K,
 	documentPullOutcome: K,
@@ -185,7 +187,9 @@ function seed(options: { openQ: boolean }): Seeded {
 		evidence.pullResultIds.set(`${p}${SEP}${SOURCE}`, "r1");
 		evidence.pullGenerations?.set(p, 4);
 		evidence.pullRequestSequences?.set(p, 2);
-		(evidence.abandonedPullRequests ??= new Map()).set(p, Promise.resolve());
+		(evidence.abandonedPullRequests ??= new Map()).set(p, [
+			{ told: 0, request: Promise.resolve() },
+		]);
 		evidence.workspacePullResultCache.set(p, {
 			uri: `file://${p}`,
 			resultId: "w",
@@ -211,6 +215,7 @@ function seed(options: { openQ: boolean }): Seeded {
 	}
 	evidence.diagnosticsVersion = 7;
 	evidence.lastPullRequestSequence = 3;
+	evidence.toldRevision = 2;
 	evidence.documentPullOutcome = "answered";
 	return { state, answers, fired };
 }
@@ -252,6 +257,7 @@ function view(seeded: Seeded, field: string, p: string): string {
 		if (!value.has(p)) return "has:false";
 		return `has:true ${valueOf(seeded, p, entry)}`;
 	}
+	if (field === "toldRevision") return `n:${String(value)}`;
 	if (value instanceof Set) return `has:${String(value.has(p))}`;
 	return `v:${String(value)}`;
 }
@@ -375,7 +381,9 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 				wantQ[f] =
 					clear === "refresh" && f === "workspacePullResultCache"
 						? "drop"
-						: "keep";
+						: clear === "refresh" && f === "toldRevision"
+							? "bump"
+							: "keep";
 			}
 			expect(got).toEqual(want);
 			expect(gotQ).toEqual(wantQ);

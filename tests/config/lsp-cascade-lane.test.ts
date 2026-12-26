@@ -12,6 +12,11 @@ import {
 	CASCADE_RENAME_EXTRA_DEADLINES,
 	CASCADE_WARM_DEADLINE_MS,
 } from "../../scripts/lib/lsp-cascade-smoke.mjs";
+import {
+	LARGE_EDITS,
+	LARGE_SETTLE_MS,
+	LARGE_WARM_DEADLINE_MS,
+} from "../../scripts/lib/cascade-large-project.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 type Step = {
@@ -166,12 +171,17 @@ describe("tool-smoke.yml carries the live cascade lane (#1712)", () => {
 		const stepCap = (cascade["timeout-minutes"] ?? Infinity) * 60_000;
 		const jobCap =
 			(workflow.jobs["tool-smoke"]["timeout-minutes"] ?? 0) * 60_000;
+		// The large project (#6627): its warm-up, then its edits, each with the
+		// edit's own touch and one cascade (about 5 s each at most).
+		const largePhaseMs =
+			LARGE_WARM_DEADLINE_MS + LARGE_SETTLE_MS + LARGE_EDITS.length * 10_000;
 		const worst = CASCADE_FIXTURES.reduce(
 			(sum, f) =>
 				sum +
 				(f.warmDeadlineMs ?? CASCADE_WARM_DEADLINE_MS) +
 				(f.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS) *
-					(1 + (f.rename ? CASCADE_RENAME_EXTRA_DEADLINES : 0)),
+					(1 + (f.rename ? CASCADE_RENAME_EXTRA_DEADLINES : 0)) +
+				(f.large ? largePhaseMs : 0),
 			0,
 		);
 		expect(stepCap).toBeLessThan(jobCap);

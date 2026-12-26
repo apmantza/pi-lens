@@ -75,6 +75,8 @@ export const BOUNDED_TELEMETRY_PHASES = [
 	 *  exhausted — never dispatched, so it must not be confused with a genuine
 	 *  timeout. */
 	"lsp_pull_skipped_budget_exhausted",
+	/** #6627: a pull not sent because an abandoned one is still open. */
+	"lsp_pull_skipped_request_open",
 	/** #1774: an abandoned pull's request eventually REJECTED (e.g. a server
 	 *  `ContentModified`) rather than answering or staying silent forever —
 	 *  the third outcome late-answer telemetry previously could not see. */
