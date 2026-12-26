@@ -7191,6 +7191,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))
 		);
 	};
+	// #6623: a late part with no untold listed row waits behind the late parts
+	// that have one, so a cut row that leads one server's part cannot starve
+	// another server's untold rows.
+	const latePartSlots = advisoryParts
+		.map((raw, index) => ({ raw, index }))
+		.filter(({ raw }) => lateParts.has(raw));
+	if (latePartSlots.length > 1) {
+		const hasUntold = (raw: string): boolean => {
+			const split = lateParts.get(raw)?.split;
+			return (
+				split !== undefined &&
+				split.listed.some((one) => !split.cutBefore.has(one))
+			);
+		};
+		const ranked = [...latePartSlots].sort(
+			(a, b) => Number(hasUntold(b.raw)) - Number(hasUntold(a.raw)),
+		);
+		for (const [index, slot] of latePartSlots.entries())
+			advisoryParts[slot.index] = ranked[index]!.raw;
+	}
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
 	// `raw` is the entry as the producer pushed it, which is what a delivery

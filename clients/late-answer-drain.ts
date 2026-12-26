@@ -925,7 +925,10 @@ export async function collectSettledLateAnswers(args: {
 	isDeliveryEnabled?: () => boolean;
 	/** #6623: what the session's transcript already shows. */
 	transcript?:
-		| Pick<TranscriptView, "showsRow" | "shownInFull" | "startedRequest">
+		| Pick<
+				TranscriptView,
+				"showsRow" | "shownInFull" | "shownCut" | "startedRequest"
+		  >
 		| undefined;
 	/** #6623: filled with the rows the returned text prints. */
 	rows?: ToldRow[] | undefined;

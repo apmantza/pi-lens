@@ -2328,12 +2328,15 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 				}
 			}
 			for (const turn of all) {
-				expect(turn).toContain(":3:1 [Semgrep:rule-x] says w0w ");
+				expect(turn).toMatch(/:\d+:1 \[Semgrep:rule-x\] says w\dw /);
 				expect(turn).not.toContain(" END");
 				expect(turn).not.toMatch(/The same \d+ errors? as before/);
 			}
-			// The rows behind it wait while the first cannot fit whole.
-			expect(all.join("\n")).not.toContain("says w1w");
+			// #6623 round 10: each row longer than a message is cut in its own
+			// turn by place and rule, one per message, within the row count.
+			const firstThree = all.slice(0, 3).join("\n");
+			for (const i of [0, 1, 2])
+				expect(firstThree).toContain(`[Semgrep:rule-x] says w${i}w `);
 			await s.end();
 		},
 	);

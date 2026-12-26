@@ -16,7 +16,10 @@
  * producer's own state and the NEXT turn's message. The cap is never mocked.
  */
 import { createHash } from "node:crypto";
-import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
+import {
+	rememberLateDelta,
+	resetLateDelta,
+} from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -60,7 +63,10 @@ import {
 	pendingRunnerFindingsSize,
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
-import type { Diagnostic } from "../../clients/dispatch/types.js";
+import type {
+	Diagnostic,
+	DispatchContext,
+} from "../../clients/dispatch/types.js";
 import {
 	carryUntoldFindings,
 	markPendingAuxiliaryCoverage,
@@ -3315,6 +3321,352 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		} finally {
 			rig.cleanup();
 		}
+	});
+
+	describe("#6623: a cut head row does not starve the rows behind it", () => {
+		type CellRow = {
+			tag: string;
+			line: number;
+			rule: string;
+			message: string;
+			severity: "error" | "warning";
+			long: boolean;
+		};
+		const longMessage = (tag: string) =>
+			`${tag} ${"k".repeat(1400)} ${tag}-END`;
+		const cellRow = (
+			tag: string,
+			line: number,
+			{
+				long = false,
+				severity = "error",
+			}: { long?: boolean; severity?: "error" | "warning" } = {},
+		): CellRow => ({
+			tag,
+			line,
+			rule: `rule-${tag}`,
+			message: long ? longMessage(tag) : `${tag}-END`,
+			severity,
+			long,
+		});
+		const cells: Array<{ name: string; rows: CellRow[] }> = [
+			{ name: "A alone", rows: [cellRow("A", 1, { long: true })] },
+			{
+				name: "A before B, C",
+				rows: [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2),
+					cellRow("C", 3),
+				],
+			},
+			{
+				name: "A, B, C where two are too long",
+				rows: [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2, { long: true }),
+					cellRow("C", 3),
+				],
+			},
+			{
+				name: "A too long as the last of several",
+				rows: [
+					cellRow("B", 1),
+					cellRow("C", 2),
+					cellRow("A", 3, { long: true }),
+				],
+			},
+			{
+				name: "a warning behind them",
+				rows: [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2),
+					cellRow("C", 3),
+					cellRow("W", 4, { severity: "warning" }),
+				],
+			},
+		];
+		const head = (row: CellRow) =>
+			`run.ts:${row.line}:1 [opengrep:${row.rule}]`;
+		const opengrepDiag = (row: CellRow) => ({
+			range: {
+				start: { line: row.line - 1, character: 0 },
+				end: { line: row.line - 1, character: 4 },
+			},
+			severity: row.severity === "error" ? (1 as const) : (2 as const),
+			code: row.rule,
+			source: "opengrep",
+			message: row.message,
+		});
+		const editRun = (rig: Rig, turn: number, edit: boolean) => {
+			const file = path.join(rig.cwd, "run.ts");
+			if (turn === 1) {
+				fs.writeFileSync(file, "export const a = 1;\n".repeat(20));
+				const at = new Date(Date.now() - 60_000);
+				fs.utimesSync(file, at, at);
+			}
+			if (!edit) {
+				touch(rig, `noise-${turn}.ts`, `export const n${turn} = ${turn};\n`);
+				return;
+			}
+			fs.writeFileSync(file, `export const v${turn} = ${turn};\n`.repeat(20));
+			const at = new Date(Date.now() - 60_000 + turn * 1_000);
+			fs.utimesSync(file, at, at);
+			rig.runtime.bumpFileSeq(file);
+			// The edit names W's line, so that warning is new; A, B and C sit on
+			// lines no edit named.
+			rig.cacheManager.addModifiedRange(
+				file,
+				{ start: 4, end: 4 },
+				false,
+				rig.cwd,
+				rig.runtime.telemetrySessionId,
+			);
+			noteCascadeWrite(file, ["lsp"]);
+		};
+		const headingHasRow = (text: string) => {
+			if (!/found \d+ (?:error|warning)/.test(text)) return true;
+			return /run\.ts:\d+:\d+ \[/.test(text);
+		};
+		/**
+		 * The late-answer mark a real dispatch leaves: rows off the edit's named
+		 * lines are `unknown` (hidden unless unread), rows on them are new.
+		 */
+		const markLateAnswer = (
+			file: string,
+			ranges?: ReadonlyArray<{ start: number; end: number }>,
+		) =>
+			rememberLateDelta(
+				{
+					filePath: file,
+					deltaMode: true,
+					...(ranges ? { modifiedRanges: ranges } : {}),
+				} as DispatchContext,
+				(result) => ({
+					...result,
+					diagnostics: result.diagnostics.map((one) =>
+						ranges?.some(
+							(at) =>
+								one.line !== undefined &&
+								one.line >= at.start &&
+								one.line <= at.end,
+						)
+							? one
+							: { ...one, lateDelta: "unknown" as const },
+					),
+				}),
+			);
+		const scannerTurn = async (
+			rig: Rig,
+			host: ReturnType<typeof piHost>,
+			rows: readonly CellRow[],
+			turn: number,
+			edit: boolean,
+		) => {
+			editRun(rig, turn, edit);
+			const file = path.join(rig.cwd, "run.ts");
+			markLateAnswer(file, edit ? [{ start: 4, end: 4 }] : undefined);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1_000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"opengrep",
+							{
+								diags: rows.map(opengrepDiag),
+								publishedAt: Date.now(),
+							},
+						],
+					]),
+			);
+			await handleTurnEnd({
+				...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+				transcript: host.reader().transcript,
+			});
+			const entry = host.commit(host.entries.draft(host.reader()));
+			host.entries.settle(host.reader());
+			return entry?.content ?? "";
+		};
+
+		it.each(
+			cells.flatMap((cell) => [true, false].map((edit) => ({ ...cell, edit }))),
+		)(
+			"$name, $edit edit: every row is told within its bound",
+			async ({ name, rows, edit }) => {
+				const rig = makeRig(
+					`pi-lens-6623-starve-${name.replace(/\W+/g, "-")}-${edit}-`,
+				);
+				try {
+					const host = piHost(rig);
+					const bound = rows.length;
+					const told: string[] = [];
+					for (let turn = 1; turn <= bound; turn++)
+						told.push(await scannerTurn(rig, host, rows, turn, edit));
+					const all = told.join("\n");
+					for (const row of rows) {
+						const heads = count(all, head(row));
+						const whole = count(all, `${row.tag}-END`);
+						if (!edit && row.severity === "warning") {
+							// A warning on a line no edit named is `unknown`: pi-lens
+							// cannot tell whether it is new, so it is not listed.
+							expect(heads, `${row.tag} unplaced is not listed`).toBe(0);
+							expect(whole, `${row.tag} unplaced is not listed`).toBe(0);
+							continue;
+						}
+						expect(
+							heads,
+							`${name} ${edit}: ${row.tag} told by place and rule`,
+						).toBeGreaterThanOrEqual(1);
+						if (row.long)
+							expect(whole, `${row.tag} longer than a message`).toBe(0);
+						else
+							expect(
+								whole,
+								`${name} ${edit}: ${row.tag} told whole`,
+							).toBeGreaterThanOrEqual(1);
+						if (!edit) {
+							expect(
+								heads,
+								`${name}: ${row.tag} told once without an edit`,
+							).toBe(1);
+							expect(
+								whole,
+								`${row.tag} full once without an edit`,
+							).toBeLessThanOrEqual(1);
+						}
+					}
+					for (const text of told)
+						expect(
+							headingHasRow(text),
+							`${name} ${edit}: a heading has a row`,
+						).toBe(true);
+				} finally {
+					rig.cleanup();
+				}
+			},
+		);
+
+		it("a long row of part 1 does not starve part 2 (two servers)", async () => {
+			const rig = makeRig("pi-lens-6623-starve-two-servers-");
+			try {
+				const host = piHost(rig);
+				const file = path.join(rig.cwd, "run.ts");
+				const a = cellRow("A", 1, { long: true });
+				const b = cellRow("B", 2);
+				const told: string[] = [];
+				for (let turn = 1; turn <= 2; turn++) {
+					editRun(rig, turn, true);
+					markLateAnswer(file, [{ start: 1, end: 1 }]);
+					markPendingAuxiliaryCoverage(
+						file,
+						["opengrep", "ast-grep"],
+						Date.now() - 1_000,
+					);
+					readCachedDiagnosticsForServers.mockImplementation(
+						async () =>
+							new Map([
+								[
+									"opengrep",
+									{
+										diags: [opengrepDiag(a)],
+										publishedAt: Date.now(),
+									},
+								],
+								[
+									"ast-grep",
+									{
+										diags: [
+											{
+												...opengrepDiag(b),
+												source: "ast-grep",
+											},
+										],
+										publishedAt: Date.now(),
+									},
+								],
+							]),
+					);
+					await handleTurnEnd({
+						...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+						transcript: host.reader().transcript,
+					});
+					const entry = host.commit(host.entries.draft(host.reader()));
+					host.entries.settle(host.reader());
+					told.push(entry?.content ?? "");
+				}
+				const all = told.join("\n");
+				expect(count(all, "run.ts:1:1 [")).toBeGreaterThanOrEqual(1);
+				expect(count(all, "B-END")).toBeGreaterThanOrEqual(1);
+				for (const text of told)
+					expect(headingHasRow(text), "a heading has a row").toBe(true);
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it("the idle message tells the rows a cut head row hid, once", async () => {
+			const rig = makeRig("pi-lens-6623-starve-idle-");
+			try {
+				const host = piHost(rig);
+				const file = touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+				const past = new Date(Date.now() - 10_000);
+				fs.utimesSync(file, past, past);
+				const rows = [
+					cellRow("A", 1, { long: true }),
+					cellRow("B", 2),
+					cellRow("C", 3),
+				];
+				markLateAnswer(file);
+				markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2_000);
+				readCachedDiagnosticsForServers.mockImplementation(
+					async () =>
+						new Map([
+							[
+								"opengrep",
+								{
+									diags: rows.map(opengrepDiag),
+									publishedAt: Date.now(),
+								},
+							],
+						]),
+				);
+				await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+				const atTurnEnd =
+					host.commit(host.entries.draft(host.reader()))?.content ?? "";
+				expect(atTurnEnd).toContain("run.ts:1:1 [opengrep:rule-A] ");
+				expect(atTurnEnd).not.toContain("B-END");
+				const told: ToldRow[] = [];
+				const idle = await collectSettledLateAnswers({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					signal: undefined,
+					isCurrent: () => true,
+					runtime: rig.runtime,
+					cacheManager: rig.cacheManager,
+					lensGuardEnabled: false,
+					transcript: host.reader().transcript,
+					rows: told,
+				});
+				expect(idle).toContain("B-END");
+				expect(idle).toContain("C-END");
+				expect(idle).not.toContain("A-END");
+				expect(count(idle, "B-END")).toBe(1);
+				expect(count(idle, "C-END")).toBe(1);
+				expect(headingHasRow(idle ?? ""), "a heading has a row").toBe(true);
+				const again = await collectSettledLateAnswers({
+					cwd: rig.cwd,
+					sessionId: SESSION,
+					signal: undefined,
+					isCurrent: () => true,
+					runtime: rig.runtime,
+					cacheManager: rig.cacheManager,
+					lensGuardEnabled: false,
+					transcript: host.reader().transcript,
+				});
+				expect(again).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
 	});
 
 	it.each(["pi", "mcp"])(

@@ -424,6 +424,11 @@ export interface TranscriptView {
 	 */
 	showsRow(row: ToldRow): boolean;
 	/**
+	 * #6623: the transcript shows this finding only as a row cut after its place
+	 * and rule, at an earlier write. Its full text is not there to read.
+	 */
+	shownCut(row: ToldRow): boolean;
+	/**
 	 * #6625: the places of the errors like this one whose full row the next
 	 * request replays, told before the file's last write: one for each such
 	 * error. A row told since tells its own place only ({@link showsRow}). None
@@ -669,7 +674,14 @@ function endReplacedErrors(
 		if (row.kind !== "error" || row.short) continue;
 		const rule = rowRule(rowFinding(row));
 		for (const [finding, shown] of all)
-			if (rowRule(finding) === rule && shown.mtimeMs !== row.mtimeMs)
+			if (
+				rowRule(finding) === rule &&
+				shown.mtimeMs !== row.mtimeMs &&
+				// #6623 round 10: a row told only by place and rule has no full
+				// text for the short line to misname; keep its cut mark so the
+				// ordering still puts it after the rows nobody has told.
+				fullPlaces(shown).length > 0
+			)
 				all.delete(finding);
 	}
 }
@@ -762,6 +774,13 @@ export function readTranscript(session: SessionReader): TranscriptView {
 					referenceMs: shown.mtimeMs,
 					toleranceMs: 0,
 				}).verdict === "fresh"
+			);
+		},
+		shownCut: (row) => {
+			const shown = replayed().rows.get(rowFinding(row));
+			return (
+				shown !== undefined &&
+				[...shown.places.values()].some((place) => place.cut === true)
 			);
 		},
 		shownInFull: (row, goneAt) => {
@@ -894,6 +913,11 @@ export interface SplitRows {
 	alreadyTold: number;
 	/** The record of each listed and each repeated row. */
 	rowOf: ReadonlyMap<Diagnostic, ToldRow>;
+	/**
+	 * #6623: listed rows the transcript shows only as cut at an earlier write.
+	 * They are listed after the rows no text has told yet.
+	 */
+	cutBefore: ReadonlySet<Diagnostic>;
 }
 
 /**
@@ -912,7 +936,9 @@ export function splitLateRows(
 		/** The display name of a row's own file when it is another file. */
 		fileOf?: ((filePath: string) => string) | undefined;
 		/** Absent (MCP): nothing counts as told. */
-		transcript?: Pick<TranscriptView, "showsRow" | "shownInFull"> | undefined;
+		transcript?:
+			| Pick<TranscriptView, "showsRow" | "shownInFull" | "shownCut">
+			| undefined;
 		/** The rows the message holds already (the ast-grep twin). */
 		composed?: ReadonlyMap<string, ToldRow> | undefined;
 	},
@@ -985,8 +1011,21 @@ export function splitLateRows(
 	const asks = asksOldErrorFixes() && same.some(isOld);
 	const more = unknown.length;
 	const named = (first && rowOf.get(first)?.file) || file;
+	const listed = [...rowOf.keys()].filter((one) => !repeated.has(one));
+	const cutBefore = new Set<Diagnostic>();
+	for (const one of listed) {
+		const row = rowOf.get(one);
+		if (row && transcript?.shownCut(row)) cutBefore.add(one);
+	}
+	// #6623: an error told only by place and rule at an earlier write goes
+	// after the rows no text has told yet, so a row longer than a message
+	// cannot lead every message and starve the rows behind it.
+	const order = (one: Diagnostic): number =>
+		(cutBefore.has(one) ? 1 : 0) * ROW_KINDS.length +
+		ROW_KINDS.indexOf(rowKind(one));
+	listed.sort((a, b) => order(a) - order(b));
 	return {
-		listed: [...rowOf.keys()].filter((one) => !repeated.has(one)),
+		listed,
 		repeated: same,
 		repeatedLine: first
 			? `The same ${same.length} error${single ? "" : "s"} as before ${single ? "is" : "are"} still in ${named}${formatBlockerPlaces(same, first.filePath)}${asks ? `; fix ${single ? "it" : "them"} too` : ""}.`
@@ -998,6 +1037,7 @@ export function splitLateRows(
 		old,
 		alreadyTold,
 		rowOf,
+		cutBefore,
 	};
 }
 
@@ -1076,9 +1116,8 @@ export function lateFindingsPart(args: {
 			? (finding.rule?.split(":")[0] ?? "the language server")
 			: finding.tool);
 	const byTool = new Map<string, Diagnostic[]>();
-	// Errors first: the size cap cuts from the end.
-	const rank = (one: Diagnostic) => ROW_KINDS.indexOf(rowKind(one));
-	for (const finding of [...split.listed].sort((a, b) => rank(a) - rank(b))) {
+	// #6623: splitLateRows orders untold rows before cut ones, errors first.
+	for (const finding of split.listed) {
 		const tool = toolOf(finding);
 		byTool.set(tool, [...(byTool.get(tool) ?? []), finding]);
 	}
