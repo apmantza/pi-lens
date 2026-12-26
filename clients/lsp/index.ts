@@ -2770,14 +2770,6 @@ export class LSPService {
 			}
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) {
-				if (this.clientRegistry.isKeyInFlight(key)) {
-					out.set(server.id, {
-						diags: [],
-						answerRecoveryOwed: false,
-						hasSpoken: false,
-					});
-					continue;
-				}
 				const demotedAt = this.notifyPacer.stallDemotedAt(key);
 				if (demotedAt !== undefined) {
 					out.set(server.id, {
@@ -2786,13 +2778,29 @@ export class LSPService {
 						notifyStallDemoted: true,
 						demotedAt,
 					});
+				} else if (
+					!isAuxiliary(server) &&
+					this.clientRegistry.isKeyInFlight(key)
+				) {
+					// #6644: still starting; the ready hook opens the file on it.
+					out.set(server.id, {
+						diags: [],
+						answerRecoveryOwed: false,
+						hasSpoken: false,
+					});
 				}
 				continue;
 			}
 			// A replacement is live again. The old generation's marker no longer
 			// describes this client and must not make a later absence look transient.
 			this.notifyPacer.clearStallDemotion(key);
-			if (!documentIsOpenOn(client, filePath) && isGone(filePath)) continue;
+			// #6644: deleted before its primary was up, so nothing opens it there.
+			if (
+				!isAuxiliary(server) &&
+				!documentIsOpenOn(client, filePath) &&
+				isGone(filePath)
+			)
+				continue;
 			const path = normalizeMapKey(filePath);
 			const entry = client.getAllDiagnostics(path).get(path);
 			// #6041: a publication the client could not attribute may be an
