@@ -4434,6 +4434,36 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			);
 	}
 
+	const missingLine = () =>
+		takeAgentNudge(runtime.sessionScope)
+			?.messages.map((message) => message.content)
+			.join("\n") ?? "";
+	/** Text other than the fixed "not clean" warning claiming a clean result. */
+	const claimsClean = (text: string) =>
+		/\bclean\b/i.test(text.replace(/\bnot clean\b/gi, ""));
+	const gapRows = async (serverId: string) => {
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		return read.rows.filter(
+			(row) =>
+				row.phase === "lsp_scanner_coverage_gap" &&
+				(row.metadata as any)?.serverIds?.includes(serverId),
+		);
+	};
+	const pairGivenUpReason = (pair: {
+		filePath: string;
+		serverId: string;
+		markedAtMs: number;
+	}) =>
+		(pairStore as any).pendingPairGivenUpReason?.(pair) as string | undefined;
+	const givenUpReason = (serverId: string) => {
+		const pair = peekPendingLatePrimaryCoverage().find(
+			(candidate) => candidate.serverId === serverId,
+		);
+		return pair ? pairGivenUpReason(pair) : undefined;
+	};
+
 	async function waitForPublished(
 		serverId: string,
 		filePath: string,
@@ -5032,7 +5062,221 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		);
 	}, 30_000);
 
-	it("a late open past the sync limit ends as a recorded gap without opening", async () => {
+	it("an over-limit late open tells the agent once at turn end, never clean, with no didOpen", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-limit-turn", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-limit-turn") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		const givenUp = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-limit-turn",
+		)!;
+		await service.reconcilePendingPrimaryOpen(file, "cold-limit-turn");
+		await service.reconcilePendingPrimaryOpen(undefined, "cold-limit-turn");
+		expect(
+			peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.serverId === "cold-limit-turn",
+			),
+		).toBe(givenUp);
+		markEdit();
+		const text = await turnEnd();
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-limit-turn");
+		expect(claimsClean(line)).toBe(false);
+		expect(claimsClean(text)).toBe(false);
+		const gaps = await gapRows("cold-limit-turn");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-limit-turn")).toHaveLength(1);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("an over-limit late open at settle then turn end tells and records once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-limit-settle", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-limit-settle") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		markEdit();
+		await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-limit-settle");
+		expect(claimsClean(line)).toBe(false);
+		const gaps = await gapRows("cold-limit-settle");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			)?.count,
+		).toBe(1);
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-limit-settle")).toHaveLength(1);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			)?.count,
+		).toBe(1);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("a declined late document tells the agent once at turn end, never clean, with no didOpen", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-declined-turn", gate });
+		register([Object.assign(cold.server, { servesDocument: () => false })]);
+		await touchWritten("const a = 1;\n");
+		gate.resolve();
+		const marked = await until(
+			() =>
+				givenUpReason("cold-declined-turn") ===
+				"late-primary-document-declined",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		markEdit();
+		const text = await turnEnd();
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-declined-turn");
+		expect(claimsClean(line)).toBe(false);
+		expect(claimsClean(text)).toBe(false);
+		const gaps = await gapRows("cold-declined-turn");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe(
+			"late-primary-document-declined",
+		);
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-declined-turn")).toHaveLength(1);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("given up while turn end holds the drained pair still tells the agent once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-held-up", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const held = peekPendingLatePrimaryCoverage()[0]!;
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		(cold.server as any).root = async () => {
+			enteredRoot.resolve();
+			await releaseRoot.promise;
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async () => {
+				enteredProbe.resolve();
+				await releaseProbe.promise;
+				return new Map([
+					[
+						"cold-held-up",
+						{ diags: [], answerRecoveryOwed: false, hasSpoken: true },
+					],
+				]);
+			});
+		try {
+			markEdit();
+			const pending = turnEnd();
+			await enteredProbe.promise;
+			fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+			releaseRoot.resolve();
+			const marked = await until(
+				() => pairGivenUpReason(held) !== undefined,
+				2_000,
+			);
+			expect(marked).toBe(true);
+			releaseProbe.resolve();
+			await pending;
+			const line = missingLine();
+			expect(line).toContain("No current answer from cold-held-up");
+			expect(claimsClean(line)).toBe(false);
+			const gaps = await gapRows("cold-held-up");
+			expect(gaps).toHaveLength(1);
+			expect((gaps[0]?.metadata as any)?.reason).toBe(
+				"late-primary-sync-limit",
+			);
+			expect(cold.didOpens).toHaveLength(0);
+			markEdit();
+			await turnEnd();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+			expect(await gapRows("cold-held-up")).toHaveLength(1);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("an over-limit file shrunk and edited again gets a normal answer on the next touch", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-recover",
+			gate,
+			message: "COLD-RECOVER-ERR",
+		});
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-recover") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		const recovered = "const a = 2;\n";
+		await touchWritten(recovered);
+		const opened = await until(() => cold.didOpens.length > 0, 2_000);
+		expect(opened).toBe(true);
+		expect(cold.didOpens.at(-1)?.text).toBe(recovered);
+		const mark = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-recover",
+		)?.markedAtMs;
+		if (mark !== undefined) await waitForPublished("cold-recover", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-RECOVER-ERR");
+		expect(missingLine()).not.toContain("No current answer from cold-recover");
+		expect(await gapRows("cold-recover")).toHaveLength(0);
+	}, 30_000);
+
+	it("a late open past the sync limit ends given up and no longer opens", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const gate = deferred<void>();
 		const cold = coldServer({ id: "cold-limit", gate });
@@ -5041,32 +5285,25 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
 		gate.resolve();
-		await until(
-			() =>
-				peekPendingLatePrimaryCoverage().filter(
-					(pair) => pair.serverId === "cold-limit",
-				).length === 0,
-			2_000,
+		const marked = await until(
+			() => givenUpReason("cold-limit") === "late-primary-sync-limit",
+			5_000,
 		);
+		expect(marked).toBe(true);
 		expect(cold.didOpens).toHaveLength(0);
 		expect(
 			peekPendingLatePrimaryCoverage().filter(
 				(pair) => pair.serverId === "cold-limit",
 			),
-		).toEqual([]);
+		).toHaveLength(1);
 		await flushLatencyLog();
-		const read = readNdjsonRows(getLatencyLogPath());
-		expect(read.skipped).toBe(0);
-		const gaps = read.rows.filter(
-			(r) =>
-				r.phase === "lsp_scanner_coverage_gap" &&
-				(r.metadata as any)?.serverIds?.includes("cold-limit"),
-		);
-		expect(
-			gaps.some(
-				(r) => (r.metadata as any)?.reason === "late-primary-sync-limit",
-			),
-		).toBe(true);
+		expect(await gapRows("cold-limit")).toEqual([]);
+		markEdit();
+		await turnEnd();
+		expect(missingLine()).toContain("No current answer from cold-limit");
+		const gaps = await gapRows("cold-limit");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
 	}, 30_000);
 	// #5957: plugin-less TypeScript received a Vue file through the late open.
 	it("a server that starts late and declines the document is never sent it", async () => {
@@ -5077,19 +5314,26 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		await touchWritten("const a = 1;\n");
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 		gate.resolve();
-		await until(() => peekPendingLatePrimaryCoverage().length === 0, 2_000);
-		expect(cold.didOpens).toHaveLength(0);
-		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
-		await touchWritten("const a = 2;\n");
-		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
-		expect(cold.didOpens).toHaveLength(0);
-		await flushLatencyLog();
-		const gaps = readNdjsonRows(getLatencyLogPath()).rows.filter(
-			(r) =>
-				r.phase === "lsp_scanner_coverage_gap" &&
-				(r.metadata as any)?.reason === "late-primary-document-declined",
+		const marked = await until(
+			() => givenUpReason("cold-declines") === "late-primary-document-declined",
+			5_000,
 		);
-		expect(gaps).toHaveLength(1);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-declines",
+			),
+		).toHaveLength(1);
+		await touchWritten("const a = 2;\n");
+		expect(cold.didOpens).toHaveLength(0);
+		const gaveUpAgain = await until(
+			() => givenUpReason("cold-declines") === "late-primary-document-declined",
+			2_000,
+		);
+		expect(gaveUpAgain).toBe(true);
+		await flushLatencyLog();
+		expect(await gapRows("cold-declines")).toEqual([]);
 	}, 30_000);
 	it("turn end records a primary clean answer so a later returning error is told", async () => {
 		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";

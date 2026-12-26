@@ -187,6 +187,12 @@ export interface PendingAuxCoverageEntry {
 	 * starts with what its touch returned inline, empty for a clean (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
+	/**
+	 * #6645 r4: the late primary open gave this pair up (over the sync limit or
+	 * the document declined). Turn end and settle judge it `gone` and record
+	 * this reason in the one gap; a new touch marks a fresh pair without it.
+	 */
+	readonly givenUpReason?: string;
 }
 
 /** One delivered answer: the findings it held, and its publication time. */
@@ -194,6 +200,20 @@ export interface DeliveredLateAnswer {
 	/** Undefined while the check that published it still runs. */
 	readonly publishedAtMs: number | undefined;
 	readonly keys: readonly string[];
+}
+
+/**
+ * #6645 r4: pairs a drain or settle claim holds frozen can be given up after
+ * they left the store; the weak map carries their reason on the same object
+ * until the reader records the gap.
+ */
+const givenUpHeld = new WeakMap<PendingAuxCoverageEntry, string>();
+
+/** #6645 r4: the reason a late primary open gave this pair up, if any. */
+export function pendingPairGivenUpReason(
+	pair: PendingAuxCoverageEntry,
+): string | undefined {
+	return pair.givenUpReason ?? givenUpHeld.get(pair);
 }
 
 function withDelivered(
@@ -476,6 +496,7 @@ export function markPendingAuxiliaryCoverage(
 					lastRearmedAtMs: _rearmed,
 					rearmCount: _count,
 					deliveredAnswerAtMs: _delivered,
+					givenUpReason: _givenUp,
 					toldKeys,
 					...rest
 				} = pair;
@@ -984,15 +1005,19 @@ export function consumeSettledPendingPair(
 }
 
 /**
- * #6645 r3: drop an owed primary pair the late-open sync limit ended as a gap.
- * Exact object identity, so a newer producer mark stays.
+ * #6645 r4: give up an owed primary pair the late open cannot sync, keeping it
+ * for turn end or settle to record its gap and tell the agent once. Exact
+ * object identity replaces the stored entry; a drained or claimed snapshot is
+ * marked on the object until its reader consumes it.
  */
-export function dropPendingLatePrimaryPair(
+export function giveUpPendingLatePrimaryPair(
 	pair: PendingAuxCoverageEntry,
-): boolean {
+	reason: string,
+): void {
+	givenUpHeld.set(pair, reason);
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
-	if (pending.get(key) !== pair) return false;
-	return pending.delete(key);
+	if (pending.get(key) !== pair) return;
+	storeEntry(key, { ...pair, givenUpReason: reason });
 }
 
 /**

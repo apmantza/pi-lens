@@ -94,9 +94,9 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/late-answer-drain.ts",
 		why: "settlement hand-off consumes the settled pair object it delivered or settled clean",
 	},
-	dropPendingLatePrimaryPair: {
+	giveUpPendingLatePrimaryPair: {
 		file: "clients/lsp/index.ts",
-		why: "the late-open sync limit ends an owed primary pair as a recorded gap",
+		why: "the late open marks an owed primary pair given up for turn end or settle to record its gap",
 	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
@@ -158,6 +158,7 @@ const READ: ReadonlySet<string> = new Set([
 	"peekLatePrimaryPairsToSettle",
 	"pendingAuxiliaryCoverageClaimCountForTests",
 	"pendingAuxiliaryCoverageSize",
+	"pendingPairGivenUpReason",
 	"readLateAuxRearmTtlMs",
 ]);
 

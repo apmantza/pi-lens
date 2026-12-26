@@ -195,6 +195,7 @@ import {
 	isForeignDrainedPair,
 	owesAnswer,
 	pendingAuxiliaryCoverageSize,
+	pendingPairGivenUpReason,
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
 	type PendingAuxCoverageEntry,
@@ -6591,6 +6592,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		role: PendingAuxCoverageEntry["role"];
 		markedAtMs: number;
 		kind: "notify-stall" | "ceiling" | "client-gone";
+		/** #6645 r4: the pair's own late-open give-up reason. */
+		reason?: string;
 		unattributed?: boolean;
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
@@ -6696,14 +6699,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						settleOwedServer(pair, "gave up");
 						// #6644: a primary pair whose spawn failed (or client vanished)
 						// ends as a recorded gap, never as a clean answer.
-						if (isPrimaryPair && owesAnswer(pair) && !isGone(pair.filePath))
+						if (isPrimaryPair && owesAnswer(pair) && !isGone(pair.filePath)) {
+							const givenUpReason = pendingPairGivenUpReason(pair);
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 								role: pair.role,
 								markedAtMs: pair.markedAtMs,
 								kind: "client-gone",
+								...(givenUpReason !== undefined && {
+									reason: givenUpReason,
+								}),
 							});
+						}
 						continue;
 					}
 					if (lateVerdict.kind === "demoted") {
@@ -7008,7 +7016,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				pair,
 				reason:
 					pair.kind === "client-gone"
-						? "late-primary-client-gone"
+						? (pair.reason ?? "late-primary-client-gone")
 						: isNotifyStall
 							? "notify-stall-replacement-unavailable"
 							: pair.role === "primary"

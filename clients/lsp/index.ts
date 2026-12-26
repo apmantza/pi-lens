@@ -78,19 +78,19 @@ import {
 } from "./document-drift.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
+	type PendingAuxCoverageEntry,
 	captureAuxPublicationBacklog,
+	giveUpPendingLatePrimaryPair,
 	hasDeliveredAnswer,
 	hasPendingAuxiliaryCoverage,
 	markUnpublishedScan,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	napiFallbackCoveredSince,
+	pendingPairGivenUpReason,
 	peekLatePrimaryPairsToSettle,
-	dropPendingLatePrimaryPair,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
-import { recordLateAnswerGap } from "../late-answer-gap.js";
-import { getTurnIndex } from "../turn-context.js";
 import {
 	isUnderDir,
 	normalizeEphemeralMapKey,
@@ -2632,26 +2632,22 @@ export class LSPService {
 			(pair) =>
 				pair.role === "primary" &&
 				!hasDeliveredAnswer(pair) &&
+				pendingPairGivenUpReason(pair) === undefined &&
 				pair.serverId === serverId &&
 				normalizeEphemeralMapKey(pair.filePath) === fileKey,
 		);
 	}
 
-	/** #6645 r3: end a primary pair as a recorded gap and drop it. */
+	/**
+	 * #6645 r4: mark a primary pair given up; turn end or settle records its
+	 * gap and tells the agent. Pairs held by a drain or settle claim are marked
+	 * on the snapshot as well as the stored entry.
+	 */
 	private endPrimaryPairsAsGap(
-		serverId: string,
-		filePath: string,
+		pairs: readonly PendingAuxCoverageEntry[],
 		reason: string,
 	): void {
-		for (const pair of this.pendingPrimaryPairs(filePath, serverId)) {
-			recordLateAnswerGap({
-				pair,
-				reason,
-				turnIndex: getTurnIndex(),
-				sessionId: pair.sessionId ?? "",
-			});
-			dropPendingLatePrimaryPair(pair);
-		}
+		for (const pair of pairs) giveUpPendingLatePrimaryPair(pair, reason);
 	}
 
 	/**
@@ -2669,7 +2665,8 @@ export class LSPService {
 	): Promise<void> {
 		try {
 			if (this.checkDestroyed() || !client.isAlive()) return;
-			if (this.pendingPrimaryPairs(filePath, server.id).length === 0) return;
+			const owedPairs = this.pendingPrimaryPairs(filePath, server.id);
+			if (owedPairs.length === 0) return;
 			if (documentIsOpenOn(client, filePath)) return;
 			const root = await this.clientRegistry.resolveServerRoot(
 				server,
@@ -2684,11 +2681,7 @@ export class LSPService {
 			// #5957: the launch is known only now, so a server may turn out not to
 			// serve this document (plugin-less TypeScript and Vue).
 			if (!this.clientRegistry.servesDocument(server, filePath, client)) {
-				this.endPrimaryPairsAsGap(
-					server.id,
-					filePath,
-					"late-primary-document-declined",
-				);
+				this.endPrimaryPairsAsGap(owedPairs, "late-primary-document-declined");
 				return;
 			}
 			const readStartedAt = Date.now();
@@ -2706,11 +2699,7 @@ export class LSPService {
 				return;
 			}
 			if (exceedsLspSyncLimits(read.text).tooLarge) {
-				this.endPrimaryPairsAsGap(
-					server.id,
-					filePath,
-					"late-primary-sync-limit",
-				);
+				this.endPrimaryPairsAsGap(owedPairs, "late-primary-sync-limit");
 				return;
 			}
 			const leaseKey = await this.clientRegistry.acquireClientLease(
@@ -2776,7 +2765,8 @@ export class LSPService {
 						(pair) =>
 							pair.role === "primary" &&
 							pair.serverId === serverId &&
-							!hasDeliveredAnswer(pair),
+							!hasDeliveredAnswer(pair) &&
+							pendingPairGivenUpReason(pair) === undefined,
 					)
 				: this.pendingPrimaryPairs(filePath, serverId);
 		if (pairs.length === 0) return;
