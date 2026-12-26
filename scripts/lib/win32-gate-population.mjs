@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { BoundedSet } from "../../clients/bounded-cache.js";
 import { walkFiles } from "./walk-files.mjs";
@@ -258,27 +259,523 @@ export function getWin32LaneFiles(cwd = process.cwd()) {
 	);
 }
 
-function main() {
-	const args = process.argv.slice(2);
-	const root = process.cwd();
-	const files = getWin32LaneFiles(root);
-	if (files.length === 0) throw new Error("win32-gate population is empty");
-	if (args.includes("--summary")) {
-		const listIndex = args.indexOf("--executed-file-list");
-		const listPath = listIndex >= 0 ? args[listIndex + 1] : undefined;
-		const executedFiles = listPath
-			? readFileSync(resolve(root, listPath), "utf8")
-					.split(/\r?\n/)
-					.filter(Boolean)
-			: files;
-		const executed = new Set(executedFiles);
-		const testsExecuted = findWin32Gates(root).filter((gate) =>
-			executed.has(gate.file),
-		).length;
-		console.log(
-			`win32-gate population: ${executed.size} files, ${testsExecuted} tests executed`,
-		);
-	} else if (args.includes("--files")) console.log(files.join("\n"));
+export const WINDOWS_PR_EXTRA_FILE_CAP = 12;
+
+const PR_TEST_FILE = /^tests\/(?!fixtures\/).+\.test\.ts$/;
+
+function isPrTestFile(file) {
+	return (
+		typeof file === "string" &&
+		PR_TEST_FILE.test(file) &&
+		!file.split("/").includes("..")
+	);
 }
 
-if (isMainModule(import.meta.url)) main();
+function sourceComments(source) {
+	const comments = [];
+	let index = 0;
+	let quote;
+	while (index < source.length) {
+		const current = source[index];
+		const next = source[index + 1];
+		if (quote) {
+			if (current === "\\") index += 2;
+			else {
+				if (current === quote) quote = undefined;
+				index++;
+			}
+			continue;
+		}
+		if (current === "'" || current === '"' || current === "`") {
+			quote = current;
+			index++;
+			continue;
+		}
+		if (current === "/" && next === "/") {
+			const end = source.indexOf("\n", index + 2);
+			const stop = end < 0 ? source.length : end;
+			comments.push(source.slice(index + 2, stop));
+			index = stop;
+			continue;
+		}
+		if (current === "/" && next === "*") {
+			const end = source.indexOf("*/", index + 2);
+			const stop = end < 0 ? source.length : end;
+			comments.push(source.slice(index + 2, stop).replace(/^\s*\*\s?/gm, " "));
+			index = end < 0 ? source.length : end + 2;
+			continue;
+		}
+		index++;
+	}
+	return comments;
+}
+
+function codeWithoutComments(source) {
+	const output = source.split("");
+	let index = 0;
+	let quote;
+	while (index < output.length) {
+		const current = output[index];
+		const next = output[index + 1];
+		if (quote) {
+			if (current === "\\") index += 2;
+			else {
+				if (current === quote) quote = undefined;
+				index++;
+			}
+			continue;
+		}
+		if (current === "'" || current === '"' || current === "`") {
+			quote = current;
+			index++;
+			continue;
+		}
+		if (current === "/" && next === "/") {
+			const end = source.indexOf("\n", index + 2);
+			const stop = end < 0 ? source.length : end;
+			for (let at = index; at < stop; at++) output[at] = " ";
+			index = stop;
+			continue;
+		}
+		if (current === "/" && next === "*") {
+			const end = source.indexOf("*/", index + 2);
+			const stop = end < 0 ? source.length : end + 2;
+			for (let at = index; at < stop; at++)
+				if (source[at] !== "\n") output[at] = " ";
+			index = stop;
+			continue;
+		}
+		index++;
+	}
+	return output.join("");
+}
+
+function readLaneRegistry(root, name) {
+	const configPath = join(root, "vitest.config.ts");
+	if (!existsSync(configPath)) return new Set();
+	const source = readFileSync(configPath, "utf8");
+	const files = new Set();
+	const marker = `const ${name} = [`;
+	let collecting = false;
+	for (const line of source.split("\n")) {
+		if (!collecting) {
+			if (line.includes(marker)) collecting = true;
+			continue;
+		}
+		if (line.trim() === "];") break;
+		const match = /^\s*"([^"]+)"/.exec(line);
+		if (match) files.add(match[1]);
+	}
+	return files;
+}
+
+function readPosixOnlyCensus(root) {
+	const censusPath = join(root, "scripts/skip-census.json");
+	if (!existsSync(censusPath)) return new Set();
+	try {
+		const parsed = JSON.parse(readFileSync(censusPath, "utf8"));
+		const rows = Array.isArray(parsed?.rows) ? parsed.rows : [];
+		return new Set(
+			rows
+				.filter(
+					(row) =>
+						row?.lane === "win32" &&
+						/POSIX-only/i.test(String(row?.reason ?? "")),
+				)
+				.map((row) => row.file)
+				.filter((file) => typeof file === "string"),
+		);
+	} catch {
+		return new Set();
+	}
+}
+
+function loadLaneMetadata(root) {
+	return {
+		lspSpawnHeavy: readLaneRegistry(root, "lspSpawnHeavyInclude"),
+		integration: readLaneRegistry(root, "integrationInclude"),
+		realHarness: readLaneRegistry(root, "realHarnessInclude"),
+		posixOnlyCensus: readPosixOnlyCensus(root),
+	};
+}
+
+export function parseGitNameStatus(output) {
+	const tokens = String(output ?? "").split("\0");
+	if (tokens.length > 0 && tokens[tokens.length - 1] === "") tokens.pop();
+	const entries = [];
+	let index = 0;
+	while (index < tokens.length) {
+		const status = tokens[index++];
+		const match = /^([ACDMRTUXB])(\d*)$/.exec(status);
+		if (!match) {
+			throw new Error(
+				`unreadable git name-status token ${JSON.stringify(status)}`,
+			);
+		}
+		const kind = match[1];
+		if (kind === "R" || kind === "C") {
+			if (index + 1 >= tokens.length)
+				throw new Error("truncated git name-status rename record");
+			const oldFile = tokens[index++];
+			const file = tokens[index++];
+			entries.push({ status, oldFile, file });
+		} else {
+			if (index >= tokens.length)
+				throw new Error("truncated git name-status path record");
+			entries.push({ status, file: tokens[index++] });
+		}
+	}
+	return entries;
+}
+
+export function classifyChangedTestFile(root, file, laneMetadata) {
+	const metadata = laneMetadata ?? loadLaneMetadata(root);
+	let raw;
+	try {
+		raw = readFileSync(resolve(root, file), "utf8");
+	} catch {
+		return undefined;
+	}
+	const laneTexts = [];
+	for (const comment of sourceComments(raw)) {
+		for (const match of comment.matchAll(
+			/(?:^|\n)\s*\*?\s*lane:\s*([^\n]+)/gi,
+		)) {
+			laneTexts.push(match[1].trim());
+		}
+	}
+	if (laneTexts.some((text) => /\bwindows-vitest\b/i.test(text))) {
+		return undefined;
+	}
+	if (metadata.posixOnlyCensus?.has(file)) {
+		return {
+			category: "POSIX-only",
+			reason: "POSIX-only (win32 skip census row)",
+		};
+	}
+	if (
+		metadata.realHarness.has(file) ||
+		file.startsWith("tests/real-harness/")
+	) {
+		return {
+			category: "real harness",
+			reason: "needs the real harness lane",
+		};
+	}
+	if (file.endsWith(".integration.test.ts")) {
+		return {
+			category: "real servers",
+			reason: "needs real servers (real-server integration lane)",
+		};
+	}
+	if (metadata.lspSpawnHeavy.has(file)) {
+		return {
+			category: "real servers",
+			reason: "needs real servers (lsp-spawn-heavy language-server lane)",
+		};
+	}
+	if (metadata.integration.has(file)) {
+		return {
+			category: "real servers",
+			reason: "needs real servers (integration lane)",
+		};
+	}
+	if (laneTexts.length > 0) {
+		const joined = laneTexts.join("; ");
+		const lower = joined.toLowerCase();
+		const excerpt = joined.replace(/\s+/g, " ").slice(0, 140);
+		if (/\breal[- ]harness\b/.test(lower)) {
+			return {
+				category: "real harness",
+				reason: `needs the real harness lane (// lane: ${excerpt})`,
+			};
+		}
+		if (
+			/real-bytes tool tree|captured-real-output|\breal servers?\b|\breal-server\b/.test(
+				lower,
+			)
+		) {
+			return {
+				category: "real servers",
+				reason: `needs real servers (// lane: ${excerpt})`,
+			};
+		}
+		if (
+			/(?:\bmacos\b|\bdarwin\b)/.test(lower) &&
+			!/(?:\blinux\b|\bubuntu\b|\bposix\b)/.test(lower)
+		) {
+			return {
+				category: "macOS",
+				reason: `macOS-only (// lane: ${excerpt})`,
+			};
+		}
+		if (/(?:\bposix\b|\bubuntu\b|\blinux\b|\bdev-box-only\b)/.test(lower)) {
+			return {
+				category: "POSIX-only",
+				reason: `POSIX-only (// lane: ${excerpt})`,
+			};
+		}
+	}
+	const code = codeWithoutComments(raw);
+	if (
+		/describe\.(?:skipIf|runIf)\(\s*process\.platform\s*(?:!==|===)\s*["']darwin["']/.test(
+			code,
+		)
+	) {
+		return {
+			category: "macOS",
+			reason: "macOS-only (process.platform darwin describe gate)",
+		};
+	}
+	if (
+		/describe\.skipIf\(\s*process\.platform\s*===\s*["']win32["']/.test(code) ||
+		/describe\.skipIf\(\s*process\.platform\s*!==\s*["']linux["']/.test(code) ||
+		/describe\.runIf\(\s*process\.platform\s*===\s*["']linux["']/.test(code)
+	) {
+		return {
+			category: "POSIX-only",
+			reason: "POSIX-only (process.platform win32/linux describe gate)",
+		};
+	}
+	return undefined;
+}
+
+function compareStrings(a, b) {
+	if (String(a) < String(b)) return -1;
+	if (String(a) > String(b)) return 1;
+	return 0;
+}
+
+function byFile(a, b) {
+	return compareStrings(a.file, b.file);
+}
+
+export function planChangedTestSelection({
+	root,
+	changes = [],
+	baseFiles = [],
+	cap = WINDOWS_PR_EXTRA_FILE_CAP,
+} = {}) {
+	if (!Number.isInteger(cap) || cap < 0)
+		throw new Error(`cap must be a non-negative integer, got ${String(cap)}`);
+	const baseSet = new Set(baseFiles);
+	const laneMetadata = loadLaneMetadata(root);
+	const metadata = {
+		cap,
+		added: [],
+		changed: [],
+		deleted: [],
+		excluded: [],
+		notRun: [],
+		selected: [],
+	};
+	const seen = new Set();
+	const candidates = [];
+	for (const change of changes) {
+		if (change.status === "D") {
+			if (isPrTestFile(change.file) && !metadata.deleted.includes(change.file))
+				metadata.deleted.push(change.file);
+			continue;
+		}
+		if (!isPrTestFile(change.file)) continue;
+		if (seen.has(change.file)) continue;
+		seen.add(change.file);
+		const kind = change.status.startsWith("A") ? "added" : "changed";
+		const entry = { file: change.file, kind, status: change.status };
+		if (kind === "added") metadata.added.push(entry);
+		else metadata.changed.push(entry);
+		if (baseSet.has(change.file)) continue;
+		const classification = classifyChangedTestFile(
+			root,
+			change.file,
+			laneMetadata,
+		);
+		if (classification) {
+			metadata.excluded.push({
+				...entry,
+				reason: classification.reason,
+			});
+			continue;
+		}
+		candidates.push(entry);
+	}
+	const ordered = [
+		...candidates.filter((entry) => entry.kind === "added").sort(byFile),
+		...candidates.filter((entry) => entry.kind === "changed").sort(byFile),
+	];
+	const selected = ordered.slice(0, cap);
+	metadata.selected = selected;
+	metadata.notRun = ordered.slice(cap).map((entry) => ({
+		...entry,
+		reason: `over the cap of ${cap} added/changed test files`,
+	}));
+	const runFiles = [
+		...new Set([...baseFiles, ...selected.map((entry) => entry.file)]),
+	].sort(compareStrings);
+	return { runFiles, metadata };
+}
+
+export function formatPrSelectionSummary(metadata) {
+	if (!metadata) return [];
+	const added = Array.isArray(metadata.added) ? metadata.added : [];
+	const changed = Array.isArray(metadata.changed) ? metadata.changed : [];
+	const excluded = Array.isArray(metadata.excluded) ? metadata.excluded : [];
+	const notRun = Array.isArray(metadata.notRun) ? metadata.notRun : [];
+	const all = [...added, ...changed].sort(byFile);
+	const lines = [];
+	if (all.length === 0) {
+		lines.push("PR changed tests: none");
+		return lines;
+	}
+	const excludedFiles = new Set(excluded.map((entry) => entry.file));
+	const notRunFiles = new Set(notRun.map((entry) => entry.file));
+	const run = all.filter(
+		(entry) => !excludedFiles.has(entry.file) && !notRunFiles.has(entry.file),
+	);
+	lines.push(
+		`PR changed tests: ${all.length} changed, ${run.length} run, ${excluded.length} excluded, ${notRun.length} not run (cap ${metadata.cap})`,
+	);
+	lines.push("PR changed tests run:");
+	for (const entry of run) lines.push(`  ${entry.kind}: ${entry.file}`);
+	if (excluded.length > 0) {
+		lines.push(`PR changed tests excluded (${excluded.length}):`);
+		for (const entry of excluded)
+			lines.push(`  ${entry.file}: ${entry.reason}`);
+	}
+	if (notRun.length > 0) {
+		lines.push(
+			`PR changed tests not run (cap ${metadata.cap}, ${notRun.length}):`,
+		);
+		for (const entry of notRun) lines.push(`  ${entry.file}: ${entry.reason}`);
+	}
+	return lines;
+}
+
+function defaultGit(args, { cwd }) {
+	return execFileSync("git", args, {
+		cwd,
+		encoding: "utf8",
+		timeout: 60_000,
+		maxBuffer: 64 * 1024 * 1024,
+	});
+}
+
+function parseCliArgs(argv) {
+	const values = new Set();
+	const withValue = new Map();
+	let index = 0;
+	while (index < argv.length) {
+		const arg = argv[index++];
+		if (["--files", "--summary"].includes(arg)) {
+			values.add(arg);
+			continue;
+		}
+		if (
+			["--executed-file-list", "--event", "--base", "--metadata"].includes(arg)
+		) {
+			const value = argv[index++];
+			if (value === undefined || value.startsWith("--"))
+				throw new Error(`${arg} requires a value`);
+			withValue.set(arg, value);
+			continue;
+		}
+		throw new Error(`unknown argument ${arg}`);
+	}
+	return { values, withValue };
+}
+
+export function main(
+	argv = process.argv.slice(2),
+	root = process.cwd(),
+	io = console,
+	deps = {},
+) {
+	try {
+		const { values, withValue } = parseCliArgs(argv);
+		const resolvedRoot = resolve(root);
+		const files = getWin32LaneFiles(resolvedRoot);
+		if (files.length === 0) throw new Error("win32-gate population is empty");
+		if (values.has("--summary")) {
+			const listPath = withValue.get("--executed-file-list");
+			const executedFiles = listPath
+				? readFileSync(resolve(resolvedRoot, listPath), "utf8")
+						.split(/\r?\n/)
+						.filter(Boolean)
+				: files;
+			const executed = new Set(executedFiles);
+			const testsExecuted = findWin32Gates(resolvedRoot).filter((gate) =>
+				executed.has(gate.file),
+			).length;
+			io.log(
+				`win32-gate population: ${executed.size} files, ${testsExecuted} tests executed`,
+			);
+			const metadataPath = withValue.get("--metadata");
+			if (metadataPath && existsSync(resolve(resolvedRoot, metadataPath))) {
+				const metadata = JSON.parse(
+					readFileSync(resolve(resolvedRoot, metadataPath), "utf8"),
+				);
+				if (metadata?.event === "pull_request") {
+					for (const line of formatPrSelectionSummary(metadata)) io.log(line);
+				}
+			}
+			return 0;
+		}
+		if (values.has("--files")) {
+			let runFiles = files;
+			if (withValue.get("--event") === "pull_request") {
+				const base = withValue.get("--base");
+				if (!base) throw new Error("pull request enumeration requires --base");
+				const git = deps.git ?? defaultGit;
+				let mergeBase;
+				let diff;
+				try {
+					mergeBase = String(
+						git(["merge-base", base, "HEAD"], { cwd: resolvedRoot }),
+					).trim();
+					if (!mergeBase)
+						throw new Error(`git merge-base ${base} HEAD returned no commit`);
+					diff = git(["diff", "--name-status", "-M", "-z", mergeBase, "HEAD"], {
+						cwd: resolvedRoot,
+					});
+				} catch (error) {
+					throw new Error(
+						`diff unavailable (merge-base ${base}): ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+				const changes = parseGitNameStatus(diff);
+				const selection = planChangedTestSelection({
+					root: resolvedRoot,
+					changes,
+					baseFiles: files,
+				});
+				runFiles = selection.runFiles;
+				const metadataPath = withValue.get("--metadata");
+				if (metadataPath) {
+					writeFileSync(
+						resolve(resolvedRoot, metadataPath),
+						`${JSON.stringify(
+							{
+								event: "pull_request",
+								base,
+								mergeBase,
+								...selection.metadata,
+							},
+							null,
+							2,
+						)}\n`,
+					);
+				}
+			}
+			io.log(runFiles.join("\n"));
+			return 0;
+		}
+		return 0;
+	} catch (error) {
+		io.error(
+			`[win32-gate-population] ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return 1;
+	}
+}
+
+if (isMainModule(import.meta.url)) process.exitCode = main();

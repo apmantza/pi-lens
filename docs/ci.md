@@ -254,6 +254,36 @@ hygiene census asserts on every lane, `win32` included, and its teardown
 prints `verdict=asserted`. A census a lane declines still leaves a record:
 it prints `verdict=declined`, so a quarantine shows in the log.
 
+On a pull request the same enumeration step also adds every `tests/**/*.test.ts`
+file the diff against the merge base adds, changes or renames (deleted files are
+out; a rename uses its new name). It reads the existing lane metadata: tests in
+`lspSpawnHeavyInclude`, `integrationInclude`, a `.integration.test.ts` file,
+`realHarnessInclude` or `tests/real-harness/`, a `// lane:` comment naming
+`real-harness`, the real-bytes tool tree, macOS/darwin, or
+POSIX/Linux/ubuntu/dev-box-only, and a `describe.skipIf` gate for win32/darwin
+are left out. A file the classifier cannot place runs. Excluded files and the
+reason for each are listed in the job summary. The diff is computed with
+`git merge-base` and `git diff --name-status -M -z`; a missing base or failed
+diff fails the enumeration step, which never falls back to the plain subset.
+
+At most 12 added or changed files are added to the subset (`WINDOWS_PR_EXTRA_FILE_CAP`).
+The last ten job durations read on 2026-12-26 with `gh run list --workflow ci.yml`
+and `gh api repos/apmantza/pi-lens/actions/jobs/<id>` ranged from 212 s to
+320 s against the 13-minute job timeout; the worst measured per-file weight is
+28.31 s (`scripts/test-shard-weights.json`), leaving room for 16 serialized
+worst-case files, and the cap 12 keeps four files of margin
+(`tests/fixtures/windows-pr-cap-measurements.json`). Over the cap, new files are
+selected first, then changed files; the rest are listed in the job summary as
+not run.
+
+Pull request failures are compared with the weekly Windows known-red baseline
+(`tests/support/windows-nightly-known-red.json`) through the nightly's own
+comparison (`scripts/lib/nightly-known-red.mjs`): a baselined failure is
+excused, a new failure, timeout or incomplete run fails the job, and baseline
+rows for files not run are ignored. Push, schedule and merge runs keep the plain
+subset and fail on any failing test as before. The skip census and the
+`windows-vitest` floor still run over the combined JSON report.
+
 ## The weekly Windows full suite
 
 `unit-windows-nightly.yml` (the file and workflow id keep their old name) runs

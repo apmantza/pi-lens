@@ -9,6 +9,7 @@ export interface WindowsLaneAdmission {
 }
 
 export declare const WINDOWS_LANE_ADMISSIONS: readonly WindowsLaneAdmission[];
+export declare const WINDOWS_PR_EXTRA_FILE_CAP: number;
 
 /** Per-fork cap on remembered vanished paths; see the TypeScript seam's twin
  *  in tests/support/sweep-kit.ts for why it is bounded. */
@@ -21,3 +22,47 @@ export declare function recordedVanishedPathCount(): number;
 export declare function findWin32Gates(cwd?: string): Win32Gate[];
 export declare function getWin32GateFiles(cwd?: string): string[];
 export declare function getWin32LaneFiles(cwd?: string): string[];
+
+export interface GitNameStatusEntry {
+	status: string;
+	file: string;
+	oldFile?: string;
+}
+export interface ChangedTestEntry {
+	file: string;
+	kind: "added" | "changed";
+	status: string;
+	reason?: string;
+}
+export interface PrSelectionMetadata {
+	cap: number;
+	added: ChangedTestEntry[];
+	changed: ChangedTestEntry[];
+	deleted: string[];
+	excluded: Array<ChangedTestEntry & { reason: string }>;
+	notRun: Array<ChangedTestEntry & { reason: string }>;
+	selected: ChangedTestEntry[];
+}
+
+export declare function parseGitNameStatus(
+	output: string,
+): GitNameStatusEntry[];
+export declare function classifyChangedTestFile(
+	root: string,
+	file: string,
+): { category: string; reason: string } | undefined;
+export declare function planChangedTestSelection(input: {
+	root: string;
+	changes: GitNameStatusEntry[];
+	baseFiles?: string[];
+	cap?: number;
+}): { runFiles: string[]; metadata: PrSelectionMetadata };
+export declare function formatPrSelectionSummary(
+	metadata: PrSelectionMetadata,
+): string[];
+export declare function main(
+	argv?: string[],
+	root?: string,
+	io?: { log: (line: string) => void; error: (line: string) => void },
+	deps?: { git?: (args: string[], options: { cwd: string }) => string },
+): number;

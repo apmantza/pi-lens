@@ -15,6 +15,8 @@ type Step = {
 	shell?: string;
 	id?: string;
 	if?: string;
+	env?: Record<string, string>;
+	with?: Record<string, unknown>;
 	"continue-on-error"?: boolean;
 };
 type Job = {
@@ -472,6 +474,50 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 				plant(CENSUS_HEAD, `${CENSUS_HEAD}\n\t// if (${onWindows}) return;`),
 			),
 		).toEqual(ADMITTED_CENSUS);
+	});
+
+	// #6122: the per-PR Windows job runs every tests/**/*.test.ts file the PR
+	// adds or changes, through the existing enumeration step and single Vitest
+	// invocation. A second list or job would drift and pay npm ci + build again.
+	it("wires the pull request's changed tests through the existing enumeration and comparison", () => {
+		const job = readWorkflow().jobs["unit-tests-windows"];
+		const steps = job?.steps ?? [];
+		const checkout = steps.find((step) =>
+			step.uses?.startsWith("actions/checkout@"),
+		);
+		expect(String(checkout?.with?.["fetch-depth"])).toContain(
+			"github.event_name == 'pull_request'",
+		);
+		const enumeration = steps.find(
+			(step) => step.name === "Enumerate Windows Vitest subset",
+		);
+		expect(enumeration?.env?.EVENT_NAME).toBe("${{ github.event_name }}");
+		expect(enumeration?.env?.BASE_SHA).toBe(
+			"${{ github.event.pull_request.base.sha }}",
+		);
+		expect(enumeration?.run).toContain(
+			'node scripts/lib/win32-gate-population.mjs --files --event "$EVENT_NAME" --base "$BASE_SHA" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+		);
+		const runner = steps.find(
+			(step) => step.name === "Run Windows Vitest subset",
+		);
+		expect(runner?.env?.EVENT_NAME).toBe("${{ github.event_name }}");
+		expect(runner?.run).toContain("windows-vitest-exit-code.txt");
+		expect(runner?.run).toContain('EVENT_NAME" != "pull_request"');
+		const compare = steps.find(
+			(step) =>
+				step.name ===
+				"Compare Windows Vitest failures with the known-red baseline",
+		);
+		expect(compare?.run).toContain("scripts/windows-pr-known-red.mjs");
+		expect(compare?.run).toContain("windows-vitest-results.json");
+		expect(compare?.run).toContain("GITHUB_STEP_SUMMARY");
+		const summary = steps.find(
+			(step) => step.name === "Record Windows Vitest outcome",
+		);
+		expect(summary?.run).toContain(
+			'--metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+		);
 	});
 
 	it("pins the sibling action revisions and the isolated home", () => {
