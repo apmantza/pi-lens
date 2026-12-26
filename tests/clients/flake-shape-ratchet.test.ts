@@ -2096,10 +2096,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"the prose selection and the Lint prose run block are the subject; they read real git diffs of fixture repos and the step's exit status under real bash and node, which an in-process double cannot prove",
 	},
 	// #6498: which container the launcher removes and what run.sh records.
+	// #6634: the sixth spawn runs the real install recipe, whose launcher
+	// `--refresh` must refuse; a copied line would hide drift between the two.
 	"real-process-spawn:scripts/local-nightly-process.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the subjects are the real launcher CLI and the real run.sh with the container engine and its tools stubbed; process exit, signals and shell pipelines exist only in a real process",
+			"the subjects are the real launcher CLI, the real install recipe and the real run.sh with the container engine and its tools stubbed; process exit, signals and shell pipelines exist only in a real process",
 	},
 	"real-process-spawn:scripts/lockfile-completeness.test.ts": {
 		detector: "real-process-spawn",
