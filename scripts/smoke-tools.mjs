@@ -7371,12 +7371,27 @@ export async function runLspBudgets({
 			// Warm-up (not judged): generous budgets until the seeded finding
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
-			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
+			const warmed = async () => {
 				const touched = await touch(absFile, warmUp(absFile, dirtyText));
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
-				if (warmDiags && (fx.noDiagnostics || seededIn(warmDiags))) break;
-				if (attempt < AUX_TOUCH_ATTEMPTS)
+				return Boolean(warmDiags && (fx.noDiagnostics || seededIn(warmDiags)));
+			};
+			let sawFinding = await warmed();
+			if (fx.lspGateReadiness) {
+				// #6634: such a server answers empty until its project is ready
+				// (Expert builds its engine for 34-59 s), so it gets the gate's
+				// deadline. Three touches timed the cells against the build.
+				if (!sawFinding)
+					sawFinding = (await pollUntil(warmed, fx.lspGateReadiness)).ok;
+			} else {
+				for (
+					let attempt = 2;
+					!sawFinding && attempt <= AUX_TOUCH_ATTEMPTS;
+					attempt++
+				) {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
+					sawFinding = await warmed();
+				}
 			}
 			if (!warmDiags) {
 				if (isDirtyTailFixture) dirtyTailSkipReason = "no-client-ready";
@@ -7397,6 +7412,16 @@ export async function runLspBudgets({
 						? unavailable.detail
 						: `no client ready under generous warm-up budgets`,
 					diags: 0,
+				});
+				continue;
+			}
+			if (fx.lspGateReadiness && !sawFinding) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [warm-up]`,
+					state: "fail",
+					detail: `warm-up: warm-up never saw the finding in ${serverWallMs()}ms (deadline ${fx.lspGateReadiness.deadlineMs}ms); no cell was timed`,
+					diags: warmDiags.length,
 				});
 				continue;
 			}
@@ -7477,14 +7502,19 @@ export async function runLspBudgets({
 			}
 			// The ceiling times measurement: a warm-up installs and cold-starts
 			// the server (gopls took about 55 s of 90, run 51373132456), so it
-			// is bounded on its own, by the same ceiling.
+			// is bounded on its own, by the same ceiling or its longer readiness
+			// deadline.
 			warmUpMs = serverWallMs();
-			if (warmUpMs > serverCeilingMs) {
+			const warmUpBoundMs = Math.max(
+				serverCeilingMs,
+				fx.lspGateReadiness?.deadlineMs ?? 0,
+			);
+			if (warmUpMs > warmUpBoundMs) {
 				rows.push({
 					lang: fx.lang,
 					runner: `${fx.serverHint} [warm-up]`,
 					state: "fail",
-					detail: `warm-up: took ${warmUpMs}ms, over its ${serverCeilingMs}ms bound`,
+					detail: `warm-up: took ${warmUpMs}ms, over its ${warmUpBoundMs}ms bound`,
 					diags: 0,
 				});
 			}

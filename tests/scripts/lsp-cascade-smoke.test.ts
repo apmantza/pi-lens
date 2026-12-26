@@ -1457,6 +1457,43 @@ describe("runLspCascade (#1712)", () => {
 			expect(judged.detail).toContain("request cut short for a.ts");
 		});
 
+		// Recurrence: #6631 review. The times of all requests were added up, so
+		// requests that overlap, or began before the wait, covered time they
+		// did not fill.
+		it.each([
+			[
+				"overlap",
+				2000,
+				[
+					[0, 1000],
+					[100, 1100],
+				],
+			],
+			["began before the wait", 1010, [[-900, 100]]],
+		] as const)(
+			"counts the time no request covers when requests %s",
+			(_name, waitMs, pulls) => {
+				const at = (ms: number) =>
+					new Date(Date.parse("2026-12-24T19:28:24Z") + ms).toISOString();
+				const rows = [
+					...pulls.map(([from, to]) => ({
+						ts: at(to),
+						phase: "lsp_pull_diagnostic_timeout",
+						filePath: "a.ts",
+						durationMs: to - from,
+						metadata: { effectiveBudgetMs: 1000 },
+					})),
+					{
+						ts: at(waitMs),
+						phase: "lsp_diagnostics_timeout",
+						filePath: "a.ts",
+						durationMs: waitMs,
+					},
+				];
+				expect(requestsBehindWaits(rows, []).waits).toEqual(["a.ts"]);
+			},
+		);
+
 		it("does not count requests for a server that is not asked", async () => {
 			const { failures, output } = await runLarge({
 				fixture: { rename: undefined, large: pushFixture },

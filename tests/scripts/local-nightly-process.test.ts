@@ -12,6 +12,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -181,9 +182,8 @@ child.on("close", () => process.stdout.write(seen));`,
 		expect(result.stdout).toBe("one\ntwo\n");
 	});
 
-	// Recurrence: #6501 review, unproven note. A fixture whose first install
-	// failed was marked installed, so no later run gave it an unscored first use.
-	it("marks a fixture installed only when every row of its first run passed", () => {
+	/** `run.sh` with its absolute paths moved under this test's own directory. */
+	function nightlyScript() {
 		const script = join(root, "run.sh");
 		writeFileSync(
 			script,
@@ -202,6 +202,25 @@ child.on("close", () => process.stdout.write(seen));`,
 			'cat >/dev/null; echo {} >"$3/package-lock.json"',
 		);
 		executable(join(stubs, "npm"), "[ $1 != ci ] || mkdir node_modules");
+		return script;
+	}
+	const runNightlyScript = (script: string, env = {}) =>
+		spawnSync("bash", [script, "--inner", "1", "lsp"], {
+			encoding: "utf8",
+			cwd: root,
+			input: "",
+			env: {
+				PATH: [stubs, "/usr/bin", "/bin"].join(delimiter),
+				HOME: join(root, "h"),
+				PI_LENS_HOME: join(root, "lens"),
+				...env,
+			},
+		});
+
+	// Recurrence: #6501 review, unproven note. A fixture whose first install
+	// failed was marked installed, so no later run gave it an unscored first use.
+	it("marks a fixture installed only when every row of its first run passed", () => {
+		const script = nightlyScript();
 		const fixtures = ["passes", "known", "half", "skipped", "silent", "nodiag"];
 		const row = (lang: string, state: string) => ({ lang, state });
 		const rows = [
@@ -220,21 +239,43 @@ child.on("close", () => process.stdout.write(seen));`,
 scripts/smoke-tools.mjs) echo '${JSON.stringify({ rows })}' >>"$PI_LENS_SMOKE_ROWS"; exit 1 ;;
 esac`,
 		);
-		const result = spawnSync("bash", [script, "--inner", "1", "lsp"], {
-			encoding: "utf8",
-			cwd: root,
-			input: "",
-			env: {
-				PATH: [stubs, "/usr/bin", "/bin"].join(delimiter),
-				HOME: join(root, "h"),
-				PI_LENS_HOME: join(root, "lens"),
-			},
-		});
+		const result = runNightlyScript(script);
 		expect(result.status, result.stdout + result.stderr).toBe(0);
 		expect(readdirSync(join(root, "cache/installed")).sort()).toEqual([
 			"known",
 			"nodiag",
 			"passes",
 		]);
+	});
+
+	// Recurrence: #6634. The volume kept Expert 0.2.6 while GitHub ran 0.2.7,
+	// and only `--clean` could change it, for 21 GB of other servers.
+	it("installs a refreshed program again, and refuses a pinned one", () => {
+		const script = nightlyScript();
+		const bin = join(root, "lens/bin");
+		const installed = join(root, "cache/installed");
+		mkdirSync(installed, { recursive: true });
+		for (const lang of ["expert", "go"])
+			writeFileSync(join(installed, lang), "");
+		executable(join(bin, "expert"), "echo old");
+		executable(join(bin, "gopls"), "echo old");
+		symlinkSync(join(bin, "gopls"), join(bin, "pinned"));
+		executable(
+			join(stubs, "node"),
+			`case $1 in
+*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [] })}' ;;
+scripts/smoke-tools.mjs) [ -e "${bin}/expert" ] || echo missing >>"${root}/first-use" ;;
+esac`,
+		);
+		const refused = runNightlyScript(script, { REFRESH_PROGRAM: "pinned" });
+		expect(refused.status).toBe(70);
+		expect(readdirSync(bin).sort()).toEqual(["expert", "gopls", "pinned"]);
+
+		rmSync(join(root, "work"), { recursive: true });
+		const result = runNightlyScript(script, { REFRESH_PROGRAM: "expert" });
+		expect(result.status, result.stdout + result.stderr).toBe(0);
+		expect(read("first-use")).toBe("missing\n");
+		expect(readdirSync(bin).sort()).toEqual(["gopls", "pinned"]);
+		expect(readdirSync(installed)).toEqual(["go"]);
 	});
 });

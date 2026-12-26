@@ -51,6 +51,7 @@ const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --a
   --slow=N          give the container 1/N of its CPU time (1)
   --ref=<git ref>   test this commit (default: the working tree)
   --against=<ref>   run the same rows on a second commit and compare
+  --refresh=<name>  install this server program again first, e.g. expert
   --layers=a,b      of ${LAYERS.join(", ")} (all; lsp always runs)
   --cpus=N          CPUs the container sees and may use (4)
   --memory-gb=N     memory limit (16)
@@ -208,7 +209,7 @@ function idIn(cidfile) {
 }
 
 /** Run one side to its end, its bound or an interrupt; the container is gone after. */
-async function runSide(options, { image, source, out }) {
+async function runSide(options, { image, source, out, refresh }) {
 	const seconds = Math.ceil(options.timeoutMin * 60);
 	const cidfile = `${source}.cid`;
 	const args = [
@@ -223,6 +224,7 @@ async function runSide(options, { image, source, out }) {
 		"--pids-limit=8192",
 		`--volume=${NAME}:/cache`,
 		`--volume=${out}:/out:Z`,
+		...(refresh ? [`--env=REFRESH_PROGRAM=${refresh}`] : []),
 		image,
 		String(seconds),
 		String(options.cpus),
@@ -371,7 +373,8 @@ async function runNightly(options) {
 		options.out ?? path.join(repo, ".local-nightly", stamp),
 	);
 	fs.mkdirSync(root, { recursive: true });
-	const sides = [{ ref: options.ref, dir: "run" }];
+	// One install serves both sides, so they compare the same version.
+	const sides = [{ ref: options.ref, dir: "run", refresh: options.refresh }];
 	if (options.against) sides.push({ ref: options.against, dir: "against" });
 	// Both sides are read before either runs, so an edit made during a long run
 	// changes neither.
