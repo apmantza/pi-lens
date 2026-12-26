@@ -246,6 +246,16 @@ export interface InconclusiveSources {
 	 * owes them no lines.
 	 */
 	collectLaterRunnerIds: readonly string[];
+	/** Set when the verdict is that servers of the primary group gave no answer. */
+	scanners?: UnansweredScanners;
+}
+
+/** #6626: what a verdict about unanswered servers holds beside its text. */
+export interface UnansweredScanners {
+	/** The servers no late answer is marked for; the others are deferred. */
+	silentServerIds: readonly string[];
+	/** The rest of the reason, which no answer of theirs ends (a refused check). */
+	otherReason?: string;
 }
 
 export interface DispatchResult {
@@ -400,12 +410,16 @@ export const verdictUncheckedReason = (
  */
 export const recordedUnchecked = (
 	verdict: CoverageVerdict,
-): { reason: string; inapplicable?: true } | undefined =>
+	sources?: InconclusiveSources,
+):
+	| { reason: string; inapplicable?: true; scanners?: UnansweredScanners }
+	| undefined =>
 	verdict.checked
 		? undefined
 		: {
 				reason: verdict.reason,
 				...(verdict.inapplicable && { inapplicable: true as const }),
+				...(sources?.scanners && { scanners: sources.scanners }),
 			};
 
 /**

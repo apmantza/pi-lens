@@ -1053,32 +1053,6 @@ describe("widget-state renderWidget", () => {
 		expect(allLines).not.toContain("non-blocking advisory");
 	});
 
-	it("omits the divider and filename header in horizontal mode (packed row already names the file)", () => {
-		const filePath = `${process.cwd()}/cors.ts`;
-		recordRunner(filePath, "sonar", "succeeded", 1);
-		recordDiagnostics(filePath, [
-			{
-				severity: "warning",
-				semantic: "blocking",
-				message: "CORS wildcard origin",
-				rule: "cors-wildcard",
-				line: 5,
-			},
-		]);
-
-		const lines = renderWidget(120, theme);
-		const allLines = lines.join("\n");
-		// No horizontal divider
-		expect(allLines).not.toMatch(/─{5,}/);
-		// The filename appears in the packed file row, but NOT as a standalone
-		// dim header line above the diagnostics.
-		const standaloneFilenameHeaders = lines.filter(
-			(l) =>
-				l.trim() === l.trim() && /^\s*\u001b\[[^m]*m?cors\.ts\u001b\[/.test(l),
-		);
-		expect(standaloneFilenameHeaders.length).toBe(0);
-	});
-
 	it("keeps the divider and filename header in vertical fallback for context", () => {
 		const filePath = `${process.cwd()}/cors.ts`;
 		recordRunner(filePath, "sonar", "succeeded", 1);
@@ -1714,6 +1688,37 @@ describe("widget-state renderWidget", () => {
 		expect(intermediateFrames.join("\n")).not.toContain("✓ clean");
 		expect(new Set(nonEmptyFrames).size).toBeLessThanOrEqual(3);
 	});
+});
+
+// #6626: the wide layout drew error rows under an unrelated note line, so a
+// reader took the file of an error row from the line above it.
+describe("renderWidget names the file of the error rows (#6626)", () => {
+	afterEach(() => clearWidgetState());
+
+	it.each([
+		["wide", 120],
+		["narrow", 60],
+	])(
+		"%s layout: the file name sits directly above its rows",
+		(_name, width) => {
+			clearWidgetState();
+			recordDiagnostics("/p/user-loader.ts", [], 1, undefined, {
+				reason: "opengrep deferred (diagnostics are incomplete)",
+			});
+			recordDiagnostics("/p/hooks.ts", [
+				{
+					tool: "ts",
+					severity: "error",
+					semantic: "blocking",
+					line: 13,
+					message: "boom",
+				},
+			]);
+			const frame = renderWidget(width, theme).map(visibleLine);
+			const row = frame.findIndex((line) => line.includes("boom"));
+			expect(frame[row - 1].trim()).toBe("hooks.ts");
+		},
+	);
 });
 
 describe("recordDiagnostics — superseded write guard (same race class as #555)", () => {

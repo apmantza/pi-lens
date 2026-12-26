@@ -63,6 +63,7 @@ import {
 	recordDiagnostics,
 	renderWidget,
 } from "../../clients/widget-state.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { asRunner } from "../support/runner-double.js";
@@ -266,6 +267,18 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		expect(summary?.warnings).toBe(1);
 		expect(summary?.diagnostics).toHaveLength(1);
 		expect(summary?.diagnostics[0]?.message).toBe("late finding");
+		// #6626: the on-demand tool reads the same record.
+		const listed = await createLensDiagnosticsTool(
+			cacheManager,
+			() => cwd,
+		).execute(
+			"call",
+			{ mode: "all" },
+			new AbortController().signal,
+			undefined,
+			{ cwd },
+		);
+		expect(JSON.stringify(listed.content)).toContain("late finding");
 		expect(drainTurnEndText()).toContain("Late runner diagnostics");
 	});
 

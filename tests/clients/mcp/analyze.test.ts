@@ -67,7 +67,11 @@ import {
 	declareNoPiHost,
 } from "../../../clients/host-version.js";
 import { invalidateProjectIgnoreMatcherForPath } from "../../../clients/file-utils.js";
-import { verdictUncheckedReason } from "../../../clients/dispatch/types.js";
+import {
+	unchecked,
+	verdictUncheckedReason,
+} from "../../../clients/dispatch/types.js";
+import { getFileDiagnostics } from "../../../clients/widget-state.js";
 import { createLensDiagnosticMarkTool } from "../../../tools/lens-diagnostic-mark.js";
 import { createCaseAliasFixture, pinFixtureHome } from "../test-utils.js";
 
@@ -176,6 +180,38 @@ describe("analyzeFile", () => {
 			fixSuggestion: "Remove the import",
 		});
 		expect(typeof result.durationMs).toBe("number");
+	});
+
+	// #6626: a server that gave no answer keeps the rows it left.
+	it("keeps the rows of a server the second analysis got no answer from", async () => {
+		vi.mocked(dispatchForFile)
+			.mockResolvedValueOnce({
+				...emptyResult,
+				diagnostics: [
+					{
+						...warningDiagnostic,
+						message: "earlier row",
+						serverId: "opengrep",
+					},
+				],
+				verdict: CHECKED_BY_FIXTURE,
+			})
+			.mockResolvedValueOnce({
+				...emptyResult,
+				verdict: unchecked("opengrep deferred (diagnostics are incomplete)"),
+				inconclusiveSources: {
+					runnerIds: [],
+					serverIds: ["opengrep"],
+					collectLaterRunnerIds: [],
+				},
+			});
+
+		await analyzeFile(tsFile, tmpDir);
+		await analyzeFile(tsFile, tmpDir);
+
+		expect(getFileDiagnostics(tsFile)?.map((d) => d.message)).toEqual([
+			"earlier row",
+		]);
 	});
 
 	// #3752: the dispatcher appends its synthetic coverage notice to
