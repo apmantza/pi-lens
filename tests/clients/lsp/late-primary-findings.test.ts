@@ -4349,6 +4349,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		onPull?: () => void;
 		save?: boolean;
 		didCreate?: boolean;
+		quietOpen?: boolean;
 		onInitialize?: () => void;
 	}) {
 		gates.push(opts.gate);
@@ -4370,7 +4371,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		};
 		const sim = simSpawn(
 			(peer, uri, _text, version) => {
-				if (opts.pull) return;
+				if (opts.pull || opts.quietOpen) return;
 				void peer.sendNotification("textDocument/publishDiagnostics", {
 					uri,
 					version,
@@ -4577,6 +4578,34 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				entered.resolve();
 				return release.promise.then(invoke);
 			}
+			return invoke();
+		}) as typeof fsPromises.open);
+		return { entered, release, restore: () => spy.mockRestore() };
+	}
+
+	async function pauseAfterFileOpen() {
+		const fsPromises = fs.promises;
+		const original = fsPromises.open;
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		let paused = false;
+		const spy = vi.spyOn(fsPromises, "open").mockImplementation(((
+			target: any,
+			...args: any[]
+		) => {
+			const invoke = async () => {
+				const handle = await (original as (...a: any[]) => Promise<any>).call(
+					fsPromises,
+					target,
+					...args,
+				);
+				if (!paused && target === file) {
+					paused = true;
+					entered.resolve();
+					await release.promise;
+				}
+				return handle;
+			};
 			return invoke();
 		}) as typeof fsPromises.open);
 		return { entered, release, restore: () => spy.mockRestore() };
@@ -6132,5 +6161,248 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(after.intent).toEqual({ saved: false, silent: false });
 		expect(after.served).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	it("a touch opening the document during an over-limit read suppresses the give-up", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-live-open",
+			gate,
+			save: true,
+			quietOpen: true,
+		});
+		register([cold.server]);
+		const huge = "const a = 1;\n".repeat(5001);
+		const small = "export const a: number = 2;\n";
+		await touchWritten("const a = 1;\n");
+		const oldPair = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-live-open",
+		)!;
+		fs.writeFileSync(file, huge);
+		const pause = await pauseAfterFileOpen();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		let watchingRelease = false;
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				if (watchingRelease) openReleased.resolve();
+			});
+		const tempPath = path.join(env.tmpDir, "small.tmp.ts");
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			// Replace the path with a small file while the open descriptor still
+			// reads the old over-limit inode.
+			fs.writeFileSync(tempPath, small);
+			fs.renameSync(tempPath, file);
+			await touch(file, small, { sessionId: "other" });
+			const livePair = peekPendingLatePrimaryCoverage().find(
+				(pair) =>
+					pair.serverId === "cold-live-open" && pair.sessionId === "other",
+			)!;
+			expect(livePair.served).toBe(true);
+			watchingRelease = true;
+			pause.release.resolve();
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(oldPair)).toBeUndefined();
+			expect(pairStore.pendingPairGivenUpReason(livePair)).toBeUndefined();
+			await flushLatencyLog();
+			const read = readNdjsonRows(getLatencyLogPath());
+			expect(read.skipped).toBe(0);
+			expect(
+				read.rows.filter(
+					(row) =>
+						row.phase === "lsp_scanner_coverage_gap" &&
+						(row.metadata as any)?.serverIds?.includes("cold-live-open"),
+				),
+			).toEqual([]);
+		} finally {
+			releaseSpy.mockRestore();
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a restarted server resets served on the new touch and keeps merged save", async () => {
+		const gate1 = deferred<void>();
+		const first = coldServer({
+			id: "cold-restart",
+			gate: gate1,
+			save: true,
+			quietOpen: true,
+		});
+		register([first.server]);
+		await touchWritten("export const a: number = 1;\n", { saved: true });
+		gate1.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const served = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-restart",
+		)!;
+		expect(served.served).toBe(true);
+		await service.restartPrimaryClientsUnder(env.tmpDir);
+		const gate2 = deferred<void>();
+		const second = coldServer({
+			id: "cold-restart",
+			gate: gate2,
+			save: true,
+			quietOpen: true,
+		});
+		register([second.server]);
+		await touchWritten("export const a: number = 2;\n", { saved: true });
+		const afterSecond = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-restart",
+		)!;
+		expect(afterSecond.served).toBeUndefined();
+		expect(afterSecond.intent).toEqual({ saved: true, silent: false });
+		await touchWritten("export const a: number = 3;\n", { saved: false });
+		const afterThird = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-restart",
+		)!;
+		expect(afterThird.served).toBeUndefined();
+		expect(afterThird.intent).toEqual({ saved: true, silent: false });
+		gate2.resolve();
+		const opened = await until(() => second.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		const saved = await until(() => second.didSaves.length > 0, 5_000);
+		expect(saved).toBe(true);
+		expect(second.didOpens).toHaveLength(1);
+		expect(second.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	it("a give-up does not mark a served pair after a server restart", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate1 = deferred<void>();
+		const first = coldServer({
+			id: "cold-served-limit",
+			gate: gate1,
+			quietOpen: true,
+		});
+		register([first.server]);
+		await touchWritten("const a = 1;\n");
+		gate1.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const served = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-served-limit",
+		)!;
+		expect(served.served).toBe(true);
+		await service.restartPrimaryClientsUnder(env.tmpDir);
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		const gate2 = deferred<void>();
+		const second = coldServer({
+			id: "cold-served-limit",
+			gate: gate2,
+			quietOpen: true,
+		});
+		register([second.server]);
+		gate2.resolve();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				openReleased.resolve();
+			});
+		try {
+			await service.getClientForFile(file);
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(served)).toBeUndefined();
+		} finally {
+			releaseSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a touch opening the document during root resolve keeps the late open from declining", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-root-open", gate, quietOpen: true });
+		register([cold.server]);
+		const content = "const a = 1;\n";
+		await touchWritten(content);
+		const initial = peekPendingLatePrimaryCoverage()[0]!;
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		let rootCalls = 0;
+		(cold.server as any).root = async () => {
+			rootCalls += 1;
+			if (rootCalls === 1) {
+				enteredRoot.resolve();
+				await releaseRoot.promise;
+			}
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		await touch(file, content, { sessionId: "other" });
+		const live = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.sessionId === "other",
+		)!;
+		expect(live.served).toBe(true);
+		Object.assign(cold.server, { servesDocument: () => false });
+		releaseRoot.resolve();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(pairStore.pendingPairGivenUpReason(initial)).toBeUndefined();
+		expect(pairStore.pendingPairGivenUpReason(live)).toBeUndefined();
+	}, 30_000);
+
+	it("a touch opening the document during lease wait leaves the read and give-up unsent", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-lease-open", gate, quietOpen: true });
+		register([cold.server]);
+		const content = "const a = 1;\n";
+		await touchWritten(content);
+		const initial = peekPendingLatePrimaryCoverage()[0]!;
+		const registry = (service as any).clientRegistry;
+		const originalAcquire = registry.acquireClientLease.bind(registry);
+		const enteredLease = deferred<void>();
+		const releaseLease = deferred<void>();
+		const acquireSpy = vi
+			.spyOn(registry, "acquireClientLease")
+			.mockImplementation(async (...args: any[]) => {
+				const acquired = await originalAcquire(...args);
+				enteredLease.resolve();
+				await releaseLease.promise;
+				return acquired;
+			});
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		let watchingRelease = false;
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				if (watchingRelease) openReleased.resolve();
+			});
+		try {
+			gate.resolve();
+			await enteredLease.promise;
+			await touch(file, content, { sessionId: "other" });
+			const live = peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.sessionId === "other",
+			)!;
+			expect(live.served).toBe(true);
+			watchingRelease = true;
+			releaseLease.resolve();
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(initial)).toBeUndefined();
+			expect(pairStore.pendingPairGivenUpReason(live)).toBeUndefined();
+			expect(cold.didOpens).toHaveLength(1);
+		} finally {
+			acquireSpy.mockRestore();
+			releaseSpy.mockRestore();
+		}
 	}, 30_000);
 });

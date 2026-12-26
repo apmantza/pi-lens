@@ -244,6 +244,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		const [merged] = peekLatePrimaryPairsToSettle();
 		expect(merged?.intent).toEqual({ saved: true, silent: false });
 		markPendingLatePrimaryServed([merged!]);
+		expect(peekLatePrimaryPairsToSettle()[0]?.served).toBe(true);
 		markPendingLatePrimaryCoverage(
 			"/w/a.ts",
 			["ts"],
@@ -256,7 +257,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			{ saved: false, silent: true },
 		);
 		const [served] = peekLatePrimaryPairsToSettle();
-		expect(served?.served).toBe(true);
+		expect(served?.served).toBeUndefined();
 		expect(served?.intent).toEqual({ saved: false, silent: true });
 	});
 
@@ -271,6 +272,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			undefined,
 			undefined,
 			{ saved: false, silent: true },
+			true,
 		);
 		markPendingAuxiliaryCoverage(
 			"/w/a.ts",
@@ -285,6 +287,50 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		expect(peekLatePrimaryPairsToSettle()[0]?.intent).toEqual({
 			saved: false,
 			silent: true,
+		});
+		expect(peekLatePrimaryPairsToSettle()[0]?.served).toBe(true);
+	});
+
+	it("a new touch sets served from its own argument instead of inheriting it", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+			true,
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const [afterSecond] = peekLatePrimaryPairsToSettle();
+		expect(afterSecond?.served).toBeUndefined();
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			3000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: false },
+		);
+		expect(peekLatePrimaryPairsToSettle()[0]?.intent).toEqual({
+			saved: true,
+			silent: false,
 		});
 	});
 

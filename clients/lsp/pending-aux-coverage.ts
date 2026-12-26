@@ -576,6 +576,10 @@ export function markPendingAuxiliaryCoverage(
 					...rest
 				} = pair;
 				const mergedIntent = intentForPair(pair, intent, served === true);
+				const nextServed =
+					rearmedAtMs === undefined
+						? served === true
+						: served === true || pair.served === true;
 				storeEntry(heldKey, {
 					...rest,
 					...(toldKeys && !textChanged && { toldKeys }),
@@ -584,7 +588,7 @@ export function markPendingAuxiliaryCoverage(
 					// read is still untold there (#6528 V1).
 					...(told && { deliveredAnswerAtMs: owedSince }),
 					...(mergedIntent && { intent: mergedIntent }),
-					...((served === true || pair.served === true) && { served: true }),
+					...(nextServed && { served: true }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
 				});
@@ -604,7 +608,10 @@ export function markPendingAuxiliaryCoverage(
 			// A re-arm form never moves the baseline — only the TTL anchor.
 			// #3482: the backlog travels with the baseline.
 			const mergedIntent = intentForPair(existing, intent, served === true);
-			const nowServed = served === true || existing.served === true;
+			const nowServed =
+				rearmedAtMs === undefined
+					? served === true
+					: served === true || existing.served === true;
 			storeEntry(
 				key,
 				rearmedAtMs === undefined

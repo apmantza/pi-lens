@@ -2659,9 +2659,17 @@ export class LSPService {
 		serverId: string,
 		authorised: readonly PendingAuxCoverageEntry[] = [],
 	): PendingAuxCoverageEntry[] {
-		const targets = new Set<PendingAuxCoverageEntry>(authorised);
-		for (const pair of this.pendingPrimaryPairs(filePath, serverId))
-			targets.add(pair);
+		const current = this.pendingPrimaryPairs(filePath, serverId);
+		const servedSessions = new Set(
+			current
+				.filter((pair) => pair.served === true)
+				.map((pair) => pair.sessionId),
+		);
+		const targets = new Set<PendingAuxCoverageEntry>();
+		for (const pair of authorised)
+			if (pair.served !== true && !servedSessions.has(pair.sessionId))
+				targets.add(pair);
+		for (const pair of current) if (pair.served !== true) targets.add(pair);
 		return [...targets];
 	}
 
@@ -2705,7 +2713,12 @@ export class LSPService {
 				normalizeMapKey(client.root) !== normalizeMapKey(root)
 			)
 				return;
-			if (this.checkDestroyed() || !client.isAlive()) return;
+			if (
+				this.checkDestroyed() ||
+				!client.isAlive() ||
+				documentIsOpenOn(client, filePath)
+			)
+				return;
 			// #5957: the launch is known only now, so a server may turn out not to
 			// serve this document (plugin-less TypeScript and Vue).
 			if (!this.clientRegistry.servesDocument(server, filePath, client)) {
@@ -2733,7 +2746,12 @@ export class LSPService {
 				const readStartedAt = Date.now();
 				const readStamp = performance.now();
 				const read = await readBoundedFileAsync(filePath, { ownRecord: true });
-				if (this.checkDestroyed() || !client.isAlive()) return;
+				if (
+					this.checkDestroyed() ||
+					!client.isAlive() ||
+					documentIsOpenOn(client, filePath)
+				)
+					return;
 				const giveUp = (reason: string) =>
 					this.endPrimaryPairsAsGap(
 						this.latePrimaryGiveUpTargets(filePath, server.id, [
@@ -2765,7 +2783,6 @@ export class LSPService {
 				// touch or a re-arm clone supplies its own merged intent; drained or
 				// consumed pairs send nothing here (an existing reconcile covers a
 				// re-armed drain).
-				if (documentIsOpenOn(client, filePath)) return;
 				const owedNow = this.pendingPrimaryPairs(filePath, server.id);
 				if (owedNow.length === 0) return;
 				const { saved, silent } = owedOpenIntent(owedNow);
