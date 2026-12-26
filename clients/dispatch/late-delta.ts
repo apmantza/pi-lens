@@ -42,7 +42,7 @@ import {
  * One look's place and text. A new finding can take an old one's line, column
  * and rule; without its message it read as the old one.
  */
-export const placedMessage = (d: Diagnostic): string =>
+const placedMessage = (d: Diagnostic): string =>
 	`${crossLaneKey(d)}\0${foldSpace(d.message)}`;
 
 /** Call where the run is deferred: it reads the facts a later write replaces. */

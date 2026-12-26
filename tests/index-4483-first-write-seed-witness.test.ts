@@ -41,6 +41,21 @@ const boundary = vi.hoisted(() => {
 		enabled: false,
 		diagnose: (content: string): unknown[] =>
 			content.split("\n").flatMap((line, i): unknown[] => {
+				// #6636 r5: another tool's copy at the same place.
+				if (line.includes("XTOOL_SH"))
+					return [
+						{
+							severity: 2,
+							message: "LSP wording differs.",
+							code: "SC2086",
+							source: "ast-grep",
+							serverId: "ast-grep",
+							range: {
+								start: { line: i, character: 0 },
+								end: { line: i, character: 9 },
+							},
+						},
+					];
 				// #6636: a hint-tier row, which stays a warning.
 				if (line.includes("WARN_CALL"))
 					return [
@@ -126,6 +141,16 @@ const boundary = vi.hoisted(() => {
 						level: "info",
 						code: 2016,
 						message: "Expressions don't expand in single quotes.",
+					},
+				];
+			// #6636 r5: an unused value another tool restates.
+			if (l.includes("XTOOL_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "unused value XTOOL_SH.",
 					},
 				];
 			// #6636 r4: two messages of one tool and rule at one place.
@@ -2044,6 +2069,24 @@ describe("#6636 a file's old warnings are not told as new", () => {
 		const seen = await readers(s);
 		expect(seen.told).toEqual([]);
 		expect(seen.panel.filter((row) => row === "2:SC2086")).toHaveLength(2);
+		await s.end();
+	});
+
+	// #6636 r5: another tool's copy at a kept blocker's place is one row, not
+	// two; the blocker's own tool keeps its distinct message (the case above).
+	it("a held-back warning of another tool at a kept blocker's place is in one panel row", async () => {
+		const s = await open("old-xtool", "#!/bin/sh\necho a\necho m\n");
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		expect(await s.edit("echo b", "echo XTOOL_SH")).toContain("STOP");
+		await readers(s);
+		boundary.lsp.enabled = true;
+		boundary.sh.failNext = true;
+		await s.edit("echo m", "echo m2");
+
+		const seen = await readers(s);
+		expect(seen.told).toEqual([]);
+		expect(seen.panel).toEqual(["2:SC2086"]);
 		await s.end();
 	});
 
