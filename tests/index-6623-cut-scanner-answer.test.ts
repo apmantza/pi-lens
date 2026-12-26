@@ -437,17 +437,27 @@ describe("#6623: a write to the file ends what was told about it", () => {
 			// starts a request, the request a new fix, and the run never ends. The
 			// row's place moves with each fix, and it is still the same error.
 			const LOOPS = 4;
-			const { handle, told } = await session("loop", (of) => [
-				then(() => of.scan([ROW]), endTurn("done")),
-				...Array.from({ length: LOOPS }, (_, loop) => [
+			const { handle, told } = await session("loop", (of) => {
+				const loops = Array.from({ length: LOOPS }, (_, loop) => [
 					step(writeTarget(of.target, body(loop + 1)), "fixing"),
 					then(
 						() => of.scan([{ ...ROW, line: loop + 4 }]),
 						endTurn("fixed it"),
 					),
-				]).flat(),
-				endTurn("end of script"),
-			]);
+				]).flat();
+				return [
+					then(() => of.scan([ROW]), endTurn("done")),
+					...loops.slice(0, 2),
+					// A sibling-file write gives the next prompt's turn end a turn to
+					// deliver the waiting row while `scanned.ts` still matches its scan.
+					// Without it the row is delivered only after the next fix writes
+					// `scanned.ts`, and a prompt slower than the 50 ms freshness window
+					// drops the row as stale.
+					step(writeTarget(of.src("other.ts"), CLEAN_FILE), "touching"),
+					...loops.slice(2),
+					endTurn("end of script"),
+				];
+			});
 			await handle.prompt("p1");
 			// One idle request, whose fix failed too; nothing starts another.
 			expect(told()).toEqual(["idle"]);
