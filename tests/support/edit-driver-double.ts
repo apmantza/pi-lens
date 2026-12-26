@@ -20,7 +20,11 @@ const { createEditDriver } = (await import(specifier)) as {
 const traceSource = (args: unknown[]) =>
 	(args[2] as { traceSource?: string } | undefined)?.traceSource;
 
-export function editDriverDouble(lsp: () => unknown) {
+export function editDriverDouble(
+	lsp: () => unknown,
+	/** The latency rows a lane reads around its own calls (#6627). */
+	laneRows: () => unknown[] = () => [],
+) {
 	const driveEdit = (...args: unknown[]) => {
 		const service = lsp() as {
 			touchFile: (...touch: unknown[]) => Promise<unknown>;
@@ -78,6 +82,7 @@ export function editDriverDouble(lsp: () => unknown) {
 		})(...args);
 	};
 	return Object.assign(driveEdit, {
+		rows: { mark: async () => 0, since: async () => laneRows() },
 		auxiliaryIds: new Set(AUXILIARY_LSP_PROFILES.map((p) => p.serverId)),
 	});
 }
