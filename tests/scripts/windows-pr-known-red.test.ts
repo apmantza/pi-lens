@@ -175,6 +175,47 @@ describe("the Windows per-PR known-red comparison (#6122)", () => {
 		expect(missingReport.verdict.incomplete.length).toBeGreaterThan(0);
 	});
 
+	it("fails a new timeout that the baseline does not name", () => {
+		const report = reportFor([
+			fileResult("tests/clients/slow.test.ts", [
+				{
+					ancestorTitles: [],
+					title: "slow",
+					status: "failed",
+					failureMessages: ["TestTimeoutError: Test timed out in 5ms."],
+				},
+			]),
+		]);
+		const verdict = judgeWindowsPrRun({
+			report,
+			logText: logOf(report),
+			exitCode: 1,
+			baselineValue: baseline([]),
+		});
+		expect(verdict.passed).toBe(false);
+		expect(verdict.verdict.timedOut).toHaveLength(1);
+		expect(verdict.verdict.timeoutBudget).toHaveLength(1);
+	});
+
+	it("refuses a baseline for another platform", () => {
+		const report = reportFor([
+			fileResult("tests/clients/clean.test.ts", [
+				{ ancestorTitles: [], title: "passes", status: "passed" },
+			]),
+		]);
+		const verdict = judgeWindowsPrRun({
+			report,
+			logText: logOf(report),
+			exitCode: 0,
+			baselineValue: {
+				platform: "macos",
+				rows: [{ file: "tests/clients/clean.test.ts", issue: 1 }],
+			},
+		});
+		expect(verdict.passed).toBe(false);
+		expect(verdict.verdict.refused.length).toBeGreaterThan(0);
+	});
+
 	it("exits 0 for a known red, 1 for a new red, and writes the report", () => {
 		const dir = makeTemp();
 		const baselineFile = join(dir, "baseline.json");

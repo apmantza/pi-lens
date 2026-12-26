@@ -175,6 +175,14 @@ describe("the Windows per-PR test selection (#6122)", () => {
 			"tests/scripts/posix-census.test.ts": TEST_SOURCE,
 			"tests/scripts/mac-gate.test.ts":
 				'import { describe, it } from "vitest";\ndescribe.skipIf(process.platform !== "darwin")("x", () => { it("y", () => {}); });\n',
+			"tests/clients/lane-real.test.ts":
+				"// lane: the real-bytes tool tree supplies ruff (captured-real-output)\n" +
+				TEST_SOURCE,
+			"tests/scripts/lane-harness.test.ts":
+				"// lane: real-harness (Linux), Install test (macOS)\n" + TEST_SOURCE,
+			"tests/scripts/windows-lane.test.ts":
+				"// lane: windows-vitest\n" +
+				'import { describe, it } from "vitest";\ndescribe.skipIf(process.platform === "win32")("x", () => { it("y", () => {}); });\n',
 		});
 		const files = [
 			"tests/clients/lsp/heavy.test.ts",
@@ -186,13 +194,16 @@ describe("the Windows per-PR test selection (#6122)", () => {
 			"tests/scripts/posix-gate.test.ts",
 			"tests/scripts/posix-census.test.ts",
 			"tests/scripts/mac-gate.test.ts",
+			"tests/clients/lane-real.test.ts",
+			"tests/scripts/lane-harness.test.ts",
+			"tests/scripts/windows-lane.test.ts",
 		];
 		const { runFiles, metadata } = planChangedTestSelection({
 			root: dir,
 			changes: files.map((file) => ({ status: "A", file })),
 			baseFiles: [],
 		});
-		expect(runFiles).toEqual([]);
+		expect(runFiles).toEqual(["tests/scripts/windows-lane.test.ts"]);
 		const reasons = new Map(
 			metadata.excluded.map((entry) => [entry.file, entry.reason]),
 		);
@@ -217,6 +228,13 @@ describe("the Windows per-PR test selection (#6122)", () => {
 			/POSIX-only/,
 		);
 		expect(reasons.get("tests/scripts/mac-gate.test.ts")).toMatch(/macOS/);
+		expect(reasons.get("tests/clients/lane-real.test.ts")).toMatch(
+			/real servers/i,
+		);
+		expect(reasons.get("tests/scripts/lane-harness.test.ts")).toMatch(
+			/real harness/i,
+		);
+		expect(reasons.has("tests/scripts/windows-lane.test.ts")).toBe(false);
 	});
 
 	it("keeps a file already in the Windows subset despite its lane metadata", () => {
@@ -370,7 +388,102 @@ describe("the Windows per-PR test selection (#6122)", () => {
 			{ log: () => {}, error: (line: string) => errors.push(line) },
 		);
 		expect(code).not.toBe(0);
-		expect(errors.join("\n")).toMatch(/base/i);
+		expect(errors.join("\n")).toMatch(/requires --base/);
+	});
+
+	it("writes the selection metadata and runs a pull request's added test", () => {
+		const dir = plant({
+			"tests/config/win32-probe.test.ts":
+				'import { it } from "vitest";\n// process.platform\nit("x", () => {});\n',
+			"tests/added.test.ts": TEST_SOURCE,
+		});
+		const metadata = join(dir, "selection.json");
+		const lines: string[] = [];
+		const calls: string[][] = [];
+		const code = main(
+			[
+				"--files",
+				"--event",
+				"pull_request",
+				"--base",
+				"abc123",
+				"--metadata",
+				metadata,
+			],
+			dir,
+			{ log: (line: string) => lines.push(line), error: () => {} },
+			{
+				git: (args: string[]) => {
+					calls.push(args);
+					if (args[0] === "merge-base") return "mergebase\n";
+					return status("A", "tests/added.test.ts");
+				},
+			},
+		);
+		expect(code).toBe(0);
+		expect(calls[0]).toEqual(["merge-base", "abc123", "HEAD"]);
+		expect(lines.join("\n")).toContain("tests/added.test.ts");
+		const saved = JSON.parse(readFileSync(metadata, "utf8"));
+		expect(saved.event).toBe("pull_request");
+		expect(saved.mergeBase).toBe("mergebase");
+		expect(saved.added.map((entry: { file: string }) => entry.file)).toEqual([
+			"tests/added.test.ts",
+		]);
+	});
+
+	it("prints the changed, excluded and not-run lines in summary mode", () => {
+		const dir = plant({
+			"tests/real-harness/harness.test.ts": TEST_SOURCE,
+			"tests/ok.test.ts": TEST_SOURCE,
+			"tests/old.test.ts": TEST_SOURCE,
+			"tests/config/win32-probe.test.ts":
+				'import { it } from "vitest";\n// process.platform\nit("x", () => {});\n',
+		});
+		const metadataPath = join(dir, "selection.json");
+		const { metadata } = planChangedTestSelection({
+			root: dir,
+			changes: parseGitNameStatus(
+				status(
+					"A",
+					"tests/ok.test.ts",
+					"A",
+					"tests/real-harness/harness.test.ts",
+					"M",
+					"tests/old.test.ts",
+				),
+			),
+			baseFiles: [],
+			cap: 1,
+		});
+		writeFileSync(
+			metadataPath,
+			JSON.stringify({ event: "pull_request", ...metadata }),
+		);
+		const listPath = join(dir, "executed.txt");
+		writeFileSync(
+			listPath,
+			"tests/config/win32-probe.test.ts\ntests/ok.test.ts\n",
+		);
+		const lines: string[] = [];
+		const code = main(
+			[
+				"--summary",
+				"--executed-file-list",
+				listPath,
+				"--metadata",
+				metadataPath,
+			],
+			dir,
+			{ log: (line: string) => lines.push(line), error: () => {} },
+		);
+		expect(code).toBe(0);
+		const text = lines.join("\n");
+		expect(text).toContain("PR changed tests:");
+		expect(text).toContain("tests/ok.test.ts");
+		expect(text).toContain(
+			"tests/real-harness/harness.test.ts: needs the real harness lane",
+		);
+		expect(text).toContain("tests/old.test.ts: over the cap of 1");
 	});
 
 	it("leaves push-style runs on the plain subset without touching git", () => {

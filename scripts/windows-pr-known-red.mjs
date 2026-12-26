@@ -25,30 +25,6 @@ import {
 	renderReport,
 } from "./lib/nightly-known-red.mjs";
 import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
-import { normalizeTestFile } from "./test-history-rollup.mjs";
-
-function observedFiles(report, log) {
-	const files = new Set();
-	if (
-		report &&
-		typeof report === "object" &&
-		Array.isArray(report.testResults)
-	) {
-		for (const result of report.testResults) {
-			if (result && typeof result.name === "string")
-				files.add(normalizeTestFile(result.name));
-		}
-	}
-	for (const suite of log?.failedSuites ?? []) {
-		if (typeof suite.file === "string")
-			files.add(normalizeTestFile(suite.file));
-	}
-	for (const error of log?.unhandledErrors ?? []) {
-		if (typeof error.file === "string")
-			files.add(normalizeTestFile(error.file));
-	}
-	return files;
-}
 
 export function judgeWindowsPrRun({
 	report,
@@ -58,11 +34,9 @@ export function judgeWindowsPrRun({
 }) {
 	const parsed = parseBaseline(baselineValue, { platform: "windows" });
 	const log = parseVitestRunRecord(String(logText ?? ""));
-	const observed = observedFiles(report, log);
-	const baseline = parsed.rows.filter((row) => observed.has(row.file));
 	const verdict = compareToBaseline({
 		platform: "windows",
-		baseline,
+		baseline: parsed.rows,
 		baselineErrors: parsed.errors,
 		shards: [{ name: "windows-pr", report, exitCode, log }],
 		expectShards: 1,
