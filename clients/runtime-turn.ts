@@ -142,6 +142,7 @@ import {
 	type SplitRows,
 	type ToldRow,
 	lateFindingsPart,
+	noteLateAnswer,
 	rowFinding,
 	saidRows,
 	splitLateRows,
@@ -268,7 +269,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
-import { markLateAnswerRows, noteCutFindings } from "./dispatch/late-delta.js";
+import { markLateAnswerRows, noteOwedFindings } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -1823,7 +1824,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				const row = split.rowOf.get(one);
 				return row && printed(one) !== cut ? [rowFinding(row)] : [];
 			});
-		noteCutFindings(findings(false), findings(true));
+		noteOwedFindings(findings(false), findings(true));
 		return saidRows(split).filter((one) => !printed(one));
 	};
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
@@ -2106,6 +2107,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// the freshness gate first, then the policy against the file's CURRENT
 		// bytes; an unreadable file fails open inside it.
 		const verdict = judgeDeferredRunnerFindings(pending, cwd);
+		if (hasUsableResult(result) && result.inconclusive !== true)
+			noteLateAnswer(pending.filePath, pending.runnerId, result.diagnostics);
 		runnerFindingsStale += verdict.stale.length;
 		if (verdict.stale.length > 0) {
 			// The runner answered for bytes older than the latest edit. Do not
@@ -6788,6 +6791,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateVerdict.kind === "clean" ||
 						lateVerdict.kind === "unconfirmed"
 					) {
+						if (lateVerdict.kind === "clean" && !isPrimaryPair)
+							noteLateAnswer(lateAuxPath, pair.serverId, []);
 						// #6417: an auxiliary's clean answer retires its rows too; the
 						// file is read only when it has some.
 						if (
@@ -6826,6 +6831,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						countLateAuxSettlement(settleLateAux(pair));
 						continue;
 					}
+					if (!isPrimaryPair && !lateVerdict.partial)
+						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
 						// #6094: a finished one of a primary may still be replaced.

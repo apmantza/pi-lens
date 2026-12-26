@@ -6,6 +6,7 @@
 import {
 	lateFindingsPart,
 	type LateFindingsPart,
+	noteLateAnswer,
 	rowFinding,
 	type SplitRows,
 	splitLateRows,
@@ -42,7 +43,7 @@ import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
 import {
 	markLateAnswerRows,
-	noteCutFindings,
+	noteOwedFindings,
 	startsRequest,
 } from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
@@ -1130,6 +1131,12 @@ export async function collectSettledLateAnswers(args: {
 				}
 				const answer = verdict;
 				const kept = answer.kind === "answered" ? answer.kept : [];
+				if (
+					!isPrimaryPair &&
+					(answer.kind === "clean" ||
+						(answer.kind === "answered" && !answer.partial))
+				)
+					noteLateAnswer(pair.filePath, pair.serverId, kept);
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
 				// end and the commit gate.
@@ -1275,14 +1282,16 @@ export async function collectSettledLateAnswers(args: {
 			deliveredPrimaryParts = 0;
 		} else {
 			args.rows?.push(...rows);
-			noteCutFindings(rows.map(rowFinding), []);
+			noteOwedFindings(rows.map(rowFinding), []);
 		}
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary, notCovered, held } = item;
-			if (withheld && telling.has(pair)) continue;
+			// The pair stays as it is. A release here would count as an unanswered
+			// read, and at the re-arm limit drop the pair with its rows untold.
+			if (held || (withheld && telling.has(pair))) continue;
 			if (!isPrimary) {
 				// #6506: "not covered" is not final, a later publish clears it.
-				if (notCovered || held) releaseClaimedSettledPairs([pair]);
+				if (notCovered) releaseClaimedSettledPairs([pair]);
 				else consumeSettledPendingPair(pair);
 				continue;
 			}

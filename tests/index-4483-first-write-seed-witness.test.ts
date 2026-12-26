@@ -211,7 +211,10 @@ import { makeSessionStartEvent } from "./support/host-event-factory.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import { installLspServiceDouble } from "./support/lsp-service-seam.js";
-import { markPendingAuxiliaryCoverage } from "../clients/lsp/pending-aux-coverage.js";
+import {
+	MAX_LATE_AUX_REARMS,
+	markPendingAuxiliaryCoverage,
+} from "../clients/lsp/pending-aux-coverage.js";
 import { settlePendingRunnerFindingsForTests } from "../clients/dispatch/pending-runner-findings.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 
@@ -1421,6 +1424,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	let reworded = "";
 	/** The server now reports its warnings as errors. */
 	let raised = false;
+	/** The server has not answered yet. */
+	let silent = false;
 	/** opengrep's rows for `text`, by marker. */
 	const scan = (text: string): unknown[] =>
 		text.split("\n").flatMap((line, i): unknown[] => {
@@ -1460,8 +1465,10 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 					[
 						"opengrep",
 						{
-							diags: scan(fs.readFileSync(file, "utf8")) as never,
-							publishedAt: Date.now(),
+							diags: (silent
+								? []
+								: scan(fs.readFileSync(file, "utf8"))) as never,
+							publishedAt: silent ? undefined : Date.now(),
 						},
 					],
 				]),
@@ -1470,6 +1477,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	afterEach(() => {
 		reworded = "";
 		raised = false;
+		silent = false;
 		boundary.lsp.diagnose = diagnose;
 	});
 
@@ -1758,6 +1766,172 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		expect(second).toContain("says w5w");
 		// The rows the first message told are old news now: counted.
 		expect(second).not.toContain("says w0w");
+		await s.end();
+	});
+
+	it("one session: an old error, an old warning, new warnings and a cut answer", async () => {
+		// RECURRENCE GUARDED: the join of #6623 and #6625. Two records of what was
+		// told let one message print an error's short line and its full text, and
+		// the short line stood last, where the cap cut it.
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"join",
+			"scripts/join.sh",
+			"#!/bin/sh\necho a\necho b # SCAN_ERR says bad\necho c # SCAN_WARN says meh\n",
+		);
+		const first = await s.edit("echo a", "echo d");
+		boundary.lsp.enabled = false;
+		const added = Array.from(
+			{ length: 20 },
+			(_, i) => `echo n # SCAN_WARN says n${i}n`,
+		);
+		await s.edit("echo d", ["echo e", ...added].join("\n"));
+		late(s.target);
+		const turns = [await s.turnEnd()];
+		await s.edit("echo e", "echo f");
+		late(s.target);
+		turns.push(await s.turnEnd());
+		if (process.env.JOIN_PRINT)
+			console.log([first, ...turns].join("\n=====\n"));
+		expect(first).toContain("L3: [Semgrep:rule-x] says bad");
+		for (const turn of turns) {
+			expect(turn).toMatch(/The same 1 error as before is still in/);
+			expect(turn).not.toContain("says bad");
+			expect(turn).not.toContain("says meh");
+		}
+		const told = (text: string) => text.match(/says n\d+n/g) ?? [];
+		expect(turns[0]).toContain(`(${told(turns[0]).length} of 20 here`);
+		// Each new warning once, though the edit between made the rest unplaced.
+		expect([...told(turns[0]), ...told(turns[1])]).toEqual(
+			added.map((line) => /says \w+/.exec(line)?.[0]),
+		);
+		await s.end();
+	});
+
+	// RECURRENCE GUARDED: the transcript still shows an error's full text after
+	// the error is gone, so its return read as "the same error as before".
+	it.each(["turnEnd", "idle"] as const)(
+		"an error that was fixed and comes back is told in full (%s)",
+		async (told) => {
+			const s = await openSession(`b-${told}`, `scripts/b-${told}.sh`, SCANNED);
+			await s.write(SCANNED + "echo x\n");
+			late(s.target);
+			expect(await s[told]()).toContain(FULL);
+			await s.write("#!/bin/sh\necho a\necho b\n");
+			late(s.target);
+			expect(await s[told]()).not.toContain("SCAN");
+			await s.write(SCANNED);
+			late(s.target);
+			// At idle it has had its request, so turn end tells it.
+			const back = (await s[told]()) || (await s.turnEnd());
+			expect(back).toContain(FULL);
+			expect(back).not.toContain("as before");
+			await s.write(SCANNED + "echo y\n");
+			late(s.target);
+			expect(await s.turnEnd()).toMatch(SHORT);
+			await s.end();
+		},
+	);
+
+	it("at idle: an error held for the next turn end outlives the re-arm limit", async () => {
+		// RECURRENCE GUARDED: holding the read answer cost a re-arm, and at the
+		// limit the pair was dropped with the error untold.
+		boundary.lsp.enabled = true;
+		const s = await openSession("h2", "scripts/h2.sh", SCANNED, QUIET);
+		await s.edit("echo a", "echo c");
+		boundary.lsp.enabled = false;
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		silent = true;
+		const other = path.join(path.dirname(s.target), "h2-other.sh");
+		const next = async (n: number) => {
+			await s.create(`h2-${n}`, { path: other, content: `echo ${n}\n` });
+			return s.turnEnd();
+		};
+		for (let n = 0; n < MAX_LATE_AUX_REARMS; n += 1) await next(n);
+		silent = false;
+		expect(await s.idle()).toBe("");
+		expect(await next(99)).toMatch(SHORT);
+		await s.end();
+	});
+
+	it("at idle: a count of unplaced warnings waits for the next turn end", async () => {
+		const s = await openSession(
+			"h3",
+			"scripts/h3.sh",
+			"#!/bin/sh\necho a\necho b # SCAN_WARN\n",
+		);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toBe("");
+		expect(await s.turnEnd()).toContain(cannotTell(1));
+		await s.end();
+	});
+
+	it("two files with one error text are two errors", async () => {
+		// RECURRENCE GUARDED: an id with no file calls the second file's error
+		// "the same as before", and the agent never reads it.
+		const s = await openSession("f1", "scripts/f1.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.turnEnd()).toContain(FULL);
+		const other = path.join(path.dirname(s.target), "f2.sh");
+		await s.create("f2-0", { path: other, content: SCANNED });
+		await s.create("f2-1", { path: other, content: `${SCANNED}echo z\n` });
+		late(other);
+		const out = await s.turnEnd();
+		expect(out).toContain(`scripts/f2.sh${FULL}`);
+		expect(out).not.toContain("as before");
+		await s.end();
+	});
+
+	it("a file created while four captures run is still new", async () => {
+		// RECURRENCE GUARDED: at the capture limit the file's absence was not
+		// noted, so its own warnings were only counted.
+		const s = await openSession("k1", "scripts/k1.sh", "#!/bin/sh\necho a\n");
+		const releases: (() => void)[] = [];
+		const controllers: AbortController[] = [];
+		const pending: Promise<unknown>[] = [];
+		const settle = boundary.sh.settle;
+		const made = path.join(path.dirname(s.target), "k1-made.sh");
+		try {
+			for (let i = 0; i < 4; i += 1) {
+				const file = path.join(tmpDir, `k1-${i}.sh`);
+				fs.writeFileSync(file, OLD_ERROR);
+				const controller = new AbortController();
+				controllers.push(controller);
+				await new Promise<void>((entered) => {
+					boundary.sh.settle = () =>
+						new Promise<void>((resolve) => {
+							releases.push(resolve);
+							entered();
+						});
+					pending.push(
+						capturePreEditLinterFindings(
+							file,
+							tmpDir,
+							{ getFlag: () => undefined },
+							{ isCurrent: () => true },
+							controller.signal,
+						),
+					);
+				});
+			}
+			boundary.sh.settle = settle;
+			await s.create("k1-made", {
+				path: made,
+				content: "#!/bin/sh\necho a # SCAN_WARN\n",
+			});
+		} finally {
+			boundary.sh.settle = settle;
+			for (const controller of controllers) controller.abort();
+			for (const release of releases) release();
+			await Promise.all(pending);
+		}
+		late(made);
+		expect(await s.turnEnd()).toContain(
+			"k1-made.sh:2:1 [Semgrep:rule-x] untrusted input",
+		);
 		await s.end();
 	});
 

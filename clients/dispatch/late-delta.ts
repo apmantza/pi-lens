@@ -178,25 +178,52 @@ export function asksOldErrorFixes(): boolean {
 }
 
 /**
- * #6623: the findings whose row the size cap cut from a turn-end message, by
- * `rowFinding`. The agent never read them, so after its next write they are
- * told in full, though that write's delta calls them old or cannot place them.
+ * #6623: the findings, by `rowFinding`, that the next message tells in full
+ * whatever their mark and whatever the transcript shows:
+ *
+ * - a row the size cap cut from a turn-end message. The agent never read it,
+ *   and its next write makes the row old or unplaced.
+ * - an error that the checker's answer before this one did not have. It was
+ *   fixed and is back, so "the same error as before" would be wrong.
  */
-const MAX_CUT_FINDINGS = 1024;
-const cutFindings = new BoundedLruCache<string, true>(MAX_CUT_FINDINGS);
+const MAX_OWED_FINDINGS = 1024;
+const owedInFull = new BoundedLruCache<string, true>(MAX_OWED_FINDINGS);
 
-export function noteCutFindings(
+export function noteOwedFindings(
 	told: Iterable<string>,
-	cut: Iterable<string>,
+	owed: Iterable<string>,
 ): void {
-	for (const id of told) cutFindings.delete(id);
-	for (const id of cut) cutFindings.set(id, true);
+	for (const id of told) owedInFull.delete(id);
+	for (const id of owed) owedInFull.set(id, true);
 }
 
-export const wasCut = (finding: string): boolean => cutFindings.has(finding);
+export const isOwedInFull = (finding: string): boolean =>
+	owedInFull.has(finding);
+
+/** The errors in each checker's last late answer about a file. */
+const lastErrors = new BoundedLruCache<string, ReadonlySet<string>>(
+	MAX_REMEMBERED_FILES,
+);
+
+/** Call for each finished late answer, a clean one too. */
+export function noteAnsweredErrors(
+	filePath: string,
+	checker: string,
+	errors: ReadonlySet<string>,
+): void {
+	const key = `${normalizeMapKey(filePath)}\0${checker}`;
+	const before = lastErrors.get(key);
+	lastErrors.set(key, errors);
+	if (before)
+		noteOwedFindings(
+			[],
+			[...errors].filter((id) => !before.has(id)),
+		);
+}
 
 export function resetLateDelta(): void {
 	byFile.clear();
-	cutFindings.clear();
+	owedInFull.clear();
+	lastErrors.clear();
 	deltaSession = false;
 }

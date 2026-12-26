@@ -28,7 +28,8 @@ import {
 	asksOldErrorFixes,
 	inFileBeforeNote,
 	isOld,
-	wasCut,
+	isOwedInFull,
+	noteAnsweredErrors,
 } from "./dispatch/late-delta.js";
 import { type Diagnostic, isReportedError } from "./dispatch/types.js";
 import type { RenderedFor } from "./dispatch/utils/format-utils.js";
@@ -142,6 +143,20 @@ export function toldRow(
 		file,
 		...(facts.state === "present" ? { mtimeMs: facts.mtimeMs } : {}),
 	};
+}
+
+/** Call for each finished late answer of a checker, a clean one too. */
+export function noteLateAnswer(
+	filePath: string,
+	checker: string,
+	findings: readonly Diagnostic[],
+): void {
+	const errors = findings.filter(isReportedError);
+	noteAnsweredErrors(
+		filePath,
+		checker,
+		new Set(errors.map((one) => rowFinding(toldRow(one, "", filePath)))),
+	);
 }
 
 /** The finding a row names, wherever it stands. */
@@ -841,13 +856,14 @@ export function splitLateRows(
 		seen.set(row.id, row);
 		const id = rowFinding(row);
 		const isError = isReportedError(finding);
-		if (!isError && finding.lateDelta !== undefined && !wasCut(id)) {
+		const owed = isOwedInFull(id);
+		if (!isError && finding.lateDelta !== undefined && !owed) {
 			if (isOld(finding)) old += 1;
 			else unknown.push(finding);
 			continue;
 		}
 		rowOf.set(finding, row);
-		if (!isError || finding.lateDelta === undefined) continue;
+		if (!isError || finding.lateDelta === undefined || owed) continue;
 		const left = full.get(id) ?? [...(transcript?.shownInFull(row) ?? [])];
 		full.set(id, left);
 		marked.push({ finding, row, left });
@@ -936,6 +952,17 @@ export function lateFindingsPart(args: {
 			: "";
 	const rows: LateFindingsPart["rows"] = [];
 	let text = "";
+	const count = (line: string, findings: readonly Diagnostic[]) => {
+		if (!line) return;
+		text += line;
+		for (const finding of findings)
+			rows.push({ finding, headEnd: text.length });
+	};
+	const counted = [...split.repeated, ...split.unknown];
+	if (byTool.size === 0 && counted.length > 0)
+		text = `${[...new Set(counted.map(toolOf))].join(", ")} on ${args.file}${note}:\n  `;
+	// Before the rows: forty warnings do not push an error past the cap.
+	count(split.repeatedLine, split.repeated);
 	for (const [tool, findings] of byTool) {
 		const counts = countRows(findings.map((one) => ({ kind: rowKind(one) })));
 		const before = args.carried
@@ -955,18 +982,10 @@ export function lateFindingsPart(args: {
 			text += line;
 		}
 	}
-	const counted = [...split.repeated, ...split.unknown];
-	if (!text && counted.length > 0)
-		text = `${[...new Set(counted.map(toolOf))].join(", ")} on ${args.file}${note}:`;
-	for (const [line, findings] of [
-		[split.repeatedLine, split.repeated],
-		[split.unknownLine, split.unknown],
-	] as const) {
-		if (!line) continue;
-		text += `\n  ${line}`;
-		for (const finding of findings)
-			rows.push({ finding, headEnd: text.length });
-	}
+	count(
+		split.unknownLine && (rows.length > 0 ? "\n  " : "") + split.unknownLine,
+		split.unknown,
+	);
 	return { text, rows };
 }
 

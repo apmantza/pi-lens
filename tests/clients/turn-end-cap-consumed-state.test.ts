@@ -3096,6 +3096,58 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it.each([
+		{ how: "answered clean", status: "succeeded" as const, full: true },
+		// A run with no verdict does not say that the error is gone.
+		{ how: "was skipped", status: "skipped" as const, full: false },
+	])(
+		"an old error is told in full again only if the run between $how",
+		async ({ status, full }) => {
+			// RECURRENCE GUARDED: #6623, from the review of #6633. The transcript
+			// still shows a fixed error's full text, so its return read as "the
+			// same error as before".
+			const rig = makeRig("pi-lens-6623-back-");
+			try {
+				const host = piHost(rig);
+				const file = path.join(rig.cwd, "run.ts");
+				touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+				const runs = [["ts9"], [], ["ts9"]];
+				const told: Array<string | undefined> = [];
+				for (const [n, rules] of runs.entries()) {
+					// Each run answers its own write of the file.
+					const at = new Date(Date.now() - 60_000 + n * 10_000);
+					fs.utimesSync(file, at, at);
+					deferRunnerFindings({
+						filePath: file,
+						cwd: rig.cwd,
+						projectRoot: rig.cwd,
+						runnerId: "lsp",
+						markedAtMs: Date.now(),
+						promise: Promise.resolve({
+							status: rules.length > 0 ? "succeeded" : status,
+							semantic: "warning",
+							diagnostics: rules.map((rule) => ({
+								...runnerDiagnostic(file, LONG("bad")),
+								id: rule,
+								line: 1,
+								rule,
+								tool: "lsp",
+								severity: "error" as const,
+								lateDelta: "unknown" as const,
+							})),
+						}),
+					});
+					told.push((await lateTurn(rig, host))?.content);
+				}
+				expect(told[0]).toContain("bad-END");
+				expect(told[2]?.includes("bad-END")).toBe(full);
+				expect(told[2]?.includes("The same 1 error as before")).toBe(!full);
+			} finally {
+				rig.cleanup();
+			}
+		},
+	);
+
 	it("ends a result whose first row alone cannot fit", async () => {
 		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
 		// advance past: requeued, it would lead every message from then on.
