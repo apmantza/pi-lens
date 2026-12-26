@@ -21,7 +21,9 @@ import {
 	isAuxBacklogPublished,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
+	giveUpPendingLatePrimaryPair,
 	isPendingAuxiliaryPastRearmTtl,
+	pendingPairGivenUpReason,
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
@@ -113,6 +115,41 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		mark(3000, undefined, ["other"]);
 		mark(1500);
 		expect(peekLatePrimaryPairsToSettle()).toEqual(pairs);
+	});
+
+	it("a new touch clears a pair's given-up reason without and with a session", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+		);
+		giveUpPendingLatePrimaryPair(
+			peekPendingLatePrimaryCoverage()[0]!,
+			"late-primary-sync-limit",
+		);
+		expect(pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!)).toBe(
+			"late-primary-sync-limit",
+		);
+		markPendingLatePrimaryCoverage("/w/a.ts", ["ts"], 2000);
+		expect(
+			pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!),
+		).toBeUndefined();
+		giveUpPendingLatePrimaryPair(
+			peekPendingLatePrimaryCoverage()[0]!,
+			"late-primary-document-declined",
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			3000,
+			undefined,
+			"session-x",
+		);
+		expect(
+			pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!),
+		).toBeUndefined();
 	});
 
 	// Recurrence (#6528 V1): that touch moved the mark past an answer the session
