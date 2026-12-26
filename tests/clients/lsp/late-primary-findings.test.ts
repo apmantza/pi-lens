@@ -4967,6 +4967,49 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		}
 	}, 30_000);
 
+	it("a primary ready while settle holds the pair is opened without waiting for release", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-settle",
+			gate,
+			message: "COLD-SETTLE-ERR",
+		});
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				entered.resolve();
+				await release.promise;
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			const pending = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await entered.promise;
+			gate.resolve();
+			const alive = await until(() => service.getAliveClientCount() > 0, 5_000);
+			expect(alive).toBe(true);
+			const opened = await until(() => cold.didOpens.length > 0, 2_000);
+			expect(opened).toBe(true);
+			release.resolve();
+			await pending;
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
 	it("records a fully covered sync after a late open", async () => {
 		const gate = deferred<void>();
 		const cold = coldServer({

@@ -1162,15 +1162,17 @@ export class LSPService {
 				onClientReady: (key, client, server) => {
 					// #6644: detached from spawnClient; an error is recorded, never
 					// surfaced as an unhandled rejection or a spawn delay.
-					void this.openPendingPrimariesOnReady(key, client, server).catch(
-						(cause: unknown) => {
-							incrementDegradationCount({
-								kind: "lsp-late-primary-open",
-								subject: `${server.id}:${normalizeMapKey(key)}`,
-								reason: `late primary ready hook failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-							});
-						},
-					);
+					void this.reconcilePendingPrimaryOpen(undefined, server.id, {
+						key,
+						client,
+						server,
+					}).catch((cause: unknown) => {
+						incrementDegradationCount({
+							kind: "lsp-late-primary-open",
+							subject: `${server.id}:${normalizeMapKey(key)}`,
+							reason: `late primary ready hook failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+						});
+					});
 				},
 			},
 			generationHandoff,
@@ -2653,37 +2655,11 @@ export class LSPService {
 	}
 
 	/**
-	 * #6644: open the files a still-starting primary owed a late answer for,
-	 * reading current disk bytes and pulling once for a pull server. Runs
-	 * detached from spawnClient; never delays the spawn or rejects unhandled.
-	 */
-	private async openPendingPrimariesOnReady(
-		key: string,
-		client: LSPClientInfo,
-		server: LSPServerInfo,
-	): Promise<void> {
-		if (this.checkDestroyed() || isAuxiliary(server)) return;
-		const pairs = peekLatePrimaryPairsToSettle().filter(
-			(pair) =>
-				pair.role === "primary" &&
-				pair.serverId === server.id &&
-				!hasDeliveredAnswer(pair),
-		);
-		if (pairs.length === 0) return;
-		const seen = new Set<string>();
-		for (const pair of pairs) {
-			if (this.checkDestroyed() || !client.isAlive()) return;
-			const pathKey = normalizeEphemeralMapKey(pair.filePath);
-			if (seen.has(pathKey)) continue;
-			seen.add(pathKey);
-			await this.openPendingPrimaryFile(key, client, server, pair.filePath);
-		}
-	}
-
-	/**
-	 * #6645 r3: the one idempotent per-file reconcile routine: open an owed,
-	 * unopened file on a live primary, reading current disk bytes, checking the
-	 * sync limits, recording full coverage and pulling once for a pull server.
+	 * #6645 r3: the one idempotent reconcile: open an owed, unopened file on a
+	 * live primary, reading current disk bytes, checking the sync limits,
+	 * recording full coverage and pulling once for a pull server. With no
+	 * `filePath` it takes every owed file of the ready server; `ready` carries
+	 * the spawn's key, client and server directly.
 	 */
 	private async openPendingPrimaryFile(
 		key: string,
@@ -2777,37 +2753,53 @@ export class LSPService {
 		}
 	}
 
-	/**
-	 * #6645 r3: reconcile an owed primary open against a live client by state,
-	 * for a path whose ready event predated the pair or happened while turn end
-	 * or settle held it.
-	 */
 	async reconcilePendingPrimaryOpen(
-		filePath: string,
+		filePath: string | undefined,
 		serverId: string,
+		ready?: { key: string; client: LSPClientInfo; server: LSPServerInfo },
 	): Promise<void> {
 		if (this.checkDestroyed()) return;
-		if (this.pendingPrimaryPairs(filePath, serverId).length === 0) return;
-		const server = getServersForFileWithConfig(filePath).find(
-			(entry) => entry.id === serverId && !isAuxiliary(entry),
-		);
-		if (!server) return;
-		try {
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
-			);
-			if (!root) return;
-			const key = `${serverId}:${normalizeMapKey(root)}`;
-			const client = this.state.clients.get(key);
-			if (!client?.isAlive()) return;
-			await this.openPendingPrimaryFile(key, client, server, filePath);
-		} catch (cause) {
-			incrementDegradationCount({
-				kind: "lsp-late-primary-open",
-				subject: `${serverId}:${normalizeMapKey(filePath)}`,
-				reason: `late primary reconcile failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-			});
+		if (ready && isAuxiliary(ready.server)) return;
+		const pairs =
+			filePath === undefined
+				? peekLatePrimaryPairsToSettle().filter(
+						(pair) =>
+							pair.role === "primary" &&
+							pair.serverId === serverId &&
+							!hasDeliveredAnswer(pair),
+					)
+				: this.pendingPrimaryPairs(filePath, serverId);
+		if (pairs.length === 0) return;
+		const paths = new Map<string, string>();
+		for (const pair of pairs)
+			paths.set(normalizeEphemeralMapKey(pair.filePath), pair.filePath);
+		for (const path of paths.values()) {
+			try {
+				let key = ready?.key;
+				let client = ready?.client;
+				let server = ready?.server;
+				if (!key || !client || !server) {
+					server = getServersForFileWithConfig(path).find(
+						(entry) => entry.id === serverId && !isAuxiliary(entry),
+					);
+					if (!server) continue;
+					const root = await this.clientRegistry.resolveServerRoot(
+						server,
+						path,
+					);
+					if (!root) continue;
+					key = `${serverId}:${normalizeMapKey(root)}`;
+					client = this.state.clients.get(key);
+					if (!client?.isAlive()) continue;
+				}
+				await this.openPendingPrimaryFile(key, client, server, path);
+			} catch (cause) {
+				incrementDegradationCount({
+					kind: "lsp-late-primary-open",
+					subject: `${serverId}:${normalizeMapKey(path)}`,
+					reason: `late primary reconcile failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+				});
+			}
 		}
 	}
 

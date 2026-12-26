@@ -436,19 +436,6 @@ export const formatLateAnswerPart = (args: {
 
 export { recordLateAnswerGap } from "./late-answer-gap.js";
 
-function reconcilePrimaryPairs(
-	pairs: readonly PendingAuxCoverageEntry[],
-): void {
-	const service = peekOwnedLspService<{
-		reconcilePendingPrimaryOpen?(filePath: string, serverId: string): void;
-	}>();
-	const reconcile = service?.reconcilePendingPrimaryOpen;
-	if (!reconcile) return;
-	for (const pair of pairs)
-		if (pair.role === "primary" && owesAnswer(pair))
-			reconcile.call(service, pair.filePath, pair.serverId);
-}
-
 /** Recovery shares the notify owner, deadline and failure record across both callers. */
 export async function recoverLateAnswer(args: {
 	service: Pick<ReturnType<typeof getLSPService>, "recoverUnattributedAnswer">;
@@ -986,9 +973,9 @@ export async function collectSettledLateAnswers(args: {
 		const stoppedForDelivery = (
 			inHand: readonly PendingAuxCoverageEntry[],
 		): undefined => {
-			const restoredPairs = [...inHand, ...unreachable.keys()];
-			const restored = releaseClaimedSettledPairs(restoredPairs);
-			reconcilePrimaryPairs(restoredPairs);
+			const restored = releaseClaimedSettledPairs([
+				...new Set([...inHand, ...unreachable.keys()]),
+			]);
 			if (
 				claimPhaseOncePerSession(
 					"late_auxiliary_settle:delivery-disabled",
@@ -1019,9 +1006,10 @@ export async function collectSettledLateAnswers(args: {
 				args.scope ?? args.runtime.sessionScope,
 				gapServers,
 			);
-			const restoredPairs = [...processed.map((item) => item.pair), ...owed];
-			releaseClaimedSettledPairs(restoredPairs);
-			reconcilePrimaryPairs(restoredPairs);
+			releaseClaimedSettledPairs([
+				...processed.map((item) => item.pair),
+				...owed,
+			]);
 			return undefined;
 		};
 		const service = getLSPService();
@@ -1308,7 +1296,6 @@ export async function collectSettledLateAnswers(args: {
 		if (args.signal?.aborted) return stoppedForAbort(unanswered);
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
-		reconcilePrimaryPairs(unanswered);
 		// #6623: this message starts a request, and one finding starts at most one
 		// for each prompt of the user. With no other finding to tell, nothing is
 		// sent: the pairs stay as they are for the next turn end or prompt.
