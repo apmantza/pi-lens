@@ -1741,6 +1741,28 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		},
 	);
 
+	it("a told warning of a cut answer is told again as an error", async () => {
+		// RECURRENCE GUARDED: the kept answer named its told rows by the relabelled
+		// severity, so opengrep's error read as the warning told before.
+		const s = await openSession("r3", "scripts/r3.sh", "#!/bin/sh\necho a\n");
+		await s.edit(
+			"echo a",
+			Array.from(
+				{ length: 40 },
+				(_, i) => `echo b # SCAN_WARN says w${i}w`,
+			).join("\n"),
+		);
+		late(s.target);
+		expect(await s.turnEnd()).toContain("says w0w");
+		raised = true;
+		const other = path.join(path.dirname(s.target), "r3-other.sh");
+		await s.create("r3-0", { path: other, content: "echo 1\n" });
+		const out = await s.turnEnd();
+		expect(out).toContain("opengrep found 40 errors");
+		expect(out).toContain("says w0w");
+		await s.end();
+	});
+
 	it("at turn end: a new warning the cap cut is told in full after the next edit", async () => {
 		// RECURRENCE GUARDED: the agent's edit makes the cut rows unplaced, and
 		// the next message only counted what nobody had read.

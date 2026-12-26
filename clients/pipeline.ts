@@ -2038,7 +2038,7 @@ function errorRows(findings: readonly Diagnostic[], owner: RenderedFor) {
 function openErrorsBlock(
 	before: readonly Diagnostic[],
 	open: readonly Diagnostic[],
-	about: Omit<Parameters<typeof splitLateRows>[1], "afterWrite">,
+	about: Parameters<typeof splitLateRows>[1],
 	owner: RenderedFor,
 ): { text: string; rows: ToldRow[] } {
 	const held = new Set(
@@ -2050,7 +2050,6 @@ function openErrorsBlock(
 	);
 	const split = splitLateRows([...held, ...open], {
 		...about,
-		afterWrite: true,
 	});
 	const listedBefore = split.listed.filter((d) => held.has(d));
 	const listedOpen = split.listed.filter((d) => !held.has(d));

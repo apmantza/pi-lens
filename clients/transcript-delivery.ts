@@ -831,8 +831,6 @@ export function splitLateRows(
 		transcript?: Pick<TranscriptView, "showsRow" | "shownInFull"> | undefined;
 		/** The rows the message holds already (the ast-grep twin). */
 		composed?: ReadonlyMap<string, ToldRow> | undefined;
-		/** The rows answer a write made now, so none was told since. */
-		afterWrite?: boolean | undefined;
 	},
 ): SplitRows {
 	const { file, transcript } = about;
@@ -848,7 +846,7 @@ export function splitLateRows(
 		if (
 			covers(seen.get(row.id), row) ||
 			covers(about.composed?.get(row.id), row) ||
-			(!about.afterWrite && transcript?.showsRow(row))
+			transcript?.showsRow(row)
 		) {
 			alreadyTold += 1;
 			continue;
