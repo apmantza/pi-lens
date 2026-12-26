@@ -286,19 +286,23 @@ describe("the Windows per-PR test selection (#6122)", () => {
 			),
 		) as {
 			cap: number;
-			rows: { durationSeconds: number }[];
+			rows: { jobId: number; durationSeconds: number }[];
 			timeoutMinutes: number;
-			worstMeasuredFileSeconds: number;
+			subsetRunJobId: number;
+			subsetFileCount: number;
+			subsetRunSeconds: number;
 		};
 		expect(measured.rows).toHaveLength(10);
+		expect(
+			measured.rows.some((row) => row.jobId === measured.subsetRunJobId),
+		).toBe(true);
 		expect(WINDOWS_PR_EXTRA_FILE_CAP).toBe(measured.cap);
 		const headroom =
 			measured.timeoutMinutes * 60 -
 			Math.max(...measured.rows.map((row) => row.durationSeconds));
-		expect(WINDOWS_PR_EXTRA_FILE_CAP).toBeGreaterThan(0);
-		expect(WINDOWS_PR_EXTRA_FILE_CAP).toBeLessThanOrEqual(
-			Math.floor(headroom / measured.worstMeasuredFileSeconds),
-		);
+		const expectedExtra =
+			measured.cap * (measured.subsetRunSeconds / measured.subsetFileCount);
+		expect(expectedExtra).toBeLessThanOrEqual(headroom - 120);
 		const { metadata } = select(
 			{
 				"tests/real-harness/harness.test.ts": TEST_SOURCE,

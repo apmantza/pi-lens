@@ -270,13 +270,14 @@ enumeration step, which never falls back to the plain subset.
 At most 12 added or changed files are added to the subset (`WINDOWS_PR_EXTRA_FILE_CAP`).
 The last ten job durations read on 2026-12-26 with `gh run list --workflow ci.yml`
 and `gh api repos/apmantza/pi-lens/actions/jobs/<id>` ranged from 212 s to
-320 s against the 13-minute job timeout; the worst measured per-file weight is
-28.31 s (`scripts/test-shard-weights.json`), leaving room for 16 serialized
-worst-case files, and the cap 12 keeps four files of margin
-(`tests/fixtures/windows-pr-cap-measurements.json`). Over the cap, new files are
-selected first, then changed files; the rest are listed in the job summary as
-not run. An extra file that ran 0 tests (all skipped) is also named in the
-summary, so it reads as unexecuted rather than covered.
+320 s against the 13-minute job timeout. Job 160792928422 ran its 60-file
+Windows test step in 241 s, so 12 extra files at that observed average add
+about 48 s and leave about 412 s of the 460 s headroom
+(`tests/fixtures/windows-pr-cap-measurements.json`). The cap is a file-count
+bound from these durations, not a worst-case wall-time proof. Over the cap, new
+files are selected first, then changed files; the rest are listed in the job
+summary as not run. An extra file that ran 0 tests (all skipped) is also named
+in the summary, so it reads as unexecuted rather than covered.
 
 Pull request failures are compared with the weekly Windows known-red baseline
 (`tests/support/windows-nightly-known-red.json`) through the nightly's own

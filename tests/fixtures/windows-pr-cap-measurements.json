@@ -1,19 +1,81 @@
 {
-  "comment": "Last 10 non-skipped Unit tests Windows job durations read on 2026-12-26 with `gh api repos/apmantza/pi-lens/actions/jobs/<jobId>` after `gh run list --workflow ci.yml --limit 50`. Skipped jobs have no duration and are excluded. The job timeout is 13 minutes (780 s). Worst measured per-file weight is 28.31 s in scripts/test-shard-weights.json (tests/mcp/lsp-host-exit-5699.test.ts). Headroom = 780 - 320 = 460 s; 460 / 28.31 = 16 serialized worst-case files; the cap 12 leaves four files of margin.",
-  "command": "gh run list --workflow ci.yml --limit 50 --json databaseId,event,conclusion,createdAt && gh api repos/apmantza/pi-lens/actions/jobs/<jobId>",
+  "comment": "Last 10 non-skipped Unit tests Windows job durations read on 2026-12-26 with `gh run list --workflow ci.yml --limit 50 --json databaseId,event,conclusion,createdAt` and `gh api repos/apmantza/pi-lens/actions/jobs/<jobId>`. Skipped jobs have no duration and are excluded. The job timeout is 13 minutes (780 s). Job 160792928422 (one of these rows) ran its 60-file Windows test step in 241 s, so 12 extra files at that observed average add about 48 s and leave about 412 s of the 460 s headroom. The cap is a file-count bound from these durations, not a worst-case wall-time claim.",
+  "command": "gh run list --workflow ci.yml --limit 50 --json databaseId,event,conclusion,createdAt && gh api repos/apmantza/pi-lens/actions/jobs/<jobId> (steps[] for subset run seconds)",
   "timeoutMinutes": 13,
-  "worstMeasuredFileSeconds": 28.31,
+  "subsetRunJobId": 160792928422,
+  "subsetFileCount": 60,
+  "subsetRunSeconds": 241,
   "cap": 12,
   "rows": [
-    { "jobId": 160792928422, "runId": 52004727876, "conclusion": "success", "startedAt": "2026-12-26T20:32:32Z", "durationSeconds": 320 },
-    { "jobId": 160766626767, "runId": 51996548276, "conclusion": "success", "startedAt": "2026-12-26T19:23:27Z", "durationSeconds": 316 },
-    { "jobId": 160760855605, "runId": 51994736953, "conclusion": "success", "startedAt": "2026-12-26T19:08:29Z", "durationSeconds": 253 },
-    { "jobId": 160711266158, "runId": 51979115168, "conclusion": "success", "startedAt": "2026-12-26T16:59:35Z", "durationSeconds": 317 },
-    { "jobId": 160698044449, "runId": 51974936800, "conclusion": "success", "startedAt": "2026-12-26T16:24:38Z", "durationSeconds": 318 },
-    { "jobId": 160693373117, "runId": 51973452073, "conclusion": "success", "startedAt": "2026-12-26T16:12:31Z", "durationSeconds": 212 },
-    { "jobId": 160634149633, "runId": 51954605138, "conclusion": "success", "startedAt": "2026-12-26T13:30:44Z", "durationSeconds": 305 },
-    { "jobId": 160628330246, "runId": 51951340231, "conclusion": "success", "startedAt": "2026-12-26T13:01:09Z", "durationSeconds": 258 },
-    { "jobId": 160598192336, "runId": 51940969122, "conclusion": "success", "startedAt": "2026-12-26T11:26:37Z", "durationSeconds": 264 },
-    { "jobId": 160581923503, "runId": 51938005161, "conclusion": "success", "startedAt": "2026-12-26T10:59:23Z", "durationSeconds": 274 }
+    {
+      "jobId": 160792928422,
+      "runId": 52004727876,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T20:32:32Z",
+      "durationSeconds": 320
+    },
+    {
+      "jobId": 160766626767,
+      "runId": 51996548276,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T19:23:27Z",
+      "durationSeconds": 316
+    },
+    {
+      "jobId": 160760855605,
+      "runId": 51994736953,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T19:08:29Z",
+      "durationSeconds": 253
+    },
+    {
+      "jobId": 160711266158,
+      "runId": 51979115168,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T16:59:35Z",
+      "durationSeconds": 317
+    },
+    {
+      "jobId": 160698044449,
+      "runId": 51974936800,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T16:24:38Z",
+      "durationSeconds": 318
+    },
+    {
+      "jobId": 160693373117,
+      "runId": 51973452073,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T16:12:31Z",
+      "durationSeconds": 212
+    },
+    {
+      "jobId": 160634149633,
+      "runId": 51954605138,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T13:30:44Z",
+      "durationSeconds": 305
+    },
+    {
+      "jobId": 160628330246,
+      "runId": 51951340231,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T13:01:09Z",
+      "durationSeconds": 258
+    },
+    {
+      "jobId": 160598192336,
+      "runId": 51940969122,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T11:26:37Z",
+      "durationSeconds": 264
+    },
+    {
+      "jobId": 160581923503,
+      "runId": 51938005161,
+      "conclusion": "success",
+      "startedAt": "2026-12-26T10:59:23Z",
+      "durationSeconds": 274
+    }
   ]
 }
