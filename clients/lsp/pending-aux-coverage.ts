@@ -207,7 +207,7 @@ export interface DeliveredLateAnswer {
  * they left the store; the weak map carries their reason on the same object
  * until the reader records the gap.
  */
-const givenUpHeld = new WeakMap<PendingAuxCoverageEntry, string>();
+let givenUpHeld = new WeakMap<PendingAuxCoverageEntry, string>();
 
 /** #6645 r4: the reason a late primary open gave this pair up, if any. */
 export function pendingPairGivenUpReason(
@@ -1157,6 +1157,7 @@ export function resetNapiFallbackCoverageForTests(): void {
 export function resetPendingAuxiliaryCoverage(): void {
 	pending.clear();
 	claimedPairs = new WeakSet();
+	givenUpHeld = new WeakMap();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
 }
