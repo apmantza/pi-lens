@@ -50,7 +50,7 @@ import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 import * as fs from "node:fs";
 import { bounded, deadlineAfter, sleep } from "./deadline-utils.js";
-import { emitBounded } from "./bounded-telemetry.js";
+import { recordLateAnswerGap } from "./late-answer-gap.js";
 import {
 	claimMissingAnswerLine,
 	queueMissingAnswerLine,
@@ -72,7 +72,6 @@ import { ownsRow } from "./blocker-ledger.js";
 import {
 	recordDeferredRunnerOutcome,
 	recordLateServerAnswer,
-	settleOwedServer,
 } from "./widget-state.js";
 
 /** What one reader's probe of a pair's client cache returned. */
@@ -435,49 +434,19 @@ export const formatLateAnswerPart = (args: {
 		shown: args.shown,
 	});
 
-const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
+export { recordLateAnswerGap } from "./late-answer-gap.js";
 
-/**
- * The one record of a missing answer (#6471), written by turn end and settle:
- * one detail row per session, server and file.
- */
-export function recordLateAnswerGap(args: {
-	pair: Pick<
-		PendingAuxCoverageEntry,
-		"filePath" | "serverId" | "role" | "markedAtMs"
-	>;
-	reason: string;
-	turnIndex: number;
-	sessionId: string;
-	/** #2356: the re-raise of a gap recorded at a notify-stall teardown. */
-	reRaised?: boolean;
-}): boolean {
-	settleOwedServer(args.pair, "gave up");
-	const { pair, reason } = args;
-	const filePath = normalizeMapKey(pair.filePath);
-	return emitBounded(
-		"lsp_scanner_coverage_gap",
-		`${pair.serverId}:${filePath}:${args.sessionId}`,
-		{
-			filePath,
-			durationMs: 0,
-			metadata: {
-				source: pair.role === "primary" ? "late-primary" : "late-auxiliary",
-				serverIds: [pair.serverId],
-				reason,
-				...(args.reRaised && { reRaised: true }),
-			},
-		},
-		{
-			ledgerKind: "lsp-scanner-coverage-gap",
-			reason,
-			risingEdgePer: "identity",
-			capPerTurn: {
-				limit: LATE_GAP_DETAIL_CAP_PER_TURN,
-				turnIndex: args.turnIndex,
-			},
-		},
-	);
+function reconcilePrimaryPairs(
+	pairs: readonly PendingAuxCoverageEntry[],
+): void {
+	const service = peekOwnedLspService<{
+		reconcilePendingPrimaryOpen?(filePath: string, serverId: string): void;
+	}>();
+	const reconcile = service?.reconcilePendingPrimaryOpen;
+	if (!reconcile) return;
+	for (const pair of pairs)
+		if (pair.role === "primary" && owesAnswer(pair))
+			reconcile.call(service, pair.filePath, pair.serverId);
 }
 
 /** Recovery shares the notify owner, deadline and failure record across both callers. */
@@ -1017,9 +986,9 @@ export async function collectSettledLateAnswers(args: {
 		const stoppedForDelivery = (
 			inHand: readonly PendingAuxCoverageEntry[],
 		): undefined => {
-			const restored = releaseClaimedSettledPairs([
-				...new Set([...inHand, ...unreachable.keys()]),
-			]);
+			const restoredPairs = [...inHand, ...unreachable.keys()];
+			const restored = releaseClaimedSettledPairs(restoredPairs);
+			reconcilePrimaryPairs(restoredPairs);
 			if (
 				claimPhaseOncePerSession(
 					"late_auxiliary_settle:delivery-disabled",
@@ -1050,10 +1019,9 @@ export async function collectSettledLateAnswers(args: {
 				args.scope ?? args.runtime.sessionScope,
 				gapServers,
 			);
-			releaseClaimedSettledPairs([
-				...processed.map((item) => item.pair),
-				...owed,
-			]);
+			const restoredPairs = [...processed.map((item) => item.pair), ...owed];
+			releaseClaimedSettledPairs(restoredPairs);
+			reconcilePrimaryPairs(restoredPairs);
 			return undefined;
 		};
 		const service = getLSPService();
@@ -1210,10 +1178,7 @@ export async function collectSettledLateAnswers(args: {
 				}
 				const answer = verdict;
 				const kept = answer.kind === "answered" ? answer.kept : [];
-				if (
-					!isPrimaryPair &&
-					(answer.kind === "clean" || answer.kind === "answered")
-				)
+				if (answer.kind === "clean" || answer.kind === "answered")
 					noteLateAnswer(pair.filePath, pair.serverId, kept);
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
@@ -1343,6 +1308,7 @@ export async function collectSettledLateAnswers(args: {
 		if (args.signal?.aborted) return stoppedForAbort(unanswered);
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
+		reconcilePrimaryPairs(unanswered);
 		// #6623: this message starts a request, and one finding starts at most one
 		// for each prompt of the user. With no other finding to tell, nothing is
 		// sent: the pairs stay as they are for the next turn end or prompt.

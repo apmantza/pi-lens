@@ -86,8 +86,11 @@ import {
 	markPendingLatePrimaryCoverage,
 	napiFallbackCoveredSince,
 	peekLatePrimaryPairsToSettle,
+	dropPendingLatePrimaryPair,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
+import { recordLateAnswerGap } from "../late-answer-gap.js";
+import { getTurnIndex } from "../turn-context.js";
 import {
 	isUnderDir,
 	normalizeEphemeralMapKey,
@@ -2576,13 +2579,23 @@ export class LSPService {
 	): void {
 		if (options.collectDiagnostics !== true) return;
 		const ready = new Set(spawned.map((entry) => entry.info.id));
-		const serverIds = [...resolvedPrimaryRoots]
-			.filter(
-				([serverId, root]) =>
-					!ready.has(serverId) &&
-					this.clientRegistry.isKeyInFlight(`${serverId}:${root}`),
-			)
-			.map(([serverId]) => serverId);
+		const serverIds: string[] = [];
+		const live: Array<{
+			serverId: string;
+			root: string;
+			client: LSPClientInfo;
+		}> = [];
+		for (const [serverId, root] of resolvedPrimaryRoots) {
+			if (ready.has(serverId)) continue;
+			const key = `${serverId}:${root}`;
+			const client = this.state.clients.get(key);
+			if (client?.isAlive()) {
+				serverIds.push(serverId);
+				live.push({ serverId, root, client });
+			} else if (this.clientRegistry.isKeyInFlight(key)) {
+				serverIds.push(serverId);
+			}
+		}
 		if (serverIds.length === 0) return;
 		markPendingLatePrimaryCoverage(
 			filePath,
@@ -2591,6 +2604,52 @@ export class LSPService {
 			undefined,
 			options.sessionId,
 		);
+		if (live.length === 0) return;
+		const servers = getServersForFileWithConfig(filePath);
+		for (const { serverId, root, client } of live) {
+			const server = servers.find(
+				(entry) => entry.id === serverId && !isAuxiliary(entry),
+			);
+			if (!server) continue;
+			void this.openPendingPrimaryFile(
+				`${serverId}:${root}`,
+				client,
+				server,
+				filePath,
+			);
+		}
+	}
+
+	/** #6645 r3: end a primary pair as a recorded gap and drop it. */
+	private pendingPrimaryPairs(
+		filePath: string,
+		serverId: string,
+	): ReturnType<typeof peekLatePrimaryPairsToSettle> {
+		const fileKey = normalizeEphemeralMapKey(filePath);
+		return peekLatePrimaryPairsToSettle().filter(
+			(pair) =>
+				pair.role === "primary" &&
+				!hasDeliveredAnswer(pair) &&
+				pair.serverId === serverId &&
+				normalizeEphemeralMapKey(pair.filePath) === fileKey,
+		);
+	}
+
+	/** #6645 r3: end a primary pair as a recorded gap and drop it. */
+	private endPrimaryPairsAsGap(
+		serverId: string,
+		filePath: string,
+		reason: string,
+	): void {
+		for (const pair of this.pendingPrimaryPairs(filePath, serverId)) {
+			recordLateAnswerGap({
+				pair,
+				reason,
+				turnIndex: getTurnIndex(),
+				sessionId: pair.sessionId ?? "",
+			});
+			dropPendingLatePrimaryPair(pair);
+		}
 	}
 
 	/**
@@ -2617,76 +2676,138 @@ export class LSPService {
 			const pathKey = normalizeEphemeralMapKey(pair.filePath);
 			if (seen.has(pathKey)) continue;
 			seen.add(pathKey);
-			const filePath = pair.filePath;
-			try {
-				if (documentIsOpenOn(client, filePath)) continue;
-				const root = await this.clientRegistry.resolveServerRoot(
-					server,
-					filePath,
-				);
-				if (!root) continue;
-				if (
-					`${server.id}:${normalizeMapKey(root)}` !== key ||
-					normalizeMapKey(client.root) !== normalizeMapKey(root)
-				)
-					continue;
-				const readStamp = performance.now();
-				const read = await readBoundedFileAsync(filePath, {
-					ownRecord: true,
-				});
-				if (this.checkDestroyed() || !client.isAlive()) return;
-				if (read.kind !== "ok") {
-					if (read.kind !== "missing") {
-						incrementDegradationCount({
-							kind: "lsp-late-primary-open",
-							subject: `${server.id}:${normalizeMapKey(filePath)}`,
-							reason: `late primary document read ${read.kind}: ${read.error instanceof Error ? read.error.message : String(read.error)}`,
-						});
-					}
-					continue;
+			await this.openPendingPrimaryFile(key, client, server, pair.filePath);
+		}
+	}
+
+	/**
+	 * #6645 r3: the one idempotent per-file reconcile routine: open an owed,
+	 * unopened file on a live primary, reading current disk bytes, checking the
+	 * sync limits, recording full coverage and pulling once for a pull server.
+	 */
+	private async openPendingPrimaryFile(
+		key: string,
+		client: LSPClientInfo,
+		server: LSPServerInfo,
+		filePath: string,
+	): Promise<void> {
+		try {
+			if (this.checkDestroyed() || !client.isAlive()) return;
+			if (this.pendingPrimaryPairs(filePath, server.id).length === 0) return;
+			if (documentIsOpenOn(client, filePath)) return;
+			const root = await this.clientRegistry.resolveServerRoot(
+				server,
+				filePath,
+			);
+			if (!root) return;
+			if (
+				`${server.id}:${normalizeMapKey(root)}` !== key ||
+				normalizeMapKey(client.root) !== normalizeMapKey(root)
+			)
+				return;
+			const readStartedAt = Date.now();
+			const readStamp = performance.now();
+			const read = await readBoundedFileAsync(filePath, { ownRecord: true });
+			if (this.checkDestroyed() || !client.isAlive()) return;
+			if (read.kind !== "ok") {
+				if (read.kind !== "missing") {
+					incrementDegradationCount({
+						kind: "lsp-late-primary-open",
+						subject: `${server.id}:${normalizeMapKey(filePath)}`,
+						reason: `late primary document read ${read.kind}: ${read.error instanceof Error ? read.error.message : String(read.error)}`,
+					});
 				}
-				const leaseKey = await this.clientRegistry.acquireClientLease(
-					{ client, info: server },
-					filePath,
-				);
-				if (!leaseKey) continue;
-				try {
-					// A touch may already hold this client and be opening the file.
-					if (
-						this.checkDestroyed() ||
-						!client.isAlive() ||
-						documentIsOpenOn(client, filePath)
-					)
-						continue;
-					await client.notify.open(
-						filePath,
-						read.text,
-						lspLanguageIdForFile(filePath),
-						undefined,
-						false,
-						true,
-						readStamp,
-					);
-					if (
-						client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
-						!this.checkDestroyed() &&
-						client.isAlive()
-					) {
-						await client.waitForDiagnostics(filePath, undefined, {
-							pullOnly: true,
-							abortSignal: this.shutdownController.signal,
-						});
-					}
-				} finally {
-					this.clientRegistry.releaseClientLease(leaseKey, server);
-				}
-			} catch (cause) {
-				incrementDegradationCount({
-					kind: "lsp-late-primary-open",
-					subject: `${server.id}:${normalizeMapKey(filePath)}`,
-					reason: `late primary open failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-				});
+				return;
 			}
+			if (exceedsLspSyncLimits(read.text).tooLarge) {
+				this.endPrimaryPairsAsGap(
+					server.id,
+					filePath,
+					"late-primary-sync-limit",
+				);
+				return;
+			}
+			const leaseKey = await this.clientRegistry.acquireClientLease(
+				{ client, info: server },
+				filePath,
+			);
+			if (!leaseKey) return;
+			try {
+				if (
+					this.checkDestroyed() ||
+					!client.isAlive() ||
+					documentIsOpenOn(client, filePath)
+				)
+					return;
+				const sent = await client.notify.open(
+					filePath,
+					read.text,
+					lspLanguageIdForFile(filePath),
+					undefined,
+					false,
+					true,
+					readStamp,
+				);
+				this.recordFullyCoveredSync(
+					filePath,
+					read.text,
+					[{ client, info: server }],
+					sent !== false,
+					readStartedAt,
+				);
+				if (
+					client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
+					!this.checkDestroyed() &&
+					client.isAlive()
+				) {
+					await client.waitForDiagnostics(filePath, undefined, {
+						pullOnly: true,
+						abortSignal: this.shutdownController.signal,
+					});
+				}
+			} finally {
+				this.clientRegistry.releaseClientLease(leaseKey, server);
+			}
+		} catch (cause) {
+			incrementDegradationCount({
+				kind: "lsp-late-primary-open",
+				subject: `${server.id}:${normalizeMapKey(filePath)}`,
+				reason: `late primary open failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+			});
+		}
+	}
+
+	/**
+	 * #6645 r3: reconcile an owed primary open against a live client by state,
+	 * for a path whose ready event predated the pair or happened while turn end
+	 * or settle held it.
+	 */
+	async reconcilePendingPrimaryOpen(
+		filePath: string,
+		serverId: string,
+	): Promise<void> {
+		if (this.checkDestroyed()) return;
+		if (this.pendingPrimaryPairs(filePath, serverId).length === 0) return;
+		const server = getServersForFileWithConfig(filePath).find(
+			(entry) => entry.id === serverId && !isAuxiliary(entry),
+		);
+		if (!server) return;
+		try {
+			const root = await this.clientRegistry.resolveServerRoot(
+				server,
+				filePath,
+			);
+			if (!root) return;
+			const key = `${serverId}:${normalizeMapKey(root)}`;
+			const client = this.state.clients.get(key);
+			if (!client?.isAlive()) return;
+			await this.openPendingPrimaryFile(key, client, server, filePath);
+		} catch (cause) {
+			incrementDegradationCount({
+				kind: "lsp-late-primary-open",
+				subject: `${serverId}:${normalizeMapKey(filePath)}`,
+				reason: `late primary reconcile failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+			});
 		}
 	}
 

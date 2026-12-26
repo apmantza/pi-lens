@@ -984,6 +984,18 @@ export function consumeSettledPendingPair(
 }
 
 /**
+ * #6645 r3: drop an owed primary pair the late-open sync limit ended as a gap.
+ * Exact object identity, so a newer producer mark stays.
+ */
+export function dropPendingLatePrimaryPair(
+	pair: PendingAuxCoverageEntry,
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	if (pending.get(key) !== pair) return false;
+	return pending.delete(key);
+}
+
+/**
  * #6094/#6430: keep a primary pair that settle or the commit gate read,
  * watermarked with the answer it read, without spending the re-arm budget
  * (rearmCount and lastRearmedAtMs stay exactly). An empty answer is kept the

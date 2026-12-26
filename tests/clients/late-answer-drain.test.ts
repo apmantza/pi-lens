@@ -51,6 +51,8 @@ import {
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { readTranscript, toldRow } from "../../clients/transcript-delivery.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -3117,5 +3119,72 @@ describe("#6644 a late primary answer obeys the same delta rule", () => {
 		} finally {
 			setRequirePreExistingFixes(true);
 		}
+	});
+	it("tells a returning primary error in full after a clean answer and a new prompt", async () => {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(args.file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-BACK-6645",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], args.file)[0]!;
+		const session = SessionManager.inMemory(args.cwd);
+		session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+			deliveries: [{ id: "d", source: "turn-end" }],
+			rows: [
+				{ ...toldRow(error, "code.py", args.file), mtimeMs: t0.getTime() },
+			],
+		});
+		session.appendMessage({
+			role: "user",
+			content: "new prompt",
+			timestamp: Date.now(),
+		} as never);
+		const transcript = readTranscript(session);
+		await dispatchEditedLine(args.file, args.cwd, content, 1, [error]);
+		const t1 = new Date(Date.now() - 2_000);
+		fs.utimesSync(args.file, t1, t1);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: [], publishedAt: t1.getTime() }]]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			t0.getTime() - 1000,
+			undefined,
+			args.sessionId,
+		);
+		await collectSettledLateAnswers({ ...args, transcript });
+		const t2 = new Date(t1.getTime() + 200);
+		fs.utimesSync(args.file, t2, t2);
+		await dispatchEditedLine(args.file, args.cwd, content, 1, [error]);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"rust-analyzer",
+						{ diags: [found], publishedAt: t2.getTime() + 100 },
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			t2.getTime(),
+			undefined,
+			args.sessionId,
+		);
+		const text = await collectSettledLateAnswers({ ...args, transcript });
+		expect(text).toContain("ERR-BACK-6645");
 	});
 });

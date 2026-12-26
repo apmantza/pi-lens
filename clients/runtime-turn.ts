@@ -6784,6 +6784,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// empty probe: the scanner is demonstrably alive, just slow.
 						const settled = settleLateAux(pair);
 						countLateAuxSettlement(settled);
+						if (isPrimaryPair && (settled === "rearmed" || settled === "kept"))
+							void service.reconcilePendingPrimaryOpen(
+								lateAuxPath,
+								pair.serverId,
+							);
 						if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
 							lateAuxStuckPairs.push({
 								filePath: pair.filePath,
@@ -6814,7 +6819,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateVerdict.kind === "clean" ||
 						lateVerdict.kind === "unconfirmed"
 					) {
-						if (lateVerdict.kind === "clean" && !isPrimaryPair)
+						if (lateVerdict.kind === "clean")
 							noteLateAnswer(lateAuxPath, pair.serverId, []);
 						// #6417: an auxiliary's clean answer retires its rows too; the
 						// file is read only when it has some.
@@ -6854,8 +6859,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						countLateAuxSettlement(settleLateAux(pair));
 						continue;
 					}
-					if (!isPrimaryPair)
-						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
+					noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
 						// #6094: a finished one of a primary may still be replaced.

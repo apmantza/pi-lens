@@ -59,6 +59,7 @@ import {
 import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
+import { fingerprintDocumentContent } from "../../../clients/lsp/document-drift.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
@@ -4886,5 +4887,131 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			),
 		).toBe(true);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+	}, 30_000);
+	it("a primary ready between selection and the mark is opened from state", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-miss",
+			gate,
+			message: "COLD-MISS-ERR",
+		});
+		register([cold.server]);
+		gate.resolve();
+		const registry = (service as any).clientRegistry;
+		const original = service.getClientForFile.bind(service);
+		let missed = false;
+		const spy = vi
+			.spyOn(service, "getClientForFile")
+			.mockImplementation(async (...args: any[]) => {
+				if (!missed) {
+					missed = true;
+					const server = getServersForFileWithConfig(args[0]).find(
+						(candidate: any) => candidate.id === "cold-miss",
+					);
+					if (server)
+						await registry.ensureClientForServer(args[0], server, args[3]);
+					return undefined;
+				}
+				return (original as any)(...args);
+			});
+		try {
+			await touchWritten("export const a: number = 1;\n");
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			const opened = await until(() => cold.didOpens.length > 0, 2_000);
+			expect(opened).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a primary ready while turn end holds the drained pair is opened after the re-arm", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-rearm",
+			gate,
+			message: "COLD-REARM-ERR",
+		});
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		markEdit();
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				entered.resolve();
+				await release.promise;
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			const pending = turnEnd();
+			await entered.promise;
+			gate.resolve();
+			const alive = await until(() => service.getAliveClientCount() > 0, 5_000);
+			expect(alive).toBe(true);
+			await new Promise((resolve) => setImmediate(resolve));
+			release.resolve();
+			await pending;
+			const opened = await until(() => cold.didOpens.length > 0, 2_000);
+			expect(opened).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("records a fully covered sync after a late open", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-sync",
+			gate,
+			message: "COLD-SYNC-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		expect((service as any).documentDrift.peek(file)?.fingerprint).toBe(
+			fingerprintDocumentContent(content),
+		);
+	}, 30_000);
+
+	it("a late open past the sync limit ends as a recorded gap without opening", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-limit", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		await until(
+			() =>
+				peekPendingLatePrimaryCoverage().filter(
+					(pair) => pair.serverId === "cold-limit",
+				).length === 0,
+			2_000,
+		);
+		expect(cold.didOpens).toHaveLength(0);
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		const gaps = read.rows.filter(
+			(r) =>
+				r.phase === "lsp_scanner_coverage_gap" &&
+				(r.metadata as any)?.serverIds?.includes("cold-limit"),
+		);
+		expect(
+			gaps.some(
+				(r) => (r.metadata as any)?.reason === "late-primary-sync-limit",
+			),
+		).toBe(true);
 	}, 30_000);
 });

@@ -94,6 +94,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/late-answer-drain.ts",
 		why: "settlement hand-off consumes the settled pair object it delivered or settled clean",
 	},
+	dropPendingLatePrimaryPair: {
+		file: "clients/lsp/index.ts",
+		why: "the late-open sync limit ends an owed primary pair as a recorded gap",
+	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
 		why: "settle and the commit gate keep a primary pair watermarked with the answer they read, without spending the re-arm budget",
