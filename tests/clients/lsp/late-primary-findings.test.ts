@@ -99,6 +99,7 @@ import {
 	simSpawn,
 } from "../../support/sim-lsp-server.js";
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
+import { dispatchEditedLine } from "../../support/late-delta-dispatch.js";
 import { until } from "../../support/marker-lsp-project.js";
 import {
 	installLspService,
@@ -4295,17 +4296,20 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		pull?: boolean;
 		message?: string;
 		diagnostics?: boolean;
+		severity?: 1 | 2;
+		line?: number;
 	}) {
 		gates.push(opts.gate);
 		const didOpens: Array<{ uri: string; text: string }> = [];
 		const pulls: string[] = [];
 		const message = opts.message ?? "COLD-ERR";
+		const line = opts.line ?? 0;
 		const diag = {
 			range: {
-				start: { line: 0, character: 0 },
-				end: { line: 0, character: 1 },
+				start: { line, character: 0 },
+				end: { line, character: 1 },
 			},
-			severity: 1,
+			severity: opts.severity ?? 1,
 			code: "E6644",
 			source: "sim",
 			message,
@@ -4665,6 +4669,31 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		await waitForPublished("cold-flight", file, mark);
 		markEdit();
 		expect(await turnEnd()).toContain("COLD-FLIGHT-ERR");
+	}, 30_000);
+
+	it("a late primary warning on an unedited line is held at turn end in delta mode", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-warn",
+			gate,
+			severity: 2,
+			line: 2,
+			message: "COLD-WARN",
+		});
+		register([cold.server]);
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const mark = peekPendingLatePrimaryCoverage()[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-warn", file, mark);
+		await dispatchEditedLine(file, env.tmpDir, content, 1);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).not.toContain("COLD-WARN");
 	}, 30_000);
 
 	it("a spawned primary that never comes up ends as a recorded coverage gap, not clean", async () => {
