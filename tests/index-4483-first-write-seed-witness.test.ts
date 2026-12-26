@@ -1689,8 +1689,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	it("a new warning at the place and rule of an old one is new", async () => {
 		boundary.lsp.enabled = true;
 		const s = await openSession(
-			"w1",
-			"scripts/w1.sh",
+			"span-first",
+			"scripts/span-first.sh",
 			"#!/bin/sh\necho a # SCAN_WARN says old\necho b\n",
 		);
 		await s.edit("echo b", "echo c");
