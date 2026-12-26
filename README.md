@@ -483,6 +483,8 @@ Thanks goes to these wonderful people:
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/adamhl8"><img src="https://avatars.githubusercontent.com/u/1844269?v=4" width="100px;" alt=""/><br /><sub><b>Adam Langbert</b></sub></a><br /><a href="#bug-adamhl8" title="Bug reports">🐛</a> <a href="#ideas-adamhl8" title="Ideas & Planning">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/cai7199"><img src="https://avatars.githubusercontent.com/u/225668426?v=4" width="100px;" alt=""/><br /><sub><b>cai7199</b></sub></a><br /><a href="#ideas-cai7199" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/dedlocc"><img src="https://avatars.githubusercontent.com/u/70860574?v=4" width="100px;" alt=""/><br /><sub><b>Artem Koton</b></sub></a><br /><a href="#bug-dedlocc" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/kerfern"><img src="https://avatars.githubusercontent.com/u/157934168?v=4" width="100px;" alt=""/><br /><sub><b>Ker Fern Tan</b></sub></a><br /><a href="#bug-kerfern" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>
