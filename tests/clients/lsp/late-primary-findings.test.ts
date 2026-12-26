@@ -5259,6 +5259,67 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		}
 	}, 30_000);
 
+	it("given up while settle holds the claimed pair still tells the agent once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-claim-up", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const held = peekPendingLatePrimaryCoverage()[0]!;
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async () => {
+				enteredProbe.resolve();
+				await releaseProbe.promise;
+				return new Map([
+					[
+						"cold-claim-up",
+						{ diags: [], answerRecoveryOwed: false, hasSpoken: true },
+					],
+				]);
+			});
+		try {
+			markEdit();
+			const pending = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await enteredProbe.promise;
+			fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+			gate.resolve();
+			const marked = await until(
+				() => pairGivenUpReason(held) === "late-primary-sync-limit",
+				5_000,
+			);
+			expect(marked).toBe(true);
+			releaseProbe.resolve();
+			await pending;
+			const line = missingLine();
+			expect(line).toContain("No current answer from cold-claim-up");
+			expect(claimsClean(line)).toBe(false);
+			const gaps = await gapRows("cold-claim-up");
+			expect(gaps).toHaveLength(1);
+			expect((gaps[0]?.metadata as any)?.reason).toBe(
+				"late-primary-sync-limit",
+			);
+			expect(
+				peekPendingLatePrimaryCoverage().filter(
+					(pair) => pair.serverId === "cold-claim-up",
+				),
+			).toEqual([]);
+			expect(cold.didOpens).toHaveLength(0);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
 	it("an over-limit file shrunk and edited again gets a normal answer on the next touch", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const gate = deferred<void>();

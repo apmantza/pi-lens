@@ -187,12 +187,6 @@ export interface PendingAuxCoverageEntry {
 	 * starts with what its touch returned inline, empty for a clean (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
-	/**
-	 * #6645 r4: the late primary open gave this pair up (over the sync limit or
-	 * the document declined). Turn end and settle judge it `gone` and record
-	 * this reason in the one gap; a new touch marks a fresh pair without it.
-	 */
-	readonly givenUpReason?: string;
 }
 
 /** One delivered answer: the findings it held, and its publication time. */
@@ -203,9 +197,10 @@ export interface DeliveredLateAnswer {
 }
 
 /**
- * #6645 r4: pairs a drain or settle claim holds frozen can be given up after
- * they left the store; the weak map carries their reason on the same object
- * until the reader records the gap.
+ * #6645 r4/r5: the weak map carries a late primary open's give-up reason on
+ * the pair object itself, stored or held frozen by a drain or settle claim.
+ * The stored entry is never replaced for a status-only update, so a claim
+ * keeps its exact identity; a new touch allocates a fresh object with no mark.
  */
 let givenUpHeld = new WeakMap<PendingAuxCoverageEntry, string>();
 
@@ -213,7 +208,22 @@ let givenUpHeld = new WeakMap<PendingAuxCoverageEntry, string>();
 export function pendingPairGivenUpReason(
 	pair: PendingAuxCoverageEntry,
 ): string | undefined {
-	return pair.givenUpReason ?? givenUpHeld.get(pair);
+	return givenUpHeld.get(pair);
+}
+
+/**
+ * #6645 r5: clone a pair for the same pending state (re-arm, keep, mark
+ * update) with its give-up mark copied. A new touch builds a fresh object and
+ * deliberately does not call this. The one place a clone keeps the reason.
+ */
+function clonePendingPair(
+	source: PendingAuxCoverageEntry,
+	build: () => PendingAuxCoverageEntry,
+): PendingAuxCoverageEntry {
+	const clone = build();
+	const reason = givenUpHeld.get(source);
+	if (reason !== undefined) givenUpHeld.set(clone, reason);
+	return clone;
 }
 
 function withDelivered(
@@ -223,13 +233,13 @@ function withDelivered(
 	if (!answer) return pair;
 	// Whatever was delivered is newer than the carried findings, or is them.
 	const { carried: _told, ...rest } = pair;
-	return {
+	return clonePendingPair(pair, () => ({
 		...rest,
 		...(answer.publishedAtMs !== undefined && {
 			deliveredAnswerAtMs: answer.publishedAtMs,
 		}),
 		toldKeys: new Set([...(pair.toldKeys ?? []), ...answer.keys]),
-	};
+	}));
 }
 
 /**
@@ -496,7 +506,6 @@ export function markPendingAuxiliaryCoverage(
 					lastRearmedAtMs: _rearmed,
 					rearmCount: _count,
 					deliveredAnswerAtMs: _delivered,
-					givenUpReason: _givenUp,
 					toldKeys,
 					...rest
 				} = pair;
@@ -545,7 +554,7 @@ export function markPendingAuxiliaryCoverage(
 							},
 							told,
 						)
-					: {
+					: clonePendingPair(existing, () => ({
 							filePath,
 							serverId,
 							...(existing.role ? { role: existing.role } : {}),
@@ -555,7 +564,7 @@ export function markPendingAuxiliaryCoverage(
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.noAnswerDue && { noAnswerDue: true }),
 							...(existing.backlog && { backlog: existing.backlog }),
-						},
+						})),
 			);
 			continue;
 		}
@@ -618,11 +627,15 @@ function rearmEntry(
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	const existing = pending.get(key);
 	if (existing !== undefined && existing !== pair) return false;
-	storeEntry(key, {
-		...withDelivered(pair, delivered),
-		lastRearmedAtMs: rearmedAtMs,
-		rearmCount: (pair.rearmCount ?? 0) + 1,
-	});
+	const base = withDelivered(pair, delivered);
+	storeEntry(
+		key,
+		clonePendingPair(base, () => ({
+			...base,
+			lastRearmedAtMs: rearmedAtMs,
+			rearmCount: (pair.rearmCount ?? 0) + 1,
+		})),
+	);
 	return true;
 }
 
@@ -706,10 +719,13 @@ export function carryUntoldFindings(
 				(finding) => !pair.toldKeys?.has(lateFindingKey(finding)),
 			),
 		);
-		storeEntry(key, {
-			...rest,
-			...(untold.length > 0 && { carried: untold }),
-		});
+		storeEntry(
+			key,
+			clonePendingPair(pair, () => ({
+				...rest,
+				...(untold.length > 0 && { carried: untold }),
+			})),
+		);
 	}
 }
 
@@ -821,7 +837,9 @@ export function keepCutPair(
 	pair: PendingAuxCoverageEntry,
 	toldKeys: readonly string[],
 ): boolean {
-	return restoreEntry({ ...pair, toldKeys: new Set(toldKeys) });
+	return restoreEntry(
+		clonePendingPair(pair, () => ({ ...pair, toldKeys: new Set(toldKeys) })),
+	);
 }
 
 /**
@@ -1005,19 +1023,17 @@ export function consumeSettledPendingPair(
 }
 
 /**
- * #6645 r4: give up an owed primary pair the late open cannot sync, keeping it
- * for turn end or settle to record its gap and tell the agent once. Exact
- * object identity replaces the stored entry; a drained or claimed snapshot is
- * marked on the object until its reader consumes it.
+ * #6645 r4/r5: give up an owed primary pair the late open cannot sync, keeping
+ * it for turn end or settle to record its gap and tell the agent once. The
+ * reason sits on the pair object itself in the weak map; the stored entry is
+ * never replaced, so a drain or settle claim holding the exact object still
+ * owns it, and a newer touch allocates a fresh pair with no reason.
  */
 export function giveUpPendingLatePrimaryPair(
 	pair: PendingAuxCoverageEntry,
 	reason: string,
 ): void {
 	givenUpHeld.set(pair, reason);
-	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
-	if (pending.get(key) !== pair) return;
-	storeEntry(key, { ...pair, givenUpReason: reason });
 }
 
 /**

@@ -22,6 +22,7 @@ import {
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
 	giveUpPendingLatePrimaryPair,
+	keepCutPair,
 	isPendingAuxiliaryPastRearmTtl,
 	pendingPairGivenUpReason,
 	MAX_LATE_AUX_REARMS,
@@ -149,6 +150,67 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		);
 		expect(
 			pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!),
+		).toBeUndefined();
+	});
+
+	// #6645 r5 JLc9o: a status-only give-up must not replace the stored entry,
+	// or a settle claim that holds the old object drops the pair with no gap.
+	it("a given-up pair keeps the same stored object for a settle claim", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+		);
+		const pair = peekLatePrimaryPairsToSettle()[0]!;
+		giveUpPendingLatePrimaryPair(pair, "late-primary-sync-limit");
+		expect(peekLatePrimaryPairsToSettle()[0]).toBe(pair);
+	});
+
+	it("every clone of a given-up pair keeps its reason while a new touch is fresh", () => {
+		const reason = "late-primary-sync-limit";
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+		);
+		giveUpPendingLatePrimaryPair(peekLatePrimaryPairsToSettle()[0]!, reason);
+		// A re-arm mark of the same pair is a clone, not a new touch.
+		markPendingAuxiliaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			2000,
+			undefined,
+			undefined,
+			"primary",
+			"session-x",
+		);
+		expect(pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!)).toBe(
+			reason,
+		);
+		let [drained] = drainPendingAuxiliaryCoverage();
+		rearmPendingAuxiliaryCoverage(drained!, 3000);
+		expect(pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!)).toBe(
+			reason,
+		);
+		[drained] = drainPendingAuxiliaryCoverage();
+		keepCutPair(drained!, ["row"]);
+		expect(pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!)).toBe(
+			reason,
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			4000,
+			undefined,
+			"session-x",
+		);
+		expect(
+			pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!),
 		).toBeUndefined();
 	});
 
