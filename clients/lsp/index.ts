@@ -2688,6 +2688,10 @@ export class LSPService {
 			const readStamp = performance.now();
 			const read = await readBoundedFileAsync(filePath, { ownRecord: true });
 			if (this.checkDestroyed() || !client.isAlive()) return;
+			if (read.kind === "too-large") {
+				this.endPrimaryPairsAsGap(owedPairs, "late-primary-sync-limit");
+				return;
+			}
 			if (read.kind !== "ok") {
 				if (read.kind !== "missing") {
 					incrementDegradationCount({

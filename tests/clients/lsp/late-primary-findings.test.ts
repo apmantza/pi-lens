@@ -4825,6 +4825,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(
 			summary.filter((group) => group.kind === "project-file-unreadable"),
 		).toEqual([]);
+		expect(givenUpReason("cold-read")).toBeUndefined();
 		expect(cold.didOpens).toHaveLength(0);
 	}, 30_000);
 
@@ -5383,6 +5384,29 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(gaps).toHaveLength(1);
 		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
 	}, 30_000);
+	it("a late open whose read is refused as too large ends given up as a sync limit", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-limit", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.truncateSync(file, 8 * 1024 * 1024 + 1);
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-read-limit") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		markEdit();
+		await turnEnd();
+		expect(missingLine()).toContain("No current answer from cold-read-limit");
+		const gaps = await gapRows("cold-read-limit");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+	}, 30_000);
+
 	// #5957: plugin-less TypeScript received a Vue file through the late open.
 	it("a server that starts late and declines the document is never sent it", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
