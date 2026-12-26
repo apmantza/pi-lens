@@ -1861,11 +1861,12 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 
 	// #6623 G1. RECURRENCE GUARDED: a cut row was remembered by its text alone,
 	// so its equals counted as cut too: each message printed the same first rows
-	// and the rest was never told.
-	it.each(["an edit between", "no edit between"])(
+	// and the rest was never told. With no edit the checker may not run again:
+	// the rows left of its answer took the short line of those already told.
+	it.each(["an edit between", "no edit between", "one answer only"])(
 		"40 equal errors: each is told in full once, %s",
 		async (how) => {
-			const name = `q-${how.slice(0, 2)}`;
+			const name = `q-${how.slice(0, 3).trim()}`;
 			const s = await openSession(
 				name,
 				`scripts/${name}.sh`,
@@ -1876,7 +1877,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			await s.edit("echo a0", "echo a1");
 			const told: number[] = [];
 			for (let n = 1; n < 12 && told.length < 40; n += 1) {
-				late(s.target);
+				if (n === 1 || how !== "one answer only") late(s.target);
 				told.push(...lines(await s.turnEnd()));
 				if (how === "an edit between") await s.edit(`a${n}`, `a${n + 1}`);
 				else await s.create(`${name}-${n}`, { path: other, content: `${n}\n` });

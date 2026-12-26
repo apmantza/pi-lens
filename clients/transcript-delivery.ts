@@ -404,7 +404,8 @@ export interface TranscriptView {
 	showsRow(row: ToldRow): boolean;
 	/**
 	 * #6625: the places of the errors like this one whose full row the next
-	 * request replays, whatever was written since: one for each such error. None
+	 * request replays, told before the file's last write: one for each such
+	 * error. A row told since tells its own place only ({@link showsRow}). None
 	 * when they were told before `goneAt`: that error was fixed and is back.
 	 */
 	shownInFull(row: ToldRow, goneAt?: number): readonly string[];
@@ -592,6 +593,8 @@ interface ShownRows {
 	places: Map<string, { kind: ToldRow["kind"]; full: boolean }>;
 	/** Full rows of earlier writes that no short line has stood for yet. */
 	earlier: number;
+	/** The last write before `mtimeMs` that this finding was told at. */
+	earlierMs: number | undefined;
 }
 
 const fullPlaces = (shown: ShownRows | undefined): string[] =>
@@ -610,6 +613,7 @@ function addShownRow(all: Map<string, ShownRows>, row: ToldRow): void {
 					mtimeMs: row.mtimeMs,
 					places: new Map(),
 					earlier: fullPlaces(before).length,
+					earlierMs: before?.mtimeMs,
 				};
 	all.set(finding, shown);
 	const at = rowPlace(row);
@@ -730,8 +734,12 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		},
 		shownInFull: (row, goneAt) => {
 			const shown = replayed().rows.get(rowFinding(row));
-			return goneAt !== undefined && (shown?.mtimeMs ?? goneAt) < goneAt
-				? []
+			if (!shown) return [];
+			const since = shown.mtimeMs === row.mtimeMs;
+			const toldMs = since ? shown.earlierMs : shown.mtimeMs;
+			if (goneAt !== undefined && (toldMs ?? goneAt) < goneAt) return [];
+			return since
+				? Array.from({ length: Math.max(0, shown.earlier) }, () => "")
 				: fullPlaces(shown);
 		},
 		startedRequest: (rows) => {
@@ -879,19 +887,6 @@ export function splitLateRows(
 	const rowOf = new Map<Diagnostic, ToldRow>();
 	const seen = new Map<string, ToldRow>();
 	const full = new Map<string, string[]>();
-	/** The places whose full text stands for no row yet. */
-	const leftFor = (row: ToldRow): string[] => {
-		const id = rowFinding(row);
-		const left = full.get(id) ?? [
-			...(transcript?.shownInFull(row, errorGoneAt(about.filePath, id)) ?? []),
-		];
-		full.set(id, left);
-		return left;
-	};
-	const use = (left: string[], place: string): void => {
-		const at = left.indexOf(place);
-		if (at >= 0) left.splice(at, 1);
-	};
 	/** Read once, and only when a warning asks. */
 	let unread: ReadonlySet<string> | undefined;
 	const marked: { finding: Diagnostic; row: ToldRow; left: string[] }[] = [];
@@ -906,8 +901,6 @@ export function splitLateRows(
 			transcript?.showsRow(row)
 		) {
 			alreadyTold += 1;
-			// Its own full text: it stands for no other equal error.
-			if (row.kind === "error") use(leftFor(row), rowPlace(row));
 			continue;
 		}
 		seen.set(row.id, row);
@@ -923,7 +916,12 @@ export function splitLateRows(
 		}
 		rowOf.set(finding, row);
 		if (!isError || finding.lateDelta === undefined) continue;
-		marked.push({ finding, row, left: leftFor(row) });
+		const id = rowFinding(row);
+		const left = full.get(id) ?? [
+			...(transcript?.shownInFull(row, errorGoneAt(about.filePath, id)) ?? []),
+		];
+		full.set(id, left);
+		marked.push({ finding, row, left });
 	}
 	// Equal errors: those that stand where their full row says come first, then
 	// as many moved ones as the transcript shows. One more is told in full.
