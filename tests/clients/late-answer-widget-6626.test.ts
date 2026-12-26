@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { hashContentBytes } from "../../clients/content-stamp.js";
 import { FormatService } from "../../clients/format-service.js";
 import {
 	judgeLateAnswer,
@@ -19,6 +20,7 @@ import {
 import type { LSPDiagnostic } from "../../clients/lsp/client.js";
 import {
 	markPendingAuxiliaryCoverage,
+	MAX_LATE_AUX_REARMS,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { runPipeline } from "../../clients/pipeline.js";
@@ -47,7 +49,11 @@ let file: string;
 let runtime: RuntimeCoordinator;
 let cacheManager: CacheManager;
 /** What the scanner does on the next send, and what it publishes late. */
-let touch: "answers" | "misses" | "primary silent";
+let touch: "answers" | "misses" | "primary silent" | "misses both";
+/** Whether the late answer can say it is about the bytes on disk. */
+let lateAbout: "disk" | "unnamed";
+/** Runs while a late reader waits on the client cache. */
+let duringRead: (() => void) | undefined;
 let primaryError: boolean;
 /** What pi hands the write as the file's recorded blockers. */
 let recorded: unknown[];
@@ -79,6 +85,8 @@ beforeEach(async () => {
 	runtime.setTelemetryIdentity({ sessionId: SESSION });
 	cacheManager = new CacheManager(false);
 	touch = "answers";
+	lateAbout = "disk";
+	duringRead = undefined;
 	primaryError = false;
 	recorded = [];
 	gone = false;
@@ -108,6 +116,12 @@ beforeEach(async () => {
 				undefined,
 				SESSION,
 			);
+			if (touch === "misses both")
+				return {
+					diags: [],
+					unconfirmedServerIds: ["typescript", "opengrep"],
+					deferredServerIds: ["opengrep"],
+				};
 			return {
 				diags: [typed],
 				unconfirmedServerIds: ["opengrep"],
@@ -115,11 +129,17 @@ beforeEach(async () => {
 			};
 		},
 		readCachedDiagnosticsForServers: async () => {
+			duringRead?.();
 			if (gone) return new Map();
 			const entry =
 				late === undefined
 					? { diags: [] }
-					: { diags: late, publishedAt: Date.now(), notCovered };
+					: {
+							diags: late,
+							publishedAt: Date.now(),
+							notCovered,
+							aboutHash: lateAbout === "disk" ? diskHash() : undefined,
+						};
 			return new Map([["opengrep", entry]]);
 		},
 	} as never);
@@ -131,6 +151,8 @@ afterEach(() => {
 	clearWidgetState();
 	env.cleanup();
 });
+
+const diskHash = () => hashContentBytes(fs.readFileSync(file));
 
 async function edit(): Promise<void> {
 	await runPipeline(
@@ -191,7 +213,15 @@ const messages = () =>
 	(getFileDiagnostics(file) ?? []).map((d) => d.message).sort();
 
 async function listed(): Promise<string> {
-	const tool = createLensDiagnosticsTool(cacheManager, () => env.tmpDir);
+	const tool = createLensDiagnosticsTool(
+		cacheManager,
+		() => env.tmpDir,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		() => runtime,
+	);
 	const result = await tool.execute(
 		"call",
 		{ mode: "all" },
@@ -277,6 +307,73 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		expect(messages()).toEqual(["typed row"]);
 	});
 
+	// F2: a late clean answer that cannot say which bytes it read emptied the
+	// record while the blocker ledger kept its row.
+	it("removes no row on an answer about unnamed bytes", async () => {
+		await missedOnce();
+		runtime.blockers.recordInlineBlockers(
+			file,
+			"blocking row",
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			[
+				{
+					id: "b",
+					message: "blocking row",
+					filePath: file,
+					line: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+		);
+		late = [];
+		lateAbout = "unnamed";
+		await turnEnd();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+		expect(await listed()).not.toContain("No issues");
+	});
+
+	it("never says No issues while the ledger holds a blocker", async () => {
+		await edit();
+		recordDiagnostics(file, []);
+		runtime.blockers.recordInlineBlockers(file, "blocking row");
+		expect(await listed()).not.toContain("No issues");
+	});
+
+	it("adds the findings of an answer about unnamed bytes", async () => {
+		await missedOnce();
+		late = [row("late row", 3)];
+		lateAbout = "unnamed";
+		await turnEnd();
+		expect(messages()).toEqual(["earlier row", "late row", "typed row"]);
+	});
+
+	// F6: the session was replaced while the turn end waited on the read.
+	it("writes nothing into the session that replaced its own", async () => {
+		await missedOnce();
+		late = [row("old session row")];
+		duringRead = () => {
+			runtime.resetForSession();
+			clearWidgetState();
+		};
+		await turnEnd();
+		expect(getFileDiagnosticSummaries()).toEqual([]);
+	});
+
+	it("starts no record for a clean answer about a file it has none of", async () => {
+		await missedOnce();
+		clearWidgetState();
+		late = [];
+		await turnEnd();
+		expect(getFileDiagnosticSummaries()).toEqual([]);
+	});
+
 	it("leaves the record when the file changed after the read", async () => {
 		await missedOnce();
 		late = [];
@@ -315,6 +412,57 @@ describe("the deferred note of a late scanner (#6626)", () => {
 	it("says so once the pair is past its re-arm bound", async () => {
 		await turnEndAfter(60 * 60_000);
 		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+	});
+
+	// F1: the settle bound gives up, then a later turn end takes the answer.
+	it("clears when the answer arrives after the bound", async () => {
+		recordLateAnswerGap({
+			pair: { filePath: file, serverId: "opengrep", role: "auxiliary" },
+			reason: "late-auxiliary-no-current-answer-at-settle-bound",
+			turnIndex: 1,
+			sessionId: SESSION,
+		});
+		late = [row("late row")];
+		await turnEnd();
+		expect(note()).toBeUndefined();
+	});
+
+	it("says so once the pair is at its re-arm ceiling", async () => {
+		for (let i = 0; i <= MAX_LATE_AUX_REARMS; i++) await turnEnd();
+		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+	});
+
+	// F4: a server nothing will answer for must not be renamed "deferred".
+	it("keeps a silent server's wording when another answers", async () => {
+		resetPendingAuxiliaryCoverage();
+		touch = "misses both";
+		await edit();
+		expect(note()).toBe(
+			"opengrep deferred, typescript silent (diagnostics are incomplete)",
+		);
+		late = [];
+		await turnEnd();
+		expect(note()).toBe(
+			"typescript did not answer (diagnostics are incomplete)",
+		);
+	});
+
+	// F5: a later clean write must forget the note, or a same-worded reason of
+	// another writer is lifted by an old server's answer.
+	it("forgets the note on a write that was checked", () => {
+		const reason = "a deferred (diagnostics are incomplete)";
+		recordDiagnostics(
+			file,
+			[],
+			undefined,
+			undefined,
+			{ reason },
+			new Set(["a"]),
+		);
+		recordDiagnostics(file, []);
+		recordDeferredRunnerOutcome(file, "eslint", [], undefined, { reason });
+		settleOwedServer(file, "a", "answered");
+		expect(note()).toBe(reason);
 	});
 
 	it("says so when settle gives the server up", async () => {
@@ -388,7 +536,7 @@ describe("judgeLateAnswer and the widget record (#6626)", () => {
 					carried: [row("carried row")],
 				}),
 			},
-			entry: { diags: [], ...entry },
+			entry: { diags: [], aboutHash: diskHash(), ...entry },
 			cwd: env.tmpDir,
 			readContent: () => args.content ?? "export const hooks = 1;\n",
 			final: true,

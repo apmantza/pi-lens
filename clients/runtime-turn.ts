@@ -6572,7 +6572,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const cachedEntry = cached.get(pair.serverId);
+					// #6626: the session may be replaced while the read above waits.
+					const sameSession = runtime.isCurrentSession(holdScope.scopeId);
 					const lateVerdict = judgeLateAnswer({
+						recordable: sameSession,
 						pair,
 						entry: cachedEntry,
 						cwd,
@@ -6586,7 +6589,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// No live client for this server any more, or none that this
 						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
-						settleOwedServer(pair.filePath, pair.serverId, "gave up");
+						if (sameSession)
+							settleOwedServer(pair.filePath, pair.serverId, "gave up");
 						continue;
 					}
 					if (lateVerdict.kind === "demoted") {

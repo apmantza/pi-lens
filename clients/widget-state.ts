@@ -1409,7 +1409,11 @@ export function recordDiagnostics(
 	// #5258: why no check of the file's kind completed, when the run that
 	// produced `diagnostics` was unchecked (`recordedUnchecked(verdict)`).
 	// Omitted by a scan that answers for the file (a workspace LSP reconcile).
-	unchecked?: { reason: string; inapplicable?: true },
+	unchecked?: {
+		reason: string;
+		inapplicable?: true;
+		silentServerIds?: readonly string[];
+	},
 	// #6536: servers this scan did not ask; their stored rows stand as observed.
 	keepServerIds?: ReadonlySet<string>,
 ): boolean {
@@ -1452,13 +1456,14 @@ export function recordDiagnostics(
 	if (
 		unchecked?.reason.endsWith("(diagnostics are incomplete)") &&
 		keepServerIds?.size
-	)
+	) {
+		const silent = new Set(unchecked.silentServerIds);
 		rec.owedNote = {
 			reason: unchecked.reason,
-			pending: [...keepServerIds],
-			gaveUp: [],
+			pending: [...keepServerIds].filter((id) => !silent.has(id)),
+			gaveUp: [...keepServerIds].filter((id) => silent.has(id)),
 		};
-	else delete rec.owedNote;
+	} else delete rec.owedNote;
 	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
 	// A marked row is not a finding to keep: `retainSuppressedRows` owns it.
 	// Nor is one this write carries itself (a recorded blocker does).
@@ -1473,26 +1478,25 @@ export function recordDiagnostics(
 	if (unasked.length > 0) {
 		// Each kept row is judged by its own read: this write moves `touchedAt`.
 		// A missing or unreadable path is the stale sweep's to judge.
-		const facts = statFindingPath(filePath);
-		if (facts.state === "present") {
-			const { mtimeMs } = facts;
-			unasked = unasked.map((d) =>
-				freshnessFromMtime({
-					mtimeMs,
-					referenceMs: d.observedAt ?? rec.touchedAt,
-				}).verdict === "stale"
-					? asChanged(d)
-					: d,
-			);
-		}
+		const mtimeMs = mtimeOf(filePath);
+		unasked = unasked.map((d) =>
+			freshnessFromMtime({
+				mtimeMs,
+				referenceMs: d.observedAt ?? rec.touchedAt,
+			}).verdict === "stale"
+				? asChanged(d)
+				: d,
+		);
 	}
 	commitDiagnostics(rec, filePath, [...incoming, ...unasked], observedTs, key);
 	return true;
 }
 
 /**
- * #6626: fold one server's late answer into the file's record: its rows replace
- * the ones it left, or join them while its check is still running (`partial`).
+ * #6626: fold one server's late answer into the file's record. `whole`: its
+ * rows replace the ones it left. `partial` (its check is still running) and
+ * `unproven` (nothing proves it is about the bytes on disk): they join them and
+ * remove none. An unproven answer is also the last the note waits for.
  * `readAtMs` is when the answered text was read; a file changed since then
  * belongs to a later write, and the answer is not recorded.
  */
@@ -1500,18 +1504,21 @@ export function recordLateServerAnswer(
 	filePath: string,
 	serverId: string,
 	diagnostics: readonly RawWidgetDiagnostic[],
-	{ readAtMs, partial }: { readAtMs: number; partial: boolean },
+	{
+		readAtMs,
+		coverage,
+	}: { readAtMs: number; coverage: "whole" | "partial" | "unproven" },
 ): void {
-	const facts = statFindingPath(filePath);
+	const mtimeMs = mtimeOf(filePath);
 	if (
-		facts.state === "present" &&
-		freshnessFromMtime({ mtimeMs: facts.mtimeMs, referenceMs: readAtMs })
-			.verdict === "stale"
+		freshnessFromMtime({ mtimeMs, referenceMs: readAtMs }).verdict === "stale"
 	)
 		return;
 	const rows = diagnostics.map((d) => ({ ...d, serverId }));
-	if (partial) {
+	if (coverage !== "whole") {
 		addIncompleteScanRows(filePath, rows);
+		if (coverage === "unproven")
+			settleOwedServer(filePath, serverId, "gave up");
 		return;
 	}
 	settleOwedServer(filePath, serverId, "answered");
@@ -1544,8 +1551,14 @@ export function settleOwedServer(
 	const rec = files.get(fileMapKey(filePath));
 	const note = rec?.owedNote;
 	if (!rec || !note || rec.uncheckedReason !== note.reason) return;
-	if (!note.pending.includes(serverId)) return;
+	// A server given up on may still answer, at a later turn end.
+	if (
+		!note.pending.includes(serverId) &&
+		!(outcome === "answered" && note.gaveUp.includes(serverId))
+	)
+		return;
 	note.pending = note.pending.filter((id) => id !== serverId);
+	note.gaveUp = note.gaveUp.filter((id) => id !== serverId);
 	if (outcome === "gave up") note.gaveUp.push(serverId);
 	const parts = [
 		...(note.pending.length > 0 ? [`${note.pending.join(", ")} deferred`] : []),
@@ -1561,6 +1574,12 @@ export function settleOwedServer(
 	}
 	note.reason = `${parts.join(", ")} (diagnostics are incomplete)`;
 	rec.uncheckedReason = note.reason;
+}
+
+/** `undefined` for a path with no readable time, which reads as indeterminate. */
+function mtimeOf(filePath: string): number | undefined {
+	const facts = statFindingPath(filePath);
+	return "mtimeMs" in facts ? facts.mtimeMs : undefined;
 }
 
 /** #6536: a row that no check asked about, in a file changed since its read. */

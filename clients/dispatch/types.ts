@@ -327,7 +327,7 @@ export type CoverageVerdict =
 			tier: "primary" | "fallback";
 			runnerIds: readonly [string, ...string[]];
 	  }
-	| { checked: false; reason: string; inapplicable?: true; repeat?: true };
+	| ({ checked: false; reason: string } & UncheckedSurface);
 
 /**
  * Surface policy the `unchecked` arm carries (#5258 r2). `inapplicable`: no
@@ -335,9 +335,14 @@ export type CoverageVerdict =
  * write's own line says so; the widget footer count and the persisted reason
  * cover files a check could have covered but did not. `repeat`: the line for
  * this reason was already printed for this file this session, so the write
- * prints none until a result replaces it.
+ * prints none until a result replaces it. `silentServerIds` (#6626): the
+ * servers that gave no answer and that no late answer is marked for.
  */
-export type UncheckedSurface = { inapplicable?: true; repeat?: true };
+export type UncheckedSurface = {
+	inapplicable?: true;
+	repeat?: true;
+	silentServerIds?: readonly string[];
+};
 
 /** The `unchecked` arm; the single constructor, so the shape has one spelling. */
 export const unchecked = (
@@ -374,12 +379,21 @@ export const verdictUncheckedReason = (
  */
 export const recordedUnchecked = (
 	verdict: CoverageVerdict,
-): { reason: string; inapplicable?: true } | undefined =>
+):
+	| {
+			reason: string;
+			inapplicable?: true;
+			silentServerIds?: readonly string[];
+	  }
+	| undefined =>
 	verdict.checked
 		? undefined
 		: {
 				reason: verdict.reason,
 				...(verdict.inapplicable && { inapplicable: true as const }),
+				...(verdict.silentServerIds && {
+					silentServerIds: verdict.silentServerIds,
+				}),
 			};
 
 /**

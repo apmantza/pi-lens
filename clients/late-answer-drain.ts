@@ -134,25 +134,43 @@ interface LateAnswerFindings {
  * `entry` undefined means the probe answered and holds nothing for the pair.
  * #6626: a reader that delivers also records the accepted answer for the panel
  * and `lens_diagnostics`. Findings an edit carried are older than the record.
+ * Only an answer {@link mayRetireRecorded} would let retire a blocker removes a
+ * row there, so the two never disagree.
  */
 export function judgeLateAnswer(
-	args: Parameters<typeof judgeAnswer>[0],
+	args: Parameters<typeof judgeAnswer>[0] & {
+		/** False once the reader's session was replaced: the record is not its. */
+		recordable?: boolean;
+	},
 ): LateAnswerVerdict {
 	const verdict = judgeAnswer(args);
 	const accepted =
 		verdict.kind === "answered"
 			? !verdict.carried && verdict.missing === 0
 			: verdict.kind === "clean" && args.entry?.notCovered !== true;
-	if (accepted && args.quiet !== true)
+	if (accepted && args.quiet !== true && args.recordable !== false) {
+		const bytes = readBytes(args.pair.filePath);
+		const diskHash = bytes && hashContentBytes(bytes);
+		const partial = verdict.kind === "answered" && verdict.partial;
+		const aboutDisk =
+			diskHash !== undefined &&
+			mayRetireRecorded(
+				{
+					partial,
+					aboutHash: "aboutHash" in verdict ? verdict.aboutHash : undefined,
+				},
+				diskHash,
+			);
 		recordLateServerAnswer(
 			args.pair.filePath,
 			args.pair.serverId,
 			verdict.kind === "answered" ? verdict.kept : [],
 			{
 				readAtMs: args.pair.markedAtMs,
-				partial: verdict.kind === "answered" && verdict.partial,
+				coverage: partial ? "partial" : aboutDisk ? "whole" : "unproven",
 			},
 		);
+	}
 	return verdict;
 }
 

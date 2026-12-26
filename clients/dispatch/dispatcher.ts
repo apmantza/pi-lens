@@ -890,6 +890,7 @@ function primaryCoverageNotice(
 			statusParts.push(`${markerFor(silentServerIds)} silent`);
 		const verdict = unchecked(
 			`${statusParts.join(", ")} (diagnostics are incomplete)`,
+			{ silentServerIds },
 		);
 		if (dedupe) {
 			if (coverageNoticeSeen.has(onceKey))
