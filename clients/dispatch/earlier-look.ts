@@ -64,14 +64,13 @@ export function movedKey(d: Diagnostic): string | undefined {
 		: JSON.stringify([d.tool, d.rule, foldSpace(d.message), d.lineHash]);
 }
 
-/** Whether the edit wrote the line `d` cites; unknown is written. */
+/** Whether the edit wrote the line `d` cites. */
 export function writtenLine(
-	d: Pick<Diagnostic, "line" | "filePath">,
-	ctx: Pick<DispatchContext, "modifiedRanges" | "filePath">,
+	d: Pick<Diagnostic, "line">,
+	ctx: Pick<DispatchContext, "modifiedRanges">,
 ): boolean {
-	if (d.line === undefined || !pathsEqual(d.filePath, ctx.filePath))
-		return true;
-	return spanOverlapsModifiedRanges(d.line, d.line, ctx.modifiedRanges);
+	const line = d.line ?? 0;
+	return spanOverlapsModifiedRanges(line, line, ctx.modifiedRanges);
 }
 
 /**
