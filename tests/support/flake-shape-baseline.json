@@ -203,7 +203,7 @@
     "scripts/lane-check.test.ts": 22,
     "scripts/lint-js.test.ts": 6,
     "scripts/lint-prose-files.test.ts": 5,
-    "scripts/local-nightly-process.test.ts": 5,
+    "scripts/local-nightly-process.test.ts": 6,
     "scripts/lockfile-completeness.test.ts": 1,
     "scripts/lsp-conformance-error-artifacts.test.ts": 2,
     "scripts/lsp-idle-eviction-promote.test.ts": 3,

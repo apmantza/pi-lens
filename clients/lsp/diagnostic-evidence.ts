@@ -806,6 +806,17 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 		ledger.credited = true;
 		rebaselined += 1;
 	}
+	logAwaitedNotice(state, rebaselined);
+}
+
+/** #4763: the row that says the awaited notice came and what was held for it.
+ *  #6634: or, with `titleMissing`, that a wait ended while Expert's progress
+ *  title had still not come. */
+export function logAwaitedNotice(
+	state: LSPClientState,
+	rebaselinedPaths = 0,
+	titleMissing = false,
+): void {
 	logLatency({
 		type: "phase",
 		phase: "lsp_rules_refreshed",
@@ -813,8 +824,9 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 		durationMs: 0,
 		metadata: {
 			serverId: state.serverId,
-			rebaselinedPaths: rebaselined,
+			rebaselinedPaths,
 			heldEmptyPublishes: state.heldEmptyPublishes ?? 0,
+			...(titleMissing && { titleMissing: true }),
 		},
 	});
 	// Per refresh, not per session: a later refresh reports its own holds.
