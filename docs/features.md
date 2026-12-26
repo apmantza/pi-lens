@@ -238,7 +238,7 @@ At `turn_end`, pi-lens writes `<project-data-dir>/cache/actionable-warnings.json
 
 **Report contents:**
 
-- Warnings follow delta mode: only new ones are listed. A warning is new when the edit named its line, when the edit created the file, or when its tool answered before the edit without it. A file's other warnings stay in the panel and in `lens_diagnostics mode=all`. `--no-delta` lists every warning. `--lens-actionable-warning-all` lists every warning the language server returns when `--lens-actionable-warning-actions` asks it for fixes
+- Dispatch warnings follow delta mode: only new ones are listed. A warning is new when the edit named its line, when the edit created the file, or when its tool answered before the edit without it. A file's other warnings stay in the panel and in `lens_diagnostics mode=all`. `--no-delta` lists every dispatch warning. Optional LSP code-action warnings are filtered to lines the edit touched unless `--lens-actionable-warning-all` is set; `--lens-actionable-warning-actions` asks the server for fixes
 - Each warning carries a stable `aw:<hash>` ID derived from file, rule, and message, so suppression state persists across turns in `<project-data-dir>/cache/actionable-warning-state.json`
 - Sources: pipeline `fixable` diagnostics (always included) and LSP code-action warnings when `--lens-actionable-warning-actions` is set
 - When warnings are present, a concise advisory is injected into the agent context (no blocker language)

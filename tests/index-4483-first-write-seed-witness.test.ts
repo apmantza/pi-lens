@@ -128,6 +128,22 @@ const boundary = vi.hoisted(() => {
 						message: "Expressions don't expand in single quotes.",
 					},
 				];
+			// #6636 r4: two messages of one tool and rule at one place.
+			if (l.includes("TWIN_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "unused value TWIN_SH.",
+					},
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "Double quote to prevent globbing and word splitting.",
+					},
+				];
 			// #6636: a warning with a fix, for the fixable report.
 			if (l.includes("FIX_SH"))
 				return [
@@ -1917,10 +1933,46 @@ describe("#6636 a file's old warnings are not told as new", () => {
 		await s.end();
 
 		const later = await open("old-failed-later", SH);
-		boundary.sh.onRun = () => {
+		const runsBefore = boundary.sh.runs.length;
+		// #6636 r4: the first run is the pre-edit capture; fail the write's own
+		// run, so the next edit recovers from a last write that gave no answer.
+		let shellcheckRuns = 0;
+		boundary.sh.onRun = function failSecondRun() {
+			shellcheckRuns++;
+			if (shellcheckRuns === 1) {
+				boundary.sh.onRun = failSecondRun;
+				return;
+			}
 			boundary.sh.failNext = true;
 		};
 		await later.edit("echo a", "echo b");
+		expect(shellcheckRuns).toBe(2);
+		expect(boundary.sh.runs.slice(runsBefore)).toEqual([
+			SH,
+			SH.replace("echo a", "echo b"),
+		]);
+		const dispatches = await rows(later.target, "dispatch_complete");
+		expect(dispatches.map((r) => r.metadata?.preEditCapture === true)).toEqual([
+			true,
+			false,
+		]);
+		const write = dispatches.at(-1)?.metadata as {
+			runners?: Array<{
+				id: string;
+				status: string;
+				skipReason?: string;
+			}>;
+			totalDiagnostics?: number;
+		};
+		// The write's own run, not the pre-edit capture, gave no answer: a fault
+		// skip carries no skipReason and the write reported nothing.
+		expect(write.runners?.find((r) => r.id === "shellcheck")).toMatchObject({
+			status: "skipped",
+		});
+		expect(
+			write.runners?.find((r) => r.id === "shellcheck")?.skipReason,
+		).toBeUndefined();
+		expect(write.totalDiagnostics).toBe(0);
 		await readers(later);
 		await later.edit("echo b", "echo c");
 		expect(await readers(later)).toEqual(quiet(SH_OLD));
@@ -1976,6 +2028,22 @@ describe("#6636 a file's old warnings are not told as new", () => {
 		await s.edit("echo b", "echo c");
 
 		expect((await readers(s)).panel).toEqual(["1:SC2086"]);
+		await s.end();
+	});
+
+	// #6636 r4: one kept blocker must not drop a different message of its
+	// tool and rule at the same place from the panel.
+	it("a held-back warning beside a kept blocker's message is in the panel", async () => {
+		const s = await open("old-twin", SH);
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		expect(await s.edit("echo b", "echo TWIN_SH")).toContain("STOP");
+		await readers(s);
+		await s.edit("echo m", "echo m2");
+
+		const seen = await readers(s);
+		expect(seen.told).toEqual([]);
+		expect(seen.panel.filter((row) => row === "2:SC2086")).toHaveLength(2);
 		await s.end();
 	});
 
