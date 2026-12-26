@@ -74,12 +74,18 @@ function biomeProject(name: string): string {
 	);
 	const bin = path.join(proj, "node_modules", ".bin");
 	fs.mkdirSync(bin, { recursive: true });
-	const biome = fs.realpathSync(
-		path.join(process.cwd(), "node_modules/.bin/biome"),
+	const biome = path.join(
+		process.cwd(),
+		"node_modules",
+		"@biomejs",
+		"biome",
+		"bin",
+		"biome",
 	);
 	if (process.platform === "win32") {
 		// Windows cannot spawn the extensionless Node script: its launcher is the
-		// .cmd shim, which the resolver tries first there.
+		// .cmd shim, which the resolver tries first there. Point it at the
+		// package's JS entry, not at the .bin script npm writes as a shell file.
 		fs.writeFileSync(
 			path.join(bin, "biome.cmd"),
 			`@"${process.execPath}" "${biome}" %*\r\n`,
