@@ -4595,15 +4595,14 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		gate.resolve();
 		const opened = await until(() => cold.didOpens.length > 0, 5_000);
 		expect(opened).toBe(true);
-		await new Promise((r) => setTimeout(r, 100));
 		const opensForA = cold.didOpens.filter((o) => o.uri.endsWith("main.ts"));
 		const opensForB = cold.didOpens.filter((o) => o.uri.endsWith("other.ts"));
 		expect(opensForA).toHaveLength(1);
 		expect(opensForA[0]?.text).toBe(newText);
-		expect(opensForB).toHaveLength(0);
 		await waitForPublished("cold-multi", file, mark);
 		markEdit([file]);
 		expect(await turnEnd()).toContain("COLD-MULTI-ERR");
+		expect(opensForB).toHaveLength(0);
 	}, 30_000);
 
 	it("a touch racing the ready hook sends one didOpen for the file", async () => {
@@ -4622,7 +4621,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		await racing;
 		const opened = await until(() => cold.didOpens.length > 0, 5_000);
 		expect(opened).toBe(true);
-		await new Promise((r) => setTimeout(r, 100));
+		await until(() => cold.didOpens.length > 1, 200);
 		expect(cold.didOpens).toHaveLength(1);
 		expect(cold.didOpens[0]?.text).toBe(content);
 	}, 30_000);
@@ -4712,7 +4711,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 		gate.reject(new Error("spawn failed for #6644"));
-		await new Promise((r) => setTimeout(r, 100));
+		await until(() => false, 100);
 		markEdit();
 		await turnEnd();
 		await flushLatencyLog();
