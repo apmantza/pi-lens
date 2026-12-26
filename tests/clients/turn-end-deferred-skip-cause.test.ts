@@ -13,7 +13,10 @@
  * turn-end text the agent would receive.
  */
 
-import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
+import {
+	resetLateDelta,
+	setRequirePreExistingFixes,
+} from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -139,6 +142,8 @@ afterEach(() => {
 	resetObservedRunnerLatency();
 	env.cleanup();
 });
+
+beforeEach(() => resetLateDelta());
 
 describe("a deferred runner that settles skipped names its cause at turn end (#6105 F3)", () => {
 	it("the premise: a collect-later runner defers off the edit result, then settles skipped", async () => {

@@ -17,7 +17,10 @@
  *      the TTL or with a dead client the pair drops.
  */
 // flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
-import { setRequirePreExistingFixes } from "../../../clients/dispatch/late-delta.js";
+import {
+	resetLateDelta,
+	setRequirePreExistingFixes,
+} from "../../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
@@ -206,6 +209,8 @@ afterEach(() => {
 	resetDegradationLedger();
 	delete process.env.PI_LENS_LATE_AUX_REARM_TTL_MS;
 });
+
+beforeEach(() => resetLateDelta());
 
 describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 	it("keeps recovery on the service captured before the probe await", async () => {

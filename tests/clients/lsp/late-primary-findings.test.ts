@@ -26,6 +26,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { resetLateDelta } from "../../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -108,6 +109,8 @@ const { getServersForFileWithConfig } = vi.hoisted(() => ({
 /** A fixture server with `env` on top of this process's own. */
 const fakeLsp = (cwd: string, env: Record<string, string>) =>
 	spawnFakeLspServer({ cwd, env: { ...process.env, ...env } });
+
+beforeEach(() => resetLateDelta());
 
 const DIRTY =
 	"let v = Vec::new();\nlet w = v;\nuse(v);\nfn use(_: Vec<i32>) {}\n";

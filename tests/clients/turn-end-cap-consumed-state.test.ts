@@ -16,6 +16,7 @@
  * producer's own state and the NEXT turn's message. The cap is never mocked.
  */
 import { createHash } from "node:crypto";
+import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -317,6 +318,8 @@ function pending(rig: Rig, file: string): boolean {
 }
 
 const RETIRED_NOTE = "Retired after this delivery";
+
+beforeEach(() => resetLateDelta());
 
 describe("M1: past-EOF retirement vs the cap (#3813)", () => {
 	// Recurrence: #3776 C1 fixture. Four records, two shown, all four retired.

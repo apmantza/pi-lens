@@ -1663,8 +1663,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	it("a new warning at the place and rule of an old one is new", async () => {
 		boundary.lsp.enabled = true;
 		const s = await openSession(
-			"w1",
-			"scripts/w1.sh",
+			"w1b",
+			"scripts/w1b.sh",
 			"#!/bin/sh\necho a # SCAN_WARN says old\necho b\n",
 		);
 		await s.edit("echo b", "echo c");
@@ -1682,8 +1682,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	it("a reworded warning on a line no edit named is not told as new", async () => {
 		boundary.lsp.enabled = true;
 		const s = await openSession(
-			"w2",
-			"scripts/w2.sh",
+			"w2b",
+			"scripts/w2b.sh",
 			"#!/bin/sh\necho a # SCAN_WARN\necho b\n",
 		);
 		await s.edit("echo b", "echo c");
@@ -1700,8 +1700,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	it("only old scanner warnings: turn end says nothing of the answer", async () => {
 		boundary.lsp.enabled = true;
 		const s = await openSession(
-			"w3",
-			"scripts/w3.sh",
+			"w3b",
+			"scripts/w3b.sh",
 			"#!/bin/sh\necho a # SCAN_WARN\necho b\n",
 		);
 		await s.edit("echo b", "echo c");
@@ -1975,8 +1975,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		// RECURRENCE GUARDED: #6599's A, B, A: the short line names the rule and
 		// the line, which A and B share.
 		const s = await openSession(
-			"a1",
-			"scripts/a1.sh",
+			"aba",
+			"scripts/aba.sh",
 			"#!/bin/sh\necho a\necho b # SCAN_ERR says one\n",
 		);
 		const out: string[] = [];

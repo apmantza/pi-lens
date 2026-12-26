@@ -195,12 +195,15 @@
   | the same blocker, resolved since and back | full again |
   | the note that this blocker is outdated (#6623) | nothing; the turn still counts towards the cap that ends the record |
   | a late finding row (#6623), and its file was not written since | nothing |
-  | a late finding row, its file was written since, and a checker reports it again | full again at a turn end or with the next message; it starts at most one request on its own per user prompt |
+  | a late finding row whose checker now calls it an error | full again, as an error |
+  | a late warning, its file was written since | nothing if the file had it before; one count line if pi-lens cannot tell; full if it is new or the size cap cut it |
+  | a late error, its file was written since, and it is still reported | one line with its place and rule while the transcript shows its full text, else full; it starts at most one request per user prompt |
+  | a late error that its checker did not report in between | full again |
   | that note, and the blocker is confirmed since, or the reverse | full again: outdated and live never count as told for each other |
   | the same failing test result, told last of the results with these failing names | the header and the failing names |
   | the same reason a check did not run, told last for this language | one line that still says `unconfirmed` |
-  | the same old linter errors, told last for this file | one line with their count |
-  | any of these three with a different one told since (A, B, then A) | full again |
+  | an error listed on an edit that does not block, reported again | one line with the count, places and rules of the ones the transcript shows; the rows past the ten printed come in full next |
+  | any of these with a different one told since (A, B, then A) | full again |
 
   The MCP host and a nested call have no transcript to read, so they always get
   the full text.

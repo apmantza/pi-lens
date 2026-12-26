@@ -1,5 +1,8 @@
 import * as fs from "node:fs";
-import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
+import {
+	resetLateDelta,
+	setRequirePreExistingFixes,
+} from "../../clients/dispatch/late-delta.js";
 import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
 import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
@@ -111,6 +114,8 @@ async function settleRows(outcome?: "delivery-disabled") {
 		return outcome === undefined ? true : metadata?.outcome === outcome;
 	});
 }
+
+beforeEach(() => resetLateDelta());
 
 describe("settlement late-answer drain", () => {
 	it("C1.1 does not resurrect a blocker after a clean absorb during the next probe", async () => {
