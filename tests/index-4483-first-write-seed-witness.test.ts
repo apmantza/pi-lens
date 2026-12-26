@@ -1935,6 +1935,16 @@ describe("#6636 a file's old warnings are not told as new", () => {
 		await s.end();
 	});
 
+	// #6636 r3: a same-text copy added above the old one is the written line;
+	// the old occurrence shifted down is held.
+	it("first edit adds a same-text copy above an old warning: the copy's line is told", async () => {
+		const s = await open("old-copy-above", SH);
+		await s.edit("echo o", "echo far WARN_SH\necho o");
+
+		expect((await readers(s)).told).toEqual(["7:SC2086"]);
+		await s.end();
+	});
+
 	// Recurrence: what answered on one file was stored for every file.
 	it("an edit of another file between two edits changes no answer", async () => {
 		const s = await open("two-files", "LOOSE=1\necho a\necho b\necho $LOOSE\n");

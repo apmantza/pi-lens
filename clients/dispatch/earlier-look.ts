@@ -23,7 +23,11 @@ import { foldSpace } from "../finding-identity.js";
 import { stampLineHashes } from "../line-alignment.js";
 import { normalizeMapKey, pathsEqual } from "../path-utils.js";
 import type { lateDeltaAnswer } from "./late-delta.js";
-import type { Diagnostic, DispatchContext } from "./types.js";
+import {
+	type Diagnostic,
+	type DispatchContext,
+	spanOverlapsModifiedRanges,
+} from "./types.js";
 
 export interface EarlierLook {
 	/** The runners that read the file and gave a verdict; a skip is none. */
@@ -60,23 +64,88 @@ export function movedKey(d: Diagnostic): string | undefined {
 		: JSON.stringify([d.tool, d.rule, foldSpace(d.message), d.lineHash]);
 }
 
+/** Whether the edit wrote the line `d` cites; unknown is written. */
+export function writtenLine(
+	d: Pick<Diagnostic, "line" | "filePath">,
+	ctx: Pick<DispatchContext, "modifiedRanges" | "filePath">,
+): boolean {
+	if (d.line === undefined || !pathsEqual(d.filePath, ctx.filePath))
+		return true;
+	return spanOverlapsModifiedRanges(d.line, d.line, ctx.modifiedRanges);
+}
+
+/**
+ * Pairs each earlier row with one current row of its key (#6636). When several
+ * current rows share the key, the row on the same line the edit did not write
+ * comes first, then another row on a line the edit did not write, then a row
+ * on a written line; ties keep current order. Returns the current rows left
+ * unpaired and the earlier rows a current row took.
+ */
+export function pairMovedRows<T>(input: {
+	earlier: readonly T[];
+	current: readonly T[];
+	earlierKey: (d: T) => string | undefined;
+	currentKey: (d: T) => string | undefined;
+	lineOf: (d: T) => number | undefined;
+	written: (d: T) => boolean;
+}): { fresh: T[]; pairedEarlier: Set<T> } {
+	const candidates = new Map<string, number[]>();
+	input.current.forEach((d, index) => {
+		const key = input.currentKey(d);
+		if (key === undefined) return;
+		const rows = candidates.get(key);
+		if (rows) rows.push(index);
+		else candidates.set(key, [index]);
+	});
+	const used = new Set<number>();
+	const pairedEarlier = new Set<T>();
+	for (const earlier of input.earlier) {
+		const key = input.earlierKey(earlier);
+		if (key === undefined) continue;
+		const rows = candidates.get(key);
+		if (!rows) continue;
+		const earlierLine = input.lineOf(earlier);
+		let best = -1;
+		let bestRank = Number.POSITIVE_INFINITY;
+		for (const index of rows) {
+			if (used.has(index)) continue;
+			const current = input.current[index] as T;
+			const currentLine = input.lineOf(current);
+			const currentWritten = input.written(current);
+			let rank = 1;
+			if (currentWritten) rank = 2;
+			else if (earlierLine !== undefined && currentLine === earlierLine)
+				rank = 0;
+			if (rank < bestRank) {
+				bestRank = rank;
+				best = index;
+			}
+		}
+		if (best < 0) continue;
+		used.add(best);
+		pairedEarlier.add(earlier);
+	}
+	return {
+		fresh: input.current.filter((_, index) => !used.has(index)),
+		pairedEarlier,
+	};
+}
+
 /** The `rows` the look before the first edit does not hold, one for one. */
 export function notInLook(
 	rows: readonly Diagnostic[],
 	look: EarlierLook | undefined,
 	keyOf: (d: Diagnostic) => string | undefined,
+	written: (d: Diagnostic) => boolean,
 ): Diagnostic[] {
-	const held = new Map<string, number>();
-	for (const d of look?.rows ?? []) {
-		const key = movedKey(d);
-		if (key !== undefined) held.set(key, (held.get(key) ?? 0) + 1);
-	}
-	return rows.filter((d) => {
-		const key = keyOf(d);
-		const left = key === undefined ? 0 : (held.get(key) ?? 0);
-		if (key !== undefined && left > 0) held.set(key, left - 1);
-		return left === 0;
-	});
+	return pairMovedRows({
+		earlier: look?.rows ?? [],
+		current: rows,
+		earlierKey: movedKey,
+		currentKey: keyOf,
+		lineOf: (d) => d.line,
+		written,
+	}).fresh;
 }
 
 function answered(look: EarlierLook | undefined, d: Diagnostic): boolean {

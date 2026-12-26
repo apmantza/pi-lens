@@ -112,6 +112,8 @@ import {
 	earlierLookFactKey,
 	movedKey,
 	notInLook,
+	pairMovedRows,
+	writtenLine,
 	stampRows,
 	withoutUnknownNotes,
 } from "./earlier-look.js";
@@ -423,8 +425,10 @@ export function deltaBaselineFactKey(filePath: string): string {
  * the surest evidence first:
  *
  * 0. the same finding on a line with the same text (`copyOf.movedKey`, #6636),
- *    wherever that line is now: a line added above moves a note, and the steps
- *    below then name it by its old place;
+ *    wherever that line is now: a line added above moves a note or a blocker,
+ *    and the steps below then name it by its old place. One old row pairs with
+ *    a current copy on a line the edit did not write before a written copy
+ *    (`pairMovedRows`), so a copy the edit wrote is new;
  * 1. the same message at the same `copyOf.key`, whatever tool reports it: the
  *    dedupe lists a message once, so the baseline names it under one tool and a
  *    later write may report it under another;
@@ -432,7 +436,8 @@ export function deltaBaselineFactKey(filePath: string): string {
  *    hold back the added one and show the one that moved;
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
- *    message there is another finding (#5816);
+ *    message there is another finding (#5816), and different line text at that
+ *    line is another line's finding;
  * 4. the same id on a line with the same text (`copyOf.lineHash`), the
  *    weakest: it may name no place, and the words changed. On other text it is
  *    another finding: a rewrite that renames an unused function leaves a new
@@ -456,6 +461,8 @@ function filterDelta<
 		takesOver: (d: T) => boolean;
 		movedKey: (d: T) => string | undefined;
 		lineHash: (d: T) => number | undefined;
+		line: (d: T) => number | undefined;
+		written: (d: T) => boolean;
 	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
@@ -463,6 +470,7 @@ function filterDelta<
 	const pair = (
 		nameOf: (d: T) => string | undefined,
 		mayPair?: (d: T) => boolean,
+		accept?: (d: T, seen: T) => boolean,
 	) => {
 		const named = new Map<string, T[]>();
 		for (const d of unpaired) {
@@ -474,18 +482,39 @@ function filterDelta<
 		}
 		fresh = fresh.filter((d) => {
 			if (mayPair?.(d) === false) return true;
-			const seen = named.get(nameOf(d) ?? "")?.shift();
+			const rows = named.get(nameOf(d) ?? "");
+			if (!rows) return true;
+			const index = accept ? rows.findIndex((seen) => accept(d, seen)) : 0;
+			if (index < 0) return true;
+			const [seen] = rows.splice(index, 1);
 			if (seen) unpaired.delete(seen);
 			return !seen;
 		});
 	};
-	pair(copyOf.movedKey);
+	const moved = pairMovedRows({
+		earlier: [...unpaired],
+		current: fresh,
+		earlierKey: copyOf.movedKey,
+		currentKey: copyOf.movedKey,
+		lineOf: copyOf.line,
+		written: copyOf.written,
+	});
+	fresh = moved.fresh;
+	for (const d of moved.pairedEarlier) unpaired.delete(d);
 	const laneAt = (d: T) => JSON.stringify([copyOf.key(d), copyOf.lane(d)]);
 	const lanesBefore = new Set(before.map(laneAt));
 
 	pair((d) => JSON.stringify([copyOf.key(d), foldSpace(d.message)]));
 	pair((d) => JSON.stringify([d.id, foldSpace(d.message)]));
-	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
+	pair(
+		copyOf.key,
+		(d) => !lanesBefore.has(laneAt(d)),
+		(d, seen) => {
+			const after = copyOf.lineHash(d);
+			const before = copyOf.lineHash(seen);
+			return after === undefined || before === undefined || after === before;
+		},
+	);
 	pair((d) => JSON.stringify([d.id, copyOf.lineHash(d)]));
 
 	const restated = new Set<T>();
@@ -2479,8 +2508,13 @@ export async function dispatchForFile(
 				// and so is a lint copy: the pending record names a blocker by
 				// tool and rule, so holding it back would drop the blocker.
 				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
-				movedKey: (d) => (stamped.has(d) ? noteKey(d) : movedKey(d)),
+				movedKey: (d) =>
+					!stamped.has(d) || d.semantic === "blocking"
+						? movedKey(stamped.get(d) ?? d)
+						: noteKey(d),
 				lineHash: (d) => (stamped.get(d) ?? d).lineHash,
+				line: (d) => d.line,
+				written: (d) => writtenLine(d, ctx),
 			},
 		);
 		const fresh = withoutUnknownNotes(filtered.new, isNote, place, look);
@@ -2525,7 +2559,9 @@ export async function dispatchForFile(
 			// place on other text is on a line the edit wrote.
 			const isNew = new Set(
 				withoutUnknownNotes(
-					notInLook(visibleDiagnostics, look, noteKey),
+					notInLook(visibleDiagnostics, look, noteKey, (d) =>
+						writtenLine(d, ctx),
+					),
 					isNote,
 					place,
 					look,
