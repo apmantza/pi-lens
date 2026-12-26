@@ -60,12 +60,6 @@ export function runWithTurnContext<T>(
 	return state().activeSession.run(sessionId, fn);
 }
 
-export function getTurnIndex(): number {
-	const current = state();
-	const sessionId = current.activeSession.getStore();
-	return sessionId === undefined ? 0 : sessionState(sessionId).turnIndex;
-}
-
 export function getTurnId(): string {
 	const current = state();
 	const sessionId = current.activeSession.getStore();
