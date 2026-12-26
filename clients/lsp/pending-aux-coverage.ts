@@ -576,10 +576,6 @@ export function markPendingAuxiliaryCoverage(
 					...rest
 				} = pair;
 				const mergedIntent = intentForPair(pair, intent, served === true);
-				const nextServed =
-					rearmedAtMs === undefined
-						? served === true
-						: served === true || pair.served === true;
 				storeEntry(heldKey, {
 					...rest,
 					...(toldKeys && !textChanged && { toldKeys }),
@@ -588,7 +584,7 @@ export function markPendingAuxiliaryCoverage(
 					// read is still untold there (#6528 V1).
 					...(told && { deliveredAnswerAtMs: owedSince }),
 					...(mergedIntent && { intent: mergedIntent }),
-					...(nextServed && { served: true }),
+					...(served === true && { served: true }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
 				});

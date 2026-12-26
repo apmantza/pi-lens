@@ -2648,28 +2648,19 @@ export class LSPService {
 	}
 
 	/**
-	 * #6645 r6: the pairs a give-up outcome applies to: those that authorised
-	 * this read, plus every pair owed now for the same file and server. A newer
-	 * touch of the file, or a re-arm clone made during the read, is covered by
-	 * the same read; a different session's owed pair shares the file/server
-	 * outcome too.
+	 * #6645 r6/r8: the pairs a give-up outcome applies to: those that authorised
+	 * this read, plus every pair owed now for the same file and server. Every
+	 * caller has just checked the document is not open on the live server, so a
+	 * previously served pair is owed again after a restart or crash.
 	 */
 	private latePrimaryGiveUpTargets(
 		filePath: string,
 		serverId: string,
 		authorised: readonly PendingAuxCoverageEntry[] = [],
 	): PendingAuxCoverageEntry[] {
-		const current = this.pendingPrimaryPairs(filePath, serverId);
-		const servedSessions = new Set(
-			current
-				.filter((pair) => pair.served === true)
-				.map((pair) => pair.sessionId),
-		);
-		const targets = new Set<PendingAuxCoverageEntry>();
-		for (const pair of authorised)
-			if (pair.served !== true && !servedSessions.has(pair.sessionId))
-				targets.add(pair);
-		for (const pair of current) if (pair.served !== true) targets.add(pair);
+		const targets = new Set<PendingAuxCoverageEntry>(authorised);
+		for (const pair of this.pendingPrimaryPairs(filePath, serverId))
+			targets.add(pair);
 		return [...targets];
 	}
 
