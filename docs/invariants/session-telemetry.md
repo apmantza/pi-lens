@@ -205,11 +205,6 @@
   | an error listed on an edit that does not block, reported again | one line with the count, places and rules of the ones the transcript shows; the rows past the ten printed come in full next |
   | any of these with a different one told since (A, B, then A) | full again |
 
-  A short line names at most five places; a repeated row whose place the line
-  does not name stays untold and comes in full next. A cut place counts as told
-  for an error only when it was told as an error. Two stamps describe the same
-  write only when equal; an older stamp is another write.
-
   The MCP host and a nested call have no transcript to read, so they always get
   the full text.
 

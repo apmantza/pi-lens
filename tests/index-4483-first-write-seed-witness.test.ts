@@ -313,7 +313,6 @@ async function openSession(
 	await pi.emit("session_start", makeSessionStartEvent(), ctx());
 	await pi.emit("turn_start", {}, ctx());
 	let call = 0;
-	let lastToolDetails: unknown;
 	const read = async () => {
 		const id = `${name}-read-${++call}`;
 		await pi.emit(
@@ -413,22 +412,20 @@ async function openSession(
 			const changed = newText
 				.split("\n")
 				.map((l, i) => `+${firstLine + i} ${l}`);
-			const emitted = await pi.emit(
-				"tool_result",
-				{
-					toolName: "edit",
-					toolCallId: id,
-					input,
-					details: { diff: changed.join("\n") },
-					content: [{ type: "text", text: "edited" }],
-				},
-				ctx(),
+			return text(
+				await pi.emit(
+					"tool_result",
+					{
+						toolName: "edit",
+						toolCallId: id,
+						input,
+						details: { diff: changed.join("\n") },
+						content: [{ type: "text", text: "edited" }],
+					},
+					ctx(),
+				),
 			);
-			lastToolDetails = (emitted as { details?: unknown } | undefined)?.details;
-			return text(emitted);
 		},
-		/** The details the last edit result carried. */
-		toolDetails: () => lastToolDetails,
 		/** A compaction took the tool results away, and left the messages. */
 		forgetToolResults: () => pi.forgetToolResults(),
 		/** `turn_end` once every deferred run settled: what it persists. */
@@ -1573,33 +1570,44 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.end();
 	});
 
-	it("on the edit: the repeated line marks only the places it names as told", async () => {
+	it("with 12 repeated errors, a second turn end is silent and the next edit counts 12", async () => {
+		// RECURRENCE GUARDED: #6623. All repeated rows count as told by the
+		// decision on #6641, so a short line names the count of all twelve.
 		boundary.lsp.enabled = true;
 		const s = await openSession(
-			"e4b",
-			"scripts/e4b.sh",
+			"r12",
+			"scripts/r12.sh",
 			"#!/bin/sh\necho a\n" + "echo b # SCAN_ERR\n".repeat(12),
 		);
-		const rowsOf = (details: unknown) =>
-			(
-				(details as { "pi-lens"?: Array<{ rows?: Array<{ id: string }> }> })?.[
-					"pi-lens"
-				] ?? []
-			).flatMap((one) => one.rows ?? []);
-		const places = (details: unknown) =>
-			rowsOf(details).map((row) => row.id.split("@")[1]);
-		await s.edit("echo a", "echo c");
-		const second = await s.edit("echo c", "echo d");
-		expect(second).toContain("The same 10 errors as before are still in");
-		expect(second).toContain("+5 more");
-		expect(places(s.toolDetails()).sort()).toEqual(
-			["13:1", "14:1", "3:1", "4:1", "5:1", "6:1", "7:1"].sort(),
+		const other = path.join(path.dirname(s.target), "r12-other.sh");
+		const noise = async (n: number) => {
+			await s.create(`r12-o${n}`, { path: other, content: `echo ${n}\n` });
+			late(s.target);
+		};
+		await noise(0);
+		const first = await s.turnEnd();
+		const lines = Array.from({ length: 12 }, (_, i) => i + 3);
+		for (const line of lines)
+			expect(first).toContain(
+				`scripts/r12.sh:${line}:1 [Semgrep:rule-x] untrusted input`,
+			);
+		// A second turn end on the same write tells nothing.
+		await noise(1);
+		expect(await s.turnEnd()).not.toContain("r12.sh");
+		// The next edit prints one short line with the count of all twelve.
+		const edit = await s.edit("echo a", "echo c");
+		expect(edit).toContain("The same 12 errors as before are still in");
+		expect(edit).toContain("+7 more");
+		expect(edit).not.toContain("untrusted input");
+		// Every repeated row was counted as told: the next turn end is silent
+		// and no error is told in full twice.
+		await noise(2);
+		const after = await s.turnEnd();
+		expect(after).not.toContain("r12.sh");
+		const full = `${first}\n${edit}\n${after}`.match(
+			/r12\.sh:\d+:1 \[Semgrep:rule-x\] untrusted input/g,
 		);
-		const third = await s.edit("echo d", "echo e");
-		expect(third).toContain("The same 12 errors as before are still in");
-		expect(places(s.toolDetails()).sort()).toEqual(
-			["3:1", "4:1", "5:1", "6:1", "7:1"].sort(),
-		);
+		expect(full).toHaveLength(12);
 		await s.end();
 	});
 

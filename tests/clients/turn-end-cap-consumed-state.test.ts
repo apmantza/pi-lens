@@ -3285,56 +3285,6 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
-	it("a repeated short line records only the places it names", async () => {
-		// RECURRENCE GUARDED: #6623. The short line names five places and counts
-		// the rest, so recording every repeated row marked unseen places told.
-		const rig = makeRig("pi-lens-6623-repeat-named-");
-		try {
-			const host = piHost(rig);
-			const file = path.join(rig.cwd, "run.ts");
-			touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
-			const rows = Array.from({ length: 8 }, (_, i) => ({
-				...runnerDiagnostic(file, "same message"),
-				id: `r-${i}`,
-				rule: "same-rule",
-				line: i + 1,
-				column: 1,
-				severity: "error" as const,
-				lateDelta: "unknown" as const,
-			}));
-			const defer = (at: number) => {
-				const stamp = new Date(Date.now() - 60_000 + at * 1_000);
-				fs.utimesSync(file, stamp, stamp);
-				deferRunnerFindings({
-					filePath: file,
-					cwd: rig.cwd,
-					projectRoot: rig.cwd,
-					runnerId: "lsp",
-					markedAtMs: Date.now(),
-					promise: Promise.resolve({
-						status: "succeeded",
-						semantic: "warning",
-						diagnostics: rows,
-					}),
-				});
-			};
-			defer(0);
-			const first = await lateTurn(rig, host);
-			expect(first?.details.rows).toHaveLength(8);
-			defer(1);
-			const second = await lateTurn(rig, host);
-			expect(second?.content).toContain(
-				"The same 8 errors as before are still in",
-			);
-			expect(second?.content).toContain("+3 more");
-			expect(second?.details.rows).toHaveLength(5);
-			// The three unnamed places stay untold and wait for the next turn.
-			expect(pendingRunnerFindingsSize()).toBe(1);
-		} finally {
-			rig.cleanup();
-		}
-	});
-
 	it("ends a result whose first row alone cannot fit", async () => {
 		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
 		// advance past: requeued, it would lead every message from then on.
