@@ -1817,6 +1817,53 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.end();
 	});
 
+	// #6636 + #6623: an old warning on a line the edit did not write stays in
+	// the panel only, also when it arrives in a late answer; the new warning and
+	// the old error are told once, and a turn end with no edit repeats none.
+	it("a late answer after a first edit: new warning and old error once, old warning in the panel only", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"pair-late",
+			"scripts/pair-late.sh",
+			"#!/bin/sh\necho a # SCAN_WARN says old\necho b # SCAN_ERR says old\necho c\n",
+		);
+		const panel = () =>
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.flatMap((f) => (f.diagnostics ?? []).map((d) => `${d.line}:${d.rule}`))
+				.sort();
+		const edit = await s.edit("echo c", "echo d # SCAN_WARN says new");
+		expect(edit).toContain("L3: [Semgrep:rule-x] says old");
+		expect(edit).not.toContain("L2: [Semgrep:rule-x]");
+		expect(edit).not.toContain("says new");
+		expect(
+			(await rows(s.target, "dispatch_complete")).at(-1)?.metadata,
+		).toMatchObject({ heldBackNotes: 1, totalDiagnostics: 2 });
+		expect(panel()).toEqual([
+			"2:Semgrep:rule-x",
+			"3:Semgrep:rule-x",
+			"4:Semgrep:rule-x",
+		]);
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(panel()).toEqual([
+			"2:Semgrep:rule-x",
+			"3:Semgrep:rule-x",
+			"4:Semgrep:rule-x",
+		]);
+		expect(first).toContain(":4:1 [Semgrep:rule-x] says new");
+		expect(first.match(/says new/g)).toHaveLength(1);
+		// The edit told the old error once; the late answer does not repeat it.
+		expect(first).not.toContain("says old");
+		expect(first).not.toContain(":2:1 [Semgrep:rule-x]");
+		expect(first).toContain(cannotTell(1));
+		const next = await s.turnEnd();
+		expect(next).not.toContain("opengrep");
+		expect(next).not.toContain("rule-x");
+		expect(next).not.toContain("cannot tell");
+		await s.end();
+	});
+
 	// #6623 F7. RECURRENCE GUARDED: the told row had no severity, so a warning
 	// the scanner now reports as an error was never told as one.
 	it.each(["turnEnd", "idle"] as const)(
