@@ -1149,8 +1149,10 @@ jobs:
             echo "::error::Windows Vitest wrote no JSON report (vitest exit $status)"
             exit 1
           fi
-          if [[ "$EVENT_NAME" != "pull_request" && "$status" != "0" ]]; then
-            exit "$status"
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            if [[ "$status" != "0" ]]; then
+              exit 1
+            fi
           fi
 
       # #6122: on a pull request a failure the weekly Windows known-red baseline
@@ -1171,7 +1173,7 @@ jobs:
           if [[ -s "$report" ]]; then
             { echo "## Windows changed tests against the known-red baseline"; cat "$report"; } >> "$GITHUB_STEP_SUMMARY"
           fi
-          exit "$status"
+          exit 1
 
       - name: Record Windows Vitest outcome
         # #3926: a failed checkout leaves no repository, so the summary must not

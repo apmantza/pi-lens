@@ -1841,6 +1841,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/lib/test-history-selection.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
+	"scripts/lib/win32-gate-population.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; main catches the throw and returns 1, failing the pull request enumeration instead of running the plain subset; #6122 [open-sites:1]",
 	"scripts/lib/test-runner-smoke.mjs":
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:4]",
 	"scripts/lint-js-advisory.mjs":
