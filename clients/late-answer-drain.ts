@@ -351,7 +351,7 @@ export function deliveredLateAnswer(
 
 /** One finding's row in {@link formatLateAnswerPart}. */
 export const lateAnswerRow = (displayPath: string, f: Diagnostic): string =>
-	`  ${displayPath}:${f.line}:${f.column} [${f.rule}] ${f.message}${inFileBeforeNote(f)}`;
+	`  ${displayPath}:${f.line ?? 1}:${f.column ?? 1} [${f.rule ?? f.id}] ${f.message}${inFileBeforeNote(f)}`;
 
 /** The one wording of a late answer's findings (#6471). */
 export function formatLateAnswerPart(args: {

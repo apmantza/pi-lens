@@ -73,7 +73,11 @@ describe("Dispatch Flow", () => {
 
 	it("#6625: every error that does not block is open, and a blocker is not", async () => {
 		// RECURRENCE GUARDED: a linter's advisory error reached no text at all.
-		const row = (rule: string, line: number, more: object): Diagnostic => ({
+		const row = (
+			rule: string,
+			line: number,
+			more: Partial<Diagnostic>,
+		): Diagnostic => ({
 			id: rule,
 			tool: "lint",
 			rule,

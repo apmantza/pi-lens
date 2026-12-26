@@ -237,7 +237,7 @@ export function rememberLateDelta(
 	place: (result: RunnerResult) => RunnerResult,
 ): void {
 	deltaSession = ctx.deltaMode;
-	byFile.set(normalizeMapKey(ctx.filePath), place);
+	byFile.set(ctx.filePath, place);
 }
 
 /** A late language-server answer's rows, marked by the file's last dispatch. */
