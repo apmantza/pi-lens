@@ -122,16 +122,19 @@ export function requestsBehindWaits(rows, importers) {
 	];
 	const waits = rows.flatMap((row) => {
 		if (row.phase !== "lsp_diagnostics_timeout") return [];
-		const startedAt = at(row) - row.durationMs - WAIT_SLACK_MS;
-		const covered = timedOut
-			.filter(
-				(pull) =>
-					pull.filePath === row.filePath &&
-					at(pull) >= startedAt &&
-					at(pull) <= at(row),
-			)
-			.reduce((sum, pull) => sum + pull.durationMs, 0);
-		return row.durationMs - covered > WAIT_SLACK_MS ? [row.filePath] : [];
+		// Each request counts only inside the wait, and an overlap only once.
+		const endedAt = at(row);
+		let coveredTo = endedAt - row.durationMs;
+		let uncovered = 0;
+		const spans = timedOut
+			.filter((pull) => pull.filePath === row.filePath)
+			.map((pull) => [at(pull) - pull.durationMs, at(pull)])
+			.sort((x, y) => x[0] - y[0]);
+		for (const [from, to] of [...spans, [endedAt, endedAt]]) {
+			uncovered += Math.max(0, Math.min(from, endedAt) - coveredTo);
+			coveredTo = Math.max(coveredTo, Math.min(to, endedAt));
+		}
+		return uncovered > WAIT_SLACK_MS ? [row.filePath] : [];
 	});
 	const cut = rows.flatMap((row) =>
 		row.phase === "lsp_pull_skipped_budget_exhausted" ||

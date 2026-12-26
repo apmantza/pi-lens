@@ -117,11 +117,24 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 		expect(override.rescansOnSave).toBeUndefined();
 	});
 
-	it("gives expert/vue no strategy entry at all", () => {
-		for (const serverId of ["expert", "vue"]) {
-			expect(getStrategy(serverId), serverId).toEqual(defaults);
-		}
+	it("gives vue no strategy entry at all", () => {
+		expect(getStrategy("vue")).toEqual(defaults);
 	});
+
+	// #6634: a timing field here would slow every edit, or end the wait on the
+	// parse-only answer.
+	it.each([undefined, "override"] as const)(
+		"expert holds its empty answers for a notice, at default timings (%s)",
+		(variant) => {
+			expect(getStrategy("expert", variant)).toEqual({
+				...defaults,
+				emptyUntilRefreshed: {
+					notice: "$/progress",
+					progressTitle: "Finding Completion Candidates",
+				},
+			});
+		},
+	);
 });
 
 describe("fsharp diagnostic strategy (#6050) — measured against the real fsautocomplete 0.87.0 binary", () => {

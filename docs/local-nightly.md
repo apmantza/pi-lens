@@ -18,6 +18,7 @@ node scripts/local-nightly.mjs --all                 every server
 | `--slow=N` | Gives the container 1/N of its CPU time. |
 | `--ref=<ref>` | Tests that commit. The default is the working tree, without ignored files. |
 | `--against=<ref>` | Runs the same rows on a second commit and lists the rows that differ. |
+| `--refresh=<program>` | Deletes one server program from the volume first, so pi-lens installs its newest version. Use the file name, such as `expert`. It works only for a program that pi-lens downloaded; the recipes in `scripts/provision-lsp-servers.sh` keep their pins. |
 | `--layers=a,b` | Limits the run to these layers. The handshake (`lsp`) always runs, because the others read its result. |
 | `--cpus=N`, `--memory-gb=N` | Change the limits. The defaults are 4 CPUs and 16 GB, like the GitHub runner. |
 | `--timeout-min=N` | Stops the image build, or one side, after this time. The default is 180. |
@@ -56,7 +57,7 @@ Measured on 2026-12-23 with the default limits, on a 32-core machine with a fast
 | Second run, `rust-borrow --layers=lsp-gate` | 16 seconds | no more |
 | Second run, `rust`, every layer | 1 minute | no more |
 
-The volume keeps the servers between runs, so a second run installs nothing. The image holds the runtimes. `--clean` returns the space. It never forces: if another container uses the image, it says which one and exits with 3.
+The volume keeps the servers between runs, so a second run installs nothing, and a server keeps its version until `--refresh`. The image holds the runtimes. `--clean` returns the space. It never forces: if another container uses the image, it says which one and exits with 3.
 
 If you interrupt the image build, the build stops, but podman keeps its stopped working containers. `podman ps --all --external` lists them.
 
