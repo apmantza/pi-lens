@@ -2345,9 +2345,13 @@ describe("Dispatch Flow", () => {
 				rule: "some-rule",
 				...fields,
 			});
-			const edits = () => {
+			const edits = (flag?: string) => {
 				const facts = new FactStore();
-				return async (result: Partial<RunnerResult>) => {
+				return async (
+					result: Partial<RunnerResult>,
+					content = "code\n".repeat(20),
+					line = 9,
+				) => {
 					registry = new RunnerRegistry();
 					registerRunner(
 						createMockRunner({
@@ -2364,12 +2368,12 @@ describe("Dispatch Flow", () => {
 					const ctx = createDispatchContext(
 						"test.ts",
 						"/project",
-						{ getFlag: () => false },
+						{ getFlag: (name: string) => name === flag },
 						facts,
 						undefined,
-						[{ start: 9, end: 9 }],
+						[{ start: line, end: line }],
 					);
-					facts.setFileFact(ctx.filePath, "file.content", "code\n".repeat(20));
+					facts.setFileFact(ctx.filePath, "file.content", content);
 					const told = await dispatchForFile(ctx, [
 						{ mode: "all", runnerIds: ["reporter"] },
 					]);
@@ -2410,6 +2414,39 @@ describe("Dispatch Flow", () => {
 				await edit({ inconclusive: true, answeredServerIds: ["two"] });
 
 				expect(await edit(both)).toEqual(["from two"]);
+			});
+
+			// Recurrence: a write that renamed an unused function said nothing of
+			// the new one: the rule and line were those of the old.
+			it("next edit: tells the finding a rewritten line has under its old id", async () => {
+				const edit = edits();
+				const unused = (name: string) => ({
+					diagnostics: [
+						row({
+							line: 1,
+							message: `${name} is unused`,
+							tool: "biome",
+							rule: "lint/correctness/noUnusedVariables",
+						}),
+					],
+				});
+				await edit(unused("one"), "function one() {}\n", 1);
+
+				expect(await edit(unused("two"), "function two() {}\n", 1)).toEqual([
+					"two is unused",
+				]);
+			});
+
+			// Recurrence: the old row's line number is of the old text, so the new
+			// edit's range says nothing of it.
+			it("next edit: an old warning moves off the edited line and is not told", async () => {
+				const edit = edits("lens-warnings-as-errors");
+				const at = (line: number) => ({
+					diagnostics: [row({ line, id: `row:${line}` })],
+				});
+				await edit(at(2), "a\nold\n", 1);
+
+				expect(await edit(at(3), "a\nadded\nold\n", 2)).toEqual([]);
 			});
 		});
 

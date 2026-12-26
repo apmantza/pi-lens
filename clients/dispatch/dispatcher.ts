@@ -433,7 +433,10 @@ export function deltaBaselineFactKey(filePath: string): string {
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
  *    message there is another finding (#5816);
- * 4. the same id, the weakest: it may name no place, and the words changed;
+ * 4. the same id on a line with the same text (`copyOf.lineHash`), the
+ *    weakest: it may name no place, and the words changed. On other text it is
+ *    another finding: a rewrite that renames an unused function leaves a new
+ *    unused one at its id (#6636);
  * 5. the same problem under another tool's rule (`copyOf.restates`, #6590), at
  *    the same column first. The earlier row is then not fixed, and the later
  *    one is held back only where `copyOf.takesOver` accepts it.
@@ -452,6 +455,7 @@ function filterDelta<
 		restates: (a: T, b: T) => boolean;
 		takesOver: (d: T) => boolean;
 		movedKey: (d: T) => string | undefined;
+		lineHash: (d: T) => number | undefined;
 	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
@@ -482,7 +486,7 @@ function filterDelta<
 	pair((d) => JSON.stringify([copyOf.key(d), foldSpace(d.message)]));
 	pair((d) => JSON.stringify([d.id, foldSpace(d.message)]));
 	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
-	pair((d) => d.id);
+	pair((d) => JSON.stringify([d.id, copyOf.lineHash(d)]));
 
 	const restated = new Set<T>();
 	const sameColumn = (a: T, b: T) => a.column === b.column;
@@ -2420,11 +2424,14 @@ export async function dispatchForFile(
 		!isReportedError(d) &&
 		!blocksAsClassMember(d) &&
 		!(isPromotableWarning(d) && warningsAsErrors?.(d) === true);
-	const notes = reportable.filter(isNote);
-	const stamped = ctx.deltaMode ? stampRows(notes, ctx) : [];
-	const noteKeys = new Map(
-		stamped.map((d, i) => [notes[i] as Diagnostic, movedKey(d)]),
+	const stamped = new Map(
+		(ctx.deltaMode ? stampRows(reportable, ctx) : []).map((d, i) => [
+			reportable[i] as Diagnostic,
+			d,
+		]),
 	);
+	const noteKey = (d: Diagnostic): string | undefined =>
+		isNote(d) ? movedKey(stamped.get(d) ?? d) : undefined;
 	let heldBackNotes: Diagnostic[] = [];
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
@@ -2472,7 +2479,8 @@ export async function dispatchForFile(
 				// and so is a lint copy: the pending record names a blocker by
 				// tool and rule, so holding it back would drop the blocker.
 				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
-				movedKey: (d) => (noteKeys.has(d) ? noteKeys.get(d) : movedKey(d)),
+				movedKey: (d) => (stamped.has(d) ? noteKey(d) : movedKey(d)),
+				lineHash: (d) => (stamped.get(d) ?? d).lineHash,
 			},
 		);
 		const fresh = withoutUnknownNotes(filtered.new, isNote, place, look);
@@ -2517,7 +2525,7 @@ export async function dispatchForFile(
 			// place on other text is on a line the edit wrote.
 			const isNew = new Set(
 				withoutUnknownNotes(
-					notInLook(visibleDiagnostics, look, (d) => noteKeys.get(d)),
+					notInLook(visibleDiagnostics, look, noteKey),
 					isNote,
 					place,
 					look,
