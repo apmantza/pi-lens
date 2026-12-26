@@ -4695,6 +4695,26 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(text).not.toContain("COLD-WARN");
 	}, 30_000);
 
+	it("records a degradation when the late open cannot read the file", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read", gate });
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.unlinkSync(file);
+		fs.mkdirSync(file);
+		gate.resolve();
+		const recorded = await until(
+			() =>
+				getDegradationSummary().some(
+					(group) => group.kind === "lsp-late-primary-open",
+				),
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
 	it("a spawned primary that never comes up ends as a recorded coverage gap, not clean", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const gate = deferred<void>();
