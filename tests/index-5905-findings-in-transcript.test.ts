@@ -40,6 +40,7 @@ import {
 	stripToolTexts,
 } from "./support/pi-session-commit-gate.js";
 import { findingEntries, toldIn } from "./support/pi-session-findings.js";
+import { pinFixtureHome } from "./clients/test-utils.js";
 import {
 	type PiFauxReply,
 	type PiFauxReplyFactory,
@@ -648,6 +649,40 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 				"YAML clean",
 			);
 			expect(toldEntries(handle)).toEqual([]);
+		},
+	);
+
+	it(
+		"draws the resolved path for a home-relative write",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6623. The shown label resolved the raw `~/`
+			// spelling against cwd and named a path that cannot exist.
+			const { home, restore } = pinFixtureHome("told-line-tilde");
+			const proj = path.join(home, "proj");
+			try {
+				fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+				const again = () => step(writeTarget("~/proj/src/good.yaml", "a: 1\n"));
+				const handle = await startPiSession({
+					root: fixture.root,
+					cwd: proj,
+					flags: new Map([...GUARDED_FLAGS, ["no-delta", false]]),
+					responses: [again(), again(), again(), endTurn("done")],
+				});
+				try {
+					await handle.prompt("/lens-context-show-toggle");
+					await handle.prompt("p1");
+					const lines = toldEntries(handle);
+					expect(lines).toHaveLength(1);
+					expect(drawn(handle, lines[0])).toBe(
+						"pi-lens told the agent: advisory notes in src/good.yaml",
+					);
+				} finally {
+					await handle.dispose();
+				}
+			} finally {
+				restore();
+			}
 		},
 	);
 

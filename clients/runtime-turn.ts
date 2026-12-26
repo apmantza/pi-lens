@@ -6960,9 +6960,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						part: lateAuxPart,
 						onDelivered: () => {
 							// A part that leads the message and cannot fit counts as
-							// delivered, though the cap cut some of its rows.
+							// delivered, though the cap cut some of its rows. With no row
+							// of it printed, the pair is not restored: keeping it would
+							// lead every message the same way and starve later answers.
 							const cut = settleLateRows(lateAuxPath, split);
-							if (cut.length > 0) {
+							if (cut.length > 0 && cut.length < said.length) {
 								keepUntold(cut);
 								return;
 							}

@@ -42,12 +42,13 @@ import {
 import type { RenderedFor } from "./dispatch/utils/format-utils.js";
 import { errorClassName } from "./error-class.js";
 import { hashText } from "./finding-identity.js";
-import { freshnessFromMtime, statFindingPath } from "./freshness.js";
+import { statFindingPath } from "./freshness.js";
 import {
 	formatBlockerPlaces,
 	inlineBlockerLines,
 	isCrossFileBlocker,
 	MAX_SHOWN_PLACES,
+	namedBlockerDiagnostics,
 } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
 import { normalizeMapKey } from "./path-utils.js";
@@ -642,7 +643,7 @@ function addShownRow(all: Map<string, ShownRows>, row: ToldRow): void {
 			: {
 					mtimeMs: row.mtimeMs,
 					places: new Map(),
-					earlier: fullPlaces(before).length,
+					earlier: fullPlaces(before).length + (before?.earlier ?? 0),
 					earlierMs: before?.mtimeMs,
 				};
 	all.set(finding, shown);
@@ -763,17 +764,16 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			const told = shown?.places.get(rowPlace(row));
 			return (
 				shown?.mtimeMs !== undefined &&
+				row.mtimeMs !== undefined &&
+				// Both are the file's own time: equal stamps are the same write,
+				// and an older stamp is another write (a restore).
+				row.mtimeMs === shown.mtimeMs &&
 				// A short line tells an error only while its full text is there; a
-				// clipped first row was told, but is not its full text.
+				// clipped first row was told, but is not its full text, and a cut
+				// place covers an error only when it was told as an error.
 				(row.kind === "error"
-					? told?.full === true || told?.cut === true
-					: told !== undefined) &&
-				// Both are the file's own time, so no clock skew needs a tolerance.
-				freshnessFromMtime({
-					mtimeMs: row.mtimeMs,
-					referenceMs: shown.mtimeMs,
-					toleranceMs: 0,
-				}).verdict === "fresh"
+					? told?.full === true || (told?.cut === true && told.kind === "error")
+					: told !== undefined)
 			);
 		},
 		toldBefore: (row) => {
@@ -798,7 +798,10 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			if (own?.cut === true && own.full !== true) return [];
 			return since
 				? Array.from({ length: Math.max(0, shown.earlier) }, () => "")
-				: fullPlaces(shown);
+				: [
+						...fullPlaces(shown),
+						...Array.from({ length: Math.max(0, shown.earlier) }, () => ""),
+					];
 		},
 		startedRequest: (rows) => {
 			if (!started) {
@@ -918,7 +921,7 @@ export interface SplitRows {
 	old: number;
 	/** How many rows were told since the file was last written. */
 	alreadyTold: number;
-	/** The record of each listed and each repeated row. */
+	/** The record of each listed row and each repeated row the line names. */
 	rowOf: ReadonlyMap<Diagnostic, ToldRow>;
 	/**
 	 * #6623: listed rows the transcript told at an earlier write, whole or cut.
@@ -995,9 +998,12 @@ export function splitLateRows(
 		rowOf.set(finding, row);
 		if (!isError || finding.lateDelta === undefined) continue;
 		const id = rowFinding(row);
-		const left = full.get(id) ?? [
-			...(transcript?.shownInFull(row, errorGoneAt(rowPath, id)) ?? []),
-		];
+		// A cut place has no full text of its own; it must not inherit another
+		// place's full text from the shared pool.
+		const available =
+			transcript?.shownInFull(row, errorGoneAt(rowPath, id)) ?? [];
+		if (available.length === 0) continue;
+		const left: string[] = full.get(id) ?? [...available];
 		full.set(id, left);
 		marked.push({ finding, row, left });
 	}
@@ -1018,6 +1024,12 @@ export function splitLateRows(
 	const asks = asksOldErrorFixes() && same.some(isOld);
 	const more = unknown.length;
 	const named = (first && rowOf.get(first)?.file) || file;
+	// The repeated line names at most five places and counts the rest: only the
+	// named rows are told; the others stay untold.
+	const namedRepeated = new Set(
+		first ? namedBlockerDiagnostics(same, first.filePath) : [],
+	);
+	for (const one of same) if (!namedRepeated.has(one)) rowOf.delete(one);
 	const listed = [...rowOf.keys()].filter((one) => !repeated.has(one));
 	const toldBefore = new Set<Diagnostic>();
 	for (const one of listed) {
@@ -1122,11 +1134,15 @@ export function lateFindingsPart(args: {
 		(finding.tool === "lsp"
 			? (finding.rule?.split(":")[0] ?? "the language server")
 			: finding.tool);
-	const byTool = new Map<string, Diagnostic[]>();
 	// #6623: splitLateRows orders untold rows before cut ones, errors first.
+	// Keep contiguous tool groups so a later tool row cannot move ahead of a
+	// told row from another tool; a heading repeats when its tool returns.
+	const groups: Array<{ tool: string; findings: Diagnostic[] }> = [];
 	for (const finding of split.listed) {
 		const tool = toolOf(finding);
-		byTool.set(tool, [...(byTool.get(tool) ?? []), finding]);
+		const last = groups.at(-1);
+		if (last?.tool === tool) last.findings.push(finding);
+		else groups.push({ tool, findings: [finding] });
 	}
 	const note =
 		args.suppressed > 0
@@ -1151,11 +1167,14 @@ export function lateFindingsPart(args: {
 	const countedFile =
 		(counted[0] && split.rowOf.get(counted[0])?.file) || args.file;
 	// The short line names the file itself.
-	if (byTool.size === 0 && counted.length > 0)
+	if (groups.length === 0 && counted.length > 0)
 		text = `${[...new Set(counted.map(toolOf))].join(", ")}${split.repeatedLine ? "" : ` on ${countedFile}`}${note}:\n  `;
 	// Before the rows: forty warnings do not push an error past the cap.
-	count(split.repeatedLine, split.repeated);
-	for (const [tool, findings] of byTool) {
+	count(
+		split.repeatedLine,
+		split.repeated.filter((finding) => split.rowOf.has(finding)),
+	);
+	for (const { tool, findings } of groups) {
 		const counts = countRows(findings.map((one) => ({ kind: rowKind(one) })));
 		const before = args.carried
 			? ` before your last edit and has not reported since; ${findings.length === 1 ? "it" : "they"} may be fixed`
