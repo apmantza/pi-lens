@@ -316,12 +316,14 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 
 	it("a pull that fails after a dropped answer still ends at the first deadline", async () => {
 		let fail = (): void => undefined;
-		const failSecond = new Promise<void>((resolve) => {
+		const failThird = new Promise<void>((resolve) => {
 			fail = resolve;
 		});
-		const { state, pulls } = pullingState(async (n) => {
+		const { state, pulls } = pullingState(async (n, token) => {
 			if (n === 1) return clean();
-			await failSecond;
+			// The hold's own pull runs out, and the server answers its cancel.
+			if (n === 2) return held(n, token);
+			await failThird;
 			throw Object.assign(new Error("internal"), { code: -32603 });
 		});
 		register(state);
@@ -332,7 +334,7 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		fail();
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
-		expect(pulls).toHaveLength(2);
+		expect(pulls).toHaveLength(3);
 		expect(seen).toEqual({ outcome: "deadline-expired", atMs: BUDGET });
 	});
 

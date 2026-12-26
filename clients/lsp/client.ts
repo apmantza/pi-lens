@@ -150,6 +150,7 @@ import {
 	armPendingReceipt,
 	cancelAllPendingReceipts,
 	carryExpectedPublicationsAcrossClose,
+	abandonedPullBlocks,
 	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
@@ -208,6 +209,8 @@ import {
 	storePushAnswer,
 	storeRelatedPullAnswer,
 	takePendingReceipt,
+	noteServerTold,
+	toldRevisionOf,
 	trackAbandonedPullRequest,
 } from "./diagnostic-evidence.js";
 // #6234: the evidence store's public names, kept importable from client.ts.
@@ -2883,6 +2886,7 @@ function recordSentContent(
 	const scan = scanDocumentContent(content);
 	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
+	if (previous?.hash !== hash) noteServerTold(state);
 	// #6041: the send left, so its answer may land, recorded or not below.
 	noteAnswerableSend(
 		state,
@@ -4397,7 +4401,10 @@ function setupConnectionLifecycle(
 type PullDiagnosticsOutcome =
 	| { status: "found"; count: number }
 	| { status: "clean" }
-	| { status: "unavailable" };
+	| UnavailablePull;
+
+/** `unsent`: no request went out, so there is no answer to wait for (#6627). */
+type UnavailablePull = { status: "unavailable"; unsent?: true };
 
 /**
  * One diagnostic SOURCE's outcome. `primaryCount` is the part of `count` that
@@ -4408,7 +4415,7 @@ type PullDiagnosticsOutcome =
 type PullSourceOutcome =
 	| { status: "found"; count: number; primaryCount: number }
 	| { status: "clean" }
-	| { status: "unavailable" };
+	| UnavailablePull;
 
 /** Margin between each source's own request timeout and the race's backstop
  *  deadline, so the natural "all sources settled" path wins over the backstop
@@ -4527,7 +4534,9 @@ function aggregatePullOutcomes(
 	// (`raceToCompletion` drops still-pending promises from its result array, so
 	// "every source settled, none errored" is the only shape that reads clean.)
 	if (outcomes.some((o) => o.status === "unavailable")) {
-		return { status: "unavailable" };
+		return outcomes.every((o) => o.status === "unavailable" && o.unsent)
+			? { status: "unavailable", unsent: true }
+			: { status: "unavailable" };
 	}
 	return outcomes.some((o) => o.status === "clean")
 		? { status: "clean" }
@@ -4686,6 +4695,32 @@ async function requestPullWithRetrigger<T>(args: {
 	}
 }
 
+/** #6627: a pull held back by an open one leaves its record, once per source. */
+function pullBlockedByOpenRequest(
+	state: LSPClientState,
+	sourceKey: string,
+	filePath: string,
+): boolean {
+	const cause = abandonedPullBlocks(state, sourceKey);
+	if (cause === undefined) return false;
+	emitBounded(
+		"lsp_pull_skipped_request_open",
+		`${state.serverId}::${sourceKey}`,
+		{
+			type: "phase",
+			filePath,
+			durationMs: 0,
+			metadata: { cause, server: state.serverId },
+		},
+		{
+			ledgerKind: "lsp-pull-skipped-request-open",
+			reason: `pull not sent on ${state.serverId}: an earlier one is still open (${cause})`,
+			risingEdgePer: "identity",
+		},
+	);
+	return true;
+}
+
 async function pullDiagnosticSource(
 	state: LSPClientState,
 	filePath: string,
@@ -4727,7 +4762,7 @@ async function pullDiagnosticSource(
 				reason: `pull skipped on ${state.serverId}: budget already exhausted (${budgetMs}ms remaining)`,
 			},
 		);
-		return { status: "unavailable" };
+		return { status: "unavailable", unsent: true };
 	}
 	const uri = documentUri(state, filePath, normalizedPath);
 	// #1104: echo the last resultId we hold for this document so a server that
@@ -4738,9 +4773,10 @@ async function pullDiagnosticSource(
 	// issued per source, so echoing a syntax id on a semantic request asks the
 	// server to compare against a basis it never handed out.
 	const sourceKey = pullSourceKey(normalizedPath, identifier);
-	if (state.evidence.abandonedPullRequests?.has(sourceKey)) {
-		return { status: "unavailable" };
+	if (pullBlockedByOpenRequest(state, sourceKey, normalizedPath)) {
+		return { status: "unavailable", unsent: true };
 	}
+	const told = toldRevisionOf(state);
 	const previousResultId = state.evidence.pullResultIds.get(sourceKey);
 	// #1667: the generation this pull was computed against. A resync landing
 	// while the request is in flight bumps it, and every write below is dropped
@@ -4790,6 +4826,7 @@ async function pullDiagnosticSource(
 			sourceKey,
 			pullOutcome.attempt.settlement.wirePromise ??
 				pullOutcome.attempt.requestPromise,
+			told,
 		);
 		pullOutcome.attempt.abort.abort();
 		return { status: "unavailable" };
@@ -4819,6 +4856,7 @@ async function pullDiagnosticSource(
 				state,
 				sourceKey,
 				attempt.settlement.wirePromise ?? attempt.requestPromise,
+				told,
 			);
 			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
@@ -5242,8 +5280,11 @@ export async function clientRequestWorkspaceDiagnostics(
 	// and sends nothing.
 	const abortSignal = getAmbientAbortSignal();
 	if (abortSignal?.aborted) return undefined;
-	if (state.evidence.abandonedPullRequests?.has(WORKSPACE_PULL_SCOPE))
+	if (
+		pullBlockedByOpenRequest(state, WORKSPACE_PULL_SCOPE, WORKSPACE_PULL_SCOPE)
+	)
 		return undefined;
+	const told = toldRevisionOf(state);
 	// #1104: echo every resultId we hold from a PRIOR pull so the server can
 	// answer `kind: "unchanged"` for files it hasn't recomputed, instead of
 	// resending (and us re-hashing) every file on every sweep.
@@ -5311,6 +5352,7 @@ export async function clientRequestWorkspaceDiagnostics(
 			WORKSPACE_PULL_SCOPE,
 			workspaceOutcome.attempt.settlement.wirePromise ??
 				workspaceOutcome.attempt.requestPromise,
+			told,
 		);
 		workspaceOutcome.attempt.abort.abort();
 		return undefined;
@@ -5333,6 +5375,7 @@ export async function clientRequestWorkspaceDiagnostics(
 				state,
 				WORKSPACE_PULL_SCOPE,
 				attempt.settlement.wirePromise ?? attempt.requestPromise,
+				told,
 			);
 			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
@@ -5844,6 +5887,7 @@ async function pullDiagnosticsWhenReady(
 			requestBudgetMs = deadlineAt - Date.now();
 			continue;
 		}
+		if (outcome.status === "unavailable" && outcome.unsent) return outcome;
 		// A server that has just finished loading cancels the pulls it queued
 		// (-32802, measured on rust-analyzer 1.99.1) and answers the next one, so
 		// "unavailable" after a readiness wait is asked again, not read as a
@@ -6059,7 +6103,10 @@ export async function clientWaitForDiagnostics(
 		);
 		return "answered";
 	};
-	let deferredPull: { startedAt: number; deadlineAt: number } | undefined;
+	let deferredPull: { startedAt: number } | undefined;
+	// #6627: a push wait after a pull ends with the pull's own budget, and there
+	// is none after a pull that never went out.
+	let pullPhase: { deadlineAt: number; unsent: boolean } | undefined;
 	if (state.workspaceDiagnosticsSupport.mode === "pull") {
 		// #240: an unavailable pull is not clean, even without a version baseline.
 		// #1639: the settle operation's OWN clock — durationMs on the eventual
@@ -6095,6 +6142,8 @@ export async function clientWaitForDiagnostics(
 		if (firstPull === PULL_UNSETTLED) return unansweredPullOutcome();
 		let outcome = firstPull;
 		if (outcome.status === "found") return settlePull(pullSettleStartedAt);
+		const unsent = outcome.status === "unavailable" && outcome.unsent === true;
+		pullPhase = { deadlineAt: pullDeadlineAt, unsent };
 		let cleanGeneration =
 			outcome.status === "clean"
 				? pullGenerationFor(state, normalizedPath)
@@ -6132,6 +6181,7 @@ export async function clientWaitForDiagnostics(
 		// settles it.
 		while (
 			outcome.status !== "found" &&
+			!unsent &&
 			// #6014: a refused pull made the server push-only
 			// (`recordPullFailure`): no re-pull, the push wait below takes its
 			// publishes.
@@ -6189,7 +6239,10 @@ export async function clientWaitForDiagnostics(
 			!readingAnswers(readStoredAnswer(state, normalizedPath))
 		) {
 			noteReadinessGate(state);
-			return enterAgain(pullDeadlineAt);
+			// #6627: only a pass that sent a request may start again. One that sent
+			// nothing (the same content, the open limit, a used-up budget) would
+			// repeat at once, without a wait and without an end.
+			return unsent ? unansweredPullOutcome() : enterAgain(pullDeadlineAt);
 		}
 		if (outcome.status === "found" || sawClean)
 			return settlePull(pullSettleStartedAt);
@@ -6200,10 +6253,7 @@ export async function clientWaitForDiagnostics(
 			const replacement = freshPullAnswer();
 			if (pending && replacement?.length === 0) {
 				// Neither wait gets a second budget to drain a later publish.
-				deferredPull = {
-					startedAt: pullSettleStartedAt,
-					deadlineAt: pullDeadlineAt,
-				};
+				deferredPull = { startedAt: pullSettleStartedAt };
 			} else if (options.pullOnly) {
 				return replacement
 					? settlePull(pullSettleStartedAt)
@@ -6229,7 +6279,13 @@ export async function clientWaitForDiagnostics(
 					state.evidence.diagnosticDocVersions?.has(normalizedPath) === true) ||
 				freshPullAnswer() !== undefined));
 
-	if (readyAtArm && !laterReceiptPending()) return "answered";
+	if (!laterReceiptPending()) {
+		// #6627: without a request, only an answer newer than the caller's
+		// baseline counts; what is stored from before is not one.
+		const unasked = pullPhase?.unsent === true;
+		if (readyAtArm && !(unasked && minVersion === undefined)) return "answered";
+		if (unasked) return "deadline-expired";
+	}
 	// #4785 F4: a wait resolves before its deadline only while an answer for
 	// the path is stored. The touch reads "no answer" only from a wait that ran
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
@@ -6255,7 +6311,7 @@ export async function clientWaitForDiagnostics(
 		return answerStored();
 	};
 
-	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
+	const deadlineAt = pullPhase?.deadlineAt ?? options.pushDeadlineAt;
 	const pushBudgetMs =
 		deadlineAt === undefined ? timeoutMs : Math.max(0, deadlineAt - Date.now());
 	const pushDeadlineAt = Date.now() + pushBudgetMs;
@@ -8015,6 +8071,7 @@ async function closeDocumentOnce(
 			uri: documentUri(state, filePath, normalizedPath),
 		},
 	});
+	noteServerTold(state);
 	state.openDocuments.delete(normalizedPath);
 	state.closedDocuments?.add(normalizedPath);
 	state.openDocumentUris?.delete(normalizedPath);
@@ -9425,6 +9482,7 @@ export async function createLSPClient(options: {
 			if (wanted.length === 0) return;
 			const at = flushedAt;
 			const covers = watchedFileMatcher(state);
+			noteServerTold(state);
 			void safeSendNotification(
 				state.connection,
 				"workspace/didChangeWatchedFiles",

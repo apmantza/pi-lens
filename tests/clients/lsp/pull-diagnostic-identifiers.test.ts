@@ -663,7 +663,8 @@ describe("#1667 unregisterCapability retires a source", () => {
 		// A skipped wait sends nothing. Only the old clean can renew the union here.
 		const skipped = wait(4);
 		old.resolve({ ...clean, resultId: "old" });
-		await vi.advanceTimersByTimeAsync(300);
+		// The first wait holds its own empty answer: the skipped one no longer does.
+		await vi.advanceTimersByTimeAsync(600);
 		expect(send).toHaveBeenCalledTimes(4);
 		expect(await first).toBe("answered");
 		expect(await skipped).toBe("deadline-expired");

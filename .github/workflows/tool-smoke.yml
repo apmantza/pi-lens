@@ -905,6 +905,10 @@ jobs:
       # the step. typescript-go's row also runs the rename phase (#1677): it
       # restores the exporter, moves it through the rename tool's service call
       # and requires each importer to reach the verdict its file calls for.
+      # Every row then breaks and repairs the exporter of a generated project
+      # with eight more importers, in quick succession (#6627): the FIRST cascade
+      # after each edit must conclude, with production's waits and no second try,
+      # and a server that is asked must have a request behind every wait.
       # `--times-out` leaves the measured time-to-conclusive per server, uploaded
       # below as the #1549 budget input; the first measured table is committed
       # as tests/fixtures/lsp-cascade/measurements.json. The step reads the handshake census above
@@ -920,7 +924,7 @@ jobs:
       - name: LSP cascade layer (edit an exporter, importers conclude)
         id: lsp_cascade
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 35
         env:
           JDTLS_PATH: ${{ steps.jdtls.outputs.path }}
           JAVA_HOME: ${{ steps.java25.outputs.path }}

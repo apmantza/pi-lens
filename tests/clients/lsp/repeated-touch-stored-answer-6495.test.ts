@@ -488,6 +488,36 @@ describe("#6495 a repeated touch of the same text", () => {
 		expect(scanner.wait).toHaveBeenCalledTimes(1);
 	});
 
+	// Recurrence #6627: an importer asked 976 ms after the exporter's save had
+	// 24 ms for its pull. That save's window is for a server that re-checks by
+	// itself; one that is asked has the whole budget from the ask.
+	it.each([
+		["the rest of the save's window", "push-only", false],
+		["its whole budget when it is asked", "pull", true],
+	] as const)("gives a server %s", async (_name, mode, whole) => {
+		const scanner = await arm();
+		scanner.wait.mockImplementationOnce(async () => scanner.publish([]));
+		await scanner.touch(V1);
+		const budget = scanner.wait.mock.calls[0]?.[1] as number;
+		scanner.wait.mockClear();
+		vi.spyOn(scanner.client, "getWorkspaceDiagnosticsSupport").mockReturnValue({
+			...scanner.client.getWorkspaceDiagnosticsSupport(),
+			mode,
+		});
+		noteWorkspaceFileCreated(
+			"opengrep",
+			scanner.client.root,
+			[path.join(env.tmpDir, "src", "other.ts")],
+			Date.now() - budget / 2,
+			"holders",
+		);
+
+		await scanner.touch(V1);
+		const given = scanner.wait.mock.calls[0]?.[1] as number;
+		if (whole) expect(given).toBe(budget);
+		else expect(given).toBeLessThanOrEqual(budget / 2);
+	});
+
 	// Recurrence: #6541, a drift heal's record names the root as
 	// `normalizeMapKey` spells it; compared with the client's own spelling
 	// (backslashes on Windows) it matched no client, and the touch did not wait.

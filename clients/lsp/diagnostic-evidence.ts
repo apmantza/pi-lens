@@ -19,6 +19,18 @@ import type { StoredDiagnosticBinding } from "./diagnostic-binding.js";
 import { readLateAuxRearmTtlMs } from "./pending-aux-coverage.js";
 import type { RuleId } from "./spec-contract.js";
 
+/** #6627: a pull nobody waits for any more that the server has not settled,
+ *  and the {@link toldRevisionOf} it was sent under. */
+interface AbandonedPull {
+	readonly told: number;
+	readonly request: Promise<unknown>;
+}
+
+/** #1889: with this many abandoned pulls open, a source sends no more. A pull
+ *  counts only once it is abandoned, so touches that overlap can each send one
+ *  first and leave more open than this (5 seen with four at once). */
+const MAX_ABANDONED_PULLS = 2;
+
 /**
  * #6234 (scope update): one client's diagnostic evidence, exposed at
  * `LSPClientState.evidence` as a read-only view. The mutable fields live in
@@ -43,7 +55,8 @@ interface EvidenceState {
 	pullGenerations?: Map<string, number>;
 	pullRequestSequences?: Map<string, number>;
 	lastPullRequestSequence?: number;
-	abandonedPullRequests?: Map<string, Promise<unknown>>;
+	abandonedPullRequests?: Map<string, AbandonedPull[]>;
+	toldRevision?: number;
 	workspacePullResultCache: Map<string, WorkspacePullResult>;
 	pullAnswerVersions?: WeakMap<readonly ReadonlyDiagnostic[], number>;
 	documentPullOutcome?: "answered" | "failed";
@@ -134,8 +147,9 @@ export interface DiagnosticEvidence {
 	readonly pullRequestSequences: ReadonlyMap<string, number> | undefined;
 	readonly lastPullRequestSequence: number | undefined;
 	readonly abandonedPullRequests:
-		| ReadonlyMap<string, Promise<unknown>>
+		| ReadonlyMap<string, readonly AbandonedPull[]>
 		| undefined;
+	readonly toldRevision: number | undefined;
 	readonly workspacePullResultCache: ReadonlyMap<
 		string,
 		WorkspacePullResultView
@@ -245,6 +259,9 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get abandonedPullRequests() {
 			return data.abandonedPullRequests;
+		},
+		get toldRevision() {
+			return data.toldRevision;
 		},
 		get workspacePullResultCache() {
 			return data.workspacePullResultCache;
@@ -1319,21 +1336,57 @@ export function retractUnscannedEmptyPublications(
 	return retracted;
 }
 
+/** #6627: the server was told of a change (a document's text, a closed or
+ *  created file), so an open pull may answer for older content. A re-send of
+ *  the same text and a save change nothing here. */
+export function noteServerTold(state: LSPClientState): void {
+	const evidence = dataOf(state);
+	evidence.toldRevision = (evidence.toldRevision ?? 0) + 1;
+}
+
+/** #6627: what an answer given now would be about: everything the server was
+ *  told, and the readiness it announced. */
+export function toldRevisionOf(state: LSPClientState): number {
+	return (
+		(dataOf(state).toldRevision ?? 0) + (state.serverStatus?.revision ?? 0)
+	);
+}
+
+/** `told` is the {@link toldRevisionOf} read before the send. */
 export function trackAbandonedPullRequest(
 	state: LSPClientState,
 	sourceKey: string,
-	requestPromise: Promise<unknown>,
+	request: Promise<unknown>,
+	told: number,
 ): void {
 	const evidence = dataOf(state);
-	if (!evidence.abandonedPullRequests)
-		evidence.abandonedPullRequests = new Map();
-	evidence.abandonedPullRequests.set(sourceKey, requestPromise);
+	evidence.abandonedPullRequests ??= new Map();
+	const open = evidence.abandonedPullRequests;
+	const pull: AbandonedPull = { told, request };
+	open.set(sourceKey, [...(open.get(sourceKey) ?? []), pull]);
 	const release = () => {
-		if (evidence.abandonedPullRequests?.get(sourceKey) === requestPromise) {
-			evidence.abandonedPullRequests.delete(sourceKey);
-		}
+		const left = (open.get(sourceKey) ?? []).filter((one) => one !== pull);
+		if (left.length > 0) open.set(sourceKey, left);
+		else open.delete(sourceKey);
 	};
-	requestPromise.then(release, release);
+	request.then(release, release);
+}
+
+/**
+ * #1889/#6627: why a source may not be pulled now, or `undefined` when it may.
+ * An abandoned pull blocks a repeat of the same question; it never blocks a
+ * question about newer content until {@link MAX_ABANDONED_PULLS} are open.
+ */
+export function abandonedPullBlocks(
+	state: LSPClientState,
+	sourceKey: string,
+): "same-content" | "open-limit" | undefined {
+	const evidence = dataOf(state);
+	const open = evidence.abandonedPullRequests?.get(sourceKey) ?? [];
+	if (open.length >= MAX_ABANDONED_PULLS) return "open-limit";
+	return open.some(({ told }) => told === toldRevisionOf(state))
+		? "same-content"
+		: undefined;
 }
 
 /** #6073: the only writer of {@link DiagnosticEvidence.answeredUnder}. */
@@ -1657,6 +1710,7 @@ export function noteAnalyzedVersion(
  * before: a kept pair could describe the pull answer just dropped.
  */
 export function clearPullStateOnRefresh(state: LSPClientState): void {
+	noteServerTold(state);
 	dataOf(state).workspacePullResultCache.clear();
 	for (const normalizedPath of state.openDocuments) {
 		invalidatePullStateForPath(state, normalizedPath);

@@ -1553,6 +1553,12 @@ export type DegradationKind =
 	 * server and file for the same reason every other pull kind does.
 	 */
 	| "lsp-pull-skipped-budget-exhausted"
+	/**
+	 * `lsp-pull-skipped-request-open`: a diagnostic pull was not sent because
+	 * the server still held an abandoned one for the same content, or two for
+	 * any content (#1889, #6627). The caller got no answer and did not wait.
+	 */
+	| "lsp-pull-skipped-request-open"
 	| "lsp-pull-unconfirmed"
 	/**
 	 * `lsp-readonly-command-released`: #4801: a read-only command (`runReadOnlyServerCommand`, reached from the
