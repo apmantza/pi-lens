@@ -7265,7 +7265,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							stop = true;
 							break;
 						}
-						if (row.listed && rowStart < keptChars) keptChars = rowStart;
 						stop = true;
 						break;
 					}
