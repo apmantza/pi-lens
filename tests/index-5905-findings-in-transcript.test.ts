@@ -17,7 +17,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { normalizeLoggedPath } from "../clients/path-utils.js";
+import { normalizeLoggedPath, toDisplayPath } from "../clients/path-utils.js";
 import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
 	renderToldLine,
@@ -739,7 +739,7 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 describe("#6623: a note about an outdated finding is told once", () => {
 	// RECURRENCE GUARDED: #6623. The note was no finding of the transcript, so
 	// each turn end that wrote another file sent it again, three times in all.
-	const shown = BAD.replaceAll("\\", "/");
+	const shown = toDisplayPath(BAD);
 	const NOTE = `[stale — re-run to confirm] ${shown}`;
 	const LIVE = `Unresolved from this turn — ${shown}`;
 	const FRAMING = "Address 🔴 blockers before continuing";
