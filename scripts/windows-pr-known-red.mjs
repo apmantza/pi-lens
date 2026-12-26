@@ -22,10 +22,14 @@ import {
 } from "./lib/nightly-known-red.mjs";
 import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
 
-function excusableFiles(selectionMetadata) {
+export function parseSelectionMetadata(selectionMetadata) {
+	if (!selectionMetadata || typeof selectionMetadata !== "object") return null;
 	if (
-		!selectionMetadata ||
-		typeof selectionMetadata !== "object" ||
+		selectionMetadata.selected instanceof Set &&
+		selectionMetadata.subset instanceof Set
+	)
+		return selectionMetadata;
+	if (
 		!Array.isArray(selectionMetadata.selected) ||
 		!Array.isArray(selectionMetadata.subset)
 	)
@@ -33,13 +37,29 @@ function excusableFiles(selectionMetadata) {
 	const subset = new Set(
 		selectionMetadata.subset.filter((file) => typeof file === "string"),
 	);
-	const allowed = new Set();
+	const selected = new Set();
 	for (const entry of selectionMetadata.selected) {
 		const file = typeof entry === "string" ? entry : entry?.file;
-		if (typeof file === "string" && file !== "" && !subset.has(file))
-			allowed.add(file);
+		if (typeof file === "string" && file !== "") selected.add(file);
 	}
-	return allowed;
+	return { selected, subset };
+}
+
+export function readSelectionMetadata(file) {
+	if (typeof file !== "string" || !existsSync(file)) return null;
+	try {
+		return parseSelectionMetadata(JSON.parse(readFileSync(file, "utf8")));
+	} catch {
+		return null;
+	}
+}
+
+function excusableFiles(selectionMetadata) {
+	const parsed = parseSelectionMetadata(selectionMetadata);
+	if (parsed === null) return null;
+	return new Set(
+		[...parsed.selected].filter((file) => !parsed.subset.has(file)),
+	);
 }
 
 export function judgeWindowsPrRun({
@@ -142,22 +162,13 @@ export function main(argv = process.argv.slice(2), io = console) {
 		? readFileSync(exitFile, "utf8").trim()
 		: "";
 	const exitCode = /^\d+$/.test(exitText) ? Number(exitText) : null;
-	let selectionMetadata = null;
-	if (existsSync(args.get("--metadata"))) {
-		try {
-			selectionMetadata = JSON.parse(
-				readFileSync(args.get("--metadata"), "utf8"),
-			);
-		} catch {
-			selectionMetadata = null;
-		}
-	}
+	const selectionMetadata = readSelectionMetadata(args.get("--metadata"));
 	const result = judgeWindowsPrRun({
 		report,
 		logText,
 		exitCode,
 		baselineValue,
-		selectionMetadata,
+		selectionMetadata: selectionMetadata ?? undefined,
 	});
 	const verdict = result.verdict;
 	const lines = [
@@ -167,7 +178,7 @@ export function main(argv = process.argv.slice(2), io = console) {
 			verdict.stillRed
 		}; incomplete: ${verdict.incomplete.length})`,
 		"",
-		renderReport(verdict),
+		renderReport(verdict, { scope: "changed-test subset" }),
 	];
 	const text = lines.join("\n");
 	if (args.has("--summary")) writeFileSync(args.get("--summary"), `${text}\n`);

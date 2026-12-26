@@ -15,6 +15,7 @@ type Step = {
 	if?: unknown;
 	run?: unknown;
 	shell?: unknown;
+	env?: Record<string, unknown>;
 	"continue-on-error"?: unknown;
 };
 type Doc = {
@@ -68,6 +69,15 @@ describe("ci.yml skip census steps (#6122)", () => {
 		expect(step?.if).toBe("always()");
 		expect(String(step?.run)).toContain(
 			'--report "$RUNNER_TEMP/windows-vitest-results.json"',
+		);
+		expect(step?.env?.EVENT_NAME).toBe("${{ github.event_name }}");
+		const runText = String(step?.run ?? "");
+		expect(runText).toContain('if [[ "$EVENT_NAME" == "pull_request" ]]; then');
+		expect(runText).toContain(
+			'node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+		);
+		expect(runText).toContain(
+			'node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit\n',
 		);
 		expect(
 			steps("unit-tests-windows").filter(

@@ -465,7 +465,7 @@ export function formatPrSelectionSummary(metadata) {
 	return lines;
 }
 
-function formatExtraTestZeroes(metadata, report) {
+function formatExtraTestSummary(metadata, report) {
 	const selected = Array.isArray(metadata?.selected) ? metadata.selected : [];
 	if (selected.length === 0) return [];
 	const results = new Map();
@@ -477,7 +477,7 @@ function formatExtraTestZeroes(metadata, report) {
 			? result.assertionResults
 			: [];
 		let executed = 0;
-		let skipped = 0;
+		const skipped = [];
 		for (const assertion of assertions) {
 			if (assertion?.status === "passed" || assertion?.status === "failed")
 				executed += 1;
@@ -486,20 +486,34 @@ function formatExtraTestZeroes(metadata, report) {
 				assertion?.status === "pending" ||
 				assertion?.status === "todo"
 			)
-				skipped += 1;
+				skipped.push(
+					[...(assertion.ancestorTitles ?? []), assertion.title ?? ""]
+						.filter(Boolean)
+						.join(" > "),
+				);
 		}
 		results.set(normalizeTestFile(result.name), { executed, skipped });
 	}
 	const lines = [];
+	const skippedLines = [];
 	for (const entry of selected) {
 		const file = typeof entry === "string" ? entry : entry?.file;
 		if (typeof file !== "string" || file === "") continue;
 		const stats = results.get(normalizeTestFile(file));
-		if (stats && stats.executed > 0) continue;
-		lines.push(
-			`PR extra test ran 0 tests (all skipped): ${file}${stats ? ` (${stats.skipped} skipped)` : " (not in report)"}`,
-		);
+		if (!stats || stats.executed === 0)
+			lines.push(
+				`PR extra test ran 0 tests (all skipped): ${file}${stats ? ` (${stats.skipped.length} skipped)` : " (not in report)"}`,
+			);
+		for (const title of stats?.skipped ?? [])
+			skippedLines.push(
+				`  skipped extra: ${file}${title ? ` > ${title}` : ""}`,
+			);
 	}
+	if (skippedLines.length > 0)
+		lines.push(
+			`PR extra test skips (not judged by skip census): ${skippedLines.length}`,
+			...skippedLines,
+		);
 	return lines;
 }
 
@@ -580,7 +594,7 @@ export function main(
 						const results = JSON.parse(
 							readFileSync(resolve(resolvedRoot, resultsPath), "utf8"),
 						);
-						for (const line of formatExtraTestZeroes(metadata, results))
+						for (const line of formatExtraTestSummary(metadata, results))
 							io.log(line);
 					}
 				}

@@ -433,6 +433,131 @@ describe("skip census input validation and scope (#6122 round 7)", () => {
 		expect(result.out).toContain("2 files, 1 skipped, 1 census rows");
 	});
 
+	it("judges only metadata.subset files on win32 and ignores a skipped POSIX-only extra file", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = reportFile(
+			[
+				{
+					file: "tests/scripts/probe.test.ts",
+					tests: [
+						{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+					],
+				},
+				{
+					file: "tests/clients/atomic-write.test.ts",
+					tests: [
+						{
+							title: "preserves permissions on POSIX",
+							status: "skipped",
+							ancestors: ["writeFileAtomic"],
+						},
+					],
+				},
+			],
+			root,
+		);
+		const metadata = writeJson({
+			selected: [
+				{
+					file: "tests/clients/atomic-write.test.ts",
+					kind: "added",
+					status: "A",
+				},
+			],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([{ ...ROW, lane: "win32" }]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).not.toContain("atomic-write");
+		expect(result.out).toContain("1 files, 1 skipped,");
+		expect(result.out).toContain("skip-census: clean (win32, windows-unit;");
+	});
+
+	it("still refuses an unlisted skip in a metadata.subset file", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = reportFile(
+			[
+				{
+					file: "tests/scripts/probe.test.ts",
+					tests: [{ title: "new subset skip", status: "skipped" }],
+				},
+			],
+			root,
+		);
+		const metadata = writeJson({
+			selected: [],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain(
+			"unlisted skip [win32] tests/scripts/probe.test.ts > new subset skip",
+		);
+	});
+
+	it("fails when --metadata is missing, unreadable or lacks subset", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = reportFile(
+			[
+				{
+					file: "tests/clients/atomic-write.test.ts",
+					tests: [{ title: "a skip", status: "skipped" }],
+				},
+			],
+			root,
+		);
+		const census = censusFile([]);
+		for (const metadata of [
+			path.join(env.tmpDir, "absent-selection.json"),
+			writeJson("{not json"),
+			writeJson({ selected: [] }),
+		]) {
+			const result = run([
+				"--lane",
+				"win32",
+				"--report",
+				report,
+				"--census",
+				census,
+				"--shard",
+				"windows-unit",
+				"--metadata",
+				metadata,
+				"--root",
+				root,
+			]);
+			expect(result.code, `${metadata}: ${result.out}`).toBe(1);
+			expect(result.out).toContain("selection metadata");
+			expect(result.out).not.toContain("skip-census: clean");
+		}
+	});
+
 	it("keeps win32 judging a skip outside tests/scripts", () => {
 		const report = reportFile([
 			{

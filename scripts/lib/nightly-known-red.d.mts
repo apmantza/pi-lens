@@ -101,5 +101,5 @@ export declare function aloneReportProvesPass(
 ): boolean;
 export declare function renderReport(
 	verdict: NightlyVerdict,
-	options?: { runUrl?: string; limit?: number },
+	options?: { runUrl?: string; limit?: number; scope?: string },
 ): string;

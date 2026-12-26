@@ -5,6 +5,17 @@ export interface WindowsPrKnownRedResult {
 	verdict: NightlyVerdict;
 }
 
+export interface SelectionMetadata {
+	selected: Set<string>;
+	subset: Set<string>;
+}
+export declare function parseSelectionMetadata(
+	value: unknown,
+): SelectionMetadata | null;
+export declare function readSelectionMetadata(
+	file: string | undefined,
+): SelectionMetadata | null;
+
 export declare function judgeWindowsPrRun(input: {
 	report: unknown;
 	logText: string;

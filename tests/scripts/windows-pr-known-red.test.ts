@@ -339,7 +339,10 @@ describe("the Windows per-PR known-red comparison (#6122)", () => {
 			baseline([{ file: "tests/clients/known.test.ts" }]),
 		);
 		expect(main(args, io)).toBe(0);
-		expect(readFileSync(summaryFile, "utf8")).toMatch(/known-red baseline/i);
+		const knownSummary = readFileSync(summaryFile, "utf8");
+		expect(knownSummary).toMatch(/known-red baseline/i);
+		expect(knownSummary).toMatch(/changed-test subset run/i);
+		expect(knownSummary).not.toMatch(/full-suite/i);
 
 		const missing = args.map((value) =>
 			value === metadataFile ? join(dir, "absent.json") : value,

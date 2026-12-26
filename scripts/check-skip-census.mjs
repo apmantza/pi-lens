@@ -24,7 +24,7 @@
  *
  * Usage:
  *   node scripts/check-skip-census.mjs --lane <linux|win32> --report <file>
- *     [--census <path>] [--shard <label>] [--root <dir>]
+ *     [--census <path>] [--shard <label>] [--root <dir>] [--metadata <file>]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -37,6 +37,7 @@ import {
 	SkipCensusError,
 } from "./lib/skip-census.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { readSelectionMetadata } from "./windows-pr-known-red.mjs";
 
 const ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..");
 export const DEFAULT_CENSUS_RELATIVE = "scripts/skip-census.json";
@@ -48,6 +49,7 @@ function parseArgs(argv, defaultRoot = ROOT) {
 		census: undefined,
 		shard: undefined,
 		root: defaultRoot,
+		metadata: undefined,
 	};
 	let index = 0;
 	const valueOf = (flag) => {
@@ -76,6 +78,9 @@ function parseArgs(argv, defaultRoot = ROOT) {
 			case "--root":
 				options.root = path.resolve(valueOf("--root"));
 				break;
+			case "--metadata":
+				options.metadata = valueOf("--metadata");
+				break;
 			default:
 				throw new SkipCensusError(`unknown argument: ${arg}`);
 		}
@@ -91,6 +96,8 @@ function parseArgs(argv, defaultRoot = ROOT) {
 		options.census ?? DEFAULT_CENSUS_RELATIVE,
 	);
 	options.report = path.resolve(options.root, options.report);
+	if (options.metadata !== undefined)
+		options.metadata = path.resolve(options.root, options.metadata);
 	options.shard = options.shard ?? options.lane;
 	return options;
 }
@@ -128,6 +135,16 @@ export function runCli(argv, { log = console.log, root = ROOT } = {}) {
 	}
 	const parsedCensus = parseCensus(censusValue);
 
+	let scopeFiles;
+	if (options.metadata !== undefined) {
+		const selection = readSelectionMetadata(options.metadata);
+		if (selection === null)
+			return fail(
+				`${options.shard}: selection metadata ${path.relative(options.root, options.metadata)} cannot be read`,
+			);
+		scopeFiles = selection.subset;
+	}
+
 	if (!fs.existsSync(options.report))
 		return fail(`${options.shard}: report not found: ${options.report}`);
 	let report;
@@ -148,6 +165,7 @@ export function runCli(argv, { log = console.log, root = ROOT } = {}) {
 		label: options.shard,
 		censusErrors: parsedCensus.errors,
 		root: options.root,
+		scopeFiles,
 	});
 	for (const finding of verdict.findings) log(finding);
 	log(formatSummary(verdict, { clean: verdict.findings.length === 0 }));

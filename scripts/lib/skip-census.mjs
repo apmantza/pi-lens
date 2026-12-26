@@ -276,6 +276,7 @@ export function judgeReport({
 	label = "report",
 	censusErrors = [],
 	root,
+	scopeFiles,
 }) {
 	const findings = [];
 	const result = {
@@ -300,9 +301,18 @@ export function judgeReport({
 		findings.push(`${label}: ${parsed.error}`);
 		return result;
 	}
-	result.fileCount = parsed.files.size;
-	const judgedSkipped = parsed.skipped.filter((skip) =>
-		inLaneScope(skip.file, lane),
+	const scope =
+		scopeFiles === undefined
+			? null
+			: scopeFiles instanceof Set
+				? scopeFiles
+				: new Set(scopeFiles);
+	const judgedFiles = scope
+		? new Map([...parsed.files].filter(([file]) => scope.has(file)))
+		: parsed.files;
+	result.fileCount = judgedFiles.size;
+	const judgedSkipped = parsed.skipped.filter(
+		(skip) => inLaneScope(skip.file, lane) && (!scope || scope.has(skip.file)),
 	);
 	result.skippedCount = judgedSkipped.length;
 
@@ -332,7 +342,7 @@ export function judgeReport({
 			findings.push(line);
 			continue;
 		}
-		if (!parsed.files.has(row.file)) continue;
+		if (!judgedFiles.has(row.file)) continue;
 		if (skippedByFile.get(row.file)?.has(row.title)) continue;
 		const line = `stale census row [${lane}] ${row.file} > ${row.title}`;
 		result.stale.push(line);

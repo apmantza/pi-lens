@@ -1225,7 +1225,15 @@ jobs:
       - name: Skip census
         if: always()
         shell: bash
-        run: node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"
+          else
+            node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit
+          fi
 
       # #6517: a cold zip-tool install through the real installer. It must run
       # under pwsh, whose PSModulePath the installer's children inherit. A few

@@ -288,8 +288,12 @@ plain subset; a failure in a plain-subset file always fails, baselined or not.
 Missing or unreadable selection metadata excuses nothing and fails the run. A
 new failure, timeout or incomplete run fails the job, and baseline rows for
 files not run are ignored. Push, schedule and merge runs keep the plain subset
-and fail on any failing test as before. The skip census and the `windows-vitest`
-floor still run over the combined JSON report.
+and fail on any failing test as before. The `windows-vitest` floor runs over
+the combined JSON report. On a pull request the `Skip census` step passes the
+selection metadata so the `win32` census judges only files in `metadata.subset`;
+a missing or unreadable metadata file fails. Skips in extra PR files are not
+census-gated and are listed in the job summary. Push, schedule and merge runs
+keep the plain census command over the whole report.
 
 ## The weekly Windows full suite
 

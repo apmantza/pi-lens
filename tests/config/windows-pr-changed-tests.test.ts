@@ -485,6 +485,7 @@ describe("the Windows per-PR test selection (#6122)", () => {
 						name: "D:\\a\\pi-lens\\pi-lens\\tests\\selected-passed.test.ts",
 						assertionResults: [
 							{ ancestorTitles: [], title: "passes", status: "passed" },
+							{ ancestorTitles: [], title: "partial skip", status: "skipped" },
 						],
 					},
 				],
@@ -516,6 +517,13 @@ describe("the Windows per-PR test selection (#6122)", () => {
 		);
 		expect(zeroLine).toBeDefined();
 		expect(zeroLine).not.toContain("selected-passed");
+		const skipLine = lines.find(
+			(line) =>
+				line.includes("skipped extra") &&
+				line.includes("selected-passed.test.ts") &&
+				line.includes("partial skip"),
+		);
+		expect(skipLine).toBeDefined();
 	});
 
 	it("leaves push-style runs on the plain subset without touching git", () => {
