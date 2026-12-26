@@ -907,7 +907,7 @@ const PROJECT_ROOT: Kernel = {
 			reason: CONFIG_LOOKUP,
 		},
 		"clients/generated-artifacts.ts#marker-list": {
-			sites: ["GENERATED_HEADER_PATTERNS:d0b800f2"],
+			sites: ["GENERATED_HEADER_PATTERNS:e1f85b3f"],
 			reason: NAME_FILTER,
 		},
 		"clients/gitleaks-client.ts#root-climb": {
