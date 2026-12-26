@@ -3981,6 +3981,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		// replaced its content and kept the old rows.
 		const rig = makeRig("pi-lens-6623-slot-rows-");
 		try {
+			rig.lensGuard = true;
 			const filler = fillerBlocker(rig, 300);
 			late(rig, [[1, "r1", "bad row END"]], "lsp", "error");
 			await readOnlyTurn(rig);
