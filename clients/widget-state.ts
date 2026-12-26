@@ -45,7 +45,11 @@ import {
 	findingDispositions,
 	renderedDispositionIdentities,
 } from "./dispatch/finding-policy.js";
-import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
+import {
+	hasUsableResult,
+	IN_FLIGHT_REASON,
+	type UnansweredScanners,
+} from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
 import { defineSessionStore } from "./session-scope.js";
@@ -107,6 +111,8 @@ export interface WidgetDiagnostic {
 	col?: number;
 	rule?: string;
 	tool?: string;
+	/** The runner's own word that it can fix this; `pilens:diagnostics` sends it. */
+	fixable?: boolean;
 	uri?: string;
 	/** Set when a `flagged` disposition (#690) is found for this diagnostic at
 	 * merge time — only populated where file content was already available
@@ -412,9 +418,16 @@ interface FileRecord {
 	deferredCoverageOwed?: DeferredCoverageOwed;
 	/**
 	 * #6626: the servers `uncheckedReason` waits on. It holds only while the
-	 * record shows `reason`; any other writer's reason replaces it.
+	 * record shows `reason`; any other writer's reason replaces it. It belongs
+	 * to the write that read the file at `readAtMs`, and only a request sent
+	 * since then changes it. `otherReason` is what no server's answer ends.
 	 */
-	owedNote?: { reason: string; servers: Map<string, OwedServerState> };
+	owedNote?: {
+		reason: string;
+		servers: Map<string, OwedServerState>;
+		readAtMs: number;
+		otherReason?: string | undefined;
+	};
 	touchedAt: number;
 	/**
 	 * The widget turn counter's value when this record last received evidence
@@ -1251,25 +1264,7 @@ export const widgetStore = defineSessionStore<PersistedWidgetState>({
 		// row with no recognized severity tier stay out, before the clean/dirty gate.
 		const files = getFileDiagnosticSummaries().map((f) => ({
 			filePath: f.filePath,
-			diagnostics: f.diagnostics.flatMap((d): PilensDiagnosticEntry[] => {
-				const tier = classifyDiagnosticTier(d);
-				if (d.stale === true || tier === undefined) return [];
-				return [
-					{
-						severity:
-							tier === "advisory"
-								? d.severity === "info"
-									? "info"
-									: "hint"
-								: tier,
-						message: d.message,
-						tool: d.tool ?? "unknown",
-						...(d.rule !== undefined && { ruleId: d.rule }),
-						...(d.line !== undefined && { line: d.line }),
-						...(d.col !== undefined && { col: d.col }),
-					},
-				];
-			}),
+			diagnostics: toBusEntries(f.diagnostics.filter((d) => d.stale !== true)),
 		}));
 		publishDiagnostics({
 			cwd: ctx.cwd,
@@ -1286,6 +1281,35 @@ export const widgetStore = defineSessionStore<PersistedWidgetState>({
 	reason:
 		"the diagnostics a conversation's edits produced, which a resume and a relaunch show again",
 });
+
+/**
+ * A file's rows as `pilens:diagnostics` (#502) carries them. A marked row is not
+ * a finding, and a row with no recognized severity tier has no bus severity.
+ */
+export function toBusEntries(
+	rows: readonly WidgetDiagnostic[],
+): PilensDiagnosticEntry[] {
+	return rows.flatMap((d) => {
+		const tier = classifyDiagnosticTier(d);
+		if (d.disposition !== undefined || tier === undefined) return [];
+		return [
+			{
+				severity:
+					tier === "advisory"
+						? d.severity === "info"
+							? "info"
+							: "hint"
+						: tier,
+				message: d.rawMessage ?? d.message,
+				tool: d.tool ?? "unknown",
+				...(d.rule !== undefined && { ruleId: d.rule }),
+				...(d.line !== undefined && { line: d.line }),
+				...(d.col !== undefined && { col: d.col }),
+				...(d.fixable !== undefined && { fixable: d.fixable }),
+			},
+		];
+	});
+}
 
 export function setSessionLanguages(langs: string[]): void {
 	sessionLanguages = langs;
@@ -1395,6 +1419,7 @@ export function recordDiagnostics(
 		serverId?: string;
 		unconfirmedBy?: string;
 		recheckRunning?: true;
+		fixable?: boolean;
 	}>,
 	writeIndex?: number,
 	// #1093: when the truth was OBSERVED, not when it's being written. Defaults
@@ -1412,7 +1437,7 @@ export function recordDiagnostics(
 	unchecked?: {
 		reason: string;
 		inapplicable?: true;
-		silentServerIds?: readonly string[];
+		scanners?: UnansweredScanners;
 	},
 	// #6536: servers this scan did not ask; their stored rows stand as observed.
 	keepServerIds?: ReadonlySet<string>,
@@ -1453,11 +1478,8 @@ export function recordDiagnostics(
 		else rec.deferredCoverageOwed = owed;
 	}
 	// #6626: only the servers' partial-coverage verdict is theirs to lift.
-	if (
-		unchecked?.reason.endsWith("(diagnostics are incomplete)") &&
-		keepServerIds?.size
-	) {
-		const silent = new Set(unchecked.silentServerIds);
+	if (unchecked?.scanners && keepServerIds?.size) {
+		const silent = new Set(unchecked.scanners.silentServerIds);
 		rec.owedNote = {
 			reason: unchecked.reason,
 			servers: new Map(
@@ -1466,6 +1488,8 @@ export function recordDiagnostics(
 					silent.has(id) ? "gave up" : "deferred",
 				]),
 			),
+			readAtMs: observedTs,
+			otherReason: unchecked.scanners.otherReason,
 		};
 	} else delete rec.owedNote;
 	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
@@ -1514,12 +1538,15 @@ export function recordLateServerAnswer(
 	const mtimeMs = mtimeOf(filePath);
 	const changed =
 		freshnessFromMtime({ mtimeMs, referenceMs: readAtMs }).verdict === "stale";
-	settleOwedServer(
-		filePath,
-		serverId,
+	// A commit below draws the note and the rows as one state.
+	const noteChanged = foldOwedServer(
+		{ filePath, serverId, markedAtMs: readAtMs },
 		proven && !changed ? "answered" : "unproven",
 	);
-	if (changed) return;
+	if (changed) {
+		if (noteChanged) requestRender();
+		return;
+	}
 	const key = fileMapKey(filePath);
 	const held = files.get(key);
 	const newer = (held?.allDiagnostics ?? []).filter(
@@ -1535,7 +1562,9 @@ export function recordLateServerAnswer(
 		),
 	);
 	if (!proven) {
-		addIncompleteScanRows(filePath, rows, undefined, readAtMs);
+		if (rows.length > 0)
+			addIncompleteScanRows(filePath, rows, undefined, readAtMs);
+		else if (noteChanged) requestRender();
 		return;
 	}
 	if (rows.length === 0 && !held) return;
@@ -1557,29 +1586,47 @@ export function recordLateServerAnswer(
 /** #6626: what the note says of one server. */
 type OwedServerState = "deferred" | "unproven" | "gave up";
 
-/**
- * #6626: one server `filePath`'s note waits on answered, or was given up on.
- * The note drops a server that answered, and goes when none is left. One that
- * published something nothing proves current is never said not to have answered.
- */
+/** #6626: a request to one server about one file, and when it was sent. */
+interface OwedRequest {
+	readonly filePath: string;
+	readonly serverId: string;
+	readonly markedAtMs: number;
+}
+
+/** #6626: a request the file's note waits on ended; draws the note it changed. */
 export function settleOwedServer(
-	filePath: string,
-	serverId: string,
-	outcome: "answered" | "unproven" | "gave up",
+	request: OwedRequest,
+	outcome: OwedOutcome,
 ): void {
+	if (foldOwedServer(request, outcome)) requestRender();
+}
+
+type OwedOutcome = "answered" | "unproven" | "gave up";
+
+/**
+ * Whether the note changed. It drops a server that answered, and goes when none
+ * is left. One that published something nothing proves current is never said
+ * not to have answered. A request older than the note is another write's.
+ */
+function foldOwedServer(
+	{ filePath, serverId, markedAtMs }: OwedRequest,
+	outcome: OwedOutcome,
+): boolean {
 	const rec = files.get(fileMapKey(filePath));
 	const note = rec?.owedNote;
-	if (!rec || !note || rec.uncheckedReason !== note.reason) return;
+	if (!rec || !note || rec.uncheckedReason !== note.reason) return false;
+	if (markedAtMs < note.readAtMs) return false;
 	// A server given up on may still answer, at a later turn end.
 	const state = note.servers.get(serverId);
-	if (!state || (state === "unproven" && outcome === "gave up")) return;
+	if (!state || (state === "unproven" && outcome === "gave up")) return false;
 	if (outcome === "answered") note.servers.delete(serverId);
 	else note.servers.set(serverId, outcome);
 	if (note.servers.size === 0) {
-		delete rec.uncheckedReason;
+		if (note.otherReason) rec.uncheckedReason = note.otherReason;
+		else delete rec.uncheckedReason;
 		delete rec.deferredCoverageOwed;
 		delete rec.owedNote;
-		return;
+		return true;
 	}
 	const inState = (wanted: OwedServerState) =>
 		[...note.servers].flatMap(([id, held]) => (held === wanted ? [id] : []));
@@ -1592,8 +1639,13 @@ export function settleOwedServer(
 		),
 		...(gaveUp.length > 0 ? [`${gaveUp.join(", ")} did not answer`] : []),
 	];
-	note.reason = `${parts.join(", ")} (diagnostics are incomplete)`;
+	const scannersPart = `${parts.join(", ")} (diagnostics are incomplete)`;
+	note.reason = note.otherReason
+		? `${scannersPart}; ${note.otherReason}`
+		: scannersPart;
+	const changed = rec.uncheckedReason !== note.reason;
 	rec.uncheckedReason = note.reason;
+	return changed;
 }
 
 /** `undefined` for a path with no readable time, which reads as indeterminate. */
@@ -1625,6 +1677,7 @@ interface RawWidgetDiagnostic {
 	recheckRunning?: true;
 	serverId?: string;
 	runnerId?: string;
+	fixable?: boolean | undefined;
 }
 
 /** Map the raw diagnostic shape callers pass into stored {@link WidgetDiagnostic}s.
@@ -1652,6 +1705,7 @@ function normalizeDiagnostics(
 			col: d.column,
 			rule,
 			tool: d.tool,
+			...(d.fixable !== undefined && { fixable: d.fixable }),
 			uri: widgetDiagnosticUri(filePath, d.line, d.column),
 			observedAt: observedTs,
 			...(d.filePath !== undefined && isCrossFileBlocker(d, filePath)

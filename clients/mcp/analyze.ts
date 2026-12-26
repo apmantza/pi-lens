@@ -636,7 +636,7 @@ export async function analyzeFile(
 			undefined,
 			observedAt,
 			// #5258: the footer reads the same verdict the dispatch gave.
-			recordedUnchecked(result.verdict),
+			recordedUnchecked(result.verdict, result.inconclusiveSources),
 			// #6626: a server that gave no answer keeps the rows it left.
 			new Set(result.inconclusiveSources?.serverIds),
 		);

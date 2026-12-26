@@ -11,19 +11,23 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
+import {
+	_resetDiagnosticsPublishForTests,
+	wireDiagnosticsBusEmitter,
+} from "../../clients/diagnostics-publish.js";
+import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import { FormatService } from "../../clients/format-service.js";
 import {
 	judgeLateAnswer,
-	recordLateAnswerGap,
-	reconcileLateAnswer,
 	type LateAnswerEntry,
+	reconcileLateAnswer,
+	recordLateAnswerGap,
 } from "../../clients/late-answer-drain.js";
-import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import type { LSPDiagnostic } from "../../clients/lsp/client.js";
 import {
+	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
-	MAX_LATE_AUX_REARMS,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
 import { runPipeline } from "../../clients/pipeline.js";
@@ -33,14 +37,17 @@ import {
 	handleTurnEnd,
 } from "../../clients/runtime-turn.js";
 import {
+	clearWidgetChangeCallback,
 	clearWidgetState,
-	getFileDiagnostics,
 	getFileDiagnosticSummaries,
+	getFileDiagnostics,
 	getWidgetSummary,
+	reconcileCorrelatedScanDiagnostics,
+	reconcileScanDiagnostics,
 	recordDeferredRunnerOutcome,
 	recordDiagnostics,
-	reconcileScanDiagnostics,
 	settleOwedServer,
+	setWidgetChangeCallback,
 } from "../../clients/widget-state.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -59,9 +66,9 @@ let lateTypescript: LateAnswerEntry | undefined;
 /** What the server says when a reader asks it to confirm; it may say nothing. */
 let confirmed: { diags: LSPDiagnostic[]; aboutHash: string } | undefined;
 /** Whether the late answer can say it is about the bytes on disk. */
-let lateAbout: "disk" | "unnamed";
+let lateAbout: "disk" | "unnamed" | "other bytes";
 /** Runs while a late reader waits on the client cache. */
-let duringRead: (() => void) | undefined;
+let duringRead: (() => void | Promise<void>) | undefined;
 /** The scanner published once, before the send it still owes. */
 let spokeBefore: boolean;
 let primaryError: boolean;
@@ -150,7 +157,7 @@ beforeEach(async () => {
 			};
 		},
 		readCachedDiagnosticsForServers: async () => {
-			duringRead?.();
+			await duringRead?.();
 			if (gone) return new Map();
 			if (lateTypescript) return new Map([["typescript", lateTypescript]]);
 			const entry =
@@ -160,7 +167,12 @@ beforeEach(async () => {
 							diags: late,
 							publishedAt: Date.now() + 1,
 							notCovered,
-							aboutHash: lateAbout === "disk" ? diskHash() : undefined,
+							aboutHash:
+								lateAbout === "disk"
+									? diskHash()
+									: lateAbout === "unnamed"
+										? undefined
+										: lateAbout,
 						};
 			return new Map([["opengrep", entry]]);
 		},
@@ -407,7 +419,7 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 				[],
 				undefined,
 				undefined,
-				{ reason },
+				{ reason, scanners: { silentServerIds: [] } },
 				new Set(["opengrep"]),
 			);
 		};
@@ -451,6 +463,13 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 	});
 });
 
+/** A request to `serverId` after the last write. */
+const sent = (serverId: string) => ({
+	filePath: file,
+	serverId,
+	markedAtMs: Date.now(),
+});
+
 const note = () => getFileDiagnosticSummaries()[0]?.uncheckedReason;
 
 describe("the deferred note of a late scanner (#6626)", () => {
@@ -484,7 +503,7 @@ describe("the deferred note of a late scanner (#6626)", () => {
 	// F1: the settle bound gives up, then a later turn end takes the answer.
 	it("clears when the answer arrives after the bound", async () => {
 		recordLateAnswerGap({
-			pair: { filePath: file, serverId: "opengrep", role: "auxiliary" },
+			pair: { ...sent("opengrep"), role: "auxiliary" },
 			reason: "late-auxiliary-no-current-answer-at-settle-bound",
 			turnIndex: 1,
 			sessionId: SESSION,
@@ -524,18 +543,18 @@ describe("the deferred note of a late scanner (#6626)", () => {
 			[],
 			undefined,
 			undefined,
-			{ reason },
+			{ reason, scanners: { silentServerIds: [] } },
 			new Set(["a"]),
 		);
 		recordDiagnostics(file, []);
 		recordDeferredRunnerOutcome(file, "eslint", [], undefined, { reason });
-		settleOwedServer(file, "a", "answered");
+		settleOwedServer(sent("a"), "answered");
 		expect(note()).toBe(reason);
 	});
 
 	it("says so when settle gives the server up", async () => {
 		recordLateAnswerGap({
-			pair: { filePath: file, serverId: "opengrep", role: "auxiliary" },
+			pair: { ...sent("opengrep"), role: "auxiliary" },
 			reason: "late-auxiliary-no-current-answer-at-settle-bound",
 			turnIndex: 1,
 			sessionId: SESSION,
@@ -549,14 +568,17 @@ describe("the deferred note of a late scanner (#6626)", () => {
 			[],
 			undefined,
 			undefined,
-			{ reason: "a, b deferred (diagnostics are incomplete)" },
+			{
+				reason: "a, b deferred (diagnostics are incomplete)",
+				scanners: { silentServerIds: [] },
+			},
 			new Set(["a", "b"]),
 		);
-		settleOwedServer(file, "other", "gave up");
+		settleOwedServer(sent("other"), "gave up");
 		expect(note()).toBe("a, b deferred (diagnostics are incomplete)");
-		settleOwedServer(file, "a", "answered");
+		settleOwedServer(sent("a"), "answered");
 		expect(note()).toBe("b deferred (diagnostics are incomplete)");
-		settleOwedServer(file, "b", "gave up");
+		settleOwedServer(sent("b"), "gave up");
 		expect(note()).toBe("b did not answer (diagnostics are incomplete)");
 	});
 
@@ -564,7 +586,7 @@ describe("the deferred note of a late scanner (#6626)", () => {
 		recordDeferredRunnerOutcome(file, "eslint", [], undefined, {
 			reason: "eslint deferred (diagnostics are incomplete)",
 		});
-		settleOwedServer(file, "opengrep", "answered");
+		settleOwedServer(sent("opengrep"), "answered");
 		expect(note()).toBe("eslint deferred (diagnostics are incomplete)");
 	});
 
@@ -577,7 +599,7 @@ describe("the deferred note of a late scanner (#6626)", () => {
 			{ reason: "no primary checker" },
 			new Set(["opengrep"]),
 		);
-		settleOwedServer(file, "opengrep", "answered");
+		settleOwedServer(sent("opengrep"), "answered");
 		expect(note()).toBe("no primary checker");
 	});
 });
@@ -904,5 +926,137 @@ describe("judgeLateAnswer and the widget record (#6626)", () => {
 		judge({}, { carried: true });
 		expect(messages()).toContain("first");
 		expect(messages()).not.toContain("carried row");
+	});
+});
+
+// Round 5: an older request changed the note of a newer write, the panel kept
+// the old note, and subscribers of the bus got fewer rows than the panel.
+describe("the note belongs to the write that made it (#6626)", () => {
+	const deferred = "opengrep deferred (diagnostics are incomplete)";
+	/** Another write while the turn end waits; the scanner misses it too. */
+	const writeMeanwhile = (newSession: boolean) => async () => {
+		duringRead = undefined;
+		if (newSession) {
+			runtime.resetForSession();
+			clearWidgetState();
+		}
+		await edit();
+		expect(note()).toBe(deferred);
+	};
+
+	it.each([
+		["answers", false, () => turnEnd()],
+		["loses its client", false, () => turnEnd()],
+		["expires", false, () => turnEndAfter(60 * 60_000)],
+		["expires", true, () => turnEndAfter(60 * 60_000)],
+		["loses its client", true, () => turnEnd()],
+	])(
+		"keeps it when an older request %s (session replaced: %s)",
+		async (how, newSession, end) => {
+			await missedOnce();
+			if (how === "answers") {
+				late = [];
+				lateAbout = "unnamed";
+			}
+			gone = how === "loses its client";
+			duringRead = writeMeanwhile(newSession);
+			await end();
+			expect(note()).toBe(deferred);
+		},
+	);
+
+	it("adds no row of an answer about another text", async () => {
+		await missedOnce();
+		late = [row("late row", 3)];
+		lateAbout = "other bytes";
+		await turnEnd();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+		expect(note()).toBe(
+			"opengrep's late answer is not confirmed for the current file (diagnostics are incomplete)",
+		);
+	});
+});
+
+describe("listeners of the widget record (#6626)", () => {
+	let drawn: { note: string | undefined; rows: string[] }[];
+	const listener = () => {
+		drawn.push({ note: note(), rows: messages() });
+	};
+
+	beforeEach(async () => {
+		await missedOnce();
+		drawn = [];
+		setWidgetChangeCallback(listener);
+	});
+	afterEach(() => clearWidgetChangeCallback(listener));
+
+	it.each([
+		["the server is given up on", () => (gone = true)],
+		[
+			"a clean answer proves nothing",
+			() => ((late = []), (lateAbout = "unnamed")),
+		],
+		[
+			"the file changed since",
+			() => {
+				late = [];
+				const future = new Date(Date.now() + 60_000);
+				fs.utimesSync(file, future, future);
+			},
+		],
+	])("draws the new note when %s", async (_name, arrange) => {
+		arrange();
+		await turnEnd();
+		expect(note()).not.toContain("deferred");
+		expect(drawn.map((d) => d.note)).toContain(note());
+	});
+
+	it("never draws the file clean before the late row is in", async () => {
+		late = [row("late row")];
+		await turnEnd();
+		const clean = drawn.filter((d) => d.note === undefined);
+		expect(clean.length).toBeGreaterThan(0);
+		for (const d of clean) expect(d.rows).toEqual(["late row", "typed row"]);
+	});
+});
+
+describe("pilens:diagnostics after an unanswered write (#6626)", () => {
+	let sent: string[][];
+
+	beforeEach(() => {
+		sent = [];
+		wireDiagnosticsBusEmitter((_event, payload) => {
+			const { files } = payload as {
+				files: { diagnostics: { message: string }[] }[];
+			};
+			for (const f of files)
+				sent.push(f.diagnostics.map((d) => d.message).sort());
+		});
+	});
+	afterEach(() => _resetDiagnosticsPublishForTests());
+
+	it("sends the rows the panel shows, kept ones too", async () => {
+		await edit();
+		// A real edit moves the file's time, so the kept row is not rechecked.
+		const later = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, later, later);
+		touch = "misses";
+		await edit();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+		expect(sent.at(-1)).toEqual(["earlier row", "typed row"]);
+	});
+
+	// Recurrence: the record also holds rows the user marked, which the event
+	// never carried.
+	it("sends no row that was marked", async () => {
+		await edit();
+		const [marked] = getFileDiagnostics(file) ?? [];
+		reconcileCorrelatedScanDiagnostics(file, [
+			{ ...marked!, disposition: "suppress" },
+		]);
+		touch = "misses";
+		await edit();
+		expect(messages()).toEqual(["earlier row", "typed row"]);
+		expect(sent.at(-1)).toEqual(["typed row"]);
 	});
 });

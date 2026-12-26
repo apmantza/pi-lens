@@ -44,7 +44,9 @@ import {
 import type { BiomeClient } from "./biome-client.js";
 import {
 	admitWidgetDiagnosticsWrite,
+	getFileDiagnostics,
 	recordDiagnostics,
+	toBusEntries,
 } from "./widget-state.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { getDiagnosticLogger } from "./diagnostic-logger.js";
@@ -131,7 +133,6 @@ import { publishFilesTouched } from "./bus-publish.js";
 import {
 	publishDiagnostics,
 	wasPreviouslyReportedDirty,
-	type PilensDiagnosticEntry,
 } from "./diagnostics-publish.js";
 import { loadLspService } from "./lsp-lazy.js";
 import { clearGraphCache } from "./review-graph/builder.js";
@@ -1903,20 +1904,6 @@ export async function resyncLspFile(
 	}
 }
 
-/** Maps a dispatch `Diagnostic` (clients/dispatch/types.ts) to the #502 bus payload shape. */
-function toPilensDiagnosticEntry(d: Diagnostic): PilensDiagnosticEntry {
-	const entry: PilensDiagnosticEntry = {
-		severity: d.severity,
-		message: d.message,
-		tool: d.tool,
-	};
-	if (d.rule !== undefined) entry.ruleId = d.rule;
-	if (d.line !== undefined) entry.line = d.line;
-	if (d.column !== undefined) entry.col = d.column;
-	if (d.fixable !== undefined) entry.fixable = d.fixable;
-	return entry;
-}
-
 type DispatchResult = Awaited<
 	ReturnType<
 		(typeof import("./dispatch/integration.js"))["dispatchLintWithResult"]
@@ -2919,30 +2906,29 @@ async function analysePipeline(
 		widgetOrder(),
 		analysisReadAtMs,
 		// #5258: the footer reads the same verdict as the write's line.
-		recordedUnchecked(dispatchResult.verdict),
+		recordedUnchecked(
+			dispatchResult.verdict,
+			dispatchResult.inconclusiveSources,
+		),
 		// #6626: a server that gave no answer keeps the rows it left.
 		new Set(dispatchResult.inconclusiveSources?.serverIds),
 	);
 	// #502: emit the write batch's FINAL diagnostic state immediately after
 	// recordDiagnostics commits it — this call site runs after format,
 	// autofix, and dispatch have all completed for this batch (see the phase
-	// order above), so dispatchResult.diagnostics IS the latest post-batch
-	// picture, not an intermediate runner result. Full-replace semantics: we
-	// always pass the complete current set for this file, including an
-	// explicit `[]` on the transition from a previously-reported-dirty state
-	// to clean (see clients/diagnostics-publish.ts for the contract).
+	// order above). Full-replace semantics: we always pass the complete
+	// current set for this file, which is what the record now holds (#6626:
+	// the rows of a server that gave no answer too), including an explicit
+	// `[]` on the transition from a previously-reported-dirty state to clean
+	// (see clients/diagnostics-publish.ts for the contract).
 	{
 		const absPath = path.resolve(filePath);
 		const wasDirty = wasPreviouslyReportedDirty(absPath);
-		if (storedDiagnostics.length > 0 || wasDirty) {
+		const diagnostics = toBusEntries(getFileDiagnostics(widgetKey) ?? []);
+		if (diagnostics.length > 0 || wasDirty) {
 			publishDiagnostics({
 				cwd,
-				files: [
-					{
-						path: absPath,
-						diagnostics: storedDiagnostics.map(toPilensDiagnosticEntry),
-					},
-				],
+				files: [{ path: absPath, diagnostics }],
 				dbg,
 			});
 		}

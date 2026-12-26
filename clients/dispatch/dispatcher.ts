@@ -141,6 +141,7 @@ import type {
 	RunnerResult,
 	RunnerClaimSource,
 	RunnerSkipReason,
+	UnansweredScanners,
 } from "./types.js";
 import {
 	DELTA_UNUSED_PROMOTION_NOTE,
@@ -757,8 +758,8 @@ export interface DispatchLatencyReport {
 
 type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
 	notice?: Diagnostic;
-	/** The answer is about silent scanners and names no refused primary check. */
-	scannersOnly?: true;
+	/** Set when the answer is about scanners; it names no refused primary check. */
+	scanners?: UnansweredScanners;
 };
 
 /**
@@ -892,11 +893,10 @@ function primaryCoverageNotice(
 			statusParts.push(`${markerFor(silentServerIds)} silent`);
 		const verdict = unchecked(
 			`${statusParts.join(", ")} (diagnostics are incomplete)`,
-			{ silentServerIds },
 		);
 		if (dedupe) {
 			if (coverageNoticeSeen.has(onceKey))
-				return { verdict, scannersOnly: true };
+				return { verdict, scanners: { silentServerIds } };
 			coverageNoticeSeen.add(onceKey);
 		}
 		const coverageParts: string[] = [];
@@ -923,7 +923,7 @@ function primaryCoverageNotice(
 				tool: "pi-lens",
 			},
 			verdict,
-			scannersOnly: true,
+			scanners: { silentServerIds },
 		};
 	}
 
@@ -1219,13 +1219,16 @@ function buildCoverageNotice(
 		// A refused primary runner is already among the primary group's causes,
 		// unless the answer names only the scanners that were silent.
 		const rest = refused.filter(
-			(r) => result.scannersOnly || !primaryIds.includes(r.runnerId),
+			(r) => result.scanners || !primaryIds.includes(r.runnerId),
 		);
 		const others = namesOf(rest);
 		if (!others) return result;
 		return {
 			...result,
 			verdict: { ...verdict, reason: `${verdict.reason}; ${lineFor(rest)}` },
+			...(result.scanners && {
+				scanners: { ...result.scanners, otherReason: lineFor(rest) },
+			}),
 			...(result.notice && {
 				notice: {
 					...result.notice,
@@ -2583,6 +2586,7 @@ export async function dispatchForFile(
 		notice: coverageNotice,
 		verdict,
 		coverage,
+		scanners,
 	} = buildCoverageNotice(
 		ctx,
 		runnerLatencies,
@@ -2743,6 +2747,7 @@ export async function dispatchForFile(
 				serverIds: [...inconclusiveServerIds],
 				collectLaterRunnerIds: [...collectLaterRunnerIds],
 				...(answeredServerIds.size > 0 && { answeredServerIds }),
+				...(scanners && { scanners }),
 			},
 		}),
 		verdict,

@@ -246,6 +246,16 @@ export interface InconclusiveSources {
 	 * owes them no lines.
 	 */
 	collectLaterRunnerIds: readonly string[];
+	/** Set when the verdict is that servers of the primary group gave no answer. */
+	scanners?: UnansweredScanners;
+}
+
+/** #6626: what a verdict about unanswered servers holds beside its text. */
+export interface UnansweredScanners {
+	/** The servers no late answer is marked for; the others are deferred. */
+	silentServerIds: readonly string[];
+	/** The rest of the reason, which no answer of theirs ends (a refused check). */
+	otherReason?: string;
 }
 
 export interface DispatchResult {
@@ -353,7 +363,7 @@ export type CoverageVerdict =
 			tier: "primary" | "fallback";
 			runnerIds: readonly [string, ...string[]];
 	  }
-	| ({ checked: false; reason: string } & UncheckedSurface);
+	| { checked: false; reason: string; inapplicable?: true; repeat?: true };
 
 /**
  * Surface policy the `unchecked` arm carries (#5258 r2). `inapplicable`: no
@@ -361,14 +371,9 @@ export type CoverageVerdict =
  * write's own line says so; the widget footer count and the persisted reason
  * cover files a check could have covered but did not. `repeat`: the line for
  * this reason was already printed for this file this session, so the write
- * prints none until a result replaces it. `silentServerIds` (#6626): the
- * servers that gave no answer and that no late answer is marked for.
+ * prints none until a result replaces it.
  */
-export type UncheckedSurface = {
-	inapplicable?: true;
-	repeat?: true;
-	silentServerIds?: readonly string[];
-};
+export type UncheckedSurface = { inapplicable?: true; repeat?: true };
 
 /** The `unchecked` arm; the single constructor, so the shape has one spelling. */
 export const unchecked = (
@@ -405,21 +410,16 @@ export const verdictUncheckedReason = (
  */
 export const recordedUnchecked = (
 	verdict: CoverageVerdict,
+	sources?: InconclusiveSources,
 ):
-	| {
-			reason: string;
-			inapplicable?: true;
-			silentServerIds?: readonly string[];
-	  }
+	| { reason: string; inapplicable?: true; scanners?: UnansweredScanners }
 	| undefined =>
 	verdict.checked
 		? undefined
 		: {
 				reason: verdict.reason,
 				...(verdict.inapplicable && { inapplicable: true as const }),
-				...(verdict.silentServerIds && {
-					silentServerIds: verdict.silentServerIds,
-				}),
+				...(sources?.scanners && { scanners: sources.scanners }),
 			};
 
 /**

@@ -6422,7 +6422,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		});
 		// #6626: the pair is spent, so its file's note stops waiting on it.
 		if (settled === "expired" || settled === "ceiling")
-			settleOwedServer(pair.filePath, pair.serverId, "gave up");
+			settleOwedServer(pair, "gave up");
 		return settled;
 	};
 	/**
@@ -6519,6 +6519,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		filePath: string;
 		serverId: string;
 		role: PendingAuxCoverageEntry["role"];
+		markedAtMs: number;
 		kind: "notify-stall" | "ceiling";
 		unattributed?: boolean;
 	}> = [];
@@ -6609,9 +6610,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					const cachedEntry = cached.get(pair.serverId);
 					// #6626: the session may be replaced while the read above waits.
-					const sameSession = runtime.isCurrentSession(holdScope.scopeId);
 					const lateVerdict = judgeLateAnswer({
-						recordable: sameSession,
+						recordable: runtime.isCurrentSession(holdScope.scopeId),
 						pair,
 						entry: cachedEntry,
 						cwd,
@@ -6625,8 +6625,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// No live client for this server any more, or none that this
 						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
-						if (sameSession)
-							settleOwedServer(pair.filePath, pair.serverId, "gave up");
+						settleOwedServer(pair, "gave up");
 						continue;
 					}
 					if (lateVerdict.kind === "demoted") {
@@ -6646,6 +6645,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 								role: pair.role,
+								markedAtMs: pair.markedAtMs,
 								kind: "notify-stall",
 							});
 						}
@@ -6725,6 +6725,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 								role: pair.role,
+								markedAtMs: pair.markedAtMs,
 								kind: "ceiling",
 								unattributed: cachedEntry.unattributed,
 							});

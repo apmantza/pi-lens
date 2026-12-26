@@ -181,16 +181,21 @@ function recordJudgedAnswer(
 			: verdict.kind === "answered" && verdict.missing === 0
 				? verdict
 				: undefined;
+	const diskHash = bytes && hashContentBytes(bytes);
+	const aboutHash = verdict.kind === "answered" ? verdict.aboutHash : undefined;
+	// Findings that name another text are not this file's.
+	const aboutOther =
+		diskHash !== undefined && aboutHash !== undefined && aboutHash !== diskHash;
 	recordLateServerAnswer(
 		pair.filePath,
 		pair.serverId,
-		verdict.kind === "answered" ? verdict.kept : [],
+		verdict.kind === "answered" && !aboutOther ? verdict.kept : [],
 		{
 			readAtMs: pair.markedAtMs,
 			proven:
-				bytes !== undefined &&
+				diskHash !== undefined &&
 				answer !== undefined &&
-				mayRetireRecorded(answer, hashContentBytes(bytes)),
+				mayRetireRecorded(answer, diskHash),
 		},
 	);
 }
@@ -447,14 +452,17 @@ const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
  * one detail row per session, server and file.
  */
 export function recordLateAnswerGap(args: {
-	pair: Pick<PendingAuxCoverageEntry, "filePath" | "serverId" | "role">;
+	pair: Pick<
+		PendingAuxCoverageEntry,
+		"filePath" | "serverId" | "role" | "markedAtMs"
+	>;
 	reason: string;
 	turnIndex: number;
 	sessionId: string;
 	/** #2356: the re-raise of a gap recorded at a notify-stall teardown. */
 	reRaised?: boolean;
 }): boolean {
-	settleOwedServer(args.pair.filePath, args.pair.serverId, "gave up");
+	settleOwedServer(args.pair, "gave up");
 	const { pair, reason } = args;
 	const filePath = normalizeMapKey(pair.filePath);
 	return emitBounded(
