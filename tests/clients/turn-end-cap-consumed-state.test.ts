@@ -3981,11 +3981,12 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		// replaced its content and kept the old rows.
 		const rig = makeRig("pi-lens-6623-slot-rows-");
 		try {
-			const host = piHost(rig);
 			const filler = fillerBlocker(rig, 300);
 			late(rig, [[1, "r1", "bad row END"]], "lsp", "error");
-			const entry = await lateTurn(rig, host);
-			expect(entry?.details.rows).toHaveLength(1);
+			await readOnlyTurn(rig);
+			expect(
+				readDeliverySlot(rig.cwd, SESSION).staged?.rows ?? [],
+			).toHaveLength(1);
 			const other = new RuntimeCoordinator();
 			other.setTelemetryIdentity({ sessionId: "session-other" });
 			other.beginTurn();
