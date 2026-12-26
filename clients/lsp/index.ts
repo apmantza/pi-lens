@@ -2681,6 +2681,16 @@ export class LSPService {
 				normalizeMapKey(client.root) !== normalizeMapKey(root)
 			)
 				return;
+			// #5957: the launch is known only now, so a server may turn out not to
+			// serve this document (plugin-less TypeScript and Vue).
+			if (!this.clientRegistry.servesDocument(server, filePath, client)) {
+				this.endPrimaryPairsAsGap(
+					server.id,
+					filePath,
+					"late-primary-document-declined",
+				);
+				return;
+			}
 			const readStartedAt = Date.now();
 			const readStamp = performance.now();
 			const read = await readBoundedFileAsync(filePath, { ownRecord: true });

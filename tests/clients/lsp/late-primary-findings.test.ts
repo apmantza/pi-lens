@@ -5068,6 +5068,29 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			),
 		).toBe(true);
 	}, 30_000);
+	// #5957: plugin-less TypeScript received a Vue file through the late open.
+	it("a server that starts late and declines the document is never sent it", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-declines", gate });
+		register([Object.assign(cold.server, { servesDocument: () => false })]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		await until(() => peekPendingLatePrimaryCoverage().length === 0, 2_000);
+		expect(cold.didOpens).toHaveLength(0);
+		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
+		await touchWritten("const a = 2;\n");
+		expect(peekPendingLatePrimaryCoverage()).toEqual([]);
+		expect(cold.didOpens).toHaveLength(0);
+		await flushLatencyLog();
+		const gaps = readNdjsonRows(getLatencyLogPath()).rows.filter(
+			(r) =>
+				r.phase === "lsp_scanner_coverage_gap" &&
+				(r.metadata as any)?.reason === "late-primary-document-declined",
+		);
+		expect(gaps).toHaveLength(1);
+	}, 30_000);
 	it("turn end records a primary clean answer so a later returning error is told", async () => {
 		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
 		fs.writeFileSync(file, content);
