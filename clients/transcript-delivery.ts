@@ -48,7 +48,6 @@ import {
 	inlineBlockerLines,
 	isCrossFileBlocker,
 	MAX_SHOWN_PLACES,
-	namedBlockerDiagnostics,
 } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
 import { normalizeMapKey } from "./path-utils.js";
@@ -643,7 +642,7 @@ function addShownRow(all: Map<string, ShownRows>, row: ToldRow): void {
 			: {
 					mtimeMs: row.mtimeMs,
 					places: new Map(),
-					earlier: fullPlaces(before).length + (before?.earlier ?? 0),
+					earlier: fullPlaces(before).length,
 					earlierMs: before?.mtimeMs,
 				};
 	all.set(finding, shown);
@@ -798,10 +797,7 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			if (own?.cut === true && own.full !== true) return [];
 			return since
 				? Array.from({ length: Math.max(0, shown.earlier) }, () => "")
-				: [
-						...fullPlaces(shown),
-						...Array.from({ length: Math.max(0, shown.earlier) }, () => ""),
-					];
+				: fullPlaces(shown);
 		},
 		startedRequest: (rows) => {
 			if (!started) {
@@ -921,7 +917,7 @@ export interface SplitRows {
 	old: number;
 	/** How many rows were told since the file was last written. */
 	alreadyTold: number;
-	/** The record of each listed row and each repeated row the line names. */
+	/** The record of each listed and each repeated row. */
 	rowOf: ReadonlyMap<Diagnostic, ToldRow>;
 	/**
 	 * #6623: listed rows the transcript told at an earlier write, whole or cut.
@@ -1024,12 +1020,6 @@ export function splitLateRows(
 	const asks = asksOldErrorFixes() && same.some(isOld);
 	const more = unknown.length;
 	const named = (first && rowOf.get(first)?.file) || file;
-	// The repeated line names at most five places and counts the rest: only the
-	// named rows are told; the others stay untold.
-	const namedRepeated = new Set(
-		first ? namedBlockerDiagnostics(same, first.filePath) : [],
-	);
-	for (const one of same) if (!namedRepeated.has(one)) rowOf.delete(one);
 	const listed = [...rowOf.keys()].filter((one) => !repeated.has(one));
 	const toldBefore = new Set<Diagnostic>();
 	for (const one of listed) {
@@ -1170,10 +1160,7 @@ export function lateFindingsPart(args: {
 	if (groups.length === 0 && counted.length > 0)
 		text = `${[...new Set(counted.map(toolOf))].join(", ")}${split.repeatedLine ? "" : ` on ${countedFile}`}${note}:\n  `;
 	// Before the rows: forty warnings do not push an error past the cap.
-	count(
-		split.repeatedLine,
-		split.repeated.filter((finding) => split.rowOf.has(finding)),
-	);
+	count(split.repeatedLine, split.repeated);
 	for (const { tool, findings } of groups) {
 		const counts = countRows(findings.map((one) => ({ kind: rowKind(one) })));
 		const before = args.carried

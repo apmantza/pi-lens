@@ -138,14 +138,11 @@ export interface UnplacedBlockerCounts {
  * `rule` falls back to the same source id `inlineBlockerSourceOf` derives, so an
  * untagged blocker reads as `unknown` rather than citing an empty rule.
  */
-function placedBlockers(
+export function inlineBlockerPlacement(
 	blockers: readonly Diagnostic[],
 	filePath: string,
-): {
-	placed: Array<{ blocker: Diagnostic; place: InlineBlockerPlace }>;
-	unplaced: UnplacedBlockerCounts;
-} {
-	const placed: Array<{ blocker: Diagnostic; place: InlineBlockerPlace }> = [];
+): { places: InlineBlockerPlace[]; unplaced: UnplacedBlockerCounts } {
+	const places: InlineBlockerPlace[] = [];
 	let movedLine = 0;
 	for (const d of blockers) {
 		// Another file's row (#1641) and a blocker with no line are both "no line
@@ -160,43 +157,18 @@ function placedBlockers(
 			movedLine += 1;
 			continue;
 		}
-		placed.push({
-			blocker: d,
-			place: {
-				line: d.line,
-				rule: d.rule?.trim() || inlineBlockerSourceOf(d),
-			},
+		places.push({
+			line: d.line,
+			rule: d.rule?.trim() || inlineBlockerSourceOf(d),
 		});
 	}
 	return {
-		placed,
+		places,
 		unplaced: {
 			movedLine,
-			noLineInThisFile: blockers.length - placed.length - movedLine,
+			noLineInThisFile: blockers.length - places.length - movedLine,
 		},
 	};
-}
-
-export function inlineBlockerPlacement(
-	blockers: readonly Diagnostic[],
-	filePath: string,
-): { places: InlineBlockerPlace[]; unplaced: UnplacedBlockerCounts } {
-	const { placed, unplaced } = placedBlockers(blockers, filePath);
-	return { places: placed.map(({ place }) => place), unplaced };
-}
-
-/**
- * #6623: the blockers whose places `formatBlockerPlaces` names: the first
- * `MAX_SHOWN_PLACES` placed, in the formatter's own order. The rest are only
- * counted (`+N more`), so no text names them.
- */
-export function namedBlockerDiagnostics(
-	blockers: readonly Diagnostic[],
-	filePath: string,
-): Diagnostic[] {
-	return placedBlockers(blockers, filePath)
-		.placed.slice(0, MAX_SHOWN_PLACES)
-		.map(({ blocker }) => blocker);
 }
 
 export function inlineBlockerPlaces(
