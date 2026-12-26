@@ -617,6 +617,7 @@ describe("#6623: the record of warnings nobody read", () => {
 			});
 			settleWarnings(pending, split, () => false);
 			expect(unreadIds(OTHER).has(toldRow(warning, "", OTHER).id)).toBe(true);
+			expect(unreadIds(pending).size).toBe(0);
 		} finally {
 			env.cleanup();
 		}
