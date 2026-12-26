@@ -1936,19 +1936,36 @@ describe("#6636 a file's old warnings are not told as new", () => {
 	});
 
 	// Recurrence: what answered on one file was stored for every file.
-	it("a server's answer on one file says nothing of the next file", async () => {
+	it("an edit of another file between two edits changes no answer", async () => {
+		const s = await open("two-files", "LOOSE=1\necho a\necho b\necho $LOOSE\n");
+		await s.edit("echo a", "echo b");
+		const other = path.join(tmpDir, "scripts", "two-files.ts");
+		fs.writeFileSync(other, TS);
 		boundary.lsp.enabled = true;
-		const s = await open("old-one", "const a = 1;\n", "ts");
-		await s.edit("const a = 1;", "const b = 1;");
+		await s.edit("const a = 1;", "const b = 1;", other);
+		boundary.lsp.enabled = false;
 		await readers(s);
-		s.target = path.join(tmpDir, "scripts", "old-two.ts");
-		fs.writeFileSync(s.target, TS);
-		await s.edit("const a = 1;", "const b = 1;", s.target);
+		await s.edit("LOOSE=1", "echo x");
 
-		expect(await readers(s)).toMatchObject({
-			told: [],
-			panel: ["2:ts:6385", "6:ts:6385"],
-		});
+		expect((await readers(s)).told).toEqual(["4:SC2154"]);
+		await s.end();
+	});
+
+	// Recurrence: the panel took the old row and the blocker kept for it.
+	it("an old warning that is a recorded blocker is one row of the panel", async () => {
+		const s = await openSession(
+			"old-raised",
+			"scripts/old-raised.sh",
+			"echo a\necho b\n",
+			{
+				...REPORTS,
+				warningsAsErrors: { enabled: true },
+			},
+		);
+		expect(await s.edit("echo a", "echo a WARN_SH")).toContain("STOP");
+		await s.edit("echo b", "echo c");
+
+		expect((await readers(s)).panel).toEqual(["1:SC2086"]);
 		await s.end();
 	});
 
