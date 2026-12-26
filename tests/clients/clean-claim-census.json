@@ -1383,10 +1383,6 @@
    "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
-   "`\\n${head}`",
-   "\"] \"",
-   "\" [\"",
-			"`\\n${joined.slice(0, keptChars)}\\n`",
    "\"recheckBlockersOfChangedImports\"",
    "\"abort\"",
    "\"budget\"",
@@ -1601,9 +1597,6 @@
    "\"turn-end:late-aux\"",
    "\"turn-end:late-aux-rearm\"",
    "\"utf-8\"",
-   "\"late-auxiliary-held-dropped\"",
-   "`late-auxiliary:${pair.serverId}`",
-   "\"cut by the turn-end cap and past its re-arm bound, so not re-armed\"",
    "`… and ${dropped} more`",
    "`${label}: `",
    "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",

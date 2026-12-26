@@ -12,8 +12,9 @@ import {
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { blockerSection } from "../../clients/open-blockers.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
+	appendToldLine,
 	openFindings,
 	findingMessage,
 	lateRowLine,
@@ -141,6 +142,61 @@ describe("#5905: a shown finding", () => {
 		const words = (text: string) => text.split(/\s+/).filter(Boolean);
 		const drawn = plain(draw(undefined, true)).slice(1).join(" ");
 		expect(words(drawn)).toEqual(words(CONTENT));
+	});
+
+	it("draws the same lines on a host that passes no key hint", () => {
+		// RECURRENCE GUARDED: #6623. pi 1.8.0 passes `expanded` alone; calling its
+		// absent `keyHint` would take the whole entry off the screen.
+		const theme = { fg: (_: string, text: string) => text } as never;
+		const lines = (
+			component: { render(width: number): string[] } | undefined,
+		) => plain(component?.render(120) ?? []);
+		const message = findingMessage(
+			{
+				deliveries: [{ id: "d", source: "turn-end" }],
+				content: CONTENT,
+				blockers: [{ file: "src/app.ts", id: "x", errors: 2 }],
+			},
+			true,
+		);
+		const title = "pi-lens told the agent: 2 errors in src/app.ts";
+		const host = { expanded: false } as never;
+		expect(
+			lines(renderFindingMessage(message as never, host, theme) as never),
+		).toEqual([title]);
+		const data = {
+			file: "src/app.ts",
+			text: CONTENT,
+			blockers: [{ file: "src/app.ts", id: "x", errors: 2 }],
+			blocked: false,
+		};
+		expect(
+			lines(renderToldLine({ data } as never, host, theme) as never),
+		).toEqual([title]);
+	});
+
+	it("counts no error for a block that names no open finding", () => {
+		// RECURRENCE GUARDED: #6623 F6. The block of a fixed file counts at least
+		// one error, so the line said "1 error" for a file that has none.
+		const appendEntry = vi.fn();
+		appendToldLine({ appendEntry } as never, {
+			before: new Set(),
+			content: [{ text: "resolved" }],
+			told: [
+				{
+					text: "resolved",
+					blockers: [
+						toldBlocker("resolved", { file: "a.ts", fresh: [], still: [] }),
+					],
+				},
+			],
+			file: "a.ts",
+			blocked: false,
+		});
+		expect(appendEntry.mock.calls[0]?.[1]).toMatchObject({
+			file: "a.ts",
+			blockers: [],
+		});
 	});
 
 	it("draws no line wider than the terminal", () => {

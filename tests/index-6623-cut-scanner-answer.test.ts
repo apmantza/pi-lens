@@ -215,3 +215,268 @@ describe("#6623: a scanner answer too long for one message loses no row", () => 
 		},
 	);
 });
+
+describe("#6623: a write to the file ends what was told about it", () => {
+	// RECURRENCE GUARDED: #6623 review F1. A row the transcript showed counted as
+	// told for good, so after a fix that failed the agent heard nothing and
+	// could only believe that the finding was gone.
+	const ROW = { line: 3, severity: 1, message: "bad call" };
+	type Row = typeof ROW;
+
+	/** A session with a scanner that answers `rows` for `scanned.ts` on demand. */
+	async function session(
+		name: string,
+		build: (of: {
+			scan: (rows: readonly Row[]) => void;
+			target: string;
+			src: (file: string) => string;
+		}) => PiFauxReply[],
+	) {
+		const { proj } = seed(fixture.root, name, CLEAN_FILE);
+		const src = (file: string) => path.join(proj, "src", file);
+		const target = src("scanned.ts");
+		let rows: readonly Row[] = [];
+		let publishedAt = 0;
+		let sessionId = "";
+		// The mark of a touch, and the publication that answers it. The file's own
+		// time is left alone: only a write moves it.
+		const scan = (answer: readonly Row[]) => {
+			rows = answer;
+			const now = Date.now();
+			publishedAt = now + 1;
+			markPendingAuxiliaryCoverage(
+				target,
+				["opengrep"],
+				now,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				sessionId,
+			);
+		};
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: proj,
+			flags: new Map(GUARDED_FLAGS),
+			responses: build({ scan, target, src }),
+			inlineFactory: async () => (await import("../index.js")).default,
+		});
+		sessionId = handle.session.sessionManager.getSessionId();
+		fs.writeFileSync(target, body(0));
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async (asked: string) =>
+				new Map(
+					path.basename(asked) === "scanned.ts"
+						? [
+								[
+									"opengrep",
+									{
+										publishedAt,
+										diags: rows.map(({ line, severity, message }) => ({
+											range: {
+												start: { line: line - 1, character: 0 },
+												end: { line: line - 1, character: 4 },
+											},
+											severity,
+											code: "scan-rule",
+											source: "opengrep",
+											message,
+										})),
+									},
+								],
+							]
+						: [],
+				),
+		});
+		const told = () =>
+			handle.session.sessionManager
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "custom_message" &&
+					String(entry.content).includes("[opengrep:scan-rule] bad call")
+						? [entry.customType === LATE_FINDINGS_CUSTOM_TYPE ? "idle" : "turn"]
+						: [],
+				);
+		return { handle, scan, told, target };
+	}
+	const body = (version: number) =>
+		Array.from(
+			{ length: 6 },
+			(_, line) => `export const v${version}x${line} = 1;\n`,
+		).join("");
+	/** A reply made when the request comes, after `run`. */
+	const then =
+		(run: () => void, reply: PiFauxReply): PiFauxReplyFactory =>
+		() => {
+			run();
+			return reply as ReturnType<PiFauxReplyFactory>;
+		};
+	/** Later than any write before it, whatever the clock's grain. */
+	const pause = () => {
+		const until = Date.now() + 20;
+		while (Date.now() < until);
+	};
+
+	it.each([
+		{ how: "no edit: silent", edit: "none", told: ["idle"] },
+		{ how: "an edit of another file: silent", edit: "other", told: ["idle"] },
+		{ how: "the agent's edit: told", edit: "agent", told: ["idle", "idle"] },
+		{ how: "a write by a program: told", edit: "bash", told: ["idle", "idle"] },
+	])(
+		"a row reported again after $how",
+		{ timeout: CASE_TIMEOUT_MS },
+		async ({ edit, told: expected }) => {
+			const { handle, told } = await session(`again-${edit}`, (of) => [
+				then(() => of.scan([ROW]), endTurn("one")),
+				endTurn("ack"),
+				...(edit === "agent"
+					? [step(writeTarget(of.target, body(1)), "fixing")]
+					: edit === "other"
+						? [step(writeTarget(of.src("b.ts"), CLEAN_FILE), "other")]
+						: []),
+				then(() => {
+					pause();
+					if (edit === "bash") fs.writeFileSync(of.target, body(2));
+					pause();
+					of.scan([ROW]);
+				}, endTurn("fixed it")),
+				endTurn("ack"),
+			]);
+			await handle.prompt("p1");
+			await handle.prompt("fix it");
+			expect(told()).toEqual(expected);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"a row the scanner published twice is told once",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await session("twice", (of) => [
+				then(() => of.scan([ROW, ROW]), endTurn("one")),
+				endTurn("ack"),
+			]);
+			await handle.prompt("p1");
+			const texts = handle.session.sessionManager
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "custom_message" ? [String(entry.content)] : [],
+				)
+				.join("\n");
+			expect(texts.split("] bad call")).toHaveLength(2);
+			expect(texts).toContain("opengrep found 1 warning:");
+		},
+	);
+
+	it(
+		"a row that was fixed and came back is told again",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle, told } = await session("came-back", (of) => [
+				then(() => of.scan([ROW]), endTurn("one")),
+				endTurn("ack"),
+				step(writeTarget(of.target, body(1)), "fixing"),
+				then(() => of.scan([]), endTurn("two")),
+				step(writeTarget(of.target, body(0)), "reverting"),
+				then(() => of.scan([ROW]), endTurn("three")),
+				endTurn("ack"),
+			]);
+			await handle.prompt("p1");
+			await handle.prompt("fix it");
+			await handle.prompt("revert");
+			expect(told()).toEqual(["idle", "idle"]);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"a resumed session tells it again only when the file was written since",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const first = await session("resumed", (of) => [
+				then(() => of.scan([ROW]), endTurn("one")),
+				endTurn("ack"),
+			]);
+			await first.handle.prompt("p1");
+			const again = await first.handle.resume([
+				then(() => first.scan([ROW]), endTurn("two")),
+				then(() => {
+					pause();
+					fs.writeFileSync(first.target, body(1));
+					pause();
+					first.scan([ROW]);
+				}, endTurn("three")),
+				endTurn("ack"),
+			]);
+			const told = () =>
+				again.session.sessionManager
+					.getBranch()
+					.filter(
+						(entry) =>
+							entry.type === "custom_message" &&
+							String(entry.content).includes("] bad call"),
+					).length;
+			await again.prompt("p2");
+			expect(told()).toBe(1);
+			await again.prompt("p3");
+			expect(told()).toBe(2);
+			expect(again.errors).toEqual([]);
+		},
+	);
+
+	it(
+		"a fix that fails every time ends after one idle request",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: the other half of F1. With no limit, each failed fix
+			// starts a request, the request a new fix, and the run never ends. The
+			// row's place moves with each fix, and it is still the same error.
+			const LOOPS = 4;
+			const { handle, told } = await session("loop", (of) => [
+				then(() => of.scan([ROW]), endTurn("done")),
+				...Array.from({ length: LOOPS }, (_, loop) => [
+					step(writeTarget(of.target, body(loop + 1)), "fixing"),
+					then(
+						() => of.scan([{ ...ROW, line: loop + 4 }]),
+						endTurn("fixed it"),
+					),
+				]).flat(),
+				endTurn("end of script"),
+			]);
+			await handle.prompt("p1");
+			// One idle request, whose fix failed too; nothing starts another.
+			expect(told()).toEqual(["idle"]);
+			expect(handle.requests).toHaveLength(3);
+			// The next prompt tells the row that waited, and may start one more.
+			await handle.prompt("p2");
+			expect(told()).toEqual(["idle", "turn", "idle"]);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+
+	it.each([
+		{ how: "waits for the next prompt", next: false, idle: 1, after: 2 },
+		{ how: "comes with a new finding", next: true, idle: 2, after: 2 },
+	])(
+		"a row that may start no more requests $how",
+		{ timeout: CASE_TIMEOUT_MS },
+		async ({ next, idle, after }) => {
+			const news = { line: 5, severity: 2, message: "bad call too" };
+			const { handle, told } = await session("waits-" + next, (of) => [
+				then(() => of.scan([ROW]), endTurn("done")),
+				step(writeTarget(of.target, body(1)), "fixing"),
+				then(() => of.scan(next ? [ROW, news] : [ROW]), endTurn("fixed it")),
+				...(next ? [endTurn("ack")] : []),
+				endTurn("hello"),
+				endTurn("ack"),
+			]);
+			await handle.prompt("p1");
+			expect(told()).toHaveLength(idle);
+			await handle.prompt("p2");
+			expect(told()).toHaveLength(after);
+			expect(handle.errors).toEqual([]);
+		},
+	);
+});

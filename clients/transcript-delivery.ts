@@ -28,6 +28,7 @@ import type { Diagnostic } from "./dispatch/types.js";
 import type { RenderedFor } from "./dispatch/utils/format-utils.js";
 import { errorClassName } from "./error-class.js";
 import { hashText } from "./finding-identity.js";
+import { freshnessFromMtime, statFindingPath } from "./freshness.js";
 import {
 	inlineBlockerLines,
 	isCrossFileBlocker,
@@ -84,44 +85,56 @@ const ROW_KINDS = ["error", "typo", "warn", "style"] as const;
 
 /** #6623: one late linter row, as far as the transcript needs to know it. */
 export interface ToldRow {
+	/** The finding (file, rule, message), "@" and the place the row names. */
 	id: string;
 	kind: (typeof ROW_KINDS)[number];
 	/** As the row names it. */
 	file: string;
+	/**
+	 * When the file was last written, as the row was judged. A later write ends
+	 * what the row told: reported again, it is news. Absent: it never counts.
+	 */
+	mtimeMs?: number | undefined;
 }
+
+const rowKind = (finding: Diagnostic): ToldRow["kind"] => {
+	if (
+		finding.tool === "typos" ||
+		(finding.rule ?? finding.id).startsWith("typos:")
+	)
+		return "typo";
+	if (finding.severity === "error") return "error";
+	return finding.severity === "warning" ? "warn" : "style";
+};
 
 /**
  * #6623: names one late row by what it prints. The place is part of it: a row
  * that moved names a line the agent does not hold. The ast-grep server's
  * `ast-grep:<id>` and napi's `<id>` with its `[category]` label are one row.
  */
-export function toldRow(finding: Diagnostic, file: string): ToldRow {
+export function toldRow(
+	finding: Diagnostic,
+	file: string,
+	filePath: string,
+): ToldRow {
 	const rule = finding.rule ?? finding.id;
 	const message =
 		finding.tool === "ast-grep-napi"
 			? finding.message.replace(/^\[[^\]]*\] /, "")
 			: finding.message;
+	const facts = statFindingPath(filePath);
 	return {
-		id: hashText(
-			JSON.stringify([
-				file,
-				finding.line ?? 1,
-				finding.column ?? 1,
-				normalizeRuleId(rule),
-				message.trim(),
-			]),
-		),
-		kind:
-			finding.tool === "typos" || rule.startsWith("typos:")
-				? "typo"
-				: finding.severity === "error"
-					? "error"
-					: finding.severity === "warning"
-						? "warn"
-						: "style",
+		id: `${hashText(
+			JSON.stringify([file, normalizeRuleId(rule), message.trim()]),
+		)}@${finding.line ?? 1}:${finding.column ?? 1}`,
+		kind: rowKind(finding),
 		file,
+		...(facts.state === "present" ? { mtimeMs: facts.mtimeMs } : {}),
 	};
 }
+
+/** The finding a row names, wherever it stands. */
+const rowFinding = ({ id }: ToldRow): string => id.split("@")[0] ?? id;
 
 export type DeliverySource =
 	| "session-guidance"
@@ -322,8 +335,17 @@ export interface TranscriptView {
 	 * calls outdated.
 	 */
 	shownFindings(file: string, stale?: boolean): readonly ToldFinding[];
-	/** The next request replays this late linter row (`toldRow`). */
-	showsRow(id: string): boolean;
+	/**
+	 * The next request replays this late linter row (`toldRow`), and its file was
+	 * not written since the row was told.
+	 */
+	showsRow(row: ToldRow): boolean;
+	/**
+	 * #6623: this row's finding already started a request since the user's last
+	 * prompt, wherever it stood then. A fix that fails each time would otherwise
+	 * keep the agent running.
+	 */
+	startedRequest(row: ToldRow): boolean;
 	/** The next request replays this paragraph or general text. */
 	showsSection(id: string): boolean;
 	/** The last text on `topic` that the next request replays is this one. */
@@ -350,6 +372,7 @@ const isRow = (value: unknown): value is ToldRow =>
 	isFields(value) &&
 	isText(value.id) &&
 	isText(value.file) &&
+	(value.mtimeMs === undefined || typeof value.mtimeMs === "number") &&
 	ROW_KINDS.some((kind) => kind === value.kind);
 
 const isDelivery = (
@@ -496,13 +519,14 @@ const named = (told: string): ToldFinding[] =>
 /** Reads the session on the first question, once: a view lasts one hook. */
 export function readTranscript(session: SessionReader): TranscriptView {
 	let branch: Set<string> | undefined;
+	let started: Set<string> | undefined;
 	let context:
 		| {
 				ids: Set<string>;
 				blockers: Map<string, { stale: boolean; findings: ToldFinding[] }>;
 				sections: Set<string>;
 				topics: Map<string, string>;
-				rows: Set<string>;
+				rows: Map<string, ToldRow>;
 		  }
 		| undefined;
 	const replayed = () => {
@@ -514,11 +538,11 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		>();
 		const sections = new Set<string>();
 		const topics = new Map<string, string>();
-		const rows = new Set<string>();
+		const rows = new Map<string, ToldRow>();
 		for (const details of detailsOf(session.buildContextEntries())) {
 			for (const { id } of details.deliveries) ids.add(id);
 			for (const id of details.sections ?? []) sections.add(id);
-			for (const { id } of details.rows ?? []) rows.add(id);
+			for (const row of details.rows ?? []) rows.set(row.id, row);
 			for (const { topic, id } of details.topics ?? []) topics.set(topic, id);
 			for (const file of details.resolved ?? []) blockers.delete(file);
 			// A later text about a file states what is open there: a finding it
@@ -553,7 +577,31 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			const shown = replayed().blockers.get(file);
 			return shown?.stale === stale ? shown.findings : [];
 		},
-		showsRow: (id) => replayed().rows.has(id),
+		showsRow: ({ id, mtimeMs }) => {
+			const told = replayed().rows.get(id)?.mtimeMs;
+			return (
+				told !== undefined &&
+				// Both are the file's own time, so no clock skew needs a tolerance.
+				freshnessFromMtime({ mtimeMs, referenceMs: told, toleranceMs: 0 })
+					.verdict === "fresh"
+			);
+		},
+		startedRequest: (row) => {
+			if (!started) {
+				started = new Set();
+				for (const entry of session.getBranch()) {
+					if (entry.type === "message" && entry.message.role === "user")
+						started.clear();
+					if (
+						entry.type === "custom_message" &&
+						entry.customType === LATE_FINDINGS_CUSTOM_TYPE
+					)
+						for (const one of readDetails(entry.details)?.rows ?? [])
+							started.add(rowFinding(one));
+				}
+			}
+			return started.has(rowFinding(row));
+		},
 		showsSection: (id) => replayed().sections.has(id),
 		showsLast: ({ topic, id }) => replayed().topics.get(topic) === id,
 	};
@@ -629,6 +677,16 @@ const firstSentence = (message: string): string =>
 export const lateRowLine = (file: string, finding: Diagnostic): string =>
 	`  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${firstSentence(finding.message)}`;
 
+/** #6623: a part of a message with late findings. */
+export interface LateFindingsPart {
+	text: string;
+	/**
+	 * In the order printed, each with the end of its place and rule in `text`: a
+	 * row cut after that is told, for the agent can find it.
+	 */
+	rows: { finding: Diagnostic; headEnd: number }[];
+}
+
 /**
  * #6623: the late findings of one file under the tool that found them, in the
  * words the user reads too.
@@ -641,11 +699,12 @@ export function lateFindingsPart(args: {
 	suppressed: number;
 	/** Found before the last edit and not reported since. */
 	carried?: boolean | undefined;
-}): string {
+	/** How many rows the size cap leaves in the message; absent: all. */
+	shown?: number | undefined;
+}): LateFindingsPart {
 	const byTool = new Map<string, Diagnostic[]>();
 	// Errors first: the size cap cuts from the end.
-	const rank = (one: Diagnostic) =>
-		ROW_KINDS.indexOf(toldRow(one, args.file).kind);
+	const rank = (one: Diagnostic) => ROW_KINDS.indexOf(rowKind(one));
 	for (const finding of [...args.findings].sort((a, b) => rank(a) - rank(b))) {
 		const tool =
 			args.tool ??
@@ -658,16 +717,28 @@ export function lateFindingsPart(args: {
 		args.suppressed > 0
 			? `; suppressed by disposition: ${args.suppressed} finding(s)`
 			: "";
-	return [...byTool]
-		.map(([tool, findings]) => {
-			const counts = countRows(findings.map((one) => toldRow(one, args.file)));
-			const before = args.carried
-				? ` before your last edit and has not reported since; ${findings.length === 1 ? "it" : "they"} may be fixed`
+	const rows: LateFindingsPart["rows"] = [];
+	let text = "";
+	for (const [tool, findings] of byTool) {
+		const counts = countRows(findings.map((one) => ({ kind: rowKind(one) })));
+		const before = args.carried
+			? ` before your last edit and has not reported since; ${findings.length === 1 ? "it" : "they"} may be fixed`
+			: "";
+		const here = (args.shown ?? Infinity) - rows.length;
+		const more =
+			here > 0 && here < findings.length
+				? ` (${here} of ${findings.length} here, the rest comes next)`
 				: "";
-			const rows = findings.map((one) => lateRowLine(args.file, one));
-			return `${tool} found ${counts}${before}${note}:\n${rows.join("\n")}`;
-		})
-		.join("\n\n");
+		text += `${text && "\n\n"}${tool} found ${counts}${before}${note}${more}:`;
+		for (const finding of findings) {
+			const line = lateRowLine(args.file, finding);
+			const head = line.indexOf("] ", line.indexOf(" [")) + 2;
+			text += "\n";
+			rows.push({ finding, headEnd: text.length + head });
+			text += line;
+		}
+	}
+	return { text, rows };
 }
 
 function headline(raw: unknown, file?: string): string {

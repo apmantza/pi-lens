@@ -2062,8 +2062,9 @@ function carriedTurnEndBlockers(
  * The only fields a record that makes NO claim carries (#4733 r1 F3): what the
  * `--lens-guard`-off turn-end writer stores for delivery
  * (`clients/runtime-turn.ts`, the `else` branch), and 3.8.74's `{ content }`.
- * `deliverTo` (#4943) addresses the content, and `deliveryId` and
- * `resolvedFiles` (#5905) describe its transcript entry; they claim nothing.
+ * `deliverTo` (#4943) addresses the content, and `deliveryId`, `resolvedFiles`
+ * (#5905), `blockerDeliveries`, `rows` and `skipCauses` (#6623) describe its transcript
+ * entry; they claim nothing.
  */
 const NO_CLAIM_FIELDS = [
 	"content",
@@ -2073,6 +2074,9 @@ const NO_CLAIM_FIELDS = [
 	"deliverTo",
 	"deliveryId",
 	"resolvedFiles",
+	"blockerDeliveries",
+	"rows",
+	"skipCauses",
 ] as const;
 
 /**

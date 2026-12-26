@@ -5,6 +5,7 @@
  */
 import {
 	lateFindingsPart,
+	type LateFindingsPart,
 	type ToldRow,
 	toldRow,
 	type TranscriptView,
@@ -354,13 +355,15 @@ export const formatLateAnswerPart = (args: {
 	findings: readonly Diagnostic[];
 	suppressed: number;
 	carried?: boolean | undefined;
-}): string =>
+	shown?: number | undefined;
+}): LateFindingsPart =>
 	lateFindingsPart({
 		tool: args.serverId,
 		file: args.displayPath,
 		findings: args.findings,
 		suppressed: args.suppressed,
 		carried: args.carried,
+		shown: args.shown,
 	});
 
 const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
@@ -841,7 +844,7 @@ export async function collectSettledLateAnswers(args: {
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 	/** #6623: what the session's transcript already shows. */
-	transcript?: Pick<TranscriptView, "showsRow"> | undefined;
+	transcript?: Pick<TranscriptView, "showsRow" | "startedRequest"> | undefined;
 	/** #6623: filled with the rows the returned text prints. */
 	rows?: ToldRow[] | undefined;
 }): Promise<string | undefined> {
@@ -861,7 +864,9 @@ export async function collectSettledLateAnswers(args: {
 		let waiting = claimed;
 		if (waiting.length === 0) return undefined;
 		const parts: string[] = [];
-		const composed = new Set<string>();
+		const composed = new Map<string, ToldRow>();
+		// The pairs whose untold rows this message carries.
+		const telling = new Set<PendingAuxCoverageEntry>();
 		let auxParts = 0;
 		let deliveredPrimaryParts = 0;
 		let auxGaps = 0;
@@ -1172,14 +1177,14 @@ export async function collectSettledLateAnswers(args: {
 				// #6623: a row the transcript shows, or this message carries, is
 				// not told again.
 				const untold = untoldLateFindings(pair, kept).filter((finding) => {
-					const row = toldRow(finding, displayPath);
-					if (composed.has(row.id) || args.transcript?.showsRow(row.id))
+					const row = toldRow(finding, displayPath, pair.filePath);
+					if (composed.has(row.id) || args.transcript?.showsRow(row))
 						return false;
-					composed.add(row.id);
-					args.rows?.push(row);
+					composed.set(row.id, row);
 					return true;
 				});
 				if (untold.length > 0) {
+					telling.add(pair);
 					parts.push(
 						formatLateAnswerPart({
 							serverId: pair.serverId,
@@ -1187,7 +1192,7 @@ export async function collectSettledLateAnswers(args: {
 							findings: untold,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 							carried: answer.kind === "answered" && answer.carried,
-						}),
+						}).text,
 					);
 					if (isPrimaryPair) deliveredPrimaryParts += 1;
 					else auxParts += 1;
@@ -1233,8 +1238,21 @@ export async function collectSettledLateAnswers(args: {
 		if (args.signal?.aborted) return stoppedForAbort(unanswered);
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
+		// #6623: this message starts a request, and one finding starts at most one
+		// for each prompt of the user. With no other finding to tell, nothing is
+		// sent: the pairs stay as they are for the next turn end or prompt.
+		const rows = [...composed.values()];
+		const withheld =
+			rows.length > 0 &&
+			rows.every((row) => args.transcript?.startedRequest(row) === true);
+		if (withheld) {
+			parts.length = 0;
+			auxParts = 0;
+			deliveredPrimaryParts = 0;
+		} else args.rows?.push(...rows);
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary, notCovered } = item;
+			if (withheld && telling.has(pair)) continue;
 			if (!isPrimary) {
 				// #6506: "not covered" is not final, a later publish clears it.
 				if (notCovered) releaseClaimedSettledPairs([pair]);
@@ -1261,6 +1279,7 @@ export async function collectSettledLateAnswers(args: {
 				deliveredPrimaryParts,
 				restoredPrimaryPairs: restored.restoredPrimary,
 				primaryGaps,
+				withheldRows: withheld ? rows.length : 0,
 			},
 		});
 		// #6471: nothing to say but "no answer" starts no model turn; that line

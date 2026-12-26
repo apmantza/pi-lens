@@ -41,8 +41,8 @@ export interface DeliveryHold {
 	/** The cap cut the part: put the producer's state back. */
 	onHeld?: () => void;
 	/**
-	 * False when the producer cannot keep the part for the next turn (a pair
-	 * past its re-arm bound). Asked once, before the message is final, so a
+	 * False when the producer cannot keep the part for the next turn (a
+	 * part showing only re-offers). Asked once, before the message is final, so a
 	 * dropped part is neither promised in the marker nor counted as held.
 	 */
 	canHold?: () => boolean;

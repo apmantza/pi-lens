@@ -194,6 +194,8 @@
   | the same blocker at a line pi-lens itself moved | one line with the new line |
   | the same blocker, resolved since and back | full again |
   | the note that this blocker is outdated (#6623) | nothing; the turn still counts towards the cap that ends the record |
+  | a late finding row (#6623), and its file was not written since | nothing |
+  | a late finding row, its file was written since, and a checker reports it again | full again at a turn end or with the next message; it starts at most one request on its own per user prompt |
   | that note, and the blocker is confirmed since, or the reverse | full again: outdated and live never count as told for each other |
   | the same failing test result, told last of the results with these failing names | the header and the failing names |
   | the same reason a check did not run, told last for this language | one line that still says `unconfirmed` |

@@ -652,6 +652,25 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 	);
 
 	it(
+		"draws the note that joins the clean line",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6623 F6. The mark for a clean line must not hide
+			// a note that joined it: here, that the third equal write got nowhere.
+			const { handle } = await start("told-line-joined", (root) => {
+				const again = () => write(root, "good.yaml", "a: 1\n")[0]!;
+				return [again(), again(), again(), endTurn("done")];
+			});
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("p1");
+			const lines = toldEntries(handle);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]?.text).toContain("YAML clean");
+			expect(drawn(handle, lines[0])).toContain("advisory notes");
+		},
+	);
+
+	it(
 		"a session that refuses the entry still gets the result, and records it",
 		{ timeout: CASE_TIMEOUT_MS },
 		async () => {

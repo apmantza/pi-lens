@@ -321,18 +321,6 @@ function isHeldByBlocker(
 	return pair.role === "primary" && holdsRecordedBlocker?.() === true;
 }
 
-/** Would {@link settleDrainedPendingPair} still write this pair at `nowMs`? */
-export function canKeepDrainedPair(
-	pair: PendingAuxCoverageEntry,
-	nowMs: number,
-	holdsRecordedBlocker: () => boolean,
-): boolean {
-	return (
-		canRearmPendingAuxiliary(pair, nowMs) ||
-		isHeldByBlocker(pair, holdsRecordedBlocker)
-	);
-}
-
 const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
 	MAX_PENDING_AUX_ENTRIES,
 );

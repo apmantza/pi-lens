@@ -1349,17 +1349,22 @@ describe("M3d: late auxiliary coverage vs the cap (#3813)", () => {
 		},
 	);
 
-	// The re-offer honours the pair's re-arm TTL too: a pair past it is not
-	// kept alive by the cap.
-	it("does not re-arm a cut pair that is past its re-arm TTL", async () => {
+	// RECURRENCE GUARDED: #6623 F2. A cut answer was put back under the re-arm
+	// TTL and ceiling of an answer that is still due, so a row the agent had
+	// never read was dropped after five minutes, or after eight full messages.
+	it("keeps a cut answer past the re-arm time limit, and tells it", async () => {
 		process.env.PI_LENS_LATE_AUX_REARM_TTL_MS = "1";
 		try {
 			const rig = makeRig("pi-lens-3813-m3d-ttl-");
 			try {
-				fillerBlocker(rig, 1000);
+				const filler = fillerBlocker(rig, 1000);
 				// Marked two seconds ago, so one millisecond of TTL is long past.
 				markAux(rig, "aux-a.ts");
-				await endTurn(rig);
+				expect(await endTurn(rig)).toContain("held for the next turn");
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
+				clearFiller(rig, filler);
+				nextTurn(rig, 2);
+				expect(await endTurn(rig)).toContain(AUX_END);
 				expect(pendingAuxiliaryCoverageSize()).toBe(0);
 			} finally {
 				rig.cleanup();
@@ -1369,36 +1374,27 @@ describe("M3d: late auxiliary coverage vs the cap (#3813)", () => {
 		}
 	});
 
-	// The re-offer spends the pair's own re-arm ceiling, so a blocker that
-	// never clears cannot keep a pair alive forever. r1 F3: the drop at the
-	// ceiling is not a hold (the message must not promise it), and it writes
-	// its own record.
-	it("a pair cut on every turn stops re-arming at the ceiling and records the drop", async () => {
+	it("keeps an answer cut on every turn, and tells it once when there is room", async () => {
 		const rig = makeRig("pi-lens-3813-m3d-bound-");
 		try {
-			fillerBlocker(rig, 1000);
 			markAux(rig, "aux-a.ts");
-			const messages: string[] = [];
-			let turns = 0;
-			while (pendingAuxiliaryCoverageSize() > 0 && turns < 20) {
-				turns += 1;
-				nextTurn(rig, turns);
+			const turns = MAX_LATE_AUX_REARMS + 2;
+			let filler = "";
+			for (let turn = 1; turn <= turns; turn++) {
+				nextTurn(rig, turn);
 				// A blocker delivered in full 3 times collapses to a one-line pointer
 				// (#5532), which would free the pair; raising it afresh each turn keeps
 				// the premise, a filler that fills the message on every turn.
-				fillerBlocker(rig, 1000);
-				const message = await endTurn(rig);
-				if (message) messages.push(message);
+				filler = fillerBlocker(rig, 1000);
+				expect(await endTurn(rig)).not.toContain(AUX_END);
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
 			}
+			clearFiller(rig, filler);
+			nextTurn(rig, turns + 1);
+			expect(await endTurn(rig)).toContain(AUX_END);
 			expect(pendingAuxiliaryCoverageSize()).toBe(0);
-			// Held (kept pending) on each turn that re-armed the pair; the
-			// turn that found it past the ceiling dropped it instead.
-			// (A turn the cycle cap skips outright drains nothing.)
-			expect(ledgerCount("turn-end-sections-held")).toBe(MAX_LATE_AUX_REARMS);
-			expect(ledgerCount("late-auxiliary-held-dropped")).toBe(1);
-			const last = messages[messages.length - 1] ?? "";
-			expect(last).toContain("(truncated");
-			expect(last).not.toContain("held for the next turn");
+			nextTurn(rig, turns + 2);
+			expect(await endTurn(rig)).not.toContain(AUX_END);
 		} finally {
 			rig.cleanup();
 		}
@@ -3002,7 +2998,10 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
-	/** A settled late runner result for `run.ts`, one row per `[line, rule, message]`. */
+	/**
+	 * A settled late runner result for `run.ts`, one row per `[line, rule,
+	 * message]`. The file is written once: a second write would be an edit.
+	 */
 	const late = (
 		rig: Rig,
 		rows: ReadonlyArray<readonly [number, string, string]>,
@@ -3010,9 +3009,11 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		severity: "error" | "warning" = "warning",
 	) => {
 		const file = path.join(rig.cwd, "run.ts");
-		touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
-		const past = new Date(Date.now() - 10_000);
-		fs.utimesSync(file, past, past);
+		if (!fs.existsSync(file)) {
+			touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+		}
 		deferRunnerFindings({
 			filePath: file,
 			cwd: rig.cwd,
@@ -3070,6 +3071,92 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		}
 	});
 
+	it("tells the second of two rows at one place and rule when the cap cut it", async () => {
+		// RECURRENCE GUARDED: #6623 F4. Both rows print the same place and rule, so
+		// the first one's text counted for the second, and that one was lost.
+		const rig = makeRig("pi-lens-6623-place-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 785);
+			// Longer than what the cut heading adds, so the first row stays whole.
+			const rule = "r".repeat(40);
+			late(rig, [
+				[1, rule, "one-END"],
+				[1, rule, LONG("two")],
+			]);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("one-END");
+			expect(first?.content).not.toContain("two ");
+			clearFiller(rig, filler);
+			const second = (await lateTurn(rig, host))?.content ?? "";
+			expect(second).toContain("two-END");
+			expect(second).not.toContain("one-END");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("ends a result whose first row alone cannot fit", async () => {
+		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
+		// advance past: requeued, it would lead every message from then on.
+		const rig = makeRig("pi-lens-6623-too-long-");
+		try {
+			const host = piHost(rig);
+			late(rig, [[1, "r".repeat(1300), "bad thing"]]);
+			expect((await lateTurn(rig, host))?.content).toContain("rrr");
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(await lateTurn(rig, host)).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each(["pi", "mcp"])(
+		"a record of late rows and a blocker leaves the commit open after a clean turn (%s)",
+		async (from) => {
+			// RECURRENCE GUARDED: #6623 F3. The record's new fields read as a claim
+			// nobody could end, so a commit stayed blocked after a clean turn.
+			const rig = makeRig("pi-lens-6623-claim-");
+			try {
+				const filler = fillerBlocker(rig, 300);
+				late(rig, [[1, "r1", "bad thing"]]);
+				deferSettled(rig, "skipped.ts", {
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-installed",
+				});
+				await handleTurnEnd({
+					...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+					...(from === "mcp" ? { deliveryAddress: "mcp-host" } : {}),
+				});
+				const record = rig.cacheManager.readCache<Record<string, unknown>>(
+					"turn-end-findings",
+					rig.cwd,
+				)?.data;
+				expect(Object.keys(record ?? {})).toEqual(
+					expect.arrayContaining(
+						from === "pi"
+							? ["rows", "blockerDeliveries", "skipCauses"]
+							: ["rows", "skipCauses"],
+					),
+				);
+				clearFiller(rig, filler);
+				const other = new RuntimeCoordinator();
+				other.setTelemetryIdentity({ sessionId: "other" });
+				other.beginTurn();
+				await handleTurnEnd(
+					makeDeps(other, rig.cacheManager, rig.cwd, undefined, true),
+				);
+				expect(evaluateGitGuard(other, rig.cacheManager, rig.cwd)).toEqual({
+					block: false,
+				});
+			} finally {
+				rig.cleanup();
+			}
+		},
+	);
+
 	it("tells every row of a held part again when its entry was never delivered", async () => {
 		// RECURRENCE GUARDED: #6623. A staged text pi never took told nothing.
 		const rig = makeRig("pi-lens-6623-undelivered-");
@@ -3101,8 +3188,17 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				Array.from({ length: 12 }, (_, i) => [i + 1, "r1", LONG(`n${i}`)]),
 			);
 			let told = "";
-			for (let turn = 0; turn < 6; turn++)
-				told += (await lateTurn(rig, host))?.content ?? "";
+			const headings: string[] = [];
+			for (let turn = 0; turn < 6; turn++) {
+				const content = (await lateTurn(rig, host))?.content ?? "";
+				told += content;
+				headings.push(...(content.match(/^\S+ found \d.*$/gm) ?? []));
+			}
+			// F5: a heading that counts more rows than follow it says so.
+			expect(headings).toEqual([
+				"r1 found 12 warnings (8 of 12 here, the rest comes next):",
+				"r1 found 4 warnings:",
+			]);
 			for (let i = 0; i < 12; i++) expect(count(told, `] n${i} `)).toBe(1);
 		} finally {
 			rig.cleanup();
@@ -3342,6 +3438,11 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect((await lateTurn(rig, host))?.content).toContain("bad thing");
 			late(rig, [[3, "r1", "bad thing"]]);
 			expect(await lateTurn(rig, host)).toBeUndefined();
+			// #6623 F1: an edit of the file ends what was told, for every row of it.
+			const now = new Date();
+			fs.utimesSync(path.join(rig.cwd, "run.ts"), now, now);
+			late(rig, [[3, "r1", "bad thing"]]);
+			expect((await lateTurn(rig, host))?.content).toContain("run.ts:3:1");
 			// A moved row names a place the agent does not hold.
 			late(rig, [[4, "r1", "bad thing"]]);
 			expect((await lateTurn(rig, host))?.content).toContain("run.ts:4:1");
