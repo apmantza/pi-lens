@@ -44,7 +44,7 @@ const GENERATED_HEADER_PATTERNS = [
 // (#894) made the .json/.yaml ones visible to project-wide walks; filtering
 // them here (the generated-file authority) removes them from every collector
 // at once. Compared lowercased, like GENERATED_DIR_NAMES.
-export const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
+const LOCKFILE_NAMES = new Set([
 	"package-lock.json",
 	"packages.lock.json",
 	"npm-shrinkwrap.json",
