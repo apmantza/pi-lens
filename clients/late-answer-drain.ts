@@ -886,8 +886,12 @@ export async function absorbLatePrimaryBlockers(
 					publishedAtMs: entry?.publishedAt,
 					keys: [],
 				})
-			)
+			) {
+				// #6645 r5: a clean primary answer is a finished boundary for its
+				// errors, as the settle and turn-end drains record it.
+				noteLateAnswer(pair.filePath, pair.serverId, []);
 				recordJudgedAnswer(pair, entry, verdict);
+			}
 		}
 	}
 	return { recorded, retired, retiredFiles };

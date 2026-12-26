@@ -970,6 +970,40 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	it("absorb records a clean primary answer in error history", async () => {
+		const { env, runtime, file } = setupGateEnv(
+			"pi-lens-late-primary-absorb-history-",
+		);
+		try {
+			const t0 = new Date(Date.now() - 5_000);
+			fs.utimesSync(file, t0, t0);
+			const error = convertLspDiagnostics(lateError() as any, file)[0]!;
+			noteLateAnswer(file, "rust", [error]);
+			const id = toldRow(error, "", file).id.split("@")[0]!;
+			expect(errorGoneAt(file, id)).toBeUndefined();
+			const t1 = new Date(t0.getTime() + 1000);
+			fs.utimesSync(file, t1, t1);
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				t1.getTime(),
+				undefined,
+				"session-a",
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: [], publishedAt: t1.getTime() + 100 }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "session-a");
+			const t2 = new Date(t1.getTime() + 1000);
+			fs.utimesSync(file, t2, t2);
+			noteLateAnswer(file, "rust", [error]);
+			expect(errorGoneAt(file, id)).toBe(t1.getTime());
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("absorb does not clear a pair re-marked during its probe (#6094 CR)", async () => {
 		const { env, runtime, file } = setupGateEnv("pi-lens-late-primary-remark-");
 		try {
