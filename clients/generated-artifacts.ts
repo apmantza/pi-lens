@@ -44,18 +44,33 @@ const GENERATED_HEADER_PATTERNS = [
 // (#894) made the .json/.yaml ones visible to project-wide walks; filtering
 // them here (the generated-file authority) removes them from every collector
 // at once. Compared lowercased, like GENERATED_DIR_NAMES.
-const LOCKFILE_NAMES = new Set([
+export const LOCKFILE_NAMES: ReadonlySet<string> = new Set([
 	"package-lock.json",
 	"packages.lock.json",
 	"npm-shrinkwrap.json",
 	"pnpm-lock.yaml",
+	"aube-lock.yaml",
 	"yarn.lock",
 	"bun.lock",
+	"bun.lockb",
+	"deno.lock",
 	"cargo.lock",
 	"composer.lock",
 	"gemfile.lock",
 	"poetry.lock",
+	"pdm.lock",
 	"uv.lock",
+	"pipfile.lock",
+	"mix.lock",
+	"pubspec.lock",
+	"package.resolved",
+	"podfile.lock",
+	"cartfile.resolved",
+	"gradle.lockfile",
+	"renv.lock",
+	"conda-lock.yml",
+	"stack.yaml.lock",
+	"flake.lock",
 	"go.sum",
 ]);
 

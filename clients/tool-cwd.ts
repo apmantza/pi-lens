@@ -157,6 +157,7 @@ const JS_PACKAGE_MARKERS = [
 	"bun.lockb",
 	"bun.lock",
 	"pnpm-lock.yaml",
+	"aube-lock.yaml",
 	"yarn.lock",
 ] as const;
 
@@ -451,6 +452,7 @@ export const ROOT_RULES: Readonly<Record<string, RootRule>> = {
 				"bun.lockb",
 				"bun.lock",
 				"pnpm-lock.yaml",
+				"aube-lock.yaml",
 				"yarn.lock",
 				"package.json",
 			],

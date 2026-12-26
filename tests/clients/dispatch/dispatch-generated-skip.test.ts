@@ -171,3 +171,67 @@ describe("dispatch skips machine-emitted text via content shape (refs #2346)", (
 		expect(skippedGroup).toBeUndefined();
 	});
 });
+
+describe("generated lockfiles are skipped through dispatch (refs #6646)", () => {
+	const lockfileBody = `lockfileVersion: '9.0'
+
+packages:
+
+  open-pstack@1.0.2:
+    resolution: {integrity: sha512-aCiq2WIEuCVCy26DCHVxsKCbzUqIyXuEnGeqkn7N8K7sGjV/qQ1sZVWjHAUcWLuY1bGiuo19AE8+PQgLyDXEOQ==}
+`;
+
+	it.each(["pnpm-lock.yaml", "aube-lock.yaml"])(
+		"dispatches %s as a generated skip without running a runner",
+		async (name) => {
+			const file = path.join(tmpDir, name);
+			fs.writeFileSync(file, lockfileBody);
+			let runCount = 0;
+			const localRegistry = new RunnerRegistry();
+			localRegistry.register(
+				createMockRunner({
+					id: "would-report",
+					appliesTo: ["yaml"],
+					runResult: {
+						status: "succeeded",
+						diagnostics: [
+							{
+								id: "yaml-finding",
+								message: "must never run",
+								filePath: file,
+								severity: "warning",
+								semantic: "warning",
+								tool: "would-report",
+							},
+						],
+						semantic: "warning",
+					},
+					when: () => {
+						runCount += 1;
+						return true;
+					},
+				}),
+			);
+
+			const ctx = createDispatchContext(
+				file,
+				tmpDir,
+				{ getFlag: () => false },
+				new FactStore(),
+			);
+
+			expect(ctx.fileRole).toBe("generated");
+			expect(ctx.generatedEvidence).toBe("strong");
+
+			const result = await runDispatchForFile(
+				ctx,
+				[{ mode: "all", runnerIds: ["would-report"] }],
+				localRegistry,
+			);
+
+			expect(result.diagnostics).toEqual([]);
+			expect(result.hasBlockers).toBe(false);
+			expect(runCount).toBe(0);
+		},
+	);
+});

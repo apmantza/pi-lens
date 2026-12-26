@@ -34,7 +34,8 @@
  * cleared on the first touch with it listed.
  *
  * `Cargo.lock` and `go.sum` are not listed: they are install stamps
- * (`INSTALL_LOCKFILES` in `clients/out-of-band-changes.ts`), and an edit to
+ * (`LOCKFILE_NAMES` in `clients/generated-artifacts.ts`, read by
+ * `clients/out-of-band-changes.ts`), and an edit to
  * either restarts the server as an install.
  *
  * #5501 r3: rust-analyzer reads every workspace member's `Cargo.toml` and gopls

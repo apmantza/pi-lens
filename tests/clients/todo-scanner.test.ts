@@ -75,6 +75,7 @@ describe("lockfile exclusion (#894 review)", () => {
 		"package-lock.json",
 		"npm-shrinkwrap.json",
 		"pnpm-lock.yaml",
+		"aube-lock.yaml",
 		"yarn.lock",
 		"Cargo.lock",
 		"composer.lock",

@@ -70,6 +70,7 @@ import {
 import { untilAborted } from "./deadline-utils.js";
 import { nonNegativeIntEnv } from "./env-utils.js";
 import { isExcludedDirName } from "./file-utils.js";
+import { LOCKFILE_NAMES } from "./generated-artifacts.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	isAtOrAboveHomeDir,
@@ -94,27 +95,13 @@ import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
 
 /**
- * Files an install rewrites at the root: the lockfiles, and the markers a
- * package manager writes into its install tree (npm rewrites
- * `node_modules/.package-lock.json` on `npm install` and `npm ci`, measured;
- * `npm ci` leaves the lockfile and the `node_modules` inode alone). The
- * `node_modules` directory itself is not one: a tool's cache directory under
- * it would restart the servers.
+ * Files an install rewrites at the root: every lockfile in the generated-file
+ * authority (`LOCKFILE_NAMES`), and the markers a package manager writes into
+ * its install tree (npm rewrites `node_modules/.package-lock.json` on
+ * `npm install` and `npm ci`, measured; `npm ci` leaves the lockfile and the
+ * `node_modules` inode alone). The `node_modules` directory itself is not one:
+ * a tool's cache directory under it would restart the servers.
  */
-const INSTALL_LOCKFILES = [
-	"package-lock.json",
-	"npm-shrinkwrap.json",
-	"pnpm-lock.yaml",
-	"yarn.lock",
-	"bun.lock",
-	"bun.lockb",
-	"uv.lock",
-	"poetry.lock",
-	"Pipfile.lock",
-	"pdm.lock",
-	"go.sum",
-	"Cargo.lock",
-];
 /** The interpreter level of a POSIX venv's `site-packages` directory. */
 const VENV_LIB_DIR = "lib";
 /** The Windows venv layout's `site-packages`, relative to the venv root. */
@@ -426,7 +413,7 @@ async function readInstallStamp(root: string): Promise<{
 		return { stamp: "-", newestChangeMs: 0, configs: undefined };
 	}
 	const names: string[] = [];
-	for (const name of INSTALL_LOCKFILES) if (listed.has(name)) names.push(name);
+	for (const name of LOCKFILE_NAMES) if (listed.has(name)) names.push(name);
 	let linkPrint: string | undefined;
 	let linkChangedAt = 0;
 	if (listed.has("node_modules")) {
