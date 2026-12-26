@@ -823,6 +823,8 @@ export interface RunnerResult {
 	 * skips and only through the closed-taxonomy guard (#3968 F2).
 	 */
 	claimSource?: RunnerClaimSource;
+	/** #6623: of a collect-later run, the lines of the text it judged. */
+	lineHashes?: Uint32Array;
 	/** Correlated scanner ids whose findings are absent from this result. */
 	unconfirmedServerIds?: readonly string[];
 	/**

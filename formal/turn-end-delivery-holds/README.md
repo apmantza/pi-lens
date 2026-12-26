@@ -24,7 +24,7 @@ the action abstracts.
 |---|---|---|---|
 | peek-then-commit | 1 | dependency-drift count, `skipOnSuppressed` | `runtime-turn.ts` `countDriftDeliveryOnDelivery` |
 | peek-then-commit | 6 | past-EOF retirement (secondary's), settles delivered even when suppressed | `runtime-turn.ts` `retirePastEofOnDelivery` |
-| drain-then-restore, bounded | 2 | late auxiliary pair, `canHold` = `canRearmPendingAuxiliary` (#3900) | `runtime-turn.ts` (the late auxiliary hold), `clients/lsp/pending-aux-coverage.ts` `canRearmPendingAuxiliary` |
+| drain-then-restore | 2 | late auxiliary pair, put back with its baseline and without spending its re-arm budget (#6623) | `runtime-turn.ts` (the late auxiliary hold), `clients/lsp/pending-aux-coverage.ts` `keepCutPair` |
 | drain-then-restore plus commit on reach, unbounded | 3 | settled runner result requeued (#3813); cascade run re-appended, and on reach the cascade hold commits the servers its unanswered-primary line named (#4403) | `runtime-turn.ts` (the runner and cascade holds), `cascade-format.ts` `markCascadeUnansweredPrimariesDelivered` |
 | park-then-recheck | 4, 5 | cut-advisory park of the primary (4) and of a concurrent secondary (5) (#4112, #3901) | `runtime-turn.ts` `cutAdvisoryHold`, `runtime-coordinator.ts` `parkCutAdvisoryItems`, `takeCutAdvisoryItems` |
 
@@ -74,7 +74,7 @@ that replaces its lane's entry (`runtime-coordinator.ts` `parkCutAdvisoryItems`)
 
 | Invariant | Statement |
 |---|---|
-| `NoLossByCap` | A part the cap cut is still pending after `Settle` (queued, peek-pending, or parked), unless it was dropped with a recorded reason. A re-armed pair the next drain retires undelivered, and a park the lane replaced, are losses. |
+| `NoLossByCap` | A part the cap cut is still pending after `Settle` (queued, peek-pending, or parked), unless it was dropped with a recorded reason. A pair re-armed past its bound, which the next drain retires undelivered, and a park the lane replaced, are losses. |
 | `NoDoubleDelivery` | An item reaches the agent at most once per generation, and a parked item is re-offered only while its lane still reports it. |
 | `NoPin` | A re-offered item is never parked again (the park-then-recheck note in `delivery-holds.ts`'s module header), and a leading part is never held (the reach rule in `delivery-holds.ts`'s module header). |
 | `HoldFencedToSession` | A turn composes only its own session's items, no store entry carries a replaced session's generation, and a replaced session's `Settle` changes no store entry (delivered or held branch). |
@@ -87,7 +87,7 @@ that replaces its lane's entry (`runtime-coordinator.ts` `parkCutAdvisoryItems`)
 | `Merged` | pass | Merged master, with #4161's drain fence. | 9,644,498 / 4,518,616 |
 | `DrainAtEntry` | violated `NoStrand` | The pre-#4161 shape: the scope is captured at `Start` and only `Settle` checks it. `Start`, `SessionReplace`, then `Compose` drains the successor's auxiliary pair, `Cap` cuts it, and the skipped `Settle` restores nothing. 6-state trace. | 23,011 / 15,181 |
 | `PreCapCommit` | violated `NoLossByCap` | The producer commits at compose, before the cap (the shape #3813 removed): a cut peek part is gone. 5-state trace. | 3,717 / 3,163 |
-| `NoCanHold` | violated `NoLossByCap` | The late auxiliary hold without `canHold`: `rearmPendingAuxiliaryCoverage` re-arms past its bound (`clients/lsp/pending-aux-coverage.ts` `rearmPendingAuxiliaryCoverage`), the next drain retires the pair, and `onDropped` never fires. 9-state trace. | 376,297 / 217,197 |
+| `NoCanHold` | violated `NoLossByCap` | The cut late auxiliary pair is re-armed instead of kept: `rearmPendingAuxiliaryCoverage` re-arms past its bound (`clients/lsp/pending-aux-coverage.ts` `rearmPendingAuxiliaryCoverage`) and the next drain retires the pair. 9-state trace. | 376,297 / 217,197 |
 | `ReOfferUnbounded` | violated `NoPin` | A part showing only re-offers can be held (`canHold` always true): a cut re-offer is parked a second time. 10-state trace. | 695,475 / 419,533 |
 | `ParkNoSessionKey` | violated `HoldFencedToSession` | The pre-round-2 park key of #4112: the secondary's lane run takes the primary's parked item and its message shows it. 6-state trace. | 20,677 / 12,897 |
 | `MutNoLeadReach` | violated `NoPin` | Drop the `leadsOversized` clause (`delivery-holds.ts` `planDeliveryHolds` (`leadsOversized`)): a leading oversize part is held. | 3,211 / 2,677 |
@@ -131,8 +131,9 @@ while the old turn was in flight.
   has the all-new and all-re-offer cases, which are the cells the invariants
   are about. A part with no hold, and two holds on one part text
   (`delivery-holds.ts` `planDeliveryHolds` `byPart`), are not modelled.
-- **Time.** The late auxiliary TTL is the `RearmMax` bound on restores
-  (`clients/lsp/pending-aux-coverage.ts` `isPendingAuxiliaryPastRearmTtl`).
+- **What ends a kept pair.** A cut late auxiliary pair has no time or count
+  limit (#6623); its rows end by being told or by a write to the file. The
+  model has the first only.
 - **The lane bound.** `MAX_CUT_ADVISORY_LANES` (16) evicts the oldest parked
   lane with a record (`runtime-coordinator.ts` `MAX_CUT_ADVISORY_LANES`); the model has two lanes.
 - **A replaced turn's message.** After a replacement the old turn still
@@ -178,9 +179,9 @@ The tests that pin the same cells through the real `handleTurnEnd`:
 - `tests/clients/turn-end-cap-consumed-state.test.ts`: "retires a record whose
   advisory cannot fit the cap even alone (no starvation)" and the F2 group
   (`Lead`, `NoPin`); "does not hand a cut run back to a session that replaced
-  the one it came from" (`Fence`); "does not re-arm a cut pair that is past
-  its re-arm TTL" and "a pair cut on every turn stops re-arming at the ceiling
-  and records the drop" (`DrainAsk`); "a dedupe-suppressed identical turn still
+  the one it came from" (`Fence`); "keeps a cut answer past the
+  re-arm time limit, and tells it" and "keeps an answer cut on every turn, and
+  tells it once when there is room" (`DrainAsk`); "a dedupe-suppressed identical turn still
   consumes a fitting result" (the suppressed branch); the M1-M3 `CELLS` groups
   (`PeekCommit`).
 - `tests/clients/turn-end-cap-edit-derived.test.ts`: "does not re-offer a cut

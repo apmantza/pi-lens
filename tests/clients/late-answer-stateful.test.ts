@@ -1770,3 +1770,21 @@ describe("which touch owns the pair, and what settle waits for (#6094)", () => {
 		});
 	});
 });
+
+describe("the late-answer model", () => {
+	it("catches a deliberate duplicate late part for python", () => {
+		// RECURRENCE GUARDED: #6623 G5. The model recognized only rust-analyzer's
+		// heading, so the duplicate check never ran for the other simulated servers.
+		const model = new LateAnswerModel();
+		const driver = {
+			published: () => [],
+			alive: () => true,
+			answered: () => false,
+		} as unknown as LateAnswerDriver;
+		const part = "python found 1 error:\n  code.sim:1:1 [x] finding-1";
+		model.told(part, driver);
+		expect(() => model.told(part, driver)).toThrow(
+			/rule 2: finding-1 told late 2 times/,
+		);
+	});
+});

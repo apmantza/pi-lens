@@ -900,6 +900,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the census polls the real MCP child's background review-graph build before classifying the project_report JSON cell; a fake clock cannot advance that child's build",
 	},
+	// #6623: a run is outdated only when the file's own time passed its mark by
+	// more than the tolerance; the fixed gap makes the case hold under load.
+	"raw-timer-wait:index-4483-first-write-seed-witness.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the second edit's file time must pass the first run's mark by more than the 50 ms tolerance; the file system stamps the real clock, and the assertion is on the message, never on elapsed time",
+	},
 	// 2026-10-31 (#5108): the read-only bound is a live wall deadline.
 	"raw-timer-wait:index-5108-opaque-blocker-disclosure-witness.test.ts": {
 		detector: "raw-timer-wait",

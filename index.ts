@@ -261,10 +261,15 @@ import {
 import {
 	FINDING_CUSTOM_TYPE,
 	isModelAnswer,
+	LATE_FINDINGS_CUSTOM_TYPE,
 	lateFindingsMessage,
+	type ToldRow,
 	readTranscript,
 	type ToldText,
 	withToldTexts,
+	renderToldLine,
+	appendToldLine,
+	TOLD_LINE_ENTRY_TYPE,
 	renderFindingMessage,
 } from "./clients/transcript-delivery.js";
 import {
@@ -400,6 +405,7 @@ import {
 	PI_LENS_LOADED_FROM,
 } from "./clients/startup-timing.js";
 import { toRunnerDisplayPath } from "./clients/dispatch/runner-context.js";
+import { resolveToolCallFilePath } from "./clients/host-tool-path.js";
 import {
 	formatTurnSummaryLine,
 	TURN_SUMMARY_CUSTOM_TYPE,
@@ -1779,6 +1785,8 @@ function activateExtension(
 			renderTurnSummaryMessage,
 		);
 		pi.registerMessageRenderer(FINDING_CUSTOM_TYPE, renderFindingMessage);
+		pi.registerMessageRenderer(LATE_FINDINGS_CUSTOM_TYPE, renderFindingMessage);
+		pi.registerEntryRenderer(TOLD_LINE_ENTRY_TYPE, renderToldLine);
 	} catch (registerRendererErr) {
 		dbg(`message renderer registration failed: ${registerRendererErr}`);
 	}
@@ -3629,6 +3637,8 @@ function activateExtension(
 				? HOOK_WALL_BUDGET_MS.tool_result_edit
 				: HOOK_WALL_BUDGET_MS.tool_result_read_only;
 			const toldTexts: ToldText[] = [];
+			const hostContent: { text?: string }[] = (event as any).content ?? [];
+			const before = new Set(hostContent.map(({ text }) => text));
 			const work = handleToolResult({
 				signal: ctx.signal,
 				transcript: readTranscript(ctx.sessionManager),
@@ -3726,6 +3736,22 @@ function activateExtension(
 				);
 			}
 			if (result?.content === undefined) return result;
+			if (findingsShown && rtMutation) {
+				const cwd = ctx.cwd ?? runtime.projectRoot ?? process.cwd();
+				const resolved = resolveToolCallFilePath(
+					rtMutation.path,
+					ctx.cwd,
+					runtime.projectRoot || process.cwd(),
+					rtMutation.kind,
+				)?.path;
+				appendToldLine(pi, {
+					before,
+					content: result.content,
+					told: toldTexts,
+					file: resolved ? toRunnerDisplayPath(cwd, resolved) : "",
+					blocked: "isError" in result && result.isError === true,
+				});
+			}
 			// biome-ignore lint/suspicious/noExplicitAny: pi.on overload mismatch for tool_result event type
 			const details = withToldTexts((event as any).details, toldTexts);
 			return details ? { ...result, details } : result;
@@ -4511,10 +4537,12 @@ function activateExtension(
 				// The run's last turn end may have told what this would tell again.
 				transcriptEntries.settle(reader);
 				const toldBy = lateAnswerBlockers(runtime, reader);
-				const toldErrors: string[] = [];
+				const rows: ToldRow[] = [];
 				const content = await bounded(
 					(signal) =>
 						collectSettledLateAnswers({
+							transcript: reader.transcript,
+							rows,
 							cwd: ctx.cwd,
 							sessionId,
 							signal,
@@ -4523,10 +4551,6 @@ function activateExtension(
 							cacheManager,
 							scope: scopeOfSession(sessionId),
 							lensGuardEnabled: Boolean(getLensFlag("lens-guard")),
-							openErrors: {
-								shows: reader.transcript.showsSection,
-								told: toldErrors,
-							},
 							isDeliveryEnabled: () => lensEnabled && contextInjectionEnabled,
 						}),
 					{
@@ -4549,7 +4573,7 @@ function activateExtension(
 						...event.entries,
 						{
 							type: "custom_message" as const,
-							...lateFindingsMessage(content, toldBy(content), toldErrors),
+							...lateFindingsMessage(content, toldBy(content), rows),
 						},
 					],
 					continue: true,

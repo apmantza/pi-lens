@@ -17,7 +17,10 @@
  *      the TTL or with a dead client the pair drops.
  */
 // flake-shape: service-double — the external opengrep process publishes scripted out-of-order receipts; its evidence, service reader, and drain remain real.
-import { setRequirePreExistingFixes } from "../../../clients/dispatch/late-delta.js";
+import {
+	resetLateDelta,
+	setRequirePreExistingFixes,
+} from "../../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
@@ -207,6 +210,8 @@ afterEach(() => {
 	delete process.env.PI_LENS_LATE_AUX_REARM_TTL_MS;
 });
 
+beforeEach(() => resetLateDelta());
+
 describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 	it("keeps recovery on the service captured before the probe await", async () => {
 		const env = setupTestEnvironment("pi-lens-late-aux-service-generation-");
@@ -273,7 +278,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
 
 			const content = turnEndContent(cacheManager, env.tmpDir);
-			expect(content).toContain("Late auxiliary diagnostics");
+			expect(content).toContain("opengrep found ");
 			expect(content).toContain("opengrep");
 			expect(content).toContain("late finding body");
 			expect(content).toContain(path.basename(file));
@@ -323,7 +328,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 			);
 
 			const content = turnEndContent(cacheManager, env.tmpDir);
-			expect(content).toContain("Late auxiliary diagnostics");
+			expect(content).toContain("opengrep found ");
 			expect(content).toContain("  src\\scanned.ts:");
 			expect(content).not.toContain("src/scanned.ts");
 		} finally {
@@ -361,7 +366,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 
 			const content = turnEndContent(cacheManager, env.tmpDir);
 			expect(content).not.toContain("should not appear");
-			expect(content).not.toContain("Late auxiliary diagnostics");
+			expect(content).not.toContain(" found ");
 
 			const record = lateAuxRecord();
 			expect(record).toBeDefined();
@@ -871,9 +876,7 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
 
 			// Nothing delivered, but the pair survives for the NEXT turn end.
-			expect(turnEndContent(cacheManager, env.tmpDir)).not.toContain(
-				"Late auxiliary diagnostics",
-			);
+			expect(turnEndContent(cacheManager, env.tmpDir)).not.toContain(" found ");
 			const stillPending = drainPendingAuxiliaryCoverage();
 			expect(stillPending).toHaveLength(1);
 			// The freshness baseline survives re-arm untouched...
@@ -3506,7 +3509,7 @@ describe("turn-end late-auxiliary advisory applies the finding policy (#3102)", 
 		const { env, file } = setup();
 		try {
 			const content = await drain(env, file, [diag(0, MARKED), otherDiag(1)]);
-			expect(content).toContain("Late auxiliary diagnostics");
+			expect(content).toContain("opengrep found ");
 			expect(content).toContain(MARKED);
 			expect(content).toContain(OTHER);
 		} finally {
@@ -3618,7 +3621,7 @@ describe("turn-end late-auxiliary advisory applies the finding policy (#3102)", 
 				disposition: "false-positive",
 			});
 			const content = await drain(env, file, [diag(0, MARKED)]);
-			expect(content).not.toContain("Late auxiliary diagnostics");
+			expect(content).not.toContain(" found ");
 			expect(lateAuxRecord()?.metadata).toMatchObject({
 				delivered: 0,
 				dispositionSuppressed: 1,
@@ -3640,7 +3643,7 @@ describe("turn-end late-auxiliary advisory applies the finding policy (#3102)", 
 				disposition: "false-positive",
 			});
 			const content = await drain(env, file, [diag(0, MARKED), otherDiag(1)]);
-			expect(content).toContain("suppressed by disposition: 1 finding(s)");
+			expect(content).toContain("; 1 hidden because you marked it");
 			expect(lateAuxRecord()?.metadata).toMatchObject({
 				delivered: 1,
 				dispositionSuppressed: 1,
@@ -3712,9 +3715,7 @@ describe("turn-end ownership of auxiliary pairs tagged with a producing session 
 				]),
 			);
 			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
-			expect(turnEndContent(cacheManager, env.tmpDir)).not.toContain(
-				"Late auxiliary diagnostics",
-			);
+			expect(turnEndContent(cacheManager, env.tmpDir)).not.toContain(" found ");
 			const restored = drainPendingAuxiliaryCoverage().filter(
 				(pair) => pair.sessionId === "peer-session",
 			);
@@ -3757,7 +3758,7 @@ describe("turn-end ownership of auxiliary pairs tagged with a producing session 
 			);
 			await handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir));
 			const content = turnEndContent(cacheManager, env.tmpDir);
-			expect(content).toContain("Late auxiliary diagnostics");
+			expect(content).toContain("opengrep found ");
 			expect(content).toContain("own late finding");
 		} finally {
 			env.cleanup();
@@ -3819,7 +3820,7 @@ describe("#6625 a late scanner answer obeys delta at turn end", () => {
 
 	it("says nothing when only old warnings are left", async () => {
 		const text = await lateText([diag(2, "reported before")]);
-		expect(text).not.toContain("Late auxiliary diagnostics");
+		expect(text).not.toContain("opengrep");
 	});
 
 	it("shows an error the file already had and asks for a fix", async () => {

@@ -136,12 +136,19 @@ import {
 import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
+import { type BlockerSection, blockerSection } from "./open-blockers.js";
 import {
-	type BlockerSection,
-	blockerSection,
-	demotedBlockerSection,
-} from "./open-blockers.js";
-import type { TranscriptView } from "./transcript-delivery.js";
+	type LateFindingsPart,
+	type SplitRows,
+	type ToldRow,
+	lateFindingsPart,
+	noteDroppedRun,
+	noteLateAnswer,
+	saidRows,
+	settleWarnings,
+	splitLateRows,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import {
 	capTurnEndMessage,
 	sliceAtCodePointBoundaries,
@@ -183,12 +190,11 @@ import {
 	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
+	keepCutPair,
 	isAuxBacklogPublished,
 	isForeignDrainedPair,
-	isPendingAuxiliaryPastRearmTtl,
 	owesAnswer,
 	pendingAuxiliaryCoverageSize,
-	canKeepDrainedPair,
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
 	type PendingAuxCoverageEntry,
@@ -205,7 +211,6 @@ import {
 	holdsRecordedRow,
 	reconcileLateAnswer,
 	formatLateAnswerPart,
-	lateAnswerRow,
 	recordLateAnswerGap,
 } from "./late-answer-drain.js";
 import { queueMissingAnswerLine } from "./agent-nudge.js";
@@ -213,9 +218,11 @@ import {
 	findingsResult,
 	hasEntries,
 	hasUsableResult,
+	isReportedError,
 	SKIP_FAULT_PHRASE,
 	SKIP_REASON_PHRASE,
 	type RunnerResult,
+	type Diagnostic,
 } from "./dispatch/types.js";
 import {
 	PRIMARY_UNAVAILABLE_CAUSE,
@@ -264,11 +271,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
-import {
-	markLateAnswerRows,
-	noteLines,
-	splitLateRows,
-} from "./dispatch/late-delta.js";
+import { markLateAnswerRows } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -1693,29 +1696,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * counter must not advance for it (`skipOnSuppressed`).
 	 */
 	const deliveryHolds: DeliveryHold[] = [];
-	// #6625: the late rows' error ids, for the text that prints them in full.
-	const errorRows: { row: string; id: string | undefined }[] = [];
-	const splitLate = (
-		found: Parameters<typeof splitLateRows>[0],
-		file: string,
-		totals: { old: number; unknown: number },
-	) => {
-		const shows = deps.transcript?.showsSection;
-		const late = splitLateRows(found, { file, shows });
-		totals.old += late.old;
-		totals.unknown += late.unknown;
-		const rows = late.listed.map((d) => {
-			const row = lateAnswerRow(file, d);
-			errorRows.push({ row, id: late.idOf.get(d) });
-			return row;
-		});
-		const notes = [late.repeatedLine, late.unknownLine];
-		return {
-			listed: late.listed,
-			notes,
-			lines: [...rows, ...noteLines(notes)],
-		};
-	};
 	/**
 	 * #4161/#4168: identity follows the store's owner, each taken here, at
 	 * entry. `turnScope` is the activation's scope (the coordinator's for the
@@ -1805,6 +1785,46 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					"the cap cut a part that showed only items it had already re-offered once",
 				),
 		};
+	};
+	/** #6623: the message's parts with late linter rows, by their text. */
+	const lateParts = new Map<
+		string,
+		{ split: SplitRows; render: (shown?: number) => LateFindingsPart }
+	>();
+	const composedRows = new Map<string, ToldRow>();
+	// The late findings the message tells, set before the holds settle, with
+	// the transcript's record of each; a counted warning has none. A listed row
+	// counts as told only when its whole text is kept, except the first listed
+	// row of the message, where place and rule are enough.
+	const printedLate = new Map<Diagnostic, ToldRow | undefined>();
+	let runnerFindingsAlreadyTold = 0;
+	/** #6623, #6625: what to say of these rows; nothing for an empty part. */
+	const splitLate = (
+		found: readonly Diagnostic[],
+		file: string,
+		filePath: string,
+		totals: { old: number; unknown: number },
+	): SplitRows => {
+		const split = splitLateRows(found, {
+			file,
+			filePath,
+			fileOf: (path) => toDisplayPath(toRunnerDisplayPath(cwd, path)),
+			transcript: deps.transcript,
+			composed: composedRows,
+		});
+		totals.old += split.old;
+		totals.unknown += split.unknown.length;
+		for (const row of split.rowOf.values()) composedRows.set(row.id, row);
+		return split;
+	};
+	/**
+	 * The rows the cap cut. A warning among them is remembered
+	 * (`noteCutWarnings`); an error needs no record: the transcript lacks it.
+	 */
+	const settleLateRows = (filePath: string, split: SplitRows): Diagnostic[] => {
+		const printed = (one: Diagnostic) => printedLate.has(one);
+		settleWarnings(filePath, split, printed);
+		return saidRows(split).filter((one) => !printed(one));
 	};
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
 	const projectDiagnosticsSources = new Set<string>();
@@ -2086,11 +2106,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// the freshness gate first, then the policy against the file's CURRENT
 		// bytes; an unreadable file fails open inside it.
 		const verdict = judgeDeferredRunnerFindings(pending, cwd);
+		if (hasUsableResult(result) && result.inconclusive !== true)
+			noteLateAnswer(pending.filePath, pending.runnerId, result.diagnostics);
 		runnerFindingsStale += verdict.stale.length;
 		if (verdict.stale.length > 0) {
 			// The runner answered for bytes older than the latest edit. Do not
 			// re-arm this completed answer: only a new runner query can restore
 			// coverage for the refreshed bytes.
+			// Its new warnings are old or unplaced to that query, and nobody read
+			// them.
+			noteDroppedRun(pending.filePath, {
+				...result,
+				diagnostics: verdict.stale,
+			});
 			dropStaleRunnerFindings(pending);
 			runnerFindingsDropped += 1;
 		}
@@ -2200,20 +2228,35 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const advisoryKept = runnerKept.flatMap((finding) =>
 			finding.semantic === "blocking" ? [] : [finding],
 		);
-		if (!hasEntries(advisoryKept)) continue;
-		const late = splitLate(
+		const split = splitLate(
 			advisoryKept,
 			toDisplayPath(displayPath),
+			pending.filePath,
 			runnerLate,
 		);
-		if (late.lines.length === 0) continue;
+		runnerFindingsAlreadyTold += split.alreadyTold;
+		const said = saidRows(split);
+		if (!hasEntries(said)) continue;
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
-		const runnerSuppressedNote =
-			verdict.suppressed > 0
-				? `; suppressed by disposition: ${verdict.suppressed} finding(s)`
-				: "";
-		const lateRunnerPart = `⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\n${late.lines.join("\n")}`;
+		const renderPart = (shown?: number) =>
+			lateFindingsPart({
+				file: toDisplayPath(displayPath),
+				split,
+				suppressed: verdict.suppressed,
+				shown,
+			});
+		const lateRunnerPart = renderPart().text;
+		lateParts.set(lateRunnerPart, { split, render: renderPart });
+		// @delivery-surface: runtime-turn:late-runner-findings
+		advisoryParts.push(lateRunnerPart);
+		// #4617: the part is about these files, which a no-write turn did not
+		// edit. A kept advisory can name a file other than the deferred one
+		// (the freshness gate reads each finding's own `filePath`), so cite
+		// each file the part names, not only `pending.filePath`.
+		citePart(lateRunnerPart, [
+			...new Set(said.map((finding) => finding.filePath ?? pending.filePath)),
+		]);
 		// #3813: the drain above removed this settled entry for good. If the cap
 		// cuts this part, hand back only the NON-blocking half this advisory
 		// carried; the blocking survivors live in the blocker map (#3814), which
@@ -2223,24 +2266,28 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			failureMessage: _message,
 			...findingsOnly
 		} = result;
+		const requeue = (diagnostics: readonly Diagnostic[]): void => {
+			if (!hasEntries(diagnostics)) return;
+			requeueRunnerFindings({
+				...pending,
+				result: findingsResult(diagnostics, findingsOnly),
+				deliveryReplay: true,
+			});
+		};
 		deliveryHolds.push({
 			part: lateRunnerPart,
-			onHeld: () =>
-				requeueRunnerFindings({
-					...pending,
-					result: findingsResult(advisoryKept, findingsOnly),
-					deliveryReplay: true,
-				}),
+			// #6623: a part that leads the message and cannot fit counts as
+			// delivered; the rows the cap cut wait. With no whole row there is
+			// nothing to advance past, so it is not offered again.
+			onDelivered: () => {
+				const cut = settleLateRows(pending.filePath, split);
+				if (cut.length < said.length) requeue(cut);
+			},
+			onHeld: () => {
+				settleLateRows(pending.filePath, split);
+				requeue(said);
+			},
 		});
-		// @delivery-surface: runtime-turn:late-runner-findings
-		advisoryParts.push(lateRunnerPart);
-		// #4617: the part is about these files, which a no-write turn did not
-		// edit. A kept advisory can name a file other than the deferred one
-		// (the freshness gate reads each finding's own `filePath`), so cite
-		// each file the part names, not only `pending.filePath`.
-		citePart(lateRunnerPart, [
-			...new Set(advisoryKept.map((f) => f.filePath ?? pending.filePath)),
-		]);
 	}
 	logLatency({
 		type: "phase",
@@ -2251,6 +2298,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		metadata: {
 			pending: pendingRunnerFindings.length,
 			delivered: runnerFindingsDelivered,
+			alreadyTold: runnerFindingsAlreadyTold,
 			stale: runnerFindingsStale,
 			failed: runnerFindingsFailed,
 			dropped: runnerFindingsDropped,
@@ -2321,6 +2369,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				reason: `file shrank past cited line(s) ${deadLines.join(", ")}; retired after one degraded delivery`,
 			});
 		};
+	const writtenFileSet = files
+		.slice()
+		.sort((a, b) => compareOrdinal(a, b))
+		.join("|");
+	/** #6623: the counts of the notes this turn end leaves out. */
+	const silentDriftCounts: (() => void)[] = [];
 	const countDriftDeliveryOnDelivery =
 		(
 			bPath: string,
@@ -2329,7 +2383,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		) =>
 		(): void => {
 			const deliveryCount =
-				runtime.blockers.incrementInlineBlockerStaleDelivery(bPath);
+				runtime.blockers.incrementInlineBlockerStaleDelivery(
+					bPath,
+					writtenFileSet,
+				);
 			// The gate's rule, asked about the delivery just counted.
 			if (
 				admitBlockerReplay({
@@ -2443,7 +2500,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const policySuppressedPaths: string[] = [];
 	const inlinePolicyStart = Date.now();
 	for (const record of unresolvedBlockers) {
-		const { filePath: bPath, stale, staleReason } = record;
+		const { filePath: bPath, stale, staleReason, staleCountedFiles } = record;
 		const displayPath = toRunnerDisplayPath(cwd, bPath);
 		const tally = { displayPath, sources: record.sources };
 		if (stale) {
@@ -2482,13 +2539,29 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			} else if (driftAxis !== undefined) {
 				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
+			const section = blockerSection(
+				cwd,
+				record,
+				{ ...policy, body: policy.body },
+				host,
+				deps.transcript,
+				deadLines,
+			);
+			// #6623: the transcript shows the note, so the agent is not told again.
+			// The turn still counts towards the cap that ends the record, unless it
+			// wrote the files of the last one counted: such a repeat never did. A
+			// past-EOF note is always composed: that is what ends its record.
+			if (!section.untold && driftAxis !== undefined) {
+				if (staleCountedFiles !== writtenFileSet)
+					silentDriftCounts.push(
+						countDriftDeliveryOnDelivery(bPath, displayPath, driftAxis),
+					);
+				continue;
+			}
 			const advisoryPart =
-				demotedBlockerSection(
-					cwd,
-					record,
-					{ ...policy, body: policy.body },
-					deadLines,
-				) + (retirementNote ? `\n${retirementNote}` : "");
+				(driftAxis === undefined ? section.whole : section.text) +
+				(retirementNote ? `\n${retirementNote}` : "");
+			replayedBlockers.set(advisoryPart, { filePath: bPath, ...section });
 			// @delivery-surface: runtime-turn:unresolved-inline-blocker
 			advisoryParts.push(advisoryPart);
 			// #4617: the demoted advisory is about this file, which a no-write turn
@@ -6497,8 +6570,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #3813: what the turn-end holds did with pairs the cap cut, after the drain's
 	// own row above was already logged (see `settleHolds`).
 	let lateAuxHoldRearmed = 0;
-	let lateAuxHoldExpired = 0;
-	let lateAuxHoldCeiling = 0;
 	// #6206: a delivered part's blocker pair kept once the delivery landed.
 	let lateAuxHoldKept = 0;
 	/** The drain's own buckets for a settled waiting pair. */
@@ -6736,6 +6807,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateVerdict.kind === "clean" ||
 						lateVerdict.kind === "unconfirmed"
 					) {
+						if (lateVerdict.kind === "clean" && !isPrimaryPair)
+							noteLateAnswer(lateAuxPath, pair.serverId, []);
 						// #6417: an auxiliary's clean answer retires its rows too; the
 						// file is read only when it has some.
 						if (
@@ -6774,6 +6847,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						countLateAuxSettlement(settleLateAux(pair));
 						continue;
 					}
+					if (!isPrimaryPair)
+						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
 						// #6094: a finished one of a primary may still be replaced.
@@ -6825,14 +6900,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						? untold.filter((f) => f.semantic !== "blocking")
 						: untold;
 					// #6625: a scanner's warnings obey delta; a primary's answer does not.
-					const late = splitLate(
+					const split = splitLate(
 						isPrimaryPair
 							? advisoryKept
 							: markLateAnswerRows(lateAuxPath, advisoryKept),
 						displayLateAuxPath,
+						lateAuxPath,
 						auxLate,
 					);
-					if (late.lines.length === 0) {
+					const said = saidRows(split);
+					if (said.length === 0) {
 						// Nothing new, or every finding was suppressed. This is a PUSH
 						// surface: silence after a mark is the mark working, not a clean
 						// verdict, so the count rides the bounded per-turn record below
@@ -6842,19 +6919,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							countLateAuxSettlement(settleLateAux(pair, delivered));
 						continue;
 					}
-					lateAuxDelivered += late.listed.length;
+					lateAuxDelivered += split.listed.length;
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
-					const lateAuxPart = formatLateAnswerPart({
-						serverId: pair.serverId,
-						role: pair.role,
-						displayPath: displayLateAuxPath,
-						findings: late.listed,
-						notes: late.notes,
-						suppressed: lateAuxSuppressedHere,
-						carried: lateAnswer.carried,
-					});
+					const renderPart = (shown?: number) =>
+						formatLateAnswerPart({
+							serverId: pair.serverId,
+							displayPath: displayLateAuxPath,
+							split,
+							suppressed: lateAuxSuppressedHere,
+							carried: lateAnswer.carried,
+							shown,
+						});
+					const lateAuxPart = renderPart().text;
+					lateParts.set(lateAuxPart, { split, render: renderPart });
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
 						advisoryParts.push(lateAuxPart);
@@ -6866,54 +6945,45 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// #4617: the part is about this file, which a no-write turn did not edit.
 						citePart(lateAuxPart, [lateAuxPath]);
 					}
-					// #3813: the drain cleared the pair. A cut part re-arms it under
-					// the pair's own TTL and ceiling, with its baseline unmoved, so
-					// the scanner's findings are probed and re-gated next turn. The
-					// hold settles fenced by the session, so it passes no guard.
-					// #6206: a delivered primary part keeps the pair, as the branch
-					// above does.
-					// canHold judges the budget at the cap; onHeld settles at that
-					// same instant, so the two cannot disagree (6249 F3).
-					let holdJudgedAtMs: number | undefined;
+					// #3813, #6623: the drain cleared the pair. The rows the cap cut put
+					// it back, with its baseline unmoved, so the next reader judges the
+					// same answer again and tells the rest. The answer is here, so that
+					// spends no re-arm budget and has no time limit: it ends when the
+					// rows are told or the file changes.
+					const keepUntold = (rows: readonly Diagnostic[]) => {
+						const left = new Set(rows.map(lateFindingKey));
+						const told = lateAuxKept
+							.map(lateFindingKey)
+							.filter((key) => !left.has(key));
+						if (keepCutPair(pair, told)) lateAuxHoldRearmed += 1;
+					};
 					deliveryHolds.push({
 						part: lateAuxPart,
-						canHold: () => {
-							holdJudgedAtMs = Date.now();
-							return canKeepDrainedPair(
-								pair,
-								holdJudgedAtMs,
-								holdsRecordedBlocker(pair),
-							);
-						},
-						...(delivered && {
-							onDelivered: () => {
-								const settled = settleDrainedPendingPair(pair, {
-									drainSessionId,
-									delivered,
-									holdsRecordedBlocker: holdsRecordedBlocker(pair),
-								});
-								if (settled === "kept") lateAuxHoldKept += 1;
-							},
-						}),
-						onHeld: () => {
+						onDelivered: () => {
+							// A part that leads the message and cannot fit counts as
+							// delivered, though the cap cut some of its rows. With no row
+							// of it printed, the pair is not restored: keeping it would
+							// lead every message the same way and starve later answers.
+							const cut = settleLateRows(lateAuxPath, split);
+							if (cut.length > 0 && cut.length < said.length) {
+								keepUntold(cut);
+								return;
+							}
+							// #6206: a delivered primary part keeps the pair, as the
+							// branch above does.
+							if (!delivered) return;
 							const settled = settleDrainedPendingPair(pair, {
 								drainSessionId,
-								nowMs: holdJudgedAtMs,
+								delivered,
 								holdsRecordedBlocker: holdsRecordedBlocker(pair),
 							});
-							if (settled === "rearmed") lateAuxHoldRearmed += 1;
+							if (settled === "kept") lateAuxHoldKept += 1;
 						},
-						onDropped: () => {
-							// The bound the drain's own branches count as expired or
-							// ceilingExhausted: a delivered-then-cut pair past it is lost.
-							if (isPendingAuxiliaryPastRearmTtl(pair)) lateAuxHoldExpired += 1;
-							else lateAuxHoldCeiling += 1;
-							incrementDegradationCount({
-								kind: "late-auxiliary-held-dropped",
-								subject: `late-auxiliary:${pair.serverId}`,
-								reason:
-									"cut by the turn-end cap and past its re-arm bound, so not re-armed",
-							});
+						// Every row, printed or not: the entry may not reach the
+						// transcript, and the transcript leaves out the ones it shows.
+						onHeld: () => {
+							settleLateRows(lateAuxPath, split);
+							keepUntold(said);
 						},
 					});
 				}
@@ -7115,6 +7185,34 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	}
 
 	const asIs = (raw: string): ComposedPart => ({ raw, text: raw });
+	/** #6623: an error in the part asks for a fix. */
+	const tellsError = (raw: string): boolean => {
+		const split = lateParts.get(raw)?.split;
+		return (
+			split !== undefined &&
+			(hasEntries(split.repeated) || split.listed.some(isReportedError))
+		);
+	};
+	// #6623: a late part with no never-told listed row waits behind the late
+	// parts that have one, so a row told at an earlier write cannot starve
+	// another server's never-told rows.
+	const latePartSlots = advisoryParts
+		.map((raw, index) => ({ raw, index }))
+		.filter(({ raw }) => lateParts.has(raw));
+	if (latePartSlots.length > 1) {
+		const hasUntold = (raw: string): boolean => {
+			const split = lateParts.get(raw)?.split;
+			return (
+				split !== undefined &&
+				split.listed.some((one) => !split.toldBefore.has(one))
+			);
+		};
+		const ranked = [...latePartSlots].sort(
+			(a, b) => Number(hasUntold(b.raw)) - Number(hasUntold(a.raw)),
+		);
+		for (const [index, slot] of latePartSlots.entries())
+			advisoryParts[slot.index] = ranked[index]!.raw;
+	}
 	// Stale-secret parts sit between the two tiers and are NOT relabelled — they
 	// ship the imperative preamble they were built with (#1622 review M2).
 	// `raw` is the entry as the producer pushed it, which is what a delivery
@@ -7137,9 +7235,93 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// rides the blocker replay, so every advisory part gets the label.
 		...advisoryParts.map((raw) => ({
 			raw,
-			text: `ℹ️ Advisory — no action required this turn:\n${raw}`,
+			text: `ℹ️ Advisory${tellsError(raw) ? "" : " — no action required this turn"}:\n${raw}`,
 		})),
 	];
+	/**
+	 * #6623: the message, and what the cap keeps of it. A row is told only
+	 * when its whole text is kept, except the first listed row of the message
+	 * (place and rule are enough, or a row longer than a message repeats for
+	 * ever). Any other cut row ends the message before it, so no row shows in
+	 * part and the next message carries it whole. A cut part of which no row
+	 * fits is left out with its heading and waits for the next message, as a
+	 * cut row does; a leading part is the accepted residual. The heading of the
+	 * part the cap cuts says how many rows are here; that makes it longer, which
+	 * can cut one more row, so the count only goes down until it holds.
+	 */
+	const fitLateParts = (): { joined: string; keptChars: number } => {
+		for (let shown = Infinity; ;) {
+			const joined = composedParts.map(({ text }) => text).join("\n\n");
+			const capChars = turnEndKeptChars(joined);
+			let keptChars = capChars;
+			printedLate.clear();
+			let at = 0;
+			let fits = true;
+			let firstListed = true;
+			for (const part of composedParts) {
+				if (at >= keptChars) break;
+				const end = at + part.text.length;
+				const late = lateParts.get(part.raw);
+				if (late) {
+					const { split, render } = late;
+					const cutPart = end > keptChars;
+					const { rows } = render(cutPart ? shown : undefined);
+					const labelEnd = part.text.indexOf("\n") + 1;
+					const start = at + labelEnd;
+					const printed: typeof rows = [];
+					let stop = false;
+					for (const row of rows) {
+						const rowStart = start + row.start;
+						const rowHead = start + row.headEnd;
+						const rowEnd = start + row.end;
+						const isFirstListed = row.listed && firstListed;
+						if (row.listed) firstListed = false;
+						if (cutPart && printed.length >= shown) {
+							if (rowStart < keptChars) keptChars = rowStart;
+							stop = true;
+							break;
+						}
+						if (rowEnd <= keptChars) {
+							printed.push(row);
+							continue;
+						}
+						if (row.listed && isFirstListed && rowHead <= keptChars) {
+							printed.push(row);
+							stop = true;
+							break;
+						}
+						stop = true;
+						break;
+					}
+					for (const row of printed) {
+						const rowTold = split.rowOf.get(row.finding);
+						printedLate.set(
+							row.finding,
+							rowTold && row.listed && start + row.end > keptChars
+								? { ...rowTold, cut: true }
+								: rowTold,
+						);
+					}
+					if (cutPart && printed.length === 0 && at > 0) {
+						keptChars = at - "\n\n".length;
+						break;
+					}
+					if (cutPart && printed.length !== Math.min(shown, rows.length)) {
+						shown = printed.length;
+						const label = part.text.slice(0, labelEnd);
+						part.text = label + render(shown).text;
+						fits = false;
+						break;
+					}
+					if (stop) break;
+				} else if (end > keptChars) {
+					break;
+				}
+				at = end + "\n\n".length;
+			}
+			if (fits) return { joined, keptChars };
+		}
+	};
 	const findingParts = composedParts.map((part) => part.text);
 	let heldSections = 0;
 	const logTurnEndRow = (delivery?: "duplicate"): void => {
@@ -7186,14 +7368,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			},
 		});
 	};
+	for (const count of silentDriftCounts) count();
 	if (findingParts.length > 0) {
 		dbg(
 			`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`,
 		);
 		// #3813: judge every hold against what the cap keeps, before the
 		// message is final: the marker names how many parts were held.
-		const joined = findingParts.join("\n\n");
-		const keptChars = turnEndKeptChars(joined);
+		const { joined, keptChars } = fitLateParts();
+		const printedRows = [...printedLate.values()].flatMap((row) => row ?? []);
 		const holdPlan = planDeliveryHolds({
 			holds: deliveryHolds,
 			parts: composedParts,
@@ -7213,13 +7396,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				onFault: (cause) => dbg(`turn_end: delivery hold failed: ${cause}`),
 			});
 			heldSections = outcome.held;
-			if (
-				lateAuxHoldRearmed +
-					lateAuxHoldExpired +
-					lateAuxHoldCeiling +
-					lateAuxHoldKept >
-				0
-			) {
+			if (lateAuxHoldRearmed + lateAuxHoldKept > 0) {
 				// One row per turn: the `late_auxiliary_findings` row was logged
 				// before the cap ran, so a hold's re-arm (or loss) is only here.
 				logLatency({
@@ -7231,8 +7408,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					metadata: {
 						rearmed: lateAuxHoldRearmed,
 						kept: lateAuxHoldKept,
-						expired: lateAuxHoldExpired,
-						ceilingExhausted: lateAuxHoldCeiling,
 						pendingAfter: pendingAuxiliaryCoverageSize(),
 					},
 				});
@@ -7246,7 +7421,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				});
 			}
 		};
-		const content = capTurnEndMessage(joined, holdPlan.heldCount);
+		const content = capTurnEndMessage(joined, holdPlan.heldCount, keptChars);
 		// #4921: the delivered content names its blockers (file, rule, line,
 		// message), so the content IS the identity of what the agent was told. The
 		// turn's written-file set is not part of it: keying on it re-delivered an
@@ -7263,10 +7438,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				hold.skipOnSuppressed === true &&
 				holdPlan.reachedParts.some((part) => part.raw === hold.part),
 		)
-			? files
-					.slice()
-					.sort((a, b) => compareOrdinal(a, b))
-					.join("|")
+			? writtenFileSet
 			: "";
 		// #5532: what the agent was TOLD is the section, not how this message words
 		// it: the signature reads a blocker's one line as the section it stands for.
@@ -7293,17 +7465,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const told =
 			transcript === undefined
 				? sameAsLast
-				: (sameAsLast &&
+				: // #6623: a late row it prints is news, though the words are the same:
+					// its file was written since they were told.
+					printedRows.length === 0 &&
+					((sameAsLast &&
 						last.deliveryId !== undefined &&
 						transcript.visible(last.deliveryId) &&
 						// The cap cut that message: its rest is still to be told.
 						composedParts.every(
 							(part) => replayedBlockers.get(part.raw)?.untold !== true,
 						)) ||
-					(countDrivenFileSet === "" &&
-						composedParts.every(
-							(part) => replayedBlockers.get(part.raw)?.known === true,
-						));
+						(countDrivenFileSet === "" &&
+							composedParts.every(
+								(part) => replayedBlockers.get(part.raw)?.known === true,
+							)));
 		const duplicate =
 			told &&
 			// #3813: a retirement is an event, not a persisting finding. The
@@ -7441,12 +7616,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						];
 					})
 				: undefined;
-		// Only a row the cap left whole was told.
-		const shownErrors = errorRows.flatMap(({ row, id }) =>
-			id !== undefined && content.includes(row) ? [id] : [],
-		);
 		const messageFields = {
 			deliveryId: deliveryId(deliveryAddress, Date.now()),
+			...(printedRows.length === 0 ? {} : { rows: printedRows }),
 			...(blockerDeliveries === undefined ? {} : { blockerDeliveries }),
 			...(resolvedBlockerFileList.length === 0
 				? {}
@@ -7541,9 +7713,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #5999 S1: this session's own copy, which no other session's turn end or
 		// commit-gate write replaces. Written before the record: a process that
 		// dies between the two leaves the copy no other session can replace.
-		const stageOwnCopy = (staged: StagedTurnEnd): void =>
+		const stageOwnCopy = (staged: StagedTurnEnd): void => {
+			// #6623: an error row counts as a blocker, and so do the failed tests
+			// that a guard record adds to this turn's own content.
+			const noBlocker =
+				gateBlockerParts.length === 0 &&
+				!printedRows.some(({ kind }) => kind === "error") &&
+				staged.content === content;
 			updateDeliverySlot(cwd, deliveryAddress, {
-				staged: { ...staged, sections: shownErrors },
+				staged: noBlocker ? { ...staged, noBlocker } : staged,
 				// #4921: the dedupe is per turn session (`last.sessionId` above).
 				last: {
 					signature,
@@ -7551,6 +7729,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					deliveryId: staged.deliveryId,
 				},
 			});
+		};
 		if (getFlag("lens-guard") || carried.length > 0) {
 			// With `--lens-guard` off this session claims nothing, so a record that
 			// holds another session's blocker keeps theirs alone.

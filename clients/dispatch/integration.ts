@@ -3847,6 +3847,13 @@ export async function capturePreEditLinterFindings(
 	if (dispatched()) return { outcome: "skipped", reason: "already-dispatched" };
 	if (preEditCapturesInFlight.has(keyPath))
 		return { outcome: "skipped", reason: "in-flight" };
+	// #6625: noted before the limit and before any lane is picked. A file whose
+	// every linter runs late has no lane, and turn end must still know this
+	// write created it.
+	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
+		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		return { outcome: "skipped", reason: "absent-before" };
+	}
 	if (preEditCapturesInFlight.size >= MAX_PRE_EDIT_CAPTURES) {
 		recordDegradationOnce({
 			kind: "pre-edit-capture-incomplete",
@@ -3854,12 +3861,6 @@ export async function capturePreEditLinterFindings(
 			reason: "capacity",
 		});
 		return { outcome: "skipped", reason: "capacity" };
-	}
-	// #6625: noted before any lane is picked. A file whose every linter runs
-	// late has no lane, and turn end must still know this write created it.
-	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
-		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
-		return { outcome: "skipped", reason: "absent-before" };
 	}
 	// The capture runs under its own 1500 ms bound, so a runner the observed
 	// tier has moved to collect-later stays out of it.

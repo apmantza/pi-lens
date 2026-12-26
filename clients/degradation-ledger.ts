@@ -1074,13 +1074,6 @@ export type DegradationKind =
 	 */
 	| "late-answer-unconfirmed"
 	/**
-	 * `late-auxiliary-held-dropped`: #3813: a late auxiliary pair whose findings the turn-end cap cut was past
-	 * its re-arm TTL or ceiling, so it was NOT put back for the next turn (a pair
-	 * within its bound is re-armed and counted under `turn-end-sections-held`).
-	 * Counted; subject is `late-auxiliary:<serverId>`, a small fixed set.
-	 */
-	| "late-auxiliary-held-dropped"
-	/**
 	 * `late-auxiliary-recovery-failed`: #6230: the recovery notify send for an
 	 * ambiguous version-less burst rejected. The pair is settled on its re-arm
 	 * path and remaining pairs continue; counted with subject
@@ -2714,6 +2707,11 @@ export type DegradationKind =
 	 * decision visible even with dbg disabled, once per hashed cwd/target/owner.
 	 */
 	| "test-target-foreign-checkout"
+	/**
+	 * `told-line-append-failed`: #6623: pi refused the entry that draws what
+	 * pi-lens added to a tool result; the result itself is unaffected.
+	 */
+	| "told-line-append-failed"
 	/**
 	 * `tool-call-handler-throw`: A pi-lens `tool_call` handler threw. pi's `emitToolCall` has no
 	 * per-handler catch, so an escaped throw blocks the user's tool call —

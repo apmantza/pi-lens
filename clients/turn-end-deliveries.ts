@@ -52,14 +52,15 @@ export type StagedTurnEnd = Pick<
 	| "provenance"
 	| "blockerDeliveries"
 	| "resolvedFiles"
+	| "rows"
 	| "skipCauses"
 > & {
 	/**
-	 * #6625: the ids of the errors whose row `content` prints in full, for the
-	 * transcript entry. Only the slot has them: the record's `content` is
-	 * rewritten by the commit gate, and a rewrite can drop the rows.
+	 * #6623: the turn end knows that `content` holds no blocker and no error, so
+	 * the line about blockers stays out. The slot's copy alone says it: a message
+	 * read from the record, or from an older slot, keeps the line.
 	 */
-	sections?: string[] | undefined;
+	noBlocker?: true | undefined;
 };
 
 /** The content key of the last full delivery, and the session it was told to. */
@@ -135,8 +136,8 @@ function isStaged(part: unknown): boolean {
 			(item) => isFields(item) && isText(item.filePath),
 		) &&
 		isListOf(part.resolvedFiles, isText) &&
-		isListOf(part.skipCauses, isText) &&
-		isListOf(part.sections, isText)
+		isListOf(part.rows, isFields) &&
+		isListOf(part.skipCauses, isText)
 	);
 }
 

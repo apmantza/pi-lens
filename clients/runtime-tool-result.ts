@@ -5353,11 +5353,13 @@ export async function handleToolResult(
 	commitDeliveredBlockerReplay(result, isLive, deps);
 	if (!output) return;
 	if (result.told) {
-		const { sections, topics, findings } = result.told;
+		const { sections, topics, rows, findings, allClear } = result.told;
 		deps.toldTexts?.push({
 			text: output,
+			allClear: allClear && output === result.output,
 			sections,
 			topics,
+			rows,
 			blockers: findings && [
 				toldBlocker(output, {
 					file: toRunnerDisplayPath(turnStateCwd, filePath),
