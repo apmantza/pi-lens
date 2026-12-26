@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { hashContentBytes } from "../../../clients/content-stamp.js";
 import {
 	clearCoverageNoticeState,
 	clearLatencyReports,
@@ -16,9 +17,17 @@ import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import {
 	type RunnerGroup,
 	type RunnerResult,
+	recordedUnchecked,
 	skipped,
 } from "../../../clients/dispatch/types.js";
+import { judgeLateAnswer } from "../../../clients/late-answer-drain.js";
+import {
+	clearWidgetState,
+	getFileDiagnosticSummaries,
+	recordDiagnostics,
+} from "../../../clients/widget-state.js";
 import { asRunner } from "../../support/runner-double.js";
+import { createTempFile, setupTestEnvironment } from "../test-utils.js";
 
 const ANSWERED: RunnerResult = {
 	status: "succeeded",
@@ -166,6 +175,61 @@ describe("coverage notice and a check refused for trust", () => {
 				reason:
 					"rust silent (diagnostics are incomplete); not run for trust: rust-clippy",
 			});
+	});
+
+	// Recurrence (#6626): the refusal hid the scanner from the panel's note, so
+	// its answer never ended the scanner's part.
+	it("keeps the refusal once the scanner's late answer is in", async () => {
+		const env = setupTestEnvironment("pi-lens-6626-refused-");
+		const text = "export const a = 1;\n";
+		const file = createTempFile(env.tmpDir, "refused.ts", text);
+		register("lsp", {
+			...ANSWERED,
+			unconfirmedServerIds: ["opengrep", "typos"],
+			deferredServerIds: ["opengrep"],
+		});
+		register("eslint", skipped("trust-refused"));
+		const { diagnostics, verdict, inconclusiveSources } = await pushGroups(
+			groups,
+			file,
+		);
+		clearWidgetState();
+		recordDiagnostics(
+			file,
+			diagnostics,
+			undefined,
+			undefined,
+			recordedUnchecked(verdict, inconclusiveSources),
+			new Set(inconclusiveSources?.serverIds),
+		);
+		const note = () => getFileDiagnosticSummaries()[0]?.uncheckedReason;
+		const answer = (serverId: string) =>
+			judgeLateAnswer({
+				pair: {
+					filePath: file,
+					serverId,
+					role: "auxiliary",
+					markedAtMs: Date.now(),
+				},
+				entry: {
+					diags: [],
+					publishedAt: Date.now() + 1,
+					aboutHash: hashContentBytes(Buffer.from(text)),
+				},
+				cwd: env.tmpDir,
+				readContent: () => text,
+			});
+		expect(note()).toBe(
+			"opengrep deferred, typos silent (diagnostics are incomplete); not run for trust: eslint",
+		);
+		answer("opengrep");
+		expect(note()).toBe(
+			"typos did not answer (diagnostics are incomplete); not run for trust: eslint",
+		);
+		answer("typos");
+		expect(note()).toBe("not run for trust: eslint");
+		clearWidgetState();
+		env.cleanup();
 	});
 
 	it("still reads clean when ESLint is only missing", async () => {

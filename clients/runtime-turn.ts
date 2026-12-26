@@ -302,6 +302,7 @@ import {
 	recordDeferredRunnerOutcome,
 	recordRunner,
 	retireWidgetDependencyDriftBlockers,
+	settleOwedServer,
 } from "./widget-state.js";
 import type {
 	DeferredTestTarget,
@@ -6483,8 +6484,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const settleLateAux = (
 		pair: (typeof drainedPairs)[number],
 		delivered?: DeliveredLateAnswer,
-	): DrainedPairSettlement =>
-		settleDrainedPendingPair(pair, {
+	): DrainedPairSettlement => {
+		const settled = settleDrainedPendingPair(pair, {
 			drainSessionId,
 			delivered,
 			holdsRecordedBlocker: holdsRecordedBlocker(pair),
@@ -6492,6 +6493,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? undefined
 				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
 		});
+		// #6626: the pair is spent, so its file's note stops waiting on it.
+		if (settled === "expired" || settled === "ceiling")
+			settleOwedServer(pair, "gave up");
+		return settled;
+	};
 	/**
 	 * #6094 r13 (E8, Ez; Et): the drain changed this file's blocker record
 	 * after the replay snapshot. Re-render its replay part from the live
@@ -6584,6 +6590,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		filePath: string;
 		serverId: string;
 		role: PendingAuxCoverageEntry["role"];
+		markedAtMs: number;
 		kind: "notify-stall" | "ceiling";
 		unattributed?: boolean;
 	}> = [];
@@ -6673,7 +6680,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const cachedEntry = cached.get(pair.serverId);
+					// #6626: the session may be replaced while the read above waits.
 					const lateVerdict = judgeLateAnswer({
+						recordable: runtime.isCurrentSession(holdScope.scopeId),
 						pair,
 						entry: cachedEntry,
 						cwd,
@@ -6687,6 +6696,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// No live client for this server any more, or none that this
 						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
+						settleOwedServer(pair, "gave up");
 						continue;
 					}
 					if (lateVerdict.kind === "demoted") {
@@ -6706,6 +6716,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 								role: pair.role,
+								markedAtMs: pair.markedAtMs,
 								kind: "notify-stall",
 							});
 						}
@@ -6785,6 +6796,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								filePath: pair.filePath,
 								serverId: pair.serverId,
 								role: pair.role,
+								markedAtMs: pair.markedAtMs,
 								kind: "ceiling",
 								unattributed: cachedEntry.unattributed,
 							});

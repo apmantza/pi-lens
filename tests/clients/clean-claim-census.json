@@ -812,6 +812,11 @@
    }
   },
   "finding": [
+   "`${deferred.join(\", \")} deferred`",
+   "`${gaveUp.join(\", \")} did not answer`",
+   "`${id}'s late answer is not confirmed for the current file`",
+   "`${parts.join(\", \")} (diagnostics are incomplete)`",
+   "`${scannersPart}; ${note.otherReason}`",
    "\"the marked finding's widget record is absent\"",
    "\"the disposition anchor content could not be read\"",
    "\"rows restored from an older snapshot keep only the flattened message, so a mark spelled from the first line of a multi-line finding cannot match them until the file is checked again\"",
@@ -838,6 +843,9 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"gave up\"",
+   "\"answered\"",
+   "\"unproven\"",
    "\"widget-disposition-reconcile-fallback\"",
    "\"utf8\"",
    "\"\"",
@@ -1389,6 +1397,7 @@
    "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
+   "\"gave up\"",
    "\"recheckBlockersOfChangedImports\"",
    "\"abort\"",
    "\"budget\"",
