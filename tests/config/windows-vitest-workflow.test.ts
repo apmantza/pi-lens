@@ -495,8 +495,11 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 		expect(enumeration?.env?.BASE_SHA).toBe(
 			"${{ github.event.pull_request.base.sha }}",
 		);
+		expect(enumeration?.env?.HEAD_SHA).toBe(
+			"${{ github.event.pull_request.head.sha }}",
+		);
 		expect(enumeration?.run).toContain(
-			'node scripts/lib/win32-gate-population.mjs --files --event "$EVENT_NAME" --base "$BASE_SHA" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+			'node scripts/lib/win32-gate-population.mjs --files --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
 		);
 		const runner = steps.find(
 			(step) => step.name === "Run Windows Vitest subset",

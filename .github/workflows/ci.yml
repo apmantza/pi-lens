@@ -1120,9 +1120,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          node scripts/lib/win32-gate-population.mjs --files --event "$EVENT_NAME" --base "$BASE_SHA" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json" > "$RUNNER_TEMP/windows-vitest-enumeration.txt"
+          node scripts/lib/win32-gate-population.mjs --files --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json" > "$RUNNER_TEMP/windows-vitest-enumeration.txt"
           mapfile -t FILES < "$RUNNER_TEMP/windows-vitest-enumeration.txt"
           [[ ${#FILES[@]} -eq 0 ]] && { echo "::error::enumeration empty"; exit 1; }
           printf '%s\n' "${FILES[@]}" | sort -u | tee "$RUNNER_TEMP/windows-vitest-files.txt"

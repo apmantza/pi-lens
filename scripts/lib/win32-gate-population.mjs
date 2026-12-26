@@ -530,6 +530,7 @@ function parseCliArgs(argv) {
 				"--executed-file-list",
 				"--event",
 				"--base",
+				"--head",
 				"--metadata",
 				"--results",
 			].includes(arg)
@@ -595,15 +596,18 @@ export function main(
 				const base = withValue.get("--base");
 				if (!base) throw new Error("pull request enumeration requires --base");
 				const git = deps.git ?? defaultGit;
+				const head = withValue.get("--head") ?? "HEAD";
 				let mergeBase;
 				let diff;
 				try {
 					mergeBase = String(
-						git(["merge-base", base, "HEAD"], { cwd: resolvedRoot }),
+						git(["merge-base", base, head], { cwd: resolvedRoot }),
 					).trim();
 					if (!mergeBase)
-						throw new Error(`git merge-base ${base} HEAD returned no commit`);
-					diff = git(["diff", "--name-status", "-M", "-z", mergeBase, "HEAD"], {
+						throw new Error(
+							`git merge-base ${base} ${head} returned no commit`,
+						);
+					diff = git(["diff", "--name-status", "-M", "-z", mergeBase, head], {
 						cwd: resolvedRoot,
 					});
 				} catch (error) {

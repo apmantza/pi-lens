@@ -406,6 +406,45 @@ describe("the Windows per-PR test selection (#6122)", () => {
 		);
 	});
 
+	it("diffs the pull request head against the merge base, not the checkout merge commit", () => {
+		const dir = plant({ "tests/added.test.ts": TEST_SOURCE });
+		const metadata = join(dir, "selection.json");
+		const calls: string[][] = [];
+		const code = main(
+			[
+				"--files",
+				"--event",
+				"pull_request",
+				"--base",
+				"base123",
+				"--head",
+				"head456",
+				"--metadata",
+				metadata,
+			],
+			dir,
+			{ log: () => {}, error: () => {} },
+			{
+				git: (args: string[]) => {
+					calls.push(args);
+					return args[0] === "merge-base"
+						? "mergebase\n"
+						: status("A", "tests/added.test.ts");
+				},
+			},
+		);
+		expect(code).toBe(0);
+		expect(calls[0]).toEqual(["merge-base", "base123", "head456"]);
+		expect(calls[1]).toEqual([
+			"diff",
+			"--name-status",
+			"-M",
+			"-z",
+			"mergebase",
+			"head456",
+		]);
+	});
+
 	it("prints changed, excluded, not-run and zero-test extra lines in summary mode", () => {
 		const dir = plant({
 			"tests/real-harness/harness.test.ts": TEST_SOURCE,
