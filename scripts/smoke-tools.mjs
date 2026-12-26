@@ -1871,14 +1871,8 @@ const LSP_FIXTURES = [
 		},
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				exempt:
-					"intermittent: timed out on run 48305883202, confirmed clean in 422 ms on run 48269691860 #5961",
-			},
-			repeatWriteSilent: {
-				exempt:
-					"intermittent: timed out on run 48305883202, confirmed clean on runs 48269691860 and 48265220584 #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			secondProject: {
@@ -1918,14 +1912,8 @@ const LSP_FIXTURES = [
 		},
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				exempt:
-					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
-			},
-			repeatWriteSilent: {
-				exempt:
-					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			secondProject: RUN,
