@@ -78,6 +78,7 @@ import {
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
+import { resetLateDelta } from "../../../clients/dispatch/late-delta.js";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
@@ -2991,6 +2992,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		servers = [];
 		vi.useRealTimers();
 		resetPendingAuxiliaryCoverage();
+		resetLateDelta();
 		env.cleanup();
 	});
 

@@ -35,6 +35,7 @@ vi.mock("../../../clients/latency-logger.js", async (importActual) => ({
 }));
 
 import {
+	clientWaitForDiagnostics,
 	handleNotifyOpen,
 	MAX_TRACKED_SERVER_MESSAGES,
 	publicationCountsForPath,
@@ -169,6 +170,89 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 			{ serverId: "expert", rebaselinedPaths: 0, heldEmptyPublishes: 2 },
 		]);
 		expect(state.awaitedNotices).toBe(1);
+	});
+
+	// Recurrence: a project whose Expert engine never starts published no record
+	// at all, so the hold that lasted the client lifetime was invisible.
+	it("records Expert's held publishes once when a wait ends before the title", async () => {
+		const { state, publish } = armHandler("expert");
+		const files = ["/project/a.ex", "/project/b.ex", "/project/c.ex"];
+		for (const file of files) {
+			await handleNotifyOpen(state, file, "a", "elixir", false, true);
+			publish({ uri: uri(file), diagnostics: [] });
+		}
+		const waits = files.map((file) =>
+			clientWaitForDiagnostics(state, file, 1000),
+		);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await Promise.all(waits)).toEqual([
+			"deadline-expired",
+			"deadline-expired",
+			"deadline-expired",
+		]);
+		const rows = logLatency.mock.calls
+			.map(([row]) => row as { phase?: string; metadata?: unknown })
+			.filter((row) => row.phase === "lsp_rules_refreshed");
+		expect(rows.map((row) => row.metadata)).toEqual([
+			{
+				serverId: "expert",
+				rebaselinedPaths: 0,
+				heldEmptyPublishes: 3,
+				titleMissing: true,
+			},
+		]);
+	});
+
+	it("writes no timeout row when a finding answers the wait before the title", async () => {
+		const { state, publish } = armHandler("expert");
+		await handleNotifyOpen(state, FILE, "a", "elixir", false, true);
+		publish({ uri: uri(FILE), diagnostics: findings(1) });
+		const wait = clientWaitForDiagnostics(state, FILE, 1000);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await wait).toBe("answered");
+		const rows = logLatency.mock.calls
+			.map(([row]) => row as { phase?: string })
+			.filter((row) => row.phase === "lsp_rules_refreshed");
+		expect(rows).toEqual([]);
+	});
+
+	it("writes no timeout row after the title has already ended the hold", async () => {
+		const { state } = armHandler("expert");
+		const progress = (
+			vi.mocked(state.connection.onNotification).mock.calls as unknown as Array<
+				[string, (params: unknown) => void]
+			>
+		).find((call) => call[0] === "$/progress")![1];
+		progress({
+			token: 1,
+			value: { kind: "begin", title: "Finding Completion Candidates" },
+		});
+		const wait = clientWaitForDiagnostics(
+			state,
+			"/project/unpublished.ex",
+			1000,
+		);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await wait).toBe("deadline-expired");
+		const rows = logLatency.mock.calls
+			.map(([row]) => row as { phase?: string; metadata?: unknown })
+			.filter((row) => row.phase === "lsp_rules_refreshed");
+		expect(rows.map((row) => row.metadata)).toEqual([
+			{ serverId: "expert", rebaselinedPaths: 0, heldEmptyPublishes: 0 },
+		]);
+	});
+
+	it("writes no titleMissing row for opengrep's notification hold", async () => {
+		const { state, publish } = armHandler("opengrep");
+		await handleNotifyOpen(state, FILE, "a", "python", false, true);
+		publish({ uri: uri(FILE), diagnostics: [] });
+		const wait = clientWaitForDiagnostics(state, FILE, 1000);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await wait).toBe("deadline-expired");
+		const rows = logLatency.mock.calls
+			.map(([row]) => row as { phase?: string })
+			.filter((row) => row.phase === "lsp_rules_refreshed");
+		expect(rows).toEqual([]);
 	});
 
 	it("is marked on opengrep and on no other server (the measured population)", () => {

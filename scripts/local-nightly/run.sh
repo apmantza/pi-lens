@@ -93,14 +93,20 @@ fi
 # `--refresh`: pi-lens installs a missing program at its newest version. A link
 # leads to a pinned install of provision-lsp-servers.sh, which this cannot move.
 if [ -n "${REFRESH_PROGRAM:-}" ]; then
+  if [[ ! "$REFRESH_PROGRAM" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    stop "refresh program \"$REFRESH_PROGRAM\" is not a plain file name"
+  fi
   program="$PI_LENS_HOME/bin/$REFRESH_PROGRAM"
   if [ -L "$program" ] || [ ! -f "$program" ]; then
     stop "$REFRESH_PROGRAM is not a program that pi-lens downloaded into the volume"
   fi
   say "refresh: $REFRESH_PROGRAM"
   rm -- "$program" || stop "$REFRESH_PROGRAM could not be removed"
-  mapfile -t planned < <(jq -r '.layers.lsp[]?' /out/plan.json)
-  (cd /cache/installed && rm -f -- "${planned[@]}")
+  mapfile -t refreshed < <(jq -r --arg program "$REFRESH_PROGRAM" \
+    '.programs[$program][]?' /out/plan.json)
+  if [ "${#refreshed[@]}" -gt 0 ]; then
+    (cd /cache/installed && rm -f -- "${refreshed[@]}")
+  fi
 fi
 
 # pi-lens installs the other servers on their first use, and an install can

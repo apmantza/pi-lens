@@ -17,7 +17,11 @@ import {
 	tally,
 	UsageError,
 } from "../../scripts/lib/local-nightly.mjs";
-import { select } from "../../scripts/local-nightly/select.mjs";
+import {
+	programFixtures,
+	select,
+} from "../../scripts/local-nightly/select.mjs";
+import { TOOLS } from "../../clients/installer/index.js";
 import {
 	frameReader,
 	lineReader,
@@ -275,6 +279,23 @@ describe("local nightly plan", () => {
 
 	it("reports each name that selects nothing", () => {
 		expect(pick(["go", "nosuch"]).unknown).toEqual(["nosuch"]);
+	});
+});
+
+describe("local nightly refresh programs", () => {
+	it("maps each installer program file to the fixtures that use it", () => {
+		const fixtures = [
+			{ lang: "expert", tools: ["expert"] },
+			{ lang: "go", tools: ["gopls"] },
+			{ lang: "html", tools: ["vscode-html-languageserver-bin"] },
+			{ lang: "shuck", tools: [] },
+			{ lang: "plain" },
+		];
+		expect(programFixtures(fixtures, TOOLS)).toEqual({
+			expert: ["expert"],
+			gopls: ["go"],
+			"vscode-html-language-server": ["html"],
+		});
 	});
 });
 

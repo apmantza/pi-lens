@@ -263,7 +263,7 @@ esac`,
 		executable(
 			join(stubs, "node"),
 			`case $1 in
-*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [] })}' ;;
+*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [], programs: { expert: ["expert"] } })}' ;;
 scripts/smoke-tools.mjs) [ -e "${bin}/expert" ] || echo missing >>"${root}/first-use" ;;
 esac`,
 		);
@@ -277,5 +277,60 @@ esac`,
 		expect(read("first-use")).toBe("missing\n");
 		expect(readdirSync(bin).sort()).toEqual(["gopls", "pinned"]);
 		expect(readdirSync(installed)).toEqual(["go"]);
+	});
+
+	// Recurrence: #6634 review F2. The refresh removed every planned fixture's
+	// marker, and a plan without go left go's marker stale after gopls changed.
+	it.each([
+		["expert", ["expert", "go"], ["go", "rust-borrow"]],
+		["gopls", ["expert"], ["expert", "rust-borrow"]],
+	] as const)(
+		"refreshes only the markers of fixtures that use %s",
+		(program, planned, left) => {
+			const script = nightlyScript();
+			const bin = join(root, "lens/bin");
+			const installed = join(root, "cache/installed");
+			mkdirSync(installed, { recursive: true });
+			for (const lang of ["expert", "go", "rust-borrow"])
+				writeFileSync(join(installed, lang), "");
+			executable(join(bin, "expert"), "echo old");
+			executable(join(bin, "gopls"), "echo old");
+			executable(
+				join(stubs, "node"),
+				`case $1 in
+*plan.mjs) echo '${JSON.stringify({
+					layers: { lsp: planned },
+					servers: [],
+					programs: {
+						expert: ["expert"],
+						gopls: ["go"],
+						"rust-analyzer": ["rust", "rust-borrow"],
+					},
+				})}' ;;
+esac`,
+			);
+			const result = runNightlyScript(script, program);
+			expect(result.status, result.stdout + result.stderr).toBe(0);
+			expect(readdirSync(installed).sort()).toEqual([...left].sort());
+		},
+	);
+
+	// Recurrence: #6634 review F2. REFRESH_PROGRAM came from the env straight
+	// into a path, so a traversal removed a file outside $PI_LENS_HOME/bin.
+	it("refuses a refresh program that is not a plain file name", () => {
+		const script = nightlyScript();
+		const bin = join(root, "lens/bin");
+		executable(join(root, "evil"), "echo outside");
+		executable(join(bin, "expert"), "echo old");
+		executable(
+			join(stubs, "node"),
+			`case $1 in
+*plan.mjs) echo '${JSON.stringify({ layers: { lsp: ["expert"] }, servers: [], programs: { expert: ["expert"] } })}' ;;
+esac`,
+		);
+		const result = runNightlyScript(script, "../../evil");
+		expect(result.status).toBe(70);
+		expect(result.stdout + result.stderr).toContain("refresh program");
+		expect(existsSync(join(root, "evil"))).toBe(true);
 	});
 });

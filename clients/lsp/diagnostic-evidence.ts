@@ -809,10 +809,13 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 	logAwaitedNotice(state, rebaselined);
 }
 
-/** #4763: the row that says the awaited notice came and what was held for it. */
+/** #4763: the row that says the awaited notice came and what was held for it.
+ *  #6634: or, with `titleMissing`, that a wait ended while Expert's progress
+ *  title had still not come. */
 export function logAwaitedNotice(
 	state: LSPClientState,
 	rebaselinedPaths = 0,
+	titleMissing = false,
 ): void {
 	logLatency({
 		type: "phase",
@@ -823,6 +826,7 @@ export function logAwaitedNotice(
 			serverId: state.serverId,
 			rebaselinedPaths,
 			heldEmptyPublishes: state.heldEmptyPublishes ?? 0,
+			...(titleMissing && { titleMissing: true }),
 		},
 	});
 	// Per refresh, not per session: a later refresh reports its own holds.

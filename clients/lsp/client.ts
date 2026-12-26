@@ -1783,6 +1783,9 @@ export interface LSPClientState {
 	 * respawn is a new client and starts at 0.
 	 */
 	awaitedNotices?: number;
+	/** #6634: the once-per-client row for a wait that ended while Expert's
+	 *  progress title had still not come. */
+	awaitedTitleTimeoutLogged: boolean;
 	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry: the
 	 *  only kind whose first-open notice gets an
 	 *  {@link DiagnosticEvidence.ownNoticeEchoes} entry. Any other server never
@@ -5767,6 +5770,18 @@ function awaitsPublishNotice(state: LSPClientState): boolean {
 	return notice === "semgrep/rulesRefreshed" || notice === "$/progress";
 }
 
+/** #6634: record a wait that ended while Expert's title had still not come. */
+function noteAwaitedTitleTimeout(state: LSPClientState): void {
+	if (
+		state.awaitedTitleTimeoutLogged ||
+		!awaitsPublishNotice(state) ||
+		progressNoticeTitle(state) === undefined
+	)
+		return;
+	state.awaitedTitleTimeoutLogged = true;
+	logAwaitedNotice(state, 0, true);
+}
+
 /** #6094: record one `$/progress` notice. Malformed notices are ignored. */
 function writeProgressReadiness(
 	state: LSPClientState,
@@ -6375,6 +6390,7 @@ export async function clientWaitForDiagnostics(
 			// #5940 F2: push-only failures use the same bounded readiness record.
 			if (readinessBlockOf(state)?.reason === "server-load-failed")
 				noteReadinessGate(state);
+			if (outcome === "deadline-expired") noteAwaitedTitleTimeout(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(NOT_COVERED, onNotCovered);
@@ -9463,6 +9479,7 @@ export async function createLSPClient(options: {
 		firstEmptyAnswerHeld: false,
 		progressTokensOverflowed: false,
 		awaitedNotices: 0,
+		awaitedTitleTimeoutLogged: false,
 		diagnosticFences: new Map(),
 		closedDocuments: new Set(),
 		...(options.openDocumentCap !== undefined && {
