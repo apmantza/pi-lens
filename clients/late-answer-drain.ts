@@ -927,7 +927,7 @@ export async function collectSettledLateAnswers(args: {
 	transcript?:
 		| Pick<
 				TranscriptView,
-				"showsRow" | "shownInFull" | "shownCut" | "startedRequest"
+				"showsRow" | "shownInFull" | "toldBefore" | "startedRequest"
 		  >
 		| undefined;
 	/** #6623: filled with the rows the returned text prints. */

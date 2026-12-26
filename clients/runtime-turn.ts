@@ -7191,9 +7191,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			(hasEntries(split.repeated) || split.listed.some(isReportedError))
 		);
 	};
-	// #6623: a late part with no untold listed row waits behind the late parts
-	// that have one, so a cut row that leads one server's part cannot starve
-	// another server's untold rows.
+	// #6623: a late part with no never-told listed row waits behind the late
+	// parts that have one, so a row told at an earlier write cannot starve
+	// another server's never-told rows.
 	const latePartSlots = advisoryParts
 		.map((raw, index) => ({ raw, index }))
 		.filter(({ raw }) => lateParts.has(raw));
@@ -7202,7 +7202,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const split = lateParts.get(raw)?.split;
 			return (
 				split !== undefined &&
-				split.listed.some((one) => !split.cutBefore.has(one))
+				split.listed.some((one) => !split.toldBefore.has(one))
 			);
 		};
 		const ranked = [...latePartSlots].sort(

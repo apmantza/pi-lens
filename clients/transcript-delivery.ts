@@ -424,10 +424,10 @@ export interface TranscriptView {
 	 */
 	showsRow(row: ToldRow): boolean;
 	/**
-	 * #6623: the transcript shows this finding only as a row cut after its place
-	 * and rule, at an earlier write. Its full text is not there to read.
+	 * #6623: the transcript told this row at its own place at an earlier write,
+	 * whole or cut. Never-told rows are listed before these.
 	 */
-	shownCut(row: ToldRow): boolean;
+	toldBefore(row: ToldRow): boolean;
 	/**
 	 * #6625: the places of the errors like this one whose full row the next
 	 * request replays, told before the file's last write: one for each such
@@ -677,8 +677,8 @@ function endReplacedErrors(
 			if (
 				rowRule(finding) === rule &&
 				shown.mtimeMs !== row.mtimeMs &&
-				// #6623 round 10: a row told only by place and rule has no full
-				// text for the short line to misname; keep its cut mark so the
+				// #6623: a row told only by place and rule has no full text for
+				// the short line to misname; keep its mark so the told-before
 				// ordering still puts it after the rows nobody has told.
 				fullPlaces(shown).length > 0
 			)
@@ -776,11 +776,14 @@ export function readTranscript(session: SessionReader): TranscriptView {
 				}).verdict === "fresh"
 			);
 		},
-		shownCut: (row) => {
+		toldBefore: (row) => {
 			const shown = replayed().rows.get(rowFinding(row));
+			const place = shown?.places.get(rowPlace(row));
 			return (
-				shown !== undefined &&
-				[...shown.places.values()].some((place) => place.cut === true)
+				shown?.mtimeMs !== undefined &&
+				row.mtimeMs !== undefined &&
+				shown.mtimeMs !== row.mtimeMs &&
+				place !== undefined
 			);
 		},
 		shownInFull: (row, goneAt) => {
@@ -789,6 +792,10 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			const since = shown.mtimeMs === row.mtimeMs;
 			const toldMs = since ? shown.earlierMs : shown.mtimeMs;
 			if (goneAt !== undefined && (toldMs ?? goneAt) < goneAt) return [];
+			// A place told only by its place and rule has no full text to stand
+			// for it; another place's full row is not its own.
+			const own = shown.places.get(rowPlace(row));
+			if (own?.cut === true && own.full !== true) return [];
 			return since
 				? Array.from({ length: Math.max(0, shown.earlier) }, () => "")
 				: fullPlaces(shown);
@@ -914,10 +921,10 @@ export interface SplitRows {
 	/** The record of each listed and each repeated row. */
 	rowOf: ReadonlyMap<Diagnostic, ToldRow>;
 	/**
-	 * #6623: listed rows the transcript shows only as cut at an earlier write.
+	 * #6623: listed rows the transcript told at an earlier write, whole or cut.
 	 * They are listed after the rows no text has told yet.
 	 */
-	cutBefore: ReadonlySet<Diagnostic>;
+	toldBefore: ReadonlySet<Diagnostic>;
 }
 
 /**
@@ -937,7 +944,7 @@ export function splitLateRows(
 		fileOf?: ((filePath: string) => string) | undefined;
 		/** Absent (MCP): nothing counts as told. */
 		transcript?:
-			| Pick<TranscriptView, "showsRow" | "shownInFull" | "shownCut">
+			| Pick<TranscriptView, "showsRow" | "shownInFull" | "toldBefore">
 			| undefined;
 		/** The rows the message holds already (the ast-grep twin). */
 		composed?: ReadonlyMap<string, ToldRow> | undefined;
@@ -1012,16 +1019,16 @@ export function splitLateRows(
 	const more = unknown.length;
 	const named = (first && rowOf.get(first)?.file) || file;
 	const listed = [...rowOf.keys()].filter((one) => !repeated.has(one));
-	const cutBefore = new Set<Diagnostic>();
+	const toldBefore = new Set<Diagnostic>();
 	for (const one of listed) {
 		const row = rowOf.get(one);
-		if (row && transcript?.shownCut(row)) cutBefore.add(one);
+		if (row && transcript?.toldBefore(row)) toldBefore.add(one);
 	}
-	// #6623: an error told only by place and rule at an earlier write goes
-	// after the rows no text has told yet, so a row longer than a message
-	// cannot lead every message and starve the rows behind it.
+	// #6623: an error told at any earlier write, whole or cut, goes after the
+	// rows no text has told yet, so a row longer than a message cannot lead
+	// every message and starve the rows behind it.
 	const order = (one: Diagnostic): number =>
-		(cutBefore.has(one) ? 1 : 0) * ROW_KINDS.length +
+		(toldBefore.has(one) ? 1 : 0) * ROW_KINDS.length +
 		ROW_KINDS.indexOf(rowKind(one));
 	listed.sort((a, b) => order(a) - order(b));
 	return {
@@ -1037,7 +1044,7 @@ export function splitLateRows(
 		old,
 		alreadyTold,
 		rowOf,
-		cutBefore,
+		toldBefore,
 	};
 }
 

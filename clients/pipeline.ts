@@ -304,7 +304,7 @@ export interface PipelineContext {
 				| "shownFindings"
 				| "showsRow"
 				| "shownInFull"
-				| "shownCut"
+				| "toldBefore"
 		  >
 		| undefined;
 	/** Live tool_result signal for aggregate formatter and dispatch bounds. */

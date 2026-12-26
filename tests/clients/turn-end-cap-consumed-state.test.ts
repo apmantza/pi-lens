@@ -3334,18 +3334,33 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		};
 		const longMessage = (tag: string) =>
 			`${tag} ${"k".repeat(1400)} ${tag}-END`;
+		const sizedMessage = (tag: string, chars: number) => {
+			const head = `${tag} `;
+			const tail = ` ${tag}-END`;
+			return `${head}${"k".repeat(chars - head.length - tail.length)}${tail}`;
+		};
 		const cellRow = (
 			tag: string,
 			line: number,
 			{
 				long = false,
 				severity = "error",
-			}: { long?: boolean; severity?: "error" | "warning" } = {},
+				chars,
+			}: {
+				long?: boolean;
+				severity?: "error" | "warning";
+				chars?: number;
+			} = {},
 		): CellRow => ({
 			tag,
 			line,
 			rule: `rule-${tag}`,
-			message: long ? longMessage(tag) : `${tag}-END`,
+			message:
+				chars !== undefined
+					? sizedMessage(tag, chars)
+					: long
+						? longMessage(tag)
+						: `${tag}-END`,
 			severity,
 			long,
 		});
@@ -3397,7 +3412,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			source: "opengrep",
 			message: row.message,
 		});
-		const editRun = (rig: Rig, turn: number, edit: boolean) => {
+		const editRun = (rig: Rig, turn: number, edit: boolean, namedLine = 4) => {
 			const file = path.join(rig.cwd, "run.ts");
 			if (turn === 1) {
 				fs.writeFileSync(file, "export const a = 1;\n".repeat(20));
@@ -3412,11 +3427,10 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			const at = new Date(Date.now() - 60_000 + turn * 1_000);
 			fs.utimesSync(file, at, at);
 			rig.runtime.bumpFileSeq(file);
-			// The edit names W's line, so that warning is new; A, B and C sit on
-			// lines no edit named.
+			// The edit names `namedLine`; rows on other lines stay unknown.
 			rig.cacheManager.addModifiedRange(
 				file,
-				{ start: 4, end: 4 },
+				{ start: namedLine, end: namedLine },
 				false,
 				rig.cwd,
 				rig.runtime.telemetrySessionId,
@@ -3461,10 +3475,21 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			rows: readonly CellRow[],
 			turn: number,
 			edit: boolean,
+			options: { namedLine?: number; noDelta?: boolean } = {},
 		) => {
-			editRun(rig, turn, edit);
+			const namedLine = options.namedLine ?? 4;
+			editRun(rig, turn, edit, namedLine);
 			const file = path.join(rig.cwd, "run.ts");
-			markLateAnswer(file, edit ? [{ start: 4, end: 4 }] : undefined);
+			if (options.noDelta)
+				rememberLateDelta(
+					{ filePath: file, deltaMode: false } as DispatchContext,
+					(result) => result,
+				);
+			else
+				markLateAnswer(
+					file,
+					edit ? [{ start: namedLine, end: namedLine }] : undefined,
+				);
 			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1_000);
 			readCachedDiagnosticsForServers.mockImplementation(
 				async () =>
@@ -3663,6 +3688,212 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 					transcript: host.reader().transcript,
 				});
 				expect(again).toBeUndefined();
+			} finally {
+				rig.cleanup();
+			}
+		});
+
+		it.each([
+			{ how: "edit names A's line", noDelta: false },
+			{ how: "--no-delta", noDelta: true },
+		])(
+			"a row of 870 characters told whole waits behind B and C ($how)",
+			async ({ noDelta }) => {
+				// RECURRENCE GUARDED: #6623 F1. A told whole and new again after
+				// every edit still led every message, so B and C never came.
+				const rig = makeRig(`pi-lens-6623-whole-${noDelta}-`);
+				try {
+					const host = piHost(rig);
+					const rows = [
+						cellRow("A", 1, { chars: 870 }),
+						cellRow("B", 2),
+						cellRow("C", 3),
+					];
+					const options = { namedLine: 1, noDelta };
+					const bound = rows.length;
+					const told: string[] = [];
+					for (let turn = 1; turn <= bound; turn++)
+						told.push(await scannerTurn(rig, host, rows, turn, true, options));
+					const all = told.join("\n");
+					for (const row of rows) {
+						expect(
+							count(all, head(row)),
+							`${row.tag} head`,
+						).toBeGreaterThanOrEqual(1);
+						expect(
+							count(all, `${row.tag}-END`),
+							`${row.tag} whole`,
+						).toBeGreaterThanOrEqual(1);
+					}
+					for (const text of told)
+						expect(headingHasRow(text), "a heading has a row").toBe(true);
+					// Nothing repeats without an edit: the first quiet turn may
+					// tell what the last edit ended, the second tells nothing.
+					const quiet = [
+						await scannerTurn(rig, host, rows, bound + 1, false, options),
+						await scannerTurn(rig, host, rows, bound + 2, false, options),
+					];
+					const quietAll = quiet.join("\n");
+					for (const row of rows) {
+						expect(
+							count(quietAll, head(row)),
+							`${row.tag} quiet once`,
+						).toBeLessThanOrEqual(1);
+						expect(
+							count(quietAll, `${row.tag}-END`),
+							`${row.tag} quiet whole`,
+						).toBeLessThanOrEqual(1);
+					}
+					expect(quiet[1]).not.toMatch(/run\.ts:\d+:\d+ \[|The same \d+ error/);
+				} finally {
+					rig.cleanup();
+				}
+			},
+		);
+
+		it.each([
+			{ how: "edit names A's line", noDelta: false },
+			{ how: "--no-delta", noDelta: true },
+		])(
+			"three servers' parts of 870 characters each are told within 3 turns ($how)",
+			async ({ noDelta }) => {
+				// RECURRENCE GUARDED: #6623 F1. Three all-untold late parts of a
+				// whole-long row each starved parts 2 and 3.
+				const rig = makeRig(`pi-lens-6623-parts-${noDelta}-`);
+				try {
+					const host = piHost(rig);
+					const rows = [
+						cellRow("A", 1, { chars: 870 }),
+						cellRow("B", 2, { chars: 870 }),
+						cellRow("C", 3, { chars: 870 }),
+					];
+					const servers = ["opengrep", "ast-grep", "zizmor"] as const;
+					const bound = servers.length;
+					const told: string[] = [];
+					for (let turn = 1; turn <= bound; turn++) {
+						editRun(rig, turn, true, 1);
+						const file = path.join(rig.cwd, "run.ts");
+						if (noDelta)
+							rememberLateDelta(
+								{ filePath: file, deltaMode: false } as DispatchContext,
+								(result) => result,
+							);
+						else markLateAnswer(file, [{ start: 1, end: 1 }]);
+						markPendingAuxiliaryCoverage(
+							file,
+							[...servers],
+							Date.now() - 1_000,
+						);
+						readCachedDiagnosticsForServers.mockImplementation(
+							async () =>
+								new Map(
+									servers.map((server, i) => [
+										server,
+										{
+											diags: [
+												{
+													...opengrepDiag(rows[i]!),
+													source: server,
+												},
+											],
+											publishedAt: Date.now(),
+										},
+									]),
+								),
+						);
+						await handleTurnEnd({
+							...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+							transcript: host.reader().transcript,
+						});
+						const entry = host.commit(host.entries.draft(host.reader()));
+						host.entries.settle(host.reader());
+						told.push(entry?.content ?? "");
+					}
+					const all = told.join("\n");
+					for (const row of rows) {
+						expect(
+							count(all, `run.ts:${row.line}:1 [`),
+							`${row.tag} head`,
+						).toBeGreaterThanOrEqual(1);
+						expect(
+							count(all, `${row.tag}-END`),
+							`${row.tag} whole`,
+						).toBeGreaterThanOrEqual(1);
+					}
+					for (const text of told)
+						expect(headingHasRow(text), "a heading has a row").toBe(true);
+				} finally {
+					rig.cleanup();
+				}
+			},
+		);
+
+		it("one finding at two places, one cut and one whole, tells both whole within 3 turns", async () => {
+			// RECURRENCE GUARDED: #6623 F2. The cut place was short-lined from
+			// the other place's full text and never told whole after the edit.
+			const rig = makeRig("pi-lens-6623-two-places-");
+			try {
+				const host = piHost(rig);
+				const file = path.join(rig.cwd, "run.ts");
+				const message = sizedMessage("F", 500);
+				const rows = [
+					{ ...cellRow("A", 1), rule: "rule-dup", message },
+					{ ...cellRow("B", 2), rule: "rule-dup", message },
+				];
+				const wholeAt = (text: string, line: number) =>
+					text
+						.split("\n")
+						.some(
+							(one) =>
+								one.includes(`run.ts:${line}:1 [opengrep:rule-dup]`) &&
+								one.includes("F-END"),
+						);
+				const filler = fillerBlocker(rig, 720);
+				const run = async (turn: number, edit: boolean) => {
+					editRun(rig, turn, edit, 2);
+					if (edit) markLateAnswer(file, [{ start: 2, end: 2 }]);
+					else markLateAnswer(file, undefined);
+					markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1_000);
+					readCachedDiagnosticsForServers.mockImplementation(
+						async () =>
+							new Map([
+								[
+									"opengrep",
+									{
+										diags: rows.map(opengrepDiag),
+										publishedAt: Date.now(),
+									},
+								],
+							]),
+					);
+					await handleTurnEnd({
+						...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+						transcript: host.reader().transcript,
+					});
+					const entry = host.commit(host.entries.draft(host.reader()));
+					host.entries.settle(host.reader());
+					return entry?.content ?? "";
+				};
+				const told: string[] = [];
+				told.push(await run(1, true));
+				clearFiller(rig, filler);
+				// Same write: place 2 is told whole beside place 1's cut mark.
+				told.push(await run(2, false));
+				told.push(await run(3, true));
+				const all = told.join("\n");
+				for (const row of rows) {
+					expect(
+						count(all, `run.ts:${row.line}:1 [`),
+						`${row.tag} head`,
+					).toBeGreaterThanOrEqual(1);
+					expect(wholeAt(all, row.line), `${row.tag} whole at its place`).toBe(
+						true,
+					);
+				}
+				for (const text of told)
+					expect(headingHasRow(text), "a heading has a row").toBe(true);
+				const quiet = [await run(4, false), await run(5, false)];
+				expect(quiet[1]).not.toMatch(/run\.ts:\d+:\d+ \[|The same \d+ error/);
 			} finally {
 				rig.cleanup();
 			}
