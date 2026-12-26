@@ -44,7 +44,7 @@ import {
 	gitVerbIndex,
 } from "./git-own-programs.js";
 import { retireFromSlots, type StagedTurnEnd } from "./turn-end-deliveries.js";
-import type { ToldBlocker } from "./transcript-delivery.js";
+import type { ToldBlocker, ToldRow } from "./transcript-delivery.js";
 import { logLatency } from "./latency-logger.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
 import {
@@ -95,6 +95,11 @@ export interface TurnEndFindingsCache {
 	deliveryId?: string | undefined;
 	/** #5905: files whose blocker `content` calls resolved. */
 	resolvedFiles?: string[] | undefined;
+	/**
+	 * #6623: the late linter rows `content` prints whole, for the transcript
+	 * entry. Absent on every record released before #6623.
+	 */
+	rows?: ToldRow[] | undefined;
 	/**
 	 * #6145 / #6368 T6: deferred-runner skip cause keys (`runnerId` NUL cause)
 	 * the staged message rendered. The request that takes the message commits
@@ -2057,8 +2062,9 @@ function carriedTurnEndBlockers(
  * The only fields a record that makes NO claim carries (#4733 r1 F3): what the
  * `--lens-guard`-off turn-end writer stores for delivery
  * (`clients/runtime-turn.ts`, the `else` branch), and 3.8.74's `{ content }`.
- * `deliverTo` (#4943) addresses the content, and `deliveryId` and
- * `resolvedFiles` (#5905) describe its transcript entry; they claim nothing.
+ * `deliverTo` (#4943) addresses the content, and `deliveryId`, `resolvedFiles`
+ * (#5905), `blockerDeliveries`, `rows` and `skipCauses` (#6623) describe its
+ * transcript entry; they claim nothing.
  */
 const NO_CLAIM_FIELDS = [
 	"content",
@@ -2068,6 +2074,9 @@ const NO_CLAIM_FIELDS = [
 	"deliverTo",
 	"deliveryId",
 	"resolvedFiles",
+	"blockerDeliveries",
+	"rows",
+	"skipCauses",
 ] as const;
 
 /**

@@ -10,15 +10,26 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import {
+	resetLateDelta,
+	unreadIds,
+} from "../../clients/dispatch/late-delta.js";
 import { blockerSection } from "../../clients/open-blockers.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+	appendToldLine,
 	openFindings,
 	findingMessage,
+	lateRowLine,
+	noteDroppedRun,
 	readTranscript,
 	renderFindingMessage,
 	sectionId,
+	settleWarnings,
+	splitLateRows,
+	renderToldLine,
+	TOLD_LINE_ENTRY_TYPE,
 	splitTold,
 	toldBlocker,
 	type ToldText,
@@ -59,17 +70,79 @@ function draw(
 
 describe("#5905: a shown finding", () => {
 	it("is one line until the user expands it", () => {
+		const head = (blockers: Parameters<typeof draw>[0]) =>
+			plain(draw(blockers, false, 120)).map((line) =>
+				line.replace(/ \(.* to expand\)$/, ""),
+			);
 		const one = [{ file: "src/app.ts", id: "x", errors: 2 }];
-		expect(plain(draw(one, false))).toEqual([
+		expect(head(one)).toEqual([
 			"pi-lens told the agent: 2 errors in src/app.ts",
 		]);
 		const two = [...one, { file: "b.ts", id: "y", errors: 1 }];
-		expect(plain(draw(two, false))).toEqual([
-			"pi-lens told the agent: 3 errors in 2 files",
+		expect(head(two)).toEqual(["pi-lens told the agent: 3 errors in 2 files"]);
+		// #6623: an outdated one is not counted as an error of now.
+		const stale = { file: "b.ts", id: "y", errors: 1, stale: true as const };
+		expect(head([stale])).toEqual([
+			"pi-lens told the agent: 1 outdated error in b.ts",
 		]);
-		expect(plain(draw(undefined, false))).toEqual([
-			"pi-lens told the agent: turn-end findings",
+		expect(head([...one, stale])).toEqual([
+			"pi-lens told the agent: 2 errors and 1 outdated error in 2 files",
 		]);
+		// A damaged one is in neither count.
+		expect(head([...one, { ...stale, stale: "no" as never }])).toEqual([
+			"pi-lens told the agent: 2 errors in src/app.ts",
+		]);
+		// An entry from before #6623, or one with only an advisory.
+		expect(head(undefined)).toEqual(["pi-lens told the agent: advisory notes"]);
+	});
+
+	it("names what was told when no blocker is in it", () => {
+		// RECURRENCE GUARDED: #6623. "turn-end findings" said nothing.
+		const head = (details: Record<string, unknown>) =>
+			renderFindingMessage(
+				{
+					details: {
+						deliveries: [{ id: "d", source: "turn-end" }],
+						...details,
+					},
+				} as never,
+				{ expanded: false } as never,
+				{ fg: (_: string, text: string) => text } as never,
+			)
+				?.render(100)
+				.join("")
+				.trim();
+		const row = (kind: string, file: string, id: string) => ({
+			id,
+			kind,
+			file,
+		});
+		const notes = Array.from({ length: 7 }, (_, i) =>
+			row("style", i < 3 ? "a.ts" : "b.ts", String(i)),
+		);
+		expect(head({ rows: notes })).toBe(
+			"pi-lens told the agent: 7 style notes in 2 files",
+		);
+		expect(head({ rows: [row("typo", "a.ts", "t")] })).toBe(
+			"pi-lens told the agent: 1 possible typo in a.ts",
+		);
+		expect(
+			head({ rows: [row("warn", "a.ts", "w"), row("style", "a.ts", "s")] }),
+		).toBe("pi-lens told the agent: 1 warning and 1 style note in a.ts");
+		expect(head({ resolved: ["a.ts"] })).toBe(
+			"pi-lens told the agent: resolved blockers in a.ts",
+		);
+		expect(head({ resolved: ["a.ts", "b.ts"] })).toBe(
+			"pi-lens told the agent: resolved blockers in 2 files",
+		);
+		// A damaged row is dropped; the rest still names the entry.
+		expect(head({ rows: [{ id: "x" }, row("style", "a.ts", "s")] })).toBe(
+			"pi-lens told the agent: 1 style note in a.ts",
+		);
+		// A row of an unknown kind, from a damaged session file, is not counted.
+		expect(head({ rows: [row("bogus", "a.ts", "x")] })).toBe(
+			"pi-lens told the agent: advisory notes",
+		);
 	});
 
 	it("expands to the whole text the agent got", () => {
@@ -78,11 +151,80 @@ describe("#5905: a shown finding", () => {
 		expect(words(drawn)).toEqual(words(CONTENT));
 	});
 
+	it("draws the same lines on a host that passes no key hint", () => {
+		// RECURRENCE GUARDED: #6623. pi 1.8.0 passes `expanded` alone; calling its
+		// absent `keyHint` would take the whole entry off the screen.
+		const theme = { fg: (_: string, text: string) => text } as never;
+		const lines = (
+			component: { render(width: number): string[] } | undefined,
+		) => plain(component?.render(120) ?? []);
+		const message = findingMessage(
+			{
+				deliveries: [{ id: "d", source: "turn-end" }],
+				content: CONTENT,
+				blockers: [{ file: "src/app.ts", id: "x", errors: 2 }],
+			},
+			true,
+		);
+		const title = "pi-lens told the agent: 2 errors in src/app.ts";
+		const host = { expanded: false } as never;
+		expect(
+			lines(renderFindingMessage(message as never, host, theme) as never),
+		).toEqual([title]);
+		const data = {
+			file: "src/app.ts",
+			text: CONTENT,
+			blockers: [{ file: "src/app.ts", id: "x", errors: 2 }],
+			blocked: false,
+		};
+		expect(
+			lines(renderToldLine({ data } as never, host, theme) as never),
+		).toEqual([title]);
+	});
+
+	it("counts no error for a block that names no open finding", () => {
+		// RECURRENCE GUARDED: #6623 F6. The block of a fixed file counts at least
+		// one error, so the line said "1 error" for a file that has none.
+		const appendEntry = vi.fn();
+		appendToldLine({ appendEntry } as never, {
+			before: new Set(),
+			content: [{ text: "resolved" }],
+			told: [
+				{
+					text: "resolved",
+					blockers: [
+						toldBlocker("resolved", { file: "a.ts", fresh: [], still: [] }),
+					],
+				},
+			],
+			file: "a.ts",
+			blocked: false,
+		});
+		expect(appendEntry.mock.calls[0]?.[1]).toMatchObject({
+			file: "a.ts",
+			blockers: [],
+		});
+	});
+
 	it("draws no line wider than the terminal", () => {
 		// RECURRENCE GUARDED: pi stops on a line wider than the terminal.
 		for (const expanded of [false, true])
 			for (const line of draw(undefined, expanded, 20))
 				expect(visibleWidth(line)).toBeLessThanOrEqual(20);
+	});
+});
+
+describe("#6623: a late row", () => {
+	it.each([
+		["Avoid eval. It runs any text.", "Avoid eval."],
+		["Avoid e.g. eval! Use a parser.", "Avoid e.g. eval!"],
+		["Avoid eval\n  in a.b code", "Avoid eval in a.b code"],
+	])("says only the first sentence of %j", (message, said) => {
+		// RECURRENCE GUARDED: a long rule text pushed the row past the message cap.
+		const row = { id: "r", rule: "r", line: 2, column: 5, message };
+		expect(lateRowLine("a.ts", row as Diagnostic)).toBe(
+			`  a.ts:2:5 [r] ${said}`,
+		);
 	});
 });
 
@@ -346,5 +488,98 @@ describe("#6599: a blocker due for the prompt reminder", () => {
 		expect(moved(open?.line)).toBe(false);
 		expect(moved(undefined)).toBe(false);
 		expect(moved("L3", [])).toBe(false);
+	});
+});
+
+describe("#6623: a shown line for a tool result", () => {
+	// RECURRENCE GUARDED: the line counted as something the agent was told, or
+	// a damaged session entry broke the transcript view.
+	const line = (data: unknown, expanded = false): string[] =>
+		plain(
+			renderToldLine(
+				{ data } as never,
+				{ expanded } as never,
+				{ fg: (_: string, text: string) => text } as never,
+			)?.render(100) ?? [],
+		);
+	const data = {
+		file: "src/a.ts",
+		text: "a note",
+		blockers: [] as unknown[],
+		blocked: false,
+	};
+
+	it("names the file, and shows the agent's text when expanded", () => {
+		expect(line(data)).toEqual([
+			"pi-lens told the agent: advisory notes in src/a.ts",
+		]);
+		expect(line(data, true).at(-1)).toBe("a note");
+		expect(line({ ...data, blocked: true })).toEqual([
+			"pi-lens told the agent: a blocker in src/a.ts",
+		]);
+		expect(line({ text: 1 })).toEqual([]);
+	});
+
+	it("is not something the transcript reader counts", () => {
+		const session = SessionManager.inMemory();
+		session.appendCustomEntry(TOLD_LINE_ENTRY_TYPE, {
+			...data,
+			blockers: [{ file: "src/a.ts", id: "x@1", errors: 1 }],
+		});
+		expect(readTranscript(session).shownFindings("src/a.ts")).toEqual([]);
+	});
+});
+
+describe("#6623: the collapsed line names the expand key", () => {
+	// RECURRENCE GUARDED: #6623. No message said it could be expanded.
+	const hint = (width: number) =>
+		draw([{ file: "src/app.ts", id: "x", errors: 2 }], false, width)
+			.map((line) => stripVTControlCharacters(line).trim())
+			.join("\n");
+
+	it("on the same line, or on its own when the terminal is narrow", () => {
+		expect(hint(100)).toMatch(/errors in src\/app\.ts \(.* to expand\)$/);
+		expect(hint(50)).toMatch(/errors in src\/app\.ts\n\(.* to expand\)$/);
+	});
+
+	it("draws no hint once expanded", () => {
+		expect(plain(draw(undefined, true)).join(" ")).not.toContain("to expand");
+	});
+});
+
+describe("#6623: the record of warnings nobody read", () => {
+	const FILE = "/nowhere/a.sh";
+	const row = (severity: "error" | "warning", line: number): Diagnostic => ({
+		id: "r",
+		tool: "t",
+		filePath: FILE,
+		line,
+		severity,
+		semantic: "warning",
+		message: "m",
+	});
+	afterEach(resetLateDelta);
+
+	it("takes no error, whether cut or of a dropped run", () => {
+		// RECURRENCE GUARDED: a cut error had a record beside the transcript. The
+		// two disagreed, and equal errors were told again or never.
+		const rows = [row("error", 1), row("warning", 2)];
+		noteDroppedRun(FILE, { diagnostics: rows });
+		expect(unreadIds(FILE).size).toBe(1);
+		resetLateDelta();
+		const split = splitLateRows(rows, { file: "a.sh", filePath: FILE });
+		settleWarnings(FILE, split, () => false);
+		expect(unreadIds(FILE).size).toBe(1);
+		settleWarnings(FILE, split, () => true);
+		expect(unreadIds(FILE).size).toBe(0);
+	});
+
+	it("is bounded per file", () => {
+		// RECURRENCE GUARDED: a file count alone bounds no row count.
+		const diagnostics = Array.from({ length: 600 }, (_, i) =>
+			row("warning", i + 1),
+		);
+		noteDroppedRun(FILE, { diagnostics });
+		expect(unreadIds(FILE).size).toBe(512);
 	});
 });

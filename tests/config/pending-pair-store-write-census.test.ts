@@ -110,6 +110,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/runtime-turn.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
 	},
+	keepCutPair: {
+		file: "clients/runtime-turn.ts",
+		why: "the hold of a part the size cap cut puts its own pair back with the rows it printed (#6623)",
+	},
 	resetPendingAuxiliaryCoverage: {
 		file: "clients/runtime-session.ts",
 		why: "the session-boundary clear",
@@ -136,7 +140,6 @@ const READ: ReadonlySet<string> = new Set([
 	"MAX_LATE_AUX_REARMS",
 	"MAX_NAPI_COVERAGE_ENTRIES",
 	"MAX_PENDING_AUX_ENTRIES",
-	"canKeepDrainedPair",
 	"canRearmPendingAuxiliary",
 	"captureAuxPublicationBacklog",
 	"hasDeliveredAnswer",

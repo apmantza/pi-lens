@@ -4,7 +4,7 @@
  * A late run's rows never enter the delta snapshot, so turn end listed every
  * one as news, old ones included. {@link lateDeltaAnswer} marks each warning,
  * info and hint row when the run settles, from the evidence read when it
- * started; {@link splitLateRows} is the reading of the mark. An error, as its
+ * started; `splitLateRows` (transcript-delivery.ts) reads the mark. An error, as its
  * tool reported it (`isReportedError`), is listed whatever its mark, and
  * {@link inFileBeforeNote} asks for the old ones' fix.
  *
@@ -18,11 +18,11 @@
  * A language server's late answer has no run to carry the mark, so each
  * post-write dispatch keeps its file's closure ({@link rememberLateDelta}).
  */
+import * as fs from "node:fs";
 import { BoundedLruCache } from "../bounded-cache.js";
-import { crossLaneKey, foldSpace, hashText } from "../finding-identity.js";
+import { crossLaneKey, foldSpace } from "../finding-identity.js";
 import { normalizeToLF } from "../host-edit-normalize.js";
-import { formatBlockerPlaces } from "../inline-blocker-fields.js";
-import { lineHashesOf } from "../line-alignment.js";
+import { alignLines, type LineMap, lineHashesOf } from "../line-alignment.js";
 import { normalizeMapKey, pathsEqual } from "../path-utils.js";
 import {
 	coversEveryLine,
@@ -62,8 +62,7 @@ export function lateDeltaAnswer(
 	// The closure outlives the write (`byFile`), so it keeps no file text: not
 	// this string, and not `ctx`, whose fact store holds it.
 	const { filePath } = ctx;
-	const hashes =
-		seed?.length && content !== undefined ? lineHashesOf(content) : undefined;
+	const hashes = content ? lineHashesOf(content) : undefined;
 	// The absent note is never read once a snapshot exists, so under the store's
 	// LRU it leaves before the snapshot does.
 	const createdByThisWrite =
@@ -94,6 +93,7 @@ export function lateDeltaAnswer(
 		);
 		return {
 			...result,
+			...(hashes && { lineHashes: hashes }),
 			diagnostics: rows.map((d): Diagnostic => {
 				if (seen.has(placedMessage(d)) || seeded.has(d))
 					return { ...d, lateDelta: "old" };
@@ -110,100 +110,8 @@ export function lateDeltaAnswer(
 	};
 }
 
-/**
- * One id per error, for the transcript's record of what it shows: an old error
- * is told in full once. The line is not part of it, as in `findingIds`: an edit
- * above moves an error without making it news. Equal errors are counted, the
- * marked ones first, so one more of them has an id of its own.
- */
-function errorIds(rows: readonly Diagnostic[]): Map<Diagnostic, string> {
-	const errors = rows.filter(isReportedError);
-	const count = new Map<string, number>();
-	return new Map(
-		[
-			...errors.filter((d) => d.lateDelta !== undefined),
-			...errors.filter((d) => d.lateDelta === undefined),
-		].map((d) => {
-			const same = JSON.stringify([
-				normalizeMapKey(d.filePath),
-				d.tool,
-				d.rule,
-				foldSpace(d.message),
-			]);
-			const nth = (count.get(same) ?? 0) + 1;
-			count.set(same, nth);
-			return [d, hashText(`open-error\0${nth}\0${same}`)];
-		}),
-	);
-}
-
-export interface SplitRows {
-	/** Told in full. */
-	listed: Diagnostic[];
-	/** The id of each error, for the text that prints its row. */
-	idOf: ReadonlyMap<Diagnostic, string>;
-	/** Old and unplaced errors a text the next request replays shows in full. */
-	repeated: Diagnostic[];
-	/** The one line that stands for `repeated`, empty when there are none. */
-	repeatedLine: string;
-	old: number;
-	unknown: number;
-	/** The line that counts the rows pi-lens cannot place, empty when none. */
-	unknownLine: string;
-}
-
-/**
- * The one reading of the marks, for the edit, turn end and idle. Every error
- * is told: in full, or on the short line while the transcript shows it. A new
- * one is always told in full. Warnings and the rest are listed only when new.
- */
-export function splitLateRows(
-	rows: readonly Diagnostic[],
-	about: {
-		/** The file as the text names it. */
-		file: string;
-		/** `TranscriptView.showsSection`; absent (MCP), every error is told in full. */
-		shows?: ((id: string) => boolean) | undefined;
-	},
-): SplitRows {
-	const idOf = errorIds(rows);
-	const isRepeat = (d: Diagnostic): boolean =>
-		d.lateDelta !== undefined && about.shows?.(idOf.get(d) ?? "") === true;
-	const listed = rows.filter((d) =>
-		idOf.has(d) ? !isRepeat(d) : d.lateDelta === undefined,
-	);
-	const repeated = [...idOf.keys()].filter(isRepeat);
-	const unknown = rows.filter(
-		(d) => !idOf.has(d) && d.lateDelta === "unknown",
-	).length;
-	const [first] = repeated;
-	const one = repeated.length === 1;
-	const asks = asksOldErrorFixes() && repeated.some(isOld);
-	return {
-		listed,
-		idOf,
-		repeated,
-		repeatedLine: first
-			? `The same ${repeated.length} error${one ? "" : "s"} as before ${one ? "is" : "are"} still in ${about.file}${formatBlockerPlaces(repeated, first.filePath)}${asks ? `; fix ${one ? "it" : "them"} too` : ""}.`
-			: "",
-		old: rows.length - listed.length - repeated.length - unknown,
-		unknown,
-		unknownLine:
-			unknown === 0
-				? ""
-				: `pi-lens cannot tell whether ${unknown} more note${unknown === 1 ? " is" : "s are"} new; not listed.`,
-	};
-}
-
-/** The ids of the errors `split` lists in full. */
-export const toldErrorIds = (split: SplitRows | undefined): string[] =>
-	split?.listed.flatMap((d) => split.idOf.get(d) ?? []) ?? [];
-
-/** The lines of a late part that are no finding's row. */
-export const noteLines = (notes: readonly string[]): string[] =>
-	notes.filter(Boolean).map((note) => `  ${note}`);
-
-const isOld = (d: Diagnostic): boolean => d.lateDelta === "old";
+/** The file held this row before the write. */
+export const isOld = (d: Diagnostic): boolean => d.lateDelta === "old";
 
 /** The words after an old error's row. */
 export function inFileBeforeNote(d: Diagnostic): string {
@@ -270,7 +178,155 @@ export function asksOldErrorFixes(): boolean {
 	return requestOldErrorFixes;
 }
 
+/** One checker's last finished late answer about a file. */
+interface AnsweredErrors {
+	/** The file's write time when the answer was read. */
+	mtimeMs: number;
+	/** Each error, by `rowFinding`, with the write time an answer last lacked it at. */
+	errors: ReadonlyMap<string, number | undefined>;
+}
+/**
+ * #6623: by file and checker. It says when an error was gone, never what was
+ * told: only the transcript says that.
+ */
+const answeredErrors = new BoundedLruCache<string, Map<string, AnsweredErrors>>(
+	MAX_REMEMBERED_FILES,
+);
+
+/** Call for each finished late answer, a clean one too. */
+export function noteAnsweredErrors(
+	filePath: string,
+	checker: string,
+	errors: ReadonlySet<string>,
+	mtimeMs: number,
+): void {
+	const key = normalizeMapKey(filePath);
+	const checkers = answeredErrors.get(key) ?? new Map<string, AnsweredErrors>();
+	const before = checkers.get(checker);
+	checkers.set(checker, {
+		mtimeMs,
+		errors: new Map(
+			[...errors].map((id) => [
+				id,
+				before?.errors.has(id) ? before.errors.get(id) : before?.mtimeMs,
+			]),
+		),
+	});
+	answeredErrors.set(key, checkers);
+}
+
+/**
+ * The write time at which this error was last known to be gone. A text older
+ * than that told an error that was fixed and is back, so "the same error as
+ * before" would be wrong.
+ */
+export function errorGoneAt(
+	filePath: string,
+	finding: string,
+): number | undefined {
+	const times = [
+		...(answeredErrors.get(normalizeMapKey(filePath))?.values() ?? []),
+	].flatMap(({ errors }) => errors.get(finding) ?? []);
+	return times.length > 0 ? Math.max(...times) : undefined;
+}
+
+/**
+ * #6623: a new warning the agent never read: the size cap cut it from a
+ * turn-end message, or its run was dropped as outdated. The next write makes it
+ * old or unplaced, so the next message lists it whatever its mark. Its place is
+ * part of it: an equal warning on another line is another warning.
+ */
+interface UnreadWarning {
+	/** `ToldRow.id`: the finding, "@", its line and column. */
+	id: string;
+	/** The lines of the text that `id` names a line of. */
+	lines: Uint32Array | undefined;
+}
+const MAX_UNREAD_PER_FILE = 512;
+const unreadWarnings = new BoundedLruCache<string, readonly UnreadWarning[]>(
+	MAX_REMEMBERED_FILES,
+);
+
+function linesOnDisk(filePath: string): Uint32Array | undefined {
+	try {
+		return lineHashesOf(fs.readFileSync(filePath, "utf8"));
+	} catch {
+		// none: a file that is gone has no late rows to match.
+		return undefined;
+	}
+}
+
+/**
+ * The file's unread warnings, each under the id its row has now: the line is
+ * followed through the edits since. One whose own line changed is over: the run
+ * that reads the new line decides.
+ */
+function unreadNow(filePath: string): readonly UnreadWarning[] {
+	const key = normalizeMapKey(filePath);
+	const unread = unreadWarnings.get(key);
+	if (!unread?.length) return [];
+	const now = linesOnDisk(filePath);
+	const maps = new Map<Uint32Array, LineMap | undefined>();
+	const lineNow = (lines: Uint32Array | undefined, line: number) => {
+		if (!lines || !now) return line;
+		if (!maps.has(lines)) maps.set(lines, alignLines(lines, now));
+		return maps.get(lines)?.(line);
+	};
+	const moved = unread.flatMap(({ id, lines }) => {
+		const [finding, line, column] = id.split(/[@:]/);
+		const at = lineNow(lines, Number(line));
+		return at === undefined
+			? []
+			: [{ id: `${finding}@${at}:${column}`, lines: now }];
+	});
+	unreadWarnings.set(key, moved);
+	return moved;
+}
+
+/** The unread warnings, by `ToldRow.id`. */
+export const unreadIds = (filePath: string): ReadonlySet<string> =>
+	new Set(unreadNow(filePath).map(({ id }) => id));
+
+/** Rows of the file as it is, by `ToldRow.id`: `read` were told, `cut` were not. */
+export function noteCutWarnings(
+	filePath: string,
+	read: Iterable<string>,
+	cut: readonly string[],
+): void {
+	const settled = new Set([...read, ...cut]);
+	const kept = unreadNow(filePath).filter(({ id }) => !settled.has(id));
+	if (kept.length === 0 && cut.length === 0)
+		unreadWarnings.delete(normalizeMapKey(filePath));
+	else keepUnread(filePath, kept, cut, linesOnDisk(filePath));
+}
+
+/** The new warnings of a run that is dropped, for its text was replaced. */
+export function noteDroppedWarnings(
+	filePath: string,
+	ids: readonly string[],
+	/** The lines of that text. */
+	lines: Uint32Array | undefined,
+): void {
+	const kept = unreadWarnings.get(normalizeMapKey(filePath)) ?? [];
+	keepUnread(filePath, kept, ids, lines);
+}
+
+function keepUnread(
+	filePath: string,
+	kept: readonly UnreadWarning[],
+	ids: readonly string[],
+	lines: Uint32Array | undefined,
+): void {
+	const all = [...kept, ...ids.map((id) => ({ id, lines }))];
+	unreadWarnings.set(
+		normalizeMapKey(filePath),
+		all.slice(-MAX_UNREAD_PER_FILE),
+	);
+}
+
 export function resetLateDelta(): void {
 	byFile.clear();
+	answeredErrors.clear();
+	unreadWarnings.clear();
 	deltaSession = false;
 }

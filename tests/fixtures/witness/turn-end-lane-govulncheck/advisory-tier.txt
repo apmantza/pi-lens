@@ -1,7 +1,5 @@
 === context message the agent receives ===
-[pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
-
-ℹ️ Advisory — no action required this turn:
+[pi-lens automated check — not a user request] ℹ️ Advisory — no action required this turn:
 🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:
   GO-2026-0101 (internal/live.go:12) — upgrade to v1.2.3 or later
   GO-2026-0102 (internal/live.go:30) — no fix yet, track upstream

@@ -16,6 +16,7 @@
  * producer's own state and the NEXT turn's message. The cap is never mocked.
  */
 import { createHash } from "node:crypto";
+import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -40,6 +41,8 @@ vi.mock("../../clients/latency-logger.js", async (importOriginal) => {
 	};
 });
 
+import { collectSettledLateAnswers } from "../../clients/late-answer-drain.js";
+import type { ToldRow } from "../../clients/transcript-delivery.js";
 import {
 	CacheManager,
 	DEFAULT_MAX_AGE_MS,
@@ -59,7 +62,9 @@ import {
 } from "../../clients/dispatch/pending-runner-findings.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import {
+	carryUntoldFindings,
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	MAX_LATE_AUX_REARMS,
 	pendingAuxiliaryCoverageSize,
 	resetPendingAuxiliaryCoverage,
@@ -313,6 +318,8 @@ function pending(rig: Rig, file: string): boolean {
 }
 
 const RETIRED_NOTE = "Retired after this delivery";
+
+beforeEach(() => resetLateDelta());
 
 describe("M1: past-EOF retirement vs the cap (#3813)", () => {
 	// Recurrence: #3776 C1 fixture. Four records, two shown, all four retired.
@@ -1292,7 +1299,7 @@ function auxDiag(line: number, message: string) {
 			start: { line, character: 0 },
 			end: { line, character: 10 },
 		},
-		severity: 2,
+		severity: 2 as const,
 		code: "rule-x",
 		source: "opengrep",
 		message,
@@ -1345,17 +1352,22 @@ describe("M3d: late auxiliary coverage vs the cap (#3813)", () => {
 		},
 	);
 
-	// The re-offer honours the pair's re-arm TTL too: a pair past it is not
-	// kept alive by the cap.
-	it("does not re-arm a cut pair that is past its re-arm TTL", async () => {
+	// RECURRENCE GUARDED: #6623 F2. A cut answer was put back under the re-arm
+	// TTL and ceiling of an answer that is still due, so a row the agent had
+	// never read was dropped after five minutes, or after eight full messages.
+	it("keeps a cut answer past the re-arm time limit, and tells it", async () => {
 		process.env.PI_LENS_LATE_AUX_REARM_TTL_MS = "1";
 		try {
 			const rig = makeRig("pi-lens-3813-m3d-ttl-");
 			try {
-				fillerBlocker(rig, 1000);
+				const filler = fillerBlocker(rig, 1000);
 				// Marked two seconds ago, so one millisecond of TTL is long past.
 				markAux(rig, "aux-a.ts");
-				await endTurn(rig);
+				expect(await endTurn(rig)).toContain("held for the next turn");
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
+				clearFiller(rig, filler);
+				nextTurn(rig, 2);
+				expect(await endTurn(rig)).toContain(AUX_END);
 				expect(pendingAuxiliaryCoverageSize()).toBe(0);
 			} finally {
 				rig.cleanup();
@@ -1365,36 +1377,27 @@ describe("M3d: late auxiliary coverage vs the cap (#3813)", () => {
 		}
 	});
 
-	// The re-offer spends the pair's own re-arm ceiling, so a blocker that
-	// never clears cannot keep a pair alive forever. r1 F3: the drop at the
-	// ceiling is not a hold (the message must not promise it), and it writes
-	// its own record.
-	it("a pair cut on every turn stops re-arming at the ceiling and records the drop", async () => {
+	it("keeps an answer cut on every turn, and tells it once when there is room", async () => {
 		const rig = makeRig("pi-lens-3813-m3d-bound-");
 		try {
-			fillerBlocker(rig, 1000);
 			markAux(rig, "aux-a.ts");
-			const messages: string[] = [];
-			let turns = 0;
-			while (pendingAuxiliaryCoverageSize() > 0 && turns < 20) {
-				turns += 1;
-				nextTurn(rig, turns);
+			const turns = MAX_LATE_AUX_REARMS + 2;
+			let filler = "";
+			for (let turn = 1; turn <= turns; turn++) {
+				nextTurn(rig, turn);
 				// A blocker delivered in full 3 times collapses to a one-line pointer
 				// (#5532), which would free the pair; raising it afresh each turn keeps
 				// the premise, a filler that fills the message on every turn.
-				fillerBlocker(rig, 1000);
-				const message = await endTurn(rig);
-				if (message) messages.push(message);
+				filler = fillerBlocker(rig, 1000);
+				expect(await endTurn(rig)).not.toContain(AUX_END);
+				expect(pendingAuxiliaryCoverageSize()).toBe(1);
 			}
+			clearFiller(rig, filler);
+			nextTurn(rig, turns + 1);
+			expect(await endTurn(rig)).toContain(AUX_END);
 			expect(pendingAuxiliaryCoverageSize()).toBe(0);
-			// Held (kept pending) on each turn that re-armed the pair; the
-			// turn that found it past the ceiling dropped it instead.
-			// (A turn the cycle cap skips outright drains nothing.)
-			expect(ledgerCount("turn-end-sections-held")).toBe(MAX_LATE_AUX_REARMS);
-			expect(ledgerCount("late-auxiliary-held-dropped")).toBe(1);
-			const last = messages[messages.length - 1] ?? "";
-			expect(last).toContain("(truncated");
-			expect(last).not.toContain("held for the next turn");
+			nextTurn(rig, turns + 2);
+			expect(await endTurn(rig)).not.toContain(AUX_END);
 		} finally {
 			rig.cleanup();
 		}
@@ -2536,7 +2539,7 @@ describe("F2: an oversized part is reached only when it leads the message (#3813
 				],
 			});
 			const first = await endTurn(rig);
-			expect(first).not.toContain("Late runner");
+			expect(first).not.toContain("slow-runner found");
 			expect(pendingRunnerFindingsSize()).toBe(1);
 			await drain(rig, fillerFile, () => pendingRunnerFindingsSize() === 0);
 		} finally {
@@ -2993,6 +2996,669 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			expect(back?.details.blockers?.map(({ file }) => file)).toContain(
 				"filler.ts",
 			);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	/**
+	 * A settled late runner result for `run.ts`, one row per `[line, rule,
+	 * message]`. The file is written once: a second write would be an edit.
+	 */
+	const late = (
+		rig: Rig,
+		rows: ReadonlyArray<readonly [number, string, string]>,
+		tool = "lsp",
+		severity: "error" | "warning" = "warning",
+	) => {
+		const file = path.join(rig.cwd, "run.ts");
+		if (!fs.existsSync(file)) {
+			touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+		}
+		deferRunnerFindings({
+			filePath: file,
+			cwd: rig.cwd,
+			projectRoot: rig.cwd,
+			runnerId: tool,
+			markedAtMs: Date.now(),
+			promise: Promise.resolve({
+				status: "succeeded",
+				semantic: "warning",
+				diagnostics: rows.map(([line, rule, message]) => ({
+					...runnerDiagnostic(file, message),
+					id: `${tool}-${line}-${rule}`,
+					line,
+					rule,
+					tool,
+					severity,
+				})),
+			}),
+		});
+	};
+	const lateTurn = async (rig: Rig, host: ReturnType<typeof piHost>) => {
+		rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+		const entry = await host.turnEnd();
+		host.entries.settle(host.reader());
+		return entry;
+	};
+	const count = (text: string | undefined, needle: string) =>
+		(text ?? "").split(needle).length - 1;
+	const LONG = (name: string) => `${name} ${"q".repeat(90)} ${name}-END`;
+
+	it.each([
+		// #6623 round 7: a row cut after its place and rule is cut before the
+		// row and carried whole by the next message, not counted as told.
+		{
+			how: "cut after its rule waits whole for next turn",
+			room: 720,
+			again: true,
+		},
+		{ how: "cut away whole is told next turn", room: 800, again: true },
+	])("a held part's second row $how", async ({ room, again }) => {
+		// RECURRENCE GUARDED: #6623. The whole part was held and requeued, printed
+		// rows too; a row cut mid-text was then sent a second time in full.
+		const rig = makeRig("pi-lens-6623-held-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, room);
+			late(rig, [
+				[1, "r1", LONG("one")],
+				[2, "r2", LONG("two")],
+			]);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("one-END");
+			expect(first?.content).not.toContain("two-END");
+			expect(first?.content?.includes("[r2] ")).toBe(!again);
+			clearFiller(rig, filler);
+			const second = (await lateTurn(rig, host))?.content ?? "";
+			expect(second.includes("two-END")).toBe(again);
+			expect(second).not.toContain("one-END");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells the second of two rows at one place and rule when the cap cut it", async () => {
+		// RECURRENCE GUARDED: #6623 F4. Both rows print the same place and rule, so
+		// the first one's text counted for the second, and that one was lost.
+		const rig = makeRig("pi-lens-6623-place-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 785);
+			// Longer than what the cut heading adds, so the first row stays whole.
+			const rule = "r".repeat(40);
+			late(rig, [
+				[1, rule, "one-END"],
+				[1, rule, LONG("two")],
+			]);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("one-END");
+			expect(first?.content).not.toContain("two ");
+			clearFiller(rig, filler);
+			const second = (await lateTurn(rig, host))?.content ?? "";
+			expect(second).toContain("two-END");
+			expect(second).not.toContain("one-END");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each([
+		{ how: "answered clean", status: "succeeded" as const, full: true },
+		// A run with no verdict does not say that the error is gone.
+		{ how: "was skipped", status: "skipped" as const, full: false },
+	])(
+		"an old error is told in full again only if the run between $how",
+		async ({ status, full }) => {
+			// RECURRENCE GUARDED: #6623, from the review of #6633. The transcript
+			// still shows a fixed error's full text, so its return read as "the
+			// same error as before".
+			const rig = makeRig("pi-lens-6623-back-");
+			try {
+				const host = piHost(rig);
+				const file = path.join(rig.cwd, "run.ts");
+				touch(rig, "run.ts", "export const a = 1;\n".repeat(20));
+				const runs = [["ts9"], [], ["ts9"]];
+				const told: Array<string | undefined> = [];
+				for (const [n, rules] of runs.entries()) {
+					// Each run answers its own write of the file.
+					const at = new Date(Date.now() - 60_000 + n * 10_000);
+					fs.utimesSync(file, at, at);
+					deferRunnerFindings({
+						filePath: file,
+						cwd: rig.cwd,
+						projectRoot: rig.cwd,
+						runnerId: "lsp",
+						markedAtMs: Date.now(),
+						promise: Promise.resolve({
+							status: rules.length > 0 ? "succeeded" : status,
+							semantic: "warning",
+							diagnostics: rules.map((rule) => ({
+								...runnerDiagnostic(file, LONG("bad")),
+								id: rule,
+								line: 1,
+								rule,
+								tool: "lsp",
+								severity: "error" as const,
+								lateDelta: "unknown" as const,
+							})),
+						}),
+					});
+					told.push((await lateTurn(rig, host))?.content);
+				}
+				expect(told[0]).toContain("bad-END");
+				expect(told[2]?.includes("bad-END")).toBe(full);
+				expect(told[2]?.includes("The same 1 error as before")).toBe(!full);
+			} finally {
+				rig.cleanup();
+			}
+		},
+	);
+
+	it("ends a result whose first row alone cannot fit", async () => {
+		// RECURRENCE GUARDED: #6623 F6. With no row printed there is nothing to
+		// advance past: requeued, it would lead every message from then on.
+		const rig = makeRig("pi-lens-6623-too-long-");
+		try {
+			const host = piHost(rig);
+			late(rig, [[1, "r".repeat(1300), "bad thing"]]);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("rrr");
+			// The accepted leading residual: no 0-of-N promise, and the row is
+			// not marked told (`details.rows` stays empty).
+			expect(first?.content).not.toContain("0 of 1 here");
+			expect(first?.details.rows ?? []).toEqual([]);
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(await lateTurn(rig, host)).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+	it("leaves a leading part whose row cannot fit heading-only, without a count", async () => {
+		// RECURRENCE GUARDED: #6623 F2. A leading part with a short heading and a
+		// long rule prints no row; it keeps its heading as the accepted residual,
+		// never `(0 of N here, the rest comes next)`, and its row is not told.
+		const rig = makeRig("pi-lens-6623-leading-no-row-");
+		try {
+			const host = piHost(rig);
+			late(rig, [[1, "r".repeat(1300), "bad thing"]], "semgrep");
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("semgrep found 1 warning:");
+			expect(first?.content).not.toContain("0 of 1 here");
+			expect(first?.details.rows ?? []).toEqual([]);
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(await lateTurn(rig, host)).toBeUndefined();
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each(["pi", "mcp"])(
+		"a record of late rows and a blocker leaves the commit open after a clean turn (%s)",
+		async (from) => {
+			// RECURRENCE GUARDED: #6623 F3. The record's new fields read as a claim
+			// nobody could end, so a commit stayed blocked after a clean turn.
+			const rig = makeRig("pi-lens-6623-claim-");
+			try {
+				const filler = fillerBlocker(rig, 300);
+				late(rig, [[1, "r1", "bad thing"]]);
+				deferSettled(rig, "skipped.ts", {
+					status: "skipped",
+					semantic: "none",
+					diagnostics: [],
+					skipReason: "not-installed",
+				});
+				await handleTurnEnd({
+					...makeDeps(rig.runtime, rig.cacheManager, rig.cwd),
+					...(from === "mcp" ? { deliveryAddress: "mcp-host" } : {}),
+				});
+				const record = rig.cacheManager.readCache<Record<string, unknown>>(
+					"turn-end-findings",
+					rig.cwd,
+				)?.data;
+				expect(Object.keys(record ?? {})).toEqual(
+					expect.arrayContaining(
+						from === "pi"
+							? ["rows", "blockerDeliveries", "skipCauses"]
+							: ["rows", "skipCauses"],
+					),
+				);
+				clearFiller(rig, filler);
+				const other = new RuntimeCoordinator();
+				other.setTelemetryIdentity({ sessionId: "other" });
+				other.beginTurn();
+				await handleTurnEnd(
+					makeDeps(other, rig.cacheManager, rig.cwd, undefined, true),
+				);
+				expect(evaluateGitGuard(other, rig.cacheManager, rig.cwd)).toEqual({
+					block: false,
+				});
+			} finally {
+				rig.cleanup();
+			}
+		},
+	);
+
+	it("tells every row of a held part again when its entry was never delivered", async () => {
+		// RECURRENCE GUARDED: #6623. A staged text pi never took told nothing.
+		const rig = makeRig("pi-lens-6623-undelivered-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 720);
+			late(rig, [
+				[1, "r1", LONG("one")],
+				[2, "r2", LONG("two")],
+			]);
+			rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+			await readOnlyTurn(rig, undefined, host.reader().transcript);
+			clearFiller(rig, filler);
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain("one-END");
+			expect(second?.content).toContain("two-END");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("requeues the rows an oversized leading part could not print", async () => {
+		// RECURRENCE GUARDED: #6623. A leading part counted as delivered, cut rows lost.
+		const rig = makeRig("pi-lens-6623-leading-");
+		try {
+			const host = piHost(rig);
+			late(
+				rig,
+				Array.from({ length: 12 }, (_, i) => [i + 1, "r1", LONG(`n${i}`)]),
+			);
+			let told = "";
+			const headings: string[] = [];
+			for (let turn = 0; turn < 6; turn++) {
+				const content = (await lateTurn(rig, host))?.content ?? "";
+				told += content;
+				headings.push(...(content.match(/^\S+ found \d.*$/gm) ?? []));
+			}
+			// F5, #6623 round 7: whole rows only, so the cut row is not counted
+			// in the heading and comes whole in the next message.
+			expect(headings).toEqual([
+				"r1 found 12 warnings (7 of 12 here, the rest comes next):",
+				"r1 found 5 warnings:",
+			]);
+			for (let i = 0; i < 12; i++) expect(count(told, `] n${i} `)).toBe(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+	it("fits a whole part before a cut part with fewer rows", async () => {
+		// RECURRENCE GUARDED: #6623 F1. The refit guard belongs to the cut part
+		// only: a whole part before it has more rows than the cut part prints, so
+		// without `cutPart &&` the count oscillates between the two for ever. A
+		// message getter bounds that loop so the mutation fails in bounded time
+		// instead of hanging the worker.
+		const rig = makeRig("pi-lens-6623-two-part-");
+		try {
+			const host = piHost(rig);
+			const defer = (
+				name: string,
+				rule: string,
+				rows: ReadonlyArray<readonly [number, string]>,
+				reads?: { left: number },
+			) => {
+				const file = touch(rig, name, "export const a = 1;\n".repeat(20));
+				const past = new Date(Date.now() - 10_000);
+				fs.utimesSync(file, past, past);
+				deferRunnerFindings({
+					filePath: file,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "lsp",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: rows.map(([line, message]) => {
+							const finding: Diagnostic = {
+								...runnerDiagnostic(file, message),
+								id: `lsp-${name}-${line}`,
+								line,
+								rule,
+								tool: "lsp",
+								severity: "warning",
+							};
+							if (!reads) return finding;
+							const text = finding.message;
+							Object.defineProperty(finding, "message", {
+								get() {
+									reads.left -= 1;
+									if (reads.left < 0)
+										throw new Error("the late-part refit did not settle");
+									return text;
+								},
+							});
+							return finding;
+						}),
+					}),
+				});
+			};
+			defer(
+				"first.ts",
+				"r1",
+				Array.from(
+					{ length: 10 },
+					(_, i) => [i + 1, `short ${i} ENDS${i}`] as const,
+				),
+			);
+			const reads = { left: 200 };
+			defer(
+				"second.ts",
+				"r2",
+				Array.from(
+					{ length: 20 },
+					(_, i) => [i + 1, LONG(`long${i}`)] as const,
+				),
+				reads,
+			);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("ENDS0");
+			expect(first?.content).toContain("r2 found 20 warnings (");
+			expect(reads.left).toBeGreaterThan(0);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("leaves out a late part no row of which fits, heading and all", async () => {
+		// RECURRENCE GUARDED: #6623 F2. A cut part that printed no row still
+		// showed its heading, promising 0 of 5 here; it waits whole for next turn.
+		const rig = makeRig("pi-lens-6623-zero-rows-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 840);
+			const rule = `r1${"r".repeat(78)}`;
+			late(
+				rig,
+				Array.from(
+					{ length: 5 },
+					(_, i) => [i + 1, rule, `bad ${i} ENDZ${i}`] as const,
+				),
+				"semgrep",
+			);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("filler.ts");
+			expect(first?.content).not.toContain("semgrep found 5 warnings");
+			expect(first?.content).not.toContain("0 of 5 here");
+			clearFiller(rig, filler);
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain("semgrep found 5 warnings:");
+			for (let i = 0; i < 5; i++)
+				expect(count(second?.content, `ENDZ${i}`)).toBe(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	const twelve = Array.from({ length: 12 }, (_, i) =>
+		auxDiag(i, LONG(`n${i}`)),
+	);
+	it.each([
+		{ how: "with no transcript to read", mark: "aux" },
+		{ how: "at its last re-arm", mark: "spent" },
+		{ how: "of a language server", mark: "primary" },
+		{ how: "found before the last edit", mark: "carried" },
+	])("a scanner answer $how loses no row to the cap", async ({ mark }) => {
+		// RECURRENCE GUARDED: #6623. A leading part counted as delivered, cut rows lost.
+		const rig = makeRig("pi-lens-6623-cut-");
+		try {
+			const file = markAux(rig, "aux-a.ts");
+			const primary = mark === "primary" || mark === "carried";
+			const server = primary ? "rust-analyzer" : "opengrep";
+			const at = Date.now() - 2000;
+			if (primary) {
+				resetPendingAuxiliaryCoverage();
+				const again = () =>
+					markPendingLatePrimaryCoverage(
+						file,
+						[server],
+						at,
+						undefined,
+						SESSION,
+						mark === "carried",
+					);
+				again();
+				if (mark === "carried") {
+					carryUntoldFindings(file, server, twelve, at + 1);
+					again();
+				}
+			}
+			if (mark === "spent")
+				markPendingAuxiliaryCoverage(
+					file,
+					[server],
+					at,
+					Date.now(),
+					MAX_LATE_AUX_REARMS,
+				);
+			const answer =
+				mark === "carried"
+					? { diags: [], publishedAt: undefined }
+					: { diags: twelve, publishedAt: Date.now() };
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([[server, answer]]),
+			);
+			let told = "";
+			for (let turn = 1; turn <= 5; turn++) {
+				nextTurn(rig, turn);
+				told += await endTurn(rig);
+			}
+			expect(twelve.map((_, i) => count(told, `] n${i} `))).toEqual(
+				twelve.map(() => 1),
+			);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each([
+		{ how: "printed in part by the turn end starts no request", room: 750 },
+		{ how: "cut away by the turn end is told once when idle", room: 900 },
+	])("a late scanner row $how", async ({ room }) => {
+		// RECURRENCE GUARDED: #6623. One opengrep row, cut by the turn-end cap,
+		// was sent again in full by the idle-time message.
+		const rig = makeRig("pi-lens-6623-idle-");
+		try {
+			const host = piHost(rig);
+			fillerBlocker(rig, room);
+			markAux(rig, "aux-a.ts");
+			const rule =
+				"RegExp() called with a pattern function argument, this might allow an attacker to cause a Regular Expression Denial-of-Service (ReDoS) within your application.";
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"opengrep",
+							{
+								diags: [
+									auxDiag(0, `${rule} For this reason, use a literal. ENDAUX`),
+								],
+								publishedAt: Date.now(),
+							},
+						],
+					]),
+			);
+			await handleTurnEnd(makeDeps(rig.runtime, rig.cacheManager, rig.cwd));
+			const atTurnEnd =
+				host.commit(host.entries.draft(host.reader()))?.content ?? "";
+			expect(atTurnEnd).toContain("STOP");
+			const printed = atTurnEnd.includes("[opengrep:rule-x] ");
+			expect(atTurnEnd).not.toContain("your application.");
+			expect(printed).toBe(room < 800);
+			const rows: ToldRow[] = [];
+			const idle = await collectSettledLateAnswers({
+				cwd: rig.cwd,
+				sessionId: SESSION,
+				signal: undefined,
+				isCurrent: () => true,
+				runtime: rig.runtime,
+				cacheManager: rig.cacheManager,
+				lensGuardEnabled: false,
+				transcript: host.reader().transcript,
+				rows,
+			});
+			if (printed) {
+				expect(idle).toBeUndefined();
+				return;
+			}
+			expect(idle).toContain(
+				`opengrep found 1 warning:\n  aux-a.ts:1:1 [opengrep:rule-x] ${rule}`,
+			);
+			expect(idle).not.toContain("For this reason");
+			expect(rows).toHaveLength(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("ends a past-EOF record although the transcript shows its note", async () => {
+		// RECURRENCE GUARDED: #6623. Left out as told, the note never ended the
+		// record, which then held the commit gate for the rest of the session.
+		const rig = makeRig("pi-lens-6623-eof-");
+		try {
+			const host = piHost(rig);
+			let told = "";
+			for (const other of ["one.ts", "two.ts"]) {
+				// Recorded again with no live text between: a late primary answer.
+				const file = pastEofRecord(rig, "pe.ts", "z");
+				// News, so that the second message is not a repeat of the first.
+				late(rig, [[1, "r1", `news ${other}`]]);
+				told += (await host.turnEnd())?.content ?? "";
+				expect(pending(rig, file)).toBe(false);
+				rig.cacheManager.clearTurnState(rig.cwd, { kind: "pi", id: SESSION });
+			}
+			expect(count(told, RETIRED_NOTE)).toBe(2);
+			expect(count(told, "pe.ts cited past EOF z")).toBe(2);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it.each([
+		{ of: "a late warning", line: false },
+		{ of: "a late error", severity: "error", line: true },
+		{ of: "a late warning and a failed test", failed: "before", line: true },
+		{ of: "a late warning, then a failed test", failed: "after", line: true },
+		{ of: "a late warning an older slot holds", old: true, line: true },
+	] as const)("the line about blockers and $of: $line", async (row) => {
+		// RECURRENCE GUARDED: #6623. The line came with advisories alone; a text
+		// check instead of the composer's own word lost it for unmarked blockers.
+		const rig = makeRig("pi-lens-6623-line-");
+		rig.lensGuard = true;
+		try {
+			const host = piHost(rig);
+			const failed = "failed" in row ? row.failed : undefined;
+			const fail = () => {
+				const file = path.join(rig.cwd, "t.test.ts");
+				fs.writeFileSync(file, "test();\n");
+				mergeGitGuardTestFailure(
+					rig.cacheManager,
+					rig.cwd,
+					rig.runtime,
+					"T-FAILED",
+					[file],
+				);
+			};
+			late(
+				rig,
+				[[1, "r1", "bad"]],
+				"lsp",
+				"severity" in row ? row.severity : "warning",
+			);
+			if (failed === "before") fail();
+			await readOnlyTurn(rig, undefined, host.reader().transcript);
+			if (failed === "after") fail();
+			if ("old" in row) {
+				const { staged } = readDeliverySlot(rig.cwd, SESSION);
+				const { noBlocker, ...older } = staged ?? { content: "" };
+				expect(noBlocker).toBe(true);
+				updateDeliverySlot(rig.cwd, SESSION, { staged: older });
+			}
+			// The MCP host's reader, which leaves the message waiting.
+			const peeked = peekTurnEndFindings(
+				rig.cacheManager,
+				rig.cwd,
+				rig.runtime,
+				false,
+				SESSION,
+			)?.messages[0]?.content;
+			expect(peeked?.includes("Address 🔴 blockers")).toBe(row.line);
+			const told = host.entries.draft(host.reader())?.content;
+			expect(told).toContain("[r1] bad");
+			expect(told?.includes("T-FAILED")).toBe(failed !== undefined);
+			expect(told?.includes("Address 🔴 blockers")).toBe(row.line);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("tells a twin once, a turn later or in the same turn", async () => {
+		// RECURRENCE GUARDED: #6623. `ast-grep:x` and `x` with `[slop]` were two rows.
+		for (const sameTurn of [false, true]) {
+			const rig = makeRig("pi-lens-6623-twin-");
+			try {
+				const host = piHost(rig);
+				late(rig, [[3, "ast-grep:no-x", "Do not x"]], "lsp");
+				if (!sameTurn) {
+					const first = await lateTurn(rig, host);
+					expect(count(first?.content, "Do not x")).toBe(1);
+				}
+				late(rig, [[3, "no-x", "[slop] Do not x"]], "ast-grep-napi");
+				const next = await lateTurn(rig, host);
+				expect(count(next?.content, "Do not x")).toBe(sameTurn ? 1 : 0);
+				expect(next?.content ?? "").not.toContain("ast-grep-napi found");
+			} finally {
+				rig.cleanup();
+			}
+		}
+	});
+
+	it("tells a row again when its text changed, and after a compaction", async () => {
+		const rig = makeRig("pi-lens-6623-again-");
+		try {
+			const host = piHost(rig);
+			late(rig, [[3, "r1", "bad thing"]]);
+			expect((await lateTurn(rig, host))?.content).toContain("bad thing");
+			late(rig, [[3, "r1", "bad thing"]]);
+			expect(await lateTurn(rig, host)).toBeUndefined();
+			// #6623 F1: an edit of the file ends what was told, for every row of it.
+			const now = new Date();
+			fs.utimesSync(path.join(rig.cwd, "run.ts"), now, now);
+			late(rig, [[3, "r1", "bad thing"]]);
+			expect((await lateTurn(rig, host))?.content).toContain("run.ts:3:1");
+			// A moved row names a place the agent does not hold.
+			late(rig, [[4, "r1", "bad thing"]]);
+			expect((await lateTurn(rig, host))?.content).toContain("run.ts:4:1");
+			host.lose();
+			late(rig, [[4, "r1", "bad thing"]]);
+			expect((await lateTurn(rig, host))?.content).toContain("run.ts:4:1");
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("records the rows it printed, with their kind and file", async () => {
+		const rig = makeRig("pi-lens-6623-record-");
+		try {
+			const host = piHost(rig);
+			late(rig, [
+				[1, "typos:typo", "Typo"],
+				[2, "r2", "warned"],
+			]);
+			const entry = await lateTurn(rig, host);
+			expect(
+				entry?.details.rows?.map(({ kind, file }) => [kind, file]),
+			).toEqual([
+				["typo", "run.ts"],
+				["warn", "run.ts"],
+			]);
 		} finally {
 			rig.cleanup();
 		}

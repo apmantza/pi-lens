@@ -1013,9 +1013,11 @@ describe("#5999 S1: a damaged store", () => {
 			"a null resolved file",
 			() => ({ staged: { ...GOOD, at: at(), resolvedFiles: [null] } }),
 		],
+		// #6623 F6: a reader dereferences each row, so one that is no object
+		// would throw in the hook that delivers the message.
 		[
-			"a row id that is not text (#6625)",
-			() => ({ staged: { ...GOOD, at: at(), sections: [null] } }),
+			"a null late row",
+			() => ({ staged: { ...GOOD, at: at(), rows: [null] } }),
 		],
 		[
 			"a null blocker delivery",

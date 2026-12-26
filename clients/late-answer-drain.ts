@@ -3,6 +3,16 @@
  * turn end, final settlement and the commit gate ({@link judgeLateAnswer}).
  * Each reader keeps its own store writes; those differ on purpose.
  */
+import {
+	lateFindingsPart,
+	type LateFindingsPart,
+	noteLateAnswer,
+	type SplitRows,
+	settleWarnings,
+	splitLateRows,
+	type ToldRow,
+	type TranscriptView,
+} from "./transcript-delivery.js";
 import { classifyAnalysisRoot } from "./analysis-root.js";
 import type { CacheManager } from "./cache-manager.js";
 import { checkoutInScopeAt, resyncGitGuardAfterRetire } from "./git-guard.js";
@@ -31,14 +41,7 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
-import {
-	inFileBeforeNote,
-	markLateAnswerRows,
-	noteLines,
-	splitLateRows,
-	startsRequest,
-	toldErrorIds,
-} from "./dispatch/late-delta.js";
+import { markLateAnswerRows, startsRequest } from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -414,36 +417,23 @@ export function deliveredLateAnswer(
 	};
 }
 
-/** One finding's row in {@link formatLateAnswerPart}. */
-export const lateAnswerRow = (displayPath: string, f: Diagnostic): string =>
-	`  ${displayPath}:${f.line ?? 1}:${f.column ?? 1} [${f.rule ?? f.id}] ${f.message}${inFileBeforeNote(f)}`;
-
 /** The one wording of a late answer's findings (#6471). */
-export function formatLateAnswerPart(args: {
+export const formatLateAnswerPart = (args: {
 	serverId: string;
-	role: PendingAuxCoverageEntry["role"];
 	displayPath: string;
-	findings: readonly Diagnostic[];
+	split: SplitRows;
 	suppressed: number;
 	carried?: boolean | undefined;
-	/** #6625: what `splitLateRows` says of the rows it does not list. */
-	notes?: readonly string[] | undefined;
-}): string {
-	const [population, when] = args.carried
-		? [
-				"primary",
-				"found these before your last edit and has published nothing since; they may be fixed",
-			]
-		: args.role === "primary"
-			? ["primary", "answered after its touch verdict"]
-			: ["auxiliary", "answered after its grace window"];
-	const note =
-		args.suppressed > 0
-			? `; suppressed by disposition: ${args.suppressed} finding(s)`
-			: "";
-	const lines = args.findings.map((f) => lateAnswerRow(args.displayPath, f));
-	return `🕐 Late ${population} diagnostics (${args.serverId} ${when}${note}):\n${[...lines, ...noteLines(args.notes ?? [])].join("\n")}`;
-}
+	shown?: number | undefined;
+}): LateFindingsPart =>
+	lateFindingsPart({
+		tool: args.serverId,
+		file: args.displayPath,
+		split: args.split,
+		suppressed: args.suppressed,
+		carried: args.carried,
+		shown: args.shown,
+	});
 
 const LATE_GAP_DETAIL_CAP_PER_TURN = 20;
 
@@ -931,13 +921,14 @@ export async function collectSettledLateAnswers(args: {
 	lensGuardEnabled: boolean;
 	/** The settling session's scope; the coordinator's own when absent. */
 	scope?: SessionScope | undefined;
-	/**
-	 * #6625: the errors the transcript shows start no request; the ids of the
-	 * ones this answer tells go to `told`. Absent, every error starts one.
-	 */
-	openErrors?: { shows: (id: string) => boolean; told: string[] } | undefined;
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
+	/** #6623: what the session's transcript already shows. */
+	transcript?:
+		| Pick<TranscriptView, "showsRow" | "shownInFull" | "startedRequest">
+		| undefined;
+	/** #6623: filled with the rows the returned text prints. */
+	rows?: ToldRow[] | undefined;
 }): Promise<string | undefined> {
 	const started = Date.now();
 	const deadline = deadlineAfter(LATE_AUX_SETTLE_BOUND_MS);
@@ -955,6 +946,9 @@ export async function collectSettledLateAnswers(args: {
 		let waiting = claimed;
 		if (waiting.length === 0) return undefined;
 		const parts: string[] = [];
+		const composed = new Map<string, ToldRow>();
+		// The pairs whose untold rows this message carries.
+		const telling = new Map<PendingAuxCoverageEntry, SplitRows>();
 		let auxParts = 0;
 		let deliveredPrimaryParts = 0;
 		let auxGaps = 0;
@@ -978,7 +972,7 @@ export async function collectSettledLateAnswers(args: {
 			publishedAt: number | undefined;
 			isPrimary: boolean;
 			notCovered: boolean;
-			/** #6625: an old error nobody is asked to fix; turn end lists it. */
+			/** #6625: rows that start no request; the next turn end tells them. */
 			held: boolean;
 		}> = [];
 		// Pairs no poll can answer (gone or demoted): read once, gapped, released.
@@ -1209,6 +1203,11 @@ export async function collectSettledLateAnswers(args: {
 				}
 				const answer = verdict;
 				const kept = answer.kind === "answered" ? answer.kept : [];
+				if (
+					!isPrimaryPair &&
+					(answer.kind === "clean" || answer.kind === "answered")
+				)
+					noteLateAnswer(pair.filePath, pair.serverId, kept);
 				// Reconcile before another await can absorb a newer clean answer. An
 				// answer with no live finding on a line retires nothing, as at turn
 				// end and the commit gate.
@@ -1263,33 +1262,40 @@ export async function collectSettledLateAnswers(args: {
 					held: false,
 				};
 				processed.push(item);
-				const untold = untoldLateFindings(pair, kept);
 				const displayPath = toDisplayPath(
 					toRunnerDisplayPath(args.cwd, pair.filePath),
 				);
-				// #6625: an old or unplaced warning starts no request, and neither
-				// does an error the agent still has in front of it.
-				const split = isPrimaryPair
-					? undefined
-					: splitLateRows(markLateAnswerRows(pair.filePath, untold), {
-							file: displayPath,
-							shows: args.openErrors?.shows,
-						});
-				const told = split?.listed ?? untold;
+				const untold = untoldLateFindings(pair, kept);
+				// #6623: a row the transcript shows, or this message carries, is
+				// not told again. #6625: an old or unplaced warning starts no
+				// request, and neither does an error the agent still has before it.
+				const split = splitLateRows(
+					isPrimaryPair ? untold : markLateAnswerRows(pair.filePath, untold),
+					{
+						file: displayPath,
+						filePath: pair.filePath,
+						transcript: args.transcript,
+						composed,
+					},
+				);
+				const starts =
+					split.listed.length > 0 &&
+					(isPrimaryPair || startsRequest(split.listed));
 				item.held =
-					split !== undefined && told.length > 0 && !startsRequest(told);
-				if (told.length > 0 && !item.held) {
-					args.openErrors?.told.push(...toldErrorIds(split));
+					!starts &&
+					split.listed.length + split.repeated.length + split.unknown.length >
+						0;
+				if (starts) {
+					telling.set(pair, split);
+					for (const row of split.rowOf.values()) composed.set(row.id, row);
 					parts.push(
 						formatLateAnswerPart({
 							serverId: pair.serverId,
-							role: pair.role,
 							displayPath,
-							findings: told,
+							split,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 							carried: answer.kind === "answered" && answer.carried,
-							notes: split && [split.repeatedLine],
-						}),
+						}).text,
 					);
 					if (isPrimaryPair) deliveredPrimaryParts += 1;
 					else auxParts += 1;
@@ -1335,11 +1341,29 @@ export async function collectSettledLateAnswers(args: {
 		if (args.signal?.aborted) return stoppedForAbort(unanswered);
 		emitCoverageGaps(unanswered);
 		const restored = releaseClaimedSettledPairs(unanswered);
+		// #6623: this message starts a request, and one finding starts at most one
+		// for each prompt of the user. With no other finding to tell, nothing is
+		// sent: the pairs stay as they are for the next turn end or prompt.
+		const rows = [...composed.values()];
+		const withheld =
+			rows.length > 0 && args.transcript?.startedRequest(rows) === true;
+		if (withheld) {
+			parts.length = 0;
+			auxParts = 0;
+			deliveredPrimaryParts = 0;
+		} else {
+			args.rows?.push(...rows);
+			for (const [{ filePath }, split] of telling)
+				settleWarnings(filePath, split, () => true);
+		}
 		for (const item of processed) {
 			const { pair, answer, publishedAt, isPrimary, notCovered, held } = item;
+			// The pair stays as it is. A release here would count as an unanswered
+			// read, and at the re-arm limit drop the pair with its rows untold.
+			if (held || (withheld && telling.has(pair))) continue;
 			if (!isPrimary) {
 				// #6506: "not covered" is not final, a later publish clears it.
-				if (notCovered || held) releaseClaimedSettledPairs([pair]);
+				if (notCovered) releaseClaimedSettledPairs([pair]);
 				else consumeSettledPendingPair(pair);
 				continue;
 			}
@@ -1363,6 +1387,7 @@ export async function collectSettledLateAnswers(args: {
 				deliveredPrimaryParts,
 				restoredPrimaryPairs: restored.restoredPrimary,
 				primaryGaps,
+				withheldRows: withheld ? rows.length : 0,
 			},
 		});
 		// #6471: nothing to say but "no answer" starts no model turn; that line

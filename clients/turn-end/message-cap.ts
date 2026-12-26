@@ -1,6 +1,10 @@
 import { RUNTIME_CONFIG } from "../runtime-config.js";
 
-export function capTurnEndMessage(content: string, held = 0): string {
+export function capTurnEndMessage(
+	content: string,
+	held = 0,
+	keepChars?: number,
+): string {
 	const maxLines = RUNTIME_CONFIG.turnEnd.maxLines;
 	const maxChars = RUNTIME_CONFIG.turnEnd.maxChars;
 	// #3813: when the cap cuts a part a producer is holding for the next turn,
@@ -22,6 +26,10 @@ export function capTurnEndMessage(content: string, held = 0): string {
 	}
 	if (kept.length > maxChars) {
 		kept = sliceAtCodePointBoundaries(kept, 0, maxChars);
+		cut = true;
+	}
+	if (keepChars !== undefined && kept.length > keepChars) {
+		kept = sliceAtCodePointBoundaries(kept, 0, keepChars);
 		cut = true;
 	}
 

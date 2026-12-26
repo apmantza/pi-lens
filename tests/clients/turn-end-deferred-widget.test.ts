@@ -279,7 +279,7 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 			{ cwd },
 		);
 		expect(JSON.stringify(listed.content)).toContain("late finding");
-		expect(drainTurnEndText()).toContain("Late runner diagnostics");
+		expect(drainTurnEndText()).toContain(" found ");
 	});
 
 	it("F13: a non-owner skipped settle keeps the deferred-servers reason verbatim", async () => {

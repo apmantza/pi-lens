@@ -13,7 +13,10 @@
  * turn-end text the agent would receive.
  */
 
-import { setRequirePreExistingFixes } from "../../clients/dispatch/late-delta.js";
+import {
+	resetLateDelta,
+	setRequirePreExistingFixes,
+} from "../../clients/dispatch/late-delta.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -139,6 +142,8 @@ afterEach(() => {
 	resetObservedRunnerLatency();
 	env.cleanup();
 });
+
+beforeEach(() => resetLateDelta());
 
 describe("a deferred runner that settles skipped names its cause at turn end (#6105 F3)", () => {
 	it("the premise: a collect-later runner defers off the edit result, then settles skipped", async () => {
@@ -475,8 +480,9 @@ describe("#6625 a deferred run's old rows", () => {
 	it("does not list an old warning an edit above it moved", async () => {
 		// RECURRENCE GUARDED: a shifted line misses the snapshot, and the old
 		// row came back as new.
+		// The count names its tool, which this row's helper calls by the rule.
 		const text = await lateText(false, true);
-		expect(text).not.toContain("old-warn");
+		expect(text).not.toContain("old-warn message");
 		expect(text).toContain("cannot tell whether 1 more note is new");
 	});
 

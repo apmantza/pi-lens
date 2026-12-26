@@ -91,7 +91,7 @@ column is the effective behavior when nothing is set.
 | `--no-read-guard` | `readGuard.enabled` | global | read-before-edit monitor **on** |
 | `--no-read-expansion` | `readGuard.expandReads` | global | read widening **on** (guard stays active when disabled) |
 | `--no-lens-context` | `contextInjection.enabled` | global | context injection **on** |
-| `/lens-context-show-toggle` (session only) | `contextInjection.show` | global | what pi-lens told the agent, in your terminal **off** |
+| `/lens-context-show-toggle` (session only) | `contextInjection.show` | global | what pi-lens told the agent, at turn end and in edit results, in your terminal **off** |
 | `--lens-turn-summary` | `turnSummary.enabled` | global | **off** |
 | `--lens-actionable-warnings` | `actionableWarnings.enabled` | global | **off** |
 | `--lens-actionable-warning-actions` | `actionableWarnings.includeLspCodeActions` | global | **off** |

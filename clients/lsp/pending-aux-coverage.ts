@@ -321,18 +321,6 @@ function isHeldByBlocker(
 	return pair.role === "primary" && holdsRecordedBlocker?.() === true;
 }
 
-/** Would {@link settleDrainedPendingPair} still write this pair at `nowMs`? */
-export function canKeepDrainedPair(
-	pair: PendingAuxCoverageEntry,
-	nowMs: number,
-	holdsRecordedBlocker: () => boolean,
-): boolean {
-	return (
-		canRearmPendingAuxiliary(pair, nowMs) ||
-		isHeldByBlocker(pair, holdsRecordedBlocker)
-	);
-}
-
 const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
 	MAX_PENDING_AUX_ENTRIES,
 );
@@ -797,6 +785,22 @@ function restoreEntry(
 	if (existing !== undefined && existing !== pair) return false;
 	storeEntry(key, withDelivered(pair, delivered));
 	return true;
+}
+
+/**
+ * #6623: the size cap cut rows from this drained pair's answer. The pair goes
+ * back with the answer's rows that are told, so the next reader judges the same
+ * answer again and tells the rest. No budget is spent, because the answer is here, and
+ * it ends because the rows run out. No watermark moves, and carried findings
+ * stay: they are not all told.
+ *
+ * @returns whether the pair went back.
+ */
+export function keepCutPair(
+	pair: PendingAuxCoverageEntry,
+	toldKeys: readonly string[],
+): boolean {
+	return restoreEntry({ ...pair, toldKeys: new Set(toldKeys) });
 }
 
 /**

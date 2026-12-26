@@ -621,7 +621,7 @@ describe("turn-end blocker freshness (#1631)", () => {
 				"Deferred runner eslint failed (parser_error): eslint exited 2 but its output could not be parsed",
 			);
 			expect(content.split("eslint exited 2 but its output")).toHaveLength(2);
-			expect(content).not.toContain("Late runner diagnostics");
+			expect(content).not.toContain(" found ");
 			expect(metadata).toMatchObject({
 				pending: 1,
 				delivered: 0,

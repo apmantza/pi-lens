@@ -19,12 +19,18 @@ import * as path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BLOCKER_REMINDER_HEADING } from "../clients/runtime-context.js";
 import {
+	renderToldLine,
+	TOLD_LINE_ENTRY_TYPE,
+	type ToldLine,
+} from "../clients/transcript-delivery.js";
+import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
 	commitAttempt,
 	endTurn,
 	GATE_BLOCK,
 	GUARDED_FLAGS,
+	readTarget,
 	RAN_MARKER,
 	seed,
 	step,
@@ -540,6 +546,286 @@ describe("#5905: the user can have the findings shown", () => {
 			expect(handle.notifications.at(-1)?.message).toMatch(
 				/context injection is off/i,
 			);
+		},
+	);
+});
+
+describe("#6623: the terminal shows what pi-lens added to an edit", () => {
+	// RECURRENCE GUARDED: #6623. A blocker in a tool result was in the
+	// transcript, but nothing told the user that pi-lens had added it.
+	const toldEntries = (handle: PiSession) =>
+		handle.session.sessionManager
+			.getEntries()
+			.flatMap((entry) =>
+				entry.type === "custom" && entry.customType === TOLD_LINE_ENTRY_TYPE
+					? [entry.data as ToldLine]
+					: [],
+			);
+	const drawn = (handle: PiSession, data: ToldLine | undefined): string => {
+		expect(handle.errors).toEqual([]);
+		return (
+			renderToldLine(
+				{ data } as never,
+				{ expanded: false, outputPad: 0 } as never,
+				{ fg: (_: string, text: string) => text } as never,
+			)
+				?.render(200)
+				.join("")
+				.trim() ?? ""
+		);
+	};
+	async function start(
+		name: string,
+		responses: (proj: string) => PiFauxReply[],
+	) {
+		const { proj } = seed(fixture.root, name, CLEAN_FILE);
+		const handle = await startPiSession({
+			root: fixture.root,
+			cwd: proj,
+			// With the delta on, a repeat is the short "still unfixed" line.
+			flags: new Map([...GUARDED_FLAGS, ["no-delta", false]]),
+			responses: responses(proj),
+		});
+		return { handle, proj };
+	}
+
+	it(
+		"draws a blocker and a pre-existing note, not the clean line, and only while on",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const bad = (proj: string, tail = "") =>
+				step(
+					writeTarget(
+						path.join(proj, "src", "bad.ts"),
+						BLOCKING_FILE.concat(tail),
+					),
+				);
+			const { handle } = await start("told-line", (proj) => [
+				// First in the session, so no other note joins its clean line.
+				...write(proj, "good.yaml", "a: 1\n"),
+				...write(proj, "off.ts", BLOCKING_FILE),
+				bad(proj),
+				bad(proj, "// again\n"),
+				endTurn("done"),
+				...write(proj, "late.ts", BLOCKING_FILE),
+			]);
+			await handle.prompt("off");
+			await handle.prompt("off, a blocker");
+			expect(toldEntries(handle)).toEqual([]);
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("twice");
+			const lines = toldEntries(handle);
+			// One error or two: PATH decides which analyzers answer.
+			expect(lines).toHaveLength(2);
+			for (const line of lines)
+				expect(drawn(handle, line)).toMatch(
+					/^pi-lens told the agent: (1 error|2 errors) in src\/bad\.ts$/,
+				);
+			expect(lines[1]?.text).toContain("Still unfixed");
+			// The text is the one the agent got, and the model never got the entry.
+			const results = toolResults(last(handle), "write");
+			expect(results.at(-1)?.text).toContain(lines[1]?.text.trim());
+			expect(JSON.stringify(last(handle))).not.toContain(TOLD_LINE_ENTRY_TYPE);
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("off again");
+			expect(toldEntries(handle)).toHaveLength(2);
+		},
+	);
+
+	it(
+		"draws nothing for a write that only gets the clean line",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// Read first, or the blind-write note joins the clean line.
+			const { handle } = await start("told-line-clean", (root) => {
+				const file = path.join(root, "src", "good.yaml");
+				fs.writeFileSync(file, "a: 0\n");
+				return [step(readTarget(file)), ...write(root, "good.yaml", "a: 1\n")];
+			});
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("p1");
+			expect(toolResults(last(handle), "write")[0]?.text).toContain(
+				"YAML clean",
+			);
+			expect(toldEntries(handle)).toEqual([]);
+		},
+	);
+
+	it(
+		"draws the note that joins the clean line",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6623 F6. The mark for a clean line must not hide
+			// a note that joined it: here, that the third equal write got nowhere.
+			const { handle } = await start("told-line-joined", (root) => {
+				const again = () => write(root, "good.yaml", "a: 1\n")[0]!;
+				return [again(), again(), again(), endTurn("done")];
+			});
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("p1");
+			const lines = toldEntries(handle);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]?.text).toContain("YAML clean");
+			expect(drawn(handle, lines[0])).toContain("advisory notes");
+		},
+	);
+
+	it(
+		"a session that refuses the entry still gets the result, and records it",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await start("told-line-refused", (proj) => [
+				...write(proj, "bad.ts", BLOCKING_FILE),
+			]);
+			const manager = handle.session.sessionManager;
+			const real = manager.appendCustomEntry.bind(manager);
+			vi.spyOn(manager, "appendCustomEntry").mockImplementation(
+				(type, data) => {
+					if (type === TOLD_LINE_ENTRY_TYPE) throw new Error("disk full");
+					return real(type, data);
+				},
+			);
+			await handle.prompt("/lens-context-show-toggle");
+			await handle.prompt("p1");
+			expect(toolResults(last(handle), "write")[0]?.text).toContain("bad.ts");
+			expect(toldEntries(handle)).toEqual([]);
+			const rows = (await handle.latencyRows()).rows.filter(
+				(row) =>
+					row.phase === "degradation_ledger" &&
+					(row.metadata as { kind?: string }).kind ===
+						"told-line-append-failed",
+			);
+			expect(rows).toHaveLength(1);
+		},
+	);
+});
+
+describe("#6623: a note about an outdated finding is told once", () => {
+	// RECURRENCE GUARDED: #6623. The note was no finding of the transcript, so
+	// each turn end that wrote another file sent it again, three times in all.
+	const shown = BAD.replaceAll("\\", "/");
+	const NOTE = `[stale — re-run to confirm] ${shown}`;
+	const LIVE = `Unresolved from this turn — ${shown}`;
+	const FRAMING = "Address 🔴 blockers before continuing";
+	/** One prompt in which `bad.ts` changes outside pi, and pi writes `name`. */
+	const outside = (root: string, name: string, tail: string): PiFauxReply[] => {
+		const [first, ...rest] = write(root, name, CLEAN_FILE);
+		return [
+			() => {
+				fs.writeFileSync(path.join(root, BAD), BLOCKING_FILE.concat(tail));
+				return first as ReturnType<PiFauxReplyFactory>;
+			},
+			...rest,
+		];
+	};
+	/** What each prompt's own entries say of `bad.ts`. */
+	async function perPrompt(handle: PiSession, prompts: number) {
+		const said: string[] = [];
+		for (let turn = 1; turn <= prompts; turn++) {
+			const before = findingEntries(handle).length;
+			await handle.prompt(`p${turn}`);
+			const text = findingEntries(handle)
+				.slice(before)
+				.map(({ content }) => content)
+				.join("\n");
+			said.push(
+				[text.includes(NOTE) && "note", text.includes(LIVE) && "live"]
+					.filter(Boolean)
+					.join("+") || (text ? "other" : "-"),
+			);
+		}
+		expect(handle.errors).toEqual([]);
+		return said;
+	}
+	/** How many records each turn end of `proj` retired so far, summed. */
+	const retired = async (handle: PiSession, proj: string) =>
+		(await handle.latencyRows()).rows
+			.filter((row) => row.toolName === "turn_end" && row.filePath === proj)
+			.reduce(
+				(sum, { metadata }) =>
+					sum +
+					Number(
+						(metadata as Record<string, unknown> | undefined)
+							?.demotedFindingsRetired ?? 0,
+					),
+				0,
+			);
+
+	it(
+		"until the finding is confirmed and outdated again",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("outdated-again", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 1\n"),
+				...write(root, "b.ts", CLEAN_FILE),
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 2\n"),
+				...listen(),
+			]);
+			expect(await perPrompt(handle, 6)).toEqual([
+				"live",
+				"note",
+				"-",
+				"live",
+				"note",
+				"-",
+			]);
+		},
+	);
+
+	it(
+		"news of another file comes without it",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle } = await open("outdated-beside-news", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 1\n"),
+				...write(root, "other.ts", BLOCKING_FILE),
+			]);
+			expect(await perPrompt(handle, 3)).toEqual(["live", "note", "other"]);
+			expect(findingEntries(handle).at(-1)?.content).toContain("other.ts");
+		},
+	);
+
+	it(
+		"the silent turns still end the record",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			const { handle, proj } = await open("outdated-retires", (root) => {
+				const [changed, ...rest] = outside(root, "a.ts", "// 1\n");
+				const again = write(root, "a.ts", CLEAN_FILE).slice(0, 1);
+				return [
+					...write(root, "bad.ts", BLOCKING_FILE),
+					// The same file twice more: such a turn never counted.
+					...[changed as PiFauxReply, ...again, ...again, ...rest],
+					...write(root, "b.ts", CLEAN_FILE),
+				];
+			});
+			expect(await perPrompt(handle, 2)).toEqual(["live", "note"]);
+			expect(await retired(handle, proj)).toBe(0);
+			expect(await perPrompt(handle, 1)).toEqual(["-"]);
+			expect(await retired(handle, proj)).toBe(1);
+		},
+	);
+
+	it(
+		"the line about blockers comes with a blocker, not with a note alone",
+		{ timeout: CASE_TIMEOUT_MS },
+		async () => {
+			// RECURRENCE GUARDED: #6623. A message of advisories alone told the
+			// agent to address blockers that it did not hold.
+			const { handle } = await open("framing", (root) => [
+				...write(root, "bad.ts", BLOCKING_FILE),
+				...outside(root, "a.ts", "// 1\n"),
+			]);
+			expect(await perPrompt(handle, 2)).toEqual(["live", "note"]);
+			const [live, note] = findingEntries(handle).map(({ content }) => content);
+			expect(live).toContain(FRAMING);
+			expect(note).toMatch(
+				/^\[pi-lens automated check — not a user request\] ℹ️ Advisory/,
+			);
+			expect(note).not.toContain(FRAMING);
 		},
 	);
 });
