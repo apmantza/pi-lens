@@ -1616,7 +1616,7 @@
    "`${label}: `",
    "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",
    "`${head}${display}${tail}`",
-   "`ℹ️ Advisory — no action required this turn:\\n${raw}`",
+   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" — no action required this turn\"}:\\n${raw}`",
    "\"tool_result\"",
    "\"late_auxiliary_holds\"",
    "\"turn-end-sections-held\"",
