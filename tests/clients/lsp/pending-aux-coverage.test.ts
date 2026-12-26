@@ -342,6 +342,37 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		).toEqual({ saved: false, silent: false });
 	});
 
+	it("a sessionless new touch resets served on a held pair", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: true },
+			true,
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			undefined,
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: false },
+		);
+		const pair = peekLatePrimaryPairsToSettle().find(
+			(candidate) => candidate.sessionId === "session-x",
+		)!;
+		expect(pair.served).toBeUndefined();
+		expect(pair.intent).toEqual({ saved: false, silent: false });
+	});
+
 	// Recurrence (#6528 V1): that touch moved the mark past an answer the session
 	// was not told, or left a baseline that read as a delivery.
 	it("an answer for a changed text, read with no session, stays owed", () => {

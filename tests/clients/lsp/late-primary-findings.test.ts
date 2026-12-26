@@ -6405,4 +6405,59 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			releaseSpy.mockRestore();
 		}
 	}, 30_000);
+
+	it("a give-up skips a snapshot whose session was served by a newer touch", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-snapshot-served",
+			gate,
+			quietOpen: true,
+		});
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const oldPair = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-snapshot-served",
+		)!;
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		const pause = await pauseAfterFileOpen();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		let watchingRelease = false;
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				if (watchingRelease) openReleased.resolve();
+			});
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-snapshot-served"],
+				Date.now(),
+				undefined,
+				"cold",
+				false,
+				undefined,
+				undefined,
+				{ saved: false, silent: false },
+				true,
+			);
+			const current = peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.serverId === "cold-snapshot-served",
+			)!;
+			expect(current.served).toBe(true);
+			watchingRelease = true;
+			pause.release.resolve();
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(oldPair)).toBeUndefined();
+			expect(pairStore.pendingPairGivenUpReason(current)).toBeUndefined();
+		} finally {
+			releaseSpy.mockRestore();
+			pause.restore();
+		}
+	}, 30_000);
 });
