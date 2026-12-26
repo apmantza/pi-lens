@@ -179,12 +179,14 @@ cancels: not the workflow, not `reuse-pr-run` or `actionlint & markdownlint`
 (they fill caches), and not the release. A rerun, a pull request and a dispatch
 each get their own group.
 
-The overtaken run is neither red nor green. `Unit tests` and `CI gate` of that
-commit conclude failure, and `scripts/ci-verdict.mjs` reports `cancelled`
-(pending). `scripts/reuse-pr-run.mjs` reads pull request runs only,
-`scripts/check-ci-job-p90.mjs` drops a job cancelled short of its cap, and the
-test history has no result file from a cancelled shard. A newer push that
-reuses a pull request run cancels nothing, and that run is its result.
+If a test job is stopped before its tests finish, `Unit tests` and `CI gate`
+of that commit conclude failure, and `scripts/ci-verdict.mjs` reports
+`cancelled` (pending). A shard stopped after its tests passed still counts as
+passed (#4672). `scripts/reuse-pr-run.mjs` reads pull request runs only,
+`scripts/check-ci-job-p90.mjs` drops a job cancelled before the warning line
+of its cap, and the test history has no result file from a cancelled shard. A
+newer push that reuses a pull request run cancels nothing, and that run is its
+result.
 
 GitHub orders a group by when a job starts waiting, not by push order. So the
 last step of `reuse-pr-run` reads `master`'s head, and only the run of that

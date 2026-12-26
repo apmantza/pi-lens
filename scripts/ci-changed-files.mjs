@@ -131,21 +131,6 @@ export const PR_SMOKE_PATHS = [
 	".github/workflows/install-smoke.yml",
 ];
 
-/**
- * The paths ci.yml times (#4363): what session_start, dispatch
- * and the diagnostics-cache replay read, the sampler and gate script, and the
- * workflow itself. An entry is a file, a `dir/**` prefix, or a file name with
- * `*` standing for any run of characters inside one path segment
- * (`tsconfig*.json`). Pushes and pull requests use this same list.
- *
- * #6413 F2: the same verdict also selects the macOS APFS anchors pair in
- * `Install test`, so the list carries the acquisition-timing owners beside
- * the hot paths: `scripts/lib/process-scan.mjs` is the POSIX `ps` listing
- * seam that session_start reads through `clients/process-snapshot.ts` (its
- * `.d.mts` is its type twin), and `scripts/ci-changed-files.mjs` is the
- * classifier that answers `hotpath` at all — an edit that narrows either
- * must still run the lanes it selects.
- */
 /** The test files of the macOS leg's POSIX `ps` proof (ci.yml). */
 const MACOS_POSIX_TESTS = [
 	"tests/scripts/process-scan.test.ts",
@@ -162,6 +147,21 @@ const MACOS_ANCHOR_TESTS = [
 	"tests/real-harness/runner-host-exit-5703.test.ts",
 ];
 
+/**
+ * The paths ci.yml times (#4363): what session_start, dispatch
+ * and the diagnostics-cache replay read, the sampler and gate script, and the
+ * workflow itself. An entry is a file, a `dir/**` prefix, or a file name with
+ * `*` standing for any run of characters inside one path segment
+ * (`tsconfig*.json`). Pushes and pull requests use this same list.
+ *
+ * #6413 F2: the same verdict also selects the macOS APFS anchors pair in
+ * `Install test`, so the list carries the acquisition-timing owners beside
+ * the hot paths: `scripts/lib/process-scan.mjs` is the POSIX `ps` listing
+ * seam that session_start reads through `clients/process-snapshot.ts` (its
+ * `.d.mts` is its type twin), and `scripts/ci-changed-files.mjs` is the
+ * classifier that answers `hotpath` at all — an edit that narrows either
+ * must still run the lanes it selects.
+ */
 export const HOT_PATH_PATHS = [
 	// #3801: the leg installs and runs its anchors only for a hot-path diff.
 	...MACOS_POSIX_TESTS,
@@ -304,6 +304,8 @@ export const MACOS_PATHS = [
 	...INSTALL_PATHS,
 	...POSIX_PROCESS_PATHS,
 	...MACOS_ANCHOR_TESTS,
+	// The classifier: an edit to it must still run what it selects.
+	"scripts/ci-changed-files.mjs",
 	// Startup.
 	"index.ts",
 	"clients/runtime-session.ts",

@@ -100,7 +100,9 @@ describe("workflow concurrency edit safety", () => {
 			);
 		}
 		// The matrix shards must not cancel one another.
-		expect(String(jobs.test?.concurrency?.group)).toContain("matrix.shard");
+		expect(String(jobs.test?.concurrency?.group)).toContain(
+			"-test-${{ matrix.shard }}",
+		);
 		expect(Object.keys(jobs).filter((id) => jobs[id]?.concurrency)).toEqual([
 			"test",
 			"unit-tests-windows",

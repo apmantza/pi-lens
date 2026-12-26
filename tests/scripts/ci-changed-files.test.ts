@@ -1492,6 +1492,8 @@ describe("classifyChangedFiles macos", () => {
 	const macos = (paths: string[]) => classifyChangedFiles(paths).macos;
 
 	it.each([
+		// The classifier decides whether the leg runs at all.
+		"scripts/ci-changed-files.mjs",
 		"package.json",
 		"clients/installer/index.ts",
 		"clients/safe-spawn.ts",
