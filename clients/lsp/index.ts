@@ -2605,6 +2605,10 @@ export class LSPService {
 			startedAt,
 			undefined,
 			options.sessionId,
+			undefined,
+			undefined,
+			undefined,
+			options.saved === true,
 		);
 		if (live.length === 0) return;
 		const servers = getServersForFileWithConfig(filePath);
@@ -2724,7 +2728,7 @@ export class LSPService {
 					lspLanguageIdForFile(filePath),
 					undefined,
 					false,
-					true,
+					owedPairs.some((pair) => pair.saved === true),
 					readStamp,
 				);
 				this.recordFullyCoveredSync(
@@ -7377,6 +7381,7 @@ export class LSPService {
 									),
 								},
 						entry.client.getDocumentChangedAtMs?.(filePath),
+						options.saved === true,
 					);
 				}
 			}

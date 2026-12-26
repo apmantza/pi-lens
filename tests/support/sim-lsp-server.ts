@@ -51,6 +51,10 @@ interface PeerRequests {
 	onInitialize?: (params: any) => void;
 	/** Each `textDocument/didOpen`, before the shared text handler. */
 	onDidOpen?: (uri: string, text: string, version: number) => void;
+	/** Each `textDocument/didSave`, with the text a server asking for it was sent. */
+	onDidSave?: (uri: string, text?: string) => void;
+	/** The advertised `textDocumentSync`; defaults to the bare full-change number. */
+	textDocumentSync?: unknown;
 	/** The liveness probe of a silence that may read clean. */
 	onProbe?: () => Promise<void>;
 	/** tsserver's direct command, answered with the whole response. */
@@ -62,7 +66,15 @@ interface PeerRequests {
 /** The only simulated part: a language server process, over two pipes. */
 export function simSpawn(
 	onText: (peer: Peer, uri: string, text: string, version: number) => void,
-	{ onInitialize, onDidOpen, onProbe, onCommand, onPull }: PeerRequests = {},
+	{
+		onInitialize,
+		onDidOpen,
+		onDidSave,
+		textDocumentSync,
+		onProbe,
+		onCommand,
+		onPull,
+	}: PeerRequests = {},
 ) {
 	const peers: Peer[] = [];
 	const exits: Array<() => void> = [];
@@ -98,7 +110,7 @@ export function simSpawn(
 			onInitialize?.(params);
 			return {
 				capabilities: {
-					textDocumentSync: 1,
+					textDocumentSync: textDocumentSync ?? 1,
 					documentSymbolProvider: true,
 					workspaceSymbolProvider: true,
 					...(onCommand && {
@@ -152,6 +164,9 @@ export function simSpawn(
 				p.contentChanges.at(-1).text,
 				p.textDocument.version,
 			);
+		});
+		peer.onNotification("textDocument/didSave", (p: any) => {
+			onDidSave?.(p.textDocument.uri, p.text);
 		});
 		peer.listen();
 		peers.push(peer);

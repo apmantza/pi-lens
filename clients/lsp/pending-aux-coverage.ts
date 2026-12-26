@@ -137,6 +137,11 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly sessionId?: string;
 	/**
+	 * #6645 r5: the collecting touch declared this content a save, so a late
+	 * open sends didSave only when the touch that marked the pair would have.
+	 */
+	readonly saved?: boolean;
+	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
 	 * would predate it). The turn-end gate stats the file against
@@ -485,6 +490,8 @@ export function markPendingAuxiliaryCoverage(
 	told?: DeliveredLateAnswer,
 	/** When the text the server holds last changed. */
 	textChangedAtMs?: number,
+	/** #6645 r5: the touching caller declared this content a save. */
+	saved?: boolean,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
@@ -518,6 +525,7 @@ export function markPendingAuxiliaryCoverage(
 					...(told && { deliveredAnswerAtMs: owedSince }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
+					...(saved === true && { saved: true }),
 				});
 			}
 			continue;
@@ -548,6 +556,7 @@ export function markPendingAuxiliaryCoverage(
 								...((sessionId ?? existing.sessionId)
 									? { sessionId: sessionId ?? existing.sessionId }
 									: {}),
+								...(saved === true && { saved: true }),
 								...(backlog && { backlog }),
 								...(noAnswerDue && { noAnswerDue }),
 								...(existing.carried && { carried: existing.carried }),
@@ -559,6 +568,7 @@ export function markPendingAuxiliaryCoverage(
 							serverId,
 							...(existing.role ? { role: existing.role } : {}),
 							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
+							...((saved ?? existing.saved) === true && { saved: true }),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
@@ -578,6 +588,7 @@ export function markPendingAuxiliaryCoverage(
 							markedAtMs,
 							...(role ? { role } : {}),
 							...(sessionId ? { sessionId } : {}),
+							...(saved === true && { saved: true }),
 							...(backlog && { backlog }),
 							...(noAnswerDue && { noAnswerDue }),
 						},
@@ -588,6 +599,7 @@ export function markPendingAuxiliaryCoverage(
 						serverId,
 						...(role ? { role } : {}),
 						...(sessionId ? { sessionId } : {}),
+						...(saved === true && { saved: true }),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
@@ -675,6 +687,7 @@ export function markPendingLatePrimaryCoverage(
 	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
 	textChangedAtMs?: number,
+	saved?: boolean,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -688,6 +701,7 @@ export function markPendingLatePrimaryCoverage(
 		noAnswerDue,
 		told,
 		textChangedAtMs,
+		saved,
 	);
 }
 

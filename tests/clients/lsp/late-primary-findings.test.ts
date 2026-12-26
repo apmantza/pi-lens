@@ -4347,9 +4347,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		line?: number;
 		hangPull?: boolean;
 		onPull?: () => void;
+		save?: boolean;
 	}) {
 		gates.push(opts.gate);
 		const didOpens: Array<{ uri: string; text: string }> = [];
+		const didSaves: Array<{ uri: string; text?: string }> = [];
 		const pulls: string[] = [];
 		const message = opts.message ?? "COLD-ERR";
 		const line = opts.line ?? 0;
@@ -4376,6 +4378,12 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				onDidOpen: (uri, text) => {
 					didOpens.push({ uri, text });
 				},
+				onDidSave: (uri, text) => {
+					didSaves.push({ uri, text });
+				},
+				...(opts.save && {
+					textDocumentSync: { openClose: true, change: 1, save: true },
+				}),
 				...(opts.pull && {
 					onPull: async (uri: string) => {
 						pulls.push(uri);
@@ -4399,7 +4407,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return sim.spawn();
 			},
 		};
-		return { server, didOpens, pulls };
+		return { server, didOpens, didSaves, pulls };
 	}
 
 	function register(servers: ReturnType<typeof coldServer>["server"][]) {
@@ -5444,6 +5452,48 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const gaps = await gapRows("cold-read-limit");
 		expect(gaps).toHaveLength(1);
 		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+	}, 30_000);
+
+	it("a late open sends no didSave when its collecting touch did not request a save", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-unsaved",
+			gate,
+			save: true,
+		});
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		expect(client).toBeDefined();
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toEqual([]);
+	}, 30_000);
+
+	it("a late open sends didSave when its collecting touch requested a save", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-saved", gate, save: true });
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n", { saved: true });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		expect(client).toBeDefined();
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
 	}, 30_000);
 
 	// #5957: plugin-less TypeScript received a Vue file through the late open.
