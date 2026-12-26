@@ -80,7 +80,7 @@ export interface LateAnswerEntry {
 	aboutHash?: string | undefined;
 	/** #6417: the server can be asked for that proof. */
 	confirmable?: boolean;
-	/** #6417: it was asked and gave none, so its findings conclude nothing. */
+	/** #6417: it was asked and gave none, so its answer concludes nothing. */
 	unconfirmed?: boolean;
 	sentAtMs?: number | undefined;
 	/** #6094: false until the server first publishes, answers a pull or reports progress. */
@@ -133,9 +133,7 @@ interface LateAnswerFindings {
 /**
  * `entry` undefined means the probe answered and holds nothing for the pair.
  * #6626: a reader that delivers also records the accepted answer for the panel
- * and `lens_diagnostics`. Findings an edit carried are older than the record.
- * Only an answer {@link mayRetireRecorded} would let retire a blocker removes a
- * row there, so the two never disagree.
+ * and `lens_diagnostics` ({@link recordJudgedAnswer}).
  */
 export function judgeLateAnswer(
 	args: Parameters<typeof judgeAnswer>[0] & {
@@ -144,34 +142,50 @@ export function judgeLateAnswer(
 	},
 ): LateAnswerVerdict {
 	const verdict = judgeAnswer(args);
-	const accepted =
-		verdict.kind === "answered"
-			? !verdict.carried && verdict.missing === 0
-			: verdict.kind === "clean" && args.entry?.notCovered !== true;
-	if (accepted && args.quiet !== true && args.recordable !== false) {
-		const bytes = readBytes(args.pair.filePath);
-		const diskHash = bytes && hashContentBytes(bytes);
-		const partial = verdict.kind === "answered" && verdict.partial;
-		const aboutDisk =
-			diskHash !== undefined &&
-			mayRetireRecorded(
-				{
-					partial,
-					aboutHash: "aboutHash" in verdict ? verdict.aboutHash : undefined,
-				},
-				diskHash,
-			);
-		recordLateServerAnswer(
-			args.pair.filePath,
-			args.pair.serverId,
-			verdict.kind === "answered" ? verdict.kept : [],
-			{
-				readAtMs: args.pair.markedAtMs,
-				coverage: partial ? "partial" : aboutDisk ? "whole" : "unproven",
-			},
-		);
-	}
+	if (args.quiet !== true && args.recordable !== false)
+		recordJudgedAnswer(args.pair, args.entry, verdict);
 	return verdict;
+}
+
+/**
+ * #6626: findings an edit carried are older than the widget record, and a scan
+ * that covered nothing answered nothing: neither is recorded. Only an answer
+ * {@link mayRetireRecorded} would let retire a blocker removes a row there, so
+ * the two never disagree; every other publication only adds.
+ */
+function recordJudgedAnswer(
+	pair: PendingAuxCoverageEntry,
+	entry: LateAnswerEntry | undefined,
+	verdict: LateAnswerVerdict,
+): void {
+	const published =
+		verdict.kind === "answered"
+			? !verdict.carried
+			: verdict.kind === "clean"
+				? entry?.notCovered !== true
+				: verdict.kind === "stale" ||
+					verdict.kind === "unconfirmed" ||
+					entry?.unconfirmed === true;
+	if (!published) return;
+	const bytes = readBytes(pair.filePath);
+	const answer =
+		verdict.kind === "clean"
+			? { partial: false, aboutHash: verdict.aboutHash }
+			: verdict.kind === "answered" && verdict.missing === 0
+				? verdict
+				: undefined;
+	recordLateServerAnswer(
+		pair.filePath,
+		pair.serverId,
+		verdict.kind === "answered" ? verdict.kept : [],
+		{
+			readAtMs: pair.markedAtMs,
+			proven:
+				bytes !== undefined &&
+				answer !== undefined &&
+				mayRetireRecorded(answer, hashContentBytes(bytes)),
+		},
+	);
 }
 
 function judgeAnswer(args: {
@@ -736,9 +750,8 @@ export async function readLateAnswers(args: {
 		else
 			answers.set(pair.serverId, {
 				...entry,
-				...(entry.diags.length === 0
-					? { publishedAt: undefined }
-					: { unconfirmed: true }),
+				unconfirmed: true,
+				...(entry.diags.length === 0 && { publishedAt: undefined }),
 			});
 	}
 	return answers;
@@ -851,11 +864,18 @@ export async function absorbLatePrimaryBlockers(
 			// the same millisecond. A pair with findings stays as it is for the
 			// turn-end drain, which delivers them, and an auxiliary pair is turn
 			// end's to consume.
-			if (pair.role === "primary" && verdict.kind === "clean")
+			// #6626: no later reader judges an answer this watermark covers, so
+			// the panel's record is written here.
+			const entry = cached.get(pair.serverId);
+			if (
+				pair.role === "primary" &&
+				verdict.kind === "clean" &&
 				keepSettledPrimaryPair(pair, {
-					publishedAtMs: cached.get(pair.serverId)?.publishedAt,
+					publishedAtMs: entry?.publishedAt,
 					keys: [],
-				});
+				})
+			)
+				recordJudgedAnswer(pair, entry, verdict);
 		}
 	}
 	return { recorded, retired, retiredFiles };

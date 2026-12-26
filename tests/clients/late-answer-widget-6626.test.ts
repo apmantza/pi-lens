@@ -20,6 +20,7 @@ import {
 import type { LSPDiagnostic } from "../../clients/lsp/client.js";
 import {
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	MAX_LATE_AUX_REARMS,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -50,6 +51,10 @@ let runtime: RuntimeCoordinator;
 let cacheManager: CacheManager;
 /** What the scanner does on the next send, and what it publishes late. */
 let touch: "answers" | "misses" | "primary silent" | "misses both";
+/** The late reader's answer from the real server's shape (typescript 5.x). */
+let lateTypescript: LateAnswerEntry | undefined;
+/** What the server says when a reader asks it to confirm; it may say nothing. */
+let confirmed: { diags: LSPDiagnostic[]; aboutHash: string } | undefined;
 /** Whether the late answer can say it is about the bytes on disk. */
 let lateAbout: "disk" | "unnamed";
 /** Runs while a late reader waits on the client cache. */
@@ -87,6 +92,8 @@ beforeEach(async () => {
 	runtime.setTelemetryIdentity({ sessionId: SESSION });
 	cacheManager = new CacheManager(false);
 	touch = "answers";
+	lateTypescript = undefined;
+	confirmed = undefined;
 	lateAbout = "disk";
 	duringRead = undefined;
 	spokeBefore = false;
@@ -107,8 +114,16 @@ beforeEach(async () => {
 						: [row("earlier row")],
 					fileContent: undefined,
 				};
-			if (touch === "primary silent")
+			if (touch === "primary silent") {
+				markPendingLatePrimaryCoverage(
+					file,
+					["typescript"],
+					Date.now() - 1_000,
+					undefined,
+					SESSION,
+				);
 				return { diags: [], unconfirmedServerIds: ["typescript"] };
+			}
 			markPendingAuxiliaryCoverage(
 				file,
 				["opengrep"],
@@ -134,6 +149,7 @@ beforeEach(async () => {
 		readCachedDiagnosticsForServers: async () => {
 			duringRead?.();
 			if (gone) return new Map();
+			if (lateTypescript) return new Map([["typescript", lateTypescript]]);
 			const entry =
 				late === undefined
 					? { diags: [], ...(spokeBefore && { publishedAt: 1 }) }
@@ -145,6 +161,7 @@ beforeEach(async () => {
 						};
 			return new Map([["opengrep", entry]]);
 		},
+		confirmCachedAnswer: async () => confirmed,
 	} as never);
 });
 
@@ -338,7 +355,9 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		lateAbout = "unnamed";
 		await turnEnd();
 		expect(messages()).toEqual(["earlier row", "typed row"]);
-		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
+		expect(note()).toBe(
+			"opengrep's late answer is not confirmed for the current file (diagnostics are incomplete)",
+		);
 		expect(await listed()).not.toContain("No issues");
 	});
 
@@ -554,6 +573,171 @@ describe("the deferred note of a late scanner (#6626)", () => {
 		settleOwedServer(file, "opengrep", "answered");
 		expect(note()).toBe("no primary checker");
 	});
+});
+
+// F7: a real typescript-language-server names no bytes for its answer but can be
+// asked, so its late findings stood beside "typescript did not answer".
+describe("a late typescript answer nothing proves current (#6626)", () => {
+	const unconfirmedNote =
+		"typescript's late answer is not confirmed for the current file (diagnostics are incomplete)";
+	const lateTs: LSPDiagnostic = {
+		...typed,
+		message: "late ts",
+		range: { start: { line: 3, character: 0 }, end: { line: 3, character: 5 } },
+	};
+	const answers = (
+		diags: LSPDiagnostic[],
+		more: Partial<LateAnswerEntry> = {},
+	) => {
+		lateTypescript = {
+			diags,
+			publishedAt: Date.now(),
+			confirmable: true,
+			aboutHash: undefined,
+			...more,
+		};
+	};
+
+	/** A write typescript answers with a warning, then one it misses. */
+	beforeEach(async () => {
+		recordDiagnostics(file, [
+			{ ...typed, tool: "ts", line: 1, message: "old ts" } as never,
+			{ tool: "opengrep", serverId: "opengrep", line: 2, message: "scan row" },
+		]);
+		touch = "primary silent";
+		await edit();
+		expect(note()).toBe("typescript silent (diagnostics are incomplete)");
+	});
+
+	it("does not say it did not answer beside the rows it delivered", async () => {
+		answers([lateTs]);
+		await turnEnd();
+		expect(messages()).toEqual(["late ts", "old ts"]);
+		expect(note()).toBe(unconfirmedNote);
+		expect(await listed()).toContain("not confirmed for the current file");
+	});
+
+	// The commit gate's read records an error first, so turn end asks for a proof.
+	it("replaces the rows once the server confirms a late error", async () => {
+		const error = { ...lateTs, severity: 1 as const };
+		answers([error]);
+		confirmed = { diags: [error], aboutHash: diskHash() };
+		await turnEnd();
+		expect(messages()).toEqual(["late ts"]);
+		expect(note()).toBeUndefined();
+	});
+
+	// F8: the empty answer was dropped, and the note called the server silent.
+	it("says a clean answer is not confirmed and keeps the row", async () => {
+		answers([]);
+		await turnEnd();
+		expect(messages()).toEqual(["old ts"]);
+		expect(note()).toBe(unconfirmedNote);
+	});
+
+	it.each([
+		["its pair expires", () => turnEndAfter(60 * 60_000)],
+		[
+			"its client goes away",
+			() => {
+				gone = true;
+				return turnEnd();
+			},
+		],
+	])("keeps saying so after %s", async (_name, end) => {
+		answers([lateTs]);
+		await turnEnd();
+		await end();
+		expect(note()).toBe(unconfirmedNote);
+	});
+
+	it("removes no row on an answer about other bytes", async () => {
+		answers([], { aboutHash: "older bytes" });
+		await turnEnd();
+		expect(messages()).toEqual(["old ts"]);
+		expect(note()).toBe(unconfirmedNote);
+	});
+
+	it.each([
+		["findings", [lateTs]],
+		["nothing", []],
+	])("says so on %s about a file that changed since", async (_name, diags) => {
+		answers(diags, { aboutHash: diskHash() });
+		const future = new Date(Date.now() + 60_000);
+		fs.utimesSync(file, future, future);
+		await turnEnd();
+		expect(messages()).toEqual(["old ts"]);
+		expect(note()).toBe(unconfirmedNote);
+	});
+
+	it("removes no row on findings that name no line", async () => {
+		answers([{ ...lateTs, range: undefined } as never], {
+			aboutHash: diskHash(),
+		});
+		await turnEnd();
+		expect(messages()).toEqual(["old ts"]);
+		expect(note()).toBe(unconfirmedNote);
+	});
+
+	// The commit gate's read consumes a proven clean answer before turn end does.
+	it("retires the row on a proven clean answer", async () => {
+		answers([], { confirmable: false, aboutHash: diskHash() });
+		await turnEnd();
+		expect(messages()).toEqual([]);
+		expect(note()).toBeUndefined();
+	});
+
+	it("clears once an answer is proven to be about the file", async () => {
+		answers([]);
+		await turnEnd();
+		expect(note()).toBe(unconfirmedNote);
+		answers([], { aboutHash: diskHash(), publishedAt: Date.now() + 1 });
+		await turnEnd();
+		expect(messages()).toEqual([]);
+		expect(note()).toBeUndefined();
+	});
+
+	it("clears on the next write the server answers", async () => {
+		answers([lateTs]);
+		await turnEnd();
+		touch = "answers";
+		await edit();
+		expect(note() ?? "").not.toContain("typescript");
+		expect(messages()).toEqual(["earlier row"]);
+	});
+
+	it.each([
+		["findings", [lateTs]],
+		["nothing", []],
+	])(
+		"says so when the server does not confirm %s over a held blocker",
+		async (_name, diags) => {
+			runtime.blockers.recordInlineBlockers(
+				file,
+				"old ts",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				[
+					{
+						id: "b",
+						message: "old ts",
+						filePath: file,
+						line: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "ts",
+						serverId: "typescript",
+					},
+				],
+			);
+			answers(diags);
+			await turnEnd();
+			expect(messages()).toContain("old ts");
+			expect(note()).toBe(unconfirmedNote);
+		},
+	);
 });
 
 // The reader-shared judgement: what it records per verdict.

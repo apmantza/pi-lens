@@ -414,7 +414,7 @@ interface FileRecord {
 	 * #6626: the servers `uncheckedReason` waits on. It holds only while the
 	 * record shows `reason`; any other writer's reason replaces it.
 	 */
-	owedNote?: { reason: string; pending: string[]; gaveUp: string[] };
+	owedNote?: { reason: string; servers: Map<string, OwedServerState> };
 	touchedAt: number;
 	/**
 	 * The widget turn counter's value when this record last received evidence
@@ -1460,8 +1460,12 @@ export function recordDiagnostics(
 		const silent = new Set(unchecked.silentServerIds);
 		rec.owedNote = {
 			reason: unchecked.reason,
-			pending: [...keepServerIds].filter((id) => !silent.has(id)),
-			gaveUp: [...keepServerIds].filter((id) => silent.has(id)),
+			servers: new Map(
+				[...keepServerIds].map((id) => [
+					id,
+					silent.has(id) ? "gave up" : "deferred",
+				]),
+			),
 		};
 	} else delete rec.owedNote;
 	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
@@ -1493,35 +1497,32 @@ export function recordDiagnostics(
 }
 
 /**
- * #6626: fold one server's late answer into the file's record. `whole`: its
- * rows replace the ones it left. `partial` (its check is still running) and
- * `unproven` (nothing proves it is about the bytes on disk): they join them and
- * remove none. An unproven answer is also the last the note waits for.
+ * #6626: fold one server's late answer into the file's record. `proven` (whole,
+ * and about the bytes on disk): its rows replace the ones it left. Any other
+ * answer joins them, removes none, and the note says it is not confirmed.
  * `readAtMs` is when the answered text was read; a file changed since then
- * belongs to a later write, and the answer is not recorded.
+ * belongs to a later write, and the rows are not recorded.
  */
 export function recordLateServerAnswer(
 	filePath: string,
 	serverId: string,
 	diagnostics: readonly RawWidgetDiagnostic[],
-	{
-		readAtMs,
-		coverage,
-	}: { readAtMs: number; coverage: "whole" | "partial" | "unproven" },
+	{ readAtMs, proven }: { readAtMs: number; proven: boolean },
 ): void {
 	const mtimeMs = mtimeOf(filePath);
-	if (
-		freshnessFromMtime({ mtimeMs, referenceMs: readAtMs }).verdict === "stale"
-	)
-		return;
+	const changed =
+		freshnessFromMtime({ mtimeMs, referenceMs: readAtMs }).verdict === "stale";
+	settleOwedServer(
+		filePath,
+		serverId,
+		proven && !changed ? "answered" : "unproven",
+	);
+	if (changed) return;
 	const rows = diagnostics.map((d) => ({ ...d, serverId }));
-	if (coverage !== "whole") {
+	if (!proven) {
 		addIncompleteScanRows(filePath, rows);
-		if (coverage === "unproven")
-			settleOwedServer(filePath, serverId, "gave up");
 		return;
 	}
-	settleOwedServer(filePath, serverId, "answered");
 	const key = fileMapKey(filePath);
 	if (rows.length === 0 && !files.has(key)) return;
 	const rec = getOrCreate(filePath, key);
@@ -1539,36 +1540,44 @@ export function recordLateServerAnswer(
 	);
 }
 
+/** #6626: what the note says of one server. */
+type OwedServerState = "deferred" | "unproven" | "gave up";
+
 /**
  * #6626: one server `filePath`'s note waits on answered, or was given up on.
- * The note drops it, names the ones given up, and goes when none is left.
+ * The note drops a server that answered, and goes when none is left. One that
+ * published something nothing proves current is never said not to have answered.
  */
 export function settleOwedServer(
 	filePath: string,
 	serverId: string,
-	outcome: "answered" | "gave up",
+	outcome: "answered" | "unproven" | "gave up",
 ): void {
 	const rec = files.get(fileMapKey(filePath));
 	const note = rec?.owedNote;
 	if (!rec || !note || rec.uncheckedReason !== note.reason) return;
 	// A server given up on may still answer, at a later turn end.
-	if (!note.pending.includes(serverId) && !note.gaveUp.includes(serverId))
-		return;
-	note.pending = note.pending.filter((id) => id !== serverId);
-	note.gaveUp = note.gaveUp.filter((id) => id !== serverId);
-	if (outcome === "gave up") note.gaveUp.push(serverId);
-	const parts = [
-		...(note.pending.length > 0 ? [`${note.pending.join(", ")} deferred`] : []),
-		...(note.gaveUp.length > 0
-			? [`${note.gaveUp.join(", ")} did not answer`]
-			: []),
-	];
-	if (parts.length === 0) {
+	const state = note.servers.get(serverId);
+	if (!state || (state === "unproven" && outcome === "gave up")) return;
+	if (outcome === "answered") note.servers.delete(serverId);
+	else note.servers.set(serverId, outcome);
+	if (note.servers.size === 0) {
 		delete rec.uncheckedReason;
 		delete rec.deferredCoverageOwed;
 		delete rec.owedNote;
 		return;
 	}
+	const inState = (wanted: OwedServerState) =>
+		[...note.servers].flatMap(([id, held]) => (held === wanted ? [id] : []));
+	const deferred = inState("deferred");
+	const gaveUp = inState("gave up");
+	const parts = [
+		...(deferred.length > 0 ? [`${deferred.join(", ")} deferred`] : []),
+		...inState("unproven").map(
+			(id) => `${id}'s late answer is not confirmed for the current file`,
+		),
+		...(gaveUp.length > 0 ? [`${gaveUp.join(", ")} did not answer`] : []),
+	];
 	note.reason = `${parts.join(", ")} (diagnostics are incomplete)`;
 	rec.uncheckedReason = note.reason;
 }

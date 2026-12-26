@@ -812,8 +812,9 @@
    }
   },
   "finding": [
-   "`${note.pending.join(\", \")} deferred`",
-   "`${note.gaveUp.join(\", \")} did not answer`",
+   "`${deferred.join(\", \")} deferred`",
+   "`${gaveUp.join(\", \")} did not answer`",
+   "`${id}'s late answer is not confirmed for the current file`",
    "`${parts.join(\", \")} (diagnostics are incomplete)`",
    "\"the marked finding's widget record is absent\"",
    "\"the disposition anchor content could not be read\"",
@@ -843,6 +844,7 @@
   "neutral": [
    "\"gave up\"",
    "\"answered\"",
+   "\"unproven\"",
    "\"widget-disposition-reconcile-fallback\"",
    "\"utf8\"",
    "\"\"",
