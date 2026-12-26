@@ -2616,12 +2616,16 @@ export async function dispatchForFile(
 	// skipped the read above (the degradation record fired there), and writing
 	// under that same unreachable key here would just seed a baseline no real
 	// reader (always absolute) could ever read back.
-	if (ctx.deltaMode && baselinePathSafe)
+	if (ctx.deltaMode && baselinePathSafe && !ctx.readOnlyDelta)
 		ctx.facts.setBoundedSessionFact(
 			baselineAbsKey,
 			stampRows(dedupedDiagnostics, ctx),
 		);
-	if ((ctx.deltaMode || ctx.preEditCapture) && baselinePathSafe) {
+	if (
+		!ctx.readOnlyDelta &&
+		(ctx.deltaMode || ctx.preEditCapture) &&
+		baselinePathSafe
+	) {
 		const thisLook: EarlierLook = {
 			runnerIds: answerKindRunnerIds,
 			serverIds: new Set([...answeredServerIds.values()].flat()),

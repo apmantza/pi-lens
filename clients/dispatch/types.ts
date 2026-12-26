@@ -1376,6 +1376,12 @@ export interface DispatchContext {
 	 */
 	readonly preEditCapture?: true;
 	/**
+	 * #6636: read the delta snapshot and earlier look to filter this dispatch,
+	 * but write neither. Set by the debounced ast-grep warning scan, whose rows
+	 * are one tool's and must not replace the last write's snapshot or look.
+	 */
+	readonly readOnlyDelta?: true;
+	/**
 	 * #5621: the bytes this run lints in place of the file's own, which are not
 	 * on disk (the seed of a credited write, a staged blob). Set only on a run
 	 * whose every runner declares `lintsGivenContent`, and read only by those.

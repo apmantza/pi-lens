@@ -340,7 +340,7 @@ let sessionWrittenLineCount = 0;
 
 // Debounced ast-grep warning scan — fires 2s after the last write to a jsts file.
 // Runs warning-tier rules that are too expensive to include in the blocking write path,
-// logs all diagnostics for history without surfacing anything to the agent.
+// logs the diagnostics the delta calls new for history without surfacing anything to the agent.
 const astGrepWarnDebounceTimers = new Map<
 	string,
 	ReturnType<typeof setTimeout>
@@ -398,10 +398,10 @@ export async function runAstGrepWarningScan(
 ): Promise<void> {
 	const ctx: DispatchContext = {
 		...createDispatchContext(filePath, cwd, pi, facts, false),
-		// #6636: the scan logs every row and is no look at the file: its snapshot
-		// would hold ast-grep's rows alone, and the next edit would call every
-		// other tool's old finding new.
-		deltaMode: false,
+		// #6636: the scan filters through the delta like a write, but keeps the
+		// last write's snapshot and look: its rows are ast-grep's alone, and the
+		// next edit would call every other tool's old finding new.
+		readOnlyDelta: true,
 	};
 	if (ctx.kind !== "jsts") return;
 
