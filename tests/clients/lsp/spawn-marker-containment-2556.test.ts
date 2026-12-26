@@ -44,8 +44,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createLSPClient } from "../../../clients/lsp/client.js";
-import { settleRegistryWritesBeforeExit } from "../../../clients/instance-registry.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 
 // #2556: the spawn marker is a path under the temp directory. A sibling
@@ -112,13 +112,26 @@ async function recordedChildFor(
 		process.chdir(startCwd);
 	}
 	try {
-		await settleRegistryWritesBeforeExit();
-		const file = JSON.parse(
-			fs.readFileSync(path.join(home, "instances.json"), "utf8"),
-		) as { instances: Array<{ lspChildren: RegistryChild[] }> };
-		return file.instances
-			.flatMap((instance) => instance.lspChildren)
-			.find((child) => child.pid === proc.pid);
+		// The client records its child fire-and-forget: on Windows the child's
+		// start query runs before the registry write is queued. Wait for the row
+		// itself, not for the mutation tail, which does not hold that query.
+		const registry = path.join(home, "instances.json");
+		const readChildRow = (): RegistryChild | undefined => {
+			if (!fs.existsSync(registry)) return undefined;
+			try {
+				const file = JSON.parse(fs.readFileSync(registry, "utf8")) as {
+					instances: Array<{ lspChildren: RegistryChild[] }>;
+				};
+				return file.instances
+					.flatMap((instance) => instance.lspChildren)
+					.find((child) => child.pid === proc.pid);
+			} catch {
+				return undefined;
+			}
+		};
+		return await waitFor(readChildRow, (row) => row !== undefined, {
+			timeoutMs: 10_000,
+		}).catch(() => readChildRow());
 	} finally {
 		await client.shutdown();
 	}

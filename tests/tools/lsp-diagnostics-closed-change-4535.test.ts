@@ -31,6 +31,7 @@ import {
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
 import { resetPathBirthForTests } from "../../clients/path-birth.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -383,8 +384,12 @@ describe("a closed file another program changed (#4535)", () => {
 	// Recurrence: a server that cached a failed import re-resolves it only for
 	// Created (#4320), and nothing named a module only an unresolved import reads.
 	it("sends Created for a module born after the server started", async () => {
-		const at = unresolved("born");
-		fs.unlinkSync(at("dep.ts"));
+		// The module does not exist when the server starts, so its birth is the
+		// server's lifetime on every filesystem (NTFS tunnels a deleted name's
+		// birth time back to the file that held it before the server started).
+		const at = project("born", {
+			"main.zed": 'import { OLD } from "./dep";\n',
+		});
 		await diagnose({ path: at("main.zed") }, at(""));
 
 		const mark = traceLines(at("")).length;
@@ -887,6 +892,7 @@ describe("the bounds of the look (#4535)", () => {
 	])("%s across a look that does not walk", async (name, walked, stale) => {
 		const root = path.join(workspace, `carry-${String(walked)}`);
 		const slow = path.join(workspace, `slow-${String(walked)}`);
+		const rootKey = normalizeMapKey(root);
 		for (const dir of [root, slow]) fs.mkdirSync(dir, { recursive: true });
 		const home = vi
 			.spyOn(os, "homedir")
@@ -906,11 +912,13 @@ describe("the bounds of the look (#4535)", () => {
 		}) as never);
 		try {
 			const answer = lookBeforeAnswer(slow, [root], {
-				livePrimaryClientRoots: () => [{ root, spawnedAt: Date.now() }],
+				livePrimaryClientRoots: () => [
+					{ root: rootKey, spawnedAt: Date.now() },
+				],
 				closedFileWatchers: () => [
 					{
 						client: undefined as never,
-						root,
+						root: rootKey,
 						launchedAt: 0,
 						serves: () => true,
 						wants: () => true,
@@ -1003,10 +1011,11 @@ describe("the bounds of the look (#4535)", () => {
 			return { root, spawnedAt: Date.now() };
 		});
 		resetDegradationLedger();
-		// Process boundary: ten live servers, as the service reports them.
+		// Process boundary: ten live servers, as the service reports them. The
+		// service normalizes each root they are keyed under.
 		const watchers = roots.map(({ root }) => ({
 			client: undefined as never,
-			root,
+			root: normalizeMapKey(root),
 			launchedAt: 0,
 			serves: (file: string) => file.endsWith(".ts"),
 			wants: (file: string) => file.endsWith(".ts"),
@@ -1016,7 +1025,11 @@ describe("the bounds of the look (#4535)", () => {
 		fs.mkdirSync(path.join(many, ".git"));
 		const look = (live: typeof roots, cwd = "") =>
 			lookBeforeAnswer(path.join(many, cwd), [many], {
-				livePrimaryClientRoots: () => live,
+				livePrimaryClientRoots: () =>
+					live.map(({ root, spawnedAt }) => ({
+						root: normalizeMapKey(root),
+						spawnedAt,
+					})),
 				closedFileWatchers: () => watchers,
 			});
 		// An earlier look at the two vouches for nothing now.

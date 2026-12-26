@@ -918,7 +918,19 @@ describe.each(["sync", "async"] as const)(
 			const outcome = await run(p, { merge: () => stores.DURABLE_STORE_SKIP });
 			expect(outcome.kind).toBe("skipped");
 			if (outcome.kind !== "skipped") throw new Error("expected skipped");
-			expect(JSON.stringify(outcome.current)).toBe(stored);
+			// Walked iteratively: JSON.stringify over 2000 levels overflows the
+			// worker stack on Windows, hiding whether the product returned the value.
+			expect(outcome.current.n).toBe(1);
+			let node: unknown = (outcome.current as Rec & { extra?: unknown }).extra;
+			let depth = 0;
+			while (depth < 2000 && typeof node === "object" && node !== null) {
+				const record = node as Record<string, unknown>;
+				if (Object.keys(record).length !== 1 || !("x" in record)) break;
+				node = record.x;
+				depth += 1;
+			}
+			expect(depth).toBe(2000);
+			expect(node).toEqual({});
 			expect(fs.readFileSync(p, "utf8")).toBe(stored);
 		});
 

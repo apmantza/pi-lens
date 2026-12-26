@@ -74,10 +74,19 @@ function biomeProject(name: string): string {
 	);
 	const bin = path.join(proj, "node_modules", ".bin");
 	fs.mkdirSync(bin, { recursive: true });
-	fs.symlinkSync(
-		fs.realpathSync(path.join(process.cwd(), "node_modules/.bin/biome")),
-		path.join(bin, "biome"),
+	const biome = fs.realpathSync(
+		path.join(process.cwd(), "node_modules/.bin/biome"),
 	);
+	if (process.platform === "win32") {
+		// Windows cannot spawn the extensionless Node script: its launcher is the
+		// .cmd shim, which the resolver tries first there.
+		fs.writeFileSync(
+			path.join(bin, "biome.cmd"),
+			`@"${process.execPath}" "${biome}" %*\r\n`,
+		);
+	} else {
+		fs.symlinkSync(biome, path.join(bin, "biome"));
+	}
 	return proj;
 }
 
