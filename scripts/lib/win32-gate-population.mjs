@@ -2,8 +2,14 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { BoundedSet } from "../../clients/bounded-cache.js";
+import { normalizeTestFile } from "../test-history-rollup.mjs";
 import { walkFiles } from "./walk-files.mjs";
 import { isMainModule } from "./is-main-module.mjs";
+import {
+	integrationInclude,
+	lspSpawnHeavyInclude,
+	realHarnessInclude,
+} from "./vitest-lane-lists.mjs";
 
 const TESTS_ROOT = "tests";
 const TEST_FILE = /\.test\.ts$/;
@@ -271,131 +277,24 @@ function isPrTestFile(file) {
 	);
 }
 
-function sourceComments(source) {
-	const comments = [];
-	let index = 0;
-	let quote;
-	while (index < source.length) {
-		const current = source[index];
-		const next = source[index + 1];
-		if (quote) {
-			if (current === "\\") index += 2;
-			else {
-				if (current === quote) quote = undefined;
-				index++;
-			}
-			continue;
-		}
-		if (current === "'" || current === '"' || current === "`") {
-			quote = current;
-			index++;
-			continue;
-		}
-		if (current === "/" && next === "/") {
-			const end = source.indexOf("\n", index + 2);
-			const stop = end < 0 ? source.length : end;
-			comments.push(source.slice(index + 2, stop));
-			index = stop;
-			continue;
-		}
-		if (current === "/" && next === "*") {
-			const end = source.indexOf("*/", index + 2);
-			const stop = end < 0 ? source.length : end;
-			comments.push(source.slice(index + 2, stop).replace(/^\s*\*\s?/gm, " "));
-			index = end < 0 ? source.length : end + 2;
-			continue;
-		}
-		index++;
+function ensureLaneSet(values, name) {
+	const set = values instanceof Set ? values : new Set(values);
+	if (set.size === 0) {
+		throw new Error(`vitest lane list ${name} is empty or unreadable`);
 	}
-	return comments;
+	return set;
 }
 
-function codeWithoutComments(source) {
-	const output = source.split("");
-	let index = 0;
-	let quote;
-	while (index < output.length) {
-		const current = output[index];
-		const next = output[index + 1];
-		if (quote) {
-			if (current === "\\") index += 2;
-			else {
-				if (current === quote) quote = undefined;
-				index++;
-			}
-			continue;
-		}
-		if (current === "'" || current === '"' || current === "`") {
-			quote = current;
-			index++;
-			continue;
-		}
-		if (current === "/" && next === "/") {
-			const end = source.indexOf("\n", index + 2);
-			const stop = end < 0 ? source.length : end;
-			for (let at = index; at < stop; at++) output[at] = " ";
-			index = stop;
-			continue;
-		}
-		if (current === "/" && next === "*") {
-			const end = source.indexOf("*/", index + 2);
-			const stop = end < 0 ? source.length : end + 2;
-			for (let at = index; at < stop; at++)
-				if (source[at] !== "\n") output[at] = " ";
-			index = stop;
-			continue;
-		}
-		index++;
-	}
-	return output.join("");
-}
-
-function readLaneRegistry(root, name) {
-	const configPath = join(root, "vitest.config.ts");
-	if (!existsSync(configPath)) return new Set();
-	const source = readFileSync(configPath, "utf8");
-	const files = new Set();
-	const marker = `const ${name} = [`;
-	let collecting = false;
-	for (const line of source.split("\n")) {
-		if (!collecting) {
-			if (line.includes(marker)) collecting = true;
-			continue;
-		}
-		if (line.trim() === "];") break;
-		const match = /^\s*"([^"]+)"/.exec(line);
-		if (match) files.add(match[1]);
-	}
-	return files;
-}
-
-function readPosixOnlyCensus(root) {
-	const censusPath = join(root, "scripts/skip-census.json");
-	if (!existsSync(censusPath)) return new Set();
-	try {
-		const parsed = JSON.parse(readFileSync(censusPath, "utf8"));
-		const rows = Array.isArray(parsed?.rows) ? parsed.rows : [];
-		return new Set(
-			rows
-				.filter(
-					(row) =>
-						row?.lane === "win32" &&
-						/POSIX-only/i.test(String(row?.reason ?? "")),
-				)
-				.map((row) => row.file)
-				.filter((file) => typeof file === "string"),
-		);
-	} catch {
-		return new Set();
-	}
-}
-
-function loadLaneMetadata(root) {
+function loadLaneMetadata(override) {
+	const source = override ?? {
+		lspSpawnHeavy: lspSpawnHeavyInclude,
+		integration: integrationInclude,
+		realHarness: realHarnessInclude,
+	};
 	return {
-		lspSpawnHeavy: readLaneRegistry(root, "lspSpawnHeavyInclude"),
-		integration: readLaneRegistry(root, "integrationInclude"),
-		realHarness: readLaneRegistry(root, "realHarnessInclude"),
-		posixOnlyCensus: readPosixOnlyCensus(root),
+		lspSpawnHeavy: ensureLaneSet(source.lspSpawnHeavy, "lspSpawnHeavyInclude"),
+		integration: ensureLaneSet(source.integration, "integrationInclude"),
+		realHarness: ensureLaneSet(source.realHarness, "realHarnessInclude"),
 	};
 }
 
@@ -428,31 +327,8 @@ export function parseGitNameStatus(output) {
 	return entries;
 }
 
-export function classifyChangedTestFile(root, file, laneMetadata) {
-	const metadata = laneMetadata ?? loadLaneMetadata(root);
-	let raw;
-	try {
-		raw = readFileSync(resolve(root, file), "utf8");
-	} catch {
-		return undefined;
-	}
-	const laneTexts = [];
-	for (const comment of sourceComments(raw)) {
-		for (const match of comment.matchAll(
-			/(?:^|\n)\s*\*?\s*lane:\s*([^\n]+)/gi,
-		)) {
-			laneTexts.push(match[1].trim());
-		}
-	}
-	if (laneTexts.some((text) => /\bwindows-vitest\b/i.test(text))) {
-		return undefined;
-	}
-	if (metadata.posixOnlyCensus?.has(file)) {
-		return {
-			category: "POSIX-only",
-			reason: "POSIX-only (win32 skip census row)",
-		};
-	}
+export function classifyChangedTestFile(_root, file, laneMetadata) {
+	const metadata = loadLaneMetadata(laneMetadata);
 	if (
 		metadata.realHarness.has(file) ||
 		file.startsWith("tests/real-harness/")
@@ -480,63 +356,6 @@ export function classifyChangedTestFile(root, file, laneMetadata) {
 			reason: "needs real servers (integration lane)",
 		};
 	}
-	if (laneTexts.length > 0) {
-		const joined = laneTexts.join("; ");
-		const lower = joined.toLowerCase();
-		const excerpt = joined.replace(/\s+/g, " ").slice(0, 140);
-		if (/\breal[- ]harness\b/.test(lower)) {
-			return {
-				category: "real harness",
-				reason: `needs the real harness lane (// lane: ${excerpt})`,
-			};
-		}
-		if (
-			/real-bytes tool tree|captured-real-output|\breal servers?\b|\breal-server\b/.test(
-				lower,
-			)
-		) {
-			return {
-				category: "real servers",
-				reason: `needs real servers (// lane: ${excerpt})`,
-			};
-		}
-		if (
-			/(?:\bmacos\b|\bdarwin\b)/.test(lower) &&
-			!/(?:\blinux\b|\bubuntu\b|\bposix\b)/.test(lower)
-		) {
-			return {
-				category: "macOS",
-				reason: `macOS-only (// lane: ${excerpt})`,
-			};
-		}
-		if (/(?:\bposix\b|\bubuntu\b|\blinux\b|\bdev-box-only\b)/.test(lower)) {
-			return {
-				category: "POSIX-only",
-				reason: `POSIX-only (// lane: ${excerpt})`,
-			};
-		}
-	}
-	const code = codeWithoutComments(raw);
-	if (
-		/describe\.(?:skipIf|runIf)\(\s*process\.platform\s*(?:!==|===)\s*["']darwin["']/.test(
-			code,
-		)
-	) {
-		return {
-			category: "macOS",
-			reason: "macOS-only (process.platform darwin describe gate)",
-		};
-	}
-	if (
-		/describe\.skipIf\(\s*process\.platform\s*===\s*["']win32["']/.test(code) ||
-		/describe\.skipIf\(\s*process\.platform\s*!==\s*["']linux["']/.test(code) ||
-		/describe\.runIf\(\s*process\.platform\s*===\s*["']linux["']/.test(code)
-	) {
-		return {
-			category: "POSIX-only",
-			reason: "POSIX-only (process.platform win32/linux describe gate)",
-		};
-	}
 	return undefined;
 }
 
@@ -555,13 +374,15 @@ export function planChangedTestSelection({
 	changes = [],
 	baseFiles = [],
 	cap = WINDOWS_PR_EXTRA_FILE_CAP,
+	laneMetadata,
 } = {}) {
 	if (!Number.isInteger(cap) || cap < 0)
 		throw new Error(`cap must be a non-negative integer, got ${String(cap)}`);
 	const baseSet = new Set(baseFiles);
-	const laneMetadata = loadLaneMetadata(root);
+	const lanes = loadLaneMetadata(laneMetadata);
 	const metadata = {
 		cap,
+		subset: [...baseSet].sort(compareStrings),
 		added: [],
 		changed: [],
 		deleted: [],
@@ -585,11 +406,7 @@ export function planChangedTestSelection({
 		if (kind === "added") metadata.added.push(entry);
 		else metadata.changed.push(entry);
 		if (baseSet.has(change.file)) continue;
-		const classification = classifyChangedTestFile(
-			root,
-			change.file,
-			laneMetadata,
-		);
+		const classification = classifyChangedTestFile(root, change.file, lanes);
 		if (classification) {
 			metadata.excluded.push({
 				...entry,
@@ -651,6 +468,44 @@ export function formatPrSelectionSummary(metadata) {
 	return lines;
 }
 
+function formatExtraTestZeroes(metadata, report) {
+	const selected = Array.isArray(metadata?.selected) ? metadata.selected : [];
+	if (selected.length === 0) return [];
+	const results = new Map();
+	for (const result of Array.isArray(report?.testResults)
+		? report.testResults
+		: []) {
+		if (!result || typeof result.name !== "string") continue;
+		const assertions = Array.isArray(result.assertionResults)
+			? result.assertionResults
+			: [];
+		let executed = 0;
+		let skipped = 0;
+		for (const assertion of assertions) {
+			if (assertion?.status === "passed" || assertion?.status === "failed")
+				executed += 1;
+			else if (
+				assertion?.status === "skipped" ||
+				assertion?.status === "pending" ||
+				assertion?.status === "todo"
+			)
+				skipped += 1;
+		}
+		results.set(normalizeTestFile(result.name), { executed, skipped });
+	}
+	const lines = [];
+	for (const entry of selected) {
+		const file = typeof entry === "string" ? entry : entry?.file;
+		if (typeof file !== "string" || file === "") continue;
+		const stats = results.get(normalizeTestFile(file));
+		if (stats && stats.executed > 0) continue;
+		lines.push(
+			`PR extra test ran 0 tests (all skipped): ${file}${stats ? ` (${stats.skipped} skipped)` : " (not in report)"}`,
+		);
+	}
+	return lines;
+}
+
 function defaultGit(args, { cwd }) {
 	return execFileSync("git", args, {
 		cwd,
@@ -671,7 +526,13 @@ function parseCliArgs(argv) {
 			continue;
 		}
 		if (
-			["--executed-file-list", "--event", "--base", "--metadata"].includes(arg)
+			[
+				"--executed-file-list",
+				"--event",
+				"--base",
+				"--metadata",
+				"--results",
+			].includes(arg)
 		) {
 			const value = argv[index++];
 			if (value === undefined || value.startsWith("--"))
@@ -716,6 +577,14 @@ export function main(
 				);
 				if (metadata?.event === "pull_request") {
 					for (const line of formatPrSelectionSummary(metadata)) io.log(line);
+					const resultsPath = withValue.get("--results");
+					if (resultsPath && existsSync(resolve(resolvedRoot, resultsPath))) {
+						const results = JSON.parse(
+							readFileSync(resolve(resolvedRoot, resultsPath), "utf8"),
+						);
+						for (const line of formatExtraTestZeroes(metadata, results))
+							io.log(line);
+					}
 				}
 			}
 			return 0;

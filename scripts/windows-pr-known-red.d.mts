@@ -10,6 +10,7 @@ export declare function judgeWindowsPrRun(input: {
 	logText: string;
 	exitCode: number | null;
 	baselineValue: unknown;
+	selectionMetadata?: unknown;
 }): WindowsPrKnownRedResult;
 
 export declare function main(

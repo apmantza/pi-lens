@@ -1169,6 +1169,7 @@ jobs:
             --report "$RUNNER_TEMP/windows-vitest-results.json" \
             --log "$RUNNER_TEMP/windows-vitest.log" \
             --exit-code-file "$RUNNER_TEMP/windows-vitest-exit-code.txt" \
+            --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json" \
             --summary "$report" || status=$?
           if [[ -s "$report" ]]; then
             { echo "## Windows changed tests against the known-red baseline"; cat "$report"; } >> "$GITHUB_STEP_SUMMARY"
@@ -1188,7 +1189,7 @@ jobs:
           {
             echo "## Windows Vitest subset"
             if [[ -f "$RUNNER_TEMP/windows-vitest-files.txt" ]]; then
-              node scripts/lib/win32-gate-population.mjs --summary --executed-file-list "$RUNNER_TEMP/windows-vitest-files.txt" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"
+              node scripts/lib/win32-gate-population.mjs --summary --executed-file-list "$RUNNER_TEMP/windows-vitest-files.txt" --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json" --results "$RUNNER_TEMP/windows-vitest-results.json"
             else
               echo "Not executed: no executed-file list was produced (the checkout or enumeration step did not complete), so the Windows subset summary is unavailable."
             fi

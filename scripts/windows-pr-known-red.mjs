@@ -9,9 +9,13 @@
  * for files the run did not execute are ignored, and a baseline row that now
  * passes does not fail a pull request (retiring rows is the weekly run's job).
  *
+ * Only failures in files the PR selection added and the plain subset did not
+ * run are excused; anything baselined in the plain subset fails. Missing or
+ * unreadable selection metadata excuses nothing and fails the run.
+ *
  * Usage:
  *   node scripts/windows-pr-known-red.mjs --report FILE --log FILE \
- *     --exit-code-file FILE [--baseline FILE] [--summary FILE] [--json FILE]
+ *     --exit-code-file FILE --metadata FILE [--baseline FILE] [--summary FILE] [--json FILE]
  *
  * Exit 0: no new failure and complete run. Exit 1: new failure, timeout or
  * incomplete run. Exit 2: usage error or a refused/unreadable baseline.
@@ -26,22 +30,49 @@ import {
 } from "./lib/nightly-known-red.mjs";
 import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
 
+function excusableFiles(selectionMetadata) {
+	if (
+		!selectionMetadata ||
+		typeof selectionMetadata !== "object" ||
+		!Array.isArray(selectionMetadata.selected) ||
+		!Array.isArray(selectionMetadata.subset)
+	)
+		return null;
+	const subset = new Set(
+		selectionMetadata.subset.filter((file) => typeof file === "string"),
+	);
+	const allowed = new Set();
+	for (const entry of selectionMetadata.selected) {
+		const file = typeof entry === "string" ? entry : entry?.file;
+		if (typeof file === "string" && file !== "" && !subset.has(file))
+			allowed.add(file);
+	}
+	return allowed;
+}
+
 export function judgeWindowsPrRun({
 	report,
 	logText,
 	exitCode,
 	baselineValue,
+	selectionMetadata,
 }) {
 	const parsed = parseBaseline(baselineValue, { platform: "windows" });
 	const log = parseVitestRunRecord(String(logText ?? ""));
+	const allowed = excusableFiles(selectionMetadata);
 	const verdict = compareToBaseline({
 		platform: "windows",
-		baseline: parsed.rows,
+		baseline: allowed ? parsed.rows.filter((row) => allowed.has(row.file)) : [],
 		baselineErrors: parsed.errors,
 		shards: [{ name: "windows-pr", report, exitCode, log }],
 		expectShards: 1,
 		maxTimedOut: 0,
 	});
+	if (allowed === null) {
+		verdict.incomplete.push(
+			"selection metadata missing or unreadable; nothing is excused",
+		);
+	}
 	const passed =
 		verdict.status !== "refused" &&
 		verdict.incomplete.length === 0 &&
@@ -60,6 +91,7 @@ function parseArgs(argv) {
 		"--report",
 		"--log",
 		"--exit-code-file",
+		"--metadata",
 		"--baseline",
 		"--summary",
 		"--json",
@@ -73,7 +105,12 @@ function parseArgs(argv) {
 			throw new Error(`${flag} requires a value`);
 		values.set(flag, value);
 	}
-	for (const required of ["--report", "--log", "--exit-code-file"]) {
+	for (const required of [
+		"--report",
+		"--log",
+		"--exit-code-file",
+		"--metadata",
+	]) {
 		if (!values.has(required)) throw new Error(`${required} is required`);
 	}
 	return values;
@@ -113,11 +150,22 @@ export function main(argv = process.argv.slice(2), io = console) {
 		? readFileSync(exitFile, "utf8").trim()
 		: "";
 	const exitCode = /^\d+$/.test(exitText) ? Number(exitText) : null;
+	let selectionMetadata = null;
+	if (existsSync(args.get("--metadata"))) {
+		try {
+			selectionMetadata = JSON.parse(
+				readFileSync(args.get("--metadata"), "utf8"),
+			);
+		} catch {
+			selectionMetadata = null;
+		}
+	}
 	const result = judgeWindowsPrRun({
 		report,
 		logText,
 		exitCode,
 		baselineValue,
+		selectionMetadata,
 	});
 	const verdict = result.verdict;
 	const lines = [

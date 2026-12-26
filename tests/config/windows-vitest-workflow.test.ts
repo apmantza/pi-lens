@@ -511,12 +511,18 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 		);
 		expect(compare?.run).toContain("scripts/windows-pr-known-red.mjs");
 		expect(compare?.run).toContain("windows-vitest-results.json");
+		expect(compare?.run).toContain(
+			'--metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+		);
 		expect(compare?.run).toContain("GITHUB_STEP_SUMMARY");
 		const summary = steps.find(
 			(step) => step.name === "Record Windows Vitest outcome",
 		);
 		expect(summary?.run).toContain(
 			'--metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+		);
+		expect(summary?.run).toContain(
+			'--results "$RUNNER_TEMP/windows-vitest-results.json"',
 		);
 	});
 

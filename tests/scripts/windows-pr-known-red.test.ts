@@ -1,5 +1,5 @@
 // #6122: the per-PR Windows lane excuses only failures its weekly known-red
-// baseline already names; every other failure still fails the pull request.
+// baseline names in files the PR selection added and the plain subset excludes.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,9 +18,9 @@ type Assertion = {
 	status: "passed" | "failed";
 	failureMessages?: string[];
 };
+type FileResult = ReturnType<typeof fileResult>;
 
 function fileResult(file: string, assertions: Assertion[]) {
-	void file;
 	return {
 		name: `D:\\a\\pi-lens\\pi-lens\\${file.replaceAll("/", "\\")}`,
 		status: assertions.some((a) => a.status === "failed") ? "failed" : "passed",
@@ -33,35 +33,39 @@ function fileResult(file: string, assertions: Assertion[]) {
 	};
 }
 
-const fail = (_file: string, title = "breaks"): Assertion => ({
+const fail = (title = "breaks"): Assertion => ({
 	ancestorTitles: [],
 	title,
 	status: "failed",
 	failureMessages: ["AssertionError: expected 1 to be 2"],
 });
+const pass = (): Assertion => ({
+	ancestorTitles: [],
+	title: "passes",
+	status: "passed",
+});
+const reportFor = (results: FileResult[]) => ({ testResults: results });
+const failReport = (file: string, title = "breaks") =>
+	reportFor([fileResult(file, [fail(title)])]);
 
-const logOf = (report: { testResults: ReturnType<typeof fileResult>[] }) => {
+function logOf(report: { testResults: FileResult[] }) {
 	const results = report.testResults;
-	const failedFiles = results.filter((r) => r.status === "failed");
+	const failedFiles = results.filter((r) => r.status === "failed").length;
 	const failedTests = results
 		.flatMap((r) => r.assertionResults)
-		.filter((a) => a.status === "failed");
-	const filesLine =
-		failedFiles.length > 0
-			? ` Test Files  ${failedFiles.length} failed | ${results.length - failedFiles.length} passed (${results.length})`
-			: ` Test Files  ${results.length} passed (${results.length})`;
-	const testsLine =
-		failedTests.length > 0
-			? `      Tests  ${failedTests.length} failed (${failedTests.length})`
-			: "      Tests  1 passed (1)";
+		.filter((a) => a.status === "failed").length;
 	return [
-		filesLine,
-		testsLine,
+		failedFiles > 0
+			? ` Test Files  ${failedFiles} failed | ${results.length - failedFiles} passed (${results.length})`
+			: ` Test Files  ${results.length} passed (${results.length})`,
+		failedTests > 0
+			? `      Tests  ${failedTests} failed (${failedTests})`
+			: "      Tests  1 passed (1)",
 		"   Start at  10:00:00",
 		"   Duration  1.00s",
 		"",
 	].join("\n");
-};
+}
 
 const baseline = (
 	rows: Array<{ file: string; issue?: number; test?: string }>,
@@ -69,10 +73,25 @@ const baseline = (
 	platform: "windows",
 	rows: rows.map((row) => ({ issue: 6122, ...row })),
 });
-
-const reportFor = (results: ReturnType<typeof fileResult>[]) => ({
-	testResults: results,
+const selection = (selected: string[], subset: string[] = []) => ({
+	selected: selected.map((file) => ({ file, kind: "added", status: "A" })),
+	subset,
 });
+
+function judge(
+	report: unknown,
+	baselineValue: unknown,
+	selectionMetadata: unknown,
+	exitCode: number | null = 1,
+) {
+	return judgeWindowsPrRun({
+		report,
+		logText: report ? logOf(report as { testResults: FileResult[] }) : "",
+		exitCode,
+		baselineValue,
+		selectionMetadata,
+	});
+}
 
 let tempDirs: string[] = [];
 const makeTemp = () => {
@@ -86,35 +105,67 @@ afterEach(() => {
 });
 
 describe("the Windows per-PR known-red comparison (#6122)", () => {
-	it("excuses a failure the Windows baseline already names", () => {
-		const report = reportFor([
-			fileResult("tests/clients/known.test.ts", [
-				fail("tests/clients/known.test.ts"),
-			]),
-		]);
-		const verdict = judgeWindowsPrRun({
-			report,
-			logText: logOf(report),
-			exitCode: 1,
-			baselineValue: baseline([{ file: "tests/clients/known.test.ts" }]),
-		});
+	it("excuses a baselined failure in a selected extra file", () => {
+		const verdict = judge(
+			failReport("tests/clients/known.test.ts"),
+			baseline([{ file: "tests/clients/known.test.ts" }]),
+			selection(
+				["tests/clients/known.test.ts"],
+				["tests/clients/plain.test.ts"],
+			),
+		);
 		expect(verdict.passed).toBe(true);
 		expect(verdict.verdict.newFailures).toEqual([]);
 		expect(verdict.verdict.stillRed).toBe(1);
 	});
 
-	it("fails a new failure that the baseline does not name", () => {
-		const report = reportFor([
-			fileResult("tests/clients/new-red.test.ts", [
-				fail("tests/clients/new-red.test.ts", "fresh red"),
-			]),
+	it("fails a baselined red in a plain-subset file", () => {
+		const verdict = judge(
+			failReport("tests/clients/plain.test.ts"),
+			baseline([{ file: "tests/clients/plain.test.ts" }]),
+			selection([], ["tests/clients/plain.test.ts"]),
+		);
+		expect(verdict.passed).toBe(false);
+		expect(verdict.verdict.newFailures.map((entry) => entry.file)).toEqual([
+			"tests/clients/plain.test.ts",
 		]);
-		const verdict = judgeWindowsPrRun({
-			report,
-			logText: logOf(report),
-			exitCode: 1,
-			baselineValue: baseline([]),
-		});
+		expect(verdict.verdict.stillRed).toBe(0);
+	});
+
+	it("does not excuse a selected file that is also in the plain subset", () => {
+		const verdict = judge(
+			failReport("tests/clients/plain.test.ts"),
+			baseline([{ file: "tests/clients/plain.test.ts" }]),
+			selection(
+				["tests/clients/plain.test.ts"],
+				["tests/clients/plain.test.ts"],
+			),
+		);
+		expect(verdict.passed).toBe(false);
+		expect(verdict.verdict.newFailures).toHaveLength(1);
+	});
+
+	it("fails anything baselined when selection metadata is missing or unreadable", () => {
+		const report = failReport("tests/clients/known.test.ts");
+		const baselineValue = baseline([{ file: "tests/clients/known.test.ts" }]);
+		for (const selectionMetadata of [
+			undefined,
+			null,
+			{},
+			{ selected: [{ file: "tests/clients/known.test.ts" }] },
+		]) {
+			const verdict = judge(report, baselineValue, selectionMetadata);
+			expect(verdict.passed, JSON.stringify(selectionMetadata)).toBe(false);
+			expect(verdict.verdict.newFailures).toHaveLength(1);
+		}
+	});
+
+	it("fails a new failure that the baseline does not name", () => {
+		const verdict = judge(
+			failReport("tests/clients/new-red.test.ts", "fresh red"),
+			baseline([]),
+			selection(["tests/clients/new-red.test.ts"]),
+		);
 		expect(verdict.passed).toBe(false);
 		expect(verdict.verdict.newFailures).toEqual([
 			expect.objectContaining({
@@ -125,54 +176,39 @@ describe("the Windows per-PR known-red comparison (#6122)", () => {
 	});
 
 	it("fails a new red beside a known red, naming only the new one", () => {
-		const report = reportFor([
-			fileResult("tests/clients/known.test.ts", [
-				fail("tests/clients/known.test.ts"),
+		const verdict = judge(
+			reportFor([
+				fileResult("tests/clients/known.test.ts", [fail()]),
+				fileResult("tests/clients/new-red.test.ts", [fail("fresh red")]),
 			]),
-			fileResult("tests/clients/new-red.test.ts", [
-				fail("tests/clients/new-red.test.ts", "fresh red"),
+			baseline([{ file: "tests/clients/known.test.ts" }]),
+			selection([
+				"tests/clients/known.test.ts",
+				"tests/clients/new-red.test.ts",
 			]),
-		]);
-		const verdict = judgeWindowsPrRun({
-			report,
-			logText: logOf(report),
-			exitCode: 1,
-			baselineValue: baseline([{ file: "tests/clients/known.test.ts" }]),
-		});
+		);
 		expect(verdict.passed).toBe(false);
 		expect(verdict.verdict.stillRed).toBe(1);
-		expect(
-			verdict.verdict.newFailures.map((entry) => String(entry.file)),
-		).toEqual(["tests/clients/new-red.test.ts"]);
+		expect(verdict.verdict.newFailures.map((entry) => entry.file)).toEqual([
+			"tests/clients/new-red.test.ts",
+		]);
 	});
 
 	it("does not fail a baseline row for a file this run did not execute", () => {
-		const report = reportFor([
-			fileResult("tests/clients/clean.test.ts", [
-				{ ancestorTitles: [], title: "passes", status: "passed" },
-			]),
-		]);
-		const verdict = judgeWindowsPrRun({
-			report,
-			logText: logOf(report),
-			exitCode: 0,
-			baselineValue: baseline([
-				{ file: "tests/clients/unrun-known-red.test.ts" },
-			]),
-		});
+		const verdict = judge(
+			reportFor([fileResult("tests/clients/clean.test.ts", [pass()])]),
+			baseline([{ file: "tests/clients/unrun-known-red.test.ts" }]),
+			selection([]),
+			0,
+		);
 		expect(verdict.passed).toBe(true);
 		expect(verdict.verdict.newFailures).toEqual([]);
 	});
 
 	it("fails an incomplete run with a missing report or log", () => {
-		const missingReport = judgeWindowsPrRun({
-			report: null,
-			logText: "",
-			exitCode: null,
-			baselineValue: baseline([]),
-		});
-		expect(missingReport.passed).toBe(false);
-		expect(missingReport.verdict.incomplete.length).toBeGreaterThan(0);
+		const verdict = judge(null, baseline([]), selection([]), null);
+		expect(verdict.passed).toBe(false);
+		expect(verdict.verdict.incomplete.length).toBeGreaterThan(0);
 	});
 
 	it("fails a new timeout that the baseline does not name", () => {
@@ -186,140 +222,121 @@ describe("the Windows per-PR known-red comparison (#6122)", () => {
 				},
 			]),
 		]);
-		const verdict = judgeWindowsPrRun({
-			report,
-			logText: logOf(report),
-			exitCode: 1,
-			baselineValue: baseline([]),
-		});
+		const verdict = judge(report, baseline([]), selection([]));
 		expect(verdict.passed).toBe(false);
 		expect(verdict.verdict.timedOut).toHaveLength(1);
 		expect(verdict.verdict.timeoutBudget).toHaveLength(1);
 	});
 
 	it("refuses a baseline for another platform", () => {
-		const report = reportFor([
-			fileResult("tests/clients/clean.test.ts", [
-				{ ancestorTitles: [], title: "passes", status: "passed" },
-			]),
-		]);
-		const verdict = judgeWindowsPrRun({
-			report,
-			logText: logOf(report),
-			exitCode: 0,
-			baselineValue: {
+		const verdict = judge(
+			reportFor([fileResult("tests/clients/clean.test.ts", [pass()])]),
+			{
 				platform: "macos",
 				rows: [{ file: "tests/clients/clean.test.ts", issue: 1 }],
 			},
-		});
+			selection([]),
+			0,
+		);
 		expect(verdict.passed).toBe(false);
 		expect(verdict.verdict.refused.length).toBeGreaterThan(0);
 	});
 
 	it("exits 2 for a usage error or a refused baseline", () => {
 		const dir = makeTemp();
-		const baselineFile = join(dir, "baseline.json");
-		const reportFile = join(dir, "report.json");
-		const logFile = join(dir, "run.log");
-		const exitFile = join(dir, "exit.txt");
+		const files = {
+			baseline: join(dir, "baseline.json"),
+			report: join(dir, "report.json"),
+			log: join(dir, "run.log"),
+			exit: join(dir, "exit.txt"),
+			metadata: join(dir, "selection.json"),
+		};
 		const report = reportFor([
-			fileResult("tests/clients/clean.test.ts", [
-				{ ancestorTitles: [], title: "passes", status: "passed" },
-			]),
+			fileResult("tests/clients/clean.test.ts", [pass()]),
 		]);
-		writeFileSync(reportFile, JSON.stringify(report));
-		writeFileSync(logFile, logOf(report));
-		writeFileSync(exitFile, "0\n");
+		writeFileSync(files.report, JSON.stringify(report));
+		writeFileSync(files.log, logOf(report));
+		writeFileSync(files.exit, "0\n");
+		writeFileSync(files.metadata, JSON.stringify(selection([])));
 		writeFileSync(
-			baselineFile,
+			files.baseline,
 			JSON.stringify({
 				platform: "macos",
 				rows: [{ file: "tests/clients/clean.test.ts", issue: 1 }],
 			}),
 		);
 		const io = { log: () => {}, error: () => {} };
-		expect(main(["--report", reportFile], io)).toBe(2);
+		expect(main(["--report", files.report], io)).toBe(2);
 		expect(
 			main(
 				[
 					"--report",
-					reportFile,
+					files.report,
 					"--log",
-					logFile,
+					files.log,
 					"--exit-code-file",
-					exitFile,
+					files.exit,
 					"--baseline",
-					baselineFile,
+					files.baseline,
+					"--metadata",
+					files.metadata,
 				],
 				io,
 			),
 		).toBe(2);
 	});
 
-	it("exits 0 for a known red, 1 for a new red, and writes the report", () => {
+	it("exits 0 for a known red, 1 for a new red or missing metadata, and writes the report", () => {
 		const dir = makeTemp();
 		const baselineFile = join(dir, "baseline.json");
-		writeFileSync(baselineFile, JSON.stringify(baseline([])));
+		const metadataFile = join(dir, "selection.json");
 		const reportFile = join(dir, "report.json");
 		const logFile = join(dir, "run.log");
 		const exitFile = join(dir, "exit.txt");
 		const summaryFile = join(dir, "summary.md");
-		const newRed = reportFor([
-			fileResult("tests/clients/new-red.test.ts", [
-				fail("tests/clients/new-red.test.ts", "fresh red"),
-			]),
-		]);
-		writeFileSync(reportFile, JSON.stringify(newRed));
-		writeFileSync(logFile, logOf(newRed));
-		writeFileSync(exitFile, "1\n");
 		const io = { log: () => {}, error: () => {} };
-		const code = main(
-			[
-				"--report",
-				reportFile,
-				"--log",
-				logFile,
-				"--exit-code-file",
-				exitFile,
-				"--baseline",
-				baselineFile,
-				"--summary",
-				summaryFile,
-			],
-			io,
+		const args = [
+			"--report",
+			reportFile,
+			"--log",
+			logFile,
+			"--exit-code-file",
+			exitFile,
+			"--baseline",
+			baselineFile,
+			"--metadata",
+			metadataFile,
+			"--summary",
+			summaryFile,
+		];
+		const writeRun = (report: unknown, baselineValue: unknown) => {
+			writeFileSync(reportFile, JSON.stringify(report));
+			writeFileSync(logFile, logOf(report as { testResults: FileResult[] }));
+			writeFileSync(baselineFile, JSON.stringify(baselineValue));
+		};
+		writeFileSync(
+			metadataFile,
+			JSON.stringify(selection(["tests/clients/known.test.ts"])),
 		);
-		expect(code).toBe(1);
+		writeFileSync(exitFile, "1\n");
+		writeRun(
+			failReport("tests/clients/new-red.test.ts", "fresh red"),
+			baseline([]),
+		);
+		expect(main(args, io)).toBe(1);
 		expect(readFileSync(summaryFile, "utf8")).toMatch(/new red/i);
 
-		const knownRed = reportFor([
-			fileResult("tests/clients/known.test.ts", [
-				fail("tests/clients/known.test.ts"),
-			]),
-		]);
-		writeFileSync(
-			baselineFile,
-			JSON.stringify(baseline([{ file: "tests/clients/known.test.ts" }])),
+		writeRun(
+			failReport("tests/clients/known.test.ts"),
+			baseline([{ file: "tests/clients/known.test.ts" }]),
 		);
-		writeFileSync(reportFile, JSON.stringify(knownRed));
-		writeFileSync(logFile, logOf(knownRed));
-		expect(
-			main(
-				[
-					"--report",
-					reportFile,
-					"--log",
-					logFile,
-					"--exit-code-file",
-					exitFile,
-					"--baseline",
-					baselineFile,
-					"--summary",
-					summaryFile,
-				],
-				io,
-			),
-		).toBe(0);
-		const summary = readFileSync(summaryFile, "utf8");
-		expect(summary).toMatch(/known-red baseline/i);
+		expect(main(args, io)).toBe(0);
+		expect(readFileSync(summaryFile, "utf8")).toMatch(/known-red baseline/i);
+
+		const missing = args.map((value) =>
+			value === metadataFile ? join(dir, "absent.json") : value,
+		);
+		writeFileSync(exitFile, "1\n");
+		expect(main(missing, io)).toBe(1);
 	});
 });

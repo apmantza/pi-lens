@@ -256,15 +256,16 @@ it prints `verdict=declined`, so a quarantine shows in the log.
 
 On a pull request the same enumeration step also adds every `tests/**/*.test.ts`
 file the diff against the merge base adds, changes or renames (deleted files are
-out; a rename uses its new name). It reads the existing lane metadata: tests in
-`lspSpawnHeavyInclude`, `integrationInclude`, a `.integration.test.ts` file,
-`realHarnessInclude` or `tests/real-harness/`, a `// lane:` comment naming
-`real-harness`, the real-bytes tool tree, macOS/darwin, or
-POSIX/Linux/ubuntu/dev-box-only, and a `describe.skipIf` gate for win32/darwin
-are left out. A file the classifier cannot place runs. Excluded files and the
-reason for each are listed in the job summary. The diff is computed with
-`git merge-base` and `git diff --name-status -M -z`; a missing base or failed
-diff fails the enumeration step, which never falls back to the plain subset.
+out; a rename uses its new name). Exclusions use closed facts only: a file in
+`lspSpawnHeavyInclude`, `integrationInclude` or `realHarnessInclude` (the three
+arrays live in `scripts/lib/vitest-lane-lists.mjs`, imported by
+`vitest.config.ts` and the enumeration script), under `tests/real-harness/`, or
+ending `.integration.test.ts` is left out. Source text never decides: a
+POSIX-only or macOS-only file runs and its own Windows gate skips it. An
+unreadable or empty lane list fails the step. Excluded files and the reason for
+each are listed in the job summary. The diff is computed with `git merge-base`
+and `git diff --name-status -M -z`; a missing base or failed diff fails the
+enumeration step, which never falls back to the plain subset.
 
 At most 12 added or changed files are added to the subset (`WINDOWS_PR_EXTRA_FILE_CAP`).
 The last ten job durations read on 2026-12-26 with `gh run list --workflow ci.yml`
@@ -274,15 +275,19 @@ and `gh api repos/apmantza/pi-lens/actions/jobs/<id>` ranged from 212 s to
 worst-case files, and the cap 12 keeps four files of margin
 (`tests/fixtures/windows-pr-cap-measurements.json`). Over the cap, new files are
 selected first, then changed files; the rest are listed in the job summary as
-not run.
+not run. An extra file that ran 0 tests (all skipped) is also named in the
+summary, so it reads as unexecuted rather than covered.
 
 Pull request failures are compared with the weekly Windows known-red baseline
 (`tests/support/windows-nightly-known-red.json`) through the nightly's own
-comparison (`scripts/lib/nightly-known-red.mjs`): a baselined failure is
-excused, a new failure, timeout or incomplete run fails the job, and baseline
-rows for files not run are ignored. Push, schedule and merge runs keep the plain
-subset and fail on any failing test as before. The skip census and the
-`windows-vitest` floor still run over the combined JSON report.
+comparison (`scripts/lib/nightly-known-red.mjs`). A baselined failure is excused
+only when its file is in the selection metadata's `selected` list and not in the
+plain subset; a failure in a plain-subset file always fails, baselined or not.
+Missing or unreadable selection metadata excuses nothing and fails the run. A
+new failure, timeout or incomplete run fails the job, and baseline rows for
+files not run are ignored. Push, schedule and merge runs keep the plain subset
+and fail on any failing test as before. The skip census and the `windows-vitest`
+floor still run over the combined JSON report.
 
 ## The weekly Windows full suite
 

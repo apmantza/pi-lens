@@ -36,6 +36,7 @@ export interface ChangedTestEntry {
 }
 export interface PrSelectionMetadata {
 	cap: number;
+	subset: string[];
 	added: ChangedTestEntry[];
 	changed: ChangedTestEntry[];
 	deleted: string[];
@@ -47,15 +48,22 @@ export interface PrSelectionMetadata {
 export declare function parseGitNameStatus(
 	output: string,
 ): GitNameStatusEntry[];
+export interface LaneMetadataOverride {
+	lspSpawnHeavy: Set<string> | string[];
+	integration: Set<string> | string[];
+	realHarness: Set<string> | string[];
+}
 export declare function classifyChangedTestFile(
 	root: string,
 	file: string,
+	laneMetadata?: LaneMetadataOverride,
 ): { category: string; reason: string } | undefined;
 export declare function planChangedTestSelection(input: {
 	root: string;
 	changes: GitNameStatusEntry[];
 	baseFiles?: string[];
 	cap?: number;
+	laneMetadata?: LaneMetadataOverride;
 }): { runFiles: string[]; metadata: PrSelectionMetadata };
 export declare function formatPrSelectionSummary(
 	metadata: PrSelectionMetadata,
