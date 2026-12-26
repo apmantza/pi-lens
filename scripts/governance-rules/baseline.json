@@ -202,11 +202,6 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
-			"signature": "turn-count-wait::tests/clients/turn-end-cap-consumed-state.test.ts::c0b2bc0f99cb#0",
-			"head": "while (pendingAuxiliaryCoverageSize() > 0 && turns < 20) {",
-			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
-		},
-		{
 			"signature": "turn-count-wait::tests/clients/widget-dependency-drift-delivery-cap.test.ts::458b7dff36cb#0",
 			"head": "for (let turn = 1; turn <= MAX_TURNS; turn++) {",
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
