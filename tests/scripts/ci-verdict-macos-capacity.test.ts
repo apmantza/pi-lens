@@ -581,3 +581,47 @@ describe("the macOS leg does not hold the verdict when no runner tested it (#648
 		expect(untested(result.lines)).toEqual([]);
 	});
 });
+
+// #3801: the leg now skips on a push and on most pull requests. A skipped row
+// passes a discovered check silently; it must read "not tested".
+describe("a skipped macOS leg is not tested, never passed (#3801)", () => {
+	it.each([
+		["expanded", MACOS],
+		// What GitHub sends for a matrix job skipped by its `if`.
+		["raw template", "Install test (${{ matrix.os }})"],
+	])(
+		"passes the verdict and names the leg untested (%s name)",
+		async (_n, name) => {
+			const leg = queued();
+			Object.assign(leg.check_run, {
+				status: "completed",
+				conclusion: "skipped",
+				name,
+			});
+			const result = await verdict({
+				leg,
+				// A skipped row of another job is not a macOS statement.
+				others: [row("TLA+ models (shard 1/4)", "skipped", 2)],
+			});
+			expect(result.code).toBe(EXIT_SUCCESS);
+			expect(untested(result.lines)).toEqual([
+				`Untested on macOS: ${MACOS} (skipped; it runs nightly)`,
+			]);
+		},
+	);
+});
+
+// #3801: a newer master push cancels the older run's test shards, so its
+// aggregate and gate fail. Recurrence: that run read as a red `master`.
+describe("a master run a newer push overtook (#3801)", () => {
+	it("reads as cancelled: neither red nor passed", async () => {
+		const result = await verdict({
+			leg: queued(),
+			others: [
+				row("Unit tests (shard 1/8)", "cancelled", 2),
+				row("Unit tests", "failure", 3),
+			],
+		});
+		expect(result.code).toBe(EXIT_PENDING);
+	});
+});

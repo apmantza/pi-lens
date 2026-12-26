@@ -25,6 +25,9 @@ name: install-smoke
 #
 # - lsp-handshake: by dispatch only (#5182); the tool-smoke nightly runs it.
 #
+# - macos-nightly: on schedule and dispatch only (#3801), ci.yml's macOS
+#            install leg. A push runs no macOS cell here or there.
+#
 # Together they reproduce the #285 (pnpm symlink store) / #335 (nested npm)
 # conditions end to end. Resolution failures are hard failures; the build-script
 # assets pnpm/bun skip (ast-grep CLI, tree-sitter grammars) are soft-warned.
@@ -262,6 +265,20 @@ jobs:
   # RPC. npmCommand is derived from the install method, so the pnpm cell drives
   # the pnpm symlink store (#285) end to end. Installs the PUBLISHED pi-lens (what
   # users get) — guards the shipped artifact; the `smoke` job guards current code.
+  # #3801: the nightly home of ci.yml's `Install test (macos-latest)` leg, which
+  # pushes and most pull requests no longer run. A night with no macOS machine
+  # ends cancelled, not red; notify-install-smoke-drift reruns it once.
+  # scripts/last-macos-pass.mjs reads the last pass.
+  macos-nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      macos_only: true
+
   pi-load:
     name: pi-load · ${{ matrix.os }} · ${{ matrix.pi_install }}
     # #3043: this job carried `if: github.event_name != 'pull_request'`, so
@@ -297,7 +314,7 @@ jobs:
         # NOTE: no space after the JSON colon -- a plain YAML scalar may not
         # contain ": ", so `{"os": "macos-latest"}` makes this whole file
         # unparseable (every tests/config workflow test yaml.loads it).
-        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
+        exclude: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 # for the RPC driver
         with:
@@ -583,7 +600,7 @@ jobs:
         # NOTE: no space after the JSON colon -- a plain YAML scalar may not
         # contain ": ", so `{"os": "macos-latest"}` makes this whole file
         # unparseable (every tests/config workflow test yaml.loads it).
-        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
+        exclude: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && fromJSON('[{"os":"macos-latest"}]') || fromJSON('[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 # RPC driver
         with:

@@ -131,6 +131,22 @@ export const PR_SMOKE_PATHS = [
 	".github/workflows/install-smoke.yml",
 ];
 
+/** The test files of the macOS leg's POSIX `ps` proof (ci.yml). */
+const MACOS_POSIX_TESTS = [
+	"tests/scripts/process-scan.test.ts",
+	"tests/clients/instance-reaper-posix-ps.test.ts",
+	"tests/clients/process-snapshot-owner-tags.test.ts",
+];
+/** The test files of the macOS leg's APFS anchors (ci.yml). */
+const MACOS_ANCHOR_TESTS = [
+	"tests/clients/path-utils.test.ts",
+	"tests/clients/diagnostic-dispositions.test.ts",
+	"tests/mcp/lsp-host-exit-5699.test.ts",
+	"tests/real-harness/lsp-host-exit-5699.test.ts",
+	"tests/clients/safe-spawn-group-ledger-5985.test.ts",
+	"tests/real-harness/runner-host-exit-5703.test.ts",
+];
+
 /**
  * The paths ci.yml times (#4363): what session_start, dispatch
  * and the diagnostics-cache replay read, the sampler and gate script, and the
@@ -147,6 +163,9 @@ export const PR_SMOKE_PATHS = [
  * must still run the lanes it selects.
  */
 export const HOT_PATH_PATHS = [
+	// #3801: the leg installs and runs its anchors only for a hot-path diff.
+	...MACOS_POSIX_TESTS,
+	...MACOS_ANCHOR_TESTS,
 	"clients/**",
 	"tools/**",
 	"rules/**",
@@ -262,6 +281,7 @@ export const INSTALL_PATHS = [
  * singletons, generation guard) is cross-cutting and stays off this list.
  */
 export const POSIX_PROCESS_PATHS = [
+	...MACOS_POSIX_TESTS,
 	"clients/process-snapshot.ts",
 	"clients/resource-sampler.ts",
 	"clients/child-unref.ts",
@@ -272,6 +292,32 @@ export const POSIX_PROCESS_PATHS = [
 	"scripts/lib/process-scan.d.mts",
 	// The workflow that runs the proof: its edited lines must run all of the above.
 	".github/workflows/ci.yml",
+];
+
+/**
+ * Paths whose pull request runs ci.yml's `Install test (macos-latest)` leg
+ * (#3801): install, process and startup code. A push to `master` runs no macOS
+ * leg; the install-smoke nightly runs it. Every other change skips it, which
+ * scripts/ci-verdict.mjs reports as not tested.
+ */
+export const MACOS_PATHS = [
+	...INSTALL_PATHS,
+	...POSIX_PROCESS_PATHS,
+	...MACOS_ANCHOR_TESTS,
+	// The classifier: an edit to it must still run what it selects.
+	"scripts/ci-changed-files.mjs",
+	// Startup.
+	"index.ts",
+	"clients/runtime-session.ts",
+	// Spawning, teardown and path identity, where macOS differs.
+	"clients/safe-spawn.ts",
+	"clients/spawn-*.ts",
+	"clients/process-*.ts",
+	"clients/path-utils.ts",
+	"clients/diagnostic-dispositions.ts",
+	"clients/host-tool-path.ts",
+	"clients/lsp/launch.ts",
+	"clients/lsp/client.ts",
 ];
 
 /** Label that forces `trust=true` on a PR or its linked issue (#5855). */
@@ -586,7 +632,7 @@ function isKnownRepoPath(path) {
  * @param {string[]} paths every path the diff touches (a rename contributes
  *   both its old and new path)
  * @param {{ labels?: readonly string[] }} [options]
- * @returns {{ code: boolean, formal: boolean, formalDirs: string, smoke: boolean, hotpath: boolean, install: boolean, trust: boolean, reason: string }}
+ * @returns {{ code: boolean, formal: boolean, formalDirs: string, smoke: boolean, hotpath: boolean, install: boolean, trust: boolean, macos: boolean, reason: string }}
  */
 export function classifyChangedFiles(paths, options = {}) {
 	if (!Array.isArray(paths) || paths.length === 0)
@@ -599,6 +645,7 @@ export function classifyChangedFiles(paths, options = {}) {
 			install: true,
 			posix: true,
 			trust: true,
+			macos: true,
 			reason: "no changed files listed",
 		};
 	if (paths.length >= PR_FILES_API_CAP)
@@ -611,6 +658,7 @@ export function classifyChangedFiles(paths, options = {}) {
 			install: true,
 			posix: true,
 			trust: true,
+			macos: true,
 			reason: `${paths.length} files reaches the API listing cap`,
 		};
 	const smoke = paths.some((path) => matchesPathList(path, PR_SMOKE_PATHS));
@@ -619,6 +667,7 @@ export function classifyChangedFiles(paths, options = {}) {
 	const posix = paths.some((path) =>
 		matchesPathList(path, POSIX_PROCESS_PATHS),
 	);
+	const macos = paths.some((path) => matchesPathList(path, MACOS_PATHS));
 	const labels = Array.isArray(options.labels) ? options.labels : [];
 	const hasSecurityLabel = labels.some(
 		(label) =>
@@ -644,6 +693,7 @@ export function classifyChangedFiles(paths, options = {}) {
 			install,
 			posix,
 			trust,
+			macos,
 			reason: `code paths in the diff: ${nonDocs.slice(0, 3).join(", ")}${nonDocs.length > 3 ? `, +${nonDocs.length - 3} more` : ""}`,
 		};
 	return {
@@ -655,6 +705,7 @@ export function classifyChangedFiles(paths, options = {}) {
 		install,
 		posix,
 		trust,
+		macos,
 		reason: `docs-only diff (${paths.length} files)`,
 	};
 }
@@ -810,6 +861,7 @@ export function run(argv, io = {}) {
 			install: true,
 			posix: true,
 			trust: true,
+			macos: true,
 			reason: `${options.event} runs the full suite`,
 		};
 		// An unreadable, empty, or capped range runs both checks.
@@ -857,16 +909,17 @@ export function run(argv, io = {}) {
 				install: true,
 				posix: true,
 				trust: true,
+				macos: true,
 				reason: `changed files unreadable (${message.split("\n")[0]})`,
 			};
 		}
 	}
-	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} posix=${result.posix} trust=${result.trust} -- ${result.reason}; formal_dirs=${result.formalDirs}`;
+	const line = `changes: code=${result.code} formal=${result.formal} smoke=${result.smoke} hotpath=${result.hotpath} install=${result.install} posix=${result.posix} trust=${result.trust} macos=${result.macos} -- ${result.reason}; formal_dirs=${result.formalDirs}`;
 	log(line);
 	if (env.GITHUB_OUTPUT)
 		fs.appendFileSync(
 			env.GITHUB_OUTPUT,
-			`code=${result.code}\nformal=${result.formal}\nformal_dirs=${result.formalDirs}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\nposix=${result.posix}\ntrust=${result.trust}\n`,
+			`code=${result.code}\nformal=${result.formal}\nformal_dirs=${result.formalDirs}\nsmoke=${result.smoke}\nhotpath=${result.hotpath}\ninstall=${result.install}\nposix=${result.posix}\ntrust=${result.trust}\nmacos=${result.macos}\n`,
 		);
 	if (env.GITHUB_STEP_SUMMARY)
 		fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);

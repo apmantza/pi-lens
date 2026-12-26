@@ -32,18 +32,34 @@ full suite) skips no test job: the Unit shards and every
 other test job always run, because a docs edit can red tests outside tests/config
 (`docs/public-api-stability.md`, `docs/*_rules_catalog.md`). The one exception
 is the `Install test` legs: outside `INSTALL_PATHS` in that script
-they report success without installing — except the macOS leg of a pull
-request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
+they report success without installing — except the macOS leg when it runs on a
+pull request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
 anchors pair (a recorded anchor failure reds that leg through the
 pair's evaluated floor, #6413; ci-verdict gates it, `CI gate` does not). The pair otherwise runs on non-pull_request
 events.
-The macOS leg and runner capacity (#6483). `CI gate` needs the Linux and
+
+The macOS leg and runner capacity (#6483, #3801). `CI gate` needs the Linux and
 Windows `Install test` legs, not `Install test (macos-latest)`. That leg is the
 job `install-test-macos` in `ci.yml`, with the same check name and the same
-steps (a YAML anchor), on the same pull requests and on master, where its
-failure still reds the run. `scripts/ci-verdict.mjs` judges it
-(`CAPACITY_LEGS`), and the macOS cells of `install-matrix.yml` by the same
-rule. A leg that failed on a runner is gating red, and a running one is
+steps (a YAML anchor). macOS machines were missing on 29 of 79 pull requests
+and 14 of 38 pushes, and the 74 legs that ran found no failure, so:
+
+- A pull request runs the leg only when it touches `MACOS_PATHS` in
+  `scripts/ci-changed-files.mjs` (install, process and startup code, and the
+  test files the leg runs). An unreadable or capped file list runs it.
+- A push to `master` runs no macOS leg, in `ci.yml` or in `install-smoke.yml`.
+- `install-smoke.yml`'s nightly (and a dispatch of it) runs the leg through the
+  job `macos-nightly`, which calls `ci.yml` with `macos_only`, beside its own
+  macOS `pi-load` and `mise-repro` cells. `notify-install-smoke-drift` reruns a
+  leg no machine took once; the next night tries again.
+- A skipped leg is not a pass: ci-verdict prints `Untested on macOS: Install
+  test (macos-latest) (skipped; it runs nightly)`.
+- `node scripts/last-macos-pass.mjs` prints the date and commit of the last
+  nightly pass. It exits 0 within three days, 1 when older or absent, and 2 when
+  the runs cannot be read. It warns; it does not block a release.
+
+`scripts/ci-verdict.mjs` judges the leg (`CAPACITY_LEGS`), and the macOS cells
+of `install-matrix.yml` by the same rule. A leg that failed on a runner is gating red, and a running one is
 pending. A job that hits `timeout-minutes`, or is cancelled, on a runner
 concludes `cancelled` and holds as pending. A queued leg, or one GitHub
 cancelled because no runner took it, does not hold: the verdict is whatever the
@@ -131,7 +147,7 @@ failed read, runs the full CI:
 - `CI gate` is green, so each job that the push would skip passed. Every other
   job is green too. `Unit tests`, `TLA+ models` and `TLA+ checks` may be skipped,
   as on any green run.
-- The run may still be open: the macOS leg is not read. No push skips it.
+- The run may still be open: the macOS leg is not read.
 - The run recorded the commit it tested, and that commit has the pushed tree.
 
 GitHub's run object names only the pull request's head, not the merge commit
@@ -142,7 +158,7 @@ branch, to test against the new base. Equal trees also mean equal workflow
 files, because a `pull_request` run takes `ci.yml` from its merge commit.
 
 A push that relies on a run still runs `Changed files`, `actionlint &
-markdownlint`, all three `Install test` legs and `CI gate`. The install legs do
+markdownlint`, the Linux and Windows `Install test` legs and `CI gate`. The install legs do
 their full work on a push, on a manual run, and on a pull request that changes
 an install path (`INSTALL_PATHS` in `scripts/ci-changed-files.mjs`), and `actionlint & markdownlint` saves the cache
 that pull requests restore. `reuse-pr-run` itself fills the npm cache of the
@@ -153,6 +169,32 @@ Read them from the run it names: its `Reuse a pull request run` job has a step
 `Reused run <id>`, and `reusedRunId` reads it. `scripts/check-ci-job-p90.mjs`
 does this. The nightly test history already collects the artifacts of pull
 request runs. To force the full suite on `master`, dispatch `ci.yml`.
+
+## A newer push to master stops the older test run
+
+`test` and `unit-tests-windows` in `ci.yml` share one concurrency group per job
+(and shard) for first-attempt pushes of `master`'s head, so a newer push
+cancels the older run's jobs (#3801: 10 of 19 full runs were overtaken). Nothing else
+cancels: not the workflow, not `reuse-pr-run` or `actionlint & markdownlint`
+(they fill caches), and not the release. A rerun, a pull request and a dispatch
+each get their own group.
+
+If a test job is stopped before its tests finish, `Unit tests` and `CI gate`
+of that commit conclude failure, and `scripts/ci-verdict.mjs` reports
+`cancelled` (pending). A shard stopped after its tests passed still counts as
+passed (#4672). `scripts/reuse-pr-run.mjs` reads pull request runs only,
+`scripts/check-ci-job-p90.mjs` drops a job cancelled before the warning line
+of its cap, and the test history has no result file from a cancelled shard. A
+newer push that reuses a pull request run cancels nothing, and that run is its
+result.
+
+GitHub orders a group by when a job starts waiting, not by push order. So the
+last step of `reuse-pr-run` reads `master`'s head, and only the run of that
+commit joins the shared group. An older run that is slow to get there, or a run
+whose read failed, gets its own group and runs in full. What remains: a push
+that lands between that step and the test jobs' start, whose jobs start first,
+is cancelled by the older run. That commit reads cancelled, never green;
+dispatch `ci.yml` to test it.
 
 ## The final checks
 

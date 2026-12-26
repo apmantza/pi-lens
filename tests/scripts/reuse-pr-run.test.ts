@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	checkNewest,
+	findReusableRun,
 	main,
 	REUSED_RUN_STEP,
 	reusedRunId,
@@ -421,5 +423,102 @@ describe("reuse of a pull request run on a push to master (#3801)", () => {
 		// GitHub lists the step of a full run under its unexpanded name.
 		expect(reusedRunId(row("skipped"))).toBeNull();
 		expect(reusedRunId(JSON.parse(RECORDED).jobs)).toBeNull();
+	});
+});
+
+// #3801: GitHub orders a concurrency group by when a job starts waiting, not by
+// push order. Recurrence prevented: a slow older run cancels the newest
+// commit's test jobs, which then has no result.
+describe("only master's head may join the master test group (#3801)", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "pi-lens-newest-"));
+		vi.stubEnv("GITHUB_TOKEN", "token");
+		vi.stubEnv("GITHUB_API_URL", "https://api.github.com");
+		vi.stubEnv("GITHUB_REPOSITORY", REPO);
+		vi.spyOn(console, "log").mockImplementation(() => {});
+	});
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+	});
+
+	async function newest(response: () => Response) {
+		const output = join(dir, "output");
+		writeFileSync(output, "");
+		await checkNewest({ GITHUB_SHA: PUSHED, GITHUB_OUTPUT: output }, (async (
+			input: string,
+		) => {
+			expect(new URL(input).pathname).toBe(
+				`/repos/${REPO}/git/ref/heads/master`,
+			);
+			return response();
+		}) as typeof fetch);
+		return readFileSync(output, "utf8");
+	}
+
+	it("says newest when master's head is this commit", async () => {
+		expect(await newest(() => Response.json({ object: { sha: PUSHED } }))).toBe(
+			"newest=true\n",
+		);
+	});
+
+	it.each([
+		["master moved on", () => Response.json({ object: { sha: HEAD } })],
+		["the read fails", () => new Response("{}", { status: 502 })],
+		["the reply names no commit", () => Response.json({})],
+	])("says nothing when %s", async (_case, response) => {
+		expect(await newest(response)).toBe("");
+	});
+});
+
+// #3801 F2: a skipped matrix job is named by its raw template, so a pull request
+// run that skipped its macOS leg read as red and the push ran everything again.
+describe("a pull request run whose macOS leg was skipped (#3801)", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	it("is still relied on", async () => {
+		vi.stubEnv("GITHUB_TOKEN", "token");
+		vi.stubEnv("GITHUB_API_URL", "https://api.github.com");
+		vi.stubEnv("GITHUB_REPOSITORY", REPO);
+		const listing = JSON.parse(
+			readFileSync(
+				resolve(
+					import.meta.dirname,
+					"../fixtures/reuse-pr-run/pr-run-51810988286-jobs.json",
+				),
+				"utf8",
+			),
+		) as { total_count: number; jobs: Job[] };
+		const leg = listing.jobs.find(
+			(row) => row.name === "Install test (macos-latest)",
+		);
+		if (!leg) throw new Error("no recorded macOS leg");
+		Object.assign(leg, {
+			name: "Install test (${{ matrix.os }})",
+			conclusion: "skipped",
+			steps: [],
+		});
+		const state = github();
+		state.listing = listing;
+		const tested = listing.jobs
+			.flatMap((row) => row.steps)
+			.find((step) => step.name.startsWith(TESTED_COMMIT_STEP));
+		if (!tested) throw new Error("no recorded tested commit");
+		state.commits[tested.name.slice(TESTED_COMMIT_STEP.length)] = {
+			tree: { sha: TREE },
+			parents: [],
+		};
+		const found = await findReusableRun({
+			sha: PUSHED,
+			repository: REPO,
+			token: "token",
+			fetchImpl: serve(state),
+		});
+		expect(found.reason).toBe("");
+		expect(found.run?.id).toBe(77);
 	});
 });

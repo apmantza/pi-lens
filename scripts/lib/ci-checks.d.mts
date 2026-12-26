@@ -12,6 +12,7 @@ export declare function isUnitTestsShardJobName(name: unknown): boolean;
 export declare const ADVISORY_CHECKS: Set<string>;
 export declare function isNonPrCiEvent(event: unknown): boolean;
 export declare const INSTALL_TEST_MACOS: string;
+export declare const INSTALL_TEST_SKIPPED: string;
 export declare const CAPACITY_LEGS: ReadonlySet<string>;
 export declare const FINAL_CHECKS_LABEL: string;
 export declare const FINAL_CHECKS: readonly string[];

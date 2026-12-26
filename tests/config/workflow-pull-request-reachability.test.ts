@@ -238,6 +238,8 @@ const EXEMPTIONS: Readonly<Record<string, string>> = {
 		"pull_request_target gated on github.event.pull_request.merged == true: it verifies what the close keywords DID once the PR is merged, which cannot be observed before the merge",
 	".github/workflows/install-smoke.yml::lsp-handshake":
 		"dispatch only (#5182): tool-smoke.yml's nightly runs the same handshake command on master and files an issue on red; a branch proves it by dispatching install-smoke.yml",
+	".github/workflows/install-smoke.yml::macos-nightly":
+		"schedule and dispatch only (#3801): it is the nightly call of ci.yml's macOS leg; a pull request that touches a macOS path runs that leg as ci.yml's own job",
 	".github/workflows/tla-nightly.yml::report":
 		"the #3878 nightly tracking-issue writer reads merged history and files, updates or closes one issue; only scheduled or manual master runs may write that record. PRs exercise the TLC shard runner and the drift reporter tests without an issue-write token",
 };
@@ -255,6 +257,8 @@ describe("every PR-triggerable workflow job is reachable on a pull request (#304
 				".github/workflows/ci.yml::unit-tests",
 				".github/workflows/close-keyword-verification.yml::verify",
 				".github/workflows/install-smoke.yml::lsp-handshake",
+				// #3801: the nightly macOS leg; a pull request runs ci.yml's own job.
+				".github/workflows/install-smoke.yml::macos-nightly",
 				".github/workflows/tla-nightly.yml::report",
 			]);
 			assertSortedRegistry(
