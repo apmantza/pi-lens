@@ -112,9 +112,10 @@ pi-lens asks the agent to fix errors its edits did not introduce. Set it to
 
 - The orientation requires fixes only for blocking errors the agent's own edits
   introduce; pre-existing ones are reported.
-- An old linter error (one the file held before the edit) is still listed in
-  full and marked as old, on the edit, at turn end and at idle time, without a
-  request to fix it. A late old error from a scanner starts no idle-time
+- An old error from a linter or scanner (one the file held before the edit) is
+  still listed and marked as old, on the edit, at turn end and at idle time,
+  without a request to fix it. The full row comes once; while the conversation
+  holds it, later messages count it in one line. A late old error from a scanner starts no idle-time
   request; it goes with the turn-end message. An error whose age pi-lens cannot
   tell counts as new.
 
