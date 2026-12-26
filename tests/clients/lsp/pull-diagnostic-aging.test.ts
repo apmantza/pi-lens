@@ -201,8 +201,8 @@ async function armPullServer(answers: Array<Promise<unknown> | undefined>) {
 		pulls,
 		step,
 		drained,
-		ask: (options?: { minVersion?: number }) =>
-			timed(() => client.waitForDiagnostics(file, BUDGET_MS, options)),
+		ask: (options?: { minVersion?: number }, budgetMs = BUDGET_MS) =>
+			timed(() => client.waitForDiagnostics(file, budgetMs, options)),
 		askWorkspace: () =>
 			timed(() => client.requestWorkspaceDiagnostics(BUDGET_MS)),
 	};
@@ -394,23 +394,32 @@ describe("#6627 a pull that ran out of time", () => {
 	});
 
 	// Recurrence: a finding stored before the ask read as this ask's answer.
-	it("does not let an older stored finding answer an ask that sent nothing", async () => {
-		const server = await armPullServer([]);
-		await server.ask();
-		const publish = async () => {
-			await server.peer.sendNotification("textDocument/publishDiagnostics", {
-				uri: pathToFileURL(server.file).href,
-				diagnostics: FINDING.items,
-			});
-			await server.drained();
-			// The client stores a publish after its quiet window.
-			for (let i = 0; i < 100; i += 1) await server.step();
-			expect(server.client.getDiagnostics(server.file)).toHaveLength(1);
-		};
-		await publish();
-		expect((await server.ask()).result).toBe("deadline-expired");
-		// One published after the caller's baseline is the server's own answer.
-		expect((await server.ask({ minVersion: 0 })).result).toBe("answered");
-		expect(server.pulls).toHaveLength(1);
-	});
+	it.each([
+		["an earlier request is open", BUDGET_MS],
+		["its budget is used up", 1],
+	])(
+		"does not let an older stored finding answer an ask that sent nothing: %s",
+		async (_name, budgetMs) => {
+			const server = await armPullServer([]);
+			await server.ask({}, budgetMs);
+			const sent = budgetMs === BUDGET_MS ? 1 : 0;
+			const publish = async () => {
+				await server.peer.sendNotification("textDocument/publishDiagnostics", {
+					uri: pathToFileURL(server.file).href,
+					diagnostics: FINDING.items,
+				});
+				await server.drained();
+				// The client stores a publish after its quiet window.
+				for (let i = 0; i < 100; i += 1) await server.step();
+				expect(server.client.getDiagnostics(server.file)).toHaveLength(1);
+			};
+			await publish();
+			expect((await server.ask({}, budgetMs)).result).toBe("deadline-expired");
+			// One published after the caller's baseline is the server's own answer.
+			expect((await server.ask({ minVersion: 0 }, budgetMs)).result).toBe(
+				"answered",
+			);
+			expect(server.pulls).toHaveLength(sent);
+		},
+	);
 });

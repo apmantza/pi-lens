@@ -555,6 +555,39 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		30_000,
 	);
 
+	// Recurrence: #6627, a touch that waited without a request left no record.
+	// One row per server and file, however often the file is asked again.
+	it("writes one row per file for the requests that were not sent (#6627)", async () => {
+		stopFastClock();
+		writeDurableLatencyRows();
+		const first = register({ FAKE_LSP_RESPOND_PULL_WITH: "timeout" });
+		const files = [first, path.join(tmp, "second.fkr")];
+		for (let i = 0; i < 3; i += 1)
+			for (const file of files)
+				await touch(file, DIRTY, { maxDiagnosticsWaitMs: 200 });
+		await flushLatencyLog();
+		const { rows, skipped } = readNdjsonRows<{
+			phase?: string;
+			filePath?: string;
+			metadata?: Record<string, unknown>;
+		}>(getLatencyLogPath());
+		expect(skipped).toBe(0);
+		expect(
+			rows
+				.filter((row) => row.phase === "lsp_pull_skipped_request_open")
+				.map(({ filePath, metadata }) => ({ filePath, metadata })),
+		).toEqual(
+			files.map(normalizeMapKey).map((file) => ({
+				filePath: normalizeLoggedPath(file),
+				metadata: {
+					cause: "open-limit",
+					identity: `fake-rust::${file}`,
+					server: "fake-rust",
+				},
+			})),
+		);
+	}, 30_000);
+
 	// `health:"warning"` is a ready server (rust-analyzer says so for proc-macro
 	// and build-script problems): its answers stay verdicts. Recurrence (verify
 	// of #5495 r2, M13): reading `warning` as a failed load passed with an error
