@@ -24,17 +24,25 @@ import { Text, visibleWidth } from "./deps/pi-tui.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { DEAD_LINE_ANNOTATION } from "./demoted-finding-render.js";
 import { normalizeRuleId } from "./dispatch/rule-id-normalize.js";
-import type { Diagnostic } from "./dispatch/types.js";
+import {
+	asksOldErrorFixes,
+	inFileBeforeNote,
+	isOld,
+	wasCut,
+} from "./dispatch/late-delta.js";
+import { type Diagnostic, isReportedError } from "./dispatch/types.js";
 import type { RenderedFor } from "./dispatch/utils/format-utils.js";
 import { errorClassName } from "./error-class.js";
 import { hashText } from "./finding-identity.js";
 import { freshnessFromMtime, statFindingPath } from "./freshness.js";
 import {
+	formatBlockerPlaces,
 	inlineBlockerLines,
 	isCrossFileBlocker,
 	MAX_SHOWN_PLACES,
 } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
+import { normalizeMapKey } from "./path-utils.js";
 import { fitLines, fittedLines } from "./tui-fit.js";
 import { isFields, isText } from "./turn-end-deliveries.js";
 
@@ -85,7 +93,7 @@ const ROW_KINDS = ["error", "typo", "warn", "style"] as const;
 
 /** #6623: one late linter row, as far as the transcript needs to know it. */
 export interface ToldRow {
-	/** The finding (file, rule, message), "@" and the place the row names. */
+	/** The file and rule, "/", the message, "@" and the place the row names. */
 	id: string;
 	kind: (typeof ROW_KINDS)[number];
 	/** As the row names it. */
@@ -95,6 +103,8 @@ export interface ToldRow {
 	 * what the row told: reported again, it is news. Absent: it never counts.
 	 */
 	mtimeMs?: number | undefined;
+	/** #6625: told by the one line that stands for errors told in full before. */
+	short?: true | undefined;
 }
 
 const rowKind = (finding: Diagnostic): ToldRow["kind"] => {
@@ -103,7 +113,7 @@ const rowKind = (finding: Diagnostic): ToldRow["kind"] => {
 		(finding.rule ?? finding.id).startsWith("typos:")
 	)
 		return "typo";
-	if (finding.severity === "error") return "error";
+	if (isReportedError(finding)) return "error";
 	return finding.severity === "warning" ? "warn" : "style";
 };
 
@@ -124,9 +134,10 @@ export function toldRow(
 			: finding.message;
 	const facts = statFindingPath(filePath);
 	return {
+		// The path, not the shown name: two packages can name theirs alike.
 		id: `${hashText(
-			JSON.stringify([file, normalizeRuleId(rule), message.trim()]),
-		)}@${finding.line ?? 1}:${finding.column ?? 1}`,
+			JSON.stringify([normalizeMapKey(filePath), normalizeRuleId(rule)]),
+		)}/${hashText(message.trim())}@${finding.line ?? 1}:${finding.column ?? 1}`,
 		kind: rowKind(finding),
 		file,
 		...(facts.state === "present" ? { mtimeMs: facts.mtimeMs } : {}),
@@ -134,7 +145,16 @@ export function toldRow(
 }
 
 /** The finding a row names, wherever it stands. */
-const rowFinding = ({ id }: ToldRow): string => id.split("@")[0] ?? id;
+export const rowFinding = ({ id }: ToldRow): string => id.split("@")[0] ?? id;
+const rowPlace = ({ id }: ToldRow): string => id.split("@")[1] ?? "";
+const rowRule = (finding: string): string => finding.split("/")[0] ?? "";
+
+/** What was told as a warning is news as an error. */
+const covers = (
+	told: Pick<ToldRow, "kind"> | undefined,
+	row: ToldRow,
+): boolean =>
+	told !== undefined && (row.kind !== "error" || told.kind === "error");
 
 export type DeliverySource =
 	| "session-guidance"
@@ -337,15 +357,21 @@ export interface TranscriptView {
 	shownFindings(file: string, stale?: boolean): readonly ToldFinding[];
 	/**
 	 * The next request replays this late linter row (`toldRow`), and its file was
-	 * not written since the row was told.
+	 * not written since the row was told. A warning's row does not count for the
+	 * same finding as an error.
 	 */
 	showsRow(row: ToldRow): boolean;
 	/**
-	 * #6623: this row's finding already started a request since the user's last
-	 * prompt, wherever it stood then. A fix that fails each time would otherwise
-	 * keep the agent running.
+	 * #6625: the places of the errors like this one whose full row the next
+	 * request replays, whatever was written since: one for each such error.
 	 */
-	startedRequest(row: ToldRow): boolean;
+	shownInFull(row: ToldRow): readonly string[];
+	/**
+	 * #6623: every finding of these rows, as often as they hold it, already
+	 * started a request since the user's last prompt, wherever it stood then. A
+	 * fix that fails each time would otherwise keep the agent running.
+	 */
+	startedRequest(rows: readonly ToldRow[]): boolean;
 	/** The next request replays this paragraph or general text. */
 	showsSection(id: string): boolean;
 	/** The last text on `topic` that the next request replays is this one. */
@@ -373,6 +399,7 @@ const isRow = (value: unknown): value is ToldRow =>
 	isText(value.id) &&
 	isText(value.file) &&
 	(value.mtimeMs === undefined || typeof value.mtimeMs === "number") &&
+	(value.short === undefined || value.short === true) &&
 	ROW_KINDS.some((kind) => kind === value.kind);
 
 const isDelivery = (
@@ -430,7 +457,7 @@ const TOOL_RESULT_KEY = "pi-lens";
 /** #6599: a text pi-lens adds to a tool result, and what it tells. */
 export interface ToldText extends Pick<
 	FindingDetails,
-	"blockers" | "sections" | "topics"
+	"blockers" | "sections" | "topics" | "rows"
 > {
 	text: string;
 	/** #6623: the text is only the clean line; not stored. */
@@ -516,17 +543,83 @@ const named = (told: string): ToldFinding[] =>
 		return id ? [{ id, line }] : [];
 	});
 
+/** The told rows of one finding, as its file's last told write left them. */
+interface ShownRows {
+	mtimeMs: number | undefined;
+	/** By place; `full`: the error's whole row is still there to read. */
+	places: Map<string, { kind: ToldRow["kind"]; full: boolean }>;
+	/** Full rows of earlier writes that no short line has stood for yet. */
+	earlier: number;
+}
+
+const fullPlaces = (shown: ShownRows | undefined): string[] =>
+	[...(shown?.places ?? [])].flatMap(([place, { full }]) =>
+		full ? [place] : [],
+	);
+
+/** A row told after a write replaces what its finding told before the write. */
+function addShownRow(all: Map<string, ShownRows>, row: ToldRow): void {
+	const finding = rowFinding(row);
+	const before = all.get(finding);
+	const shown =
+		before && before.mtimeMs === row.mtimeMs
+			? before
+			: {
+					mtimeMs: row.mtimeMs,
+					places: new Map(),
+					earlier: fullPlaces(before).length,
+				};
+	all.set(finding, shown);
+	const at = rowPlace(row);
+	// One finding reported as an error and as a warning is the error.
+	if (shown.places.get(at)?.kind === "error" && row.kind !== "error") return;
+	// A short line is only as good as the full text it stands for: compacted
+	// away, the error is told in full again.
+	const full = row.short
+		? shown.places.get(at)?.full === true || shown.earlier-- > 0
+		: row.kind === "error";
+	shown.places.set(at, { kind: row.kind, full });
+}
+
+/**
+ * The short line names an error by its place and rule. With A told, then B of
+ * the same rule after a write that A is not reported for, "as before" would
+ * read as B: A's full text no longer counts (#6599).
+ */
+function endReplacedErrors(
+	all: Map<string, ShownRows>,
+	told: readonly ToldRow[],
+): void {
+	for (const row of told) {
+		if (row.kind !== "error" || row.short) continue;
+		const rule = rowRule(rowFinding(row));
+		for (const [finding, shown] of all)
+			if (rowRule(finding) === rule && shown.mtimeMs !== row.mtimeMs)
+				all.delete(finding);
+	}
+}
+
+/** What one late message told, counted: the errors apart from the rest. */
+function countFindings(rows: readonly ToldRow[]): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const row of rows) {
+		const key = `${rowFinding(row)}${row.kind === "error" ? " error" : ""}`;
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
+	return counts;
+}
+
 /** Reads the session on the first question, once: a view lasts one hook. */
 export function readTranscript(session: SessionReader): TranscriptView {
 	let branch: Set<string> | undefined;
-	let started: Set<string> | undefined;
+	let started: Map<string, number> | undefined;
 	let context:
 		| {
 				ids: Set<string>;
 				blockers: Map<string, { stale: boolean; findings: ToldFinding[] }>;
 				sections: Set<string>;
 				topics: Map<string, string>;
-				rows: Map<string, ToldRow>;
+				rows: Map<string, ShownRows>;
 		  }
 		| undefined;
 	const replayed = () => {
@@ -538,11 +631,12 @@ export function readTranscript(session: SessionReader): TranscriptView {
 		>();
 		const sections = new Set<string>();
 		const topics = new Map<string, string>();
-		const rows = new Map<string, ToldRow>();
+		const rows = new Map<string, ShownRows>();
 		for (const details of detailsOf(session.buildContextEntries())) {
 			for (const { id } of details.deliveries) ids.add(id);
 			for (const id of details.sections ?? []) sections.add(id);
-			for (const row of details.rows ?? []) rows.set(row.id, row);
+			for (const row of details.rows ?? []) addShownRow(rows, row);
+			endReplacedErrors(rows, details.rows ?? []);
 			for (const { topic, id } of details.topics ?? []) topics.set(topic, id);
 			for (const file of details.resolved ?? []) blockers.delete(file);
 			// A later text about a file states what is open there: a finding it
@@ -577,18 +671,23 @@ export function readTranscript(session: SessionReader): TranscriptView {
 			const shown = replayed().blockers.get(file);
 			return shown?.stale === stale ? shown.findings : [];
 		},
-		showsRow: ({ id, mtimeMs }) => {
-			const told = replayed().rows.get(id)?.mtimeMs;
+		showsRow: (row) => {
+			const shown = replayed().rows.get(rowFinding(row));
 			return (
-				told !== undefined &&
+				shown?.mtimeMs !== undefined &&
+				covers(shown.places.get(rowPlace(row)), row) &&
 				// Both are the file's own time, so no clock skew needs a tolerance.
-				freshnessFromMtime({ mtimeMs, referenceMs: told, toleranceMs: 0 })
-					.verdict === "fresh"
+				freshnessFromMtime({
+					mtimeMs: row.mtimeMs,
+					referenceMs: shown.mtimeMs,
+					toleranceMs: 0,
+				}).verdict === "fresh"
 			);
 		},
-		startedRequest: (row) => {
+		shownInFull: (row) => fullPlaces(replayed().rows.get(rowFinding(row))),
+		startedRequest: (rows) => {
 			if (!started) {
-				started = new Set();
+				started = new Map();
 				for (const entry of session.getBranch()) {
 					if (entry.type === "message" && entry.message.role === "user")
 						started.clear();
@@ -596,11 +695,15 @@ export function readTranscript(session: SessionReader): TranscriptView {
 						entry.type === "custom_message" &&
 						entry.customType === LATE_FINDINGS_CUSTOM_TYPE
 					)
-						for (const one of readDetails(entry.details)?.rows ?? [])
-							started.add(rowFinding(one));
+						for (const [key, count] of countFindings(
+							readDetails(entry.details)?.rows ?? [],
+						))
+							started.set(key, Math.max(count, started.get(key) ?? 0));
 				}
 			}
-			return started.has(rowFinding(row));
+			return [...countFindings(rows)].every(
+				([key, count]) => count <= (started?.get(key) ?? 0),
+			);
 		},
 		showsSection: (id) => replayed().sections.has(id),
 		showsLast: ({ topic, id }) => replayed().topics.get(topic) === id,
@@ -675,14 +778,126 @@ const firstSentence = (message: string): string =>
  * sentence, so a long rule text does not push the row past the message cap.
  */
 export const lateRowLine = (file: string, finding: Diagnostic): string =>
-	`  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${firstSentence(finding.message)}`;
+	`  ${file}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${firstSentence(finding.message)}${inFileBeforeNote(finding)}`;
+
+/** What to say of the rows of one late answer or one edit ({@link splitLateRows}). */
+export interface SplitRows {
+	/** Told in full. */
+	listed: Diagnostic[];
+	/** Old and unplaced errors whose full text the next request replays. */
+	repeated: Diagnostic[];
+	/** The one line that stands for `repeated`, empty when there are none. */
+	repeatedLine: string;
+	/** Warnings pi-lens cannot place, and the line that counts them. */
+	unknown: Diagnostic[];
+	unknownLine: string;
+	/** How many rows delta hides. */
+	old: number;
+	/** How many rows were told since the file was last written. */
+	alreadyTold: number;
+	/** The record of each listed and each repeated row. */
+	rowOf: ReadonlyMap<Diagnostic, ToldRow>;
+}
+
+/**
+ * #6623, #6625: what the edit, turn end and idle say of a file's rows. A row
+ * told since the file's last write is told by it. After a write every error is
+ * told again: in full, or on the short line while the transcript shows its full
+ * text; a new one is always told in full. A warning is listed only when it is
+ * new, or when the size cap cut it before the agent read it.
+ */
+export function splitLateRows(
+	found: readonly Diagnostic[],
+	about: {
+		/** The file as the text names it, and its path. */
+		file: string;
+		filePath: string;
+		/** Absent (MCP): nothing counts as told. */
+		transcript?: Pick<TranscriptView, "showsRow" | "shownInFull"> | undefined;
+		/** The rows the message holds already (the ast-grep twin). */
+		composed?: ReadonlyMap<string, ToldRow> | undefined;
+		/** The rows answer a write made now, so none was told since. */
+		afterWrite?: boolean | undefined;
+	},
+): SplitRows {
+	const { file, transcript } = about;
+	const rowOf = new Map<Diagnostic, ToldRow>();
+	const seen = new Map<string, ToldRow>();
+	const full = new Map<string, string[]>();
+	const marked: { finding: Diagnostic; row: ToldRow; left: string[] }[] = [];
+	const unknown: Diagnostic[] = [];
+	let old = 0;
+	let alreadyTold = 0;
+	for (const finding of found) {
+		const row = toldRow(finding, file, about.filePath);
+		if (
+			covers(seen.get(row.id), row) ||
+			covers(about.composed?.get(row.id), row) ||
+			(!about.afterWrite && transcript?.showsRow(row))
+		) {
+			alreadyTold += 1;
+			continue;
+		}
+		seen.set(row.id, row);
+		const id = rowFinding(row);
+		const isError = isReportedError(finding);
+		if (!isError && finding.lateDelta !== undefined && !wasCut(id)) {
+			if (isOld(finding)) old += 1;
+			else unknown.push(finding);
+			continue;
+		}
+		rowOf.set(finding, row);
+		if (!isError || finding.lateDelta === undefined) continue;
+		const left = full.get(id) ?? [...(transcript?.shownInFull(row) ?? [])];
+		full.set(id, left);
+		marked.push({ finding, row, left });
+	}
+	// Equal errors: those that stand where their full row says come first, then
+	// as many moved ones as the transcript shows. One more is told in full.
+	const repeated = new Set<Diagnostic>();
+	const repeat = (one: (typeof marked)[number], at: number): void => {
+		if (at < 0 || repeated.has(one.finding)) return;
+		one.left.splice(at, 1);
+		repeated.add(one.finding);
+		rowOf.set(one.finding, { ...one.row, short: true });
+	};
+	for (const one of marked) repeat(one, one.left.indexOf(rowPlace(one.row)));
+	for (const one of marked) repeat(one, one.left.length - 1);
+	const same = [...repeated];
+	const [first] = same;
+	const single = same.length === 1;
+	const asks = asksOldErrorFixes() && same.some(isOld);
+	const more = unknown.length;
+	return {
+		listed: [...rowOf.keys()].filter((one) => !repeated.has(one)),
+		repeated: same,
+		repeatedLine: first
+			? `The same ${same.length} error${single ? "" : "s"} as before ${single ? "is" : "are"} still in ${file}${formatBlockerPlaces(same, first.filePath)}${asks ? `; fix ${single ? "it" : "them"} too` : ""}.`
+			: "",
+		unknown,
+		unknownLine: more
+			? `pi-lens cannot tell whether ${more} more note${more === 1 ? " is" : "s are"} new; not listed.`
+			: "",
+		old,
+		alreadyTold,
+		rowOf,
+	};
+}
+
+/** The rows `split` says something of, in the order they are printed. */
+export const saidRows = (split: SplitRows): Diagnostic[] => [
+	...split.listed,
+	...split.repeated,
+	...split.unknown,
+];
 
 /** #6623: a part of a message with late findings. */
 export interface LateFindingsPart {
 	text: string;
 	/**
-	 * In the order printed, each with the end of its place and rule in `text`: a
-	 * row cut after that is told, for the agent can find it.
+	 * In the order printed, each with the end of what tells it in `text`: its
+	 * place and rule, or the line it is counted on. A row cut after that is
+	 * told, for the agent can find it.
 	 */
 	rows: { finding: Diagnostic; headEnd: number }[];
 }
@@ -693,7 +908,7 @@ export interface LateFindingsPart {
  */
 export function lateFindingsPart(args: {
 	file: string;
-	findings: readonly Diagnostic[];
+	split: SplitRows;
 	/** The server that answered; absent: each finding names its tool. */
 	tool?: string | undefined;
 	suppressed: number;
@@ -702,15 +917,17 @@ export function lateFindingsPart(args: {
 	/** How many rows the size cap leaves in the message; absent: all. */
 	shown?: number | undefined;
 }): LateFindingsPart {
+	const { split } = args;
+	const toolOf = (finding: Diagnostic): string =>
+		args.tool ??
+		(finding.tool === "lsp"
+			? (finding.rule?.split(":")[0] ?? "the language server")
+			: finding.tool);
 	const byTool = new Map<string, Diagnostic[]>();
 	// Errors first: the size cap cuts from the end.
 	const rank = (one: Diagnostic) => ROW_KINDS.indexOf(rowKind(one));
-	for (const finding of [...args.findings].sort((a, b) => rank(a) - rank(b))) {
-		const tool =
-			args.tool ??
-			(finding.tool === "lsp"
-				? (finding.rule?.split(":")[0] ?? "the language server")
-				: finding.tool);
+	for (const finding of [...split.listed].sort((a, b) => rank(a) - rank(b))) {
+		const tool = toolOf(finding);
 		byTool.set(tool, [...(byTool.get(tool) ?? []), finding]);
 	}
 	const note =
@@ -737,6 +954,18 @@ export function lateFindingsPart(args: {
 			rows.push({ finding, headEnd: text.length + head });
 			text += line;
 		}
+	}
+	const counted = [...split.repeated, ...split.unknown];
+	if (!text && counted.length > 0)
+		text = `${[...new Set(counted.map(toolOf))].join(", ")} on ${args.file}${note}:`;
+	for (const [line, findings] of [
+		[split.repeatedLine, split.repeated],
+		[split.unknownLine, split.unknown],
+	] as const) {
+		if (!line) continue;
+		text += `\n  ${line}`;
+		for (const finding of findings)
+			rows.push({ finding, headEnd: text.length });
 	}
 	return { text, rows };
 }
@@ -820,6 +1049,8 @@ export interface ToldLine {
 	/** Exactly the text pi-lens added. */
 	text: string;
 	blockers: ToldBlocker[];
+	/** #6625: the errors it tells that do not block. */
+	rows?: ToldRow[] | undefined;
 	/** The result was turned into an error, and no count says why. */
 	blocked: boolean;
 }
@@ -852,6 +1083,7 @@ function toldLine(of: {
 		file: blockers[0]?.file ?? of.file,
 		text: added.join("\n\n"),
 		blockers,
+		rows: of.told.flatMap((one) => one.rows ?? []),
 		blocked: of.blocked,
 	};
 }
@@ -886,7 +1118,14 @@ export const renderToldLine: EntryRenderer<ToldLine> = (
 		data.text,
 		data.blocked === true && !hasRows(data.blockers)
 			? `a blocker${data.file && ` in ${data.file}`}`
-			: headline({ deliveries: [], blockers: data.blockers ?? [] }, data.file),
+			: headline(
+					{
+						deliveries: [],
+						blockers: data.blockers ?? [],
+						rows: data.rows ?? [],
+					},
+					data.file,
+				),
 		options,
 		theme,
 	);

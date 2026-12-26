@@ -211,6 +211,8 @@ import { makeSessionStartEvent } from "./support/host-event-factory.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import { installLspServiceDouble } from "./support/lsp-service-seam.js";
+import { markPendingAuxiliaryCoverage } from "../clients/lsp/pending-aux-coverage.js";
+import { settlePendingRunnerFindingsForTests } from "../clients/dispatch/pending-runner-findings.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 
 let tmpDir = "";
@@ -367,6 +369,25 @@ async function openSession(
 				),
 			);
 		},
+		/** A host `write` that creates the file: no read comes first. */
+		async create(id: string, input: { path: string; content: string }) {
+			await pi.emit(
+				"tool_call",
+				{ toolName: "write", toolCallId: id, input },
+				ctx(),
+			);
+			fs.writeFileSync(input.path, input.content);
+			await pi.emit(
+				"tool_result",
+				{
+					toolName: "write",
+					toolCallId: id,
+					input,
+					content: [{ type: "text", text: "wrote" }],
+				},
+				ctx(),
+			);
+		},
 		/** A host `edit` replacing `oldText` with `newText`, once. */
 		async edit(oldText: string, newText: string): Promise<string> {
 			await read();
@@ -401,6 +422,25 @@ async function openSession(
 				),
 			);
 		},
+		/** `turn_end` once every deferred run settled: what it persists. */
+		async turnEnd(): Promise<string> {
+			await settlePendingRunnerFindingsForTests();
+			await pi.emit("turn_end", {}, ctx());
+			const record = new CacheManager(false).readCache<{ content?: string }>(
+				"turn-end-findings",
+				tmpDir,
+			);
+			return scrub(record?.data.content ?? "");
+		},
+		/** The last event of an agent run: the entry it adds, if any. */
+		async idle(): Promise<string> {
+			const result = (await pi.emit(
+				"agent_before_settle",
+				{ type: "agent_before_settle", outcome: "completed", entries: [] },
+				ctx(),
+			)) as { entries?: Array<{ content: string }> } | undefined;
+			return scrub(result?.entries?.map((e) => e.content).join("\n") ?? "");
+		},
 		async commitBlocked(): Promise<boolean> {
 			const v = ((await pi.emit(
 				"tool_call",
@@ -434,9 +474,48 @@ async function openSession(
 	};
 }
 
+/** The block for errors the file already held, its first row on `line`. */
+const alreadyThere = (line: string) =>
+	new RegExp(
+		"already in \\S+ before this session's first edit[^\\n]*\\n {2}L" +
+			line +
+			": ",
+	);
+
 const OLD_ERROR = "#!/bin/sh\nBAD_SH\necho a\n";
 
 const setGlobalConfig = useGlobalConfig();
+
+/**
+ * #6625: `requirePreExistingFixes` from the global config reaches the on-edit
+ * block. Recurrence it prevents: a user who scoped old debt out of the task is
+ * still told to fix it.
+ */
+describe("#6625 requirePreExistingFixes on the edit", () => {
+	it.each([
+		["asks for the fix by default", {}, true],
+		[
+			"lists the old error without asking when the setting is false",
+			{ contextInjection: { requirePreExistingFixes: false } },
+			false,
+		],
+	])("%s", async (_name, config, asks) => {
+		const s = await openSession(
+			`q${asks ? 1 : 2}`,
+			"scripts/q.sh",
+			OLD_ERROR,
+			config,
+		);
+		const first = await s.edit("echo a", "echo b");
+		expect(first).toMatch(alreadyThere("2"));
+		expect(first).toContain("BAD_SH");
+		expect(first.includes("Fix it too")).toBe(asks);
+		const repeat = await s.edit("echo b", "echo c");
+		expect(repeat).toContain("The same 1 error as before is still in");
+		expect(repeat.includes("fix it too")).toBe(asks);
+		await s.end();
+	});
+});
 
 describe("#4483 witness: a linter blocks on the delta at a file's first write", () => {
 	it("does not stop on a linter error the file had before its first edit (acceptance 1)", async () => {
@@ -445,7 +524,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		expect(out).not.toContain("🔴 STOP");
 		expect(out).not.toMatch(/clean/);
 		expect(out).toMatch(
-			/Pre-existing: 1 linter error .*\(L2 SC1072\); not blocking\./,
+			/1 error was already in scripts\/a1\.sh before this session's first edit\. Fix it too; it does not block\.\n {2}L2: \[SC1072\] Unexpected BAD_SH token/,
 		);
 		expect(await s.commitBlocked()).toBe(false);
 		// The capture read the bytes before the edit; the record says so.
@@ -474,7 +553,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const out = await s.edit("VAR=1", "OTHER=1");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(out).toContain("L3: [SC2154] VAR is referenced but not assigned.");
-		expect(out).not.toMatch(/Pre-existing/);
+		expect(out).not.toMatch(/already in|as before/);
 		expect(await s.commitBlocked()).toBe(true);
 		await s.edit("OTHER=1", "VAR=1");
 		await s.end();
@@ -484,7 +563,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const s = await openSession("a3", "scripts/a3.sh", OLD_ERROR);
 		const out = await s.write("#!/bin/sh\necho first\nBAD_SH\necho a\n");
 		expect(out).not.toContain("🔴 STOP");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L3\b/);
+		expect(out).toMatch(alreadyThere("3"));
 		expect(await s.commitBlocked()).toBe(false);
 		await s.end();
 	});
@@ -498,8 +577,8 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const out = await s.write("#!/bin/sh\n# header\nBAD_SH\necho $VAR\n");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(out).toContain("L4: [SC2154]");
-		expect(out).not.toContain("L3: [SC1072]");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L3\b/);
+		expect(out.split("already in")[0]).not.toContain("[SC1072]");
+		expect(out).toMatch(alreadyThere("3"));
 		expect(await s.commitBlocked()).toBe(true);
 		await s.write("#!/bin/sh\nBAD_SH\nVAR=1\necho $VAR\n");
 		await s.end();
@@ -515,7 +594,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const out = await s.edit("const b = 2;", "const b = 3;");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(out).toContain("L2:");
-		expect(out).not.toMatch(/Pre-existing/);
+		expect(out).not.toMatch(/already in|as before/);
 		expect(await s.commitBlocked()).toBe(true);
 		await s.edit("BAD_CALL();\n", "");
 		await s.end();
@@ -533,7 +612,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		expect(out).not.toContain("🔴 STOP");
 		expect(out).not.toMatch(/Still unfixed/);
 		// The first write named it and its line (#6599).
-		expect(out).toMatch(/Pre-existing: the same 1 linter error as before/);
+		expect(out).toMatch(/The same 1 error as before is still in/);
 		expect(await s.commitBlocked()).toBe(false);
 		await s.end();
 	});
@@ -542,7 +621,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const s = await openSession("c7", "scripts/c7.sh", OLD_ERROR);
 		await s.edit("echo a", "echo b");
 		const fixed = await s.edit("BAD_SH", "echo ok");
-		expect(fixed).not.toMatch(/Pre-existing|STOP/);
+		expect(fixed).not.toMatch(/already in|as before|STOP/);
 		const back = await s.edit("echo ok", "BAD_SH");
 		expect(back).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(back).toContain("L2: [SC1072]");
@@ -555,7 +634,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const s = await openSession("c12", "scripts/c12.sh", OLD_ERROR);
 		const out = await s.edit("echo a", "BAD_SH");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L(2|3)\b/);
+		expect(out).toMatch(alreadyThere("(2|3)"));
 		expect(await s.commitBlocked()).toBe(true);
 		await s.write("#!/bin/sh\necho a\n");
 		await s.end();
@@ -566,7 +645,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const out = await s.edit("BAD_SH", "BAD_SH # still");
 		expect(out).toContain("🔴 STOP — 1 issue(s) must be fixed:");
 		expect(out).toContain("L2: [SC1072]");
-		expect(out).not.toMatch(/Pre-existing/);
+		expect(out).not.toMatch(/already in|as before/);
 		await s.write("#!/bin/sh\necho a\n");
 		await s.end();
 	});
@@ -918,7 +997,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		const out = await s.edit("echo c", "echo d");
 		expect(out).not.toContain("🔴 STOP");
 		// The first write named it and its line (#6599).
-		expect(out).toMatch(/Pre-existing: the same 1 linter error as before/);
+		expect(out).toMatch(/The same 1 error as before is still in/);
 		await s.end();
 	});
 
@@ -947,7 +1026,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 			tmpDir,
 		);
 		const out = await s.edit("echo a", "echo b");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L2\b/);
+		expect(out).toMatch(alreadyThere("2"));
 		expect(
 			new CacheManager(false).readCache<{ blockerContent?: string }>(
 				"turn-end-findings",
@@ -969,7 +1048,7 @@ describe("#4483 witness: a linter blocks on the delta at a file's first write", 
 		// tombstone with it) leaves. The next write captures a seed again.
 		resetDispatchBaselines();
 		const out = await s.edit("#!/bin/sh", "#!/bin/sh -e");
-		expect(out).not.toMatch(/Pre-existing/);
+		expect(out).not.toMatch(/already in|as before/);
 		expect(out).toMatch(/Still unfixed: 1 blocker reported earlier \(L2\b/);
 		expect(await s.commitBlocked()).toBe(true);
 		await s.edit("BAD_SH", "echo a");
@@ -1062,7 +1141,7 @@ describe("#5910 witness: a first write's pre-existing linter warning", () => {
 			"echo b\necho c WARN_SH",
 		);
 		expect(out).not.toContain("🔴 STOP");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L3 SC2086\)/);
+		expect(out).toMatch(alreadyThere("3"));
 		expect(await s.commitBlocked()).toBe(false);
 		// The warning is seeded; the info finding, never promoted, is not.
 		const [capture] = await rows(s.target, "pre_edit_capture");
@@ -1133,14 +1212,14 @@ describe("#5910 witness: a first write's pre-existing linter warning", () => {
 		// The first write reads the advisory warning, the second holds it back.
 		const first = await s.edit("echo a", "echo b");
 		expect(first).not.toContain("🔴 STOP");
-		expect(first).not.toContain("Pre-existing");
+		expect(first).not.toContain("already in");
 		expect(await s.edit("echo b", "echo x")).not.toContain("🔴 STOP");
 		const out = await s.edit(
 			"echo x\necho c WARN_SH",
 			"echo x\necho z\necho c WARN_SH",
 		);
 		expect(out).not.toContain("🔴 STOP");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L4 SC2086\)/);
+		expect(out).toMatch(alreadyThere("4"));
 		expect(await s.commitBlocked()).toBe(false);
 		await s.end();
 	});
@@ -1156,10 +1235,10 @@ describe("#5910 witness: a first write's pre-existing linter warning", () => {
 		);
 		const first = await s.edit("echo a", "echo b");
 		expect(first).not.toContain("🔴 STOP");
-		expect(first).not.toContain("Pre-existing");
+		expect(first).not.toContain("already in");
 		const out = await s.write("#!/bin/sh\necho b\necho z\necho c WARN_SH\n");
 		expect(out).not.toContain("🔴 STOP");
-		expect(out).toMatch(/Pre-existing: 1 linter error .*\(L4 SC2086\)/);
+		expect(out).toMatch(alreadyThere("4"));
 		expect(await s.commitBlocked()).toBe(false);
 		await s.end();
 	});
@@ -1178,6 +1257,577 @@ describe("#5910 witness: a first write's pre-existing linter warning", () => {
 		expect(out).toContain("🔴 STOP");
 		expect(await s.commitBlocked()).toBe(true);
 		await s.edit("echo c WARN_SH", "echo c");
+		await s.end();
+	});
+});
+
+/** shellcheck moves off the write path, as a measured slow run would do. */
+function slowShellcheck(): void {
+	observeRunnerLatency({
+		projectRoot: tmpDir,
+		runnerId: "shellcheck",
+		durationMs: 60_000,
+	});
+}
+
+const cannotTell = (n: number) =>
+	`pi-lens cannot tell whether ${n} more note${n === 1 ? " is" : "s are"} new; not listed.`;
+
+/**
+ * #6625: the rows of a run that answers at turn end obey delta. Recurrence it
+ * prevents: the dogfood of 4.9.0, where turn end listed rows the file held
+ * before the edit as news.
+ */
+describe("#6625 late linter rows obey delta", () => {
+	afterEach(() => resetObservedRunnerLatency());
+
+	it("first edit, runner absent from the seed: lists the edited line's row and counts the rest", async () => {
+		const s = await openSession(
+			"l1",
+			"scripts/l1.sh",
+			"#!/bin/sh\nWARN_SH\necho a\n",
+		);
+		slowShellcheck();
+		await s.edit("echo a", "echo INFO_SH");
+		const out = await s.turnEnd();
+		expect(out).toContain("l1.sh:3:1 [SC2016]");
+		expect(out).not.toContain("[SC2086]");
+		expect(out).toContain(cannotTell(1));
+		await s.end();
+		const late = (await rows(tmpDir, "late_runner_findings")).at(-1);
+		expect(late?.metadata).toMatchObject({ deltaOld: 0, deltaUnknown: 1 });
+	});
+
+	it("second edit: leaves out what the last write's run already reported", async () => {
+		const s = await openSession(
+			"l2",
+			"scripts/l2.sh",
+			"#!/bin/sh\nWARN_SH\necho a\n",
+		);
+		await s.edit("echo a", "echo b");
+		slowShellcheck();
+		await s.edit("echo b", "echo INFO_SH");
+		const out = await s.turnEnd();
+		expect(out).toContain("l2.sh:3:1 [SC2016]");
+		expect(out).not.toContain("[SC2086]");
+		expect(out).not.toContain("cannot tell");
+		await s.end();
+		const late = (await rows(tmpDir, "late_runner_findings")).at(-1);
+		expect(late?.metadata).toMatchObject({ deltaOld: 1, deltaUnknown: 0 });
+	});
+
+	it("whole-file write of an existing file: lists nothing as new", async () => {
+		const s = await openSession("l3", "scripts/l3.sh", "#!/bin/sh\necho a\n");
+		slowShellcheck();
+		await s.write("#!/bin/sh\nWARN_SH\nINFO_SH\n");
+		const out = await s.turnEnd();
+		expect(out).not.toContain("[SC2086]");
+		expect(out).not.toContain("[SC2016]");
+		expect(out).toContain(cannotTell(2));
+		await s.end();
+	});
+
+	it("new file: every row is new", async () => {
+		const s = await openSession("l4", "scripts/l4.sh", "#!/bin/sh\n");
+		fs.rmSync(s.target);
+		slowShellcheck();
+		const id = "l4-create";
+		const input = { path: s.target, content: "#!/bin/sh\nWARN_SH\n" };
+		await s.create(id, input);
+		const out = await s.turnEnd();
+		expect(out).toContain("l4.sh:2:1 [SC2086]");
+		expect(out).not.toContain("cannot tell");
+		await s.end();
+	});
+
+	it("created file, second write: an unchanged line's row is not new", async () => {
+		// RECURRENCE GUARDED: the note that the file did not exist outlives its
+		// first write, and would call every later late row new.
+		const s = await openSession("l7", "scripts/l7.sh", "#!/bin/sh\n");
+		fs.rmSync(s.target);
+		slowShellcheck();
+		await s.create("l7-create", {
+			path: s.target,
+			content: "#!/bin/sh\nWARN_SH\necho a\n",
+		});
+		await s.turnEnd();
+		slowShellcheck();
+		await s.edit("echo a", "echo INFO_SH");
+		const out = await s.turnEnd();
+		expect(out).toContain("l7.sh:3:1 [SC2016]");
+		expect(out).not.toContain("[SC2086]");
+		await s.end();
+	});
+
+	it("only old rows: turn end says nothing of the run", async () => {
+		const s = await openSession(
+			"l8",
+			"scripts/l8.sh",
+			"#!/bin/sh\nWARN_SH\necho a\n",
+		);
+		await s.edit("echo a", "echo b");
+		slowShellcheck();
+		await s.edit("echo b", "echo c");
+		expect(await s.turnEnd()).not.toContain("shellcheck");
+		await s.end();
+	});
+
+	it("two edits while one run is pending: each run's answer names only its own line", async () => {
+		const s = await openSession(
+			"l5",
+			"scripts/l5.sh",
+			"#!/bin/sh\necho a\necho c\n",
+		);
+		slowShellcheck();
+		let release!: () => void;
+		boundary.sh.settle = () =>
+			new Promise<void>((resolve) => (release = resolve));
+		await s.edit("echo a", "echo WARN_SH");
+		await s.edit("echo c", "echo INFO_SH");
+		release();
+		const out = await s.turnEnd();
+		expect(out).toContain("l5.sh:2:1 [SC2086]");
+		expect(out).toContain("l5.sh:3:1 [SC2016]");
+		// The newer run has no evidence for the older write's row. #6623: this
+		// message lists that row, so it is not one more.
+		expect(out.match(/\[SC2086\]/g)).toHaveLength(2);
+		expect(out).not.toContain("cannot tell");
+		await s.end();
+	});
+
+	it("a late blocker is untouched by delta", async () => {
+		const s = await openSession(
+			"l6",
+			"scripts/l6.sh",
+			"#!/bin/sh\nBAD_SH\necho a\n",
+		);
+		slowShellcheck();
+		await s.write("#!/bin/sh\nBAD_SH\necho b\n");
+		const out = await s.turnEnd();
+		expect(out).toContain("Unexpected BAD_SH token");
+		expect(out).not.toContain("cannot tell");
+		await s.end();
+	});
+});
+
+/**
+ * #6625 round 3. pi-lens relabels an opengrep error to a warning in a project
+ * with no semgrep config, so that it does not block. Recurrence it prevents:
+ * delta read the relabel as the severity, and an old scanner error was never
+ * told.
+ */
+describe("#6625 a scanner's error is told whatever its age", () => {
+	/** What the server adds to each message; its own words can change. */
+	let reworded = "";
+	/** The server now reports its warnings as errors. */
+	let raised = false;
+	/** opengrep's rows for `text`, by marker. */
+	const scan = (text: string): unknown[] =>
+		text.split("\n").flatMap((line, i): unknown[] => {
+			const severity = line.includes("SCAN_ERR")
+				? 1
+				: line.includes("SCAN_WARN")
+					? raised
+						? 1
+						: 2
+					: undefined;
+			return severity === undefined
+				? []
+				: [
+						{
+							severity,
+							message:
+								(line.match(/says \w+/)?.[0] ?? "untrusted input") + reworded,
+							code: "rule-x",
+							source: "Semgrep",
+							serverId: "opengrep",
+							range: {
+								start: { line: i, character: 0 },
+								end: { line: i, character: 4 },
+							},
+						},
+					];
+		});
+	const diagnose = boundary.lsp.diagnose;
+	beforeEach(async () => {
+		boundary.lsp.diagnose = scan;
+		await installLspServiceDouble({
+			supportsLSP: () => boundary.lsp.enabled,
+			hasLSP: async () => boundary.lsp.enabled,
+			touchFile: boundary.lsp.touch,
+			readCachedDiagnosticsForServers: async (file: string) =>
+				new Map([
+					[
+						"opengrep",
+						{
+							diags: scan(fs.readFileSync(file, "utf8")) as never,
+							publishedAt: Date.now(),
+						},
+					],
+				]),
+		});
+	});
+	afterEach(() => {
+		reworded = "";
+		raised = false;
+		boundary.lsp.diagnose = diagnose;
+	});
+
+	/** opengrep still owes the file an answer when the edit returns. */
+	const late = (file: string) =>
+		markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 1);
+	const SCANNED = "#!/bin/sh\necho a\necho b # SCAN_ERR\n";
+	const FULL = ":3:1 [Semgrep:rule-x] untrusted input";
+	const SHORT =
+		/The same 1 error as before is still in \S+ \(L3 Semgrep:rule-x\)/;
+	const QUIET = { contextInjection: { requirePreExistingFixes: false } };
+
+	it("on the edit: in full with its rule, then one short line, and no block", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e1", "scripts/e1.sh", SCANNED);
+		const first = await s.edit("echo a", "echo c");
+		expect(first).toContain(
+			"ℹ 1 error in scripts/e1.sh does not block:\n  L3: [Semgrep:rule-x] untrusted input",
+		);
+		expect(first).not.toMatch(/STOP|clean/);
+		expect(await s.commitBlocked()).toBe(false);
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toMatch(SHORT);
+		expect(second).toContain("; fix it too.");
+		expect(second).not.toContain("untrusted input");
+		await s.end();
+	});
+
+	it("on the edit: does not ask for the fix when the setting is false", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e2", "scripts/e2.sh", SCANNED, QUIET);
+		expect(await s.edit("echo a", "echo c")).toContain("untrusted input");
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toMatch(SHORT);
+		expect(second).not.toContain("fix it");
+		await s.end();
+	});
+
+	it("on the edit: tells a second equal error in full, and a warning not at all", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e3", "scripts/e3.sh", SCANNED);
+		await s.edit("echo a", "echo c # SCAN_WARN says less");
+		const out = await s.edit(
+			"echo c # SCAN_WARN says less",
+			"echo d # SCAN_ERR",
+		);
+		expect(out).toContain("L2: [Semgrep:rule-x] untrusted input");
+		expect(out).toMatch(SHORT);
+		await s.end();
+	});
+
+	it("on the edit: the rows past the ten it prints are told in full next", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"e4",
+			"scripts/e4.sh",
+			"#!/bin/sh\necho a\n" + "echo b # SCAN_ERR\n".repeat(12),
+		);
+		const first = await s.edit("echo a", "echo c");
+		expect(first).toContain("ℹ 12 errors in scripts/e4.sh do not block:");
+		expect(first).toContain("... and 2 more");
+		const second = await s.edit("echo c", "echo d");
+		expect(second).toContain("ℹ 2 errors in scripts/e4.sh do not block:");
+		expect(second).toContain("The same 10 errors as before are still in");
+		await s.end();
+	});
+
+	it("on the edit: one the agent put back is told in full again", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e5", "scripts/e5.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		await s.edit("echo b # SCAN_ERR", "echo b");
+		const out = await s.edit("echo b", "echo b # SCAN_ERR");
+		expect(out).toContain("L3: [Semgrep:rule-x] untrusted input");
+		await s.end();
+	});
+
+	it("on the edit: --lens-warnings-as-errors names it once, as the blocker", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"e6",
+			"scripts/e6.sh",
+			"#!/bin/sh\necho a\necho b\n",
+			{ warningsAsErrors: { enabled: true } },
+		);
+		const out = await s.edit("echo a", "echo a # SCAN_ERR");
+		expect(out).toContain("🔴 STOP");
+		expect(out.match(/untrusted input/g)).toHaveLength(1);
+		expect(await s.commitBlocked()).toBe(true);
+		const next = await s.edit("echo b", "echo c");
+		expect(next).not.toContain("not block");
+		expect(next).not.toContain("The same 1 error as before is still in");
+		await s.edit("echo a # SCAN_ERR", "echo a");
+		await s.end();
+	});
+
+	it("on the edit: an old one still shows under --lens-warnings-as-errors", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("e7", "scripts/e7.sh", SCANNED, {
+			warningsAsErrors: { enabled: true },
+		});
+		const first = await s.edit("echo a", "echo c");
+		expect(first).toContain("L3: [Semgrep:rule-x] untrusted input");
+		expect(await s.edit("echo c", "echo d")).toMatch(SHORT);
+		expect(await s.commitBlocked()).toBe(false);
+		await s.end();
+	});
+
+	it("at idle: a second equal error of unknown age starts its own request", async () => {
+		const s = await openSession("i4", "scripts/i4.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toContain(FULL);
+		await s.write(SCANNED + "echo z # SCAN_ERR\n");
+		late(s.target);
+		const out = await s.idle();
+		expect(out).toContain(":4:1 [Semgrep:rule-x] untrusted input");
+		expect(out).toMatch(SHORT);
+		await s.end();
+	});
+
+	it("at turn end: in full, then one short line", async () => {
+		const s = await openSession("t1", "scripts/t1.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(first).toContain(FULL);
+		expect(first).not.toContain("cannot tell");
+		expect(await s.commitBlocked()).toBe(false);
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		const second = await s.turnEnd();
+		expect(second).toMatch(SHORT);
+		// pi-lens cannot say that the file had it before, so it asks for nothing.
+		expect(second).not.toContain("fix it");
+		expect(second).not.toContain("untrusted input");
+		await s.end();
+	});
+
+	it("at idle: three edits of other lines start one request and list the error once", async () => {
+		const s = await openSession(
+			"i1",
+			"scripts/i1.sh",
+			"#!/bin/sh\necho a\necho b # SCAN_ERR\necho x\n",
+		);
+		const told: string[] = [];
+		for (const [from, to] of [
+			["echo a", "echo c"],
+			["echo x", "echo y"],
+			["echo c", "echo d"],
+		] as const) {
+			await s.edit(from, to);
+			late(s.target);
+			told.push(await s.idle());
+		}
+		expect(told.map((t) => t.includes(FULL))).toEqual([true, false, false]);
+		expect(told.filter((t) => t !== "")).toHaveLength(1);
+		await s.end();
+	});
+
+	it("at idle: an error the edit told in full starts no request", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("i2", "scripts/i2.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toBe("");
+		await s.end();
+	});
+
+	it("at idle: a new error starts a request that names the old one in one line", async () => {
+		const s = await openSession("i3", "scripts/i3.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toContain(FULL);
+		await s.edit("echo c", "echo d # SCAN_ERR says more");
+		late(s.target);
+		const out = await s.idle();
+		expect(out).toContain(":2:1 [Semgrep:rule-x] says more");
+		expect(out).toMatch(SHORT);
+		await s.end();
+	});
+
+	it("a new warning at the place and rule of an old one is new", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"w1",
+			"scripts/w1.sh",
+			"#!/bin/sh\necho a # SCAN_WARN says old\necho b\n",
+		);
+		await s.edit("echo b", "echo c");
+		boundary.lsp.enabled = false;
+		await s.edit(
+			"echo a # SCAN_WARN says old",
+			"echo n # SCAN_WARN says new\necho a # SCAN_WARN says old",
+		);
+		late(s.target);
+		const out = await s.turnEnd();
+		expect(out).toContain(":2:1 [Semgrep:rule-x] says new");
+		await s.end();
+	});
+
+	it("a reworded warning on a line no edit named is not told as new", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"w2",
+			"scripts/w2.sh",
+			"#!/bin/sh\necho a # SCAN_WARN\necho b\n",
+		);
+		await s.edit("echo b", "echo c");
+		boundary.lsp.enabled = false;
+		reworded = " (see docs)";
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		const out = await s.turnEnd();
+		expect(out).toContain(cannotTell(1));
+		expect(out).not.toContain("see docs");
+		await s.end();
+	});
+
+	it("only old scanner warnings: turn end says nothing of the answer", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"w3",
+			"scripts/w3.sh",
+			"#!/bin/sh\necho a # SCAN_WARN\necho b\n",
+		);
+		await s.edit("echo b", "echo c");
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		expect(await s.turnEnd()).not.toContain("opengrep");
+		await s.end();
+	});
+
+	// #6623 F7. RECURRENCE GUARDED: the told row had no severity, so a warning
+	// the scanner now reports as an error was never told as one.
+	it.each(["turnEnd", "idle"] as const)(
+		"a warning the scanner now calls an error is told again (%s)",
+		async (told) => {
+			const s = await openSession(
+				`r-${told}`,
+				`scripts/r-${told}.sh`,
+				"#!/bin/sh\necho a\n",
+			);
+			/** Another file's write, so the turn end reads late answers. */
+			const other = path.join(path.dirname(s.target), `r-other-${told}.sh`);
+			const next = async (n: number) => {
+				await s.create(`o${n}`, { path: other, content: `echo ${n}\n` });
+				late(s.target);
+				return s[told]();
+			};
+			await s.edit("echo a", "echo a # SCAN_WARN");
+			late(s.target);
+			expect(await s[told]()).toContain("opengrep found 1 warning:");
+			expect(await next(1)).not.toContain("untrusted input");
+			raised = true;
+			expect(await next(2)).toMatch(
+				/opengrep found 1 error:\n.*:2:1 \[Semgrep:rule-x\] untrusted input/,
+			);
+			expect(await next(3)).not.toContain("untrusted input");
+			await s.end();
+		},
+	);
+
+	it("at turn end: a new warning the cap cut is told in full after the next edit", async () => {
+		// RECURRENCE GUARDED: the agent's edit makes the cut rows unplaced, and
+		// the next message only counted what nobody had read.
+		const s = await openSession("c1", "scripts/c1.sh", "#!/bin/sh\necho a\n");
+		reworded = " word".repeat(40);
+		await s.edit(
+			"echo a",
+			[
+				"echo a",
+				...Array.from(
+					{ length: 40 },
+					(_, i) => `echo b # SCAN_WARN says w${i}w`,
+				),
+			].join("\n"),
+		);
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(first).toContain("of 40 here, the rest comes next)");
+		expect(first).not.toContain("says w9w");
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		const second = await s.turnEnd();
+		expect(second).toContain("says w5w");
+		// The rows the first message told are old news now: counted.
+		expect(second).not.toContain("says w0w");
+		await s.end();
+	});
+
+	it("at idle: what starts no request is told at the next turn end", async () => {
+		const s = await openSession("h1", "scripts/h1.sh", SCANNED);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		expect(await s.idle()).toContain(FULL);
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		expect(await s.idle()).toBe("");
+		const out = await s.turnEnd();
+		expect(out).toMatch(SHORT);
+		expect(out).not.toContain("untrusted input");
+		await s.end();
+	});
+
+	it("an error replaced by one of its rule is told in full when it returns", async () => {
+		// RECURRENCE GUARDED: #6599's A, B, A: the short line names the rule and
+		// the line, which A and B share.
+		const s = await openSession(
+			"a1",
+			"scripts/a1.sh",
+			"#!/bin/sh\necho a\necho b # SCAN_ERR says one\n",
+		);
+		const out: string[] = [];
+		for (const [from, to] of [
+			["echo a", "echo c"],
+			["says one", "says two"],
+			["says two", "says one"],
+			["echo c", "echo d"],
+		] as const) {
+			await s.edit(from, to);
+			late(s.target);
+			out.push(await s.turnEnd());
+		}
+		expect(out.map((t) => /says \w+|The same 1 error/.exec(t)?.[0])).toEqual([
+			"says one",
+			"says two",
+			"says one",
+			"The same 1 error",
+		]);
+		await s.end();
+	});
+
+	it("at turn end: a row the message cap cut is told in full the next time", async () => {
+		const errors = Array.from(
+			{ length: 40 },
+			(_, i) => `echo b # SCAN_ERR says w${i}w`,
+		);
+		const s = await openSession(
+			"t2",
+			"scripts/t2.sh",
+			["#!/bin/sh", "echo a", ...errors, ""].join("\n"),
+		);
+		reworded = " word".repeat(40);
+		await s.edit("echo a", "echo c");
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(first).toContain("says w0w");
+		// #6623: w3's row is cut after its place and rule, which counts as told;
+		// nothing of w4's is there.
+		const row = "says w4w" + reworded;
+		expect(first).toContain("says w3w");
+		expect(first).not.toContain("says w4w");
+		await s.edit("echo c", "echo d");
+		late(s.target);
+		const second = await s.turnEnd();
+		expect(second).toContain(row);
+		expect(second).not.toContain("says w0w");
 		await s.end();
 	});
 });

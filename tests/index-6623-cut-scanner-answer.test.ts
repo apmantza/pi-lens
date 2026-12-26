@@ -366,7 +366,8 @@ describe("#6623: a write to the file ends what was told about it", () => {
 				)
 				.join("\n");
 			expect(texts.split("] bad call")).toHaveLength(2);
-			expect(texts).toContain("opengrep found 1 warning:");
+			// #6625: the heading has the severity the scanner reported.
+			expect(texts).toContain("opengrep found 1 error:");
 		},
 	);
 

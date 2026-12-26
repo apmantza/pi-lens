@@ -6,8 +6,10 @@
 import {
 	lateFindingsPart,
 	type LateFindingsPart,
+	rowFinding,
+	type SplitRows,
+	splitLateRows,
 	type ToldRow,
-	toldRow,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import { classifyAnalysisRoot } from "./analysis-root.js";
@@ -38,6 +40,11 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
+import {
+	markLateAnswerRows,
+	noteCutFindings,
+	startsRequest,
+} from "./dispatch/late-delta.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -352,7 +359,7 @@ export function deliveredLateAnswer(
 export const formatLateAnswerPart = (args: {
 	serverId: string;
 	displayPath: string;
-	findings: readonly Diagnostic[];
+	split: SplitRows;
 	suppressed: number;
 	carried?: boolean | undefined;
 	shown?: number | undefined;
@@ -360,7 +367,7 @@ export const formatLateAnswerPart = (args: {
 	lateFindingsPart({
 		tool: args.serverId,
 		file: args.displayPath,
-		findings: args.findings,
+		split: args.split,
 		suppressed: args.suppressed,
 		carried: args.carried,
 		shown: args.shown,
@@ -844,7 +851,9 @@ export async function collectSettledLateAnswers(args: {
 	/** The live delivery switches; a toggle off during the wait stops probing and delivery, and records the interrupt once per session. */
 	isDeliveryEnabled?: () => boolean;
 	/** #6623: what the session's transcript already shows. */
-	transcript?: Pick<TranscriptView, "showsRow" | "startedRequest"> | undefined;
+	transcript?:
+		| Pick<TranscriptView, "showsRow" | "shownInFull" | "startedRequest">
+		| undefined;
 	/** #6623: filled with the rows the returned text prints. */
 	rows?: ToldRow[] | undefined;
 }): Promise<string | undefined> {
@@ -890,6 +899,8 @@ export async function collectSettledLateAnswers(args: {
 			publishedAt: number | undefined;
 			isPrimary: boolean;
 			notCovered: boolean;
+			/** #6625: rows that start no request; the next turn end tells them. */
+			held: boolean;
 		}> = [];
 		// Pairs no poll can answer (gone or demoted): read once, gapped, released.
 		const unreachable = new Map<PendingAuxCoverageEntry, "gone" | "demoted">();
@@ -1164,32 +1175,46 @@ export async function collectSettledLateAnswers(args: {
 						});
 					}
 				}
-				processed.push({
+				const item = {
 					pair,
 					answer,
 					publishedAt: entry?.publishedAt,
 					isPrimary: isPrimaryPair,
 					notCovered: entry?.notCovered === true,
-				});
+					held: false,
+				};
+				processed.push(item);
 				const displayPath = toDisplayPath(
 					toRunnerDisplayPath(args.cwd, pair.filePath),
 				);
+				const untold = untoldLateFindings(pair, kept);
 				// #6623: a row the transcript shows, or this message carries, is
-				// not told again.
-				const untold = untoldLateFindings(pair, kept).filter((finding) => {
-					const row = toldRow(finding, displayPath, pair.filePath);
-					if (composed.has(row.id) || args.transcript?.showsRow(row))
-						return false;
-					composed.set(row.id, row);
-					return true;
-				});
-				if (untold.length > 0) {
+				// not told again. #6625: an old or unplaced warning starts no
+				// request, and neither does an error the agent still has before it.
+				const split = splitLateRows(
+					isPrimaryPair ? untold : markLateAnswerRows(pair.filePath, untold),
+					{
+						file: displayPath,
+						filePath: pair.filePath,
+						transcript: args.transcript,
+						composed,
+					},
+				);
+				const starts =
+					split.listed.length > 0 &&
+					(isPrimaryPair || startsRequest(split.listed));
+				item.held =
+					!starts &&
+					split.listed.length + split.repeated.length + split.unknown.length >
+						0;
+				if (starts) {
 					telling.add(pair);
+					for (const row of split.rowOf.values()) composed.set(row.id, row);
 					parts.push(
 						formatLateAnswerPart({
 							serverId: pair.serverId,
 							displayPath,
-							findings: untold,
+							split,
 							suppressed: answer.kind === "answered" ? answer.suppressed : 0,
 							carried: answer.kind === "answered" && answer.carried,
 						}).text,
@@ -1243,19 +1268,21 @@ export async function collectSettledLateAnswers(args: {
 		// sent: the pairs stay as they are for the next turn end or prompt.
 		const rows = [...composed.values()];
 		const withheld =
-			rows.length > 0 &&
-			rows.every((row) => args.transcript?.startedRequest(row) === true);
+			rows.length > 0 && args.transcript?.startedRequest(rows) === true;
 		if (withheld) {
 			parts.length = 0;
 			auxParts = 0;
 			deliveredPrimaryParts = 0;
-		} else args.rows?.push(...rows);
+		} else {
+			args.rows?.push(...rows);
+			noteCutFindings(rows.map(rowFinding), []);
+		}
 		for (const item of processed) {
-			const { pair, answer, publishedAt, isPrimary, notCovered } = item;
+			const { pair, answer, publishedAt, isPrimary, notCovered, held } = item;
 			if (withheld && telling.has(pair)) continue;
 			if (!isPrimary) {
 				// #6506: "not covered" is not final, a later publish clears it.
-				if (notCovered) releaseClaimedSettledPairs([pair]);
+				if (notCovered || held) releaseClaimedSettledPairs([pair]);
 				else consumeSettledPendingPair(pair);
 				continue;
 			}

@@ -1270,7 +1270,9 @@ describe("#5616: a script write the call is credited with", () => {
 			// The new hash (L5) stops; the one HEAD held (L3) is pre-existing.
 			expect(addition).toContain("\u{1F534} STOP \u2014 1 issue(s)");
 			expect(addition).toContain("L5: Weak hash");
-			expect(addition).toMatch(/Pre-existing: 1 .*\(L3 ts-weak-hash\)/);
+			expect(addition).toMatch(
+				/1 error was already in other\.ts [^\n]*\n {2}L3: \[ts-weak-hash\]/,
+			);
 			expect(await creditedCounts(repo)).toEqual([9, 1]);
 			// One seed per credited file HEAD holds (the created made.ts has none
 			// and leaves no row), from the content lanes only: a linter spawned on
@@ -1327,7 +1329,7 @@ describe("#5616: a script write the call is credited with", () => {
 			const commit = toolResults(handle.requests.at(-1) ?? [], "bash").at(-1);
 			const [reformatted] = gate.results.map((r) => r.text);
 			expect(reformatted).toMatch(
-				/Pre-existing: 1 .*\(L3 lint\/suspicious\/noAssign/,
+				/1 error was already in assign1\.ts [^\n]*\n {2}L3: \[lint\/suspicious\/noAssign/,
 			);
 			// Only the new one stops, so the commit gate shuts on it.
 			expect(reformatted).toContain("\u{1F534} STOP \u2014 1 issue(s)");

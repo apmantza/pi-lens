@@ -23,7 +23,11 @@ import * as path from "node:path";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
-import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
+import {
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+	toDisplayPath,
+} from "./path-utils.js";
 import { resolveProjectRoot } from "./tool-cwd.js";
 import {
 	inlineBlockerLines,
@@ -50,6 +54,7 @@ import { writeOrderToken } from "./write-ordering-guard.js";
 import { getDiagnosticLogger } from "./diagnostic-logger.js";
 import { getDiagnosticTracker } from "./diagnostic-tracker.js";
 import {
+	crossLaneKey,
 	ANY_POSITION,
 	hashText,
 	recordedFindingsStillReported,
@@ -58,13 +63,15 @@ import {
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
+import { asksOldErrorFixes, inFileBeforeNote } from "./dispatch/late-delta.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
-	findingIds,
 	openFindings,
+	splitLateRows,
 	splitTold,
 	type toldBlocker,
 	sectionId,
+	type ToldRow,
 	type ToldTopic,
 	type TranscriptView,
 } from "./transcript-delivery.js";
@@ -289,7 +296,14 @@ export interface PipelineContext {
 	analysisRootMode?: AnalysisRootMode;
 	/** #6599: what the session's transcript still shows. Absent: tell in full. */
 	transcript?:
-		| Pick<TranscriptView, "showsSection" | "showsLast" | "shownFindings">
+		| Pick<
+				TranscriptView,
+				| "showsSection"
+				| "showsLast"
+				| "shownFindings"
+				| "showsRow"
+				| "shownInFull"
+		  >
 		| undefined;
 	/** Live tool_result signal for aggregate formatter and dispatch bounds. */
 	signal?: AbortSignal;
@@ -477,6 +491,8 @@ export interface PipelineResult {
 		allClear?: boolean;
 		sections: string[];
 		topics: ToldTopic[];
+		/** #6625: the errors that do not block, as `output` tells them. */
+		rows: ToldRow[];
 		findings?: Omit<Parameters<typeof toldBlocker>[1], "file" | "cut">;
 	};
 	/** Blocking-only formatted output for turn_end re-surfacing if agent didn't fix */
@@ -1997,30 +2013,80 @@ export function formatWithheldBlockerLine(
 	return `\u26a0 ${count} blocking finding${count === 1 ? "" : "s"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`;
 }
 
+/** One row per error with its rule; the sentence above the rows is the header. */
+function errorRows(findings: readonly Diagnostic[], owner: RenderedFor) {
+	return formatDiagnostics(
+		findings.map((d) =>
+			d.rule && !d.message.includes(d.rule)
+				? { ...d, message: `[${d.rule}] ${d.message}` }
+				: d,
+		),
+		"none",
+		undefined,
+		owner,
+	).trimEnd();
+}
+
 /**
- * #4483: the one line a write gets for linter errors the file already held
- * before its first edit this session (`DispatchResult.preExisting`). They do
- * not stop the agent or shut the commit gate. Bounded and counted the same way
- * as the still-unfixed line (#5008).
+ * #4483, #6625: what a write says of the file's errors that do not block and
+ * that no other block names. `before`: the linter errors the file already held
+ * before its first edit this session (`DispatchResult.preExisting`). `open`:
+ * the others (`DispatchResult.openErrors`). Errors always show, so each is told
+ * in full once (line, rule, message, bounded as the blocker block is). They do
+ * not stop the agent or shut the commit gate.
  */
-function formatPreExistingLine(
-	findings: readonly Diagnostic[],
-	filePath: string,
-	display: string,
+function openErrorsBlock(
+	before: readonly Diagnostic[],
+	open: readonly Diagnostic[],
+	about: Omit<Parameters<typeof splitLateRows>[1], "afterWrite">,
 	owner: RenderedFor,
-	tellOnce: OnceText,
-): string {
-	const count = `${findings.length} linter error${findings.length === 1 ? "" : "s"}`;
-	return tellOnce(
-		`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`,
-		`ℹ Pre-existing: the same ${count} as before; not blocking.`,
-		{
-			// The file itself: two packages can name theirs alike.
-			topic: `pre-existing ${filePath}`,
-			// The line and rule can be equal where the message is not.
-			facts: findingIds(findings, owner).join(" "),
-		},
+): { text: string; rows: ToldRow[] } {
+	const held = new Set(
+		before.map((d): Diagnostic => ({
+			...d,
+			reportedSeverity: "error",
+			lateDelta: "old",
+		})),
 	);
+	const split = splitLateRows([...held, ...open], {
+		...about,
+		afterWrite: true,
+	});
+	const listedBefore = split.listed.filter((d) => held.has(d));
+	const listedOpen = split.listed.filter((d) => !held.has(d));
+	const texts: string[] = [];
+	if (listedBefore.length > 0) {
+		const one = listedBefore.length === 1;
+		const does = one ? "it does" : "they do";
+		const request = asksOldErrorFixes()
+			? `Fix ${one ? "it" : "them"} too; ${does}`
+			: one
+				? "It does"
+				: "They do";
+		texts.push(
+			`ℹ ${listedBefore.length} error${one ? " was" : "s were"} already in ${about.file} before this session's first edit. ${request} not block.\n${errorRows(listedBefore, owner)}`,
+		);
+	}
+	if (listedOpen.length > 0) {
+		const one = listedOpen.length === 1;
+		const rows = listedOpen.map((d) => ({
+			...d,
+			message: d.message + inFileBeforeNote(d),
+		}));
+		texts.push(
+			`ℹ ${listedOpen.length} error${one ? "" : "s"} in ${about.file} ${one ? "does" : "do"} not block:\n${errorRows(rows, owner)}`,
+		);
+	}
+	if (split.repeatedLine) texts.push(`ℹ ${split.repeatedLine}`);
+	return {
+		text: texts.join("\n\n"),
+		// A block prints this many rows and counts the rest.
+		rows: [
+			...listedBefore.slice(0, MAX_SHOWN_FINDINGS),
+			...listedOpen.slice(0, MAX_SHOWN_FINDINGS),
+			...split.repeated,
+		].flatMap((d) => split.rowOf.get(d) ?? []),
+	};
 }
 
 export interface FormatPhaseResult {
@@ -3112,9 +3178,21 @@ async function analysePipeline(
 		);
 		output += `\n\n${stillLine}`;
 	}
-	if (preExisting.length > 0) {
-		output += `\n\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`;
-	}
+	// #6625: a promoted copy of an error is told as the blocker it is.
+	const named = new Set([...heldBlockers, ...preExisting].map(crossLaneKey));
+	const openErrors = openErrorsBlock(
+		preExisting,
+		(dispatchResult.openErrors ?? []).filter(
+			(d) => !named.has(crossLaneKey(d)),
+		),
+		{
+			file: toDisplayPath(toRunnerDisplayPath(cwd, filePath)),
+			filePath,
+			transcript: ctx.transcript,
+		},
+		owner,
+	);
+	if (openErrors.text) output += `\n\n${openErrors.text}`;
 	// #5108: a run without authorship records and delivers no blocker, but the
 	// ones it withheld are still on the file. Say so before the all-clear below
 	// can render over them.
@@ -3276,6 +3354,7 @@ async function analysePipeline(
 		told: {
 			sections,
 			topics,
+			rows: openErrors.rows,
 			allClear,
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||

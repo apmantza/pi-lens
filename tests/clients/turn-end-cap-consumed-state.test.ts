@@ -2536,7 +2536,7 @@ describe("F2: an oversized part is reached only when it leads the message (#3813
 				],
 			});
 			const first = await endTurn(rig);
-			expect(first).not.toContain("Late runner");
+			expect(first).not.toContain("slow-runner found");
 			expect(pendingRunnerFindingsSize()).toBe(1);
 			await drain(rig, fillerFile, () => pendingRunnerFindingsSize() === 0);
 		} finally {
@@ -3421,9 +3421,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				late(rig, [[3, "no-x", "[slop] Do not x"]], "ast-grep-napi");
 				const next = await lateTurn(rig, host);
 				expect(count(next?.content, "Do not x")).toBe(sameTurn ? 1 : 0);
-				expect(next?.content ?? "").not.toContain(
-					sameTurn ? "ast-grep-napi completed" : "Late runner",
-				);
+				expect(next?.content ?? "").not.toContain("ast-grep-napi found");
 			} finally {
 				rig.cleanup();
 			}

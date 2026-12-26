@@ -139,9 +139,12 @@ import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { type BlockerSection, blockerSection } from "./open-blockers.js";
 import {
 	type LateFindingsPart,
+	type SplitRows,
 	type ToldRow,
 	lateFindingsPart,
-	toldRow,
+	rowFinding,
+	saidRows,
+	splitLateRows,
 	type TranscriptView,
 } from "./transcript-delivery.js";
 import {
@@ -265,6 +268,7 @@ import {
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
+import { markLateAnswerRows, noteCutFindings } from "./dispatch/late-delta.js";
 import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // #1631 review V2: moved to its own leaf module so a low-level store
 // (widget-state.ts) can use the marker without importing this orchestrator —
@@ -1779,25 +1783,49 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		};
 	};
 	/** #6623: the message's parts with late linter rows, by their text. */
-	const lateParts = new Map<string, (shown?: number) => LateFindingsPart>();
-	const lateRows = new Map<Diagnostic, ToldRow>();
-	const composedRowIds = new Set<string>();
-	// The late findings whose row the message prints, set before the holds
-	// settle. A row the cap cut after its place and rule is printed: the agent
-	// has what it needs to find it, and no row is sent half and then again.
-	const printedLate = new Map<Diagnostic, ToldRow>();
+	const lateParts = new Map<
+		string,
+		{ split: SplitRows; render: (shown?: number) => LateFindingsPart }
+	>();
+	const composedRows = new Map<string, ToldRow>();
+	// The late findings the message tells, set before the holds settle, with
+	// the transcript's record of each; a counted warning has none. A row the cap
+	// cut after its place and rule is told: the agent has what it needs to find
+	// it, and no row is sent half and then again.
+	const printedLate = new Map<Diagnostic, ToldRow | undefined>();
 	let runnerFindingsAlreadyTold = 0;
-	// #6623: a row the transcript still shows, or this message already
-	// carries (the ast-grep twin), is not told again.
-	const untoldRows = (kept: Diagnostic[], file: string, filePath: string) =>
-		kept.flatMap((finding) => {
-			const told = toldRow(finding, file, filePath);
-			if (composedRowIds.has(told.id) || deps.transcript?.showsRow(told))
-				return [];
-			composedRowIds.add(told.id);
-			lateRows.set(finding, told);
-			return [finding];
+	/** #6623, #6625: what to say of these rows; nothing for an empty part. */
+	const splitLate = (
+		found: readonly Diagnostic[],
+		file: string,
+		filePath: string,
+		totals: { old: number; unknown: number },
+	): SplitRows => {
+		const split = splitLateRows(found, {
+			file,
+			filePath,
+			transcript: deps.transcript,
+			composed: composedRows,
 		});
+		totals.old += split.old;
+		totals.unknown += split.unknown.length;
+		for (const row of split.rowOf.values()) composedRows.set(row.id, row);
+		return split;
+	};
+	/**
+	 * The rows the cap cut. A warning among them is remembered: the agent's next
+	 * write makes it old or unplaced, though nobody read it.
+	 */
+	const settleLateRows = (split: SplitRows): Diagnostic[] => {
+		const printed = (one: Diagnostic) => printedLate.has(one);
+		const findings = (cut: boolean) =>
+			split.listed.flatMap((one) => {
+				const row = split.rowOf.get(one);
+				return row && printed(one) !== cut ? [rowFinding(row)] : [];
+			});
+		noteCutFindings(findings(false), findings(true));
+		return saidRows(split).filter((one) => !printed(one));
+	};
 	const projectDiagnosticsDelta: ProjectDiagnostic[] = [];
 	const projectDiagnosticsSources = new Set<string>();
 
@@ -1989,6 +2017,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let runnerFindingsStale = 0;
 	let runnerFindingsFailed = 0;
 	let runnerFindingsDropped = 0;
+	/** #6625: delivered rows delta left out, and rows it could not place. */
+	const runnerLate = { old: 0, unknown: 0 };
 	/** #3814: blocking survivors newly entered into the blocker map this turn end. */
 	let runnerBlockersRecorded = 0;
 	/** #4484 r2: recorded blockers a settled run of their runner retired. */
@@ -2190,24 +2220,26 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const advisoryKept = runnerKept.flatMap((finding) =>
 			finding.semantic === "blocking" ? [] : [finding],
 		);
-		const fresh = untoldRows(
+		const split = splitLate(
 			advisoryKept,
 			toDisplayPath(displayPath),
 			pending.filePath,
+			runnerLate,
 		);
-		runnerFindingsAlreadyTold += advisoryKept.length - fresh.length;
-		if (!hasEntries(fresh)) continue;
+		runnerFindingsAlreadyTold += split.alreadyTold;
+		const said = saidRows(split);
+		if (!hasEntries(said)) continue;
 		// #1616 suppressed-bucket rule: a delivery that still has something to
 		// say states what it dropped, once per delivery.
 		const renderPart = (shown?: number) =>
 			lateFindingsPart({
 				file: toDisplayPath(displayPath),
-				findings: fresh,
+				split,
 				suppressed: verdict.suppressed,
 				shown,
 			});
 		const lateRunnerPart = renderPart().text;
-		lateParts.set(lateRunnerPart, renderPart);
+		lateParts.set(lateRunnerPart, { split, render: renderPart });
 		// @delivery-surface: runtime-turn:late-runner-findings
 		advisoryParts.push(lateRunnerPart);
 		// #4617: the part is about these files, which a no-write turn did not
@@ -2215,7 +2247,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// (the freshness gate reads each finding's own `filePath`), so cite
 		// each file the part names, not only `pending.filePath`.
 		citePart(lateRunnerPart, [
-			...new Set(fresh.map((finding) => finding.filePath ?? pending.filePath)),
+			...new Set(said.map((finding) => finding.filePath ?? pending.filePath)),
 		]);
 		// #3813: the drain above removed this settled entry for good. If the cap
 		// cuts this part, hand back only the NON-blocking half this advisory
@@ -2240,10 +2272,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// delivered; the rows the cap cut wait. With no whole row there is
 			// nothing to advance past, so it is not offered again.
 			onDelivered: () => {
-				const cut = fresh.filter((finding) => !printedLate.has(finding));
-				if (cut.length < fresh.length) requeue(cut);
+				const cut = settleLateRows(split);
+				if (cut.length < said.length) requeue(cut);
 			},
-			onHeld: () => requeue(fresh),
+			onHeld: () => {
+				settleLateRows(split);
+				requeue(said);
+			},
 		});
 	}
 	logLatency({
@@ -2259,6 +2294,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			stale: runnerFindingsStale,
 			failed: runnerFindingsFailed,
 			dropped: runnerFindingsDropped,
+			deltaOld: runnerLate.old,
+			deltaUnknown: runnerLate.unknown,
 			blockersRecorded: runnerBlockersRecorded,
 			blockersRetired: runnerBlockersRetired,
 			dispositionSuppressed: runnerFindingsDispositionSuppressed,
@@ -6496,6 +6533,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	};
 	let lateAuxDelivered = 0;
+	const auxLate = { old: 0, unknown: 0 };
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
 	let lateAuxRearmed = 0;
@@ -6835,14 +6873,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// primary pair's advisory carries only the rest. #6206 (6249 F1),
 					// #6471: of a kept pair's newer publication, only what is new.
 					const untold = untoldLateFindings(pair, lateAuxKept);
-					const fresh = untoldRows(
+					const advisoryKept = isPrimaryPair
+						? untold.filter((f) => f.semantic !== "blocking")
+						: untold;
+					// #6625: a scanner's warnings obey delta; a primary's answer does not.
+					const split = splitLate(
 						isPrimaryPair
-							? untold.filter((f) => f.semantic !== "blocking")
-							: untold,
+							? advisoryKept
+							: markLateAnswerRows(lateAuxPath, advisoryKept),
 						displayLateAuxPath,
 						lateAuxPath,
+						auxLate,
 					);
-					if (fresh.length === 0) {
+					const said = saidRows(split);
+					if (said.length === 0) {
 						// Nothing new, or every finding was suppressed. This is a PUSH
 						// surface: silence after a mark is the mark working, not a clean
 						// verdict, so the count rides the bounded per-turn record below
@@ -6852,7 +6896,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							countLateAuxSettlement(settleLateAux(pair, delivered));
 						continue;
 					}
-					lateAuxDelivered += untold.length;
+					lateAuxDelivered += split.listed.length;
 					lateAuxAnswered += 1;
 					// #1616 suppressed-bucket rule: a delivery that still has
 					// something to say states what it dropped, once per delivery.
@@ -6860,13 +6904,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						formatLateAnswerPart({
 							serverId: pair.serverId,
 							displayPath: displayLateAuxPath,
-							findings: fresh,
+							split,
 							suppressed: lateAuxSuppressedHere,
 							carried: lateAnswer.carried,
 							shown,
 						});
 					const lateAuxPart = renderPart().text;
-					lateParts.set(lateAuxPart, renderPart);
+					lateParts.set(lateAuxPart, { split, render: renderPart });
 					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
 						advisoryParts.push(lateAuxPart);
@@ -6895,7 +6939,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						onDelivered: () => {
 							// A part that leads the message and cannot fit counts as
 							// delivered, though the cap cut some of its rows.
-							const cut = fresh.filter((one) => !printedLate.has(one));
+							const cut = settleLateRows(split);
 							if (cut.length > 0) {
 								keepUntold(cut);
 								return;
@@ -6912,7 +6956,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						},
 						// Every row, printed or not: the entry may not reach the
 						// transcript, and the transcript leaves out the ones it shows.
-						onHeld: () => keepUntold(fresh),
+						onHeld: () => {
+							settleLateRows(split);
+							keepUntold(said);
+						},
 					});
 				}
 			}
@@ -6955,6 +7002,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				pairCreated: drainedPairs.length + lateAuxCapEvicted,
 				pendingAfter: pendingAuxiliaryCoverageSize(),
 				delivered: lateAuxDelivered,
+				deltaOld: auxLate.old,
+				deltaUnknown: auxLate.unknown,
 				stale: lateAuxStale,
 				missing: lateAuxMissing,
 				rearmed: lateAuxRearmed,
@@ -7152,17 +7201,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				if (at >= keptChars) break;
 				const end = at + part.text.length;
 				at = end + "\n\n".length;
-				const render = lateParts.get(part.raw);
-				if (render) {
+				const late = lateParts.get(part.raw);
+				if (late) {
+					const { split, render } = late;
 					const { text, rows } = render(end > keptChars ? shown : undefined);
 					const start = end - text.length;
 					const printed = rows.filter(
 						({ headEnd }) => start + headEnd <= keptChars,
 					);
-					for (const { finding } of printed) {
-						const told = lateRows.get(finding);
-						if (told) printedLate.set(finding, told);
-					}
+					for (const { finding } of printed)
+						printedLate.set(finding, split.rowOf.get(finding));
 					if (
 						hasEntries(printed) &&
 						printed.length < Math.min(shown, rows.length)
@@ -7232,6 +7280,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #3813: judge every hold against what the cap keeps, before the
 		// message is final: the marker names how many parts were held.
 		const { joined, keptChars } = fitLateParts();
+		const printedRows = [...printedLate.values()].flatMap((row) => row ?? []);
 		const holdPlan = planDeliveryHolds({
 			holds: deliveryHolds,
 			parts: composedParts,
@@ -7322,7 +7371,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? sameAsLast
 				: // #6623: a late row it prints is news, though the words are the same:
 					// its file was written since they were told.
-					printedLate.size === 0 &&
+					printedRows.length === 0 &&
 					((sameAsLast &&
 						last.deliveryId !== undefined &&
 						transcript.visible(last.deliveryId) &&
@@ -7471,7 +7520,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						];
 					})
 				: undefined;
-		const printedRows = [...printedLate.values()];
 		const messageFields = {
 			deliveryId: deliveryId(deliveryAddress, Date.now()),
 			...(printedRows.length === 0 ? {} : { rows: printedRows }),

@@ -1032,11 +1032,15 @@
    },
    "`\\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`",
    "`\\u26a0 ${langLabel} unconfirmed, for the same reason as before.`",
-   "`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`",
-   "`ℹ Pre-existing: the same ${count} as before; not blocking.`",
+   "`Fix ${them} too; ${does}`",
+   "`ℹ ${count} ${one ? \"was\" : \"were\"} already in ${display} before this session's first edit. ${request} not block.\\n${rows}`",
+   "`ℹ The same ${count} as before ${one ? \"is\" : \"are\"} still in ${display}${asks ? `; fix ${them} too` : \"\"}.`",
    "` ... and ${blockers.length - shown.length} more\\n`",
    "`\\n\\n${stillLine}`",
-   "`\\n\\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`"
+   "`ℹ ${listed.length} error${one ? \"\" : \"s\"} in ${display} ${one ? \"does\" : \"do\"} not block:\\n${full}`",
+   "`ℹ ${repeatedLine}`",
+   "`\\n\\n${formatOpenErrors(split, file, owner)}`",
+   "`\\n\\n${formatPreExistingBlock(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`"
   ],
   "neutral": [
    "\"phase\"",
@@ -1211,12 +1215,17 @@
    "`autofix: ${toolName} declined (project trust changed)`",
    "\"lens-warnings-as-errors\"",
    "\"PI_LENS_LSP_SYNC_BUDGET_MS\"",
-   "`${findings.length} linter error${findings.length === 1 ? \"\" : \"s\"}`",
+   "`${findings.length} error${one ? \"\" : \"s\"}`",
+   "`[${d.rule}] ${d.message}`",
    "` 💡 ${fix}\\n`",
    "`unconfirmed ${langLabel}`",
    "`pre-existing ${filePath}`",
    "\" \"",
-   "`${text}\\0${about.facts ?? \"\"}`"
+   "`${text}\\0${about.facts ?? \"\"}`",
+   "\"it does\"",
+   "\"they do\"",
+   "\"It does\"",
+   "\"They do\""
   ]
  },
  "clients/runtime-turn.ts": {

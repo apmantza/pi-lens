@@ -652,7 +652,7 @@ export function retagAuxiliaryDiagnostics(
 ): Diagnostic[] {
 	const blockingAllowedByProfile = new Map<AuxiliaryLspProfile, boolean>();
 	const suppressedIndices = new Set<number>();
-	for (let i = 0; i < diagnostics.length; i++) {
+	for (const [i, d] of diagnostics.entries()) {
 		const profile = findAuxiliaryProfileForSource(rawLspDiags[i]?.source);
 		if (!profile) continue;
 		if (profile.skipTestFiles && ctx.fileRole === "test") {
@@ -668,10 +668,10 @@ export function retagAuxiliaryDiagnostics(
 			blockingAllowed = profile.allowBlocking?.(ctx.cwd) ?? false;
 			blockingAllowedByProfile.set(profile, blockingAllowed);
 		}
-		const d = diagnostics[i];
 		d.tool = profile.tool;
 		d.semantic = profile.semantic(rawLspDiags[i], { blockingAllowed });
 		if (d.semantic !== "blocking" && d.severity === "error") {
+			d.reportedSeverity = "error";
 			d.severity = "warning";
 		}
 		const defectClass = profile.defectClass?.(rawLspDiags[i]);
