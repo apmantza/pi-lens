@@ -2063,8 +2063,8 @@ function carriedTurnEndBlockers(
  * `--lens-guard`-off turn-end writer stores for delivery
  * (`clients/runtime-turn.ts`, the `else` branch), and 3.8.74's `{ content }`.
  * `deliverTo` (#4943) addresses the content, and `deliveryId`, `resolvedFiles`
- * (#5905), `blockerDeliveries`, `rows` and `skipCauses` (#6623) describe its transcript
- * entry; they claim nothing.
+ * (#5905), `blockerDeliveries`, `rows` and `skipCauses` (#6623) describe its
+ * transcript entry; they claim nothing.
  */
 const NO_CLAIM_FIELDS = [
 	"content",
