@@ -204,7 +204,7 @@ child.on("close", () => process.stdout.write(seen));`,
 		executable(join(stubs, "npm"), "[ $1 != ci ] || mkdir node_modules");
 		return script;
 	}
-	const runNightlyScript = (script: string, env = {}) =>
+	const runNightlyScript = (script: string, refresh = "") =>
 		spawnSync("bash", [script, "--inner", "1", "lsp"], {
 			encoding: "utf8",
 			cwd: root,
@@ -213,7 +213,7 @@ child.on("close", () => process.stdout.write(seen));`,
 				PATH: [stubs, "/usr/bin", "/bin"].join(delimiter),
 				HOME: join(root, "h"),
 				PI_LENS_HOME: join(root, "lens"),
-				...env,
+				REFRESH_PROGRAM: refresh,
 			},
 		});
 
@@ -267,12 +267,12 @@ esac`,
 scripts/smoke-tools.mjs) [ -e "${bin}/expert" ] || echo missing >>"${root}/first-use" ;;
 esac`,
 		);
-		const refused = runNightlyScript(script, { REFRESH_PROGRAM: "pinned" });
+		const refused = runNightlyScript(script, "pinned");
 		expect(refused.status).toBe(70);
 		expect(readdirSync(bin).sort()).toEqual(["expert", "gopls", "pinned"]);
 
 		rmSync(join(root, "work"), { recursive: true });
-		const result = runNightlyScript(script, { REFRESH_PROGRAM: "expert" });
+		const result = runNightlyScript(script, "expert");
 		expect(result.status, result.stdout + result.stderr).toBe(0);
 		expect(read("first-use")).toBe("missing\n");
 		expect(readdirSync(bin).sort()).toEqual(["gopls", "pinned"]);
