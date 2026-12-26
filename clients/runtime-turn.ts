@@ -6590,7 +6590,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		serverId: string;
 		role: PendingAuxCoverageEntry["role"];
 		markedAtMs: number;
-		kind: "notify-stall" | "ceiling";
+		kind: "notify-stall" | "ceiling" | "client-gone";
 		unattributed?: boolean;
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
@@ -6692,10 +6692,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
-						// No live client for this server any more, or none that this
-						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
 						settleOwedServer(pair, "gave up");
+						// #6644: a primary pair whose spawn failed (or client vanished)
+						// ends as a recorded gap, never as a clean answer.
+						if (isPrimaryPair && owesAnswer(pair))
+							lateAuxCoverageGapPairs.push({
+								filePath: pair.filePath,
+								serverId: pair.serverId,
+								role: pair.role,
+								markedAtMs: pair.markedAtMs,
+								kind: "client-gone",
+							});
 						continue;
 					}
 					if (lateVerdict.kind === "demoted") {
@@ -6997,13 +7005,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const isNotifyStall = pair.kind === "notify-stall";
 			const emitted = recordLateAnswerGap({
 				pair,
-				reason: isNotifyStall
-					? "notify-stall-replacement-unavailable"
-					: pair.role === "primary"
-						? "late-primary-no-settled-answer-at-rearm-ceiling"
-						: pair.unattributed
-							? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
-							: "late-auxiliary-never-published-at-rearm-ceiling",
+				reason:
+					pair.kind === "client-gone"
+						? "late-primary-client-gone"
+						: isNotifyStall
+							? "notify-stall-replacement-unavailable"
+							: pair.role === "primary"
+								? "late-primary-no-settled-answer-at-rearm-ceiling"
+								: pair.unattributed
+									? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
+									: "late-auxiliary-never-published-at-rearm-ceiling",
 				turnIndex: runtime.turnIndex,
 				sessionId: drainSessionId ?? "",
 				reRaised: isNotifyStall,

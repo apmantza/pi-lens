@@ -73,8 +73,12 @@ import {
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	_setRecentPhasesForTest,
+	flushLatencyLog,
+	getLatencyLogPath,
 	getRecentLoggedPhases,
 } from "../../../clients/latency-logger.js";
+import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
@@ -2971,10 +2975,13 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	/** `push-only` only publishes; a server under any other id can be asked. */
 	let serverId: string;
 	let offersCommand: boolean;
+	/** Run the edit without delta marks, for #6534's unconfirmed-warning cells. */
+	let noDelta: boolean;
 
 	beforeEach(() => {
 		serverId = "typescript";
 		offersCommand = true;
+		noDelta = false;
 		_setServersForFileForTests(getServersForFileWithConfig);
 		env = setupTestEnvironment("pi-lens-6417-");
 		service = new LSPService();
@@ -3045,7 +3052,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 					input: { path: file, content },
 					content: [{ type: "text", text: "ok" }],
 				},
-				getFlag: () => false,
+				getFlag: (name: string) => noDelta && name === "no-delta",
 				dbg: () => {},
 				runtime,
 				cacheManager,
@@ -3388,6 +3395,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	])(
 		"a warning the server did not confirm, told by %s: told once, asked about again",
 		async (_reader, read) => {
+			noDelta = true;
 			const sync = { refused: true };
 			await errorThenLateAnswer(["WARN-ONE"], true, [], sync);
 			await published();
@@ -4260,4 +4268,438 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			expect(retireAfter([own], answer)).toEqual(["lsp/typescript: ROW-0"]);
 		});
 	});
+});
+
+describe("a primary that starts after the edit wait delivers its first answer (#6644)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let service: LSPService;
+	let runtime: RuntimeCoordinator;
+	let cacheManager: CacheManager;
+	let file: string;
+	const sims: ReturnType<typeof simSpawn>[] = [];
+	const gates: Array<ReturnType<typeof deferred<void>>> = [];
+	function deferred<T = void>() {
+		let resolve!: (value: T | Promise<T>) => void;
+		let reject!: (reason: unknown) => void;
+		const promise = new Promise<T>((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		return { promise, resolve, reject };
+	}
+
+	function coldServer(opts: {
+		id: string;
+		gate: ReturnType<typeof deferred<void>>;
+		role?: "auxiliary";
+		pull?: boolean;
+		message?: string;
+		diagnostics?: boolean;
+	}) {
+		gates.push(opts.gate);
+		const didOpens: Array<{ uri: string; text: string }> = [];
+		const pulls: string[] = [];
+		const message = opts.message ?? "COLD-ERR";
+		const diag = {
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+			severity: 1,
+			code: "E6644",
+			source: "sim",
+			message,
+		};
+		const sim = simSpawn(
+			(peer, uri, _text, version) => {
+				if (opts.pull) return;
+				void peer.sendNotification("textDocument/publishDiagnostics", {
+					uri,
+					version,
+					diagnostics: opts.diagnostics === false ? [] : [diag],
+				});
+			},
+			{
+				onDidOpen: (uri, text) => {
+					didOpens.push({ uri, text });
+				},
+				...(opts.pull && {
+					onPull: async (uri: string) => {
+						pulls.push(uri);
+						return opts.diagnostics === false ? [] : [diag];
+					},
+				}),
+			},
+		);
+		sims.push(sim);
+		const server = {
+			id: opts.id,
+			name: "fake-" + opts.id,
+			extensions: [".ts"],
+			...(opts.role && { role: opts.role }),
+			idleEviction: "resident" as const,
+			root: async () => env.tmpDir,
+			spawn: async () => {
+				await opts.gate.promise;
+				return sim.spawn();
+			},
+		};
+		return { server, didOpens, pulls };
+	}
+
+	function register(servers: ReturnType<typeof coldServer>["server"][]) {
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? servers : [],
+		);
+	}
+
+	function writeDisk(content: string) {
+		fs.writeFileSync(file, content);
+	}
+
+	async function touch(filePath: string, content: string, extra: any = {}) {
+		return service.touchFile(filePath, content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "dispatch",
+			maxClientWaitMs: 50,
+			sessionId: "cold",
+			...extra,
+		});
+	}
+
+	async function touchWritten(content: string, extra: any = {}) {
+		writeDisk(content);
+		return touch(file, content, extra);
+	}
+
+	async function turnEnd() {
+		await handleTurnEnd({
+			ctxCwd: env.tmpDir,
+			getFlag: (name: string) => name === "lens-guard",
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => ({
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					summary: "skipped",
+				}),
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+			sessionId: "cold",
+		} as any);
+		return (
+			cacheManager.readCache<{ content: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data?.content ?? ""
+		);
+	}
+
+	function markEdit(files: string[] = [file]) {
+		for (const path of files)
+			cacheManager.addModifiedRange(
+				path,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"cold",
+			);
+	}
+
+	async function waitForPublished(
+		serverId: string,
+		filePath: string,
+		after: number,
+	) {
+		let at = 0;
+		const read = async () => {
+			const entry = (
+				await service.readCachedDiagnosticsForServers(
+					filePath,
+					new Set([serverId]),
+				)
+			).get(serverId);
+			at = entry?.publishedAt ?? 0;
+		};
+		const ok = await until(() => {
+			void read();
+			return at > after;
+		}, 5_000);
+		expect(ok).toBe(true);
+	}
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-cold-primary-");
+		service = new LSPService();
+		installLspService(service);
+		resetPendingAuxiliaryCoverage();
+		resetDegradationLedger();
+		resetBoundedTelemetry();
+		runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.setTelemetryIdentity({ sessionId: "cold" });
+		runtime.beginTurn();
+		cacheManager = new CacheManager(false);
+		file = path.join(env.tmpDir, "main.ts");
+		_setServersForFileForTests(getServersForFileWithConfig);
+	});
+
+	afterEach(async () => {
+		for (const gate of gates) gate.reject(new Error("test cleanup"));
+		gates.length = 0;
+		await service.shutdown();
+		for (const sim of sims) sim.dispose();
+		sims.length = 0;
+		vi.useRealTimers();
+		vi.unstubAllEnvs();
+		getServersForFileWithConfig.mockReset();
+		resetPendingAuxiliaryCoverage();
+		resetLateDelta();
+		resetDegradationLedger();
+		env.cleanup();
+	});
+
+	it("a cold push primary that starts after the edit wait delivers its first answer at turn end", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-push",
+			gate,
+			message: "COLD-PUSH-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		expect(cold.didOpens).toHaveLength(0);
+		const mark = peekPendingLatePrimaryCoverage()[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-push", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-PUSH-ERR");
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didOpens[0]?.text).toBe(content);
+		expect(
+			runtime.blockers.getInlineBlockerDiagnostics(file)?.length ?? 0,
+		).toBeGreaterThan(0);
+	}, 30_000);
+
+	it("a cold pull-only primary finishes after the edit wait and its first pull is delivered", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-pull",
+			gate,
+			pull: true,
+			message: "COLD-PULL-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(0);
+		const mark = peekPendingLatePrimaryCoverage()[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		const pulled = await until(() => cold.pulls.length > 0, 5_000);
+		expect(pulled).toBe(true);
+		await waitForPublished("cold-pull", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-PULL-ERR");
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(1);
+	}, 30_000);
+
+	it("a with-auxiliary edit marks a spawning primary while the warm auxiliary answers", async () => {
+		const gate = deferred<void>();
+		const primary = coldServer({
+			id: "cold-primary",
+			gate,
+			message: "COLD-WITH-AUX-ERR",
+		});
+		const warmGate = deferred<void>();
+		warmGate.resolve();
+		const aux = coldServer({
+			id: "aux-cold",
+			gate: warmGate,
+			role: "auxiliary",
+			diagnostics: false,
+		});
+		register([primary.server, aux.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		const warmed = await service.getAuxiliaryClientsForFile(
+			file,
+			new Set(["aux-cold"]),
+		);
+		expect(warmed).toHaveLength(1);
+		await touch(file, content, {
+			clientScope: "with-auxiliary",
+			auxiliaryServerIds: ["aux-cold"],
+		});
+		const pairs = peekPendingLatePrimaryCoverage();
+		expect(pairs).toHaveLength(1);
+		expect(pairs[0]?.serverId).toBe("cold-primary");
+		const mark = pairs[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => primary.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-primary", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-WITH-AUX-ERR");
+	}, 30_000);
+
+	it("two files waiting on one spawn open current bytes, skip a deleted file, and never send stale text", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-multi",
+			gate,
+			message: "COLD-MULTI-ERR",
+		});
+		register([cold.server]);
+		const fileB = path.join(env.tmpDir, "other.ts");
+		const oldText = "export const a: number = 1;\n";
+		const newText = "export const a: number = 2;\n";
+		const bText = "export const b: number = 1;\n";
+		await touchWritten(oldText);
+		writeDisk(newText);
+		await touch(file, newText);
+		fs.writeFileSync(fileB, bText);
+		fs.utimesSync(fileB, new Date(), new Date());
+		await touch(fileB, bText);
+		expect(peekPendingLatePrimaryCoverage().length).toBeGreaterThanOrEqual(2);
+		fs.unlinkSync(fileB);
+		const mark = peekPendingLatePrimaryCoverage().find(
+			(p) => p.filePath === file,
+		)!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await new Promise((r) => setTimeout(r, 100));
+		const opensForA = cold.didOpens.filter((o) => o.uri.endsWith("main.ts"));
+		const opensForB = cold.didOpens.filter((o) => o.uri.endsWith("other.ts"));
+		expect(opensForA).toHaveLength(1);
+		expect(opensForA[0]?.text).toBe(newText);
+		expect(opensForB).toHaveLength(0);
+		await waitForPublished("cold-multi", file, mark);
+		markEdit([file]);
+		expect(await turnEnd()).toContain("COLD-MULTI-ERR");
+	}, 30_000);
+
+	it("a touch racing the ready hook sends one didOpen for the file", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-race",
+			gate,
+			message: "COLD-RACE-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const racing = touch(file, content);
+		gate.resolve();
+		await racing;
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await new Promise((r) => setTimeout(r, 100));
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didOpens[0]?.text).toBe(content);
+	}, 30_000);
+
+	it("turn end and settle re-arm a pair whose spawn is still in flight, then the first answer delivers", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-flight",
+			gate,
+			message: "COLD-FLIGHT-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		const mark = Date.now();
+		markPendingLatePrimaryCoverage(
+			file,
+			["cold-flight"],
+			mark,
+			undefined,
+			"cold",
+		);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		markEdit();
+		const first = await turnEnd();
+		expect(first).not.toContain("COLD-FLIGHT-ERR");
+		const afterTurn = peekPendingLatePrimaryCoverage();
+		expect(afterTurn).toHaveLength(1);
+		expect(afterTurn[0]?.rearmCount).toBe(1);
+		const settled = await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		expect(settled).toBeUndefined();
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-flight", file, mark);
+		markEdit();
+		expect(await turnEnd()).toContain("COLD-FLIGHT-ERR");
+	}, 30_000);
+
+	it("a spawned primary that never comes up ends as a recorded coverage gap, not clean", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-fail", gate });
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		markPendingLatePrimaryCoverage(
+			file,
+			["cold-fail"],
+			Date.now(),
+			undefined,
+			"cold",
+		);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.reject(new Error("spawn failed for #6644"));
+		await new Promise((r) => setTimeout(r, 100));
+		markEdit();
+		await turnEnd();
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		const gaps = read.rows.filter(
+			(r) =>
+				r.phase === "lsp_scanner_coverage_gap" &&
+				(r.metadata as any)?.source === "late-primary",
+		);
+		expect(gaps.length).toBeGreaterThanOrEqual(1);
+		expect(
+			gaps.some(
+				(r) => (r.metadata as any)?.reason === "late-primary-client-gone",
+			),
+		).toBe(true);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+	}, 30_000);
 });

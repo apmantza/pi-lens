@@ -49,6 +49,8 @@ export type Peer = ReturnType<typeof createMessageConnection>;
 interface PeerRequests {
 	/** The client's `initialize` params. */
 	onInitialize?: (params: any) => void;
+	/** Each `textDocument/didOpen`, before the shared text handler. */
+	onDidOpen?: (uri: string, text: string, version: number) => void;
 	/** The liveness probe of a silence that may read clean. */
 	onProbe?: () => Promise<void>;
 	/** tsserver's direct command, answered with the whole response. */
@@ -60,7 +62,7 @@ interface PeerRequests {
 /** The only simulated part: a language server process, over two pipes. */
 export function simSpawn(
 	onText: (peer: Peer, uri: string, text: string, version: number) => void,
-	{ onInitialize, onProbe, onCommand, onPull }: PeerRequests = {},
+	{ onInitialize, onDidOpen, onProbe, onCommand, onPull }: PeerRequests = {},
 ) {
 	const peers: Peer[] = [];
 	const exits: Array<() => void> = [];
@@ -131,6 +133,11 @@ export function simSpawn(
 		peer.onRequest("shutdown", () => null);
 		peer.onNotification("exit", exit);
 		peer.onNotification("textDocument/didOpen", (p: any) => {
+			onDidOpen?.(
+				p.textDocument.uri,
+				p.textDocument.text,
+				p.textDocument.version,
+			);
 			onText(
 				peer,
 				p.textDocument.uri,

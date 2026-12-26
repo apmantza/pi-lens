@@ -341,6 +341,12 @@ export interface ClientGenerationHooks {
 	rearmFirstContact(serverId: string): void;
 	/** The client published diagnostics for `serverId`. */
 	noteDiagnosticsPublished(serverId: string): void;
+	/** A new client generation was published; detached, never delays or fails the spawn. */
+	onClientReady?(
+		key: string,
+		client: LSPClientInfo,
+		server: LSPServerInfo,
+	): void;
 }
 
 export class ClientRegistry {
@@ -1845,6 +1851,11 @@ export class ClientRegistry {
 				);
 				this.workspaceProbeLogged.add(key);
 			}
+			try {
+				this.hooks.onClientReady?.(key, client, server);
+			} catch {
+				// none: a ready hook is detached from the spawn result and never fails it.
+			}
 			return { client, info: server };
 		} catch (err) {
 			recordLsp(server.id, root, "spawn_failed", Date.now() - startedAt);
@@ -1906,6 +1917,11 @@ export class ClientRegistry {
 	 * The failure mode is limited to the matching workspace key.
 	 * Pure lookup — does not spawn or wait for a client.
 	 */
+	/** Is this exact server:root key's spawn still in flight? */
+	isKeyInFlight(key: string): boolean {
+		return this.inFlight.has(key);
+	}
+
 	isSpawnInFlight(
 		_filePath: string,
 		resolvedRoots: ReadonlyMap<string, string> = new Map(),

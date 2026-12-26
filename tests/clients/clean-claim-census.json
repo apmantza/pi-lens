@@ -1637,6 +1637,8 @@
    "\"deferred-servers\"",
    "\"notify-stall\"",
    "\"ceiling\"",
+   "\"client-gone\"",
+   "\"late-primary-client-gone\"",
    "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
    "\"late-auxiliary-never-published-at-rearm-ceiling\"",
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
