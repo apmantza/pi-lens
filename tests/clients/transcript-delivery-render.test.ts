@@ -10,17 +10,24 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import {
+	resetLateDelta,
+	unreadIds,
+} from "../../clients/dispatch/late-delta.js";
 import { blockerSection } from "../../clients/open-blockers.js";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	appendToldLine,
 	openFindings,
 	findingMessage,
 	lateRowLine,
+	noteDroppedRun,
 	readTranscript,
 	renderFindingMessage,
 	sectionId,
+	settleWarnings,
+	splitLateRows,
 	renderToldLine,
 	TOLD_LINE_ENTRY_TYPE,
 	splitTold,
@@ -537,5 +544,42 @@ describe("#6623: the collapsed line names the expand key", () => {
 
 	it("draws no hint once expanded", () => {
 		expect(plain(draw(undefined, true)).join(" ")).not.toContain("to expand");
+	});
+});
+
+describe("#6623: the record of warnings nobody read", () => {
+	const FILE = "/nowhere/a.sh";
+	const row = (severity: "error" | "warning", line: number): Diagnostic => ({
+		id: "r",
+		tool: "t",
+		filePath: FILE,
+		line,
+		severity,
+		semantic: "warning",
+		message: "m",
+	});
+	afterEach(resetLateDelta);
+
+	it("takes no error, whether cut or of a dropped run", () => {
+		// RECURRENCE GUARDED: a cut error had a record beside the transcript. The
+		// two disagreed, and equal errors were told again or never.
+		const rows = [row("error", 1), row("warning", 2)];
+		noteDroppedRun(FILE, { diagnostics: rows });
+		expect(unreadIds(FILE).size).toBe(1);
+		resetLateDelta();
+		const split = splitLateRows(rows, { file: "a.sh", filePath: FILE });
+		settleWarnings(FILE, split, () => false);
+		expect(unreadIds(FILE).size).toBe(1);
+		settleWarnings(FILE, split, () => true);
+		expect(unreadIds(FILE).size).toBe(0);
+	});
+
+	it("is bounded per file", () => {
+		// RECURRENCE GUARDED: a file count alone bounds no row count.
+		const diagnostics = Array.from({ length: 600 }, (_, i) =>
+			row("warning", i + 1),
+		);
+		noteDroppedRun(FILE, { diagnostics });
+		expect(unreadIds(FILE).size).toBe(512);
 	});
 });

@@ -2113,12 +2113,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// re-arm this completed answer: only a new runner query can restore
 			// coverage for the refreshed bytes.
 			// Its new warnings are old or unplaced to that query, and nobody read
-			// them. A replay's cut rows are remembered already.
-			if (pending.deliveryReplay !== true)
-				noteDroppedRun(pending.filePath, {
-					...result,
-					diagnostics: verdict.stale,
-				});
+			// them.
+			noteDroppedRun(pending.filePath, {
+				...result,
+				diagnostics: verdict.stale,
+			});
 			dropStaleRunnerFindings(pending);
 			runnerFindingsDropped += 1;
 		}

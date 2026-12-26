@@ -62,7 +62,7 @@ export function lateDeltaAnswer(
 	// The closure outlives the write (`byFile`), so it keeps no file text: not
 	// this string, and not `ctx`, whose fact store holds it.
 	const { filePath } = ctx;
-	const hashes = content !== undefined ? lineHashesOf(content) : undefined;
+	const hashes = content ? lineHashesOf(content) : undefined;
 	// The absent note is never read once a snapshot exists, so under the store's
 	// LRU it leaves before the snapshot does.
 	const createdByThisWrite =

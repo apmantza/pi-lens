@@ -1,3 +1,4 @@
+// flake-shape: raw-timer-wait — two edits must lie further apart than the 50 ms file-time tolerance; the file time is the real clock.
 /**
  * #4483 witness (ADR 0007): on a file's first write in a session, a linter
  * error the file already had is not a STOP blocker.
@@ -1995,6 +1996,32 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			await s.end();
 		},
 	);
+
+	it("equal errors that come back are told in full, also those the cap cut", async () => {
+		// RECURRENCE GUARDED: the rows left of the answer took the short line of
+		// texts told before the fix.
+		const bad = `#!/bin/sh\n${"echo b # SCAN_ERR\n".repeat(8)}`;
+		const s = await openSession("b-eq", "scripts/b-eq.sh", bad);
+		reworded = LONG;
+		const other = path.join(path.dirname(s.target), "b-eq-other.sh");
+		let n = 0;
+		const rest = async () => {
+			await s.create(`b-eq-${++n}`, { path: other, content: `${n}\n` });
+			return s.turnEnd();
+		};
+		const all = Array.from({ length: 8 }, (_, i) => i + 2);
+		for (const back of [false, true]) {
+			await s.write(back ? bad : `${bad}echo x\n`);
+			late(s.target);
+			const first = await s.turnEnd();
+			const second = await rest();
+			expect([...lines(first), ...lines(second)]).toEqual(all);
+			await s.write("#!/bin/sh\n");
+			late(s.target);
+			await s.turnEnd();
+		}
+		await s.end();
+	});
 
 	it("at idle: an error held for the next turn end outlives the re-arm limit", async () => {
 		// RECURRENCE GUARDED: holding the read answer cost a re-arm, and at the

@@ -1105,7 +1105,7 @@ describe("late-runner drain honors dispositions (#3248)", () => {
 			const text = turnEndText(cacheManager, cwd, runtime);
 			expect(text).toContain("live finding");
 			expect(text).not.toContain("marked finding");
-			expect(text).toContain("suppressed by disposition: 1 finding(s)");
+			expect(text).toContain("; 1 hidden because you marked it");
 			// #1616: the note states what this delivery dropped. A delivery that
 			// dropped nothing must not carry a zero — see the sibling case below.
 			expect(latencyRow("late_runner_findings")).toMatchObject({
@@ -1210,7 +1210,7 @@ describe("late-runner drain honors dispositions (#3248)", () => {
 
 			const text = turnEndText(cacheManager, cwd, runtime);
 			expect(text).toContain("live finding");
-			expect(text).not.toContain("suppressed by disposition");
+			expect(text).not.toContain("hidden because");
 			expect(latencyRow("late_runner_findings")).toMatchObject({
 				dispositionSuppressed: 0,
 				delivered: 1,
