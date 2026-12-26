@@ -449,6 +449,23 @@ first night characterize-lsp did not measure the server, kept until it does.
   draws no refresh. A lone `.swift` file answers its error at once and sends
   none. A clean lone file and a `buildServer.json` root are not held and not
   measured.
+- **Expert only parses a file until its engine runs (#6634).** Expert 0.2.7
+  answers a `didOpen` or `didChange` during its start with `[]` in 1 to 4 ms,
+  also for a file that does not compile. The real answer comes with the first
+  project build: 26 to 32 s after a cold start, 2 to 5 s after a warm one.
+  Expert then starts a `$/progress` with the exact title
+  `Finding Completion Candidates`, which `Engine.ModuleStore` sends on
+  `project_compiled` alone, also after a failed build. It came within 2 ms of
+  the first compiled finding in all 71 runs of both versions. The `Building <name>` title holds
+  the project's name, so it is not a closed form. `emptyUntilRefreshed` holds
+  the `[]` until that title. Expert 0.2.6 publishes nothing before the build and
+  sends the same title, so the hold changes nothing for it. A clean
+  file opened during the start is never published again, and with the engine up
+  Expert answers no `didOpen`: both stay unconfirmed until the next edit
+  (#5960). After an engine crash in a running server it parses again until its
+  next build, and the title has no closed form for that: an edit then still
+  reads clean. Raw order:
+  `tests/fixtures/lsp-wait-measurements/expert-engine-start-6634.json`.
 - **fsautocomplete publishes before it checks a script, on every touch (#6050).**
   The `fsharp` row's `direct` is the project file's class, and it stands: an `.fs`
   in a project gets its first publish after the check. An `.fsx` does not:

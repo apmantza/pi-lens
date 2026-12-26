@@ -186,6 +186,7 @@ import {
 	noteUnwithdrawnPushFinding,
 	pushedFindingMissing,
 	hasAnyAnswer,
+	logAwaitedNotice,
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
@@ -1206,8 +1207,9 @@ export const CLIENT_CAPABILITIES = {
 	// reply to its `window/workDoneProgress/create` request. #6094 narrows
 	// the exception: at `initialize` the capability is added for a server
 	// whose strategy declares `workDoneProgress` (measured to bracket its
-	// real answer in `$/progress`, which the client now tracks), and for
-	// no other server. "Only advertise what you implement" — the
+	// real answer in `$/progress`, which the client now tracks) or whose empty
+	// publishes wait for a progress title (`emptyUntilRefreshed`, #6634), and
+	// for no other server. "Only advertise what you implement" — the
 	// `window/workDoneProgress/create` handler below stays as a defensive
 	// no-op in case a server ignores capabilities and asks anyway.
 	window: {},
@@ -1774,13 +1776,13 @@ export interface LSPClientState {
 	 *  from ends alone for the rest of this client session. */
 	progressTokensOverflowed: boolean;
 	/**
-	 * The count of `semgrep/rulesRefreshed` notifications this client's server
-	 * has sent: its rules generation. #4763: above 0, its rules are loaded and an
-	 * empty publish is an answer again (read only for a server marked
-	 * `emptyUntilRefreshed`). #4786: half of an answer's phase
-	 * ({@link answerPhase}). A respawn is a new client and starts at 0.
+	 * How often the notice this server's empty publishes wait for has come
+	 * (`emptyUntilRefreshed`). #4763: above 0 an empty publish is an answer.
+	 * Opengrep alone needs the count: each `semgrep/rulesRefreshed` starts a new
+	 * answer phase (#4786, {@link answerPhase}). Expert's stays at 1 (#6634). A
+	 * respawn is a new client and starts at 0.
 	 */
-	rulesGeneration?: number;
+	awaitedNotices?: number;
 	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry: the
 	 *  only kind whose first-open notice gets an
 	 *  {@link DiagnosticEvidence.ownNoticeEchoes} entry. Any other server never
@@ -3331,7 +3333,7 @@ export function noteServerShowMessage(
  * that `giveBackSaveRescan` decrements (#4790 review F1).
  */
 function answerPhase(state: LSPClientState, filePath: string): string {
-	return `${state.rulesGeneration ?? 0}:${state.documentVersions.get(filePath) ?? -1}`;
+	return `${state.awaitedNotices ?? 0}:${state.documentVersions.get(filePath) ?? -1}`;
 }
 
 /**
@@ -3643,8 +3645,12 @@ export function setupIncomingHandlers(
 			if (unsentClear !== "answer")
 				noteUnsentClear(state, normalizedPath, unsentClear);
 			if (unsentClear === "held") return;
+			const awaitsNotice = newDiags.length === 0 && awaitsPublishNotice(state);
 			const receipt =
-				unsentClear === "unconfirmed"
+				unsentClear === "unconfirmed" ||
+				// #6634: nothing compiled the file yet. This withdraws a parse error
+				// and confirms nothing. Expert only: opengrep's clear is a scan.
+				(awaitsNotice && progressNoticeTitle(state) !== undefined)
 					? { ...received, unattributed: true }
 					: received;
 			if (PUB_DEBUG) {
@@ -3738,7 +3744,8 @@ export function setupIncomingHandlers(
 				});
 			};
 
-			// #4763: HOLD an empty publish that precedes `semgrep/rulesRefreshed`.
+			// #4763: HOLD an empty publish that precedes the server's notice.
+			// Expert's first project build is the other case (#6634).
 			// Opengrep scans a just-opened document before its rules load
 			// ("Rules not loaded yet, not scanning anything"), publishes `[]` for it,
 			// and republishes the real result after the notification. That `[]`
@@ -3754,9 +3761,7 @@ export function setupIncomingHandlers(
 			// the only bound (a server that never loads its rules waits that budget
 			// and reports `silent`, which is the truth, not a clean file).
 			if (
-				strategy.emptyUntilRefreshed?.notice === "semgrep/rulesRefreshed" &&
-				!state.rulesGeneration &&
-				newDiags.length === 0 &&
+				awaitsNotice &&
 				!state.evidence.pushDiagnostics.has(normalizedPath) &&
 				!state.evidence.pendingDiagnostics.has(normalizedPath)
 			) {
@@ -4084,7 +4089,7 @@ export function setupIncomingHandlers(
 	// trait decides whose tokens hold an empty answer.
 	state.connection.onNotification(
 		"$/progress",
-		(params: { token?: unknown; value?: { kind?: unknown } } | undefined) => {
+		(params: ProgressNotice | undefined) => {
 			noteProgress(state, params);
 		},
 	);
@@ -4102,7 +4107,7 @@ export function setupIncomingHandlers(
 		noteScanReplyFailure(state, params);
 	});
 	state.connection.onNotification("semgrep/rulesRefreshed", () => {
-		state.rulesGeneration = (state.rulesGeneration ?? 0) + 1;
+		state.awaitedNotices = (state.awaitedNotices ?? 0) + 1;
 		// The notification is sent only after the rules loaded (opengrep
 		// `refresh_rules` sends it after `cache_session`), so an earlier config
 		// failure is resolved and its empty publishes are answers again.
@@ -5743,6 +5748,25 @@ function waitForStoredFindings(
 	});
 }
 
+interface ProgressNotice {
+	token?: unknown;
+	value?: { kind?: unknown; title?: unknown };
+}
+
+/** #6634: the progress title this server's empty publishes wait for. */
+function progressNoticeTitle(state: LSPClientState): string | undefined {
+	return getStrategy(state.serverId, state.launchVariant).emptyUntilRefreshed
+		?.progressTitle;
+}
+
+/** #4763, #6634: is an empty publish still too early to be an answer? */
+function awaitsPublishNotice(state: LSPClientState): boolean {
+	if (state.awaitedNotices) return false;
+	const notice = getStrategy(state.serverId, state.launchVariant)
+		.emptyUntilRefreshed?.notice;
+	return notice === "semgrep/rulesRefreshed" || notice === "$/progress";
+}
+
 /** #6094: record one `$/progress` notice. Malformed notices are ignored. */
 function writeProgressReadiness(
 	state: LSPClientState,
@@ -5760,13 +5784,21 @@ function writeProgressReadiness(
 
 function noteProgress(
 	state: LSPClientState,
-	params: { token?: unknown; value?: { kind?: unknown } } | undefined,
+	params: ProgressNotice | undefined,
 ): void {
 	const token = params?.token;
 	if (typeof token !== "string" && typeof token !== "number") return;
 	const key = String(token);
 	const kind = params?.value?.kind;
 	if (kind === "begin") {
+		if (
+			!state.awaitedNotices &&
+			params?.value?.title !== undefined &&
+			params.value.title === progressNoticeTitle(state)
+		) {
+			state.awaitedNotices = 1;
+			logAwaitedNotice(state);
+		}
 		const tokens = (state.activeProgressTokens ??= new BoundedSet(
 			MAX_ACTIVE_PROGRESS_TOKENS,
 		));
@@ -6525,7 +6557,8 @@ export async function clientWaitForDiagnostics(
  * leaves when a rule refused that answer, one per server per session: the
  * file reads unconfirmed, and this names why. #6050: the server never said
  * it analysed the version. #6230: a version-less publish landed while an
- * earlier send of other bytes was owed, so it may answer that send.
+ * earlier send of other bytes was owed, so it may answer that send. #6634: or
+ * it landed before the server's first project build ended.
  */
 function emptyPushRefusedAtBudget(reading: {
 	readonly rule: RuleId;
@@ -6541,7 +6574,7 @@ function emptyPushRefusedAtBudget(reading: {
 		return {
 			kind: "lsp-empty-publish-unattributed",
 			reason:
-				"the server published an empty set with no version while an earlier send of other bytes was still owed, and no later answer came, so the check reads unconfirmed",
+				"the server published an empty set with no version while an earlier send of other bytes was still owed or its first project build had not ended, and no later answer came, so the check reads unconfirmed",
 		};
 	return undefined;
 }
@@ -9429,7 +9462,7 @@ export async function createLSPClient(options: {
 		// #6077: one-shot, per client session.
 		firstEmptyAnswerHeld: false,
 		progressTokensOverflowed: false,
-		rulesGeneration: 0,
+		awaitedNotices: 0,
 		diagnosticFences: new Map(),
 		closedDocuments: new Set(),
 		...(options.openDocumentCap !== undefined && {
@@ -9533,13 +9566,14 @@ export async function createLSPClient(options: {
 				processId: process.pid,
 				rootUri: pathToUri(root),
 				workspaceFolders: [{ name: "workspace", uri: pathToUri(root) }],
-				capabilities: getStrategy(state.serverId, state.launchVariant)
-					.workDoneProgress
-					? {
-							...CLIENT_CAPABILITIES,
-							window: { workDoneProgress: true },
-						}
-					: CLIENT_CAPABILITIES,
+				capabilities:
+					getStrategy(state.serverId, state.launchVariant).workDoneProgress ||
+					progressNoticeTitle(state) !== undefined
+						? {
+								...CLIENT_CAPABILITIES,
+								window: { workDoneProgress: true },
+							}
+						: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
 			{ ms: initializeTimeoutMs },

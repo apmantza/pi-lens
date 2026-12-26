@@ -2317,7 +2317,7 @@ const LSP_FIXTURES = [
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
-					"a never-dirty file answers check timed out at every call #5960",
+					"Expert gives a file that was only opened no compiled answer, so it reads check timed out until its next edit #5960",
 			},
 		},
 		kit: {

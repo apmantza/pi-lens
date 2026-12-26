@@ -166,9 +166,20 @@ export interface DiagnosticStrategy {
 	 *  answers a pull `[]` while it prepares the package, after its start (60 of
 	 *  60 first calls) and after a new Swift file (4 of 10), then sends the
 	 *  refresh (0.85..3.6 s after open). The client reads such a pull as
-	 *  unanswered and asks again after the refresh. */
+	 *  unanswered and asks again after the refresh.
+	 *
+	 *  `$/progress` (#6634): Expert only parses a file until its engine runs and
+	 *  publishes `[]` for one that does not compile. `progressTitle` is the exact
+	 *  title of a progress whose begin says the first project build has ended;
+	 *  Expert starts it on `project_compiled` alone (0.2.6 and 0.2.7,
+	 *  `Engine.ModuleStore`). Raw order:
+	 *  tests/fixtures/lsp-wait-measurements/expert-engine-start-6634.json. */
 	emptyUntilRefreshed?: {
-		notice: "semgrep/rulesRefreshed" | "workspace/diagnostic/refresh";
+		notice:
+			| "semgrep/rulesRefreshed"
+			| "workspace/diagnostic/refresh"
+			| "$/progress";
+		progressTitle?: string;
 		/** Hold only for a server root holding this file. A lone `.swift` file
 		 *  answered its error at once and sent no refresh in 26 s (measured). */
 		rootFile?: string;
@@ -503,6 +514,18 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			expectSemanticSecondPush: false,
 			workDoneProgress: true,
 			progressBeginGraceMs: 1500,
+		},
+		// #6634: every timing field is DEFAULT_STRATEGY's; only the hold moves.
+		expert: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			emptyUntilRefreshed: {
+				notice: "$/progress",
+				progressTitle: "Finding Completion Candidates",
+			},
 		},
 		// PythonServer (pyright / basedpyright) — openFilesOnly mode: lazy per-file
 		// analysis, startup similar to jedi. seedFirstPush: true because pyright's
@@ -1087,7 +1110,7 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	},
 	emptyUntilRefreshed: {
 		keep: "inherit",
-		why: "Holds the empty answer given before the rules load or the package is prepared; dropping it reads that empty as clean.",
+		why: "Holds the empty answer given before the rules load, the package is prepared or the first build ends; dropping it reads that empty as clean.",
 	},
 	publishesOnClose: {
 		keep: "inherit",

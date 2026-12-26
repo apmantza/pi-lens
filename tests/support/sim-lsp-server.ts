@@ -47,6 +47,8 @@ export type Peer = ReturnType<typeof createMessageConnection>;
 
 /** What the simulated server does on a request, beyond a changed text. */
 interface PeerRequests {
+	/** The client's `initialize` params. */
+	onInitialize?: (params: any) => void;
 	/** The liveness probe of a silence that may read clean. */
 	onProbe?: () => Promise<void>;
 	/** tsserver's direct command, answered with the whole response. */
@@ -58,7 +60,7 @@ interface PeerRequests {
 /** The only simulated part: a language server process, over two pipes. */
 export function simSpawn(
 	onText: (peer: Peer, uri: string, text: string, version: number) => void,
-	{ onProbe, onCommand, onPull }: PeerRequests = {},
+	{ onInitialize, onProbe, onCommand, onPull }: PeerRequests = {},
 ) {
 	const peers: Peer[] = [];
 	const exits: Array<() => void> = [];
@@ -90,22 +92,27 @@ export function simSpawn(
 			unref: () => {},
 			ref: () => {},
 		});
-		peer.onRequest("initialize", () => ({
-			capabilities: {
-				textDocumentSync: 1,
-				documentSymbolProvider: true,
-				workspaceSymbolProvider: true,
-				...(onCommand && {
-					executeCommandProvider: { commands: ["typescript.tsserverRequest"] },
-				}),
-				...(onPull && {
-					diagnosticProvider: {
-						interFileDependencies: false,
-						workspaceDiagnostics: false,
-					},
-				}),
-			},
-		}));
+		peer.onRequest("initialize", (params: any) => {
+			onInitialize?.(params);
+			return {
+				capabilities: {
+					textDocumentSync: 1,
+					documentSymbolProvider: true,
+					workspaceSymbolProvider: true,
+					...(onCommand && {
+						executeCommandProvider: {
+							commands: ["typescript.tsserverRequest"],
+						},
+					}),
+					...(onPull && {
+						diagnosticProvider: {
+							interFileDependencies: false,
+							workspaceDiagnostics: false,
+						},
+					}),
+				},
+			};
+		});
 		// The probe answers ahead of any diagnostics still owed.
 		peer.onRequest("workspace/symbol", async () => {
 			await onProbe?.();

@@ -806,6 +806,14 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 		ledger.credited = true;
 		rebaselined += 1;
 	}
+	logAwaitedNotice(state, rebaselined);
+}
+
+/** #4763: the row that says the awaited notice came and what was held for it. */
+export function logAwaitedNotice(
+	state: LSPClientState,
+	rebaselinedPaths = 0,
+): void {
 	logLatency({
 		type: "phase",
 		phase: "lsp_rules_refreshed",
@@ -813,7 +821,7 @@ export function rebaselineForRulesRefresh(state: LSPClientState): void {
 		durationMs: 0,
 		metadata: {
 			serverId: state.serverId,
-			rebaselinedPaths: rebaselined,
+			rebaselinedPaths,
 			heldEmptyPublishes: state.heldEmptyPublishes ?? 0,
 		},
 	});

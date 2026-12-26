@@ -265,8 +265,8 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		second.publish({ uri: uri(FILE), diagnostics: [] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 
-		expect(first.state.rulesGeneration).toBe(1);
-		expect(second.state.rulesGeneration ?? 0).toBe(0);
+		expect(first.state.awaitedNotices).toBe(1);
+		expect(second.state.awaitedNotices ?? 0).toBe(0);
 		expect(second.state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 	});
 
