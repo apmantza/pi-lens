@@ -158,6 +158,14 @@ describe("the Windows per-PR known-red comparison (#6122)", () => {
 			expect(verdict.passed, JSON.stringify(selectionMetadata)).toBe(false);
 			expect(verdict.verdict.newFailures).toHaveLength(1);
 		}
+		const clean = judge(
+			reportFor([fileResult("tests/clients/clean.test.ts", [pass()])]),
+			baseline([]),
+			null,
+			0,
+		);
+		expect(clean.passed).toBe(false);
+		expect(clean.verdict.incomplete.join(" ")).toMatch(/selection metadata/);
 	});
 
 	it("fails a new failure that the baseline does not name", () => {
