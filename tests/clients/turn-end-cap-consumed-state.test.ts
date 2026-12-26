@@ -3164,7 +3164,12 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		try {
 			const host = piHost(rig);
 			late(rig, [[1, "r".repeat(1300), "bad thing"]]);
-			expect((await lateTurn(rig, host))?.content).toContain("rrr");
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("rrr");
+			// The accepted leading residual: no 0-of-N promise, and the row is
+			// not marked told (`details.rows` stays empty).
+			expect(first?.content).not.toContain("0 of 1 here");
+			expect(first?.details.rows ?? []).toEqual([]);
 			expect(pendingRunnerFindingsSize()).toBe(0);
 			expect(await lateTurn(rig, host)).toBeUndefined();
 		} finally {
@@ -3262,6 +3267,113 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 				"r1 found 5 warnings:",
 			]);
 			for (let i = 0; i < 12; i++) expect(count(told, `] n${i} `)).toBe(1);
+		} finally {
+			rig.cleanup();
+		}
+	});
+	it("fits a whole part before a cut part with fewer rows", async () => {
+		// RECURRENCE GUARDED: #6623 F1. The refit guard belongs to the cut part
+		// only: a whole part before it has more rows than the cut part prints, so
+		// without `cutPart &&` the count oscillates between the two for ever. A
+		// message getter bounds that loop so the mutation fails in bounded time
+		// instead of hanging the worker.
+		const rig = makeRig("pi-lens-6623-two-part-");
+		try {
+			const host = piHost(rig);
+			const defer = (
+				name: string,
+				rule: string,
+				rows: ReadonlyArray<readonly [number, string]>,
+				reads?: { left: number },
+			) => {
+				const file = touch(rig, name, "export const a = 1;\n".repeat(20));
+				const past = new Date(Date.now() - 10_000);
+				fs.utimesSync(file, past, past);
+				deferRunnerFindings({
+					filePath: file,
+					cwd: rig.cwd,
+					projectRoot: rig.cwd,
+					runnerId: "lsp",
+					markedAtMs: Date.now(),
+					promise: Promise.resolve({
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: rows.map(([line, message]) => {
+							const finding: Diagnostic = {
+								...runnerDiagnostic(file, message),
+								id: `lsp-${name}-${line}`,
+								line,
+								rule,
+								tool: "lsp",
+								severity: "warning",
+							};
+							if (!reads) return finding;
+							const text = finding.message;
+							Object.defineProperty(finding, "message", {
+								get() {
+									reads.left -= 1;
+									if (reads.left < 0)
+										throw new Error("the late-part refit did not settle");
+									return text;
+								},
+							});
+							return finding;
+						}),
+					}),
+				});
+			};
+			defer(
+				"first.ts",
+				"r1",
+				Array.from(
+					{ length: 10 },
+					(_, i) => [i + 1, `short ${i} ENDS${i}`] as const,
+				),
+			);
+			const reads = { left: 200 };
+			defer(
+				"second.ts",
+				"r2",
+				Array.from(
+					{ length: 20 },
+					(_, i) => [i + 1, LONG(`long${i}`)] as const,
+				),
+				reads,
+			);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("ENDS0");
+			expect(first?.content).toContain("r2 found 20 warnings (");
+			expect(reads.left).toBeGreaterThan(0);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
+	it("leaves out a late part no row of which fits, heading and all", async () => {
+		// RECURRENCE GUARDED: #6623 F2. A cut part that printed no row still
+		// showed its heading, promising 0 of 5 here; it waits whole for next turn.
+		const rig = makeRig("pi-lens-6623-zero-rows-");
+		try {
+			const host = piHost(rig);
+			const filler = fillerBlocker(rig, 840);
+			const rule = `r1${"r".repeat(78)}`;
+			late(
+				rig,
+				Array.from(
+					{ length: 5 },
+					(_, i) => [i + 1, rule, `bad ${i} ENDZ${i}`] as const,
+				),
+				"semgrep",
+			);
+			const first = await lateTurn(rig, host);
+			expect(first?.content).toContain("filler.ts");
+			expect(first?.content).not.toContain("semgrep found 5 warnings");
+			expect(first?.content).not.toContain("0 of 5 here");
+			clearFiller(rig, filler);
+			const second = await lateTurn(rig, host);
+			expect(second?.content).toContain("semgrep found 5 warnings:");
+			for (let i = 0; i < 5; i++)
+				expect(count(second?.content, `ENDZ${i}`)).toBe(1);
 		} finally {
 			rig.cleanup();
 		}

@@ -1058,7 +1058,7 @@ export function lateFindingsPart(args: {
 			: "";
 		const here = (args.shown ?? Infinity) - rows.length;
 		const more =
-			here >= 0 && here < findings.length
+			here > 0 && here < findings.length
 				? ` (${here} of ${findings.length} here, the rest comes next)`
 				: "";
 		text += `${text && "\n\n"}${tool} found ${counts}${before}${note}${more}:`;

@@ -7220,9 +7220,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * when its whole text is kept, except the first listed row of the message
 	 * (place and rule are enough, or a row longer than a message repeats for
 	 * ever). Any other cut row ends the message before it, so no row shows in
-	 * part and the next message carries it whole. The heading of the part the
-	 * cap cuts says how many rows are here; that makes it longer, which can cut
-	 * one more row, so the count only goes down until it holds.
+	 * part and the next message carries it whole. A cut part of which no row
+	 * fits is left out with its heading and waits for the next message, as a
+	 * cut row does; a leading part is the accepted residual. The heading of the
+	 * part the cap cuts says how many rows are here; that makes it longer, which
+	 * can cut one more row, so the count only goes down until it holds.
 	 */
 	const fitLateParts = (): { joined: string; keptChars: number } => {
 		for (let shown = Infinity; ;) {
@@ -7270,6 +7272,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					for (const { finding } of printed)
 						printedLate.set(finding, split.rowOf.get(finding));
+					if (cutPart && printed.length === 0 && at > 0) {
+						keptChars = at - "\n\n".length;
+						break;
+					}
 					if (cutPart && printed.length !== Math.min(shown, rows.length)) {
 						shown = printed.length;
 						const label = part.text.slice(0, labelEnd);
