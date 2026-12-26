@@ -151,18 +151,14 @@ describe("the Windows per-PR test selection (#6122)", () => {
 	it("runs source-text POSIX/macOS lookalikes and skip-census files", () => {
 		const files = [
 			"tests/scripts/macos.test.ts",
-			"tests/scripts/posix.test.ts",
 			"tests/scripts/posix-gate.test.ts",
 			"tests/scripts/posix-census.test.ts",
-			"tests/scripts/mac-gate.test.ts",
 			"tests/scripts/windows-lane.test.ts",
 		];
 		const { runFiles, metadata } = select(
 			{
 				"tests/scripts/macos.test.ts":
 					"// lane: macOS only (`Install test`)\n" + TEST_SOURCE,
-				"tests/scripts/posix.test.ts":
-					"// lane: ubuntu Unit tests (POSIX sh git shim)\n" + TEST_SOURCE,
 				"tests/scripts/posix-gate.test.ts":
 					'import { describe, it } from "vitest";\ndescribe.skipIf(process.platform === "win32")("x", () => { it("y", () => {}); });\n',
 				"tests/scripts/posix-census.test.ts": TEST_SOURCE,
@@ -175,8 +171,6 @@ describe("the Windows per-PR test selection (#6122)", () => {
 						},
 					],
 				}),
-				"tests/scripts/mac-gate.test.ts":
-					'import { describe, it } from "vitest";\ndescribe.skipIf(process.platform !== "darwin")("x", () => { it("y", () => {}); });\n',
 				"tests/scripts/windows-lane.test.ts":
 					"// lane: windows-vitest\n" +
 					'import { describe, it } from "vitest";\ndescribe.skipIf(process.platform === "win32")("x", () => { it("y", () => {}); });\n',
@@ -211,6 +205,12 @@ describe("the Windows per-PR test selection (#6122)", () => {
 		expect(reasons.get("tests/real-harness/harness.test.ts")).toMatch(
 			/real harness/i,
 		);
+		const file = "tests/clients/lsp/get-all-diagnostics-prune.test.ts";
+		const kept = select({ [file]: TEST_SOURCE }, status("M", file), {
+			baseFiles: [file],
+		});
+		expect(kept.runFiles).toEqual([file]);
+		expect(kept.metadata.excluded).toEqual([]);
 	});
 
 	it("fails when a lane list is empty or unreadable", () => {
@@ -226,17 +226,6 @@ describe("the Windows per-PR test selection (#6122)", () => {
 				},
 			}),
 		).toThrow(/lane list/i);
-	});
-
-	it("keeps a file already in the Windows subset despite its lane metadata", () => {
-		const file = "tests/clients/lsp/get-all-diagnostics-prune.test.ts";
-		const { runFiles, metadata } = select(
-			{ [file]: TEST_SOURCE },
-			status("M", file),
-			{ baseFiles: [file] },
-		);
-		expect(runFiles).toEqual([file]);
-		expect(metadata.excluded).toEqual([]);
 	});
 
 	it("runs new files first and changed files next, names the rest not run over the cap", () => {

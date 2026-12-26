@@ -329,33 +329,30 @@ export function parseGitNameStatus(output) {
 
 export function classifyChangedTestFile(_root, file, laneMetadata) {
 	const metadata = loadLaneMetadata(laneMetadata);
-	if (
-		metadata.realHarness.has(file) ||
-		file.startsWith("tests/real-harness/")
-	) {
-		return {
-			category: "real harness",
-			reason: "needs the real harness lane",
-		};
-	}
-	if (file.endsWith(".integration.test.ts")) {
-		return {
-			category: "real servers",
-			reason: "needs real servers (real-server integration lane)",
-		};
-	}
-	if (metadata.lspSpawnHeavy.has(file)) {
-		return {
-			category: "real servers",
-			reason: "needs real servers (lsp-spawn-heavy language-server lane)",
-		};
-	}
-	if (metadata.integration.has(file)) {
-		return {
-			category: "real servers",
-			reason: "needs real servers (integration lane)",
-		};
-	}
+	const rules = [
+		[
+			metadata.realHarness.has(file) || file.startsWith("tests/real-harness/"),
+			"real harness",
+			"needs the real harness lane",
+		],
+		[
+			file.endsWith(".integration.test.ts"),
+			"real servers",
+			"needs real servers (real-server integration lane)",
+		],
+		[
+			metadata.lspSpawnHeavy.has(file),
+			"real servers",
+			"needs real servers (lsp-spawn-heavy language-server lane)",
+		],
+		[
+			metadata.integration.has(file),
+			"real servers",
+			"needs real servers (integration lane)",
+		],
+	];
+	for (const [matches, category, reason] of rules)
+		if (matches) return { category, reason };
 	return undefined;
 }
 

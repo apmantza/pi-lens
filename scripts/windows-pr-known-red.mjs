@@ -1,24 +1,16 @@
 #!/usr/bin/env node
 /**
  * Compare the per-PR Windows Vitest run with the weekly Windows known-red
- * baseline (#6122), reusing the nightly comparison's own `parseBaseline` and
- * `compareToBaseline` from scripts/lib/nightly-known-red.mjs.
+ * baseline (#6122), reusing scripts/lib/nightly-known-red.mjs. Only failures in
+ * files the PR selection added and the plain subset did not run are excused;
+ * anything baselined in the plain subset fails, and missing or unreadable
+ * selection metadata excuses nothing and fails the run. Other new failures,
+ * timeouts and incomplete runs fail; baseline rows for unrun files are ignored.
  *
- * A failure the baseline names is excused; every other failure, an incomplete
- * run and a timeout over the zero budget fail the pull request. Baseline rows
- * for files the run did not execute are ignored, and a baseline row that now
- * passes does not fail a pull request (retiring rows is the weekly run's job).
- *
- * Only failures in files the PR selection added and the plain subset did not
- * run are excused; anything baselined in the plain subset fails. Missing or
- * unreadable selection metadata excuses nothing and fails the run.
- *
- * Usage:
- *   node scripts/windows-pr-known-red.mjs --report FILE --log FILE \
- *     --exit-code-file FILE --metadata FILE [--baseline FILE] [--summary FILE] [--json FILE]
- *
- * Exit 0: no new failure and complete run. Exit 1: new failure, timeout or
- * incomplete run. Exit 2: usage error or a refused/unreadable baseline.
+ * Usage: node scripts/windows-pr-known-red.mjs --report FILE --log FILE
+ *   --exit-code-file FILE --metadata FILE [--baseline FILE] [--summary FILE] [--json FILE]
+ * Exit 0 clean; 1 new failure, timeout, incomplete or metadata failure; 2 usage
+ * error or refused/unreadable baseline.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { isMainModule } from "./lib/is-main-module.mjs";

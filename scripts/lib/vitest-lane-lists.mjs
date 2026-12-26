@@ -1,28 +1,13 @@
 // Vitest lane registries shared by vitest.config.ts and plain Node scripts (#6122).
-// The Windows per-PR selection imports them directly so an unreadable list
-// fails its enumeration step instead of silently excluding nothing.
 
-// The two slow real-process files `npm run test:integration` runs on their own.
-// `npm run test:unit` is the complement, and the switch has to live here: every
-// project below sets its own `exclude`, which REPLACES the root/CLI value
-// outright, so a `vitest run --exclude <file>` on the command line is silently
-// ignored (it was, from #1101 until 2026-08-06). npm exports the script name it
-// is running, and that survives the with-test-lock wrapper identically on every
-// OS — unlike an inline `FOO=1 …` prefix, which cmd.exe cannot parse.
-// `test:integration` names these same two files positionally in package.json
-// (a positional filter DOES survive) — keep the two lists in step.
-// Imported by vitest.config.ts and tests/config/lsp-spawn-heavy-coverage.test.ts.
+// The two slow real-process files `npm run test:integration` runs on their own;
+// keep in step with package.json's positional names (#5227).
 export const integrationInclude = [
 	"tests/clients/lsp/integration.test.ts",
 	"tests/index-integration.test.ts",
 ];
 
-// Membership is enforced, not conventional (#2344): tests/config/
-// lsp-spawn-heavy-coverage.test.ts derives candidates from the real spawn
-// seams (a bare `launchLSP(` call, a `getServerById(` registry spawn, or an
-// import of the fake-LSP fixture) and fails when a spawning test lands
-// outside this list without a documented exemption — or a member here
-// silently goes stale.
+// Enforced by tests/config/lsp-spawn-heavy-coverage.test.ts (#2344).
 export const lspSpawnHeavyInclude = [
 	"tests/clients/ast-grep-rule-precedence-followups.test.ts",
 	// #6500: runPipeline, the real LSPService and a real stdio scripted-server
@@ -351,12 +336,7 @@ export const lspSpawnHeavyInclude = [
 	"tests/tools/stored-clean-replay-6547.test.ts",
 ];
 
-// Real pi RPC sessions execute the built extension and a real host tool. Keep
-// this admission outside the default fork storm: each scenario has a 60 s
-// wall budget, and a child owns its fixture project unless the test supplied
-// one (`withRealPi({ project })`, #2154) — the two-live-sessions case, where
-// two children deliberately share one project root and one PI_LENS_HOME and
-// the TEST owns the tree's lifetime.
+// Real pi RPC sessions, outside the default fork storm (#2154).
 export const realHarnessInclude = [
 	// #4133: the real pi child environment is the subject of fixture-shape.
 	"tests/real-harness/fixture-shape.test.ts",
