@@ -731,7 +731,10 @@ describe("tool-state matrix (#4522)", () => {
 							const ctx = dispatcher.createDispatchContext(
 								filePath,
 								env.tmpDir,
-								{ getFlag: (flag: string) => flag === "no-lsp" },
+								{
+									getFlag: (flag: string) =>
+										flag === "no-lsp" || flag === "no-delta",
+								},
 								new FactStore(),
 								undefined,
 								undefined,

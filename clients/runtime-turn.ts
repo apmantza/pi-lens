@@ -6320,7 +6320,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			sessionId: runtime.telemetrySessionId,
 			turnIndex: runtime.turnIndex,
 			warnings: qualityWarnings,
-			modifiedRangesByFile,
 			projectSeqStart: runtime.turnStartProjectSeq,
 			projectSeqEnd: runtime.projectSeq,
 			fileSeqByPath,

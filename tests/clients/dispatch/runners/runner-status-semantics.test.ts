@@ -803,7 +803,9 @@ describe("runner status/semantic edge cases", () => {
 			const dispatchCtx = createDispatchContext(
 				filePath,
 				env.tmpDir,
-				{ getFlag: (name: string) => name === "lens-lsp" },
+				{
+					getFlag: (name: string) => name === "lens-lsp" || name === "no-delta",
+				},
 				new FactStore(),
 			);
 
@@ -2568,7 +2570,8 @@ describe("per-edit blocker scope (#4481)", () => {
 	it("keeps an ast-grep LSP warning on an unchanged line", async () => {
 		const result = await dispatchLsp([lspDiag(1, "ast-grep", 2)]);
 
-		expect(result.warnings).toEqual([
+		// The lane reports it; the delta keeps it out of the text (#6636).
+		expect(result.heldBackNotes).toEqual([
 			expect.objectContaining({ tool: "ast-grep", line: 1 }),
 		]);
 	});

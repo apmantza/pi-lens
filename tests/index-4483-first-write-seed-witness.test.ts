@@ -40,8 +40,23 @@ const boundary = vi.hoisted(() => {
 	const lsp = {
 		enabled: false,
 		diagnose: (content: string): unknown[] =>
-			content.split("\n").flatMap((line, i): unknown[] =>
-				line.includes("BAD_CALL")
+			content.split("\n").flatMap((line, i): unknown[] => {
+				// #6636: a hint-tier row, which stays a warning.
+				if (line.includes("WARN_CALL"))
+					return [
+						{
+							severity: 2,
+							message: "WARN_CALL is deprecated.",
+							code: 6385,
+							source: "ts",
+							serverId: "typescript",
+							range: {
+								start: { line: i, character: 0 },
+								end: { line: i, character: 9 },
+							},
+						},
+					];
+				return line.includes("BAD_CALL")
 					? [
 							{
 								severity: 1,
@@ -55,8 +70,8 @@ const boundary = vi.hoisted(() => {
 								},
 							},
 						]
-					: [],
-			),
+					: [];
+			}),
 		touch: async (_file: string, content: string) => ({
 			diags: lsp.diagnose(content),
 		}),
@@ -111,6 +126,27 @@ const boundary = vi.hoisted(() => {
 						level: "info",
 						code: 2016,
 						message: "Expressions don't expand in single quotes.",
+					},
+				];
+			// #6636: a warning with a fix, for the fixable report.
+			if (l.includes("FIX_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2006,
+						message: "Use $(...) instead of legacy backticks.",
+						fix: { replacements: [] },
+					},
+				];
+			// #6636: a warning an edit of another line causes.
+			if (l.includes("$LOOSE") && !lines.some((x) => x.startsWith("LOOSE=")))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2154,
+						message: "LOOSE is referenced but not assigned.",
 					},
 				];
 			if (l.includes("$VAR") && !assigned)
@@ -309,11 +345,11 @@ async function openSession(
 	await pi.emit("session_start", makeSessionStartEvent(), ctx());
 	await pi.emit("turn_start", {}, ctx());
 	let call = 0;
-	const read = async () => {
+	const read = async (file = target) => {
 		const id = `${name}-read-${++call}`;
 		await pi.emit(
 			"tool_call",
-			{ toolName: "read", toolCallId: id, input: { path: target } },
+			{ toolName: "read", toolCallId: id, input: { path: file } },
 			ctx(),
 		);
 		await pi.emit(
@@ -321,8 +357,8 @@ async function openSession(
 			{
 				toolName: "read",
 				toolCallId: id,
-				input: { path: target },
-				content: [{ type: "text", text: fs.readFileSync(target, "utf8") }],
+				input: { path: file },
+				content: [{ type: "text", text: fs.readFileSync(file, "utf8") }],
 			},
 			ctx(),
 		);
@@ -389,21 +425,25 @@ async function openSession(
 			);
 		},
 		/** A host `edit` replacing `oldText` with `newText`, once. */
-		async edit(oldText: string, newText: string): Promise<string> {
-			await read();
+		async edit(
+			oldText: string,
+			newText: string,
+			file = target,
+		): Promise<string> {
+			await read(file);
 			const id = `${name}-edit-${++call}`;
-			const input = { path: target, edits: [{ oldText, newText }] };
+			const input = { path: file, edits: [{ oldText, newText }] };
 			const verdict = (await pi.emit(
 				"tool_call",
 				{ toolName: "edit", toolCallId: id, input },
 				ctx(),
 			)) as { block?: boolean } | undefined;
 			expect(verdict?.block).not.toBe(true);
-			const old = fs.readFileSync(target, "utf8");
+			const old = fs.readFileSync(file, "utf8");
 			const at = old.indexOf(oldText);
 			expect(at).toBeGreaterThanOrEqual(0);
 			const next = old.slice(0, at) + newText + old.slice(at + oldText.length);
-			fs.writeFileSync(target, next);
+			fs.writeFileSync(file, next);
 			const firstLine = old.slice(0, at).split("\n").length;
 			const changed = newText
 				.split("\n")
@@ -1719,6 +1759,235 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		const second = await s.turnEnd();
 		expect(second).toContain(row);
 		expect(second).not.toContain("says w0w");
+		await s.end();
+	});
+});
+
+/**
+ * #6636. Recurrence: a file's first edit has no delta snapshot, so the turn-end
+ * text and `mode=delta` called every old warning of the file introduced, and the
+ * second edit dropped them from the panel or, with a line added above, told them
+ * all again.
+ */
+describe("#6636 a file's old warnings are not told as new", () => {
+	const REPORTS = {
+		actionableWarnings: { enabled: true },
+		turnSummary: { enabled: true },
+	};
+	const SH = [
+		"#!/bin/sh",
+		"echo a",
+		"echo near WARN_SH",
+		"echo INFO_SH",
+		"echo m",
+		"echo n",
+		"echo o",
+		"echo far WARN_SH",
+		"echo far FIX_SH",
+		"echo z",
+		"",
+	].join("\n");
+	const SH_OLD = ["3:SC2086", "4:SC2016", "8:SC2086", "9:SC2006"];
+	const TS = [
+		"const a = 1;",
+		"const q = 2; // WARN_CALL",
+		"const r = 3;",
+		"const t = 4;",
+		"const u = 5;",
+		"const v = 6; // WARN_CALL",
+		"",
+	].join("\n");
+
+	type Row = { line?: number; rule?: string };
+	type Session = Awaited<ReturnType<typeof openSession>>;
+	const at = (d: Row) => [d.line, d.rule].join(":");
+
+	/** What each reader says of the write, once its turn ended. */
+	async function readers(s: Session) {
+		const cache = new CacheManager(false);
+		const turn = await s.turnEnd();
+		const report = (name: string) => {
+			const files =
+				cache.readCache<{ files?: Array<{ warnings: Row[] }> }>(name, tmpDir)
+					?.data.files ?? [];
+			cache.clearCache(name, tmpDir);
+			// The notice of a tool that did not run has no rule.
+			return files.flatMap((f) => f.warnings.filter((w) => w.rule).map(at));
+		};
+		cache.clearCache("turn-end-findings", tmpDir);
+		return {
+			told: [
+				...report("code-quality-warnings"),
+				...report("actionable-warnings"),
+			].sort(),
+			turn,
+			panel: exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.flatMap((f) => (f.diagnostics ?? []).map(at))
+				.sort(),
+		};
+	}
+	const quiet = (panel: string[]) => ({ told: [], turn: "", panel });
+	const open = (name: string, before: string, ext = "sh", config = REPORTS) =>
+		openSession(name, "scripts/" + name + "." + ext, before, config);
+
+	it("first edit of another line: told nowhere, all in the panel", async () => {
+		const s = await open("old-first", SH);
+		const edit = await s.edit("echo a", "echo b");
+
+		expect(edit).not.toContain("warning");
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		expect(
+			(await rows(s.target, "dispatch_complete")).at(-1)?.metadata,
+		).toMatchObject({ heldBackNotes: 4, totalDiagnostics: 0 });
+		await s.end();
+	});
+
+	it("first edit of a warning's line: only that one is told", async () => {
+		const s = await open("old-own", SH);
+		await s.edit("echo far WARN_SH", "echo FAR WARN_SH");
+
+		const seen = await readers(s);
+		expect(seen.told).toEqual(["8:SC2086"]);
+		expect(seen.turn).toContain(
+			"Code-quality warnings introduced/touched this turn: 1 across",
+		);
+		expect(seen.panel).toEqual(SH_OLD);
+		await s.end();
+	});
+
+	it("whole-file write of an existing file: told nowhere", async () => {
+		const s = await open("old-whole", SH);
+		await s.write(SH.replace("echo a", "echo b"));
+
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		await s.end();
+	});
+
+	it("new file: every one is told", async () => {
+		const s = await open("old-other", "echo x\n");
+		s.target = path.join(tmpDir, "scripts", "old-new.sh");
+		await s.create("old-new", { path: s.target, content: SH });
+
+		expect((await readers(s)).told).toEqual([...SH_OLD].sort());
+		await s.end();
+	});
+
+	it("later edits: the panel keeps them, and a line added above tells none", async () => {
+		const s = await open("old-later", SH);
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		await s.edit("echo b", "echo c");
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+
+		await s.edit("echo c", "echo c\necho d");
+		expect(await readers(s)).toEqual(
+			quiet(["10:SC2006", "4:SC2086", "5:SC2016", "9:SC2086"]),
+		);
+		await s.end();
+	});
+
+	// The linter's own run before the edit, or the last write's, says the warning
+	// was not there.
+	it.each([
+		["first", 0],
+		["second", 1],
+	])(
+		"%s edit causes a warning five lines away: it is told",
+		async (name, before) => {
+			const s = await open(
+				"caused-" + name,
+				"#!/bin/sh\nLOOSE=1\necho a\necho b\necho c\necho d\necho $LOOSE\n",
+			);
+			if (before) await s.edit("echo a", "echo aa");
+			await readers(s);
+			await s.edit("LOOSE=1", "echo x");
+
+			expect((await readers(s)).told).toEqual(["7:SC2154"]);
+			await s.end();
+		},
+	);
+
+	// A run that reached no verdict says nothing of what the file held.
+	it("a linter that failed before the edit, or on the last write, makes nothing new", async () => {
+		const s = await open("old-failed", SH);
+		boundary.sh.failNext = true;
+		await s.edit("echo a", "echo b");
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		await s.end();
+
+		const later = await open("old-failed-later", SH);
+		boundary.sh.onRun = () => {
+			boundary.sh.failNext = true;
+		};
+		await later.edit("echo a", "echo b");
+		await readers(later);
+		await later.edit("echo b", "echo c");
+		expect(await readers(later)).toEqual(quiet(SH_OLD));
+		await later.end();
+	});
+
+	it("a linter's answer on one file says nothing of the next file", async () => {
+		const s = await open("old-one", "echo a\n");
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		s.target = path.join(tmpDir, "scripts", "old-two.sh");
+		fs.writeFileSync(s.target, SH);
+		boundary.sh.failNext = true;
+		await s.edit("echo a", "echo b", s.target);
+
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		await s.end();
+	});
+
+	it("a language server's: the first edit tells the edited line's, a line added above none", async () => {
+		boundary.lsp.enabled = true;
+		const s = await open("old-server", TS, "ts");
+		await s.edit("const v = 6;", "const w = 6;");
+		expect(await readers(s)).toMatchObject({
+			told: ["6:ts:6385"],
+			panel: ["2:ts:6385", "6:ts:6385"],
+		});
+
+		await s.edit("const a = 1;", "const a = 1;\nconst b = 1;");
+		expect(await readers(s)).toMatchObject({
+			told: [],
+			panel: ["3:ts:6385", "7:ts:6385"],
+		});
+		await s.end();
+	});
+
+	it("a language server silent on one write tells no old ones on the next", async () => {
+		boundary.lsp.enabled = true;
+		const s = await open("old-silent", TS, "ts");
+		const answer = boundary.lsp.touch;
+		boundary.lsp.touch = async () => ({ diags: [], inconclusive: true });
+		await installLspServiceDouble({
+			supportsLSP: () => true,
+			hasLSP: async () => true,
+			touchFile: (file: string, content: string) =>
+				boundary.lsp.touch(file, content),
+		});
+		await s.edit("const a = 1;", "const b = 1;");
+		await readers(s);
+		boundary.lsp.touch = answer;
+		await s.edit("const b = 1;", "const c = 1;");
+
+		expect(await readers(s)).toMatchObject({
+			told: [],
+			panel: ["2:ts:6385", "6:ts:6385"],
+		});
+		await s.end();
+	});
+
+	it("delta off: every one is told, near the edit or not", async () => {
+		const s = await openSession("old-off", "scripts/old-off.sh", SH, {
+			...REPORTS,
+			delta: { enabled: false },
+		});
+		await s.edit("echo a", "echo b");
+
+		expect((await readers(s)).told).toEqual([...SH_OLD].sort());
 		await s.end();
 	});
 });

@@ -133,7 +133,7 @@ async function dispatchCopies(
 	const ctx = createDispatchContext(
 		file,
 		tmpDir,
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" && !lanes.facts },
 		lanes.facts ?? new FactStore(),
 	);
 	return dispatchForFile(ctx, [group], registry);
@@ -270,7 +270,9 @@ describe.each(FLAVOURS)(
 			// the delta calls nothing new and nothing fixed.
 			const facts = new FactStore();
 			const first = await dispatchCopies(capture, { facts });
-			expect(findings(first.diagnostics)).toEqual(expectedFindings(capture));
+			expect(
+				findings([...first.diagnostics, ...(first.heldBackNotes ?? [])]),
+			).toEqual(expectedFindings(capture));
 
 			const second = await dispatchCopies(capture, { facts, lsp: [] });
 			expect(findings(second.diagnostics)).toEqual([]);

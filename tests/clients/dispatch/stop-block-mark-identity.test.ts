@@ -119,7 +119,7 @@ async function dispatchMypy(
 	const ctx = createDispatchContext(
 		fileAbs,
 		projectRoot,
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" },
 		facts,
 	);
 	facts.setFileFact(ctx.filePath, "file.content", FILE_CONTENT);
@@ -151,7 +151,7 @@ async function dispatchRunners(
 	const ctx = createDispatchContext(
 		fileAbs,
 		projectRoot,
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" },
 		facts,
 	);
 	facts.setFileFact(ctx.filePath, "file.content", FILE_CONTENT);

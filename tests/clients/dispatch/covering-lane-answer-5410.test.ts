@@ -169,7 +169,7 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 			);
 		const file = path.join(root, kind === "shell" ? "a.sh" : "bad.toml");
 		fs.writeFileSync(file, body);
-		const pi = { getFlag: () => undefined };
+		const pi = { getFlag: (flag: string) => flag === "no-delta" };
 		const ctx = createDispatchContext(
 			file,
 			root,

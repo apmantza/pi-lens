@@ -107,6 +107,14 @@ import {
 	orderLintFallback,
 } from "./language-lint.js";
 import { getToolProfile } from "./tool-profile.js";
+import {
+	type EarlierLook,
+	earlierLookFactKey,
+	movedKey,
+	notInLook,
+	stampRows,
+	withoutUnknownNotes,
+} from "./earlier-look.js";
 import { lateDeltaAnswer, rememberLateDelta } from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
@@ -414,6 +422,9 @@ export function deltaBaselineFactKey(filePath: string): string {
  * no column, and `withMessageIds` numbers copies from the top). Rows pair off,
  * the surest evidence first:
  *
+ * 0. the same finding on a line with the same text (`copyOf.movedKey`, #6636),
+ *    wherever that line is now: a line added above moves a note, and the steps
+ *    below then name it by its old place;
  * 1. the same message at the same `copyOf.key`, whatever tool reports it: the
  *    dedupe lists a message once, so the baseline names it under one tool and a
  *    later write may report it under another;
@@ -440,24 +451,31 @@ function filterDelta<
 		lane: (d: T) => string;
 		restates: (a: T, b: T) => boolean;
 		takesOver: (d: T) => boolean;
+		movedKey: (d: T) => string | undefined;
 	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
 	let fresh = after;
-	const pair = (nameOf: (d: T) => string, mayPair?: (d: T) => boolean) => {
+	const pair = (
+		nameOf: (d: T) => string | undefined,
+		mayPair?: (d: T) => boolean,
+	) => {
 		const named = new Map<string, T[]>();
 		for (const d of unpaired) {
-			const rows = named.get(nameOf(d));
+			const name = nameOf(d);
+			if (name === undefined) continue;
+			const rows = named.get(name);
 			if (rows) rows.push(d);
-			else named.set(nameOf(d), [d]);
+			else named.set(name, [d]);
 		}
 		fresh = fresh.filter((d) => {
 			if (mayPair?.(d) === false) return true;
-			const seen = named.get(nameOf(d))?.shift();
+			const seen = named.get(nameOf(d) ?? "")?.shift();
 			if (seen) unpaired.delete(seen);
 			return !seen;
 		});
 	};
+	pair(copyOf.movedKey);
 	const laneAt = (d: T) => JSON.stringify([copyOf.key(d), copyOf.lane(d)]);
 	const lanesBefore = new Set(before.map(laneAt));
 
@@ -2196,6 +2214,12 @@ export async function dispatchForFile(
 		ctx.deltaMode && baselinePathSafe
 			? ctx.facts.getBoundedSessionFact<Diagnostic[]>(baselineAbsKey)
 			: undefined;
+	const look =
+		ctx.deltaMode && baselinePathSafe
+			? ctx.facts.getBoundedSessionFact<EarlierLook>(
+					earlierLookFactKey(ctx.filePath),
+				)
+			: undefined;
 	const baselineWarnings = previousBaseline?.filter(
 		(d) => d.semantic === "warning" || d.semantic === "none",
 	);
@@ -2388,6 +2412,20 @@ export async function dispatchForFile(
 	};
 	const reportable = applyOutputFilters(dedupedDiagnostics);
 	let visibleDiagnostics = reportable;
+	// #6636: the rows the delta decides on. Errors, tool faults and what a
+	// promotion below may raise to a blocker go on as they are.
+	const isNote = (d: Diagnostic): boolean =>
+		(d.semantic === "warning" || d.semantic === "none") &&
+		d.runnerFault !== true &&
+		!isReportedError(d) &&
+		!blocksAsClassMember(d) &&
+		!(isPromotableWarning(d) && warningsAsErrors?.(d) === true);
+	const notes = reportable.filter(isNote);
+	const stamped = ctx.deltaMode ? stampRows(notes, ctx) : [];
+	const noteKeys = new Map(
+		stamped.map((d, i) => [notes[i] as Diagnostic, movedKey(d)]),
+	);
+	let heldBackNotes: Diagnostic[] = [];
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
 	// enters the record alone. An edit-range gate decides delivery only, so the
@@ -2434,9 +2472,14 @@ export async function dispatchForFile(
 				// and so is a lint copy: the pending record names a blocker by
 				// tool and rule, so holding it back would drop the blocker.
 				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
+				movedKey: (d) => (noteKeys.has(d) ? noteKeys.get(d) : movedKey(d)),
 			},
 		);
-		const isNew = new Set(filtered.new);
+		const fresh = withoutUnknownNotes(filtered.new, isNote, place, look);
+		const isNew = new Set(fresh);
+		heldBackNotes = visibleDiagnostics.filter(
+			(d) => d.semantic !== "blocking" && !isNew.has(d),
+		);
 		heldBackBlockers = visibleDiagnostics.filter(
 			(d) => d.semantic === "blocking" && !isNew.has(d),
 		);
@@ -2462,19 +2505,35 @@ export async function dispatchForFile(
 			),
 			{ unused: true, ...(heldBackWarnings && { warnings: () => true }) },
 		).map(withClassSeverity);
-		visibleDiagnostics = promoteDeltaFindingsToBlockers(filtered.new, {
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(fresh, {
 			unused: true,
 			warnings: warningsAsErrors,
 		});
 		resolvedCount = filtered.fixed.length;
-	} else if (warningsAsErrors) {
-		// No delta this dispatch (the file's first this session, or `--no-delta`):
-		// every finding reads as new, so the edited lines alone decide. A new
+	} else {
+		if (ctx.deltaMode) {
+			// #6636: the file's first dispatch. The linters' run before the edit
+			// stands for the snapshot, by line text only: a note at an old one's
+			// place on other text is on a line the edit wrote.
+			const isNew = new Set(
+				withoutUnknownNotes(
+					notInLook(visibleDiagnostics, look, (d) => noteKeys.get(d)),
+					isNote,
+					place,
+					look,
+				),
+			);
+			heldBackNotes = visibleDiagnostics.filter((d) => !isNew.has(d));
+			visibleDiagnostics = visibleDiagnostics.filter((d) => isNew.has(d));
+		}
+		// No snapshot this dispatch (the file's first this session, or
+		// `--no-delta`): the edited lines alone decide what is raised. A new
 		// unused value is raised only by the delta, as before.
-		visibleDiagnostics = promoteDeltaFindingsToBlockers(visibleDiagnostics, {
-			unused: false,
-			warnings: warningsAsErrors,
-		});
+		if (warningsAsErrors)
+			visibleDiagnostics = promoteDeltaFindingsToBlockers(visibleDiagnostics, {
+				unused: false,
+				warnings: warningsAsErrors,
+			});
 	}
 
 	let warningsPromoted = 0;
@@ -2516,9 +2575,11 @@ export async function dispatchForFile(
 			// G3 (PR #5909 verify): a seeded warning this dispatch left advisory,
 			// or held back, is still reported, so its entry stays.
 			[
-				...visibleDiagnostics.flatMap((d) =>
-					isPromotableWarning(d) ? [d] : [],
-				),
+				...[
+					...visibleDiagnostics,
+					// With a snapshot, `heldBackPromoted` has them.
+					...(previousBaseline ? [] : heldBackNotes),
+				].flatMap((d) => (isPromotableWarning(d) ? [d] : [])),
 				...heldBackPromoted,
 			],
 		);
@@ -2547,8 +2608,24 @@ export async function dispatchForFile(
 	// skipped the read above (the degradation record fired there), and writing
 	// under that same unreachable key here would just seed a baseline no real
 	// reader (always absolute) could ever read back.
-	if (ctx.deltaMode && baselinePathSafe) {
-		ctx.facts.setBoundedSessionFact(baselineAbsKey, [...dedupedDiagnostics]);
+	if (ctx.deltaMode && baselinePathSafe)
+		ctx.facts.setBoundedSessionFact(
+			baselineAbsKey,
+			stampRows(dedupedDiagnostics, ctx),
+		);
+	if ((ctx.deltaMode || ctx.preEditCapture) && baselinePathSafe) {
+		const thisLook: EarlierLook = {
+			// A skipped run read nothing, so it is no answer.
+			runnerIds: new Set(
+				[...answerKindRunnerIds].filter((id) => !inconclusiveRunnerIds.has(id)),
+			),
+			serverIds: new Set([...answeredServerIds.values()].flat()),
+			silentServerIds: inconclusiveServerIds,
+			...(ctx.preEditCapture && {
+				rows: stampRows(dedupedDiagnostics, ctx),
+			}),
+		};
+		ctx.facts.setBoundedSessionFact(earlierLookFactKey(ctx.filePath), thisLook);
 	}
 
 	// Categorize results
@@ -2704,6 +2781,8 @@ export async function dispatchForFile(
 			baselineWarningCount,
 			// #4484: blockers still observed that the delta did not call new.
 			heldBackBlockers: heldBackBlockers.length,
+			// #6636: warnings the file holds that the delta does not call new.
+			heldBackNotes: heldBackNotes.length,
 			// #4483: whether a pre-edit seed was read, and the blocking linter
 			// findings it reported as pre-existing.
 			preEditSeed: preEditSeed !== undefined,
@@ -2732,6 +2811,7 @@ export async function dispatchForFile(
 		blockerOutput,
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
+		...(heldBackNotes.length > 0 && { heldBackNotes }),
 		...(preExisting.length > 0 && { preExisting }),
 		...(openErrors.length > 0 && { openErrors }),
 		...(stillObserved.length > 0 && { stillObserved }),

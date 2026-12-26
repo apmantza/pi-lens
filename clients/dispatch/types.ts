@@ -288,6 +288,13 @@ export interface DispatchResult {
 	 */
 	heldBackBlockers?: Diagnostic[];
 	/**
+	 * #6636: the findings below the blocking tier that this observation holds
+	 * and the delta does not call new, or cannot. No text tells them; the panel
+	 * record and `lens_diagnostics` hold them, or nothing would show them.
+	 * Absent when there are none.
+	 */
+	heldBackNotes?: Diagnostic[];
+	/**
 	 * #4483: blocking linter findings the file already held before its first
 	 * edit this session (the pre-edit seed, clients/dispatch/pre-edit-seed.ts).
 	 * They are in neither `blockers` nor `heldBackBlockers`: they never STOP,

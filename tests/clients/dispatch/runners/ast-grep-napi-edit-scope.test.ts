@@ -214,7 +214,8 @@ describe("ast-grep-napi edit scope outside the blocking tier (#4481)", () => {
 			{ start: CONSTANT_LINE, end: CONSTANT_LINE },
 		]);
 
-		expect(napiFindings(result.warnings, HINT_RULE)).toEqual([
+		// The runner reports it; the delta keeps it out of the text (#6636).
+		expect(napiFindings(result.heldBackNotes ?? [], HINT_RULE)).toEqual([
 			expect.objectContaining({ rule: HINT_RULE, line: HINT_LINE }),
 		]);
 	}, 30_000);

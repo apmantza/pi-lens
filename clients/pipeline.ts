@@ -2891,15 +2891,18 @@ async function analysePipeline(
 			quietBlockers.has(row) ? [] : [copy],
 		),
 	);
-	const storedDiagnostics =
-		keptBlockers.length > 0
-			? [
-					...dispatchResult.diagnostics.flatMap((d) =>
-						storedAsBlockers.has(d) ? [] : [d],
-					),
-					...keptBlockers,
-				]
-			: dispatchResult.diagnostics;
+	// #6636: with the warnings no text tells, or a file's panel record would
+	// lose them. One a kept blocker stands for is that blocker.
+	const keptKeys = new Set(keptBlockers.map(crossLaneKey));
+	const storedDiagnostics = [
+		...dispatchResult.diagnostics.flatMap((d) =>
+			storedAsBlockers.has(d) ? [] : [d],
+		),
+		...(dispatchResult.heldBackNotes ?? []).flatMap((d) =>
+			keptKeys.has(crossLaneKey(d)) ? [] : [d],
+		),
+		...keptBlockers,
+	];
 	recordDiagnostics(
 		widgetKey,
 		storedDiagnostics,

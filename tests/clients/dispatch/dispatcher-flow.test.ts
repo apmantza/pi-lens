@@ -21,6 +21,7 @@ import {
 	RunnerRegistry,
 	dispatchForFile as runDispatchForFile,
 } from "../../../clients/dispatch/dispatcher.js";
+import { earlierLookFactKey } from "../../../clients/dispatch/earlier-look.js";
 import {
 	observeRunnerLatency,
 	resetObservedRunnerLatency,
@@ -764,10 +765,15 @@ describe("Dispatch Flow", () => {
 			const resultIn = async (
 				cwd: string,
 				diagnostics: Diagnostic[],
-				facts: FactStore,
+				/** Omitted: one dispatch with delta off, for the merge alone. */
+				facts?: FactStore,
+				/** Whose tools run too, though they report nothing. */
+				alsoRun: Diagnostic[] = [],
 			) => {
 				registry = new RunnerRegistry();
-				const ids = [...new Set(diagnostics.map((d) => d.tool))];
+				const ids = [
+					...new Set([...diagnostics, ...alsoRun].map((d) => d.tool)),
+				];
 				for (const id of ids)
 					registerRunner(
 						asRunner({
@@ -787,8 +793,8 @@ describe("Dispatch Flow", () => {
 					createDispatchContext(
 						"test.ts",
 						cwd,
-						{ getFlag: () => false },
-						facts,
+						{ getFlag: (flag) => flag === "no-delta" && facts === undefined },
+						facts ?? new FactStore(),
 					),
 					[{ mode: "all", runnerIds: ids }],
 				);
@@ -796,9 +802,10 @@ describe("Dispatch Flow", () => {
 			const dispatchedIn = async (
 				cwd: string,
 				diagnostics: Diagnostic[],
-				facts = new FactStore(),
+				facts?: FactStore,
+				alsoRun?: Diagnostic[],
 			) => {
-				const result = await resultIn(cwd, diagnostics, facts);
+				const result = await resultIn(cwd, diagnostics, facts, alsoRun);
 				return result.diagnostics.map((d) => `${d.rule} ${d.severity}`).sort();
 			};
 			const unused = "'x' is declared but its value is never read.";
@@ -974,24 +981,21 @@ describe("Dispatch Flow", () => {
 
 			it("blocks once on a new unused private member", async () => {
 				const facts = new FactStore();
-				await dispatchedIn("/project", [], facts);
-				expect(
-					await dispatchedIn(
-						"/project",
-						[
-							...server([[6133, 4, 2, unused]]),
-							{
-								...finding(
-									"biome",
-									"lint/correctness/noUnusedPrivateClassMembers",
-									2,
-								),
-								message: "This private class member is unused.",
-							},
-						],
-						facts,
-					),
-				).toEqual(["lint/correctness/noUnusedPrivateClassMembers error"]);
+				const rows = [
+					...server([[6133, 4, 2, unused]]),
+					{
+						...finding(
+							"biome",
+							"lint/correctness/noUnusedPrivateClassMembers",
+							2,
+						),
+						message: "This private class member is unused.",
+					},
+				];
+				await dispatchedIn("/project", [], facts, rows);
+				expect(await dispatchedIn("/project", rows, facts)).toEqual([
+					"lint/correctness/noUnusedPrivateClassMembers error",
+				]);
 			});
 
 			// Recurrence: a column-1 allowance for every code would hide a
@@ -1104,8 +1108,8 @@ describe("Dispatch Flow", () => {
 					cwd = "/project",
 				) => {
 					const facts = new FactStore();
-					await resultIn(cwd, before, facts);
-					const result = await resultIn(cwd, after, facts);
+					await resultIn(cwd, before, facts, after);
+					const result = await resultIn(cwd, after, facts, before);
 					return {
 						listed: result.diagnostics
 							.map((d) => `${d.rule}@${d.column} ${d.semantic}`)
@@ -1629,10 +1633,10 @@ describe("Dispatch Flow", () => {
 				last = result;
 				return result.blockers.map((d) => `${d.tool}: ${d.message}`);
 			};
-			// Every row the last write listed, blockers or not, and what it resolved.
+			// Every row the last write held, told or not (#6636), and what it resolved.
 			return Object.assign(write, {
 				listed: () =>
-					(last?.diagnostics ?? []).map(
+					[...(last?.diagnostics ?? []), ...(last?.heldBackNotes ?? [])].map(
 						(d) => `${d.tool}: ${d.message} (${d.semantic})`,
 					),
 				resolved: () => last?.resolvedCount ?? 0,
@@ -2349,8 +2353,8 @@ describe("Dispatch Flow", () => {
 										id: "issue-1",
 										message: "A's issue",
 										filePath: "src/index.ts",
-										severity: "warning",
-										semantic: "warning",
+										severity: "error",
+										semantic: "blocking",
 										tool: "reporter",
 									},
 								]
@@ -2359,23 +2363,23 @@ describe("Dispatch Flow", () => {
 										id: "issue-1",
 										message: "B's issue (id collides with A's by coincidence)",
 										filePath: "src/index.ts",
-										severity: "warning",
-										semantic: "warning",
+										severity: "error",
+										semantic: "blocking",
 										tool: "reporter",
 									},
 									{
 										id: "issue-2",
 										message: "B's second issue",
 										filePath: "src/index.ts",
-										severity: "warning",
-										semantic: "warning",
+										severity: "error",
+										semantic: "blocking",
 										tool: "reporter",
 									},
 								];
 						return {
 							status: "succeeded",
 							diagnostics,
-							semantic: "warning",
+							semantic: "blocking",
 						};
 					},
 				}),
@@ -2978,7 +2982,7 @@ function createMockContext(filePath: string) {
 		filePath,
 		"/project",
 		{
-			getFlag: () => false,
+			getFlag: (flag: string) => flag === "no-delta",
 		},
 		new FactStore(),
 	);
@@ -3013,4 +3017,10 @@ function setBaselineFacts(
 ): void {
 	const absKey = `session.baseline.${normalizeMapKey(normalizedFilePath)}`;
 	facts.setBoundedSessionFact(absKey, diagnostics);
+	// A dispatch stores who answered beside its snapshot (#6636).
+	facts.setBoundedSessionFact(earlierLookFactKey(normalizedFilePath), {
+		runnerIds: new Set(["reporter"]),
+		serverIds: new Set(),
+		silentServerIds: new Set(),
+	});
 }

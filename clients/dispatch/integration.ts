@@ -48,6 +48,7 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
+import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
@@ -395,7 +396,13 @@ export async function runAstGrepWarningScan(
 	logContext: LogContext,
 	facts: FactStore = sessionFacts,
 ): Promise<void> {
-	const ctx = createDispatchContext(filePath, cwd, pi, facts, false);
+	const ctx: DispatchContext = {
+		...createDispatchContext(filePath, cwd, pi, facts, false),
+		// #6636: the scan logs every row and is no look at the file: its snapshot
+		// would hold ast-grep's rows alone, and the next edit would call every
+		// other tool's old finding new.
+		deltaMode: false,
+	};
 	if (ctx.kind !== "jsts") return;
 
 	facts.beginDispatchFor(ctx.filePath);
@@ -3917,6 +3924,13 @@ export async function capturePreEditLinterFindings(
 				: [],
 		);
 		sessionFacts.setBoundedSessionFact(seedKey, seed);
+		// #6636: what the linters said of the file's warnings before the edit.
+		sessionFacts.setBoundedSessionFact(
+			earlierLookFactKey(keyPath),
+			preEditCaptureFacts.getBoundedSessionFact(
+				earlierLookFactKey(ctx.filePath),
+			),
+		);
 		return {
 			outcome: "seeded",
 			seeded: seed.length,

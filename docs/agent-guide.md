@@ -284,8 +284,9 @@ Consequences for you:
   editing it again** (this also keeps the read-guard happy — the autofix nudge
   tells you which files changed).
 - **Delta mode:** `lens_diagnostics` shows only diagnostics *introduced this turn* by
-  default (`mode=delta`). Use `mode=all` (cache-wide) or `mode=full` (fresh scan) for
-  the complete picture.
+  default (`mode=delta`). A warning the file already had, or whose age pi-lens
+  cannot tell, is not listed there. Use `mode=all` (cache-wide) or `mode=full`
+  (fresh scan) for the complete picture.
 
 See `AGENTS.md`'s "Per-edit autofix mutation boundary (#1414)" invariant for the
 authoritative routing rules.

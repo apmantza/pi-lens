@@ -844,7 +844,7 @@ describe("observed runner collect-later tier (#2116)", () => {
 		const ctx = createDispatchContext(
 			filePath,
 			projectRoot,
-			{ getFlag: () => false },
+			{ getFlag: (flag: string) => flag === "no-delta" },
 			new FactStore(),
 		);
 		const result = await dispatchForFile(
