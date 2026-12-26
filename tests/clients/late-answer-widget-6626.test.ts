@@ -54,6 +54,8 @@ let touch: "answers" | "misses" | "primary silent" | "misses both";
 let lateAbout: "disk" | "unnamed";
 /** Runs while a late reader waits on the client cache. */
 let duringRead: (() => void) | undefined;
+/** The scanner published once, before the send it still owes. */
+let spokeBefore: boolean;
 let primaryError: boolean;
 /** What pi hands the write as the file's recorded blockers. */
 let recorded: unknown[];
@@ -87,6 +89,7 @@ beforeEach(async () => {
 	touch = "answers";
 	lateAbout = "disk";
 	duringRead = undefined;
+	spokeBefore = false;
 	primaryError = false;
 	recorded = [];
 	gone = false;
@@ -133,7 +136,7 @@ beforeEach(async () => {
 			if (gone) return new Map();
 			const entry =
 				late === undefined
-					? { diags: [] }
+					? { diags: [], ...(spokeBefore && { publishedAt: 1 }) }
 					: {
 							diags: late,
 							publishedAt: Date.now(),
@@ -366,6 +369,44 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		expect(getFileDiagnosticSummaries()).toEqual([]);
 	});
 
+	it("leaves the new session's note when the old one's client is gone", async () => {
+		await missedOnce();
+		gone = true;
+		const reason = "opengrep deferred (diagnostics are incomplete)";
+		duringRead = () => {
+			runtime.resetForSession();
+			clearWidgetState();
+			recordDiagnostics(
+				file,
+				[],
+				undefined,
+				undefined,
+				{ reason },
+				new Set(["opengrep"]),
+			);
+		};
+		await turnEnd();
+		expect(note()).toBe(reason);
+	});
+
+	// A file nobody can read proves nothing about an unnamed answer.
+	it("removes no row of a file it cannot read", async () => {
+		await missedOnce();
+		fs.rmSync(file);
+		judgeLateAnswer({
+			pair: {
+				filePath: file,
+				serverId: "opengrep",
+				role: "auxiliary",
+				markedAtMs: Date.now(),
+			},
+			entry: { diags: [], publishedAt: Date.now() + 1_000 },
+			cwd: env.tmpDir,
+			readContent: () => undefined,
+		});
+		expect(messages()).toContain("earlier row");
+	});
+
 	it("starts no record for a clean answer about a file it has none of", async () => {
 		await missedOnce();
 		clearWidgetState();
@@ -428,6 +469,7 @@ describe("the deferred note of a late scanner (#6626)", () => {
 	});
 
 	it("says so once the pair is at its re-arm ceiling", async () => {
+		spokeBefore = true;
 		for (let i = 0; i <= MAX_LATE_AUX_REARMS; i++) await turnEnd();
 		expect(note()).toBe("opengrep did not answer (diagnostics are incomplete)");
 	});

@@ -1552,10 +1552,7 @@ export function settleOwedServer(
 	const note = rec?.owedNote;
 	if (!rec || !note || rec.uncheckedReason !== note.reason) return;
 	// A server given up on may still answer, at a later turn end.
-	if (
-		!note.pending.includes(serverId) &&
-		!(outcome === "answered" && note.gaveUp.includes(serverId))
-	)
+	if (!note.pending.includes(serverId) && !note.gaveUp.includes(serverId))
 		return;
 	note.pending = note.pending.filter((id) => id !== serverId);
 	note.gaveUp = note.gaveUp.filter((id) => id !== serverId);
