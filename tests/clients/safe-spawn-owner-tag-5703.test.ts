@@ -29,8 +29,17 @@ const FAKE_PID = vi.hoisted(() => 2_000_000_000);
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
 	const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) => {
-		if (proc.unreadable && args[0] === "/proc/sys/kernel/random/boot_id")
+		const target = String(args[0]);
+		if (proc.unreadable && target === "/proc/sys/kernel/random/boot_id")
 			throw new Error("EACCES");
+		// Linux's /proc files, so the Linux branch runs on a Windows host too.
+		if (target === "/proc/sys/kernel/random/boot_id")
+			return "12345678-1234-1234-1234-123456789abc";
+		if (/^\/proc\/\d+\/stat$/.test(target))
+			return "1234 (node) S 1 1234 1234 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 12345 0 462 0";
+		if (target === "/proc/self/timens_offsets") {
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		}
 		return actual.readFileSync(...args);
 	}) as typeof actual.readFileSync;
 	// The one Windows executable that exists on this Linux filesystem.

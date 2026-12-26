@@ -2536,7 +2536,7 @@ function shownLatchFile(filePath: string, cwd: string): string {
 	const resolved = resolveGuardPath(filePath, cwd);
 	return isOutsideProjectRoot(resolved, cwd)
 		? "a file outside the project"
-		: toProjectRelativePath(resolved, cwd);
+		: toDisplayPath(toProjectRelativePath(resolved, cwd));
 }
 
 /**
@@ -2610,7 +2610,7 @@ function unconfirmedRecordRemedy(
 		for (const section of sections) {
 			const resolved = resolveGuardPath(section.file, cwd);
 			if (isOutsideProjectRoot(resolved, cwd)) outsideKeys.add(section.key);
-			else named.add(toProjectRelativePath(resolved, cwd));
+			else named.add(toDisplayPath(toProjectRelativePath(resolved, cwd)));
 		}
 		const outside = outsideKeys.size;
 		const listed = [...named].slice(0, MAX_REMEDY_FILES);

@@ -249,11 +249,6 @@
 			"intermittent": true
 		},
 		{
-			"file": "tests/index-two-session-blockers.test.ts",
-			"shape": "git-not-a-repo",
-			"test": "#4738 blocker session owner > #4738: a second session's blocker write keeps the first session's blocker > refuses the commit on the first session's blocker after the second session fixes only its own"
-		},
-		{
 			"file": "tests/index-commit-gate-records.test.ts",
 			"shape": "git-not-a-repo",
 			"intermittent": true,
