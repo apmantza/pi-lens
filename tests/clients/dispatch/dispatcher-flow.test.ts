@@ -21,6 +21,7 @@ import {
 	RunnerRegistry,
 	dispatchForFile as runDispatchForFile,
 } from "../../../clients/dispatch/dispatcher.js";
+import { earlierLookFactKey } from "../../../clients/dispatch/earlier-look.js";
 import {
 	observeRunnerLatency,
 	resetObservedRunnerLatency,
@@ -764,10 +765,15 @@ describe("Dispatch Flow", () => {
 			const resultIn = async (
 				cwd: string,
 				diagnostics: Diagnostic[],
-				facts: FactStore,
+				/** Omitted: one dispatch with delta off, for the merge alone. */
+				facts?: FactStore,
+				/** Whose tools run too, though they report nothing. */
+				alsoRun: Diagnostic[] = [],
 			) => {
 				registry = new RunnerRegistry();
-				const ids = [...new Set(diagnostics.map((d) => d.tool))];
+				const ids = [
+					...new Set([...diagnostics, ...alsoRun].map((d) => d.tool)),
+				];
 				for (const id of ids)
 					registerRunner(
 						asRunner({
@@ -787,8 +793,8 @@ describe("Dispatch Flow", () => {
 					createDispatchContext(
 						"test.ts",
 						cwd,
-						{ getFlag: () => false },
-						facts,
+						{ getFlag: (flag) => flag === "no-delta" && facts === undefined },
+						facts ?? new FactStore(),
 					),
 					[{ mode: "all", runnerIds: ids }],
 				);
@@ -796,9 +802,10 @@ describe("Dispatch Flow", () => {
 			const dispatchedIn = async (
 				cwd: string,
 				diagnostics: Diagnostic[],
-				facts = new FactStore(),
+				facts?: FactStore,
+				alsoRun?: Diagnostic[],
 			) => {
-				const result = await resultIn(cwd, diagnostics, facts);
+				const result = await resultIn(cwd, diagnostics, facts, alsoRun);
 				return result.diagnostics.map((d) => `${d.rule} ${d.severity}`).sort();
 			};
 			const unused = "'x' is declared but its value is never read.";
@@ -974,24 +981,21 @@ describe("Dispatch Flow", () => {
 
 			it("blocks once on a new unused private member", async () => {
 				const facts = new FactStore();
-				await dispatchedIn("/project", [], facts);
-				expect(
-					await dispatchedIn(
-						"/project",
-						[
-							...server([[6133, 4, 2, unused]]),
-							{
-								...finding(
-									"biome",
-									"lint/correctness/noUnusedPrivateClassMembers",
-									2,
-								),
-								message: "This private class member is unused.",
-							},
-						],
-						facts,
-					),
-				).toEqual(["lint/correctness/noUnusedPrivateClassMembers error"]);
+				const rows = [
+					...server([[6133, 4, 2, unused]]),
+					{
+						...finding(
+							"biome",
+							"lint/correctness/noUnusedPrivateClassMembers",
+							2,
+						),
+						message: "This private class member is unused.",
+					},
+				];
+				await dispatchedIn("/project", [], facts, rows);
+				expect(await dispatchedIn("/project", rows, facts)).toEqual([
+					"lint/correctness/noUnusedPrivateClassMembers error",
+				]);
 			});
 
 			// Recurrence: a column-1 allowance for every code would hide a
@@ -1104,8 +1108,8 @@ describe("Dispatch Flow", () => {
 					cwd = "/project",
 				) => {
 					const facts = new FactStore();
-					await resultIn(cwd, before, facts);
-					const result = await resultIn(cwd, after, facts);
+					await resultIn(cwd, before, facts, after);
+					const result = await resultIn(cwd, after, facts, before);
 					return {
 						listed: result.diagnostics
 							.map((d) => `${d.rule}@${d.column} ${d.semantic}`)
@@ -1629,10 +1633,10 @@ describe("Dispatch Flow", () => {
 				last = result;
 				return result.blockers.map((d) => `${d.tool}: ${d.message}`);
 			};
-			// Every row the last write listed, blockers or not, and what it resolved.
+			// Every row the last write held, told or not (#6636), and what it resolved.
 			return Object.assign(write, {
 				listed: () =>
-					(last?.diagnostics ?? []).map(
+					[...(last?.diagnostics ?? []), ...(last?.heldBackNotes ?? [])].map(
 						(d) => `${d.tool}: ${d.message} (${d.semantic})`,
 					),
 				resolved: () => last?.resolvedCount ?? 0,
@@ -2327,6 +2331,383 @@ describe("Dispatch Flow", () => {
 			);
 		});
 
+		// #6636: a write tells only the warnings it can call new. These rows are
+		// not such warnings, or have their own tool's word.
+		describe("what a write tells of rows with no snapshot row (#6636)", () => {
+			const row = (fields: Partial<Diagnostic>): Diagnostic => ({
+				id: "row",
+				message: "a row",
+				filePath: "test.ts",
+				line: 3,
+				severity: "warning",
+				semantic: "warning",
+				tool: "reporter",
+				rule: "some-rule",
+				...fields,
+			});
+			const edits = (flag?: string) => {
+				const facts = new FactStore();
+				return async (
+					result: Partial<RunnerResult>,
+					content = "code\n".repeat(20),
+					line = 9,
+				) => {
+					registry = new RunnerRegistry();
+					registerRunner(
+						createMockRunner({
+							id: "reporter",
+							appliesTo: ["jsts"],
+							runResult: {
+								status: "succeeded",
+								diagnostics: [],
+								semantic: "warning",
+								...result,
+							},
+						}),
+					);
+					const ctx = createDispatchContext(
+						"test.ts",
+						"/project",
+						{ getFlag: (name: string) => name === flag },
+						facts,
+						undefined,
+						[{ start: line, end: line }],
+					);
+					facts.setFileFact(ctx.filePath, "file.content", content);
+					const told = await dispatchForFile(ctx, [
+						{ mode: "all", runnerIds: ["reporter"] },
+					]);
+					return told.diagnostics.map((d) => d.message);
+				};
+			};
+
+			// Recurrence: a filter on the tier alone hid a tool's failure, an error
+			// its config does not let block, and an unused value that blocks.
+			it.each([
+				["a tool's fault", unusedNamingFault().diagnostics],
+				["an error that does not block", [row({ reportedSeverity: "error" })]],
+				[
+					"a warning its class makes a blocker",
+					[row({ tool: "eslint", rule: "no-unused-vars" })],
+				],
+			])("first edit elsewhere: tells %s", async (_, diagnostics) => {
+				expect(await edits()({ diagnostics })).toHaveLength(1);
+			});
+
+			const both = {
+				diagnostics: [
+					row({ message: "from one", serverId: "one" }),
+					row({ message: "from two", serverId: "two" }),
+				],
+			};
+			// Recurrence: a run is one answer of several servers, so a server that
+			// was slow on the last write had its old rows told as new.
+			it("next edit: tells no row of a server that was silent in a run that answered", async () => {
+				const edit = edits();
+				await edit({ unconfirmedServerIds: ["one"] });
+
+				expect(await edit(both)).toEqual(["from two"]);
+			});
+
+			it("next edit: tells a row of the server that answered in a run that did not", async () => {
+				const edit = edits();
+				await edit({ inconclusive: true, answeredServerIds: ["two"] });
+
+				expect(await edit(both)).toEqual(["from two"]);
+			});
+
+			// Recurrence: a write that renamed an unused function said nothing of
+			// the new one: the rule and line were those of the old.
+			it("next edit: tells the finding a rewritten line has under its old id", async () => {
+				const edit = edits();
+				const unused = (name: string) => ({
+					diagnostics: [
+						row({
+							line: 1,
+							message: `${name} is unused`,
+							tool: "biome",
+							rule: "lint/correctness/noUnusedVariables",
+						}),
+					],
+				});
+				await edit(unused("one"), "function one() {}\n", 1);
+
+				expect(await edit(unused("two"), "function two() {}\n", 1)).toEqual([
+					"two is unused",
+				]);
+			});
+
+			// Recurrence: the old row's line number is of the old text, so the new
+			// edit's range says nothing of it.
+			it("next edit: an old warning moves off the edited line and is not told", async () => {
+				const edit = edits("lens-warnings-as-errors");
+				const at = (line: number) => ({
+					diagnostics: [row({ line, id: `row:${line}` })],
+				});
+				await edit(at(2), "a\nold\n", 1);
+
+				expect(await edit(at(3), "a\nadded\nold\n", 2)).toEqual([]);
+			});
+
+			// #6636 r3: several current copies of one old row pair with the copy on
+			// a line the edit did not write, so the copy on a written line is told.
+			const pairRow = (
+				line: number,
+				kind: "unused" | "unusedHint" | "warning",
+			): Diagnostic => {
+				if (kind === "warning")
+					return row({
+						id: `reporter:no-alert:${line}`,
+						line,
+						message: "unexpected alert",
+						tool: "reporter",
+						rule: "no-alert",
+					});
+				return row({
+					id: `reporter:no-unused-vars:${line}`,
+					line,
+					message: "UNUSED_A is unused",
+					tool: "reporter",
+					rule: "no-unused-vars",
+					...(kind === "unusedHint"
+						? { severity: "hint", semantic: "none", code: "6133" }
+						: {}),
+				});
+			};
+			const pairWrites = (flag?: string) => {
+				const facts = new FactStore();
+				const write = async (
+					content: string,
+					ranges: Array<{ start: number; end: number }>,
+					diagnostics: Diagnostic[],
+				) => {
+					registry = new RunnerRegistry();
+					registerRunner(
+						createMockRunner({
+							id: "reporter",
+							appliesTo: ["jsts"],
+							runResult: {
+								status: "succeeded",
+								diagnostics,
+								semantic: "warning",
+							},
+						}),
+					);
+					const ctx = createDispatchContext(
+						"test.ts",
+						"/project",
+						{ getFlag: (name: string) => name === flag },
+						facts,
+						undefined,
+						ranges,
+					);
+					facts.setFileFact(ctx.filePath, "file.content", content);
+					return dispatchForFile(ctx, [
+						{ mode: "all", runnerIds: ["reporter"] },
+					]);
+				};
+				return write;
+			};
+			const lines = (
+				...rows: Array<[number, "unused" | "unusedHint" | "warning"]>
+			) => rows.map(([line, kind]) => pairRow(line, kind));
+
+			it("copy added above an old warning tells the written copy's line", async () => {
+				const write = pairWrites();
+				await write(
+					"a\nb\nc\nd\ne\nwarn\n",
+					[{ start: 1, end: 6 }],
+					lines([6, "warning"]),
+				);
+				const result = await write(
+					"a\nwarn\nb\nc\nd\ne\nwarn\n",
+					[{ start: 2, end: 2 }],
+					lines([2, "warning"], [7, "warning"]),
+				);
+				expect(result.diagnostics.map((d) => d.line)).toEqual([2]);
+				expect(result.heldBackNotes?.map((d) => d.line)).toEqual([7]);
+			});
+
+			it("copy added above an old promoted unused warning tells the new blocker", async () => {
+				const write = pairWrites();
+				await write(
+					"a\nb\nc\nd\ne\nUNUSED_A\n",
+					[{ start: 1, end: 6 }],
+					lines([6, "unused"]),
+				);
+				const result = await write(
+					"a\nUNUSED_A\nb\nc\nd\ne\nUNUSED_A\n",
+					[{ start: 2, end: 2 }],
+					lines([2, "unused"], [7, "unused"]),
+				);
+				expect(result.blockers.map((d) => d.line)).toEqual([2]);
+				expect(result.heldBackPromoted?.map((d) => d.line)).toEqual([7]);
+			});
+
+			it("copy added above an old promoted hint unused warning tells the new blocker", async () => {
+				const write = pairWrites("lens-warnings-as-errors");
+				await write(
+					"a\nb\nc\nd\ne\nUNUSED_A\n",
+					[{ start: 1, end: 6 }],
+					lines([6, "unusedHint"]),
+				);
+				const result = await write(
+					"a\nUNUSED_A\nb\nc\nd\ne\nUNUSED_A\n",
+					[{ start: 2, end: 2 }],
+					lines([2, "unusedHint"], [7, "unusedHint"]),
+				);
+				expect(result.blockers.map((d) => d.line)).toEqual([2]);
+				expect(result.heldBackPromoted?.map((d) => d.line)).toEqual([7]);
+			});
+
+			it("a new unused warning on a written line and the old one elsewhere tells the new one", async () => {
+				const write = pairWrites("lens-warnings-as-errors");
+				await write(
+					"a\nb\nc\nd\ne\nUNUSED_A\n",
+					[{ start: 1, end: 6 }],
+					lines([6, "unusedHint"]),
+				);
+				const result = await write(
+					"a\nUNUSED_A\nc\nd\ne\nUNUSED_A\n",
+					[{ start: 2, end: 2 }],
+					lines([2, "unusedHint"], [6, "unusedHint"]),
+				);
+				expect(result.blockers.map((d) => d.line)).toEqual([2]);
+				expect(result.heldBackPromoted?.map((d) => d.line)).toEqual([6]);
+			});
+
+			it("copy added above an old error tells the new blocker and holds the old one", async () => {
+				const write = pairWrites();
+				const errorAt = (line: number): Diagnostic => ({
+					...pairRow(line, "warning"),
+					id: `reporter:err-a:${line}`,
+					message: "A error",
+					rule: "err-a",
+					severity: "error",
+					semantic: "blocking",
+				});
+				await write(
+					"a\nb\nc\nd\ne\nERR\n",
+					[{ start: 1, end: 6 }],
+					[errorAt(6)],
+				);
+				const result = await write(
+					"a\nERR\nb\nc\nd\ne\nERR\n",
+					[{ start: 2, end: 2 }],
+					[errorAt(2), errorAt(7)],
+				);
+				expect(result.blockers.map((d) => d.line)).toEqual([2]);
+				expect(result.heldBackBlockers?.map((d) => d.line)).toEqual([7]);
+			});
+
+			it("a changed message at a moved line is still a new blocker", async () => {
+				const write = pairWrites();
+				const errorAt = (line: number, message: string): Diagnostic => ({
+					...pairRow(line, "warning"),
+					id: `reporter:err-a:${line}`,
+					message,
+					rule: "err-a",
+					severity: "error",
+					semantic: "blocking",
+				});
+				await write(
+					"a\nb\nc\nd\ne\nERR\n",
+					[{ start: 1, end: 6 }],
+					[errorAt(6, "A error")],
+				);
+				const result = await write(
+					"a\nb\nc\nd\ne\nnew\nERR\n",
+					[{ start: 6, end: 6 }],
+					[errorAt(7, "B error")],
+				);
+				expect(result.blockers.map((d) => d.line)).toEqual([7]);
+				expect(result.blockerOutput).toContain(
+					"🔴 STOP — 1 issue(s) must be fixed:",
+				);
+				expect(result.heldBackBlockers ?? []).toEqual([]);
+			});
+
+			it("pairs an old row with the unwritten copy on its own line before another", async () => {
+				const write = pairWrites();
+				await write(
+					"warn\nclean\nwarn\n",
+					[{ start: 1, end: 3 }],
+					lines([3, "warning"]),
+				);
+				const result = await write(
+					"warn\nother\nwarn\n",
+					[{ start: 2, end: 2 }],
+					lines([1, "warning"], [3, "warning"]),
+				);
+				expect(result.diagnostics.map((d) => d.line)).toEqual([1]);
+				expect(result.heldBackNotes?.map((d) => d.line)).toEqual([3]);
+			});
+
+			it("tells a new unused warning when the other tool's old row sat at its line", async () => {
+				const facts = new FactStore();
+				let silent = false;
+				registry = new RunnerRegistry();
+				const row = (
+					tool: string,
+					line: number,
+					message: string,
+				): Diagnostic => ({
+					id: `${tool}:no-unused-vars`,
+					message,
+					filePath: "test.ts",
+					line,
+					column: 1,
+					severity: "warning",
+					semantic: "warning",
+					tool,
+					rule: "no-unused-vars",
+				});
+				for (const tool of ["A", "B"]) {
+					registerRunner(
+						asRunner({
+							id: tool,
+							appliesTo: ["jsts"],
+							priority: 10,
+							run: async (): Promise<RunnerResult> => {
+								if (tool === "A")
+									return {
+										status: "succeeded",
+										diagnostics: silent
+											? []
+											: [row("A", 2, "UNUSED_A is unused")],
+										semantic: "warning",
+									};
+								return {
+									status: "succeeded",
+									diagnostics: silent
+										? [row("B", 2, "UNUSED_B is unused")]
+										: [],
+									semantic: "warning",
+								};
+							},
+						}),
+					);
+				}
+				const write = async (content: string) => {
+					const ctx = createDispatchContext(
+						"test.ts",
+						"/project",
+						{ getFlag: () => false },
+						facts,
+						undefined,
+						[{ start: 2, end: 2 }],
+					);
+					facts.setFileFact(ctx.filePath, "file.content", content);
+					return dispatchForFile(ctx, [{ mode: "all", runnerIds: ["A", "B"] }]);
+				};
+				await write("a\nUNUSED_A\nc\n");
+				silent = true;
+				const result = await write("a\nUNUSED_B\nc\n");
+				expect(result.blockers.map((d) => d.line)).toEqual([2]);
+				expect(result.heldBackPromoted).toBeUndefined();
+			});
+		});
+
 		it("does not cross-contaminate delta baselines across cwds sharing a relative path (refs #2489)", async () => {
 			// Simulates the warm `pilens_analyze` MCP route: one `FactStore`
 			// instance (production's module-scope `sessionFacts` singleton)
@@ -2349,8 +2730,8 @@ describe("Dispatch Flow", () => {
 										id: "issue-1",
 										message: "A's issue",
 										filePath: "src/index.ts",
-										severity: "warning",
-										semantic: "warning",
+										severity: "error",
+										semantic: "blocking",
 										tool: "reporter",
 									},
 								]
@@ -2359,23 +2740,23 @@ describe("Dispatch Flow", () => {
 										id: "issue-1",
 										message: "B's issue (id collides with A's by coincidence)",
 										filePath: "src/index.ts",
-										severity: "warning",
-										semantic: "warning",
+										severity: "error",
+										semantic: "blocking",
 										tool: "reporter",
 									},
 									{
 										id: "issue-2",
 										message: "B's second issue",
 										filePath: "src/index.ts",
-										severity: "warning",
-										semantic: "warning",
+										severity: "error",
+										semantic: "blocking",
 										tool: "reporter",
 									},
 								];
 						return {
 							status: "succeeded",
 							diagnostics,
-							semantic: "warning",
+							semantic: "blocking",
 						};
 					},
 				}),
@@ -2978,7 +3359,7 @@ function createMockContext(filePath: string) {
 		filePath,
 		"/project",
 		{
-			getFlag: () => false,
+			getFlag: (flag: string) => flag === "no-delta",
 		},
 		new FactStore(),
 	);
@@ -3013,4 +3394,10 @@ function setBaselineFacts(
 ): void {
 	const absKey = `session.baseline.${normalizeMapKey(normalizedFilePath)}`;
 	facts.setBoundedSessionFact(absKey, diagnostics);
+	// A dispatch stores who answered beside its snapshot (#6636).
+	facts.setBoundedSessionFact(earlierLookFactKey(normalizedFilePath), {
+		runnerIds: new Set(["reporter"]),
+		serverIds: new Set(),
+		silentServerIds: new Set(),
+	});
 }

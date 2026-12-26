@@ -169,7 +169,10 @@ describe("eslint runner", () => {
 				},
 			];
 			const result = await dispatchForFile(
-				createCtx(filePath, env.tmpDir) as never,
+				{
+					...createCtx(filePath, env.tmpDir),
+					deltaMode: false,
+				} as never,
 				groups,
 				registry,
 			);

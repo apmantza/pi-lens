@@ -48,6 +48,7 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
+import { earlierLookFactKey } from "./earlier-look.js";
 import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
@@ -339,7 +340,7 @@ let sessionWrittenLineCount = 0;
 
 // Debounced ast-grep warning scan — fires 2s after the last write to a jsts file.
 // Runs warning-tier rules that are too expensive to include in the blocking write path,
-// logs all diagnostics for history without surfacing anything to the agent.
+// logs the diagnostics the delta calls new for history without surfacing anything to the agent.
 const astGrepWarnDebounceTimers = new Map<
 	string,
 	ReturnType<typeof setTimeout>
@@ -395,7 +396,13 @@ export async function runAstGrepWarningScan(
 	logContext: LogContext,
 	facts: FactStore = sessionFacts,
 ): Promise<void> {
-	const ctx = createDispatchContext(filePath, cwd, pi, facts, false);
+	const ctx: DispatchContext = {
+		...createDispatchContext(filePath, cwd, pi, facts, false),
+		// #6636: the scan filters through the delta like a write, but keeps the
+		// last write's snapshot and look: its rows are ast-grep's alone, and the
+		// next edit would call every other tool's old finding new.
+		readOnlyDelta: true,
+	};
 	if (ctx.kind !== "jsts") return;
 
 	facts.beginDispatchFor(ctx.filePath);
@@ -3918,6 +3925,13 @@ export async function capturePreEditLinterFindings(
 				: [],
 		);
 		sessionFacts.setBoundedSessionFact(seedKey, seed);
+		// #6636: what the linters said of the file's warnings before the edit.
+		sessionFacts.setBoundedSessionFact(
+			earlierLookFactKey(keyPath),
+			preEditCaptureFacts.getBoundedSessionFact(
+				earlierLookFactKey(ctx.filePath),
+			),
+		);
 		return {
 			outcome: "seeded",
 			seeded: seed.length,

@@ -128,7 +128,7 @@ async function dispatch(
 	const ctx = createDispatchContext(
 		file,
 		tmpDir,
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" },
 		new FactStore(),
 	);
 	return dispatchForFile(ctx, groups, registry);

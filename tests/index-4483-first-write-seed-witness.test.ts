@@ -41,8 +41,38 @@ const boundary = vi.hoisted(() => {
 	const lsp = {
 		enabled: false,
 		diagnose: (content: string): unknown[] =>
-			content.split("\n").flatMap((line, i): unknown[] =>
-				line.includes("BAD_CALL")
+			content.split("\n").flatMap((line, i): unknown[] => {
+				// #6636 r5: another tool's copy at the same place.
+				if (line.includes("XTOOL_SH"))
+					return [
+						{
+							severity: 2,
+							message: "LSP wording differs.",
+							code: "SC2086",
+							source: "ast-grep",
+							serverId: "ast-grep",
+							range: {
+								start: { line: i, character: 0 },
+								end: { line: i, character: 9 },
+							},
+						},
+					];
+				// #6636: a hint-tier row, which stays a warning.
+				if (line.includes("WARN_CALL"))
+					return [
+						{
+							severity: 2,
+							message: "WARN_CALL is deprecated.",
+							code: 6385,
+							source: "ts",
+							serverId: "typescript",
+							range: {
+								start: { line: i, character: 0 },
+								end: { line: i, character: 9 },
+							},
+						},
+					];
+				return line.includes("BAD_CALL")
 					? [
 							{
 								severity: 1,
@@ -56,8 +86,8 @@ const boundary = vi.hoisted(() => {
 								},
 							},
 						]
-					: [],
-			),
+					: [];
+			}),
 		touch: async (_file: string, content: string) => ({
 			diags: lsp.diagnose(content),
 		}),
@@ -112,6 +142,53 @@ const boundary = vi.hoisted(() => {
 						level: "info",
 						code: 2016,
 						message: "Expressions don't expand in single quotes.",
+					},
+				];
+			// #6636 r5: an unused value another tool restates.
+			if (l.includes("XTOOL_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "unused value XTOOL_SH.",
+					},
+				];
+			// #6636 r4: two messages of one tool and rule at one place.
+			if (l.includes("TWIN_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "unused value TWIN_SH.",
+					},
+					{
+						...at,
+						level: "warning",
+						code: 2086,
+						message: "Double quote to prevent globbing and word splitting.",
+					},
+				];
+			// #6636: a warning with a fix, for the fixable report.
+			if (l.includes("FIX_SH"))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2006,
+						message: "Use $(...) instead of legacy backticks.",
+						fix: { replacements: [] },
+					},
+				];
+			// #6636: a warning an edit of another line causes.
+			if (l.includes("$LOOSE") && !lines.some((x) => x.startsWith("LOOSE=")))
+				return [
+					{
+						...at,
+						level: "warning",
+						code: 2154,
+						message: "LOOSE is referenced but not assigned.",
 					},
 				];
 			if (l.includes("$VAR") && !assigned)
@@ -313,11 +390,11 @@ async function openSession(
 	await pi.emit("session_start", makeSessionStartEvent(), ctx());
 	await pi.emit("turn_start", {}, ctx());
 	let call = 0;
-	const read = async () => {
+	const read = async (file = target) => {
 		const id = `${name}-read-${++call}`;
 		await pi.emit(
 			"tool_call",
-			{ toolName: "read", toolCallId: id, input: { path: target } },
+			{ toolName: "read", toolCallId: id, input: { path: file } },
 			ctx(),
 		);
 		await pi.emit(
@@ -325,8 +402,8 @@ async function openSession(
 			{
 				toolName: "read",
 				toolCallId: id,
-				input: { path: target },
-				content: [{ type: "text", text: fs.readFileSync(target, "utf8") }],
+				input: { path: file },
+				content: [{ type: "text", text: fs.readFileSync(file, "utf8") }],
 			},
 			ctx(),
 		);
@@ -393,21 +470,25 @@ async function openSession(
 			);
 		},
 		/** A host `edit` replacing `oldText` with `newText`, once. */
-		async edit(oldText: string, newText: string): Promise<string> {
-			await read();
+		async edit(
+			oldText: string,
+			newText: string,
+			file = target,
+		): Promise<string> {
+			await read(file);
 			const id = `${name}-edit-${++call}`;
-			const input = { path: target, edits: [{ oldText, newText }] };
+			const input = { path: file, edits: [{ oldText, newText }] };
 			const verdict = (await pi.emit(
 				"tool_call",
 				{ toolName: "edit", toolCallId: id, input },
 				ctx(),
 			)) as { block?: boolean } | undefined;
 			expect(verdict?.block).not.toBe(true);
-			const old = fs.readFileSync(target, "utf8");
+			const old = fs.readFileSync(file, "utf8");
 			const at = old.indexOf(oldText);
 			expect(at).toBeGreaterThanOrEqual(0);
 			const next = old.slice(0, at) + newText + old.slice(at + oldText.length);
-			fs.writeFileSync(target, next);
+			fs.writeFileSync(file, next);
 			const firstLine = old.slice(0, at).split("\n").length;
 			const changed = newText
 				.split("\n")
@@ -1729,8 +1810,8 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 	it("a new warning at the place and rule of an old one is new", async () => {
 		boundary.lsp.enabled = true;
 		const s = await openSession(
-			"w1b",
-			"scripts/w1b.sh",
+			"span-first",
+			"scripts/span-first.sh",
 			"#!/bin/sh\necho a # SCAN_WARN says old\necho b\n",
 		);
 		await s.edit("echo b", "echo c");
@@ -1774,6 +1855,53 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.edit("echo c", "echo d");
 		late(s.target);
 		expect(await s.turnEnd()).not.toContain("opengrep");
+		await s.end();
+	});
+
+	// #6636 + #6623: an old warning on a line the edit did not write stays in
+	// the panel only, also when it arrives in a late answer; the new warning and
+	// the old error are told once, and a turn end with no edit repeats none.
+	it("a late answer after a first edit: new warning and old error once, old warning in the panel only", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession(
+			"pair-late",
+			"scripts/pair-late.sh",
+			"#!/bin/sh\necho a # SCAN_WARN says old\necho b # SCAN_ERR says old\necho c\n",
+		);
+		const panel = () =>
+			exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.flatMap((f) => (f.diagnostics ?? []).map((d) => `${d.line}:${d.rule}`))
+				.sort();
+		const edit = await s.edit("echo c", "echo d # SCAN_WARN says new");
+		expect(edit).toContain("L3: [Semgrep:rule-x] says old");
+		expect(edit).not.toContain("L2: [Semgrep:rule-x]");
+		expect(edit).not.toContain("says new");
+		expect(
+			(await rows(s.target, "dispatch_complete")).at(-1)?.metadata,
+		).toMatchObject({ heldBackNotes: 1, totalDiagnostics: 2 });
+		expect(panel()).toEqual([
+			"2:Semgrep:rule-x",
+			"3:Semgrep:rule-x",
+			"4:Semgrep:rule-x",
+		]);
+		late(s.target);
+		const first = await s.turnEnd();
+		expect(panel()).toEqual([
+			"2:Semgrep:rule-x",
+			"3:Semgrep:rule-x",
+			"4:Semgrep:rule-x",
+		]);
+		expect(first).toContain(":4:1 [Semgrep:rule-x] says new");
+		expect(first.match(/says new/g)).toHaveLength(1);
+		// The edit told the old error once; the late answer does not repeat it.
+		expect(first).not.toContain("says old");
+		expect(first).not.toContain(":2:1 [Semgrep:rule-x]");
+		expect(first).toContain(cannotTell(1));
+		const next = await s.turnEnd();
+		expect(next).not.toContain("opengrep");
+		expect(next).not.toContain("rule-x");
+		expect(next).not.toContain("cannot tell");
 		await s.end();
 	});
 
@@ -2381,4 +2509,342 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			await s.end();
 		},
 	);
+});
+
+/**
+ * #6636. Recurrence: a file's first edit has no delta snapshot, so the turn-end
+ * text and `mode=delta` called every old warning of the file introduced, and the
+ * second edit dropped them from the panel or, with a line added above, told them
+ * all again.
+ */
+describe("#6636 a file's old warnings are not told as new", () => {
+	const REPORTS = {
+		actionableWarnings: { enabled: true },
+		turnSummary: { enabled: true },
+	};
+	const SH = [
+		"#!/bin/sh",
+		"echo a",
+		"echo near WARN_SH",
+		"echo INFO_SH",
+		"echo m",
+		"echo n",
+		"echo o",
+		"echo far WARN_SH",
+		"echo far FIX_SH",
+		"echo z",
+		"",
+	].join("\n");
+	const SH_OLD = ["3:SC2086", "4:SC2016", "8:SC2086", "9:SC2006"];
+	const TS = [
+		"const a = 1;",
+		"const q = 2; // WARN_CALL",
+		"const r = 3;",
+		"const t = 4;",
+		"const u = 5;",
+		"const v = 6; // WARN_CALL",
+		"",
+	].join("\n");
+
+	type Row = { line?: number; rule?: string };
+	type Session = Awaited<ReturnType<typeof openSession>>;
+	const at = (d: Row) => [d.line, d.rule].join(":");
+
+	/** What each reader says of the write, once its turn ended. */
+	async function readers(s: Session) {
+		const cache = new CacheManager(false);
+		const turn = await s.turnEnd();
+		const report = (name: string) => {
+			const files =
+				cache.readCache<{ files?: Array<{ warnings: Row[] }> }>(name, tmpDir)
+					?.data.files ?? [];
+			cache.clearCache(name, tmpDir);
+			// The notice of a tool that did not run has no rule.
+			return files.flatMap((f) => f.warnings.filter((w) => w.rule).map(at));
+		};
+		cache.clearCache("turn-end-findings", tmpDir);
+		return {
+			told: [
+				...report("code-quality-warnings"),
+				...report("actionable-warnings"),
+			].sort(),
+			turn,
+			panel: exportWidgetState()
+				.files.filter((f) => path.resolve(f.filePath) === s.target)
+				.flatMap((f) => (f.diagnostics ?? []).map(at))
+				.sort(),
+		};
+	}
+	const quiet = (panel: string[]) => ({ told: [], turn: "", panel });
+	const open = (name: string, before: string, ext = "sh", config = REPORTS) =>
+		openSession(name, "scripts/" + name + "." + ext, before, config);
+
+	it("first edit of another line: told nowhere, all in the panel", async () => {
+		const s = await open("old-first", SH);
+		const edit = await s.edit("echo a", "echo b");
+
+		expect(edit).not.toContain("warning");
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		expect(
+			(await rows(s.target, "dispatch_complete")).at(-1)?.metadata,
+		).toMatchObject({ heldBackNotes: 4, totalDiagnostics: 0 });
+		await s.end();
+	});
+
+	it("first edit of a warning's line: only that one is told", async () => {
+		const s = await open("old-own", SH);
+		await s.edit("echo far WARN_SH", "echo FAR WARN_SH");
+
+		const seen = await readers(s);
+		expect(seen.told).toEqual(["8:SC2086"]);
+		expect(seen.turn).toContain(
+			"Code-quality warnings introduced/touched this turn: 1 across",
+		);
+		expect(seen.panel).toEqual(SH_OLD);
+		await s.end();
+	});
+
+	it("whole-file write of an existing file: told nowhere", async () => {
+		const s = await open("old-whole", SH);
+		await s.write(SH.replace("echo a", "echo b"));
+
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		await s.end();
+	});
+
+	it("new file: every one is told", async () => {
+		const s = await open("old-other", "echo x\n");
+		s.target = path.join(tmpDir, "scripts", "old-new.sh");
+		await s.create("old-new", { path: s.target, content: SH });
+
+		expect((await readers(s)).told).toEqual([...SH_OLD].sort());
+		await s.end();
+	});
+
+	it("later edits: the panel keeps them, and a line added above tells none", async () => {
+		const s = await open("old-later", SH);
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		await s.edit("echo b", "echo c");
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+
+		await s.edit("echo c", "echo c\necho d");
+		expect(await readers(s)).toEqual(
+			quiet(["10:SC2006", "4:SC2086", "5:SC2016", "9:SC2086"]),
+		);
+		await s.end();
+	});
+
+	// The linter's own run before the edit, or the last write's, says the warning
+	// was not there.
+	it.each([
+		["first", 0],
+		["second", 1],
+	])(
+		"%s edit causes a warning five lines away: it is told",
+		async (name, before) => {
+			const s = await open(
+				"caused-" + name,
+				"#!/bin/sh\nLOOSE=1\necho a\necho b\necho c\necho d\necho $LOOSE\n",
+			);
+			if (before) await s.edit("echo a", "echo aa");
+			await readers(s);
+			await s.edit("LOOSE=1", "echo x");
+
+			expect((await readers(s)).told).toEqual(["7:SC2154"]);
+			await s.end();
+		},
+	);
+
+	// A run that reached no verdict says nothing of what the file held.
+	it("a linter that failed before the edit, or on the last write, makes nothing new", async () => {
+		const s = await open("old-failed", SH);
+		boundary.sh.failNext = true;
+		await s.edit("echo a", "echo b");
+		expect(await readers(s)).toEqual(quiet(SH_OLD));
+		await s.end();
+
+		const later = await open("old-failed-later", SH);
+		const runsBefore = boundary.sh.runs.length;
+		// #6636 r4: the first run is the pre-edit capture; fail the write's own
+		// run, so the next edit recovers from a last write that gave no answer.
+		let shellcheckRuns = 0;
+		boundary.sh.onRun = function failSecondRun() {
+			shellcheckRuns++;
+			if (shellcheckRuns === 1) {
+				boundary.sh.onRun = failSecondRun;
+				return;
+			}
+			boundary.sh.failNext = true;
+		};
+		await later.edit("echo a", "echo b");
+		expect(shellcheckRuns).toBe(2);
+		expect(boundary.sh.runs.slice(runsBefore)).toEqual([
+			SH,
+			SH.replace("echo a", "echo b"),
+		]);
+		const dispatches = await rows(later.target, "dispatch_complete");
+		expect(dispatches.map((r) => r.metadata?.preEditCapture === true)).toEqual([
+			true,
+			false,
+		]);
+		const write = dispatches.at(-1)?.metadata as {
+			runners?: Array<{
+				id: string;
+				status: string;
+				skipReason?: string;
+			}>;
+			totalDiagnostics?: number;
+		};
+		// The write's own run, not the pre-edit capture, gave no answer: a fault
+		// skip carries no skipReason and the write reported nothing.
+		expect(write.runners?.find((r) => r.id === "shellcheck")).toMatchObject({
+			status: "skipped",
+		});
+		expect(
+			write.runners?.find((r) => r.id === "shellcheck")?.skipReason,
+		).toBeUndefined();
+		expect(write.totalDiagnostics).toBe(0);
+		await readers(later);
+		await later.edit("echo b", "echo c");
+		expect(await readers(later)).toEqual(quiet(SH_OLD));
+		await later.end();
+	});
+
+	it("first edit adds a second copy of an old warning: the copy is told", async () => {
+		const s = await open("old-copy", SH);
+		await s.edit("echo z", "echo far WARN_SH");
+
+		expect((await readers(s)).told).toEqual(["10:SC2086"]);
+		await s.end();
+	});
+
+	// #6636 r3: a same-text copy added above the old one is the written line;
+	// the old occurrence shifted down is held.
+	it("first edit adds a same-text copy above an old warning: the copy's line is told", async () => {
+		const s = await open("old-copy-above", SH);
+		await s.edit("echo o", "echo far WARN_SH\necho o");
+
+		expect((await readers(s)).told).toEqual(["7:SC2086"]);
+		await s.end();
+	});
+
+	// Recurrence: what answered on one file was stored for every file.
+	it("an edit of another file between two edits changes no answer", async () => {
+		const s = await open("two-files", "LOOSE=1\necho a\necho b\necho $LOOSE\n");
+		await s.edit("echo a", "echo b");
+		const other = path.join(tmpDir, "scripts", "two-files.ts");
+		fs.writeFileSync(other, TS);
+		boundary.lsp.enabled = true;
+		await s.edit("const a = 1;", "const b = 1;", other);
+		boundary.lsp.enabled = false;
+		await readers(s);
+		await s.edit("LOOSE=1", "echo x");
+
+		expect((await readers(s)).told).toEqual(["4:SC2154"]);
+		await s.end();
+	});
+
+	// Recurrence: the panel took the old row and the blocker kept for it.
+	it("an old warning that is a recorded blocker is one row of the panel", async () => {
+		const s = await openSession(
+			"old-raised",
+			"scripts/old-raised.sh",
+			"echo a\necho b\n",
+			{
+				...REPORTS,
+				warningsAsErrors: { enabled: true },
+			},
+		);
+		expect(await s.edit("echo a", "echo a WARN_SH")).toContain("STOP");
+		await s.edit("echo b", "echo c");
+
+		expect((await readers(s)).panel).toEqual(["1:SC2086"]);
+		await s.end();
+	});
+
+	// #6636 r4: one kept blocker must not drop a different message of its
+	// tool and rule at the same place from the panel.
+	it("a held-back warning beside a kept blocker's message is in the panel", async () => {
+		const s = await open("old-twin", SH);
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		expect(await s.edit("echo b", "echo TWIN_SH")).toContain("STOP");
+		await readers(s);
+		await s.edit("echo m", "echo m2");
+
+		const seen = await readers(s);
+		expect(seen.told).toEqual([]);
+		expect(seen.panel.filter((row) => row === "2:SC2086")).toHaveLength(2);
+		await s.end();
+	});
+
+	// #6636 r5: another tool's copy at a kept blocker's place is one row, not
+	// two; the blocker's own tool keeps its distinct message (the case above).
+	it("a held-back warning of another tool at a kept blocker's place is in one panel row", async () => {
+		const s = await open("old-xtool", "#!/bin/sh\necho a\necho m\n");
+		await s.edit("echo a", "echo b");
+		await readers(s);
+		expect(await s.edit("echo b", "echo XTOOL_SH")).toContain("STOP");
+		await readers(s);
+		boundary.lsp.enabled = true;
+		boundary.sh.failNext = true;
+		await s.edit("echo m", "echo m2");
+
+		const seen = await readers(s);
+		expect(seen.told).toEqual([]);
+		expect(seen.panel).toEqual(["2:SC2086"]);
+		await s.end();
+	});
+
+	it("a language server's: the first edit tells the edited line's, a line added above none", async () => {
+		boundary.lsp.enabled = true;
+		const s = await open("old-server", TS, "ts");
+		await s.edit("const v = 6;", "const w = 6;");
+		expect(await readers(s)).toMatchObject({
+			told: ["6:ts:6385"],
+			panel: ["2:ts:6385", "6:ts:6385"],
+		});
+
+		await s.edit("const a = 1;", "const a = 1;\nconst b = 1;");
+		expect(await readers(s)).toMatchObject({
+			told: [],
+			panel: ["3:ts:6385", "7:ts:6385"],
+		});
+		await s.end();
+	});
+
+	it("a language server silent on one write tells no old ones on the next", async () => {
+		boundary.lsp.enabled = true;
+		const s = await open("old-silent", TS, "ts");
+		const answer = boundary.lsp.touch;
+		boundary.lsp.touch = async () => ({ diags: [], inconclusive: true });
+		await installLspServiceDouble({
+			supportsLSP: () => true,
+			hasLSP: async () => true,
+			touchFile: (file: string, content: string) =>
+				boundary.lsp.touch(file, content),
+		});
+		await s.edit("const a = 1;", "const b = 1;");
+		await readers(s);
+		boundary.lsp.touch = answer;
+		await s.edit("const b = 1;", "const c = 1;");
+
+		expect(await readers(s)).toMatchObject({
+			told: [],
+			panel: ["2:ts:6385", "6:ts:6385"],
+		});
+		await s.end();
+	});
+
+	it("delta off: every one is told, near the edit or not", async () => {
+		const s = await openSession("old-off", "scripts/old-off.sh", SH, {
+			...REPORTS,
+			delta: { enabled: false },
+		});
+		await s.edit("echo a", "echo b");
+
+		expect((await readers(s)).told).toEqual([...SH_OLD].sort());
+		await s.end();
+	});
 });

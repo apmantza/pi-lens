@@ -246,7 +246,7 @@ async function dispatchGoVet(
 		const ctx = createDispatchContext(
 			filePath,
 			env.tmpDir,
-			{ getFlag: () => false },
+			{ getFlag: (flag: string) => flag === "no-delta" },
 			new FactStore(),
 		);
 		const dispatched = await dispatchForFile(

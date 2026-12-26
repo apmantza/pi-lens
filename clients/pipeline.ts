@@ -58,6 +58,7 @@ import { getDiagnosticTracker } from "./diagnostic-tracker.js";
 import {
 	crossLaneKey,
 	ANY_POSITION,
+	foldSpace,
 	hashText,
 	recordedFindingsStillReported,
 	retainRecordedFindings,
@@ -2903,15 +2904,32 @@ async function analysePipeline(
 			quietBlockers.has(row) ? [] : [copy],
 		),
 	);
-	const storedDiagnostics =
-		keptBlockers.length > 0
-			? [
-					...dispatchResult.diagnostics.flatMap((d) =>
-						storedAsBlockers.has(d) ? [] : [d],
-					),
-					...keptBlockers,
-				]
-			: dispatchResult.diagnostics;
+	// #6636: with the warnings no text tells, or a file's panel record would
+	// lose them. One a kept blocker stands for is that blocker: another tool's
+	// copy at its place, or its own tool's same message. A different message of
+	// the blocker's own tool stays.
+	const keptByKey = new Map<string, Diagnostic[]>();
+	for (const d of keptBlockers) {
+		const key = crossLaneKey(d);
+		const rows = keptByKey.get(key);
+		if (rows) rows.push(d);
+		else keptByKey.set(key, [d]);
+	}
+	const storedDiagnostics = [
+		...dispatchResult.diagnostics.flatMap((d) =>
+			storedAsBlockers.has(d) ? [] : [d],
+		),
+		...(dispatchResult.heldBackNotes ?? []).flatMap((d) => {
+			const kept = keptByKey.get(crossLaneKey(d));
+			return kept?.some(
+				(b) =>
+					b.tool !== d.tool || foldSpace(b.message) === foldSpace(d.message),
+			)
+				? []
+				: [d];
+		}),
+		...keptBlockers,
+	];
 	recordDiagnostics(
 		widgetKey,
 		storedDiagnostics,

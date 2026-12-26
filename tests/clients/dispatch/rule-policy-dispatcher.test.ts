@@ -29,11 +29,15 @@ import { useConfigPath } from "../../support/global-config.js";
 import { asRunner } from "../../support/runner-double.js";
 const setConfigPath = useConfigPath();
 
-function makeContext(cwd: string, facts: FactStore): DispatchContext {
+function makeContext(
+	cwd: string,
+	facts: FactStore,
+	deltaMode = false,
+): DispatchContext {
 	return createDispatchContext(
 		path.join(cwd, "a.ts"),
 		cwd,
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" && !deltaMode },
 		facts,
 		false,
 	);
@@ -582,14 +586,14 @@ describe("dispatcher filter — delta baseline integrity", () => {
 		// breaks this and nothing else.
 		disableNoEval();
 		const facts = new FactStore();
-		const ctx = makeContext(tmpDir, facts);
+		const ctx = makeContext(tmpDir, facts, true);
 
 		const result = await dispatchForFile(
 			ctx,
 			groups,
 			registryFor(policyDiagnostics()),
 		);
-		expect(result.diagnostics.map((d) => d.rule)).toEqual(["no-debugger"]);
+		expect(result.heldBackNotes?.map((d) => d.rule)).toEqual(["no-debugger"]);
 
 		const baseline = facts.getBoundedSessionFact<Diagnostic[]>(
 			`session.baseline.${normalizeMapKey(ctx.filePath)}`,
@@ -608,12 +612,12 @@ describe("dispatcher filter — delta baseline integrity", () => {
 		const facts = new FactStore();
 
 		await dispatchForFile(
-			makeContext(tmpDir, facts),
+			makeContext(tmpDir, facts, true),
 			groups,
 			registryFor(policyDiagnostics()),
 		);
 		const second = await dispatchForFile(
-			makeContext(tmpDir, facts),
+			makeContext(tmpDir, facts, true),
 			groups,
 			registryFor(policyDiagnostics()),
 		);
@@ -633,16 +637,16 @@ describe("dispatcher filter — delta baseline integrity", () => {
 
 		facts.setFileFact(filePath, "file.content", content);
 		const first = await dispatchForFile(
-			makeContext(tmpDir, facts),
+			makeContext(tmpDir, facts, true),
 			groups,
 			registryFor(policyDiagnostics()),
 		);
 		// The inline-suppressed rule is absent from the very first render.
-		expect(first.diagnostics.map((d) => d.rule)).toEqual(["no-debugger"]);
+		expect(first.heldBackNotes?.map((d) => d.rule)).toEqual(["no-debugger"]);
 
 		facts.setFileFact(filePath, "file.content", content);
 		const second = await dispatchForFile(
-			makeContext(tmpDir, facts),
+			makeContext(tmpDir, facts, true),
 			groups,
 			registryFor(policyDiagnostics()),
 		);
@@ -656,12 +660,12 @@ describe("dispatcher filter — delta baseline integrity", () => {
 		const facts = new FactStore();
 
 		await dispatchForFile(
-			makeContext(tmpDir, facts),
+			makeContext(tmpDir, facts, true),
 			groups,
 			registryFor(policyDiagnostics()),
 		);
 		const second = await dispatchForFile(
-			makeContext(tmpDir, facts),
+			makeContext(tmpDir, facts, true),
 			groups,
 			registryFor(policyDiagnostics().filter((d) => d.rule === "no-eval")),
 		);

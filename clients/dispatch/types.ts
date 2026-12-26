@@ -288,6 +288,13 @@ export interface DispatchResult {
 	 */
 	heldBackBlockers?: Diagnostic[];
 	/**
+	 * #6636: the findings below the blocking tier that this observation holds
+	 * and the delta does not call new, or cannot. No text tells them; the panel
+	 * record and `lens_diagnostics` hold them, or nothing would show them.
+	 * Absent when there are none.
+	 */
+	heldBackNotes?: Diagnostic[];
+	/**
 	 * #4483: blocking linter findings the file already held before its first
 	 * edit this session (the pre-edit seed, clients/dispatch/pre-edit-seed.ts).
 	 * They are in neither `blockers` nor `heldBackBlockers`: they never STOP,
@@ -1370,6 +1377,12 @@ export interface DispatchContext {
 	 * reach the widget, and its log rows say so.
 	 */
 	readonly preEditCapture?: true;
+	/**
+	 * #6636: read the delta snapshot and earlier look to filter this dispatch,
+	 * but write neither. Set by the debounced ast-grep warning scan, whose rows
+	 * are one tool's and must not replace the last write's snapshot or look.
+	 */
+	readonly readOnlyDelta?: true;
 	/**
 	 * #5621: the bytes this run lints in place of the file's own, which are not
 	 * on disk (the seed of a credited write, a staged blob). Set only on a run

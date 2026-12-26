@@ -1034,7 +1034,7 @@ export function normalizeEphemeralMapKey(filePath: string): string {
  * and mixed separators (backslash vs forward slash).
  */
 export function pathsEqual(a: string, b: string): boolean {
-	return normalizeFilePath(a) === normalizeFilePath(b);
+	return a === b || normalizeFilePath(a) === normalizeFilePath(b);
 }
 
 /** How {@link walkUpDirs} climbs and where it stops. */
