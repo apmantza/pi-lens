@@ -476,7 +476,9 @@
    "\"PI_LENS_LSP_BATCH_FILE_MS\"",
    "\"max\"",
    "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
-   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`",
+   "`${files.length} file${files.length === 1 ? \"\" : \"s\"} where no server checks this file: ${shown.join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}.`",
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`"
   ]
  },
  "index.ts": {

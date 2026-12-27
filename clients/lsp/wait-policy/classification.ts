@@ -43,14 +43,14 @@ type NegotiatedDiagnostics = {
  */
 export function serverReportsNoDiagnostics(
 	server: DeviationBearer | undefined,
-	snapshot: NegotiatedDiagnostics | undefined,
+	capabilities: NegotiatedDiagnostics | undefined,
 ): boolean {
 	if (!declaresNoDiagnostics(server)) return false;
-	if (!snapshot) return false;
-	if (snapshot.workspaceDiagnosticsSupport?.mode === "pull") return false;
-	if (snapshot.rawCapabilityKeys?.includes("diagnosticProvider") === true)
+	if (!capabilities) return false;
+	if (capabilities.workspaceDiagnosticsSupport?.mode === "pull") return false;
+	if (capabilities.rawCapabilityKeys?.includes("diagnosticProvider") === true)
 		return false;
-	if (snapshot.diagnosticsPublished === true) return false;
+	if (capabilities.diagnosticsPublished === true) return false;
 	return true;
 }
 
@@ -70,27 +70,36 @@ export function classifyServerWaitTier(
 	snapshot: LSPCapabilitySnapshot | undefined,
 ): CascadeWaitTier {
 	if (!snapshot) return "waits"; // no live snapshot yet — fail-safe
+	const {
+		workspaceDiagnosticsSupport,
+		customServer,
+		diagnosticsUnsupported,
+		diagnosticsPublished,
+		noDiagnosticsDeclared,
+		rawCapabilityKeys,
+		launchVariant,
+	} = snapshot;
 
-	const mode = snapshot.workspaceDiagnosticsSupport?.mode;
+	const mode = workspaceDiagnosticsSupport?.mode;
 	if (mode === "pull") return "pull-capable";
 	if (
-		snapshot.customServer === true &&
+		customServer === true &&
 		mode === "push-only" &&
-		snapshot.diagnosticsUnsupported === true &&
-		snapshot.diagnosticsPublished !== true
+		diagnosticsUnsupported === true &&
+		diagnosticsPublished !== true
 	) {
 		return "diagnostics-unsupported";
 	}
 	if (mode !== "push-only") return "waits";
 	if (
-		snapshot.noDiagnosticsDeclared === true &&
-		snapshot.diagnosticsPublished !== true &&
-		snapshot.rawCapabilityKeys?.includes("diagnosticProvider") !== true
+		noDiagnosticsDeclared === true &&
+		diagnosticsPublished !== true &&
+		rawCapabilityKeys?.includes("diagnosticProvider") !== true
 	) {
 		return "diagnostics-unsupported";
 	}
 
-	const strategy = getStrategy(serverId, snapshot.launchVariant);
+	const strategy = getStrategy(serverId, launchVariant);
 	if (strategy.silentOnClean !== true) return "waits"; // 2*/unknown push-only
 
 	// #524/#529/#541/#558/#5348: `silentOnClean` on a server-id-keyed strategy is
@@ -104,7 +113,7 @@ export function classifyServerWaitTier(
 	// `silentOnClean` in strategies.ts.) `launchVariant === "classic"` or
 	// absent (older snapshots that predate the marker) keeps today's tier-3
 	// behavior exactly.
-	if (snapshot.launchVariant === "native-ts7") return "waits";
+	if (launchVariant === "native-ts7") return "waits";
 
 	return "tier3-silent";
 }
