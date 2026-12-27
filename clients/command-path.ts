@@ -22,10 +22,14 @@ export function findCommandOnPath(
 		process.env.PATH || process.env.Path || process.env.path || "";
 	const dirs = pathEnv.split(path.delimiter);
 
-	// On Windows, probe .exe, .cmd, and .bat extensions in addition to bare name.
+	// On Windows a bare name runs only through a PATHEXT executable suffix;
+	// an extensionless npm shell shim cannot be started there and must never
+	// shadow `helm.exe`/`helm.cmd`. An explicit executable suffix is exact.
 	// On Unix, probe bare name and extensionless (scripts, symlinks).
 	const names = isWindows
-		? [command, `${command}.exe`, `${command}.cmd`, `${command}.bat`]
+		? /\.(?:exe|cmd|bat|com)$/i.test(command)
+			? [command]
+			: [`${command}.exe`, `${command}.cmd`, `${command}.bat`]
 		: [command];
 
 	for (const dir of dirs) {

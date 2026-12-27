@@ -156,6 +156,8 @@ export interface TsserverProjectIdentityCommandChannel {
 		command: string,
 		args?: TsserverFileRequestArgs,
 	) => Promise<{ executed: boolean; result?: unknown; reason?: string }>;
+	/** The URI the client opened `file` under, verbatim (#6670). */
+	getDocumentUri?: (file: string) => string | undefined;
 }
 
 export interface TsserverProjectIdentityProbeOptions {
@@ -295,7 +297,10 @@ export async function probeTsserverProjectIdentity(
 			TSSERVER_REQUEST_COMMAND,
 			[
 				"projectInfo",
-				{ file: pathToUri(options.file), needFileNameList: false },
+				{
+					file: tsserverFileUri(options.commandChannel, options.file),
+					needFileNameList: false,
+				},
 			],
 		);
 		if (!outcome.executed) {

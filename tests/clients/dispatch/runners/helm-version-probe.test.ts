@@ -195,6 +195,74 @@ describe("helm availability probe", () => {
 		}
 	});
 
+	it("never resolves a bare Windows name to an extensionless shim (#6670)", async () => {
+		const cases = [
+			["extensionless only", ["helm"], null],
+			["extensionless beside helm.exe", ["helm", "helm.exe"], "helm.exe"],
+			["extensionless beside helm.cmd", ["helm", "helm.cmd"], "helm.cmd"],
+			[
+				"extensionless beside helm.exe and helm.cmd",
+				["helm", "helm.exe", "helm.cmd"],
+				"helm.exe",
+			],
+		] as const;
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-helm-shim-"));
+		try {
+			for (const [label, files, expected] of cases) {
+				const dir = path.join(root, label.replace(/[^a-z0-9]+/gi, "-"));
+				fs.mkdirSync(dir, { recursive: true });
+				for (const name of files)
+					fs.writeFileSync(path.join(dir, name), "stub");
+				const restorePath = withEnv({ PATH: dir });
+				try {
+					const { findCommandOnPath } =
+						await import("../../../../clients/command-path.js");
+					expect(findCommandOnPath("helm", true), label).toBe(
+						expected === null ? null : path.join(dir, expected),
+					);
+				} finally {
+					restorePath();
+				}
+			}
+			// The shim earlier on PATH must not hide an executable in a later dir.
+			const shimDir = path.join(root, "shim-dir");
+			const exeDir = path.join(root, "exe-dir");
+			const cmdDir = path.join(root, "cmd-dir");
+			for (const dir of [shimDir, exeDir, cmdDir])
+				fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(shimDir, "helm"), "stub");
+			fs.writeFileSync(path.join(exeDir, "helm.exe"), "stub");
+			fs.writeFileSync(path.join(cmdDir, "helm.cmd"), "stub");
+			const { findCommandOnPath } =
+				await import("../../../../clients/command-path.js");
+			for (const [realDir, expected] of [
+				[exeDir, "helm.exe"],
+				[cmdDir, "helm.cmd"],
+			] as const) {
+				const restorePath = withEnv({
+					PATH: `${shimDir}${path.delimiter}${realDir}`,
+				});
+				try {
+					expect(findCommandOnPath("helm", true)).toBe(
+						path.join(realDir, expected),
+					);
+				} finally {
+					restorePath();
+				}
+			}
+			const restorePath = withEnv({ PATH: exeDir });
+			try {
+				expect(findCommandOnPath("helm.exe", true)).toBe(
+					path.join(exeDir, "helm.exe"),
+				);
+			} finally {
+				restorePath();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("the installer's helm and spotbugs rows probe with an argv their tool accepts", async () => {
 		const { TOOLS, verifyToolBinary } =
 			await import("../../../../clients/installer/index.js");

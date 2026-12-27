@@ -717,8 +717,9 @@ function rememberManagedCandidate(
 
 /**
  * What `candidate`'s most recent managed verification answered. The checker
- * takes that verdict instead of spawning a second serial probe: `ok` is
- * available, `unverified` is a transient probe that did not finish (#6670).
+ * takes `ok` instead of spawning a second serial probe; `unverified` is a
+ * probe that did not finish, not proof, so the checker still probes once
+ * (#6670).
  */
 function managedCandidateVerdict(
 	candidate: string,
@@ -1741,23 +1742,6 @@ export function createAvailabilityChecker(
 						},
 					});
 					return true;
-				}
-				if (managedVerdict === "unverified") {
-					// The one managed verification did not finish; that is its verdict,
-					// not a reason to spend a second budget on the same binary.
-					note({
-						available: false,
-						outcome: "transient",
-						cause: "probe-timeout",
-						elapsedMs: 0,
-						hostStallMs: 0,
-						classifiedBy: "caller",
-						evidence: {
-							resolveMs,
-							...describeManagedResolution(command, resolution),
-						},
-					});
-					return false;
 				}
 				// #1995: a command cooling down after a RUNTIME timeout (lint or
 				// autofix lane blew its real budget) must not re-probe on every

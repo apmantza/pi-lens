@@ -185,7 +185,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		}
 	});
 
-	it("takes the installer's kept PATH candidate on a stalled probe without probing twice", async () => {
+	it("probes a PATH candidate whose installer check timed out once, as before (#6670)", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const helm = path.join(pathEnv.tmpDir, "helm");
 		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
@@ -208,10 +208,116 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 			expect(
 				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
 			).toBe("helm");
-			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure);
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
 		} finally {
 			installer.resetResolvedPathCache();
 		}
+	});
+
+	it("probes PATH again when PATH changes behind an unchanged bare name (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = path.join(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const extra = path.join(pathEnv.tmpDir, "empty-bin");
+		fs.mkdirSync(extra);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			vi.stubEnv("PATH", `${pathEnv.tmpDir}${path.delimiter}${extra}`);
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("probes PATH again when project trust changes after the verdict (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = path.join(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		setProjectTrustState("trusted");
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			setProjectTrustState("untrusted");
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("probes PATH again when the verified file is replaced on an unchanged PATH (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = path.join(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n# replaced\n");
+			fs.chmodSync(helm, 0o755);
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("probes PATH again when an earlier PATH file starts shadowing the verified one (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const shadowDir = path.join(pathEnv.tmpDir, "shadow");
+		const realDir = path.join(pathEnv.tmpDir, "real");
+		fs.mkdirSync(shadowDir);
+		fs.mkdirSync(realDir);
+		const helm = path.join(realDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		vi.stubEnv("PATH", `${shadowDir}${path.delimiter}${realDir}`);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			fs.writeFileSync(path.join(shadowDir, "helm"), "#!/bin/sh\nexit 0\n");
+			fs.chmodSync(path.join(shadowDir, "helm"), 0o755);
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("records no PATH verdict when the command no longer resolves (#6670)", async () => {
+		vi.stubEnv("PATH", pathEnv.tmpDir);
+		const { noteVerifiedToolPath, getVerifiedToolPath } =
+			await import("../../../clients/verified-tool-path.js");
+		noteVerifiedToolPath("helm", "no-such-helm", process.platform === "win32");
+		expect(getVerifiedToolPath("helm")).toBeUndefined();
 	});
 
 	// run-e: a present yamllint that rejects its probe is asked once per

@@ -81,7 +81,6 @@ import {
 import { realIsPidAlive } from "../pid-liveness.js";
 import {
 	assertInstallAllowed,
-	getProjectTrustGeneration,
 	projectTrustDenialReason,
 } from "../project-trust.js";
 import {
@@ -107,6 +106,7 @@ import { getGlobalPiLensDir } from "../file-utils.js";
 import {
 	forgetVerifiedToolPath,
 	noteVerifiedToolPath,
+	pathWalkMemoKey,
 	resetVerifiedToolPaths,
 } from "../verified-tool-path.js";
 import { createGenerationMap } from "../generation-guard.js";
@@ -3015,15 +3015,6 @@ export function _peekEnsureInFlightForTesting(): Map<
 
 const pathWalkMemo = new Map<string, boolean>();
 
-function hashSync(value: string): string {
-	let hash = 0x811c9dc5;
-	for (let i = 0; i < value.length; i += 1) {
-		hash ^= value.charCodeAt(i);
-		hash = Math.imul(hash, 0x01000193);
-	}
-	return (hash >>> 0).toString(16);
-}
-
 export function resetPathWalkMemo(): void {
 	pathWalkMemo.clear();
 }
@@ -3061,7 +3052,7 @@ export async function isSpawnableCommand(command: string): Promise<boolean> {
 		}
 	}
 	// #4530: the walk's answer depends on project trust as well as PATH.
-	const memoKey = `${getProjectTrustGeneration()}:${command}:${hashSync(process.env.PATH || "")}`;
+	const memoKey = pathWalkMemoKey(command);
 	if (pathWalkMemo.has(memoKey)) return pathWalkMemo.get(memoKey) ?? false;
 	const isSpawnable = await isCommandAvailable(command);
 	pathWalkMemo.set(memoKey, isSpawnable);
@@ -3954,12 +3945,16 @@ async function getToolPathResolved(
 				probeStalled = true;
 			},
 		);
-		if (verified || probeStalled) {
-			// The installer's verdict is this PATH candidate: verified, or kept on
-			// a transient stall. The runner takes it rather than re-probing (#6670).
-			noteVerifiedToolPath(toolId, tool.checkCommand);
-			return tool.checkCommand;
+		if (verified) {
+			// A verified PATH candidate's verdict is reusable by the runner (#6670).
+			// A stall is not a verdict: the runner still probes once, as before.
+			noteVerifiedToolPath(
+				toolId,
+				tool.checkCommand,
+				installerPlatform() === "win32",
+			);
 		}
+		if (verified || probeStalled) return tool.checkCommand;
 		// One record per tool per session: the rejected candidate and the check
 		// that rejected it. verifyToolBinary already logged the kind/exit code.
 		recordDegradationOnce({
@@ -7579,7 +7574,8 @@ async function ensureToolResolved(
 	const diskCached = await checkProbeCache(toolId);
 	if (diskCached) {
 		resolvedPathCache.set(toolId, diskCached);
-		if (!isFullyQualified(diskCached)) noteVerifiedToolPath(toolId, diskCached);
+		if (!isFullyQualified(diskCached))
+			noteVerifiedToolPath(toolId, diskCached, installerPlatform() === "win32");
 		lastEnsureResolutionSource.set(toolId, "probe-cache");
 		logSessionStart(
 			`auto-install ensure ${toolId}: probe cache hit → ${diskCached}`,

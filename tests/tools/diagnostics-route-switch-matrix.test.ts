@@ -123,6 +123,8 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 	getOpenDocumentPaths: STATUS,
 	getTrackedContent: STATUS,
 	getHeldSend: STATUS,
+	getDocumentUri:
+		"a read-only URI lookup: it names the URI a live client opened a file under and never starts a server or produces diagnostics rows",
 	getClientForFile:
 		"returns one primary client; a diagnostics read on it is a member access the scan reads as its own site",
 	getWarmClientForFile:

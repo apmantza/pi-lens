@@ -4,4 +4,4 @@ audience: user
 area: runners
 ---
 
-- **Windows tool probes and clean TypeScript rechecks now reuse real verdicts.** The installer resolves a bare Windows PATH command to its executable and the runner takes that probe verdict; tsserver sync requests name the open document's URI. (refs #6670, #6118)
+- **Windows tools no longer read as missing or unconfirmed.** A working linter such as helm no longer reads as missing, and a clean TypeScript file no longer reads as unconfirmed. (refs #6670, #6118)

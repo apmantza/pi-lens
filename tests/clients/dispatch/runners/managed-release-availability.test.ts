@@ -289,32 +289,35 @@ describe("availability probe: pi-lens's own managed bin dir (#2140)", () => {
 		expect(decisions()[0].durationMs).toBe(0);
 	});
 
-	it("takes a stalled managed verification as transient without a second probe (#6670)", async () => {
+	it("probes a managed binary whose verification timed out once, as before (#6670)", async () => {
 		const managed = writeManagedBinary();
 		const spawn = await spawnMock();
-		spawn.mockImplementation(async (command: string) =>
-			command === managed
-				? ({
-						stdout: "",
-						stderr: "",
-						status: null,
-						error: new Error("timed out"),
-						failure: "timeout",
-						spawnFailure: { kind: "timeout" },
-					} as never)
-				: (enoent() as never),
-		);
+		let calls = 0;
+		spawn.mockImplementation(async (command: string) => {
+			if (command !== managed) return enoent() as never;
+			calls += 1;
+			if (calls === 1)
+				return {
+					stdout: "",
+					stderr: "",
+					status: null,
+					error: new Error("timed out"),
+					failure: "timeout",
+					spawnFailure: { kind: "timeout" },
+				} as never;
+			return versionOk() as never;
+		});
 
 		const checker = await actionlintChecker();
 
-		expect(await checker.isAvailableAsync(cwd)).toBe(false);
-		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		expect(spawn).toHaveBeenCalledTimes(2);
 		expect(decisions()).toHaveLength(1);
 		expect(decisions()[0].metadata).toMatchObject({
 			tool: "actionlint",
-			verdict: "unavailable",
-			outcome: "transient",
-			cause: "probe-timeout",
+			verdict: "available",
+			outcome: "success",
+			cause: "ok",
 		});
 	});
 
