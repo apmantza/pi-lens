@@ -208,7 +208,6 @@ import {
 import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
 import {
 	classifyServerWaitTier,
-	declaresNoDiagnostics,
 	getStrategy,
 	judgeSilence,
 	measuredQuietWindowMs,
@@ -216,6 +215,7 @@ import {
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
+import { noDiagnosticsDeclarationFor } from "./spec-contract.js";
 import {
 	classifyCascadeWaitTier as classifyCascadeLaneTier,
 	isTierAwareCascadeEnabled,
@@ -5522,7 +5522,6 @@ export class LSPService {
 							diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(
 								entry.info.id,
 							),
-							noDiagnosticsDeclared: declaresNoDiagnostics(entry.info),
 							advertisedCommands: entry.client.getAdvertisedCommands(),
 							rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
 							launchVariant: entry.client.getLaunchVariant?.(),
@@ -9170,7 +9169,8 @@ export class LSPService {
 					diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(
 						server.id,
 					),
-					noDiagnosticsDeclared: declaresNoDiagnostics(server),
+					noDiagnosticsDeclared:
+						noDiagnosticsDeclarationFor(server) !== undefined,
 					advertisedCommands: client.getAdvertisedCommands(),
 					rawCapabilityKeys: client.getRawCapabilityKeys?.() ?? [],
 					textDocumentSave: textDocumentSaveOf(client),
@@ -9192,9 +9192,6 @@ export class LSPService {
 				customServer: this.state.servers.get(serverId)?.custom,
 				diagnosticsPublished: this.state.diagnosticsPublished.has(serverId),
 				diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(serverId),
-				noDiagnosticsDeclared: declaresNoDiagnostics(
-					this.state.servers.get(serverId),
-				),
 				advertisedCommands: client.getAdvertisedCommands(),
 				rawCapabilityKeys: client.getRawCapabilityKeys?.() ?? [],
 				textDocumentSave: textDocumentSaveOf(client),

@@ -1374,14 +1374,16 @@ async function collectDiagnosticsForFile(
 		// path claims no confirmation at all.
 		unconfirmedServerIds: touchCoverageGap(touched),
 		primaryAnswered: touchPrimaryAnswered(touched),
-		// #6083: the cause label. The producer's unsupported ids, or its
-		// explicit `primaryAnswered: false` on a completed (non-inconclusive)
-		// touch — the warm-shaped touch whose ids never crossed. A touch
-		// that merely carries no confirmation is no-cause: it stays the
-		// `unanswered` read below, whose rows write no footer row.
+		// #6083: the cause label. The producer's explicit verdict on a completed
+		// (non-inconclusive) touch; an older result without it falls back to the
+		// unsupported ids. A touch that merely carries no confirmation is
+		// no-cause: it stays the `unanswered` read below, whose rows write no
+		// footer row.
 		primaryDiagnosticsUnsupported:
-			(touched?.diagnosticsUnsupportedServerIds ?? []).length > 0 ||
-			(touched?.primaryAnswered === false && touched.inconclusive !== true),
+			touched?.primaryAnswered === false && touched.inconclusive !== true
+				? true
+				: touched?.primaryAnswered === undefined &&
+					(touched?.diagnosticsUnsupportedServerIds ?? []).length > 0,
 		content,
 		binding,
 	};

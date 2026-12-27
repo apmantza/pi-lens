@@ -22,19 +22,6 @@ export type CascadeWaitTier =
 	| "diagnostics-unsupported"
 	| "waits";
 
-/** The one read of a server definition's measured no-diagnostics declaration (#6175). */
-export function declaresNoDiagnostics(
-	server: DeviationBearer | undefined,
-): boolean {
-	return noDiagnosticsDeclarationFor(server) !== undefined;
-}
-
-type NegotiatedDiagnostics = {
-	workspaceDiagnosticsSupport?: { mode?: string } | undefined;
-	diagnosticsPublished?: boolean | undefined;
-	rawCapabilityKeys?: readonly string[] | undefined;
-};
-
 /**
  * #6175: does this server report no diagnostics? Negotiated capability first
  * (a pull provider or any observed publish means it does report), the measured
@@ -43,9 +30,15 @@ type NegotiatedDiagnostics = {
  */
 export function serverReportsNoDiagnostics(
 	server: DeviationBearer | undefined,
-	capabilities: NegotiatedDiagnostics | undefined,
+	capabilities:
+		| {
+				workspaceDiagnosticsSupport?: { mode?: string } | undefined;
+				diagnosticsPublished?: boolean | undefined;
+				rawCapabilityKeys?: readonly string[] | undefined;
+		  }
+		| undefined,
 ): boolean {
-	if (!declaresNoDiagnostics(server)) return false;
+	if (noDiagnosticsDeclarationFor(server) === undefined) return false;
 	if (!capabilities) return false;
 	if (capabilities.workspaceDiagnosticsSupport?.mode === "pull") return false;
 	if (capabilities.rawCapabilityKeys?.includes("diagnosticProvider") === true)
@@ -70,36 +63,27 @@ export function classifyServerWaitTier(
 	snapshot: LSPCapabilitySnapshot | undefined,
 ): CascadeWaitTier {
 	if (!snapshot) return "waits"; // no live snapshot yet — fail-safe
-	const {
-		workspaceDiagnosticsSupport,
-		customServer,
-		diagnosticsUnsupported,
-		diagnosticsPublished,
-		noDiagnosticsDeclared,
-		rawCapabilityKeys,
-		launchVariant,
-	} = snapshot;
 
-	const mode = workspaceDiagnosticsSupport?.mode;
+	const mode = snapshot.workspaceDiagnosticsSupport?.mode;
 	if (mode === "pull") return "pull-capable";
 	if (
-		customServer === true &&
+		snapshot.customServer === true &&
 		mode === "push-only" &&
-		diagnosticsUnsupported === true &&
-		diagnosticsPublished !== true
+		snapshot.diagnosticsUnsupported === true &&
+		snapshot.diagnosticsPublished !== true
 	) {
 		return "diagnostics-unsupported";
 	}
 	if (mode !== "push-only") return "waits";
 	if (
-		noDiagnosticsDeclared === true &&
-		diagnosticsPublished !== true &&
-		rawCapabilityKeys?.includes("diagnosticProvider") !== true
+		snapshot.noDiagnosticsDeclared === true &&
+		snapshot.diagnosticsPublished !== true &&
+		snapshot.rawCapabilityKeys?.includes("diagnosticProvider") !== true
 	) {
 		return "diagnostics-unsupported";
 	}
 
-	const strategy = getStrategy(serverId, launchVariant);
+	const strategy = getStrategy(serverId, snapshot.launchVariant);
 	if (strategy.silentOnClean !== true) return "waits"; // 2*/unknown push-only
 
 	// #524/#529/#541/#558/#5348: `silentOnClean` on a server-id-keyed strategy is
@@ -113,7 +97,7 @@ export function classifyServerWaitTier(
 	// `silentOnClean` in strategies.ts.) `launchVariant === "classic"` or
 	// absent (older snapshots that predate the marker) keeps today's tier-3
 	// behavior exactly.
-	if (launchVariant === "native-ts7") return "waits";
+	if (snapshot.launchVariant === "native-ts7") return "waits";
 
 	return "tier3-silent";
 }

@@ -36,6 +36,7 @@ import { readFileContent } from "../clients/dispatch/runners/utils.js";
 import {
 	cleanVerdict,
 	semanticFor,
+	SKIP_REASON_PHRASE,
 	type Diagnostic,
 } from "../clients/dispatch/types.js";
 import {
@@ -2160,6 +2161,9 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 	// published yet. Not a timeout, and not a clean result.
 	primary_no_diagnostics:
 		"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)",
+	// #6175: the server declares it reports no diagnostics. Permanent for this
+	// file, so the note must not advise a rerun.
+	"no-diagnostics": SKIP_REASON_PHRASE["no-diagnostics"],
 };
 
 // Short per-reason label used only when MORE than one reason is present, so
@@ -2183,6 +2187,7 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 	primary_disabled: "primary disabled in config",
 	primary_disabled_fallback: "primary disabled, fallback did not answer",
 	primary_no_diagnostics: "primary published no diagnostics",
+	"no-diagnostics": "no server checks the file",
 };
 
 /**
@@ -3439,7 +3444,9 @@ async function formatFullMode(
 	// #6098: nor can it change a project-trust refusal.
 	const retryClause = [...unconfirmedByReason.keys()].every(
 		(reason) =>
-			reason === "primary_disabled" || reason === "primary_trust_refused",
+			reason === "primary_disabled" ||
+			reason === "primary_trust_refused" ||
+			reason === "no-diagnostics",
 	)
 		? ""
 		: "; re-run mode=full to retry them";

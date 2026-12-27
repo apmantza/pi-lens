@@ -166,7 +166,10 @@ export type LSPWorkspaceUnconfirmedReason =
 	// did not answer — a custom primary with no pull provider has published
 	// nothing for this file. Retrying after it publishes may help; until
 	// then the file is unconfirmed, never a confirmed clean.
-	| "primary_no_diagnostics";
+	| "primary_no_diagnostics"
+	// #6175: the server declares it reports no diagnostics, so no server checks
+	// the file. A rerun cannot change that; it is never a confirmed clean.
+	| "no-diagnostics";
 
 /** #4403: the sweep reason for a touch whose primaries did not answer. */
 const SWEEP_REASON_FOR_CAUSE: Record<
@@ -1581,6 +1584,8 @@ export class WorkspaceSweep {
 				// loop below, which replays that false clean on every later sweep.
 				const declinedOutsideRoot =
 					touchResult?.skipReason === "outside-project-root";
+				const noDiagnosticsDeclined =
+					touchResult?.skipReason === "no-diagnostics";
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
@@ -1608,15 +1613,17 @@ export class WorkspaceSweep {
 						? "budget"
 						: declinedOutsideRoot
 							? "outside_project_root"
-							: inconclusive
-								? touchResult?.inconclusiveReason === "primary-unavailable"
-									? SWEEP_REASON_FOR_CAUSE[
-											touchResult.primaryUnavailableCause ?? "unstarted"
-										]
-									: "inconclusive"
-								: !primaryAnswered
-									? "primary_no_diagnostics"
-									: undefined;
+							: noDiagnosticsDeclined
+								? "no-diagnostics"
+								: inconclusive
+									? touchResult?.inconclusiveReason === "primary-unavailable"
+										? SWEEP_REASON_FOR_CAUSE[
+												touchResult.primaryUnavailableCause ?? "unstarted"
+											]
+										: "inconclusive"
+									: !primaryAnswered
+										? "primary_no_diagnostics"
+										: undefined;
 				// #1104 (shape 5 — AGENTS.md): the touch's content binding is an
 				// EXPLICIT enumerable field on the wrapper now (#1179), so it survives
 				// `applyAuxiliarySuppressions` below rebuilding `.diags` via `.filter()`

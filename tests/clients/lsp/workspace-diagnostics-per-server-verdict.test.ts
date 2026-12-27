@@ -109,6 +109,38 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
 	});
 
+	it("names a declared no-diagnostics touch with reason no-diagnostics and never caches it", async () => {
+		const filePath = path.join(root, "CMakeLists.txt");
+		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			skipReason: "no-diagnostics",
+			primaryAnswered: false,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
+	});
+
 	it("keeps an answered primary's empty sweep result confirmed", async () => {
 		const filePath = path.join(root, "answered.ts");
 		fs.writeFileSync(filePath, "const value = 1;\n");

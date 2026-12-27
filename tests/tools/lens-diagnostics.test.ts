@@ -2632,6 +2632,30 @@ describe("lens_diagnostics mode=full", () => {
 		});
 	});
 
+	it("says no server checks a declared no-diagnostics file and does not advise a rerun (#6175)", async () => {
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					filePath: "/proj/src/CMakeLists.txt",
+					diagnostics: [],
+					count: 0,
+					timedOut: true,
+					unconfirmedReason: "no-diagnostics",
+				},
+			]),
+		};
+		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const text = String(result.content[0].text);
+
+		expect(text).toContain("no server checks this file");
+		expect(text).not.toContain("re-run mode=full");
+		expect(result.details).toMatchObject({
+			lspFilesConfirmed: 0,
+			lspFilesUnconfirmed: 1,
+			clean: false,
+		});
+	});
+
 	// #1618 review round 2: `findFullScanBindingMismatches` discovers a stale
 	// binding (`boundToCurrentDisk: false`) AFTER the sweep already returned
 	// the result as confirmed — no `.timedOut`, no `.error`, no

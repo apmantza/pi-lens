@@ -4199,6 +4199,19 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 		}
 	});
 
+	it("a primary that answered stays proven when only an auxiliary is in diagnosticsUnsupportedServerIds", async () => {
+		const result = await run({
+			diags: [primaryRow],
+			confirmation: "confirmed",
+			primaryAnswered: true,
+			diagnosticsUnsupportedServerIds: ["ast-grep"],
+		});
+		expect(result.text).toContain("primary finding");
+		expect(result.text).not.toContain("has not published diagnostics yet");
+		expect(result.text).not.toContain("unconfirmed");
+		expect(result.details?.unconfirmed).toBe(false);
+	});
+
 	it("a primary-tagged row on a read whose primary is unavailable writes no footer row", async () => {
 		const result = await run({
 			diags: [primaryRow],

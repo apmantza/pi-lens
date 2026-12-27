@@ -1581,6 +1581,10 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(
 			snapshots.find((s) => s.serverId === "cmake")?.noDiagnosticsDeclared,
 		).toBe(true);
+		const noFile = await service.getCapabilitySnapshots();
+		expect(noFile.find((s) => s.serverId === "cmake")).not.toHaveProperty(
+			"noDiagnosticsDeclared",
+		);
 	});
 
 	it("keeps the wait for a user's own same-id server entry that reports diagnostics", async () => {
