@@ -580,6 +580,7 @@ export function existingRealPath(filePath: string): string | undefined {
 	try {
 		return realpathSync.native(filePath);
 	} catch {
+		// none: an unresolvable path is refused by the caller.
 		return undefined;
 	}
 }

@@ -6189,14 +6189,12 @@ export async function clientWaitForDiagnostics(
 		// only a wait none of them ended lapsed. Every one of them was
 		// "deadline-expired", so a death while the server loaded was charged a
 		// timeout.
-		const unansweredPullOutcome = (): PushWaitOutcome =>
-			!isClientAlive(state)
-				? "client-died"
-				: callerSignal?.aborted
-					? "aborted"
-					: options.cancelSignal?.aborted
-						? "cancelled"
-						: "deadline-expired";
+		const unansweredPullOutcome = (): PushWaitOutcome => {
+			if (!isClientAlive(state)) return "client-died";
+			if (callerSignal?.aborted) return "aborted";
+			if (options.cancelSignal?.aborted) return "cancelled";
+			return "deadline-expired";
+		};
 		const firstPull = await pullDiagnosticsWhenReady(
 			state,
 			filePath,
