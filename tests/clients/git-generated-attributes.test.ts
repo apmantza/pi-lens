@@ -419,6 +419,10 @@ describe("secret scanning still covers attribute-generated files", () => {
 			secretFile,
 			'aws_secret_access_key = "AKIAIOSFODNN7EXAMPLE"\n',
 		);
+		expect(classifyGeneratedOrArtifactDetailed(secretFile)).toMatchObject({
+			verdict: "generated",
+			evidence: "attribute",
+		});
 		const originalAsync = safeSpawnModule.safeSpawnAsync;
 
 		vi.spyOn(safeSpawnModule, "safeSpawnAsync").mockImplementation(
@@ -530,10 +534,15 @@ describe("secret scanning still covers attribute-generated files", () => {
 			path.join(root, ".gitattributes"),
 			"secret.c linguist-generated\n",
 		);
+		const secretFile = path.join(root, "secret.c");
 		fs.writeFileSync(
-			path.join(root, "secret.c"),
-			'const char *password = "hunter2secret";\n',
+			secretFile,
+			'const char *password = "hunter2secret";\nint x = 010;\n',
 		);
+		expect(classifyGeneratedOrArtifactDetailed(secretFile)).toMatchObject({
+			verdict: "generated",
+			evidence: "attribute",
+		});
 		git(["add", ".gitattributes", "secret.c"], root);
 		const decision = await gateStagedDelta(
 			"bash",
@@ -548,5 +557,8 @@ describe("secret scanning still covers attribute-generated files", () => {
 		);
 		expect(decision.block).toBe(true);
 		expect(decision.reason).toContain("secret.c");
+		expect(decision.reason).toBeDefined();
+		expect(decision.reason).toMatch(/hard-coded secret/i);
+		expect(decision.reason).not.toMatch(/octal/i);
 	});
 });
