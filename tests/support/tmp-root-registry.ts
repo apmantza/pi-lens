@@ -254,15 +254,27 @@ export interface TmpRootSweep {
 
 /** Remove every recorded root the rule above allows. Entries stay recorded
  *  after removal: a later straggler recreates the same path, and a second sweep
- *  (SIGTERM) must still find it (AGENTS.md shape 47). */
+ *  (SIGTERM) must still find it (AGENTS.md shape 47).
+ *
+ *  `removeObserved` extends the sweep to file-owned (`observed`) roots that were
+ *  never seen absent. Only the natural-exit sweep passes it, and only for a
+ *  worker whose tests all skipped (#6654): no hook ran, so the file could not
+ *  clean them, while a file that ran a test keeps its forgotten cleanup for the
+ *  hygiene owner to red. */
 export function sweepTmpRoots(
 	registry: TmpRootRegistry,
 	io: { exists: (dir: string) => boolean; remove: (dir: string) => void },
+	options: { removeObserved?: boolean } = {},
 ): TmpRootSweep {
 	sampleTmpRoots(registry, io.exists);
 	const sweep: TmpRootSweep = { removed: [], failed: [] };
 	for (const [dir, entry] of registry.roots) {
-		if (entry.kind !== "registered" && !entry.sawAbsent) continue;
+		if (
+			entry.kind !== "registered" &&
+			!entry.sawAbsent &&
+			!options.removeObserved
+		)
+			continue;
 		if (!io.exists(dir)) continue;
 		try {
 			io.remove(dir);
@@ -282,7 +294,7 @@ export function formatTmpRootSweep(
 	file: string,
 	sweep: TmpRootSweep,
 	registry: TmpRootRegistry,
-	via: "afterAll" | "SIGTERM",
+	via: "afterAll" | "SIGTERM" | "exit",
 ): string | undefined {
 	// `dropped` is a per-file fact: reported by the afterAll record only.
 	const dropped = via === "afterAll" ? registry.dropped : 0;
@@ -315,7 +327,7 @@ export type TmpRootSweepOutcome = "removed" | "failed" | "held" | "absent";
 export function formatTmpRootSweepRecords(
 	registry: TmpRootRegistry,
 	sweep: TmpRootSweep,
-	via: "afterAll" | "SIGTERM",
+	via: "afterAll" | "SIGTERM" | "exit",
 	at: number,
 ): string[] {
 	const removed = new Set(sweep.removed.map((r) => r.dir));

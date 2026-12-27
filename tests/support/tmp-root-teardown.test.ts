@@ -165,6 +165,15 @@ describe("shared setup tmp-root sweep, through the real hooks (#2912)", () => {
 		);
 	});
 
+	it("removes module-level registered and raw roots when every test skipped and the worker exits without SIGTERM", () => {
+		expect(firstTestStatusOf("all-skipped-exit.fixture.ts")).toBe("skipped");
+		expect(leftovers("pi-lens-2912-allskipped-reg-")).toEqual([]);
+		expect(leftovers("pi-lens-2912-allskipped-raw-")).toEqual([]);
+		expect(sweepLine("all-skipped-exit.fixture.ts", "exit")).toContain(
+			"registered=1 stragglers=1",
+		);
+	});
+
 	it("removes a raw root a deferred write recreated before the file's afterAll", () => {
 		expect(outcomeOf("straggler-before-afterall.fixture.ts")).toBe("passed");
 		expect(leftovers("pi-lens-2912-straggler-early-")).toEqual([]);

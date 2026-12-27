@@ -469,7 +469,11 @@ export function resetTmpHygieneHeartbeatThrottle(): void {
 	tmpHygieneLastHeartbeatNs =
 		process.hrtime.bigint() - TMP_HYGIENE_OWNER_HEARTBEAT_NS;
 }
-beforeEach(() => touchTmpHygieneOwnerMarker());
+let tmpRootTestExecuted = false;
+beforeEach(() => {
+	tmpRootTestExecuted = true;
+	touchTmpHygieneOwnerMarker();
+});
 afterEach(() => touchTmpHygieneOwnerMarker());
 
 /**
@@ -609,12 +613,15 @@ afterEach(() => sampleTmpRoots(tmpRootRegistry, tmpRootExists));
  */
 afterEach(() => restorePinnedFixtureHomes());
 
-function sweepOwnTmpRoots(via: "afterAll" | "SIGTERM"): void {
+function sweepOwnTmpRoots(
+	via: "afterAll" | "SIGTERM" | "exit",
+	options: { removeObserved?: boolean } = {},
+): void {
 	// #2912 (2026-10-10): publish the creators record at every teardown, before
 	// the registry is gone with the fork, so the serialized owner can name the
 	// test file behind a leak. One line per entry; a second teardown is a no-op.
 	flushTmpRootCreators();
-	const sweep = sweepTmpRoots(tmpRootRegistry, tmpRootIo);
+	const sweep = sweepTmpRoots(tmpRootRegistry, tmpRootIo, options);
 	// #4591: which roots the registry held when this sweep ran, and what it found
 	// at each, so a root that reappears afterwards is attributable.
 	flushTmpRootSweepRecords(
@@ -634,6 +641,18 @@ function sweepOwnTmpRoots(via: "afterAll" | "SIGTERM"): void {
 			// stderr closed under a teardown race; the sweep itself already ran.
 		}
 }
+
+// #6654: a worker whose tests all skipped runs no hook (not even this file's
+// afterAll) and can drain its event loop and exit before the pool's SIGTERM
+// arrives — proven on the coverage shard where the 4742 file left a
+// module-level root behind. The `exit` event is the other terminal path;
+// without it, a skipped file's module-level root survives whenever natural
+// exit wins that race. With no test executed, no file hook could own cleanup,
+// so observed module-level roots are swept too; a file that ran keeps the #2912
+// rule that an observed root it never removed stays for the hygiene owner.
+process.once("exit", () => {
+	sweepOwnTmpRoots("exit", { removeObserved: !tmpRootTestExecuted });
+});
 
 // Vitest SIGTERMs a fork after its file ends, with no `exit` event and a 500 ms
 // SIGKILL fallback; a deferred write can land in that window. Sweep, then
@@ -1871,14 +1890,14 @@ export function formatTmpHygieneLeakOrigin(
 /** One sweep's finding at one recorded root (#4591), parsed back from the
  *  creators record `formatTmpRootSweepRecords` wrote. */
 export interface TmpHygieneSweepRecord {
-	via: "afterAll" | "SIGTERM";
+	via: "afterAll" | "SIGTERM" | "exit";
 	kind: "registered" | "observed";
 	outcome: "removed" | "failed" | "held" | "absent";
 	/** Epoch ms of the sweep, read from the clock the filesystem shares. */
 	at: number;
 }
 
-const SWEEP_VIAS: readonly string[] = ["afterAll", "SIGTERM"];
+const SWEEP_VIAS: readonly string[] = ["afterAll", "SIGTERM", "exit"];
 const SWEEP_KINDS: readonly string[] = ["registered", "observed"];
 const SWEEP_OUTCOMES: readonly string[] = [
 	"removed",
