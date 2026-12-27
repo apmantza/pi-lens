@@ -344,7 +344,7 @@ function sourceGeneratedOptions(
 
 export interface SourceAttributeHost {
 	maxFiles: number;
-	includeFile?: (filePath: string) => boolean;
+	includeFile?: ((filePath: string) => boolean) | undefined;
 	pushKept(filePath: string): void;
 	counters: {
 		generatedOrArtifactSkips: number;

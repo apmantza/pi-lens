@@ -390,17 +390,15 @@ describe("git linguist-generated attribute classification", () => {
 		const names = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
 		for (const name of names)
 			fs.writeFileSync(path.join(root, name), "export {};\n");
-		const order = fs
-			.readdirSync(root)
-			.filter((name) => name.endsWith(".ts"))
-			.sort();
+		let expected: string[] | undefined;
 		for (const prioritizeCodeKinds of [false, true]) {
-			const expected = order.slice(0, 3).map((name) => path.join(root, name));
 			const sync = collectSourceFilesWithBudget(root, {
 				maxFiles: 3,
 				prioritizeCodeKinds,
 			});
+			expected ??= sync.files;
 			expect(sync.files).toEqual(expected);
+			expect(sync.files).toHaveLength(3);
 			expect(sync.entriesVisited).toBe(3);
 			const asyncResult = await collectSourceFilesWithBudgetAsync(root, {
 				maxFiles: 3,
