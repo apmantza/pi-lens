@@ -562,6 +562,24 @@ describe("git linguist-generated attribute classification", () => {
 		expect(result.files.every((file) => mdFiles.includes(file))).toBe(true);
 	});
 
+	it("bounds entries visited when pending files can fill maxFiles and cuts in walk order", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"ghost.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 200; i++)
+			fs.writeFileSync(
+				path.join(root, `b${String(i).padStart(3, "0")}.ts`),
+				"export {};\n",
+			);
+		const all = collectSourceFilesWithBudget(root, { maxFiles: 1000 });
+		_resetGeneratedArtifactCaches();
+		const capped = collectSourceFilesWithBudget(root, { maxFiles: 10 });
+		expect(capped.files).toEqual(all.files.slice(0, 10));
+		expect(capped.entriesVisited).toBeLessThanOrEqual(32 + 4);
+	});
+
 	it("memoizes a folder's attribute answer for one walk and drops it after", async () => {
 		initRepo(root);
 		fs.writeFileSync(
