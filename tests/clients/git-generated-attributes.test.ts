@@ -28,6 +28,8 @@ import {
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { buildCodebaseModel } from "../../clients/codebase-model.js";
+import type { FunctionCallGraph } from "../../clients/call-graph.js";
 import { runProviders } from "../../clients/dispatch/fact-runner.js";
 import "../../clients/dispatch/integration.js";
 import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
@@ -56,7 +58,19 @@ import {
 	collectSourceFilesWithBudgetAsync,
 	filterSourceFiles,
 } from "../../clients/source-filter.js";
-import { detectFileRolesBatch } from "../../clients/file-role.js";
+import {
+	detectFileRole,
+	detectFileRolesBatch,
+} from "../../clients/file-role.js";
+import {
+	probeGitAttribute,
+	resolvePendingGitAttributes,
+} from "../../clients/git-check-attr.js";
+import {
+	buildOrUpdateGraph,
+	captureReviewGraphStructuralIr,
+	clearReviewGraphWorkspaceCache,
+} from "../../clients/review-graph/builder.js";
 import { gateStagedDelta } from "../../clients/staged-delta.js";
 import { createMockRunner } from "../mocks/runner-factory.js";
 import { execFileSync } from "../support/git-fixture-env.js";
@@ -1020,6 +1034,118 @@ describe("git linguist-generated attribute classification", () => {
 		},
 	);
 
+	it("keeps batch roles identical to single-path roles over a mixed attributed corpus", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.pb.ts linguist-generated\nfoo.gen.ts linguist-generated=false\n",
+		);
+		const paths = [
+			"src/source.ts",
+			"src/generated.pb.ts",
+			"src/foo.gen.ts",
+			"tests/foo.test.ts",
+			"dist/bundle.js",
+			"src/index.ts",
+			"vite.config.ts",
+			"db/migrations/0001_init.ts",
+		].map((relative) => {
+			const file = path.join(root, relative);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, "export const x = 1;\n");
+			return file;
+		});
+		_resetGeneratedArtifactCaches();
+		try {
+			const batch = detectFileRolesBatch(paths);
+			_resetGeneratedArtifactCaches();
+			const single = paths.map((file) => detectFileRole(file));
+			expect(batch).toEqual(single);
+			expect(batch).toEqual([
+				"source",
+				"generated",
+				"source",
+				"test",
+				"generated",
+				"init",
+				"config",
+				"migration",
+			]);
+		} finally {
+			_resetGeneratedArtifactCaches();
+		}
+	});
+
+	it(
+		"keeps every answer for a 300-byte attribute value on one path and a full chunk",
+		{ timeout: 15_000 },
+		() => {
+			initRepo(root);
+			const longValue = "v".repeat(300);
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				`*.ts linguist-generated=${longValue}\n`,
+			);
+			const tokensFor = (paths: string[]) =>
+				paths.map((filePath) => {
+					const probe = probeGitAttribute(filePath);
+					expect(probe.kind).toBe("pending");
+					if (probe.kind !== "pending") throw new Error("no pending probe");
+					return probe.token;
+				});
+			const cases = [
+				[path.join(root, "one.ts")],
+				Array.from({ length: 4096 }, (_, index) =>
+					path.join(root, `f${String(index).padStart(4, "0")}.ts`),
+				),
+			];
+			for (const paths of cases) {
+				_resetGeneratedArtifactCaches();
+				resetDegradationLedger();
+				const tokens = tokensFor(paths);
+				const answers = resolvePendingGitAttributes(tokens);
+				expect(answers.size).toBe(tokens.length);
+				for (const token of tokens) {
+					expect(answers.get(token.answerKey)).toBe(longValue);
+				}
+				const values = [...answers.values()];
+				expect(values).toHaveLength(paths.length);
+				expect(values.every((value) => value === longValue)).toBe(true);
+				expect(
+					getDegradationSummary().some(
+						(group) => group.kind === "git-attributes-unavailable",
+					),
+				).toBe(false);
+			}
+		},
+	);
+
+	it(
+		"uses the 1 MiB buffer floor for one attribute value longer than the derived tail",
+		{ timeout: 15_000 },
+		() => {
+			initRepo(root);
+			const longValue = "v".repeat(1000);
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				`*.ts linguist-generated=${longValue}\n`,
+			);
+			const file = path.join(root, "one.ts");
+			const probe = probeGitAttribute(file);
+			expect(probe.kind).toBe("pending");
+			if (probe.kind !== "pending") throw new Error("no pending probe");
+			_resetGeneratedArtifactCaches();
+			resetDegradationLedger();
+			const answers = resolvePendingGitAttributes([probe.token]);
+			expect(answers.get(probe.token.answerKey)).toBe(longValue);
+			expect(
+				getDegradationSummary().some(
+					(group) => group.kind === "git-attributes-unavailable",
+				),
+			).toBe(false);
+		},
+	);
+
 	it(
 		"answers 4,096 paths of about 250 bytes without overflowing spawnSync",
 		{ timeout: 15_000 },
@@ -1048,6 +1174,245 @@ describe("git linguist-generated attribute classification", () => {
 			).toBe(false);
 		},
 	);
+});
+
+describe("review graph per-file context does not ask git for attribute roles", () => {
+	it(
+		"counts zero check-attr processes over 2,000 attributed files",
+		{ timeout: 30_000 },
+		async () => {
+			initRepo(root);
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				"*.pb.ts linguist-generated\n",
+			);
+			const content = "export const x = 1;\n";
+			const files = Array.from({ length: 2000 }, (_, index) => {
+				const file = path.join(root, `f${index}.ts`);
+				fs.writeFileSync(file, content);
+				return file;
+			});
+			const calls: string[][] = [];
+			const original = safeSpawnModule.safeSpawn;
+			const spawnSpy = vi
+				.spyOn(safeSpawnModule, "safeSpawn")
+				.mockImplementation((command, args, options) => {
+					if (command === "git" && args[0] === "check-attr") {
+						const input =
+							(options as { input?: string } | undefined)?.input ?? "";
+						const paths = input.split("\0").filter(Boolean);
+						calls.push(paths);
+						return {
+							stdout: paths
+								.map((file) => `${file}\0linguist-generated\0unspecified\0`)
+								.join(""),
+							stderr: "",
+							status: 0,
+						};
+					}
+					return original(command, args, options);
+				});
+			try {
+				for (const file of files) {
+					const result = await captureReviewGraphStructuralIr(
+						file,
+						root,
+						content,
+						new FactStore("review-graph-role-test"),
+					);
+					expect(result.complete).toBe(true);
+				}
+				expect(calls).toHaveLength(0);
+			} finally {
+				spawnSpy.mockRestore();
+				clearReviewGraphWorkspaceCache();
+				_resetGeneratedArtifactCaches();
+			}
+		},
+	);
+
+	it(
+		"applies an attribute edit between two graph builds at once",
+		{ timeout: 15_000 },
+		async () => {
+			initRepo(root);
+			const attributes = path.join(root, ".gitattributes");
+			fs.writeFileSync(attributes, "a.ts linguist-generated\n");
+			fs.writeFileSync(
+				path.join(root, "a.ts"),
+				"export function a(): number { return 1; }\n",
+			);
+			fs.writeFileSync(
+				path.join(root, "b.ts"),
+				"export function b(): number { return 2; }\n",
+			);
+			const builtFiles = (
+				graph: Awaited<ReturnType<typeof buildOrUpdateGraph>>,
+			) =>
+				[
+					...new Set(
+						[...graph.nodes.values()]
+							.map((node) => node.filePath)
+							.filter((file): file is string => Boolean(file))
+							.map((file) => path.basename(file)),
+					),
+				].sort();
+			clearReviewGraphWorkspaceCache();
+			_resetGeneratedArtifactCaches();
+			try {
+				const first = await buildOrUpdateGraph(root, [], new FactStore("t1"));
+				expect(builtFiles(first)).toEqual(["b.ts"]);
+				fs.writeFileSync(attributes, "*.ts text\n");
+				const second = await buildOrUpdateGraph(root, [], new FactStore("t2"));
+				expect(builtFiles(second)).toEqual(["a.ts", "b.ts"]);
+			} finally {
+				clearReviewGraphWorkspaceCache();
+				_resetGeneratedArtifactCaches();
+			}
+		},
+	);
+});
+
+describe("codebase model ranked loop batches attribute roles", () => {
+	function makeModelGraph(keys: string[]): FunctionCallGraph {
+		const entries = keys.map(
+			(key, index) => [key, keys.length - index] as const,
+		);
+		return {
+			inDegree: new Map(entries),
+			callers: new Map(),
+			callees: new Map(),
+			edges: [],
+			unresolvedRefs: 0,
+			totalRefs: 0,
+			builtAt: "",
+		};
+	}
+
+	it(
+		"asks git in small batches over 2,000 attributed files and nothing without an attribute file",
+		{ timeout: 20_000 },
+		() => {
+			initRepo(root);
+			const attributes = path.join(root, ".gitattributes");
+			fs.writeFileSync(attributes, "*.pb.ts linguist-generated\n");
+			const filePaths = Array.from({ length: 2000 }, (_, index) =>
+				path.join(root, `f${index}.ts`),
+			);
+			for (const file of filePaths)
+				fs.writeFileSync(file, "export const x = 1;\n");
+			const graph = makeModelGraph(
+				filePaths.map((file, index) => `${file}:fn${index}`),
+			);
+			const calls: string[][] = [];
+			const original = safeSpawnModule.safeSpawn;
+			const spawnSpy = vi
+				.spyOn(safeSpawnModule, "safeSpawn")
+				.mockImplementation((command, args, options) => {
+					if (command === "git" && args[0] === "check-attr") {
+						const input =
+							(options as { input?: string } | undefined)?.input ?? "";
+						const paths = input.split("\0").filter(Boolean);
+						calls.push(paths);
+						return {
+							stdout: paths
+								.map((file) => `${file}\0linguist-generated\0unspecified\0`)
+								.join(""),
+							stderr: "",
+							status: 0,
+						};
+					}
+					return original(command, args, options);
+				});
+			try {
+				_resetGeneratedArtifactCaches();
+				const model = buildCodebaseModel(graph, root, 10_000_000);
+				expect(model.entries).toHaveLength(2000);
+				expect(calls.length).toBeGreaterThan(1);
+				expect(calls.length).toBeLessThanOrEqual(8);
+				for (const batch of calls)
+					expect(batch.length).toBeLessThanOrEqual(256);
+
+				fs.writeFileSync(attributes, "*.pb.ts text\n");
+				calls.length = 0;
+				_resetGeneratedArtifactCaches();
+				const withoutAttribute = buildCodebaseModel(graph, root, 10_000_000);
+				expect(withoutAttribute.entries).toHaveLength(2000);
+				expect(calls).toHaveLength(0);
+			} finally {
+				spawnSpy.mockRestore();
+				_resetGeneratedArtifactCaches();
+			}
+		},
+	);
+
+	it("keeps the same ranked entries over a mixed attributed corpus", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.pb.ts linguist-generated\nfoo.gen.ts linguist-generated=false\n",
+		);
+		const cases = {
+			source: "src/source.ts",
+			attributeGenerated: "src/generated.pb.ts",
+			attributeDenied: "src/foo.gen.ts",
+			test: "tests/foo.test.ts",
+			strongGenerated: "dist/bundle.js",
+			init: "src/index.ts",
+			config: "vite.config.ts",
+			migration: "db/migrations/0001_init.ts",
+			vendor: "node_modules/pkg/index.ts",
+		};
+		const keys: string[] = [];
+		const expected: string[] = [];
+		for (const [name, relative] of Object.entries(cases)) {
+			const file = path.join(root, relative);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, "export const x = 1;\n");
+			keys.push(`${file}:${name}`);
+			if (
+				!["attributeGenerated", "test", "strongGenerated", "vendor"].includes(
+					name,
+				)
+			) {
+				expected.push(name);
+			}
+		}
+		_resetGeneratedArtifactCaches();
+		try {
+			const model = buildCodebaseModel(makeModelGraph(keys), root, 10_000);
+			expect(model.entries.map((entry) => entry.name)).toEqual(expected);
+		} finally {
+			_resetGeneratedArtifactCaches();
+		}
+	});
+
+	it("applies an attribute edit between two builds at once", () => {
+		initRepo(root);
+		const attributes = path.join(root, ".gitattributes");
+		fs.writeFileSync(attributes, "a.ts linguist-generated\n");
+		const a = path.join(root, "a.ts");
+		const b = path.join(root, "b.ts");
+		fs.writeFileSync(a, "export const a = 1;\n");
+		fs.writeFileSync(b, "export const b = 1;\n");
+		const graph = makeModelGraph([`${a}:a`, `${b}:b`]);
+		_resetGeneratedArtifactCaches();
+		try {
+			expect(
+				buildCodebaseModel(graph, root, 10_000).entries.map((e) => e.name),
+			).toEqual(["b"]);
+			fs.writeFileSync(attributes, "b.ts linguist-generated\n");
+			expect(
+				buildCodebaseModel(graph, root, 10_000).entries.map((e) => e.name),
+			).toEqual(["a"]);
+			fs.writeFileSync(attributes, "*.ts text\n");
+			expect(
+				buildCodebaseModel(graph, root, 10_000).entries.map((e) => e.name),
+			).toEqual(["a", "b"]);
+		} finally {
+			_resetGeneratedArtifactCaches();
+		}
+	});
 });
 
 describe("secret scanning still covers attribute-generated files", () => {
