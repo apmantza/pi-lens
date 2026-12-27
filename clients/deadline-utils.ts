@@ -103,6 +103,12 @@ export interface DeadlineOptions {
 	 */
 	onTimeout?: "reject" | "undefined";
 	/**
+	 * Typed rejection factory for reject-on-timeout mode. When omitted, the
+	 * rejection stays `Error("Timeout after <ms>ms")`. Callers that distinguish
+	 * a deadline from another rejection pass their own typed timeout error here.
+	 */
+	timeoutError?: (ms: number) => Error;
+	/**
 	 * What happens if `promise` itself rejects:
 	 *  - `"propagate"` (default): rethrow the rejection.
 	 *  - `"undefined"`: swallow it and resolve to `undefined`.
@@ -119,6 +125,7 @@ export function withDeadline<T>(
 		deadlineAt?: number;
 		onTimeout?: "reject";
 		onReject?: "propagate";
+		timeoutError?: (ms: number) => Error;
 	},
 ): Promise<T>;
 export function withDeadline<T>(
@@ -144,9 +151,12 @@ export function withDeadline<T>(
 	// by the immediate timeout/undefined settlement.
 	if (ms <= 0) {
 		promise.catch(() => {});
-		return onTimeout === "undefined"
-			? Promise.resolve(undefined)
-			: Promise.reject(new Error(`Timeout after ${Math.max(0, ms)}ms`));
+		if (onTimeout === "undefined") return Promise.resolve(undefined);
+		const timedOutMs = Math.max(0, ms);
+		return Promise.reject(
+			options.timeoutError?.(timedOutMs) ??
+				new Error(`Timeout after ${timedOutMs}ms`),
+		);
 	}
 
 	// Base promise with rejection handled per `onReject`. In propagate mode we
@@ -160,7 +170,10 @@ export function withDeadline<T>(
 	const timeoutPromise = new Promise<T | undefined>((resolve, reject) => {
 		timer = setTimeout(() => {
 			if (onTimeout === "undefined") resolve(undefined);
-			else reject(new Error(`Timeout after ${ms}ms`));
+			else
+				reject(
+					options.timeoutError?.(ms) ?? new Error(`Timeout after ${ms}ms`),
+				);
 		}, ms);
 	});
 

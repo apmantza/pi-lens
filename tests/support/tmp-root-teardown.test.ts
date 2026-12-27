@@ -165,6 +165,34 @@ describe("shared setup tmp-root sweep, through the real hooks (#2912)", () => {
 		);
 	});
 
+	// lane: Unit tests (ubuntu). Windows cannot deliver SIGTERM to a JS handler (a kill there is TerminateProcess), so the forced exit event is unreachable there.
+	it("removes module-level registered and raw roots when every test skipped and the worker exits without SIGTERM", (context) => {
+		context.skip(
+			process.platform === "win32",
+			"win32 TerminateProcess delivers no SIGTERM or exit event",
+		);
+		expect(firstTestStatusOf("all-skipped-exit.fixture.ts")).toBe("skipped");
+		expect(leftovers("pi-lens-6654-allskipped-exit-reg-")).toEqual([]);
+		expect(leftovers("pi-lens-6654-allskipped-exit-raw-")).toEqual([]);
+		expect(sweepLine("all-skipped-exit.fixture.ts", "exit")).toContain(
+			"registered=1 stragglers=1",
+		);
+	});
+
+	// lane: Unit tests (ubuntu). Windows cannot deliver SIGTERM to a JS handler (a kill there is TerminateProcess), so only the afterAll sweep applies on that platform.
+	it("removes module-level registered and raw roots when every test skipped and the worker is SIGTERM'd", (context) => {
+		context.skip(
+			process.platform === "win32",
+			"SIGTERM is not deliverable to a handler on win32",
+		);
+		expect(firstTestStatusOf("all-skipped-sigterm.fixture.ts")).toBe("skipped");
+		expect(leftovers("pi-lens-6654-allskipped-sigterm-reg-")).toEqual([]);
+		expect(leftovers("pi-lens-6654-allskipped-sigterm-raw-")).toEqual([]);
+		expect(sweepLine("all-skipped-sigterm.fixture.ts", "SIGTERM")).toContain(
+			"registered=1 stragglers=1",
+		);
+	});
+
 	it("removes a raw root a deferred write recreated before the file's afterAll", () => {
 		expect(outcomeOf("straggler-before-afterall.fixture.ts")).toBe("passed");
 		expect(leftovers("pi-lens-2912-straggler-early-")).toEqual([]);
@@ -184,6 +212,16 @@ describe("shared setup tmp-root sweep, through the real hooks (#2912)", () => {
 		expect(
 			sweepLine("straggler-after-afterall.fixture.ts", "SIGTERM"),
 		).toContain("stragglers=1");
+	});
+
+	// lane: Unit tests (ubuntu). Windows cannot deliver SIGTERM to a JS handler (a kill there is TerminateProcess), so the forced exit event is unreachable there.
+	it("keeps a forgotten raw root when a file that ran tests exits through the exit event", (context) => {
+		context.skip(
+			process.platform === "win32",
+			"win32 TerminateProcess delivers no SIGTERM or exit event",
+		);
+		expect(outcomeOf("forgotten-exit.fixture.ts")).toBe("passed");
+		expect(leftovers("pi-lens-6654-forgotten-exit-raw-")).toHaveLength(1);
 	});
 
 	it("leaves a forgotten raw root and a root it did not create for the hygiene owner", () => {

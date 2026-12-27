@@ -249,7 +249,8 @@ describe("#4725 stale gate record", () => {
 				filePath?: string;
 				metadata?: { by?: unknown; basis?: unknown };
 			};
-			return typed.phase === "record_retired" && typed.filePath === proj
+			return typed.phase === "record_retired" &&
+				typed.filePath === normalizeLoggedPath(proj)
 				? [{ by: typed.metadata?.by, basis: typed.metadata?.basis }]
 				: [];
 		});

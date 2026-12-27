@@ -2810,7 +2810,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/aux-notify-pacer.ts": 5,
 	"lsp/capabilities.ts": 1,
 	"lsp/cascade-tier.ts": 1,
-	"lsp/client-registry.ts": 20,
+	// #6638: 20 -> 22 for `startAttemptCounts` and `slowStartKeys`, the
+	// slow-start retry pause and marker of the shared client pool; same lifetime
+	// as `failureCounts`.
+	"lsp/client-registry.ts": 22,
 	// #2065 fix round 1: 2 -> 3 for activeLspClients (see
 	// EXEMPT_SESSION_STATE_FILES).
 	// #2130 round 2: 3 -> 2. The `activeLspClients` module-level `new Set` moved

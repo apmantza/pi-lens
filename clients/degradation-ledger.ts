@@ -1685,6 +1685,13 @@ export type DegradationKind =
 	 */
 	| "lsp-silence-refused"
 	/**
+	 * `lsp-slow-start`: #6638: a language-server start exhausted its initialize
+	 * budget. The client stays retryable after a growing, capped pause and is
+	 * never latched off for a slow start. Subject is the server/root client key;
+	 * recorded once per key per session, not once per try.
+	 */
+	| "lsp-slow-start"
+	/**
 	 * `lsp-source-look-capped`: #4535: the look for source files another
 	 * program changed passed its directory or file cap under a root whose server
 	 * watches them, or one diagnostics call covered more live server roots than

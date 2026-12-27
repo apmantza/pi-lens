@@ -19,10 +19,11 @@ let previousHome: string | undefined;
 
 // #3602: a controllable pause point on `ownProcessStart`, the call
 // `registerInstanceNow` makes right after `rememberRegistrationRoot` and
-// before its own write. `ownStartRef.actual` is the real implementation
-// (captured fresh on every `vi.resetModules()` re-import below), passed
-// through `suspendAt` so exactly one call can be held open while a
-// concurrent `updateHeartbeat` runs to completion.
+// before its own write. This file is about registry bookkeeping, not the OS
+// process table: the real Windows identity query is a CIM spawn (seconds under
+// load), so the process-boundary reads answer as an unknown start at once. The
+// real query and parsing live in process-snapshot's own tests and
+// instance-registry-child-identity-acquisition.test.ts.
 const ownStartRef = vi.hoisted(() => ({
 	actual:
 		undefined as unknown as typeof import("../../clients/process-snapshot.js").ownProcessStart,
@@ -31,8 +32,13 @@ const ownStartRef = vi.hoisted(() => ({
 vi.mock("../../clients/process-snapshot.js", async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import("../../clients/process-snapshot.js")>();
-	ownStartRef.actual = actual.ownProcessStart;
-	return { ...actual, ownProcessStart: vi.fn(actual.ownProcessStart) };
+	const testOwnStart: typeof actual.ownProcessStart = async () => undefined;
+	ownStartRef.actual = testOwnStart;
+	return {
+		...actual,
+		ownProcessStart: vi.fn(testOwnStart),
+		readProcessStart: vi.fn(async () => undefined),
+	};
 });
 
 describe("instance-registry", () => {

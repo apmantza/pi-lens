@@ -186,7 +186,7 @@ async function markRuleBlockerAndCheck(
 		...readThenGate("t3"),
 	]);
 	await handle.prompt("raise a blocker");
-	expectRaised(handle, proj);
+	await expectRaised(handle, proj);
 	await handle.prompt("mark, read, commit");
 	const first = readout(handle, proj);
 	const answer = lastResult(handle, "lens_diagnostic_mark")?.text ?? "";
