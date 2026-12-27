@@ -23,11 +23,20 @@ const syncSpawnError = Object.assign(new Error("spawn UNKNOWN"), {
 const spawnMock = vi.fn((..._args: unknown[]) => {
 	throw syncSpawnError;
 });
+const spawnSyncMock = vi.fn(
+	(_command: string, _args: string[], _options: Record<string, unknown>) => ({
+		stdout: "",
+		stderr: "",
+		status: 0,
+		error: undefined,
+	}),
+);
 
 vi.mock("node:child_process", () => ({
 	spawn: (...args: unknown[]) => spawnMock(...args),
 	// Harmless no-op: the Windows chcp one-shot and taskkill paths call this.
-	spawnSync: () => ({ stdout: "", stderr: "", status: 0, error: undefined }),
+	spawnSync: (...args: unknown[]) =>
+		spawnSyncMock(...(args as [string, string[], Record<string, unknown>])),
 }));
 
 // Keep the resource sampler inert so this test never touches pidusage.
@@ -35,7 +44,8 @@ vi.mock("../../clients/resource-sampler.js", () => ({
 	startSpawnUsageSampler: () => ({ stop: () => null }),
 }));
 
-const { safeSpawnAsync } = await import("../../clients/safe-spawn.js");
+const { safeSpawn, safeSpawnAsync } =
+	await import("../../clients/safe-spawn.js");
 
 describe("safeSpawnAsync contains a synchronous spawn throw (#533)", () => {
 	it("resolves with the error instead of rejecting when spawn throws sync", async () => {
@@ -67,5 +77,15 @@ describe("safeSpawnAsync contains a synchronous spawn throw (#533)", () => {
 			process.off("unhandledRejection", onRejection);
 		}
 		expect(rejections).toEqual([]);
+	});
+
+	it("passes maxBuffer through to spawnSync on POSIX", () => {
+		spawnSyncMock.mockClear();
+		const result = safeSpawn(process.execPath, ["-e", "0"], {
+			maxBuffer: 2_048,
+		});
+		expect(result.error).toBeUndefined();
+		expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+		expect(spawnSyncMock.mock.calls[0]?.[2].maxBuffer).toBe(2_048);
 	});
 });

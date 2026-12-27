@@ -6,7 +6,12 @@
  * file's matching servers — a server never spawned has no stale cache to
  * correct, so this must never spawn one just to deliver the notification.
  */
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -40,9 +45,9 @@ function makeServer(id: string, root = "C:/repo") {
 	};
 }
 
-function makeClient() {
+function makeClient(root = "C:/repo") {
 	return {
-		root: "C:/repo",
+		root,
 		isAlive: () => true,
 		shutdown: vi.fn(async () => {}),
 		getWorkspaceDiagnosticsSupport: () => ({
@@ -55,7 +60,9 @@ function makeClient() {
 		getDiagnostics: vi.fn(() => []),
 		notify: {
 			announceCreated: () => undefined,
-			open: vi.fn(async () => {}),
+			announceReturned: vi.fn(),
+			flushWatched: vi.fn(),
+			open: vi.fn(async (..._args: unknown[]) => {}),
 			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
 		},
@@ -367,4 +374,191 @@ describe("LSPService.notifyOutOfBandFileChanges manifest routing (#5501)", () =>
 			expect(createLSPClient).not.toHaveBeenCalled();
 		},
 	);
+
+	it("delivers earlier returns and keeps an unstattable path gone for the next look", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
+		const service = new LSPService();
+		const server = makeServer("typescript");
+		const client = makeClient();
+		getServersForFileWithConfig.mockReturnValue([server]);
+		const internals = service as unknown as {
+			state: { clients: Map<string, unknown> };
+			unheldStamps: Map<string, { size: number; mtimeMs: number }>;
+			stampGone(key: string): void;
+		};
+		const first = "C:/repo/first.ts";
+		const second = "C:/repo/second.ts";
+		internals.state.clients.set("typescript:c:/repo", client);
+		internals.stampGone(normalizeMapKey(first));
+		internals.stampGone(normalizeMapKey(second));
+		const statSync = fs.statSync.bind(fs);
+		let refuseSecond = true;
+		const spy = vi.spyOn(fs, "statSync").mockImplementation(((
+			target: fs.PathLike,
+			...rest: never[]
+		) => {
+			if (target === second && refuseSecond)
+				throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+			if (target === first) return { size: 1, mtimeMs: 10 } as fs.Stats;
+			if (target === second) return { size: 2, mtimeMs: 20 } as fs.Stats;
+			return statSync(target, ...rest);
+		}) as never);
+		syncBuiltinESMExports();
+		try {
+			expect(() =>
+				service.notifyOutOfBandFileChanges([
+					{ filePath: first, type: 2 },
+					{ filePath: second, type: 2 },
+				]),
+			).not.toThrow();
+			expect(client.notify.announceReturned).toHaveBeenCalledWith([first]);
+			expect(internals.unheldStamps.get(normalizeMapKey(second))).toEqual({
+				size: -1,
+				mtimeMs: 0,
+			});
+			refuseSecond = false;
+			service.notifyOutOfBandFileChanges([{ filePath: second, type: 2 }]);
+			expect(client.notify.announceReturned).toHaveBeenCalledWith([second]);
+		} finally {
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+});
+
+describe("a gone path whose stat throws (#6665 r4)", () => {
+	useTrackedTempDirs("pi-lens-6665-r4-");
+
+	beforeEach(async () => {
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	/**
+	 * An existing parent whose entry cannot be statted. On POSIX a self-looping
+	 * symlink gives ELOOP. Windows CI cannot create symlinks without a privilege,
+	 * so there a regular file where the directory belongs gives ENOTDIR.
+	 */
+	function blockedPath(root: string, name: string) {
+		const dir = path.join(root, "blocked");
+		const file = path.join(dir, name);
+		const windows = process.platform === "win32";
+		if (windows) {
+			fs.writeFileSync(dir, "not a directory");
+		} else {
+			fs.mkdirSync(dir);
+			fs.symlinkSync(name, file);
+		}
+		let readable = false;
+		return {
+			file,
+			makeReadable() {
+				readable = true;
+				if (windows) fs.rmSync(dir, { force: true });
+				else fs.unlinkSync(file);
+				if (windows) fs.mkdirSync(dir);
+				fs.writeFileSync(file, "export const a = 1;\n");
+			},
+			cleanup() {
+				if (readable) return;
+				fs.rmSync(dir, { recursive: true, force: true });
+			},
+		};
+	}
+
+	function internalsOf(service: unknown) {
+		return service as unknown as {
+			state: { clients: Map<string, unknown> };
+			unheldStamps: Map<string, { size: number; mtimeMs: number }>;
+			stampGone(key: string): void;
+		};
+	}
+
+	it("notifyExternalFileChange does not reject and the next file of a workspace edit is still announced", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const root = setupTestEnvironment("pi-lens-6665-r4-").tmpDir;
+		const service = new LSPService();
+		const server = makeServer("typescript", root);
+		const client = makeClient(root);
+		getServersForFileWithConfig.mockReturnValue([server]);
+		const internals = internalsOf(service);
+		const blocked = blockedPath(root, "first.ts");
+		const second = path.join(root, "second.ts");
+		fs.writeFileSync(second, "export const b = 1;\n");
+		internals.state.clients.set(`typescript:${normalizeMapKey(root)}`, client);
+		internals.stampGone(normalizeMapKey(blocked.file));
+		expect(() =>
+			fs.statSync(blocked.file, { throwIfNoEntry: false }),
+		).toThrow();
+		try {
+			await expect(
+				service.notifyExternalFileChange(blocked.file, 2),
+			).resolves.toBeUndefined();
+			// A workspace edit awaits each file in turn; a rejection stops the rest.
+			await service.notifyExternalFileChange(second, 2);
+			expect(client.notify.watchedFileChange).toHaveBeenCalledWith(second, 2);
+			expect(client.notify.announceReturned).not.toHaveBeenCalled();
+			expect(internals.unheldStamps.get(normalizeMapKey(blocked.file))).toEqual(
+				{ size: -1, mtimeMs: 0 },
+			);
+			blocked.makeReadable();
+			await service.notifyExternalFileChange(blocked.file, 2);
+			expect(client.notify.announceReturned).toHaveBeenCalledWith([
+				blocked.file,
+			]);
+		} finally {
+			blocked.cleanup();
+		}
+	});
+
+	it("touchFile still opens and checks the document, and announces the returned path once readable", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const root = setupTestEnvironment("pi-lens-6665-r4-").tmpDir;
+		const service = new LSPService();
+		const server = makeServer("typescript", root);
+		const client = makeClient(root);
+		getServersForFileWithConfig.mockReturnValue([server]);
+		const internals = internalsOf(service);
+		const blocked = blockedPath(root, "touch.ts");
+		internals.state.clients.set(`typescript:${normalizeMapKey(root)}`, client);
+		internals.stampGone(normalizeMapKey(blocked.file));
+		expect(() =>
+			fs.statSync(blocked.file, { throwIfNoEntry: false }),
+		).toThrow();
+		const content = "export const a = 1;\n";
+		try {
+			const result = await service.touchFile(blocked.file, content, {
+				diagnostics: "document",
+				source: "write-6665-r4",
+			});
+			expect(result).toBeDefined();
+			expect(client.notify.open).toHaveBeenCalledTimes(1);
+			expect(client.notify.open.mock.calls[0]?.[0]).toBe(blocked.file);
+			expect(client.notify.open.mock.calls[0]?.[1]).toBe(content);
+			expect(client.getDiagnostics).toHaveBeenCalledWith(blocked.file);
+			expect(internals.unheldStamps.get(normalizeMapKey(blocked.file))).toEqual(
+				{ size: -1, mtimeMs: 0 },
+			);
+			blocked.makeReadable();
+			client.notify.announceReturned.mockClear();
+			await service.touchFile(blocked.file, "export const a = 2;\n", {
+				diagnostics: "none",
+				source: "write-6665-r4-again",
+			});
+			expect(client.notify.announceReturned).toHaveBeenCalledWith([
+				blocked.file,
+			]);
+		} finally {
+			blocked.cleanup();
+		}
+	});
 });

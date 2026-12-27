@@ -2103,7 +2103,12 @@ function handle(raw) {
 								watchers: process.env.FAKE_LSP_WATCH_WATCHERS
 									? JSON.parse(process.env.FAKE_LSP_WATCH_WATCHERS)
 									: process.env.FAKE_LSP_WATCH_GLOBS.split(",").map(
-											(globPattern) => ({ globPattern }),
+											(globPattern) => ({
+												globPattern,
+												...(process.env.FAKE_LSP_WATCH_KIND !== undefined && {
+													kind: Number(process.env.FAKE_LSP_WATCH_KIND),
+												}),
+											}),
 										),
 							},
 						},

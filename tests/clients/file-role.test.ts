@@ -1,8 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
 import * as path from "node:path";
-import { classifyMachineEmittedLineShape } from "../../clients/generated-artifacts.js";
-import { detectFileRole } from "../../clients/file-role.js";
+import {
+	_resetGeneratedArtifactCaches,
+	classifyMachineEmittedLineShape,
+} from "../../clients/generated-artifacts.js";
+import {
+	detectFileRole,
+	detectFileRolesBatch,
+	isTestRolePath,
+	testGateRole,
+} from "../../clients/file-role.js";
+import { createGitAttributeWalkMemo } from "../../clients/git-check-attr.js";
+import * as safeSpawnModule from "../../clients/safe-spawn.js";
 
 describe("detectFileRole", () => {
 	it("detects generated files from clawpatch-style filename patterns", () => {
@@ -51,6 +64,13 @@ describe("detectFileRole", () => {
 		]) {
 			expect(detectFileRole(filePath)).toBe("test");
 		}
+	});
+
+	it("answers the path-only test-role predicate without an attribute probe", () => {
+		expect(isTestRolePath("/proj/tests/foo.ts")).toBe(true);
+		expect(isTestRolePath("/proj/src/foo.ts")).toBe(false);
+		expect(testGateRole("/proj/tests/foo.ts")).toBe("test");
+		expect(testGateRole("/proj/src/foo.ts")).toBe("source");
 	});
 
 	it("still resolves index/init role for a Windows-shaped path (basename shape-coherence)", () => {
@@ -163,5 +183,104 @@ describe("detectFileRole", () => {
 		expect(measured.generated).toBe(false);
 		expect(measured.meanLineLength).toBeLessThan(200);
 		expect(detectFileRole(longestLineFile, content)).toBe("source");
+	});
+
+	it("batches attribute roles for many files while keeping test paths attribute-free", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-role-batch-"));
+		_resetGeneratedArtifactCaches();
+		try {
+			fs.mkdirSync(path.join(root, ".git"));
+			fs.writeFileSync(
+				path.join(root, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			fs.writeFileSync(
+				path.join(root, ".git", "config"),
+				"[core]\n\trepositoryformatversion = 0\n",
+			);
+			const attributePath = path.join(root, ".gitattributes");
+			fs.writeFileSync(attributePath, "*.ts linguist-generated\n");
+			const sourceFiles: string[] = [];
+			for (let i = 0; i < 40; i += 1) {
+				const file = path.join(root, `${i}.ts`);
+				fs.writeFileSync(file, "export const x = 1;\n");
+				sourceFiles.push(file);
+			}
+			const spawnCalls: string[][] = [];
+			const spawnSpy = vi
+				.spyOn(safeSpawnModule, "safeSpawn")
+				.mockImplementation((command, args, options) => {
+					spawnCalls.push([command, ...args]);
+					if (command !== "git" || args[0] !== "check-attr") {
+						return { stdout: "", stderr: "unexpected", status: 1 };
+					}
+					const input =
+						(options as { input?: string } | undefined)?.input ?? "";
+					const paths = input.split("\0").filter(Boolean);
+					return {
+						stdout: paths
+							.map((file) => `${file}\0linguist-generated\0set\0`)
+							.join(""),
+						stderr: "",
+						status: 0,
+					};
+				});
+			const statsByPath = new Map<string, number>();
+			const originalStat = nodeFs.statSync;
+			const statSpy = vi
+				.spyOn(nodeFs, "statSync")
+				.mockImplementation((target, options) => {
+					if (String(target) === attributePath)
+						statsByPath.set(
+							attributePath,
+							(statsByPath.get(attributePath) ?? 0) + 1,
+						);
+					return originalStat(target, options);
+				});
+			syncBuiltinESMExports();
+			try {
+				const strongPath = path.join(root, "dist", "bundle.js");
+				const roles = detectFileRolesBatch([
+					...sourceFiles,
+					path.join(root, "tests", "sample.ts"),
+					strongPath,
+				]);
+				expect(roles.slice(0, 40).every((role) => role === "generated")).toBe(
+					true,
+				);
+				expect(roles[40]).toBe("test");
+				expect(roles[41]).toBe("generated");
+				expect(
+					spawnCalls.filter((call) => call.includes("check-attr")),
+				).toHaveLength(1);
+				expect(statsByPath.get(attributePath) ?? 0).toBeGreaterThan(0);
+				expect(statsByPath.get(attributePath) ?? 0).toBeLessThanOrEqual(4);
+				expect(detectFileRolesBatch(sourceFiles)[0]).toBe("generated");
+				expect(
+					spawnCalls.filter((call) => call.includes("check-attr")),
+				).toHaveLength(1);
+				statsByPath.clear();
+				const memo = createGitAttributeWalkMemo();
+				expect(detectFileRole(sourceFiles[0], undefined, memo)).toBe(
+					"generated",
+				);
+				expect(detectFileRole(sourceFiles[1], undefined, memo)).toBe(
+					"generated",
+				);
+				expect(statsByPath.get(attributePath) ?? 0).toBeGreaterThan(0);
+				expect(statsByPath.get(attributePath) ?? 0).toBeLessThanOrEqual(2);
+				fs.writeFileSync(attributePath, "*.txt text\n");
+				expect(
+					detectFileRolesBatch(sourceFiles).every((r) => r === "source"),
+				).toBe(true);
+			} finally {
+				statSpy.mockRestore();
+				spawnSpy.mockRestore();
+				syncBuiltinESMExports();
+				_resetGeneratedArtifactCaches();
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

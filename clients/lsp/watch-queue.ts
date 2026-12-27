@@ -102,7 +102,11 @@ export function serverCouldAlreadySee(
 }
 
 /** Whether one registered `FileSystemWatcher` could cover a file of this name. */
-export type WatchMatcher = (fileName: string) => boolean;
+export interface WatchMatcher {
+	(fileName: string): boolean;
+	/** #6660: whether its LSP `WatchKind` accepts Create (bit 1; omitted = 7). */
+	readonly acceptsCreate: boolean;
+}
 
 /**
  * The last pattern segments read as written: literals, `*`, `?` and at most one
@@ -113,12 +117,31 @@ const NAME_SEGMENT =
 	/^(?:[\w .~-]|\*|\?)*(?:\{[\w .~*?-]+(?:,[\w .~*?-]+)+\}(?:[\w .~-]|\*|\?)*)?$/;
 
 /** A watcher this client cannot read covers everything: send, never drop. */
-const matchAll: WatchMatcher = () => true;
+const matchAll: WatchMatcher = Object.assign(() => true, {
+	acceptsCreate: true,
+});
+
+function matcherFor(
+	match: (fileName: string) => boolean,
+	acceptsCreate: boolean,
+): WatchMatcher {
+	return Object.assign(match, { acceptsCreate });
+}
 
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
 
-function readWatcher(watcher: unknown): WatchMatcher | undefined {
+function watcherAcceptsCreate(watcher: unknown): boolean {
+	const kind = (watcher as { kind?: unknown } | null | undefined)?.kind;
+	// LSP WatchKind: 1 Create, 2 Change, 4 Delete; omitted is 7. An unreadable
+	// value conservatively accepts Create.
+	return typeof kind !== "number" || !Number.isFinite(kind) || (kind & 1) !== 0;
+}
+
+function readWatcher(
+	watcher: unknown,
+	acceptsCreate: boolean,
+): WatchMatcher | undefined {
 	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
 		?.globPattern;
 	const pattern =
@@ -137,11 +160,29 @@ function readWatcher(watcher: unknown): WatchMatcher | undefined {
 	try {
 		// `dot` and `nocase` only widen the match.
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
-		return (fileName) => glob.match(fileName);
+		return matcherFor((fileName) => glob.match(fileName), acceptsCreate);
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
 		return undefined;
 	}
+}
+
+/**
+ * #6660: whether a server accepts Created for `fileName`. A covering watcher
+ * that declares only Change events makes this false; no covering watcher
+ * (including a server that registered none) keeps the existing Created
+ * default.
+ */
+export function watchesCreateFor(
+	registrations: Iterable<{ readonly watchers?: readonly WatchMatcher[] }>,
+	fileName: string,
+): boolean {
+	const covering = [...registrations]
+		.flatMap((registration) => registration.watchers ?? [])
+		.filter((matcher) => matcher(fileName));
+	return (
+		covering.length === 0 || covering.some((matcher) => matcher.acceptsCreate)
+	);
 }
 
 /**
@@ -159,10 +200,11 @@ export function readWatchMatchers(
 		return [matchAll];
 	}
 	return watchers.map((watcher) => {
-		const matcher = readWatcher(watcher);
+		const acceptsCreate = watcherAcceptsCreate(watcher);
+		const matcher = readWatcher(watcher, acceptsCreate);
 		if (matcher) return matcher;
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-		return matchAll;
+		return acceptsCreate ? matchAll : matcherFor(() => true, false);
 	});
 }
 

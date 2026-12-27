@@ -16,9 +16,11 @@
  * PR body: no test lane installs pyright.
  */
 import fs from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ProjectDiskStamp } from "../../clients/project-disk-stamp.js";
 import {
 	getDegradationSummary,
@@ -33,6 +35,8 @@ import {
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
 import { CREATED_IMPORT_SCAN_MAX_FILES } from "../../clients/lsp/created-import-targets.js";
+import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { unchangedStamp } from "../support/unchanged-cache-context.js";
 import { withEnv } from "../support/with-env.js";
@@ -87,6 +91,60 @@ function changedEventsFor(file: string, from: number): number {
 	return traceLines()
 		.slice(from)
 		.filter((entry) => entry === line).length;
+}
+
+/** Every watched-files type the server received for `file` since `from`. */
+function eventsFor(file: string, from: number): string[] {
+	const prefix = `watched ${pathToFileURL(file).href} `;
+	return traceLines()
+		.slice(from)
+		.filter((entry) => entry.startsWith(prefix))
+		.map((entry) => entry.slice(prefix.length));
+}
+
+/** Run `act` while `dep`'s stat reports the old NTFS birth time. */
+async function withOldBirth<T>(
+	dep: string,
+	oldBirth: number,
+	act: () => Promise<T>,
+): Promise<T> {
+	const statSync = fs.statSync.bind(fs);
+	const stat = fsp.stat.bind(fsp);
+	const withOldBirth = <U>(filePath: unknown, value: U): U =>
+		filePath === dep && typeof value === "object" && value !== null
+			? (Object.create(value as object, {
+					birthtimeMs: { value: oldBirth },
+				}) as U)
+			: value;
+	// Host boundary: NTFS hands the recreated path its old creation time.
+	const spies = [
+		vi
+			.spyOn(fs, "statSync")
+			.mockImplementation(((filePath: unknown, ...rest: never[]) =>
+				withOldBirth(filePath, statSync(filePath as never, ...rest))) as never),
+		vi
+			.spyOn(fsp, "stat")
+			.mockImplementation((async (filePath: unknown, ...rest: never[]) =>
+				withOldBirth(
+					filePath,
+					await stat(filePath as never, ...rest),
+				)) as never),
+	];
+	syncBuiltinESMExports();
+	try {
+		return await act();
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+		syncBuiltinESMExports();
+	}
+}
+
+/** A service-level request fence: waits for the server to answer. */
+async function fence(file: string): Promise<void> {
+	const lsp = service as unknown as {
+		documentSymbol: (filePath: string) => Promise<unknown>;
+	};
+	await lsp.documentSymbol(file);
 }
 
 /** The latency log's `lsp_unheld_dependency_changed` rows, in order. */
@@ -339,7 +397,76 @@ describe("a closed module changed outside pi (#4532 gap 13)", () => {
 		const after = await diagnose({ path: user });
 
 		expect(after.text).toContain(MISSING);
-		expect(changedEventsFor(dep, mark)).toBe(1);
+		expect(eventsFor(dep, mark)).toContain("1");
+		expect(eventsFor(dep, mark)).not.toContain("2");
+	}, 30_000);
+
+	// #6660: a pi write of a module the look saw gone must reach the server as
+	// Created even when its NTFS birth time is still the old one.
+	it("announces Created when a pi write brings back a module with an old birth", async () => {
+		const { user, dep } = pair("recreated-write");
+		age(dep);
+		age(user);
+		await diagnose({ path: user });
+		expect((await diagnose({ path: user })).text).toContain(MISSING);
+		const lsp = service as unknown as {
+			notifyOutOfBandFileChanges: (
+				changes: Array<{ filePath: string; type: number }>,
+			) => void;
+		};
+		fs.unlinkSync(dep);
+		lsp.notifyOutOfBandFileChanges([{ filePath: dep, type: 3 }]);
+		await diagnose({ path: user });
+
+		const mark = traceLines().length;
+		const content = "export const NEW = 1;\n";
+		await withOldBirth(dep, Date.now() - 60_000, async () => {
+			fs.writeFileSync(dep, content);
+			await service?.touchFile(dep, content, {
+				diagnostics: "none",
+				source: "write-hook-6660",
+			});
+			await fence(dep);
+			const clients = (
+				service as unknown as {
+					state: {
+						clients: Map<string, { notify: { flushWatched?: () => void } }>;
+					};
+				}
+			).state.clients;
+			for (const client of clients.values()) client.notify.flushWatched?.();
+		});
+		expect(eventsFor(dep, mark)).toEqual(["1"]);
+	}, 30_000);
+
+	// #6660: the disk-change subscriber sends a present path as Changed and then
+	// announces it for Created. After the look saw the path gone, the present
+	// event must record the appearance so the announcement is Created.
+	it("announces Created after the publisher sent a present event for a gone module", async () => {
+		const { user, dep } = pair("recreated-publisher");
+		age(dep);
+		age(user);
+		await diagnose({ path: user });
+		expect((await diagnose({ path: user })).text).toContain(MISSING);
+		const lsp = service as unknown as {
+			notifyOutOfBandFileChanges: (
+				changes: Array<{ filePath: string; type: number }>,
+			) => void;
+			announceCreatedFiles: (files: string[]) => void;
+		};
+		fs.unlinkSync(dep);
+		lsp.notifyOutOfBandFileChanges([{ filePath: dep, type: 3 }]);
+		await diagnose({ path: user });
+
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		const oldBirth = Date.now() - 60_000;
+		const mark = traceLines().length;
+		await withOldBirth(dep, oldBirth, async () => {
+			lsp.notifyOutOfBandFileChanges([{ filePath: dep, type: 2 }]);
+			lsp.announceCreatedFiles([dep]);
+			await fence(dep);
+		});
+		expect(eventsFor(dep, mark)).toContain("1");
 	}, 30_000);
 });
 
@@ -364,6 +491,112 @@ describe("the record of a sent change (#4532 gap 13)", () => {
 			expect(sent).toHaveLength(1);
 			expect(sent[0]?.metadata?.paths).toEqual([dep]);
 			expect(sent[0]?.result).toBe("changed:1");
+		} finally {
+			if (saved === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = saved;
+		}
+	}, 30_000);
+
+	// #6660 round 2: a returned file named directly by a batch announcement is
+	// carried to the client with its absence record cleared.
+	it("clears the absence record when announceCreatedFiles names a returned file", async () => {
+		const { user, dep } = pair("returned-filepath");
+		age(dep);
+		await diagnose({ path: user });
+		const lsp = service as unknown as {
+			notifyOutOfBandFileChanges: (
+				changes: Array<{ filePath: string; type: number }>,
+			) => void;
+			announceCreatedFiles: (files: string[]) => void;
+			getStampedPaths: () => string[];
+		};
+		fs.unlinkSync(dep);
+		lsp.notifyOutOfBandFileChanges([{ filePath: dep, type: 3 }]);
+		await diagnose({ path: user });
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		const mark = traceLines().length;
+		await withOldBirth(dep, Date.now() - 60_000, async () => {
+			lsp.announceCreatedFiles([dep]);
+			await fence(dep);
+		});
+		expect(eventsFor(dep, mark)).toContain("1");
+		expect(lsp.getStampedPaths()).toContain(normalizeMapKey(dep));
+	}, 30_000);
+
+	// #6660 round 2: a present external event for a path seen gone takes the
+	// return path and announces Created instead of forwarding its raw Changed.
+	it("sends Created when notifyExternalFileChange brings back a gone module", async () => {
+		const { user, dep } = pair("returned-external");
+		age(dep);
+		await diagnose({ path: user });
+		const lsp = service as unknown as {
+			notifyOutOfBandFileChanges: (
+				changes: Array<{ filePath: string; type: number }>,
+			) => void;
+			notifyExternalFileChange: (
+				filePath: string,
+				type: number,
+			) => Promise<void>;
+		};
+		fs.unlinkSync(dep);
+		lsp.notifyOutOfBandFileChanges([{ filePath: dep, type: 3 }]);
+		await diagnose({ path: user });
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		const mark = traceLines().length;
+		await withOldBirth(dep, Date.now() - 60_000, async () => {
+			await lsp.notifyExternalFileChange(dep, 2);
+			await fence(dep);
+		});
+		expect(eventsFor(dep, mark)).toEqual(["1"]);
+	}, 30_000);
+
+	// #6660 round 2 F2: a returning import target must also do what a change
+	// does: note the disk change for every root (serverId "") and log the phase.
+	it("marks a returning module as changed on disk and records its phase row", async () => {
+		const saved = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		try {
+			const { user, dep } = pair("returned-marks");
+			age(dep);
+			await diagnose({ path: user });
+			const lsp = service as unknown as {
+				notifyOutOfBandFileChanges: (
+					changes: Array<{ filePath: string; type: number }>,
+				) => void;
+			};
+			fs.unlinkSync(dep);
+			lsp.notifyOutOfBandFileChanges([{ filePath: dep, type: 3 }]);
+			await diagnose({ path: user });
+			await flushLatencyLog();
+			const beforePhase = phaseRows().length;
+			const beforeMark = workspaceFileCreatedAtFor(
+				() => false,
+				() => true,
+			);
+			while (Date.now() <= beforeMark)
+				await new Promise((resolve) => setImmediate(resolve));
+
+			fs.writeFileSync(dep, "export const NEW = 1;\n");
+			await withOldBirth(dep, Date.now() - 60_000, async () => {
+				await diagnose({ path: user });
+			});
+			await flushLatencyLog();
+			expect(
+				workspaceFileCreatedAtFor(
+					() => false,
+					() => true,
+				),
+			).toBeGreaterThan(beforeMark);
+			const sent = phaseRows().slice(beforePhase);
+			expect(
+				sent.some(
+					(row) =>
+						row.result === "changed:1" &&
+						row.metadata?.paths?.some(
+							(path) => normalizeMapKey(path) === normalizeMapKey(dep),
+						),
+				),
+			).toBe(true);
 		} finally {
 			if (saved === undefined) delete process.env.PI_LENS_TEST_MODE;
 			else process.env.PI_LENS_TEST_MODE = saved;

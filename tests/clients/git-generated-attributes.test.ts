@@ -54,7 +54,9 @@ import * as safeSpawnModule from "../../clients/safe-spawn.js";
 import {
 	collectSourceFilesWithBudget,
 	collectSourceFilesWithBudgetAsync,
+	filterSourceFiles,
 } from "../../clients/source-filter.js";
+import { detectFileRolesBatch } from "../../clients/file-role.js";
 import { gateStagedDelta } from "../../clients/staged-delta.js";
 import { createMockRunner } from "../mocks/runner-factory.js";
 import { execFileSync } from "../support/git-fixture-env.js";
@@ -985,6 +987,67 @@ describe("git linguist-generated attribute classification", () => {
 			)?.count,
 		).toBe(1);
 	});
+
+	it(
+		"keeps every answer for 8,200 generated files beyond the shared answer cache",
+		{ timeout: 15_000 },
+		() => {
+			initRepo(root);
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				"*.ts linguist-generated\n",
+			);
+			const files = Array.from({ length: 8200 }, (_, index) =>
+				path.join(root, `f${index}.ts`),
+			);
+			const calls: string[][] = [];
+			const originalSpawn = safeSpawnModule.safeSpawn;
+			vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+				(command, args, options) => {
+					calls.push([command, ...args]);
+					return originalSpawn(command, args, options);
+				},
+			);
+			_resetGeneratedArtifactCaches();
+			expect(
+				detectFileRolesBatch(files).every((role) => role === "generated"),
+			).toBe(true);
+			expect(calls.filter((call) => call.includes("check-attr"))).toHaveLength(
+				3,
+			);
+			_resetGeneratedArtifactCaches();
+			expect(filterSourceFiles(files)).toEqual([]);
+		},
+	);
+
+	it(
+		"answers 4,096 paths of about 250 bytes without overflowing spawnSync",
+		{ timeout: 15_000 },
+		() => {
+			initRepo(root);
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				"*.ts linguist-generated\n",
+			);
+			const longDir = path.join(root, "a".repeat(120), "b".repeat(120));
+			const files = Array.from({ length: 4096 }, (_, index) =>
+				path.join(longDir, `f${String(index).padStart(4, "0")}.ts`),
+			);
+			expect(Buffer.byteLength(path.relative(root, files[0]!), "utf8")).toBe(
+				250,
+			);
+			_resetGeneratedArtifactCaches();
+			resetDegradationLedger();
+			expect(
+				detectFileRolesBatch(files).every((role) => role === "generated"),
+			).toBe(true);
+			expect(
+				getDegradationSummary().some(
+					(group) => group.kind === "git-attributes-unavailable",
+				),
+			).toBe(false);
+		},
+	);
 });
 
 describe("secret scanning still covers attribute-generated files", () => {
