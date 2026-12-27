@@ -83,9 +83,11 @@ import {
 	isWindowsPath,
 	isUncPath,
 	isUnderDir,
+	isWithinPathShape,
 	isVendoredSourceDirName,
 	isVendoredSourcePath,
 	normalizeMapKey,
+	pathShapeText,
 	realpathOrResolve,
 	rootsOverlap,
 	toPosix,
@@ -229,7 +231,7 @@ const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
  */
 const looks = createSingleFlight<void>({ coalesceTrailing: true });
 
-/** #6637: one outside folder's process-wide look state, keyed by real path. */
+/** #6637: one outside folder's process-wide look state, keyed by {@link outsideFolderKey}. */
 interface OutsideFolderRecord {
 	/**
 	 * Tracked files (declarations, configs, watched sources) with the same
@@ -1108,28 +1110,8 @@ export interface OutsideFolderBounds {
 	trusted: boolean;
 }
 
-function shapeComparisonText(value: string): string {
-	const posix = toPosix(value);
-	return posix.length > 1 ? posix.replace(/\/+$/, "") : posix;
-}
-
-function withinShape(child: string, parent: string): boolean {
-	const windows = isWindowsPath(child) || isWindowsPath(parent);
-	let childText = shapeComparisonText(child);
-	let parentText = shapeComparisonText(parent);
-	if (windows) {
-		childText = childText.toLowerCase();
-		parentText = parentText.toLowerCase();
-	}
-	if (parentText === "") return false;
-	if (parentText === "/") return childText === "/" || childText.startsWith("/");
-	if (/^[a-z]:$/.test(parentText))
-		return childText === parentText || childText.startsWith(`${parentText}/`);
-	return childText === parentText || childText.startsWith(`${parentText}/`);
-}
-
 function isFilesystemRootShape(dir: string): boolean {
-	const text = shapeComparisonText(dir);
+	const text = pathShapeText(dir);
 	return text === "/" || /^[A-Za-z]:$/.test(text);
 }
 
@@ -1147,18 +1129,18 @@ export function judgeOutsideFolderPath(
 	if (isUncPath(realDir)) return { kind: "refuse", reason: "network path" };
 	if (isFilesystemRootShape(realDir))
 		return { kind: "refuse", reason: "filesystem or drive root" };
-	if (withinShape(realDir, bounds.projectRoot)) return { kind: "inside" };
-	if (bounds.configDirs.some((dir) => withinShape(realDir, dir)))
+	if (isWithinPathShape(realDir, bounds.projectRoot)) return { kind: "inside" };
+	if (bounds.configDirs.some((dir) => isWithinPathShape(realDir, dir)))
 		return { kind: "ignore", reason: "user-settings" };
 	if (!bounds.trusted)
 		return { kind: "refuse", reason: "project is not trusted" };
-	if (withinShape(bounds.homeDir, realDir))
+	if (isWithinPathShape(bounds.homeDir, realDir))
 		return { kind: "refuse", reason: "the home folder or above it" };
-	if (withinShape(bounds.projectRoot, realDir))
+	if (isWithinPathShape(bounds.projectRoot, realDir))
 		return { kind: "refuse", reason: "a parent of the project" };
-	if (shapeComparisonText(realDir) === shapeComparisonText(bounds.tempDir))
+	if (pathShapeText(realDir) === pathShapeText(bounds.tempDir))
 		return { kind: "refuse", reason: "a temp folder" };
-	if (bounds.dataDirs.some((dir) => withinShape(realDir, dir)))
+	if (bounds.dataDirs.some((dir) => isWithinPathShape(realDir, dir)))
 		return { kind: "refuse", reason: "a pi-lens data folder" };
 	return { kind: "admit" };
 }
@@ -1180,9 +1162,15 @@ export type OutsideFolderDecision =
 			reason: string;
 	  };
 
-function purePathKey(filePath: string): string {
-	const posix = toPosix(filePath);
-	return isWindowsPath(filePath) ? posix.toLowerCase() : posix;
+/**
+ * #6637: the key an outside-folder record and its plan entry use. A
+ * Windows-shaped path folds case, so a refused spelling's text and an admitted
+ * folder's kernel-real spelling name one folder; a POSIX-shaped path keeps its
+ * case. Trailing separators are dropped.
+ */
+function outsideFolderKey(filePath: string): string {
+	const text = pathShapeText(filePath);
+	return isWindowsPath(filePath) ? text.toLowerCase() : text;
 }
 
 function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
@@ -1238,14 +1226,14 @@ export function admitOutsideFolder(
 	projectRoot: string,
 	boundsCache?: { value?: OutsideFolderBounds },
 ): OutsideFolderDecision {
-	const rawKey = purePathKey(registeredDir);
-	if (withinShape(registeredDir, projectRoot)) return { kind: "inside" };
+	const rawKey = outsideFolderKey(registeredDir);
+	if (isWithinPathShape(registeredDir, projectRoot)) return { kind: "inside" };
 	const homeRaw = os.homedir();
 	const rawConfigDirs = [
 		join(homeRaw, ".config"),
 		process.env.XDG_CONFIG_HOME,
 	].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
-	if (rawConfigDirs.some((dir) => withinShape(registeredDir, dir)))
+	if (rawConfigDirs.some((dir) => isWithinPathShape(registeredDir, dir)))
 		return { kind: "ignore" };
 	if (isUncPath(registeredDir))
 		return {
@@ -1266,7 +1254,7 @@ export function admitOutsideFolder(
 		return {
 			kind: "refuse",
 			registeredDir,
-			key: normalizeMapKey(realpathOrResolve(registeredDir)),
+			key: outsideFolderKey(normalizeMapKey(realpathOrResolve(registeredDir))),
 			reason: "the path cannot be resolved",
 		};
 	const bounds = boundsCache?.value ?? trustedOutsideBounds(projectRoot);
@@ -1278,14 +1266,14 @@ export function admitOutsideFolder(
 			kind: "admit",
 			registeredDir,
 			realDir: resolved,
-			key: normalizeMapKey(resolved),
+			key: outsideFolderKey(normalizeMapKey(resolved)),
 		};
 	if (verdict.kind === "inside") return { kind: "inside" };
 	if (verdict.kind === "ignore") return { kind: "ignore" };
 	return {
 		kind: "refuse",
 		registeredDir,
-		key: normalizeMapKey(resolved),
+		key: outsideFolderKey(normalizeMapKey(resolved)),
 		reason: verdict.reason,
 	};
 }
@@ -1750,9 +1738,10 @@ async function lookOutsideFolder(
 		seenWatchers.add(id);
 		watchers.push(watcher);
 	}
+	const identityKey = normalizeMapKey(realDir);
 	const synthetic = watchers.map((watcher) => ({
 		...watcher,
-		root: outsideKey,
+		root: identityKey,
 	}));
 	const walk = await walkScope(
 		realDir,
@@ -1848,8 +1837,8 @@ async function lookOutsideFolder(
 		);
 	}
 	if (walk.sources !== undefined && watchers.length > 0) {
-		service?.sendGoneDocuments?.(outsideKey);
-		await service?.syncClosedFiles?.(outsideKey, walk.sources, watchers);
+		service?.sendGoneDocuments?.(identityKey);
+		await service?.syncClosedFiles?.(identityKey, walk.sources, watchers);
 	}
 }
 

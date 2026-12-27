@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -48,6 +48,7 @@ import {
 	isUncPath,
 	joinPathForShape,
 	normalizeMapKey,
+	toPosix,
 } from "../../clients/path-utils.js";
 import {
 	getProjectTrustState,
@@ -130,7 +131,7 @@ function changeTypes(change: DiskChange | undefined): Array<[string, string]> {
 	return (change?.pathChanges ?? [])
 		.map(
 			(entry) =>
-				[path.relative(env.tmpDir, entry.filePath), entry.type] as [
+				[toPosix(path.relative(env.tmpDir, entry.filePath)), entry.type] as [
 					string,
 					string,
 				],
@@ -797,6 +798,43 @@ describe("outside folder admission by path shape (#6637)", () => {
 		});
 	});
 
+	it("keys a refused outside folder the same as its admitted Windows-shaped identity", () => {
+		const native = vi
+			.spyOn(fs.realpathSync, "native")
+			.mockImplementation((target) => {
+				const text = String(target);
+				if (text === "C:/Work/Dep" || text === "C:\\Work\\Dep")
+					return "C:\\Work\\Dep";
+				throw Object.assign(new Error(`missing ${text}`), { code: "ENOENT" });
+			});
+		try {
+			const bounds = {
+				projectRoot: "/work/app",
+				homeDir: "/home/u",
+				tempDir: "/tmp",
+				dataDirs: ["/home/u/.pi-lens"],
+				configDirs: ["/home/u/.config"],
+				trusted: true,
+			};
+			setProjectTrustState("untrusted");
+			const refused = admitOutsideFolder("C:/Work/Dep", "/work/app", {
+				value: bounds,
+			});
+			setProjectTrustState("trusted");
+			const admitted = admitOutsideFolder("C:/Work/Dep", "/work/app", {
+				value: bounds,
+			});
+			expect(refused.kind).toBe("refuse");
+			expect(admitted.kind).toBe("admit");
+			expect(refused.kind === "refuse" ? refused.key : "").toBe(
+				admitted.kind === "admit" ? admitted.key : "",
+			);
+			expect(admitted.kind === "admit" ? admitted.key : "").toBe("c:/work/dep");
+		} finally {
+			native.mockRestore();
+		}
+	}, 30_000);
+
 	it("admits a macOS sibling by its /private/var identity", () => {
 		const mac = bounds({
 			projectRoot: "/private/var/folders/x/app",
@@ -825,6 +863,9 @@ describe("path helpers used by outside admission (#6637)", () => {
 		expect(joinPathForShape("C:/dep-link", "src/lib.rs")).toBe(
 			"C:\\dep-link\\src\\lib.rs",
 		);
+	});
+
+	it("joins a relative path under a POSIX-shaped base with posix rules", () => {
 		expect(joinPathForShape("/work/dep", "src/lib.rs")).toBe(
 			"/work/dep/src/lib.rs",
 		);
@@ -850,25 +891,25 @@ describe("watcher registration outside roots (#6637)", () => {
 		]);
 	});
 
-	it("keeps a symlink spelling from a RelativePattern and reports a bad baseUri", () => {
+	it("keeps a symlink spelling from a drive-letter RelativePattern and reports a bad baseUri", () => {
 		const unreadable: string[] = [];
 		const parsed = readWatchRegistration(
 			{
 				watchers: [
 					{
 						globPattern: {
-							baseUri: "file:///work/dep-link",
+							baseUri: "file:///C:/work/dep-link",
 							pattern: "**/*.rs",
 						},
 					},
 					{ globPattern: { baseUri: "file://%zz", pattern: "*.rs" } },
 				],
 			},
-			"/work/app",
+			"C:/work/app",
 			(detail) => unreadable.push(detail),
 		);
 		expect(parsed.roots.map((root) => root.registeredDir)).toEqual([
-			"/work/dep-link",
+			"C:/work/dep-link",
 		]);
 		expect(unreadable).toHaveLength(1);
 	});

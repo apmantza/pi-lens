@@ -588,10 +588,10 @@ export function existingRealPath(filePath: string): string | undefined {
 /**
  * Join `relativePath` (slash-separated) under `base`, using the path shape of
  * `base` so a Windows-shaped registration spelling is joined with win32 rules
- * on every host.
+ * and a POSIX-shaped spelling with posix rules on every host.
  */
 export function joinPathForShape(base: string, relativePath: string): string {
-	const p = isWindowsPath(base) ? win32 : path;
+	const p = isWindowsPath(base) ? win32 : path.posix;
 	if (relativePath.length === 0) return base;
 	return p.join(base, ...relativePath.split("/").filter(Boolean));
 }
@@ -1552,6 +1552,34 @@ function containmentForm(value: string): string {
  */
 export function isWithinPathForm(child: string, parent: string): boolean {
 	return isWithinForm(containmentForm(child), containmentForm(parent));
+}
+
+/**
+ * #6637: the comparison text of a path's SHAPE — backslashes folded to forward
+ * slashes and trailing separators dropped (a lone root `/` stays). Pure string
+ * text, no filesystem call; the caller folds case when the path is
+ * Windows-shaped.
+ */
+export function pathShapeText(filePath: string): string {
+	const slashed = toPosix(filePath);
+	return slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
+}
+
+/**
+ * `child` at or under `parent` by path SHAPE, not host (#6637 outside-folder
+ * admission). Both operands are read on the one shape axis:
+ * {@link pathShapeText} folds separators and trailing slashes, and a
+ * Windows-shaped operand on either side folds case on both. An empty parent
+ * contains nothing.
+ */
+export function isWithinPathShape(child: string, parent: string): boolean {
+	const windows = isWindowsPath(child) || isWindowsPath(parent);
+	const childText = pathShapeText(child);
+	const parentText = pathShapeText(parent);
+	if (parentText === "") return false;
+	return windows
+		? isWithinForm(childText.toLowerCase(), parentText.toLowerCase())
+		: isWithinForm(childText, parentText);
 }
 
 /**
