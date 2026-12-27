@@ -1744,13 +1744,12 @@ export function createAvailabilityChecker(
 				}
 				if (managedVerdict === "unverified") {
 					// The one managed verification did not finish; that is its verdict,
-					// not a reason to spend a second budget on the same binary. The
-					// resolution span is that probe's duration.
+					// not a reason to spend a second budget on the same binary.
 					note({
 						available: false,
 						outcome: "transient",
 						cause: "probe-timeout",
-						elapsedMs: resolveMs,
+						elapsedMs: 0,
 						hostStallMs: 0,
 						classifiedBy: "caller",
 						evidence: {
