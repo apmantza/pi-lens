@@ -841,6 +841,8 @@ const STAGED_REPLAY =
 	"the staged-delta gate's one git runner (runGit in clients/staged-delta.ts): it replays the agent's own git add, git rm (as rm --cached), git mv (as mv -n, then update-index on the copy) and git commit --dry-run, the command about to run, on a private index copy with core.hooksPath set to a net whose prepare-commit-msg hook refuses, and reads blobs with rev-parse, ls-files, diff, hash-object and cat-file; the command is git and no verb it runs installs anything";
 const REGISTRY_PATH =
 	"a PowerShell -Command whose script is one fixed string literal reading the Machine and User Path variables (readWindowsRegistryPathAsync); it starts no installer, and its script is pinned by text, so a changed script is a finding";
+const GIT_ATTRIBUTES =
+	"the generated-file classifier's git attribute reads (runGitAttributeRead in clients/git-check-attr.ts): fixed git check-attr requests over the repository top with global attributes disabled; the argv and stdin path list are computed locally, and no verb it runs installs anything";
 
 const ROWS: Readonly<Record<string, Row>> = {
 	// ROWS-BEGIN
@@ -894,6 +896,14 @@ const ROWS: Readonly<Record<string, Row>> = {
 			sites: 1,
 			pins: [
 				`"git" [...replay.globals, ...(extra.config === undefined ? [] : ["-c", extra.config]), ...args] {cwd: replay.cwd, env: {...replay.env, ...extra.env, ...(extra.index === undefined ? {} : {GIT_INDEX_FILE: extra.index}), GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "false"}, timeout: GIT_TIMEOUT_MS, maxOutputBytes: MAX_GIT_OUTPUT_BYTES, input: extra.input ?? "", ...(signal === undefined ? {} : {signal})}`,
+			],
+		},
+	}),
+	...because(GIT_ATTRIBUTES, {
+		"clients/git-check-attr.ts#safeSpawn": {
+			sites: 1,
+			pins: [
+				`"git" [...args] {cwd, timeout: GIT_ATTRIBUTE_TIMEOUT_MS, resourceLabel: "generated-attributes", env: {GIT_TERMINAL_PROMPT: "0", LC_ALL: "C"}, ...(input === undefined ? {} : {input})}`,
 			],
 		},
 	}),

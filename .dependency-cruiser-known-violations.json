@@ -1,5 +1,3 @@
-// Follow-up reduction tracked in issue #2125; 4 entries, all static cycles. #277 retired the lsp/server -> lsp/wait-policy/index cycle: the ast-grep definition imports the wait-policy strategies leaf, not the barrel that reaches lsp/config. #4314 made no-client-cycles skip any cycle with a dynamic-import edge (viaOnly.dependencyTypesNot), which retired the 7 entries that only a dynamic import closed (5 live, 2 already stale) and added none. #2516 round 2 had taken this file from 33 entries to 12 by moving getGlobalPiLensLogDir() and the probe-home redirect onto the cycle-free clients/probe-home-state.js leaf. Regenerated with depcruise --config .dependency-cruiser.cjs --output-type baseline index.ts "clients/**/*.ts".
-
 [
   {
     "type": "cycle",
@@ -24,101 +22,6 @@
       },
       {
         "name": "clients/file-utils.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      }
-    ]
-  },
-  {
-    "type": "cycle",
-    "from": "clients/file-utils.js",
-    "to": "clients/safe-spawn.js",
-    "unresolvedTo": "./safe-spawn.js",
-    "dependencyTypes": [
-      "local",
-      "import"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-client-cycles"
-    },
-    "cycle": [
-      {
-        "name": "clients/safe-spawn.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/resource-sampler.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/instance-reaper.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/file-utils.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      }
-    ]
-  },
-  {
-    "type": "cycle",
-    "from": "clients/git-tracked-ignore.js",
-    "to": "clients/safe-spawn.js",
-    "unresolvedTo": "./safe-spawn.js",
-    "dependencyTypes": [
-      "local",
-      "import"
-    ],
-    "rule": {
-      "severity": "error",
-      "name": "no-client-cycles"
-    },
-    "cycle": [
-      {
-        "name": "clients/safe-spawn.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/resource-sampler.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/instance-reaper.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/file-utils.js",
-        "dependencyTypes": [
-          "local",
-          "import"
-        ]
-      },
-      {
-        "name": "clients/git-tracked-ignore.js",
         "dependencyTypes": [
           "local",
           "import"

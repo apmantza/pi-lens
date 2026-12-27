@@ -2064,8 +2064,9 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason: "the format service stamps files it formatted under one session id",
 	},
 	"generated-artifacts.ts": {
-		ownerKey: "project",
-		reason: "generated-file classification derived from path patterns",
+		ownerKey: "repository",
+		reason:
+			"generated-file classification: the header memo is keyed by the file's own stat (path, mtime, size); the attribute answer is read by git-check-attr.ts from repository-owned files, so no session boundary re-arms an answer that has not changed on disk",
 	},
 	"generation-guard.ts": {
 		ownerKey:
@@ -2078,6 +2079,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: memory of the OS process that last held a lock past a wait, keyed by lock directory",
 		reason:
 			"the last timed-out lock holder per lock directory, bounded at 16 entries",
+	},
+	"git-check-attr.ts": {
+		ownerKey: "repository",
+		reason:
+			"git attribute reader: the bounded attribute-file text memo and answer memo are keyed by the file path and the stamps of the applicable ancestor .gitattributes and info/attributes files, the retry memo by repository top with a short growing pause, and the no-repository latency latch by reason. #6647 reads only repository-owned attribute files, so no session boundary re-arms an answer that has not changed on disk",
 	},
 	"git-guard.ts": {
 		ownerKey: "session",
@@ -2752,9 +2758,15 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"formatters.ts": 6,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
-	"generated-artifacts.ts": 1,
+	// #6647 round 2 moves the git attribute memos to git-check-attr.ts; the
+	// header analysis memo remains here, plus two per-walk batch fields on
+	// SourceAttributeBatch that never outlive one source walk (3).
+	"generated-artifacts.ts": 3,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
+	// #6647 round 2: bounded attribute-file text memo, answer memo, retry memo
+	// and no-repository phase-record set (4).
+	"git-check-attr.ts": 4,
 	"git-guard.ts": 0,
 	// git's global-option table (#2007): an import-time lookup, exempted above.
 	"git-own-programs.ts": 1,
