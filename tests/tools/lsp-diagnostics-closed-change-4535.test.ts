@@ -499,6 +499,11 @@ describe("a watched excluded folder (#6637)", () => {
 				.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
 				.map((entry) => entry.count),
 		).toEqual([1]);
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "lsp-source-look-unseen",
+			),
+		).toEqual([]);
 	}, 30_000);
 
 	it("reads unconfirmed for a registration rooted outside the project", async () => {
