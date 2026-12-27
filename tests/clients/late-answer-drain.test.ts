@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import {
 	resetLateDelta,
+	errorGoneAt,
 	setRequirePreExistingFixes,
 } from "../../clients/dispatch/late-delta.js";
 import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
+import { normalizeLoggedPath } from "../../clients/path-utils.js";
 import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,7 +54,11 @@ import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { readTranscript, toldRow } from "../../clients/transcript-delivery.js";
+import {
+	noteLateAnswer,
+	readTranscript,
+	toldRow,
+} from "../../clients/transcript-delivery.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -2656,7 +2662,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		);
 	const reasons = async (file: string) =>
 		(await gaps())
-			.filter((row) => row.filePath === file)
+			.filter((row) => row.filePath === normalizeLoggedPath(file))
 			.map((row) => (row.metadata as any).reason);
 
 	it("reads an expired auxiliary on each poll a primary pays for", async () => {
@@ -3051,6 +3057,54 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 		expect(await idle(1, true)).toContain(
 			"from july (already in the file before this edit; fix it too)",
 		);
+	});
+
+	it("marks an old error old when the answer names the file under another spelling", async () => {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = {
+			severity: 1 as const,
+			message: "from july",
+			code: "rule-x",
+			source: "opengrep",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 5 },
+			},
+		};
+		await dispatchEditedLine(
+			args.file,
+			args.cwd,
+			content,
+			1,
+			convertLspDiagnostics([found], args.file, { tool: "opengrep" }),
+		);
+		const nested = `${args.cwd}${path.sep}sub`;
+		fs.mkdirSync(nested, { recursive: true });
+		const spelling = `${nested}${path.sep}..${path.sep}${path.basename(args.file)}`;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
+		});
+		markPendingAuxiliaryCoverage(spelling, ["opengrep"], Date.now() - 2000);
+		noteLateAnswer(spelling, "opengrep", []);
+		const text = JSON.stringify(
+			(await collectSettledLateAnswers(args)) ?? null,
+		);
+		expect(text).toContain(
+			"from july (already in the file before this edit; fix it too)",
+		);
+		expect(text).toContain("code.py:3:1");
+		expect(text).not.toContain(args.cwd);
+		const error = convertLspDiagnostics([found], args.file, {
+			tool: "opengrep",
+		})[0]!;
+		expect(
+			errorGoneAt(spelling, toldRow(error, "", args.file).id.split("@")[0]!),
+		).toBeDefined();
 	});
 });
 

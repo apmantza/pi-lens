@@ -19,6 +19,7 @@ import {
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import { normalizeLoggedPath } from "../../clients/path-utils.js";
 import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	absorbLatePrimaryBlockers,
@@ -107,7 +108,7 @@ async function settleGapReasons(file: string): Promise<string[]> {
 		.filter(
 			(row) =>
 				row.phase === "lsp_scanner_coverage_gap" &&
-				row.filePath === file &&
+				row.filePath === normalizeLoggedPath(file) &&
 				String((row.metadata as any)?.source).startsWith("late-"),
 		)
 		.map((row) => (row.metadata as any).reason);
