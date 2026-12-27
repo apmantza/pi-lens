@@ -98,6 +98,11 @@ const QUIET_DEADLINE_KEYS = [
 	"inconclusiveReason",
 	"inconclusiveServerIds",
 	"primaryAnswered",
+	// #6669: a quiet deadline after a send overtook an unanswered one carries the
+	// older answer it reused; the send still went out and the quiet deadline is
+	// this server's own. A confirmed touch with this key stays refused: a reused
+	// answer is not this send's answer.
+	"reusedAnswer",
 ];
 
 /**

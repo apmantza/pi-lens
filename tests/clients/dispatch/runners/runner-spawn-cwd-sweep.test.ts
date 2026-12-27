@@ -161,7 +161,8 @@ const POPULATION_FILES = [
 // finds the exclude file for a seed copy).
 // #5410 D9: 81 -> 80, clients/dispatch/runners/utils/lazy-installer.ts deleted
 // (its lazy-install spawns went with it; one direct site, see 127 -> 126 below).
-const EXPECTED_FILES = 80;
+// #6647: 80 -> 81, clients/git-check-attr.ts (git check-attr reads).
+const EXPECTED_FILES = 81;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -193,6 +194,7 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/dispatch/runners/helm-render.ts:runIacPass",
 	"clients/dispatch/runners/helm-render.ts:renderAndValidate",
 	"clients/dispatch/runners/psscriptanalyzer.ts:spawnPs",
+	"clients/git-check-attr.ts:runGitAttributeRead",
 	"clients/git-tracked-ignore.ts:fetchUntrackedIgnoredIds",
 	"clients/git-tracked-ignore.ts:fetchTrackedFiles",
 	"clients/gitleaks-client.ts:runScan",
@@ -244,6 +246,10 @@ const EXPECTED_WRAPPERS = [
  *   issue, and {@link WORKLIST_CEILING} can only ever be lowered.
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/git-check-attr.ts#resolvePendingGitAttributes:3b995e35~0f8a6d30",
+		"asks git check-attr from the repository top carried by each attribute token, the directory whose repository attributes the query reports on",
+	],
 	[
 		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:02eb5ccf~02eb5ccf",
 		"readGitIntegrationMarkers receives the recovery root directly; it queries that checkout's marker paths, not a project tool configuration (#5918)",
@@ -403,6 +409,10 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	],
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"clients/git-check-attr.ts#runGitAttributeRead:4826d029~dbf27697",
+		"cwd is runGitAttributeRead's own cwd parameter, the repository top for the attribute query; the wrapper's one call site passes that resolved top",
+	],
 	[
 		"clients/opaque-mutation-scan.ts#readGitIntegrationMarkers:5feab072~edb3d44f",
 		"cwd is the recovery root whose private MERGE_HEAD and SQUASH_MSG paths git rev-parse locates; the query reads integration evidence and resolves no tool configuration (#5896)",

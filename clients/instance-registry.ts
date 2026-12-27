@@ -28,7 +28,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { getGlobalPiLensDir } from "./file-utils.js";
+import { machineStateDir } from "./probe-home-state.js";
 import {
 	createGenerationSource,
 	type GenerationHandle,
@@ -201,7 +201,7 @@ interface RegistryFile {
 }
 
 function registryPath(): string {
-	return path.join(getGlobalPiLensDir(), "instances.json");
+	return path.join(machineStateDir(), "instances.json");
 }
 
 /**
@@ -411,7 +411,7 @@ export async function readInstanceRegistry(): Promise<InstanceEntry[]> {
 // --- Write (atomic tmp + rename via clients/atomic-write.ts, #762) ---
 
 async function writeRegistryAsync(file: RegistryFile): Promise<void> {
-	const dir = getGlobalPiLensDir();
+	const dir = machineStateDir();
 	const target = registryPath();
 	try {
 		await fs.promises.mkdir(dir, { recursive: true });

@@ -46,6 +46,51 @@ autofix (steps 1–2) run on different schedules depending on the tool:
 See [`docs/agent-guide.md`](agent-guide.md#6-auto-format--auto-fix-timing--dont-be-surprised)
 for the consumer-facing version of this routing.
 
+## Generated files
+
+pi-lens treats a file as generated when its path matches the built-in
+generated names, directories, lockfiles, minified/bundle patterns, or
+generated-code header, and when the repository marks it `linguist-generated`
+in a `.gitattributes` file at any level or in the repository's
+`.git/info/attributes`. Git's `check-attr` reports `set` or `true` for the
+attribute; `unset` or `false` overrides the weak generated-name patterns while
+a strong lockfile stays a lockfile. The pre-filter reads the repository's own
+attribute files. Git reads the user's global attributes file at the lowest
+priority, so a global `core.attributesFile` line applies only to a path the
+repository's files leave open and only when repository text makes the
+pre-filter ask git; configure repository `.gitattributes` when the setting must
+be shared.
+
+For one file pi-lens reads only the `.gitattributes` files that can apply to it
+and the common git folder's `info/attributes`. If none names
+`linguist-generated`, no git process starts. Otherwise `git check-attr` gives
+the verdict, cached by the path and the stamps of those attribute files, so a
+`git add` costs nothing and a changed attribute file invalidates its answer. A
+project scan buffers pending paths in walk order and calls `git check-attr
+--stdin` when the buffer reaches 256 paths or kept plus buffered paths could
+reach `maxFiles`. A failed or timed-out git read falls back to the path/content
+rules with one bounded record and retries after a short growing pause. A
+symlinked file is queried by its repository path, not its target. A
+`.gitattributes` that exists only in the index, as in a sparse checkout, does
+not start the check. If another attribute file starts it, git also reads the
+index copy, and a later change to that copy alone is not noticed.
+
+Normal analysis skips generated files, but secret scanning still covers files
+that are generated only by the attribute: dispatch and the commit gate run the
+secret-capable in-process lanes (`tree-sitter`, `ast-grep-napi`, `fact-rules`),
+and the gitleaks, trivy, and opengrep command scanners do not skip them when
+they run. At session start gitleaks needs an opt-in signal in the project, such
+as `.gitleaks.toml`; trivy needs `trivy.enabled` and a dependency manifest. The
+opengrep auxiliary language-server scanner is not run on an
+attribute-generated file because editing one must not start or ask the primary
+language server; use the opengrep command scanner for that coverage. A failed,
+missing, or inconclusive secret check keeps its own runner and coverage state
+instead of reading as a generated skip. In a project scan ordinary files take
+the `maxFiles` budget before attribute-generated files. The scan is marked
+incomplete when attribute-generated files it found do not fit the budget. Files
+it never reached, because ordinary files filled the budget first, are not
+reported.
+
 ## Agent tools
 
 pi-lens exposes these high-value tools to agents:
