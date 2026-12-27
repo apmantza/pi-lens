@@ -54,18 +54,24 @@ generated-code header, and when the repository marks it `linguist-generated`
 in a `.gitattributes` file at any level or in the repository's
 `.git/info/attributes`. Git's `check-attr` reports `set` or `true` for the
 attribute; `unset` or `false` overrides the weak generated-name patterns while
-a strong lockfile stays a lockfile. Only the repository's own attribute files
-count: a personal `core.attributesFile` or global git attributes file is
-ignored because GitHub reads only the repository's attributes.
+a strong lockfile stays a lockfile. The pre-filter reads the repository's own
+attribute files. Git reads the user's global attributes file at the lowest
+priority, so a global `core.attributesFile` line applies only to a path the
+repository's files leave open and only when repository text makes the
+pre-filter ask git; configure repository `.gitattributes` when the setting must
+be shared.
 
 For one file pi-lens reads only the `.gitattributes` files that can apply to it
 and the common git folder's `info/attributes`. If none names
 `linguist-generated`, no git process starts. Otherwise `git check-attr` gives
 the verdict, cached by the path and the stamps of those attribute files, so a
 `git add` costs nothing and a changed attribute file invalidates its answer. A
-project scan batches all candidate paths into one `git check-attr --stdin`
-call. A failed or timed-out git read falls back to the path/content rules with
-one bounded record and retries after a short growing pause.
+project scan buffers pending paths in walk order and calls `git check-attr
+--stdin` when the buffer reaches 256 paths or kept plus buffered paths could
+reach `maxFiles`. A failed or timed-out git read falls back to the path/content
+rules with one bounded record and retries after a short growing pause. A
+symlinked file is queried by its repository path, not its target. A sparse
+checkout's child `.gitattributes` that exists only in the index is not read.
 
 Normal analysis skips generated files, but secret scanning still covers files
 that are generated only by the attribute: dispatch and the commit gate run the

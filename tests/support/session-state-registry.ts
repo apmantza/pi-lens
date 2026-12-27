@@ -2759,8 +2759,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
 	// #6647 round 2 moves the git attribute memos to git-check-attr.ts; the
-	// header analysis memo remains here (1).
-	"generated-artifacts.ts": 1,
+	// header analysis memo remains here, plus two per-walk batch fields on
+	// SourceAttributeBatch that never outlive one source walk (3).
+	"generated-artifacts.ts": 3,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
 	// #6647 round 2: bounded attribute-file text memo, answer memo, retry memo

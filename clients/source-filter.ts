@@ -21,16 +21,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectIgnoreMatcher } from "./file-utils.js";
 import {
-	classificationForAttributeProbe,
 	classifyGeneratedOrArtifactDetailed,
 	type GeneratedArtifactClassification,
-	type GeneratedArtifactOptions,
-	type GeneratedArtifactProbe,
 	isDeclarationFile,
-	probeGeneratedOrArtifactDetailed,
-	resolvePendingAttributes,
+	probeSourceGeneratedArtifact,
+	SourceAttributeBatch,
 } from "./generated-artifacts.js";
-import { createDeadline, yieldIfOverBudget } from "./cooperative-budget.js";
 import {
 	isCodeKindFile,
 	KIND_EXTENSIONS,
@@ -290,7 +286,7 @@ function createKeptFilesAccumulator(
 		return {
 			push: (file) => void files.push(file),
 			isFull: () => files.length >= maxFiles,
-			list: () => files.slice(0, maxFiles),
+			list: () => files,
 		};
 	}
 	const codeFiles: string[] = [];
@@ -381,17 +377,13 @@ export interface SourceCollectionResult {
 	generatedNameOnlySkips?: number;
 	/**
 	 * Files classified generated ONLY by the repository's
-	 * `linguist-generated` attribute (`GeneratedArtifactEvidence:
-	 * "attribute"`). They leave `files` like every generated file, but the
-	 * project scan runs their secret checks over them (#6647). Absent when
-	 * there are none, matching the counter fields' presence convention.
+	 * `linguist-generated` attribute (#6647). They leave `files`, while the
+	 * project scan runs secret checks over them; absent when none.
 	 */
 	attributeGeneratedFiles?: string[];
 	/**
 	 * True when attribute-generated secret files were left out of the one
-	 * `maxFiles` budget (ordinary files take their slots first). The project
-	 * scan turns this into `scanTruncated` so a partial secret pass is never
-	 * read as complete (#6647 round 2, CR8b).
+	 * `maxFiles` budget (ordinary files take their slots first) (#6647 CR8b).
 	 */
 	attributeGeneratedFilesTruncated?: boolean;
 	/**
@@ -511,177 +503,6 @@ function shouldSkipGeneratedOrArtifact(
 	return (
 		classifySkipGeneratedOrArtifact(filePath, options).verdict === "generated"
 	);
-}
-
-function generatedProbeOptions(
-	options?: Pick<
-		SourceCollectionOptions,
-		"includeGenerated" | "includeDeclarationFiles" | "inspectGeneratedHeaders"
-	>,
-): GeneratedArtifactOptions {
-	return {
-		readContentHeader: options?.inspectGeneratedHeaders !== false,
-		includeDeclarations: options?.includeDeclarationFiles !== true,
-	};
-}
-
-function probeSkipGeneratedOrArtifact(
-	filePath: string,
-	options?: Pick<
-		SourceCollectionOptions,
-		"includeGenerated" | "includeDeclarationFiles" | "inspectGeneratedHeaders"
-	>,
-): GeneratedArtifactProbe {
-	const includeDeclarations = options?.includeDeclarationFiles === true;
-	if (options?.includeGenerated === true) {
-		return {
-			classification:
-				!includeDeclarations && isDeclarationFile(filePath)
-					? { verdict: "generated", evidence: "strong" }
-					: { verdict: "clean" },
-		};
-	}
-	return probeGeneratedOrArtifactDetailed(
-		filePath,
-		generatedProbeOptions(options),
-	);
-}
-
-interface CandidateTrace {
-	filePath: string;
-	probe: GeneratedArtifactProbe;
-	options: GeneratedArtifactOptions;
-}
-
-function classificationOfTrace(
-	trace: CandidateTrace,
-): GeneratedArtifactClassification {
-	return "classification" in trace.probe
-		? trace.probe.classification
-		: classificationForAttributeProbe(trace.probe.pending, trace.options);
-}
-
-function accumulateClassifications(
-	classifications: readonly {
-		filePath: string;
-		classification: GeneratedArtifactClassification;
-	}[],
-	cfg: ResolvedCollectionConfig,
-	skipCounters: SourceWalkSkipCounters,
-): {
-	files: string[];
-	attributeGeneratedFiles: string[];
-	attributeGeneratedFilesTruncated: boolean;
-} {
-	const accepted: string[] = [];
-	const attributeGeneratedFiles: string[] = [];
-	let attributeOverflow = false;
-	for (const { filePath, classification } of classifications) {
-		if (classification.verdict === "generated") {
-			skipCounters.generatedOrArtifactSkips += 1;
-			if (classification.evidence === "name-only")
-				skipCounters.generatedNameOnlySkips += 1;
-			if (classification.evidence === "attribute") {
-				if (attributeGeneratedFiles.length < cfg.maxFiles)
-					attributeGeneratedFiles.push(filePath);
-				else attributeOverflow = true;
-			}
-			continue;
-		}
-		if (classification.verdict === "override") {
-			skipCounters.generatedNameOverrides += 1;
-		}
-		if (cfg.options?.includeFile?.(filePath) === false) continue;
-		accepted.push(filePath);
-	}
-	const kept = createKeptFilesAccumulator(
-		cfg.maxFiles,
-		cfg.options?.prioritizeCodeKinds === true,
-	);
-	for (const file of accepted) kept.push(file);
-	const files = kept.list();
-	const remaining = Math.max(0, cfg.maxFiles - files.length);
-	const truncated =
-		attributeOverflow || attributeGeneratedFiles.length > remaining;
-	return {
-		files,
-		attributeGeneratedFiles: attributeGeneratedFiles.slice(0, remaining),
-		attributeGeneratedFilesTruncated: truncated,
-	};
-}
-
-function collectProbeTraces(
-	candidates: readonly string[],
-	cfg: ResolvedCollectionConfig,
-): CandidateTrace[] {
-	const options = cfg.options;
-	return candidates.map((filePath) => ({
-		filePath,
-		probe: probeSkipGeneratedOrArtifact(filePath, options),
-		options: generatedProbeOptions(options),
-	}));
-}
-
-async function collectProbeTracesAsync(
-	candidates: readonly string[],
-	cfg: ResolvedCollectionConfig,
-	budgetMs: number,
-): Promise<CandidateTrace[]> {
-	const options = cfg.options;
-	const probeOptions = generatedProbeOptions(options);
-	const deadline = createDeadline(budgetMs);
-	const traces: CandidateTrace[] = [];
-	for (const filePath of candidates) {
-		traces.push({
-			filePath,
-			probe: probeSkipGeneratedOrArtifact(filePath, options),
-			options: probeOptions,
-		});
-		if (await yieldIfOverBudget(deadline)) {
-			// the yield is the only async boundary; the next probe starts a fresh budget
-		}
-	}
-	return traces;
-}
-
-async function classificationOfTracesAsync(
-	traces: readonly CandidateTrace[],
-	budgetMs: number,
-): Promise<
-	{ filePath: string; classification: GeneratedArtifactClassification }[]
-> {
-	resolvePendingAttributes(
-		traces.flatMap((trace) =>
-			"pending" in trace.probe ? [trace.probe.pending] : [],
-		),
-	);
-	const deadline = createDeadline(budgetMs);
-	const classifications: {
-		filePath: string;
-		classification: GeneratedArtifactClassification;
-	}[] = [];
-	for (const trace of traces) {
-		classifications.push({
-			filePath: trace.filePath,
-			classification: classificationOfTrace(trace),
-		});
-		await yieldIfOverBudget(deadline);
-	}
-	return classifications;
-}
-
-function classificationOfTracesSync(
-	traces: readonly CandidateTrace[],
-): { filePath: string; classification: GeneratedArtifactClassification }[] {
-	resolvePendingAttributes(
-		traces.flatMap((trace) =>
-			"pending" in trace.probe ? [trace.probe.pending] : [],
-		),
-	);
-	return traces.map((trace) => ({
-		filePath: trace.filePath,
-		classification: classificationOfTrace(trace),
-	}));
 }
 
 /**
@@ -859,14 +680,16 @@ function resolveCollectionConfig(
  * produce identical results — the only difference between the two is that the
  * async variant yields to the event loop every N entries.
  */
-function collectWalkEntry(
+function classifyEntry(
 	entry: fs.Dirent,
 	fullPath: string,
 	cfg: ResolvedCollectionConfig,
 	probeCache?: ArtifactProbeCache,
 	skipCounters?: SourceWalkSkipCounters,
 	siblings?: DirectoryListing,
-): { recurseInto?: string; candidateFile?: string } {
+	attributeBatch?: SourceAttributeBatch,
+	folderPath?: string,
+): { recurseInto?: string; keepFile?: string } {
 	const { ignoreMatcher, extraExcludePatterns, extensions, options } = cfg;
 	if (entry.isDirectory()) {
 		const canRecurse = shouldRecurseIntoDir(
@@ -878,6 +701,8 @@ function collectWalkEntry(
 				skipGeneratedArtifactDirs: options?.includeGenerated !== true,
 				followSymlinks: options?.followSymlinks === true,
 			},
+			// #1107 phase 2: counts one event per PRUNED DIRECTORY, not per file
+			// inside it — see `generatedDirSkips`'s doc on `SourceCollectionResult`.
 			skipCounters
 				? () => {
 						skipCounters.generatedDirSkips += 1;
@@ -887,22 +712,73 @@ function collectWalkEntry(
 		if (!canRecurse) return {};
 		return { recurseInto: fullPath };
 	}
-	if (!entry.isFile()) return {};
-	const ext = path.extname(entry.name).toLowerCase();
-	if (
-		!extensions.has(ext) &&
-		!(
-			options?.includeNamedFiles === true &&
-			SPECIAL_FILENAMES.some(({ pattern }) => pattern.test(entry.name))
-		)
-	)
-		return {};
-	if (ignoreMatcher.isIgnored(fullPath, false)) return {};
-	if (isBuildArtifact(fullPath, probeCache, siblings)) {
-		if (skipCounters) skipCounters.buildArtifactSkips += 1;
-		return {};
+	if (entry.isFile()) {
+		// #1974: extension gate before isIgnored — isIgnored recompiles minimatch
+		// patterns per ancestor dir per call, so a large ignored-but-not-dir-
+		// prunable pile (e.g. wal/*.log) should never pay that cost for files
+		// the extension gate would have dropped anyway.
+		const ext = path.extname(entry.name).toLowerCase();
+		// #5273: a named file (`Jenkinsfile`) has no extension the set holds. The
+		// name test is anchored regexes over the basename, so it stays as cheap as
+		// the extension gate and still runs before isIgnored.
+		if (
+			!extensions.has(ext) &&
+			!(
+				options?.includeNamedFiles === true &&
+				SPECIAL_FILENAMES.some(({ pattern }) => pattern.test(entry.name))
+			)
+		) {
+			return {};
+		}
+		if (ignoreMatcher.isIgnored(fullPath, false)) return {};
+		// Skip if this is a build artifact or generated/codegen output.
+		// #1107: counted separately (both are observability-only — neither
+		// changes what gets skipped) so an invisible coverage hole (a real
+		// `src/gen.ts` silently dropped by the name heuristic) is at least
+		// visible via `SourceCollectionResult` and the walk's rollup log line.
+		if (isBuildArtifact(fullPath, probeCache, siblings)) {
+			if (skipCounters) skipCounters.buildArtifactSkips += 1;
+			return {};
+		}
+		// #1107 phase 2: the content-probe escape hatch can rescue a WEAK
+		// name-only match ("override") instead of skipping it — see
+		// `classifyGeneratedOrArtifactDetailed`'s doc for the evidence
+		// order/tradeoff. `evidence` additionally distinguishes a STRONG/
+		// content-CONFIRMED skip (expected, not a coverage-hole signal) from
+		// the residual "name-only" skip (unconfirmed — the one bucket a
+		// tool-facing notice should actually key off).
+		const probe = probeSourceGeneratedArtifact(
+			fullPath,
+			options,
+			attributeBatch?.memo,
+			folderPath,
+		);
+		if ("pending" in probe) {
+			if (!attributeBatch) return {};
+			attributeBatch.push(fullPath, probe.pending, options);
+			return {};
+		}
+		const classification = probe.classification;
+		if (classification.verdict === "generated") {
+			if (skipCounters) {
+				skipCounters.generatedOrArtifactSkips += 1;
+				if (classification.evidence === "name-only") {
+					skipCounters.generatedNameOnlySkips += 1;
+				}
+			}
+			return {};
+		}
+		if (classification.verdict === "override" && skipCounters) {
+			skipCounters.generatedNameOverrides += 1;
+		}
+		if (options?.includeFile?.(fullPath) === false) return {};
+		if (attributeBatch && attributeBatch.pendingCount > 0) {
+			attributeBatch.pushResolved(fullPath);
+			return {};
+		}
+		return { keepFile: fullPath };
 	}
-	return { candidateFile: fullPath };
+	return {};
 }
 
 /**
@@ -947,47 +823,85 @@ export function collectSourceFilesWithBudget(
 	const cfg = resolveCollectionConfig(rootDir, options, {
 		clampForSlowFsSyncWalk: true,
 	});
+	const kept = createKeptFilesAccumulator(
+		cfg.maxFiles,
+		options?.prioritizeCodeKinds === true,
+	);
 	// Per-walk sibling-probe memo (refs #191, item 1). Created here, discarded
 	// on return — never persisted across calls.
 	const probeCache = createArtifactProbeCache();
 	const budget = createEntryBudget(cfg.maxScanEntries);
 	// #1107: per-walk skip counters, discarded on return like the probe cache.
 	const skipCounters = createSourceWalkSkipCounters();
-	const candidates: string[] = [];
+	const attributeBatch = new SourceAttributeBatch();
+	let keptCount = 0;
+	const attributeHost = {
+		maxFiles: cfg.maxFiles,
+		includeFile: cfg.options?.includeFile,
+		counters: skipCounters,
+		pushKept(filePath: string): void {
+			kept.push(filePath);
+			keptCount += 1;
+		},
+	};
 
-	// #761: immediate-descent recursion driver (result-array order preserved).
-	// Classification happens after the walk so one project scan asks git once
-	// for every attribute-candidate path (#6647 round 2).
+	// #761: immediate-descent recursion driver (result-array order preserved),
+	// with both caps kept as this walker's own per-entry policy: the hard
+	// `maxFiles` results cap (#250) is checked BEFORE charging the entry budget
+	// (#760), and a file that reaches `maxFiles` is the last one kept — the cap
+	// then trips on the following entry, matching the pre-#761 loop exactly.
+	let lastSiblings: DirectoryListing | undefined;
+	let lastFolder = rootDir;
 	walkTreeRecursiveSync(rootDir, (entry, fullPath, siblings) => {
+		if (kept.isFull()) return "stop"; // hard cap (#250)
 		if (!chargeEntryBudget(budget)) return "stop"; // entry budget (#760)
-		const { recurseInto, candidateFile } = collectWalkEntry(
+		const folder =
+			siblings === lastSiblings
+				? lastFolder
+				: (lastFolder = path.dirname(fullPath));
+		lastSiblings = siblings;
+		const { recurseInto, keepFile } = classifyEntry(
 			entry,
 			fullPath,
 			cfg,
 			probeCache,
 			skipCounters,
 			siblings,
+			attributeBatch,
+			folder,
 		);
 		if (recurseInto) return "recurse";
-		if (candidateFile) candidates.push(candidateFile);
+		if (keepFile) {
+			kept.push(keepFile);
+			keptCount += 1;
+		}
+		if (
+			attributeBatch.pendingCount >= 256 ||
+			keptCount + attributeBatch.pendingCount >= cfg.maxFiles
+		) {
+			attributeBatch.flush(attributeHost);
+			if (kept.isFull()) return "stop";
+		}
 		return "skip";
 	});
-	const traces = collectProbeTraces(candidates, cfg);
-	const classifications = classificationOfTracesSync(traces);
-	const result = accumulateClassifications(classifications, cfg, skipCounters);
+	attributeBatch.flush(attributeHost);
+	const attributeResult = attributeBatch.attributeResult(
+		kept.list().length,
+		cfg.maxFiles,
+	);
 	logSourceWalkSkipsIfAny(rootDir, skipCounters);
 	return {
-		files: result.files,
+		files: kept.list(),
 		entryBudgetExceeded: budget.exceeded,
 		generatedOrArtifactSkips: skipCounters.generatedOrArtifactSkips,
 		buildArtifactSkips: skipCounters.buildArtifactSkips,
 		generatedDirSkips: skipCounters.generatedDirSkips,
 		generatedNameOverrides: skipCounters.generatedNameOverrides,
 		generatedNameOnlySkips: skipCounters.generatedNameOnlySkips,
-		...(result.attributeGeneratedFiles.length > 0 && {
-			attributeGeneratedFiles: result.attributeGeneratedFiles,
+		...(attributeResult.attributeGeneratedFiles.length > 0 && {
+			attributeGeneratedFiles: attributeResult.attributeGeneratedFiles,
 		}),
-		...(result.attributeGeneratedFilesTruncated && {
+		...(attributeResult.attributeGeneratedFilesTruncated && {
 			attributeGeneratedFilesTruncated: true,
 		}),
 		entriesVisited: budget.visited,
@@ -1032,6 +946,10 @@ export async function collectSourceFilesWithBudgetAsync(
 ): Promise<SourceCollectionResult> {
 	const rootDir = path.resolve(dir);
 	const cfg = resolveCollectionConfig(rootDir, options);
+	const kept = createKeptFilesAccumulator(
+		cfg.maxFiles,
+		options?.prioritizeCodeKinds === true,
+	);
 	// Per-walk sibling-probe memo (refs #191, item 1). A single async walk is
 	// still one point-in-time snapshot despite yielding between chunks, so
 	// caching across the whole call remains invalidation-free.
@@ -1039,27 +957,58 @@ export async function collectSourceFilesWithBudgetAsync(
 	const budget = createEntryBudget(cfg.maxScanEntries);
 	// #1107: per-walk skip counters, discarded on return like the probe cache.
 	const skipCounters = createSourceWalkSkipCounters();
-	const candidates: string[] = [];
+	const attributeBatch = new SourceAttributeBatch();
+	let keptCount = 0;
+	const attributeHost = {
+		maxFiles: cfg.maxFiles,
+		includeFile: cfg.options?.includeFile,
+		counters: skipCounters,
+		pushKept(filePath: string): void {
+			kept.push(filePath);
+			keptCount += 1;
+		},
+	};
 
 	// #761: shared depth-first stack driver (its reverse-push mirrors the sync
-	// collector's left-to-right recursion). Classification runs after the walk
-	// with chunked yields, and one project scan asks git once for every
-	// attribute-candidate path (#6647 round 2).
+	// collector's left-to-right recursion). The async collector charges the
+	// entry budget (#760) FIRST, then checks the `maxFiles` cap immediately
+	// after keeping a file — subtly different from the sync collector's ordering
+	// but preserved verbatim, so both stay byte-identical to their pre-#761 form.
+	let lastSiblings: DirectoryListing | undefined;
+	let lastFolder = rootDir;
 	await walkTreeStackAsync(
 		rootDir,
 		(entry, fullPath, siblings) => {
 			options?.onEntryVisited?.();
 			if (!chargeEntryBudget(budget)) return "stop"; // entry budget (#760)
-			const { recurseInto, candidateFile } = collectWalkEntry(
+			const folder =
+				siblings === lastSiblings
+					? lastFolder
+					: (lastFolder = path.dirname(fullPath));
+			lastSiblings = siblings;
+			const { recurseInto, keepFile } = classifyEntry(
 				entry,
 				fullPath,
 				cfg,
 				probeCache,
 				skipCounters,
 				siblings,
+				attributeBatch,
+				folder,
 			);
 			if (recurseInto) return "recurse";
-			if (candidateFile) candidates.push(candidateFile);
+			if (keepFile) {
+				kept.push(keepFile);
+				keptCount += 1;
+				if (kept.isFull()) return "stop"; // hard cap (#250)
+			}
+			if (
+				attributeBatch.pendingCount >= 256 ||
+				keptCount + attributeBatch.pendingCount >= cfg.maxFiles
+			) {
+				attributeBatch.flush(attributeHost);
+				if (kept.isFull()) return "stop";
+			}
 			return "skip";
 		},
 		{
@@ -1074,23 +1023,25 @@ export async function collectSourceFilesWithBudgetAsync(
 			beforeWalk: () => cfg.ignoreMatcher.ensureTrackedIndex(),
 		},
 	);
-	const budgetMs = Math.max(1, options?.budgetMs ?? 8);
-	const traces = await collectProbeTracesAsync(candidates, cfg, budgetMs);
-	const classifications = await classificationOfTracesAsync(traces, budgetMs);
-	const result = accumulateClassifications(classifications, cfg, skipCounters);
+	attributeBatch.flush(attributeHost);
+	const attributeResult = attributeBatch.attributeResult(
+		kept.list().length,
+		cfg.maxFiles,
+	);
+
 	logSourceWalkSkipsIfAny(rootDir, skipCounters);
 	return {
-		files: result.files,
+		files: kept.list(),
 		entryBudgetExceeded: budget.exceeded,
 		generatedOrArtifactSkips: skipCounters.generatedOrArtifactSkips,
 		buildArtifactSkips: skipCounters.buildArtifactSkips,
 		generatedDirSkips: skipCounters.generatedDirSkips,
 		generatedNameOverrides: skipCounters.generatedNameOverrides,
 		generatedNameOnlySkips: skipCounters.generatedNameOnlySkips,
-		...(result.attributeGeneratedFiles.length > 0 && {
-			attributeGeneratedFiles: result.attributeGeneratedFiles,
+		...(attributeResult.attributeGeneratedFiles.length > 0 && {
+			attributeGeneratedFiles: attributeResult.attributeGeneratedFiles,
 		}),
-		...(result.attributeGeneratedFilesTruncated && {
+		...(attributeResult.attributeGeneratedFilesTruncated && {
 			attributeGeneratedFilesTruncated: true,
 		}),
 		entriesVisited: budget.visited,

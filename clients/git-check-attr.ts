@@ -69,6 +69,25 @@ interface GitAttributeFileState {
 	unreadable: boolean;
 }
 
+export interface GitAttributeWalkMemo {
+	/** Per-walk lexical folder -> resolved folder context. */
+	readonly folders: Map<string, unknown>;
+	/** Per-walk resolved folder -> whether any ancestor attribute file may name the attribute. */
+	readonly prefilter: Map<string, boolean>;
+}
+
+export function createGitAttributeWalkMemo(): GitAttributeWalkMemo {
+	return { folders: new Map(), prefilter: new Map() };
+}
+
+interface GitAttributeFolder {
+	resolvedDir: string;
+	prefilter: boolean;
+	checkout: { top: string; commonDir: string } | null;
+	mayNameAttribute: boolean;
+	stamps: string;
+}
+
 interface GitAttributeRetryState {
 	failures: number;
 	retryAt: number;
@@ -178,15 +197,14 @@ function gitPathFromAbsolute(top: string, absFile: string): string | undefined {
 	return path.relative(top, absFile).split(path.sep).join("/");
 }
 
-/** `.gitattributes` files that can apply to `absFile`, root first. */
-function applicableAttributePaths(
+/** `.gitattributes` files that can apply to a folder, root first. */
+function applicableAttributePathsForDir(
 	top: string,
 	commonDir: string,
-	absFile: string,
+	dir: string,
 ): string[] | undefined {
+	if (dir !== top && !isUnderDir(dir, top)) return undefined;
 	const paths = [path.join(top, ".gitattributes")];
-	const dir = path.dirname(absFile);
-	if (!isUnderDir(dir, top)) return undefined;
 	if (dir !== top) {
 		let current = top;
 		for (const segment of path.relative(top, dir).split(path.sep)) {
@@ -199,19 +217,106 @@ function applicableAttributePaths(
 	return paths;
 }
 
-function gitCheckoutForAttributes(
-	absFile: string,
+function gitCheckoutForAttributesDir(
+	dir: string,
 ): { top: string; commonDir: string } | null {
 	// `resolveGitCheckout` owns the `.git` marker walk and never memoizes its
 	// answer, so a later `git init` is seen. A marker without a git config (the
 	// HEAD-only fixture markers) is not a repository `git` can answer for.
-	const checkout = resolveGitCheckout(path.dirname(absFile));
+	const checkout = resolveGitCheckout(dir);
 	if (
 		checkout === null ||
 		!fs.existsSync(path.join(checkout.commonDir, "config"))
 	)
 		return null;
 	return { top: checkout.root, commonDir: checkout.commonDir };
+}
+
+function directoryAttributeReads(dir: string): GitAttributeFileState[] {
+	const reads = [readGitAttributeFile(path.join(dir, ".gitattributes"))];
+	const localInfo = readGitAttributeFile(
+		path.join(dir, ".git", "info", "attributes"),
+	);
+	if (localInfo.key === "err:ENOTDIR") {
+		// A linked worktree's `.git` is a file; resolve its shared common dir
+		// only for this shape, never for a normal repo or an absent marker.
+		const checkout = gitCheckoutForAttributesDir(dir);
+		if (checkout)
+			reads.push(
+				readGitAttributeFile(
+					path.join(checkout.commonDir, "info", "attributes"),
+				),
+			);
+	} else {
+		reads.push(localInfo);
+	}
+	return reads;
+}
+
+function folderMayAskAttribute(
+	dir: string,
+	memo?: GitAttributeWalkMemo,
+): boolean {
+	const cached = memo?.prefilter.get(dir);
+	if (cached !== undefined) return cached;
+	let may = directoryAttributeReads(dir).some(
+		(state) =>
+			state.unreadable || state.text?.includes(GIT_ATTRIBUTE_NAME) === true,
+	);
+	if (!may) {
+		const parent = path.dirname(dir);
+		if (parent !== dir) may = folderMayAskAttribute(parent, memo);
+	}
+	memo?.prefilter.set(dir, may);
+	return may;
+}
+
+function folderAttributeContext(
+	rawDir: string,
+	memo?: GitAttributeWalkMemo,
+): GitAttributeFolder {
+	const cached = memo?.folders.get(rawDir) as GitAttributeFolder | undefined;
+	if (cached) return cached;
+	const resolvedDir = realpathOrResolve(rawDir);
+	const prefilter = folderMayAskAttribute(resolvedDir, memo);
+	let context: GitAttributeFolder = {
+		resolvedDir,
+		prefilter,
+		checkout: null,
+		mayNameAttribute: false,
+		stamps: "",
+	};
+	if (prefilter) {
+		const checkout = gitCheckoutForAttributesDir(resolvedDir);
+		if (checkout !== null) {
+			const attributePaths = applicableAttributePathsForDir(
+				checkout.top,
+				checkout.commonDir,
+				resolvedDir,
+			);
+			const reads = (attributePaths ?? []).map((attributePath) => ({
+				path: attributePath,
+				fileState: readGitAttributeFile(attributePath),
+			}));
+			const mayNameAttribute = reads.some(
+				({ fileState }) =>
+					fileState.unreadable ||
+					fileState.text?.includes(GIT_ATTRIBUTE_NAME) === true,
+			);
+			const stamps = reads
+				.map(({ path: file, fileState }) => `${file}:${fileState.stamp}`)
+				.join("|");
+			context = {
+				resolvedDir,
+				prefilter,
+				checkout,
+				mayNameAttribute,
+				stamps,
+			};
+		}
+	}
+	memo?.folders.set(rawDir, context);
+	return context;
 }
 
 function retryPauseActive(top: string): boolean {
@@ -259,54 +364,47 @@ function runGitAttributeRead(
 }
 
 /**
- * Ask whether the repository marks this file `linguist-generated`. The
- * prefilter reads only the attribute files that can apply to it and never
- * starts git when none names the attribute. A pending token asks git later.
+ * Ask whether the repository marks this file `linguist-generated`. Attribute
+ * files come first, without touching `.git`; only when one may name the
+ * attribute does this resolve the repository and build a pending token.
  */
-export function probeGitAttribute(filePath: string): GitAttributeProbe {
+export function probeGitAttribute(
+	filePath: string,
+	memo?: GitAttributeWalkMemo,
+	folderPath?: string,
+): GitAttributeProbe {
 	if (
 		(isWindowsPath(filePath) && process.platform !== "win32") ||
 		(!path.isAbsolute(filePath) && !fs.existsSync(filePath))
 	) {
 		return { kind: "resolved" };
 	}
-	const absFile = realpathOrResolve(path.resolve(filePath));
-	const checkout = gitCheckoutForAttributes(absFile);
-	if (checkout === null) {
+	const resolvedPath = path.isAbsolute(filePath)
+		? filePath
+		: path.resolve(filePath);
+	const context = folderAttributeContext(
+		folderPath ?? path.dirname(resolvedPath),
+		memo,
+	);
+	if (!context.prefilter) return { kind: "resolved" };
+	if (context.checkout === null) {
 		recordNoRepositoryForAttributes("no git repository contains the path");
 		return { kind: "resolved" };
 	}
-	const attributePaths = applicableAttributePaths(
-		checkout.top,
-		checkout.commonDir,
-		absFile,
-	);
-	const queryPath = gitPathFromAbsolute(checkout.top, absFile);
-	if (attributePaths === undefined || queryPath === undefined) {
-		return { kind: "resolved" };
-	}
-	const attributeReads = attributePaths.map((attributePath) => ({
-		path: attributePath,
-		fileState: readGitAttributeFile(attributePath),
-	}));
-	const mayNameAttribute = attributeReads.some(
-		({ fileState }) =>
-			fileState.unreadable ||
-			fileState.text?.includes(GIT_ATTRIBUTE_NAME) === true,
-	);
-	if (!mayNameAttribute) return { kind: "resolved" };
-	const stamps = attributeReads
-		.map(({ path: file, fileState }) => `${file}:${fileState.stamp}`)
-		.join("|");
-	const answerKey = `${checkout.top}\0${queryPath}\0${stamps}`;
+	if (!context.mayNameAttribute) return { kind: "resolved" };
+	// Resolve the folder for identity, keep the file's own name: a symlinked
+	// file is queried as the repository names it, not as its target (#6647 F11).
+	const absFile = path.join(context.resolvedDir, path.basename(resolvedPath));
+	const queryPath = gitPathFromAbsolute(context.checkout.top, absFile);
+	if (queryPath === undefined) return { kind: "resolved" };
 	return {
 		kind: "pending",
 		token: {
 			kind: "pending-git-attribute",
 			filePath,
-			top: checkout.top,
+			top: context.checkout.top,
 			queryPath,
-			answerKey,
+			answerKey: `${context.checkout.top}\0${queryPath}\0${context.stamps}`,
 		},
 	};
 }
@@ -330,11 +428,7 @@ export function resolvePendingGitAttributes(
 	for (const [top, byPath] of groups) {
 		if (retryPauseActive(top)) continue;
 		const paths = [...byPath.keys()];
-		const attrArgs = [
-			"-c",
-			"core.attributesFile=",
-			...checkAttrZArgs(GIT_ATTRIBUTE_NAME),
-		];
+		const attrArgs = checkAttrZArgs(GIT_ATTRIBUTE_NAME);
 		let failed = false;
 		for (let at = 0; at < paths.length; at += GIT_ATTRIBUTE_PATHS_PER_CALL) {
 			const batch = paths.slice(at, at + GIT_ATTRIBUTE_PATHS_PER_CALL);

@@ -13,6 +13,8 @@ import { basenameForShape } from "./path-utils.js";
 import { BoundedLruCache } from "./bounded-cache.js";
 import {
 	attributeForPendingProbe,
+	createGitAttributeWalkMemo,
+	type GitAttributeWalkMemo,
 	type PendingGitAttributeProbe,
 	probeGitAttribute,
 	resetGitAttributeReaderCaches,
@@ -305,6 +307,8 @@ const headerAnalysisMemo = new BoundedLruCache<string, FileHeaderAnalysis>(
 export function probeGeneratedOrArtifactDetailed(
 	filePath: string,
 	options: GeneratedArtifactOptions = {},
+	memo?: GitAttributeWalkMemo,
+	folderPath?: string,
 ): GeneratedArtifactProbe {
 	if (hasStrongGeneratedArtifactPath(filePath)) {
 		return {
@@ -316,11 +320,150 @@ export function probeGeneratedOrArtifactDetailed(
 			classification: { verdict: "generated", evidence: "strong" },
 		};
 	}
-	const probe = probeGitAttribute(filePath);
+	const probe = probeGitAttribute(filePath, memo, folderPath);
 	if (probe.kind === "pending") return { pending: probe.token };
 	return {
 		classification: classifyWithAttribute(filePath, options, probe.value),
 	};
+}
+
+export interface SourceAttributeOptions {
+	includeGenerated?: boolean;
+	includeDeclarationFiles?: boolean;
+	inspectGeneratedHeaders?: boolean;
+}
+
+function sourceGeneratedOptions(
+	options: SourceAttributeOptions | undefined,
+): GeneratedArtifactOptions {
+	return {
+		readContentHeader: options?.inspectGeneratedHeaders !== false,
+		includeDeclarations: options?.includeDeclarationFiles !== true,
+	};
+}
+
+export interface SourceAttributeHost {
+	maxFiles: number;
+	includeFile?: (filePath: string) => boolean;
+	pushKept(filePath: string): void;
+	counters: {
+		generatedOrArtifactSkips: number;
+		generatedNameOnlySkips: number;
+		generatedNameOverrides: number;
+	};
+}
+
+export function probeSourceGeneratedArtifact(
+	filePath: string,
+	options: SourceAttributeOptions | undefined,
+	memo?: GitAttributeWalkMemo,
+	folderPath?: string,
+): GeneratedArtifactProbe {
+	if (options?.includeGenerated === true) {
+		return {
+			classification:
+				options.includeDeclarationFiles !== true && isDeclarationFile(filePath)
+					? { verdict: "generated", evidence: "strong" }
+					: { verdict: "clean" },
+		};
+	}
+	return probeGeneratedOrArtifactDetailed(
+		filePath,
+		sourceGeneratedOptions(options),
+		memo,
+		folderPath,
+	);
+}
+
+/** Per-walk ordered buffer for files whose attribute answer needs one git call. */
+export class SourceAttributeBatch {
+	readonly memo: GitAttributeWalkMemo = createGitAttributeWalkMemo();
+	private readonly entries: Array<
+		| {
+				kind: "pending";
+				filePath: string;
+				probe: PendingGitAttributeProbe;
+				options: SourceAttributeOptions | undefined;
+		  }
+		| { kind: "resolved"; filePath: string }
+	> = [];
+	private readonly attributeGeneratedFiles: string[] = [];
+	private attributeOverflow = false;
+
+	get pendingCount(): number {
+		return this.entries.length;
+	}
+
+	push(
+		filePath: string,
+		probe: PendingGitAttributeProbe,
+		options?: SourceAttributeOptions,
+	): void {
+		this.entries.push({ kind: "pending", filePath, probe, options });
+	}
+
+	pushResolved(filePath: string): void {
+		this.entries.push({ kind: "resolved", filePath });
+	}
+
+	recordAttributeGenerated(filePath: string, maxFiles: number): void {
+		if (this.attributeGeneratedFiles.length < maxFiles)
+			this.attributeGeneratedFiles.push(filePath);
+		else this.attributeOverflow = true;
+	}
+
+	/** Resolve buffered probes in order, then report each classification to the host. */
+	flush(host: SourceAttributeHost): number {
+		if (this.entries.length === 0) return 0;
+		const entries = this.entries.splice(0);
+		resolvePendingAttributes(
+			entries.flatMap((entry) =>
+				entry.kind === "pending" ? [entry.probe] : [],
+			),
+		);
+		let added = 0;
+		for (const entry of entries) {
+			if (entry.kind === "resolved") {
+				host.pushKept(entry.filePath);
+				added += 1;
+				continue;
+			}
+			const classification = classificationForAttributeProbe(
+				entry.probe,
+				sourceGeneratedOptions(entry.options),
+			);
+			if (classification.verdict === "generated") {
+				host.counters.generatedOrArtifactSkips += 1;
+				if (classification.evidence === "name-only")
+					host.counters.generatedNameOnlySkips += 1;
+				if (classification.evidence === "attribute")
+					this.recordAttributeGenerated(entry.filePath, host.maxFiles);
+				continue;
+			}
+			if (classification.verdict === "override")
+				host.counters.generatedNameOverrides += 1;
+			if (host.includeFile?.(entry.filePath) === false) continue;
+			host.pushKept(entry.filePath);
+			added += 1;
+		}
+		return added;
+	}
+
+	attributeResult(
+		keptCount: number,
+		maxFiles: number,
+	): {
+		attributeGeneratedFiles: string[];
+		attributeGeneratedFilesTruncated: boolean;
+	} {
+		const remaining = Math.max(0, maxFiles - keptCount);
+		const truncated =
+			this.attributeOverflow || this.attributeGeneratedFiles.length > remaining;
+		return {
+			attributeGeneratedFiles: this.attributeGeneratedFiles.slice(0, remaining),
+			attributeGeneratedFilesTruncated: truncated,
+		};
+	}
 }
 
 function classifyWithAttribute(

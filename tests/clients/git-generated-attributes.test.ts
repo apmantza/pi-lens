@@ -5,6 +5,8 @@
  * generated-artifacts seam, while secret scanning still covers it.
  */
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -190,6 +192,22 @@ describe("git linguist-generated attribute classification", () => {
 		expect(isGeneratedOrArtifact(outerRuleInside)).toBe(false);
 	});
 
+	it("reads info/attributes from a linked worktree's common git folder", () => {
+		const repo = path.join(root, "repo");
+		const worktree = path.join(root, "linked");
+		fs.mkdirSync(repo);
+		initRepo(repo);
+		git(["commit", "-q", "--allow-empty", "-m", "init"], repo);
+		git(["worktree", "add", "-q", "-b", "linked-branch", worktree], repo);
+		fs.writeFileSync(
+			path.join(repo, ".git", "info", "attributes"),
+			"linked.ts linguist-generated\n",
+		);
+		const file = path.join(worktree, "linked.ts");
+		fs.writeFileSync(file, "export {};\n");
+		expect(isGeneratedOrArtifact(file)).toBe(true);
+	});
+
 	it("reads a nested ancestor .gitattributes even when the root has no attribute line", () => {
 		initRepo(root);
 		fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt text\n");
@@ -237,8 +255,6 @@ describe("git linguist-generated attribute classification", () => {
 		expect(isGeneratedOrArtifact(path.join(root, "one.marked.ts"))).toBe(true);
 		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(1);
 		expect(calls.every((a) => a.includes("check-attr"))).toBe(true);
-		expect(calls[0]).toContain("-c");
-		expect(calls[0]).toContain("core.attributesFile=");
 		expect(isGeneratedOrArtifact(path.join(root, "one.marked.ts"))).toBe(true);
 		expect(calls).toHaveLength(1);
 
@@ -338,6 +354,191 @@ describe("git linguist-generated attribute classification", () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	// lane: Unit tests (ubuntu)
+	it.skipIf(process.platform === "win32")(
+		"asks git for a symlinked file's repository path, not its target (F11)",
+		() => {
+			initRepo(root);
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				"link.ts linguist-generated\n",
+			);
+			const target = path.join(root, "real.ts");
+			const link = path.join(root, "link.ts");
+			fs.writeFileSync(target, "export {};\n");
+			fs.symlinkSync(target, link, "file");
+			expect(isGeneratedOrArtifact(link)).toBe(true);
+			expect(isGeneratedOrArtifact(target)).toBe(false);
+		},
+	);
+
+	it("does not read a sparse checkout attribute that exists only in the index (accepted)", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"sparse.ts linguist-generated\n",
+		);
+		const file = path.join(root, "sparse.ts");
+		fs.writeFileSync(file, "export {};\n");
+		git(["add", ".gitattributes", "sparse.ts"], root);
+		fs.rmSync(path.join(root, ".gitattributes"));
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+	});
+
+	it("keeps master's walk parity and bounded visits for both collectors and prioritize modes", async () => {
+		fs.rmSync(path.join(root, ".git"), { recursive: true, force: true });
+		const names = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+		for (const name of names)
+			fs.writeFileSync(path.join(root, name), "export {};\n");
+		const order = fs
+			.readdirSync(root)
+			.filter((name) => name.endsWith(".ts"))
+			.sort();
+		for (const prioritizeCodeKinds of [false, true]) {
+			const expected = order.slice(0, 3).map((name) => path.join(root, name));
+			const sync = collectSourceFilesWithBudget(root, {
+				maxFiles: 3,
+				prioritizeCodeKinds,
+			});
+			expect(sync.files).toEqual(expected);
+			expect(sync.entriesVisited).toBe(3);
+			const asyncResult = await collectSourceFilesWithBudgetAsync(root, {
+				maxFiles: 3,
+				prioritizeCodeKinds,
+			});
+			expect(asyncResult.files).toEqual(expected);
+			expect(asyncResult.entriesVisited).toBe(3);
+		}
+
+		const attrRoot = path.join(root, "attr");
+		fs.mkdirSync(attrRoot);
+		initRepo(attrRoot);
+		fs.writeFileSync(
+			path.join(attrRoot, ".gitattributes"),
+			"g*.ts linguist-generated\n",
+		);
+		for (const name of ["g1.ts", "g2.ts", "p1.ts", "p2.ts"])
+			fs.writeFileSync(path.join(attrRoot, name), "export {};\n");
+		_resetGeneratedArtifactCaches();
+		for (const prioritizeCodeKinds of [false, true]) {
+			for (const collect of [
+				() =>
+					collectSourceFilesWithBudget(attrRoot, {
+						maxFiles: 4,
+						prioritizeCodeKinds,
+					}),
+				() =>
+					collectSourceFilesWithBudgetAsync(attrRoot, {
+						maxFiles: 4,
+						prioritizeCodeKinds,
+					}),
+			]) {
+				const result = await collect();
+				expect(result.files).toEqual(
+					[1, 2].map((i) => path.join(attrRoot, `p${i}.ts`)),
+				);
+				expect(result.attributeGeneratedFiles).toEqual(
+					[1, 2].map((i) => path.join(attrRoot, `g${i}.ts`)),
+				);
+				expect(result.entriesVisited).toBeLessThanOrEqual(4 + 256);
+			}
+		}
+	});
+
+	it("keeps walk order when an earlier pending file and a later direct file both survive", async () => {
+		initRepo(root);
+		const marked = path.join(root, "a-marked");
+		const plain = path.join(root, "z-plain");
+		fs.mkdirSync(marked);
+		fs.mkdirSync(plain);
+		fs.writeFileSync(
+			path.join(marked, ".gitattributes"),
+			"other.ts linguist-generated\n",
+		);
+		fs.writeFileSync(path.join(marked, "a.ts"), "export {};\n");
+		fs.writeFileSync(path.join(plain, "b.ts"), "export {};\n");
+		const result = await collectSourceFilesWithBudgetAsync(root, {
+			maxFiles: 2,
+		});
+		expect(result.files).toEqual([
+			path.join(marked, "a.ts"),
+			path.join(plain, "b.ts"),
+		]);
+	});
+
+	it("reads a root .gitattributes for a file in a nested directory", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"sub/nested.ts linguist-generated\n",
+		);
+		fs.mkdirSync(path.join(root, "sub"));
+		const file = path.join(root, "sub", "nested.ts");
+		fs.writeFileSync(file, "export {};\n");
+		expect(isGeneratedOrArtifact(file)).toBe(true);
+	});
+
+	it("memoizes a folder's attribute answer for one walk and drops it after", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 20; i++)
+			fs.writeFileSync(path.join(root, `f${i}.ts`), "export {};\n");
+		const attributePath = path.join(root, ".gitattributes");
+		const original = nodeFs.statSync;
+		let stats = 0;
+		const spy = vi
+			.spyOn(nodeFs, "statSync")
+			.mockImplementation((file, options) => {
+				if (String(file) === attributePath) stats += 1;
+				return original(file, options);
+			});
+		try {
+			syncBuiltinESMExports();
+			await collectSourceFilesWithBudgetAsync(root, { maxFiles: 50 });
+			const firstWalk = stats;
+			expect(firstWalk).toBeGreaterThan(0);
+			expect(firstWalk).toBeLessThanOrEqual(4);
+			stats = 0;
+			await collectSourceFilesWithBudgetAsync(root, { maxFiles: 50 });
+			expect(stats).toBeGreaterThan(0);
+			expect(stats).toBeLessThanOrEqual(4);
+		} finally {
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it("flushes pending paths at 256 files and at the end of the walk", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 257; i++)
+			fs.writeFileSync(path.join(root, `b${i}.ts`), "export {};\n");
+		const calls: string[][] = [];
+		const original = safeSpawnModule.safeSpawn;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		for (const collect of [
+			() => collectSourceFilesWithBudget(root, { maxFiles: 1000 }),
+			() => collectSourceFilesWithBudgetAsync(root, { maxFiles: 1000 }),
+		]) {
+			_resetGeneratedArtifactCaches();
+			calls.length = 0;
+			const result = await collect();
+			expect(result.attributeGeneratedFiles).toHaveLength(257);
+			expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(2);
+		}
+	});
+
 	it("prefilters applicable attribute text: no linguist-generated line starts no git", () => {
 		initRepo(root);
 		fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt text\n");
@@ -401,7 +602,7 @@ describe("git linguist-generated attribute classification", () => {
 		).toBe(1);
 	});
 
-	it("ignores global core.attributesFile entries and disables core.attributesFile for git", () => {
+	it("lets the global core.attributesFile decide only when repository files ask for git (F8)", () => {
 		initRepo(root);
 		const globalAttributes = path.join(root, "global-attributes");
 		fs.writeFileSync(globalAttributes, "global-only.ts linguist-generated\n");
@@ -415,7 +616,9 @@ describe("git linguist-generated attribute classification", () => {
 		fs.writeFileSync(repoMarked, "export {};\n");
 		fs.writeFileSync(globalOnly, "export {};\n");
 		expect(isGeneratedOrArtifact(repoMarked)).toBe(true);
-		expect(isGeneratedOrArtifact(globalOnly)).toBe(false);
+		// Repository attribute text makes the pre-filter ask git; git then reads
+		// the user's global file at its lowest priority for the open path.
+		expect(isGeneratedOrArtifact(globalOnly)).toBe(true);
 		fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt text\n");
 		_resetGeneratedArtifactCaches();
 		const spawn = vi.spyOn(safeSpawnModule, "safeSpawn");
@@ -542,12 +745,36 @@ describe("git linguist-generated attribute classification", () => {
 		);
 		for (const name of ["ordinary.ts", "secret-a.ts", "secret-b.ts"])
 			fs.writeFileSync(path.join(mixed, name), "export {};\n");
-		const capped = collectSourceFilesWithBudget(mixed, { maxFiles: 2 });
-		expect(capped.files).toEqual([path.join(mixed, "ordinary.ts")]);
-		expect(capped.attributeGeneratedFiles).toEqual([
-			path.join(mixed, "secret-a.ts"),
-		]);
-		expect(capped.attributeGeneratedFilesTruncated).toBe(true);
+		for (const capped of [
+			collectSourceFilesWithBudget(mixed, { maxFiles: 2 }),
+			await collectSourceFilesWithBudgetAsync(mixed, { maxFiles: 2 }),
+		]) {
+			expect(capped.files).toEqual([path.join(mixed, "ordinary.ts")]);
+			expect(capped.attributeGeneratedFiles).toEqual([
+				path.join(mixed, "secret-a.ts"),
+			]);
+			expect(capped.attributeGeneratedFilesTruncated).toBe(true);
+		}
+	});
+
+	it("caps ordinary pending files at maxFiles when an attribute line makes them wait", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"ghost.ts linguist-generated\n",
+		);
+		for (const name of ["p1.ts", "p2.ts", "p3.ts"])
+			fs.writeFileSync(path.join(root, name), "export {};\n");
+		for (const collect of [
+			() => collectSourceFilesWithBudget(root, { maxFiles: 2 }),
+			() => collectSourceFilesWithBudgetAsync(root, { maxFiles: 2 }),
+		]) {
+			const result = await collect();
+			expect(result.files).toEqual([
+				path.join(root, "p1.ts"),
+				path.join(root, "p2.ts"),
+			]);
+		}
 	});
 
 	it("a project scan with secret files left out by maxFiles reports incomplete", async () => {
@@ -594,6 +821,10 @@ describe("git linguist-generated attribute classification", () => {
 	it("falls back to existing rules and records one bounded degradation when there is no repository, git fails, or git times out", () => {
 		const file = path.join(root, "gen.ts");
 		fs.writeFileSync(file, "export const x = 1;\n");
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"gen.ts linguist-generated\n",
+		);
 		const latency = vi.spyOn(latencyLogger, "logLatency");
 		for (let i = 0; i < 3; i++)
 			expect(
