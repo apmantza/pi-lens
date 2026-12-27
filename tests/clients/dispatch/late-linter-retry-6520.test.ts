@@ -72,6 +72,8 @@ const { asRunner } = await import("../../support/runner-double.js");
 const { setupTestEnvironment } = await import("../test-utils.js");
 
 const { hashContentBytes } = await import("../../../clients/content-stamp.js");
+const { markDisposition } =
+	await import("../../../clients/diagnostic-dispositions.js");
 
 const SESSION = "s-6520";
 const PENDING =
@@ -186,6 +188,7 @@ async function dispatch(
 	id = RUNNER,
 	options: {
 		ranges?: Array<{ start: number; end: number }>;
+		facts?: InstanceType<typeof FactStore>;
 		prepare?: (
 			facts: InstanceType<typeof FactStore>,
 			ctx: ReturnType<typeof createDispatchContext>,
@@ -193,7 +196,7 @@ async function dispatch(
 	} = {},
 ) {
 	writeIndex += 1;
-	const facts = new FactStore();
+	const facts = options.facts ?? new FactStore();
 	const ctx = createDispatchContext(
 		file,
 		dir,
@@ -226,8 +229,8 @@ async function dispatch(
 	return dispatchForFile(ctx, [{ mode: "all", runnerIds: [id] }], registry);
 }
 
-async function turnEnd(cwd: string, transcript?: any): Promise<string> {
-	await handleTurnEnd({
+function turnEndDeps(cwd: string, transcript?: any) {
+	return {
 		ctxCwd: cwd,
 		getFlag: () => false,
 		dbg: () => {},
@@ -251,7 +254,15 @@ async function turnEnd(cwd: string, transcript?: any): Promise<string> {
 		resetLSPService: () => {},
 		resetFormatService: () => {},
 		...(transcript ? { transcript } : {}),
-	} as any);
+	} as any;
+}
+
+async function handleTurnEndOnly(cwd: string, transcript?: any): Promise<void> {
+	await handleTurnEnd(turnEndDeps(cwd, transcript));
+}
+
+async function turnEnd(cwd: string, transcript?: any): Promise<string> {
+	await handleTurnEndOnly(cwd, transcript);
 	return (
 		consumeTurnEndFindings(cacheManager, cwd, runtime)?.messages?.[0]
 			?.content ?? ""
@@ -389,7 +400,7 @@ describe("a run that outlives the dispatcher budget (#6520)", () => {
 		await dispatch(registry, dir, write(dir));
 		state.answers[0]?.(CLEAN);
 		await idle(dir);
-		expect(await turnEnd(dir)).not.toContain("checked clean");
+		expect(await turnEnd(dir)).toBe("");
 	});
 
 	it("starts no second run while the first still lives", async () => {
@@ -790,8 +801,9 @@ describe("every announced retry ends with one message (#6520)", () => {
 		setAmbientAbortSignal(undefined);
 		const delivered = await turnEnd(dir);
 		expect(delivered).toContain(
-			"a.ts: The retry did not finish: it was aborted. This file is not checked.",
+			"Deferred runner slow-lint retry, a.ts: The retry did not finish: it was aborted. This file is not checked.",
 		);
+		expect(delivered).not.toContain("failed (timeout)");
 		expect(delivered).not.toContain("Deferred runner slow-lint skipped");
 	});
 
@@ -1193,6 +1205,304 @@ describe("a finding is told once (#6520)", () => {
 // Recurrence (F12, #6520): a retry with no cached probe verdict (here: it moved
 // to a file under another config root) read the cooldown its own first run had
 // armed, so a linter resolved from PATH was never started again.
+describe("the retry's closing line is decided after the filters (#6523)", () => {
+	function retryAnswers(
+		answer: (
+			ctx: ReturnType<typeof createDispatchContext>,
+			run: number,
+		) => RunnerResult | Promise<RunnerResult>,
+	) {
+		const state = { starts: 0, files: [] as string[] };
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (ctx) => {
+					state.starts += 1;
+					state.files.push(path.basename(ctx.filePath));
+					if (state.starts === 1) {
+						await safeSpawnAsync(process.execPath, ["lint"], {
+							timeout: 40,
+						});
+						return { status: "skipped", diagnostics: [], semantic: "none" };
+					}
+					return answer(ctx, state.starts);
+				},
+			}),
+		);
+		return { state, registry };
+	}
+
+	it("shows a new error as the one message", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "NEWERRMARK", "error")],
+		}));
+		const edit = await dispatch(registry, dir, file);
+		expect(edit.output).toContain(PENDING);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered.split("NEWERRMARK")).toHaveLength(3);
+		expect(delivered).not.toContain("checked clean");
+		expect(delivered).not.toContain("no new findings");
+	});
+
+	it("shows an old error as the one message", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "OLDERRMARK", "error")],
+		}));
+		await dispatch(registry, dir, file, true, RUNNER, {
+			prepare(facts, ctx) {
+				facts.setBoundedSessionFact(deltaBaselineFactKey(ctx.filePath), [
+					rowOf(ctx.filePath, "OLDERRMARK", "error"),
+				]);
+			},
+		});
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered.split("OLDERRMARK")).toHaveLength(3);
+		expect(delivered).not.toContain("checked clean");
+		expect(delivered).not.toContain("no new findings");
+	});
+
+	it("says no new findings when only old warnings remain", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "OLDWARNMARK")],
+		}));
+		await dispatch(registry, dir, file, true, RUNNER, {
+			prepare(facts, ctx) {
+				facts.setBoundedSessionFact(deltaBaselineFactKey(ctx.filePath), [
+					rowOf(ctx.filePath, "OLDWARNMARK"),
+				]);
+			},
+		});
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("a.ts: no new findings");
+		expect(delivered).not.toContain("OLDWARNMARK");
+		expect(delivered).not.toContain("checked clean");
+	});
+
+	it("says the suppressed count when every retry finding is suppressed", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "SUPPRESSMARK")],
+		}));
+		markDisposition(
+			dir,
+			{
+				cwd: dir,
+				filePath: path.resolve(file),
+				tool: RUNNER,
+				rule: "SUPPRESSMARK",
+				message: "SUPPRESSMARK",
+				line: 1,
+				content: fs.readFileSync(file, "utf8"),
+			},
+			"suppress",
+		);
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("1 finding suppressed");
+		expect(delivered).not.toContain("checked clean");
+	});
+
+	it("keeps the findings of an inconclusive retry beside did not finish", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { state, registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			inconclusive: true,
+			diagnostics: [rowOf(ctx.filePath, "INCONCLUSIVEFIND", "error")],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("INCONCLUSIVEFIND");
+		expect(delivered).toContain("did not finish");
+		expect(delivered.split("did not finish")).toHaveLength(2);
+		expect(delivered).toContain(
+			"Deferred runner slow-lint retry, a.ts: The retry did not finish",
+		);
+		expect(delivered).not.toContain("failed (timeout)");
+		expect(delivered).not.toContain("checked clean");
+		expect(isInSpawnTimeoutCooldown(RUNNER)).toBe(true);
+		expect(retryRows()).toContain(`${RUNNER}:exhausted`);
+		await dispatch(registry, dir, write(dir, "b.ts"));
+		await idle(dir);
+		expect(state.starts).toBe(2);
+	});
+
+	it("keeps the findings of a failed retry beside did not finish", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "failed",
+			failureKind: "parser_error",
+			failureMessage: "exited 1",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "FAILEDPARTIAL", "error")],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("FAILEDPARTIAL");
+		expect(delivered).toContain("did not finish");
+		expect(delivered).not.toContain("checked clean");
+		expect(isInSpawnTimeoutCooldown(RUNNER)).toBe(true);
+	});
+
+	it("judges a retargeted file against the baseline before the skipping dispatch rewrote it", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = write(dir, "b.ts");
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		let afterSpawn!: () => void;
+		const spawned = new Promise<void>((resolve) => (afterSpawn = resolve));
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (ctx) => {
+					if (path.basename(ctx.filePath) === "a.ts") {
+						await safeSpawnAsync(process.execPath, ["lint"], {
+							timeout: 40,
+						});
+						afterSpawn();
+						await held;
+						return { status: "skipped", diagnostics: [], semantic: "none" };
+					}
+					return {
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: [
+							rowOf(path.resolve(ctx.filePath), "B-OLD-WARN"),
+							rowOf(path.resolve(ctx.filePath), "B-NEW-WARN"),
+						],
+					};
+				},
+			}),
+		);
+		const facts = new FactStore();
+		const first = await dispatch(registry, dir, b, true, RUNNER, { facts });
+		expect(first.diagnostics.map((d) => d.message)).toEqual([
+			"B-OLD-WARN",
+			"B-NEW-WARN",
+		]);
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).not.toContain("B-NEW-WARN");
+		expect(delivered).toContain("b.ts: no new findings");
+	});
+
+	it("keeps another lane's cooldown record when the retry recovers", async () => {
+		children = ["hang", "ok"];
+		const dir = project();
+		const file = write(dir);
+		let runs = 0;
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => {
+					runs += 1;
+					const spawned = await safeSpawnAsync(process.execPath, ["lint"], {
+						timeout: 40,
+					});
+					if (runs === 2)
+						noteSpawnTimeout({
+							tool: RUNNER,
+							command: "Slow-Lint.cmd",
+							phase: "autofix",
+						});
+					return spawned.failure
+						? { status: "skipped", diagnostics: [], semantic: "none" }
+						: { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		expect(runs).toBe(2);
+		expect(isInSpawnTimeoutCooldown(RUNNER)).toBe(true);
+	});
+
+	it("binds the clean retry line to the checked file across a read-only turn", async () => {
+		const dir = project();
+		const file = write(dir);
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		let afterSpawn!: () => void;
+		const spawned = new Promise<void>((resolve) => (afterSpawn = resolve));
+		const state = { starts: 0 };
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				timeoutMs: 160,
+				run: async () => {
+					state.starts += 1;
+					if (state.starts === 1) {
+						await safeSpawnAsync(process.execPath, ["lint"], {
+							timeout: 30,
+						});
+						afterSpawn();
+						await held;
+						return { status: "skipped", diagnostics: [], semantic: "none" };
+					}
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		const edit = await dispatch(registry, dir, file);
+		expect(edit.output).toContain(PENDING);
+		await spawned;
+		await handleTurnEndOnly(dir);
+		runtime.beginTurn();
+		release();
+		await idle(dir);
+		expect(state.starts).toBe(2);
+		await handleTurnEndOnly(dir);
+		fs.writeFileSync(file, "export const v = 2;\n");
+		const delivered =
+			consumeTurnEndFindings(cacheManager, dir, runtime)?.messages?.[0]
+				?.content ?? "";
+		expect(delivered).toContain("checked clean");
+		expect(delivered).toContain("Historical finding");
+	});
+});
+
 describe("the retry of a PATH-resolved linter (#6520 F12)", () => {
 	const savedPath = process.env.PATH;
 	afterEach(() => {

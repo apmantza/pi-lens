@@ -1793,12 +1793,20 @@ async function runGroup(
 			// #5413: at most one run of this runner in flight per project; a
 			// write meanwhile owes one rerun for its file. The run's latency is
 			// measured from its own start, never from a queued write's mark.
+			const latePlace = ctx.importRecheck
+				? undefined
+				: lateDeltaAnswer(
+						runnerCtx,
+						runner.id,
+						deltaBaselineFactKey(ctx.filePath),
+					);
 			const run = async (): Promise<RunnerResult> => {
 				const startedAtMs = Date.now();
 				const result = attributeGeneratedResult(
 					ctx,
 					await runRunner(runnerCtx, runner, semantic, {
 						holdFlightUntilSettled: true,
+						...(latePlace && { place: latePlace }),
 					}),
 				);
 				const durationMs = Date.now() - startedAtMs;
@@ -1843,14 +1851,10 @@ async function runGroup(
 				writeIndex: ctx.writeIndex,
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
-				promise: deferred.then(
+				promise: deferred.then((answer) =>
 					ctx.importRecheck
-						? importRecheckAnswer(ctx, runner.id)
-						: lateDeltaAnswer(
-								runnerCtx,
-								runner.id,
-								deltaBaselineFactKey(ctx.filePath),
-							),
+						? importRecheckAnswer(ctx, runner.id)(answer)
+						: (latePlace ?? ((result: RunnerResult) => result))(answer),
 				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
@@ -3154,6 +3158,7 @@ function retryGap(ctx: DispatchContext, why: string): RunnerResult {
 		semantic: "warning",
 		failureKind: "timeout",
 		failureMessage: `${toRunnerDisplayPath(ctx.cwd, ctx.filePath)}: ${why} This file is not checked.`,
+		timeoutRetry: "gap",
 	};
 }
 
@@ -3196,13 +3201,21 @@ async function attemptTimeoutRetry(
 		});
 		if (hasUsableResult(result) && result.inconclusive !== true)
 			return { ...result, timeoutRetry: true };
+		const notFinished = (why: string): RunnerResult => {
+			const unanswered = gap(why);
+			return result.diagnostics.length > 0
+				? { ...unanswered, diagnostics: result.diagnostics }
+				: unanswered;
+		};
 		if (result.failureMessage === RETRY_EXHAUSTED_NOTE)
-			return gap("Timed out again; skipping this runner for this session.");
+			return notFinished(
+				"Timed out again; skipping this runner for this session.",
+			);
 		const skip = result.skipReason && SKIP_REASON_PHRASE[result.skipReason];
 		const why = signal?.aborted
 			? "it was aborted"
 			: (result.failureMessage ?? skip ?? "it reached no verdict");
-		return gap(`The retry did not finish: ${why}.`);
+		return notFinished(`The retry did not finish: ${why}.`);
 	} catch (error) {
 		const why = String(error).slice(0, 120);
 		recordDegradationOnce({
@@ -3238,7 +3251,7 @@ function queueTimeoutRetry(
 		}
 		const result = await attemptTimeoutRetry(runner, target, retry, firstRun);
 		const recovered = result.timeoutRetry === true;
-		settleSpawnTimeoutRetry(retry, recovered);
+		settleSpawnTimeoutRetry(retry, recovered, firstRun);
 		recordTimeoutRetry(runner.id, recovered ? "recovered" : "exhausted");
 		publishLateResult(target, runner.id, result);
 		return result;
@@ -3264,6 +3277,8 @@ async function runRunner(
 		retry?: SpawnTimeoutRetry<LateRunTarget>;
 		/** #6520: the identity of the run `retry` follows. */
 		retryOf?: SpawnCooldownIdentity;
+		/** #6625: the delta answer pinned by the collect-later dispatch. */
+		place?: (result: RunnerResult) => RunnerResult;
 	} = {},
 ): Promise<RunnerResult> {
 	const startedAtMs = Date.now();
@@ -3274,9 +3289,11 @@ async function runRunner(
 		semantic: defaultSemantic,
 		markedAtMs: startedAtMs,
 		// Pinned to the evidence this run started with, never a later edit's.
-		place: postWrite
-			? lateDeltaAnswer(ctx, runner.id, deltaBaselineFactKey(ctx.filePath))
-			: (result) => result,
+		place:
+			options.place ??
+			(postWrite
+				? lateDeltaAnswer(ctx, runner.id, deltaBaselineFactKey(ctx.filePath))
+				: (result) => result),
 	};
 	// #5413: a runner whose own spawn timed out this session is not run again,
 	// not even for its availability probe: a wedged binary does not heal between

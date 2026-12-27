@@ -233,14 +233,18 @@ export function startSpawnTimeoutRetry<T>(
 	return isCurrentRetry(retry) ? retry.target : undefined;
 }
 
-/** Spend the retry. Recovery clears the runner's negative verdict. */
+/** Spend the retry. Recovery clears the record its own first run armed, and no other. */
 export function settleSpawnTimeoutRetry(
 	retry: SpawnTimeoutRetry<unknown>,
 	recovered: boolean,
+	by?: SpawnCooldownIdentity,
 ): void {
 	if (!isCurrentRetry(retry)) return;
 	retry.target = undefined;
-	if (recovered) cooldowns().delete(cooldownKey(retry.runnerId));
+	if (!recovered) return;
+	const key = cooldownKey(retry.runnerId);
+	const armed = cooldowns().get(key);
+	if (by !== undefined && armed?.by === by) cooldowns().delete(key);
 }
 
 /**
