@@ -14,6 +14,16 @@ import {
 	resetSafeSpawnWindowsCommandCache,
 	resolveWindowsCommandForEnvironment,
 } from "../../clients/safe-spawn.js";
+import {
+	getVerifiedToolPath,
+	noteVerifiedToolPath,
+	resetVerifiedToolPaths,
+} from "../../clients/verified-tool-path.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import { withEnv } from "../support/with-env.js";
 
 // Absolute fixtures keep pure resolver tests independent from process.cwd;
 // relative-cwd/PATH behavior is covered explicitly in the dedicated cases.
@@ -600,5 +610,41 @@ describe("Windows command resolution against a child environment (#1199)", () =>
 		expect(
 			resolveWindowsCommandForEnvironment("tool", undefined, { PATH: bin }),
 		).toEqual({ resolvedPath: executable, ext: ".exe" });
+	});
+});
+
+describe("verified PATH verdict follows the spawn's own resolver (#6670)", () => {
+	beforeEach(() => {
+		resetSafeSpawnWindowsCommandCache();
+		resetVerifiedToolPaths();
+		statSyncMock.mockReset();
+		setProjectTrustState("trusted");
+	});
+
+	it("does not reuse a verified helm.cmd when the spawn resolves helm.bat (#6670)", () => {
+		// A drive-less PATH entry so the POSIX test host's findCommandOnPath
+		// (host path.join, ':' delimiter) still walks it; the spawn resolver
+		// joins the same entry with path.win32. Both suffixes exist.
+		statSyncMock.mockImplementation((candidate: unknown) => {
+			const base = String(candidate).split(/[\\/]/).pop();
+			if (base === "helm.cmd" || base === "helm.bat") {
+				return { isFile: () => true, size: 10, mtimeMs: 123 };
+			}
+			throw new Error("ENOENT");
+		});
+		const restoreEnv = withEnv({
+			PATH: "winbin",
+			PATHEXT: ".COM;.EXE;.BAT;.CMD",
+		});
+		try {
+			// Installer verification probed helm.cmd (findCommandOnPath order
+			// .exe, .cmd, .bat); the spawn's PATHEXT order resolves helm.bat.
+			noteVerifiedToolPath("helm", "helm", true);
+			expect(getVerifiedToolPath("helm")).toBeUndefined();
+		} finally {
+			restoreEnv();
+			resetProjectTrust();
+			resetVerifiedToolPaths();
+		}
 	});
 });

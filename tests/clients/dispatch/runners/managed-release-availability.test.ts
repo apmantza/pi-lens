@@ -361,4 +361,61 @@ describe("availability probe: pi-lens's own managed bin dir (#2140)", () => {
 		// a second installer lookup to rule managed evidence out (#2660).
 		expect(lookups).toHaveBeenCalledTimes(1);
 	});
+
+	// #6670 round 3 A: the managed verdict must not outrank the runtime-timeout
+	// cooldown the checker would otherwise consult before probing.
+	it("refuses a reused managed verdict while the command is in spawn-timeout cooldown (#6670)", async () => {
+		const managed = writeManagedBinary();
+		const spawn = await spawnMock();
+		spawn.mockImplementation(async (command: string) =>
+			command === managed ? (versionOk() as never) : (enoent() as never),
+		);
+		const cooldown =
+			await import("../../../../clients/spawn-timeout-cooldown.js");
+		cooldown.resetSpawnTimeoutCooldowns();
+		const otherCwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-2140-cooldown-cwd-"),
+		);
+		try {
+			const checker = await actionlintChecker();
+			expect(await checker.isAvailableAsync(cwd)).toBe(true);
+			expect(spawn).toHaveBeenCalledTimes(1);
+			cooldown.noteSpawnTimeout({
+				tool: "actionlint",
+				command: "actionlint",
+				phase: "availability",
+			});
+			expect(await checker.isAvailableAsync(otherCwd)).toBe(false);
+			expect(spawn).toHaveBeenCalledTimes(1);
+		} finally {
+			cooldown.resetSpawnTimeoutCooldowns();
+			removeTempDirSync(otherCwd);
+		}
+	});
+
+	// #6670 round 3 C: the managed verdict carries the stamp the verification
+	// took, so a replacement during the probe is not reused as verified.
+	it("probes a managed binary replaced while its verification is pending (#6670)", async () => {
+		const managed = writeManagedBinary();
+		const spawn = await spawnMock();
+		let calls = 0;
+		spawn.mockImplementation(async (command: string) => {
+			if (command !== managed) return enoent() as never;
+			calls += 1;
+			if (calls === 1) {
+				fs.writeFileSync(
+					managed,
+					"#!/bin/sh\nexit 1\n# replaced during verification\n",
+				);
+				fs.chmodSync(managed, 0o755);
+				return versionOk() as never;
+			}
+			return { stdout: "", stderr: "", status: 1 } as never;
+		});
+
+		const checker = await actionlintChecker();
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(false);
+		expect(spawn).toHaveBeenCalledTimes(2);
+	});
 });

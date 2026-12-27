@@ -104,9 +104,11 @@ import { notifyUserDegradation } from "../user-notify.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import {
+	captureVerifiedToolPath,
 	forgetVerifiedToolPath,
 	noteVerifiedToolPath,
 	pathWalkMemoKey,
+	publishVerifiedToolPath,
 	resetVerifiedToolPaths,
 } from "../verified-tool-path.js";
 import { createGenerationMap } from "../generation-guard.js";
@@ -3930,6 +3932,12 @@ async function getToolPathResolved(
 		// so `checkArgs` is no verdict here either — a nonzero exit from that probe
 		// would drop a working PATH install for a managed one.
 		if (tool.verification === "tree-manifest") return tool.checkCommand;
+		// #6670 round 3 B: the verdict's evidence is read BEFORE the probe and
+		// published only if the same file, memo key and stamp survive it.
+		const pathCapture = captureVerifiedToolPath(
+			tool.checkCommand,
+			installerPlatform() === "win32",
+		);
 		let probeStalled = false;
 		const verified = await verifyToolBinary(
 			tool.checkCommand,
@@ -3945,14 +3953,10 @@ async function getToolPathResolved(
 				probeStalled = true;
 			},
 		);
-		if (verified) {
+		if (verified && pathCapture) {
 			// A verified PATH candidate's verdict is reusable by the runner (#6670).
 			// A stall is not a verdict: the runner still probes once, as before.
-			noteVerifiedToolPath(
-				toolId,
-				tool.checkCommand,
-				installerPlatform() === "win32",
-			);
+			publishVerifiedToolPath(toolId, pathCapture);
 		}
 		if (verified || probeStalled) return tool.checkCommand;
 		// One record per tool per session: the rejected candidate and the check

@@ -167,10 +167,12 @@ export interface ProbeEvidence {
 	 * 308ms. Without this field that half is invisible in latency.log, which
 	 * is exactly how the cost of a resolution rung escapes review.
 	 *
-	 * A release-managed tool pays one probe: `MANAGED_VERIFY_TIMEOUT_MS`
-	 * (5s) at the managed rung, whose verdict the checker takes instead of
-	 * spawning the same binary again (#6670); a PATH command the installer
-	 * already resolved is taken the same way.
+	 * A release-managed tool pays one probe when verification succeeds:
+	 * `MANAGED_VERIFY_TIMEOUT_MS` (5s) at the managed rung, whose verdict the
+	 * checker takes instead of spawning the same binary again (#6670); a PATH
+	 * command the installer already resolved is taken the same way. A timed-out
+	 * check is not a verdict and is followed by one more probe, the checker's
+	 * own first-use budget, so the worst case is the combined wait of the two.
 	 */
 	resolveMs?: number;
 	/**

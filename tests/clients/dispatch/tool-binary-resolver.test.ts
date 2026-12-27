@@ -25,11 +25,21 @@ import {
 	createDispatchContext,
 	dispatchForFile,
 } from "../../../clients/dispatch/dispatcher.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import {
+	createAvailabilityChecker,
 	resetDispatchAvailabilityState,
 	resolveToolCommandWithInstallFallback,
 } from "../../../clients/dispatch/runners/utils/runner-helpers.js";
+import {
+	noteSpawnTimeout,
+	resetSpawnTimeoutCooldowns,
+} from "../../../clients/spawn-timeout-cooldown.js";
+import { getVerifiedToolPath } from "../../../clients/verified-tool-path.js";
 import {
 	flushLatencyLog,
 	getLatencyLogPath,
@@ -149,6 +159,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		project = setupTestEnvironment("pi-lens-5410-app-");
 		vi.stubEnv("PATH", pathEnv.tmpDir);
 		resetDispatchAvailabilityState();
+		resetSpawnTimeoutCooldowns();
 		spawnCalls.length = 0;
 		safeSpawnAsync.mockClear();
 		clearCoverageNoticeState();
@@ -159,6 +170,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		project.cleanup();
 		resetProjectTrust();
 		resetDispatchAvailabilityState();
+		resetSpawnTimeoutCooldowns();
 		vi.unstubAllEnvs();
 	});
 
@@ -329,6 +341,191 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 			await import("../../../clients/verified-tool-path.js");
 		noteVerifiedToolPath("helm", "no-such-helm", process.platform === "win32");
 		expect(getVerifiedToolPath("helm")).toBeUndefined();
+	});
+
+	// #6670 round 3 A: a reused verdict never outranks a refusal the checker
+	// would have given. A command cooling down after a runtime timeout is
+	// refused before any probe, so it must be refused before reuse too.
+	it("refuses a reused PATH verdict while the command is in spawn-timeout cooldown (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = toolFilePath(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		resetSpawnTimeoutCooldowns();
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			noteSpawnTimeout({
+				tool: "helm",
+				command: "helm",
+				phase: "availability",
+			});
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBeNull();
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure);
+		} finally {
+			resetSpawnTimeoutCooldowns();
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	// #6670 round 3 A: the probe environment is part of the launch context. A
+	// reused verdict must not skip an environment whose PATH resolves another
+	// file, so the environment is consulted before reuse.
+	it("probes when the checker environment resolves another PATH file (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = toolFilePath(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const emptyDir = path.join(pathEnv.tmpDir, "empty-env-path");
+		fs.mkdirSync(emptyDir);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			let environmentCalls = 0;
+			const checker = createAvailabilityChecker(
+				"helm",
+				"",
+				["version", "--short"],
+				{
+					verifiedPathCommand: (cwd, env) =>
+						getVerifiedToolPath("helm", cwd, env),
+					environment: async () => {
+						environmentCalls += 1;
+						return { ...process.env, PATH: emptyDir };
+					},
+				},
+			);
+			expect(await checker.isAvailableAsync(project.tmpDir)).toBe(true);
+			expect(environmentCalls).toBe(1);
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	// #6670 round 3 B: evidence read after the probe can name a file the probe
+	// never ran. The replacement during the check is not the verified file, so
+	// the checker probes it once.
+	it("probes PATH again when the verified file is replaced during the installer check (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = toolFilePath(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		const original = safeSpawnAsync.getMockImplementation();
+		installer.resetResolvedPathCache();
+		try {
+			let swapped = false;
+			safeSpawnAsync.mockImplementation(
+				async (cmd: string, args: readonly string[] = []) => {
+					if (!swapped && toolBaseName(String(cmd)) === "helm") {
+						swapped = true;
+						fs.writeFileSync(
+							helm,
+							"#!/bin/sh\nexit 0\n# replaced during the check\n",
+						);
+						fs.chmodSync(helm, 0o755);
+					}
+					return original!(cmd, args);
+				},
+			);
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			if (original) safeSpawnAsync.mockImplementation(original);
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("probes PATH again when PATH changes during the installer check (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = toolFilePath(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const extra = path.join(pathEnv.tmpDir, "extra-during-check");
+		fs.mkdirSync(extra);
+		const installer = await import("../../../clients/installer/index.js");
+		const original = safeSpawnAsync.getMockImplementation();
+		installer.resetResolvedPathCache();
+		try {
+			let changed = false;
+			safeSpawnAsync.mockImplementation(
+				async (cmd: string, args: readonly string[] = []) => {
+					if (!changed && toolBaseName(String(cmd)) === "helm") {
+						changed = true;
+						vi.stubEnv("PATH", `${pathEnv.tmpDir}${path.delimiter}${extra}`);
+					}
+					return original!(cmd, args);
+				},
+			);
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			if (original) safeSpawnAsync.mockImplementation(original);
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("probes PATH again when a session reset lands during the installer check (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = toolFilePath(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		const original = safeSpawnAsync.getMockImplementation();
+		installer.resetResolvedPathCache();
+		resetDegradationLedger();
+		try {
+			let reset = false;
+			safeSpawnAsync.mockImplementation(
+				async (cmd: string, args: readonly string[] = []) => {
+					if (!reset && toolBaseName(String(cmd)) === "helm") {
+						reset = true;
+						installer.resetResolvedPathCache();
+					}
+					return original!(cmd, args);
+				},
+			);
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+			const dropped = getDegradationSummary().find(
+				(entry) => entry.kind === "generation-guard-stale-write",
+			);
+			expect(dropped?.latestReasons?.[0]?.subject).toContain(
+				"verified-tool-path:helm:helm",
+			);
+		} finally {
+			if (original) safeSpawnAsync.mockImplementation(original);
+			installer.resetResolvedPathCache();
+		}
 	});
 
 	// run-e: a present yamllint that rejects its probe is asked once per
@@ -618,6 +815,7 @@ describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", (
 		vi.stubEnv("PATH", pathEnv.tmpDir);
 		setProjectTrustState("trusted");
 		resetDispatchAvailabilityState();
+		resetSpawnTimeoutCooldowns();
 		spawnCalls.length = 0;
 		safeSpawnAsync.mockClear();
 		clearCoverageNoticeState();
@@ -629,6 +827,7 @@ describe("#5410 D10 hoisted monorepo: the walk is cwd up to the trusted root", (
 		outer.cleanup();
 		resetProjectTrust();
 		resetDispatchAvailabilityState();
+		resetSpawnTimeoutCooldowns();
 		vi.unstubAllEnvs();
 	});
 
