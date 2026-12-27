@@ -4,6 +4,7 @@ import {
 	setRequirePreExistingFixes,
 } from "../../clients/dispatch/late-delta.js";
 import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
+import { normalizeLoggedPath } from "../../clients/path-utils.js";
 import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2656,7 +2657,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		);
 	const reasons = async (file: string) =>
 		(await gaps())
-			.filter((row) => row.filePath === file)
+			.filter((row) => row.filePath === normalizeLoggedPath(file))
 			.map((row) => (row.metadata as any).reason);
 
 	it("reads an expired auxiliary on each poll a primary pays for", async () => {

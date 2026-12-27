@@ -20,6 +20,7 @@ import {
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
+import { normalizeLoggedPath } from "../../clients/path-utils.js";
 import {
 	flushLatencyLog,
 	getLatencyLogPath,
@@ -195,7 +196,7 @@ describe("a real send's auxiliary allowance (#6369)", () => {
 
 	const reasons = async (file: string) =>
 		(await gaps())
-			.filter((row) => row.filePath === file)
+			.filter((row) => row.filePath === normalizeLoggedPath(file))
 			.map((row) => (row.metadata as any).reason);
 
 	it.each([

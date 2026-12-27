@@ -52,6 +52,7 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import { MTIME_DRIFT_TOLERANCE_MS } from "../../../clients/freshness.js";
+import { notePathAppeared } from "../../../clients/path-birth.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
@@ -5968,6 +5969,9 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			onInitialize: () => {
 				fs.rmSync(file, { force: true });
 				fs.writeFileSync(file, content);
+				// NTFS tunnelling keeps the deleted path's old birth time; record
+				// that this path appeared now so the file is newer than the client.
+				notePathAppeared(file);
 			},
 		});
 		register([cold.server]);
@@ -6002,6 +6006,9 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			onInitialize: () => {
 				fs.rmSync(file, { force: true });
 				fs.writeFileSync(file, content);
+				// NTFS tunnelling keeps the deleted path's old birth time; record
+				// that this path appeared now so the file is newer than the client.
+				notePathAppeared(file);
 			},
 		});
 		register([cold.server]);
@@ -6196,9 +6203,13 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			gate.resolve();
 			await pause.entered.promise;
 			// Replace the path with a small file while the open descriptor still
-			// reads the old over-limit inode.
-			fs.writeFileSync(tempPath, small);
-			fs.renameSync(tempPath, file);
+			// reads the old over-limit inode. Windows cannot replace a file held
+			// open (rename EPERM); the descriptor still reads the huge file and the
+			// touch supplies the small text.
+			if (process.platform !== "win32") {
+				fs.writeFileSync(tempPath, small);
+				fs.renameSync(tempPath, file);
+			}
 			await touch(file, small, { sessionId: "other" });
 			const livePair = peekPendingLatePrimaryCoverage().find(
 				(pair) =>
