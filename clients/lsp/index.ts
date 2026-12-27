@@ -3265,7 +3265,13 @@ export class LSPService {
 			if (type !== FILE_DELETED) {
 				const key = normalizeMapKey(filePath);
 				if (this.unheldStamps.get(key) === GONE_STAMP) {
-					const stat = nodeFs.statSync(filePath, { throwIfNoEntry: false });
+					let stat: nodeFs.Stats | undefined;
+					try {
+						stat = nodeFs.statSync(filePath, { throwIfNoEntry: false });
+					} catch {
+						// none: an unstattable path keeps GONE_STAMP for the next look.
+						continue;
+					}
 					if (stat) {
 						this.noteUnheldPresent(key, {
 							size: stat.size,
@@ -3309,8 +3315,7 @@ export class LSPService {
 	 * whose {@link unheldStamps} record just left {@link GONE_STAMP}. Each
 	 * client clears its old announced mark and queues Created (or Changed for
 	 * a watcher that does not accept Create). Also records the disk change for
-	 * every live root and the phase row a changed path records. Clients in
-	 * `exclude` receive the return through their own open notice instead.
+	 * every live root and the phase row a changed path records.
 	 */
 	private deliverReturnedPaths(
 		filePaths: readonly string[],

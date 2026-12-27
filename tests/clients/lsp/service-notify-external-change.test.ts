@@ -6,6 +6,8 @@
  * file's matching servers — a server never spawned has no stale cache to
  * correct, so this must never spawn one just to deliver the notification.
  */
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getServersForFileWithConfig = vi.fn();
@@ -55,6 +57,8 @@ function makeClient() {
 		getDiagnostics: vi.fn(() => []),
 		notify: {
 			announceCreated: () => undefined,
+			announceReturned: vi.fn(),
+			flushWatched: vi.fn(),
 			open: vi.fn(async () => {}),
 			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
@@ -367,4 +371,55 @@ describe("LSPService.notifyOutOfBandFileChanges manifest routing (#5501)", () =>
 			expect(createLSPClient).not.toHaveBeenCalled();
 		},
 	);
+
+	it("delivers earlier returns and keeps an unstattable path gone for the next look", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
+		const service = new LSPService();
+		const server = makeServer("typescript");
+		const client = makeClient();
+		getServersForFileWithConfig.mockReturnValue([server]);
+		const internals = service as unknown as {
+			state: { clients: Map<string, unknown> };
+			unheldStamps: Map<string, { size: number; mtimeMs: number }>;
+			stampGone(key: string): void;
+		};
+		const first = "C:/repo/first.ts";
+		const second = "C:/repo/second.ts";
+		internals.state.clients.set("typescript:c:/repo", client);
+		internals.stampGone(normalizeMapKey(first));
+		internals.stampGone(normalizeMapKey(second));
+		const statSync = fs.statSync.bind(fs);
+		let refuseSecond = true;
+		const spy = vi.spyOn(fs, "statSync").mockImplementation(((
+			target: fs.PathLike,
+			...rest: never[]
+		) => {
+			if (target === second && refuseSecond)
+				throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+			if (target === first) return { size: 1, mtimeMs: 10 } as fs.Stats;
+			if (target === second) return { size: 2, mtimeMs: 20 } as fs.Stats;
+			return statSync(target, ...rest);
+		}) as never);
+		syncBuiltinESMExports();
+		try {
+			expect(() =>
+				service.notifyOutOfBandFileChanges([
+					{ filePath: first, type: 2 },
+					{ filePath: second, type: 2 },
+				]),
+			).not.toThrow();
+			expect(client.notify.announceReturned).toHaveBeenCalledWith([first]);
+			expect(internals.unheldStamps.get(normalizeMapKey(second))).toEqual({
+				size: -1,
+				mtimeMs: 0,
+			});
+			refuseSecond = false;
+			service.notifyOutOfBandFileChanges([{ filePath: second, type: 2 }]);
+			expect(client.notify.announceReturned).toHaveBeenCalledWith([second]);
+		} finally {
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
 });

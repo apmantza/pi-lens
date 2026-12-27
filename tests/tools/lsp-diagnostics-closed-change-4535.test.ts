@@ -1560,7 +1560,11 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 	function serverShim(
 		name: string,
 		traceFile: string,
-		options: { watchGlobs?: string; watchKind?: number } = {},
+		options: {
+			watchGlobs?: string;
+			watchKind?: number;
+			didCreate?: boolean;
+		} = {},
 	): string {
 		const shim = path.join(workspace, `r2-shim-${name}.mjs`);
 		fs.writeFileSync(
@@ -1575,6 +1579,9 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 				...(options.watchKind !== undefined
 					? [`process.env.FAKE_LSP_WATCH_KIND = "${options.watchKind}";`]
 					: []),
+				...(options.didCreate
+					? ['process.env.FAKE_LSP_DID_CREATE = "true";']
+					: []),
 				`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(traceFile)};`,
 				`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
 				"",
@@ -1586,6 +1593,10 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 	function projectConfig(
 		root: string,
 		servers: Record<string, { shim: string; extensions?: string[] }>,
+		options: {
+			overrides?: Record<string, { command: string[] }>;
+			disabledServers?: string[];
+		} = {},
 	): void {
 		write(path.join(root, "package.json"), "{}\n", true);
 		write(
@@ -1603,7 +1614,8 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 						},
 					]),
 				),
-				disabledServers: [
+				...(options.overrides ? { serverOverrides: options.overrides } : {}),
+				disabledServers: options.disabledServers ?? [
 					"typescript",
 					"deno",
 					"python",
@@ -1621,14 +1633,31 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 		fs.mkdirSync(traces, { recursive: true });
 		const primaryTrace = path.join(traces, "r2-two-primary.log");
 		const auxTrace = path.join(traces, "r2-two-aux.log");
-		projectConfig(root, {
-			"r2-primary": {
-				shim: serverShim("two-primary", primaryTrace, {
-					watchGlobs: "**/*.ts",
-				}),
+		projectConfig(
+			root,
+			{
+				"r2-primary": {
+					shim: serverShim("two-primary", primaryTrace, {
+						watchGlobs: "**/*.ts",
+					}),
+				},
 			},
-			"r2-aux": { shim: serverShim("two-aux", auxTrace) },
-		});
+			{
+				overrides: {
+					typos: {
+						command: [process.execPath, serverShim("two-aux", auxTrace)],
+					},
+				},
+				disabledServers: [
+					"typescript",
+					"deno",
+					"python",
+					"python-jedi",
+					"opengrep",
+					"ast-grep",
+				],
+			},
+		);
 		const main = path.join(root, "main.ts");
 		const dep = path.join(root, "dep.ts");
 		write(main, 'import { OLD } from "./dep";\nexport const x = OLD;\n', true);
@@ -1809,5 +1838,43 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 		write(dep, "export const OLD = 1;\n");
 		await diagnose({ path: main }, root);
 		expect(eventsAt(traceFile, dep, mark)).toEqual(["2"]);
+	}, 60_000);
+
+	it("sends didCreateFiles for a returned path whose watcher kind yields Changed", async () => {
+		const root = setupTestEnvironment(PREFIX).tmpDir;
+		const traceFile = path.join(traces, "r2-change-only-didcreate.log");
+		projectConfig(root, {
+			"r2-change-only-didcreate": {
+				shim: serverShim("change-only-didcreate", traceFile, {
+					watchGlobs: "**/*.ts",
+					watchKind: 2,
+					didCreate: true,
+				}),
+			},
+		});
+		const main = path.join(root, "main.ts");
+		const dep = path.join(root, "dep.ts");
+		write(main, 'import { OLD } from "./dep";\nexport const x = OLD;\n', true);
+		write(dep, "export const OLD = 1;\n", true);
+		await initLSPConfig(root);
+		await diagnose({ path: main }, root);
+		await diagnose({ path: main }, root);
+		fs.unlinkSync(dep);
+		await diagnose({ path: main }, root);
+		const mark = traceAt(traceFile).length;
+		write(dep, "export const OLD = 1;\n");
+		await diagnose({ path: main }, root);
+		expect(eventsAt(traceFile, dep, mark)).toEqual(["2"]);
+		const created = `created ${pathToFileURL(dep).href}`;
+		await waitFor(
+			() => traceAt(traceFile).slice(mark),
+			(lines) => lines.includes(created),
+			{ timeoutMs: 1_000, yieldControl: () => setImmediate() },
+		);
+		expect(
+			traceAt(traceFile)
+				.slice(mark)
+				.filter((line) => line.startsWith("created ")),
+		).toEqual([created]);
 	}, 60_000);
 });

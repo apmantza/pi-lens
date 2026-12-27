@@ -7018,10 +7018,10 @@ function watchedTypeForExisting(
 
 /**
  * #6660: the watched-files type for a path the service saw absent and present
- * again. Created only when the server's covering watcher accepts Create (and
+ * again. Created when no covering watcher exists or one accepts Create (and
  * `skipUnopenedCreatedWatch` does not hold for an unopened path); Change-only
- * and unwatched clients take Changed. Never reads `createdAnnounced` or the
- * bounded appearance cache.
+ * clients take Changed. Never reads `createdAnnounced` or the bounded
+ * appearance cache.
  */
 function returnedWatchedType(
 	state: LSPClientState,
@@ -7046,21 +7046,23 @@ function returnedWatchedType(
  * #6660: queue and flush a direct return notice for `filePaths`. The caller
  * (LSPService) already made the once-per-return decision from its absence
  * record; this clears any old announced mark and sends without consulting the
- * per-client memory or the appearance cache.
+ * per-client memory or the appearance cache. Each returned path matching
+ * `fileOperations.didCreate` gets `didCreateFiles` whatever its watched-files
+ * type is.
  */
 function handleAnnounceReturned(
 	state: LSPClientState,
 	filePaths: readonly string[],
 ): void {
 	if (!isClientAlive(state)) return;
-	const created: Array<{ filePath: string; uri: string }> = [];
+	const returned: Array<{ filePath: string; uri: string }> = [];
 	for (const filePath of filePaths) {
 		const normalizedPath = normalizeMapKey(filePath);
 		const uri = documentUri(state, filePath, normalizedPath);
 		const type = returnedWatchedType(state, filePath, normalizedPath);
 		enqueueWatchedChange(state, normalizedPath, uri, type, true);
-		if (type === FILE_CREATED) created.push({ filePath, uri });
-		else {
+		returned.push({ filePath, uri });
+		if (type !== FILE_CREATED) {
 			// The return replaces any older announced identity; mark the path as
 			// announced so a later announce/open in the same return cannot add a
 			// second Created event.
@@ -7072,7 +7074,7 @@ function handleAnnounceReturned(
 	state.watchQueue.flush();
 	void (async () => {
 		const didCreateUris: string[] = [];
-		for (const { filePath, uri } of created) {
+		for (const { filePath, uri } of returned) {
 			if (
 				await fileOperationFiltersMatch(
 					state.fileOperationFilters?.didCreate,

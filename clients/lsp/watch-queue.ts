@@ -131,12 +131,17 @@ function matcherFor(
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
 
-function readWatcher(watcher: unknown): WatchMatcher | undefined {
+function watcherAcceptsCreate(watcher: unknown): boolean {
 	const kind = (watcher as { kind?: unknown } | null | undefined)?.kind;
 	// LSP WatchKind: 1 Create, 2 Change, 4 Delete; omitted is 7. An unreadable
 	// value conservatively accepts Create.
-	const acceptsCreate =
-		typeof kind !== "number" || !Number.isFinite(kind) || (kind & 1) !== 0;
+	return typeof kind !== "number" || !Number.isFinite(kind) || (kind & 1) !== 0;
+}
+
+function readWatcher(
+	watcher: unknown,
+	acceptsCreate: boolean,
+): WatchMatcher | undefined {
 	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
 		?.globPattern;
 	const pattern =
@@ -195,10 +200,11 @@ export function readWatchMatchers(
 		return [matchAll];
 	}
 	return watchers.map((watcher) => {
-		const matcher = readWatcher(watcher);
+		const acceptsCreate = watcherAcceptsCreate(watcher);
+		const matcher = readWatcher(watcher, acceptsCreate);
 		if (matcher) return matcher;
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-		return matchAll;
+		return acceptsCreate ? matchAll : matcherFor(() => true, false);
 	});
 }
 
