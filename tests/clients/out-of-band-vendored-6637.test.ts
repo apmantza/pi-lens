@@ -192,6 +192,7 @@ describe("a look into vendored source folders (#6637)", () => {
 		write("vendor/go.mod", "module dep\n\ngo 1.21\n");
 		write("vendor/types.d.ts", "declare const OLD: number;\n");
 		write("vendor/src/lib.rs", "pub fn old() {}\n");
+		write("vendor/sub/vendors/nested.pyi", "old: int\n");
 		write("nested/third_party/pkg/types.pyi", "old: int\n");
 		write("node_modules/pkg/types.d.ts", "declare const IGNORED: number;\n");
 		write("target/types.d.ts", "declare const TARGET: number;\n");
@@ -204,6 +205,7 @@ describe("a look into vendored source folders (#6637)", () => {
 		write("vendor/Cargo.toml", 'name = "dep"\nversion = "0.2.0"\n');
 		write("vendor/go.mod", "module dep\n\ngo 1.22\n");
 		write("vendor/types.d.ts", "declare const NEW: number;\n");
+		write("vendor/sub/vendors/nested.pyi", "new: str\n");
 		write("nested/third_party/pkg/types.pyi", "new: str\n");
 		write("node_modules/pkg/types.d.ts", "declare const IGNORED: string;\n");
 		write("target/types.d.ts", "declare const TARGET: string;\n");
@@ -218,6 +220,7 @@ describe("a look into vendored source folders (#6637)", () => {
 			["nested/third_party/pkg/types.pyi", "changed"],
 			["vendor/Cargo.toml", "changed"],
 			["vendor/go.mod", "changed"],
+			["vendor/sub/vendors/nested.pyi", "changed"],
 			["vendor/types.d.ts", "changed"],
 		]);
 	}, 30_000);
@@ -328,6 +331,30 @@ describe("a look into vendored source folders (#6637)", () => {
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(root, "tool_result");
 		expect(seen).toEqual([]);
+	}, 30_000);
+
+	// lane: POSIX lane that is not root; win32 has no mode bits.
+	it("marks vendored files unconfirmed when a vendored folder is sealed", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		write("src/own.d.ts", "declare const OWN: number;\n");
+		write("vendor/types.d.ts", "declare const OLD: number;\n");
+		await lookForOutOfBandChanges(root, "tool_result");
+		fs.chmodSync(at("vendor"), 0o000);
+		try {
+			const evidence = await lookBeforeAnswer(
+				root,
+				[at("vendor/types.d.ts"), at("src/own.d.ts")],
+				{
+					closedFileWatchers: () => [watcherFor(root)],
+					livePrimaryClientRoots: () => [],
+				},
+			);
+			expect(evidence.mayBeStale(at("vendor/types.d.ts"))).toBe(true);
+			expect(evidence.mayBeStale(at("src/own.d.ts"))).toBe(false);
+		} finally {
+			fs.chmodSync(at("vendor"), 0o755);
+		}
 	}, 30_000);
 
 	it("establishes the baseline without Created when the first readable look follows an over-budget look", async () => {
