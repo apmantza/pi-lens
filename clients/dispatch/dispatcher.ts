@@ -3089,6 +3089,8 @@ interface LateRunTarget {
 	ctx: DispatchContext;
 	semantic: OutputSemantic;
 	markedAtMs: number;
+	/** The delta answer from the evidence the run started with. */
+	place: (result: RunnerResult) => RunnerResult;
 }
 
 const RETRY_PENDING_NOTE =
@@ -3113,7 +3115,9 @@ function publishLateResult(
 		runnerId,
 		markedAtMs,
 		...(ctx.writeIndex !== undefined && { writeIndex: ctx.writeIndex }),
-		promise: Promise.resolve(result),
+		promise: Promise.resolve(
+			target.place(attributeGeneratedResult(ctx, result)),
+		),
 		...(ctx.sessionGeneration && { session: ctx.sessionGeneration }),
 		...(ctx.sessionId !== undefined && { sessionId: ctx.sessionId }),
 	});
@@ -3263,9 +3267,17 @@ async function runRunner(
 	} = {},
 ): Promise<RunnerResult> {
 	const startedAtMs = Date.now();
-	const target = { ctx, semantic: defaultSemantic, markedAtMs: startedAtMs };
 	// Only a post-write dispatch has a turn end to deliver a later answer to.
 	const postWrite = ctx.writeIndex !== undefined;
+	const target: LateRunTarget = {
+		ctx,
+		semantic: defaultSemantic,
+		markedAtMs: startedAtMs,
+		// Pinned to the evidence this run started with, never a later edit's.
+		place: postWrite
+			? lateDeltaAnswer(ctx, runner.id, deltaBaselineFactKey(ctx.filePath))
+			: (result) => result,
+	};
 	// #5413: a runner whose own spawn timed out this session is not run again,
 	// not even for its availability probe: a wedged binary does not heal between
 	// edits. "Not checked", never clean; the skip is recorded once per session.
@@ -3375,12 +3387,20 @@ async function runRunner(
 			} else if (postWrite) {
 				// A late rejection reached no result, so there is nothing to tell.
 				void Promise.allSettled([runnerPromise]).then(([late]) => {
-					if (late.status === "fulfilled" && hasUsableResult(late.value.value))
-						publishLateResult(
-							target,
-							runner.id,
-							normalizeRunnerResult(ctx, late.value.value, defaultSemantic),
-						);
+					if (late.status !== "fulfilled" || !hasUsableResult(late.value.value))
+						return;
+					const lateResult = normalizeRunnerResult(
+						ctx,
+						late.value.value,
+						defaultSemantic,
+					);
+					publishLateResult(
+						target,
+						runner.id,
+						identity.startRefused && lateResult.diagnostics.length === 0
+							? skipped("trust-refused")
+							: lateResult,
+					);
 				});
 			}
 			if (outcome === undefined)

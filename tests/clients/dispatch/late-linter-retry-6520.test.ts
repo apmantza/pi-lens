@@ -13,6 +13,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RunnerResult } from "../../../clients/dispatch/types.js";
 import { makeFakeChild } from "../../support/fake-child.js";
 
 const spawnMock = vi.fn();
@@ -39,6 +40,7 @@ const { flightTail, resetObservedRunnerLatency, runnerFlightKey } =
 const {
 	clearCoverageNoticeState,
 	createDispatchContext,
+	deltaBaselineFactKey,
 	dispatchForFile,
 	RunnerRegistry,
 } = await import("../../../clients/dispatch/dispatcher.js");
@@ -50,7 +52,11 @@ const { consumeTurnEndFindings } =
 const { RuntimeCoordinator } =
 	await import("../../../clients/runtime-coordinator.js");
 const { handleTurnEnd } = await import("../../../clients/runtime-turn.js");
+const { readTranscript, toldRow, withToldTexts } =
+	await import("../../../clients/transcript-delivery.js");
 const { safeSpawnAsync } = await import("../../../clients/safe-spawn.js");
+const { resetProjectTrust, setProjectTrustState } =
+	await import("../../../clients/project-trust.js");
 const {
 	isInSpawnTimeoutCooldown,
 	noteSpawnTimeout,
@@ -155,13 +161,17 @@ function finding(filePath: string) {
 	};
 }
 
-const CLEAN = { status: "succeeded", diagnostics: [], semantic: "none" };
+const CLEAN = {
+	status: "succeeded" as const,
+	diagnostics: [],
+	semantic: "none" as const,
+};
 
 function found(file: string) {
 	return {
-		status: "succeeded",
+		status: "succeeded" as const,
 		diagnostics: [finding(file)],
-		semantic: "warning",
+		semantic: "warning" as const,
 	};
 }
 
@@ -171,15 +181,23 @@ async function dispatch(
 	file: string,
 	postWrite = true,
 	id = RUNNER,
+	options: {
+		ranges?: Array<{ start: number; end: number }>;
+		prepare?: (
+			facts: InstanceType<typeof FactStore>,
+			ctx: ReturnType<typeof createDispatchContext>,
+		) => void;
+	} = {},
 ) {
 	writeIndex += 1;
+	const facts = new FactStore();
 	const ctx = createDispatchContext(
 		file,
 		dir,
 		{ getFlag: () => false },
-		new FactStore(),
+		facts,
 		false,
-		undefined,
+		options.ranges ?? (postWrite ? [{ start: 1, end: 1 }] : undefined),
 		undefined,
 		postWrite ? writeIndex : undefined,
 		undefined,
@@ -187,6 +205,12 @@ async function dispatch(
 		runtime.captureSessionGeneration(),
 		SESSION,
 	);
+	facts.setFileFact(
+		ctx.filePath,
+		"file.content",
+		fs.readFileSync(ctx.filePath, "utf8"),
+	);
+	options.prepare?.(facts, ctx);
 	runtime.bumpFileSeq(file);
 	cacheManager.addModifiedRange(
 		file,
@@ -199,7 +223,7 @@ async function dispatch(
 	return dispatchForFile(ctx, [{ mode: "all", runnerIds: [id] }], registry);
 }
 
-async function turnEnd(cwd: string): Promise<string> {
+async function turnEnd(cwd: string, transcript?: any): Promise<string> {
 	await handleTurnEnd({
 		ctxCwd: cwd,
 		getFlag: () => false,
@@ -223,6 +247,7 @@ async function turnEnd(cwd: string): Promise<string> {
 		testRunnerClient: { getTestRunTarget: () => null },
 		resetLSPService: () => {},
 		resetFormatService: () => {},
+		...(transcript ? { transcript } : {}),
 	} as any);
 	return (
 		consumeTurnEndFindings(cacheManager, cwd, runtime)?.messages?.[0]
@@ -441,7 +466,9 @@ describe("a run that outlives the dispatcher budget (#6520)", () => {
 		// The first run lapsed its budget, so this write is collect-later.
 		const second = write(dir, "b.ts");
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		await dispatch(registry, dir, second);
+		await dispatch(registry, dir, second, true, RUNNER, {
+			ranges: [{ start: 1, end: 1 }],
+		});
 		await vi.advanceTimersByTimeAsync(80);
 		vi.useRealTimers();
 		state.answers[1]?.(found(second));
@@ -897,6 +924,267 @@ describe("a retry checks the present before it starts (#6520)", () => {
 		expect(next.output).toContain(PENDING);
 		expect(state.starts).toBe(3);
 	}, 30_000);
+});
+
+const rowOf = (
+	file: string,
+	message: string,
+	severity: "error" | "warning" = "warning",
+	line = 1,
+) => ({
+	id: message,
+	rule: message,
+	message,
+	filePath: file,
+	line,
+	column: 1,
+	tool: RUNNER,
+	severity,
+	semantic: "warning" as const,
+});
+
+describe("a late linter result follows the delta rule (#6625, #6520)", () => {
+	it("leaves an old warning out, and shows errors and a warning new in the edit", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { state, registry } = gated();
+		await dispatch(registry, dir, file, true, RUNNER, {
+			ranges: [{ start: 1, end: 1 }],
+			prepare(facts, ctx) {
+				facts.setBoundedSessionFact(deltaBaselineFactKey(ctx.filePath), [
+					rowOf(ctx.filePath, "OLDWARNMARK"),
+					rowOf(ctx.filePath, "OLDERRMARK", "error"),
+				]);
+			},
+		});
+		const ctxPath = path.resolve(file);
+		state.answers[0]?.({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				rowOf(ctxPath, "OLDWARNMARK"),
+				rowOf(ctxPath, "OLDERRMARK", "error"),
+				rowOf(ctxPath, "NEWWARNMARK"),
+				rowOf(ctxPath, "NEWERRMARK", "error"),
+			],
+		});
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("NEWWARNMARK");
+		expect(delivered).toContain("NEWERRMARK");
+		expect(delivered).toContain("OLDERRMARK");
+		expect(delivered).not.toContain("OLDWARNMARK");
+	});
+
+	it("pins the baseline to the run that started, not a newer edit", async () => {
+		const dir = project();
+		const file = write(dir);
+		let facts!: InstanceType<typeof FactStore>;
+		const { state, registry } = gated();
+		await dispatch(registry, dir, file, true, RUNNER, {
+			ranges: [{ start: 1, end: 1 }],
+			prepare(f, ctx) {
+				facts = f;
+				f.setBoundedSessionFact(deltaBaselineFactKey(ctx.filePath), [
+					rowOf(ctx.filePath, "OLDWARNMARK"),
+				]);
+			},
+		});
+		const ctxPath = path.resolve(file);
+		// A newer edit replaces the snapshot before the late answer lands.
+		facts.setBoundedSessionFact(deltaBaselineFactKey(ctxPath), []);
+		state.answers[0]?.({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctxPath, "OLDWARNMARK")],
+		});
+		await idle(dir);
+		expect(await turnEnd(dir)).not.toContain("OLDWARNMARK");
+	});
+});
+
+describe("a late result of an attribute-generated file (#6647, #6520)", () => {
+	it("keeps only its secret finding", async () => {
+		const dir = project();
+		const file = write(dir);
+		const facts = new FactStore();
+		const ctx = createDispatchContext(
+			file,
+			dir,
+			{ getFlag: () => false },
+			facts,
+			false,
+			undefined,
+			undefined,
+			++writeIndex,
+			undefined,
+			undefined,
+			runtime.captureSessionGeneration(),
+			SESSION,
+		);
+		facts.setFileFact(
+			ctx.filePath,
+			"file.content",
+			fs.readFileSync(ctx.filePath, "utf8"),
+		);
+		const generatedCtx = {
+			...ctx,
+			fileRole: "generated" as const,
+			generatedEvidence: "attribute" as const,
+		};
+		let answer!: (result: RunnerResult) => void;
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: "ast-grep-napi",
+				appliesTo: ["jsts"],
+				priority: 1,
+				timeoutMs: 30,
+				run: () => new Promise<RunnerResult>((resolve) => (answer = resolve)),
+			}),
+		);
+		const edit = dispatchForFile(
+			generatedCtx,
+			[{ mode: "all", runnerIds: ["ast-grep-napi"] }],
+			registry,
+		);
+		await edit;
+		const ctxPath = path.resolve(file);
+		answer({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				{
+					...rowOf(ctxPath, "FINDSECRET", "error"),
+					defectClass: "secrets" as const,
+				},
+				rowOf(ctxPath, "PLAINMARK", "error"),
+			],
+		});
+		await idle(dir, "ast-grep-napi");
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("FINDSECRET");
+		expect(delivered).not.toContain("PLAINMARK");
+	});
+});
+
+describe("a refused late answer (#6520)", () => {
+	it("publishes a trust refusal, never a clean late answer", async () => {
+		setProjectTrustState("untrusted");
+		try {
+			const dir = project();
+			const file = write(dir);
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => (release = resolve));
+			const registry = new RunnerRegistry();
+			registry.register(
+				asRunner({
+					id: RUNNER,
+					appliesTo: ["jsts"],
+					priority: 1,
+					timeoutMs: 30,
+					run: async () => {
+						await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+						await held;
+						return CLEAN;
+					},
+				}),
+			);
+			await dispatch(registry, dir, file);
+			release();
+			await idle(dir);
+			const delivered = await turnEnd(dir);
+			expect(delivered).toContain("Deferred runner slow-lint skipped");
+			expect(delivered).toContain("pi has not trusted the project");
+			expect(delivered).not.toContain("checked clean");
+		} finally {
+			resetProjectTrust();
+		}
+	});
+});
+
+describe("a finding is told once (#6520)", () => {
+	it("tells a late finding once when the first answer and its retry both carry it", async () => {
+		const dir = project();
+		const file = write(dir);
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const state = { starts: 0 };
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				timeoutMs: 100,
+				run: async () => {
+					state.starts += 1;
+					await safeSpawnAsync(process.execPath, ["lint"], { timeout: 40 });
+					if (state.starts === 1) await held;
+					return found(path.resolve(file));
+				},
+			}),
+		);
+		await dispatch(registry, dir, file);
+		release();
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered.split("late finding")).toHaveLength(2);
+	});
+
+	it.each(["in time", "late", "idle message"] as const)(
+		"does not tell a finding already told by the %s",
+		async (source) => {
+			const dir = project();
+			const file = write(dir);
+			const { state, registry } = gated();
+			const tell = rowOf(path.resolve(file), "TOLDONCEMARK", "error");
+			const told = toldRow(tell, "a.ts", path.resolve(file));
+			const transcript =
+				source === "in time"
+					? (() => {
+							const text = "told in time";
+							const details = withToldTexts({}, [{ text, rows: [told] }]);
+							const entry = {
+								type: "message",
+								message: {
+									role: "toolResult",
+									content: [{ type: "text", text }],
+									details,
+								},
+							};
+							return readTranscript({
+								getBranch: () => [entry],
+								buildContextEntries: () => [entry],
+							} as any);
+						})()
+					: (() => {
+							const entry = {
+								type: "custom_message",
+								customType:
+									source === "late"
+										? "pilens:finding"
+										: "late-auxiliary-findings",
+								details: {
+									deliveries: [{ id: "told", source: "late-findings" }],
+									rows: [told],
+								},
+							};
+							return readTranscript({
+								getBranch: () => [entry],
+								buildContextEntries: () => [entry],
+							} as any);
+						})();
+			await dispatch(registry, dir, file);
+			state.answers[0]?.({
+				status: "succeeded",
+				semantic: "warning",
+				diagnostics: [tell],
+			});
+			await idle(dir);
+			expect(await turnEnd(dir, transcript)).not.toContain("TOLDONCEMARK");
+		},
+	);
 });
 
 // Recurrence (F12, #6520): a retry with no cached probe verdict (here: it moved
