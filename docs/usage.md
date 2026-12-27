@@ -70,20 +70,26 @@ project scan buffers pending paths in walk order and calls `git check-attr
 --stdin` when the buffer reaches 256 paths or kept plus buffered paths could
 reach `maxFiles`. A failed or timed-out git read falls back to the path/content
 rules with one bounded record and retries after a short growing pause. A
-symlinked file is queried by its repository path, not its target. A sparse
-checkout's child `.gitattributes` that exists only in the index is not read.
+symlinked file is queried by its repository path, not its target. A
+`.gitattributes` that exists only in the index, as in a sparse checkout, does
+not start the check. If another attribute file starts it, git also reads the
+index copy, and a later change to that copy alone is not noticed.
 
 Normal analysis skips generated files, but secret scanning still covers files
 that are generated only by the attribute: dispatch and the commit gate run the
 secret-capable in-process lanes (`tree-sitter`, `ast-grep-napi`, `fact-rules`),
-and the gitleaks, trivy, and opengrep command scanners still scan the
-repository. The opengrep auxiliary language-server scanner is not run on an
+and the gitleaks, trivy, and opengrep command scanners do not skip them when
+they run. At session start gitleaks needs an opt-in signal in the project, such
+as `.gitleaks.toml`; trivy needs `trivy.enabled` and a dependency manifest. The
+opengrep auxiliary language-server scanner is not run on an
 attribute-generated file because editing one must not start or ask the primary
 language server; use the opengrep command scanner for that coverage. A failed,
 missing, or inconclusive secret check keeps its own runner and coverage state
 instead of reading as a generated skip. In a project scan ordinary files take
-the `maxFiles` budget before attribute-generated secret files, and any secret
-file left out marks the scan incomplete.
+the `maxFiles` budget before attribute-generated files. The scan is marked
+incomplete when attribute-generated files it found do not fit the budget. Files
+it never reached, because ordinary files filled the budget first, are not
+reported.
 
 ## Agent tools
 
