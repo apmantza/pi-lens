@@ -102,9 +102,10 @@ const openedHomes: Array<{ restore: () => void }> = [];
 beforeEach(() => {
 	resetDegradationLedger();
 	createLSPClient.mockReset();
-	// The stub never answers `initialize`: the handshake times out, exactly as
-	// it does at a root opengrep cannot finish walking.
-	createLSPClient.mockRejectedValue(new Error("Timeout after 15000ms"));
+	// A hard start failure at the root opengrep cannot finish walking. It is
+	// deliberately not the typed #6638 timeout: that is a slow start and never
+	// latches, while this test uses the permanent latch to identify the key.
+	createLSPClient.mockRejectedValue(new Error("initialize failed"));
 });
 
 afterEach(() => {
