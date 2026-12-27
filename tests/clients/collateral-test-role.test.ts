@@ -46,7 +46,7 @@ describe("isTestRoleCollateral — classifier-positive coverage", () => {
 
 	it("fail-open: a classifier throw RETAINS the candidate (never a silent drop)", async () => {
 		vi.doMock("../../clients/file-role.js", () => ({
-			detectFileRole: () => {
+			isTestRolePath: () => {
 				throw new Error("role classification unavailable");
 			},
 		}));

@@ -247,7 +247,7 @@ const EXPECTED_WRAPPERS = [
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/git-check-attr.ts#resolvePendingGitAttributes:3b995e35~0f8a6d30",
+		"clients/git-check-attr.ts#resolvePendingGitAttributes:13efe69d~0f8a6d30",
 		"asks git check-attr from the repository top carried by each attribute token, the directory whose repository attributes the query reports on",
 	],
 	[
@@ -410,7 +410,7 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/git-check-attr.ts#runGitAttributeRead:4826d029~dbf27697",
+		"clients/git-check-attr.ts#runGitAttributeRead:5b69fb58~dbf27697",
 		"cwd is runGitAttributeRead's own cwd parameter, the repository top for the attribute query; the wrapper's one call site passes that resolved top",
 	],
 	[

@@ -30,6 +30,7 @@ import {
 	classifyGeneratedOrArtifactDetailed,
 	type GeneratedArtifactEvidence,
 } from "../generated-artifacts.js";
+import { createGitAttributeWalkMemo } from "../git-check-attr.js";
 import { isTestFile } from "../file-utils.js";
 import { getPrimaryDispatchGroup } from "../language-policy.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
@@ -332,7 +333,14 @@ export function createDispatchContext(
 			: absoluteFilePath;
 	const kind = detectFileKind(kindFilePath);
 	const contentPrefix = readFilePrefix(normalizedFilePath);
-	const fileRole = detectFileRole(normalizedFilePath, contentPrefix);
+	// One per-edit walk memo shared by the role probe and the evidence probe
+	// below: a single file edit pays the ancestor attribute-file stats once.
+	const attributeMemo = createGitAttributeWalkMemo();
+	const fileRole = detectFileRole(
+		normalizedFilePath,
+		contentPrefix,
+		attributeMemo,
+	);
 	// Captured once here so the generated short-circuit below can emit a
 	// `dispatch_skipped_generated` record carrying the deciding evidence tier
 	// and the measured line-shape statistic — without re-reading the file
@@ -340,10 +348,14 @@ export function createDispatchContext(
 	// read for role detection, so this classification costs no extra I/O.
 	const generatedDetail =
 		fileRole === "generated"
-			? classifyGeneratedOrArtifactDetailed(normalizedFilePath, {
-					content: contentPrefix,
-					includeDeclarations: false,
-				})
+			? classifyGeneratedOrArtifactDetailed(
+					normalizedFilePath,
+					{
+						content: contentPrefix,
+						includeDeclarations: false,
+					},
+					attributeMemo,
+				)
 			: undefined;
 	const projectConfig = loadPiLensProjectConfig(normalizedCwd);
 	// One resolution from the file's config owner, read by both policy keys,

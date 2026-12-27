@@ -33,7 +33,7 @@ import {
 } from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
 import { detectFileKind, KIND_EXTENSIONS } from "../file-kinds.js";
-import { detectFileRole } from "../file-role.js";
+import { detectFileRole, isTestRolePath } from "../file-role.js";
 import { getProjectDataDir } from "../file-utils.js";
 import { collectUntrackedIgnoredIds } from "../git-tracked-ignore.js";
 import { isStaleStageFile } from "../instance-reaper.js";
@@ -3915,7 +3915,7 @@ function upsertChangedSymbols(
 	filePath: string,
 ): void {
 	// #260: tests aren't in the graph, so don't track their changed symbols.
-	if (detectFileRole(filePath) === "test") return;
+	if (isTestRolePath(filePath)) return;
 	const normalized = normalizeMapKey(filePath);
 	const changed = facts.getBoundedSessionFact<string[]>(
 		`${CHANGED_SYMBOLS_PREFIX}${normalized}`,
@@ -4308,7 +4308,7 @@ export async function captureReviewGraphStructuralIr(
 	borrowed: ReadonlyFactStore,
 ): Promise<{ complete: boolean; structural?: ReviewGraphStructuralIr }> {
 	const kind = detectFileKind(filePath);
-	if (!kind || !MAIN_KINDS.has(kind) || detectFileRole(filePath) === "test") {
+	if (!kind || !MAIN_KINDS.has(kind) || isTestRolePath(filePath)) {
 		return { complete: true };
 	}
 	if (kind === "jsts") {
@@ -4844,7 +4844,7 @@ async function addFileToGraph(
 	if (!kind || !MAIN_KINDS.has(kind)) return;
 	// #260: tests aren't graph-relevant — guard the per-file chokepoint too so
 	// the incremental/cascade path (a changed *.test.ts) never adds them either.
-	if (detectFileRole(file) === "test") return;
+	if (isTestRolePath(file)) return;
 	const contentHash =
 		typeof contentOverride === "string"
 			? reviewGraphIrContentHash(contentOverride)
@@ -5525,7 +5525,7 @@ async function tryIncrementalFromCache(
 
 function hasGraphKindExtension(file: string): boolean {
 	const kind = detectFileKind(file);
-	return !!kind && MAIN_KINDS.has(kind) && detectFileRole(file) !== "test";
+	return !!kind && MAIN_KINDS.has(kind) && !isTestRolePath(file);
 }
 
 type SeqFastpathResult =

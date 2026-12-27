@@ -196,6 +196,21 @@ describe("Windows resolution honors the CALLER's env, not just ambient process.e
 		expect(spawnOptions.env?.PATHEXT).toBe(".CMD");
 	});
 
+	it("sync safeSpawn passes maxBuffer through to spawnSync on win32", () => {
+		const managedBin = "C:\\__pi_lens_env_plumbing_buffer__\\managed\\bin";
+		const managedTool = path.win32.join(managedBin, "widget-tool.cmd");
+		markFilesAsPresent(managedTool);
+		spawnSyncMock.mockClear();
+		const result = safeSpawn("widget-tool", ["--version"], {
+			cwd: "C:\\workspace",
+			env: { PATH: managedBin, PATHEXT: ".CMD" },
+			maxBuffer: 2_048,
+		});
+		expect(result.error).toBeUndefined();
+		const call = spawnSyncMock.mock.calls[0];
+		expect(call?.[2].maxBuffer).toBe(2_048);
+	});
+
 	// #4930: the win32 branch composes the environment case-insensitively, so the
 	// default must beat an ambient spelling of another case and still lose to a
 	// caller override of any case.
