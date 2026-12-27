@@ -1207,6 +1207,8 @@ jobs:
       - name: Fail a failed or under-executed Windows Vitest subset
         if: always()
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           if [[ "${{ steps.windows-vitest.outcome }}" == "failure" ]]; then
             failures="$(node scripts/lib/windows-vitest-failure-count.mjs "$RUNNER_TEMP/windows-vitest.log")"
@@ -1216,8 +1218,14 @@ jobs:
           # #4518: a subset whose files all skip (or whose log has no summary) is
           # green on the outcome alone. The floor is just over half of the 2516 tests
           # the full config lane ran (tests/fixtures/nightly-floors/measurements.json);
-          # the narrowed #5182 subset must still clear it.
-          executed="$(node scripts/lib/windows-vitest-failure-count.mjs "$RUNNER_TEMP/windows-vitest.log" --executed 2>/dev/null || true)"
+          # the narrowed #5182 subset must still clear it. On a pull request the
+          # count comes from the JSON report scoped to metadata.subset, never from
+          # the combined log; push, schedule and merge keep the log count.
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            executed="$(node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json" --executed-count 2>/dev/null || true)"
+          else
+            executed="$(node scripts/lib/windows-vitest-failure-count.mjs "$RUNNER_TEMP/windows-vitest.log" --executed 2>/dev/null || true)"
+          fi
           node scripts/assert-evaluated.mjs --count "windows-vitest=${executed}" --floor 1260
 
       # #6122: the same run-result skip census on the Windows unit lane, whose

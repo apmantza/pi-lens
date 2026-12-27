@@ -348,6 +348,26 @@ describe("Windows Vitest workflow contract (#2536)", () => {
 
 	// Recurrence: #4042 review F1 — a Vitest crash creates an empty log, so an
 	// absent summary must stay visibly unavailable rather than becoming zero.
+	it("counts the pull request Windows floor over the report subset only", () => {
+		const job = readWorkflow().jobs["unit-tests-windows"];
+		const failure = (job?.steps ?? []).find(
+			(step) =>
+				step.name === "Fail a failed or under-executed Windows Vitest subset",
+		);
+		const run = String(failure?.run ?? "");
+		expect(failure?.env?.EVENT_NAME).toBe("${{ github.event_name }}");
+		expect(run).toContain('if [[ "$EVENT_NAME" == "pull_request" ]]; then');
+		expect(run).toContain(
+			'node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json" --executed-count',
+		);
+		expect(run).toContain(
+			'else\n  executed="$(node scripts/lib/windows-vitest-failure-count.mjs "$RUNNER_TEMP/windows-vitest.log" --executed 2>/dev/null || true)"',
+		);
+		expect(run).toContain(
+			'node scripts/assert-evaluated.mjs --count "windows-vitest=${executed}" --floor 1260',
+		);
+	});
+
 	it("reports an unknown count when Vitest emits no summary", () => {
 		const raw = readFileSync(WORKFLOW_PATH, "utf8");
 		const job = readWorkflow().jobs["unit-tests-windows"];

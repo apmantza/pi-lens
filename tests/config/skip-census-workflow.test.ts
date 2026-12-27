@@ -33,6 +33,7 @@ function steps(job: string): Step[] {
 function censusStep(job: string, lane: string): Step | undefined {
 	return steps(job).find(
 		(step) =>
+			step.name === "Skip census" &&
 			typeof step.run === "string" &&
 			step.run.includes(SCRIPT) &&
 			step.run.includes(`--lane ${lane}`),
@@ -88,7 +89,10 @@ describe("ci.yml skip census steps (#6122)", () => {
 
 	it("names one census step per wired lane", () => {
 		const all = [...steps("test"), ...steps("unit-tests-windows")].filter(
-			(step) => typeof step.run === "string" && step.run.includes(SCRIPT),
+			(step) =>
+				step.name === "Skip census" &&
+				typeof step.run === "string" &&
+				step.run.includes(SCRIPT),
 		);
 		assertNonEmptyScan("skip census steps", all.length, 2);
 		expect(all).toHaveLength(2);

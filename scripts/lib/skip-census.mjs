@@ -14,6 +14,13 @@
 // skip anywhere (an opt-in integration case, an absent optional tool, a
 // root-only guard) with a census row, coupling this gate to unrelated suites.
 //
+// Scope (#6122 round 10): `scopeReport` is the one scoped view of a parsed
+// report (files, assertions, executed = passed + failed). The census and the
+// Windows execution floor both read it. Census identity checks (colliding skip
+// titles) apply only to files in scope; structural report checks stay on the
+// whole report; a scope with no assertions is a refusal, while an in-scope file
+// whose assertions are all skipped is valid evidence.
+//
 // Pure: no fs, process or network access. The CLI reads the files and prints
 // the verdict; tests drive this module over real vitest JSON reports and plain
 // fixtures.
@@ -208,8 +215,8 @@ export function readReport(report, options = {}) {
 		const resolved = resolveReportFile(result.name, root);
 		if (resolved.error) return { error: resolved.error };
 		const file = resolved.file;
-		const tests = files.get(file) ?? new Map();
-		files.set(file, tests);
+		const entries = files.get(file) ?? [];
+		files.set(file, entries);
 		for (const [
 			assertionIndex,
 			assertion,
@@ -244,22 +251,63 @@ export function readReport(report, options = {}) {
 					error: `report assertion ${file} > ${title} has ${seen}; expected passed, failed, skipped, pending or todo`,
 				};
 			}
-			if (
-				tests.has(title) &&
-				(SKIPPED_STATUSES.has(status) || SKIPPED_STATUSES.has(tests.get(title)))
-			)
-				return {
-					error: `report file ${file} has colliding assertion titles ${JSON.stringify(title)}; identities involving a skip must have distinct joined titles`,
-				};
 			assertions += 1;
-			tests.set(title, status);
+			entries.push({ title, status });
 			if (SKIPPED_STATUSES.has(status)) skipped.push({ file, title, status });
 		}
 	}
 	if (files.size === 0) return { error: "report is empty (no test files)" };
 	if (assertions === 0)
 		return { error: "report is empty (no test assertions)" };
-	return { files, skipped };
+	return { files, assertions, skipped };
+}
+
+/**
+ * Return the report's scoped view: files (and their title -> status map),
+ * assertion count, and executed count (passed + failed), optionally limited to
+ * the supplied file subset. Census identity checks apply only to files in the
+ * view, and an empty scope (no test assertions) refuses rather than reading
+ * clean with zero files.
+ */
+export function scopeReport(parsed, subset) {
+	if (!parsed || typeof parsed !== "object")
+		return { error: "report is not parsed" };
+	if (parsed.error) return { error: parsed.error };
+	if (!(parsed.files instanceof Map)) return { error: "report is not parsed" };
+	const scope =
+		subset === undefined || subset === null
+			? null
+			: subset instanceof Set
+				? subset
+				: new Set(subset);
+	const files = new Map();
+	const skipped = [];
+	let assertions = 0;
+	let executed = 0;
+	for (const [file, entries] of parsed.files) {
+		if (scope && !scope.has(file)) continue;
+		const seen = new Map();
+		const titles = new Map();
+		for (const entry of entries) {
+			const { title, status } = entry;
+			if (
+				seen.has(title) &&
+				(SKIPPED_STATUSES.has(status) || SKIPPED_STATUSES.has(seen.get(title)))
+			)
+				return {
+					error: `report file ${file} has colliding assertion titles ${JSON.stringify(title)}; identities involving a skip must have distinct joined titles`,
+				};
+			seen.set(title, status);
+			titles.set(title, status);
+			assertions += 1;
+			if (status === "passed" || status === "failed") executed += 1;
+			if (SKIPPED_STATUSES.has(status)) skipped.push({ file, title, status });
+		}
+		files.set(file, titles);
+	}
+	if (assertions === 0)
+		return { error: "report has no test assertions in scope" };
+	return { files, assertions, executed, skipped };
 }
 
 /**
@@ -301,18 +349,15 @@ export function judgeReport({
 		findings.push(`${label}: ${parsed.error}`);
 		return result;
 	}
-	const scope =
-		scopeFiles === undefined
-			? null
-			: scopeFiles instanceof Set
-				? scopeFiles
-				: new Set(scopeFiles);
-	const judgedFiles = scope
-		? new Map([...parsed.files].filter(([file]) => scope.has(file)))
-		: parsed.files;
+	const scoped = scopeReport(parsed, scopeFiles);
+	if (scoped.error) {
+		findings.push(`${label}: ${scoped.error}`);
+		return result;
+	}
+	const judgedFiles = scoped.files;
 	result.fileCount = judgedFiles.size;
-	const judgedSkipped = parsed.skipped.filter(
-		(skip) => inLaneScope(skip.file, lane) && (!scope || scope.has(skip.file)),
+	const judgedSkipped = scoped.skipped.filter((skip) =>
+		inLaneScope(skip.file, lane),
 	);
 	result.skippedCount = judgedSkipped.length;
 

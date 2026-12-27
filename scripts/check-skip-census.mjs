@@ -22,9 +22,15 @@
  * the run root, colliding skip identities, invalid report status, empty
  * report, missing or malformed census); 2 usage error.
  *
+ * Scope (#6122 round 10): `--metadata` scopes the win32 census to
+ * `metadata.subset` and `--executed-count` prints only the scoped executed
+ * count (passed + failed) for the Windows floor; missing, unreadable or empty
+ * metadata/report refuses and never prints a number.
+ *
  * Usage:
  *   node scripts/check-skip-census.mjs --lane <linux|win32> --report <file>
  *     [--census <path>] [--shard <label>] [--root <dir>] [--metadata <file>]
+ *     [--executed-count]
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -33,6 +39,8 @@ import {
 	formatSummary,
 	judgeReport,
 	parseCensus,
+	readReport,
+	scopeReport,
 	SKIP_CENSUS_LANES,
 	SkipCensusError,
 } from "./lib/skip-census.mjs";
@@ -50,6 +58,7 @@ function parseArgs(argv, defaultRoot = ROOT) {
 		shard: undefined,
 		root: defaultRoot,
 		metadata: undefined,
+		executedCount: false,
 	};
 	let index = 0;
 	const valueOf = (flag) => {
@@ -80,6 +89,9 @@ function parseArgs(argv, defaultRoot = ROOT) {
 				break;
 			case "--metadata":
 				options.metadata = valueOf("--metadata");
+				break;
+			case "--executed-count":
+				options.executedCount = true;
 				break;
 			default:
 				throw new SkipCensusError(`unknown argument: ${arg}`);
@@ -123,17 +135,8 @@ export function runCli(argv, { log = console.log, root = ROOT } = {}) {
 		return 1;
 	};
 
-	let censusValue;
-	try {
-		censusValue = JSON.parse(fs.readFileSync(options.census, "utf8"));
-	} catch (error) {
-		return fail(
-			`${options.shard}: census ${path.relative(options.root, options.census)} cannot be read: ${
-				error instanceof Error ? error.message : String(error)
-			}`,
-		);
-	}
-	const parsedCensus = parseCensus(censusValue);
+	if (options.executedCount && options.metadata === undefined)
+		return fail(`${options.shard}: --executed-count requires --metadata`);
 
 	let scopeFiles;
 	if (options.metadata !== undefined) {
@@ -145,21 +148,52 @@ export function runCli(argv, { log = console.log, root = ROOT } = {}) {
 		scopeFiles = selection.subset;
 	}
 
-	if (!fs.existsSync(options.report))
-		return fail(`${options.shard}: report not found: ${options.report}`);
-	let report;
+	const loadReport = () => {
+		if (!fs.existsSync(options.report))
+			return {
+				error: `${options.shard}: report not found: ${options.report}`,
+			};
+		try {
+			return {
+				report: JSON.parse(fs.readFileSync(options.report, "utf8")),
+			};
+		} catch (error) {
+			return {
+				error: `${options.shard}: report cannot be read: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			};
+		}
+	};
+
+	if (options.executedCount) {
+		const loaded = loadReport();
+		if (loaded.error) return fail(loaded.error);
+		const parsedReport = readReport(loaded.report, { root: options.root });
+		if (parsedReport.error)
+			return fail(`${options.shard}: ${parsedReport.error}`);
+		const scoped = scopeReport(parsedReport, scopeFiles);
+		if (scoped.error) return fail(`${options.shard}: ${scoped.error}`);
+		log(String(scoped.executed));
+		return 0;
+	}
+
+	let censusValue;
 	try {
-		report = JSON.parse(fs.readFileSync(options.report, "utf8"));
+		censusValue = JSON.parse(fs.readFileSync(options.census, "utf8"));
 	} catch (error) {
 		return fail(
-			`${options.shard}: report cannot be read: ${
+			`${options.shard}: census ${path.relative(options.root, options.census)} cannot be read: ${
 				error instanceof Error ? error.message : String(error)
 			}`,
 		);
 	}
+	const parsedCensus = parseCensus(censusValue);
+	const loaded = loadReport();
+	if (loaded.error) return fail(loaded.error);
 
 	const verdict = judgeReport({
-		report,
+		report: loaded.report,
 		lane: options.lane,
 		census: parsedCensus.rows,
 		label: options.shard,

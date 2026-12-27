@@ -280,6 +280,170 @@ describe("ci.yml Windows subset floor, executed (#4518)", () => {
 		expect(result.status).toBe(1);
 		expect(result.stdout).toContain("::error title=Windows Vitest subset::3");
 	});
+
+	const prReport = (
+		passed: number,
+		failed = 0,
+		skipped = 0,
+		extraPassed = 0,
+	) => ({
+		testResults: [
+			{
+				name: "tests/scripts/probe.test.ts",
+				assertionResults: [
+					...Array.from({ length: passed }, (_, i) => ({
+						title: `p${i}`,
+						status: "passed",
+						ancestorTitles: [],
+					})),
+					...Array.from({ length: failed }, (_, i) => ({
+						title: `f${i}`,
+						status: "failed",
+						ancestorTitles: [],
+					})),
+					...Array.from({ length: skipped }, (_, i) => ({
+						title: `s${i}`,
+						status: "skipped",
+						ancestorTitles: [],
+					})),
+				],
+			},
+			...(extraPassed > 0
+				? [
+						{
+							name: "tests/clients/extra.test.ts",
+							assertionResults: Array.from({ length: extraPassed }, (_, i) => ({
+								title: `e${i}`,
+								status: "passed",
+								ancestorTitles: [],
+							})),
+						},
+					]
+				: []),
+		],
+	});
+
+	function prLeg(
+		report: unknown,
+		metadata: unknown,
+		log = "      Tests  5000 passed (5000)\n",
+	) {
+		const dir = scratch();
+		fakeNode(dir, "__never__", "exit 99");
+		fs.writeFileSync(
+			path.join(dir, "windows-vitest-results.json"),
+			typeof report === "string" ? report : JSON.stringify(report),
+		);
+		if (metadata !== null)
+			fs.writeFileSync(
+				path.join(dir, "windows-vitest-pr-selection.json"),
+				typeof metadata === "string" ? metadata : JSON.stringify(metadata),
+			);
+		if (log !== null)
+			fs.writeFileSync(path.join(dir, "windows-vitest.log"), log);
+		return runStep(
+			{
+				...step,
+				run: (step.run ?? "").replaceAll(
+					"${{ steps.windows-vitest.outcome }}",
+					"success",
+				),
+			},
+			dir,
+			{ EVENT_NAME: "pull_request" },
+		);
+	}
+
+	const subsetMetadata = {
+		selected: [{ file: "tests/clients/extra.test.ts" }],
+		subset: ["tests/scripts/probe.test.ts"],
+	};
+
+	it("refuses a pull request whose subset is one under the floor even with extra files", () => {
+		const result = prLeg(
+			prReport(1250, 9, 5, 100),
+			subsetMetadata,
+			"      Tests  1364 passed (1364)\n",
+		);
+		expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+		expect(result.stderr).toContain(
+			"::error title=nightly evaluated floor::windows-vitest:",
+		);
+	});
+
+	it("passes a pull request whose subset executes exactly the floor", () => {
+		const result = prLeg(
+			prReport(1260, 0, 26, 100),
+			subsetMetadata,
+			"      Tests  1386 passed (1386)\n",
+		);
+		expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+	});
+
+	it("refuses a pull request floor on missing, unreadable or empty metadata or report", () => {
+		const valid = prReport(1260, 0, 0, 0);
+		const cases: Array<[string, unknown, unknown]> = [
+			["missing metadata", valid, null],
+			["unreadable metadata", valid, "{not json"],
+			["metadata missing subset", valid, { selected: [] }],
+			["empty metadata subset", valid, { selected: [], subset: [] }],
+			["missing report", null, subsetMetadata],
+			["unreadable report", "{not json", subsetMetadata],
+			["empty report", { testResults: [] }, subsetMetadata],
+			[
+				"report with no subset file",
+				{
+					testResults: [
+						{
+							name: "tests/clients/extra.test.ts",
+							assertionResults: Array.from({ length: 1260 }, (_, i) => ({
+								title: `e${i}`,
+								status: "passed",
+								ancestorTitles: [],
+							})),
+						},
+					],
+				},
+				subsetMetadata,
+			],
+		];
+		for (const [label, report, metadata] of cases) {
+			const dir = scratch();
+			fakeNode(dir, "__never__", "exit 99");
+			if (report !== null)
+				fs.writeFileSync(
+					path.join(dir, "windows-vitest-results.json"),
+					typeof report === "string" ? report : JSON.stringify(report),
+				);
+			if (metadata !== null)
+				fs.writeFileSync(
+					path.join(dir, "windows-vitest-pr-selection.json"),
+					typeof metadata === "string" ? metadata : JSON.stringify(metadata),
+				);
+			fs.writeFileSync(
+				path.join(dir, "windows-vitest.log"),
+				"      Tests  5000 passed (5000)\n",
+			);
+			const result = runStep(
+				{
+					...step,
+					run: (step.run ?? "").replaceAll(
+						"${{ steps.windows-vitest.outcome }}",
+						"success",
+					),
+				},
+				dir,
+				{ EVENT_NAME: "pull_request" },
+			);
+			expect(
+				result.status,
+				`${label}: ${result.stdout}\n${result.stderr}`,
+			).toBe(1);
+			expect(result.stderr, label).toContain(
+				"::error title=nightly evaluated floor::windows-vitest:",
+			);
+		}
+	});
 });
 
 describe("lint.yml advisory report pipes, executed (#4518)", () => {
