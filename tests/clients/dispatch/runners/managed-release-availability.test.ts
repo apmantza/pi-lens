@@ -266,16 +266,16 @@ describe("availability probe: pi-lens's own managed bin dir (#2140)", () => {
 		expect(decisions()[0].metadata.evidence.source).toBeUndefined();
 	});
 
-	it("reports the resolution span beside the probe span (review F2)", async () => {
+	it("charges the one verified resolution spawn, with no second probe (#6670)", async () => {
 		// `findCommand` runs BEFORE the probe's `startedAt`, so the managed
-		// rungs' stat + verification spawn were charged to nobody: a 621ms
-		// managed hit logged `durationMs: 308`. Fake clock, not wall clock —
-		// every spawn through this seam advances Date by a fixed step, so the
-		// verification spawn (resolution) and the `--version` spawn (probe)
-		// land in their own fields with exact values.
+		// rungs' stat + verification spawn were charged to nobody. The
+		// verification is now the single probe: taking its verdict must not
+		// spawn the same binary again. Fake clock, not wall clock — every spawn
+		// through this seam advances Date by a fixed step.
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const managed = writeManagedBinary();
-		(await spawnMock()).mockImplementation(async (command: string) => {
+		const spawn = await spawnMock();
+		spawn.mockImplementation(async (command: string) => {
 			if (command !== managed) return enoent() as never;
 			vi.setSystemTime(new Date(Date.now() + 250));
 			return versionOk() as never;
@@ -284,10 +284,38 @@ describe("availability probe: pi-lens's own managed bin dir (#2140)", () => {
 		const checker = await actionlintChecker();
 
 		expect(await checker.isAvailableAsync(cwd)).toBe(true);
-		// Two spawns, one per span: verification inside the resolver, then the
-		// probe itself. Neither may absorb the other.
+		expect(spawn).toHaveBeenCalledTimes(1);
 		expect(decisions()[0].metadata.evidence.resolveMs).toBe(250);
-		expect(decisions()[0].durationMs).toBe(250);
+		expect(decisions()[0].durationMs).toBe(0);
+	});
+
+	it("takes a stalled managed verification as transient without a second probe (#6670)", async () => {
+		const managed = writeManagedBinary();
+		const spawn = await spawnMock();
+		spawn.mockImplementation(async (command: string) =>
+			command === managed
+				? ({
+						stdout: "",
+						stderr: "",
+						status: null,
+						error: new Error("timed out"),
+						failure: "timeout",
+						spawnFailure: { kind: "timeout" },
+					} as never)
+				: (enoent() as never),
+		);
+
+		const checker = await actionlintChecker();
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(false);
+		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(decisions()).toHaveLength(1);
+		expect(decisions()[0].metadata).toMatchObject({
+			tool: "actionlint",
+			verdict: "unavailable",
+			outcome: "transient",
+			cause: "probe-timeout",
+		});
 	});
 
 	it("keeps a tool that is in neither PATH nor the managed dir unavailable", async () => {

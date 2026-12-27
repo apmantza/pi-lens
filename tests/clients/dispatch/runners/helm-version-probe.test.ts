@@ -19,6 +19,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
+import { withEnv } from "../../../support/with-env.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
 
@@ -161,6 +162,39 @@ describe("helm availability probe", () => {
 	// The installer verifies a managed binary by spawning the registry row's own
 	// `checkArgs` (clients/installer/index.ts verifyToolBinary). A row whose probe
 	// the tool rejects turns every good install into "installed but does not run".
+	it("verifies a bare Windows PATH command at the executable PATH names (#6670)", async () => {
+		const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });
+		const bin = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-helm-exe-"));
+		const exe = path.join(bin, "helm.exe");
+		fs.writeFileSync(exe, "stub");
+		safeSpawnAsync.mockReset();
+		safeSpawnAsync.mockResolvedValue({
+			error: null,
+			status: 0,
+			stdout: "v4.3.0",
+			stderr: "",
+		});
+		try {
+			const restorePath = withEnv({ PATH: bin });
+			try {
+				const { verifyToolBinary } =
+					await import("../../../../clients/installer/index.js");
+				expect(
+					await verifyToolBinary("helm", undefined, undefined, 5000, [
+						"version",
+						"--short",
+					]),
+				).toBe(true);
+				expect(safeSpawnAsync.mock.calls[0]?.[0]).toBe(exe);
+			} finally {
+				restorePath();
+			}
+		} finally {
+			restorePlatform();
+			fs.rmSync(bin, { recursive: true, force: true });
+		}
+	});
+
 	it("the installer's helm and spotbugs rows probe with an argv their tool accepts", async () => {
 		const { TOOLS, verifyToolBinary } =
 			await import("../../../../clients/installer/index.js");

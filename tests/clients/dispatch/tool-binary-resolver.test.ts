@@ -151,6 +151,69 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		vi.unstubAllEnvs();
 	});
 
+	// #6670: the installer verified this PATH command once; the runner takes
+	// that verdict and does not probe the same binary a second time.
+	it("takes the installer's verified PATH verdict instead of probing helm twice", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = path.join(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			expect(
+				spawnCalls.filter(
+					(call) =>
+						path.basename(call.cmd) === "helm" && call.args.includes("version"),
+				),
+			).toHaveLength(1);
+
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(
+				spawnCalls.filter(
+					(call) =>
+						path.basename(call.cmd) === "helm" && call.args.includes("version"),
+				),
+			).toHaveLength(1);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
+	it("takes the installer's kept PATH candidate on a stalled probe without probing twice", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = path.join(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const installer = await import("../../../clients/installer/index.js");
+		installer.resetResolvedPathCache();
+		safeSpawnAsync.mockResolvedValueOnce({
+			error: new Error("timed out"),
+			status: null,
+			stdout: "",
+			stderr: "",
+			failure: "timeout",
+			spawnFailure: { kind: "timeout" },
+		} as never);
+		try {
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure);
+		} finally {
+			installer.resetResolvedPathCache();
+		}
+	});
+
 	// run-e: a present yamllint that rejects its probe is asked once per
 	// session, not once per dispatch plus once more through a memo-less path.
 	it("probes a rejected yamllint once over three dispatches, behind one decision row", async () => {

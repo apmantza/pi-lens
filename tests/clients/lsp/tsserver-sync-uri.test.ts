@@ -1,5 +1,9 @@
 import { pathToFileURL } from "node:url";
-import { HELD_SEND } from "../../support/lsp-service-double.js";
+import { makeRenameClient } from "../../support/lsp-rename-client-double.js";
+import {
+	HELD_SEND,
+	makeLspServiceDouble,
+} from "../../support/lsp-service-double.js";
 import { describe, expect, it, vi } from "vitest";
 import {
 	attemptTsserverSyncDiagnostics,
@@ -73,6 +77,80 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 		expect(
 			calls.map((c) => (c.args?.[1] as { file?: string } | undefined)?.file),
 		).toEqual([expectedPosixUri, expectedPosixUri, expectedPosixUri]);
+	});
+
+	it("uses the client's open-document URI when the caller spells the file another way (#6670)", async () => {
+		// A Windows 8.3 short spelling and its long spelling are one file, but
+		// typescript-language-server keys open documents by the parsed URI path.
+		const longPath =
+			"C:\\Users\\runneradmin\\AppData\\Local\\Temp\\pi-lens-x\\clean.ts";
+		const shortUri =
+			"file:///C:/Users/RUNNER%7E1/AppData/Local/Temp/pi-lens-x/clean.ts";
+		const calls: Array<{ args?: unknown[] }> = [];
+		const getDocumentUri = vi.fn((file: string) =>
+			file === longPath ? shortUri : undefined,
+		);
+		const svc = makeLspServiceDouble({
+			getAdvertisedCommands: vi.fn(async () => [TSSERVER_REQUEST_COMMAND]),
+			getDocumentUri,
+			getHeldSend: HELD_SEND.getHeldSend,
+			executeCommand: vi.fn(async (_file, _cmd, args) => {
+				calls.push({ args });
+				return { executed: true, result: { success: true, body: [] } };
+			}),
+		}) as unknown as Parameters<typeof attemptTsserverSyncDiagnostics>[1];
+
+		expect(await attemptTsserverSyncDiagnostics(longPath, svc)).toEqual([]);
+		expect(getDocumentUri).toHaveBeenCalledWith(longPath);
+		expect(
+			calls.map((c) => (c.args?.[1] as { file?: string } | undefined)?.file),
+		).toEqual([shortUri, shortUri, shortUri]);
+	});
+
+	it("LSPService.getDocumentUri reads a live client's open URI and skips a dead one (#6670)", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const svc = new LSPService();
+		const clients = (
+			svc as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients;
+		const longPath = "C:\\Users\\runneradmin\\repo\\app.ts";
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/app.ts";
+		const dead = makeRenameClient("/repo", null);
+		dead.isAlive.mockReturnValue(false);
+		dead.getDocumentUri.mockReturnValue("file:///C:/never.ts");
+		const live = makeRenameClient("/repo", null);
+		live.getDocumentUri.mockImplementation((file: string) =>
+			file === longPath ? shortUri : undefined,
+		);
+		clients.set("dead:/repo", dead);
+		clients.set("typescript:/repo", live);
+		expect(svc.getDocumentUri(longPath)).toBe(shortUri);
+		expect(svc.getDocumentUri("C:\\other.ts")).toBeUndefined();
+	});
+
+	it("fetchTsserverProjectIdentity uses the open-document URI too (#6670)", async () => {
+		const longPath = "C:\\Users\\runneradmin\\repo\\app.ts";
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/app.ts";
+		const executeReadOnlyCommandOnLiveClient = vi.fn(async () => ({
+			executed: true,
+			result: {
+				success: true,
+				body: { configFileName: "C:/Users/RUNNER~1/repo/tsconfig.json" },
+			},
+		}));
+		const identity = await fetchTsserverProjectIdentity(
+			{
+				executeReadOnlyCommandOnLiveClient,
+				getDocumentUri: (file) => (file === longPath ? shortUri : undefined),
+			},
+			longPath,
+		);
+		expect(identity?.projectKind).toBe("configured");
+		expect(executeReadOnlyCommandOnLiveClient).toHaveBeenCalledWith(
+			longPath,
+			TSSERVER_REQUEST_COMMAND,
+			["projectInfo", { file: shortUri, needFileNameList: false }],
+		);
 	});
 
 	it("fetchTsserverProjectIdentity sends a file:// URI for Windows-shaped paths", async () => {

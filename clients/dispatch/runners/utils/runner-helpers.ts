@@ -74,6 +74,10 @@ import {
 import { probeToolAsync, untrustedProbeOptions } from "../../../tool-probe.js";
 import { compareOrdinal } from "../../../string-utils.js";
 import {
+	getVerifiedToolPath,
+	resetVerifiedToolPaths,
+} from "../../../verified-tool-path.js";
+import {
 	getToolCommandSpec,
 	shouldAutoInstallTool,
 } from "../../../tool-policy.js";
@@ -451,6 +455,7 @@ async function verifyManagedCandidate(
 	const memo = managedBinaryVerdicts.get(stamp);
 	let priorAttempts = 0;
 	if (memo) {
+		rememberManagedCandidate(candidate, memo.verdict);
 		if (memo.verdict !== "unverified") return memo.verdict;
 		if (Date.now() < memo.retryAtMs) return "unverified";
 		priorAttempts = memo.attempts;
@@ -458,21 +463,28 @@ async function verifyManagedCandidate(
 	const existing = managedVerifyInFlight.get(stamp);
 	if (existing) return existing;
 	const generation = availabilityGeneration.capture();
+	const startGeneration = availabilityGeneration.current();
 	const probe = runManagedVerification(
 		candidate,
 		stamp,
 		priorAttempts,
 		generation,
 		verificationArgs,
-	).finally(() => {
-		// A settling old-session probe must not evict the live entry a new
-		// session already started for the same shim (#1674 review F5).
-		generation.guardedWrite(stamp, () => {
-			if (managedVerifyInFlight.get(stamp) === probe) {
-				managedVerifyInFlight.delete(stamp);
-			}
+	)
+		.then((verdict) => {
+			if (availabilityGeneration.current() === startGeneration)
+				rememberManagedCandidate(candidate, verdict);
+			return verdict;
+		})
+		.finally(() => {
+			// A settling old-session probe must not evict the live entry a new
+			// session already started for the same shim (#1674 review F5).
+			generation.guardedWrite(stamp, () => {
+				if (managedVerifyInFlight.get(stamp) === probe) {
+					managedVerifyInFlight.delete(stamp);
+				}
+			});
 		});
-	});
 	managedVerifyInFlight.set(stamp, probe);
 	return probe;
 }
@@ -682,6 +694,39 @@ export function createVenvFinder(
 	};
 }
 
+const MANAGED_LATEST_KEY = "latest:";
+
+function rememberManagedCandidate(
+	candidate: string,
+	verdict: ManagedVerdict,
+): void {
+	if (verdict === "ok") {
+		managedBinaryVerdicts.set(`${MANAGED_LATEST_KEY}${candidate}`, {
+			verdict: "ok",
+		});
+	} else if (verdict === "unverified") {
+		managedBinaryVerdicts.set(`${MANAGED_LATEST_KEY}${candidate}`, {
+			verdict: "unverified",
+			attempts: 1,
+			retryAtMs: 0,
+		});
+	} else {
+		managedBinaryVerdicts.delete(`${MANAGED_LATEST_KEY}${candidate}`);
+	}
+}
+
+/**
+ * What `candidate`'s most recent managed verification answered. The checker
+ * takes that verdict instead of spawning a second serial probe: `ok` is
+ * available, `unverified` is a transient probe that did not finish (#6670).
+ */
+function managedCandidateVerdict(
+	candidate: string,
+): ManagedVerdict | undefined {
+	return managedBinaryVerdicts.get(`${MANAGED_LATEST_KEY}${candidate}`)
+		?.verdict;
+}
+
 /**
  * The managed rungs of the ladder: the npm shim, then the release binary.
  *
@@ -857,6 +902,13 @@ export interface AvailabilityCheckerOptions {
 	acceptProbeResult?: (
 		result: Awaited<ReturnType<typeof safeSpawnAsync>>,
 	) => boolean;
+	/**
+	 * A PATH command the installer's own verification already proved runnable
+	 * this session (#6670). When the ladder resolves the bare PATH rung to
+	 * exactly this command, the checker takes that verdict and spawns no
+	 * second serial probe.
+	 */
+	verifiedPathCommand?: () => string | null | undefined;
 	/**
 	 * Rung order after the project (#5492 r2). `managed-first` (the default,
 	 * every runner): managed installs, then PATH. `path-first` (formatters): the
@@ -1264,6 +1316,7 @@ function emitCompensatingAvailableRow(
 
 /** Reset availability/install suppression at the session boundary. */
 export function resetDispatchAvailabilityState(): void {
+	resetVerifiedToolPaths();
 	installAttemptsByCwd.clear();
 	resolveInstallInFlightByCwd.clear();
 	correctedAvailabilityByCwd.clear();
@@ -1662,6 +1715,51 @@ export function createAvailabilityChecker(
 				// above: PATH may have changed in between (#5891 r7, AS-wY). A project
 				// or managed verdict keeps its cache whatever PATH names (r8).
 				cache.probedPath = resolution.rung === "path" ? cmd : undefined;
+				// #6670: the installer (or the managed rung just above) already
+				// probed this same binary; take that verdict rather than paying a
+				// second serial probe. Managed transient verdicts are not proof and
+				// still fall through to the probe below.
+				const installerVerified =
+					resolution.rung === "path" && options.verifiedPathCommand?.() === cmd;
+				const managedVerdict =
+					resolution.rung === "managed-dir" ||
+					resolution.rung === "managed-release"
+						? managedCandidateVerdict(cmd)
+						: undefined;
+				if (installerVerified || managedVerdict === "ok") {
+					note({
+						available: true,
+						command: cmd,
+						outcome: "success",
+						cause: "ok",
+						elapsedMs: 0,
+						hostStallMs: 0,
+						classifiedBy: "caller",
+						evidence: {
+							resolveMs,
+							...describeManagedResolution(command, resolution),
+						},
+					});
+					return true;
+				}
+				if (managedVerdict === "unverified") {
+					// The one managed verification did not finish; that is its verdict,
+					// not a reason to spend a second budget on the same binary. The
+					// resolution span is that probe's duration.
+					note({
+						available: false,
+						outcome: "transient",
+						cause: "probe-timeout",
+						elapsedMs: resolveMs,
+						hostStallMs: 0,
+						classifiedBy: "caller",
+						evidence: {
+							resolveMs,
+							...describeManagedResolution(command, resolution),
+						},
+					});
+					return false;
+				}
 				// #1995: a command cooling down after a RUNTIME timeout (lint or
 				// autofix lane blew its real budget) must not re-probe on every
 				// edit - the positive verdict is effectively cooled. Consult-only:
@@ -2226,6 +2324,9 @@ function toolBinaryChecker(
 							order,
 							boundPath: toolId === "markdownlint" || toolId === "mypy",
 						}),
+			...(order === "managed-first" && {
+				verifiedPathCommand: () => getVerifiedToolPath(toolId),
+			}),
 			// CLI2 exits with status 2 before it reads config when it prints help.
 			...(markdownlintHelp && {
 				acceptProbeResult: ({ status, stdout }) =>

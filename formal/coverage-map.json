@@ -499,6 +499,7 @@
     "clients/dispatch/runners/helm-render.ts": "unmodelled",
     "clients/dispatch/runners/psscriptanalyzer.ts": "unmodelled",
     "clients/env-utils.ts": "unmodelled",
+    "clients/verified-tool-path.ts": "unmodelled",
     "clients/hashline-anchor.ts": "unmodelled",
     "clients/lsp/jvm-runtime.ts": "unmodelled",
     "clients/lsp/session-roots.ts": "unmodelled",

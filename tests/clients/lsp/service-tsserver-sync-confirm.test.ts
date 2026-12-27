@@ -423,6 +423,36 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		expect(result?.inconclusive).toBeFalsy();
 	});
 
+	it("names the open-document URI when the caller spells the file another way (#6670)", async () => {
+		const longPath = "C:/Users/runneradmin/repo/main.ts";
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/main.ts";
+		const executeReadOnlyCommand = makeSyncResponse({});
+		const client = makeClient({
+			getDocumentUri: vi.fn((file: string) =>
+				file === longPath ? shortUri : undefined,
+			),
+			executeReadOnlyCommand,
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.touchFile(longPath, "const x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: 1,
+			source: "test-6670-uri",
+		});
+
+		expect(executeReadOnlyCommand).toHaveBeenCalled();
+		const firstArgs = executeReadOnlyCommand.mock.calls[0]?.[1] as
+			| [string, { file?: string }]
+			| undefined;
+		expect(firstArgs?.[1]?.file).toBe(shortUri);
+	});
+
 	it("dirty TS file: sync returns diagnostics → confirmed with findings, inconclusive=false", async () => {
 		const syncDiag = {
 			message: "Type 'number' is not assignable to type 'string'.",

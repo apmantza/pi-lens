@@ -536,6 +536,7 @@ function tsserverSyncChannel(
 			return reply;
 		},
 		getSentSettings: () => client.getSentSettings?.(),
+		getDocumentUri: (filePath: string) => client.getDocumentUri?.(filePath),
 		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
 	};
 }
@@ -3062,6 +3063,20 @@ export class LSPService {
 	 * the disk after this returns, so a file that changed meanwhile keeps its
 	 * rows. Never spawns, never sends the document.
 	 */
+	/**
+	 * The URI a live client opened `filePath` under, whichever path spelling
+	 * the caller used. A tsserver request names this URI so its file matches
+	 * the open document on Windows 8.3 and long spellings alike (#6670).
+	 */
+	getDocumentUri(filePath: string): string | undefined {
+		for (const client of this.state.clients.values()) {
+			if (!client.isAlive()) continue;
+			const uri = client.getDocumentUri?.(filePath);
+			if (uri !== undefined) return uri;
+		}
+		return undefined;
+	}
+
 	async confirmCachedAnswer(
 		filePath: string,
 		serverId: string,

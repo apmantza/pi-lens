@@ -104,6 +104,11 @@ import {
 import { notifyUserDegradation } from "../user-notify.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
+import {
+	forgetVerifiedToolPath,
+	noteVerifiedToolPath,
+	resetVerifiedToolPaths,
+} from "../verified-tool-path.js";
 import { createGenerationMap } from "../generation-guard.js";
 import {
 	type GenerationHeartbeat,
@@ -2514,6 +2519,7 @@ const resolvedPathCache = new BoundedLruCache<string, string>(256);
  */
 export function resetResolvedPathCache(): void {
 	resolvedPathCache.clear();
+	resetVerifiedToolPaths();
 	installAttempts.clear();
 }
 
@@ -3297,10 +3303,19 @@ export async function verifyToolBinary(
 	const hasKnownWindowsExt = hasExecutableExtension(binPath);
 
 	// On Windows, resolve the best executable path:
-	// - extensionless → prefer .cmd (cmd.exe-safe)
+	// - a bare extensionless command (a PATH name): resolve what PATH actually
+	//   names, so `helm` reaches `helm.exe` instead of a nonexistent `helm.cmd`
+	//   whose ENOENT reads as only a transient stall (#6670)
+	// - other extensionless paths → prefer .cmd (cmd.exe-safe)
 	// - .ps1 → prefer .cmd sibling to avoid PowerShell execution-policy hangs
 	// - .cmd / .bat / .exe → use as-is
-	let execPath = isWindows && !hasKnownWindowsExt ? `${binPath}.cmd` : binPath;
+	let execPath = binPath;
+	if (isWindows && !hasKnownWindowsExt) {
+		const bare = !/[\\/]/.test(binPath);
+		execPath =
+			(bare ? (findCommandOnPath(binPath, true) ?? undefined) : undefined) ??
+			`${binPath}.cmd`;
+	}
 
 	if (isWindows && /\.ps1$/i.test(execPath)) {
 		const cmdSibling = `${execPath.slice(0, -4)}.cmd`;
@@ -3732,6 +3747,9 @@ async function getToolPathResolved(
 	onTransient: () => void,
 	storeOnly: boolean,
 ): Promise<string | undefined> {
+	// A fresh resolution replaces any earlier PATH verdict for this tool; only
+	// the PATH branch below records a new one when its own probe proved it.
+	forgetVerifiedToolPath(toolId);
 	const tool = TOOLS.find((t) => t.id === toolId);
 	if (!tool) return undefined;
 
@@ -3936,7 +3954,12 @@ async function getToolPathResolved(
 				probeStalled = true;
 			},
 		);
-		if (verified || probeStalled) return tool.checkCommand;
+		if (verified || probeStalled) {
+			// The installer's verdict is this PATH candidate: verified, or kept on
+			// a transient stall. The runner takes it rather than re-probing (#6670).
+			noteVerifiedToolPath(toolId, tool.checkCommand);
+			return tool.checkCommand;
+		}
 		// One record per tool per session: the rejected candidate and the check
 		// that rejected it. verifyToolBinary already logged the kind/exit code.
 		recordDegradationOnce({
@@ -7556,6 +7579,7 @@ async function ensureToolResolved(
 	const diskCached = await checkProbeCache(toolId);
 	if (diskCached) {
 		resolvedPathCache.set(toolId, diskCached);
+		if (!isFullyQualified(diskCached)) noteVerifiedToolPath(toolId, diskCached);
 		lastEnsureResolutionSource.set(toolId, "probe-cache");
 		logSessionStart(
 			`auto-install ensure ${toolId}: probe cache hit → ${diskCached}`,
