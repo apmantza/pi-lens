@@ -23,6 +23,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { Type } from "../clients/deps/typebox.js";
 import { getProjectDataDir } from "../clients/file-utils.js";
+import { waitFor } from "./clients/interleaving-kit.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 import {
 	CLEAN_FILE,
@@ -108,6 +109,38 @@ async function drainsOf(
 }
 
 /**
+ * Poll the async latency read through waitFor's bounded real-clock loop: the
+ * loaded copy enqueues the row after prompt resolution, so the test waits for
+ * the observable rather than racing it.
+ */
+async function drainsWhenTheyLand(
+	handle: PiSession,
+	file: string,
+): Promise<
+	Array<{ drainedBy: string | undefined; owner: string | undefined }>
+> {
+	let rows: Awaited<ReturnType<typeof drainsOf>> = [];
+	let inFlight = false;
+	await waitFor(
+		() => {
+			if (!inFlight && rows.length === 0) {
+				inFlight = true;
+				void drainsOf(handle, file)
+					.then((found) => {
+						rows = found;
+					})
+					.finally(() => {
+						inFlight = false;
+					});
+			}
+			return rows;
+		},
+		(value) => value.length > 0,
+	);
+	return rows;
+}
+
+/**
  * The settles pi-lens ran as a concurrent secondary's, by session id, among
  * this case's own sessions (the file's cases share one latency log).
  */
@@ -188,25 +221,34 @@ describe("#4943 R1: a bridged write is drained by the session that made it", () 
 			expect(await secondarySettles(primary, [primary, secondary])).toEqual([
 				secondaryId,
 			]);
-			// The bridged write's change-log receipt names its writer.
-			const changes = readNdjsonRows<{ filePath?: string; sessionId?: string }>(
-				path.join(getProjectDataDir(proj), "change-log.jsonl"),
+			// The bridged write's change-log receipt names its writer. The
+			// receipt and the subagent's settle drain are produced by the loaded
+			// copy after prompt resolution; wait for them instead of racing them.
+			let skipped = 0;
+			const changeReceipt = await waitFor(
+				() => {
+					const changes = readNdjsonRows<{
+						filePath?: string;
+						sessionId?: string;
+					}>(path.join(getProjectDataDir(proj), "change-log.jsonl"));
+					skipped = changes.skipped;
+					return changes.rows
+						.filter(
+							(row) =>
+								row.filePath !== undefined &&
+								path.resolve(row.filePath) === path.resolve(target),
+						)
+						.map((row) => row.sessionId);
+				},
+				(rows) => rows.length > 0,
 			);
-			expect(changes.skipped).toBe(0);
-			expect(
-				changes.rows
-					.filter(
-						(row) =>
-							row.filePath !== undefined &&
-							path.resolve(row.filePath) === path.resolve(target),
-					)
-					.map((row) => row.sessionId),
-			).toEqual([secondaryId]);
+			expect(skipped).toBe(0);
+			expect(changeReceipt).toEqual([secondaryId]);
 			// One drain took each record: the subagent's own, as its owner.
-			expect(await drainsOf(primary, target)).toEqual([
+			expect(await drainsWhenTheyLand(primary, target)).toEqual([
 				{ drainedBy: secondaryId, owner: secondaryId },
 			]);
-			expect(await drainsOf(primary, native)).toEqual([
+			expect(await drainsWhenTheyLand(primary, native)).toEqual([
 				{ drainedBy: secondaryId, owner: secondaryId },
 			]);
 			expect(primary.errors).toEqual([]);
@@ -257,7 +299,7 @@ describe("#4943 R1: a bridged write is drained by the session that made it", () 
 			expect(fs.readFileSync(target, "utf8")).toBe(
 				"export const generated = 1;\n",
 			);
-			expect(await drainsOf(primary, target)).toEqual([
+			expect(await drainsWhenTheyLand(primary, target)).toEqual([
 				{ drainedBy: secondaryId, owner: secondaryId },
 			]);
 			expect(primary.errors).toEqual([]);

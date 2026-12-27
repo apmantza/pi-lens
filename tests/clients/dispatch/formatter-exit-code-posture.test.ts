@@ -22,6 +22,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { scaledTestTimeout } from "../../support/test-timeout-scale.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 const safeSpawnAsync = vi.fn();
@@ -241,50 +242,59 @@ describe("formatFile is strict by default at the seam (#1337)", () => {
 	// Whole-registry sweep. `resolveCommand` is stripped so the seam — not each
 	// tool's binary discovery — is what is under test; every other field,
 	// crucially `lenientExitCode`, comes from the real definition.
-	it("every formatter without an opt-out reports failure on a nonzero exit", async () => {
-		const { ALL_FORMATTERS, formatFile } = await loadFormatters();
-		const env = setupTestEnvironment("pi-lens-exit-posture-all-");
-		try {
-			writeFormatterAgreementEvidence(env.tmpDir);
-			for (const definition of ALL_FORMATTERS) {
-				const ext = definition.extensions[0] ?? "";
-				const name = definition.filenames?.[0] ?? `probe${ext}`;
-				const filePath = path.join(env.tmpDir, name);
-				fs.writeFileSync(filePath, "a\n\tb\n");
+	it(
+		"every formatter without an opt-out reports failure on a nonzero exit",
+		async () => {
+			const { ALL_FORMATTERS, formatFile } = await loadFormatters();
+			const env = setupTestEnvironment("pi-lens-exit-posture-all-");
+			try {
+				writeFormatterAgreementEvidence(env.tmpDir);
+				// One mock for the whole sweep: a per-iteration mockResolvedValue
+				// outlived a timed-out case and overwrote the next case's reset mid-run.
 				safeSpawnAsync.mockResolvedValue({
 					status: 1,
 					stdout: "",
-					stderr: `${definition.name}: boom`,
+					stderr: "boom",
 				});
+				for (const definition of ALL_FORMATTERS) {
+					const ext = definition.extensions[0] ?? "";
+					const name = definition.filenames?.[0] ?? `probe${ext}`;
+					const filePath = path.join(env.tmpDir, name);
+					fs.writeFileSync(filePath, "a\n\tb\n");
 
-				const result = await formatFile(filePath, {
-					...definition,
-					resolveCommand: undefined,
-				});
+					const result = await formatFile(filePath, {
+						...definition,
+						resolveCommand: undefined,
+					});
 
-				if (result.outcome === "unavailable") {
-					// nixfmt has no honest project marker and is intentionally declined
-					// by #3005's conservative agreement policy.
-					expect(definition.name).toBe("nixfmt");
-					continue;
+					if (result.outcome === "unavailable") {
+						// nixfmt has no honest project marker and is intentionally declined
+						// by #3005's conservative agreement policy.
+						expect(definition.name).toBe("nixfmt");
+						continue;
+					}
+					if (definition.lenientExitCode) {
+						expect(
+							result.success,
+							`${definition.name} opted out, so a nonzero exit stays non-fatal`,
+						).toBe(true);
+					} else {
+						expect(
+							result,
+							`${definition.name}: a nonzero exit must not read as a clean unchanged file`,
+						).not.toEqual({ success: true, changed: false });
+						expect(result.success, definition.name).toBe(false);
+					}
 				}
-				if (definition.lenientExitCode) {
-					expect(
-						result.success,
-						`${definition.name} opted out, so a nonzero exit stays non-fatal`,
-					).toBe(true);
-				} else {
-					expect(
-						result,
-						`${definition.name}: a nonzero exit must not read as a clean unchanged file`,
-					).not.toEqual({ success: true, changed: false });
-					expect(result.success, definition.name).toBe(false);
-				}
+			} finally {
+				env.cleanup();
 			}
-		} finally {
-			env.cleanup();
-		}
-	});
+		},
+		// The sweep reads and formats one file per real definition (~50); the
+		// Windows lane's 3x scale lets a loaded runner finish instead of aborting
+		// mid-loop. Linux keeps the default 5 s.
+		scaledTestTimeout(5_000),
+	);
 
 	// Making nonzero exits user-visible put this string in front of the agent
 	// (clients/pipeline.ts) and in the end-of-turn summary. "First line of
