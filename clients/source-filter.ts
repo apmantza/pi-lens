@@ -280,23 +280,35 @@ export interface SourceCollectionOptions {
 function createKeptFilesAccumulator(
 	maxFiles: number,
 	prioritizeCodeKinds: boolean,
-): { push(file: string): void; isFull(): boolean; list(): string[] } {
+): {
+	push(file: string): void;
+	isFull(): boolean;
+	remaining(): number;
+	list(): string[];
+} {
 	if (!prioritizeCodeKinds) {
 		const files: string[] = [];
+		const remaining = () => Math.max(0, maxFiles - files.length);
 		return {
-			push: (file) => void files.push(file),
-			isFull: () => files.length >= maxFiles,
+			push(file) {
+				if (remaining() > 0) files.push(file);
+			},
+			isFull: () => remaining() === 0,
+			remaining,
 			list: () => files,
 		};
 	}
 	const codeFiles: string[] = [];
 	const otherFiles: string[] = [];
+	const remaining = () => Math.max(0, maxFiles - codeFiles.length);
 	return {
 		push(file) {
-			if (isCodeKindFile(file)) codeFiles.push(file);
-			else if (otherFiles.length < maxFiles) otherFiles.push(file);
+			if (isCodeKindFile(file)) {
+				if (remaining() > 0) codeFiles.push(file);
+			} else if (otherFiles.length < maxFiles) otherFiles.push(file);
 		},
-		isFull: () => codeFiles.length >= maxFiles,
+		isFull: () => remaining() === 0,
+		remaining,
 		list: () => [...codeFiles, ...otherFiles].slice(0, maxFiles),
 	};
 }
@@ -834,14 +846,12 @@ export function collectSourceFilesWithBudget(
 	// #1107: per-walk skip counters, discarded on return like the probe cache.
 	const skipCounters = createSourceWalkSkipCounters();
 	const attributeBatch = new SourceAttributeBatch();
-	let keptCount = 0;
 	const attributeHost = {
 		maxFiles: cfg.maxFiles,
 		includeFile: cfg.options?.includeFile,
 		counters: skipCounters,
 		pushKept(filePath: string): void {
 			kept.push(filePath);
-			keptCount += 1;
 		},
 	};
 
@@ -871,13 +881,11 @@ export function collectSourceFilesWithBudget(
 			folder,
 		);
 		if (recurseInto) return "recurse";
-		if (keepFile) {
-			kept.push(keepFile);
-			keptCount += 1;
-		}
+		if (keepFile) kept.push(keepFile);
 		if (
 			attributeBatch.pendingCount >= 256 ||
-			keptCount + attributeBatch.pendingCount >= cfg.maxFiles
+			(attributeBatch.pendingCount >= 32 &&
+				attributeBatch.pendingCount >= kept.remaining())
 		) {
 			attributeBatch.flush(attributeHost);
 			if (kept.isFull()) return "stop";
@@ -958,14 +966,12 @@ export async function collectSourceFilesWithBudgetAsync(
 	// #1107: per-walk skip counters, discarded on return like the probe cache.
 	const skipCounters = createSourceWalkSkipCounters();
 	const attributeBatch = new SourceAttributeBatch();
-	let keptCount = 0;
 	const attributeHost = {
 		maxFiles: cfg.maxFiles,
 		includeFile: cfg.options?.includeFile,
 		counters: skipCounters,
 		pushKept(filePath: string): void {
 			kept.push(filePath);
-			keptCount += 1;
 		},
 	};
 
@@ -999,12 +1005,12 @@ export async function collectSourceFilesWithBudgetAsync(
 			if (recurseInto) return "recurse";
 			if (keepFile) {
 				kept.push(keepFile);
-				keptCount += 1;
 				if (kept.isFull()) return "stop"; // hard cap (#250)
 			}
 			if (
 				attributeBatch.pendingCount >= 256 ||
-				keptCount + attributeBatch.pendingCount >= cfg.maxFiles
+				(attributeBatch.pendingCount >= 32 &&
+					attributeBatch.pendingCount >= kept.remaining())
 			) {
 				attributeBatch.flush(attributeHost);
 				if (kept.isFull()) return "stop";

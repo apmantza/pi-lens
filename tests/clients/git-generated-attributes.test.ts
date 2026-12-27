@@ -476,6 +476,92 @@ describe("git linguist-generated attribute classification", () => {
 		expect(isGeneratedOrArtifact(file)).toBe(true);
 	});
 
+	it("reads linked worktree info/attributes when the Windows path error is ENOENT", () => {
+		const repo = path.join(root, "repo");
+		const worktree = path.join(root, "linked");
+		fs.mkdirSync(repo);
+		initRepo(repo);
+		git(["commit", "-q", "--allow-empty", "-m", "init"], repo);
+		git(["worktree", "add", "-q", "-b", "linked-enoent", worktree], repo);
+		fs.writeFileSync(
+			path.join(repo, ".git", "info", "attributes"),
+			"linked.ts linguist-generated\n",
+		);
+		const file = path.join(worktree, "linked.ts");
+		fs.writeFileSync(file, "export {};\n");
+		const infoPath = path.join(worktree, ".git", "info", "attributes");
+		const original = nodeFs.statSync;
+		const spy = vi
+			.spyOn(nodeFs, "statSync")
+			.mockImplementation((target, options) => {
+				if (String(target) === infoPath)
+					throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+				return original(target, options);
+			});
+		try {
+			syncBuiltinESMExports();
+			expect(isGeneratedOrArtifact(file)).toBe(true);
+		} finally {
+			spy.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it("batches at least 32 paths for 200 generated files at maxFiles=1", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 200; i++)
+			fs.writeFileSync(path.join(root, `g${i}.ts`), "export {};\n");
+		const calls: string[][] = [];
+		const original = safeSpawnModule.safeSpawn;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		const result = collectSourceFilesWithBudget(root, { maxFiles: 1 });
+		expect(
+			calls.filter((a) => a.includes("check-attr")).length,
+		).toBeLessThanOrEqual(8);
+		expect(result.files).toEqual([]);
+		expect(result.attributeGeneratedFiles).toHaveLength(1);
+	});
+
+	it("word-index prioritizeCodeKinds walk over 30 non-code files does not spawn per file", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"ghost.ts linguist-generated\n",
+		);
+		const mdFiles: string[] = [];
+		for (let i = 0; i < 30; i++) {
+			const name = `doc${i}.md`;
+			fs.writeFileSync(path.join(root, name), `# doc ${i}\n`);
+			mdFiles.push(path.join(root, name));
+		}
+		const calls: string[][] = [];
+		const original = safeSpawnModule.safeSpawn;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		const result = collectSourceFilesWithBudget(root, {
+			maxFiles: 5,
+			prioritizeCodeKinds: true,
+		});
+		expect(
+			calls.filter((a) => a.includes("check-attr")).length,
+		).toBeLessThanOrEqual(2);
+		expect(result.files).toHaveLength(5);
+		expect(result.files.every((file) => mdFiles.includes(file))).toBe(true);
+	});
+
 	it("memoizes a folder's attribute answer for one walk and drops it after", async () => {
 		initRepo(root);
 		fs.writeFileSync(

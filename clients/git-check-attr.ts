@@ -232,14 +232,26 @@ function gitCheckoutForAttributesDir(
 	return { top: checkout.root, commonDir: checkout.commonDir };
 }
 
+function gitDirectoryMarkerIsFile(dir: string): boolean {
+	// Decide from the kind of `.git` itself (a regular file for a linked
+	// worktree/submodule), never from the error code of a path below it:
+	// Windows reports ENOENT where Linux reports ENOTDIR. lstat reports the
+	// marker's own kind without opening a directory or consuming a caller's
+	// statSync fault probe (F10).
+	try {
+		return fs.lstatSync(path.join(dir, ".git")).isFile();
+	} catch {
+		// none: absent or unreadable marker keeps the no-linked-info behaviour
+		return false;
+	}
+}
+
 function directoryAttributeReads(dir: string): GitAttributeFileState[] {
 	const reads = [readGitAttributeFile(path.join(dir, ".gitattributes"))];
-	const localInfo = readGitAttributeFile(
-		path.join(dir, ".git", "info", "attributes"),
+	reads.push(
+		readGitAttributeFile(path.join(dir, ".git", "info", "attributes")),
 	);
-	if (localInfo.key === "err:ENOTDIR") {
-		// A linked worktree's `.git` is a file; resolve its shared common dir
-		// only for this shape, never for a normal repo or an absent marker.
+	if (gitDirectoryMarkerIsFile(dir)) {
 		const checkout = gitCheckoutForAttributesDir(dir);
 		if (checkout)
 			reads.push(
@@ -247,8 +259,6 @@ function directoryAttributeReads(dir: string): GitAttributeFileState[] {
 					path.join(checkout.commonDir, "info", "attributes"),
 				),
 			);
-	} else {
-		reads.push(localInfo);
 	}
 	return reads;
 }
