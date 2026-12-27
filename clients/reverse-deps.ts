@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { normalizeMapKey } from "./path-utils.js";
 import {
 	loadProjectSnapshot,
+	loadProjectSnapshotWithoutWordIndex,
 	saveProjectSnapshot,
 	type ProjectSnapshot,
 	type ProjectSnapshotFile,
@@ -243,7 +244,8 @@ export function loadReverseDependencyIndexFromSnapshot(args: {
 	cwd: string;
 	currentProjectSeq?: number;
 }): ReverseDependencyIndex | null {
-	const snapshot = loadProjectSnapshot(args.cwd);
+	// The index never reads the word index, so the parse cache can answer.
+	const snapshot = loadProjectSnapshotWithoutWordIndex(args.cwd);
 	if (!snapshot) return null;
 	if (
 		typeof args.currentProjectSeq === "number" &&
