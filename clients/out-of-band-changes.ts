@@ -189,15 +189,18 @@ interface RootRecord {
 	 * #4535: the last walk found every source file its live servers watch.
 	 * False past a cap, where a folder or file could not be read, and where the
 	 * walk is skipped (the home folder). Own scope only; vendor state is
-	 * {@link vendoredSeen}.
+	 * {@link vendoredLook}.
 	 */
 	sourcesSeen: boolean;
 	/**
-	 * #6637: the last look completed the vendored-source walk under its budget
-	 * with its watched folders readable. False when the vendored part was left
-	 * out or unreadable; it never clears the project's own answer.
+	 * #6637: ONE per-root completeness value for the last walked vendored-source
+	 * look. "complete" only when the own walk could list every folder that might
+	 * hide a vendored tree, the vendored walk stayed under budget, and no
+	 * vendored directory or file failed to read/stat. Every vendored reader
+	 * (`lookOnce` baseline/events, `mayBeStale`, `diskStamp`, the full sweep)
+	 * reads this value rather than recomputing one.
 	 */
-	vendoredSeen: boolean;
+	vendoredLook: "complete" | "incomplete";
 }
 
 const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
@@ -559,6 +562,8 @@ interface ScopeWalk {
 	declarations: Map<string, string>;
 	/** Directories whose listing failed, bounded by the scope's dir cap. */
 	unreadable: string[];
+	/** Directories whose listing failed for a reason other than absence. */
+	uncertain: string[];
 	/** Files whose `stat` failed with an error that is not absence (#4603 F2). */
 	unreadableFiles: string[];
 	/** #4535: the files a live server watches; undefined past the source cap. */
@@ -622,6 +627,7 @@ async function walkScope(
 	let sources: ClosedFile[] | undefined = [];
 	let sourcesUnreadable = false;
 	const unreadableFiles: string[] = [];
+	const uncertain: string[] = [];
 	const vendoredRoots: string[] = [];
 	let capped = false;
 	// #6637: the vendored budget counts only files this walk must stat — watched
@@ -693,8 +699,11 @@ async function walkScope(
 				entries = await fsp.readdir(dir, { withFileTypes: true });
 			} catch (err) {
 				unreadable.push(dir);
-				if (!isAbsence(err) && (mode === "vendored" || !isSealed(dir, err)))
-					sourcesUnreadable = true;
+				if (!isAbsence(err)) {
+					uncertain.push(dir);
+					if (mode === "vendored" || !isSealed(dir, err))
+						sourcesUnreadable = true;
+				}
 				continue;
 			}
 			addSources(dir, entries);
@@ -736,6 +745,7 @@ async function walkScope(
 		return {
 			declarations: new Map(),
 			unreadable,
+			uncertain,
 			unreadableFiles: [...new Set(unreadableFiles)],
 			sources,
 			sourcesUnreadable,
@@ -785,6 +795,7 @@ async function walkScope(
 	return {
 		declarations,
 		unreadable,
+		uncertain,
 		// A file both checks could not stat is one file.
 		unreadableFiles: [...new Set(unreadableFiles)],
 		sources,
@@ -821,6 +832,7 @@ async function walkDeclarations(
 			vendored: {
 				declarations: new Map(),
 				unreadable: [],
+				uncertain: [],
 				unreadableFiles: [],
 				sources: [],
 				sourcesUnreadable: false,
@@ -1154,30 +1166,32 @@ export async function lookBeforeAnswer(
 	const unseen = watchers.filter(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);
-	const vendoredUnseen = watchers.filter(({ root }) => {
+	const vendoredIncomplete = watchers.filter(({ root }) => {
 		const rootRecord = records.get(root);
 		return (
 			!unlooked.has(root) &&
 			rootRecord !== undefined &&
-			!rootRecord.vendoredSeen
+			rootRecord.vendoredLook !== "complete"
 		);
 	});
+	const overlapsStamp = ({ root }: { root: string }, stampRoot: string) =>
+		isUnderDir(root, stampRoot) || isUnderDir(stampRoot, root);
 	return {
 		mayBeStale: (filePath) =>
 			unseen.some(
 				(watcher) =>
 					isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
 			) ||
-			(isVendoredSourcePath(filePath) &&
-				vendoredUnseen.some(
-					(watcher) =>
-						isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
-				)),
+			vendoredIncomplete.some(
+				(watcher) =>
+					isUnderDir(filePath, watcher.root) &&
+					watcher.serves(filePath) &&
+					isVendoredSourcePath(filePath, watcher.root),
+			),
 		diskStamp:
 			stamp &&
-			unseen.some(
-				({ root }) =>
-					isUnderDir(root, stamp.root) || isUnderDir(stamp.root, root),
+			[...unseen, ...vendoredIncomplete].some((watcher) =>
+				overlapsStamp(watcher, stamp.root),
 			)
 				? undefined
 				: stamp,
@@ -1299,12 +1313,22 @@ async function lookOnce(
 	let vendorCanDiff = false;
 	let vendorCarry = { carried: 0, dropped: 0 };
 	let vendorCarryDropped = false;
+	let vendoredLook: RootRecord["vendoredLook"] =
+		prior?.vendoredLook ?? "incomplete";
 	if (walkDue && observed && vendorObserved) {
+		const ownUncertain = ownObserved?.uncertain ?? [];
+		const vendorCarryWalk = {
+			// An own folder that failed with a reason other than absence may hide a
+			// vendored root the vendor pass never discovered: carry its old
+			// fingerprints and mark the look incomplete. Absence is a real deletion.
+			unreadable: [...vendorObserved.uncertain, ...ownUncertain],
+			unreadableFiles: vendorObserved.unreadableFiles,
+		};
 		if (priorVendor !== undefined) {
 			vendorCarry = carryUnreadable(
 				vendorObserved.declarations,
 				priorVendor,
-				vendorObserved,
+				vendorCarryWalk,
 				VENDORED_LOOK_MAX_FILES,
 			);
 			if (vendorCarry.dropped > 0) {
@@ -1314,23 +1338,23 @@ async function lookOnce(
 				vendoredDeclarations = vendorObserved.declarations;
 				vendorCanDiff = true;
 			}
-		} else if (
-			vendorObserved.sources !== undefined &&
-			!vendorObserved.sourcesUnreadable
-		) {
-			// First complete vendored read is a baseline, not a batch of Created.
-			vendoredDeclarations = vendorObserved.declarations;
-		} else {
-			vendoredDeclarations = undefined;
 		}
+		const complete =
+			ownUncertain.length === 0 &&
+			vendorObserved.sources !== undefined &&
+			!vendorObserved.sourcesUnreadable &&
+			vendorObserved.unreadableFiles.length === 0 &&
+			vendorObserved.uncertain.length === 0 &&
+			!vendorCarryDropped;
+		if (priorVendor === undefined) {
+			// First complete vendored read is a baseline, not a batch of Created;
+			// an incomplete first read establishes no baseline at all.
+			vendoredDeclarations = complete ? vendorObserved.declarations : undefined;
+		}
+		vendoredLook = complete ? "complete" : "incomplete";
+	} else if (walkDue) {
+		vendoredLook = "incomplete";
 	}
-	const vendorSeen =
-		walkDue &&
-		observed !== undefined &&
-		vendorObserved !== undefined &&
-		!vendorCarryDropped &&
-		vendorObserved.sources !== undefined &&
-		!vendorObserved.sourcesUnreadable;
 	records.set(key, {
 		stamp: install.stamp,
 		// An unlistable root keeps the previous baseline: reading it as "no
@@ -1344,7 +1368,7 @@ async function lookOnce(
 				ownObserved.sources !== undefined &&
 				!ownObserved.sourcesUnreadable
 			: (prior?.sourcesSeen ?? false),
-		vendoredSeen: walkDue ? vendorSeen : (prior?.vendoredSeen ?? false),
+		vendoredLook,
 	});
 	if (
 		walkDue &&

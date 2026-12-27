@@ -1563,9 +1563,31 @@ export function isVendoredSourceDirName(dirName: string): boolean {
 	return VENDORED_SOURCE_DIR_NAMES.has(dirName.toLowerCase());
 }
 
-/** Whether any path segment names a vendored source folder. */
-export function isVendoredSourcePath(filePath: string): boolean {
-	return normalizePathSpelling(filePath)
+/**
+ * Whether a path BELOW `projectRoot` names a vendored source folder. Segments
+ * above the project root do not classify: a project at `/work/vendor/app` keeps
+ * its own files confirmed. Shape-safe for Windows-shaped and POSIX spellings.
+ */
+export function isVendoredSourcePath(
+	filePath: string,
+	projectRoot: string,
+): boolean {
+	const pathImpl =
+		isWindowsPath(filePath) || isWindowsPath(projectRoot) ? win32 : path;
+	const below =
+		relativeInside(projectRoot, filePath, pathImpl) ??
+		relativeInside(
+			normalizePathSpelling(projectRoot),
+			normalizePathSpelling(filePath),
+			pathImpl,
+		) ??
+		relativeInside(
+			normalizeFilePath(projectRoot),
+			normalizeFilePath(filePath),
+			pathImpl,
+		);
+	if (below === undefined || below === "") return false;
+	return below
 		.split("/")
 		.some((segment) => VENDORED_SOURCE_DIR_NAMES.has(segment.toLowerCase()));
 }

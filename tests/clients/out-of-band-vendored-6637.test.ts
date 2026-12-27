@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type DiskChange,
 	subscribeDiskChange,
@@ -40,6 +40,7 @@ import {
 	toPosix,
 } from "../../clients/path-utils.js";
 import { compareOrdinal } from "../../clients/string-utils.js";
+import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -123,6 +124,25 @@ function denyListing(dir: string): void {
 	fsp.readdir = patched;
 	cleanups.push(() => {
 		fsp.readdir = real;
+	});
+}
+
+function denyStat(file: string): void {
+	const real = fsp.stat;
+	const patched = (async (
+		target: fs.PathLike,
+		options?: unknown,
+	): Promise<unknown> => {
+		if (normalizeMapKey(String(target)) === normalizeMapKey(file))
+			throw Object.assign(new Error(`EIO: i/o error, ${file}`), {
+				code: "EIO",
+			});
+		// oxlint-disable-next-line typescript/no-explicit-any
+		return (real as any)(target, options);
+	}) as typeof fsp.stat;
+	fsp.stat = patched;
+	cleanups.push(() => {
+		fsp.stat = real;
 	});
 }
 
@@ -271,7 +291,7 @@ describe("a look into vendored source folders (#6637)", () => {
 		);
 		expect(evidence.mayBeStale(at("src/own.d.ts"))).toBe(false);
 		expect(evidence.mayBeStale(at("vendor/types.d.ts"))).toBe(true);
-		expect(evidence.diskStamp).toBeDefined();
+		expect(evidence.diskStamp).toBeUndefined();
 
 		// Still over budget: another own edit still publishes and the bounded
 		// record stays one per root.
@@ -356,6 +376,32 @@ describe("a look into vendored source folders (#6637)", () => {
 			expect(evidence.mayBeStale(at("src/own.d.ts"))).toBe(false);
 		} finally {
 			fs.chmodSync(at("vendor"), 0o755);
+		}
+	}, 30_000);
+
+	// lane: POSIX lane that is not root; win32 has no mode bits.
+	it("marks vendored files unconfirmed when an own folder above them is sealed", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		write("own.d.ts", "declare const OWN: number;\n");
+		write("src/vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [watcherFor(root)];
+		await lookForOutOfBandChanges(root, "tool_result");
+		fs.chmodSync(at("src"), 0o000);
+		try {
+			const evidence = await lookBeforeAnswer(
+				root,
+				[at("src/vendor/types.d.ts"), at("own.d.ts")],
+				{
+					closedFileWatchers: () => [watcherFor(root)],
+					livePrimaryClientRoots: () => [],
+				},
+			);
+			expect(evidence.mayBeStale(at("src/vendor/types.d.ts"))).toBe(true);
+			expect(evidence.mayBeStale(at("own.d.ts"))).toBe(false);
+			expect(evidence.diskStamp).toBeUndefined();
+		} finally {
+			fs.chmodSync(at("src"), 0o755);
 		}
 	}, 30_000);
 
@@ -470,5 +516,128 @@ describe("a look into vendored source folders (#6637)", () => {
 		expect(changeTypes(recovered[0])).toEqual([
 			["vendor/types.d.ts", "changed"],
 		]);
+	}, 60_000);
+
+	it("classifies vendored scope below the watcher project root only", async () => {
+		const project = at("vendor/app");
+		write("vendor/app/src/own.d.ts", "declare const OWN: number;\n");
+		write("vendor/app/vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [watcherFor(project)];
+		denyListing(at("vendor/app/vendor"));
+		const answer = await lookBeforeAnswer(
+			project,
+			[at("vendor/app/src/own.d.ts")],
+			{
+				closedFileWatchers: () => [watcherFor(project)],
+				livePrimaryClientRoots: () => [],
+			},
+		);
+		expect(answer.mayBeStale(at("vendor/app/src/own.d.ts"))).toBe(false);
+		expect(answer.mayBeStale(at("vendor/app/vendor/types.d.ts"))).toBe(true);
+		expect(answer.diskStamp).toBeUndefined();
+	}, 30_000);
+
+	it("keeps vendored fingerprints below an unreadable own folder and later reports changed", async () => {
+		write("src/vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [watcherFor(root)];
+		await lookForOutOfBandChanges(root, "tool_result");
+
+		denyListing(at("src"));
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(seen).toEqual([]);
+		const evidence = await lookBeforeAnswer(
+			root,
+			[at("src/vendor/types.d.ts")],
+			{
+				closedFileWatchers: () => [watcherFor(root)],
+				livePrimaryClientRoots: () => [],
+			},
+		);
+		expect(evidence.mayBeStale(at("src/vendor/types.d.ts"))).toBe(true);
+		expect(evidence.diskStamp).toBeUndefined();
+
+		for (const cleanup of cleanups.splice(0)) cleanup();
+		// The file changed while the own folder above it was unreadable. Recovery
+		// reports a change, never a creation, and the old fingerprint was kept.
+		write("src/vendor/types.d.ts", "declare const NEW: number;\n");
+		const recovered = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(changeTypes(recovered[0])).toEqual([
+			["src/vendor/types.d.ts", "changed"],
+		]);
+	}, 30_000);
+
+	it("sends Deleted when the own folder above a vendored folder is really gone", async () => {
+		write("src/vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [watcherFor(root)];
+		await lookForOutOfBandChanges(root, "tool_result");
+		fs.rmSync(at("src"), { recursive: true, force: true });
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(changeTypes(seen[0])).toEqual([
+			["src/vendor/types.d.ts", "deleted"],
+		]);
+	}, 30_000);
+
+	it("does not set a first baseline or confirm a stat-failed vendored file", async () => {
+		write("vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [watcherFor(root)];
+		denyStat(at("vendor/types.d.ts"));
+		resetDegradationLedger();
+		await lookForOutOfBandChanges(root, "tool_result");
+		const incomplete = await lookBeforeAnswer(root, [at("vendor/types.d.ts")], {
+			closedFileWatchers: () => [watcherFor(root)],
+			livePrimaryClientRoots: () => [],
+		});
+		expect(incomplete.mayBeStale(at("vendor/types.d.ts"))).toBe(true);
+		expect(incomplete.diskStamp).toBeUndefined();
+
+		for (const cleanup of cleanups.splice(0)) cleanup();
+		const recovered = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(recovered).toEqual([]);
+		write("vendor/types.d.ts", "declare const NEW: number;\n");
+		const changed = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(changeTypes(changed[0])).toEqual([["vendor/types.d.ts", "changed"]]);
+	}, 30_000);
+
+	it("marks a vendored file unconfirmed in lens_diagnostics full mode when the vendored look is incomplete", async () => {
+		write("src/own.d.ts", "declare const OWN: number;\n");
+		write("vendor/types.d.ts", "declare const OLD: number;\n");
+		const vendorFile = at("vendor/types.d.ts");
+		const ownFile = at("src/own.d.ts");
+		const service = makeLspServiceDouble({
+			closedFileWatchers: () => [watcherFor(root)],
+			livePrimaryClientRoots: () => [],
+			runWorkspaceDiagnostics: vi.fn(async () => [
+				{ filePath: vendorFile, diagnostics: [], count: 0 },
+				{ filePath: ownFile, diagnostics: [], count: 0 },
+			]),
+		});
+		watchers = [watcherFor(root)];
+		installLspService(service);
+		denyListing(at("vendor"));
+		const tool = createLensDiagnosticsTool(
+			{ readCache: vi.fn(() => undefined) } as never,
+			() => root,
+			() => service as never,
+		);
+		const result = (await tool.execute(
+			"probe-full",
+			{ mode: "full", paths: [vendorFile, ownFile] },
+			new AbortController().signal,
+			null as never,
+			{ cwd: root } as never,
+		)) as { details: Record<string, unknown> };
+		expect(result.details.lspFilesUnconfirmed).toBe(1);
+		expect(result.details.lspFilesConfirmed).toBe(1);
+		expect(result.details.unconfirmedLspFiles).toEqual([vendorFile]);
+		expect(result.details.clean).not.toBe(true);
+		expect(service.runWorkspaceDiagnostics).toHaveBeenCalledWith(
+			root,
+			expect.objectContaining({ mayBeStale: expect.any(Function) }),
+		);
 	}, 60_000);
 });
