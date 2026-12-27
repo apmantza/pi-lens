@@ -658,7 +658,7 @@ process.once("exit", () => {
 // SIGKILL fallback; a deferred write can land in that window. Sweep, then
 // re-raise as `clients/safe-spawn.ts` does so the fork still dies at once.
 process.once("SIGTERM", () => {
-	sweepOwnTmpRoots("SIGTERM");
+	sweepOwnTmpRoots("SIGTERM", { removeObserved: !tmpRootTestExecuted });
 	// #3721: the worker home too: a deferred writer (the probe cache's 300ms
 	// timer) can recreate it between the file's teardown and this signal, and a
 	// nested vitest run a test launched has no owner to sweep its homes.
