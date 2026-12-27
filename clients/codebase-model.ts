@@ -17,7 +17,7 @@ import { getProjectDataDir } from "./file-utils.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import { parseSymbolKey } from "./call-graph.js";
 import type { CallGraphCacheIdentity } from "./call-graph.js";
-import { detectFileRole } from "./file-role.js";
+import { detectFileRolesBatch } from "./file-role.js";
 import { isExternalOrVendorFile, toProjectRelativePath } from "./path-utils.js";
 import { isBuildArtifact } from "./source-filter.js";
 import type { FunctionCallGraph, SymbolKey } from "./call-graph.js";
@@ -57,6 +57,7 @@ export interface CodebaseModel {
 
 export const DEFAULT_CODEBASE_MODEL_TOKEN_BUDGET = 1500;
 const MAX_CALLS_PER_SYMBOL = 10;
+const ROLE_BATCH_SIZE = 256;
 const MIN_IN_DEGREE = 0.5; // skip symbols with low centrality (avoids noise)
 
 /** Persisted model schema version. Bump when the persisted shape changes. */
@@ -115,59 +116,65 @@ export function buildCodebaseModel(
 	let totalTokens = 0;
 	const seenNames = new Set<string>();
 
-	for (const [calleeKey, inDegree] of ranked) {
+	for (let start = 0; start < ranked.length; start += ROLE_BATCH_SIZE) {
 		if (totalTokens >= budget) break;
+		const chunk = ranked.slice(start, start + ROLE_BATCH_SIZE);
+		const roles = detectFileRolesBatch(
+			chunk.map(([calleeKey]) => parseSymbolKey(calleeKey).filePath),
+		);
+		for (const [offset, [calleeKey, inDegree]] of chunk.entries()) {
+			if (totalTokens >= budget) break;
+			const parsedCallee = parseSymbolKey(calleeKey);
+			const name = parsedCallee.symbolName ?? calleeKey;
+			const filePath = parsedCallee.filePath;
 
-		const parsedCallee = parseSymbolKey(calleeKey);
-		const name = parsedCallee.symbolName ?? calleeKey;
-		const filePath = parsedCallee.filePath;
+			// Keep this projection aligned with the shared file-role policy. The
+			// call graph is derived from the canonical review graph, so the model
+			// carries that graph's identity rather than inventing a second freshness
+			// policy.
+			const fileRole = roles[offset];
+			if (
+				fileRole === "test" ||
+				fileRole === "generated" ||
+				isExternalOrVendorFile(filePath, cwd) ||
+				isBuildArtifact(filePath)
+			) {
+				continue;
+			}
 
-		// Keep this projection aligned with the shared file-role policy. The
-		// call graph is derived from the canonical review graph, so the model
-		// carries that graph's identity rather than inventing a second freshness
-		// policy.
-		const fileRole = detectFileRole(filePath);
-		if (
-			fileRole === "test" ||
-			fileRole === "generated" ||
-			isExternalOrVendorFile(filePath, cwd) ||
-			isBuildArtifact(filePath)
-		) {
-			continue;
+			// Deduplicate by name when the same function appears in multiple files
+			if (seenNames.has(name)) continue;
+			seenNames.add(name);
+
+			const calls = [...(graph.callees.get(calleeKey) ?? new Set())]
+				.map((k) => parseSymbolKey(k).symbolName ?? k)
+				.filter(Boolean)
+				.slice(0, MAX_CALLS_PER_SYMBOL);
+
+			const calledBy = [...(graph.callers.get(calleeKey) ?? new Set())]
+				.map((k) => parseSymbolKey(k).symbolName ?? k)
+				.filter((n) => !n.startsWith("file:"))
+				.slice(0, MAX_CALLS_PER_SYMBOL);
+
+			// A graph key is a path identity and `cwd` the session root's spelling:
+			// the owner answers on one axis (#4689 r2).
+			const file = filePath ? toProjectRelativePath(filePath, cwd) : "unknown";
+
+			const draft: Omit<ModelEntry, "tokens"> = {
+				file,
+				name,
+				kind: inferKind(calleeKey),
+				calls,
+				calledBy,
+				inDegree,
+			};
+			const tokens = estimateTokens(draft);
+
+			if (totalTokens + tokens > budget) continue;
+
+			entries.push({ ...draft, tokens });
+			totalTokens += tokens;
 		}
-
-		// Deduplicate by name when the same function appears in multiple files
-		if (seenNames.has(name)) continue;
-		seenNames.add(name);
-
-		const calls = [...(graph.callees.get(calleeKey) ?? new Set())]
-			.map((k) => parseSymbolKey(k).symbolName ?? k)
-			.filter(Boolean)
-			.slice(0, MAX_CALLS_PER_SYMBOL);
-
-		const calledBy = [...(graph.callers.get(calleeKey) ?? new Set())]
-			.map((k) => parseSymbolKey(k).symbolName ?? k)
-			.filter((n) => !n.startsWith("file:"))
-			.slice(0, MAX_CALLS_PER_SYMBOL);
-
-		// A graph key is a path identity and `cwd` the session root's spelling:
-		// the owner answers on one axis (#4689 r2).
-		const file = filePath ? toProjectRelativePath(filePath, cwd) : "unknown";
-
-		const draft: Omit<ModelEntry, "tokens"> = {
-			file,
-			name,
-			kind: inferKind(calleeKey),
-			calls,
-			calledBy,
-			inDegree,
-		};
-		const tokens = estimateTokens(draft);
-
-		if (totalTokens + tokens > budget) continue;
-
-		entries.push({ ...draft, tokens });
-		totalTokens += tokens;
 	}
 
 	const allFiles = new Set(

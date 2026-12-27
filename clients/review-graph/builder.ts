@@ -33,7 +33,7 @@ import {
 } from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
 import { detectFileKind, KIND_EXTENSIONS } from "../file-kinds.js";
-import { detectFileRole, isTestRolePath } from "../file-role.js";
+import { isTestRolePath, testGateRole } from "../file-role.js";
 import { getProjectDataDir } from "../file-utils.js";
 import { collectUntrackedIgnoredIds } from "../git-tracked-ignore.js";
 import { isStaleStageFile } from "../instance-reaper.js";
@@ -1246,7 +1246,9 @@ function makeCtx(
 		filePath,
 		cwd,
 		kind: detectFileKind(filePath),
-		fileRole: detectFileRole(filePath),
+		// The fact providers read only the path-based test-role gate; a full
+		// role would probe git attributes once per extracted file (#6647).
+		fileRole: testGateRole(filePath),
 		pi: { getFlag: () => undefined },
 		autofix: false,
 		deltaMode: false,

@@ -53,6 +53,8 @@ export function parseCheckAttrZ(stdout: string): CheckAttrRow[] {
 
 const GIT_ATTRIBUTE_TIMEOUT_MS = 5000;
 const GIT_ATTRIBUTE_PATHS_PER_CALL = 4_096;
+const GIT_ATTRIBUTE_MIN_MAX_BUFFER = 1024 * 1024;
+const GIT_ATTRIBUTE_OUTPUT_BYTES_PER_PATH = 512;
 const GIT_ATTRIBUTE_FILE_MAX_BYTES = 1024 * 1024;
 const GIT_ATTRIBUTE_TEXT_CACHE_FILES = 512;
 const GIT_ATTRIBUTE_ANSWER_CACHE_PATHS = 8192;
@@ -450,11 +452,19 @@ export function resolvePendingGitAttributes(
 		for (let at = 0; at < paths.length; at += GIT_ATTRIBUTE_PATHS_PER_CALL) {
 			const batch = paths.slice(at, at + GIT_ATTRIBUTE_PATHS_PER_CALL);
 			const joined = batch.join("\0");
+			// Git echoes each requested path, the attribute name and its value;
+			// the derived tail covers NUL separators and long values, and the
+			// 1 MiB floor keeps the previous single-read capacity for one path.
+			const maxBuffer = Math.max(
+				GIT_ATTRIBUTE_MIN_MAX_BUFFER,
+				Buffer.byteLength(joined, "utf8") +
+					GIT_ATTRIBUTE_OUTPUT_BYTES_PER_PATH * batch.length,
+			);
 			const output = runGitAttributeRead(
 				attrArgs,
 				top,
 				`${joined}\0`,
-				Buffer.byteLength(joined, "utf8") + 64 * batch.length,
+				maxBuffer,
 			);
 			if (output === undefined) {
 				noteGitAttributeFailure(top);
