@@ -75,7 +75,7 @@ import { hasStrictDispositionMarks } from "../clients/diagnostic-dispositions.js
 import { dispositionSuppressedLine } from "../clients/finding-delivery-gate.js";
 import { recordDegradationOnce } from "../clients/degradation-ledger.js";
 import { logLatency } from "../clients/latency-logger.js";
-import { detectFileRole } from "../clients/file-role.js";
+import { testGateRole } from "../clients/file-role.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import {
 	combinePrimaryUnavailableCauses,
@@ -1196,7 +1196,7 @@ async function collectDiagnosticsForFile(
 					scopedDiagnostics,
 					content,
 					{
-						fileRole: detectFileRole(absPath, content),
+						fileRole: testGateRole(absPath),
 						filePath: absPath,
 						scanRoot,
 					},
@@ -1314,7 +1314,7 @@ async function collectDiagnosticsForFile(
 	const filtered =
 		content !== undefined
 			? applyAuxiliarySuppressions(diagnostics, content, {
-					fileRole: detectFileRole(absPath, content),
+					fileRole: testGateRole(absPath),
 					filePath: absPath,
 					scanRoot,
 				})
@@ -1811,7 +1811,7 @@ export function applyProbeFindingPolicy(
 			filePath: file,
 			content,
 			policyMap: loadProjectRulePolicy(cwd),
-			fileRole: detectFileRole(file, content),
+			fileRole: testGateRole(file),
 		});
 		// #4638: jedi compiles with the interpreter it launched, so under a
 		// declared 3.14+ its `compile` verdict describes a grammar the project
@@ -1958,7 +1958,7 @@ function reconcileWidgetFromLspResult(
 			diagnostics,
 			rawDiags,
 			content ?? "",
-			{ cwd, fileRole: detectFileRole(file, content) },
+			{ cwd, fileRole: testGateRole(file) },
 		);
 		// `primary` asks no helper. A server that was asked and never answered
 		// keeps its rows too, unless this answer carries rows of its own.

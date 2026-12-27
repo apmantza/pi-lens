@@ -465,6 +465,11 @@ export interface SafeSpawnOptions {
 	 * out of a cap, because an absent cap is what crashed the host.
 	 */
 	maxOutputBytes?: number;
+	/**
+	 * spawnSync's stdout/stderr Buffer limit. Both sync platform branches spread
+	 * the caller options into spawnSync, so it reaches the child unchanged.
+	 */
+	maxBuffer?: number;
 	/** Match output chunks before output-cap truncation can discard them. */
 	matchWhileStreaming?: RegExp;
 	/** Optional stdin payload. Supplying it always writes and closes stdin. */

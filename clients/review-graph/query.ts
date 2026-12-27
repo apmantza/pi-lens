@@ -1,4 +1,4 @@
-import { detectFileRole } from "../file-role.js";
+import { isTestRolePath } from "../file-role.js";
 import { normalizeMapKey } from "../path-utils.js";
 import type { ModuleGraph } from "./workspace-modules.js";
 import {
@@ -193,7 +193,7 @@ export function computeImpactCascade(
 		// cascading is expected behavior, not a graph failure, so it must not
 		// produce the "review graph was unavailable" advisory that misled agents
 		// into distrusting a healthy graph 19% of the time in dogfooding.
-		if (detectFileRole(normalizedFile) === "test") {
+		if (isTestRolePath(normalizedFile)) {
 			return {
 				filePath: normalizedFile,
 				changedSymbols: [],

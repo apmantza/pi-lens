@@ -92,10 +92,23 @@ async function bootActivation(lspOverrides: LspServiceOverrides = {}): Promise<{
 	pi: ReturnType<typeof createPiMock>;
 	resetLSPService: ReturnType<typeof vi.fn>;
 }> {
-	const { resetLSPService, overrides } = aliveServerHolder();
-	vi.doMock("../clients/lsp/capabilities.js", () => ({
-		getLSPService: () =>
-			makeLspServiceDouble({ ...overrides, ...lspOverrides }),
+	const { resetLSPService: beforeReset, overrides } = aliveServerHolder();
+	let current: Record<string, unknown> | undefined = makeLspServiceDouble({
+		...overrides,
+		...lspOverrides,
+	});
+	const getLSPService = () =>
+		(current ??= makeLspServiceDouble({ ...overrides, ...lspOverrides }));
+	const resetLSPService = vi.fn((options?: unknown) => {
+		beforeReset(options);
+		current = undefined;
+	});
+	vi.doMock("../clients/lsp/capabilities.js", async (importOriginal) => ({
+		...(await importOriginal<
+			typeof import("../clients/lsp/capabilities.js")
+		>()),
+		getLSPService,
+		peekLSPService: () => current ?? undefined,
 		resetLSPService,
 	}));
 	const { default: registerExtension } = await import("../index.js");
@@ -1091,6 +1104,8 @@ describe("#6296 cascade cell disposal and reconcile owner", () => {
 			client: new WeakRef(client),
 			owner: secondaryScope,
 		} as never);
+		const { getLSPService } = await import("../clients/lsp/capabilities.js");
+		getLSPService();
 		const { runQuietWindow } = await import("../clients/quiet-window.js");
 		await runQuietWindow({
 			runtime: coordinator,

@@ -23,7 +23,7 @@ import {
 	convertLspDiagnostics,
 	lateFindingKey,
 } from "./dispatch/utils/lsp-diagnostics.js";
-import { detectFileRole } from "./file-role.js";
+import { testGateRole } from "./file-role.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
 import {
 	type DeliveredLateAnswer,
@@ -359,7 +359,7 @@ function judgeLateFindings(args: {
 		? converted
 		: retagAuxiliaryDiagnostics(converted, anchored, content ?? "", {
 				cwd,
-				fileRole: detectFileRole(pair.filePath, content),
+				fileRole: testGateRole(pair.filePath),
 			});
 	const auxSuppressed = converted.length - retained.length;
 	if (retained.length === 0) return nothing(0, 0, auxSuppressed);

@@ -180,7 +180,7 @@ import {
 	findAuxiliaryProfileForSource,
 	retagAuxiliaryDiagnostics,
 } from "../clients/dispatch/auxiliary-lsp.js";
-import { detectFileRole } from "../clients/file-role.js";
+import { detectFileRolesBatch } from "../clients/file-role.js";
 import { STALE_LINE_MARKER } from "../clients/stale-marker.js";
 import { makeProgressReporter, scanningSummaryLine } from "./scan-progress.js";
 import {
@@ -3035,7 +3035,12 @@ async function formatFullMode(
 	// #571: reconcile this scan's fresh, CONFIRMED per-file results into the
 	// footer cache. A footer write is never allowed to fail the tool call, so
 	// any unexpected throw is swallowed.
-	for (const result of fullyCoveredLspResults) {
+	// #6647: classify every result path in one pass; a loop of single-file
+	// probes repeated the ancestor attribute reads and asked git once per file.
+	const coveredRoles = detectFileRolesBatch(
+		fullyCoveredLspResults.map((result) => result.filePath),
+	);
+	for (const [resultIndex, result] of fullyCoveredLspResults.entries()) {
 		// The sweep names a file by its path identity and the widget store by the
 		// writer's spelling, so both Sets and their readers key by identity
 		// (#4689).
@@ -3063,7 +3068,7 @@ async function formatFullMode(
 				diagnostics,
 				result.diagnostics,
 				"",
-				{ cwd, fileRole: detectFileRole(result.filePath) },
+				{ cwd, fileRole: coveredRoles[resultIndex]! },
 			);
 			// #4459 review F2: the store is handed the POST-policy set, as every
 			// other scan writer hands it (the per-edit dispatch, the correlated

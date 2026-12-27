@@ -753,6 +753,35 @@ describe("registerCascadeTierReconcileTask", () => {
 	});
 
 	// #1023 boundary: a resolved-CLEAN outcome (empty publish) must NOT re-inject.
+	it("leaves outstanding touches and logs nothing when no service exists", async () => {
+		const getService = vi.fn(() => undefined);
+		mod.registerCascadeTierReconcileTask(getService);
+		mod.recordOutstandingCascadeTouch({
+			filePath: "C:/repo/neighbor.ts",
+			serverId: "typescript",
+			touchedAt: TOUCH_TS,
+		});
+		const task = registerQuietWindowTask.mock.calls[0][1] as (
+			context?: any,
+		) => Promise<void>;
+		await task({
+			sessionGeneration: {
+				generation: 1,
+				isCurrent: () => true,
+				guardedWrite: () => undefined,
+			},
+			runtime: { sessionScope: { isLive: () => true } },
+		});
+
+		expect(getService).toHaveBeenCalledTimes(1);
+		expect(logCascade).not.toHaveBeenCalled();
+		expect(
+			mod
+				._getOutstandingCascadeTouchesForTests()
+				.map((touch) => touch.filePath),
+		).toEqual(["C:/repo/neighbor.ts"]);
+	});
+
 	it("does not re-inject on a resolved-clean outcome", async () => {
 		const onResolvedFound = vi.fn();
 		const warm = {

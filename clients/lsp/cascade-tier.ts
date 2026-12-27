@@ -766,7 +766,7 @@ export interface CascadeTierReconcileOptions {
  * (e.g. multiple extension activations in tests).
  */
 export function registerCascadeTierReconcileTask(
-	getLspService: () => Pick<LSPService, "getWarmClientForFile">,
+	getLspService: () => Pick<LSPService, "getWarmClientForFile"> | undefined,
 	options: CascadeTierReconcileOptions = {},
 ): void {
 	if (_reconcileTaskRegistered) return;
@@ -781,8 +781,10 @@ export function registerCascadeTierReconcileTask(
 		// runtime shared with a same-cwd replacement; it is dropped if the
 		// task's session is gone.
 		const guard = context?.sessionGeneration;
+		const lspService = getLspService();
+		if (!lspService) return;
 		const outcomes = await reconcileOutstandingCascadeTouches(
-			getLspService(),
+			lspService,
 			guard,
 		);
 
