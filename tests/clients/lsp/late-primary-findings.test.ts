@@ -1803,6 +1803,73 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	it("turn-end drain delivers the resolution notice when the pair spells the file differently (#6122)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-alt-prune-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const nested = path.join(env.tmpDir, "nested");
+			fs.mkdirSync(nested, { recursive: true });
+			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}${path.basename(file)}`;
+			const recorded = convertLspDiagnostics(lateError() as any, file);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"rust",
+					recorded,
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			markPendingLatePrimaryCoverage(
+				spelling,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("Resolved this turn");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("turn-end drain does not record a late primary blocker when the coordinator resets mid-probe (#6094 CR R7-M7)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
 			"pi-lens-late-primary-drain-gen-reset-",
