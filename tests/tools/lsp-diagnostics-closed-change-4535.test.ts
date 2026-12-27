@@ -297,7 +297,7 @@ describe("a closed file another program changed (#4535)", () => {
 
 		expect(await ask()).toContain(CLEAN);
 		await ask();
-		expect(eventsFor(at("dep.ts"), mark)).toEqual(["3", "2"]);
+		expect(eventsFor(at("dep.ts"), mark)).toEqual(["3", "1"]);
 	}, 30_000);
 
 	// Recurrence: #6540 review. The look ran before the batch checks, so a call
@@ -1218,7 +1218,7 @@ describe("a file its server holds open that is gone (#4535)", () => {
 
 		expect(await ask()).toContain(CLEAN);
 		await ask();
-		expect(events()).toEqual(["3", "2"]);
+		expect(events()).toEqual(["3", "1"]);
 		expect(closes()).toBe(1);
 	}, 30_000);
 

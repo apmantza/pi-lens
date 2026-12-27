@@ -102,6 +102,7 @@ import {
 	toPosix,
 	uriToPath,
 } from "../path-utils.js";
+import { notePathAppeared } from "../path-birth.js";
 import type {
 	LSPClientInfo,
 	LSPOperationSupport,
@@ -3260,6 +3261,24 @@ export class LSPService {
 			if (client.isAlive()) client.notify.flushWatched?.();
 	}
 
+	/**
+	 * #6660: record a path's present stat in {@link unheldStamps}. A path
+	 * the look saw {@link GONE_STAMP} that is present again was born after
+	 * its absence: record its appearance for the birth answer too. Answers
+	 * whether the record was gone.
+	 */
+	private noteUnheldPresent(
+		filePath: string,
+		key: string,
+		stamp: ContentStamp,
+		at = Date.now(),
+	): boolean {
+		const reappeared = this.unheldStamps.get(key) === GONE_STAMP;
+		if (reappeared) notePathAppeared(filePath, at);
+		this.unheldStamps.set(key, stamp);
+		return reappeared;
+	}
+
 	private stampGone(key: string): void {
 		this.unheldStamps.set(key, GONE_STAMP);
 		// A Rust module is a file or a folder.
@@ -3339,7 +3358,10 @@ export class LSPService {
 		}
 		const seen = this.unheldStamps.get(key);
 		if (seen?.size === stat.size && seen.mtimeMs === stat.mtimeMs) return;
-		this.unheldStamps.set(key, { size: stat.size, mtimeMs: stat.mtimeMs });
+		this.noteUnheldPresent(filePath, key, {
+			size: stat.size,
+			mtimeMs: stat.mtimeMs,
+		});
 	}
 
 	/**
@@ -3394,6 +3416,7 @@ export class LSPService {
 	): void {
 		if (this.checkDestroyed() || this.state.clients.size === 0) return;
 		this.sendUnheldChanges(importTargets);
+		const at = Date.now();
 		const byServer = new Map<
 			string,
 			Array<{ filePath: string; stat: nodeFs.Stats }>
@@ -3405,6 +3428,9 @@ export class LSPService {
 			} catch {
 				continue; // absent: its open announces Created
 			}
+			// #6660: a path the look saw gone is born again when it returns.
+			if (this.unheldStamps.get(normalizeMapKey(filePath)) === GONE_STAMP)
+				notePathAppeared(filePath, at);
 			for (const server of getServersForFileWithConfig(filePath)) {
 				const entries = byServer.get(server.id) ?? [];
 				entries.push({ filePath, stat });
@@ -3444,7 +3470,12 @@ export class LSPService {
 				continue;
 			}
 			const servers = getServersForFileWithConfig(filePath);
+			const wasGone =
+				this.unheldStamps.get(normalizeMapKey(filePath)) === GONE_STAMP;
 			if (!this.unheldBytesMoved(filePath, stat, servers)) continue;
+			// #6660: a returning path is announced Created by the caller's
+			// announceCreatedFiles, not as a change first.
+			if (wasGone) continue;
 			changed.push({ filePath, type: FILE_CHANGED });
 			for (const client of this.liveClientsOf(servers, filePath))
 				noteWorkspaceFilesChangedOnDisk(
@@ -3515,7 +3546,7 @@ export class LSPService {
 				});
 			}
 		}
-		this.unheldStamps.set(key, stamp);
+		this.noteUnheldPresent(filePath, key, stamp);
 		// A first sighting has nothing to compare: the client-start rule (#4320).
 		if (seen === undefined)
 			return live.some(
@@ -3615,8 +3646,12 @@ export class LSPService {
 				compareOrdinal(a.file.key, b.file.key),
 		);
 		let budget = LSPService.CLOSED_FILE_READ_BUDGET;
-		const changes: Array<{ file: ClosedFile; type: number; born: boolean }> =
-			[];
+		const changes: Array<{
+			file: ClosedFile;
+			type: number;
+			born: boolean;
+			reappeared: boolean;
+		}> = [];
 		await mapWithConcurrency(
 			toRead,
 			LSPService.CLOSED_FILE_READS,
@@ -3643,7 +3678,12 @@ export class LSPService {
 				}
 				// Another sender brought this path up to date during the read.
 				if (this.unheldStamps.get(file.key) !== seen) return;
-				this.unheldStamps.set(file.key, stamp);
+				const reappeared = this.noteUnheldPresent(
+					file.filePath,
+					file.key,
+					stamp,
+					at,
+				);
 				const moved =
 					seen === undefined
 						? readClosed(file).some(
@@ -3657,7 +3697,8 @@ export class LSPService {
 					changes.push({
 						file,
 						type: FILE_CHANGED,
-						born: seen === undefined,
+						born: seen === undefined || reappeared,
+						reappeared,
 					});
 			},
 		);
@@ -3668,7 +3709,12 @@ export class LSPService {
 			const file = { filePath: key, key, size: 0, mtimeMs: 0 };
 			if (readClosed(file).length === 0 || !isGone(key)) continue;
 			this.stampGone(key);
-			changes.push({ file, type: FILE_DELETED, born: false });
+			changes.push({
+				file,
+				type: FILE_DELETED,
+				born: false,
+				reappeared: false,
+			});
 		}
 		if (changes.length === 0 || this.checkDestroyed()) return 0;
 		const told = new Map<ClosedFileWatcher, typeof changes>();
@@ -3691,8 +3737,8 @@ export class LSPService {
 						[file.key],
 						Date.now() + (type === FILE_DELETED ? 1 : 0),
 					);
-			for (const { file, type } of list)
-				client.notify.watchedFileChange(file.filePath, type);
+			for (const { file, type, reappeared } of list)
+				if (!reappeared) client.notify.watchedFileChange(file.filePath, type);
 			client.notify.flushWatched?.();
 			// One no look had seen may be new to the server: only Created clears a
 			// cached failed import (#4320), and the client knows which are new to it.
