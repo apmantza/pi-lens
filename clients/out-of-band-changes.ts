@@ -74,6 +74,8 @@ import { logLatency } from "./latency-logger.js";
 import {
 	isAtOrAboveHomeDir,
 	isUnderDir,
+	isVendoredSourceDirName,
+	isVendoredSourcePath,
 	normalizeMapKey,
 	realpathOrResolve,
 	rootsOverlap,
@@ -139,6 +141,15 @@ const DECLARATION_WALK_MAX_FILES = 2048;
  * (degraded): 5,000 cost about 10 ms of stats, so this is about 40 ms.
  */
 const SOURCE_WALK_MAX_FILES = 20_000;
+/**
+ * #6637: the vendored-source walk's own budget, after the project's own walk.
+ * It counts every regular file under a vendored-source folder, so a vendor
+ * tree cannot spend the project's own caps or look time. Measured warm look
+ * medians over 50 own files: 0 vendored files 0.33 ms, 1,000 3.46 ms, 5,000
+ * 10.61 ms, 20,000 51.51 ms; 5,000 keeps an edit's added look near 11 ms.
+ */
+const VENDORED_LOOK_MAX_DIRS = 1024;
+const VENDORED_LOOK_MAX_FILES = 5_000;
 /** Live client roots one answer looks at, beside its working directory. */
 const ANSWER_LOOK_MAX_ROOTS = 8;
 /** Directory reads in flight during one walk. */
@@ -164,15 +175,28 @@ interface RootRecord {
 	stamp: string;
 	/** name -> `ino:size:mtimeMs` of each listed server config file (#4532). */
 	configs: Map<string, string> | undefined;
-	/** path -> `ino:size:mtimeMs`; undefined until a walk completes uncapped. */
+	/** Own declaration files: path -> `ino:size:mtimeMs`; undefined until complete. */
 	declarations: Map<string, string> | undefined;
+	/**
+	 * #6637: the vendored-source walk's last complete declaration map, kept
+	 * while the vendored part is over budget or unreadable so unchanged files
+	 * never read as `deleted` or `created`. Undefined until a complete read.
+	 */
+	vendoredDeclarations: Map<string, string> | undefined;
 	walkedAt: number;
 	/**
 	 * #4535: the last walk found every source file its live servers watch.
 	 * False past a cap, where a folder or file could not be read, and where the
-	 * walk is skipped (the home folder).
+	 * walk is skipped (the home folder). Own scope only; vendor state is
+	 * {@link vendoredSeen}.
 	 */
 	sourcesSeen: boolean;
+	/**
+	 * #6637: the last look completed the vendored-source walk under its budget
+	 * with its watched folders readable. False when the vendored part was left
+	 * out or unreadable; it never clears the project's own answer.
+	 */
+	vendoredSeen: boolean;
 }
 
 const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
@@ -527,41 +551,48 @@ function firstLookSawInstall(
 }
 
 /**
- * One walk's answer: the declaration files under `root`, the directories the
- * walk could not read, and the files it listed but could not stat for a reason
- * other than absence.
+ * One scope's walk answer: the project's own folders and the vendored-source
+ * folders use the same shape, each with its own caps.
  */
-interface DeclarationWalk {
+interface ScopeWalk {
 	declarations: Map<string, string>;
-	/** Directories whose listing failed, bounded by `DECLARATION_WALK_MAX_DIRS`. */
+	/** Directories whose listing failed, bounded by the scope's dir cap. */
 	unreadable: string[];
 	/** Files whose `stat` failed with an error that is not absence (#4603 F2). */
 	unreadableFiles: string[];
-	/** #4535: the files a live server watches; undefined past the cap. */
+	/** #4535: the files a live server watches; undefined past the source cap. */
 	sources: ClosedFile[] | undefined;
 	/**
 	 * #4535: a folder, or a file a live server watches, could not be read for a
 	 * reason other than absence: `sources` may lack a change there.
 	 */
 	sourcesUnreadable: boolean;
-	/**
-	 * #6637: live registrations rooted in folders this walk could not examine
-	 * (outside the root, skipped as excluded, or under an unreadable folder):
-	 * a change there may reach no server. `needsRecord` is false when an
-	 * unreadable folder below already carries the look's own record.
-	 */
-	watchedUnseen:
-		| { first: string; count: number; needsRecord: boolean }
-		| undefined;
+	/** A directory or declaration budget was exceeded: discard this scope whole. */
+	capped: boolean;
 }
 
+/** The own and vendored-source walks of one look (#6637). */
+interface DeclarationWalk {
+	own: ScopeWalk & { vendoredRoots: string[] };
+	vendored: ScopeWalk | undefined;
+	/** True when the vendored-source walk hit its own budget and is left out whole. */
+	vendoredCapped: boolean;
+}
+
+type WalkMode = "own" | "vendored";
+
 /**
- * The declaration files under `root`, outside the shared excluded directories
- * (gitignored ones included: codegen writes there), in a deterministic order;
- * `undefined` when the walk hit a cap. A workspace member's server config file
- * below the root (`BELOW_ROOT_CONFIG_FILE_NAMES`) rides the same map, caps,
- * unreadable-subtree carry and order (#5501 r3); `lookOnce` tells the two
- * apart by name.
+ * The declaration files under the starts, in a deterministic order; capped
+ * when the scope's dir/file budget is hit. In `own` mode, excluded directories
+ * (gitignored ones included: codegen writes there) are skipped and the
+ * vendored-source names are collected for the later vendored pass (#6637). In
+ * `vendored` mode, vendored-source names at any depth are entered and every
+ * other excluded name (`node_modules`, `target`, build output) stays skipped.
+ *
+ * A workspace member's server config file below the root
+ * (`BELOW_ROOT_CONFIG_FILE_NAMES`) rides the same map, caps, unreadable-subtree
+ * carry and order (#5501 r3); `lookOnce` tells the two apart by name, and a
+ * vendored manifest at any depth counts in the vendored pass too (#6637).
  *
  * #4596: a directory that cannot be listed is REPORTED, not skipped. Skipping
  * it left the walk's map looking complete, so the diff below read every
@@ -575,32 +606,30 @@ interface DeclarationWalk {
  * level down. `ENOENT`/`ENOTDIR` mean the file went away between the listing
  * and the stat, which is absence; `EACCES`, `EPERM`, `EIO`, `ESTALE` and
  * `ENOMEM` mean the walk cannot tell, so the file joins `unreadableFiles` and
- * keeps its previous fingerprint exactly as a subtree does. Reading every
- * failure as absence published `deleted: 1` for a file that exists whenever a
- * readable directory held an unreadable file.
+ * keeps its previous fingerprint exactly as a subtree does.
  */
-async function walkDeclarations(
+async function walkScope(
 	root: string,
+	starts: readonly string[],
 	watchers: readonly ClosedFileWatcher[],
-): Promise<DeclarationWalk | undefined> {
+	mode: WalkMode,
+	maxDirs: number,
+	maxDeclarations: number,
+	maxSources: number,
+	maxFilesSeen: number | undefined,
+): Promise<ScopeWalk & { vendoredRoots: string[] }> {
 	const rootKey = normalizeMapKey(root);
 	let sources: ClosedFile[] | undefined = [];
 	let sourcesUnreadable = false;
 	const unreadableFiles: string[] = [];
-	const watchedRoots = [
-		...new Set(watchers.flatMap((watcher) => watcher.registrationRoots ?? [])),
-	];
-	const unseenRoots = new Set<string>();
-	const noteWatchedRoots = (folder: string) => {
-		for (const watched of watchedRoots)
-			if (isUnderDir(watched, folder)) unseenRoots.add(watched);
-	};
+	const vendoredRoots: string[] = [];
 	/**
 	 * #4535: stat the files of `dir` a live server watches. Synchronous per
 	 * directory: a fifth of the cost of one promise per file (measured), with the
 	 * listing's own await between two directories.
 	 */
 	const addSources = (dir: string, entries: readonly Dirent[]) => {
+		if (!sources) return;
 		const below = toPosix(relative(root, dir));
 		const dirKey = below ? `${rootKey}/${below}` : rootKey;
 		const reading = watchers.filter((watcher) =>
@@ -627,17 +656,18 @@ async function walkDeclarations(
 				size: stat.size,
 				mtimeMs: stat.mtimeMs,
 			});
-			if (sources.length > SOURCE_WALK_MAX_FILES) sources = undefined;
+			if (sources.length > maxSources) sources = undefined;
 		}
 	};
 	const found: string[] = [];
 	const unreadable: string[] = [];
-	const queue = [root];
+	const queue = [...starts];
 	let next = 0;
 	let capped = false;
+	let filesSeen = 0;
 	const worker = async () => {
 		while (!capped && next < queue.length) {
-			if (next >= DECLARATION_WALK_MAX_DIRS) {
+			if (next >= maxDirs) {
 				capped = true;
 				return;
 			}
@@ -647,35 +677,41 @@ async function walkDeclarations(
 				entries = await fsp.readdir(dir, { withFileTypes: true });
 			} catch (err) {
 				unreadable.push(dir);
-				if (!isAbsence(err)) {
-					noteWatchedRoots(dir);
-					if (!isSealed(dir, err)) sourcesUnreadable = true;
-				}
+				if (!isAbsence(err) && (mode === "vendored" || !isSealed(dir, err)))
+					sourcesUnreadable = true;
 				continue;
+			}
+			if (mode === "vendored" && maxFilesSeen !== undefined) {
+				for (const entry of entries) if (entry.isFile()) filesSeen += 1;
+				if (filesSeen > maxFilesSeen) {
+					capped = true;
+					return;
+				}
 			}
 			addSources(dir, entries);
 			for (const entry of entries) {
 				if (entry.isDirectory()) {
 					const child = join(dir, entry.name);
-					// #6637: enter an excluded folder only when a live registration
-					// is rooted in or under it; a plain `**/*` watcher stays out.
-					if (
-						!isExcludedDirName(entry.name) ||
-						watchedRoots.some((watched) => isUnderDir(watched, child))
-					)
+					const excluded = isExcludedDirName(entry.name);
+					if (mode === "own") {
+						if (!excluded) queue.push(child);
+						else if (isVendoredSourceDirName(entry.name))
+							vendoredRoots.push(child);
+					} else if (!excluded || isVendoredSourceDirName(entry.name)) {
 						queue.push(child);
-					else noteWatchedRoots(child);
+					}
 				} else if (
 					entry.isFile() &&
 					(DECLARATION_FILE.test(entry.name) ||
-						// #5501 r3: a member manifest below the root. The root's own are
-						// statted with the install stamp, so the walk skips them.
-						(dir !== root && BELOW_ROOT_CONFIG_FILE_NAMES.has(entry.name)))
+						// #5501 r3: a member manifest below the root. #6637: every
+						// vendored manifest counts, including the vendored root's own.
+						((mode === "vendored" || dir !== root) &&
+							BELOW_ROOT_CONFIG_FILE_NAMES.has(entry.name)))
 				) {
 					found.push(join(dir, entry.name));
 				}
 			}
-			if (found.length > DECLARATION_WALK_MAX_FILES) capped = true;
+			if (found.length > maxDeclarations) capped = true;
 		}
 	};
 	// The queue grows while workers drain it; a worker that finds it empty
@@ -684,25 +720,16 @@ async function walkDeclarations(
 		await Promise.all(
 			Array.from({ length: DECLARATION_WALK_CONCURRENCY }, worker),
 		);
-	if (capped) return undefined;
-	// #6637: a registration rooted in a sibling or other folder outside this
-	// walk root was not examined here. An ancestor root is not unseen: this
-	// look covers the files under its own root (a nested project must keep its
-	// confirmed answer).
-	for (const watched of watchedRoots)
-		if (!isUnderDir(watched, rootKey) && !isUnderDir(rootKey, watched))
-			unseenRoots.add(watched);
-	const unseen = [...unseenRoots].sort(compareOrdinal);
-	const watchedUnseen =
-		unseen.length > 0
-			? {
-					first: unseen[0] as string,
-					count: unseen.length,
-					needsRecord: unseen.some(
-						(watched) => !unreadable.some((dir) => isUnderDir(watched, dir)),
-					),
-				}
-			: undefined;
+	if (capped)
+		return {
+			declarations: new Map(),
+			unreadable,
+			unreadableFiles: [...new Set(unreadableFiles)],
+			sources,
+			sourcesUnreadable,
+			capped: true,
+			vendoredRoots,
+		};
 	// Deterministic, code-unit order (Sonar S2871): `declarations` inserts in
 	// this order, so every class `diffDeclarations` emits is in this order. The
 	// finished `changes` array is not globally sorted — it is the walk's class
@@ -712,6 +739,7 @@ async function walkDeclarations(
 	// a key), never `localeCompare`, whose answer depends on the machine's locale
 	// and ICU build and would order one run's walk differently from another's.
 	found.sort(compareOrdinal);
+	vendoredRoots.sort(compareOrdinal);
 	const declarations = new Map<string, string>();
 	// Parallel stats, then one pass into the map: the callback returns its pair
 	// so a failed stat is an explicit `undefined` rather than a swallowed
@@ -749,7 +777,59 @@ async function walkDeclarations(
 		unreadableFiles: [...new Set(unreadableFiles)],
 		sources,
 		sourcesUnreadable,
-		watchedUnseen,
+		capped: false,
+		vendoredRoots,
+	};
+}
+
+/**
+ * Walk the project's own folders first with the present caps, then the
+ * vendored-source folders with their own budget (#6637). An own cap keeps its
+ * present fail-closed result; a vendored budget leaves the vendored part out
+ * whole so the project's own files, events and confirmed answer survive.
+ */
+async function walkDeclarations(
+	root: string,
+	watchers: readonly ClosedFileWatcher[],
+): Promise<DeclarationWalk | undefined> {
+	const own = await walkScope(
+		root,
+		[root],
+		watchers,
+		"own",
+		DECLARATION_WALK_MAX_DIRS,
+		DECLARATION_WALK_MAX_FILES,
+		SOURCE_WALK_MAX_FILES,
+		undefined,
+	);
+	if (own.capped) return undefined;
+	if (own.vendoredRoots.length === 0)
+		return {
+			own,
+			vendored: {
+				declarations: new Map(),
+				unreadable: [],
+				unreadableFiles: [],
+				sources: [],
+				sourcesUnreadable: false,
+				capped: false,
+			},
+			vendoredCapped: false,
+		};
+	const vendored = await walkScope(
+		root,
+		own.vendoredRoots,
+		watchers,
+		"vendored",
+		VENDORED_LOOK_MAX_DIRS,
+		VENDORED_LOOK_MAX_FILES,
+		VENDORED_LOOK_MAX_FILES,
+		VENDORED_LOOK_MAX_FILES,
+	);
+	return {
+		own,
+		vendored: vendored.capped ? undefined : vendored,
+		vendoredCapped: vendored.capped,
 	};
 }
 
@@ -768,7 +848,7 @@ async function walkDeclarations(
 function carryUnreadable(
 	declarations: Map<string, string> | undefined,
 	previous: ReadonlyMap<string, string> | undefined,
-	walk: DeclarationWalk | undefined,
+	walk: Pick<ScopeWalk, "unreadable" | "unreadableFiles"> | undefined,
 ): { carried: number; dropped: number } {
 	if (
 		!declarations ||
@@ -1063,12 +1143,21 @@ export async function lookBeforeAnswer(
 	const unseen = watchers.filter(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);
+	const vendoredUnseen = watchers.filter(({ root }) => {
+		const record = records.get(root);
+		return !unlooked.has(root) && record !== undefined && !record.vendoredSeen;
+	});
 	return {
 		mayBeStale: (filePath) =>
 			unseen.some(
 				(watcher) =>
 					isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
-			),
+			) ||
+			(isVendoredSourcePath(filePath) &&
+				vendoredUnseen.some(
+					(watcher) =>
+						isUnderDir(filePath, watcher.root) && watcher.serves(filePath),
+				)),
 		diskStamp:
 			stamp &&
 			unseen.some(
@@ -1167,15 +1256,17 @@ async function lookOnce(
 		walkDue ? walkDeclarations(root, watchers) : Promise.resolve(undefined),
 	]);
 	const observed = walkDue ? walked : undefined;
+	const ownObserved = observed?.own;
+	const vendorObserved = observed?.vendored;
 	// #4596: a file under a directory this walk could not read — or one it
 	// listed and could not stat — keeps the fingerprint the previous walk gave
 	// it. The diff then cannot call it deleted, and a real change there is
 	// reported by the first walk that can read it again: deferred, never
 	// invented and never lost.
 	const carry = carryUnreadable(
-		observed?.declarations,
+		ownObserved?.declarations,
 		prior?.declarations,
-		observed,
+		ownObserved,
 	);
 	// #4603 F5: when the carried set does not fit the walk's own file cap, the
 	// walk is incomplete. Keep the previous map whole (it is at or below the cap
@@ -1184,58 +1275,106 @@ async function lookOnce(
 	const incomplete = carry.dropped > 0;
 	const declarations = incomplete
 		? prior?.declarations
-		: (observed?.declarations ?? prior?.declarations);
+		: (ownObserved?.declarations ?? prior?.declarations);
+	// #6637: the vendored-source baseline survives an over-budget or unreadable
+	// vendored look whole, so unchanged files never read as deleted or created.
+	const priorVendor = prior?.vendoredDeclarations;
+	let vendoredDeclarations = priorVendor;
+	let vendorCanDiff = false;
+	let vendorCarry = { carried: 0, dropped: 0 };
+	let vendorCarryDropped = false;
+	if (walkDue && observed && !observed.vendoredCapped && vendorObserved) {
+		if (priorVendor !== undefined) {
+			vendorCarry = carryUnreadable(
+				vendorObserved.declarations,
+				priorVendor,
+				vendorObserved,
+			);
+			if (vendorCarry.dropped > 0) {
+				vendoredDeclarations = priorVendor;
+				vendorCarryDropped = true;
+			} else {
+				vendoredDeclarations = vendorObserved.declarations;
+				vendorCanDiff = true;
+			}
+		} else if (
+			vendorObserved.sources !== undefined &&
+			!vendorObserved.sourcesUnreadable
+		) {
+			// First complete vendored read is a baseline, not a batch of Created.
+			vendoredDeclarations = vendorObserved.declarations;
+		} else {
+			vendoredDeclarations = undefined;
+		}
+	}
+	const vendorSeen =
+		walkDue &&
+		observed !== undefined &&
+		vendorObserved !== undefined &&
+		!observed.vendoredCapped &&
+		!vendorCarryDropped &&
+		vendorObserved.sources !== undefined &&
+		!vendorObserved.sourcesUnreadable;
 	records.set(key, {
 		stamp: install.stamp,
 		// An unlistable root keeps the previous baseline: reading it as "no
 		// config files" would publish every one as created on the next look.
 		configs: install.configs ?? prior?.configs,
 		declarations,
+		vendoredDeclarations,
 		walkedAt: walkDue && !incomplete ? started : (prior?.walkedAt ?? started),
 		sourcesSeen: walkDue
-			? walked?.sources !== undefined &&
-				!walked.sourcesUnreadable &&
-				walked.watchedUnseen === undefined
+			? ownObserved !== undefined &&
+				ownObserved.sources !== undefined &&
+				!ownObserved.sourcesUnreadable
 			: (prior?.sourcesSeen ?? false),
+		vendoredSeen: walkDue ? vendorSeen : (prior?.vendoredSeen ?? false),
 	});
-	if (walkDue && walked?.watchedUnseen?.needsRecord) {
-		const { count, first } = walked.watchedUnseen;
+	if (walkDue && (observed?.vendoredCapped || vendorCarryDropped))
 		recordDegradationOnce({
-			kind: "lsp-source-look-unseen",
+			kind: "lsp-vendored-look-capped",
 			subject: key,
-			reason: `the look could not examine ${count} folder(s) a live server registration is rooted at, first \`${first}\`; a change there may reach no language server, so its files read unconfirmed, not clean`,
-			metadata: { watchedFolders: count, firstWatchedFolder: first },
+			reason: `the vendored-source walk passed its ${VENDORED_LOOK_MAX_FILES}-file or ${VENDORED_LOOK_MAX_DIRS}-directory budget; vendored changes under this root are left out, so its vendored files read unconfirmed, not clean, while the project's own files are still looked`,
+			metadata: {
+				budgetFiles: VENDORED_LOOK_MAX_FILES,
+				budgetDirs: VENDORED_LOOK_MAX_DIRS,
+			},
 		});
-	}
-	if (walkDue && watchers.length > 0 && !walked?.sources)
+	if (walkDue && watchers.length > 0 && !ownObserved?.sources)
 		recordDegradationOnce({
 			kind: "lsp-source-look-capped",
 			subject: key,
 			reason: `the look for source files another program changed passed ${DECLARATION_WALK_MAX_DIRS} directories or ${SOURCE_WALK_MAX_FILES} files; such a change under this root may reach no language server, so its files read unconfirmed, not clean`,
 		});
-	if (walkDue && walked === undefined)
+	if (walkDue && observed === undefined)
 		recordDegradationOnce({
 			kind: "lsp-declaration-look-capped",
 			subject: key,
 			reason: `the declaration-file walk passed ${DECLARATION_WALK_MAX_DIRS} directories or ${DECLARATION_WALK_MAX_FILES} files; declaration files created, edited or deleted outside pi-lens under this root reach no language server and no diagnostics-cache entry is refused for them`,
 		});
-	const unreadableFiles = observed?.unreadableFiles ?? [];
-	if (
-		observed &&
-		(observed.unreadable.length > 0 || unreadableFiles.length > 0)
-	) {
-		const firstUnreadable = observed.unreadable[0] ?? unreadableFiles[0];
+	const unreadable = [
+		...(ownObserved?.unreadable ?? []),
+		...(vendorObserved?.unreadable ?? []),
+	];
+	const unreadableFiles = [
+		...(ownObserved?.unreadableFiles ?? []),
+		...(vendorObserved?.unreadableFiles ?? []),
+	];
+	const carriedCount = carry.carried + vendorCarry.carried;
+	const droppedCount = carry.dropped + vendorCarry.dropped;
+	if (observed && (unreadable.length > 0 || unreadableFiles.length > 0)) {
+		const firstUnreadable = unreadable[0] ?? unreadableFiles[0];
 		incrementDegradationCount({
 			kind: "lsp-declaration-walk-unreadable",
 			subject: key,
-			reason: `${incomplete ? `${carry.dropped} declaration file(s) could not be carried past the ${DECLARATION_WALK_MAX_FILES}-file cap, so the previous walk's map stands; ` : ""}${observed.unreadable.length} unreadable dir(s) and ${unreadableFiles.length} unreadable file(s) under this root, first \`${firstUnreadable}\`; ${carry.carried} declaration file(s) kept their previous fingerprint, so a change there is not read as a deletion`,
+			reason: `${carry.dropped > 0 ? `${carry.dropped} declaration file(s) could not be carried past the ${DECLARATION_WALK_MAX_FILES}-file cap, so the previous walk's map stands; ` : vendorCarryDropped ? `${vendorCarry.dropped} vendored declaration file(s) could not be carried past the ${VENDORED_LOOK_MAX_FILES}-file budget, so the previous vendored map stands; ` : ""}${unreadable.length} unreadable dir(s) and ${unreadableFiles.length} unreadable file(s) under this root, first \`${firstUnreadable}\`; ${carriedCount} declaration file(s) kept their previous fingerprint, so a change there is not read as a deletion`,
 			metadata: {
-				unreadableDirs: observed.unreadable.length,
-				firstUnreadableDir: observed.unreadable[0],
+				unreadableDirs: unreadable.length,
+				firstUnreadableDir: unreadable[0],
 				unreadableFiles: unreadableFiles.length,
 				firstUnreadableFile: unreadableFiles[0],
-				heldBackDeclarations: carry.carried,
-				carriedDropped: carry.dropped,
+				heldBackDeclarations: carriedCount,
+				carriedDropped: droppedCount,
 			},
 		});
 	}
@@ -1251,12 +1390,18 @@ async function lookOnce(
 	// #5501 r3: a config file takes the same test, and goes out as Changed (its
 	// birth is not knowable from one look). #5501: a caller that names no
 	// `since` but hands the live clients names their epoch for configs only.
+	const observedDeclarations = observed
+		? new Map([
+				...observed.own.declarations,
+				...(observed.vendored?.declarations ?? []),
+			])
+		: undefined;
 	const firstLookConfigs =
 		prior === undefined
 			? firstLookFreshConfigs(
 					root,
 					install.configs,
-					observed?.declarations,
+					observedDeclarations,
 					options.since ??
 						(options.liveClients
 							? earliestOverlappingLaunch(root, options.liveClients())
@@ -1265,19 +1410,30 @@ async function lookOnce(
 			: [];
 	// After this look's own publish: an install restarts servers, and the events
 	// a declaration change sends bring its files' records up to date.
+	const syncFiles =
+		observed === undefined || observed.own.sources === undefined
+			? undefined
+			: observed.vendoredCapped || observed.vendored === undefined
+				? observed.own.sources
+				: [...observed.own.sources, ...(observed.vendored.sources ?? [])];
 	const syncSources = async () => {
 		service?.sendGoneDocuments?.(key);
-		if (service && walked?.sources && watchers.length > 0)
-			await service.syncClosedFiles(key, walked.sources, watchers);
+		if (service && syncFiles && watchers.length > 0)
+			await service.syncClosedFiles(key, syncFiles, watchers);
 	};
 	if (prior === undefined && !installed && firstLookConfigs.length === 0)
 		return syncSources();
 	// An incomplete walk (`incomplete`) leaves the record's own map in place, so
-	// there is nothing to diff this round.
-	const walkChanges =
-		walkDue && !incomplete && declarations && prior?.declarations
+	// there is nothing to diff this round; an over-budget or unreadable vendored
+	// look offers no vendored diff either.
+	const walkChanges = [
+		...(walkDue && !incomplete && declarations && prior?.declarations
 			? diffDeclarations(prior.declarations, declarations)
-			: [];
+			: []),
+		...(walkDue && vendorCanDiff && vendoredDeclarations && priorVendor
+			? diffDeclarations(priorVendor, vendoredDeclarations)
+			: []),
+	];
 	// A member manifest is a config change, not a declaration one: it refuses the
 	// cache for the whole root and names no declaration path.
 	const changes: Array<{ filePath: string; type: number }> = [];
@@ -1298,7 +1454,9 @@ async function lookOnce(
 	const unsent = takeUnsent(
 		found,
 		(filePath) =>
-			declarations?.get(filePath) ?? install.configs?.get(basename(filePath)),
+			declarations?.get(filePath) ??
+			vendoredDeclarations?.get(filePath) ??
+			install.configs?.get(basename(filePath)),
 		service?.liveClients?.() ?? [],
 	);
 	const { results, failedSubscribers } = await publishDiskChange(

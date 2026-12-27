@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **Changes in watched dependency folders now reach the language server.** A file changed outside the editor under a folder a server asked to watch, such as `vendor`, is announced to that server so its diagnostics stay current. A watched folder outside the project reads unconfirmed, and an ordinary project keeps its confirmed answer. (refs #6637)
+- **Changes in vendored source folders now reach the language server.** A file changed outside the editor under `vendor`, `vendors`, `third_party` or `third-party`, including a manifest or declaration file, is announced to the server that watches it. The project's own files keep their confirmed answer when a vendored folder is over its lookup budget or cannot be read. (refs #6637)

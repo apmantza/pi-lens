@@ -1690,15 +1690,6 @@ export type DegradationKind =
 	 */
 	| "lsp-source-look-capped"
 	/**
-	 * `lsp-source-look-unseen`: #6637: the look for source files another
-	 * program changed could not examine a folder a live server's watched-files
-	 * registration is rooted at: it lies separate from the walked root, or
-	 * under a folder skipped as excluded or unreadable. A change there may reach no
-	 * server, so its files read unconfirmed, not clean. Subject is the root,
-	 * once per root; metadata names the first folder and how many were unseen.
-	 */
-	| "lsp-source-look-unseen"
-	/**
 	 * `lsp-stale-launch-kill-failed`: #5985 F4: a launch the service retired
 	 * mid-spawn could not load its shutdown ladder (`staleLaunch` in
 	 * clients/lsp/server-launch.ts). Its leader is SIGKILLed through its own
@@ -1726,6 +1717,13 @@ export type DegradationKind =
 	 * sends it again. Subject is the server id; counted per publish.
 	 */
 	| "lsp-unsent-clear-held"
+	/**
+	 * `lsp-vendored-look-capped`: #6637: the vendored-source walk of a root
+	 * passed its own file or directory budget, so the vendored part is left
+	 * out whole and its files read unconfirmed; the project's own walk, events
+	 * and confirmed answer are kept. Subject is the root; once per root.
+	 */
+	| "lsp-vendored-look-capped"
 	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).

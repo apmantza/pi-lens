@@ -89,6 +89,16 @@ const eventsFor = (file: string, from: number): string[] =>
 				: [],
 		);
 
+/** The watched-files event types a server rooted at `root` received for `file`. */
+const eventsUnder = (root: string, file: string, from: number): string[] =>
+	traceLines(root)
+		.slice(from)
+		.flatMap((line) =>
+			line.startsWith(`watched ${pathToFileURL(file).href} `)
+				? [line.slice(-1)]
+				: [],
+		);
+
 /** A project with its own root, whose files are older than any server here. */
 function project(
 	name: string,
@@ -157,19 +167,21 @@ beforeAll(async () => {
 		shim,
 		[
 			'import path from "node:path";',
-			'import { pathToFileURL } from "node:url";',
 			'process.env.FAKE_LSP_CLOSED_FILE_CACHE = "1";',
 			"const root = process.cwd();",
 			"const name = path.basename(root);",
-			// #6637: a registration rooted in `vendor/`, as rust-analyzer sends it.
-			'if (name.startsWith("vendor-base-"))',
-			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: { baseUri: pathToFileURL(path.join(root, "vendor")).href, pattern: "**/*.ts" } }]);',
-			'else if (name.startsWith("vendor-absolute-"))',
-			'	process.env.FAKE_LSP_WATCH_GLOBS = path.join(root, "vendor").split(path.sep).join("/") + "/**/*.ts";',
-			'else if (name.startsWith("outside-root-"))',
-			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", "extdep").split(path.sep).join("/") + "/**/*.ts";',
-			'else if (name.startsWith("nested-root-"))',
-			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..").split(path.sep).join("/") + "/**/*.ts";',
+			'const posixRoot = root.split(path.sep).join("/");',
+			// #6637: the watcher shapes the review probed.
+			'if (name.startsWith("vendor-catchall-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = "**";',
+			'else if (name.startsWith("vendor-malformed-"))',
+			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: { baseUri: "file://%zz", pattern: "*.ts" } }]);',
+			'else if (name.startsWith("vendor-unreadable-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = "[a-z]";',
+			'else if (name.startsWith("vendor-wildcard-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vend*/**/*.ts";',
+			'else if (name.startsWith("nested-server-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vendor/**/*.ts";',
 			// A project named `unwatched-*` has a server that registers nothing.
 			'else if (!root.includes("unwatched-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**/*.ts,**/*.md";',
@@ -428,134 +440,101 @@ describe("a closed file another program changed (#4535)", () => {
 	}, 30_000);
 });
 
-// #6637: a registration rooted in an excluded folder is one the walk could
-// not see, so a change there reached no server and the old answer stayed
-// confirmed. The plain `**/*` control keeps its fast path and its confirmed
-// answer; a watched folder the look cannot read reads unconfirmed.
-describe("a watched excluded folder (#6637)", () => {
+// #6637: vendored source folders are always looked, so a watcher that names
+// no folder root (plain, catch-all, malformed, unreadable, mid-segment glob)
+// still hears of a change there, while node_modules and target stay skipped.
+describe("a vendored folder is always looked (#6637)", () => {
 	const vendorProject = (name: string) =>
 		project(name, {
 			"main.zed": 'import { OLD } from "./vendor/dep";\n',
 			"vendor/dep.ts": OLD,
 		});
 
-	it.each(["vendor-absolute", "vendor-base"])(
-		"tells the server of a change under a watched excluded folder, %s",
+	it.each(["plain", "catchall", "malformed", "unreadable", "wildcard"])(
+		"tells the server of a vendor change with a %s watcher",
 		async (kind) => {
-			const at = vendorProject(`${kind}-6637`);
+			const at = vendorProject(
+				kind === "plain" ? "vendor-plain-6637" : `vendor-${kind}-6637`,
+			);
 			const ask = () => diagnose({ path: at("main.zed") }, at(""));
 			expect(await ask()).toContain(CLEAN);
 			const mark = traceLines(at("")).length;
 			write(at("vendor/dep.ts"), NEW);
 
 			expect(await ask()).toContain(GONE);
-			const file = at("vendor/dep.ts");
+			expect(eventsUnder(at(""), at("vendor/dep.ts"), mark)).toContain("2");
+		},
+		30_000,
+	);
+
+	it.each(["vendor", "vendors", "third_party", "third-party"])(
+		"looks in a nested %s folder at any depth",
+		async (folder) => {
+			const at = project(`vendored-${folder}-6637`, {
+				"main.zed": `import { OLD } from "./src/nested/${folder}/dep";\n`,
+				[`src/nested/${folder}/dep.ts`]: OLD,
+			});
+			const ask = () => diagnose({ path: at("main.zed") }, at(""));
+			expect(await ask()).toContain(CLEAN);
+			const mark = traceLines(at("")).length;
+			write(at(`src/nested/${folder}/dep.ts`), NEW);
+
+			expect(await ask()).toContain(GONE);
 			expect(
-				traceLines(at(""))
-					.slice(mark)
-					.flatMap((line) =>
-						line.startsWith(`watched ${pathToFileURL(file).href} `)
-							? [line.slice(-1)]
-							: [],
-					),
+				eventsUnder(at(""), at(`src/nested/${folder}/dep.ts`), mark),
 			).toContain("2");
 		},
 		30_000,
 	);
 
-	it("keeps a plain glob out of the excluded folder and its answer confirmed", async () => {
-		const at = vendorProject("plain-vendor-6637");
+	it.each(["node_modules", "target"])(
+		"still skips %s for a catch-all watcher",
+		async (folder) => {
+			const at = project(`vendor-catchall-skip-${folder}-6637`, {
+				"main.zed": `import { OLD } from "./${folder}/dep";\n`,
+				[`${folder}/dep.ts`]: OLD,
+			});
+			const ask = () => diagnose({ path: at("main.zed") }, at(""));
+			expect(await ask()).toContain(CLEAN);
+			const mark = traceLines(at("")).length;
+			write(at(`${folder}/dep.ts`), NEW);
+
+			expect(await ask()).toContain(CLEAN);
+			expect(eventsUnder(at(""), at(`${folder}/dep.ts`), mark)).toEqual([]);
+		},
+		30_000,
+	);
+
+	it("counts vendored declarations and tells the server of a change", async () => {
+		const at = project("vendored-decl-6637", {
+			"main.zed": "declare const use: typeof G_VENDOR;\n",
+			"vendor/types.d.ts": "declare const G_VENDOR: number;\n",
+		});
 		const ask = () => diagnose({ path: at("main.zed") }, at(""));
 		expect(await ask()).toContain(CLEAN);
 		const mark = traceLines(at("")).length;
-		write(at("vendor/dep.ts"), NEW);
+		write(at("vendor/types.d.ts"), "declare const G_OTHER: number;\n");
 
-		const answer = await ask();
+		expect(await ask()).toContain("Cannot find name 'G_VENDOR'");
+		expect(eventsUnder(at(""), at("vendor/types.d.ts"), mark)).toContain("2");
+	}, 30_000);
+
+	it("keeps a nested project confirmed with a workspace watcher live", async () => {
+		const parent = path.join(workspace, "nested-server-6637");
+		const at = (file: string) => path.resolve(parent, file);
+		write(at("package.json"), "{}", true);
+		write(at("main.zed"), "export const root = 1;\n", true);
+		write(at("vendor/dep.ts"), OLD, true);
+		write(at("pkg-a/package.json"), "{}", true);
+		write(at("pkg-a/index.ts"), "export const a = 1;\n", true);
+		// Start the workspace server (watching vendor) and the nested server.
+		expect(await diagnose({ path: at("main.zed") }, parent)).toContain(CLEAN);
+		expect(await diagnose({ path: at("pkg-a/index.ts") }, parent)).toContain(
+			CLEAN,
+		);
+		const answer = await diagnose({ path: at("pkg-a/index.ts") }, parent);
 		expect(answer).toContain(CLEAN);
 		expect(answer).not.toContain("unconfirmed");
-		expect(
-			traceLines(at(""))
-				.slice(mark)
-				.filter((line) => line.startsWith("watched ")),
-		).toEqual([]);
-	}, 30_000);
-
-	// lane: every POSIX lane that is not root; win32 has no mode bits.
-	it("reads unconfirmed when a watched folder cannot be listed", async (ctx) => {
-		if (process.platform === "win32" || process.getuid?.() === 0)
-			ctx.skip("chmod 000 leaves the folder readable here");
-		const at = vendorProject("vendor-absolute-sealed-6637");
-		const ask = () => diagnose({ path: at("main.zed") }, at(""));
-		expect(await ask()).toContain(CLEAN);
-		resetDegradationLedger();
-		fs.chmodSync(at("vendor"), 0o000);
-		try {
-			const answer = await ask();
-			expect(answer).toContain("or the check failed");
-			expect(answer).not.toContain(CLEAN);
-		} finally {
-			fs.chmodSync(at("vendor"), 0o755);
-		}
-		expect(
-			getDegradationSummary()
-				.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
-				.map((entry) => entry.count),
-		).toEqual([1]);
-		expect(
-			getDegradationSummary().filter(
-				(entry) => entry.kind === "lsp-source-look-unseen",
-			),
-		).toEqual([]);
-	}, 30_000);
-
-	it("reads unconfirmed for a registration rooted outside the project", async () => {
-		const at = project("outside-root-6637", {
-			"main.zed": 'import { OLD } from "./dep";\n',
-			"dep.ts": OLD,
-		});
-		write(path.join(workspace, "extdep", "dep.ts"), OLD, true);
-		// The first call starts the server; the look with its live registration
-		// comes after it.
-		await diagnose({ path: at("main.zed") }, at(""));
-		resetDegradationLedger();
-		const answer = await diagnose({ path: at("main.zed") }, at(""));
-		expect(answer).not.toContain(CLEAN);
-		expect(answer).toContain("or the check failed");
-		const again = await diagnose({ path: at("main.zed") }, at(""));
-		expect(again).not.toContain(CLEAN);
-		expect(
-			getDegradationSummary()
-				.filter((entry) => entry.kind === "lsp-source-look-unseen")
-				.map((entry) => entry.count),
-		).toEqual([1]);
-	}, 30_000);
-
-	it("keeps a nested project confirmed when a registration is rooted above it", async () => {
-		const at = project("nested-root-6637", {
-			"main.zed": 'import { OLD } from "./dep";\n',
-			"dep.ts": OLD,
-		});
-		const ask = () => diagnose({ path: at("main.zed") }, at(""));
-		expect(await ask()).toContain(CLEAN);
-		resetDegradationLedger();
-		const mark = traceLines(at("")).length;
-		write(at("dep.ts"), NEW);
-
-		expect(await ask()).toContain(GONE);
-		expect(
-			traceLines(at(""))
-				.slice(mark)
-				.flatMap((line) =>
-					line.startsWith(`watched ${pathToFileURL(at("dep.ts")).href} `)
-						? [line.slice(-1)]
-						: [],
-				),
-		).toContain("2");
-		expect(
-			getDegradationSummary().filter(
-				(entry) => entry.kind === "lsp-source-look-unseen",
-			),
-		).toEqual([]);
 	}, 30_000);
 });
 

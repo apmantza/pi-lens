@@ -1025,11 +1025,6 @@ export interface LSPClientInfo {
 	 * that predates it watches none.
 	 */
 	watchedFileMatcher?(): ((fileName: string) => boolean) | undefined;
-	/**
-	 * #6637: folders this client's live watched-files registrations are rooted
-	 * at, normalized. Empty when it registered none that names a folder.
-	 */
-	watchedFileRoots?(): readonly string[];
 	/** Whether this client currently has an LSP request in flight. */
 	isBusy?(): boolean;
 	/** URI spelling used when this document was opened. */
@@ -3966,15 +3961,12 @@ export function setupIncomingHandlers(
 						...(commands ? { commands } : {}),
 						...(reg.method === "workspace/didChangeWatchedFiles"
 							? {
-									watchers: readWatchMatchers(
-										options,
-										(detail) =>
-											recordDegradationOnce({
-												kind: "lsp-watch-pattern-unreadable",
-												subject: state.serverId,
-												reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
-											}),
-										state.root,
+									watchers: readWatchMatchers(options, (detail) =>
+										recordDegradationOnce({
+											kind: "lsp-watch-pattern-unreadable",
+											subject: state.serverId,
+											reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
+										}),
 									),
 								}
 							: {}),
@@ -6925,15 +6917,6 @@ function watchedFileMatcher(
 	);
 	if (watchers.length === 0) return undefined;
 	return (fileName) => watchers.some((covers) => covers(fileName));
-}
-
-/** #6637: the distinct folders the live watched-files registrations root. */
-function watchedFileRoots(state: LSPClientState): readonly string[] {
-	const roots = new Set<string>();
-	for (const registration of state.dynamicRegistrations.values())
-		for (const watcher of registration.watchers ?? [])
-			if (watcher.root !== undefined) roots.add(watcher.root);
-	return [...roots];
 }
 
 /** One `lsp_project_refresh` row per reload, naming the creations it answers. */
@@ -10174,10 +10157,6 @@ export async function createLSPClient(options: {
 
 		watchedFileMatcher() {
 			return watchedFileMatcher(state);
-		},
-
-		watchedFileRoots() {
-			return watchedFileRoots(state);
 		},
 
 		hasNotifyInFlight(filePath) {

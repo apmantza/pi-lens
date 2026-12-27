@@ -1538,16 +1538,37 @@ export function isOutsideProjectRoot(
 	return !isUnderDir(filePath, projectRoot);
 }
 
-const VENDOR_DIR_NAMES = new Set([
-	"node_modules",
+/** #6637: source trees checked after a project's own files. */
+export const VENDORED_SOURCE_DIR_NAMES: ReadonlySet<string> = new Set([
 	"vendor",
 	"vendors",
 	"third_party",
 	"third-party",
+]);
+
+const INSTALLED_VENDOR_DIR_NAMES = new Set([
+	"node_modules",
 	".venv",
 	"site-packages",
 	"bower_components",
 ]);
+
+const VENDOR_DIR_NAMES = new Set([
+	...VENDORED_SOURCE_DIR_NAMES,
+	...INSTALLED_VENDOR_DIR_NAMES,
+]);
+
+/** Whether a directory entry name is one of the vendored source folders. */
+export function isVendoredSourceDirName(dirName: string): boolean {
+	return VENDORED_SOURCE_DIR_NAMES.has(dirName.toLowerCase());
+}
+
+/** Whether any path segment names a vendored source folder. */
+export function isVendoredSourcePath(filePath: string): boolean {
+	return normalizePathSpelling(filePath)
+		.split("/")
+		.some((segment) => VENDORED_SOURCE_DIR_NAMES.has(segment.toLowerCase()));
+}
 
 /** True when any path segment names an installed or vendored dependency tree. */
 export function isVendorPath(filePath: string): boolean {
