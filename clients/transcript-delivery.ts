@@ -50,7 +50,7 @@ import {
 	MAX_SHOWN_PLACES,
 } from "./inline-blocker-fields.js";
 import { recordOwnJsonFault } from "./json-cache-read.js";
-import { normalizeMapKey } from "./path-utils.js";
+import { normalizeMapKey, pathsEqual } from "./path-utils.js";
 import { fitLines, fittedLines } from "./tui-fit.js";
 import { isFields, isText } from "./turn-end-deliveries.js";
 
@@ -163,16 +163,19 @@ export function noteLateAnswer(
 	checker: string,
 	findings: readonly Diagnostic[],
 ): void {
-	const byPath = new Map<string, Diagnostic[]>();
-	for (const one of findings) {
-		const path = one.filePath ?? filePath;
-		const list = byPath.get(path);
-		if (list) list.push(one);
-		else byPath.set(path, [one]);
-	}
+	const ownKey = normalizeMapKey(filePath);
+	const byPath = new Map<string, { path: string; rows: Diagnostic[] }>();
+	const add = (path: string, one?: Diagnostic): void => {
+		const key = normalizeMapKey(path);
+		const group = byPath.get(key);
+		if (group) {
+			if (one) group.rows.push(one);
+		} else byPath.set(key, { path, rows: one ? [one] : [] });
+	};
+	for (const one of findings) add(one.filePath ?? filePath, one);
 	// The answer's own file is recorded even when it reported nothing.
-	if (!byPath.has(filePath)) byPath.set(filePath, []);
-	for (const [path, rows] of byPath) {
+	if (!byPath.has(ownKey)) add(filePath);
+	for (const { path, rows } of byPath.values()) {
 		const facts = statFindingPath(path);
 		if (facts.state !== "present") continue;
 		const errors = rows.filter(isReportedError);
@@ -190,19 +193,21 @@ export function noteDroppedRun(
 	filePath: string,
 	result: Pick<RunnerResult, "diagnostics" | "lineHashes">,
 ): void {
-	const byPath = new Map<string, Diagnostic[]>();
+	const ownKey = normalizeMapKey(filePath);
+	const byPath = new Map<string, { path: string; rows: Diagnostic[] }>();
 	for (const one of result.diagnostics) {
 		if (one.lateDelta !== undefined || isReportedError(one)) continue;
 		const path = one.filePath ?? filePath;
-		const list = byPath.get(path);
-		if (list) list.push(one);
-		else byPath.set(path, [one]);
+		const key = normalizeMapKey(path);
+		const group = byPath.get(key);
+		if (group) group.rows.push(one);
+		else byPath.set(key, { path, rows: [one] });
 	}
-	for (const [path, rows] of byPath)
+	for (const [key, { path, rows }] of byPath)
 		noteDroppedWarnings(
 			path,
 			rows.map((one) => toldRow(one, "", path).id),
-			path === filePath ? result.lineHashes : undefined,
+			key === ownKey ? result.lineHashes : undefined,
 		);
 }
 
@@ -951,7 +956,9 @@ export function splitLateRows(
 ): SplitRows {
 	const { file, transcript } = about;
 	const fileFor = (filePath: string): string =>
-		filePath === about.filePath ? file : (about.fileOf?.(filePath) ?? filePath);
+		pathsEqual(filePath, about.filePath)
+			? file
+			: (about.fileOf?.(filePath) ?? filePath);
 	const rowOf = new Map<Diagnostic, ToldRow>();
 	const seen = new Map<string, ToldRow>();
 	const full = new Map<string, string[]>();

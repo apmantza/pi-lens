@@ -1803,6 +1803,73 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	it("turn-end drain delivers the resolution notice when the pair spells the file differently (#6122)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-alt-prune-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const nested = path.join(env.tmpDir, "nested");
+			fs.mkdirSync(nested, { recursive: true });
+			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}${path.basename(file)}`;
+			const recorded = convertLspDiagnostics(lateError() as any, file);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"rust",
+					recorded,
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			markPendingLatePrimaryCoverage(
+				spelling,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("Resolved this turn");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("turn-end drain does not record a late primary blocker when the coordinator resets mid-probe (#6094 CR R7-M7)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
 			"pi-lens-late-primary-drain-gen-reset-",
@@ -2059,6 +2126,85 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					other,
 					// Older than the rust pair's mark, so the drain's settle is
 					// newer than every row it may retire.
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				(runtime.blockers.getInlineBlockerDiagnostics?.(file) ?? []).map(
+					(d: any) => d.runnerId,
+				),
+			).toEqual(["ruff"]);
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("OTHER-RUNNER-BLOCKER");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain re-renders a partly retired replay part under another pair spelling (#6122)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-alt-replay-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const nested = path.join(env.tmpDir, "nested");
+			fs.mkdirSync(nested, { recursive: true });
+			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}${path.basename(file)}`;
+			markPendingLatePrimaryCoverage(
+				spelling,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			const other = convertLspDiagnostics(
+				[
+					{
+						...lateError()[0]!,
+						severity: 1 as const,
+						code: "R1",
+						message: "OTHER-RUNNER-BLOCKER",
+					},
+				],
+				file,
+			);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"ruff",
+					other,
 					Date.now() - 10_000,
 					fs.readFileSync(file),
 					"session-a",
@@ -5961,24 +6107,24 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 	it("a silent-only cascade late open stays silent", async () => {
 		const gate = deferred<void>();
 		const content = "export const a: number = 1;\n";
+		const createdFile = path.join(env.tmpDir, "silent-only.ts");
 		const cold = coldServer({
 			id: "cold-silent-only",
 			gate,
 			didCreate: true,
 			onInitialize: () => {
-				fs.rmSync(file, { force: true });
-				fs.writeFileSync(file, content);
+				fs.writeFileSync(createdFile, content);
 			},
 		});
 		register([cold.server]);
-		await touchWritten(content, { silent: true, source: "cascade" });
+		await touch(createdFile, content, { silent: true, source: "cascade" });
 		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
 			saved: false,
 			silent: true,
 		});
 		gate.resolve();
 		const recorded = await until(
-			() => (service as any).documentDrift.peek(file) !== undefined,
+			() => (service as any).documentDrift.peek(createdFile) !== undefined,
 			5_000,
 		);
 		expect(recorded).toBe(true);
@@ -5995,25 +6141,25 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 	it("a normal touch beside a silent one makes the late open visible", async () => {
 		const gate = deferred<void>();
 		const content = "export const a: number = 1;\n";
+		const createdFile = path.join(env.tmpDir, "silent-mixed.ts");
 		const cold = coldServer({
 			id: "cold-silent-mixed",
 			gate,
 			didCreate: true,
 			onInitialize: () => {
-				fs.rmSync(file, { force: true });
-				fs.writeFileSync(file, content);
+				fs.writeFileSync(createdFile, content);
 			},
 		});
 		register([cold.server]);
-		await touchWritten(content, { silent: true, source: "cascade" });
-		await touchWritten(content, { silent: false, source: "dispatch" });
+		await touch(createdFile, content, { silent: true, source: "cascade" });
+		await touch(createdFile, content, { silent: false, source: "dispatch" });
 		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
 			saved: false,
 			silent: false,
 		});
 		gate.resolve();
 		const recorded = await until(
-			() => (service as any).documentDrift.peek(file) !== undefined,
+			() => (service as any).documentDrift.peek(createdFile) !== undefined,
 			5_000,
 		);
 		expect(recorded).toBe(true);
@@ -6196,9 +6342,13 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			gate.resolve();
 			await pause.entered.promise;
 			// Replace the path with a small file while the open descriptor still
-			// reads the old over-limit inode.
-			fs.writeFileSync(tempPath, small);
-			fs.renameSync(tempPath, file);
+			// reads the old over-limit inode. Windows cannot replace a file held
+			// open (rename EPERM); the descriptor still reads the huge file and the
+			// touch supplies the small text.
+			if (process.platform !== "win32") {
+				fs.writeFileSync(tempPath, small);
+				fs.renameSync(tempPath, file);
+			}
 			await touch(file, small, { sessionId: "other" });
 			const livePair = peekPendingLatePrimaryCoverage().find(
 				(pair) =>
