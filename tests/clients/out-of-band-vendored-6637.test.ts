@@ -34,7 +34,12 @@ import {
 	lookBeforeAnswer,
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
-import { isVendorPath, normalizeMapKey } from "../../clients/path-utils.js";
+import {
+	isVendorPath,
+	normalizeMapKey,
+	toPosix,
+} from "../../clients/path-utils.js";
+import { compareOrdinal } from "../../clients/string-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -94,9 +99,12 @@ function changeTypes(change: DiskChange | undefined): Array<[string, string]> {
 	return (change?.pathChanges ?? [])
 		.map(
 			(entry) =>
-				[path.relative(root, entry.filePath), entry.type] as [string, string],
+				[toPosix(path.relative(root, entry.filePath)), entry.type] as [
+					string,
+					string,
+				],
 		)
-		.sort((left, right) => left[0].localeCompare(right[0]));
+		.sort((left, right) => compareOrdinal(left[0], right[0]));
 }
 
 function denyListing(dir: string): void {
@@ -246,11 +254,13 @@ describe("a look into vendored source folders (#6637)", () => {
 		expect(changeTypes(seen[0])).toEqual([["src/own.d.ts", "changed"]]);
 		expect(synced).toContain(at("src/own.ts"));
 		expect(synced.some((file) => file.startsWith(at("vendor")))).toBe(false);
-		expect(
-			getDegradationSummary()
-				.filter((entry) => entry.kind === "lsp-vendored-look-capped")
-				.map((entry) => entry.count),
-		).toEqual([1]);
+		const cappedRows = getDegradationSummary().filter(
+			(entry) => entry.kind === "lsp-vendored-look-capped",
+		);
+		expect(cappedRows.map((entry) => entry.count)).toEqual([1]);
+		expect(cappedRows[0]?.latestReasons[0]?.reason).toContain(
+			"project files importing vendored code still read confirmed",
+		);
 		const evidence = await lookBeforeAnswer(
 			root,
 			[at("src/own.d.ts"), at("vendor/types.d.ts")],
@@ -352,6 +362,7 @@ describe("a look into vendored source folders (#6637)", () => {
 	it("establishes the baseline without Created when the first readable look follows an over-budget look", async () => {
 		write("vendor/Cargo.toml", 'name = "dep"\n');
 		write("vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [watcherFor(root)];
 		const cap = at("vendor/cap");
 		for (let dir = 0; dir < 50; dir++) {
 			const folder = path.join(cap, `d${dir}`);
@@ -371,6 +382,66 @@ describe("a look into vendored source folders (#6637)", () => {
 		expect(changeTypes(recovered[0])).toEqual([
 			["vendor/types.d.ts", "changed"],
 		]);
+	}, 30_000);
+
+	it("carries more than the own declaration cap inside the vendored budget", async () => {
+		write("vendor/Cargo.toml", 'name = "dep"\n');
+		for (let index = 0; index < 2050; index++)
+			write(`vendor/sub/f${index}.d.ts`, `declare const F${index}: number;\n`);
+		await lookForOutOfBandChanges(root, "tool_result");
+
+		denyListing(at("vendor/sub"));
+		resetDegradationLedger();
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(seen).toEqual([]);
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "lsp-vendored-look-capped",
+			),
+		).toEqual([]);
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
+				.map((entry) => entry.count),
+		).toEqual([1]);
+
+		for (const cleanup of cleanups.splice(0)) cleanup();
+		write("vendor/sub/f0.d.ts", "declare const F0: string;\n");
+		const recovered = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(changeTypes(recovered[0])).toEqual([
+			["vendor/sub/f0.d.ts", "changed"],
+		]);
+	}, 60_000);
+
+	it("budgets only the files the look stats, not every vendored document", async () => {
+		write("vendor/types.d.ts", "declare const OLD: number;\n");
+		watchers = [
+			{
+				...watcherFor(root),
+				wants: (filePath: string) => filePath.endsWith(".ts"),
+			},
+		];
+		const docs = at("vendor/docs");
+		for (let dir = 0; dir < 50; dir++) {
+			const folder = path.join(docs, `d${dir}`);
+			fs.mkdirSync(folder, { recursive: true });
+			for (let file = 0; file < 100; file++)
+				fs.writeFileSync(path.join(folder, `f${file}.md`), "");
+		}
+		fs.writeFileSync(path.join(docs, "d0", "extra.md"), "");
+		await lookForOutOfBandChanges(root, "tool_result");
+		write("vendor/types.d.ts", "declare const NEW: number;\n");
+		resetDegradationLedger();
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(root, "tool_result");
+		expect(changeTypes(seen[0])).toEqual([["vendor/types.d.ts", "changed"]]);
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "lsp-vendored-look-capped",
+			),
+		).toEqual([]);
 	}, 30_000);
 
 	it("keeps the vendored baseline when the own walk is over its cap", async () => {

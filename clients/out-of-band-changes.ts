@@ -143,10 +143,11 @@ const DECLARATION_WALK_MAX_FILES = 2048;
 const SOURCE_WALK_MAX_FILES = 20_000;
 /**
  * #6637: the vendored-source walk's own budget, after the project's own walk.
- * It counts every regular file under a vendored-source folder, so a vendor
- * tree cannot spend the project's own caps or look time. Measured warm look
- * medians over 50 own files: 0 vendored files 0.33 ms, 1,000 3.46 ms, 5,000
- * 10.61 ms, 20,000 51.51 ms; 5,000 keeps an edit's added look near 11 ms.
+ * It counts only files the walk must stat — watched sources, manifests and
+ * declarations — while the directory cap bounds its listings. Measured warm
+ * look medians over 50 own files (load average 6.5 on 32 cores): 0 vendored 0.39 ms,
+ * 1,000 6.26 ms, 5,000 17.03 ms; 10,000 at load 10.3 was 36.44 ms, over the
+ * ~30 ms ceiling, so the cap stays 5,000.
  */
 const VENDORED_LOOK_MAX_DIRS = 1024;
 const VENDORED_LOOK_MAX_FILES = 5_000;
@@ -615,13 +616,30 @@ async function walkScope(
 	maxDirs: number,
 	maxDeclarations: number,
 	maxSources: number,
-	maxFilesSeen: number | undefined,
+	maxStattedFiles: number | undefined,
 ): Promise<ScopeWalk & { vendoredRoots: string[] }> {
 	const rootKey = normalizeMapKey(root);
 	let sources: ClosedFile[] | undefined = [];
 	let sourcesUnreadable = false;
 	const unreadableFiles: string[] = [];
 	const vendoredRoots: string[] = [];
+	let capped = false;
+	// #6637: the vendored budget counts only files this walk must stat — watched
+	// sources, manifests and declarations — and the directory cap bounds listings.
+	const statted =
+		mode === "vendored" && maxStattedFiles !== undefined
+			? new Set<string>()
+			: undefined;
+	const countStatted = (filePath: string): boolean => {
+		if (!statted || maxStattedFiles === undefined) return true;
+		if (statted.has(filePath)) return true;
+		if (statted.size >= maxStattedFiles) {
+			capped = true;
+			return false;
+		}
+		statted.add(filePath);
+		return true;
+	};
 	/**
 	 * #4535: stat the files of `dir` a live server watches. Synchronous per
 	 * directory: a fifth of the cost of one promise per file (measured), with the
@@ -639,6 +657,7 @@ async function walkScope(
 			if (!sources) return;
 			const filePath = join(dir, entry.name);
 			if (!entry.isFile() || !reading.some((w) => w.wants(filePath))) continue;
+			if (mode === "vendored" && !countStatted(filePath)) return;
 			let stat: Stats | undefined;
 			try {
 				stat = statSync(filePath, { throwIfNoEntry: false });
@@ -662,8 +681,6 @@ async function walkScope(
 	const unreadable: string[] = [];
 	const queue = [...starts];
 	let next = 0;
-	let capped = false;
-	let filesSeen = 0;
 	const worker = async () => {
 		while (!capped && next < queue.length) {
 			if (next >= maxDirs) {
@@ -680,14 +697,8 @@ async function walkScope(
 					sourcesUnreadable = true;
 				continue;
 			}
-			if (mode === "vendored" && maxFilesSeen !== undefined) {
-				for (const entry of entries) if (entry.isFile()) filesSeen += 1;
-				if (filesSeen > maxFilesSeen) {
-					capped = true;
-					return;
-				}
-			}
 			addSources(dir, entries);
+			if (capped) return;
 			for (const entry of entries) {
 				if (entry.isDirectory()) {
 					const child = join(dir, entry.name);
@@ -707,7 +718,9 @@ async function walkScope(
 						((mode === "vendored" || dir !== root) &&
 							BELOW_ROOT_CONFIG_FILE_NAMES.has(entry.name)))
 				) {
-					found.push(join(dir, entry.name));
+					const filePath = join(dir, entry.name);
+					if (mode === "vendored" && !countStatted(filePath)) return;
+					found.push(filePath);
 				}
 			}
 			if (found.length > maxDeclarations) capped = true;
@@ -846,6 +859,7 @@ function carryUnreadable(
 	declarations: Map<string, string> | undefined,
 	previous: ReadonlyMap<string, string> | undefined,
 	walk: Pick<ScopeWalk, "unreadable" | "unreadableFiles"> | undefined,
+	maxDeclarations: number,
 ): { carried: number; dropped: number } {
 	if (
 		!declarations ||
@@ -873,7 +887,7 @@ function carryUnreadable(
 	carried.sort(compareOrdinal);
 	let dropped = 0;
 	for (const filePath of carried) {
-		if (declarations.size >= DECLARATION_WALK_MAX_FILES) {
+		if (declarations.size >= maxDeclarations) {
 			dropped++;
 			continue;
 		}
@@ -1268,6 +1282,7 @@ async function lookOnce(
 		ownObserved?.declarations,
 		prior?.declarations,
 		ownObserved,
+		DECLARATION_WALK_MAX_FILES,
 	);
 	// #4603 F5: when the carried set does not fit the walk's own file cap, the
 	// walk is incomplete. Keep the previous map whole (it is at or below the cap
@@ -1290,6 +1305,7 @@ async function lookOnce(
 				vendorObserved.declarations,
 				priorVendor,
 				vendorObserved,
+				VENDORED_LOOK_MAX_FILES,
 			);
 			if (vendorCarry.dropped > 0) {
 				vendoredDeclarations = priorVendor;
@@ -1338,7 +1354,7 @@ async function lookOnce(
 		recordDegradationOnce({
 			kind: "lsp-vendored-look-capped",
 			subject: key,
-			reason: `the vendored-source walk passed its ${VENDORED_LOOK_MAX_FILES}-file or ${VENDORED_LOOK_MAX_DIRS}-directory budget; vendored changes under this root are left out, so its vendored files read unconfirmed, not clean, while the project's own files are still looked`,
+			reason: `the vendored-source walk passed its ${VENDORED_LOOK_MAX_FILES}-file watch budget (watched files, manifests and declarations) or ${VENDORED_LOOK_MAX_DIRS}-directory budget; project files importing vendored code still read confirmed, while its vendored files read unconfirmed, not clean and the project's own files are still looked at`,
 			metadata: {
 				budgetFiles: VENDORED_LOOK_MAX_FILES,
 				budgetDirs: VENDORED_LOOK_MAX_DIRS,
