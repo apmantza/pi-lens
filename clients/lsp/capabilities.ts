@@ -178,21 +178,30 @@ export async function notifyExternalFileChange(
 	filePath: string,
 	type: number,
 ): Promise<void> {
-	return getLSPService().notifyExternalFileChange(filePath, type);
+	const service = peekLSPService();
+	if (!service) return;
+	return service.notifyExternalFileChange(filePath, type);
 }
 
 export async function resyncGitChangedFiles(
 	changedPaths: readonly string[],
 	options?: { maxPasses?: number },
 ): Promise<ReadonlyMap<string, DriftDisposition>> {
-	return getLSPService().resyncGitChangedFiles(changedPaths, options);
+	const service = peekLSPService();
+	if (!service) return new Map();
+	return service.resyncGitChangedFiles(changedPaths, options);
 }
 
 export async function hasAuxiliaryLspPublishedForRoot(
 	serverId: string,
 	filePath: string,
 ): Promise<boolean> {
-	return getLSPService().hasServerPublishedForFileRoot(serverId, filePath);
+	return (
+		(await peekLSPService()?.hasServerPublishedForFileRoot(
+			serverId,
+			filePath,
+		)) ?? false
+	);
 }
 
 export type {

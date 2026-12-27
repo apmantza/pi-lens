@@ -213,7 +213,7 @@ import {
 	PRIMARY_SERVER_SOURCES,
 } from "./clients/cascade-format.js";
 import { initLSPConfig } from "./clients/lsp/config.js";
-import { getLSPService, resetLSPService } from "./clients/lsp/capabilities.js";
+import { peekLSPService, resetLSPService } from "./clients/lsp/capabilities.js";
 import { shouldInitializeSessionRoot } from "./clients/lsp/session-roots.js";
 import { warmLspService } from "./clients/lsp-lazy.js";
 import {
@@ -1299,7 +1299,7 @@ function activateExtension(
 			// failed server is suppressed when a live sibling covers its language
 			// (alt-LSP fallback) or its kind is no longer in use this session.
 			const { activeIds, failedIds } = selectLspStatus(
-				getLSPService().getAliveServerIds(),
+				peekLSPService()?.getAliveServerIds() ?? [],
 				getFailedLspServerIds(),
 				getSessionLanguages(),
 			);
@@ -2139,7 +2139,7 @@ function activateExtension(
 			}
 
 			// LSP status
-			const lspClients = getLSPService().getStatus();
+			const lspClients = peekLSPService()?.getStatus() ?? [];
 			if (lspClients.length > 0) {
 				lines.push("", "LSP servers:");
 				for (const { serverId, root, connected } of lspClients) {
@@ -4607,7 +4607,7 @@ function activateExtension(
 	// turn ended through the SAME turn-end cascade seam (append a CascadeRun the
 	// next turn_end merges), reusing the existing neighbor→turn-end formatting —
 	// previously this outcome was logs-only, a silent under-report (#533).
-	registerCascadeTierReconcileTask(() => getLSPService(), {
+	registerCascadeTierReconcileTask(() => peekLSPService(), {
 		// #4495 round 3: the whole neighbour goes through, so its read bound
 		// (`touchedAt`) reaches the run with its publish stamp.
 		onResolvedFound: (neighbor) => {

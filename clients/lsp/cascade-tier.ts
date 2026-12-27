@@ -461,11 +461,16 @@ export function recordOutstandingCascadeTouch(entry: OutstandingTouch): void {
  * index.ts), so it can never race this reset against the still-live
  * primary's outstanding touches.
  */
-export function resetCascadeTierSessionState(): void {
+function clearOutstandingCascadeTouches(): number {
 	const dropped = _outstandingTouches.size;
 	_outstandingTouches.clear();
 	_expiredSinceLastSweep = 0;
 	_evictedSinceLastSweep = 0;
+	return dropped;
+}
+
+export function resetCascadeTierSessionState(): void {
+	const dropped = clearOutstandingCascadeTouches();
 	// #4485: one row per reset, only when something went unanswered.
 	if (dropped > 0) {
 		logCascade({
@@ -766,7 +771,7 @@ export interface CascadeTierReconcileOptions {
  * (e.g. multiple extension activations in tests).
  */
 export function registerCascadeTierReconcileTask(
-	getLspService: () => Pick<LSPService, "getWarmClientForFile">,
+	getLspService: () => Pick<LSPService, "getWarmClientForFile"> | undefined,
 	options: CascadeTierReconcileOptions = {},
 ): void {
 	if (_reconcileTaskRegistered) return;
@@ -781,10 +786,27 @@ export function registerCascadeTierReconcileTask(
 		// runtime shared with a same-cwd replacement; it is dropped if the
 		// task's session is gone.
 		const guard = context?.sessionGeneration;
+		// #6662: a quiet window that outlived its session starts this task with a
+		// stale handle. Drop the ended session's outstanding touches without
+		// peeking/creating a service or writing to the ended session's logs.
+		if (context && !guard?.isCurrent()) {
+			clearOutstandingCascadeTouches();
+			return;
+		}
+		const lspService = getLspService();
+		if (!lspService) return;
 		const outcomes = await reconcileOutstandingCascadeTouches(
-			getLspService(),
+			lspService,
 			guard,
 		);
+		if (context && !guard?.isCurrent()) {
+			// The session changed mid-sweep. A live replacement keeps the guarded
+			// delivery (its stale write is recorded); an ended session drops the
+			// outcomes before any ended-session log row.
+			if (context.runtime.sessionScope.isLive())
+				for (const o of outcomes) deliverResolvedOutcome(o, guard);
+			return;
+		}
 
 		// #1023: re-inject each resolved-found neighbor error so it reaches the
 		// agent (previously logs-only). #1444: hand each resolved-CLEAN outcome to

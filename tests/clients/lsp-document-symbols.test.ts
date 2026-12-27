@@ -10,6 +10,7 @@ import {
 	installLspService,
 	installLspServiceDouble,
 } from "../support/lsp-service-seam.js";
+import { getLSPService } from "../../clients/lsp/capabilities.js";
 import { observeTimerRelease } from "../support/timer-release.js";
 
 // No service until a case installs one (the former `getLSPService: vi.fn()`
@@ -36,6 +37,7 @@ function installOpenDocumentClient(documentSymbol: () => Promise<unknown>) {
 			}),
 		}),
 	);
+	getLSPService();
 }
 
 describe("LSP document symbols", () => {
@@ -87,6 +89,7 @@ describe("LSP document symbols", () => {
 				getWarmClientForFile: vi.fn().mockResolvedValue(warm),
 			}),
 		);
+		getLSPService();
 		expect(await getOpenDocumentSymbols("/a.ts")).toBeUndefined();
 	});
 

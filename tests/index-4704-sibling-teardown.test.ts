@@ -35,7 +35,10 @@ import {
 	getInstanceRoots,
 	readInstanceRegistry,
 } from "../clients/instance-registry.js";
-import { peekOwnedLspService } from "../clients/lsp/service-singleton.js";
+import {
+	getOwnedLspService,
+	peekOwnedLspService,
+} from "../clients/lsp/service-singleton.js";
 import { normalizeFilePath } from "../clients/path-utils.js";
 import {
 	_trackedLiveSessionListCountForTests,
@@ -58,24 +61,17 @@ const fixture = piSessionFixture();
 // home the copy writes (`startPiSession` pins the same path), so no read here
 // reaches the worker's home, even one made before a case's first start.
 let previousHome: string | undefined;
-let previousQuietWindow: string | undefined;
 beforeEach(() => {
 	previousHome = process.env.PI_LENS_HOME;
 	process.env.PI_LENS_HOME = path.join(fixture.root, "home");
-	// The quiet window is unawaited by pi; a task left by one case must not
-	// create an LSP service after the next case's teardown.
-	previousQuietWindow = process.env.PI_LENS_QUIET_WINDOW;
-	process.env.PI_LENS_QUIET_WINDOW = "0";
 });
 afterEach(async () => {
 	// Dispose this case's sessions while its pinned home is still active, then
-	// restore the environment for the next case.
+	// restore the environment for the next case. The write drain joins the
+	// copy's own sinks so no settled row lands after the root is replaced.
 	await drainPiSessionWrites();
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousHome;
-	if (previousQuietWindow === undefined)
-		delete process.env.PI_LENS_QUIET_WINDOW;
-	else process.env.PI_LENS_QUIET_WINDOW = previousQuietWindow;
 });
 
 /** The record the shared teardown leaves when it runs for a secondary. */
@@ -185,7 +181,7 @@ describe("#4704 a primary and a sibling on separate activations", () => {
 		expect(await rootsForThisPid()).toEqual(
 			expect.arrayContaining([primaryRoot, siblingRoot]),
 		);
-		const service = peekOwnedLspService();
+		const service = getOwnedLspService();
 		expect(service).toBeDefined();
 
 		await primary.dispose();
@@ -348,7 +344,7 @@ describe("#4704 a primary and a sibling on separate activations", () => {
 		await earlier.dispose();
 		const { primary, sibling, siblingRoot } =
 			await primaryAndSibling("resume-other-root");
-		const service = peekOwnedLspService();
+		const service = getOwnedLspService();
 		expect(service).toBeDefined();
 		const mark = await markRows(primary);
 

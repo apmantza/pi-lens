@@ -485,7 +485,7 @@ export function recordLateAnswerGap(args: {
 
 /** Recovery shares the notify owner, deadline and failure record across both callers. */
 export async function recoverLateAnswer(args: {
-	service: Pick<ReturnType<typeof getLSPService>, "recoverUnattributedAnswer">;
+	service: Pick<LateAnswerService, "recoverUnattributedAnswer">;
 	filePath: string;
 	serverId: string;
 	content: string;
@@ -703,6 +703,12 @@ interface LateAnswerService {
 		deadlineAt: number,
 		abortSignal?: AbortSignal,
 	): Promise<{ diags: LSPDiagnostic[]; aboutHash: string } | undefined>;
+	recoverUnattributedAnswer(
+		filePath: string,
+		serverId: string,
+		content: string,
+		readStamp: number,
+	): Promise<boolean>;
 }
 
 /** What one reader's pass may spend asking servers for a proof. The commit

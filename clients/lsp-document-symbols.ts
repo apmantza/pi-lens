@@ -1,5 +1,5 @@
 import type { LSPSymbol } from "./lsp/client.js";
-import { getLSPService } from "./lsp/capabilities.js";
+import { peekLSPService } from "./lsp/capabilities.js";
 import { withBudget } from "./deadline-utils.js";
 import {
 	isLspRequestTimeoutError,
@@ -48,7 +48,9 @@ export async function getOpenDocumentSymbols(
 	filePath: string,
 	timeoutMs = LSP_DOCUMENT_SYMBOL_TIMEOUT_MS,
 ): Promise<LSPSymbol[] | undefined> {
-	const spawned = await getLSPService().getWarmClientForFile(filePath);
+	const service = peekLSPService();
+	if (!service) return undefined;
+	const spawned = await service.getWarmClientForFile(filePath);
 	if (
 		!spawned ||
 		!spawned.client.isDocumentOpen(filePath) ||

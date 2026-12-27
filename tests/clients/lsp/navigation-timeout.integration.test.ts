@@ -101,6 +101,9 @@ it("real fake-server documentSymbol timeout is not an empty answer (#5211)", asy
 			LspRequestTimeoutError,
 		);
 		installLspService(service);
+		const { getLSPService } =
+			await import("../../../clients/lsp/capabilities.js");
+		getLSPService();
 		let symbolError: unknown;
 		try {
 			await getOpenDocumentSymbols(filePath);

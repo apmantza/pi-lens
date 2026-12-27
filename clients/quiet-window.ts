@@ -136,27 +136,32 @@ export async function runQuietWindow(deps: QuietWindowDeps): Promise<void> {
 	// built-ins still close over `getRuntime` via
 	// registerBuiltinQuietWindowTasks for the runtime itself.
 	const { dbg, cwd } = deps;
+	const runGeneration = deps.runtime.captureSessionGeneration();
+	const canLog = () =>
+		runGeneration.isCurrent() && deps.runtime.sessionScope.isLive();
 
 	if (!isQuietWindowEnabled()) {
-		logLatency({
-			type: "phase",
-			filePath: cwd ?? "<pi-lens>",
-			phase: "quiet_window",
-			durationMs: 0,
-			metadata: { skipped: "disabled" },
-		});
+		if (canLog())
+			logLatency({
+				type: "phase",
+				filePath: cwd ?? "<pi-lens>",
+				phase: "quiet_window",
+				durationMs: 0,
+				metadata: { skipped: "disabled" },
+			});
 		return;
 	}
 
 	if (_inProgress) {
 		dbg("quiet_window: skipping — a previous run is still in progress");
-		logLatency({
-			type: "phase",
-			filePath: cwd ?? "<pi-lens>",
-			phase: "quiet_window",
-			durationMs: 0,
-			metadata: { skipped: "in-progress" },
-		});
+		if (canLog())
+			logLatency({
+				type: "phase",
+				filePath: cwd ?? "<pi-lens>",
+				phase: "quiet_window",
+				durationMs: 0,
+				metadata: { skipped: "in-progress" },
+			});
 		return;
 	}
 
@@ -196,13 +201,17 @@ export async function runQuietWindow(deps: QuietWindowDeps): Promise<void> {
 		}
 	} finally {
 		_inProgress = false;
-		logLatency({
-			type: "phase",
-			filePath: cwd ?? "<pi-lens>",
-			phase: "quiet_window",
-			durationMs: Date.now() - totalStart,
-			metadata: { tasks: results },
-		});
+		// A quiet window that outlived its session must not append a row to the
+		// session's latency log after its writers were drained (e.g. session_shutdown).
+		if (canLog()) {
+			logLatency({
+				type: "phase",
+				filePath: cwd ?? "<pi-lens>",
+				phase: "quiet_window",
+				durationMs: Date.now() - totalStart,
+				metadata: { tasks: results },
+			});
+		}
 	}
 }
 
