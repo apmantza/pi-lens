@@ -453,6 +453,50 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		}
 	});
 
+	// #6670 round 3 B: publishing is refused when an input changed during the
+	// check, even if the input is restored before the checker consults, so a
+	// verdict earned under another launch context cannot be stored at all.
+	it("does not publish a PATH verdict whose PATH changed during the check (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const dirA = path.join(pathEnv.tmpDir, "context-a");
+		const dirB = path.join(pathEnv.tmpDir, "context-b");
+		fs.mkdirSync(dirA);
+		fs.mkdirSync(dirB);
+		for (const dir of [dirA, dirB]) {
+			const helm = toolFilePath(dir, "helm");
+			fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+			fs.chmodSync(helm, 0o755);
+		}
+		vi.stubEnv("PATH", dirA);
+		const installer = await import("../../../clients/installer/index.js");
+		const original = safeSpawnAsync.getMockImplementation();
+		installer.resetResolvedPathCache();
+		try {
+			let changed = false;
+			safeSpawnAsync.mockImplementation(
+				async (cmd: string, args: readonly string[] = []) => {
+					if (!changed && toolBaseName(String(cmd)) === "helm") {
+						changed = true;
+						vi.stubEnv("PATH", dirB);
+					}
+					return original!(cmd, args);
+				},
+			);
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			vi.stubEnv("PATH", dirA);
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBe("helm");
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			if (original) safeSpawnAsync.mockImplementation(original);
+			installer.resetResolvedPathCache();
+		}
+	});
+
 	it("probes PATH again when PATH changes during the installer check (#6670)", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const helm = toolFilePath(pathEnv.tmpDir, "helm");
