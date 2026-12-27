@@ -467,8 +467,8 @@ describe("a dependency folder beside the project (#6637)", () => {
 			project,
 			() => {},
 		);
-		expect(parsed.roots.map((root) => root.registeredDir)).toEqual([
-			`${project}/../dep`,
+		expect(parsed.roots.map((root) => toPosix(root.registeredDir))).toEqual([
+			`${toPosix(project)}/../dep`,
 		]);
 		watchers = [
 			watcherFor(
@@ -1127,11 +1127,20 @@ describe("path helpers used by outside admission (#6637)", () => {
 		const inner = path.join(workspace, "elsewhere", "inner");
 		const depDir = path.join(workspace, "elsewhere", "dep");
 		fs.mkdirSync(path.join(depDir, "src"), { recursive: true });
-		fs.mkdirSync(inner, { recursive: true });
-		if (!fs.existsSync(link)) fs.symlinkSync(inner, link);
+		if (process.platform !== "win32") {
+			fs.mkdirSync(inner, { recursive: true });
+			if (!fs.existsSync(link)) fs.symlinkSync(inner, link);
+		}
 		const file = path.join(depDir, "src", "lib.ts");
 		write(file, "export const a = 1;\n", true);
-		const registered = `${workspace.split(path.sep).join("/")}/link/../dep`;
+		// Windows folds `..` lexically before reading a symlink, so link/../dep
+		// names the missing workspace/dep there; keep a real dot-segment path
+		// whose identity is depDir on every host and keep the symlink crossing
+		// for the hosts whose kernel resolves it physically.
+		const registered =
+			process.platform === "win32"
+				? `${toPosix(depDir)}/../dep`
+				: `${toPosix(workspace)}/link/../dep`;
 		const sent: Array<[string, number]> = [];
 		const service = new LSPService(undefined, project);
 		const notify = makeClientNotifyDouble();
