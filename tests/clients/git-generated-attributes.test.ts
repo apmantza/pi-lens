@@ -305,6 +305,7 @@ describe("git linguist-generated attribute classification", () => {
 		expect(
 			isGeneratedOrArtifact(marked, { content: "export const x = 1;\n" }),
 		).toBe(false);
+		expect(isGeneratedOrArtifact(marked)).toBe(false);
 		expect(
 			getDegradationSummary().find(
 				(group) => group.kind === "git-attributes-unavailable",
@@ -320,6 +321,7 @@ describe("git linguist-generated attribute classification", () => {
 			status: null,
 			error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }),
 		} as never);
+		expect(isGeneratedOrArtifact(marked)).toBe(false);
 		expect(isGeneratedOrArtifact(marked)).toBe(false);
 		expect(
 			getDegradationSummary().find(
