@@ -46,6 +46,20 @@ autofix (steps 1–2) run on different schedules depending on the tool:
 See [`docs/agent-guide.md`](agent-guide.md#6-auto-format--auto-fix-timing--dont-be-surprised)
 for the consumer-facing version of this routing.
 
+## Generated files
+
+pi-lens treats a file as generated when its path matches the built-in
+generated names, directories, lockfiles, minified/bundle patterns, or
+generated-code header, and when the repository marks it `linguist-generated`
+in a `.gitattributes` file at any level or in `.git/info/attributes`. Git's
+`check-attr` reports `set` or `true` for the attribute; `unset` or `false`
+overrides the weak generated-name patterns while a strong lockfile stays a
+lockfile. Normal analysis skips generated files, but secret scanning still
+covers files that are generated only by the attribute. A repository's attribute
+answers are read in batches and cached until the attribute files or the git
+index change. With no git, no repository, or a failed git read, the
+path/content rules apply unchanged.
+
 ## Agent tools
 
 pi-lens exposes these high-value tools to agents:

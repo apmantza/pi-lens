@@ -2064,8 +2064,9 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason: "the format service stamps files it formatted under one session id",
 	},
 	"generated-artifacts.ts": {
-		ownerKey: "project",
-		reason: "generated-file classification derived from path patterns",
+		ownerKey: "repository",
+		reason:
+			"generated-file classification: the header memo is keyed by the file's own stat (path, mtime, size) and the git attribute memos are keyed by repository, bounded, and validated against the attribute files, .git/info/attributes and the git index before use; #6647 reads only repository-owned git state, so no session boundary re-arms an answer that has not changed on disk",
 	},
 	"generation-guard.ts": {
 		ownerKey:
@@ -2752,7 +2753,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"formatters.ts": 6,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
-	"generated-artifacts.ts": 1,
+	// #6647 adds the bounded per-repository attribute memo and the directory ->
+	// repository root memo (3).
+	"generated-artifacts.ts": 3,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
 	"git-guard.ts": 0,

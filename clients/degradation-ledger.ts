@@ -706,6 +706,14 @@ export type DegradationKind =
 	 */
 	| "generation-lock-wait-skipped"
 	/**
+	 * `git-attributes-unavailable`: #6647: the synchronous generated-file check
+	 * could not read a repository's `linguist-generated` attribute through
+	 * `git check-attr` (no git, no repository, git failed or timed out). The
+	 * check falls back to its path/content rules, never to "generated". Once per
+	 * session; subject is `git check-attr`.
+	 */
+	| "git-attributes-unavailable"
+	/**
 	 * `git-guard-non-owner-write`: #4921: a concurrent in-process session's write, with no blocker of its
 	 * own, met a commit-gate record another session owns and left it (and the
 	 * process-wide latch) untouched. Subject is the writing session; once per
