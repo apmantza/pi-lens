@@ -90,6 +90,7 @@ import {
 	napiFallbackCoveredSince,
 	owedOpenIntent,
 	pendingPairGivenUpReason,
+	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
@@ -2694,7 +2695,16 @@ export class LSPService {
 			if (this.checkDestroyed() || !client.isAlive()) return;
 			const initialPairs = this.pendingPrimaryPairs(filePath, server.id);
 			if (initialPairs.length === 0) return;
-			if (documentIsOpenOn(client, filePath)) return;
+			// #6653: an open document another session opened read-only is an edit
+			// still owed its saved text, save notice and answer. A served pair
+			// means another touch already routed this open document, so this one
+			// leaves it to that send.
+			const openRoutedElsewhere = () =>
+				documentIsOpenOn(client, filePath) &&
+				this.pendingPrimaryPairs(filePath, server.id).some((pair) =>
+					pendingPairServed(pair),
+				);
+			if (openRoutedElsewhere()) return;
 			const root = await this.clientRegistry.resolveServerRoot(
 				server,
 				filePath,
@@ -2705,11 +2715,7 @@ export class LSPService {
 				normalizeMapKey(client.root) !== normalizeMapKey(root)
 			)
 				return;
-			if (
-				this.checkDestroyed() ||
-				!client.isAlive() ||
-				documentIsOpenOn(client, filePath)
-			)
+			if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 				return;
 			// #5957: the launch is known only now, so a server may turn out not to
 			// serve this document (plugin-less TypeScript and Vue).
@@ -2726,11 +2732,7 @@ export class LSPService {
 			);
 			if (!leaseKey) return;
 			try {
-				if (
-					this.checkDestroyed() ||
-					!client.isAlive() ||
-					documentIsOpenOn(client, filePath)
-				)
+				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
 				// Pairs owed when the read starts, kept for the give-up targets even
 				// if a drain empties the store before the read returns.
@@ -2738,12 +2740,9 @@ export class LSPService {
 				const readStartedAt = Date.now();
 				const readStamp = performance.now();
 				const read = await readBoundedFileAsync(filePath, { ownRecord: true });
-				if (
-					this.checkDestroyed() ||
-					!client.isAlive() ||
-					documentIsOpenOn(client, filePath)
-				)
+				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
+				const openDoc = documentIsOpenOn(client, filePath);
 				const giveUp = (reason: string) =>
 					this.endPrimaryPairsAsGap(
 						this.latePrimaryGiveUpTargets(filePath, server.id, [
@@ -2778,6 +2777,22 @@ export class LSPService {
 				const owedNow = this.pendingPrimaryPairs(filePath, server.id);
 				if (owedNow.length === 0) return;
 				const { saved, silent } = owedOpenIntent(owedNow);
+				if (openDoc) {
+					// #6653: the document is already open, so take the normal edit
+					// route on an open document: the touch path sends the changed
+					// text first, the save only for a server that registered it, and
+					// the pull its capabilities ask for, with no second copy of those
+					// decisions here.
+					await this.touchFile(filePath, read.text, {
+						diagnostics: "document",
+						clientScope: "primary",
+						source: "late_primary_open",
+						saved,
+						silent,
+					});
+					markPendingLatePrimaryServed(owedNow);
+					return;
+				}
 				const sent = await client.notify.open(
 					filePath,
 					read.text,

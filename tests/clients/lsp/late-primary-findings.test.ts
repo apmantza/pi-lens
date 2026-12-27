@@ -76,6 +76,7 @@ import {
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	pendingPairServed,
 	peekPendingLatePrimaryCoverage,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -4494,6 +4495,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		hangPull?: boolean;
 		onPull?: () => void;
 		save?: boolean;
+		saveOnly?: boolean;
 		didCreate?: boolean;
 		quietOpen?: boolean;
 		onInitialize?: () => void;
@@ -4503,6 +4505,10 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const didSaves: Array<{ uri: string; text?: string }> = [];
 		const notifications: Array<{ method: string; params: any }> = [];
 		const pulls: string[] = [];
+		const texts: string[] = [];
+		const saveTexts: string[] = [];
+		let lastText: string | undefined;
+		let lastOpen: { peer: any; uri: string; version: number } | undefined;
 		const message = opts.message ?? "COLD-ERR";
 		const line = opts.line ?? 0;
 		const diag = {
@@ -4516,8 +4522,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			message,
 		};
 		const sim = simSpawn(
-			(peer, uri, _text, version) => {
-				if (opts.pull || opts.quietOpen) return;
+			(peer, uri, text, version) => {
+				lastOpen = { peer, uri, version };
+				lastText = text;
+				texts.push(text);
+				if (opts.pull || opts.quietOpen || opts.saveOnly) return;
 				void peer.sendNotification("textDocument/publishDiagnostics", {
 					uri,
 					version,
@@ -4531,6 +4540,16 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				},
 				onDidSave: (uri, text) => {
 					didSaves.push({ uri, text });
+					saveTexts.push(lastText ?? "");
+					if (opts.saveOnly && lastOpen !== undefined)
+						void lastOpen.peer.sendNotification(
+							"textDocument/publishDiagnostics",
+							{
+								uri: lastOpen.uri,
+								version: lastOpen.version,
+								diagnostics: opts.diagnostics === false ? [] : [diag],
+							},
+						);
 				},
 				onNotification: (method, params) => {
 					notifications.push({ method, params });
@@ -4577,7 +4596,15 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return sim.spawn();
 			},
 		};
-		return { server, didOpens, didSaves, pulls, notifications };
+		return {
+			server,
+			didOpens,
+			didSaves,
+			saveTexts,
+			texts,
+			pulls,
+			notifications,
+		};
 	}
 
 	function register(servers: ReturnType<typeof coldServer>["server"][]) {
@@ -4605,6 +4632,17 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 	async function touchWritten(content: string, extra: any = {}) {
 		writeDisk(content);
 		return touch(file, content, extra);
+	}
+
+	async function readOnlyOpen(content: string, extra: any = {}) {
+		return service.touchFile(file, content, {
+			diagnostics: "none",
+			saved: false,
+			clientScope: "primary",
+			source: "lsp_navigation",
+			sessionId: "reader",
+			...extra,
+		});
 	}
 
 	async function turnEnd() {
@@ -6571,6 +6609,19 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				originalRelease(...args);
 				if (watchingRelease) openReleased.resolve();
 			});
+		const originalOpen = fs.promises.open;
+		let readAttempts = 0;
+		const readSpy = vi.spyOn(fs.promises, "open").mockImplementation(((
+			target: any,
+			...args: any[]
+		) => {
+			if (target === file) readAttempts += 1;
+			return (originalOpen as (...a: any[]) => Promise<any>).call(
+				fs.promises,
+				target,
+				...args,
+			);
+		}) as typeof fs.promises.open);
 		try {
 			gate.resolve();
 			await enteredLease.promise;
@@ -6585,9 +6636,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			expect(pairStore.pendingPairGivenUpReason(initial)).toBeUndefined();
 			expect(pairStore.pendingPairGivenUpReason(live)).toBeUndefined();
 			expect(cold.didOpens).toHaveLength(1);
+			expect(readAttempts).toBe(0);
 		} finally {
 			acquireSpy.mockRestore();
 			releaseSpy.mockRestore();
+			readSpy.mockRestore();
 		}
 	}, 30_000);
 
@@ -6722,5 +6775,297 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		} finally {
 			readSpy.mockRestore();
 		}
+	}, 30_000);
+	it("a waiting edit saves on a save-only server another session opened read-only first", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-readonly-save",
+			gate,
+			save: true,
+			saveOnly: true,
+			message: "COLD-READONLY-SAVE-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content, { saved: true });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		let rootCalls = 0;
+		(cold.server as any).root = async () => {
+			rootCalls += 1;
+			if (rootCalls === 1) {
+				enteredRoot.resolve();
+				await releaseRoot.promise;
+			}
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		await readOnlyOpen(content);
+		const readerOpened = await until(() => cold.didOpens.length > 0, 2_000);
+		expect(readerOpened).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(0);
+		releaseRoot.resolve();
+		const saved = await until(() => cold.didSaves.length > 0, 5_000);
+		expect(saved).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.texts).toEqual([content]);
+		await waitForPublished("cold-readonly-save", file, 0);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-READONLY-SAVE-ERR");
+		expect(await gapRows("cold-readonly-save")).toEqual([]);
+	}, 30_000);
+
+	it("a waiting edit pulls on a pull server another session opened read-only first", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-readonly-pull",
+			gate,
+			pull: true,
+			message: "COLD-READONLY-PULL-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content, { saved: true });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		let rootCalls = 0;
+		(cold.server as any).root = async () => {
+			rootCalls += 1;
+			if (rootCalls === 1) {
+				enteredRoot.resolve();
+				await releaseRoot.promise;
+			}
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		await readOnlyOpen(content);
+		const readerOpened = await until(() => cold.didOpens.length > 0, 2_000);
+		expect(readerOpened).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(0);
+		releaseRoot.resolve();
+		const pulled = await until(() => cold.pulls.length > 0, 5_000);
+		expect(pulled).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(1);
+		expect(cold.didSaves).toEqual([]);
+		expect(cold.texts).toEqual([content]);
+		await waitForPublished("cold-readonly-pull", file, 0);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-READONLY-PULL-ERR");
+		expect(await gapRows("cold-readonly-pull")).toEqual([]);
+	}, 30_000);
+	it("another session opening read-only before the late open still gets its save", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const cold = coldServer({
+			id: "cold-readonly-pre-save",
+			gate,
+			save: true,
+			saveOnly: true,
+			message: "COLD-READONLY-PRE-SAVE-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		expect(cold.didSaves).toEqual([]);
+		markPendingLatePrimaryCoverage(
+			file,
+			["cold-readonly-pre-save"],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, "cold-readonly-pre-save");
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.texts).toEqual([content]);
+		await waitForPublished("cold-readonly-pre-save", file, 0);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-READONLY-PRE-SAVE-ERR");
+	}, 30_000);
+
+	it("another session opening read-only before the late open still gets its pull", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const cold = coldServer({
+			id: "cold-readonly-pre-pull",
+			gate,
+			pull: true,
+			message: "COLD-READONLY-PRE-PULL-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		expect(cold.pulls).toEqual([]);
+		markPendingLatePrimaryCoverage(
+			file,
+			["cold-readonly-pre-pull"],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, "cold-readonly-pre-pull");
+		expect(await until(() => cold.pulls.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(1);
+		expect(cold.didSaves).toEqual([]);
+		expect(cold.texts).toEqual([content]);
+		await waitForPublished("cold-readonly-pre-pull", file, 0);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-READONLY-PRE-PULL-ERR");
+	}, 30_000);
+
+	it("an open document with older text receives the edit's text before the late save", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-readonly-older",
+			gate,
+			save: true,
+			saveOnly: true,
+			message: "COLD-READONLY-OLDER-ERR",
+		});
+		register([cold.server]);
+		const oldText = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		await touchWritten(editText, { saved: true });
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		let rootCalls = 0;
+		(cold.server as any).root = async () => {
+			rootCalls += 1;
+			if (rootCalls === 1) {
+				enteredRoot.resolve();
+				await releaseRoot.promise;
+			}
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		await readOnlyOpen(oldText);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		expect(cold.didOpens[0]?.text).toBe(oldText);
+		releaseRoot.resolve();
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.texts).toEqual([oldText, editText]);
+		expect(cold.saveTexts).toEqual([editText]);
+	}, 30_000);
+
+	it("an open document whose answer never comes tells once and sends its save once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-readonly-no-answer",
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-READONLY-NO-ANSWER-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content, { saved: true });
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		let rootCalls = 0;
+		(cold.server as any).root = async () => {
+			rootCalls += 1;
+			if (rootCalls === 1) {
+				enteredRoot.resolve();
+				await releaseRoot.promise;
+			}
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		releaseRoot.resolve();
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(
+			await until(
+				() =>
+					pendingPairServed(
+						peekPendingLatePrimaryCoverage().find(
+							(pair) => pair.serverId === "cold-readonly-no-answer",
+						)!,
+					),
+				5_000,
+			),
+		).toBe(true);
+		await service.reconcilePendingPrimaryOpen(file, "cold-readonly-no-answer");
+		expect(cold.didSaves).toHaveLength(1);
+		for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 1; turn += 1) {
+			markEdit();
+			await turnEnd();
+		}
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-readonly-no-answer");
+		expect(await gapRows("cold-readonly-no-answer")).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-readonly-no-answer")).toHaveLength(1);
+	}, 30_000);
+
+	it("a single-session late open sends exactly one open, one save and one pull", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-single-open",
+			gate,
+			save: true,
+			pull: true,
+			message: "COLD-SINGLE-OPEN-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content, { saved: true });
+		gate.resolve();
+		expect(await until(() => cold.didOpens.length > 0, 5_000)).toBe(true);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(await until(() => cold.pulls.length > 0, 5_000)).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(1);
+		await waitForPublished("cold-single-open", file, 0);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-SINGLE-OPEN-ERR");
 	}, 30_000);
 });
