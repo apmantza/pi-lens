@@ -61,7 +61,7 @@ const GIT_ATTRIBUTE_RETRY_BASE_MS = 1000;
 const GIT_ATTRIBUTE_RETRY_MAX_MS = 30_000;
 const GIT_ATTRIBUTE_NAME = "linguist-generated";
 
-interface GitAttributeFileSnapshot {
+interface GitAttributeFileState {
 	key: string;
 	stamp: string;
 	contentStamp?: ContentStamp;
@@ -86,7 +86,7 @@ export type GitAttributeProbe =
 	| { readonly kind: "resolved"; readonly value?: string }
 	| { readonly kind: "pending"; readonly token: PendingGitAttributeProbe };
 
-const gitAttributeFiles = new BoundedLruCache<string, GitAttributeFileSnapshot>(
+const gitAttributeFiles = new BoundedLruCache<string, GitAttributeFileState>(
 	GIT_ATTRIBUTE_TEXT_CACHE_FILES,
 );
 const gitAttributeAnswers = new BoundedLruCache<string, string>(
@@ -131,46 +131,46 @@ function statSnapshot(filePath: string): { key: string; mtimeMs?: number } {
 	}
 }
 
-function readGitAttributeFile(filePath: string): GitAttributeFileSnapshot {
+function readGitAttributeFile(filePath: string): GitAttributeFileState {
 	const stat = statSnapshot(filePath);
 	const statKey = stat.key;
 	const cached = gitAttributeFiles.get(filePath);
 	if (cached && cached.key === statKey) return cached;
 	if (statKey.startsWith("err:")) {
 		const missing = statKey === "err:ENOENT" || statKey === "err:ENOTDIR";
-		const snapshot: GitAttributeFileSnapshot = {
+		const fileState: GitAttributeFileState = {
 			key: statKey,
 			stamp: statKey,
 			text: undefined,
 			unreadable: !missing,
 		};
-		gitAttributeFiles.set(filePath, snapshot);
-		return snapshot;
+		gitAttributeFiles.set(filePath, fileState);
+		return fileState;
 	}
 	const read = readBoundedFile(filePath, {
 		maxBytes: GIT_ATTRIBUTE_FILE_MAX_BYTES,
 		ownRecord: true,
 	});
 	if (read.kind !== "ok") {
-		const snapshot: GitAttributeFileSnapshot = {
+		const fileState: GitAttributeFileState = {
 			key: statKey,
 			stamp: statKey,
 			text: undefined,
 			unreadable: read.kind !== "missing",
 		};
-		gitAttributeFiles.set(filePath, snapshot);
-		return snapshot;
+		gitAttributeFiles.set(filePath, fileState);
+		return fileState;
 	}
 	const contentStamp = stampContentBytes(read.bytes, stat.mtimeMs ?? 0);
-	const snapshot: GitAttributeFileSnapshot = {
+	const fileState: GitAttributeFileState = {
 		key: statKey,
 		stamp: `${statKey}:${contentStamp.size}:${contentStamp.sha256 ?? ""}`,
 		contentStamp,
 		text: read.text,
 		unreadable: false,
 	};
-	gitAttributeFiles.set(filePath, snapshot);
-	return snapshot;
+	gitAttributeFiles.set(filePath, fileState);
+	return fileState;
 }
 
 function gitPathFromAbsolute(top: string, absFile: string): string | undefined {
@@ -285,18 +285,18 @@ export function probeGitAttribute(filePath: string): GitAttributeProbe {
 	if (attributePaths === undefined || queryPath === undefined) {
 		return { kind: "resolved" };
 	}
-	const snapshots = attributePaths.map((attributePath) => ({
+	const attributeReads = attributePaths.map((attributePath) => ({
 		path: attributePath,
-		snapshot: readGitAttributeFile(attributePath),
+		fileState: readGitAttributeFile(attributePath),
 	}));
-	const mayNameAttribute = snapshots.some(
-		({ snapshot }) =>
-			snapshot.unreadable ||
-			snapshot.text?.includes(GIT_ATTRIBUTE_NAME) === true,
+	const mayNameAttribute = attributeReads.some(
+		({ fileState }) =>
+			fileState.unreadable ||
+			fileState.text?.includes(GIT_ATTRIBUTE_NAME) === true,
 	);
 	if (!mayNameAttribute) return { kind: "resolved" };
-	const stamps = snapshots
-		.map(({ path: file, snapshot }) => `${file}:${snapshot.stamp}`)
+	const stamps = attributeReads
+		.map(({ path: file, fileState }) => `${file}:${fileState.stamp}`)
 		.join("|");
 	const answerKey = `${checkout.top}\0${queryPath}\0${stamps}`;
 	return {
