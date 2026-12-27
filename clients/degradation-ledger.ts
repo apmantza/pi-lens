@@ -1383,6 +1383,12 @@ export type DegradationKind =
 	 * file. Counted: each unresolved file is a separate decision.
 	 */
 	| "lsp-implicit-scope-unknown"
+	/**
+	 * `lsp-late-primary-open`: #6644: opening the pending late-primary files when
+	 * their server published failed to read a file or open the document, so the
+	 * owed first answer was not requested. Subject is `<serverId>:<filePath>`.
+	 */
+	| "lsp-late-primary-open"
 	/*
 	 * `lsp-liveness-probe-failed`: A liveness probe (`clientPingLiveness`,
 	 * `clients/lsp/client.ts`) did not answer at all — it threw. The caller's

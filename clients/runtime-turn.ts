@@ -184,7 +184,7 @@ import { getPrimaryDispatchGroup } from "./language-policy.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
-import { getLSPService } from "./lsp/capabilities.js";
+import { getLSPService, isGone } from "./lsp/capabilities.js";
 import {
 	type DeliveredLateAnswer,
 	type DrainedPairSettlement,
@@ -195,6 +195,7 @@ import {
 	isForeignDrainedPair,
 	owesAnswer,
 	pendingAuxiliaryCoverageSize,
+	pendingPairGivenUpReason,
 	canRearmPendingAuxiliary,
 	settleDrainedPendingPair,
 	type PendingAuxCoverageEntry,
@@ -6590,7 +6591,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		serverId: string;
 		role: PendingAuxCoverageEntry["role"];
 		markedAtMs: number;
-		kind: "notify-stall" | "ceiling";
+		kind: "notify-stall" | "ceiling" | "client-gone";
+		/** #6645 r4: the pair's own late-open give-up reason. */
+		reason?: string;
 		unattributed?: boolean;
 	}> = [];
 	let lateAuxCoverageGapDetailCount = 0;
@@ -6692,10 +6695,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							runtime.blockers.getInlineBlockerDiagnostics(pair.filePath),
 					});
 					if (cachedEntry === undefined || lateVerdict.kind === "gone") {
-						// No live client for this server any more, or none that this
-						// pair was sent to: drop the pair silently.
 						lateAuxClientGone += 1;
 						settleOwedServer(pair, "gave up");
+						// #6644: a primary pair whose spawn failed (or client vanished)
+						// ends as a recorded gap, never as a clean answer.
+						if (isPrimaryPair && owesAnswer(pair) && !isGone(pair.filePath)) {
+							const givenUpReason = pendingPairGivenUpReason(pair);
+							lateAuxCoverageGapPairs.push({
+								filePath: pair.filePath,
+								serverId: pair.serverId,
+								role: pair.role,
+								markedAtMs: pair.markedAtMs,
+								kind: "client-gone",
+								...(givenUpReason !== undefined && {
+									reason: givenUpReason,
+								}),
+							});
+						}
 						continue;
 					}
 					if (lateVerdict.kind === "demoted") {
@@ -6776,6 +6792,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// empty probe: the scanner is demonstrably alive, just slow.
 						const settled = settleLateAux(pair);
 						countLateAuxSettlement(settled);
+						if (isPrimaryPair && (settled === "rearmed" || settled === "kept"))
+							void service.reconcilePendingPrimaryOpen(
+								lateAuxPath,
+								pair.serverId,
+							);
 						if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
 							lateAuxStuckPairs.push({
 								filePath: pair.filePath,
@@ -6806,7 +6827,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateVerdict.kind === "clean" ||
 						lateVerdict.kind === "unconfirmed"
 					) {
-						if (lateVerdict.kind === "clean" && !isPrimaryPair)
+						if (lateVerdict.kind === "clean")
 							noteLateAnswer(lateAuxPath, pair.serverId, []);
 						// #6417: an auxiliary's clean answer retires its rows too; the
 						// file is read only when it has some.
@@ -6846,7 +6867,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						countLateAuxSettlement(settleLateAux(pair));
 						continue;
 					}
-					if (!isPrimaryPair)
+					// #6645 r5: a partial answer holds only part of the error set; it
+					// cannot establish that an earlier error is gone, for either role.
+					if (!lateVerdict.partial)
 						noteLateAnswer(lateAuxPath, pair.serverId, lateVerdict.kept);
 					if (lateVerdict.live === 0) {
 						// #6471: a partial answer concludes nothing, a held pair stays.
@@ -6898,11 +6921,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const advisoryKept = isPrimaryPair
 						? untold.filter((f) => f.semantic !== "blocking")
 						: untold;
-					// #6625: a scanner's warnings obey delta; a primary's answer does not.
 					const split = splitLate(
-						isPrimaryPair
-							? advisoryKept
-							: markLateAnswerRows(lateAuxPath, advisoryKept),
+						markLateAnswerRows(lateAuxPath, advisoryKept),
 						displayLateAuxPath,
 						lateAuxPath,
 						auxLate,
@@ -6997,13 +7017,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const isNotifyStall = pair.kind === "notify-stall";
 			const emitted = recordLateAnswerGap({
 				pair,
-				reason: isNotifyStall
-					? "notify-stall-replacement-unavailable"
-					: pair.role === "primary"
-						? "late-primary-no-settled-answer-at-rearm-ceiling"
-						: pair.unattributed
-							? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
-							: "late-auxiliary-never-published-at-rearm-ceiling",
+				reason:
+					pair.kind === "client-gone"
+						? (pair.reason ?? "late-primary-client-gone")
+						: isNotifyStall
+							? "notify-stall-replacement-unavailable"
+							: pair.role === "primary"
+								? "late-primary-no-settled-answer-at-rearm-ceiling"
+								: pair.unattributed
+									? "late-auxiliary-unattributed-publication-at-rearm-ceiling"
+									: "late-auxiliary-never-published-at-rearm-ceiling",
 				turnIndex: runtime.turnIndex,
 				sessionId: drainSessionId ?? "",
 				reRaised: isNotifyStall,
