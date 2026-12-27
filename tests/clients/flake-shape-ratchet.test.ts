@@ -842,6 +842,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
+	// 2026-12-27 #6660 premise probe (throwaway): real Pyrefly binary over a
+	// real stdio wire; the probe measures NTFS tunnelling on Windows.
+	"raw-timer-wait:clients/lsp/probe-6660-premise.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"premise probe waits 0, 5 and 20 real seconds for the NTFS tunnelling window; a fake clock cannot produce it",
+	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -1352,6 +1359,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 		},
+	// 2026-12-27 #6660 premise probe (throwaway): real Pyrefly binary over a
+	// real stdio wire; the probe measures NTFS tunnelling on Windows.
+	"real-process-spawn:clients/lsp/probe-6660-premise.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"premise probe starts python and the real Pyrefly binary to measure the Windows NTFS tunnelling behaviour",
+	},
 	"real-process-spawn:clients/lsp/python-root-config-5978.integration.test.ts":
 		{
 			detector: "real-process-spawn",
