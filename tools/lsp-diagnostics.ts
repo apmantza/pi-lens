@@ -1006,7 +1006,7 @@ function primaryNoAnswerLine(primaryId: string | undefined): string {
 }
 
 /** #4535: the reason a file `lookBeforeAnswer` could not vouch for names. */
-const STALE_RISK_REASON =
+export const STALE_RISK_REASON =
 	"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)";
 
 type DiagnosticsCollectionResult = {
