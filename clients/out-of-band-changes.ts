@@ -685,9 +685,13 @@ async function walkDeclarations(
 			Array.from({ length: DECLARATION_WALK_CONCURRENCY }, worker),
 		);
 	if (capped) return undefined;
-	// #6637: a registration rooted outside this walk root was not examined here.
+	// #6637: a registration rooted in a sibling or other folder outside this
+	// walk root was not examined here. An ancestor root is not unseen: this
+	// look covers the files under its own root (a nested project must keep its
+	// confirmed answer).
 	for (const watched of watchedRoots)
-		if (!isUnderDir(watched, rootKey)) unseenRoots.add(watched);
+		if (!isUnderDir(watched, rootKey) && !isUnderDir(rootKey, watched))
+			unseenRoots.add(watched);
 	const unseen = [...unseenRoots].sort(compareOrdinal);
 	const watchedUnseen =
 		unseen.length > 0

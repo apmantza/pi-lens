@@ -168,6 +168,8 @@ beforeAll(async () => {
 			'	process.env.FAKE_LSP_WATCH_GLOBS = path.join(root, "vendor").split(path.sep).join("/") + "/**/*.ts";',
 			'else if (name.startsWith("outside-root-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", "extdep").split(path.sep).join("/") + "/**/*.ts";',
+			'else if (name.startsWith("nested-root-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..").split(path.sep).join("/") + "/**/*.ts";',
 			// A project named `unwatched-*` has a server that registers nothing.
 			'else if (!root.includes("unwatched-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**/*.ts,**/*.md";',
@@ -526,6 +528,34 @@ describe("a watched excluded folder (#6637)", () => {
 				.filter((entry) => entry.kind === "lsp-source-look-unseen")
 				.map((entry) => entry.count),
 		).toEqual([1]);
+	}, 30_000);
+
+	it("keeps a nested project confirmed when a registration is rooted above it", async () => {
+		const at = project("nested-root-6637", {
+			"main.zed": 'import { OLD } from "./dep";\n',
+			"dep.ts": OLD,
+		});
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		expect(await ask()).toContain(CLEAN);
+		resetDegradationLedger();
+		const mark = traceLines(at("")).length;
+		write(at("dep.ts"), NEW);
+
+		expect(await ask()).toContain(GONE);
+		expect(
+			traceLines(at(""))
+				.slice(mark)
+				.flatMap((line) =>
+					line.startsWith(`watched ${pathToFileURL(at("dep.ts")).href} `)
+						? [line.slice(-1)]
+						: [],
+				),
+		).toContain("2");
+		expect(
+			getDegradationSummary().filter(
+				(entry) => entry.kind === "lsp-source-look-unseen",
+			),
+		).toEqual([]);
 	}, 30_000);
 });
 

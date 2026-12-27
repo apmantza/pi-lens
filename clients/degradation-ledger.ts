@@ -1679,8 +1679,8 @@ export type DegradationKind =
 	/**
 	 * `lsp-source-look-unseen`: #6637: the look for source files another
 	 * program changed could not examine a folder a live server's watched-files
-	 * registration is rooted at: it lies outside the walked root, or under a
-	 * folder skipped as excluded or unreadable. A change there may reach no
+	 * registration is rooted at: it lies separate from the walked root, or
+	 * under a folder skipped as excluded or unreadable. A change there may reach no
 	 * server, so its files read unconfirmed, not clean. Subject is the root,
 	 * once per root; metadata names the first folder and how many were unseen.
 	 */
