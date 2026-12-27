@@ -2698,6 +2698,12 @@ export class LSPService {
 	): Promise<boolean> {
 		const contentHash = this.hashContent(text);
 		let delivered: boolean;
+		// #6676 r3: a landed save re-checks the saved file's dependents on
+		// save-rechecking servers (clangd, Pyrefly), so the touch paths' freshness
+		// record (`noteSavedChange`) must hear of it too — never of a refused,
+		// rejected or timed-out send. One stamp per landed save, shared by both
+		// branches.
+		let saveLanded = false;
 		if (this.shouldSkipNotify(filePath, contentHash, server.id, client)) {
 			// The server already holds these bytes: no content push, only the
 			// save it registered (when owed) and the pull it supports.
@@ -2711,6 +2717,7 @@ export class LSPService {
 					ms: notifyWriteBudgetMs(),
 				});
 				if (saved === false) delivered = false;
+				else saveLanded = true;
 			}
 		} else {
 			const sent = await withDeadline(
@@ -2726,7 +2733,12 @@ export class LSPService {
 				{ ms: notifyWriteBudgetMs() },
 			);
 			delivered = sent !== false && !this.checkDestroyed() && client.isAlive();
+			saveLanded =
+				sent !== false &&
+				intent.saved &&
+				client.getSaveOptions?.() !== undefined;
 		}
+		if (saveLanded) this.noteSavedChange(filePath, client);
 		this.recordFullyCoveredSync(
 			filePath,
 			text,
