@@ -40,6 +40,10 @@ import {
 } from "../../clients/project-trust.js";
 import { TrivyClient } from "../../clients/trivy-client.js";
 import * as safeSpawnModule from "../../clients/safe-spawn.js";
+import {
+	collectSourceFilesWithBudget,
+	collectSourceFilesWithBudgetAsync,
+} from "../../clients/source-filter.js";
 import { gateStagedDelta } from "../../clients/staged-delta.js";
 import { createMockRunner } from "../mocks/runner-factory.js";
 import { execFileSync } from "../support/git-fixture-env.js";
@@ -250,6 +254,24 @@ describe("git linguist-generated attribute classification", () => {
 		git(["add", "changed.ts"], root);
 		isGeneratedOrArtifact(path.join(root, "plain1.ts"));
 		expect(calls.length).toBeGreaterThan(beforeAdd);
+	});
+
+	it("bounds the collected attribute-generated secret files by maxFiles", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 4; i++)
+			fs.writeFileSync(path.join(root, `file${i}.ts`), "export {};\n");
+		const sync = collectSourceFilesWithBudget(root, { maxFiles: 2 });
+		expect(sync.files).toEqual([]);
+		expect(sync.attributeGeneratedFiles).toHaveLength(2);
+		const asyncResult = await collectSourceFilesWithBudgetAsync(root, {
+			maxFiles: 2,
+		});
+		expect(asyncResult.files).toEqual([]);
+		expect(asyncResult.attributeGeneratedFiles).toHaveLength(2);
 	});
 
 	it("falls back to existing rules and records one bounded degradation when there is no repository, git fails, or git times out", () => {
