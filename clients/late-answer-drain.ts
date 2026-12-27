@@ -352,7 +352,7 @@ function judgeLateFindings(args: {
 	const content = readContent();
 	const converted = convertLspDiagnostics(
 		anchored,
-		pair.filePath,
+		normalizeMapKey(pair.filePath),
 		isPrimaryPair ? undefined : { tool: pair.serverId },
 	);
 	const retained = isPrimaryPair

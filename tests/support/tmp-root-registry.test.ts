@@ -80,6 +80,18 @@ describe("tmp-root registry decisions (#2912)", () => {
 		expect([...io.present]).toEqual(["/tmp/pi-lens-forgotten"]);
 	});
 
+	it("removes an observed root the file never removed only when asked (#6654)", () => {
+		const registry = createTmpRootRegistry();
+		const io = memoryIo(["/tmp/pi-lens-forgotten"]);
+		registerTmpRoot(registry, "/tmp/pi-lens-forgotten", "observed");
+		expect(sweepTmpRoots(registry, io).removed).toEqual([]);
+		expect([...io.present]).toEqual(["/tmp/pi-lens-forgotten"]);
+		expect(
+			sweepTmpRoots(registry, io, { removeObserved: true }).removed,
+		).toEqual([{ dir: "/tmp/pi-lens-forgotten", kind: "observed" }]);
+		expect(io.present.size).toBe(0);
+	});
+
 	it("keeps a swept root recorded so a later recreation is found by the next sweep", () => {
 		const registry = createTmpRootRegistry();
 		const io = memoryIo(["/tmp/pi-lens-a"]);

@@ -6510,9 +6510,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		filePath: string,
 		shown = new Set<string>(),
 	): void => {
-		const at = blockerParts.findIndex(
-			(part) => replayedBlockers.get(part)?.filePath === filePath,
-		);
+		const at = blockerParts.findIndex((part) => {
+			const partPath = replayedBlockers.get(part)?.filePath;
+			return partPath !== undefined && pathsEqual(partPath, filePath);
+		});
+		const removedPath =
+			at < 0 ? undefined : replayedBlockers.get(blockerParts[at]!)?.filePath;
 		const [replaced] = at < 0 ? [] : blockerParts.splice(at, 1);
 		if (replaced !== undefined) {
 			replayedBlockers.delete(replaced);
@@ -6542,7 +6545,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			replaced !== undefined &&
 			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
 		) {
-			prunedReplayPaths.add(filePath);
+			if (removedPath !== undefined) prunedReplayPaths.add(removedPath);
 		}
 	};
 	let lateAuxDelivered = 0;
