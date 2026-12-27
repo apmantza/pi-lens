@@ -615,10 +615,7 @@ export function markPendingAuxiliaryCoverage(
 			// A re-arm form never moves the baseline — only the TTL anchor.
 			// #3482: the backlog travels with the baseline.
 			const mergedIntent = intentForPair(existing, intent, served === true);
-			const nowServed =
-				rearmedAtMs === undefined
-					? served === true
-					: served === true || pendingPairServed(existing);
+			const nowServed = rearmedAtMs === undefined && served === true;
 			const entry =
 				rearmedAtMs === undefined
 					? withDelivered(
