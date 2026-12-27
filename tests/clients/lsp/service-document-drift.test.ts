@@ -221,6 +221,17 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		expect(client.received).toEqual([ORIGINAL, SAME_LENGTH_EDIT]);
 	});
 
+	it("loads a project's import index once for a change of several files", async () => {
+		const { service } = await primeService();
+		const changed = ["a.ts", "b.ts", "c.ts"].map((name) =>
+			path.join(dir, name),
+		);
+
+		await service.resyncGitChangedFiles(changed);
+
+		expect(loadReverseDependencyIndexFromSnapshot).toHaveBeenCalledTimes(1);
+	});
+
 	it("resyncs a non-TypeScript importer from language-neutral import facts", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();

@@ -186,6 +186,7 @@ export type {
 import {
 	getReverseDepsFromIndex,
 	loadReverseDependencyIndexFromSnapshot,
+	type ReverseDependencyIndex,
 } from "../reverse-deps.js";
 import type { LSPServerInfo } from "./server.js";
 import {
@@ -3904,6 +3905,8 @@ export class LSPService {
 		const targets = new Set<string>();
 		/** Each changed path as given, to the target it resolves to. */
 		const changed = new Map<string, string>();
+		/** Loading an index parses the whole project snapshot, so once per root. */
+		const indexes = new Map<string, ReverseDependencyIndex | null>();
 		for (const changedPath of changedPaths) {
 			const resolved = path.resolve(changedPath);
 			for (const server of this.serversWithLiveReaderRoots(resolved)) {
@@ -3912,7 +3915,11 @@ export class LSPService {
 					resolved,
 				);
 				if (!root) continue;
-				const index = loadReverseDependencyIndexFromSnapshot({ cwd: root });
+				let index = indexes.get(root);
+				if (index === undefined) {
+					index = loadReverseDependencyIndexFromSnapshot({ cwd: root });
+					indexes.set(root, index);
+				}
 				for (const importer of index
 					? getReverseDepsFromIndex(index, resolved)
 					: []) {
