@@ -807,6 +807,63 @@ describe("registerCascadeTierReconcileTask", () => {
 		).toEqual(["C:/repo/neighbor.ts"]);
 	});
 
+	it("drops outcomes without logging when the session ends during the sweep", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let current = true;
+		const guardedWrite = vi.fn(() => undefined);
+		const onResolvedFound = vi.fn();
+		const getService = vi.fn(() => ({
+			getWarmClientForFile: async () => {
+				await gate;
+				return {
+					client: {
+						serverId: "typescript",
+						getAllDiagnostics: () =>
+							new Map([
+								[
+									normalizeMapKey("C:/repo/neighbor.ts"),
+									{
+										diags: [{ message: "late neighbor err", severity: 1 }],
+										ts: PUBLISH_TS,
+									},
+								],
+							]),
+					},
+				};
+			},
+		}));
+		mod.registerCascadeTierReconcileTask(getService as any, {
+			onResolvedFound,
+		});
+		mod.recordOutstandingCascadeTouch({
+			filePath: "C:/repo/neighbor.ts",
+			serverId: "typescript",
+			touchedAt: TOUCH_TS,
+		});
+		const task = registerQuietWindowTask.mock.calls[0][1] as (
+			context?: any,
+		) => Promise<void>;
+		const running = task({
+			sessionGeneration: {
+				generation: 1,
+				isCurrent: () => current,
+				guardedWrite,
+			},
+			runtime: { sessionScope: { isLive: () => false } },
+		});
+		current = false;
+		release();
+		await running;
+
+		expect(guardedWrite).not.toHaveBeenCalled();
+		expect(onResolvedFound).not.toHaveBeenCalled();
+		expect(logCascade).not.toHaveBeenCalled();
+		expect(mod._getOutstandingCascadeTouchesForTests()).toEqual([]);
+	});
+
 	it("does not re-inject on a resolved-clean outcome", async () => {
 		const onResolvedFound = vi.fn();
 		const warm = {

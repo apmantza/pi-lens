@@ -11,12 +11,6 @@
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushAllNdjsonWriters } from "../clients/ndjson-logger.js";
-import {
-	_getOutstandingCascadeTouchesForTests,
-	recordOutstandingCascadeTouch,
-} from "../clients/lsp/cascade-tier.js";
-import { resetLSPService } from "../clients/lsp/capabilities.js";
-import { peekOwnedLspService } from "../clients/lsp/service-singleton.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
 import {
 	fauxAssistantMessage,
@@ -134,6 +128,12 @@ describe("#6662 a late quiet window after session_shutdown", () => {
 			fauxAssistantMessage(fauxText("ok")),
 		]);
 		expect(session.errors).toEqual([]);
+		const { peekOwnedLspService } =
+			await import("../clients/lsp/service-singleton.js");
+		const {
+			_getOutstandingCascadeTouchesForTests,
+			recordOutstandingCascadeTouch,
+		} = await import("../clients/lsp/cascade-tier.js");
 		const mark = await markLogs(session);
 		recordOutstandingCascadeTouch({
 			filePath: path.join(session.cwd, "neighbor.ts"),
@@ -169,6 +169,9 @@ describe("#6662 a late quiet window after session_shutdown", () => {
 			fauxAssistantMessage(fauxText("ok")),
 		]);
 		expect(session.errors).toEqual([]);
+		const { resetLSPService } = await import("../clients/lsp/capabilities.js");
+		const { peekOwnedLspService } =
+			await import("../clients/lsp/service-singleton.js");
 		resetLSPService({ reason: "idle" });
 		expect(peekOwnedLspService()).toBeUndefined();
 		const mark = await markLogs(session);
