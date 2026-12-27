@@ -574,9 +574,8 @@ interface ScopeWalk {
 /** The own and vendored-source walks of one look (#6637). */
 interface DeclarationWalk {
 	own: ScopeWalk & { vendoredRoots: string[] };
+	/** Undefined when the vendored-source walk hit its own budget (left out whole). */
 	vendored: ScopeWalk | undefined;
-	/** True when the vendored-source walk hit its own budget and is left out whole. */
-	vendoredCapped: boolean;
 }
 
 type WalkMode = "own" | "vendored";
@@ -814,7 +813,6 @@ async function walkDeclarations(
 				sourcesUnreadable: false,
 				capped: false,
 			},
-			vendoredCapped: false,
 		};
 	const vendored = await walkScope(
 		root,
@@ -829,7 +827,6 @@ async function walkDeclarations(
 	return {
 		own,
 		vendored: vendored.capped ? undefined : vendored,
-		vendoredCapped: vendored.capped,
 	};
 }
 
@@ -1283,7 +1280,7 @@ async function lookOnce(
 	let vendorCanDiff = false;
 	let vendorCarry = { carried: 0, dropped: 0 };
 	let vendorCarryDropped = false;
-	if (walkDue && observed && !observed.vendoredCapped && vendorObserved) {
+	if (walkDue && observed && vendorObserved) {
 		if (priorVendor !== undefined) {
 			vendorCarry = carryUnreadable(
 				vendorObserved.declarations,
@@ -1311,7 +1308,6 @@ async function lookOnce(
 		walkDue &&
 		observed !== undefined &&
 		vendorObserved !== undefined &&
-		!observed.vendoredCapped &&
 		!vendorCarryDropped &&
 		vendorObserved.sources !== undefined &&
 		!vendorObserved.sourcesUnreadable;
@@ -1330,7 +1326,11 @@ async function lookOnce(
 			: (prior?.sourcesSeen ?? false),
 		vendoredSeen: walkDue ? vendorSeen : (prior?.vendoredSeen ?? false),
 	});
-	if (walkDue && (observed?.vendoredCapped || vendorCarryDropped))
+	if (
+		walkDue &&
+		((observed !== undefined && vendorObserved === undefined) ||
+			vendorCarryDropped)
+	)
 		recordDegradationOnce({
 			kind: "lsp-vendored-look-capped",
 			subject: key,
@@ -1413,7 +1413,7 @@ async function lookOnce(
 	const syncFiles =
 		observed === undefined || observed.own.sources === undefined
 			? undefined
-			: observed.vendoredCapped || observed.vendored === undefined
+			: observed.vendored === undefined
 				? observed.own.sources
 				: [...observed.own.sources, ...(observed.vendored.sources ?? [])];
 	const syncSources = async () => {
