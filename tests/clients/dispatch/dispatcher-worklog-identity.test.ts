@@ -69,7 +69,7 @@ describe("dispatcher worklog identity wiring (#1448)", () => {
 		const ctx = createDispatchContext(
 			"test.ts",
 			"/project",
-			{ getFlag: () => false },
+			{ getFlag: (flag: string) => flag === "no-delta" },
 			new FactStore(),
 			false, // blockingOnly=false so the warning survives categorization
 			undefined, // modifiedRanges

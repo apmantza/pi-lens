@@ -20,12 +20,14 @@
 import fs from "node:fs";
 import { once } from "node:events";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import { truncateForLedger } from "../../../clients/ledger-bounds.js";
+import { launchLSP } from "../../../clients/lsp/launch.js";
 import {
 	ClientRegistry,
 	type ClientGenerationHooks,
@@ -44,6 +46,10 @@ import {
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
 import { FAKE_LSP_SERVER_PATH } from "../../support/fake-lsp-server.js";
+
+const SCRIPTED_LSP_SERVER_PATH = fileURLToPath(
+	new URL("../../fixtures/scripted-lsp-server.mjs", import.meta.url),
+);
 import { setupTestEnvironment } from "../test-utils.js";
 
 function makeHooks(): ClientGenerationHooks {
@@ -467,3 +473,66 @@ it(
 		expect(aliasRows()).toHaveLength(0);
 	},
 );
+
+// #6638: a slow initialize once counted like a crash and latched at five,
+// switching the server off for the session even after the launcher warmed.
+// Real registry, real child, and a per-server initialize budget: six starts
+// slower than the budget, then a fast start that must answer.
+it("keeps trying a server whose start timed out, then answers when it is fast", async () => {
+	const env = setupTestEnvironment("pi-lens-6638-");
+	cleanup = env.cleanup;
+	const root = env.tmpDir;
+	const file = path.join(root, "a.stub");
+	fs.writeFileSync(file, "value\n");
+	const control = path.join(root, "control.json");
+	const scriptStart = (initDelayMs: number) =>
+		fs.writeFileSync(control, JSON.stringify({ initDelayMs }));
+	scriptStart(60_000);
+	let spawns = 0;
+	const slow = {
+		id: "slow-start-6638",
+		name: "slow-start-6638",
+		extensions: [".stub"],
+		root: async () => root,
+		initializeTimeoutMs: 50,
+		async spawn() {
+			spawns += 1;
+			const proc = await launchLSP(
+				process.execPath,
+				[SCRIPTED_LSP_SERVER_PATH],
+				{
+					cwd: root,
+					env: { ...process.env, SCRIPTED_LSP_CONTROL: control },
+				},
+			);
+			return { process: proc, source: "direct" as const };
+		},
+	} as unknown as LSPServerInfo;
+	const registry = new ClientRegistry(makeHooks(), undefined, root);
+	registries.push(registry);
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		for (let attempt = 0; attempt < 6; attempt += 1) {
+			await expect(
+				registry.ensureClientForServer(file, slow),
+			).resolves.toBeUndefined();
+			vi.setSystemTime(Date.now() + 6 * 60_000);
+		}
+		expect(registry.permanentlyBroken.size).toBe(0);
+		expect(spawns).toBe(6);
+		expect(registry.getBrokenStatus()[0]).toMatchObject({
+			slowToStart: true,
+			permanentlyBroken: false,
+		});
+
+		// The launcher is warm now: a real start inside a generous budget answers.
+		slow.initializeTimeoutMs = 5_000;
+		scriptStart(0);
+		const fast = await registry.ensureClientForServer(file, slow);
+		expect(fast?.client.isAlive()).toBe(true);
+		expect(spawns).toBe(7);
+		expect(registry.permanentlyBroken.size).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
+}, 30_000);

@@ -31,6 +31,7 @@ import {
 	getProjectIgnoreMatcher,
 } from "../../clients/file-utils.js";
 import { collectSourceFilesAsync } from "../../clients/source-filter.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
@@ -512,7 +513,10 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 			expect(result.ignored).toBeUndefined();
 			expect(wroteIgnore).toBe(true);
 			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: control, blocking: 1 }),
+				expect.objectContaining({
+					filePath: normalizeMapKey(control),
+					blocking: 1,
+				}),
 			]);
 		} finally {
 			clearWidgetState();
@@ -690,7 +694,10 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 				);
 			const beforeIgnore = getFileDiagnosticSummaries();
 			expect(beforeIgnore).toEqual([
-				expect.objectContaining({ filePath: control, blocking: 1 }),
+				expect.objectContaining({
+					filePath: normalizeMapKey(control),
+					blocking: 1,
+				}),
 			]);
 			ignoreControl();
 			await handleToolResult(
@@ -719,11 +726,17 @@ describe("analyzeFile consults the project ignore matcher (#6401)", () => {
 				getProjectIgnoreMatcher(env.tmpDir).isIgnored(control, false),
 			).toBe(true);
 			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: control, blocking: 1 }),
+				expect.objectContaining({
+					filePath: normalizeMapKey(control),
+					blocking: 1,
+				}),
 			]);
 			await handleTurnEnd(turnEndDeps as never);
 			expect(getFileDiagnosticSummaries()).toEqual([
-				expect.objectContaining({ filePath: control, blocking: 1 }),
+				expect.objectContaining({
+					filePath: normalizeMapKey(control),
+					blocking: 1,
+				}),
 			]);
 			console.log(
 				"PI_MIDFLIGHT_AND_TURN_END",

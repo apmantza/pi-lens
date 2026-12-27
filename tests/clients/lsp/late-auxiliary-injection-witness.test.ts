@@ -102,7 +102,7 @@ async function deliverSlowAuxiliaryFinding(
 		"turn-end-findings",
 		cwd,
 	);
-	expect(staged?.data?.content).toContain("Late auxiliary diagnostics");
+	expect(staged?.data?.content).toContain("opengrep found ");
 	expect(staged?.data?.content).toContain(MARKER);
 }
 
@@ -158,9 +158,7 @@ describe("#6369 slow auxiliary findings reach the next request at the tail", () 
 			JSON.stringify(message).includes(MARKER) ? [index] : [],
 		);
 		expect(carriers).toEqual([second.length - 1]);
-		expect(JSON.stringify(second.at(-1))).toContain(
-			"Late auxiliary diagnostics",
-		);
+		expect(JSON.stringify(second.at(-1))).toContain("opengrep found ");
 
 		await handle.prompt("third question");
 		const third = handle.requests[2];

@@ -900,6 +900,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the census polls the real MCP child's background review-graph build before classifying the project_report JSON cell; a fake clock cannot advance that child's build",
 	},
+	// #6623: a run is outdated only when the file's own time passed its mark by
+	// more than the tolerance; the fixed gap makes the case hold under load.
+	"raw-timer-wait:index-4483-first-write-seed-witness.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the second edit's file time must pass the first run's mark by more than the 50 ms tolerance; the file system stamps the real clock, and the assertion is on the message, never on elapsed time",
+	},
 	// 2026-10-31 (#5108): the read-only bound is a live wall deadline.
 	"raw-timer-wait:index-5108-opaque-blocker-disclosure-witness.test.ts": {
 		detector: "raw-timer-wait",
@@ -1097,6 +1104,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"the real Biome binary's wrapping at the 80-column boundary is the subject; a mocked spawn can only restate the argv the fix chose",
+	},
+	// 2026-12-27 (#6647): the subject is git's own `check-attr` answer over a
+	// real repository, and the real dispatcher, project scan and commit gate
+	// over it; a stub would encode the wrong attribute premise.
+	"real-process-spawn:clients/git-generated-attributes.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"git's own check-attr answer, cache invalidation on attribute/index changes, and the real dispatch, project-scan and commit-gate paths over a real repository; a stub would encode the premise",
 	},
 	// 2026-10-22 (#4739): real `bash -c` is the oracle for whether each
 	// spelling of git or its verb runs `git commit` or `git push`; the gate
@@ -2096,10 +2111,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"the prose selection and the Lint prose run block are the subject; they read real git diffs of fixture repos and the step's exit status under real bash and node, which an in-process double cannot prove",
 	},
 	// #6498: which container the launcher removes and what run.sh records.
+	// #6634: the sixth spawn runs the real install recipe, whose launcher
+	// `--refresh` must refuse; a copied line would hide drift between the two.
 	"real-process-spawn:scripts/local-nightly-process.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the subjects are the real launcher CLI and the real run.sh with the container engine and its tools stubbed; process exit, signals and shell pipelines exist only in a real process",
+			"the subjects are the real launcher CLI, the real install recipe and the real run.sh with the container engine and its tools stubbed; process exit, signals and shell pipelines exist only in a real process",
 	},
 	"real-process-spawn:scripts/lockfile-completeness.test.ts": {
 		detector: "real-process-spawn",
@@ -2482,6 +2499,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"a language-server client is a spawned process; turn_end's registry peek is driven by what the client an outstanding touch holds has published",
 	},
 	// 2026-11-07 (#5379): the client double that goes with the mock above.
+	"service-double:clients/late-answer-widget-6626.test.ts::LSPService": {
+		detector: "service-double",
+		reason:
+			"language servers are spawned processes; one edit must get an answer, the next a miss, and the late publication must arrive at turn end, which no real scanner can be told to do on demand",
+	},
 	"service-double:clients/latency-age-not-duration-5379.test.ts::LSPClientInfo":
 		{
 			detector: "service-double",

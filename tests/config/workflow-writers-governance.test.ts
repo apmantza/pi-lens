@@ -440,6 +440,8 @@ const REGISTERED_EXCEPTIONS: Record<string, string> = {};
 const READ_ONLY_REUSABLE_CALLS: Record<string, string> = {
 	".github/workflows/install-smoke.yml:install-cells":
 		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; its jobs only clone, install and probe",
+	".github/workflows/install-smoke.yml:macos-nightly":
+		"calls ci.yml with read-only permissions (#3801), which caps every called job's token; only its macOS install leg runs",
 	".github/workflows/release.yml:install-cells":
 		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; it must also run on a branch dispatch, so a master guard would hide the cells there",
 	".github/workflows/release.yml:install-matrix":
@@ -479,7 +481,7 @@ const WRITER_STEPS: Record<string, number> = {
 	// #6481: +1, the read-only install-matrix call (registered above).
 	".github/workflows/release.yml": 6,
 	// #6193: each calls the read-only install-cells.yml (registered above).
-	".github/workflows/install-smoke.yml": 1,
+	".github/workflows/install-smoke.yml": 2,
 	".github/workflows/shuffle-census-nightly.yml": 1,
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,

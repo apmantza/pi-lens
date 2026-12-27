@@ -126,7 +126,7 @@ describe("ast-grep-napi preserves all four rule severity tiers (#1777)", () => {
 				{ projectRoot },
 			);
 			const result = await dispatchForFile(
-				ctx,
+				{ ...ctx, deltaMode: false },
 				[{ mode: "all", runnerIds: [astGrepNapiRunner.id] }],
 				registry,
 			);

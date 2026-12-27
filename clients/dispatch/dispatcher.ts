@@ -59,7 +59,10 @@ import {
 	startSpawnTimeoutRetry,
 } from "../spawn-timeout-cooldown.js";
 import { RUNTIME_CONFIG, getRunnerTimeoutFloorMs } from "../runtime-config.js";
-import { classifyDiagnostic } from "./diagnostic-taxonomy.js";
+import {
+	classifyDiagnostic,
+	isSecretDiagnostic,
+} from "./diagnostic-taxonomy.js";
 import { createAvailabilityChecker } from "./runners/utils/runner-helpers.js";
 import type { FactStore } from "./fact-store.js";
 import {
@@ -117,6 +120,17 @@ import {
 	orderLintFallback,
 } from "./language-lint.js";
 import { getToolProfile } from "./tool-profile.js";
+import {
+	type EarlierLook,
+	earlierLookFactKey,
+	movedKey,
+	notInLook,
+	pairMovedRows,
+	writtenLine,
+	stampRows,
+	withoutUnknownNotes,
+} from "./earlier-look.js";
+import { lateDeltaAnswer, rememberLateDelta } from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -124,6 +138,7 @@ import {
 	IN_FLIGHT_REASON,
 	isRunnerClaimSource,
 	isNotApplicableSkipReason,
+	isReportedError,
 	isRunnerSkipReason,
 	NO_ANALYZER_REASON,
 	NO_SERVER_REASON,
@@ -150,6 +165,7 @@ import type {
 	RunnerResult,
 	RunnerClaimSource,
 	RunnerSkipReason,
+	UnansweredScanners,
 } from "./types.js";
 import {
 	DELTA_UNUSED_PROMOTION_NOTE,
@@ -422,6 +438,11 @@ export function deltaBaselineFactKey(filePath: string): string {
  * no column, and `withMessageIds` numbers copies from the top). Rows pair off,
  * the surest evidence first:
  *
+ * 0. the same finding on a line with the same text (`copyOf.movedKey`, #6636),
+ *    wherever that line is now: a line added above moves a note or a blocker,
+ *    and the steps below then name it by its old place. One old row pairs with
+ *    a current copy on a line the edit did not write before a written copy
+ *    (`pairMovedRows`), so a copy the edit wrote is new;
  * 1. the same message at the same `copyOf.key`, whatever tool reports it: the
  *    dedupe lists a message once, so the baseline names it under one tool and a
  *    later write may report it under another;
@@ -429,8 +450,12 @@ export function deltaBaselineFactKey(filePath: string): string {
  *    hold back the added one and show the one that moved;
  * 3. the same key from a lane the earlier side does not hold there (#4629: a
  *    language server and its CLI word one finding differently). One lane's other
- *    message there is another finding (#5816);
- * 4. the same id, the weakest: it may name no place, and the words changed;
+ *    message there is another finding (#5816), and different line text at that
+ *    line is another line's finding;
+ * 4. the same id on a line with the same text (`copyOf.lineHash`), the
+ *    weakest: it may name no place, and the words changed. On other text it is
+ *    another finding: a rewrite that renames an unused function leaves a new
+ *    unused one at its id (#6636);
  * 5. the same problem under another tool's rule (`copyOf.restates`, #6590), at
  *    the same column first. The earlier row is then not fixed, and the later
  *    one is held back only where `copyOf.takesOver` accepts it.
@@ -448,31 +473,63 @@ function filterDelta<
 		lane: (d: T) => string;
 		restates: (a: T, b: T) => boolean;
 		takesOver: (d: T) => boolean;
+		movedKey: (d: T) => string | undefined;
+		lineHash: (d: T) => number | undefined;
+		line: (d: T) => number | undefined;
+		written: (d: T) => boolean;
 	},
 ): { new: T[]; fixed: T[] } {
 	const unpaired = new Set(before);
 	let fresh = after;
-	const pair = (nameOf: (d: T) => string, mayPair?: (d: T) => boolean) => {
+	const pair = (
+		nameOf: (d: T) => string | undefined,
+		mayPair?: (d: T) => boolean,
+		accept?: (d: T, seen: T) => boolean,
+	) => {
 		const named = new Map<string, T[]>();
 		for (const d of unpaired) {
-			const rows = named.get(nameOf(d));
+			const name = nameOf(d);
+			if (name === undefined) continue;
+			const rows = named.get(name);
 			if (rows) rows.push(d);
-			else named.set(nameOf(d), [d]);
+			else named.set(name, [d]);
 		}
 		fresh = fresh.filter((d) => {
 			if (mayPair?.(d) === false) return true;
-			const seen = named.get(nameOf(d))?.shift();
+			const rows = named.get(nameOf(d) ?? "");
+			if (!rows) return true;
+			const index = accept ? rows.findIndex((seen) => accept(d, seen)) : 0;
+			if (index < 0) return true;
+			const [seen] = rows.splice(index, 1);
 			if (seen) unpaired.delete(seen);
 			return !seen;
 		});
 	};
+	const moved = pairMovedRows({
+		earlier: [...unpaired],
+		current: fresh,
+		earlierKey: copyOf.movedKey,
+		currentKey: copyOf.movedKey,
+		lineOf: copyOf.line,
+		written: copyOf.written,
+	});
+	fresh = moved.fresh;
+	for (const d of moved.pairedEarlier) unpaired.delete(d);
 	const laneAt = (d: T) => JSON.stringify([copyOf.key(d), copyOf.lane(d)]);
 	const lanesBefore = new Set(before.map(laneAt));
 
 	pair((d) => JSON.stringify([copyOf.key(d), foldSpace(d.message)]));
 	pair((d) => JSON.stringify([d.id, foldSpace(d.message)]));
-	pair(copyOf.key, (d) => !lanesBefore.has(laneAt(d)));
-	pair((d) => d.id);
+	pair(
+		copyOf.key,
+		(d) => !lanesBefore.has(laneAt(d)),
+		(d, seen) => {
+			const after = copyOf.lineHash(d);
+			const before = copyOf.lineHash(seen);
+			return after === undefined || before === undefined || after === before;
+		},
+	);
+	pair((d) => JSON.stringify([d.id, copyOf.lineHash(d)]));
 
 	const restated = new Set<T>();
 	const sameColumn = (a: T, b: T) => a.column === b.column;
@@ -766,8 +823,8 @@ export interface DispatchLatencyReport {
 
 type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
 	notice?: Diagnostic;
-	/** The answer is about silent scanners and names no refused primary check. */
-	scannersOnly?: true;
+	/** Set when the answer is about scanners; it names no refused primary check. */
+	scanners?: UnansweredScanners;
 };
 
 /**
@@ -904,7 +961,7 @@ function primaryCoverageNotice(
 		);
 		if (dedupe) {
 			if (coverageNoticeSeen.has(onceKey))
-				return { verdict, scannersOnly: true };
+				return { verdict, scanners: { silentServerIds } };
 			coverageNoticeSeen.add(onceKey);
 		}
 		const coverageParts: string[] = [];
@@ -931,7 +988,7 @@ function primaryCoverageNotice(
 				tool: "pi-lens",
 			},
 			verdict,
-			scannersOnly: true,
+			scanners: { silentServerIds },
 		};
 	}
 
@@ -1227,13 +1284,16 @@ function buildCoverageNotice(
 		// A refused primary runner is already among the primary group's causes,
 		// unless the answer names only the scanners that were silent.
 		const rest = refused.filter(
-			(r) => result.scannersOnly || !primaryIds.includes(r.runnerId),
+			(r) => result.scanners || !primaryIds.includes(r.runnerId),
 		);
 		const others = namesOf(rest);
 		if (!others) return result;
 		return {
 			...result,
 			verdict: { ...verdict, reason: `${verdict.reason}; ${lineFor(rest)}` },
+			...(result.scanners && {
+				scanners: { ...result.scanners, otherReason: lineFor(rest) },
+			}),
 			...(result.notice && {
 				notice: {
 					...result.notice,
@@ -1735,9 +1795,12 @@ async function runGroup(
 			// measured from its own start, never from a queued write's mark.
 			const run = async (): Promise<RunnerResult> => {
 				const startedAtMs = Date.now();
-				const result = await runRunner(runnerCtx, runner, semantic, {
-					holdFlightUntilSettled: true,
-				});
+				const result = attributeGeneratedResult(
+					ctx,
+					await runRunner(runnerCtx, runner, semantic, {
+						holdFlightUntilSettled: true,
+					}),
+				);
 				const durationMs = Date.now() - startedAtMs;
 				observeRunnerTier({
 					filePath: ctx.filePath,
@@ -1780,9 +1843,15 @@ async function runGroup(
 				writeIndex: ctx.writeIndex,
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
-				promise: ctx.importRecheck
-					? deferred.then(importRecheckAnswer(ctx, runner.id))
-					: deferred,
+				promise: deferred.then(
+					ctx.importRecheck
+						? importRecheckAnswer(ctx, runner.id)
+						: lateDeltaAnswer(
+								runnerCtx,
+								runner.id,
+								deltaBaselineFactKey(ctx.filePath),
+							),
+				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
 			});
@@ -1825,9 +1894,12 @@ async function runGroup(
 			continue;
 		}
 
-		const result = await runRunner(runnerCtx, runner, semantic, {
-			dispatch: ctx,
-		});
+		const result = attributeGeneratedResult(
+			ctx,
+			await runRunner(runnerCtx, runner, semantic, {
+				dispatch: ctx,
+			}),
+		);
 		onRunnerResult?.(runnerId, result);
 		const runnerEnd = Date.now();
 		const duration = runnerEnd - runnerStart;
@@ -2022,15 +2094,46 @@ async function runGroup(
 }
 
 /**
- * The generated-file policy, or `undefined` for any other file. It runs before
- * every dispatch return that runs nothing (#5285 r3: the `--no-lsp` and
- * adopted-root returns came first, so a generated file there lacked
- * `inapplicable` and the footer counted it).
+ * A file generated only by the repository's `linguist-generated` attribute
+ * still gets the secret scanners (#6647). Other generated evidence (a lockfile,
+ * a generated name/header/line shape) keeps its existing full skip.
  */
-export function skipGeneratedFile(
+export function isAttributeGeneratedFile(ctx: DispatchContext): boolean {
+	return ctx.fileRole === "generated" && ctx.generatedEvidence === "attribute";
+}
+
+// The primary language server is deliberately absent: editing an
+// attribute-generated file must not open/touch it in the primary or auxiliary
+// servers (F2). The opengrep auxiliary LSP scanner therefore does not run here;
+// the CLI/in-process secret lanes below still do.
+const SECRET_SCAN_RUNNER_IDS: ReadonlySet<string> = new Set([
+	"tree-sitter",
+	"ast-grep-napi",
+	"fact-rules",
+]);
+
+/** Whether this runner can produce a secret finding for a generated file. */
+export function isSecretScanRunner(runnerId: string): boolean {
+	return SECRET_SCAN_RUNNER_IDS.has(runnerId);
+}
+
+/**
+ * On an attribute-generated file only secret findings survive, including for a
+ * collect-later answer: the same filter runs before the result is deferred so
+ * turn end cannot deliver a non-secret finding the edit path dropped (CR2).
+ */
+function attributeGeneratedResult(
 	ctx: DispatchContext,
-): DispatchResult | undefined {
-	if (ctx.fileRole !== "generated") return undefined;
+	result: RunnerResult,
+): RunnerResult {
+	if (!isAttributeGeneratedFile(ctx)) return result;
+	return {
+		...result,
+		diagnostics: result.diagnostics.filter(isSecretDiagnostic),
+	};
+}
+
+function logGeneratedSkip(ctx: DispatchContext): void {
 	// The generated short-circuit (refs #2346): never ran before this fix
 	// for name-less machine-emitted files (a scraped/minified page has no
 	// `.min.js` pattern to catch it), so the classification now also has a
@@ -2056,10 +2159,27 @@ export function skipGeneratedFile(
 			},
 		});
 	}
+}
+
+function generatedSkipResult(): DispatchResult {
 	// #5258: the file is skipped by design, which is not a clean result.
 	return emptyDispatchResult(
 		unchecked("generated file (not analyzed)", { inapplicable: true }),
 	);
+}
+
+/**
+ * The generated-file policy, or `undefined` for any other file. It runs before
+ * every dispatch return that runs nothing (#5285 r3: the `--no-lsp` and
+ * adopted-root returns came first, so a generated file there lacked
+ * `inapplicable` and the footer counted it).
+ */
+export function skipGeneratedFile(
+	ctx: DispatchContext,
+): DispatchResult | undefined {
+	if (ctx.fileRole !== "generated") return undefined;
+	logGeneratedSkip(ctx);
+	return generatedSkipResult();
 }
 
 // --- Main Dispatch Function ---
@@ -2077,8 +2197,24 @@ export async function dispatchForFile(
 	options?: { dedupeCoverageNotice?: boolean },
 ): Promise<DispatchResult> {
 	const _overallStart = Date.now();
-	const generated = skipGeneratedFile(ctx);
-	if (generated) return generated;
+	const attributeGenerated = isAttributeGeneratedFile(ctx);
+	if (attributeGenerated) {
+		logGeneratedSkip(ctx);
+		groups = groups
+			.map((group) => ({
+				...group,
+				runnerIds: group.runnerIds.filter(isSecretScanRunner),
+			}))
+			.filter((group) => group.runnerIds.length > 0);
+		if (groups.length === 0) return generatedSkipResult();
+	} else {
+		const generated = skipGeneratedFile(ctx);
+		if (generated) return generated;
+	}
+	// #6625: a post-write dispatch. Before any run, so the baseline read is the
+	// one the write found.
+	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
+	if (ctx.writeIndex !== undefined) rememberLateDelta(ctx, place);
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
 	groups = orderLintFallback(groups, ctx.configuredLint);
@@ -2191,6 +2327,12 @@ export async function dispatchForFile(
 		ctx.deltaMode && baselinePathSafe
 			? ctx.facts.getBoundedSessionFact<Diagnostic[]>(baselineAbsKey)
 			: undefined;
+	const look =
+		ctx.deltaMode && baselinePathSafe
+			? ctx.facts.getBoundedSessionFact<EarlierLook>(
+					earlierLookFactKey(ctx.filePath),
+				)
+			: undefined;
 	const baselineWarnings = previousBaseline?.filter(
 		(d) => d.semantic === "warning" || d.semantic === "none",
 	);
@@ -2233,8 +2375,29 @@ export async function dispatchForFile(
 		for (const id of groupAnswerKind) answerKindRunnerIds.add(id);
 		coveredRunners.push(...groupCovered);
 
-		allDiagnostics.push(...groupDiags);
-		if (hadBlocker) stopped = true;
+		const diagnosticsForFile = attributeGenerated
+			? groupDiags.filter(isSecretDiagnostic)
+			: groupDiags;
+		allDiagnostics.push(...diagnosticsForFile);
+		if (
+			attributeGenerated
+				? diagnosticsForFile.some((d) => d.semantic === "blocking")
+				: hadBlocker
+		)
+			stopped = true;
+	}
+	if (
+		attributeGenerated &&
+		allDiagnostics.length === 0 &&
+		inconclusiveRunnerIds.size === 0 &&
+		inconclusiveServerIds.size === 0 &&
+		answeredRunnerIds.size > 0
+	) {
+		// Only a secret pass that actually answered clean keeps the generated
+		// skip reading. A failed, timed-out, missing or inconclusive secret check
+		// keeps its own runner/coverage state instead of being masked as skipped
+		// (F1: a skipped check must not read as a clean check).
+		return generatedSkipResult();
 	}
 	// #4484 round 7: a covered skip is a verdict only when the lane it defers
 	// to answered: its runner answered (a verdict that is not a skip, #6201
@@ -2381,7 +2544,25 @@ export async function dispatchForFile(
 			}),
 		);
 	};
-	let visibleDiagnostics = applyOutputFilters(dedupedDiagnostics);
+	const reportable = applyOutputFilters(dedupedDiagnostics);
+	let visibleDiagnostics = reportable;
+	// #6636: the rows the delta decides on. Errors, tool faults and what a
+	// promotion below may raise to a blocker go on as they are.
+	const isNote = (d: Diagnostic): boolean =>
+		(d.semantic === "warning" || d.semantic === "none") &&
+		d.runnerFault !== true &&
+		!isReportedError(d) &&
+		!blocksAsClassMember(d) &&
+		!(isPromotableWarning(d) && warningsAsErrors?.(d) === true);
+	const stamped = new Map(
+		(ctx.deltaMode ? stampRows(reportable, ctx) : []).map((d, i) => [
+			reportable[i] as Diagnostic,
+			d,
+		]),
+	);
+	const noteKey = (d: Diagnostic): string | undefined =>
+		isNote(d) ? movedKey(stamped.get(d) ?? d) : undefined;
+	let heldBackNotes: Diagnostic[] = [];
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
 	// enters the record alone. An edit-range gate decides delivery only, so the
@@ -2428,9 +2609,20 @@ export async function dispatchForFile(
 				// and so is a lint copy: the pending record names a blocker by
 				// tool and rule, so holding it back would drop the blocker.
 				takesOver: (d) => d.tool === "lsp" && d.semantic !== "blocking",
+				movedKey: (d) =>
+					!stamped.has(d) || d.semantic === "blocking"
+						? movedKey(stamped.get(d) ?? d)
+						: noteKey(d),
+				lineHash: (d) => (stamped.get(d) ?? d).lineHash,
+				line: (d) => d.line,
+				written: (d) => writtenLine(d, ctx),
 			},
 		);
-		const isNew = new Set(filtered.new);
+		const fresh = withoutUnknownNotes(filtered.new, isNote, place, look);
+		const isNew = new Set(fresh);
+		heldBackNotes = visibleDiagnostics.filter(
+			(d) => d.semantic !== "blocking" && !isNew.has(d),
+		);
 		heldBackBlockers = visibleDiagnostics.filter(
 			(d) => d.semantic === "blocking" && !isNew.has(d),
 		);
@@ -2456,19 +2648,37 @@ export async function dispatchForFile(
 			),
 			{ unused: true, ...(heldBackWarnings && { warnings: () => true }) },
 		).map(withClassSeverity);
-		visibleDiagnostics = promoteDeltaFindingsToBlockers(filtered.new, {
+		visibleDiagnostics = promoteDeltaFindingsToBlockers(fresh, {
 			unused: true,
 			warnings: warningsAsErrors,
 		});
 		resolvedCount = filtered.fixed.length;
-	} else if (warningsAsErrors) {
-		// No delta this dispatch (the file's first this session, or `--no-delta`):
-		// every finding reads as new, so the edited lines alone decide. A new
+	} else {
+		if (ctx.deltaMode) {
+			// #6636: the file's first dispatch. The linters' run before the edit
+			// stands for the snapshot, by line text only: a note at an old one's
+			// place on other text is on a line the edit wrote.
+			const isNew = new Set(
+				withoutUnknownNotes(
+					notInLook(visibleDiagnostics, look, noteKey, (d) =>
+						writtenLine(d, ctx),
+					),
+					isNote,
+					place,
+					look,
+				),
+			);
+			heldBackNotes = visibleDiagnostics.filter((d) => !isNew.has(d));
+			visibleDiagnostics = visibleDiagnostics.filter((d) => isNew.has(d));
+		}
+		// No snapshot this dispatch (the file's first this session, or
+		// `--no-delta`): the edited lines alone decide what is raised. A new
 		// unused value is raised only by the delta, as before.
-		visibleDiagnostics = promoteDeltaFindingsToBlockers(visibleDiagnostics, {
-			unused: false,
-			warnings: warningsAsErrors,
-		});
+		if (warningsAsErrors)
+			visibleDiagnostics = promoteDeltaFindingsToBlockers(visibleDiagnostics, {
+				unused: false,
+				warnings: warningsAsErrors,
+			});
 	}
 
 	let warningsPromoted = 0;
@@ -2510,9 +2720,11 @@ export async function dispatchForFile(
 			// G3 (PR #5909 verify): a seeded warning this dispatch left advisory,
 			// or held back, is still reported, so its entry stays.
 			[
-				...visibleDiagnostics.flatMap((d) =>
-					isPromotableWarning(d) ? [d] : [],
-				),
+				...[
+					...visibleDiagnostics,
+					// With a snapshot, `heldBackPromoted` has them.
+					...(previousBaseline ? [] : heldBackNotes),
+				].flatMap((d) => (isPromotableWarning(d) ? [d] : [])),
 				...heldBackPromoted,
 			],
 		);
@@ -2526,13 +2738,40 @@ export async function dispatchForFile(
 	}
 	visibleDiagnostics = mergeFindingClasses(visibleDiagnostics, preExisting);
 
+	// #6625: the delta decides whether a warning is told, never whether an
+	// error is.
+	const openErrors = place({
+		status: "succeeded",
+		semantic: "warning",
+		diagnostics: reportable.filter(
+			(d) => isReportedError(d) && d.semantic !== "blocking",
+		),
+	}).diagnostics;
+
 	// Persist full current snapshot for next run (not delta-filtered subset).
 	// Gated on `baselinePathSafe` too: a non-absolute `ctx.filePath` already
 	// skipped the read above (the degradation record fired there), and writing
 	// under that same unreachable key here would just seed a baseline no real
 	// reader (always absolute) could ever read back.
-	if (ctx.deltaMode && baselinePathSafe) {
-		ctx.facts.setBoundedSessionFact(baselineAbsKey, [...dedupedDiagnostics]);
+	if (ctx.deltaMode && baselinePathSafe && !ctx.readOnlyDelta)
+		ctx.facts.setBoundedSessionFact(
+			baselineAbsKey,
+			stampRows(dedupedDiagnostics, ctx),
+		);
+	if (
+		!ctx.readOnlyDelta &&
+		(ctx.deltaMode || ctx.preEditCapture) &&
+		baselinePathSafe
+	) {
+		const thisLook: EarlierLook = {
+			runnerIds: answerKindRunnerIds,
+			serverIds: new Set([...answeredServerIds.values()].flat()),
+			silentServerIds: inconclusiveServerIds,
+			...(ctx.preEditCapture && {
+				rows: stampRows(dedupedDiagnostics, ctx),
+			}),
+		};
+		ctx.facts.setBoundedSessionFact(earlierLookFactKey(ctx.filePath), thisLook);
 	}
 
 	// Categorize results
@@ -2570,6 +2809,7 @@ export async function dispatchForFile(
 		notice: coverageNotice,
 		verdict,
 		coverage,
+		scanners,
 	} = buildCoverageNotice(
 		ctx,
 		runnerLatencies,
@@ -2687,6 +2927,8 @@ export async function dispatchForFile(
 			baselineWarningCount,
 			// #4484: blockers still observed that the delta did not call new.
 			heldBackBlockers: heldBackBlockers.length,
+			// #6636: warnings the file holds that the delta does not call new.
+			heldBackNotes: heldBackNotes.length,
 			// #4483: whether a pre-edit seed was read, and the blocking linter
 			// findings it reported as pre-existing.
 			preEditSeed: preEditSeed !== undefined,
@@ -2715,7 +2957,9 @@ export async function dispatchForFile(
 		blockerOutput,
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
+		...(heldBackNotes.length > 0 && { heldBackNotes }),
 		...(preExisting.length > 0 && { preExisting }),
+		...(openErrors.length > 0 && { openErrors }),
 		...(stillObserved.length > 0 && { stillObserved }),
 		...(heldBackPromoted.length > 0 && { heldBackPromoted }),
 		...(editScopedRunnerIds.some((id) => !voidedCovers.has(id)) && {
@@ -2729,6 +2973,7 @@ export async function dispatchForFile(
 				serverIds: [...inconclusiveServerIds],
 				collectLaterRunnerIds: [...collectLaterRunnerIds],
 				...(answeredServerIds.size > 0 && { answeredServerIds }),
+				...(scanners && { scanners }),
 			},
 		}),
 		verdict,

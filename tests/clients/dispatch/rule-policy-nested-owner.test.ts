@@ -86,7 +86,7 @@ async function dispatchUnderRepo(filePath: string): Promise<Diagnostic[]> {
 	const ctx = createDispatchContext(
 		filePath,
 		path.dirname(filePath),
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" },
 		new FactStore(),
 		false,
 		undefined,
@@ -196,7 +196,7 @@ describe("rules.<id> — dispatch filters each finding by its own file's owner",
 		const ctx = createDispatchContext(
 			edited,
 			path.dirname(edited),
-			{ getFlag: () => false },
+			{ getFlag: (flag: string) => flag === "no-delta" },
 			new FactStore(),
 			false,
 			undefined,

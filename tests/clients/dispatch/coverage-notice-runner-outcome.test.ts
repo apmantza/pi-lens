@@ -68,7 +68,7 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 		return createDispatchContext(
 			filePath,
 			"/project",
-			{ getFlag: () => false },
+			{ getFlag: (flag: string) => flag === "no-delta" },
 			new FactStore(),
 		);
 	}

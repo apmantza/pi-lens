@@ -32,18 +32,34 @@ full suite) skips no test job: the Unit shards and every
 other test job always run, because a docs edit can red tests outside tests/config
 (`docs/public-api-stability.md`, `docs/*_rules_catalog.md`). The one exception
 is the `Install test` legs: outside `INSTALL_PATHS` in that script
-they report success without installing — except the macOS leg of a pull
-request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
+they report success without installing — except the macOS leg when it runs on a
+pull request that changed a `HOT_PATH_PATHS` path, which installs for the APFS
 anchors pair (a recorded anchor failure reds that leg through the
 pair's evaluated floor, #6413; ci-verdict gates it, `CI gate` does not). The pair otherwise runs on non-pull_request
 events.
-The macOS leg and runner capacity (#6483). `CI gate` needs the Linux and
+
+The macOS leg and runner capacity (#6483, #3801). `CI gate` needs the Linux and
 Windows `Install test` legs, not `Install test (macos-latest)`. That leg is the
 job `install-test-macos` in `ci.yml`, with the same check name and the same
-steps (a YAML anchor), on the same pull requests and on master, where its
-failure still reds the run. `scripts/ci-verdict.mjs` judges it
-(`CAPACITY_LEGS`), and the macOS cells of `install-matrix.yml` by the same
-rule. A leg that failed on a runner is gating red, and a running one is
+steps (a YAML anchor). macOS machines were missing on 29 of 79 pull requests
+and 14 of 38 pushes, and the 74 legs that ran found no failure, so:
+
+- A pull request runs the leg only when it touches `MACOS_PATHS` in
+  `scripts/ci-changed-files.mjs` (install, process and startup code, and the
+  test files the leg runs). An unreadable or capped file list runs it.
+- A push to `master` runs no macOS leg, in `ci.yml` or in `install-smoke.yml`.
+- `install-smoke.yml`'s nightly (and a dispatch of it) runs the leg through the
+  job `macos-nightly`, which calls `ci.yml` with `macos_only`, beside its own
+  macOS `pi-load` and `mise-repro` cells. `notify-install-smoke-drift` reruns a
+  leg no machine took once; the next night tries again.
+- A skipped leg is not a pass: ci-verdict prints `Untested on macOS: Install
+  test (macos-latest) (skipped; it runs nightly)`.
+- `node scripts/last-macos-pass.mjs` prints the date and commit of the last
+  nightly pass. It exits 0 within three days, 1 when older or absent, and 2 when
+  the runs cannot be read. It warns; it does not block a release.
+
+`scripts/ci-verdict.mjs` judges the leg (`CAPACITY_LEGS`), and the macOS cells
+of `install-matrix.yml` by the same rule. A leg that failed on a runner is gating red, and a running one is
 pending. A job that hits `timeout-minutes`, or is cancelled, on a runner
 concludes `cancelled` and holds as pending. A queued leg, or one GitHub
 cancelled because no runner took it, does not hold: the verdict is whatever the
@@ -131,7 +147,7 @@ failed read, runs the full CI:
 - `CI gate` is green, so each job that the push would skip passed. Every other
   job is green too. `Unit tests`, `TLA+ models` and `TLA+ checks` may be skipped,
   as on any green run.
-- The run may still be open: the macOS leg is not read. No push skips it.
+- The run may still be open: the macOS leg is not read.
 - The run recorded the commit it tested, and that commit has the pushed tree.
 
 GitHub's run object names only the pull request's head, not the merge commit
@@ -142,7 +158,7 @@ branch, to test against the new base. Equal trees also mean equal workflow
 files, because a `pull_request` run takes `ci.yml` from its merge commit.
 
 A push that relies on a run still runs `Changed files`, `actionlint &
-markdownlint`, all three `Install test` legs and `CI gate`. The install legs do
+markdownlint`, the Linux and Windows `Install test` legs and `CI gate`. The install legs do
 their full work on a push, on a manual run, and on a pull request that changes
 an install path (`INSTALL_PATHS` in `scripts/ci-changed-files.mjs`), and `actionlint & markdownlint` saves the cache
 that pull requests restore. `reuse-pr-run` itself fills the npm cache of the
@@ -153,6 +169,32 @@ Read them from the run it names: its `Reuse a pull request run` job has a step
 `Reused run <id>`, and `reusedRunId` reads it. `scripts/check-ci-job-p90.mjs`
 does this. The nightly test history already collects the artifacts of pull
 request runs. To force the full suite on `master`, dispatch `ci.yml`.
+
+## A newer push to master stops the older test run
+
+`test` and `unit-tests-windows` in `ci.yml` share one concurrency group per job
+(and shard) for first-attempt pushes of `master`'s head, so a newer push
+cancels the older run's jobs (#3801: 10 of 19 full runs were overtaken). Nothing else
+cancels: not the workflow, not `reuse-pr-run` or `actionlint & markdownlint`
+(they fill caches), and not the release. A rerun, a pull request and a dispatch
+each get their own group.
+
+If a test job is stopped before its tests finish, `Unit tests` and `CI gate`
+of that commit conclude failure, and `scripts/ci-verdict.mjs` reports
+`cancelled` (pending). A shard stopped after its tests passed still counts as
+passed (#4672). `scripts/reuse-pr-run.mjs` reads pull request runs only,
+`scripts/check-ci-job-p90.mjs` drops a job cancelled before the warning line
+of its cap, and the test history has no result file from a cancelled shard. A
+newer push that reuses a pull request run cancels nothing, and that run is its
+result.
+
+GitHub orders a group by when a job starts waiting, not by push order. So the
+last step of `reuse-pr-run` reads `master`'s head, and only the run of that
+commit joins the shared group. An older run that is slow to get there, or a run
+whose read failed, gets its own group and runs in full. What remains: a push
+that lands between that step and the test jobs' start, whose jobs start first,
+is cancelled by the older run. That commit reads cancelled, never green;
+dispatch `ci.yml` to test it.
 
 ## The final checks
 
@@ -211,6 +253,55 @@ reds the job, and no step of it is `continue-on-error`. The tmp-fixture
 hygiene census asserts on every lane, `win32` included, and its teardown
 prints `verdict=asserted`. A census a lane declines still leaves a record:
 it prints `verdict=declined`, so a quarantine shows in the log.
+
+On a pull request the same enumeration step also adds every `tests/**/*.test.ts`
+file the diff against the merge base adds, changes or renames (deleted files are
+out; a rename uses its new name). Exclusions use closed facts only: a file in
+`lspSpawnHeavyInclude`, `integrationInclude` or `realHarnessInclude` (the three
+arrays live in `scripts/lib/vitest-lane-lists.mjs`, imported by
+`vitest.config.ts` and the enumeration script), under `tests/real-harness/`, or
+ending `.integration.test.ts` is left out. Source text never decides: a
+POSIX-only or macOS-only file runs and its own Windows gate skips it. An
+unreadable or empty lane list fails the step. Excluded files and the reason for
+each are listed in the job summary. The diff is computed with `git merge-base`
+and `git diff --name-status -M -z` between the pull request head and the merge
+base; a missing base or failed diff fails the enumeration step, which never
+falls back to the plain subset.
+
+At most 12 added or changed files are added to the subset (`WINDOWS_PR_EXTRA_FILE_CAP`).
+The last ten job durations read on 2026-12-26 with `gh run list --workflow ci.yml`
+and `gh api repos/apmantza/pi-lens/actions/jobs/<id>` ranged from 212 s to
+320 s against the 13-minute job timeout. Job 160792928422 ran its 60-file
+Windows test step in 241 s, so 12 extra files at that observed average add
+about 48 s and leave about 412 s of the 460 s headroom
+(`tests/fixtures/windows-pr-cap-measurements.json`). The cap is a file-count
+bound from these durations, not a worst-case wall-time proof. Over the cap, new
+files are selected first, then changed files; the rest are listed in the job
+summary as not run. An extra file that ran 0 tests (all skipped) is also named
+in the summary, so it reads as unexecuted rather than covered.
+
+Pull request failures are compared with the weekly Windows known-red baseline
+(`tests/support/windows-nightly-known-red.json`) through the nightly's own
+comparison (`scripts/lib/nightly-known-red.mjs`). A baselined failure is excused
+only when its file is in the selection metadata's `selected` list and not in the
+plain subset; a failure in a plain-subset file always fails, baselined or not.
+Missing or unreadable selection metadata excuses nothing and fails the run. A
+new failure, timeout or incomplete run fails the job, and baseline rows for
+files not run are ignored. Push, schedule and merge runs keep the plain subset
+and fail on any failing test as before. On a pull request the `windows-vitest`
+execution floor counts passed plus failed tests for `metadata.subset` files
+from the JSON report and selection metadata (through
+`check-skip-census.mjs --executed-count`), so extra PR files cannot hide a
+plain-subset shortfall; missing, unreadable or empty metadata or report refuses
+rather than producing a number. Push, schedule and merge runs keep the log
+count command. On a pull request the `Skip census` step also passes the
+selection metadata so the `win32` census judges only files in `metadata.subset`;
+a missing or unreadable metadata file fails, colliding skip identities are
+checked only in scope, structural report checks stay whole-report, and a scope
+with no assertions refuses while an all-skipped in-scope file is valid
+evidence. Skips in extra PR files are not census-gated and are listed in the
+job summary. Push, schedule and merge runs keep the plain census command over
+the whole report.
 
 ## The weekly Windows full suite
 

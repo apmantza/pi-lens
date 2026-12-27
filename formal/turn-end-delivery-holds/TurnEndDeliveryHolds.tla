@@ -13,8 +13,8 @@ One part per item; three hold shapes and six items:
    even on a suppressed turn;
  - drain-then-restore (items 2 and 3): the producer's state is drained at
    compose and `onHeld` puts it back. Item 2 is the late auxiliary pair,
-   bounded by `canHold` (canRearmPendingAuxiliary). Item 3 stands for the
-   unbounded restores: a settled runner result requeued
+   restored without spending its re-arm budget (keepCutPair, #6623). Item 3
+   stands for the other restores: a settled runner result requeued
    (requeueRunnerFindings) and a cascade run re-appended
    (appendCascadeRun);
  - park-then-recheck (items 4 and 5): the producer has no queue, so `onHeld`
@@ -74,8 +74,8 @@ CONSTANTS
     RearmMax,    \* MAX_LATE_AUX_REARMS (clients/lsp/pending-aux-coverage.ts `MAX_LATE_AUX_REARMS`, `canRearmPendingAuxiliary`)
     PeekCommit,  \* "atCap"     commit at Settle, after the cap (shipped)
                  \* "atCompose" the producer commits when it composes (pre-#3813)
-    DrainAsk,    \* "asked" the aux hold carries canHold (runtime-turn.ts, the late auxiliary hold's `canHold`)
-                 \* "never" no canHold: the cut part is promised, not kept
+    DrainAsk,    \* "kept"  the cut pair goes back without a budget (runtime-turn.ts, the late auxiliary hold's `keepUntold`)
+                 \* "never" it goes back by re-arming, which the bound ends: promised, not kept
     ReOffer,     \* "once"      a part showing only re-offers cannot be held
                  \*             (runtime-turn.ts `cutAdvisoryHold` `canHold`, canHold = fresh.length > 0)
                  \* "unbounded" a re-offer is parked again
@@ -295,9 +295,7 @@ Reached(pl, k) ==
 
 CanHold(item, reoff) ==
     CASE Shape(item) = "peek" -> TRUE
-      [] Shape(item) = "drain" ->
-            IF item = AuxItem /\ DrainAsk = "asked"
-            THEN rearm[item] < RearmMax ELSE TRUE
+      [] Shape(item) = "drain" -> TRUE
       [] OTHER -> IF ReOffer = "once" THEN ~reoff ELSE TRUE
 
 Cap(s) ==
@@ -341,7 +339,7 @@ PartSt(s, k) ==
     ELSE IF Keeps(s, k)
     THEN CASE Shape(i) = "peek" -> st[i]
            [] Shape(i) = "drain" ->
-                 IF i = AuxItem /\ rearm[i] >= RearmMax THEN "expired" ELSE "src"
+                 IF i = AuxItem /\ DrainAsk = "never" /\ rearm[i] >= RearmMax THEN "expired" ELSE "src"
            [] OTHER -> IF Replaced(s, k) THEN "evicted" ELSE "parked"
     ELSE "dropped"
 

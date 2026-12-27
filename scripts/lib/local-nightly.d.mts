@@ -21,6 +21,8 @@ export interface Options {
 	ref: string | null;
 	against: string | null;
 	out: string | null;
+	/** The program of one server to install again, or null. */
+	refresh: string | null;
 }
 export function parseOptions(argv: readonly string[]): Options;
 export type Outcome =

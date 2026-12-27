@@ -83,7 +83,7 @@ import {
 	normalizeWorkspaceEditToUtf16,
 } from "./edits.js";
 import type { LSPProcess } from "./launch.js";
-import { normalizeMapKey, uriToPath } from "./path-utils.js";
+import { deletedMapKey, normalizeMapKey, uriToPath } from "./path-utils.js";
 import {
 	lspLineTextAt,
 	scanDocumentContent,
@@ -150,6 +150,7 @@ import {
 	armPendingReceipt,
 	cancelAllPendingReceipts,
 	carryExpectedPublicationsAcrossClose,
+	abandonedPullBlocks,
 	claimPullRequestSequence,
 	clearDiagnosticsForPath,
 	clearPullStateOnRefresh,
@@ -185,6 +186,7 @@ import {
 	noteUnwithdrawnPushFinding,
 	pushedFindingMissing,
 	hasAnyAnswer,
+	logAwaitedNotice,
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
@@ -208,6 +210,8 @@ import {
 	storePushAnswer,
 	storeRelatedPullAnswer,
 	takePendingReceipt,
+	noteServerTold,
+	toldRevisionOf,
 	trackAbandonedPullRequest,
 } from "./diagnostic-evidence.js";
 // #6234: the evidence store's public names, kept importable from client.ts.
@@ -1203,8 +1207,9 @@ export const CLIENT_CAPABILITIES = {
 	// reply to its `window/workDoneProgress/create` request. #6094 narrows
 	// the exception: at `initialize` the capability is added for a server
 	// whose strategy declares `workDoneProgress` (measured to bracket its
-	// real answer in `$/progress`, which the client now tracks), and for
-	// no other server. "Only advertise what you implement" — the
+	// real answer in `$/progress`, which the client now tracks) or whose empty
+	// publishes wait for a progress title (`emptyUntilRefreshed`, #6634), and
+	// for no other server. "Only advertise what you implement" — the
 	// `window/workDoneProgress/create` handler below stays as a defensive
 	// no-op in case a server ignores capabilities and asks anyway.
 	window: {},
@@ -1771,13 +1776,16 @@ export interface LSPClientState {
 	 *  from ends alone for the rest of this client session. */
 	progressTokensOverflowed: boolean;
 	/**
-	 * The count of `semgrep/rulesRefreshed` notifications this client's server
-	 * has sent: its rules generation. #4763: above 0, its rules are loaded and an
-	 * empty publish is an answer again (read only for a server marked
-	 * `emptyUntilRefreshed`). #4786: half of an answer's phase
-	 * ({@link answerPhase}). A respawn is a new client and starts at 0.
+	 * How often the notice this server's empty publishes wait for has come
+	 * (`emptyUntilRefreshed`). #4763: above 0 an empty publish is an answer.
+	 * Opengrep alone needs the count: each `semgrep/rulesRefreshed` starts a new
+	 * answer phase (#4786, {@link answerPhase}). Expert's stays at 1 (#6634). A
+	 * respawn is a new client and starts at 0.
 	 */
-	rulesGeneration?: number;
+	awaitedNotices?: number;
+	/** #6634: the once-per-client row for a wait that ended while Expert's
+	 *  progress title had still not come. */
+	awaitedTitleTimeoutLogged: boolean;
 	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry: the
 	 *  only kind whose first-open notice gets an
 	 *  {@link DiagnosticEvidence.ownNoticeEchoes} entry. Any other server never
@@ -2883,6 +2891,7 @@ function recordSentContent(
 	const scan = scanDocumentContent(content);
 	const previous = state.documentContentHashes.get(normalizedPath);
 	const hash = contentHash ?? hashDiagnosticContent(content);
+	if (previous?.hash !== hash) noteServerTold(state);
 	// #6041: the send left, so its answer may land, recorded or not below.
 	noteAnswerableSend(
 		state,
@@ -3327,7 +3336,7 @@ export function noteServerShowMessage(
  * that `giveBackSaveRescan` decrements (#4790 review F1).
  */
 function answerPhase(state: LSPClientState, filePath: string): string {
-	return `${state.rulesGeneration ?? 0}:${state.documentVersions.get(filePath) ?? -1}`;
+	return `${state.awaitedNotices ?? 0}:${state.documentVersions.get(filePath) ?? -1}`;
 }
 
 /**
@@ -3639,8 +3648,12 @@ export function setupIncomingHandlers(
 			if (unsentClear !== "answer")
 				noteUnsentClear(state, normalizedPath, unsentClear);
 			if (unsentClear === "held") return;
+			const awaitsNotice = newDiags.length === 0 && awaitsPublishNotice(state);
 			const receipt =
-				unsentClear === "unconfirmed"
+				unsentClear === "unconfirmed" ||
+				// #6634: nothing compiled the file yet. This withdraws a parse error
+				// and confirms nothing. Expert only: opengrep's clear is a scan.
+				(awaitsNotice && progressNoticeTitle(state) !== undefined)
 					? { ...received, unattributed: true }
 					: received;
 			if (PUB_DEBUG) {
@@ -3734,7 +3747,8 @@ export function setupIncomingHandlers(
 				});
 			};
 
-			// #4763: HOLD an empty publish that precedes `semgrep/rulesRefreshed`.
+			// #4763: HOLD an empty publish that precedes the server's notice.
+			// Expert's first project build is the other case (#6634).
 			// Opengrep scans a just-opened document before its rules load
 			// ("Rules not loaded yet, not scanning anything"), publishes `[]` for it,
 			// and republishes the real result after the notification. That `[]`
@@ -3750,9 +3764,7 @@ export function setupIncomingHandlers(
 			// the only bound (a server that never loads its rules waits that budget
 			// and reports `silent`, which is the truth, not a clean file).
 			if (
-				strategy.emptyUntilRefreshed?.notice === "semgrep/rulesRefreshed" &&
-				!state.rulesGeneration &&
-				newDiags.length === 0 &&
+				awaitsNotice &&
 				!state.evidence.pushDiagnostics.has(normalizedPath) &&
 				!state.evidence.pendingDiagnostics.has(normalizedPath)
 			) {
@@ -4080,7 +4092,7 @@ export function setupIncomingHandlers(
 	// trait decides whose tokens hold an empty answer.
 	state.connection.onNotification(
 		"$/progress",
-		(params: { token?: unknown; value?: { kind?: unknown } } | undefined) => {
+		(params: ProgressNotice | undefined) => {
 			noteProgress(state, params);
 		},
 	);
@@ -4098,7 +4110,7 @@ export function setupIncomingHandlers(
 		noteScanReplyFailure(state, params);
 	});
 	state.connection.onNotification("semgrep/rulesRefreshed", () => {
-		state.rulesGeneration = (state.rulesGeneration ?? 0) + 1;
+		state.awaitedNotices = (state.awaitedNotices ?? 0) + 1;
 		// The notification is sent only after the rules loaded (opengrep
 		// `refresh_rules` sends it after `cache_session`), so an earlier config
 		// failure is resolved and its empty publishes are answers again.
@@ -4397,7 +4409,10 @@ function setupConnectionLifecycle(
 type PullDiagnosticsOutcome =
 	| { status: "found"; count: number }
 	| { status: "clean" }
-	| { status: "unavailable" };
+	| UnavailablePull;
+
+/** `unsent`: no request went out, so there is no answer to wait for (#6627). */
+type UnavailablePull = { status: "unavailable"; unsent?: true };
 
 /**
  * One diagnostic SOURCE's outcome. `primaryCount` is the part of `count` that
@@ -4408,7 +4423,7 @@ type PullDiagnosticsOutcome =
 type PullSourceOutcome =
 	| { status: "found"; count: number; primaryCount: number }
 	| { status: "clean" }
-	| { status: "unavailable" };
+	| UnavailablePull;
 
 /** Margin between each source's own request timeout and the race's backstop
  *  deadline, so the natural "all sources settled" path wins over the backstop
@@ -4527,7 +4542,9 @@ function aggregatePullOutcomes(
 	// (`raceToCompletion` drops still-pending promises from its result array, so
 	// "every source settled, none errored" is the only shape that reads clean.)
 	if (outcomes.some((o) => o.status === "unavailable")) {
-		return { status: "unavailable" };
+		return outcomes.every((o) => o.status === "unavailable" && o.unsent)
+			? { status: "unavailable", unsent: true }
+			: { status: "unavailable" };
 	}
 	return outcomes.some((o) => o.status === "clean")
 		? { status: "clean" }
@@ -4686,6 +4703,32 @@ async function requestPullWithRetrigger<T>(args: {
 	}
 }
 
+/** #6627: a pull held back by an open one leaves its record, once per source. */
+function pullBlockedByOpenRequest(
+	state: LSPClientState,
+	sourceKey: string,
+	filePath: string,
+): boolean {
+	const cause = abandonedPullBlocks(state, sourceKey);
+	if (cause === undefined) return false;
+	emitBounded(
+		"lsp_pull_skipped_request_open",
+		`${state.serverId}::${sourceKey}`,
+		{
+			type: "phase",
+			filePath,
+			durationMs: 0,
+			metadata: { cause, server: state.serverId },
+		},
+		{
+			ledgerKind: "lsp-pull-skipped-request-open",
+			reason: `pull not sent on ${state.serverId}: an earlier one is still open (${cause})`,
+			risingEdgePer: "identity",
+		},
+	);
+	return true;
+}
+
 async function pullDiagnosticSource(
 	state: LSPClientState,
 	filePath: string,
@@ -4727,7 +4770,7 @@ async function pullDiagnosticSource(
 				reason: `pull skipped on ${state.serverId}: budget already exhausted (${budgetMs}ms remaining)`,
 			},
 		);
-		return { status: "unavailable" };
+		return { status: "unavailable", unsent: true };
 	}
 	const uri = documentUri(state, filePath, normalizedPath);
 	// #1104: echo the last resultId we hold for this document so a server that
@@ -4738,9 +4781,10 @@ async function pullDiagnosticSource(
 	// issued per source, so echoing a syntax id on a semantic request asks the
 	// server to compare against a basis it never handed out.
 	const sourceKey = pullSourceKey(normalizedPath, identifier);
-	if (state.evidence.abandonedPullRequests?.has(sourceKey)) {
-		return { status: "unavailable" };
+	if (pullBlockedByOpenRequest(state, sourceKey, normalizedPath)) {
+		return { status: "unavailable", unsent: true };
 	}
+	const told = toldRevisionOf(state);
 	const previousResultId = state.evidence.pullResultIds.get(sourceKey);
 	// #1667: the generation this pull was computed against. A resync landing
 	// while the request is in flight bumps it, and every write below is dropped
@@ -4790,6 +4834,7 @@ async function pullDiagnosticSource(
 			sourceKey,
 			pullOutcome.attempt.settlement.wirePromise ??
 				pullOutcome.attempt.requestPromise,
+			told,
 		);
 		pullOutcome.attempt.abort.abort();
 		return { status: "unavailable" };
@@ -4819,6 +4864,7 @@ async function pullDiagnosticSource(
 				state,
 				sourceKey,
 				attempt.settlement.wirePromise ?? attempt.requestPromise,
+				told,
 			);
 			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
@@ -5242,8 +5288,11 @@ export async function clientRequestWorkspaceDiagnostics(
 	// and sends nothing.
 	const abortSignal = getAmbientAbortSignal();
 	if (abortSignal?.aborted) return undefined;
-	if (state.evidence.abandonedPullRequests?.has(WORKSPACE_PULL_SCOPE))
+	if (
+		pullBlockedByOpenRequest(state, WORKSPACE_PULL_SCOPE, WORKSPACE_PULL_SCOPE)
+	)
 		return undefined;
+	const told = toldRevisionOf(state);
 	// #1104: echo every resultId we hold from a PRIOR pull so the server can
 	// answer `kind: "unchanged"` for files it hasn't recomputed, instead of
 	// resending (and us re-hashing) every file on every sweep.
@@ -5311,6 +5360,7 @@ export async function clientRequestWorkspaceDiagnostics(
 			WORKSPACE_PULL_SCOPE,
 			workspaceOutcome.attempt.settlement.wirePromise ??
 				workspaceOutcome.attempt.requestPromise,
+			told,
 		);
 		workspaceOutcome.attempt.abort.abort();
 		return undefined;
@@ -5333,6 +5383,7 @@ export async function clientRequestWorkspaceDiagnostics(
 				state,
 				WORKSPACE_PULL_SCOPE,
 				attempt.settlement.wirePromise ?? attempt.requestPromise,
+				told,
 			);
 			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
@@ -5700,6 +5751,37 @@ function waitForStoredFindings(
 	});
 }
 
+interface ProgressNotice {
+	token?: unknown;
+	value?: { kind?: unknown; title?: unknown };
+}
+
+/** #6634: the progress title this server's empty publishes wait for. */
+function progressNoticeTitle(state: LSPClientState): string | undefined {
+	return getStrategy(state.serverId, state.launchVariant).emptyUntilRefreshed
+		?.progressTitle;
+}
+
+/** #4763, #6634: is an empty publish still too early to be an answer? */
+function awaitsPublishNotice(state: LSPClientState): boolean {
+	if (state.awaitedNotices) return false;
+	const notice = getStrategy(state.serverId, state.launchVariant)
+		.emptyUntilRefreshed?.notice;
+	return notice === "semgrep/rulesRefreshed" || notice === "$/progress";
+}
+
+/** #6634: record a wait that ended while Expert's title had still not come. */
+function noteAwaitedTitleTimeout(state: LSPClientState): void {
+	if (
+		state.awaitedTitleTimeoutLogged ||
+		!awaitsPublishNotice(state) ||
+		progressNoticeTitle(state) === undefined
+	)
+		return;
+	state.awaitedTitleTimeoutLogged = true;
+	logAwaitedNotice(state, 0, true);
+}
+
 /** #6094: record one `$/progress` notice. Malformed notices are ignored. */
 function writeProgressReadiness(
 	state: LSPClientState,
@@ -5717,13 +5799,21 @@ function writeProgressReadiness(
 
 function noteProgress(
 	state: LSPClientState,
-	params: { token?: unknown; value?: { kind?: unknown } } | undefined,
+	params: ProgressNotice | undefined,
 ): void {
 	const token = params?.token;
 	if (typeof token !== "string" && typeof token !== "number") return;
 	const key = String(token);
 	const kind = params?.value?.kind;
 	if (kind === "begin") {
+		if (
+			!state.awaitedNotices &&
+			params?.value?.title !== undefined &&
+			params.value.title === progressNoticeTitle(state)
+		) {
+			state.awaitedNotices = 1;
+			logAwaitedNotice(state);
+		}
 		const tokens = (state.activeProgressTokens ??= new BoundedSet(
 			MAX_ACTIVE_PROGRESS_TOKENS,
 		));
@@ -5844,6 +5934,7 @@ async function pullDiagnosticsWhenReady(
 			requestBudgetMs = deadlineAt - Date.now();
 			continue;
 		}
+		if (outcome.status === "unavailable" && outcome.unsent) return outcome;
 		// A server that has just finished loading cancels the pulls it queued
 		// (-32802, measured on rust-analyzer 1.99.1) and answers the next one, so
 		// "unavailable" after a readiness wait is asked again, not read as a
@@ -6059,7 +6150,10 @@ export async function clientWaitForDiagnostics(
 		);
 		return "answered";
 	};
-	let deferredPull: { startedAt: number; deadlineAt: number } | undefined;
+	let deferredPull: { startedAt: number } | undefined;
+	// #6627: a push wait after a pull ends with the pull's own budget, and there
+	// is none after a pull that never went out.
+	let pullPhase: { deadlineAt: number; unsent: boolean } | undefined;
 	if (state.workspaceDiagnosticsSupport.mode === "pull") {
 		// #240: an unavailable pull is not clean, even without a version baseline.
 		// #1639: the settle operation's OWN clock — durationMs on the eventual
@@ -6095,6 +6189,8 @@ export async function clientWaitForDiagnostics(
 		if (firstPull === PULL_UNSETTLED) return unansweredPullOutcome();
 		let outcome = firstPull;
 		if (outcome.status === "found") return settlePull(pullSettleStartedAt);
+		const unsent = outcome.status === "unavailable" && outcome.unsent === true;
+		pullPhase = { deadlineAt: pullDeadlineAt, unsent };
 		let cleanGeneration =
 			outcome.status === "clean"
 				? pullGenerationFor(state, normalizedPath)
@@ -6132,6 +6228,7 @@ export async function clientWaitForDiagnostics(
 		// settles it.
 		while (
 			outcome.status !== "found" &&
+			!unsent &&
 			// #6014: a refused pull made the server push-only
 			// (`recordPullFailure`): no re-pull, the push wait below takes its
 			// publishes.
@@ -6189,7 +6286,10 @@ export async function clientWaitForDiagnostics(
 			!readingAnswers(readStoredAnswer(state, normalizedPath))
 		) {
 			noteReadinessGate(state);
-			return enterAgain(pullDeadlineAt);
+			// #6627: only a pass that sent a request may start again. One that sent
+			// nothing (the same content, the open limit, a used-up budget) would
+			// repeat at once, without a wait and without an end.
+			return unsent ? unansweredPullOutcome() : enterAgain(pullDeadlineAt);
 		}
 		if (outcome.status === "found" || sawClean)
 			return settlePull(pullSettleStartedAt);
@@ -6200,10 +6300,7 @@ export async function clientWaitForDiagnostics(
 			const replacement = freshPullAnswer();
 			if (pending && replacement?.length === 0) {
 				// Neither wait gets a second budget to drain a later publish.
-				deferredPull = {
-					startedAt: pullSettleStartedAt,
-					deadlineAt: pullDeadlineAt,
-				};
+				deferredPull = { startedAt: pullSettleStartedAt };
 			} else if (options.pullOnly) {
 				return replacement
 					? settlePull(pullSettleStartedAt)
@@ -6229,7 +6326,13 @@ export async function clientWaitForDiagnostics(
 					state.evidence.diagnosticDocVersions?.has(normalizedPath) === true) ||
 				freshPullAnswer() !== undefined));
 
-	if (readyAtArm && !laterReceiptPending()) return "answered";
+	if (!laterReceiptPending()) {
+		// #6627: without a request, only an answer newer than the caller's
+		// baseline counts; what is stored from before is not one.
+		const unasked = pullPhase?.unsent === true;
+		if (readyAtArm && !(unasked && minVersion === undefined)) return "answered";
+		if (unasked) return "deadline-expired";
+	}
 	// #4785 F4: a wait resolves before its deadline only while an answer for
 	// the path is stored. The touch reads "no answer" only from a wait that ran
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
@@ -6255,7 +6358,7 @@ export async function clientWaitForDiagnostics(
 		return answerStored();
 	};
 
-	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
+	const deadlineAt = pullPhase?.deadlineAt ?? options.pushDeadlineAt;
 	const pushBudgetMs =
 		deadlineAt === undefined ? timeoutMs : Math.max(0, deadlineAt - Date.now());
 	const pushDeadlineAt = Date.now() + pushBudgetMs;
@@ -6287,6 +6390,7 @@ export async function clientWaitForDiagnostics(
 			// #5940 F2: push-only failures use the same bounded readiness record.
 			if (readinessBlockOf(state)?.reason === "server-load-failed")
 				noteReadinessGate(state);
+			if (outcome === "deadline-expired") noteAwaitedTitleTimeout(state);
 			if (debounceTimer) clearTimeout(debounceTimer);
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(NOT_COVERED, onNotCovered);
@@ -6469,7 +6573,8 @@ export async function clientWaitForDiagnostics(
  * leaves when a rule refused that answer, one per server per session: the
  * file reads unconfirmed, and this names why. #6050: the server never said
  * it analysed the version. #6230: a version-less publish landed while an
- * earlier send of other bytes was owed, so it may answer that send.
+ * earlier send of other bytes was owed, so it may answer that send. #6634: or
+ * it landed before the server's first project build ended.
  */
 function emptyPushRefusedAtBudget(reading: {
 	readonly rule: RuleId;
@@ -6485,7 +6590,7 @@ function emptyPushRefusedAtBudget(reading: {
 		return {
 			kind: "lsp-empty-publish-unattributed",
 			reason:
-				"the server published an empty set with no version while an earlier send of other bytes was still owed, and no later answer came, so the check reads unconfirmed",
+				"the server published an empty set with no version while an earlier send of other bytes was still owed or its first project build had not ended, and no later answer came, so the check reads unconfirmed",
 		};
 	return undefined;
 }
@@ -6534,10 +6639,18 @@ export function handleNotifyExternalChange(
 	type: number,
 ): void {
 	if (!isClientAlive(state)) return;
-	const normalizedPath = normalizeMapKey(filePath);
+	// A delete of a key this client holds open is about that document, however
+	// a later lookup spells the name (#6629).
+	const normalizedPath =
+		type !== FILE_DELETED
+			? normalizeMapKey(filePath)
+			: state.openDocuments.has(filePath)
+				? filePath
+				: deletedMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
 	enqueueWatchedChange(state, normalizedPath, uri, type);
-	if (type === FILE_DELETED) closeDeletedDocument(state, filePath);
+	if (type === FILE_DELETED)
+		closeDeletedDocument(state, filePath, normalizedPath);
 }
 
 /**
@@ -6547,8 +6660,11 @@ export function handleNotifyExternalChange(
  * cannot be replaced by a later touch of the path: a file written again gets
  * the close, then a didOpen.
  */
-function closeDeletedDocument(state: LSPClientState, filePath: string): void {
-	const normalizedPath = normalizeMapKey(filePath);
+function closeDeletedDocument(
+	state: LSPClientState,
+	filePath: string,
+	normalizedPath: string,
+): void {
 	if (
 		!state.openDocuments.has(normalizedPath) &&
 		!state.notifyChangeQueues.has(normalizedPath)
@@ -8004,6 +8120,7 @@ async function closeDocumentOnce(
 			uri: documentUri(state, filePath, normalizedPath),
 		},
 	});
+	noteServerTold(state);
 	state.openDocuments.delete(normalizedPath);
 	state.closedDocuments?.add(normalizedPath);
 	state.openDocumentUris?.delete(normalizedPath);
@@ -9361,7 +9478,8 @@ export async function createLSPClient(options: {
 		// #6077: one-shot, per client session.
 		firstEmptyAnswerHeld: false,
 		progressTokensOverflowed: false,
-		rulesGeneration: 0,
+		awaitedNotices: 0,
+		awaitedTitleTimeoutLogged: false,
 		diagnosticFences: new Map(),
 		closedDocuments: new Set(),
 		...(options.openDocumentCap !== undefined && {
@@ -9414,6 +9532,7 @@ export async function createLSPClient(options: {
 			if (wanted.length === 0) return;
 			const at = flushedAt;
 			const covers = watchedFileMatcher(state);
+			noteServerTold(state);
 			void safeSendNotification(
 				state.connection,
 				"workspace/didChangeWatchedFiles",
@@ -9458,22 +9577,34 @@ export async function createLSPClient(options: {
 	setupConnectionLifecycle(state, recentStderr);
 
 	let initResult: Awaited<ReturnType<typeof safeSendRequest>>;
+	const initializeStartedAt = Date.now();
 	try {
 		initResult = await withDeadline(
 			safeSendRequest(connection, "initialize", {
 				processId: process.pid,
 				rootUri: pathToUri(root),
 				workspaceFolders: [{ name: "workspace", uri: pathToUri(root) }],
-				capabilities: getStrategy(state.serverId, state.launchVariant)
-					.workDoneProgress
-					? {
-							...CLIENT_CAPABILITIES,
-							window: { workDoneProgress: true },
-						}
-					: CLIENT_CAPABILITIES,
+				capabilities:
+					getStrategy(state.serverId, state.launchVariant).workDoneProgress ||
+					progressNoticeTitle(state) !== undefined
+						? {
+								...CLIENT_CAPABILITIES,
+								window: { workDoneProgress: true },
+							}
+						: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
-			{ ms: initializeTimeoutMs },
+			{
+				ms: initializeTimeoutMs,
+				// #6638: the spawn/initialize catch tells a slow start from a crash by
+				// this typed deadline, never by matching the error message.
+				timeoutError: (ms) =>
+					new LspRequestTimeoutError(
+						"initialize",
+						ms,
+						Date.now() - initializeStartedAt,
+					),
+			},
 		);
 	} catch (err) {
 		// #1969: claim this kill BEFORE issuing it. `setupConnectionLifecycle`

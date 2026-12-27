@@ -118,7 +118,8 @@ export function blockerSection(
 	};
 	const { keptDiagnostics } = policy;
 	const whole = render(policy.body, keptDiagnostics);
-	const shown = transcript?.shownFindings(file) ?? [];
+	const stale = deadLines !== undefined;
+	const shown = transcript?.shownFindings(file, stale) ?? [];
 	if (keptDiagnostics.length === 0) {
 		// A record without rows is one finding, whatever words say it.
 		const only = { id: hashText(policy.body), line: "", rows: [""] };
@@ -131,7 +132,7 @@ export function blockerSection(
 			untold: !known,
 			moved: false,
 			known,
-			told: () => toldBlocker("", { file, fresh, still, cut: true }),
+			told: () => toldBlocker("", { file, fresh, still, cut: true, stale }),
 		};
 	}
 	const { fresh, still, known } = splitTold(
@@ -182,6 +183,7 @@ export function blockerSection(
 				still,
 				stillLine,
 				cut: sent.length < full.length,
+				stale,
 			}),
 	};
 }
@@ -190,7 +192,7 @@ export function blockerSection(
  * The one renderer of a demoted blocker, for the same two callers: the text
  * drops the live wording, and names the lines the file no longer has.
  */
-export function demotedBlockerSection(
+function demotedBlockerSection(
 	cwd: string,
 	blocker: Pick<InlineBlockerRecord, "filePath">,
 	policy: InlineBlockerPolicyOutcome & { body: string },

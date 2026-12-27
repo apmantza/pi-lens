@@ -98,6 +98,14 @@ import {
 	classifyRenameImporter,
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
+import {
+	judgeLargeEdits,
+	LARGE_EDITS,
+	LARGE_SETTLE_MS,
+	LARGE_WARM_DEADLINE_MS,
+	requestsBehindWaits,
+	writeLargeProject,
+} from "./lib/cascade-large-project.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import {
 	describeReadiness,
@@ -1863,14 +1871,8 @@ const LSP_FIXTURES = [
 		},
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				exempt:
-					"intermittent: timed out on run 48305883202, confirmed clean in 422 ms on run 48269691860 #5961",
-			},
-			repeatWriteSilent: {
-				exempt:
-					"intermittent: timed out on run 48305883202, confirmed clean on runs 48269691860 and 48265220584 #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			secondProject: {
@@ -1910,14 +1912,8 @@ const LSP_FIXTURES = [
 		},
 		phases: {
 			appears: RUN,
-			fixToClean: {
-				exempt:
-					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
-			},
-			repeatWriteSilent: {
-				exempt:
-					"intermittent: after a change and a save fsautocomplete stamps the publish with the version before the change #5961",
-			},
+			fixToClean: RUN,
+			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			secondProject: RUN,
@@ -2309,7 +2305,7 @@ const LSP_FIXTURES = [
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
-					"a never-dirty file answers check timed out at every call #5960",
+					"Expert gives a file that was only opened no compiled answer, so it reads check timed out until its next edit #5960",
 			},
 		},
 		kit: {
@@ -5908,6 +5904,79 @@ async function runCascadeRename(
 }
 
 /**
+ * The large project's phase of the live cascade layer (#6627): warm the
+ * generated importers, then edit the exporter in quick succession and judge the
+ * first cascade after each edit, with the waits production uses and no second
+ * try (`scripts/lib/cascade-large-project.mjs`).
+ */
+async function runLargeProject(
+	fx,
+	{
+		lsp,
+		workspace,
+		neighbours,
+		contents,
+		touchOptions,
+		driveEdit,
+		cascade,
+		verbose,
+	},
+) {
+	const abs = (rel) => path.join(workspace, rel);
+	const exporter = abs(fx.file);
+	const warm = await pollUntil(
+		async () => {
+			for (const rel of neighbours) {
+				const touched = await lsp.touchFile(
+					abs(rel),
+					fs.readFileSync(abs(rel), "utf8"),
+					touchOptions,
+				);
+				if (
+					touched?.inconclusive ||
+					touchAnsweredDiagnostics(touched, touchOptions, lsp) === undefined
+				)
+					return false;
+			}
+			return true;
+		},
+		{ deadlineMs: LARGE_WARM_DEADLINE_MS, intervalMs: 1000 },
+	);
+	if (!warm.ok)
+		return {
+			state: "failed",
+			detail: `large project: the importers did not all answer the warm-up (${warm.elapsedMs} ms)`,
+		};
+	await sleep(LARGE_SETTLE_MS);
+	const snapshots = await lsp.getCapabilitySnapshots(exporter);
+	const modes = snapshots
+		.filter((s) => !driveEdit.auxiliaryIds.has(s.serverId))
+		.map((s) => s.workspaceDiagnosticsSupport?.mode);
+	const edits = [];
+	for (const { edit, startMs } of LARGE_EDITS) {
+		const mark = await driveEdit.rows.mark();
+		const wroteAt = Date.now();
+		await driveEdit(exporter, contents[edit], { cwd: workspace });
+		await sleep(Math.max(0, startMs - (Date.now() - wroteAt)));
+		const cascadeAt = Date.now();
+		const run = await cascade(contents[edit]);
+		const step = {
+			edit,
+			startedMs: cascadeAt - wroteAt,
+			cascadeMs: Date.now() - cascadeAt,
+			...classifyCascadeRun(run, { ...fx, neighbours }, workspace, edit),
+			...requestsBehindWaits(await driveEdit.rows.since(mark), neighbours),
+		};
+		edits.push(step);
+		if (verbose)
+			console.error(
+				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length}`,
+			);
+	}
+	return judgeLargeEdits(edits, { expected: fx.large.mode, modes });
+}
+
+/**
  * Live cascade layer (`--lsp-cascade`, #1712). Per `CASCADE_FIXTURES` row:
  * warm the exporter and its importers through `LSPService.touchFile`, break the
  * exporter's signature on disk, then call the production
@@ -6074,6 +6143,7 @@ export async function runLspCascade({
 			}
 			const measured = { handshook, answered: false, warmMs: 0, attempts: 0 };
 			measurements[fx.lang] = measured;
+			const largeNeighbours = fx.large ? writeLargeProject(fx, workspace) : [];
 			// A server the handshake step could not start is unavailable on this
 			// runner (the gate's rule): waiting out the warm-up deadline for it
 			// would spend minutes proving nothing.
@@ -6153,19 +6223,22 @@ export async function runLspCascade({
 			}
 			const deadlineMs =
 				fx.conclusiveDeadlineMs ?? CASCADE_CONCLUSIVE_DEADLINE_MS;
-			const editStart = Date.now();
-			await driveEdit(absPrimary, after, { cwd: workspace });
-			for (;;) {
-				measured.attempts += 1;
+			const cascade = (fileContent) => {
 				seq += 1;
-				const cascadeStart = Date.now();
-				const run = await computeCascadeForFile(absPrimary, workspace, {
+				return computeCascadeForFile(absPrimary, workspace, {
 					// The bytes the edit sent, as the pipeline passes them (#6500).
-					fileContent: after,
+					fileContent,
 					turnSeq: seq,
 					writeSeq: seq,
 					projectRoot: workspace,
 				});
+			};
+			const editStart = Date.now();
+			await driveEdit(absPrimary, after, { cwd: workspace });
+			for (;;) {
+				measured.attempts += 1;
+				const cascadeStart = Date.now();
+				const run = await cascade(after);
 				if (measured.attempts === 1)
 					measured.firstCascadeMs = Date.now() - cascadeStart;
 				const prior = measured.concluded?.detail;
@@ -6183,6 +6256,17 @@ export async function runLspCascade({
 				if (measured.elapsedMs + CASCADE_RETRY_INTERVAL_MS > deadlineMs) break;
 				await sleep(CASCADE_RETRY_INTERVAL_MS);
 			}
+			if (fx.large && measured.concluded.state === "conclusive")
+				measured.large = await runLargeProject(fx, {
+					lsp,
+					workspace,
+					neighbours: largeNeighbours,
+					contents: { break: after, fix: before },
+					touchOptions,
+					driveEdit,
+					cascade,
+					verbose,
+				});
 			if (fx.rename && measured.concluded.state === "conclusive") {
 				measured.rename = await runCascadeRename(fx, {
 					lsp,
@@ -7275,12 +7359,27 @@ export async function runLspBudgets({
 			// Warm-up (not judged): generous budgets until the seeded finding
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
-			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
+			const warmed = async () => {
 				const touched = await touch(absFile, warmUp(absFile, dirtyText));
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
-				if (warmDiags && (fx.noDiagnostics || seededIn(warmDiags))) break;
-				if (attempt < AUX_TOUCH_ATTEMPTS)
+				return Boolean(warmDiags && (fx.noDiagnostics || seededIn(warmDiags)));
+			};
+			let sawFinding = await warmed();
+			if (fx.lspGateReadiness) {
+				// #6634: such a server answers empty until its project is ready
+				// (Expert builds its engine for 34-59 s), so it gets the gate's
+				// deadline. Three touches timed the cells against the build.
+				if (!sawFinding)
+					sawFinding = (await pollUntil(warmed, fx.lspGateReadiness)).ok;
+			} else {
+				for (
+					let attempt = 2;
+					!sawFinding && attempt <= AUX_TOUCH_ATTEMPTS;
+					attempt++
+				) {
 					await countedSleep(AUX_RETRY_SETTLE_MS);
+					sawFinding = await warmed();
+				}
 			}
 			if (!warmDiags) {
 				if (isDirtyTailFixture) dirtyTailSkipReason = "no-client-ready";
@@ -7301,6 +7400,16 @@ export async function runLspBudgets({
 						? unavailable.detail
 						: `no client ready under generous warm-up budgets`,
 					diags: 0,
+				});
+				continue;
+			}
+			if (fx.lspGateReadiness && !sawFinding) {
+				rows.push({
+					lang: fx.lang,
+					runner: `${fx.serverHint} [warm-up]`,
+					state: "fail",
+					detail: `warm-up: warm-up never saw the finding in ${serverWallMs()}ms (deadline ${fx.lspGateReadiness.deadlineMs}ms); no cell was timed`,
+					diags: warmDiags.length,
 				});
 				continue;
 			}
@@ -7381,14 +7490,19 @@ export async function runLspBudgets({
 			}
 			// The ceiling times measurement: a warm-up installs and cold-starts
 			// the server (gopls took about 55 s of 90, run 51373132456), so it
-			// is bounded on its own, by the same ceiling.
+			// is bounded on its own, by the same ceiling or its longer readiness
+			// deadline.
 			warmUpMs = serverWallMs();
-			if (warmUpMs > serverCeilingMs) {
+			const warmUpBoundMs = Math.max(
+				serverCeilingMs,
+				fx.lspGateReadiness?.deadlineMs ?? 0,
+			);
+			if (warmUpMs > warmUpBoundMs) {
 				rows.push({
 					lang: fx.lang,
 					runner: `${fx.serverHint} [warm-up]`,
 					state: "fail",
-					detail: `warm-up: took ${warmUpMs}ms, over its ${serverCeilingMs}ms bound`,
+					detail: `warm-up: took ${warmUpMs}ms, over its ${warmUpBoundMs}ms bound`,
 					diags: 0,
 				});
 			}

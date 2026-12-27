@@ -2536,6 +2536,24 @@
       "contributions": [
         "ideas"
       ]
+    },
+    {
+      "login": "dedlocc",
+      "name": "Artem Koton",
+      "avatar_url": "https://avatars.githubusercontent.com/u/70860574?v=4",
+      "profile": "https://github.com/dedlocc",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "kerfern",
+      "name": "Ker Fern Tan",
+      "avatar_url": "https://avatars.githubusercontent.com/u/157934168?v=4",
+      "profile": "https://github.com/kerfern",
+      "contributions": [
+        "bug"
+      ]
     }
   ]
 }

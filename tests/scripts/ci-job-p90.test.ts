@@ -429,3 +429,46 @@ describe("untriaged-issues.yml step order (#4691)", () => {
 		expect(steps[p90Step]["continue-on-error"]).toBe(true);
 	});
 });
+
+// #3801: a newer master push now cancels the older run's test jobs. Those
+// short cancelled rows would pull the p90 down and hide a job near its cap,
+// while a job cancelled AT its cap (a timeout concludes `cancelled`) is the
+// finding.
+describe("p90CapReport on cancelled jobs (#3801)", () => {
+	const job = (conclusion: string, seconds: number) => ({
+		name: "Unit tests (shard 1/8)",
+		conclusion,
+		started_at: "2026-12-25T00:00:00Z",
+		completed_at: new Date(
+			Date.parse("2026-12-25T00:00:00Z") + seconds * 1000,
+		).toISOString(),
+	});
+	const measure = (jobs: unknown[]) =>
+		p90CapReport({
+			caps,
+			requiredChecks: ["Unit tests"],
+			runs: [{ created_at: "2026-12-25T00:00:00Z", jobs }] as never,
+		}).warnings[0];
+
+	it("drops an early cancel and keeps one at the cap", () => {
+		const entry = caps.find((c) => c.pattern.test("Unit tests (shard 1/8)"));
+		const cap = entry?.capMinutes ?? 0;
+		expect(cap).toBeGreaterThan(1);
+		const near = cap * 60 * 0.8;
+		expect(measure([job("success", near), job("cancelled", 5)])).toMatchObject({
+			samples: 1,
+			p90Seconds: near,
+		});
+		expect(
+			measure([job("success", near), job("cancelled", cap * 60)]),
+		).toMatchObject({ samples: 2 });
+	});
+
+	// A timeout under the old cap still counts after the cap is raised: the
+	// 12-minute timeout is past the warning line of the 13-minute cap.
+	it("still warns on a timeout from before the cap was raised", () => {
+		expect(
+			measure([job("success", 60), job("cancelled", 12 * 60)]),
+		).toMatchObject({ samples: 2, p90Seconds: 720, capSeconds: 780 });
+	});
+});

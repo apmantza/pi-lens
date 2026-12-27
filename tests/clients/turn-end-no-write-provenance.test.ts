@@ -356,7 +356,7 @@ describe.each([false, true])(
 					await new Promise<void>((resolve) => setImmediate(resolve));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Late runner diagnostics");
+					expect(view.text).toContain(" found ");
 					expect(view.text).toContain("late runner finding");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
@@ -802,7 +802,7 @@ describe.each([false, true])(
 					await new Promise<void>((resolve) => setImmediate(resolve));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Late runner diagnostics");
+					expect(view.text).toContain(" found ");
 					expect(view.text).not.toContain("Deferred runner slow-runner failed");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);

@@ -83,7 +83,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { getGlobalPiLensDir } from "./file-utils.js";
+import { machineStateDir } from "./probe-home-state.js";
 import { resolveBackstopStateDir } from "./instance-reaper-state.js";
 import {
 	type InstanceEntry,
@@ -1675,7 +1675,7 @@ async function acquireBackstopLock(): Promise<(() => Promise<void>) | null> {
 	try {
 		return await acquireQuarantinePidFileLock(
 			path.join(
-				resolveBackstopStateDir(getGlobalPiLensDir()),
+				resolveBackstopStateDir(machineStateDir()),
 				"orphan-backstop.lock",
 			),
 			{
@@ -1766,7 +1766,7 @@ function logBackstopOutcome(
  *  process-lifetime state cannot express "30 minutes have passed". */
 function backstopStampPath(): string {
 	return path.join(
-		resolveBackstopStateDir(getGlobalPiLensDir()),
+		resolveBackstopStateDir(machineStateDir()),
 		"orphan-backstop.json",
 	);
 }
@@ -1788,7 +1788,7 @@ async function readBackstopStamp(): Promise<number | undefined> {
 
 async function writeBackstopStamp(at: number): Promise<void> {
 	try {
-		await fs.promises.mkdir(resolveBackstopStateDir(getGlobalPiLensDir()), {
+		await fs.promises.mkdir(resolveBackstopStateDir(machineStateDir()), {
 			recursive: true,
 		});
 		await writeFileAtomicAsync(

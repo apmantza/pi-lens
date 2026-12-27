@@ -38,7 +38,7 @@ describe("ast-grep CSS rules (integration via napi fallback)", () => {
 		expect(ctx.kind).toBe("css");
 		const selected = registry.getForKind("css", ctx.filePath);
 		const result = await dispatchForFile(
-			ctx,
+			{ ...ctx, deltaMode: false },
 			[{ mode: "all", runnerIds: selected.map((runner) => runner.id) }],
 			registry,
 		);

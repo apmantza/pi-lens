@@ -25,12 +25,12 @@ export interface ConvertLspDiagnosticsOptions {
 
 /**
  * #6471: one late finding's identity for "was the agent told this?"; a warning
- * that becomes an error is told again. The touch
+ * that becomes an error, as its tool reports it, is told again. The touch
  * that returned it inline and the late readers compare it (#6094).
  */
 export function lateFindingKey(d: Diagnostic): string {
 	return [
-		d.severity,
+		d.reportedSeverity ?? d.severity,
 		d.id,
 		d.rule ?? "",
 		d.line ?? 0,

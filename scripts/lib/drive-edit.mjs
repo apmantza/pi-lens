@@ -110,7 +110,7 @@ export function primaryFromRows(rows, { source, offsetMs, profiles }) {
 	};
 }
 
-/** The rows the latency log gained for `file` since `mark()`. */
+/** The rows the latency log gained since `mark()`, for `file` or for every file. */
 export function latencyRows(latency) {
 	const size = async () => {
 		await latency.flushLatencyLog();
@@ -124,7 +124,7 @@ export function latencyRows(latency) {
 			const from = (await size()) >= offset ? offset : 0;
 			const log = latency.getLatencyLogPath();
 			if (!fs.existsSync(log)) return [];
-			const subject = latency.normalizeLoggedPath(file);
+			const subject = file && latency.normalizeLoggedPath(file);
 			return fs
 				.readFileSync(log)
 				.subarray(from)
@@ -133,7 +133,8 @@ export function latencyRows(latency) {
 				.flatMap((line) => {
 					try {
 						const row = JSON.parse(line);
-						return row.pid === process.pid && row.filePath === subject
+						return row.pid === process.pid &&
+							(!file || row.filePath === subject)
 							? [row]
 							: [];
 					} catch {
@@ -268,6 +269,7 @@ export function createEditDriver({
 	}
 	driveEdit.auxiliaryIds = new Set(profiles.map((p) => p.serverId));
 	driveEdit.auxiliariesFor = auxiliariesFor;
+	driveEdit.rows = rows;
 	// An unjudged touch that starts those servers, and how long it waited.
 	driveEdit.warmAuxiliaries = async (file, source, wanted, send) => {
 		const mark = await attempt("latency log", () => rows.mark());

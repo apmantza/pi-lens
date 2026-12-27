@@ -255,6 +255,12 @@ describe("dependency boundary governance", () => {
 		// `resolveAstGrepNativeExe` from the wait-policy strategies leaf instead
 		// of the barrel, whose classification module reaches lsp/config.ts and
 		// so the registry again.
+		//
+		// #6647: 4 -> 2, ZERO entries added. instance-reaper and instance-registry
+		// now read machineStateDir from probe-home-state directly instead of
+		// through file-utils, retiring the two safe-spawn -> resource-sampler ->
+		// instance-reaper -> file-utils cycles so generated-artifacts can import
+		// the spawn seam without a new cycle.
 		const baseline = parseJson5(
 			readFileSync(
 				resolve(repoRoot, ".dependency-cruiser-known-violations.json"),
@@ -262,6 +268,6 @@ describe("dependency boundary governance", () => {
 			),
 		) as unknown[];
 
-		expect(baseline).toHaveLength(4);
+		expect(baseline).toHaveLength(2);
 	}, 30_000);
 });

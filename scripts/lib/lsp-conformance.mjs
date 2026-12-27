@@ -7520,7 +7520,7 @@ export const FLAG_RULES = [
 		flag: "emptyUntilRefreshed",
 		rules: ["RULES_REFRESHED"],
 		measures:
-			"the document's publishes around semgrep/rulesRefreshed (`notice`): findings before it depart, a settled answer after it holds; the `workspace/diagnostic/refresh` carrier has no probe here (#6503)",
+			"the document's publishes around semgrep/rulesRefreshed (`notice`): findings before it depart, a settled answer after it holds; the `workspace/diagnostic/refresh` (#6503) and `$/progress` (#6634) carriers have no probe here",
 		subject: {
 			field: "notice",
 			read: (raw) =>

@@ -40,9 +40,7 @@ After an edit, the tool result carries any blocking findings, with the offending
   L4: 'randomInt' is declared but its value is never read.
       → const randomInt = Math.floor(result);
 
-[pi-lens automated check — not a user request] Address 🔴 blockers before continuing; ℹ️ advisories are informational only.
-
-ℹ️ Advisory — no action required this turn:
+[pi-lens automated check — not a user request] ℹ️ Advisory — no action required this turn:
 🟡 Fixable warnings introduced this turn: 1.
 Use lens_diagnostics with mode=delta to inspect these warnings.
 Files:
@@ -485,6 +483,8 @@ Thanks goes to these wonderful people:
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/adamhl8"><img src="https://avatars.githubusercontent.com/u/1844269?v=4" width="100px;" alt=""/><br /><sub><b>Adam Langbert</b></sub></a><br /><a href="#bug-adamhl8" title="Bug reports">🐛</a> <a href="#ideas-adamhl8" title="Ideas & Planning">🤔</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/cai7199"><img src="https://avatars.githubusercontent.com/u/225668426?v=4" width="100px;" alt=""/><br /><sub><b>cai7199</b></sub></a><br /><a href="#ideas-cai7199" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/dedlocc"><img src="https://avatars.githubusercontent.com/u/70860574?v=4" width="100px;" alt=""/><br /><sub><b>Artem Koton</b></sub></a><br /><a href="#bug-dedlocc" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/kerfern"><img src="https://avatars.githubusercontent.com/u/157934168?v=4" width="100px;" alt=""/><br /><sub><b>Ker Fern Tan</b></sub></a><br /><a href="#bug-kerfern" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
 </table>

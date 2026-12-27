@@ -279,7 +279,6 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 				sessionId: "s-2521",
 				turnIndex: 1,
 				warnings: [record as never],
-				modifiedRangesByFile: new Map(),
 			});
 			writeCodeQualityWarningsReport(new CacheManager(false), cwd, report);
 			const advisory = formatCodeQualityWarningsAdvisory(report, cwd) as string;

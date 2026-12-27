@@ -20,6 +20,7 @@ import {
 	BRANCH_PROTECTION_CONTEXTS,
 	CAPACITY_LEGS,
 	CI_JOB_NAMES,
+	INSTALL_TEST_SKIPPED,
 	isAdvisoryCheck,
 } from "./lib/ci-checks.mjs";
 import { githubGet } from "./lib/github-rest.mjs";
@@ -30,12 +31,14 @@ export const TESTED_COMMIT_STEP = "Tested commit ";
 export const REUSED_RUN_STEP = "Reused run ";
 
 /** The jobs a green pull request run leaves out: this decision, a TLA+ matrix
- * whose models did not change, and the aggregates that start only on a red. */
+ * whose models did not change, the aggregates that start only on a red, and the
+ * macOS leg of a diff that does not select it. */
 const MAY_SKIP = new Set([
 	CI_JOB_NAMES.REUSE_PR_RUN,
 	CI_JOB_NAMES.UNIT_TESTS,
 	CI_JOB_NAMES.TLA_CHECKS,
 	"TLA+ models",
+	INSTALL_TEST_SKIPPED,
 ]);
 
 /** The one value a successful step's name carries after `prefix`, else null. */
@@ -78,8 +81,8 @@ function jobsRefusal(jobs) {
 			return `has no green "${name}"`;
 	}
 	// The gate also passes a shard that was cancelled after its tests; this does
-	// not. The macOS leg runs on every master push, and no push runs or skips an
-	// advisory job, so those rows may be red or still open.
+	// not. A macOS leg may find no machine, and no push runs or skips an advisory
+	// job, so those rows may be red or still open.
 	const red = jobs.find(
 		(job) =>
 			job.conclusion !== "success" &&
@@ -170,4 +173,32 @@ export async function main(env, fetchImpl = globalThis.fetch) {
 		appendFileSync(env.GITHUB_OUTPUT, `run_id=${run.id}\nfull_ci=false\n`);
 }
 
-if (isMainModule(import.meta.url)) await main(process.env);
+/**
+ * The last step of the decision job: `newest=true` only when master's head is
+ * this commit. The test jobs share the cancelling `master` group only then, so
+ * an older run that is slow to reach them cannot cancel the newest one. Any
+ * other answer, a failed read included, writes nothing: the run gets its own
+ * group.
+ *
+ * @param {Record<string, string | undefined>} env
+ * @param {typeof fetch} [fetchImpl]
+ */
+export async function checkNewest(env, fetchImpl = globalThis.fetch) {
+	let head;
+	try {
+		const response = await githubGet("/git/ref/heads/master", fetchImpl);
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		head = (await response.json()).object?.sha;
+	} catch (error) {
+		console.log(`master's head is unreadable: ${error.message}`);
+		return;
+	}
+	console.log(`master is at ${head}; this run tests ${env.GITHUB_SHA}.`);
+	if (head && head === env.GITHUB_SHA)
+		appendFileSync(env.GITHUB_OUTPUT, "newest=true\n");
+}
+
+if (isMainModule(import.meta.url)) {
+	if (process.argv.includes("--newest")) await checkNewest(process.env);
+	else await main(process.env);
+}

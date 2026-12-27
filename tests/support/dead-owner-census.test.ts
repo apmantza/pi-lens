@@ -26,6 +26,15 @@ import {
 
 /** A pid no process holds: above any Linux/macOS pid_max. */
 const DEAD_PID = 2_147_483_000;
+/**
+ * Fixture pids for managed rows, also above any Linux/macOS pid_max and not
+ * DEAD_PID. A low fixture pid can be a live host pid — the worker's own pid
+ * (CI run 51951340231, worker pid 7002) — and the census excludes its own pid
+ * as a leak, so a fixture row with that pid vanished from the result (#4909).
+ */
+const FIXTURE_PID_1 = DEAD_PID - 1;
+const FIXTURE_PID_2 = DEAD_PID - 2;
+const FIXTURE_PID_3 = DEAD_PID - 3;
 const START = "123@00000000-0000-0000-0000-000000000000";
 
 type Row = { pid: number; ppid: number; ageMs?: number; command: string };
@@ -84,13 +93,13 @@ describe("#5528 dead-owner census", () => {
 			[
 				SELF_ROW,
 				{
-					pid: 7001,
+					pid: FIXTURE_PID_1,
 					ppid: 1,
 					ageMs: 42_000,
 					command: "ast-grep lsp --config x",
 				},
 			],
-			{ 7001: DEAD_PID },
+			{ [FIXTURE_PID_1]: DEAD_PID },
 		);
 		const printed = await runDeadOwnerCensus("tests/next.test.ts", {
 			log,
@@ -98,7 +107,7 @@ describe("#5528 dead-owner census", () => {
 			write,
 		});
 		expect(printed).toEqual([
-			`[dead-owner-census] pid=7001 owner=${DEAD_PID} age=42s owner_file=clients/lsp/leaky.test.ts seen_after=tests/next.test.ts cmd=ast-grep lsp --config x`,
+			`[dead-owner-census] pid=${FIXTURE_PID_1} owner=${DEAD_PID} age=42s owner_file=clients/lsp/leaky.test.ts seen_after=tests/next.test.ts cmd=ast-grep lsp --config x`,
 		]);
 	});
 
@@ -106,12 +115,17 @@ describe("#5528 dead-owner census", () => {
 		const seams = await seamsOver(
 			[
 				SELF_ROW,
-				{ pid: 7001, ppid: 1, ageMs: 9_000, command: "ast-grep lsp" },
-				{ pid: 7002, ppid: process.pid, ageMs: 9_000, command: "ast-grep lsp" },
-				{ pid: 7003, ppid: 1, ageMs: 9_000, command: "sleep 100" },
+				{ pid: FIXTURE_PID_1, ppid: 1, ageMs: 9_000, command: "ast-grep lsp" },
+				{
+					pid: FIXTURE_PID_2,
+					ppid: process.pid,
+					ageMs: 9_000,
+					command: "ast-grep lsp",
+				},
+				{ pid: FIXTURE_PID_3, ppid: 1, ageMs: 9_000, command: "sleep 100" },
 			],
-			// 7001's owner is this live worker; 7002 has no tag; 7003 is not managed.
-			{ 7001: process.pid, 7003: DEAD_PID },
+			// FIXTURE_PID_1's owner is this live worker; FIXTURE_PID_2 has no tag; FIXTURE_PID_3 is not managed.
+			{ [FIXTURE_PID_1]: process.pid, [FIXTURE_PID_3]: DEAD_PID },
 		);
 		expect(
 			await runDeadOwnerCensus("a.test.ts", { log, seams, write }),
@@ -121,8 +135,8 @@ describe("#5528 dead-owner census", () => {
 
 	it("reports an owner that is no recorded worker as unknown", async () => {
 		const seams = await seamsOver(
-			[SELF_ROW, { pid: 7001, ppid: 1, command: "ast-grep lsp" }],
-			{ 7001: DEAD_PID },
+			[SELF_ROW, { pid: FIXTURE_PID_1, ppid: 1, command: "ast-grep lsp" }],
+			{ [FIXTURE_PID_1]: DEAD_PID },
 		);
 		const [line] = await runDeadOwnerCensus("a.test.ts", { log, seams, write });
 		expect(line).toContain("owner_file=unknown");
@@ -131,8 +145,8 @@ describe("#5528 dead-owner census", () => {
 
 	it("prints each leaked pid once per run, however many files see it", async () => {
 		const seams = await seamsOver(
-			[SELF_ROW, { pid: 7001, ppid: 1, command: "ast-grep lsp" }],
-			{ 7001: DEAD_PID },
+			[SELF_ROW, { pid: FIXTURE_PID_1, ppid: 1, command: "ast-grep lsp" }],
+			{ [FIXTURE_PID_1]: DEAD_PID },
 		);
 		const first = await runDeadOwnerCensus("a.test.ts", { log, seams, write });
 		const second = await runDeadOwnerCensus("b.test.ts", { log, seams, write });
@@ -145,7 +159,7 @@ describe("#5528 dead-owner census", () => {
 	it("bounds one file's lines and counts the rest", async () => {
 		const total = CENSUS_MAX_LINES_PER_FILE + 3;
 		const rows = Array.from({ length: total }, (_, i) => ({
-			pid: 8000 + i,
+			pid: FIXTURE_PID_3 - 1 - i,
 			ppid: 1,
 			command: "ast-grep lsp",
 		}));
@@ -214,8 +228,8 @@ describe("#5528 dead-owner census", () => {
 			log,
 		);
 		const seams = await seamsOver(
-			[{ pid: 7001, ppid: 1, command: "ast-grep lsp" }],
-			{ 7001: DEAD_PID },
+			[{ pid: FIXTURE_PID_1, ppid: 1, command: "ast-grep lsp" }],
+			{ [FIXTURE_PID_1]: DEAD_PID },
 		);
 		const saved = process.env[DEAD_OWNER_CENSUS_FILE_ENV];
 		delete process.env[DEAD_OWNER_CENSUS_FILE_ENV];
@@ -247,8 +261,8 @@ describe("#5528 dead-owner census", () => {
 	it("counts a process table with no row for this worker as a failed scan, not a clean one", async () => {
 		const emptyTable = await seamsOver([], {});
 		const otherRowsOnly = await seamsOver(
-			[{ pid: 7001, ppid: 1, command: "ast-grep lsp" }],
-			{ 7001: DEAD_PID },
+			[{ pid: FIXTURE_PID_1, ppid: 1, command: "ast-grep lsp" }],
+			{ [FIXTURE_PID_1]: DEAD_PID },
 		);
 		expect({
 			printed: [
@@ -281,8 +295,8 @@ describe("#5528 dead-owner census", () => {
 	// as untagged processes. Neutering this branch passed all ten cases.
 	it("counts a failed owner-tag read as a failed scan, not as untagged processes", async () => {
 		const base = await seamsOver(
-			[SELF_ROW, { pid: 7001, ppid: 1, command: "ast-grep lsp" }],
-			{ 7001: DEAD_PID },
+			[SELF_ROW, { pid: FIXTURE_PID_1, ppid: 1, command: "ast-grep lsp" }],
+			{ [FIXTURE_PID_1]: DEAD_PID },
 		);
 		const seams: CensusSeams = {
 			...base,
@@ -320,9 +334,9 @@ describe("#5528 dead-owner census", () => {
 		const seams = await seamsOver(
 			[
 				SELF_ROW,
-				{ pid: 7001, ppid: 1, ageMs: 5_000, command: "ast-grep lsp" },
-				{ pid: 7002, ppid: DEAD_PID, command: "ast-grep lsp" },
-				{ pid: 7003, ppid: process.pid, command: "ast-grep lsp" },
+				{ pid: FIXTURE_PID_1, ppid: 1, ageMs: 5_000, command: "ast-grep lsp" },
+				{ pid: FIXTURE_PID_2, ppid: DEAD_PID, command: "ast-grep lsp" },
+				{ pid: FIXTURE_PID_3, ppid: process.pid, command: "ast-grep lsp" },
 			],
 			{},
 		);
@@ -330,8 +344,8 @@ describe("#5528 dead-owner census", () => {
 		const second = await runDeadOwnerCensus("b.test.ts", { log, seams, write });
 		expect({ first, second: second.length }).toEqual({
 			first: [
-				"[dead-owner-census] pid=7001 untagged=no-readable-owner-tag-and-no-live-parent age=5s seen_after=a.test.ts cmd=ast-grep lsp",
-				"[dead-owner-census] pid=7002 untagged=no-readable-owner-tag-and-no-live-parent age=? seen_after=a.test.ts cmd=ast-grep lsp",
+				`[dead-owner-census] pid=${FIXTURE_PID_1} untagged=no-readable-owner-tag-and-no-live-parent age=5s seen_after=a.test.ts cmd=ast-grep lsp`,
+				`[dead-owner-census] pid=${FIXTURE_PID_2} untagged=no-readable-owner-tag-and-no-live-parent age=? seen_after=a.test.ts cmd=ast-grep lsp`,
 			],
 			second: 0,
 		});
@@ -341,8 +355,8 @@ describe("#5528 dead-owner census", () => {
 				.split("\n")
 				.filter((line) => line.startsWith("leak ")),
 		).toEqual([
-			"leak 7001 untagged seen_after=a.test.ts",
-			"leak 7002 untagged seen_after=a.test.ts",
+			`leak ${FIXTURE_PID_1} untagged seen_after=a.test.ts`,
+			`leak ${FIXTURE_PID_2} untagged seen_after=a.test.ts`,
 		]);
 	});
 

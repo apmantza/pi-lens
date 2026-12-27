@@ -425,7 +425,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	},
 	"lua-language-server|warm-clean": {
 		verdict: "budget-burn",
-		issue: "#6125 lua silentOnClean drift (silent server, full-budget wait)",
+		issue: "#6175 lua silentOnClean drift (silent server, full-budget wait)",
 		// Budget-burn in runs 49384701349, 49412838944 and 49424876577,
 		// passed in 49431583032 (1416 ms of 2000 ms): intermittent by the
 		// standing rule in the header above.
@@ -436,10 +436,9 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// until a completed run shows whether they repeat (TRIAGE.md).
 	// Run 49412838944 triage (round 5): the same servers waited out their
 	// budget in both completed runs (49384701349, 49412838944), so the
-	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
-	// that reads unconfirmed, plus docker-official / Expert, whose
-	// clean text never lands within the landing ceiling and whose edit,
-	// sweep and turn-end cells lose the seeded finding at the same deadline.
+	// RUNNER-MARGIN rows are settled under #6175: every warm-clean cell
+	// that reads unconfirmed, plus Expert, whose clean text never lands
+	// within the landing ceiling.
 	// Run 49424876577: css, csharp and deno passed after burning in run
 	// 49412838944, so they carry `intermittent: true` below; terraform
 	// (after #6298) and tinymist joined the intermittent set later (below).
@@ -527,19 +526,9 @@ export const LSP_BUDGET_KNOWN_RED = {
 		verdict: "landing-unconfirmed",
 		issue: "#6175 Expert clean text never lands in its landing ceiling",
 	},
-	// #6475: run 51350107816 returned the finding in 1248 ms of the 1500 ms
-	// budget and delivered it at turn end, after runs that lost it.
-	"Expert (alternate of ElixirLS)|edit": {
-		intermittent: true,
-		verdict: "lost-path",
-		issue: "#6175 Expert edit loses the seeded finding at the same deadline",
-	},
-	"Expert (alternate of ElixirLS)|turn-end": {
-		intermittent: true,
-		verdict: "lost-path",
-		issue:
-			"#6175 Expert turn-end loses the seeded finding at the same deadline",
-	},
+	// #6634: no entry admits `lost-path`. Expert's edit and turn-end entries
+	// did, and they hid a false clean: a confirmed empty answer to the seeded
+	// error while its engine was starting.
 	// Run 51405500877, with the Rust toolchain restored (#6475): both rust
 	// rows land, then the warm clean edit reads unconfirmed (server-progress,
 	// #6094). Edit, sweep and turn-end find the seeded error.

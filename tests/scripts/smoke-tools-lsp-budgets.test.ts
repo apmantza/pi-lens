@@ -439,7 +439,7 @@ describe("applyBudgetBaseline", () => {
 		).toBeUndefined();
 	});
 
-	it("admits the #6175 warm-clean budget burns and their lost-path cells", () => {
+	it("admits the #6175 warm-clean budget burns", () => {
 		// Run 49412838944: the same servers waited out their budget in both
 		// completed runs (49384701349 and 49412838944), so #6175 owns them.
 		for (const hint of [
@@ -459,11 +459,19 @@ describe("applyBudgetBaseline", () => {
 			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
 			expect(landing?.issue, hint).toContain("#6175");
-			for (const cell of ["edit", "turn-end"]) {
-				const entry = LSP_BUDGET_KNOWN_RED[`${hint}|${cell}`];
-				expect(entry?.verdict, `${hint}|${cell}`).toBe("lost-path");
-				expect(entry?.issue, `${hint}|${cell}`).toContain("#6175");
-			}
+		}
+	});
+
+	// Recurrence (#6634): Expert's edit and turn-end entries admitted
+	// `lost-path`, so a confirmed empty answer to the seeded error read as a
+	// known defect.
+	it("admits no lost finding", () => {
+		for (const [key, entry] of Object.entries(LSP_BUDGET_KNOWN_RED)) {
+			const judged = applyBudgetBaseline(
+				{ state: "fail", verdict: "lost-path", detail: "" },
+				entry,
+			);
+			expect(judged.state, key).toBe("fail");
 		}
 	});
 
@@ -632,14 +640,14 @@ describe("applyBudgetBaseline", () => {
 		expect(dart?.issue).toContain("#6175");
 		expect(dart?.intermittent).toBe(true);
 		// lua passed in 49431583032 (1416 ms of 2000 ms) after budget-burn
-		// in every earlier completed run, so #6125 joins the class too.
+		// in every earlier completed run, so it joins the class too.
 		const lua = LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"];
 		expect(lua?.verdict).toBe("budget-burn");
-		expect(lua?.issue).toContain("#6125");
+		expect(lua?.issue).toContain("#6175");
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the nineteen run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		// #6136 added gleam warm-clean: it passed once in 49991417219.
@@ -647,16 +655,14 @@ describe("applyBudgetBaseline", () => {
 		// 50088515795 and passed once in 50082336614.
 		// #6468 added tinymist warm-clean: it passed 50739527308 and
 		// 50976778508.
-		// #6475 added the two Expert cells that passed in 51350107816, and
-		// Expert warm-clean, which passed the local run 2026-12-23T19-45-56.
+		// #6475 added Expert warm-clean, which passed the local run
+		// 2026-12-23T19-45-56.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
 			.sort();
 		expect(intermittentKeys).toEqual([
 			"CUE Language Server (cue lsp serve)|warm-clean",
-			"Expert (alternate of ElixirLS)|edit",
-			"Expert (alternate of ElixirLS)|turn-end",
 			"Expert (alternate of ElixirLS)|warm-clean",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
@@ -739,7 +745,7 @@ describe("applyBudgetBaseline", () => {
 		).toEqual(keys);
 	});
 
-	it("admits the typos rows (#6175) and the lua warm-clean burn (#6125) only", () => {
+	it("admits the typos rows (#6175) and the lua warm-clean burn only", () => {
 		const auxiliary = LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"];
 		expect(auxiliary?.issue).toContain("#6175");
 		expect(auxiliary?.verdict).toBe("over-budget");
@@ -750,7 +756,7 @@ describe("applyBudgetBaseline", () => {
 		).toBeUndefined();
 		expect(
 			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
-		).toContain("#6125");
+		).toContain("#6175");
 		expect(
 			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.verdict,
 		).toBe("budget-burn");
@@ -2954,35 +2960,31 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
 		// #6161 left the set with its marksman warm-clean row (fixed by #6169),
 		// and #6173 left with its stale fallow auxiliary row.
-		expect(cited).toEqual([6094, 6125, 6175]);
+		expect(cited).toEqual([6094, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(14);
+		expect(Object.keys(intermittentOnly).length).toBe(12);
 
 		// All open -> 0 problems
-		const openStates = new Map([
-			[6125, "OPEN"],
-			[6175, "OPEN"],
-		]);
+		const openStates = new Map([[6175, "OPEN"]]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
 			[],
 		);
 
-		// #6125 closes -> lua-language-server|warm-clean expires and reds
+		// #6175 closes -> its entries expire and red
 		const closedProblems = budgetBaselineIssueProblems(
 			intermittentOnly,
-			new Map([
-				[6125, "CLOSED"],
-				[6175, "OPEN"],
-			]),
+			new Map([[6175, "CLOSED"]]),
 		);
-		expect(closedProblems).toHaveLength(1);
-		expect(closedProblems[0]).toContain("lua-language-server|warm-clean");
-		expect(closedProblems[0]).toContain("#6125 is CLOSED");
+		expect(closedProblems).toHaveLength(12);
+		const lua = closedProblems.find((problem) =>
+			problem.includes("lua-language-server|warm-clean"),
+		);
+		expect(lua).toContain("#6175 is CLOSED");
 
 		// Unreadable/unknown state fails closed through runBudgetIssues
 		const origLog = console.log;
@@ -2997,7 +2999,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 			});
 			// Thirteen intermittent rows cite #6175: css, csharp, deno, dart,
 			// php, cue, gleam, terraform, tinymist, typos and three Expert cells.
-			expect(closedCount).toBe(13);
+			expect(closedCount).toBe(12);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
@@ -4321,6 +4323,43 @@ describe("a row is charged its own server's time (#6475)", () => {
 	});
 });
 
+// Recurrence (#6634): the warm-up made three touches of a server that builds an
+// engine for 34-59 s, timed the cells against the build, and a baseline entry
+// then admitted the finding it lost.
+describe("the warm-up of a server that starts slowly (#6634)", () => {
+	const slow = (answersAt: number) => {
+		let touches = 0;
+		return runStubbedBudgets({
+			fx: {
+				...MARKS_FX,
+				lspGateReadiness: { deadlineMs: 400, intervalMs: 5 },
+			},
+			touches: [],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			answer: (sent) => {
+				touches += 1;
+				if (!sent.includes("missing")) return confirmed([]);
+				return confirmed(touches >= answersAt ? DIRTY : []);
+			},
+			budgetKnownRed: {},
+		});
+	};
+
+	it("waits past three empty answers for the finding", async () => {
+		const { text } = await slow(6);
+		expect(text).toContain("warm-clean: clean-in-budget");
+		expect(text).not.toContain("[warm-up]");
+		expect(text).not.toContain("lost-path");
+	}, 20_000);
+
+	it("fails by name when the finding never comes, and times no cell", async () => {
+		const { text, failures } = await slow(Infinity);
+		expect(text).toContain("warm-up never saw the finding");
+		expect(text).not.toMatch(/\[(warm-clean|edit|sweep|turn-end)\]/);
+		expect(failures).toBe(1);
+	}, 20_000);
+});
+
 describe("the per-server ceiling times measurement only (#6475)", () => {
 	// Run 51373132456: the go warm-up built gopls for about 55 s of its 90, and
 	// the sweep was recorded as never run.
@@ -4343,14 +4382,18 @@ describe("the per-server ceiling times measurement only (#6475)", () => {
 
 	// A warm-up that takes `warmUpMs` of wall time: the clock jumps inside the
 	// first touch. Both runs also count one retry settle before the reset.
-	const slowWarmUp = async (warmUpMs: number, serverCeilingMs: number) => {
+	const slowWarmUp = async (
+		warmUpMs: number,
+		serverCeilingMs: number,
+		readiness?: { deadlineMs: number; intervalMs: number },
+	) => {
 		const real = Date.now.bind(Date);
 		let offset = 0;
 		let touched = false;
 		const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
 		try {
 			return await runStubbedBudgets({
-				fx: MARKS_FX,
+				fx: { ...MARKS_FX, lspGateReadiness: readiness },
 				touches: [confirmed(DIRTY), confirmed([]), confirmed([])],
 				serverCeilingMs,
 				budgetKnownRed: {},
@@ -4371,6 +4414,17 @@ describe("the per-server ceiling times measurement only (#6475)", () => {
 		expect(text).toMatch(/edit: .* warm-up=29\d{3}ms/);
 		expect(text).not.toContain("[warm-up]");
 		expect(text).not.toContain("server-ceiling");
+	}, 20_000);
+
+	// Recurrence (#6634): the ceiling is shorter than Expert's deadline.
+	it("bounds a warm-up by its readiness deadline when that is longer", async () => {
+		const readiness = { deadlineMs: 40_000, intervalMs: 5 };
+		const within = await slowWarmUp(31_000, 30_000, readiness);
+		expect(within.text).not.toContain("[warm-up]");
+		const over = await slowWarmUp(41_000, 30_000, readiness);
+		expect(over.text).toMatch(
+			/warm-up: took 41\d{3}ms, over its 40000ms bound/,
+		);
 	}, 20_000);
 
 	// Recurrence (#6475): an unbounded warm-up was invisible.

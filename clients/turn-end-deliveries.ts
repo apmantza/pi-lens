@@ -52,8 +52,16 @@ export type StagedTurnEnd = Pick<
 	| "provenance"
 	| "blockerDeliveries"
 	| "resolvedFiles"
+	| "rows"
 	| "skipCauses"
->;
+> & {
+	/**
+	 * #6623: the turn end knows that `content` holds no blocker and no error, so
+	 * the line about blockers stays out. The slot's copy alone says it: a message
+	 * read from the record, or from an older slot, keeps the line.
+	 */
+	noBlocker?: true | undefined;
+};
 
 /** The content key of the last full delivery, and the session it was told to. */
 export interface LastDelivery {
@@ -128,6 +136,7 @@ function isStaged(part: unknown): boolean {
 			(item) => isFields(item) && isText(item.filePath),
 		) &&
 		isListOf(part.resolvedFiles, isText) &&
+		isListOf(part.rows, isFields) &&
 		isListOf(part.skipCauses, isText)
 	);
 }

@@ -19,7 +19,7 @@ import {
 	runTurnEnd,
 	runTurnEndForIpc,
 } from "../clients/mcp/session.js";
-import { normalizeLoggedPath, toPosix } from "../clients/path-utils.js";
+import { normalizeLoggedPath, toDisplayPath } from "../clients/path-utils.js";
 import { RuntimeCoordinator } from "../clients/runtime-coordinator.js";
 import {
 	_resetTestRunnerDeliveryForTests,
@@ -318,7 +318,8 @@ describe("#4751 newsession turn end scope", () => {
 				const { rows } = await second.latencyRows();
 				const claims = rows.filter(
 					(row) =>
-						row.phase === "session_handoff_turn_state" && row.filePath === proj,
+						row.phase === "session_handoff_turn_state" &&
+						row.filePath === normalizeLoggedPath(proj),
 				);
 				expect(claims).toEqual([
 					expect.objectContaining({
@@ -393,7 +394,7 @@ describe("#4751 newsession turn end scope", () => {
 						.filter(
 							(row) =>
 								row.phase === "session_handoff_turn_state" &&
-								row.filePath === proj,
+								row.filePath === normalizeLoggedPath(proj),
 						)
 						.map((row) => row.metadata),
 				).toEqual([{ arm: "empty", filesKept: 0, to: primaryId }]);
@@ -532,7 +533,7 @@ describe("#4921 session owned blockers", () => {
 				const { rows } = await secondary.latencyRows();
 				const sweeps = rows.filter(
 					(row) =>
-						row.filePath === projA &&
+						row.filePath === normalizeLoggedPath(projA) &&
 						(row.phase === "blocker_past_eof_sweep" ||
 							row.phase === "blocker_freshness_sweep"),
 				);
@@ -1328,18 +1329,20 @@ describe("#5999 addressee slots", () => {
 						...raise(proj, S_FILE),
 						endTurn("s looks"),
 					]);
-					expect(await ask(p, "raise")).toContain(HEADER(toPosix(P_FILE)));
+					expect(await ask(p, "raise")).toContain(
+						HEADER(toDisplayPath(P_FILE)),
+					);
 					expect(await ask(s, "raise another")).toContain(
-						HEADER(toPosix(S_FILE)),
+						HEADER(toDisplayPath(S_FILE)),
 					);
 
 					const first = await ask(p, "anything new?");
 					const second = await ask(p, "and now?");
 					const theirs = await ask(s, "anything new?");
 					expect({
-						first: first.includes(HEADER(toPosix(P_FILE))),
-						second: second.includes(HEADER(toPosix(P_FILE))),
-						theirs: theirs.includes(HEADER(toPosix(S_FILE))),
+						first: first.includes(HEADER(toDisplayPath(P_FILE))),
+						second: second.includes(HEADER(toDisplayPath(P_FILE))),
+						theirs: theirs.includes(HEADER(toDisplayPath(S_FILE))),
 					}).toEqual({ first: true, second: true, theirs: true });
 					// Each session still reads only its own.
 					expect(first + second).not.toContain("theirs.ts");
@@ -1378,10 +1381,10 @@ describe("#5999 addressee slots", () => {
 				const pId = p.session.sessionManager.getSessionId();
 				const sId = s.session.sessionManager.getSessionId();
 				expect(readDeliverySlot(proj, pId).staged?.content).toContain(
-					toPosix(P_FILE),
+					toDisplayPath(P_FILE),
 				);
 				expect(readDeliverySlot(proj, sId).staged?.content).toContain(
-					toPosix(S_FILE),
+					toDisplayPath(S_FILE),
 				);
 
 				await s.dispose();
@@ -1391,7 +1394,7 @@ describe("#5999 addressee slots", () => {
 					endTurn("back"),
 				]);
 				expect(readDeliverySlot(proj, pId).staged?.content).toContain(
-					toPosix(P_FILE),
+					toDisplayPath(P_FILE),
 				);
 				expect(reloaded.errors).toEqual([]);
 				await reloaded.dispose();
@@ -1430,15 +1433,15 @@ describe("#5999 addressee slots", () => {
 					proj,
 					p.session.sessionManager.getSessionId(),
 				).staged?.content;
-				expect(waiting).toContain(HEADER(toPosix(fixed)));
-				expect(waiting).toContain(HEADER(toPosix(P_FILE)));
+				expect(waiting).toContain(HEADER(toDisplayPath(fixed)));
+				expect(waiting).toContain(HEADER(toDisplayPath(P_FILE)));
 				await ask(s, "fix one, raise another");
 				await p.prompt("/lens-context-toggle");
 
 				const next = await ask(p, "anything new?");
 				expect({
-					live: next.includes(HEADER(toPosix(P_FILE))),
-					fixed: next.includes(HEADER(toPosix(fixed))),
+					live: next.includes(HEADER(toDisplayPath(P_FILE))),
+					fixed: next.includes(HEADER(toDisplayPath(fixed))),
 					theirs: next.includes("theirs.ts"),
 				}).toEqual({ live: true, fixed: false, theirs: false });
 				expect(p.errors).toEqual([]);
@@ -1473,7 +1476,7 @@ describe("#5999 addressee slots", () => {
 				await p.prompt("raise");
 				const pId = p.session.sessionManager.getSessionId();
 				expect(readDeliverySlot(proj, pId).staged?.content).toContain(
-					HEADER(toPosix(P_FILE)),
+					HEADER(toDisplayPath(P_FILE)),
 				);
 				await p.prompt("mark it");
 				await p.prompt("/lens-context-toggle");

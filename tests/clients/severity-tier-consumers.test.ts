@@ -69,7 +69,6 @@ describe("code-quality warnings render the hint and info tiers distinctly (#1777
 			sessionId: "s1",
 			turnIndex: 1,
 			warnings: warnings.map((warning) => warning!),
-			modifiedRangesByFile: new Map(),
 		});
 		expect(report.summary.byTier).toEqual({ warning: 1, info: 1, hint: 2 });
 		expect(report.summary.warnings).toBe(4);
@@ -90,7 +89,6 @@ describe("code-quality warnings render the hint and info tiers distinctly (#1777
 			sessionId: "s1",
 			turnIndex: 1,
 			warnings: warnings.map((warning) => warning!),
-			modifiedRangesByFile: new Map(),
 		});
 		const advisory = formatCodeQualityWarningsAdvisory(report, cwd) ?? "";
 		expect(advisory).toContain("1 warning");
@@ -128,7 +126,6 @@ describe("code-quality warnings render the hint and info tiers distinctly (#1777
 			sessionId: "s1",
 			turnIndex: 1,
 			warnings: records,
-			modifiedRangesByFile: new Map(),
 			maxWarnings: 2,
 		});
 		const kept = report.files.flatMap((file) => file.warnings);
@@ -158,7 +155,6 @@ describe("code-quality warnings render the hint and info tiers distinctly (#1777
 			sessionId: "s1",
 			turnIndex: 1,
 			warnings: records,
-			modifiedRangesByFile: new Map(),
 		});
 		expect(report.files[0]?.warnings.map((w) => w.line)).toEqual([1, 2, 3]);
 	});
@@ -177,7 +173,6 @@ describe("tier-aware advisories tolerate a pre-#1777 cached report", () => {
 			warnings: [
 				recordFromCodeQualityDiagnostic(makeDiagnostic("warning"), cwd)!,
 			],
-			modifiedRangesByFile: new Map(),
 		});
 		const legacy = {
 			...report,

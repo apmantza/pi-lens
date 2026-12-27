@@ -3,6 +3,7 @@
  * Kept as a local module for LSP imports that use relative paths.
  */
 export {
+	deletedMapKey,
 	isUnderDir,
 	kernelPathIdentityAsync,
 	normalizeEphemeralMapKey,

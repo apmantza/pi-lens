@@ -772,23 +772,17 @@ describe("post-publish-check collectFacts (#6239)", () => {
 		console.log = (...a: unknown[]) => void logs.push(a.join(" "));
 		console.error = (...a: unknown[]) => void errors.push(a.join(" "));
 		let code = 0;
+		// A bare command name stays as given; a slash path is resolved, which on
+		// Windows would no longer match the callback below.
+		const pi = "pi";
 		try {
 			code = main(
-				[
-					"--pm",
-					"npm",
-					"--version",
-					VERSION,
-					"--pi",
-					"/tools/pi",
-					"--work",
-					work,
-				],
+				["--pm", "npm", "--version", VERSION, "--pi", pi, "--work", work],
 				(command, args) => {
 					if (command === "git") return ok();
 					if (command === "npm" && args[0] === "view")
 						return ok(`${VERSION}\n`);
-					if (command === "/tools/pi" && args[0] === "install") {
+					if (command === pi && args[0] === "install") {
 						const dir = path.join(agentDir, "npm", "node_modules", "pi-lens");
 						fs.mkdirSync(dir, { recursive: true });
 						fs.writeFileSync(
@@ -797,7 +791,7 @@ describe("post-publish-check collectFacts (#6239)", () => {
 						);
 						return ok("Installed\n");
 					}
-					if (command === "/tools/pi" && args[0] === "list")
+					if (command === pi && args[0] === "list")
 						return ok(`  npm:pi-lens@${VERSION}\n`);
 					if (args[0] === RPC_LOAD_CHECK) return ok("PASS\n");
 					return ok();

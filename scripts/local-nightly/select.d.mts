@@ -1,6 +1,14 @@
 interface Fixture {
 	lang: string;
 }
+interface InstallerTool {
+	id: string;
+	binaryName?: string;
+}
+export function programFixtures(
+	fixtures: ReadonlyArray<{ lang: string; tools?: readonly string[] }>,
+	tools: ReadonlyArray<InstallerTool>,
+): Record<string, string[]>;
 export function select<F extends Fixture>(
 	populations: Record<string, F[]>,
 	wantedLayers: string[],

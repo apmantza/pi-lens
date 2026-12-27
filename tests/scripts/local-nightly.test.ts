@@ -17,7 +17,11 @@ import {
 	tally,
 	UsageError,
 } from "../../scripts/lib/local-nightly.mjs";
-import { select } from "../../scripts/local-nightly/select.mjs";
+import {
+	programFixtures,
+	select,
+} from "../../scripts/local-nightly/select.mjs";
+import { TOOLS } from "../../clients/installer/index.js";
 import {
 	frameReader,
 	lineReader,
@@ -215,12 +219,19 @@ describe("local nightly verdict", () => {
 describe("local nightly options", () => {
 	it("reads servers and options", () => {
 		expect(
-			parseOptions(["go", "--repeat=5", "--slow=2", "--layers=lsp-gate"]),
+			parseOptions([
+				"go",
+				"--repeat=5",
+				"--slow=2",
+				"--layers=lsp-gate",
+				"--refresh=gopls",
+			]),
 		).toMatchObject({
 			command: "run",
 			names: ["go"],
 			repeat: 5,
 			slow: 2,
+			refresh: "gopls",
 			cpus: 4,
 			memoryGb: 16,
 			// The gate reads the handshake's census.
@@ -235,6 +246,7 @@ describe("local nightly options", () => {
 		[["go", "--repeat=1.5"]],
 		[["go", "--slow=x"]],
 		[["go", "--slow"]],
+		[["go", "--refresh=../go"]],
 		[["go", "--layers=lsp-gtae"]],
 		[["go", "--repaet=5"]],
 	])("refuses %j", (argv) => {
@@ -267,6 +279,23 @@ describe("local nightly plan", () => {
 
 	it("reports each name that selects nothing", () => {
 		expect(pick(["go", "nosuch"]).unknown).toEqual(["nosuch"]);
+	});
+});
+
+describe("local nightly refresh programs", () => {
+	it("maps each installer program file to the fixtures that use it", () => {
+		const fixtures = [
+			{ lang: "expert", tools: ["expert"] },
+			{ lang: "go", tools: ["gopls"] },
+			{ lang: "html", tools: ["vscode-html-languageserver-bin"] },
+			{ lang: "shuck", tools: [] },
+			{ lang: "plain" },
+		];
+		expect(programFixtures(fixtures, TOOLS)).toEqual({
+			expert: ["expert"],
+			gopls: ["go"],
+			"vscode-html-language-server": ["html"],
+		});
 	});
 });
 

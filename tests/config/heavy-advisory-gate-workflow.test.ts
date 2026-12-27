@@ -349,7 +349,7 @@ describe("required-context and CI-shape census", () => {
 	it("keeps the Unit tests aggregate name and starts it on every red shard set", () => {
 		expect(CI.jobs["unit-tests"].name).toBe("Unit tests");
 		expect(CI.jobs["unit-tests"].if).toBe(
-			"always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success'",
+			"${{ always() && needs.reuse-pr-run.outputs.full_ci != 'false' && needs.test.result != 'success' && !inputs.macos_only }}",
 		);
 	});
 });
@@ -388,6 +388,7 @@ describe("#3926 every ci.yml checkout pins the captured commit", () => {
 		).toHaveProperty("if", "steps.decide.outputs.run_id != ''");
 		expect(reuse.outputs).toEqual({
 			full_ci: "${{ steps.decide.outputs.full_ci }}",
+			newest: "${{ steps.head.outputs.newest }}",
 		});
 		expect(reuse.permissions).toEqual({ actions: "read", contents: "read" });
 	});

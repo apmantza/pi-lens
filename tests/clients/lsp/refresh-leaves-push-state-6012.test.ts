@@ -195,13 +195,14 @@ describe("replacement pull evidence (#6114)", () => {
 			expect(await seed).toBe("answered");
 			const first = check(300);
 			const second = check();
-			await vi.advanceTimersByTimeAsync(500);
+			await vi.advanceTimersByTimeAsync(275);
 			expect(state.pendingPushWaits.size).toBe(1);
 			if (pending)
 				publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
 			later.resolve(clean);
-			// The 250 ms hold plus the 300 ms push wait ends before the publish stores.
-			await vi.advanceTimersByTimeAsync(49);
+			// The first wait's own 300 ms end before the publish stores (#6627: the
+			// push wait after the 250 ms hold gets no second budget).
+			await vi.advanceTimersByTimeAsync(24);
 			expect(state.pendingPushWaits.size).toBe(pending ? 1 : 0);
 			await vi.advanceTimersByTimeAsync(1);
 			expect(state.pendingPushWaits.size).toBe(0);

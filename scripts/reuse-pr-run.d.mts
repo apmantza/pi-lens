@@ -13,3 +13,7 @@ export declare function main(
 	env: Record<string, string | undefined>,
 	fetchImpl?: typeof fetch,
 ): Promise<void>;
+export declare function checkNewest(
+	env: Record<string, string | undefined>,
+	fetchImpl?: typeof fetch,
+): Promise<void>;

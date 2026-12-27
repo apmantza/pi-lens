@@ -70,12 +70,12 @@ describe("Install test always reports and installs only on install paths (#5112)
 		]);
 		// #5182: it waits for `changes` as an order only, so a red `changes` (a bad
 		// changelog fragment) must not skip it.
-		expect(job.if).toBe("${{ !cancelled() }}");
+		expect(job.if).toBe("${{ !cancelled() && !inputs.macos_only }}");
 		// #6483: the third leg is its own job, outside CI gate.
 		const macos = ci.jobs["install-test-macos"];
 		expect(macos.name).toBe(job.name);
 		expect(macos.strategy?.matrix?.os).toEqual(["macos-latest"]);
-		expect(macos.if).toBeUndefined();
+		expect(macos.if).toContain("github.event_name != 'push'");
 	});
 
 	it("classifies the diff in an unconditional bash step with the PR number and a token", () => {
@@ -185,10 +185,12 @@ describe("the cuts leave master and dispatches intact (#5112)", () => {
 		["lint.yml", lint],
 	] as const)(
 		"%s runs only on push, pull request, and dispatch",
-		(_f, workflow) => {
+		(file, workflow) => {
 			expect(Object.keys(workflow.on).sort()).toEqual([
 				"pull_request",
 				"push",
+				// #3801: the install-smoke nightly calls ci.yml for its macOS leg.
+				...(file === "ci.yml" ? ["workflow_call"] : []),
 				"workflow_dispatch",
 			]);
 		},

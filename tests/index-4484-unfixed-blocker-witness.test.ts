@@ -1115,14 +1115,19 @@ describe("#4484 witness: a repeat write keeps an unfixed blocker pending", () =>
 		expect(s.widgetBlocking()).toBe(0);
 	}, 120_000);
 
-	it("re-blocks an LSP error moved by a line inserted above it as new (cell B, unchanged)", async () => {
+	it("repeats an LSP error moved by a line inserted above it in one short line (cell B)", async () => {
 		boundary.lsp.enabled = true;
 		const s = await openSession("b", "src/cell-b.ts", V_FIXED);
-		await s.write(V1);
+		const w1 = await s.write(V1);
+		expect(w1).toContain("L2: Cannot find name 'BAD_CALL'.");
 		const w2 = await s.write(V2_INSERT_ABOVE);
-		expect(w2).toContain("🔴 STOP — 1 issue(s) must be fixed:");
-		expect(w2).toContain("L3: Cannot find name 'BAD_CALL'.");
-		expect(w2).not.toMatch(STILL_UNFIXED);
+		// Write 1 told the error in full; the moved copy is a repeat on one line
+		// naming its new line and rule.
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2).not.toMatch(/clean/);
+		expect(w2).toMatch(STILL_UNFIXED);
+		expect(w2.match(STILL_UNFIXED)?.[1]).toBe("3");
+		expect(w2).toContain("ts:2304");
 		expect(await s.commitBlocked()).toBe(true);
 		const turnEnd = await s.endTurn();
 		expect(turnEnd).toContain("L3: Cannot find name 'BAD_CALL'.");
@@ -3150,13 +3155,18 @@ describe("#5727 witness: an auxiliary's answer judges its own recorded blocker",
 		boundary.ag.diag = true;
 		boundary.lsp.primarySilent = { reason: "diagnostics-wait" };
 		const s = await openSession("py-ctrl", "src/py-ctrl.py", PY_CLEAN);
-		expect(await s.write(PY_BAD)).toContain("🔴 STOP");
+		const w1 = await s.write(PY_BAD);
+		expect(w1).toContain("🔴 STOP");
+		expect(w1).toContain("L5: Call without try/except");
 		const w2 = await s.write(PY_STILL_BARE);
-		expect(w2).toContain("json.loads(raw)");
-		expect(await s.commitBlocked()).toBe(true);
-		expect(await s.endTurn()).toContain(
-			"Unresolved from this turn — src/py-ctrl.py:",
+		expect(w2).toMatch(
+			/Still unfixed: 1 blocker reported earlier \(L6 ast-grep:unchecked-throwing-cal…\)\./,
 		);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const turnEnd = await s.endTurn();
+		expect(turnEnd).toContain("Unresolved from this turn — src/py-ctrl.py:");
+		expect(turnEnd).toContain("L6: Call without try/except");
 		boundary.lsp.primarySilent = undefined;
 		await fixAndDrain(s);
 	}, 120_000);
@@ -3247,13 +3257,16 @@ describe("#5727 witness: an auxiliary's answer judges its own recorded blocker",
 		boundary.ag.diag = true;
 		boundary.lsp.primarySilent = { reason: "diagnostics-wait" };
 		const s = await openSession("py-two", "src/py-two.py", PY_CLEAN);
-		expect(await s.write(TWO)).toContain("🔴 STOP — 2 issue(s)");
+		const w1 = await s.write(TWO);
+		expect(w1).toContain("🔴 STOP — 2 issue(s)");
 		const w2 = await s.write(TWO_ONE_FIXED);
-		// The one still there is delivered at its moved line; the fixed one is
-		// not carried beside it.
-		expect(w2).toContain("🔴 STOP — 1 issue(s)");
-		expect(w2).toContain("L13: Call without try/except");
-		expect(w2).not.toMatch(/Still unfixed/);
+		// The one still there is a repeat on one line at its moved line; the
+		// fixed one is not named beside it.
+		expect(w2).toMatch(
+			/Still unfixed: 1 blocker reported earlier \(L13 ast-grep:unchecked-throwing-cal…\)\./,
+		);
+		expect(w2).not.toContain("🔴 STOP");
+		expect(w2).not.toContain("2 blocker");
 		expect(await s.commitBlocked()).toBe(true);
 		boundary.lsp.primarySilent = undefined;
 		await fixAndDrain(s);

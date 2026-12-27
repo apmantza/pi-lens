@@ -95,7 +95,7 @@ async function dispatchTemplate(
 	const ctx = createDispatchContext(
 		edited,
 		path.dirname(edited),
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" },
 		facts,
 		false,
 		undefined,

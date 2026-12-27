@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CacheManager, ModifiedRange } from "./cache-manager.js";
+import type { CacheManager } from "./cache-manager.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
@@ -147,17 +147,6 @@ function categorize(
 	return "other";
 }
 
-function lineInModifiedRanges(
-	line: number | undefined,
-	ranges: ModifiedRange[],
-): boolean {
-	if (line === undefined) return true;
-	if (ranges.length === 0) return true;
-	return ranges.some(
-		(range) => line >= range.start - 2 && line <= range.end + 2,
-	);
-}
-
 export function recordFromCodeQualityDiagnostic(
 	diagnostic: Diagnostic,
 	cwd: string,
@@ -207,7 +196,6 @@ export function buildCodeQualityWarningsReport(args: {
 	sessionId: string;
 	turnIndex: number;
 	warnings: CodeQualityWarningRecord[];
-	modifiedRangesByFile: Map<string, ModifiedRange[]>;
 	projectSeqStart?: number;
 	projectSeqEnd?: number;
 	fileSeqByPath?: Map<string, number>;
@@ -216,12 +204,8 @@ export function buildCodeQualityWarningsReport(args: {
 	const cwd = path.resolve(args.cwd);
 	const maxWarnings = Math.max(1, args.maxWarnings ?? 50);
 	const byId = new Map<string, CodeQualityWarningRecord>();
-	for (const warning of args.warnings) {
-		const ranges =
-			args.modifiedRangesByFile.get(normalizeMapKey(warning.filePath)) ?? [];
-		if (!lineInModifiedRanges(warning.line, ranges)) continue;
-		byId.set(warning.id, warning);
-	}
+	// #6636: the dispatcher decided which are new, or `--no-delta` asks for all.
+	for (const warning of args.warnings) byId.set(warning.id, warning);
 	const byDisplayOrder = (
 		a: CodeQualityWarningRecord,
 		b: CodeQualityWarningRecord,

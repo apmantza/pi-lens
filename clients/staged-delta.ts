@@ -32,6 +32,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
 import type { Diagnostic } from "./dispatch/types.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
+import { checkAttrZArgs, parseCheckAttrZ } from "./git-check-attr.js";
 import {
 	type GuardDecision,
 	logDecision,
@@ -174,7 +175,7 @@ async function filterNotRun(
 			? await runGit(
 					replay,
 					{ index, input: files.stdout },
-					["check-attr", "-z", "--stdin", "filter"],
+					checkAttrZArgs("filter"),
 					signal,
 				)
 			: files;
@@ -187,13 +188,11 @@ async function filterNotRun(
 	if (named.status !== 0)
 		return gitFailure(named, "reading which files a git filter applies to");
 	// `<file> NUL filter NUL <name> NUL` for each file.
-	const fields = named.stdout.split("\0");
-	for (let at = 0; at + 2 < fields.length; at += 3) {
-		const filter = fields[at + 2] ?? "";
-		if (ran.filtersOff.includes(filter))
+	for (const row of parseCheckAttrZ(named.stdout)) {
+		if (ran.filtersOff.includes(row.value))
 			return degraded(
 				"filter_not_run",
-				`${fields[at]} uses the git filter "${filter}", and pi-lens starts no program of a project that pi has not trusted`,
+				`${row.path} uses the git filter "${row.value}", and pi-lens starts no program of a project that pi has not trusted`,
 			);
 	}
 	return undefined;

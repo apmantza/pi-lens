@@ -213,6 +213,8 @@
     "count": 1
    },
    "\"binding_mismatch\"",
+   "\"stale_risk\"",
+   "\"incomplete look for another program's changes\"",
    "\"budget\"",
    "\", \"",
    "\"unknown\"",
@@ -812,6 +814,11 @@
    }
   },
   "finding": [
+   "`${deferred.join(\", \")} deferred`",
+   "`${gaveUp.join(\", \")} did not answer`",
+   "`${id}'s late answer is not confirmed for the current file`",
+   "`${parts.join(\", \")} (diagnostics are incomplete)`",
+   "`${scannersPart}; ${note.otherReason}`",
    "\"the marked finding's widget record is absent\"",
    "\"the disposition anchor content could not be read\"",
    "\"rows restored from an older snapshot keep only the flattened message, so a mark spelled from the first line of a multi-line finding cannot match them until the file is checked again\"",
@@ -838,6 +845,9 @@
    "` fmt-failed:${failedFormatters.join(\",\")}`"
   ],
   "neutral": [
+   "\"gave up\"",
+   "\"answered\"",
+   "\"unproven\"",
    "\"widget-disposition-reconcile-fallback\"",
    "\"utf8\"",
    "\"\"",
@@ -1032,11 +1042,12 @@
    },
    "`\\u26a0 ${langLabel} unconfirmed — ${verdict.reason}`",
    "`\\u26a0 ${langLabel} unconfirmed, for the same reason as before.`",
-   "`ℹ Pre-existing: ${count} already in ${display} before its first edit this session${formatBlockerPlaces(findings, filePath)}; not blocking.`",
-   "`ℹ Pre-existing: the same ${count} as before; not blocking.`",
    "` ... and ${blockers.length - shown.length} more\\n`",
    "`\\n\\n${stillLine}`",
-   "`\\n\\n${formatPreExistingLine(preExisting, filePath, toRunnerDisplayPath(cwd, filePath), { editedFile: filePath, root: ctx.projectRoot ?? cwd }, tellOnce)}`"
+   "`Fix ${one ? \"it\" : \"them\"} too; ${does}`",
+   "`ℹ ${listedBefore.length} error${one ? \" was\" : \"s were\"} already in ${about.file} before this session's first edit. ${request} not block.\\n${errorRows(listedBefore, owner)}`",
+   "`ℹ ${listedOpen.length} error${one ? \"\" : \"s\"} in ${about.file} ${one ? \"does\" : \"do\"} not block:\\n${errorRows(rows, owner)}`",
+   "`ℹ ${split.repeatedLine}`"
   ],
   "neutral": [
    "\"phase\"",
@@ -1211,12 +1222,17 @@
    "`autofix: ${toolName} declined (project trust changed)`",
    "\"lens-warnings-as-errors\"",
    "\"PI_LENS_LSP_SYNC_BUDGET_MS\"",
-   "`${findings.length} linter error${findings.length === 1 ? \"\" : \"s\"}`",
+   "`[${d.rule}] ${d.message}`",
    "` 💡 ${fix}\\n`",
    "`unconfirmed ${langLabel}`",
-   "`pre-existing ${filePath}`",
-   "\" \"",
-   "`${text}\\0${about.facts ?? \"\"}`"
+   "`${text}\\0${about.facts ?? \"\"}`",
+   "\"it does\"",
+   "\"they do\"",
+   "\"It does\"",
+   "\"They do\"",
+   "\"old\"",
+   "\"\\n\\n\"",
+   "`\\n\\n${openErrors.text}`"
   ]
  },
  "clients/runtime-turn.ts": {
@@ -1285,8 +1301,6 @@
    "\"drainPendingRunnerFindings\"",
    "`: ${result.failureMessage}`",
    "`❌ Deferred runner ${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${detail}`",
-   "` ${toDisplayPath(displayPath)}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`",
-   "`; suppressed by disposition: ${verdict.suppressed} finding(s)`",
    "\"late_runner_findings\"",
    "\"blocker_past_eof_sweep\"",
    "`inline-blocker:${displayPath}`",
@@ -1390,6 +1404,7 @@
    "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
+   "\"gave up\"",
    "\"recheckBlockersOfChangedImports\"",
    "\"abort\"",
    "\"budget\"",
@@ -1441,7 +1456,6 @@
    "`${evicted} evicted: more lanes had cut items parked than the carry bound keeps`",
    "\"the cap cut items this lane had already re-offered once\"",
    "\"the cap cut a part that showed only items it had already re-offered once\"",
-   "`⏱️ Late runner diagnostics (${pending.runnerId} completed after the edit${runnerSuppressedNote}):\\n${lines.join(\"\\n\")}`",
    "`⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : \"\"}`",
    "`file shrank past cited line(s) ${deadLines.join(\", \")}; retired after one degraded delivery`",
    "`capped after ${deliveryCount} deliveries of a ${reason} advisory with no re-run; re-run can still confirm`",
@@ -1605,14 +1619,11 @@
    "\"turn-end:late-aux\"",
    "\"turn-end:late-aux-rearm\"",
    "\"utf-8\"",
-   "\"late-auxiliary-held-dropped\"",
-   "`late-auxiliary:${pair.serverId}`",
-   "\"cut by the turn-end cap and past its re-arm bound, so not re-armed\"",
    "`… and ${dropped} more`",
    "`${label}: `",
    "`${sliceAtCodePointBoundaries(display, 0, keepHead)}…${sliceAtCodePointBoundaries(display, display.length - (room - 1 - keepHead), display.length)}`",
    "`${head}${display}${tail}`",
-   "`ℹ️ Advisory — no action required this turn:\\n${raw}`",
+   "`ℹ️ Advisory${tellsError(raw) ? \"\" : \" — no action required this turn\"}:\\n${raw}`",
    "\"tool_result\"",
    "\"late_auxiliary_holds\"",
    "\"turn-end-sections-held\"",
@@ -1633,6 +1644,8 @@
    "\"deferred-servers\"",
    "\"notify-stall\"",
    "\"ceiling\"",
+   "\"client-gone\"",
+   "\"late-primary-client-gone\"",
    "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
    "\"late-auxiliary-never-published-at-rearm-ceiling\"",
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",

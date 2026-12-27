@@ -1,4 +1,12 @@
 import * as fs from "node:fs";
+import {
+	resetLateDelta,
+	errorGoneAt,
+	setRequirePreExistingFixes,
+} from "../../clients/dispatch/late-delta.js";
+import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
+import { normalizeLoggedPath } from "../../clients/path-utils.js";
+import { pendingAuxiliaryCoverageSize } from "../../clients/lsp/pending-aux-coverage.js";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +52,13 @@ import {
 } from "../../clients/git-guard.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	noteLateAnswer,
+	readTranscript,
+	toldRow,
+} from "../../clients/transcript-delivery.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -107,6 +122,8 @@ async function settleRows(outcome?: "delivery-disabled") {
 		return outcome === undefined ? true : metadata?.outcome === outcome;
 	});
 }
+
+beforeEach(() => resetLateDelta());
 
 describe("settlement late-answer drain", () => {
 	it("C1.1 does not resurrect a blocker after a clean absorb during the next probe", async () => {
@@ -443,7 +460,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const content = await collectSettledLateAnswers(args);
-		expect(content).toContain("Late primary diagnostics (rust-analyzer");
+		expect(content).toContain("rust-analyzer found ");
 		expect(content).toContain("late primary warning");
 		expect(probe).toHaveBeenCalledTimes(1);
 		expect(probe.mock.calls[0]?.[1]).toEqual(new Set(["rust-analyzer"]));
@@ -566,7 +583,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const content = await collectSettledLateAnswers(args);
-		expect(content).toContain("Late primary diagnostics (rust-analyzer");
+		expect(content).toContain("rust-analyzer found ");
 		expect(content).toContain("borrow of moved value");
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
@@ -1152,7 +1169,7 @@ describe("settlement late-answer drain", () => {
 		const content = await collectSettledLateAnswers(args);
 		expect(content).toContain("kept finding");
 		expect(content).not.toContain("suppressed finding");
-		expect(content).toContain("suppressed by disposition: 1 finding(s)");
+		expect(content).toContain("; 1 hidden because you marked it");
 		const settleMetadata = (await settleRows()).slice(beforeRows)[0]!
 			.metadata as Record<string, unknown>;
 		expect(settleMetadata.deliveredParts).toBe(1);
@@ -1414,7 +1431,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const first = await collectSettledLateAnswers(args);
-		expect(first).toContain("Late primary diagnostics");
+		expect(first).toContain("rust-analyzer found ");
 		const beforeRows = (await settleRows()).length;
 		publishedAt = t2;
 		const second = await collectSettledLateAnswers(args);
@@ -1735,7 +1752,7 @@ describe("settlement late-answer drain", () => {
 		);
 		expect(guardDuringWait.block).toBe(true);
 		releaseGate?.();
-		expect(await settlePromise).toContain("Late primary diagnostics");
+		expect(await settlePromise).toContain("rust-analyzer found ");
 	});
 
 	it("retires the persisted git-guard record when a settle clean answer clears a primary blocker", async () => {
@@ -1827,7 +1844,7 @@ describe("settlement late-answer drain", () => {
 			...args,
 			sessionId: "settling-session-B",
 		});
-		expect(content).toContain("Late primary diagnostics (rust-analyzer");
+		expect(content).toContain("rust-analyzer found ");
 		expect(content).toContain("late primary warning");
 		const [kept] = peekLatePrimaryPairsToSettle();
 		expect(kept?.deliveredAnswerAtMs).toBe(t1);
@@ -1995,7 +2012,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const text = await collectSettledLateAnswers(args);
-		expect(text).toContain("Late primary diagnostics (rust-analyzer");
+		expect(text).toContain("rust-analyzer found ");
 		expect(text).toContain("blocking A");
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file)?.length ?? 0,
@@ -2064,7 +2081,7 @@ describe("settlement late-answer drain", () => {
 			args.sessionId,
 		);
 		const text = await collectSettledLateAnswers(args);
-		expect(text).toContain("Late primary diagnostics (rust-analyzer");
+		expect(text).toContain("rust-analyzer found ");
 		expect(text).toContain("warning A");
 		expect(
 			args.runtime.blockers.getInlineBlockerDiagnostics(args.file) ?? [],
@@ -2293,7 +2310,7 @@ describe("settlement late-answer drain", () => {
 			answerRecoveryOwed: false,
 		};
 		const delivered = await collectSettledLateAnswers(args);
-		expect(delivered).toContain("Late primary diagnostics (rust-analyzer");
+		expect(delivered).toContain("rust-analyzer found ");
 		expect(delivered).toContain("LATE_WARNING_AFTER_CLEAN");
 		const [kept] = peekLatePrimaryPairsToSettle();
 		expect(kept?.deliveredAnswerAtMs).toBe(t2);
@@ -2645,7 +2662,7 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		);
 	const reasons = async (file: string) =>
 		(await gaps())
-			.filter((row) => row.filePath === file)
+			.filter((row) => row.filePath === normalizeLoggedPath(file))
 			.map((row) => (row.metadata as any).reason);
 
 	it("reads an expired auxiliary on each poll a primary pays for", async () => {
@@ -2951,5 +2968,277 @@ describe("an auxiliary's one allowance per send (#6369)", () => {
 		expect(await reasons(args.file)).toEqual([
 			"late-auxiliary-no-current-answer-at-settle-bound",
 		]);
+	});
+});
+
+describe("#6625 an idle-time scanner answer obeys delta", () => {
+	/** What the settle drain says for one opengrep answer, unedited line 3. */
+	async function idle(
+		severity: 1 | 2,
+		reportedBefore: boolean,
+		dispatched = "",
+		beforeAnswer = () => {},
+	) {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = {
+			severity,
+			message: "from july",
+			code: "rule-x",
+			source: "opengrep",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 5 },
+			},
+		};
+		await dispatchEditedLine(
+			dispatched ? path.join(args.cwd, dispatched) : args.file,
+			args.cwd,
+			content,
+			1,
+			reportedBefore
+				? convertLspDiagnostics([found], args.file, { tool: "opengrep" })
+				: [],
+		);
+		beforeAnswer();
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
+		});
+		markPendingAuxiliaryCoverage(args.file, ["opengrep"], Date.now() - 2000);
+		return JSON.stringify((await collectSettledLateAnswers(args)) ?? null);
+	}
+
+	it.each([
+		["a warning in the baseline", true],
+		["a warning pi-lens cannot place", false],
+	])("starts no request for %s", async (_name, reportedBefore) => {
+		expect(await idle(2, reportedBefore)).toBe("null");
+	});
+
+	it("starts no request for a warning on a file no dispatch has seen", async () => {
+		// RECURRENCE GUARDED: the bounded map dropped the file's evidence, and its
+		// old warnings came back as new.
+		expect(await idle(2, false, "other.py")).toBe("null");
+	});
+
+	it("judges nothing by the last session's writes", async () => {
+		// RECURRENCE GUARDED: the map has no session in its key, so a missing or
+		// partial reset hides a finding the new session was never told.
+		const text = await idle(2, true, "", resetDispatchBaselines);
+		expect(text).toContain("from july");
+	});
+
+	it("starts no request for an old error when the setting is false, and keeps it for turn end", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			expect(await idle(1, true)).toBe("null");
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+
+	it("still starts a request for an error of unknown age when the setting is false", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			const text = await idle(1, false);
+			expect(text).toContain("from july");
+			expect(text).not.toContain("already in the file");
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+
+	it("starts a request for an error the file already had, and asks for a fix", async () => {
+		expect(await idle(1, true)).toContain(
+			"from july (already in the file before this edit; fix it too)",
+		);
+	});
+
+	it("marks an old error old when the answer names the file under another spelling", async () => {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = {
+			severity: 1 as const,
+			message: "from july",
+			code: "rule-x",
+			source: "opengrep",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 5 },
+			},
+		};
+		await dispatchEditedLine(
+			args.file,
+			args.cwd,
+			content,
+			1,
+			convertLspDiagnostics([found], args.file, { tool: "opengrep" }),
+		);
+		const nested = `${args.cwd}${path.sep}sub`;
+		fs.mkdirSync(nested, { recursive: true });
+		const spelling = `${nested}${path.sep}..${path.sep}${path.basename(args.file)}`;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
+		});
+		markPendingAuxiliaryCoverage(spelling, ["opengrep"], Date.now() - 2000);
+		noteLateAnswer(spelling, "opengrep", []);
+		const text = JSON.stringify(
+			(await collectSettledLateAnswers(args)) ?? null,
+		);
+		expect(text).toContain(
+			"from july (already in the file before this edit; fix it too)",
+		);
+		expect(text).toContain("code.py:3:1");
+		expect(text).not.toContain(args.cwd);
+		const error = convertLspDiagnostics([found], args.file, {
+			tool: "opengrep",
+		})[0]!;
+		expect(
+			errorGoneAt(spelling, toldRow(error, "", args.file).id.split("@")[0]!),
+		).toBeDefined();
+	});
+});
+
+describe("#6644 a late primary answer obeys the same delta rule", () => {
+	async function primaryIdle(
+		severities: Array<1 | 2>,
+		{ reported = false }: { reported?: boolean } = {},
+	) {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = severities.map((severity, index) => ({
+			severity,
+			message: severity === 1 ? "ERR-LATE-6644" : "WARN-LATE-6644",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: index },
+				end: { line: 2, character: index + 1 },
+			},
+		}));
+		await dispatchEditedLine(
+			args.file,
+			args.cwd,
+			content,
+			1,
+			reported ? convertLspDiagnostics(found, args.file) : [],
+		);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: found, publishedAt: Date.now() }]]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			Date.now() - 2000,
+			undefined,
+			args.sessionId,
+		);
+		return {
+			args,
+			text: await collectSettledLateAnswers(args),
+		};
+	}
+
+	it("lists the unedited line 3 error and holds the warning", async () => {
+		const { text } = await primaryIdle([1, 2]);
+		expect(text).toContain("ERR-LATE-6644");
+		expect(text).not.toContain("WARN-LATE-6644");
+	});
+
+	it("starts no request for an old primary warning on an unedited line", async () => {
+		const { text } = await primaryIdle([2]);
+		expect(text).toBeUndefined();
+		expect(pendingAuxiliaryCoverageSize()).toBe(1);
+	});
+
+	it("holds an old primary error when requirePreExistingFixes is false", async () => {
+		setRequirePreExistingFixes(false);
+		try {
+			const { text } = await primaryIdle([1], { reported: true });
+			expect(text).toBeUndefined();
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+		} finally {
+			setRequirePreExistingFixes(true);
+		}
+	});
+	it("tells a returning primary error in full after a clean answer and a new prompt", async () => {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(args.file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-BACK-6645",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], args.file)[0]!;
+		const session = SessionManager.inMemory(args.cwd);
+		session.appendCustomMessageEntry("pilens:finding", "old text", false, {
+			deliveries: [{ id: "d", source: "turn-end" }],
+			rows: [
+				{ ...toldRow(error, "code.py", args.file), mtimeMs: t0.getTime() },
+			],
+		});
+		session.appendMessage({
+			role: "user",
+			content: "new prompt",
+			timestamp: Date.now(),
+		} as never);
+		const transcript = readTranscript(session);
+		await dispatchEditedLine(args.file, args.cwd, content, 1, [error]);
+		const t1 = new Date(Date.now() - 2_000);
+		fs.utimesSync(args.file, t1, t1);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["rust-analyzer", { diags: [], publishedAt: t1.getTime() }]]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			t0.getTime() - 1000,
+			undefined,
+			args.sessionId,
+		);
+		await collectSettledLateAnswers({ ...args, transcript });
+		const t2 = new Date(t1.getTime() + 200);
+		fs.utimesSync(args.file, t2, t2);
+		await dispatchEditedLine(args.file, args.cwd, content, 1, [error]);
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([
+					[
+						"rust-analyzer",
+						{ diags: [found], publishedAt: t2.getTime() + 100 },
+					],
+				]),
+		});
+		markPendingLatePrimaryCoverage(
+			args.file,
+			["rust-analyzer"],
+			t2.getTime(),
+			undefined,
+			args.sessionId,
+		);
+		const text = await collectSettledLateAnswers({ ...args, transcript });
+		expect(text).toContain("ERR-BACK-6645");
 	});
 });

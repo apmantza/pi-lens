@@ -207,6 +207,42 @@ describe("one look that holds an install and declaration changes", () => {
 	});
 });
 
+describe("install detection uses exact lockfile names (#6649)", () => {
+	async function expectInstallPublished(name: string): Promise<void> {
+		const lockfile = path.join(tmp, name);
+		fs.writeFileSync(lockfile, "v: 1\n");
+		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
+		fs.writeFileSync(lockfile, "v: 2\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
+		expect(seen).toHaveLength(1);
+		expect(seen[0].sources).toEqual(["install"]);
+		expect(calls.restartRoots).toHaveLength(1);
+	}
+
+	async function expectNoInstallPublished(name: string): Promise<void> {
+		const lockfile = path.join(tmp, name);
+		fs.writeFileSync(lockfile, "v: 1\n");
+		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
+		fs.writeFileSync(lockfile, "v: 2\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(tmp, "tool_result", runtime);
+		expect(seen).toEqual([]);
+		expect(calls.restartRoots).toEqual([]);
+	}
+
+	it("publishes an install when Cargo.lock changes", () =>
+		expectInstallPublished("Cargo.lock"));
+	it("publishes an install when Pipfile.lock changes", () =>
+		expectInstallPublished("Pipfile.lock"));
+	it("publishes an install when aube-lock.yaml changes", () =>
+		expectInstallPublished("aube-lock.yaml"));
+	it("does not publish an install when generated-only lockfile flake.lock changes", () =>
+		expectNoInstallPublished("flake.lock"));
+	it("does not publish an install when generated-only lockfile gradle.lockfile changes", () =>
+		expectNoInstallPublished("gradle.lockfile"));
+});
+
 /**
  * #4742 / #4535 slice 3b. Recurrence: the held-document phase resynced only
  * what a server held, so a module changed on disk that no server had open

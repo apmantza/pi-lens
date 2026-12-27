@@ -57,6 +57,12 @@ const OPTIONS = {
 	"--out": (o, v) => {
 		o.out = v;
 	},
+	"--refresh": (o, v) => {
+		// It becomes a file name in the volume.
+		if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v))
+			throw new UsageError(`--refresh takes a program name, not "${v}"`);
+		o.refresh = v;
+	},
 	"--layers": (o, v) => {
 		o.layers = v.split(",");
 		const unknown = o.layers.filter((layer) => !LAYERS.includes(layer));
@@ -83,6 +89,7 @@ export function parseOptions(argv) {
 		ref: null,
 		against: null,
 		out: null,
+		refresh: null,
 	};
 	let all = false;
 	for (const arg of argv) {

@@ -42,6 +42,7 @@ import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	LATE_AUX_SETTLE_BOUND_MS,
 	LATE_CONFIRM_BUDGET_MS,
 	reconcileLateAnswer,
 	recordLatePrimaryBlockers,
@@ -59,6 +60,14 @@ import {
 import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
+import { fingerprintDocumentContent } from "../../../clients/lsp/document-drift.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	noteLateAnswer,
+	readTranscript,
+	splitLateRows,
+	toldRow,
+} from "../../../clients/transcript-delivery.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
@@ -73,11 +82,19 @@ import {
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	_setRecentPhasesForTest,
+	flushLatencyLog,
+	getLatencyLogPath,
 	getRecentLoggedPhases,
 } from "../../../clients/latency-logger.js";
+import { resetBoundedTelemetry } from "../../../clients/bounded-telemetry.js";
+import { readNdjsonRows } from "../../support/ndjson-rows.js";
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	errorGoneAt,
+	resetLateDelta,
+} from "../../../clients/dispatch/late-delta.js";
 import { takeAgentNudge } from "../../support/agent-nudges.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
@@ -94,6 +111,8 @@ import {
 	simSpawn,
 } from "../../support/sim-lsp-server.js";
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
+import { dispatchEditedLine } from "../../support/late-delta-dispatch.js";
+import { waitFor } from "../interleaving-kit.js";
 import { until } from "../../support/marker-lsp-project.js";
 import {
 	installLspService,
@@ -108,6 +127,8 @@ const { getServersForFileWithConfig } = vi.hoisted(() => ({
 /** A fixture server with `env` on top of this process's own. */
 const fakeLsp = (cwd: string, env: Record<string, string>) =>
 	spawnFakeLspServer({ cwd, env: { ...process.env, ...env } });
+
+beforeEach(() => resetLateDelta());
 
 const DIRTY =
 	"let v = Vec::new();\nlet w = v;\nuse(v);\nfn use(_: Vec<i32>) {}\n";
@@ -756,7 +777,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			// CR J3: the blocking survivor is delivered by the blocker replay
 			// and the persisted record claims it — not advisory-only text.
 			expect(stored?.hasBlockers).toBe(true);
-			expect(content).not.toContain("Late primary diagnostics");
+			expect(content).not.toContain(" found ");
 			expect(content).toContain("borrow of moved value");
 			// The same record the commit gate reads now holds the blocker.
 			expect(
@@ -944,6 +965,40 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("absorb records a clean primary answer in error history", async () => {
+		const { env, runtime, file } = setupGateEnv(
+			"pi-lens-late-primary-absorb-history-",
+		);
+		try {
+			const t0 = new Date(Date.now() - 5_000);
+			fs.utimesSync(file, t0, t0);
+			const error = convertLspDiagnostics(lateError() as any, file)[0]!;
+			noteLateAnswer(file, "rust", [error]);
+			const id = toldRow(error, "", file).id.split("@")[0]!;
+			expect(errorGoneAt(file, id)).toBeUndefined();
+			const t1 = new Date(t0.getTime() + 1000);
+			fs.utimesSync(file, t1, t1);
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				t1.getTime(),
+				undefined,
+				"session-a",
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: [], publishedAt: t1.getTime() + 100 }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "session-a");
+			const t2 = new Date(t1.getTime() + 1000);
+			fs.utimesSync(file, t2, t2);
+			noteLateAnswer(file, "rust", [error]);
+			expect(errorGoneAt(file, id)).toBeGreaterThanOrEqual(t1.getTime() - 1);
 		} finally {
 			env.cleanup();
 		}
@@ -1748,6 +1803,73 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	it("turn-end drain delivers the resolution notice when the pair spells the file differently (#6122)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-alt-prune-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const nested = path.join(env.tmpDir, "nested");
+			fs.mkdirSync(nested, { recursive: true });
+			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}${path.basename(file)}`;
+			const recorded = convertLspDiagnostics(lateError() as any, file);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"rust",
+					recorded,
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			markPendingLatePrimaryCoverage(
+				spelling,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("Resolved this turn");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("turn-end drain does not record a late primary blocker when the coordinator resets mid-probe (#6094 CR R7-M7)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
 			"pi-lens-late-primary-drain-gen-reset-",
@@ -2004,6 +2126,85 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					other,
 					// Older than the rust pair's mark, so the drain's settle is
 					// newer than every row it may retire.
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				(runtime.blockers.getInlineBlockerDiagnostics?.(file) ?? []).map(
+					(d: any) => d.runnerId,
+				),
+			).toEqual(["ruff"]);
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("OTHER-RUNNER-BLOCKER");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain re-renders a partly retired replay part under another pair spelling (#6122)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-alt-replay-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const nested = path.join(env.tmpDir, "nested");
+			fs.mkdirSync(nested, { recursive: true });
+			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}${path.basename(file)}`;
+			markPendingLatePrimaryCoverage(
+				spelling,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			const other = convertLspDiagnostics(
+				[
+					{
+						...lateError()[0]!,
+						severity: 1 as const,
+						code: "R1",
+						message: "OTHER-RUNNER-BLOCKER",
+					},
+				],
+				file,
+			);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"ruff",
+					other,
 					Date.now() - 10_000,
 					fs.readFileSync(file),
 					"session-a",
@@ -2864,8 +3065,9 @@ interface ReplayStep {
 	when: string;
 	atMs: number;
 	messages: string[];
-	/** A second publication for the same text. */
-	then?: { atMs: number; messages: string[] };
+	/** A second publication for the same text, after a progress that begins
+	 *  with the title `notice`. */
+	then?: { atMs: number; messages: string[]; notice?: string };
 	/** What tsserver's sync command says, when it differs from the publish.
 	 *  `asVtsls`: `null`, as vtsls 0.3.0 replies to every ask. */
 	sync?: {
@@ -2914,8 +3116,15 @@ function simReplayServer(
 					},
 				})),
 			});
-		for (const { atMs, messages } of [step, ...(step.then ? [step.then] : [])])
+		const answers: NonNullable<ReplayStep["then"]>[] = [step];
+		if (step.then) answers.push(step.then);
+		for (const { atMs, messages, notice } of answers)
 			setTimeout(() => {
+				if (notice !== undefined)
+					void peer.sendNotification("$/progress", {
+						token: 1,
+						value: { kind: "begin", title: notice },
+					});
 				publish(messages);
 				published();
 			}, atMs);
@@ -2960,10 +3169,13 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	/** `push-only` only publishes; a server under any other id can be asked. */
 	let serverId: string;
 	let offersCommand: boolean;
+	/** Run the edit without delta marks, for #6534's unconfirmed-warning cells. */
+	let noDelta: boolean;
 
 	beforeEach(() => {
 		serverId = "typescript";
 		offersCommand = true;
+		noDelta = false;
 		_setServersForFileForTests(getServersForFileWithConfig);
 		env = setupTestEnvironment("pi-lens-6417-");
 		service = new LSPService();
@@ -2983,6 +3195,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		servers = [];
 		vi.useRealTimers();
 		resetPendingAuxiliaryCoverage();
+		resetLateDelta();
 		env.cleanup();
 	});
 
@@ -3033,7 +3246,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 					input: { path: file, content },
 					content: [{ type: "text", text: "ok" }],
 				},
-				getFlag: () => false,
+				getFlag: (name: string) => noDelta && name === "no-delta",
 				dbg: () => {},
 				runtime,
 				cacheManager,
@@ -3174,6 +3387,38 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			),
 		).toBe(true);
 	}
+
+	// Recurrence (#6634): Expert answered an edit during its engine's start with
+	// an empty publish after 1 ms. It read confirmed clean, so nothing was owed
+	// and the compile error never reached the agent.
+	it("an edit while Expert starts: unconfirmed, and the late error is told once", async () => {
+		serverId = "expert";
+		offersCommand = false;
+		serve(
+			[
+				{
+					when: "'x'",
+					atMs: 1,
+					messages: [],
+					then: {
+						atMs: LATE_MS,
+						messages: ["ERR-ONE"],
+						notice: "Finding Completion Candidates",
+					},
+				},
+			],
+			true,
+		);
+		await warmPipeline();
+		fakeClock();
+		expect(await edit(BROKEN)).not.toContain("ERR-ONE");
+		expect(rows()).toEqual([]);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		await published();
+		expect(await turnEnd()).toContain("ERR-ONE");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+		expect((await settle()) ?? "").not.toContain("ERR-ONE");
+	}, 40_000);
 
 	it("fix, clean answer late: turn end drops it and says Resolved once", async () => {
 		await errorThenLateAnswer([]);
@@ -3344,6 +3589,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	])(
 		"a warning the server did not confirm, told by %s: told once, asked about again",
 		async (_reader, read) => {
+			noDelta = true;
 			const sync = { refused: true };
 			await errorThenLateAnswer(["WARN-ONE"], true, [], sync);
 			await published();
@@ -4216,4 +4462,2253 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			expect(retireAfter([own], answer)).toEqual(["lsp/typescript: ROW-0"]);
 		});
 	});
+});
+
+describe("a primary that starts after the edit wait delivers its first answer (#6644)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	let service: LSPService;
+	let runtime: RuntimeCoordinator;
+	let cacheManager: CacheManager;
+	let file: string;
+	const sims: ReturnType<typeof simSpawn>[] = [];
+	const gates: Array<ReturnType<typeof deferred<void>>> = [];
+	function deferred<T = void>() {
+		let resolve!: (value: T | Promise<T>) => void;
+		let reject!: (reason: unknown) => void;
+		const promise = new Promise<T>((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		return { promise, resolve, reject };
+	}
+
+	function coldServer(opts: {
+		id: string;
+		gate: ReturnType<typeof deferred<void>>;
+		role?: "auxiliary";
+		pull?: boolean;
+		message?: string;
+		diagnostics?: boolean;
+		severity?: 1 | 2;
+		line?: number;
+		hangPull?: boolean;
+		onPull?: () => void;
+		save?: boolean;
+		didCreate?: boolean;
+		quietOpen?: boolean;
+		onInitialize?: () => void;
+	}) {
+		gates.push(opts.gate);
+		const didOpens: Array<{ uri: string; text: string }> = [];
+		const didSaves: Array<{ uri: string; text?: string }> = [];
+		const notifications: Array<{ method: string; params: any }> = [];
+		const pulls: string[] = [];
+		const message = opts.message ?? "COLD-ERR";
+		const line = opts.line ?? 0;
+		const diag = {
+			range: {
+				start: { line, character: 0 },
+				end: { line, character: 1 },
+			},
+			severity: opts.severity ?? 1,
+			code: "E6644",
+			source: "sim",
+			message,
+		};
+		const sim = simSpawn(
+			(peer, uri, _text, version) => {
+				if (opts.pull || opts.quietOpen) return;
+				void peer.sendNotification("textDocument/publishDiagnostics", {
+					uri,
+					version,
+					diagnostics: opts.diagnostics === false ? [] : [diag],
+				});
+			},
+			{
+				onInitialize: opts.onInitialize,
+				onDidOpen: (uri, text) => {
+					didOpens.push({ uri, text });
+				},
+				onDidSave: (uri, text) => {
+					didSaves.push({ uri, text });
+				},
+				onNotification: (method, params) => {
+					notifications.push({ method, params });
+				},
+				...(opts.save && {
+					textDocumentSync: { openClose: true, change: 1, save: true },
+				}),
+				...(opts.didCreate && {
+					extraCapabilities: {
+						workspace: {
+							fileOperations: {
+								didCreate: {
+									filters: [
+										{
+											scheme: "file",
+											pattern: { glob: "**/*.ts" },
+										},
+									],
+								},
+							},
+						},
+					},
+				}),
+				...(opts.pull && {
+					onPull: async (uri: string) => {
+						pulls.push(uri);
+						opts.onPull?.();
+						if (opts.hangPull) await new Promise<never>(() => {});
+						return opts.diagnostics === false ? [] : [diag];
+					},
+				}),
+			},
+		);
+		sims.push(sim);
+		const server = {
+			id: opts.id,
+			name: "fake-" + opts.id,
+			extensions: [".ts"],
+			...(opts.role && { role: opts.role }),
+			idleEviction: "resident" as const,
+			root: async () => env.tmpDir,
+			spawn: async () => {
+				await opts.gate.promise;
+				return sim.spawn();
+			},
+		};
+		return { server, didOpens, didSaves, pulls, notifications };
+	}
+
+	function register(servers: ReturnType<typeof coldServer>["server"][]) {
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".ts") ? servers : [],
+		);
+	}
+
+	function writeDisk(content: string) {
+		fs.writeFileSync(file, content);
+	}
+
+	async function touch(filePath: string, content: string, extra: any = {}) {
+		return service.touchFile(filePath, content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "dispatch",
+			maxClientWaitMs: 50,
+			sessionId: "cold",
+			...extra,
+		});
+	}
+
+	async function touchWritten(content: string, extra: any = {}) {
+		writeDisk(content);
+		return touch(file, content, extra);
+	}
+
+	async function turnEnd() {
+		await handleTurnEnd({
+			ctxCwd: env.tmpDir,
+			getFlag: (name: string) => name === "lens-guard",
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => ({
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					summary: "skipped",
+				}),
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+			sessionId: "cold",
+		} as any);
+		return (
+			cacheManager.readCache<{ content: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data?.content ?? ""
+		);
+	}
+
+	function markEdit(files: string[] = [file]) {
+		for (const path of files)
+			cacheManager.addModifiedRange(
+				path,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"cold",
+			);
+	}
+
+	const missingLine = () =>
+		takeAgentNudge(runtime.sessionScope)
+			?.messages.map((message) => message.content)
+			.join("\n") ?? "";
+	/** Text other than the fixed "not clean" warning claiming a clean result. */
+	const claimsClean = (text: string) =>
+		/\bclean\b/i.test(text.replace(/\bnot clean\b/gi, ""));
+	const gapRows = async (serverId: string) => {
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		return read.rows.filter(
+			(row) =>
+				row.phase === "lsp_scanner_coverage_gap" &&
+				(row.metadata as any)?.serverIds?.includes(serverId),
+		);
+	};
+	const pairGivenUpReason = (pair: {
+		filePath: string;
+		serverId: string;
+		markedAtMs: number;
+	}) =>
+		(pairStore as any).pendingPairGivenUpReason?.(pair) as string | undefined;
+	const givenUpReason = (serverId: string) => {
+		const pair = peekPendingLatePrimaryCoverage().find(
+			(candidate) => candidate.serverId === serverId,
+		);
+		return pair ? pairGivenUpReason(pair) : undefined;
+	};
+
+	async function waitForPublished(
+		serverId: string,
+		filePath: string,
+		after: number,
+	) {
+		let at = 0;
+		const read = async () => {
+			const entry = (
+				await service.readCachedDiagnosticsForServers(
+					filePath,
+					new Set([serverId]),
+				)
+			).get(serverId);
+			at = entry?.publishedAt ?? 0;
+		};
+		const ok = await until(() => {
+			void read();
+			return at > after;
+		}, 5_000);
+		expect(ok).toBe(true);
+	}
+
+	async function pauseFileOpen() {
+		const fsPromises = fs.promises;
+		const original = fsPromises.open;
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		let paused = false;
+		const spy = vi.spyOn(fsPromises, "open").mockImplementation(((
+			target: any,
+			...args: any[]
+		) => {
+			const invoke = () =>
+				(original as (...a: any[]) => Promise<any>).call(
+					fsPromises,
+					target,
+					...args,
+				);
+			if (!paused && target === file) {
+				paused = true;
+				entered.resolve();
+				return release.promise.then(invoke);
+			}
+			return invoke();
+		}) as typeof fsPromises.open);
+		return { entered, release, restore: () => spy.mockRestore() };
+	}
+
+	async function pauseAfterFileOpen() {
+		const fsPromises = fs.promises;
+		const original = fsPromises.open;
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		let paused = false;
+		const spy = vi.spyOn(fsPromises, "open").mockImplementation(((
+			target: any,
+			...args: any[]
+		) => {
+			const invoke = async () => {
+				const handle = await (original as (...a: any[]) => Promise<any>).call(
+					fsPromises,
+					target,
+					...args,
+				);
+				if (!paused && target === file) {
+					paused = true;
+					entered.resolve();
+					await release.promise;
+				}
+				return handle;
+			};
+			return invoke();
+		}) as typeof fsPromises.open);
+		return { entered, release, restore: () => spy.mockRestore() };
+	}
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-cold-primary-");
+		service = new LSPService();
+		installLspService(service);
+		resetPendingAuxiliaryCoverage();
+		resetDegradationLedger();
+		resetBoundedTelemetry();
+		runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		runtime.setTelemetryIdentity({ sessionId: "cold" });
+		runtime.beginTurn();
+		cacheManager = new CacheManager(false);
+		file = path.join(env.tmpDir, "main.ts");
+		_setServersForFileForTests(getServersForFileWithConfig);
+	});
+
+	afterEach(async () => {
+		for (const gate of gates) gate.reject(new Error("test cleanup"));
+		gates.length = 0;
+		await service.shutdown();
+		for (const sim of sims) sim.dispose();
+		sims.length = 0;
+		vi.useRealTimers();
+		vi.unstubAllEnvs();
+		getServersForFileWithConfig.mockReset();
+		resetPendingAuxiliaryCoverage();
+		resetLateDelta();
+		resetDegradationLedger();
+		env.cleanup();
+	});
+
+	it("a cold push primary that starts after the edit wait delivers its first answer at turn end", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-push",
+			gate,
+			message: "COLD-PUSH-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		expect(cold.didOpens).toHaveLength(0);
+		const mark = peekPendingLatePrimaryCoverage()[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-push", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-PUSH-ERR");
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didOpens[0]?.text).toBe(content);
+		expect(
+			runtime.blockers.getInlineBlockerDiagnostics(file)?.length ?? 0,
+		).toBeGreaterThan(0);
+	}, 30_000);
+
+	it("a cold pull-only primary finishes after the edit wait and its first pull is delivered", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-pull",
+			gate,
+			pull: true,
+			message: "COLD-PULL-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(0);
+		const mark = peekPendingLatePrimaryCoverage()[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		const pulled = await until(() => cold.pulls.length > 0, 5_000);
+		expect(pulled).toBe(true);
+		await waitForPublished("cold-pull", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-PULL-ERR");
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.pulls).toHaveLength(1);
+	}, 30_000);
+
+	it("a with-auxiliary edit marks a spawning primary while the warm auxiliary answers", async () => {
+		const gate = deferred<void>();
+		const primary = coldServer({
+			id: "cold-primary",
+			gate,
+			message: "COLD-WITH-AUX-ERR",
+		});
+		const warmGate = deferred<void>();
+		warmGate.resolve();
+		const aux = coldServer({
+			id: "aux-cold",
+			gate: warmGate,
+			role: "auxiliary",
+			diagnostics: false,
+		});
+		register([primary.server, aux.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		const warmed = await service.getAuxiliaryClientsForFile(
+			file,
+			new Set(["aux-cold"]),
+		);
+		expect(warmed).toHaveLength(1);
+		await touch(file, content, {
+			clientScope: "with-auxiliary",
+			auxiliaryServerIds: ["aux-cold"],
+		});
+		const pairs = peekPendingLatePrimaryCoverage();
+		expect(pairs).toHaveLength(1);
+		expect(pairs[0]?.serverId).toBe("cold-primary");
+		const mark = pairs[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => primary.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-primary", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-WITH-AUX-ERR");
+	}, 30_000);
+
+	it("two files waiting on one spawn open current bytes, skip a deleted file, and never send stale text", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-multi",
+			gate,
+			message: "COLD-MULTI-ERR",
+		});
+		register([cold.server]);
+		const fileB = path.join(env.tmpDir, "other.ts");
+		const oldText = "export const a: number = 1;\n";
+		const newText = "export const a: number = 2;\n";
+		const bText = "export const b: number = 1;\n";
+		await touchWritten(oldText);
+		writeDisk(newText);
+		await touch(file, newText);
+		fs.writeFileSync(fileB, bText);
+		fs.utimesSync(fileB, new Date(), new Date());
+		await touch(fileB, bText);
+		expect(peekPendingLatePrimaryCoverage().length).toBeGreaterThanOrEqual(2);
+		fs.unlinkSync(fileB);
+		const mark = peekPendingLatePrimaryCoverage().find(
+			(p) => p.filePath === file,
+		)!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		const opensForA = cold.didOpens.filter((o) => o.uri.endsWith("main.ts"));
+		const opensForB = cold.didOpens.filter((o) => o.uri.endsWith("other.ts"));
+		expect(opensForA).toHaveLength(1);
+		expect(opensForA[0]?.text).toBe(newText);
+		await waitForPublished("cold-multi", file, mark);
+		markEdit([file]);
+		expect(await turnEnd()).toContain("COLD-MULTI-ERR");
+		expect(opensForB).toHaveLength(0);
+	}, 30_000);
+
+	it("a file deleted before its primary is up drops its pair with no gap or missing-answer message", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-deleted",
+			gate,
+			message: "COLD-DELETED-ERR",
+		});
+		register([cold.server]);
+		const fileB = path.join(env.tmpDir, "deleted.ts");
+		const content = "export const a: number = 1;\n";
+		const bText = "export const b: number = 1;\n";
+		await touchWritten(content);
+		fs.writeFileSync(fileB, bText);
+		fs.utimesSync(fileB, new Date(), new Date());
+		await touch(fileB, bText);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
+		fs.unlinkSync(fileB);
+		const mark = peekPendingLatePrimaryCoverage().find(
+			(p) => p.filePath === file,
+		)!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-deleted", file, mark);
+		markEdit([file, fileB]);
+		const text = await turnEnd();
+		expect(text).toContain("COLD-DELETED-ERR");
+		expect(
+			peekPendingLatePrimaryCoverage().filter((p) => p.filePath === fileB),
+		).toEqual([]);
+		markPendingLatePrimaryCoverage(
+			fileB,
+			["cold-deleted"],
+			Date.now(),
+			undefined,
+			"cold",
+		);
+		await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		expect(
+			peekPendingLatePrimaryCoverage().filter((p) => p.filePath === fileB),
+		).toEqual([]);
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		const gaps = read.rows.filter(
+			(r) =>
+				r.phase === "lsp_scanner_coverage_gap" &&
+				(r.metadata as any)?.serverIds?.includes("cold-deleted"),
+		);
+		expect(gaps).toEqual([]);
+		const nudge = takeAgentNudge(runtime.sessionScope);
+		const message = nudge?.messages.map((m) => m.content).join("\n") ?? "";
+		expect(message).not.toContain("No current answer from cold-deleted");
+	}, 30_000);
+
+	it("a touch racing the ready hook sends one didOpen for the file", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-race",
+			gate,
+			message: "COLD-RACE-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const racing = touch(file, content);
+		gate.resolve();
+		await racing;
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await until(() => cold.didOpens.length > 1, 200);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didOpens[0]?.text).toBe(content);
+	}, 30_000);
+
+	it("turn end and settle re-arm a pair whose spawn is still in flight, then the first answer delivers", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-flight",
+			gate,
+			message: "COLD-FLIGHT-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		const mark = Date.now();
+		markPendingLatePrimaryCoverage(
+			file,
+			["cold-flight"],
+			mark,
+			undefined,
+			"cold",
+		);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		markEdit();
+		const first = await turnEnd();
+		expect(first).not.toContain("COLD-FLIGHT-ERR");
+		const afterTurn = peekPendingLatePrimaryCoverage();
+		expect(afterTurn).toHaveLength(1);
+		expect(afterTurn[0]?.rearmCount).toBe(1);
+		const settled = await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		expect(settled).toBeUndefined();
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-flight", file, mark);
+		markEdit();
+		expect(await turnEnd()).toContain("COLD-FLIGHT-ERR");
+	}, 30_000);
+
+	it("a late primary warning on an unedited line is held at turn end in delta mode", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-warn",
+			gate,
+			severity: 2,
+			line: 2,
+			message: "COLD-WARN",
+		});
+		register([cold.server]);
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const mark = peekPendingLatePrimaryCoverage()[0]!.markedAtMs;
+		gate.resolve();
+		const opened = await until(() => cold.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		await waitForPublished("cold-warn", file, mark);
+		await dispatchEditedLine(file, env.tmpDir, content, 1);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).not.toContain("COLD-WARN");
+	}, 30_000);
+
+	it("records a degradation when the late open cannot read the file", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read", gate });
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.unlinkSync(file);
+		fs.mkdirSync(file);
+		gate.resolve();
+		const recorded = await until(
+			() =>
+				getDegradationSummary().some(
+					(group) => group.kind === "lsp-late-primary-open",
+				),
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const summary = getDegradationSummary();
+		expect(
+			summary.filter((group) => group.kind === "lsp-late-primary-open"),
+		).toMatchObject([{ count: 1 }]);
+		expect(
+			summary.filter((group) => group.kind === "project-file-unreadable"),
+		).toEqual([]);
+		expect(givenUpReason("cold-read")).toBeUndefined();
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("shutdown during the ready hook's hanging pull settles the hook with no pending timer or rejection", async () => {
+		const gate = deferred<void>();
+		const pullStarted = deferred<void>();
+		const cold = coldServer({
+			id: "cold-hang",
+			gate,
+			pull: true,
+			hangPull: true,
+			onPull: () => pullStarted.resolve(),
+		});
+		register([cold.server]);
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		process.on("unhandledRejection", onUnhandled);
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const released = deferred<void>();
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: unknown[]) => {
+				(originalRelease as (...a: unknown[]) => void)(...args);
+				released.resolve();
+			});
+		try {
+			await touchWritten("export const a: number = 1;\n");
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			gate.resolve();
+			await onFakedClock(pullStarted.promise);
+			expect(cold.pulls).toHaveLength(1);
+			expect(vi.getTimerCount()).toBeGreaterThan(0);
+			let shutdownDone = false;
+			let releasedDone = false;
+			void service.shutdown().then(() => {
+				shutdownDone = true;
+			});
+			void released.promise.then(() => {
+				releasedDone = true;
+			});
+			await waitFor(
+				() => shutdownDone && releasedDone,
+				(settled) => settled,
+				{
+					timeoutMs: 4_000,
+					yieldControl: () => new Promise((resolve) => setImmediate(resolve)),
+				},
+			);
+			expect(shutdownDone).toBe(true);
+			expect(releasedDone).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(unhandled).toEqual([]);
+		} finally {
+			releaseSpy.mockRestore();
+			vi.useRealTimers();
+			process.off("unhandledRejection", onUnhandled);
+		}
+	}, 30_000);
+
+	it("a spawned primary that never comes up ends as a recorded coverage gap, not clean", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-fail", gate });
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		markPendingLatePrimaryCoverage(
+			file,
+			["cold-fail"],
+			Date.now(),
+			undefined,
+			"cold",
+		);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.reject(new Error("spawn failed for #6644"));
+		await until(() => false, 100);
+		markEdit();
+		await turnEnd();
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		const gaps = read.rows.filter(
+			(r) =>
+				r.phase === "lsp_scanner_coverage_gap" &&
+				(r.metadata as any)?.source === "late-primary",
+		);
+		expect(gaps.length).toBeGreaterThanOrEqual(1);
+		expect(
+			gaps.some(
+				(r) => (r.metadata as any)?.reason === "late-primary-client-gone",
+			),
+		).toBe(true);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+	}, 30_000);
+	it("a primary ready between selection and the mark is opened from state", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-miss",
+			gate,
+			message: "COLD-MISS-ERR",
+		});
+		register([cold.server]);
+		gate.resolve();
+		const registry = (service as any).clientRegistry;
+		const original = service.getClientForFile.bind(service);
+		let missed = false;
+		const spy = vi
+			.spyOn(service, "getClientForFile")
+			.mockImplementation(async (...args: any[]) => {
+				if (!missed) {
+					missed = true;
+					const server = getServersForFileWithConfig(args[0]).find(
+						(candidate: any) => candidate.id === "cold-miss",
+					);
+					if (server)
+						await registry.ensureClientForServer(args[0], server, args[3]);
+					return undefined;
+				}
+				return (original as any)(...args);
+			});
+		try {
+			await touchWritten("export const a: number = 1;\n");
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			const opened = await until(() => cold.didOpens.length > 0, 2_000);
+			expect(opened).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a primary ready while turn end holds the drained pair is opened after the re-arm", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-rearm",
+			gate,
+			message: "COLD-REARM-ERR",
+		});
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		markEdit();
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				entered.resolve();
+				await release.promise;
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			const pending = turnEnd();
+			await entered.promise;
+			gate.resolve();
+			const alive = await until(() => service.getAliveClientCount() > 0, 5_000);
+			expect(alive).toBe(true);
+			await new Promise((resolve) => setImmediate(resolve));
+			release.resolve();
+			await pending;
+			const opened = await until(() => cold.didOpens.length > 0, 2_000);
+			expect(opened).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a primary ready while settle holds the pair is opened without waiting for release", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-settle",
+			gate,
+			message: "COLD-SETTLE-ERR",
+		});
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				entered.resolve();
+				await release.promise;
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			const pending = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await entered.promise;
+			gate.resolve();
+			const alive = await until(() => service.getAliveClientCount() > 0, 5_000);
+			expect(alive).toBe(true);
+			const opened = await until(() => cold.didOpens.length > 0, 2_000);
+			expect(opened).toBe(true);
+			release.resolve();
+			await pending;
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("records a fully covered sync after a late open", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-sync",
+			gate,
+			message: "COLD-SYNC-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		expect((service as any).documentDrift.peek(file)?.fingerprint).toBe(
+			fingerprintDocumentContent(content),
+		);
+	}, 30_000);
+
+	it("an over-limit late open tells the agent once at turn end, never clean, with no didOpen", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-limit-turn", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-limit-turn") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		const givenUp = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-limit-turn",
+		)!;
+		const rootSpy = vi.spyOn(
+			(service as any).clientRegistry,
+			"resolveServerRoot",
+		);
+		rootSpy.mockClear();
+		await service.reconcilePendingPrimaryOpen(file, "cold-limit-turn");
+		await service.reconcilePendingPrimaryOpen(undefined, "cold-limit-turn");
+		expect(rootSpy).not.toHaveBeenCalled();
+		rootSpy.mockRestore();
+		expect(
+			peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.serverId === "cold-limit-turn",
+			),
+		).toBe(givenUp);
+		markEdit();
+		const text = await turnEnd();
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-limit-turn");
+		expect(claimsClean(line)).toBe(false);
+		expect(claimsClean(text)).toBe(false);
+		const gaps = await gapRows("cold-limit-turn");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-limit-turn")).toHaveLength(1);
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-limit-turn",
+			),
+		).toEqual([]);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("an over-limit late open at settle then turn end tells and records once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-limit-settle", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-limit-settle") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		markEdit();
+		await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-limit-settle");
+		expect(claimsClean(line)).toBe(false);
+		const gaps = await gapRows("cold-limit-settle");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			)?.count,
+		).toBe(1);
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-limit-settle")).toHaveLength(1);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-scanner-coverage-gap",
+			)?.count,
+		).toBe(1);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("a declined late document tells the agent once at turn end, never clean, with no didOpen", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-declined-turn", gate });
+		register([Object.assign(cold.server, { servesDocument: () => false })]);
+		await touchWritten("const a = 1;\n");
+		gate.resolve();
+		const marked = await until(
+			() =>
+				givenUpReason("cold-declined-turn") ===
+				"late-primary-document-declined",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		markEdit();
+		const text = await turnEnd();
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-declined-turn");
+		expect(claimsClean(line)).toBe(false);
+		expect(claimsClean(text)).toBe(false);
+		const gaps = await gapRows("cold-declined-turn");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe(
+			"late-primary-document-declined",
+		);
+		markEdit();
+		await turnEnd();
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+		expect(await gapRows("cold-declined-turn")).toHaveLength(1);
+		expect(cold.didOpens).toHaveLength(0);
+	}, 30_000);
+
+	it("given up while turn end holds the drained pair still tells the agent once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-held-up", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const held = peekPendingLatePrimaryCoverage()[0]!;
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		(cold.server as any).root = async () => {
+			enteredRoot.resolve();
+			await releaseRoot.promise;
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async () => {
+				enteredProbe.resolve();
+				await releaseProbe.promise;
+				return new Map([
+					[
+						"cold-held-up",
+						{ diags: [], answerRecoveryOwed: false, hasSpoken: true },
+					],
+				]);
+			});
+		try {
+			markEdit();
+			const pending = turnEnd();
+			await enteredProbe.promise;
+			fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+			releaseRoot.resolve();
+			const marked = await until(
+				() => pairGivenUpReason(held) !== undefined,
+				2_000,
+			);
+			expect(marked).toBe(true);
+			releaseProbe.resolve();
+			await pending;
+			const line = missingLine();
+			expect(line).toContain("No current answer from cold-held-up");
+			expect(claimsClean(line)).toBe(false);
+			const gaps = await gapRows("cold-held-up");
+			expect(gaps).toHaveLength(1);
+			expect((gaps[0]?.metadata as any)?.reason).toBe(
+				"late-primary-sync-limit",
+			);
+			expect(cold.didOpens).toHaveLength(0);
+			expect(
+				peekPendingLatePrimaryCoverage().filter(
+					(pair) => pair.serverId === "cold-held-up",
+				),
+			).toEqual([]);
+			markEdit();
+			await turnEnd();
+			expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+			expect(await gapRows("cold-held-up")).toHaveLength(1);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("given up while settle holds the claimed pair still tells the agent once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-claim-up", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const held = peekPendingLatePrimaryCoverage()[0]!;
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		const spy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async () => {
+				enteredProbe.resolve();
+				await releaseProbe.promise;
+				return new Map([
+					[
+						"cold-claim-up",
+						{ diags: [], answerRecoveryOwed: false, hasSpoken: true },
+					],
+				]);
+			});
+		try {
+			markEdit();
+			const pending = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await enteredProbe.promise;
+			fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+			gate.resolve();
+			const marked = await until(
+				() => pairGivenUpReason(held) === "late-primary-sync-limit",
+				5_000,
+			);
+			expect(marked).toBe(true);
+			releaseProbe.resolve();
+			await pending;
+			const line = missingLine();
+			expect(line).toContain("No current answer from cold-claim-up");
+			expect(claimsClean(line)).toBe(false);
+			const gaps = await gapRows("cold-claim-up");
+			expect(gaps).toHaveLength(1);
+			expect((gaps[0]?.metadata as any)?.reason).toBe(
+				"late-primary-sync-limit",
+			);
+			expect(
+				peekPendingLatePrimaryCoverage().filter(
+					(pair) => pair.serverId === "cold-claim-up",
+				),
+			).toEqual([]);
+			expect(cold.didOpens).toHaveLength(0);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 30_000);
+
+	it("an over-limit file shrunk and edited again gets a normal answer on the next touch", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-recover",
+			gate,
+			message: "COLD-RECOVER-ERR",
+		});
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-recover") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		const recovered = "const a = 2;\n";
+		await touchWritten(recovered);
+		const opened = await until(() => cold.didOpens.length > 0, 2_000);
+		expect(opened).toBe(true);
+		expect(cold.didOpens.at(-1)?.text).toBe(recovered);
+		const mark = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-recover",
+		)?.markedAtMs;
+		if (mark !== undefined) await waitForPublished("cold-recover", file, mark);
+		markEdit();
+		const text = await turnEnd();
+		expect(text).toContain("COLD-RECOVER-ERR");
+		expect(missingLine()).not.toContain("No current answer from cold-recover");
+		expect(await gapRows("cold-recover")).toHaveLength(0);
+	}, 30_000);
+
+	it("a late open past the sync limit ends given up and no longer opens", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-limit", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-limit") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-limit",
+			),
+		).toHaveLength(1);
+		await flushLatencyLog();
+		expect(await gapRows("cold-limit")).toEqual([]);
+		markEdit();
+		await turnEnd();
+		expect(missingLine()).toContain("No current answer from cold-limit");
+		const gaps = await gapRows("cold-limit");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+	}, 30_000);
+	it("a late open whose read is refused as too large ends given up as a sync limit", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-limit", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		fs.truncateSync(file, 8 * 1024 * 1024 + 1);
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-read-limit") === "late-primary-sync-limit",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		markEdit();
+		await turnEnd();
+		expect(missingLine()).toContain("No current answer from cold-read-limit");
+		const gaps = await gapRows("cold-read-limit");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+	}, 30_000);
+
+	it("a late open sends no didSave when its collecting touch did not request a save", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-unsaved",
+			gate,
+			save: true,
+		});
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		expect(client).toBeDefined();
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toEqual([]);
+	}, 30_000);
+
+	it("a late open sends didSave when its collecting touch requested a save", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-saved", gate, save: true });
+		register([cold.server]);
+		await touchWritten("export const a: number = 1;\n", { saved: true });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		expect(client).toBeDefined();
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	// #5957: plugin-less TypeScript received a Vue file through the late open.
+	it("a server that starts late and declines the document is never sent it", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-declines", gate });
+		register([Object.assign(cold.server, { servesDocument: () => false })]);
+		await touchWritten("const a = 1;\n");
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		gate.resolve();
+		const marked = await until(
+			() => givenUpReason("cold-declines") === "late-primary-document-declined",
+			5_000,
+		);
+		expect(marked).toBe(true);
+		expect(cold.didOpens).toHaveLength(0);
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-declines",
+			),
+		).toHaveLength(1);
+		await touchWritten("const a = 2;\n");
+		expect(cold.didOpens).toHaveLength(0);
+		const gaveUpAgain = await until(
+			() => givenUpReason("cold-declines") === "late-primary-document-declined",
+			2_000,
+		);
+		expect(gaveUpAgain).toBe(true);
+		await flushLatencyLog();
+		expect(await gapRows("cold-declines")).toEqual([]);
+	}, 30_000);
+	it("turn end records a primary clean answer so a later returning error is told", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-TURN-BACK",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		const session = SessionManager.inMemory(env.tmpDir);
+		session.appendCustomMessageEntry("pilens:finding", "old", false, {
+			deliveries: [{ id: "d", source: "turn-end" }],
+			rows: [{ ...toldRow(error, "main.ts", file), mtimeMs: t0.getTime() }],
+		});
+		session.appendMessage({
+			role: "user",
+			content: "new prompt",
+			timestamp: Date.now(),
+		} as never);
+		const transcript = readTranscript(session);
+		await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+		const t1 = new Date(t0.getTime() + 2_000);
+		fs.utimesSync(file, t1, t1);
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn",
+							{
+								diags: [],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime(),
+							},
+						],
+					]),
+			);
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn"],
+				t0.getTime() + 1_000,
+				undefined,
+				"cold",
+			);
+			markEdit();
+			await turnEnd();
+			const t2 = new Date(t1.getTime() + 200);
+			fs.utimesSync(file, t2, t2);
+			await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+			readSpy.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn",
+							{
+								diags: [found],
+								answerRecoveryOwed: false,
+								publishedAt: t2.getTime() + 100,
+							},
+						],
+					]),
+			);
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn"],
+				t2.getTime(),
+				undefined,
+				"cold",
+			);
+			const text = await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+				transcript,
+			});
+			expect(text).toContain("ERR-TURN-BACK");
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("turn end records a primary error answer so the error history knows it returned", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-TURN-NOTE",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		const session = SessionManager.inMemory(env.tmpDir);
+		session.appendCustomMessageEntry("pilens:finding", "old", false, {
+			deliveries: [{ id: "d", source: "turn-end" }],
+			rows: [{ ...toldRow(error, "main.ts", file), mtimeMs: t0.getTime() }],
+		});
+		session.appendMessage({
+			role: "user",
+			content: "new prompt",
+			timestamp: Date.now(),
+		} as never);
+		const transcript = readTranscript(session);
+		await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+		const t1 = new Date(t0.getTime() + 2_000);
+		fs.utimesSync(file, t1, t1);
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn2",
+							{
+								diags: [],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime(),
+							},
+						],
+					]),
+			);
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn2"],
+				t0.getTime() + 1_000,
+				undefined,
+				"cold",
+			);
+			await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+				transcript,
+			});
+			const t2 = new Date(t1.getTime() + 200);
+			fs.utimesSync(file, t2, t2);
+			await dispatchEditedLine(file, env.tmpDir, content, 1, [error]);
+			readSpy.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-turn2",
+							{
+								diags: [found],
+								answerRecoveryOwed: false,
+								publishedAt: t2.getTime() + 100,
+							},
+						],
+					]),
+			);
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-turn2"],
+				t2.getTime(),
+				undefined,
+				"cold",
+			);
+			markEdit();
+			await turnEnd();
+			const split = splitLateRows([{ ...error, lateDelta: "old" }], {
+				file: "main.ts",
+				filePath: file,
+				transcript,
+			});
+			expect(split.listed.map((row) => row.message)).toContain("ERR-TURN-NOTE");
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a partial primary answer at settle leaves the earlier error in history", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-PARTIAL-SETTLE",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		noteLateAnswer(file, "cold-partial-settle", [error]);
+		const id = toldRow(error, "", file).id.split("@")[0]!;
+		expect(errorGoneAt(file, id)).toBeUndefined();
+		const t1 = new Date(t0.getTime() + 1000);
+		fs.utimesSync(file, t1, t1);
+		const warning = {
+			...found,
+			severity: 2 as const,
+			message: "WARN-PARTIAL-SETTLE",
+			code: "warn-x",
+		};
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-partial-settle",
+							{
+								diags: [warning],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime() + 100,
+								progressActive: true,
+							},
+						],
+					]),
+			);
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-partial-settle"],
+				t1.getTime(),
+				undefined,
+				"cold",
+			);
+			const pending = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await vi.advanceTimersByTimeAsync(LATE_AUX_SETTLE_BOUND_MS + 10);
+			await pending;
+			const t2 = new Date(t1.getTime() + 1000);
+			fs.utimesSync(file, t2, t2);
+			noteLateAnswer(file, "cold-partial-settle", [error]);
+			expect(errorGoneAt(file, id)).toBeUndefined();
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a partial primary answer at turn end leaves the earlier error in history", async () => {
+		const content = "const one = 1;\nconst two = 2;\nconst three = 3;\n";
+		fs.writeFileSync(file, content);
+		const t0 = new Date(Date.now() - 5_000);
+		fs.utimesSync(file, t0, t0);
+		const found = {
+			severity: 1 as const,
+			message: "ERR-PARTIAL-TURN",
+			code: "rule-x",
+			source: "rustc",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 1 },
+			},
+		};
+		const error = convertLspDiagnostics([found], file)[0]!;
+		noteLateAnswer(file, "cold-partial-turn", [error]);
+		const id = toldRow(error, "", file).id.split("@")[0]!;
+		expect(errorGoneAt(file, id)).toBeUndefined();
+		const t1 = new Date(t0.getTime() + 1000);
+		fs.utimesSync(file, t1, t1);
+		const warning = {
+			...found,
+			severity: 2 as const,
+			message: "WARN-PARTIAL-TURN",
+			code: "warn-x",
+		};
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"cold-partial-turn",
+							{
+								diags: [warning],
+								answerRecoveryOwed: false,
+								publishedAt: t1.getTime() + 100,
+								progressActive: true,
+							},
+						],
+					]),
+			);
+		vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "0");
+		try {
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-partial-turn"],
+				t1.getTime(),
+				undefined,
+				"cold",
+			);
+			markEdit();
+			await turnEnd();
+			const t2 = new Date(t1.getTime() + 1000);
+			fs.utimesSync(file, t2, t2);
+			noteLateAnswer(file, "cold-partial-turn", [error]);
+			expect(errorGoneAt(file, id)).toBeUndefined();
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("saved then unsaved touch keeps the save request for the late open", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-save-merge", gate, save: true });
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first, { saved: true });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		await touchWritten(second, { saved: false });
+		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
+			saved: true,
+			silent: false,
+		});
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didOpens[0]?.text).toBe(second);
+		expect(cold.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	it("a silent-only cascade late open stays silent", async () => {
+		const gate = deferred<void>();
+		const content = "export const a: number = 1;\n";
+		const createdFile = path.join(env.tmpDir, "silent-only.ts");
+		const cold = coldServer({
+			id: "cold-silent-only",
+			gate,
+			didCreate: true,
+			onInitialize: () => {
+				fs.writeFileSync(createdFile, content);
+			},
+		});
+		register([cold.server]);
+		await touch(createdFile, content, { silent: true, source: "cascade" });
+		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
+			saved: false,
+			silent: true,
+		});
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(createdFile) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(
+			cold.notifications.filter(
+				(row) => row.method === "workspace/didCreateFiles",
+			),
+		).toHaveLength(0);
+	}, 30_000);
+
+	it("a normal touch beside a silent one makes the late open visible", async () => {
+		const gate = deferred<void>();
+		const content = "export const a: number = 1;\n";
+		const createdFile = path.join(env.tmpDir, "silent-mixed.ts");
+		const cold = coldServer({
+			id: "cold-silent-mixed",
+			gate,
+			didCreate: true,
+			onInitialize: () => {
+				fs.writeFileSync(createdFile, content);
+			},
+		});
+		register([cold.server]);
+		await touch(createdFile, content, { silent: true, source: "cascade" });
+		await touch(createdFile, content, { silent: false, source: "dispatch" });
+		expect(peekPendingLatePrimaryCoverage()[0]?.intent).toEqual({
+			saved: false,
+			silent: false,
+		});
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(createdFile) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.pingLiveness?.(5_000);
+		expect(cold.didOpens).toHaveLength(1);
+		const created = cold.notifications.filter(
+			(row) => row.method === "workspace/didCreateFiles",
+		);
+		expect(created).toHaveLength(1);
+	}, 30_000);
+
+	it("a touch replaced during the read supplies the send intent", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-replace", gate, save: true });
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first, { saved: false });
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const pause = await pauseFileOpen();
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			fs.writeFileSync(file, second);
+			markPendingLatePrimaryCoverage(
+				file,
+				["cold-read-replace"],
+				Date.now(),
+				undefined,
+				"cold",
+				undefined,
+				undefined,
+				undefined,
+				{ saved: true, silent: false },
+			);
+			pause.release.resolve();
+			const recorded = await until(
+				() => (service as any).documentDrift.peek(file) !== undefined,
+				5_000,
+			);
+			expect(recorded).toBe(true);
+			const client = [...(service as any).state.clients.values()][0] as any;
+			await client.pingLiveness?.(5_000);
+			expect(cold.didOpens).toHaveLength(1);
+			expect(cold.didOpens[0]?.text).toBe(second);
+			expect(cold.didSaves).toHaveLength(1);
+		} finally {
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a re-arm during an over-limit read carries the give-up reason", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-rearm", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		const pause = await pauseFileOpen();
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			const drained = drainPendingAuxiliaryCoverage();
+			expect(drained).toHaveLength(1);
+			const settled = pairStore.settleDrainedPendingPair(drained[0]!, {
+				drainSessionId: "cold",
+				nowMs: Date.now(),
+			});
+			expect(settled).toBe("rearmed");
+			const clone = peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.serverId === "cold-read-rearm",
+			)!;
+			expect(clone).not.toBe(drained[0]);
+			pause.release.resolve();
+			const marked = await until(
+				() => givenUpReason("cold-read-rearm") === "late-primary-sync-limit",
+				5_000,
+			);
+			expect(marked).toBe(true);
+			expect(
+				pairStore.pendingPairGivenUpReason(
+					peekPendingLatePrimaryCoverage().find(
+						(pair) => pair.serverId === "cold-read-rearm",
+					)!,
+				),
+			).toBe("late-primary-sync-limit");
+		} finally {
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a pair consumed during the read sends nothing when the read returns", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-read-consumed", gate });
+		register([cold.server]);
+		await touchWritten("const a = 1;\n");
+		const held = peekPendingLatePrimaryCoverage()[0]!;
+		const pause = await pauseFileOpen();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const released = deferred<void>();
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				released.resolve();
+			});
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			expect(consumeSettledPendingPair(held)).toBe(true);
+			pause.release.resolve();
+			await released.promise;
+			const client = [...(service as any).state.clients.values()][0] as any;
+			await client.pingLiveness?.(5_000);
+			expect(cold.didOpens).toHaveLength(0);
+		} finally {
+			releaseSpy.mockRestore();
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a touch after the late open sent starts from its own intent", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-served", gate, save: true });
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first, { saved: true });
+		gate.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const opened = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-served",
+		)!;
+		expect(pairStore.pendingPairServed(opened)).toBe(true);
+		await touchWritten(second, { saved: false });
+		const after = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-served",
+		)!;
+		expect(after.intent).toEqual({ saved: false, silent: false });
+		expect(pairStore.pendingPairServed(after)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	it("a touch opening the document during an over-limit read suppresses the give-up", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-live-open",
+			gate,
+			save: true,
+			quietOpen: true,
+		});
+		register([cold.server]);
+		const huge = "const a = 1;\n".repeat(5001);
+		const small = "export const a: number = 2;\n";
+		await touchWritten("const a = 1;\n");
+		const oldPair = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-live-open",
+		)!;
+		fs.writeFileSync(file, huge);
+		const pause = await pauseAfterFileOpen();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		let watchingRelease = false;
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				if (watchingRelease) openReleased.resolve();
+			});
+		const tempPath = path.join(env.tmpDir, "small.tmp.ts");
+		try {
+			gate.resolve();
+			await pause.entered.promise;
+			// Replace the path with a small file while the open descriptor still
+			// reads the old over-limit inode. Windows cannot replace a file held
+			// open (rename EPERM); the descriptor still reads the huge file and the
+			// touch supplies the small text.
+			if (process.platform !== "win32") {
+				fs.writeFileSync(tempPath, small);
+				fs.renameSync(tempPath, file);
+			}
+			await touch(file, small, { sessionId: "other" });
+			const livePair = peekPendingLatePrimaryCoverage().find(
+				(pair) =>
+					pair.serverId === "cold-live-open" && pair.sessionId === "other",
+			)!;
+			expect(pairStore.pendingPairServed(livePair)).toBe(true);
+			watchingRelease = true;
+			pause.release.resolve();
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(oldPair)).toBeUndefined();
+			expect(pairStore.pendingPairGivenUpReason(livePair)).toBeUndefined();
+			await flushLatencyLog();
+			const read = readNdjsonRows(getLatencyLogPath());
+			expect(read.skipped).toBe(0);
+			expect(
+				read.rows.filter(
+					(row) =>
+						row.phase === "lsp_scanner_coverage_gap" &&
+						(row.metadata as any)?.serverIds?.includes("cold-live-open"),
+				),
+			).toEqual([]);
+		} finally {
+			releaseSpy.mockRestore();
+			pause.restore();
+		}
+	}, 30_000);
+
+	it("a restarted server resets served on the new touch and keeps merged save", async () => {
+		const gate1 = deferred<void>();
+		const first = coldServer({
+			id: "cold-restart",
+			gate: gate1,
+			save: true,
+			quietOpen: true,
+		});
+		register([first.server]);
+		await touchWritten("export const a: number = 1;\n", { saved: true });
+		gate1.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const served = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-restart",
+		)!;
+		expect(pairStore.pendingPairServed(served)).toBe(true);
+		await service.restartPrimaryClientsUnder(env.tmpDir);
+		const gate2 = deferred<void>();
+		const second = coldServer({
+			id: "cold-restart",
+			gate: gate2,
+			save: true,
+			quietOpen: true,
+		});
+		register([second.server]);
+		await touchWritten("export const a: number = 2;\n", { saved: true });
+		const afterSecond = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-restart",
+		)!;
+		expect(pairStore.pendingPairServed(afterSecond)).toBe(false);
+		expect(afterSecond.intent).toEqual({ saved: true, silent: false });
+		await touchWritten("export const a: number = 3;\n", { saved: false });
+		const afterThird = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-restart",
+		)!;
+		expect(pairStore.pendingPairServed(afterThird)).toBe(false);
+		expect(afterThird.intent).toEqual({ saved: true, silent: false });
+		gate2.resolve();
+		const opened = await until(() => second.didOpens.length > 0, 5_000);
+		expect(opened).toBe(true);
+		const saved = await until(() => second.didSaves.length > 0, 5_000);
+		expect(saved).toBe(true);
+		expect(second.didOpens).toHaveLength(1);
+		expect(second.didSaves).toHaveLength(1);
+	}, 30_000);
+
+	it("a restarted over-limit file marks the served pair and settle tells once", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate1 = deferred<void>();
+		const first = coldServer({
+			id: "cold-served-limit",
+			gate: gate1,
+			quietOpen: true,
+		});
+		register([first.server]);
+		await touchWritten("const a = 1;\n");
+		gate1.resolve();
+		const recorded = await until(
+			() => (service as any).documentDrift.peek(file) !== undefined,
+			5_000,
+		);
+		expect(recorded).toBe(true);
+		const served = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.serverId === "cold-served-limit",
+		)!;
+		expect(pairStore.pendingPairServed(served)).toBe(true);
+		await service.restartPrimaryClientsUnder(env.tmpDir);
+		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
+		const gate2 = deferred<void>();
+		const second = coldServer({
+			id: "cold-served-limit",
+			gate: gate2,
+			quietOpen: true,
+		});
+		register([second.server]);
+		gate2.resolve();
+		const registry = (service as any).clientRegistry;
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				openReleased.resolve();
+			});
+		try {
+			await service.getClientForFile(file);
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(served)).toBe(
+				"late-primary-sync-limit",
+			);
+		} finally {
+			releaseSpy.mockRestore();
+		}
+		markEdit();
+		await collectSettledLateAnswers({
+			cwd: env.tmpDir,
+			sessionId: "cold",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		const line = missingLine();
+		expect(line).toContain("No current answer from cold-served-limit");
+		const gaps = await gapRows("cold-served-limit");
+		expect(gaps).toHaveLength(1);
+		expect((gaps[0]?.metadata as any)?.reason).toBe("late-primary-sync-limit");
+		expect(
+			peekPendingLatePrimaryCoverage().filter(
+				(pair) => pair.serverId === "cold-served-limit",
+			),
+		).toEqual([]);
+		expect(takeAgentNudge(runtime.sessionScope)).toBeUndefined();
+	}, 30_000);
+
+	it("a touch opening the document during root resolve keeps the late open from declining", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-root-open", gate, quietOpen: true });
+		register([cold.server]);
+		const content = "const a = 1;\n";
+		await touchWritten(content);
+		const initial = peekPendingLatePrimaryCoverage()[0]!;
+		const enteredRoot = deferred<void>();
+		const releaseRoot = deferred<void>();
+		let rootCalls = 0;
+		(cold.server as any).root = async () => {
+			rootCalls += 1;
+			if (rootCalls === 1) {
+				enteredRoot.resolve();
+				await releaseRoot.promise;
+			}
+			return env.tmpDir;
+		};
+		gate.resolve();
+		await enteredRoot.promise;
+		await touch(file, content, { sessionId: "other" });
+		const live = peekPendingLatePrimaryCoverage().find(
+			(pair) => pair.sessionId === "other",
+		)!;
+		expect(pairStore.pendingPairServed(live)).toBe(true);
+		Object.assign(cold.server, { servesDocument: () => false });
+		releaseRoot.resolve();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(pairStore.pendingPairGivenUpReason(initial)).toBeUndefined();
+		expect(pairStore.pendingPairGivenUpReason(live)).toBeUndefined();
+	}, 30_000);
+
+	it("a touch opening the document during lease wait leaves the read and give-up unsent", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		const cold = coldServer({ id: "cold-lease-open", gate, quietOpen: true });
+		register([cold.server]);
+		const content = "const a = 1;\n";
+		await touchWritten(content);
+		const initial = peekPendingLatePrimaryCoverage()[0]!;
+		const registry = (service as any).clientRegistry;
+		const originalAcquire = registry.acquireClientLease.bind(registry);
+		const enteredLease = deferred<void>();
+		const releaseLease = deferred<void>();
+		const acquireSpy = vi
+			.spyOn(registry, "acquireClientLease")
+			.mockImplementation(async (...args: any[]) => {
+				const acquired = await originalAcquire(...args);
+				enteredLease.resolve();
+				await releaseLease.promise;
+				return acquired;
+			});
+		const originalRelease = registry.releaseClientLease.bind(registry);
+		const openReleased = deferred<void>();
+		let watchingRelease = false;
+		const releaseSpy = vi
+			.spyOn(registry, "releaseClientLease")
+			.mockImplementation((...args: any[]) => {
+				originalRelease(...args);
+				if (watchingRelease) openReleased.resolve();
+			});
+		try {
+			gate.resolve();
+			await enteredLease.promise;
+			await touch(file, content, { sessionId: "other" });
+			const live = peekPendingLatePrimaryCoverage().find(
+				(pair) => pair.sessionId === "other",
+			)!;
+			expect(pairStore.pendingPairServed(live)).toBe(true);
+			watchingRelease = true;
+			releaseLease.resolve();
+			await openReleased.promise;
+			expect(pairStore.pendingPairGivenUpReason(initial)).toBeUndefined();
+			expect(pairStore.pendingPairGivenUpReason(live)).toBeUndefined();
+			expect(cold.didOpens).toHaveLength(1);
+		} finally {
+			acquireSpy.mockRestore();
+			releaseSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a late open sent while settle holds its probe delivers the answer in that settle", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-settle-open",
+			gate,
+			message: "ERR-SETTLE-RACE",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		const pair = peekPendingLatePrimaryCoverage().find(
+			(candidate) => candidate.serverId === "cold-settle-open",
+		)!;
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		let pauseFirst = true;
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				if (
+					pauseFirst &&
+					filePath === file &&
+					serverIds.has("cold-settle-open")
+				) {
+					pauseFirst = false;
+					enteredProbe.resolve();
+					await releaseProbe.promise;
+				}
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			markEdit();
+			const settling = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await enteredProbe.promise;
+			gate.resolve();
+			const opened = await until(() => cold.didOpens.length > 0, 5_000);
+			expect(opened).toBe(true);
+			await waitForPublished("cold-settle-open", file, 0);
+			releaseProbe.resolve();
+			const text = await settling;
+			expect(text).toContain("ERR-SETTLE-RACE");
+			expect(text?.match(/ERR-SETTLE-RACE/g) ?? []).toHaveLength(1);
+			// The pair's own served status no longer replaces the claimed object.
+			expect(pair).toBeDefined();
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a newer touch during the settle probe keeps its own pair for the next reader", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-settle-replaced",
+			gate,
+			message: "ERR-SETTLE-NEW",
+		});
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first);
+		const oldPair = peekPendingLatePrimaryCoverage().find(
+			(candidate) => candidate.serverId === "cold-settle-replaced",
+		)!;
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		let pauseFirst = true;
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				if (
+					pauseFirst &&
+					filePath === file &&
+					serverIds.has("cold-settle-replaced")
+				) {
+					pauseFirst = false;
+					enteredProbe.resolve();
+					await releaseProbe.promise;
+				}
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			markEdit();
+			const settling = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await enteredProbe.promise;
+			await touchWritten(second);
+			const newerPair = peekPendingLatePrimaryCoverage().find(
+				(candidate) => candidate.serverId === "cold-settle-replaced",
+			)!;
+			expect(newerPair).not.toBe(oldPair);
+			gate.resolve();
+			const opened = await until(() => cold.didOpens.length > 0, 5_000);
+			expect(opened).toBe(true);
+			await waitForPublished("cold-settle-replaced", file, 0);
+			releaseProbe.resolve();
+			expect(await settling).toBeUndefined();
+			const left = peekPendingLatePrimaryCoverage().find(
+				(candidate) => candidate.serverId === "cold-settle-replaced",
+			)!;
+			expect(left).toBe(newerPair);
+			expect(left.markedAtMs).toBe(newerPair.markedAtMs);
+			const next = await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			expect(next).toContain("ERR-SETTLE-NEW");
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
 });

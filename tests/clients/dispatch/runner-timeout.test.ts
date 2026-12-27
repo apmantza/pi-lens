@@ -44,7 +44,7 @@ describe("runRunner timeout behavior", () => {
 		return createDispatchContext(
 			filePath,
 			"/project",
-			{ getFlag: () => false },
+			{ getFlag: (flag: string) => flag === "no-delta" },
 			new FactStore(),
 		);
 	}

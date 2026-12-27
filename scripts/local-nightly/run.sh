@@ -90,6 +90,35 @@ if jq -e '.servers | index("docker-official")' /out/plan.json >/dev/null; then
     say "no Docker daemon (dockerd.log); dockerfile-official cannot report findings"
 fi
 
+# `--refresh`: pi-lens installs a missing program at its newest version. A link
+# leads to a pinned install of provision-lsp-servers.sh, which this cannot move.
+if [ -n "${REFRESH_PROGRAM:-}" ]; then
+  if [[ ! "$REFRESH_PROGRAM" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    stop "refresh program \"$REFRESH_PROGRAM\" is not a plain file name"
+  fi
+  program="$PI_LENS_HOME/bin/$REFRESH_PROGRAM"
+  if [ -L "$program" ] || [ ! -f "$program" ] ||
+    grep -qxF '# provision-lsp-servers.sh owns this launcher; --refresh refuses it' "$program"; then
+    stop "$REFRESH_PROGRAM is not a program that pi-lens downloaded into the volume"
+  fi
+  mapfile -t refreshed < <(jq -r --arg program "$REFRESH_PROGRAM" \
+    '.programs[$program][]?' /out/plan.json)
+  mapfile -t planned < <(jq -r '.layers[][]?' /out/plan.json)
+  used=
+  for fixture in "${refreshed[@]}"; do
+    for layer_fixture in "${planned[@]}"; do
+      [ "$fixture" = "$layer_fixture" ] && used=1 && break 2
+    done
+  done
+  if [ -z "$used" ]; then
+    stop "$REFRESH_PROGRAM is not used by any fixture in the plan"
+  fi
+  say "refresh: $REFRESH_PROGRAM"
+  (cd /cache/installed && rm -f -- "${refreshed[@]}") ||
+    stop "the refresh markers for $REFRESH_PROGRAM could not be removed"
+  rm -- "$program" || stop "$REFRESH_PROGRAM could not be removed"
+fi
+
 # pi-lens installs the other servers on their first use, and an install can
 # outlast the handshake's own wait. So a fixture's first use is unscored.
 mapfile -t cold < <(jq -r '.layers.lsp[]?' /out/plan.json |

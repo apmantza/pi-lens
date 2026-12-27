@@ -167,6 +167,9 @@ export function isBlockingConclusion(conclusion) {
 // runner took, or that is still queued, as untested instead of holding. Exact
 // check names, never a pattern: a new name holds until it is listed here.
 export const INSTALL_TEST_MACOS = "Install test (macos-latest)";
+// GitHub names a matrix job skipped by its `if` by the raw template, so this is
+// the name of a skipped `Install test` leg.
+export const INSTALL_TEST_SKIPPED = "Install test (${{ matrix.os }})";
 export const CAPACITY_LEGS = new Set([
 	INSTALL_TEST_MACOS,
 	// The macOS cells of install-matrix.yml (#6481).

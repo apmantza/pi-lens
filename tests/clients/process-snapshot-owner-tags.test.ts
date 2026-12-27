@@ -24,9 +24,16 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { setPlatform } from "../support/platform-stub.js";
 
+type EnvironRead =
+	| { status: "ok"; value: string | undefined }
+	| { status: "gone" }
+	| { status: "unreadable" };
+
 const h = vi.hoisted(() => ({
 	namespaces: new Map<number, string | undefined>(),
 	environ: new Map<number, string>(),
+	/** Per-pid ordered answers for successive reads; empty falls through to `environ`. */
+	environSequence: new Map<number, EnvironRead[]>(),
 	collected: { stdout: "", status: "ok" as string },
 }));
 
@@ -35,11 +42,18 @@ vi.mock("../../scripts/lib/process-scan.mjs", async (importOriginal) => ({
 		typeof import("../../scripts/lib/process-scan.mjs")
 	>()),
 	readLinuxPidNamespace: (pid: number) =>
-		pid === process.pid ? "pid:[own]" : h.namespaces.get(pid),
-	readLinuxEnvironmentVariable: (pid: number) =>
-		h.environ.has(pid)
+		h.namespaces.has(pid)
+			? h.namespaces.get(pid)
+			: pid === process.pid
+				? "pid:[own]"
+				: undefined,
+	readLinuxEnvironmentVariable: (pid: number) => {
+		const next = h.environSequence.get(pid)?.shift();
+		if (next) return next;
+		return h.environ.has(pid)
 			? { status: "ok", value: h.environ.get(pid) }
-			: { status: "gone" },
+			: { status: "gone" };
+	},
 }));
 
 vi.mock("../../clients/child-unref.js", async (importOriginal) => ({
@@ -47,8 +61,13 @@ vi.mock("../../clients/child-unref.js", async (importOriginal) => ({
 	spawnCollectStdoutResult: async () => ({ ...h.collected }),
 }));
 
-const { judgeGroupOwner, judgeLinuxGroup, parseOwnerTag, readOwnerTags } =
-	await import("../../clients/process-snapshot.js");
+const {
+	judgeGroupOwner,
+	judgeLinuxGroup,
+	parseOwnerTag,
+	readLinuxOwnerTags,
+	readOwnerTags,
+} = await import("../../clients/process-snapshot.js");
 
 const realPlatform = process.platform;
 afterEach(() => {
@@ -56,6 +75,7 @@ afterEach(() => {
 	setPlatform(realPlatform);
 	h.namespaces.clear();
 	h.environ.clear();
+	h.environSequence.clear();
 	h.collected = { stdout: "", status: "ok" };
 });
 
@@ -309,6 +329,66 @@ describe("judgeLinuxGroup", () => {
 		const group = ownGroup();
 		failStat("ENOENT", () => true);
 		expect(judgeLinuxGroup(group, owner)).toBe("empty");
+	});
+
+	// Recurrence (#4909): a member can exit between the /proc member walk and
+	// its owner-tag read — the fast ladder's SIGTERM kills the group while the
+	// 1.5s escalation is about to run. The gone member is no longer in the
+	// group; it must not turn the emptied group into a foreign one and refuse
+	// the escalation signal.
+	it("reads a group whose members vanished before the tag read as empty, not foreign", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		expect(judgeLinuxGroup(ownGroup(), owner)).toBe("empty");
+	});
+
+	// F2 arm 1: the process exits after its environment was read, before the
+	// namespace read. A second environment read answers gone, so the vanished
+	// member drops out and the group is empty.
+	it("reads a member gone between the environment and namespace reads as empty", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		const tag = "5:100@0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
+		h.environSequence.set(7, [
+			{ status: "ok", value: tag },
+			{ status: "gone" },
+		]);
+		const read = readLinuxOwnerTags([7]);
+		expect({
+			tags: read.tags.has(7),
+			gone: read.gone,
+			unreadable: read.unreadable,
+		}).toEqual({ tags: false, gone: [7], unreadable: [] });
+
+		h.namespaces.set(process.pid, undefined);
+		h.environSequence.set(process.pid, [
+			{ status: "ok", value: tag },
+			{ status: "gone" },
+		]);
+		expect(judgeLinuxGroup(ownGroup(), owner)).toBe("empty");
+	});
+
+	// F2 arm 2: the namespace read fails while the process stays alive (the
+	// second environment read still answers ok). It is unreadable, not gone,
+	// so the group is unconfirmed and never refused as foreign.
+	it("reads a member whose namespace read fails while it lives as unconfirmed", (ctx) => {
+		if (process.platform !== "linux") return ctx.skip("reads /proc");
+		const tag = "5:100@0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
+		h.environSequence.set(7, [
+			{ status: "ok", value: tag },
+			{ status: "ok", value: tag },
+		]);
+		const read = readLinuxOwnerTags([7]);
+		expect({
+			tags: read.tags.has(7),
+			gone: read.gone,
+			unreadable: read.unreadable,
+		}).toEqual({ tags: false, gone: [], unreadable: [7] });
+		expect(
+			judgeGroupOwner(
+				{ members: [7], tags: read.tags, unreadable: read.unreadable },
+				owner,
+				1,
+			),
+		).toBe("unconfirmed");
 	});
 
 	// V1 (#5985 r2 verify): with this process's start unreadable its children

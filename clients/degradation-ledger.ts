@@ -706,6 +706,16 @@ export type DegradationKind =
 	 */
 	| "generation-lock-wait-skipped"
 	/**
+	 * `git-attributes-unavailable`: #6647: the synchronous generated-file check
+	 * could not read a repository's `linguist-generated` attribute through
+	 * `git check-attr` (git failed or timed out in a repository). The check
+	 * falls back to its path/content rules, never to "generated". Once per
+	 * session; subject is `git check-attr`. A path outside every repository
+	 * records the bounded `git_attributes_unavailable` latency phase instead,
+	 * not a degradation, so healthy non-repository dispatches stay clean.
+	 */
+	| "git-attributes-unavailable"
+	/**
 	 * `git-guard-non-owner-write`: #4921: a concurrent in-process session's write, with no blocker of its
 	 * own, met a commit-gate record another session owns and left it (and the
 	 * process-wide latch) untouched. Subject is the writing session; once per
@@ -1074,13 +1084,6 @@ export type DegradationKind =
 	 */
 	| "late-answer-unconfirmed"
 	/**
-	 * `late-auxiliary-held-dropped`: #3813: a late auxiliary pair whose findings the turn-end cap cut was past
-	 * its re-arm TTL or ceiling, so it was NOT put back for the next turn (a pair
-	 * within its bound is re-armed and counted under `turn-end-sections-held`).
-	 * Counted; subject is `late-auxiliary:<serverId>`, a small fixed set.
-	 */
-	| "late-auxiliary-held-dropped"
-	/**
 	 * `late-auxiliary-recovery-failed`: #6230: the recovery notify send for an
 	 * ambiguous version-less burst rejected. The pair is settled on its re-arm
 	 * path and remaining pairs continue; counted with subject
@@ -1390,6 +1393,12 @@ export type DegradationKind =
 	 * file. Counted: each unresolved file is a separate decision.
 	 */
 	| "lsp-implicit-scope-unknown"
+	/**
+	 * `lsp-late-primary-open`: #6644: opening the pending late-primary files when
+	 * their server published failed to read a file or open the document, so the
+	 * owed first answer was not requested. Subject is `<serverId>:<filePath>`.
+	 */
+	| "lsp-late-primary-open"
 	/*
 	 * `lsp-liveness-probe-failed`: A liveness probe (`clientPingLiveness`,
 	 * `clients/lsp/client.ts`) did not answer at all — it threw. The caller's
@@ -1553,6 +1562,12 @@ export type DegradationKind =
 	 * server and file for the same reason every other pull kind does.
 	 */
 	| "lsp-pull-skipped-budget-exhausted"
+	/**
+	 * `lsp-pull-skipped-request-open`: a diagnostic pull was not sent because
+	 * the server still held an abandoned one for the same content, or two for
+	 * any content (#1889, #6627). The caller got no answer and did not wait.
+	 */
+	| "lsp-pull-skipped-request-open"
 	| "lsp-pull-unconfirmed"
 	/**
 	 * `lsp-readonly-command-released`: #4801: a read-only command (`runReadOnlyServerCommand`, reached from the
@@ -1670,6 +1685,13 @@ export type DegradationKind =
 	 */
 	| "lsp-silence-refused"
 	/**
+	 * `lsp-slow-start`: #6638: a language-server start exhausted its initialize
+	 * budget. The client stays retryable after a growing, capped pause and is
+	 * never latched off for a slow start. Subject is the server/root client key;
+	 * recorded once per key per session, not once per try.
+	 */
+	| "lsp-slow-start"
+	/**
 	 * `lsp-source-look-capped`: #4535: the look for source files another
 	 * program changed passed its directory or file cap under a root whose server
 	 * watches them, or one diagnostics call covered more live server roots than
@@ -1705,6 +1727,13 @@ export type DegradationKind =
 	 * sends it again. Subject is the server id; counted per publish.
 	 */
 	| "lsp-unsent-clear-held"
+	/**
+	 * `lsp-vendored-look-capped`: #6637: the vendored-source walk of a root
+	 * passed its own file or directory budget, so the vendored part is left
+	 * out whole and its files read unconfirmed; the project's own walk, events
+	 * and confirmed answer are kept. Subject is the root; once per root.
+	 */
+	| "lsp-vendored-look-capped"
 	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).
@@ -2714,6 +2743,11 @@ export type DegradationKind =
 	 * decision visible even with dbg disabled, once per hashed cwd/target/owner.
 	 */
 	| "test-target-foreign-checkout"
+	/**
+	 * `told-line-append-failed`: #6623: pi refused the entry that draws what
+	 * pi-lens added to a tool result; the result itself is unaffected.
+	 */
+	| "told-line-append-failed"
 	/**
 	 * `tool-call-handler-throw`: A pi-lens `tool_call` handler threw. pi's `emitToolCall` has no
 	 * per-handler catch, so an escaped throw blocks the user's tool call —

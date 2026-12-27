@@ -12,6 +12,7 @@ import {
 } from "../../clients/lsp/config.js";
 import { clearWorkspaceDiagnosticsCache } from "../../clients/lsp/workspace-diagnostics-cache.js";
 import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
 import { resolvePiLensFlag } from "../../clients/lens-config.js";
 import { setupTestEnvironment } from "../clients/test-utils.js";
@@ -116,8 +117,11 @@ describe("lsp_diagnostics batch and directory per-file auxiliary switch (#6418)"
 	});
 
 	function excludeFor(filePath: string): ReadonlySet<string> | undefined {
-		return touchCalls.find((entry) => entry.filePath === filePath)?.options
-			?.excludeServerIds;
+		// The batch route touches the normalized key; the directory walk builds
+		// each file with native path.join. Compare both as the same file identity.
+		return touchCalls.find(
+			(entry) => normalizeMapKey(entry.filePath) === normalizeMapKey(filePath),
+		)?.options?.excludeServerIds;
 	}
 
 	it("resolves the auxiliary switch per file in a batch", async () => {

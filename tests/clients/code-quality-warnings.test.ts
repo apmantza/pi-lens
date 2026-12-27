@@ -60,14 +60,16 @@ describe("code quality warnings", () => {
 		).toBeUndefined();
 	});
 
-	it("builds a modified-range filtered report and advisory", () => {
+	it("reports every row it is given, however far from the edit (#6636)", () => {
+		// The dispatcher decides which rows are new. A second filter here, by the
+		// edited lines, dropped a warning the edit caused further down.
 		const cwd = path.join("tmp", "project");
 		const filePath = path.resolve(cwd, "src", "a.ts");
-		const included = recordFromCodeQualityDiagnostic(
+		const near = recordFromCodeQualityDiagnostic(
 			makeQualityWarning(filePath),
 			cwd,
 		);
-		const excluded = recordFromCodeQualityDiagnostic(
+		const far = recordFromCodeQualityDiagnostic(
 			{
 				...makeQualityWarning(filePath),
 				id: "quality:complexity:100",
@@ -82,20 +84,17 @@ describe("code quality warnings", () => {
 			projectSeqStart: 10,
 			projectSeqEnd: 12,
 			fileSeqByPath: new Map([[filePath.replace(/\\/g, "/"), 2]]),
-			warnings: [included!, excluded!],
-			modifiedRangesByFile: new Map([
-				[filePath.replace(/\\/g, "/"), [{ start: 9, end: 11 }]],
-			]),
+			warnings: [near!, far!],
 		});
 
-		expect(report.summary).toMatchObject({ warnings: 1, files: 1 });
+		expect(report.summary).toMatchObject({ warnings: 2, files: 1 });
 		expect(report).toMatchObject({ projectSeqStart: 10, projectSeqEnd: 12 });
 		expect(report.files[0]?.fileSeq).toBe(2);
 		expect(report.summary.topRules).toEqual([
-			{ rule: "high-complexity", count: 1 },
+			{ rule: "high-complexity", count: 2 },
 		]);
 		expect(formatCodeQualityWarningsAdvisory(report, cwd)).toContain(
-			"Code-quality warnings introduced/touched this turn: 1",
+			"Code-quality warnings introduced/touched this turn: 2",
 		);
 	});
 
@@ -115,7 +114,6 @@ describe("code quality warnings", () => {
 				sessionId: "s-history",
 				turnIndex: 9,
 				warnings: [warning!],
-				modifiedRangesByFile: new Map(),
 			});
 
 			appendCodeQualityWarningsHistory(cwd, report);

@@ -30,7 +30,7 @@ export function describeReadiness(readiness: Readiness): string;
 
 export interface EditRows {
 	mark(): Promise<number>;
-	since(mark: number, file: string): Promise<any[]>;
+	since(mark: number, file?: string): Promise<any[]>;
 }
 
 export function primaryFromRows(
@@ -60,6 +60,8 @@ export interface DriveEdit {
 		timing: EditTiming;
 	}>;
 	auxiliaryIds: ReadonlySet<string>;
+	/** The latency-log rows the driver itself reads. */
+	rows: EditRows;
 	auxiliariesFor(
 		file: string,
 		options?: { auxiliaryServerIds?: readonly string[]; primaryOnly?: boolean },

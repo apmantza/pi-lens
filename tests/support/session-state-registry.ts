@@ -958,6 +958,19 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	// exempted rather than falsely registered" - the closure site IS that
 	// registration now.
 	{
+		id: "late-delta:byFile",
+		module: "dispatch/late-delta.ts",
+		state:
+			"byFile, deltaSession, requestOldErrorFixes, answeredErrors, unreadWarnings",
+		policy: "session_start",
+		ownerKey: "session",
+		sessionSeamException:
+			"one process BoundedLruCache keyed by normalized file path, with no session in the key; it places a late scanner answer's rows by the file's last write (shape 72 member, no open issue)",
+		resetName: "resetDispatchBaselines",
+		reason:
+			"#6625: what marks a late scanner row old. A closure from a previous session would call its rows old for the next session's agent. requestOldErrorFixes is not cleared here: handleSessionStart sets it from the global config at every start. #6623: answeredErrors says when an error was gone, and unreadWarnings which new warnings this session's agent did not read yet.",
+	},
+	{
 		id: "latency-logger:liveBrackets",
 		module: "latency-logger.ts",
 		state:
@@ -1191,7 +1204,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2051,8 +2064,9 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason: "the format service stamps files it formatted under one session id",
 	},
 	"generated-artifacts.ts": {
-		ownerKey: "project",
-		reason: "generated-file classification derived from path patterns",
+		ownerKey: "repository",
+		reason:
+			"generated-file classification: the header memo is keyed by the file's own stat (path, mtime, size); the attribute answer is read by git-check-attr.ts from repository-owned files, so no session boundary re-arms an answer that has not changed on disk",
 	},
 	"generation-guard.ts": {
 		ownerKey:
@@ -2065,6 +2079,11 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: memory of the OS process that last held a lock past a wait, keyed by lock directory",
 		reason:
 			"the last timed-out lock holder per lock directory, bounded at 16 entries",
+	},
+	"git-check-attr.ts": {
+		ownerKey: "repository",
+		reason:
+			"git attribute reader: the bounded attribute-file text memo and answer memo are keyed by the file path and the stamps of the applicable ancestor .gitattributes and info/attributes files, the retry memo by repository top with a short growing pause, and the no-repository latency latch by reason. #6647 reads only repository-owned attribute files, so no session boundary re-arms an answer that has not changed on disk",
 	},
 	"git-guard.ts": {
 		ownerKey: "session",
@@ -2681,6 +2700,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (registration state, not session state); see the file-level exemption
 	// above and the bounded-container admission row.
 	"dispatch/known-runner-ids.ts": 1,
+	// #6625, #6623: the late-delta closures and the rows owed in full,
+	// registered above and reset by resetDispatchBaselines.
+	"dispatch/late-delta.ts": 3,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
@@ -2736,9 +2758,15 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"formatters.ts": 6,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
-	"generated-artifacts.ts": 1,
+	// #6647 round 2 moves the git attribute memos to git-check-attr.ts; the
+	// header analysis memo remains here, plus two per-walk batch fields on
+	// SourceAttributeBatch that never outlive one source walk (3).
+	"generated-artifacts.ts": 3,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
+	// #6647 round 2: bounded attribute-file text memo, answer memo, retry memo
+	// and no-repository phase-record set (4).
+	"git-check-attr.ts": 4,
 	"git-guard.ts": 0,
 	// git's global-option table (#2007): an import-time lookup, exempted above.
 	"git-own-programs.ts": 1,
@@ -2791,7 +2819,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/aux-notify-pacer.ts": 5,
 	"lsp/capabilities.ts": 1,
 	"lsp/cascade-tier.ts": 1,
-	"lsp/client-registry.ts": 20,
+	// #6638: 20 -> 22 for `startAttemptCounts` and `slowStartKeys`, the
+	// slow-start retry pause and marker of the shared client pool; same lifetime
+	// as `failureCounts`.
+	"lsp/client-registry.ts": 22,
 	// #2065 fix round 1: 2 -> 3 for activeLspClients (see
 	// EXEMPT_SESSION_STATE_FILES).
 	// #2130 round 2: 3 -> 2. The `activeLspClients` module-level `new Set` moved
@@ -2835,9 +2866,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
-	// settle-claim set (2 → 3), cleared by the same reset.
+	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
+	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
 	"lsp/opengrep-private-root.ts": 1,
-	"lsp/pending-aux-coverage.ts": 3,
+	"lsp/pending-aux-coverage.ts": 4,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the
@@ -2919,7 +2951,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4368 r1 row 13: `appearedPaths` (1 -> 2), registered above.
 	"path-birth.ts": 2,
 	// #4689: `pathIdentityFallbacks` and its exported reset, registered above.
-	"path-utils.ts": 1,
+	// #6629: `realSpellings` (1 -> 2) needs no reset: it holds what the disk
+	// answered, which no session owns, and is bounded. Clearing it at a session
+	// start would split the key of a file whose document is still open.
+	"path-utils.ts": 2,
 	"pipeline.ts": 1,
 	// #2506: the container key is a Symbol.for constant, so the scan sees no
 	// mutable module-scope container here — the same shape as

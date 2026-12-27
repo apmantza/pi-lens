@@ -13,7 +13,7 @@
  */
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { select } from "./select.mjs";
+import { programFixtures, select } from "./select.mjs";
 
 const [root, layerList, ...names] = process.argv.slice(2);
 const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
@@ -24,6 +24,7 @@ const { getServersForFileWithConfig } = await load(
 	"dist/clients/lsp/config.js",
 );
 const { isAuxiliary } = await load("dist/clients/lsp/server-traits.js");
+const { TOOLS } = await load("dist/clients/installer/index.js");
 
 /** The registry servers a fixture runs; none for a server of its own. */
 function serversOf(fx) {
@@ -55,4 +56,7 @@ if (unknown.length > 0) {
 	console.error(`no fixture and no server is named: ${unknown.join(", ")}`);
 	process.exit(64);
 }
-console.log(JSON.stringify({ layers, servers }));
+// #6634: the fixture `tools` are installer ids; the program file is the
+// installer's binary name. A refresh clears only the fixtures that use it.
+const programs = programFixtures(harness.LSP_FIXTURES, TOOLS);
+console.log(JSON.stringify({ layers, servers, programs }));

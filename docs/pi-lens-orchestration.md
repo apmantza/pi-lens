@@ -36,6 +36,13 @@ per-PR loop itself is `docs/pi-lens-merge-policy.md`.
   and its decisions, and the PR body records them under `### Fold check`.
   Planning precedes filing: a new issue is the answer for p2+ work no lane can
   carry, never for a p3 the lane could fold (history: `HISTORY.md`, 2026-10-20).
+- Before a brief narrows a defect, it names who else has it: other language
+  servers, languages, hosts and operating systems, and other entry points to
+  the same seam. Mark each one fixed here, not covered (with the reason), or
+  not measured. The PR body's `### Class sweep` carries the list, and an
+  uncovered member goes in its `Remaining` line (#6637: the report was about
+  Rust, the brief fixed servers that name the folder, and nothing said that
+  servers with a catch-all pattern stay stale).
 - A PR body's `### Class sweep` ends with one `Alignment:` line naming the
   families of `docs/alignment-families.md` the change touches, or `none:
   <reason>`; the body lint refuses a body without it.

@@ -27,7 +27,9 @@ import {
 	dispatchForFile,
 	formatLatencyReport,
 	getLatencyReports,
+	isAttributeGeneratedFile,
 	isPromotableWarning,
+	isSecretScanRunner,
 	recheckRunners,
 	type RunnerLatency,
 	RunnerRegistry,
@@ -48,9 +50,12 @@ import {
 } from "../analysis-root.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { classifyObservedRunner } from "./collect-later-tier.js";
+import { earlierLookFactKey } from "./earlier-look.js";
+import { resetLateDelta } from "./late-delta.js";
 import {
 	isPreEditSeedRunner,
 	type PreEditBytes,
+	preEditAbsentFactKey,
 	preEditSeedFactKey,
 	seedFromCapture,
 } from "./pre-edit-seed.js";
@@ -337,7 +342,7 @@ let sessionWrittenLineCount = 0;
 
 // Debounced ast-grep warning scan — fires 2s after the last write to a jsts file.
 // Runs warning-tier rules that are too expensive to include in the blocking write path,
-// logs all diagnostics for history without surfacing anything to the agent.
+// logs the diagnostics the delta calls new for history without surfacing anything to the agent.
 const astGrepWarnDebounceTimers = new Map<
 	string,
 	ReturnType<typeof setTimeout>
@@ -393,7 +398,13 @@ export async function runAstGrepWarningScan(
 	logContext: LogContext,
 	facts: FactStore = sessionFacts,
 ): Promise<void> {
-	const ctx = createDispatchContext(filePath, cwd, pi, facts, false);
+	const ctx: DispatchContext = {
+		...createDispatchContext(filePath, cwd, pi, facts, false),
+		// #6636: the scan filters through the delta like a write, but keeps the
+		// last write's snapshot and look: its rows are ast-grep's alone, and the
+		// next edit would call every other tool's old finding new.
+		readOnlyDelta: true,
+	};
 	if (ctx.kind !== "jsts") return;
 
 	facts.beginDispatchFor(ctx.filePath);
@@ -597,6 +608,7 @@ export function resetDispatchBaselines(cwd?: string): void {
 	// shaped rejection is session-scoped state, not process-lifetime state.
 	resetTreeSitterClientLoadState();
 	sessionFacts.clearAll();
+	resetLateDelta();
 	// #4483: the pre-edit capture's file facts and availability go with them.
 	for (const controller of preEditCapturesInFlight.values()) controller.abort();
 	preEditCaptureFacts.clearAll();
@@ -1563,11 +1575,15 @@ export async function computeCascadeForFile(
 					cwd,
 					graph,
 				});
-				reverseDepsSaved = writeReverseDependencyIndexToSnapshot({
-					cwd,
-					index: reverseDepsIndex,
-					dbg,
-				});
+				// A skipped graph knows no imports, and saving its empty index would
+				// parse the whole stored snapshot on every edit.
+				reverseDepsSaved =
+					graphBuildInfo.mode !== "skipped" &&
+					writeReverseDependencyIndexToSnapshot({
+						cwd,
+						index: reverseDepsIndex,
+						dbg,
+					});
 				setReverseDepsEntry(
 					workspaceKey,
 					{
@@ -3844,6 +3860,13 @@ export async function capturePreEditLinterFindings(
 	if (dispatched()) return { outcome: "skipped", reason: "already-dispatched" };
 	if (preEditCapturesInFlight.has(keyPath))
 		return { outcome: "skipped", reason: "in-flight" };
+	// #6625: noted before the limit and before any lane is picked. A file whose
+	// every linter runs late has no lane, and turn end must still know this
+	// write created it.
+	if (!before && !nodeFs.existsSync(resolveRunnerPath(dispatchCwd, filePath))) {
+		sessionFacts.setBoundedSessionFact(preEditAbsentFactKey(keyPath), true);
+		return { outcome: "skipped", reason: "absent-before" };
+	}
 	if (preEditCapturesInFlight.size >= MAX_PRE_EDIT_CAPTURES) {
 		recordDegradationOnce({
 			kind: "pre-edit-capture-incomplete",
@@ -3908,6 +3931,13 @@ export async function capturePreEditLinterFindings(
 				: [],
 		);
 		sessionFacts.setBoundedSessionFact(seedKey, seed);
+		// #6636: what the linters said of the file's warnings before the edit.
+		sessionFacts.setBoundedSessionFact(
+			earlierLookFactKey(keyPath),
+			preEditCaptureFacts.getBoundedSessionFact(
+				earlierLookFactKey(ctx.filePath),
+			),
+		);
 		return {
 			outcome: "seeded",
 			seeded: seed.length,
@@ -4006,18 +4036,24 @@ function selectSeedLanes(
 	};
 	const kind = base.kind;
 	if (!kind) return { skip: "no-kind" };
-	if (base.fileRole === "generated") return { skip: "generated" };
+	const attributeGenerated = isAttributeGeneratedFile(base);
+	if (base.fileRole === "generated" && !attributeGenerated)
+		return { skip: "generated" };
 	const groups = withSpotbugsGroup(
 		kind,
 		getDispatchGroupsForKind(kind, pi),
 		base,
 	).flatMap((group) => {
 		const runnerIds = group.runnerIds.filter(
-			(id) => isPreEditSeedRunner(id, spanless) && admit(id),
+			(id) =>
+				isPreEditSeedRunner(id, spanless) &&
+				admit(id) &&
+				(!attributeGenerated || isSecretScanRunner(id)),
 		);
 		return runnerIds.length > 0 ? [{ ...group, runnerIds }] : [];
 	});
-	if (groups.length === 0) return { skip: "no-linter" };
+	if (groups.length === 0)
+		return { skip: attributeGenerated ? "generated" : "no-linter" };
 	// An unregistered id reads the disk too: refusing it content is the safe side.
 	const readsDisk =
 		copyAt !== undefined &&

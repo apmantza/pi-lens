@@ -51,6 +51,7 @@ const HELP = `Usage: node scripts/local-nightly.mjs <server or fixture>... | --a
   --slow=N          give the container 1/N of its CPU time (1)
   --ref=<git ref>   test this commit (default: the working tree)
   --against=<ref>   run the same rows on a second commit and compare
+  --refresh=<name>  install this server program again first, e.g. expert
   --layers=a,b      of ${LAYERS.join(", ")} (all; lsp always runs)
   --cpus=N          CPUs the container sees and may use (4)
   --memory-gb=N     memory limit (16)
@@ -126,8 +127,7 @@ function ownImages() {
  * must then end it. Resolves to its exit code, or to what stopped it.
  */
 async function supervise(args, stdio, seconds, halt) {
-	// Its own process group: a Ctrl-C reaches this process alone.
-	const child = spawn(engine, args, { cwd: repo, detached: true, stdio });
+	let child;
 	let stopped = null;
 	const stop = (code) => {
 		stopped ??= code;
@@ -135,9 +135,13 @@ async function supervise(args, stdio, seconds, halt) {
 	};
 	const onSignal = () => stop(EXIT.interrupted);
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+	// Before the spawn: a signal between the two would end this process and
+	// leave the engine running.
 	for (const signal of signals) process.on(signal, onSignal);
 	const timer = setTimeout(() => stop(EXIT.timeout), seconds * 1000);
 	try {
+		// Its own process group: a Ctrl-C reaches this process alone.
+		child = spawn(engine, args, { cwd: repo, detached: true, stdio });
 		const code = await new Promise((resolve, reject) => {
 			child.on("error", reject);
 			child.on("close", resolve);
@@ -208,7 +212,7 @@ function idIn(cidfile) {
 }
 
 /** Run one side to its end, its bound or an interrupt; the container is gone after. */
-async function runSide(options, { image, source, out }) {
+async function runSide(options, { image, source, out, refresh }) {
 	const seconds = Math.ceil(options.timeoutMin * 60);
 	const cidfile = `${source}.cid`;
 	const args = [
@@ -223,6 +227,7 @@ async function runSide(options, { image, source, out }) {
 		"--pids-limit=8192",
 		`--volume=${NAME}:/cache`,
 		`--volume=${out}:/out:Z`,
+		...(refresh ? [`--env=REFRESH_PROGRAM=${refresh}`] : []),
 		image,
 		String(seconds),
 		String(options.cpus),
@@ -371,7 +376,8 @@ async function runNightly(options) {
 		options.out ?? path.join(repo, ".local-nightly", stamp),
 	);
 	fs.mkdirSync(root, { recursive: true });
-	const sides = [{ ref: options.ref, dir: "run" }];
+	// One install serves both sides, so they compare the same version.
+	const sides = [{ ref: options.ref, dir: "run", refresh: options.refresh }];
 	if (options.against) sides.push({ ref: options.against, dir: "against" });
 	// Both sides are read before either runs, so an edit made during a long run
 	// changes neither.

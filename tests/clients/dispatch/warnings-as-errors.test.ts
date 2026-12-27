@@ -25,6 +25,7 @@ import {
 	dispatchForFile,
 	RunnerRegistry,
 } from "../../../clients/dispatch/dispatcher.js";
+import { earlierLookFactKey } from "../../../clients/dispatch/earlier-look.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import {
 	type Diagnostic,
@@ -98,6 +99,11 @@ async function dispatchOnce(
 			`session.baseline.${normalizeMapKey(path.resolve(cwd, file))}`,
 			options.baseline,
 		);
+		facts.setBoundedSessionFact(earlierLookFactKey(path.resolve(cwd, file)), {
+			runnerIds: new Set(["reporter"]),
+			serverIds: new Set(),
+			silentServerIds: new Set(),
+		});
 	}
 	const ctx = createDispatchContext(
 		file,
@@ -107,8 +113,11 @@ async function dispatchOnce(
 		undefined,
 		"ranges" in options ? options.ranges : EDITED,
 	);
-	if (options.content !== undefined)
-		facts.setFileFact(ctx.filePath, "file.content", options.content);
+	facts.setFileFact(
+		ctx.filePath,
+		"file.content",
+		options.content ?? "code\n".repeat(50),
+	);
 	const groups: RunnerGroup[] = [{ mode: "all", runnerIds: ["reporter"] }];
 	return dispatchForFile(ctx, groups, registry);
 }
@@ -164,12 +173,14 @@ describe("warnings as errors at the dispatch seam", () => {
 
 	it("promotes on a file's first dispatch only the warnings on the edited lines", async () => {
 		// No delta baseline yet: every finding is new to the delta, so the edited
-		// lines alone decide, and the file's older warnings elsewhere stay advisory.
+		// lines alone decide. The file's older warnings elsewhere stay advisory, and
+		// nothing says they are new (#6636).
 		const result = await dispatchOnce([warning(5), warning(40)]);
 		expect(result.blockers.map((d) => d.line)).toEqual([5]);
-		expect(result.diagnostics.find((d) => d.line === 40)?.semantic).toBe(
-			"warning",
-		);
+		expect(result.diagnostics.map((d) => d.line)).toEqual([5]);
+		expect(result.heldBackNotes?.map((d) => [d.line, d.semantic])).toEqual([
+			[40, "warning"],
+		]);
 	});
 
 	it("keeps a warning the file already had out of the STOP block, held back as promoted for the record", async () => {

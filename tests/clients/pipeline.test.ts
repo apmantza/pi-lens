@@ -41,6 +41,12 @@ import {
 } from "../../clients/transcript-delivery.js";
 import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
 import { loadPiLensProjectConfig } from "../../clients/project-lens-config.js";
+import { judgeLateAnswer } from "../../clients/late-answer-drain.js";
+import {
+	markPendingLatePrimaryCoverage,
+	peekPendingLatePrimaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
 import type { RuffClient } from "../../clients/ruff-client.js";
 import { TestRunnerClient } from "../../clients/test-runner-client.js";
 import {
@@ -200,6 +206,148 @@ describe("Pipeline", () => {
 			...overrides,
 		};
 	}
+
+	/** A spelling of `filePath` that resolves to the same file but is not its key. */
+	function alternateSpelling(filePath: string): string {
+		const dir = path.dirname(filePath);
+		const nested = path.join(dir, "nested");
+		fs.mkdirSync(nested, { recursive: true });
+		return `${dir}${path.sep}nested${path.sep}..${path.sep}${path.basename(filePath)}`;
+	}
+
+	/** A late primary, quoting-blocking row produced through the real late drain. */
+	function latePrimaryBlocker(
+		filePath: string,
+		spelling: string,
+		message: string,
+	): Diagnostic[] {
+		const content = fs.readFileSync(filePath, "utf8");
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(filePath, past, past);
+		resetPendingAuxiliaryCoverage();
+		markPendingLatePrimaryCoverage(spelling, ["rust"], Date.now() - 2_000);
+		const pair = peekPendingLatePrimaryCoverage()[0]!;
+		const verdict = judgeLateAnswer({
+			pair,
+			entry: {
+				diags: [
+					{
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 5 },
+						},
+						severity: 1,
+						code: "E-LATE-PATH",
+						source: "rustc",
+						message,
+					},
+				],
+				publishedAt: Date.now(),
+				answerRecoveryOwed: false,
+			},
+			cwd: tmpDir,
+			readContent: () => content,
+			quiet: true,
+		});
+		resetPendingAuxiliaryCoverage();
+		if (verdict.kind !== "answered")
+			throw new Error(`late verdict was ${verdict.kind}`);
+		return verdict.kept.map((row) => ({
+			...row,
+			runnerId: "rust",
+			serverId: "rust",
+		}));
+	}
+
+	it("stores one late primary blocker row beside its held-back note under another spelling (#6122)", async () => {
+		const filePath = createTempFile(
+			tmpDir,
+			"late-pipeline-keep.ts",
+			"const x = 1;\n",
+		);
+		const spelling = alternateSpelling(filePath);
+		const prior = latePrimaryBlocker(filePath, spelling, "LATE-HELD-NOTE");
+		const note = { ...prior[0]!, filePath: normalizeMapKey(filePath) };
+		vi.mocked(dispatchLintWithResult).mockResolvedValue({
+			diagnostics: [],
+			blockers: [],
+			warnings: [],
+			heldBackNotes: [note],
+			baselineWarningCount: 0,
+			fixed: [],
+			resolvedCount: 0,
+			output: "",
+			blockerOutput: "",
+			verdict: CHECKED_BY_FIXTURE,
+			hasBlockers: false,
+			inconclusiveSources: {
+				runnerIds: [],
+				serverIds: ["rust"],
+				collectLaterRunnerIds: [],
+			},
+		} as never);
+		try {
+			await runPipeline(
+				createMockContext(filePath, { priorInlineBlockers: () => prior }),
+				createMockDeps(),
+			);
+			const stored =
+				exportWidgetState().files.find(
+					(f) => f.filePath === normalizeMapKey(filePath),
+				)?.allDiagnostics ?? [];
+			expect(
+				stored.filter(
+					(d) => d.message.includes("LATE-HELD-NOTE") && d.line === 1,
+				),
+			).toHaveLength(1);
+		} finally {
+			resetPendingAuxiliaryCoverage();
+		}
+	});
+
+	it("filters a late primary blocker's open-error copy under another spelling (#6122)", async () => {
+		const filePath = createTempFile(
+			tmpDir,
+			"late-pipeline-open.ts",
+			"const x = 1;\n",
+		);
+		const spelling = alternateSpelling(filePath);
+		const prior = latePrimaryBlocker(filePath, spelling, "LATE-OPEN-DUP");
+		const openCopy: Diagnostic = {
+			...prior[0]!,
+			filePath: normalizeMapKey(filePath),
+			semantic: "warning",
+			severity: "error",
+			reportedSeverity: "error",
+		};
+		vi.mocked(dispatchLintWithResult).mockResolvedValue({
+			diagnostics: [],
+			blockers: [],
+			warnings: [],
+			openErrors: [openCopy],
+			baselineWarningCount: 0,
+			fixed: [],
+			resolvedCount: 0,
+			output: "",
+			blockerOutput: "",
+			verdict: CHECKED_BY_FIXTURE,
+			hasBlockers: false,
+			inconclusiveSources: {
+				runnerIds: [],
+				serverIds: ["rust"],
+				collectLaterRunnerIds: [],
+			},
+		} as never);
+		try {
+			const result = await runPipeline(
+				createMockContext(filePath, { priorInlineBlockers: () => prior }),
+				createMockDeps(),
+			);
+			expect(result.output).not.toContain("does not block");
+		} finally {
+			resetPendingAuxiliaryCoverage();
+		}
+	});
 
 	it("leaves the post-write identity absent when autofix changes only a side-effect file", async () => {
 		// Regression #2499 F1: `fileModified` aggregates side-effect writes, but

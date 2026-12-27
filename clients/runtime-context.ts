@@ -117,11 +117,12 @@ function turnEndMessage(
 	content: string,
 	current: boolean,
 	provenance?: AdvisoryProvenance,
+	noBlocker = false,
 ): { role: "user"; content: string } {
 	return {
 		role: "user",
 		content: current
-			? `${AUTOMATION_FRAMING}Address 🔴 blockers before continuing; ℹ️ advisories are informational only.\n\n${content}`
+			? `${AUTOMATION_FRAMING}${noBlocker ? "" : "Address 🔴 blockers before continuing; ℹ️ advisories are informational only.\n\n"}${content}`
 			: `${AUTOMATION_FRAMING}${historicalPrefix(provenance)}\n\n${content}`,
 	};
 }
@@ -192,6 +193,7 @@ function withRecordNews(
 	return mergeSkipCauses({
 		...slot,
 		content: [slot.content, ...news].join("\n\n"),
+		noBlocker: undefined,
 		provenance: joinProvenance(slot.provenance, persisted.provenance),
 	});
 }
@@ -395,7 +397,12 @@ export function peekTurnEndFindings(
 	const skipCauses = waiting.message.skipCauses;
 	return {
 		messages: [
-			turnEndMessage(content, validation.status === "current", provenance),
+			turnEndMessage(
+				content,
+				validation.status === "current",
+				provenance,
+				waiting.message.noBlocker,
+			),
 		],
 		...(skipCauses && skipCauses.length > 0
 			? { skipCauses: [...skipCauses] }
@@ -428,6 +435,7 @@ export function renderTurnEndFindings(
 		message.content,
 		validation.status === "current",
 		message.provenance,
+		message.noBlocker,
 	).content;
 }
 

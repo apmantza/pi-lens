@@ -80,7 +80,9 @@ wrapper() {
   local file="$bin/$1"
   shift
   rm -f "$file"
-  printf '%s\n' '#!/bin/sh' "$@" >"$file"
+  printf '%s\n' '#!/bin/sh' \
+    '# provision-lsp-servers.sh owns this launcher; --refresh refuses it' \
+    "$@" >"$file"
   chmod +x "$file"
 }
 

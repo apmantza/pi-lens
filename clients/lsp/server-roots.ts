@@ -270,6 +270,7 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"package.json",
 	"package-lock.json",
 	"pnpm-lock.yaml",
+	"aube-lock.yaml",
 	"yarn.lock",
 	"bun.lock",
 	"bun.lockb",

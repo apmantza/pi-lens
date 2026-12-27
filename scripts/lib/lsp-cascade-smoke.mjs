@@ -18,6 +18,7 @@
  * import is now broken is the stale-importer defect (#4485) in its quiet form.
  */
 import * as path from "node:path";
+import { typeHeavyLine, typeHeavyModule } from "./cascade-large-project.mjs";
 
 /** Default time, from the exporter's write, for every neighbour to conclude. */
 export const CASCADE_CONCLUSIVE_DEADLINE_MS = 60_000;
@@ -47,6 +48,13 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  *
  * `rename: { to, staleSpecifier, expectFindings }` adds the rename phase
  * (#1677): see `classifyRenameImporter`.
+ *
+ * `large: { mode, importer, line, source, support }` writes the large project
+ * (#6627, `cascade-large-project.mjs`): how the server gives its diagnostics
+ * (`pull`: it is asked, `push-only`: it publishes; another mode is red), the
+ * path of importer `n`, its filler line `i`, its text around those lines, and
+ * the files all of them need. The lane then edits the exporter in quick
+ * succession and judges the first cascade after each edit.
  *
  * `expectDefect: { skipReason, reason }` declares a known defect of the cascade
  * for this fixture, with its cause. The row is then a `known-defect` (its own
@@ -81,6 +89,14 @@ export const CASCADE_FIXTURES = [
 			staleSpecifier: '"./a"',
 			expectFindings: "Cannot find module",
 		},
+		large: {
+			mode: "pull",
+			importer: (n) => `src/large${n}.ts`,
+			support: () => ({ "src/heavy.ts": typeHeavyModule(4) }),
+			line: typeHeavyLine,
+			source: (n, body) =>
+				`import { foo } from "./a";\nimport { at } from "./heavy";\n${body}\nexport const used: number = foo(${n});\n`,
+		},
 	},
 	{
 		lang: "rust",
@@ -90,6 +106,18 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["src/b.rs", "src/c.rs"],
 		edit: { from: "(x: i32) -> i32", to: "(x: &str) -> String" },
 		expectFindings: "E0308|expected .* found",
+		large: {
+			mode: "pull",
+			importer: (n) => `src/large${n}.rs`,
+			support: (numbers) => ({
+				"src/lib.rs": ["a", "b", "c", ...numbers.map((n) => `large${n}`)]
+					.map((name) => `pub mod ${name};\n`)
+					.join(""),
+			}),
+			line: (i) => `pub fn f${i}(x: i32) -> i32 { x + ${i} }`,
+			source: (n, body) =>
+				`use crate::a::foo;\n${body}\npub fn used() -> i32 { foo(${n}) }\n`,
+		},
 	},
 	{
 		lang: "go",
@@ -99,6 +127,13 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["app/app.go", "tool/tool.go"],
 		edit: { from: "(x int) int", to: "(x string) string" },
 		expectFindings: "cannot use",
+		large: {
+			mode: "push-only",
+			importer: (n) => `large${n}/large${n}.go`,
+			line: (i) => `func f${i}(x int) int { return x + ${i} }`,
+			source: (n, body) =>
+				`package large${n}\n\nimport "cascade/lib"\n\n${body}\n\nvar Used int = lib.Foo(${n})\n`,
+		},
 	},
 	{
 		lang: "python",
@@ -108,6 +143,13 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["b.py", "c.py"],
 		edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
 		expectFindings: "reportArgumentType|Argument of type",
+		large: {
+			mode: "pull",
+			importer: (n) => `large${n}.py`,
+			line: (i) => `def f${i}(x: int) -> int: return x + ${i}`,
+			source: (n, body) =>
+				`from lib import foo\n\n${body}\n\nused: int = foo(${n})\n`,
+		},
 		// Bounded so the lane stays under the tool-smoke step cap with one
 		// extra fixture.
 		warmDeadlineMs: 45_000,
@@ -121,6 +163,13 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["src/app/B.java", "src/app/C.java"],
 		edit: { from: "int foo(int x)", to: "String foo(String x)" },
 		expectFindings: "not applicable|mismatch|cannot convert",
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/app/Large${n}.java`,
+			line: (i) => `    static int f${i}(int x) { return x + ${i}; }`,
+			source: (n, body) =>
+				`package app;\n\nimport lib.Lib;\n\npublic class Large${n} {\n${body}\n    public static int used = Lib.foo(${n});\n}\n`,
+		},
 		warmDeadlineMs: 180_000,
 		provisionedBy: "JDTLS_PATH",
 	},
@@ -205,8 +254,11 @@ export function neighbourShowsFinding(run, rel, pattern) {
  *   expected finding: the server answered, and answered stale.
  * - `inconclusive`: a neighbour is unconfirmed, or the run carries a skip
  *   reason that means the cascade never asked.
+ *
+ * `edit: "fix"` judges the exporter's repair instead: every neighbour must be
+ * clean, and one that is not kept a finding the repair removed.
  */
-export function classifyCascadeRun(run, fx, workspace) {
+export function classifyCascadeRun(run, fx, workspace, edit = "break") {
 	const neighbours = Object.fromEntries(
 		fx.neighbours.map((rel) => [rel, neighbourVerdict(run, workspace, rel)]),
 	);
@@ -233,7 +285,16 @@ export function classifyCascadeRun(run, fx, workspace) {
 			detail: `${open.join(", ")} unconfirmed`,
 		};
 	}
-	if (fx.expectFindings) {
+	if (edit === "fix") {
+		const kept = fx.neighbours.filter((rel) => neighbours[rel] !== "clean");
+		if (kept.length > 0) {
+			return {
+				state: "wrong-verdict",
+				neighbours,
+				detail: `${kept.join(", ")} still reported a finding after the export was repaired`,
+			};
+		}
+	} else if (fx.expectFindings) {
 		const stale = fx.neighbours.filter(
 			(rel) => !neighbourShowsFinding(run, rel, fx.expectFindings),
 		);
@@ -366,7 +427,14 @@ export function cascadeRow(fx, m) {
 		const kept = defect
 			? `; intermittent known defect passed this run, declaration kept (${defect.reason})`
 			: "";
-		const cascade = `neighbours concluded in ${m.timeToConclusiveMs} ms (attempt ${m.attempts}; first cascade ${m.firstCascadeMs} ms)${kept}`;
+		const first = `neighbours concluded in ${m.timeToConclusiveMs} ms (attempt ${m.attempts}; first cascade ${m.firstCascadeMs} ms)${kept}`;
+		if (fx.large && m.large?.state !== "concluded")
+			return {
+				...base,
+				state: "fail",
+				detail: `${first}; ${m.large?.detail ?? "large project: not run"}`,
+			};
+		const cascade = fx.large ? `${first}; ${m.large.detail}` : first;
 		if (!fx.rename) return { ...base, state: "pass", detail: cascade };
 		// A rename that did not run, or whose importers never reached the right
 		// verdict, is the stale-importer defect after a file move: red, with the
@@ -432,6 +500,14 @@ export function cascadeTimesRecord(rows, measurements, env = process.env) {
 					m.concluded?.state === "conclusive" ? m.timeToConclusiveMs : null,
 				attempts: m.attempts ?? null,
 				neighbours: m.neighbours ?? null,
+				...(m.large && {
+					large: {
+						state: m.large.state,
+						slowestCascadeMs: m.large.slowestCascadeMs ?? null,
+						waitsWithoutRequest: m.large.waitsWithoutRequest ?? null,
+						requestsCutShort: m.large.requestsCutShort ?? null,
+					},
+				}),
 				// Only a fixture with a rename phase carries these keys.
 				...(m.rename && {
 					rename: {

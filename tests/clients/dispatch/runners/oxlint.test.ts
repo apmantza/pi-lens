@@ -865,6 +865,7 @@ describe("oxlint runner", () => {
 			const ctx = {
 				...createCtx(filePath, env.tmpDir),
 				hasTool: async () => false,
+				deltaMode: false,
 			};
 
 			const result = await dispatchForFile(ctx as never, groups, registry);

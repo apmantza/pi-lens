@@ -29,9 +29,11 @@ import {
 	killProcessTree,
 } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { useFakeWindowsDisk } from "../../support/fake-windows-disk.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
 
 useTrackedTempDirs("pi-lens-6538-");
@@ -67,13 +69,16 @@ describe("a deleted file's open document is closed (#6538)", () => {
 		vi.unstubAllEnvs();
 	});
 
-	const startClient = async (env: Record<string, string> = {}) => {
+	const startClient = async (
+		env: Record<string, string> = {},
+		serverId = "fake-6538",
+	) => {
 		proc = await spawnFakeLspServer({
 			cwd: dir,
 			env: { ...process.env, FAKE_LSP_TRACE_FILE: trace, ...env },
 		});
 		client = await createLSPClient({
-			serverId: "fake-6538",
+			serverId,
 			process: proc,
 			root: dir,
 		});
@@ -252,6 +257,126 @@ describe("a deleted file's open document is closed (#6538)", () => {
 		write("a.ts");
 
 		expect(await Promise.all([newer, older])).toEqual([true, false]);
+	});
+
+	// #6629: on Windows a missing name reads lowercased, so the client looked
+	// for `dep.ts` in the documents it had opened as `Dep.ts` and closed nothing.
+	it.each([
+		["a file with a capital", "Dep.ts", "Dep.ts"],
+		["a file in a deleted folder with a capital", "Lib/Dep.ts", "Lib"],
+	])("closes %s under the URI it was opened with", async (_, name, gone) => {
+		await startClient();
+		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+		const file = write(name);
+		await open(file);
+		await waitForWire(file, ["didOpen"]);
+
+		fs.rmSync(path.join(dir, gone), { recursive: true });
+		client!.notify.watchedFileChange(file, DELETED);
+
+		await waitForWire(file, ["didOpen", "didClose"]);
+		const uris = fs
+			.readFileSync(trace, "utf8")
+			.match(/(?<=did(?:Open|Close) ).+/g);
+		expect(uris).toEqual([uris![0], uris![0]]);
+		expect(client!.isDocumentOpen(file)).toBe(false);
+	});
+
+	it("has the importer report a deleted file with a capital missing", async () => {
+		await startClient({
+			FAKE_LSP_CLOSED_FILE_CACHE: "1",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		const module = write("Dep.ts");
+		const text = 'import { value } from "./Dep";\n';
+		const importer = write("imp.ts", text);
+		await open(module);
+		const opened = client!.diagnosticsVersion;
+		await open(importer, text);
+		await client!.waitForDiagnostics(importer, 5_000, { minVersion: opened });
+		expect(client!.getDiagnostics(importer)).toEqual([]);
+
+		const before = client!.diagnosticsVersion;
+		remove(module);
+
+		await client!.waitForDiagnostics(importer, 5_000, { minVersion: before });
+		expect(client!.getDiagnostics(importer)).toMatchObject([{ code: 2307 }]);
+	});
+
+	describe("with Windows path keys (#6629)", () => {
+		let disk: ReturnType<typeof useFakeWindowsDisk> | undefined;
+		afterEach(() => {
+			disk?.restore();
+			disk = undefined;
+		});
+		const startOnWindows = async (file: string, serverId?: string) => {
+			await startClient({}, serverId);
+			disk = useFakeWindowsDisk([file]);
+			await open(file);
+			return disk;
+		};
+
+		it.each([
+			["a file", "C:\\p\\a\\Dep.ts", "C:\\p\\a\\Dep.ts"],
+			["a file of a deleted folder", "C:\\p\\b\\Lib\\Dep.ts", "C:\\p\\b\\Lib"],
+		])("closes %s under the URI it was opened with", async (_, file, gone) => {
+			const windows = await startOnWindows(file);
+
+			windows.drop(gone);
+			client!.notify.watchedFileChange(file, DELETED);
+
+			await waitForWire("Dep.ts", ["didOpen", "didClose"]);
+			const uris = fs
+				.readFileSync(trace, "utf8")
+				.match(/(?<=did(?:Open|Close) ).+/g);
+			expect(uris).toEqual([uris![0], uris![0]]);
+			expect(client!.isDocumentOpen(file)).toBe(false);
+		});
+
+		// The gone-documents sweep names the open key, which a later lookup of
+		// the new spelling must not turn into another key.
+		it("closes an open name after a later lookup saw another spelling", async () => {
+			const windows = await startOnWindows("C:\\p\\z\\dep.ts");
+			windows.drop("C:\\p\\z\\dep.ts");
+			windows.add("C:\\p\\z\\Dep.ts");
+			normalizeMapKey("C:\\p\\z\\Dep.ts");
+			windows.drop("C:\\p\\z\\Dep.ts");
+			const [held] = client!.openDocumentPaths!();
+
+			client!.notify.watchedFileChange(held, DELETED);
+
+			await waitForWire("dep.ts", ["didOpen", "didClose"]);
+			expect(client!.openDocumentPaths!()).toEqual([]);
+		});
+
+		// kotlin sends no Created for a file it has not open, so the delete key
+		// on a Created would drop the notice of an open one.
+		it("reads a Created under an old casing as the open document's", async () => {
+			await startOnWindows("C:\\p\\e\\dep.ts", "kotlin");
+
+			client!.notify.watchedFileChange("C:\\p\\e\\Dep.ts", 1);
+			client!.notify.flushWatched?.();
+			// A later send on another path: the server has read the notice by then.
+			await open("C:\\p\\e\\z.ts");
+
+			await waitForWire("z.ts", ["didOpen"]);
+			expect(fs.readFileSync(trace, "utf8")).toMatch(
+				/^watched \S+\/dep\.ts 1$/m,
+			);
+		});
+
+		it("closes the old name of a case-only rename, not the new one", async () => {
+			const windows = await startOnWindows("C:\\p\\c\\Dep.ts");
+			windows.drop("C:\\p\\c\\Dep.ts");
+			windows.add("C:\\p\\c\\dep.ts");
+			await open("C:\\p\\c\\dep.ts");
+
+			client!.notify.watchedFileChange("C:\\p\\c\\Dep.ts", DELETED);
+
+			await waitForWire("Dep.ts", ["didOpen", "didClose"]);
+			expect(wire("dep.ts")).toEqual(["didOpen"]);
+			expect(client!.isDocumentOpen("C:\\p\\c\\dep.ts")).toBe(true);
+		});
 	});
 
 	it("sends no didClose for a path it never opened", async () => {

@@ -88,7 +88,7 @@ async function dispatchRules(
 	const ctx = createDispatchContext(
 		filePath,
 		repo,
-		{ getFlag: () => false },
+		{ getFlag: (flag: string) => flag === "no-delta" },
 		facts,
 		false,
 		undefined,

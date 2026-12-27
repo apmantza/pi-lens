@@ -31,6 +31,7 @@ import {
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
 import { resetPathBirthForTests } from "../../clients/path-birth.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -81,6 +82,16 @@ function traceLines(root: string): string[] {
 /** The watched-files event types the server received for `file` since `from`. */
 const eventsFor = (file: string, from: number): string[] =>
 	traceLines(path.dirname(file))
+		.slice(from)
+		.flatMap((line) =>
+			line.startsWith(`watched ${pathToFileURL(file).href} `)
+				? [line.slice(-1)]
+				: [],
+		);
+
+/** The watched-files event types a server rooted at `root` received for `file`. */
+const eventsUnder = (root: string, file: string, from: number): string[] =>
+	traceLines(root)
 		.slice(from)
 		.flatMap((line) =>
 			line.startsWith(`watched ${pathToFileURL(file).href} `)
@@ -155,9 +166,24 @@ beforeAll(async () => {
 	fs.writeFileSync(
 		shim,
 		[
+			'import path from "node:path";',
 			'process.env.FAKE_LSP_CLOSED_FILE_CACHE = "1";',
+			"const root = process.cwd();",
+			"const name = path.basename(root);",
+			'const posixRoot = root.split(path.sep).join("/");',
+			// #6637: the watcher shapes the review probed.
+			'if (name.startsWith("vendor-catchall-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = "**";',
+			'else if (name.startsWith("vendor-malformed-"))',
+			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: { baseUri: "file://%zz", pattern: "*.ts" } }]);',
+			'else if (name.startsWith("vendor-unreadable-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = "[a-z]";',
+			'else if (name.startsWith("vendor-wildcard-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vend*/**/*.ts";',
+			'else if (name.startsWith("nested-server-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = posixRoot + "/vendor/**/*.ts";',
 			// A project named `unwatched-*` has a server that registers nothing.
-			'if (!process.cwd().includes("unwatched-"))',
+			'else if (!root.includes("unwatched-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**/*.ts,**/*.md";',
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(traces + path.sep)} + process.cwd().split(${JSON.stringify(path.sep)}).at(-1);`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
@@ -383,8 +409,12 @@ describe("a closed file another program changed (#4535)", () => {
 	// Recurrence: a server that cached a failed import re-resolves it only for
 	// Created (#4320), and nothing named a module only an unresolved import reads.
 	it("sends Created for a module born after the server started", async () => {
-		const at = unresolved("born");
-		fs.unlinkSync(at("dep.ts"));
+		// The module does not exist when the server starts, so its birth is the
+		// server's lifetime on every filesystem (NTFS tunnels a deleted name's
+		// birth time back to the file that held it before the server started).
+		const at = project("born", {
+			"main.zed": 'import { OLD } from "./dep";\n',
+		});
 		await diagnose({ path: at("main.zed") }, at(""));
 
 		const mark = traceLines(at("")).length;
@@ -407,6 +437,104 @@ describe("a closed file another program changed (#4535)", () => {
 		await diagnose({ path: at("main.zed") }, at(""));
 
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["2"]);
+	}, 30_000);
+});
+
+// #6637: vendored source folders are always looked, so a watcher that names
+// no folder root (plain, catch-all, malformed, unreadable, mid-segment glob)
+// still hears of a change there, while node_modules and target stay skipped.
+describe("a vendored folder is always looked (#6637)", () => {
+	const vendorProject = (name: string) =>
+		project(name, {
+			"main.zed": 'import { OLD } from "./vendor/dep";\n',
+			"vendor/dep.ts": OLD,
+		});
+
+	it.each(["plain", "catchall", "malformed", "unreadable", "wildcard"])(
+		"tells the server of a vendor change with a %s watcher",
+		async (kind) => {
+			const at = vendorProject(
+				kind === "plain" ? "vendor-plain-6637" : `vendor-${kind}-6637`,
+			);
+			const ask = () => diagnose({ path: at("main.zed") }, at(""));
+			expect(await ask()).toContain(CLEAN);
+			const mark = traceLines(at("")).length;
+			write(at("vendor/dep.ts"), NEW);
+
+			expect(await ask()).toContain(GONE);
+			expect(eventsUnder(at(""), at("vendor/dep.ts"), mark)).toContain("2");
+		},
+		30_000,
+	);
+
+	it.each(["vendor", "vendors", "third_party", "third-party"])(
+		"looks in a nested %s folder at any depth",
+		async (folder) => {
+			const at = project(`vendored-${folder}-6637`, {
+				"main.zed": `import { OLD } from "./src/nested/${folder}/dep";\n`,
+				[`src/nested/${folder}/dep.ts`]: OLD,
+			});
+			const ask = () => diagnose({ path: at("main.zed") }, at(""));
+			expect(await ask()).toContain(CLEAN);
+			const mark = traceLines(at("")).length;
+			write(at(`src/nested/${folder}/dep.ts`), NEW);
+
+			expect(await ask()).toContain(GONE);
+			expect(
+				eventsUnder(at(""), at(`src/nested/${folder}/dep.ts`), mark),
+			).toContain("2");
+		},
+		30_000,
+	);
+
+	it.each(["node_modules", "target"])(
+		"still skips %s for a catch-all watcher",
+		async (folder) => {
+			const at = project(`vendor-catchall-skip-${folder}-6637`, {
+				"main.zed": `import { OLD } from "./${folder}/dep";\n`,
+				[`${folder}/dep.ts`]: OLD,
+			});
+			const ask = () => diagnose({ path: at("main.zed") }, at(""));
+			expect(await ask()).toContain(CLEAN);
+			const mark = traceLines(at("")).length;
+			write(at(`${folder}/dep.ts`), NEW);
+
+			expect(await ask()).toContain(CLEAN);
+			expect(eventsUnder(at(""), at(`${folder}/dep.ts`), mark)).toEqual([]);
+		},
+		30_000,
+	);
+
+	it("counts vendored declarations and tells the server of a change", async () => {
+		const at = project("vendored-decl-6637", {
+			"main.zed": "declare const use: typeof G_VENDOR;\n",
+			"vendor/types.d.ts": "declare const G_VENDOR: number;\n",
+		});
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		expect(await ask()).toContain(CLEAN);
+		const mark = traceLines(at("")).length;
+		write(at("vendor/types.d.ts"), "declare const G_OTHER: number;\n");
+
+		expect(await ask()).toContain("Cannot find name 'G_VENDOR'");
+		expect(eventsUnder(at(""), at("vendor/types.d.ts"), mark)).toContain("2");
+	}, 30_000);
+
+	it("keeps a nested project confirmed with a workspace watcher live", async () => {
+		const parent = path.join(workspace, "nested-server-6637");
+		const at = (file: string) => path.resolve(parent, file);
+		write(at("package.json"), "{}", true);
+		write(at("main.zed"), "export const root = 1;\n", true);
+		write(at("vendor/dep.ts"), OLD, true);
+		write(at("pkg-a/package.json"), "{}", true);
+		write(at("pkg-a/index.ts"), "export const a = 1;\n", true);
+		// Start the workspace server (watching vendor) and the nested server.
+		expect(await diagnose({ path: at("main.zed") }, parent)).toContain(CLEAN);
+		expect(await diagnose({ path: at("pkg-a/index.ts") }, parent)).toContain(
+			CLEAN,
+		);
+		const answer = await diagnose({ path: at("pkg-a/index.ts") }, parent);
+		expect(answer).toContain(CLEAN);
+		expect(answer).not.toContain("unconfirmed");
 	}, 30_000);
 });
 
@@ -887,6 +1015,7 @@ describe("the bounds of the look (#4535)", () => {
 	])("%s across a look that does not walk", async (name, walked, stale) => {
 		const root = path.join(workspace, `carry-${String(walked)}`);
 		const slow = path.join(workspace, `slow-${String(walked)}`);
+		const rootKey = normalizeMapKey(root);
 		for (const dir of [root, slow]) fs.mkdirSync(dir, { recursive: true });
 		const home = vi
 			.spyOn(os, "homedir")
@@ -906,11 +1035,13 @@ describe("the bounds of the look (#4535)", () => {
 		}) as never);
 		try {
 			const answer = lookBeforeAnswer(slow, [root], {
-				livePrimaryClientRoots: () => [{ root, spawnedAt: Date.now() }],
+				livePrimaryClientRoots: () => [
+					{ root: rootKey, spawnedAt: Date.now() },
+				],
 				closedFileWatchers: () => [
 					{
 						client: undefined as never,
-						root,
+						root: rootKey,
 						launchedAt: 0,
 						serves: () => true,
 						wants: () => true,
@@ -1003,10 +1134,11 @@ describe("the bounds of the look (#4535)", () => {
 			return { root, spawnedAt: Date.now() };
 		});
 		resetDegradationLedger();
-		// Process boundary: ten live servers, as the service reports them.
+		// Process boundary: ten live servers, as the service reports them. The
+		// service normalizes each root they are keyed under.
 		const watchers = roots.map(({ root }) => ({
 			client: undefined as never,
-			root,
+			root: normalizeMapKey(root),
 			launchedAt: 0,
 			serves: (file: string) => file.endsWith(".ts"),
 			wants: (file: string) => file.endsWith(".ts"),
@@ -1016,7 +1148,11 @@ describe("the bounds of the look (#4535)", () => {
 		fs.mkdirSync(path.join(many, ".git"));
 		const look = (live: typeof roots, cwd = "") =>
 			lookBeforeAnswer(path.join(many, cwd), [many], {
-				livePrimaryClientRoots: () => live,
+				livePrimaryClientRoots: () =>
+					live.map(({ root, spawnedAt }) => ({
+						root: normalizeMapKey(root),
+						spawnedAt,
+					})),
 				closedFileWatchers: () => watchers,
 			});
 		// An earlier look at the two vouches for nothing now.

@@ -38,7 +38,8 @@ describe("ast-grep write-plan dispatch", () => {
 			filePath,
 			env.cwd,
 			{
-				getFlag: (flag) => flag === "no-lsp" || flag === "no-ast-grep",
+				getFlag: (flag) =>
+					flag === "no-lsp" || flag === "no-ast-grep" || flag === "no-delta",
 			},
 			{ blockingOnly: false },
 		);

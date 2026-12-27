@@ -426,6 +426,11 @@ export interface InlineBlockerRecord {
 	 */
 	staleDeliveryCount?: number;
 	/**
+	 * #6623: the files the turn that last counted had written. A turn end that
+	 * stays silent, as the transcript shows the note, counts only for others.
+	 */
+	staleCountedFiles?: string;
+	/**
 	 * #4484 round 4: what the verdict behind this record analysed (line
 	 * hashes, owed lines), set by `setAnalysisAnchor` right after the record
 	 * verb. It lives exactly as long as the record. At most 4 bytes per line
@@ -1455,12 +1460,16 @@ export class BlockerLedger {
 	 * demotion retires after its own single delivery (#1944,
 	 * `retireDemotedPastEofBlocker`) and never accumulates a count — and only
 	 * AFTER confirming the turn's content will not be suppressed by the
-	 * signature dedupe (see {@link peekInlineBlockerStaleDeliveryCount}), so
-	 * this counts ACTUAL deliveries the agent saw, not turn-end loop
-	 * iterations. Returns the new count, or 0 when there is no entry to count
+	 * signature dedupe (see {@link peekInlineBlockerStaleDeliveryCount}), or
+	 * (#6623) for a turn with other `writtenFiles` than the last one counted,
+	 * when the transcript still shows the note, so this never counts plain
+	 * turn-end loop iterations. Returns the new count, or 0 when there is no entry to count
 	 * against (already retired, or never recorded).
 	 */
-	incrementInlineBlockerStaleDelivery(filePath: string): number {
+	incrementInlineBlockerStaleDelivery(
+		filePath: string,
+		writtenFiles = "",
+	): number {
 		const key = filePath;
 		const existing = this._pendingInlineBlockers.get(key);
 		if (!existing) return 0;
@@ -1468,6 +1477,7 @@ export class BlockerLedger {
 		this._pendingInlineBlockers.set(key, {
 			...existing,
 			staleDeliveryCount: next,
+			staleCountedFiles: writtenFiles,
 		});
 		return next;
 	}

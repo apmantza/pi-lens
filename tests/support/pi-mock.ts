@@ -482,7 +482,7 @@ export function createPiMock(): PiMock {
 			const transcript = bindTranscript(event, ctx);
 			let input = payload;
 			let unsent: MockEntry[] = [];
-			if (event === "turn_end")
+			if (event === "turn_end" || event === "agent_before_settle")
 				input = {
 					outcome: "completed",
 					entries: [],
@@ -538,7 +538,10 @@ export function createPiMock(): PiMock {
 					message: { role: "toolResult", content, details },
 				});
 			}
-			if (event === "turn_end" && transcript)
+			if (
+				(event === "turn_end" || event === "agent_before_settle") &&
+				transcript
+			)
 				transcript.entries.push(
 					...((result as { entries?: MockEntry[] } | undefined)?.entries ?? []),
 				);

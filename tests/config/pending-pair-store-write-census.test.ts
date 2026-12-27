@@ -94,6 +94,14 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/late-answer-drain.ts",
 		why: "settlement hand-off consumes the settled pair object it delivered or settled clean",
 	},
+	giveUpPendingLatePrimaryPair: {
+		file: "clients/lsp/index.ts",
+		why: "the late open marks an owed primary pair given up for turn end or settle to record its gap",
+	},
+	markPendingLatePrimaryServed: {
+		file: "clients/lsp/index.ts",
+		why: "the late open marks the pairs it sent as served on the held pair record so a later touch starts its own intent without replacing a settle claim",
+	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
 		why: "settle and the commit gate keep a primary pair watermarked with the answer they read, without spending the re-arm budget",
@@ -109,6 +117,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	settleDrainedPendingPair: {
 		file: "clients/runtime-turn.ts",
 		why: "the one post-await write for a drained pair (restore, re-arm, keep)",
+	},
+	keepCutPair: {
+		file: "clients/runtime-turn.ts",
+		why: "the hold of a part the size cap cut puts its own pair back with the rows it printed (#6623)",
 	},
 	resetPendingAuxiliaryCoverage: {
 		file: "clients/runtime-session.ts",
@@ -136,7 +148,6 @@ const READ: ReadonlySet<string> = new Set([
 	"MAX_LATE_AUX_REARMS",
 	"MAX_NAPI_COVERAGE_ENTRIES",
 	"MAX_PENDING_AUX_ENTRIES",
-	"canKeepDrainedPair",
 	"canRearmPendingAuxiliary",
 	"captureAuxPublicationBacklog",
 	"hasDeliveredAnswer",
@@ -148,9 +159,12 @@ const READ: ReadonlySet<string> = new Set([
 	"isForeignDrainedPair",
 	"isPendingAuxiliaryPastRearmTtl",
 	"napiFallbackCoveredSince",
+	"owedOpenIntent",
 	"peekLatePrimaryPairsToSettle",
 	"pendingAuxiliaryCoverageClaimCountForTests",
 	"pendingAuxiliaryCoverageSize",
+	"pendingPairGivenUpReason",
+	"pendingPairServed",
 	"readLateAuxRearmTtlMs",
 ]);
 
@@ -160,6 +174,7 @@ const TYPE: ReadonlySet<string> = new Set([
 	"DrainedPairSettlement",
 	"PendingAuxCoverageEntry",
 	"PendingLateRole",
+	"PendingOpenIntent",
 ]);
 
 function namesModule(text: string): boolean {

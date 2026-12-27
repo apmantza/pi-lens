@@ -45,7 +45,11 @@ import {
 	findingDispositions,
 	renderedDispositionIdentities,
 } from "./dispatch/finding-policy.js";
-import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
+import {
+	hasUsableResult,
+	IN_FLIGHT_REASON,
+	type UnansweredScanners,
+} from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
 import { defineSessionStore } from "./session-scope.js";
@@ -107,6 +111,8 @@ export interface WidgetDiagnostic {
 	col?: number;
 	rule?: string;
 	tool?: string;
+	/** The runner's own word that it can fix this; `pilens:diagnostics` sends it. */
+	fixable?: boolean;
 	uri?: string;
 	/** Set when a `flagged` disposition (#690) is found for this diagnostic at
 	 * merge time — only populated where file content was already available
@@ -410,6 +416,18 @@ interface FileRecord {
 	 * from data the same way, `deferred-runner-blockers.ts`).
 	 */
 	deferredCoverageOwed?: DeferredCoverageOwed;
+	/**
+	 * #6626: the servers `uncheckedReason` waits on. It holds only while the
+	 * record shows `reason`; any other writer's reason replaces it. It belongs
+	 * to the write that read the file at `readAtMs`, and only a request sent
+	 * since then changes it. `otherReason` is what no server's answer ends.
+	 */
+	owedNote?: {
+		reason: string;
+		servers: Map<string, OwedServerState>;
+		readAtMs: number;
+		otherReason?: string | undefined;
+	};
 	touchedAt: number;
 	/**
 	 * The widget turn counter's value when this record last received evidence
@@ -1246,25 +1264,7 @@ export const widgetStore = defineSessionStore<PersistedWidgetState>({
 		// row with no recognized severity tier stay out, before the clean/dirty gate.
 		const files = getFileDiagnosticSummaries().map((f) => ({
 			filePath: f.filePath,
-			diagnostics: f.diagnostics.flatMap((d): PilensDiagnosticEntry[] => {
-				const tier = classifyDiagnosticTier(d);
-				if (d.stale === true || tier === undefined) return [];
-				return [
-					{
-						severity:
-							tier === "advisory"
-								? d.severity === "info"
-									? "info"
-									: "hint"
-								: tier,
-						message: d.message,
-						tool: d.tool ?? "unknown",
-						...(d.rule !== undefined && { ruleId: d.rule }),
-						...(d.line !== undefined && { line: d.line }),
-						...(d.col !== undefined && { col: d.col }),
-					},
-				];
-			}),
+			diagnostics: toBusEntries(f.diagnostics.filter((d) => d.stale !== true)),
 		}));
 		publishDiagnostics({
 			cwd: ctx.cwd,
@@ -1281,6 +1281,35 @@ export const widgetStore = defineSessionStore<PersistedWidgetState>({
 	reason:
 		"the diagnostics a conversation's edits produced, which a resume and a relaunch show again",
 });
+
+/**
+ * A file's rows as `pilens:diagnostics` (#502) carries them. A marked row is not
+ * a finding, and a row with no recognized severity tier has no bus severity.
+ */
+export function toBusEntries(
+	rows: readonly WidgetDiagnostic[],
+): PilensDiagnosticEntry[] {
+	return rows.flatMap((d) => {
+		const tier = classifyDiagnosticTier(d);
+		if (d.disposition !== undefined || tier === undefined) return [];
+		return [
+			{
+				severity:
+					tier === "advisory"
+						? d.severity === "info"
+							? "info"
+							: "hint"
+						: tier,
+				message: d.rawMessage ?? d.message,
+				tool: d.tool ?? "unknown",
+				...(d.rule !== undefined && { ruleId: d.rule }),
+				...(d.line !== undefined && { line: d.line }),
+				...(d.col !== undefined && { col: d.col }),
+				...(d.fixable !== undefined && { fixable: d.fixable }),
+			},
+		];
+	});
+}
 
 export function setSessionLanguages(langs: string[]): void {
 	sessionLanguages = langs;
@@ -1390,6 +1419,7 @@ export function recordDiagnostics(
 		serverId?: string;
 		unconfirmedBy?: string;
 		recheckRunning?: true;
+		fixable?: boolean;
 	}>,
 	writeIndex?: number,
 	// #1093: when the truth was OBSERVED, not when it's being written. Defaults
@@ -1404,7 +1434,11 @@ export function recordDiagnostics(
 	// #5258: why no check of the file's kind completed, when the run that
 	// produced `diagnostics` was unchecked (`recordedUnchecked(verdict)`).
 	// Omitted by a scan that answers for the file (a workspace LSP reconcile).
-	unchecked?: { reason: string; inapplicable?: true },
+	unchecked?: {
+		reason: string;
+		inapplicable?: true;
+		scanners?: UnansweredScanners;
+	},
 	// #6536: servers this scan did not ask; their stored rows stand as observed.
 	keepServerIds?: ReadonlySet<string>,
 ): boolean {
@@ -1443,37 +1477,181 @@ export function recordDiagnostics(
 		if (owed === undefined) delete rec.deferredCoverageOwed;
 		else rec.deferredCoverageOwed = owed;
 	}
+	// #6626: only the servers' partial-coverage verdict is theirs to lift.
+	if (unchecked?.scanners && keepServerIds?.size) {
+		const silent = new Set(unchecked.scanners.silentServerIds);
+		rec.owedNote = {
+			reason: unchecked.reason,
+			servers: new Map(
+				[...keepServerIds].map((id) => [
+					id,
+					silent.has(id) ? "gave up" : "deferred",
+				]),
+			),
+			readAtMs: observedTs,
+			otherReason: unchecked.scanners.otherReason,
+		};
+	} else delete rec.owedNote;
+	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
 	// A marked row is not a finding to keep: `retainSuppressedRows` owns it.
+	// Nor is one this write carries itself (a recorded blocker does).
+	const carried = new Set(incoming.map(placeOf));
 	let unasked = rec.allDiagnostics.filter(
 		(d) =>
 			d.disposition === undefined &&
 			d.serverId !== undefined &&
-			keepServerIds?.has(d.serverId),
+			keepServerIds?.has(d.serverId) &&
+			!carried.has(placeOf(d)),
 	);
 	if (unasked.length > 0) {
 		// Each kept row is judged by its own read: this write moves `touchedAt`.
 		// A missing or unreadable path is the stale sweep's to judge.
-		const facts = statFindingPath(filePath);
-		if (facts.state === "present") {
-			const { mtimeMs } = facts;
-			unasked = unasked.map((d) =>
-				freshnessFromMtime({
-					mtimeMs,
-					referenceMs: d.observedAt ?? rec.touchedAt,
-				}).verdict === "stale"
-					? asChanged(d)
-					: d,
-			);
-		}
+		const mtimeMs = mtimeOf(filePath);
+		unasked = unasked.map((d) =>
+			freshnessFromMtime({
+				mtimeMs,
+				referenceMs: d.observedAt ?? rec.touchedAt,
+			}).verdict === "stale"
+				? asChanged(d)
+				: d,
+		);
 	}
+	commitDiagnostics(rec, filePath, [...incoming, ...unasked], observedTs, key);
+	return true;
+}
+
+/**
+ * #6626: fold one server's late answer into the file's record. `proven` (whole,
+ * and about the bytes on disk): its rows replace the ones it left. Any other
+ * answer joins them, removes none, and the note says it is not confirmed.
+ * `readAtMs` is when the answered text was read; a file changed since then
+ * belongs to a later write, and the rows are not recorded. A row of this server
+ * observed later is a scan's, which stands; so late rows carry `readAtMs`, or
+ * the next answer could not retire them.
+ */
+export function recordLateServerAnswer(
+	filePath: string,
+	serverId: string,
+	diagnostics: readonly RawWidgetDiagnostic[],
+	{ readAtMs, proven }: { readAtMs: number; proven: boolean },
+): void {
+	const mtimeMs = mtimeOf(filePath);
+	const changed =
+		freshnessFromMtime({ mtimeMs, referenceMs: readAtMs }).verdict === "stale";
+	// A commit below draws the note and the rows as one state.
+	const noteChanged = foldOwedServer(
+		{ filePath, serverId, markedAtMs: readAtMs },
+		proven && !changed ? "answered" : "unproven",
+	);
+	if (changed) {
+		if (noteChanged) requestRender();
+		return;
+	}
+	const key = fileMapKey(filePath);
+	const held = files.get(key);
+	const newer = (held?.allDiagnostics ?? []).filter(
+		(d) =>
+			d.serverId === serverId &&
+			(d.observedAt ?? held?.touchedAt ?? 0) > readAtMs,
+	);
+	const told = new Set(newer.map(placeOf));
+	const own = diagnostics.map((d) => ({ ...d, serverId }));
+	const rows = own.filter((d) =>
+		normalizeDiagnostics(filePath, [d], readAtMs).every(
+			(row) => !told.has(placeOf(row)),
+		),
+	);
+	if (!proven) {
+		if (rows.length > 0)
+			addIncompleteScanRows(filePath, rows, undefined, readAtMs);
+		else if (noteChanged) requestRender();
+		return;
+	}
+	if (rows.length === 0 && !held) return;
+	const rec = getOrCreate(filePath, key);
 	commitDiagnostics(
 		rec,
 		filePath,
-		[...normalizeDiagnostics(filePath, diagnostics, observedTs), ...unasked],
-		observedTs,
+		[
+			...normalizeDiagnostics(filePath, rows, readAtMs),
+			...newer,
+			// Never by tool name: a linter can share a server's (`eslint`).
+			...rec.allDiagnostics.filter((d) => d.serverId !== serverId),
+		],
+		readAtMs,
 		key,
 	);
-	return true;
+}
+
+/** #6626: what the note says of one server. */
+type OwedServerState = "deferred" | "unproven" | "gave up";
+
+/** #6626: a request to one server about one file, and when it was sent. */
+interface OwedRequest {
+	readonly filePath: string;
+	readonly serverId: string;
+	readonly markedAtMs: number;
+}
+
+/** #6626: a request the file's note waits on ended; draws the note it changed. */
+export function settleOwedServer(
+	request: OwedRequest,
+	outcome: OwedOutcome,
+): void {
+	if (foldOwedServer(request, outcome)) requestRender();
+}
+
+type OwedOutcome = "answered" | "unproven" | "gave up";
+
+/**
+ * Whether the note changed. It drops a server that answered, and goes when none
+ * is left. One that published something nothing proves current is never said
+ * not to have answered. A request older than the note is another write's.
+ */
+function foldOwedServer(
+	{ filePath, serverId, markedAtMs }: OwedRequest,
+	outcome: OwedOutcome,
+): boolean {
+	const rec = files.get(fileMapKey(filePath));
+	const note = rec?.owedNote;
+	if (!rec || !note || rec.uncheckedReason !== note.reason) return false;
+	if (markedAtMs < note.readAtMs) return false;
+	// A server given up on may still answer, at a later turn end.
+	const state = note.servers.get(serverId);
+	if (!state || (state === "unproven" && outcome === "gave up")) return false;
+	if (outcome === "answered") note.servers.delete(serverId);
+	else note.servers.set(serverId, outcome);
+	if (note.servers.size === 0) {
+		if (note.otherReason) rec.uncheckedReason = note.otherReason;
+		else delete rec.uncheckedReason;
+		delete rec.deferredCoverageOwed;
+		delete rec.owedNote;
+		return true;
+	}
+	const inState = (wanted: OwedServerState) =>
+		[...note.servers].flatMap(([id, held]) => (held === wanted ? [id] : []));
+	const deferred = inState("deferred");
+	const gaveUp = inState("gave up");
+	const parts = [
+		...(deferred.length > 0 ? [`${deferred.join(", ")} deferred`] : []),
+		...inState("unproven").map(
+			(id) => `${id}'s late answer is not confirmed for the current file`,
+		),
+		...(gaveUp.length > 0 ? [`${gaveUp.join(", ")} did not answer`] : []),
+	];
+	const scannersPart = `${parts.join(", ")} (diagnostics are incomplete)`;
+	note.reason = note.otherReason
+		? `${scannersPart}; ${note.otherReason}`
+		: scannersPart;
+	const changed = rec.uncheckedReason !== note.reason;
+	rec.uncheckedReason = note.reason;
+	return changed;
+}
+
+/** `undefined` for a path with no readable time, which reads as indeterminate. */
+function mtimeOf(filePath: string): number | undefined {
+	const facts = statFindingPath(filePath);
+	return "mtimeMs" in facts ? facts.mtimeMs : undefined;
 }
 
 /** #6536: a row that no check asked about, in a file changed since its read. */
@@ -1499,6 +1677,7 @@ interface RawWidgetDiagnostic {
 	recheckRunning?: true;
 	serverId?: string;
 	runnerId?: string;
+	fixable?: boolean | undefined;
 }
 
 /** Map the raw diagnostic shape callers pass into stored {@link WidgetDiagnostic}s.
@@ -1526,6 +1705,7 @@ function normalizeDiagnostics(
 			col: d.column,
 			rule,
 			tool: d.tool,
+			...(d.fixable !== undefined && { fixable: d.fixable }),
 			uri: widgetDiagnosticUri(filePath, d.line, d.column),
 			observedAt: observedTs,
 			...(d.filePath !== undefined && isCrossFileBlocker(d, filePath)
@@ -2019,12 +2199,14 @@ export function recordDeferredRunnerOutcome(
 		owedCoverage?: DeferredCoverageOwed | undefined;
 		/** False keeps the snapshot unfinished (no-verdict / incomplete folds). */
 		finishSnapshot?: boolean;
+		/** #6626: when the text of a late answer was read; now for a run. */
+		observedAt?: number;
 	} = {},
 ): boolean {
 	const key = fileMapKey(filePath);
 	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return false;
 	runnerWriteGuard.shouldWrite(key, writeIndex);
-	const observedTs = Date.now();
+	const observedTs = options.observedAt ?? Date.now();
 	const rec = getOrCreate(filePath, key);
 	if (unchecked === "clear") {
 		delete rec.uncheckedReason;
@@ -3384,9 +3566,8 @@ export function renderWidget(
 	}
 
 	// Diagnostics — blocking (or dependency-drift-demoted) only, from the most
-	// recently touched file that has them. Vertical mode keeps the divider/filename
-	// context; horizontal already shows the filename on the packed row above, so
-	// we drop the extra header noise there.
+	// recently touched file that has them. Both layouts name that file above its
+	// rows: the packed row lists several files, so it names none of them (#6626).
 	//
 	// #1631 review F10: `isBlocking` answers false for a demoted (`stale`) finding
 	// by design (#1419 demote-not-drop) — but this render loop used that same
@@ -3415,10 +3596,8 @@ export function renderWidget(
 		// (scheduleStaleReconcile) already re-derives that aggregate on its own
 		// cadence, so this is a bounded, self-correcting gap, not a silent one.
 		applyPastEofGate(rec);
-		if (!useHorizontal) {
-			lines.push(fitLine(dim("─".repeat(Math.min(w, 60))), w));
-			lines.push(fitLine(` ${dim(labelOf(rec))}`, w));
-		}
+		lines.push(fitLine(dim("─".repeat(Math.min(w, 60))), w));
+		lines.push(fitLine(` ${dim(labelOf(rec))}`, w));
 		const blockers = rec.diagnostics.filter(isBlockingOrDemoted).slice(0, 5);
 		// #2275 review F1: THIS is the point where a demoted row is delivered to
 		// a human — after the `withBlocking[0]` pick and the top-five slice, not

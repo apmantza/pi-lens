@@ -275,7 +275,7 @@ describe("#4943: a concurrent session's write is stamped with its own session id
 				await primary.prompt("anything new?");
 				await primary.prompt("and again?");
 				expect(userTexts(primary)).not.toContain("theirs.sh");
-				expect(userTexts(primary)).not.toContain("Late runner diagnostics");
+				expect(userTexts(primary)).not.toContain(" found ");
 
 				// The subagent's own turn end delivers both halves of its answer.
 				await secondary.prompt("anything new?");
@@ -284,9 +284,7 @@ describe("#4943: a concurrent session's write is stamped with its own session id
 				expect(secondaryTexts).toContain(
 					`Unresolved from this turn — ${path.join("src", "theirs.sh")}`,
 				);
-				expect(secondaryTexts).toContain(
-					"Late runner diagnostics (shellcheck completed",
-				);
+				expect(secondaryTexts).toContain("shellcheck found ");
 				// The subagent's turn end recorded its blocker. It is the subagent's
 				// record, so the primary's next turn end (and the request after it)
 				// still knows nothing of the subagent's file. The subagent's last

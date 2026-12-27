@@ -236,6 +236,7 @@ import {
 	finalChecksWithoutResult,
 	INSTALL_MATRIX_SIBLINGS,
 	INSTALL_TEST_MACOS,
+	INSTALL_TEST_SKIPPED,
 	isAdvisoryCheck,
 	isBlockingConclusion,
 	isGatingCheckName,
@@ -1279,11 +1280,27 @@ export function formatUntestedLines(rows) {
 		present.some(
 			(row) =>
 				INSTALL_MATRIX_SIBLINGS.has(row.name) && row.conclusion !== "skipped",
-		) && !present.some((row) => row.name === INSTALL_TEST_MACOS);
+		) &&
+		!present.some(
+			(row) =>
+				row.name === INSTALL_TEST_MACOS || row.name === INSTALL_TEST_SKIPPED,
+		);
 	return [
 		...rows
 			.filter((row) => row.untested)
 			.map((row) => `Untested on macOS: ${row.name} (${row.untested})`),
+		// #3801: a push and most pull requests skip the leg; skipped is not tested.
+		...rows
+			.filter(
+				(row) =>
+					(row.name === INSTALL_TEST_MACOS ||
+						row.name === INSTALL_TEST_SKIPPED) &&
+					row.conclusion === "skipped",
+			)
+			.map(
+				() =>
+					`Untested on macOS: ${INSTALL_TEST_MACOS} (skipped; it runs nightly)`,
+			),
 		...(missing ? ["Untested on macOS (no check ran)"] : []),
 	];
 }

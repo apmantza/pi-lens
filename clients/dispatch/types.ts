@@ -94,6 +94,12 @@ export interface Diagnostic {
 	column?: number;
 	/** Severity level */
 	severity: "error" | "warning" | "info" | "hint";
+	/**
+	 * #6625: the tool reported an error, and `retagAuxiliaryDiagnostics` lowered
+	 * `severity` because the project has no config that lets the tool block. It
+	 * says nothing about blocking; {@link isReportedError} reads it.
+	 */
+	reportedSeverity?: "error";
 	/** Output semantic */
 	semantic: OutputSemantic;
 	/** Which tool produced this */
@@ -135,6 +141,12 @@ export interface Diagnostic {
 	 * an advisory-severity finding blocks. Absent on every other diagnostic.
 	 */
 	promotionNote?: string;
+	/**
+	 * #6625: set on a late row the delta evidence does not call new. Turn end
+	 * and the idle message leave out a marked row unless it is an error
+	 * (`clients/dispatch/late-delta.ts`).
+	 */
+	lateDelta?: "old" | "unknown";
 	/**
 	 * #4484 round 2: the dispatcher runner whose run produced this finding,
 	 * stamped by `dispatchForFile`. A recorded blocker leaves the record only
@@ -193,6 +205,13 @@ export interface Diagnostic {
 	runnerFault?: true;
 }
 
+/** #6625: the tool that found `d` called it an error, whether or not it blocks. */
+export function isReportedError(
+	d: Pick<Diagnostic, "severity" | "reportedSeverity">,
+): boolean {
+	return d.severity === "error" || d.reportedSeverity === "error";
+}
+
 /**
  * The output tier of a finding at this severity (#5412). Only `error` blocks.
  * `warning`, `info` and `hint` are advisory warnings: the tier every CLI runner
@@ -227,6 +246,16 @@ export interface InconclusiveSources {
 	 * owes them no lines.
 	 */
 	collectLaterRunnerIds: readonly string[];
+	/** Set when the verdict is that servers of the primary group gave no answer. */
+	scanners?: UnansweredScanners;
+}
+
+/** #6626: what a verdict about unanswered servers holds beside its text. */
+export interface UnansweredScanners {
+	/** The servers no late answer is marked for; the others are deferred. */
+	silentServerIds: readonly string[];
+	/** The rest of the reason, which no answer of theirs ends (a refused check). */
+	otherReason?: string;
 }
 
 export interface DispatchResult {
@@ -259,6 +288,13 @@ export interface DispatchResult {
 	 */
 	heldBackBlockers?: Diagnostic[];
 	/**
+	 * #6636: the findings below the blocking tier that this observation holds
+	 * and the delta does not call new, or cannot. No text tells them; the panel
+	 * record and `lens_diagnostics` hold them, or nothing would show them.
+	 * Absent when there are none.
+	 */
+	heldBackNotes?: Diagnostic[];
+	/**
 	 * #4483: blocking linter findings the file already held before its first
 	 * edit this session (the pre-edit seed, clients/dispatch/pre-edit-seed.ts).
 	 * They are in neither `blockers` nor `heldBackBlockers`: they never STOP,
@@ -266,6 +302,13 @@ export interface DispatchResult {
 	 * reports them on one line. Absent when there are none.
 	 */
 	preExisting?: Diagnostic[];
+	/**
+	 * #6625: every error of the file whose own row does not block, new or old,
+	 * with its `lateDelta` mark. The delta does not hold it back: the write shows
+	 * it, unless a promoted copy of it is among the blockers it names.
+	 * Absent when there are none.
+	 */
+	openErrors?: readonly Diagnostic[];
 	/**
 	 * #4484 round 2: blocking findings an edit-range gate withheld because the
 	 * edit did not touch their lines. Not delivered and not recorded on their
@@ -374,12 +417,16 @@ export const verdictUncheckedReason = (
  */
 export const recordedUnchecked = (
 	verdict: CoverageVerdict,
-): { reason: string; inapplicable?: true } | undefined =>
+	sources?: InconclusiveSources,
+):
+	| { reason: string; inapplicable?: true; scanners?: UnansweredScanners }
+	| undefined =>
 	verdict.checked
 		? undefined
 		: {
 				reason: verdict.reason,
 				...(verdict.inapplicable && { inapplicable: true as const }),
+				...(sources?.scanners && { scanners: sources.scanners }),
 			};
 
 /**
@@ -785,6 +832,8 @@ export interface RunnerResult {
 	 * skips and only through the closed-taxonomy guard (#3968 F2).
 	 */
 	claimSource?: RunnerClaimSource;
+	/** #6623: of a collect-later run, the lines of the text it judged. */
+	lineHashes?: Uint32Array;
 	/** Correlated scanner ids whose findings are absent from this result. */
 	unconfirmedServerIds?: readonly string[];
 	/**
@@ -1330,6 +1379,12 @@ export interface DispatchContext {
 	 * reach the widget, and its log rows say so.
 	 */
 	readonly preEditCapture?: true;
+	/**
+	 * #6636: read the delta snapshot and earlier look to filter this dispatch,
+	 * but write neither. Set by the debounced ast-grep warning scan, whose rows
+	 * are one tool's and must not replace the last write's snapshot or look.
+	 */
+	readonly readOnlyDelta?: true;
 	/**
 	 * #5621: the bytes this run lints in place of the file's own, which are not
 	 * on disk (the seed of a credited write, a staged blob). Set only on a run

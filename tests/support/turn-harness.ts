@@ -99,7 +99,8 @@ interface ScenarioClock {
 }
 
 /** The label the turn-end composer puts on every advisory section. */
-const ADVISORY_LABEL = "ℹ️ Advisory — no action required this turn:";
+/** Shared by the plain label and the one of a part with an error (#6623). */
+const ADVISORY_LABEL = "ℹ️ Advisory";
 /** The preamble the stale-secret tier ships with (#1622 review M2). */
 const ACTION_NEEDED_PREFIX = "🔑 ACTION NEEDED";
 
