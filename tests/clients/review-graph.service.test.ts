@@ -1,5 +1,6 @@
 import { execFileSync } from "../support/git-fixture-env.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
+import { withEnv } from "../support/with-env.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -938,6 +939,39 @@ describe("review graph service", () => {
 			if (previous === undefined)
 				delete process.env.PI_LENS_REVIEW_GRAPH_MAX_FILES;
 			else process.env.PI_LENS_REVIEW_GRAPH_MAX_FILES = previous;
+			env.cleanup();
+		}
+	});
+
+	it("does not walk an over-cap project again on the next edit, unless the cap changed (#1979)", async () => {
+		const env = setupTestEnvironment("pi-lens-review-graph-cap-known-");
+		let visited = 0;
+		_setReviewGraphEntryCounterForTests(() => {
+			visited += 1;
+		});
+		const edit = async (cap: string) => {
+			const restoreEnv = withEnv({ PI_LENS_REVIEW_GRAPH_MAX_FILES: cap });
+			visited = 0;
+			try {
+				await buildOrUpdateGraph(env.tmpDir, [], new FactStore());
+			} finally {
+				restoreEnv();
+			}
+			return { walked: visited > 0, mode: getLastGraphBuildInfo().mode };
+		};
+		try {
+			for (let i = 0; i < 4; i += 1) {
+				createTempFile(
+					env.tmpDir,
+					`source-${i}.ts`,
+					`export const source${i} = ${i};\n`,
+				);
+			}
+			expect(await edit("3")).toEqual({ walked: true, mode: "skipped" });
+			expect(await edit("3")).toEqual({ walked: false, mode: "skipped" });
+			expect(await edit("10")).toEqual({ walked: true, mode: "full" });
+		} finally {
+			_setReviewGraphEntryCounterForTests();
 			env.cleanup();
 		}
 	});

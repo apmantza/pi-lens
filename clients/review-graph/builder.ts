@@ -1652,7 +1652,7 @@ function isReviewGraphSizeNearMiss(
  * gets re-checked on the next build attempt) or if no skip has ever been
  * recorded. Consumers (project_report) use this to tell "graph disabled
  * because the repo is over the file cap" apart from "cold cache, build in
- * progress".
+ * progress", and a build under the same cap skips on it without another walk.
  */
 export function getReviewGraphSizeSkipVerdict(
 	cwd: string,
@@ -5760,6 +5760,44 @@ async function trySeqFastpath(
 	return { graph };
 }
 
+/**
+ * The graph of a project over the file cap: empty but for the changed files'
+ * symbols, never persisted or reused.
+ */
+function overCapGraph(
+	cwd: string,
+	normalizedChanged: readonly string[],
+	facts: FactStore,
+	counts: Pick<
+		GraphBuildInfo,
+		| "sourceFileCount"
+		| "maxFileCount"
+		| "pathNormalizeCalls"
+		| "seqFastpathFallback"
+	>,
+): ReviewGraph {
+	const graph = createEmptyGraph();
+	graph.version = REVIEW_GRAPH_VERSION;
+	graph.builtAt = new Date().toISOString();
+	for (const file of normalizedChanged) {
+		upsertChangedSymbols(graph, facts, file);
+	}
+	setGraphBuildInfo(graph, {
+		reused: false,
+		mode: "skipped",
+		skipReason: "too_many_files",
+		sourceFileCountTruncated: true,
+		...counts,
+		// #459: a fresh empty graph is returned every call on this path (never
+		// persisted/reused) — treat it as changed so dependents never trust stale
+		// derived state across skip/unskip transitions. Deliberately NOT stamped
+		// with a buildGeneration: absent ⇒ derived caches rebuild every time.
+		graphChanged: true,
+	});
+	setSessionReviewGraphFact(cwd, facts, graph);
+	return graph;
+}
+
 async function _doBuildGraph(
 	cwd: string,
 	changedFiles: string[],
@@ -5816,6 +5854,17 @@ async function _doBuildGraph(
 		return graph;
 	}
 
+	// #1979: a build under this same cap already found the project over it, so
+	// until that verdict expires another walk would only find it again.
+	const verdict = getReviewGraphSizeSkipVerdict(cwd);
+	if (verdict && verdict.maxFileCount === getReviewGraphMaxFiles(cwd)) {
+		const { sourceFileCount, maxFileCount } = verdict;
+		return overCapGraph(cwd, normalizedChanged, facts, {
+			sourceFileCount,
+			maxFileCount,
+		});
+	}
+
 	// #451: capture the seq BEFORE any await — every builtAtProjectSeq stamp in
 	// this build uses this value, so a bump that interleaves mid-build has
 	// seq > stamp and is re-diffed next build (redundant re-extract, never a miss).
@@ -5858,12 +5907,6 @@ async function _doBuildGraph(
 	const ignoredIds = await ignoredIdsPromise;
 	const maxGraphFiles = sourceCollection.maxFileCount;
 	if (filesToBuild.length > maxGraphFiles) {
-		const graph = createEmptyGraph();
-		graph.version = REVIEW_GRAPH_VERSION;
-		graph.builtAt = new Date().toISOString();
-		for (const file of normalizedChanged) {
-			upsertChangedSymbols(graph, facts, file);
-		}
 		// #782: record a TTL'd verdict so getCachedReviewGraph can stop serving
 		// any graph cached/persisted from before the repo crossed the cap, and so
 		// project_report can render an honest "disabled at N files" hint instead
@@ -5908,24 +5951,12 @@ async function _doBuildGraph(
 				},
 			});
 		}
-		setGraphBuildInfo(graph, {
-			reused: false,
-			mode: "skipped",
-			skipReason: "too_many_files",
+		return overCapGraph(cwd, normalizedChanged, facts, {
 			sourceFileCount,
-			sourceFileCountTruncated:
-				sourceFilesTruncated || filesToBuild.length > maxGraphFiles,
 			maxFileCount: maxGraphFiles,
 			pathNormalizeCalls,
 			seqFastpathFallback,
-			// #459: a fresh empty graph is returned every call on this path (never
-			// persisted/reused) — treat it as changed so dependents never trust stale
-			// derived state across skip/unskip transitions. Deliberately NOT stamped
-			// with a buildGeneration: absent ⇒ derived caches rebuild every time.
-			graphChanged: true,
 		});
-		setSessionReviewGraphFact(cwd, facts, graph);
-		return graph;
 	}
 	// #782: the repo is within the cap on this build attempt — drop any
 	// previously recorded size-skip verdict immediately (rather than waiting
