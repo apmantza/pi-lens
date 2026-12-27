@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **Quiet-window work no longer recreates the LSP service after a session ends.** A late agent-settled task now reads only an existing service and writes no row into the ended session's logs. (refs #6662)
+- **A late quiet window no longer recreates the LSP service after shutdown.** The cascade reconcile task and the plain status and open-doc readers now read only an existing service. (refs #6662)

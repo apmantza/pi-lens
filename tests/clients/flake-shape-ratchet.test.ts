@@ -722,12 +722,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a pass-through wrapper holds the real handler open past the host bound and records its return value; dispatch, pipeline, advisory queue and the pi session stay real (precedent: index-2939-tool-result-budget-witness.test.ts)",
 		},
-	"in-process-mock:index-6662-shutdown-quiet-window.test.ts::clients/quiet-window":
-		{
-			detector: "in-process-mock",
-			reason:
-				"the real pi session is held across quiet-window task start so the unawaited teardown race is deterministic; the extension, session, service singleton and logs are real",
-		},
 	// 2026-10-21 (#4675 r2): the format smoke runs the REAL FormatService and
 	// formatter selection; installation is the network boundary, so the stub
 	// answers `ensureTool`/`getToolPath` and the child process is doubled below
