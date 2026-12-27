@@ -35,7 +35,10 @@ import {
 	getInstanceRoots,
 	readInstanceRegistry,
 } from "../clients/instance-registry.js";
-import { peekOwnedLspService } from "../clients/lsp/service-singleton.js";
+import {
+	getOwnedLspService,
+	peekOwnedLspService,
+} from "../clients/lsp/service-singleton.js";
 import { normalizeFilePath } from "../clients/path-utils.js";
 import {
 	_trackedLiveSessionListCountForTests,
@@ -44,6 +47,7 @@ import {
 } from "../clients/session-lifecycle.js";
 import { type SessionScope, scopeOfSession } from "../clients/session-scope.js";
 import {
+	drainPiSessionWrites,
 	fauxAssistantMessage,
 	fauxText,
 	piSessionFixture,
@@ -61,7 +65,11 @@ beforeEach(() => {
 	previousHome = process.env.PI_LENS_HOME;
 	process.env.PI_LENS_HOME = path.join(fixture.root, "home");
 });
-afterEach(() => {
+afterEach(async () => {
+	// Dispose this case's sessions while its pinned home is still active, then
+	// restore the environment for the next case. The write drain joins the
+	// copy's own sinks so no settled row lands after the root is replaced.
+	await drainPiSessionWrites();
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousHome;
 });
@@ -173,7 +181,7 @@ describe("#4704 a primary and a sibling on separate activations", () => {
 		expect(await rootsForThisPid()).toEqual(
 			expect.arrayContaining([primaryRoot, siblingRoot]),
 		);
-		const service = peekOwnedLspService();
+		const service = getOwnedLspService();
 		expect(service).toBeDefined();
 
 		await primary.dispose();
@@ -336,7 +344,7 @@ describe("#4704 a primary and a sibling on separate activations", () => {
 		await earlier.dispose();
 		const { primary, sibling, siblingRoot } =
 			await primaryAndSibling("resume-other-root");
-		const service = peekOwnedLspService();
+		const service = getOwnedLspService();
 		expect(service).toBeDefined();
 		const mark = await markRows(primary);
 
