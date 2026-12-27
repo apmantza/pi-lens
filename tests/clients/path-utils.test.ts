@@ -36,6 +36,7 @@ import {
 	isFullyQualifiedWin32,
 	isAtOrAboveHomeDir,
 	isExternalOrVendorFile,
+	isVendoredSourcePath,
 	isUnderDir,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
@@ -62,6 +63,46 @@ import {
 	setupTestEnvironment,
 } from "./test-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
+
+describe("isVendoredSourcePath below the project root (#6637)", () => {
+	it("ignores vendored names above the project root", () => {
+		expect(
+			isVendoredSourcePath("/work/vendor/app/src/main.ts", "/work/vendor/app"),
+		).toBe(false);
+		expect(
+			isVendoredSourcePath(
+				"/work/vendor/app/vendor/types.d.ts",
+				"/work/vendor/app",
+			),
+		).toBe(true);
+	});
+	it("classifies Windows-shaped and macOS path spellings", () => {
+		expect(
+			isVendoredSourcePath(
+				"C:\\work\\vendor\\app\\src\\main.ts",
+				"C:\\work\\vendor\\app",
+			),
+		).toBe(false);
+		expect(
+			isVendoredSourcePath(
+				"C:\\work\\vendor\\app\\vendor\\types.d.ts",
+				"C:\\work\\vendor\\app",
+			),
+		).toBe(true);
+		expect(
+			isVendoredSourcePath(
+				"/private/var/folders/x/vendor/app/src/main.ts",
+				"/private/var/folders/x/vendor/app",
+			),
+		).toBe(false);
+		expect(
+			isVendoredSourcePath(
+				"/private/var/folders/x/vendor/app/third_party/types.pyi",
+				"/private/var/folders/x/vendor/app",
+			),
+		).toBe(true);
+	});
+});
 
 describe("isWindowsPath (#1213 review pins)", () => {
 	it("matches drive-prefixed and UNC shapes only", async () => {

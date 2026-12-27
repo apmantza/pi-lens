@@ -135,6 +135,9 @@ export type LSPWorkspaceUnconfirmedReason =
 	| "service_destroyed"
 	| "error"
 	| "binding_mismatch"
+	// #6637: lookBeforeAnswer says a file may have changed outside pi and the
+	// walk that would tell the server could not vouch for it.
+	| "stale_risk"
 	// #2052: the file lies outside every initialized session cwd, so no client
 	// was asked at all. NOT a timeout and NOT a clean result: the sweep has no
 	// evidence about this file either way. It shares `timedOut: true` with the
@@ -199,6 +202,12 @@ export interface LSPWorkspaceDiagnosticResult {
 	 * falls back to per-file, never a silent empty default).
 	 */
 	timedOut?: boolean;
+	/**
+	 * #6637: `lookBeforeAnswer.mayBeStale` answered true for this file: a disk
+	 * change outside pi may not have reached the server. It is unconfirmed like
+	 * `timedOut`, and never authoritative or cacheable.
+	 */
+	staleRisk?: true;
 	/**
 	 * #1618: WHY `timedOut` is true — see {@link LSPWorkspaceUnconfirmedReason}.
 	 * Always set alongside `timedOut: true` on every path this sweep
@@ -509,6 +518,12 @@ export interface WorkspaceSweepOptions {
 	 * sweep. Without it every file is asked again and no stored answer is served.
 	 */
 	diskStamp?: ProjectDiskStamp | undefined;
+	/**
+	 * #6637: `lookBeforeAnswer.mayBeStale`, the one value the answer already
+	 * computes. A stale file is never served from or written to the stored cache,
+	 * and its fresh sweep result is unconfirmed.
+	 */
+	mayBeStale?: (filePath: string) => boolean;
 }
 
 /**
@@ -1107,6 +1122,7 @@ export class WorkspaceSweep {
 		);
 		const cachedResults: LSPWorkspaceDiagnosticResult[] = [];
 		const filesToTouch: string[] = [];
+		const stale = (filePath: string) => options.mayBeStale?.(filePath) === true;
 		const writeIndexByPath = new Map<string, number | undefined>();
 		for (const filePath of files) {
 			// Reserve order before cache lookup/touch admission. A result that settles
@@ -1116,10 +1132,9 @@ export class WorkspaceSweep {
 				options.nextWriteIndex?.(),
 			);
 			const lookupScopeKey = sweepScopeKeyForFile(filePath);
-			const cached = workspaceDiagnosticsCacheCtx.lookup(
-				filePath,
-				lookupScopeKey,
-			);
+			const cached = stale(filePath)
+				? undefined
+				: workspaceDiagnosticsCacheCtx.lookup(filePath, lookupScopeKey);
 			// #1095 (P2-1 bug-class sweep): both sweeps share cache entries under the
 			// same scopeKey, so this service sweep must apply the SAME content-binding
 			// gate the tools/lsp-diagnostics.ts sibling site does — an entry whose
@@ -1923,6 +1938,19 @@ export class WorkspaceSweep {
 			phaseFinished(sweepPhase);
 		}
 
+		// #6637: a file the look could not vouch for is unconfirmed even when a
+		// live server answered from its old dependency view. Applied before the
+		// per-reason tally, cache write and caller partition.
+		for (const [index, result] of results.entries()) {
+			if (result.timedOut || result.error || !stale(result.filePath)) continue;
+			results[index] = {
+				...result,
+				timedOut: true,
+				unconfirmedReason: "stale_risk",
+				staleRisk: true,
+			};
+			if (!result.timedOut) timedOutFiles += 1;
+		}
 		// #1618: per-reason tally alongside the flat `timedOutFiles` count (kept
 		// for the existing `scripts/analyze-pi-lens-logs.mjs` consumer) — a
 		// dashboard reading only the flat count can no longer mistake 81

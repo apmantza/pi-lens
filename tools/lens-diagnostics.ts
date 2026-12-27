@@ -186,6 +186,7 @@ import { makeProgressReporter, scanningSummaryLine } from "./scan-progress.js";
 import {
 	createLspDiagnosticsTool,
 	LSP_SEVERITY_FILTERS,
+	STALE_RISK_REASON,
 	renderBatchOutcomeLines,
 	unknownSeverityRefusal,
 	mergeWithheld,
@@ -239,6 +240,7 @@ type LSPServiceLike = ReturnType<typeof getLSPService> & {
 				filePath: string,
 			) => ReadonlySet<string> | undefined;
 			diskStamp?: AnswerEvidence["diskStamp"];
+			mayBeStale?: AnswerEvidence["mayBeStale"];
 		},
 	) => Promise<WorkspaceLspDiagnosticResult[]>;
 };
@@ -257,6 +259,7 @@ type WorkspaceLspDiagnosticResult = {
 	// Auxiliary lanes that did not answer. Other servers' diagnostics remain
 	// usable, but this result must not replace fully-covered cached/widget state.
 	unconfirmedServerIds?: string[];
+	staleRisk?: true;
 	// #1093: the wall-clock time the diagnostics were observed — a cache hit's
 	// original scan, or (#3573) a fresh result's read. Threaded into the footer
 	// reconcile so neither a cache-served nor a fresh mode=full row is stamped
@@ -2140,6 +2143,8 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 	// completely different failure from a timeout. Must never collapse into
 	// "within budget", the exact string this PR exists to stop misrendering.
 	binding_mismatch: "the file changed on disk since this result was computed",
+	// #6637: same wording as lsp_diagnostics' own mayBeStale answer.
+	stale_risk: STALE_RISK_REASON,
 	// #2052: no server was asked. Say WHY and say it is permanent for this
 	// path, so the reader does not read an empty result as "clean" or retry it.
 	outside_project_root:
@@ -2170,6 +2175,7 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 	service_destroyed: "service reset mid-sweep",
 	error: "errored",
 	binding_mismatch: "stale binding",
+	stale_risk: "incomplete look for another program's changes",
 	outside_project_root: "outside project root",
 	primary_unavailable: "no primary started",
 	primary_trust_refused: "primary refused, project not trusted",
@@ -2814,7 +2820,7 @@ async function formatFullMode(
 	// learn whether the project is still the one the stored answers describe.
 	// Before the scans below start: their CPU work would delay the sweep's first
 	// request while this look waits for the disk.
-	const { diskStamp } = await lookBeforeAnswer(
+	const { mayBeStale, diskStamp } = await lookBeforeAnswer(
 		cwd,
 		pathsScope?.existingEntries ?? [cwd],
 		lspService,
@@ -2886,6 +2892,7 @@ async function formatFullMode(
 			nextWriteIndex: options.nextWriteIndex,
 			files: explicitFiles,
 			diskStamp,
+			mayBeStale,
 			...(excludeServerIdsForFile
 				? { excludeServerIdsForFile }
 				: { excludeServerIds: options.excludeServerIds }),
@@ -2925,6 +2932,20 @@ async function formatFullMode(
 		// #1645 review F1: the sweep that produced these results is signal-bounded,
 		// so the probe loop that post-processes them must be too.
 		signal,
+	);
+	// #6637: the same `mayBeStale` value lsp_diagnostics uses. A result for a
+	// file whose out-of-band look was incomplete is not covered, even when a live
+	// server answered from its old dependency view. The real sweep marks these
+	// itself; this keeps a service double's rows honest too.
+	lspResults = lspResults.map((result) =>
+		!result.timedOut && !result.error && mayBeStale(result.filePath)
+			? {
+					...result,
+					timedOut: true,
+					unconfirmedReason: "stale_risk" as const,
+					staleRisk: true as const,
+				}
+			: result,
 	);
 	// #4638 review (F1): the sweep's answers still carry the server id here, so
 	// the declaration's owner rule runs before the widget/store conversion that

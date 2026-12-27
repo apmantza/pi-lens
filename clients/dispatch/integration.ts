@@ -1575,11 +1575,15 @@ export async function computeCascadeForFile(
 					cwd,
 					graph,
 				});
-				reverseDepsSaved = writeReverseDependencyIndexToSnapshot({
-					cwd,
-					index: reverseDepsIndex,
-					dbg,
-				});
+				// A skipped graph knows no imports, and saving its empty index would
+				// parse the whole stored snapshot on every edit.
+				reverseDepsSaved =
+					graphBuildInfo.mode !== "skipped" &&
+					writeReverseDependencyIndexToSnapshot({
+						cwd,
+						index: reverseDepsIndex,
+						dbg,
+					});
 				setReverseDepsEntry(
 					workspaceKey,
 					{

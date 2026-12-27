@@ -1728,6 +1728,13 @@ export type DegradationKind =
 	 */
 	| "lsp-unsent-clear-held"
 	/**
+	 * `lsp-vendored-look-capped`: #6637: the vendored-source walk of a root
+	 * passed its own file or directory budget, so the vendored part is left
+	 * out whole and its files read unconfirmed; the project's own walk, events
+	 * and confirmed answer are kept. Subject is the root; once per root.
+	 */
+	| "lsp-vendored-look-capped"
+	/**
 	 * `lsp-warm-client-missing`: A warm-only client lookup (`getWarmClientForFile`) found no live client
 	 * for a file that HAS a language server with a resolvable root (#1934).
 	 * Subject is the candidate `serverId:root` set, so the ledger still answers

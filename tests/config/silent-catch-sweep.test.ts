@@ -913,9 +913,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :352, :411
 	"clients/out-of-band-changes.ts": {
 		silent: 3,
-		sites: "52b9436f6edf5213",
+		sites: "d6b7074c6b6f2835",
 		reason: SHARP_INSTALL_STAMP,
-	}, // :184, :220, :334
+	}, // :450, :489, :677 (#6637: walkScope unreadable dir still reports)
 	"clients/package-manager.ts": {
 		silent: 1,
 		sites: "916b28a100745a49",

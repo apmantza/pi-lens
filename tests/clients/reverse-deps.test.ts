@@ -6,7 +6,10 @@ import { getProjectDataDir } from "../../clients/file-utils.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import {
 	PROJECT_SNAPSHOT_VERSION,
+	_resetProjectSnapshotParseCacheForTests,
+	getSnapshotBodyReadCountForTests,
 	loadProjectSnapshot,
+	resetSnapshotBodyReadCountForTests,
 	saveProjectSnapshot,
 	saveRuntimeProjectSnapshot,
 	waitForProjectSnapshotPersistsForTests,
@@ -281,6 +284,46 @@ describe("reverse dependency index", () => {
 					currentProjectSeq: 4,
 				}),
 			).toBeNull();
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+
+	// #6666: a snapshot that holds a word index was read and parsed again on
+	// every load, because the parse cache never keeps that part.
+	it("reads a stored snapshot with a word index once for repeated index loads", async () => {
+		const env = setupTestEnvironment("pi-lens-reverse-deps-reads-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const importer = path.join(env.tmpDir, "b.ts");
+			const target = path.join(env.tmpDir, "a.ts");
+			saveProjectSnapshot(env.tmpDir, {
+				version: PROJECT_SNAPSHOT_VERSION,
+				projectRoot: env.tmpDir,
+				generatedAt: new Date().toISOString(),
+				seq: 1,
+				files: {},
+				symbols: {},
+				reverseDeps: { [normalizeMapKey(target)]: [normalizeMapKey(importer)] },
+				cachedExports: [],
+				wordIndex: { docs: ["postings"], df: { postings: 1 } } as never,
+			});
+			await waitForProjectSnapshotPersistsForTests();
+			_resetProjectSnapshotParseCacheForTests();
+			resetSnapshotBodyReadCountForTests();
+
+			for (let load = 0; load < 3; load += 1) {
+				const index = loadReverseDependencyIndexFromSnapshot({
+					cwd: env.tmpDir,
+				});
+				expect(index && getReverseDepsFromIndex(index, target)).toEqual([
+					normalizeMapKey(importer),
+				]);
+			}
+			expect(getSnapshotBodyReadCountForTests()).toBe(1);
 		} finally {
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
