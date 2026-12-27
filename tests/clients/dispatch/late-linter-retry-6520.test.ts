@@ -20,6 +20,9 @@ const spawnMock = vi.fn();
 vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:child_process")>()),
 	spawn: (...args: unknown[]) => spawnMock(...args),
+	// The Windows seam reads the console code page with a real spawnSync; the
+	// file fakes every child it starts and must not start that one.
+	spawnSync: () => ({ stdout: "", stderr: "", status: 0, error: undefined }),
 }));
 
 const { CacheManager } = await import("../../../clients/cache-manager.js");

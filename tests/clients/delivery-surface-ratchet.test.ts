@@ -139,6 +139,10 @@ function collectSourceFiles(dir: string, out: string[] = []): string[] {
 	return out;
 }
 
+function relativeToClients(full: string): string {
+	return path.relative(CLIENTS_DIR, full).split(path.sep).join("/");
+}
+
 function registeredSourceFiles(): Set<string> {
 	const files = new Set<string>();
 	for (const entry of Object.values(DELIVERY_SURFACES)) {
@@ -156,7 +160,7 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
 			const unregistered: string[] = [];
 
 			for (const full of collectSourceFiles(CLIENTS_DIR)) {
-				const rel = path.relative(CLIENTS_DIR, full);
+				const rel = relativeToClients(full);
 				const base = path.basename(rel);
 				const content = fs.readFileSync(full, "utf8");
 				if (!isMarkerFile(rel, content)) continue;
@@ -179,8 +183,7 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
 				// nested lane needs the narrower spelling, and a stale exemption of
 				// either spelling must still be reported by this test).
 				const match = allFiles.find(
-					(f) =>
-						path.basename(f) === base || path.relative(CLIENTS_DIR, f) === base,
+					(f) => path.basename(f) === base || relativeToClients(f) === base,
 				);
 				expect(
 					match,
@@ -201,7 +204,7 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
 		() => {
 			let count = 0;
 			for (const full of collectSourceFiles(CLIENTS_DIR)) {
-				const rel = path.relative(CLIENTS_DIR, full);
+				const rel = relativeToClients(full);
 				if (isMarkerFile(rel, fs.readFileSync(full, "utf8"))) count++;
 			}
 			expect(count).toBeGreaterThanOrEqual(3);
@@ -216,7 +219,7 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
 			// spellings it did not recognise and passed. Also catches a stale
 			// admission, so the list can only shrink with the code.
 			const unclassified = collectSourceFiles(CLIENTS_DIR).flatMap((full) => {
-				const rel = path.relative(CLIENTS_DIR, full).split(path.sep).join("/");
+				const rel = relativeToClients(full);
 				return scanMarkers(rel, fs.readFileSync(full, "utf8")).unclassified;
 			});
 			expect(

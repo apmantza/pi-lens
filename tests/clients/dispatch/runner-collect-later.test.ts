@@ -796,7 +796,8 @@ describe("observed runner collect-later tier (#2116)", () => {
 						row.type === "runner" &&
 						row.metadata?.tier === "collect-later" &&
 						row.status !== "pending" &&
-						row.filePath === filePath,
+						row.filePath !== undefined &&
+						normalizeMapKey(row.filePath) === normalizeMapKey(filePath),
 				);
 			const metadataOf = (runnerId: string) =>
 				rows.find((row) => row.runnerId === runnerId)?.metadata;
@@ -1171,7 +1172,8 @@ describe("observed runner collect-later tier (#2116)", () => {
 					(row) =>
 						row.type === "phase" &&
 						row.phase === "runner_collect_later_tier_flip" &&
-						row.filePath === filePath &&
+						row.filePath !== undefined &&
+						normalizeMapKey(row.filePath) === normalizeMapKey(filePath) &&
 						row.metadata?.runnerId === runnerId,
 				)
 				.map((row) => row.metadata);
@@ -1188,12 +1190,12 @@ describe("observed runner collect-later tier (#2116)", () => {
 					runnerId: "flip-down-runner",
 					from: "inline",
 					to: "collect-later",
-					projectRoot,
+					projectRoot: normalizeMapKey(projectRoot),
 				},
 			]);
 			expect(counted?.count).toBe(1);
 			expect(counted?.latestReasons[0]?.subject).toBe(
-				`${projectRoot}:flip-down-runner`,
+				`${normalizeMapKey(projectRoot)}:flip-down-runner`,
 			);
 			expect(counted?.latestReasons[0]?.reason).toMatch(
 				/^observed \d+ms, threshold 5000ms \(count: 1\)$/,
@@ -1224,7 +1226,7 @@ describe("observed runner collect-later tier (#2116)", () => {
 					runnerId: "recovering-runner",
 					from: "collect-later",
 					to: "inline",
-					projectRoot,
+					projectRoot: normalizeMapKey(projectRoot),
 				},
 			]);
 			expect(counted).toBeUndefined();
@@ -1243,7 +1245,7 @@ describe("observed runner collect-later tier (#2116)", () => {
 			expect(flips).toEqual([]);
 			expect(counted?.count).toBe(1);
 			expect(counted?.latestReasons[0]?.subject).toBe(
-				`${projectRoot}:still-slow-runner`,
+				`${normalizeMapKey(projectRoot)}:still-slow-runner`,
 			);
 			expect(counted?.latestReasons[0]?.reason).toMatch(
 				/^observed \d+ms, threshold 5000ms \(count: 1\)$/,
