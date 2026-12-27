@@ -103,7 +103,10 @@ async function bootActivation(lspOverrides: LspServiceOverrides = {}): Promise<{
 		beforeReset(options);
 		current = undefined;
 	});
-	vi.doMock("../clients/lsp/capabilities.js", () => ({
+	vi.doMock("../clients/lsp/capabilities.js", async (importOriginal) => ({
+		...(await importOriginal<
+			typeof import("../clients/lsp/capabilities.js")
+		>()),
 		getLSPService,
 		peekLSPService: () => current ?? undefined,
 		resetLSPService,

@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — the real pi session is held across quiet-window task start so the unawaited teardown race is deterministic; the extension, session, service singleton and logs are real
 /**
  * #6662: a quiet window that outlived its session must not rebuild the LSP
  * service or write a row into the ended session's logs.

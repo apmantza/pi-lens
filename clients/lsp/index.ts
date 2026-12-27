@@ -9899,12 +9899,9 @@ export async function hasAuxiliaryLspPublishedForRoot(
 	serverId: string,
 	filePath: string,
 ): Promise<boolean> {
-	return (
-		(await peekLSPService()?.hasServerPublishedForFileRoot(
-			serverId,
-			filePath,
-		)) ?? false
-	);
+	const service = peekLSPService();
+	if (!service) return false;
+	return service.hasServerPublishedForFileRoot(serverId, filePath);
 }
 
 /**
