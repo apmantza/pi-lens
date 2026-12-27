@@ -1538,16 +1538,59 @@ export function isOutsideProjectRoot(
 	return !isUnderDir(filePath, projectRoot);
 }
 
-const VENDOR_DIR_NAMES = new Set([
-	"node_modules",
+/** #6637: source trees checked after a project's own files. */
+export const VENDORED_SOURCE_DIR_NAMES: ReadonlySet<string> = new Set([
 	"vendor",
 	"vendors",
 	"third_party",
 	"third-party",
+]);
+
+const INSTALLED_VENDOR_DIR_NAMES = new Set([
+	"node_modules",
 	".venv",
 	"site-packages",
 	"bower_components",
 ]);
+
+const VENDOR_DIR_NAMES = new Set([
+	...VENDORED_SOURCE_DIR_NAMES,
+	...INSTALLED_VENDOR_DIR_NAMES,
+]);
+
+/** Whether a directory entry name is one of the vendored source folders. */
+export function isVendoredSourceDirName(dirName: string): boolean {
+	return VENDORED_SOURCE_DIR_NAMES.has(dirName.toLowerCase());
+}
+
+/**
+ * Whether a path BELOW `projectRoot` names a vendored source folder. Segments
+ * above the project root do not classify: a project at `/work/vendor/app` keeps
+ * its own files confirmed. Shape-safe for Windows-shaped and POSIX spellings.
+ */
+export function isVendoredSourcePath(
+	filePath: string,
+	projectRoot: string,
+): boolean {
+	const pathImpl =
+		isWindowsPath(filePath) || isWindowsPath(projectRoot) ? win32 : path;
+	const below =
+		relativeInside(projectRoot, filePath, pathImpl) ??
+		relativeInside(
+			normalizePathSpelling(projectRoot),
+			normalizePathSpelling(filePath),
+			pathImpl,
+		) ??
+		relativeInside(
+			normalizeFilePath(projectRoot),
+			normalizeFilePath(filePath),
+			pathImpl,
+		);
+	if (below === undefined || below === "") return false;
+	return below
+		.split("/")
+		.some((segment) => VENDORED_SOURCE_DIR_NAMES.has(segment.toLowerCase()));
+}
 
 /** True when any path segment names an installed or vendored dependency tree. */
 export function isVendorPath(filePath: string): boolean {

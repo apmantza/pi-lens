@@ -221,6 +221,62 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		expect(client.received).toEqual([ORIGINAL, SAME_LENGTH_EDIT]);
 	});
 
+	it("loads a project's import index once for a change of several files", async () => {
+		const { service } = await primeService();
+		const changed = ["a.ts", "b.ts", "c.ts"].map((name) =>
+			path.join(dir, name),
+		);
+
+		await service.resyncGitChangedFiles(changed);
+
+		expect(loadReverseDependencyIndexFromSnapshot).toHaveBeenCalledTimes(1);
+	});
+
+	it("reads each file's importers from the index of its own project", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const roots = ["one", "two"].map((name) => path.join(dir, name));
+		const changed = roots.flatMap((root) => [
+			path.join(root, "a.ts"),
+			path.join(root, "b.ts"),
+		]);
+		for (const root of roots) await fs.mkdir(root);
+		for (const name of changed) await fs.writeFile(name, "export {};\n");
+		getServersForFileWithConfig.mockReturnValue([
+			{
+				...makeServer(dir),
+				root: async (filePath: string) => path.dirname(filePath),
+			},
+		]);
+		createLSPClient.mockImplementation(async (options: { root: string }) =>
+			makeClient(new Set<string>(), { root: options.root }),
+		);
+		for (const root of roots)
+			await service.touchFile(path.join(root, "a.ts"), "export {};\n", {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+			});
+		const indexOf = new Map(roots.map((root) => [root, { root }]));
+		loadReverseDependencyIndexFromSnapshot.mockClear();
+		loadReverseDependencyIndexFromSnapshot.mockImplementation(
+			((args: { cwd: string }) => indexOf.get(args.cwd) ?? null) as any,
+		);
+		getReverseDepsFromIndex.mockClear();
+		getReverseDepsFromIndex.mockReturnValue([]);
+
+		await service.resyncGitChangedFiles(changed);
+
+		expect(
+			loadReverseDependencyIndexFromSnapshot.mock.calls.map(
+				(call) => (call as unknown as [{ cwd: string }])[0].cwd,
+			),
+		).toEqual(roots);
+		expect(getReverseDepsFromIndex.mock.calls).toEqual(
+			changed.map((name) => [indexOf.get(path.dirname(name)), name]),
+		);
+	});
+
 	it("resyncs a non-TypeScript importer from language-neutral import facts", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();

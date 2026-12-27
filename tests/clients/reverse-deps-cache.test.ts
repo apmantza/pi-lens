@@ -182,6 +182,36 @@ describe("reverse-deps index cache (#459)", () => {
 		}
 	});
 
+	it("does not save the empty index of a skipped graph", async () => {
+		const env = setupTestEnvironment("reverse-deps-skipped-");
+		try {
+			const primary = path.join(env.tmpDir, "primary.ts");
+			fs.writeFileSync(primary, "export const x = 1;\n");
+			mocks.computeImpactCascade.mockReturnValue(impact(primary, []));
+
+			const { computeCascadeForFile } =
+				await import("../../clients/dispatch/integration.js");
+			const { _setLastGraphBuildInfoForTests } =
+				await import("../../clients/review-graph/builder.js");
+			_setLastGraphBuildInfoForTests(
+				buildInfo({ mode: "skipped", skipReason: "too_many_files" }),
+			);
+			await computeCascadeForFile(primary, env.tmpDir, {
+				turnSeq: 1,
+				writeSeq: 1,
+			});
+
+			expect(mocks.buildReverseDependencyIndexFromGraph).toHaveBeenCalledTimes(
+				1,
+			);
+			expect(
+				mocks.writeReverseDependencyIndexToSnapshot,
+			).not.toHaveBeenCalled();
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("reuses the cached index on a second run when the graph generation is unchanged", async () => {
 		const env = setupTestEnvironment("reverse-deps-reuse-");
 		try {

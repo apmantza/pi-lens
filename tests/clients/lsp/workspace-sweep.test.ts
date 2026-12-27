@@ -247,6 +247,80 @@ describe("WorkspaceSweep with fake WorkspaceSweepHost (#6236)", () => {
 		expect(secondByFile.get(fileB)?.count).toBe(0);
 	});
 
+	it("never serves or stores a cached answer for a mayBeStale file (#6637)", async () => {
+		const file = path.join(tmpDir, "stale.ts");
+		fs.writeFileSync(file, "export const stale = 1;\n", "utf8");
+		const fakeClient = {
+			notify: { open: vi.fn(async () => true) },
+			getDiagnosticsVersionForPath: () => 0,
+		} as unknown as LSPClientInfo;
+		const fakeSpawned = {
+			info: { id: "typescript" } as LSPServerInfo,
+			client: fakeClient,
+		} as unknown as SpawnedServer;
+		const ctx = makeFakeHost({
+			getClientsForFile: async () => ({ clients: [fakeSpawned] }),
+			touchFile: async (filePath, content, options) => {
+				ctx.touchCalls.push({ filePath, content, options });
+				if (options?.source === "lsp_sweep_warmup") {
+					ctx.ready.add(`typescript:${path.dirname(filePath)}`);
+					return { diags: [], primaryAnswered: true };
+				}
+				return {
+					diags: [],
+					primaryAnswered: true,
+					binding: {
+						contentHash: hashDiagnosticContent(content),
+						boundToCurrentDisk: true,
+					},
+				};
+			},
+		});
+		const st = fs.statSync(file);
+		saveProjectSnapshot(tmpDir, {
+			version: PROJECT_SNAPSHOT_VERSION,
+			projectRoot: tmpDir,
+			generatedAt: new Date().toISOString(),
+			seq: 0,
+			files: {
+				[file]: {
+					path: file,
+					mtimeMs: st.mtimeMs,
+					size: st.size,
+					imports: [],
+					lastSeq: 0,
+				},
+			},
+			symbols: {},
+			reverseDeps: {},
+			cachedExports: [],
+		});
+		const stamp = unchangedStamp(tmpDir);
+		const sweep = new WorkspaceSweep(ctx.host);
+		const first = await sweep.runWorkspaceDiagnostics(tmpDir, {
+			files: [file],
+			diskStamp: stamp,
+		});
+		expect(first[0]?.timedOut).toBeUndefined();
+		const cached =
+			loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(file)];
+		expect(cached).toBeDefined();
+		const touches = ctx.touchCalls.length;
+		const second = await sweep.runWorkspaceDiagnostics(tmpDir, {
+			files: [file],
+			diskStamp: stamp,
+			mayBeStale: (filePath) => filePath === file,
+		});
+		expect(ctx.touchCalls.length).toBeGreaterThan(touches);
+		expect(second[0]?.timedOut).toBe(true);
+		expect(second[0]?.unconfirmedReason).toBe("stale_risk");
+		expect(second[0]?.staleRisk).toBe(true);
+		expect(
+			loadWorkspaceDiagnosticsCache(tmpDir)?.entries[cacheKeyFor(file)]
+				?.scannedAt,
+		).toBe(cached?.scannedAt);
+	});
+
 	it("retries failed warm-up once, caches cold, and skips the group as unconfirmed", async () => {
 		const fileA = path.join(tmpDir, "cold.ts");
 		fs.writeFileSync(fileA, "export const x = 1;\n", "utf8");
