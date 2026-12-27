@@ -82,6 +82,7 @@ import {
 	isAtOrAboveHomeDir,
 	isWindowsPath,
 	isUncPath,
+	isToolchainPath,
 	isUnderDir,
 	isWithinPathShape,
 	isVendoredSourceDirName,
@@ -97,7 +98,8 @@ import {
 	BELOW_ROOT_CONFIG_FILE_NAMES,
 	SERVER_CONFIG_FILE_NAMES,
 } from "./lsp/server-config-files.js";
-import { type LSPService, peekLSPService } from "./lsp/capabilities.js";
+import { isGone, type LSPService, peekLSPService } from "./lsp/capabilities.js";
+import { registeredOutsideRoots } from "./lsp/watch-queue.js";
 import {
 	INSTALL_MARKERS,
 	type ProjectDiskStamp,
@@ -255,7 +257,7 @@ interface ScopeBudget {
 const outsideRecords = new BoundedFifoMap<string, OutsideFolderRecord>(
 	MAX_ROOTS,
 );
-const outsideLooks = createSingleFlight<void>();
+const outsideLooks = createSingleFlight<void>({ coalesceTrailing: true });
 
 /**
  * #4535: the last watched-files event a look forwarded for each path, and the
@@ -920,15 +922,17 @@ async function walkScope(
 }
 
 /**
- * Walk the project's own folders first with the present caps, then the
- * vendored-source folders with their own budget (#6637). An own cap keeps its
- * present fail-closed result; a vendored budget leaves the vendored part out
- * whole so the project's own files, events and confirmed answer survive.
+ * Walk the project's own folders with the present caps (#6637). An own cap
+ * keeps its present fail-closed result. The shared vendored/outside budget is
+ * returned empty for the caller's outside and vendored passes.
  */
-async function walkDeclarations(
+async function walkOwnDeclarations(
 	root: string,
 	watchers: readonly ClosedFileWatcher[],
-): Promise<DeclarationWalk | undefined> {
+): Promise<
+	| { own: ScopeWalk & { vendoredRoots: string[] }; budget: ScopeBudget }
+	| undefined
+> {
 	const budget: ScopeBudget = {
 		dirs: 0,
 		statted: new Set<string>(),
@@ -944,24 +948,29 @@ async function walkDeclarations(
 		SOURCE_WALK_MAX_FILES,
 		undefined,
 	);
-	if (own.capped) return undefined;
-	if (own.vendoredRoots.length === 0)
+	return own.capped ? undefined : { own, budget };
+}
+
+/** Walk vendored-source folders with the remaining shared budget (#6637). */
+async function walkVendoredDeclarations(
+	root: string,
+	vendoredRoots: readonly string[],
+	watchers: readonly ClosedFileWatcher[],
+	budget: ScopeBudget,
+): Promise<ScopeWalk | undefined> {
+	if (vendoredRoots.length === 0)
 		return {
-			own,
-			vendored: {
-				declarations: new Map(),
-				unreadable: [],
-				uncertain: [],
-				unreadableFiles: [],
-				sources: [],
-				sourcesUnreadable: false,
-				capped: false,
-			},
-			budget,
+			declarations: new Map(),
+			unreadable: [],
+			uncertain: [],
+			unreadableFiles: [],
+			sources: [],
+			sourcesUnreadable: false,
+			capped: false,
 		};
 	const vendored = await walkScope(
 		root,
-		own.vendoredRoots,
+		vendoredRoots,
 		watchers,
 		"vendored",
 		VENDORED_LOOK_MAX_DIRS,
@@ -970,11 +979,7 @@ async function walkDeclarations(
 		VENDORED_LOOK_MAX_FILES,
 		budget,
 	);
-	return {
-		own,
-		vendored: vendored.capped ? undefined : vendored,
-		budget,
-	};
+	return vendored.capped ? undefined : vendored;
 }
 
 /**
@@ -1134,11 +1139,18 @@ export function judgeOutsideFolderPath(
 		return { kind: "ignore", reason: "user-settings" };
 	if (!bounds.trusted)
 		return { kind: "refuse", reason: "project is not trusted" };
+	if (bounds.homeDir === "" || pathShapeText(bounds.homeDir) === "")
+		return { kind: "refuse", reason: "the home folder is unknown" };
 	if (isWithinPathShape(bounds.homeDir, realDir))
 		return { kind: "refuse", reason: "the home folder or above it" };
 	if (isWithinPathShape(bounds.projectRoot, realDir))
 		return { kind: "refuse", reason: "a parent of the project" };
-	if (pathShapeText(realDir) === pathShapeText(bounds.tempDir))
+	if (isToolchainPath(realDir))
+		return { kind: "refuse", reason: "a node_modules or toolchain folder" };
+	if (
+		isWithinPathShape(realDir, bounds.tempDir) &&
+		isWithinPathShape(bounds.tempDir, realDir)
+	)
 		return { kind: "refuse", reason: "a temp folder" };
 	if (bounds.dataDirs.some((dir) => isWithinPathShape(realDir, dir)))
 		return { kind: "refuse", reason: "a pi-lens data folder" };
@@ -1160,6 +1172,8 @@ export type OutsideFolderDecision =
 			registeredDir: string;
 			key: string;
 			reason: string;
+			/** Whether the folder could not be checked (unconfirmed) rather than never checked by rule. */
+			unconfirmed: boolean;
 	  };
 
 /**
@@ -1175,13 +1189,16 @@ function outsideFolderKey(filePath: string): string {
 
 function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
 	const homeRaw = os.homedir();
-	const homeDir = existingRealPath(homeRaw) ?? realpathOrResolve(homeRaw);
+	const homeDir = homeRaw === "" ? "" : (existingRealPath(homeRaw) ?? "");
+	const tempRaw = os.tmpdir();
 	const tempDir =
-		existingRealPath(os.tmpdir()) ?? realpathOrResolve(os.tmpdir());
+		tempRaw === ""
+			? ""
+			: (existingRealPath(tempRaw) ?? realpathOrResolve(tempRaw));
 	const dataCandidates = [
 		getGlobalPiLensDir(),
 		getProjectDataDir(projectRoot),
-		join(homeDir, ".pi-lens"),
+		...(homeDir === "" ? [] : [join(homeDir, ".pi-lens")]),
 		process.env.PI_LENS_HOME,
 		process.env.PILENS_DATA_DIR,
 	].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
@@ -1193,7 +1210,7 @@ function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
 		),
 	];
 	const configCandidates = [
-		join(homeDir, ".config"),
+		...(homeDir === "" ? [] : [join(homeDir, ".config")]),
 		process.env.XDG_CONFIG_HOME,
 	].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
 	const configDirs = [
@@ -1227,10 +1244,9 @@ export function admitOutsideFolder(
 	boundsCache?: { value?: OutsideFolderBounds },
 ): OutsideFolderDecision {
 	const rawKey = outsideFolderKey(registeredDir);
-	if (isWithinPathShape(registeredDir, projectRoot)) return { kind: "inside" };
 	const homeRaw = os.homedir();
 	const rawConfigDirs = [
-		join(homeRaw, ".config"),
+		...(homeRaw === "" ? [] : [join(homeRaw, ".config")]),
 		process.env.XDG_CONFIG_HOME,
 	].filter((dir): dir is string => typeof dir === "string" && dir.length > 0);
 	if (rawConfigDirs.some((dir) => isWithinPathShape(registeredDir, dir)))
@@ -1241,6 +1257,7 @@ export function admitOutsideFolder(
 			registeredDir,
 			key: rawKey,
 			reason: "network path",
+			unconfirmed: false,
 		};
 	if (getProjectTrustState() !== "trusted")
 		return {
@@ -1248,6 +1265,7 @@ export function admitOutsideFolder(
 			registeredDir,
 			key: rawKey,
 			reason: "project is not trusted",
+			unconfirmed: false,
 		};
 	const resolved = existingRealPath(registeredDir);
 	if (resolved === undefined)
@@ -1256,6 +1274,7 @@ export function admitOutsideFolder(
 			registeredDir,
 			key: outsideFolderKey(normalizeMapKey(realpathOrResolve(registeredDir))),
 			reason: "the path cannot be resolved",
+			unconfirmed: true,
 		};
 	const bounds = boundsCache?.value ?? trustedOutsideBounds(projectRoot);
 	if (boundsCache && boundsCache.value === undefined)
@@ -1275,6 +1294,7 @@ export function admitOutsideFolder(
 		registeredDir,
 		key: outsideFolderKey(normalizeMapKey(resolved)),
 		reason: verdict.reason,
+		unconfirmed: false,
 	};
 }
 
@@ -1289,6 +1309,8 @@ interface OutsideBlockedEntry {
 	key: string;
 	kind: "skipped" | "capped";
 	reason: string;
+	/** The folder could not be checked: it leaves project files unconfirmed. */
+	unconfirmed: boolean;
 }
 
 interface OutsideWatcherPlan {
@@ -1297,42 +1319,31 @@ interface OutsideWatcherPlan {
 	blocked: OutsideBlockedEntry[];
 }
 
-function rawOutsideRoots(watcher: ClosedFileWatcher): string[] {
-	const watcherExtras = watcher as ClosedFileWatcher & {
-		outsideRoots?: readonly (string | { registeredDir: string })[];
-		registrationRoots?: readonly string[];
-	};
-	const raw: Array<string | { registeredDir: string }> = [
-		...(watcherExtras.outsideRoots ?? []),
-		...(watcherExtras.registrationRoots ?? []),
-	];
-	const seen = new Set<string>();
-	const roots: string[] = [];
-	for (const entry of raw) {
-		const registeredDir =
-			typeof entry === "string" ? entry : entry?.registeredDir;
-		if (typeof registeredDir !== "string" || registeredDir.length === 0)
-			continue;
-		const trimmed =
-			registeredDir.length > 1 && registeredDir.endsWith("/")
-				? registeredDir.slice(0, -1)
-				: registeredDir;
-		if (seen.has(trimmed)) continue;
-		seen.add(trimmed);
-		roots.push(trimmed);
-	}
-	return roots;
+function hasOutsideRegistration(watcher: ClosedFileWatcher): boolean {
+	return registeredOutsideRoots(watcher).length > 0;
 }
 
-function hasOutsideRegistration(watcher: ClosedFileWatcher): boolean {
-	const watcherExtras = watcher as ClosedFileWatcher & {
-		outsideRoots?: readonly unknown[];
-		registrationRoots?: readonly unknown[];
-	};
+function isUnderOutsideEntry(
+	entry: OutsidePlanEntry,
+	ancestor: OutsidePlanEntry,
+): boolean {
 	return (
-		(watcherExtras.outsideRoots?.length ?? 0) > 0 ||
-		(watcherExtras.registrationRoots?.length ?? 0) > 0
+		entry.key !== ancestor.key &&
+		isWithinPathShape(entry.realDir, ancestor.realDir)
 	);
+}
+
+function outermostOutsideEntry(
+	entry: OutsidePlanEntry,
+	all: readonly OutsidePlanEntry[],
+): OutsidePlanEntry {
+	let top = entry;
+	for (const other of all) {
+		if (!isUnderOutsideEntry(entry, other)) continue;
+		if (pathShapeText(other.realDir).length < pathShapeText(top.realDir).length)
+			top = other;
+	}
+	return top;
 }
 
 function planWatcherOutside(watcher: ClosedFileWatcher): OutsideWatcherPlan {
@@ -1340,18 +1351,29 @@ function planWatcherOutside(watcher: ClosedFileWatcher): OutsideWatcherPlan {
 	const blocked: OutsideBlockedEntry[] = [];
 	const seenKeys = new Set<string>();
 	const boundsCache: { value?: OutsideFolderBounds } = {};
-	for (const registeredDir of rawOutsideRoots(watcher)) {
+	for (const candidate of registeredOutsideRoots(watcher)) {
+		if (candidate.unreadable !== undefined) {
+			blocked.push({
+				registeredDir: candidate.registeredDir,
+				key: `unreadable:${outsideFolderKey(candidate.registeredDir)}`,
+				kind: "skipped",
+				unconfirmed: true,
+				reason: candidate.unreadable,
+			});
+			continue;
+		}
 		const decision = admitOutsideFolder(
-			registeredDir,
+			candidate.registeredDir,
 			watcher.root,
 			boundsCache,
 		);
 		if (decision.kind === "inside" || decision.kind === "ignore") continue;
 		if (decision.kind === "refuse") {
 			blocked.push({
-				registeredDir,
+				registeredDir: decision.registeredDir,
 				key: decision.key,
 				kind: "skipped",
+				unconfirmed: decision.unconfirmed,
 				reason: decision.reason,
 			});
 			continue;
@@ -1359,16 +1381,17 @@ function planWatcherOutside(watcher: ClosedFileWatcher): OutsideWatcherPlan {
 		if (seenKeys.has(decision.key)) continue;
 		if (admitted.length >= OUTSIDE_LOOK_MAX_ROOTS) {
 			blocked.push({
-				registeredDir,
+				registeredDir: decision.registeredDir,
 				key: decision.key,
 				kind: "skipped",
+				unconfirmed: true,
 				reason: `more than ${OUTSIDE_LOOK_MAX_ROOTS} outside folders registered for one client`,
 			});
 			continue;
 		}
 		seenKeys.add(decision.key);
 		admitted.push({
-			registeredDir,
+			registeredDir: decision.registeredDir,
 			realDir: decision.realDir,
 			key: decision.key,
 		});
@@ -1384,7 +1407,9 @@ function noteOutsideBlocked(blocked: readonly OutsideBlockedEntry[]): void {
 					? "lsp-outside-root-look-capped"
 					: "lsp-outside-root-look-skipped",
 			subject: entry.key,
-			reason: `outside folder ${homeRelativePath(entry.registeredDir)} was not looked at (${entry.reason}); project files served by its language server read unconfirmed, not clean`,
+			reason: entry.unconfirmed
+				? `outside folder ${homeRelativePath(entry.registeredDir)} was not looked at (${entry.reason}); project files served by its language server read unconfirmed, not clean`
+				: `outside folder ${homeRelativePath(entry.registeredDir)} is never looked at (${entry.reason}); a change under it is not noticed`,
 			metadata: { outsideRoot: homeRelativePath(entry.registeredDir) },
 		});
 	}
@@ -1597,13 +1622,22 @@ export async function lookBeforeAnswer(
 			rootRecord.vendoredLook !== "complete"
 		);
 	});
+	const outsidePlans = new Map<ClosedFileWatcher, OutsideWatcherPlan>();
+	const allAdmitted: OutsidePlanEntry[] = [];
+	for (const watcher of watchers) {
+		if (!hasOutsideRegistration(watcher)) continue;
+		const plan = planWatcherOutside(watcher);
+		outsidePlans.set(watcher, plan);
+		allAdmitted.push(...plan.admitted);
+	}
 	const outsideIncomplete = watchers.filter((watcher) => {
 		if (unlooked.has(watcher.root)) return false;
-		if (!hasOutsideRegistration(watcher)) return false;
-		const plan = planWatcherOutside(watcher);
-		if (plan.blocked.length > 0) return true;
+		const plan = outsidePlans.get(watcher);
+		if (plan === undefined) return false;
+		if (plan.blocked.some((entry) => entry.unconfirmed)) return true;
 		return plan.admitted.some((entry) => {
-			const folderEntry = outsideRecords.get(entry.key);
+			const top = outermostOutsideEntry(entry, allAdmitted);
+			const folderEntry = outsideRecords.get(top.key);
 			return folderEntry === undefined || folderEntry.look !== "complete";
 		});
 	});
@@ -1710,6 +1744,33 @@ function earliestLaunchedAt(watchers: readonly ClosedFileWatcher[]): number {
 	return earliest;
 }
 
+/**
+ * #6637: entries a first complete look after an incomplete one announces,
+ * because they were edited since the live client started. Shared by the
+ * project's vendored recovery and the outside-folder recovery.
+ */
+function recoveryChanges(
+	current: ReadonlyMap<string, string>,
+	options: OutOfBandLookOptions,
+	watchers: readonly ClosedFileWatcher[],
+	root: string,
+): Array<{ filePath: string; type: number }> {
+	const startCandidate =
+		options.since ??
+		(options.liveClients
+			? earliestOverlappingLaunch(root, options.liveClients())
+			: 0);
+	const clientStart =
+		startCandidate > 0 ? startCandidate : earliestLaunchedAt(watchers);
+	if (clientStart <= 0) return [];
+	const floor = clientStart - COARSE_MTIME_SLACK_MS;
+	const changes: Array<{ filePath: string; type: number }> = [];
+	for (const [filePath, print] of current)
+		if (fingerprintChangedAt(print) >= floor)
+			changes.push({ filePath, type: 2 });
+	return changes;
+}
+
 function outsideFileMap(walk: ScopeWalk): Map<string, string> {
 	const map = new Map<string, string>();
 	for (const [filePath, print] of walk.declarations) map.set(filePath, print);
@@ -1793,24 +1854,15 @@ async function lookOutsideFolder(
 		const wasIncomplete =
 			prior !== undefined &&
 			(prior.look !== "complete" || prior.everIncomplete);
-		const startCandidate =
-			options.since ??
-			(options.liveClients
-				? earliestOverlappingLaunch(root, options.liveClients())
-				: 0);
-		const clientStart =
-			startCandidate > 0 ? startCandidate : earliestLaunchedAt(watchers);
-		if (clientStart > 0) {
-			const floor = clientStart - COARSE_MTIME_SLACK_MS;
-			for (const [filePath, print] of current) {
-				if (fingerprintChangedAt(print) < floor) continue;
-				const change = { filePath, type: 2 };
-				if (isOutsideConfigName(filePath)) configChanges.push(change);
-				else if (wasIncomplete) changes.push(change);
-			}
+		for (const change of recoveryChanges(current, options, watchers, root)) {
+			if (isOutsideConfigName(change.filePath)) configChanges.push(change);
+			else if (wasIncomplete) changes.push(change);
 		}
 	} else {
 		for (const change of diffDeclarations(priorMap, current)) {
+			// Narrower watcher coverage drops a file from `current` without
+			// deleting it: only an absent path is a Deleted event (#6637).
+			if (change.type === 3 && !isGone(change.filePath)) continue;
 			if (isOutsideConfigName(change.filePath)) configChanges.push(change);
 			else changes.push(change);
 		}
@@ -1867,6 +1919,9 @@ async function walkOutsideFoldersForLook(
 					everIncomplete: true,
 				});
 		}
+	const admittedAll = allPlans.flatMap((plan) =>
+		plan.admitted.map((entry) => ({ watcher: plan.watcher, entry })),
+	);
 	const groups = new Map<
 		string,
 		{
@@ -1876,26 +1931,30 @@ async function walkOutsideFoldersForLook(
 	>();
 	for (const plan of currentPlans)
 		for (const entry of plan.admitted) {
-			const group = groups.get(entry.key) ?? {
-				realDir: entry.realDir,
+			const top = outermostOutsideEntry(
+				entry,
+				admittedAll.map(({ entry: admitted }) => admitted),
+			);
+			const group = groups.get(top.key) ?? {
+				realDir: top.realDir,
 				covering: [],
 			};
 			group.covering.push([plan.watcher, entry]);
-			groups.set(entry.key, group);
+			groups.set(top.key, group);
 		}
-	// A folder shared by another live client is walked once under its own
-	// entry, and every client whose registration covers it gets the event.
-	for (const [outsideKey, group] of groups)
-		for (const plan of allPlans)
-			for (const entry of plan.admitted) {
-				if (entry.key !== outsideKey) continue;
-				const id = outsideWatcherKey(plan.watcher);
-				if (
-					group.covering.some(([watcher]) => outsideWatcherKey(watcher) === id)
-				)
-					continue;
-				group.covering.push([plan.watcher, entry]);
-			}
+	// A folder shared by another live client, or nested under an admitted
+	// ancestor, is walked once under the outer entry, and every client whose
+	// registration covers it gets the event.
+	for (const group of groups.values())
+		for (const { watcher, entry } of admittedAll) {
+			if (!isWithinPathShape(entry.realDir, group.realDir)) continue;
+			const id = outsideWatcherKey(watcher);
+			if (
+				group.covering.some(([existing]) => outsideWatcherKey(existing) === id)
+			)
+				continue;
+			group.covering.push([watcher, entry]);
+		}
 	const keys = [...groups.keys()].sort(compareOrdinal);
 	for (const outsideKey of keys) {
 		const group = groups.get(outsideKey);
@@ -1940,10 +1999,32 @@ async function lookOnce(
 	const watchers = (service?.closedFileWatchers?.() ?? []).filter((watcher) =>
 		rootsOverlap(watcher.root, key),
 	);
-	const [install, walked] = await Promise.all([
-		readInstallStamp(root),
-		walkDue ? walkDeclarations(root, watchers) : Promise.resolve(undefined),
-	]);
+	const installPromise = readInstallStamp(root);
+	let walked: DeclarationWalk | undefined;
+	if (walkDue) {
+		const ownWalk = await walkOwnDeclarations(root, watchers);
+		if (ownWalk) {
+			// #6637: outside folders are walked before vendor/ so a large vendor
+			// tree cannot starve a sibling dependency folder.
+			if (watchers.some(hasOutsideRegistration))
+				await walkOutsideFoldersForLook(
+					root,
+					watchers,
+					ownWalk.budget,
+					runtime,
+					options,
+					started,
+				);
+			const vendored = await walkVendoredDeclarations(
+				root,
+				ownWalk.own.vendoredRoots,
+				watchers,
+				ownWalk.budget,
+			);
+			walked = { own: ownWalk.own, vendored, budget: ownWalk.budget };
+		}
+	}
+	const install = await installPromise;
 	const observed = walkDue ? walked : undefined;
 	const ownObserved = observed?.own;
 	const vendorObserved = observed?.vendored;
@@ -2014,25 +2095,15 @@ async function lookOnce(
 			// compare with the client's start time and announce entries edited
 			// since then, as a successful first look announces fresh configs.
 			vendoredDeclarations = complete ? vendorObserved.declarations : undefined;
-			if (
-				complete &&
-				prior !== undefined &&
-				prior.vendoredLook !== "complete"
-			) {
-				const startCandidate =
-					options.since ??
-					(options.liveClients
-						? earliestOverlappingLaunch(root, options.liveClients())
-						: 0);
-				const clientStart =
-					startCandidate > 0 ? startCandidate : earliestLaunchedAt(watchers);
-				if (clientStart > 0) {
-					const floor = clientStart - COARSE_MTIME_SLACK_MS;
-					for (const [filePath, print] of vendorObserved.declarations)
-						if (fingerprintChangedAt(print) >= floor)
-							vendoredRecoveryChanges.push({ filePath, type: 2 });
-				}
-			}
+			if (complete && prior !== undefined && prior.vendoredLook !== "complete")
+				vendoredRecoveryChanges.push(
+					...recoveryChanges(
+						vendorObserved.declarations,
+						options,
+						watchers,
+						root,
+					),
+				);
 		}
 		vendoredLook = complete ? "complete" : "incomplete";
 	} else if (walkDue) {
@@ -2053,15 +2124,6 @@ async function lookOnce(
 			: (prior?.sourcesSeen ?? false),
 		vendoredLook,
 	});
-	if (walkDue && walked && !skipWalk && watchers.some(hasOutsideRegistration))
-		await walkOutsideFoldersForLook(
-			root,
-			watchers,
-			walked.budget,
-			runtime,
-			options,
-			started,
-		);
 	if (
 		walkDue &&
 		((observed !== undefined && vendorObserved === undefined) ||

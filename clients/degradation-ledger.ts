@@ -1485,12 +1485,14 @@ export type DegradationKind =
 	| "lsp-outside-root-look-capped"
 	/**
 	 * `lsp-outside-root-look-skipped`: #6637: an outside dependency folder a
-	 * live server's watcher registration named was refused by the admission
-	 * rule (home or above, root, parent of project, temp/data folder, network
-	 * path, unresolved path, untrusted project, or past the per-client cap) or
-	 * could not be read completely. Project files its server serves read
-	 * unconfirmed, not clean. Subject is the folder's identity; once per folder
-	 * per session.
+	 * live server's watcher registration named was never checked by rule
+	 * (parent of project, home or above, root, temp/data folder, network path,
+	 * node_modules or toolchain folder, untrusted project, or unresolvable) or
+	 * could not be checked (malformed baseUri, past the per-client cap, or an
+	 * incomplete read). A folder that could not be checked leaves the project
+	 * files its server serves unconfirmed, not clean; a never-checked folder
+	 * leaves the project's answers as they are and a change under it is not
+	 * noticed. Subject is the folder's identity; once per folder per session.
 	 */
 	| "lsp-outside-root-look-skipped"
 	/**

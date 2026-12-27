@@ -26,12 +26,7 @@
 
 import * as path from "node:path";
 import { Minimatch } from "../deps/minimatch.js";
-import {
-	decodeFileUri,
-	isAbsoluteFilePath,
-	normalizeMapKey,
-	toPosix,
-} from "../path-utils.js";
+import { decodeFileUri, isAbsoluteFilePath, toPosix } from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -110,14 +105,9 @@ export function serverCouldAlreadySee(
 export interface WatchMatcher {
 	(fileName: string): boolean;
 	/**
-	 * #6637: the folder the registration is rooted at, normalized, when its
-	 * pattern names a folder. A literal absolute file path names no folder.
-	 */
-	readonly root?: string;
-	/**
-	 * #6637: the same folder in the spelling the server registered, kept for the
-	 * exact-URI watched-files event (a symlinked dependency must be named back
-	 * to the server with the spelling the server used).
+	 * #6637: the folder in the spelling the server registered, when its pattern
+	 * names a folder. A literal absolute file path names no folder. Kept raw so
+	 * no filesystem call runs before admission's no-I/O refusals.
 	 */
 	readonly registeredRoot?: string;
 }
@@ -126,6 +116,62 @@ export interface WatchMatcher {
 export interface WatchedFileRoot {
 	readonly registeredDir: string;
 	readonly matcher: WatchMatcher;
+	/**
+	 * #6637: the pattern's folder could not be read (a malformed
+	 * `RelativePattern.baseUri`): pi-lens cannot check it, so the folder makes
+	 * project files unconfirmed until the registration changes.
+	 */
+	readonly unreadable?: string;
+}
+
+/** #6637: one outside-folder candidate as a watcher carries it. */
+export type OutsideWatchRoot =
+	| string
+	| { readonly registeredDir?: string; readonly unreadable?: string };
+
+/** #6637: a registered outside folder, raw spelling and unreadable detail. */
+export interface RegisteredOutsideRoot {
+	readonly registeredDir: string;
+	readonly unreadable?: string;
+}
+
+/**
+ * The raw registered outside-folder candidates a watcher carries, deduped by
+ * spelling and unreadable detail. Shared by admission and the wire-spelling
+ * readers (lsp/index.ts and out-of-band-changes.ts) so one registration list
+ * has one parser. No filesystem call: admission runs its no-I/O refusals on
+ * this text before it resolves anything.
+ */
+export function registeredOutsideRoots(holder: {
+	outsideRoots?: readonly OutsideWatchRoot[];
+	registrationRoots?: readonly string[];
+}): RegisteredOutsideRoot[] {
+	const raw: readonly OutsideWatchRoot[] = [
+		...(holder.outsideRoots ?? []),
+		...(holder.registrationRoots ?? []),
+	];
+	const seen = new Set<string>();
+	const roots: RegisteredOutsideRoot[] = [];
+	for (const entry of raw) {
+		const registeredDir =
+			typeof entry === "string" ? entry : entry?.registeredDir;
+		if (typeof registeredDir !== "string" || registeredDir.length === 0)
+			continue;
+		const trimmed =
+			registeredDir.length > 1 && registeredDir.endsWith("/")
+				? registeredDir.slice(0, -1)
+				: registeredDir;
+		const unreadable = typeof entry === "string" ? undefined : entry.unreadable;
+		const key = `${trimmed}\0${unreadable ?? ""}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		roots.push(
+			unreadable === undefined
+				? { registeredDir: trimmed }
+				: { registeredDir: trimmed, unreadable },
+		);
+	}
+	return roots;
 }
 
 /**
@@ -197,6 +243,7 @@ function readWatcherRootText(
 ): {
 	registeredDir?: string;
 	rootIssue?: string;
+	unreadableDir?: string;
 } {
 	const relativePattern = baseUri !== undefined;
 	const absolute = pattern.startsWith("/") || isAbsoluteFilePath(pattern);
@@ -215,11 +262,11 @@ function readWatcherRootText(
 		? decodeFileUri(baseUriString(baseUri) ?? "")
 		: baseRoot;
 	if (decoded === undefined) {
+		const raw = String(baseUriString(baseUri) ?? baseUri);
 		return relativePattern
 			? {
-					rootIssue: `RelativePattern baseUri could not be decoded: ${String(
-						baseUriString(baseUri) ?? baseUri,
-					).slice(0, 120)}`,
+					unreadableDir: raw,
+					rootIssue: `RelativePattern baseUri could not be decoded: ${raw.slice(0, 120)}`,
 				}
 			: {};
 	}
@@ -231,7 +278,8 @@ function readWatcherRootText(
 
 interface ParsedWatcher {
 	matcher?: WatchMatcher;
-	rootIssue?: string;
+	registeredRoot?: string;
+	unreadableRoot?: { registeredDir: string; detail: string };
 }
 
 function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
@@ -261,21 +309,21 @@ function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 			baseRoot,
 		);
 		if (root.registeredDir !== undefined) {
-			Object.defineProperties(matcher, {
-				root: {
-					value: normalizeMapKey(root.registeredDir),
-					enumerable: false,
-				},
-				registeredRoot: {
-					value: root.registeredDir,
-					enumerable: false,
-				},
+			Object.defineProperty(matcher, "registeredRoot", {
+				value: root.registeredDir,
+				enumerable: false,
 			});
+			return { matcher, registeredRoot: root.registeredDir };
 		}
-		return {
-			matcher,
-			...(root.rootIssue === undefined ? {} : { rootIssue: root.rootIssue }),
-		};
+		if (root.rootIssue !== undefined && root.unreadableDir !== undefined)
+			return {
+				matcher,
+				unreadableRoot: {
+					registeredDir: root.unreadableDir,
+					detail: root.rootIssue,
+				},
+			};
+		return { matcher };
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
 		return {};
@@ -308,13 +356,20 @@ export function readWatchRegistration(
 			matchers.push(matchAll);
 			continue;
 		}
-		if (parsed.rootIssue) onUnreadable(parsed.rootIssue);
 		matchers.push(parsed.matcher);
-		if (parsed.matcher.registeredRoot !== undefined)
+		if (parsed.unreadableRoot !== undefined) {
+			onUnreadable(parsed.unreadableRoot.detail);
 			roots.push({
-				registeredDir: parsed.matcher.registeredRoot,
+				registeredDir: parsed.unreadableRoot.registeredDir,
+				matcher: parsed.matcher,
+				unreadable: parsed.unreadableRoot.detail,
+			});
+		} else if (parsed.registeredRoot !== undefined) {
+			roots.push({
+				registeredDir: parsed.registeredRoot,
 				matcher: parsed.matcher,
 			});
+		}
 	}
 	return { matchers, roots };
 }
@@ -340,22 +395,6 @@ export function readWatchMatchers(
 		if (parsed.matcher) return parsed.matcher;
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
 		return matchAll;
-	});
-}
-
-/**
- * #6637: keep only the registration folders outside the client's project. A
- * root inside the project is the project walk's own scope, not an outside
- * folder; keeping it would make every relative watcher look external.
- */
-export function outsideWatchRootsForClient(
-	roots: readonly WatchedFileRoot[],
-	clientRoot: string,
-): readonly WatchedFileRoot[] {
-	const clientRootKey = normalizeMapKey(clientRoot);
-	return roots.filter(({ registeredDir }) => {
-		const key = normalizeMapKey(registeredDir);
-		return key !== clientRootKey && !key.startsWith(`${clientRootKey}/`);
 	});
 }
 

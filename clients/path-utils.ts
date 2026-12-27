@@ -597,6 +597,60 @@ export function joinPathForShape(base: string, relativePath: string): string {
 }
 
 /**
+ * The wire path for a file under an outside folder (#6637): the registered
+ * spelling is kept when it is an alias that preserves identity, but a
+ * registered spelling carrying `.` or `..` segments is never joined lexically
+ * (a `..` after a symlink names a different file); the resolved identity is
+ * joined instead.
+ */
+export function outsideWirePath(
+	registeredDir: string,
+	resolvedDir: string,
+	relativePath: string,
+): string {
+	const hasDotSegment = pathShapeText(registeredDir)
+		.split("/")
+		.some((segment) => segment === "." || segment === "..");
+	return joinPathForShape(
+		hasDotSegment ? resolvedDir : registeredDir,
+		relativePath,
+	);
+}
+
+/**
+ * #6637: whether a path is a server-install or toolchain folder (a
+ * `node_modules` segment, a package-manager cache, a language toolchain
+ * directory, or a virtualenv). Such folders are never watched as outside
+ * folders: a broad watcher on them says nothing about a dependency, and a
+ * plain project must keep confirmed answers.
+ */
+const TOOLCHAIN_SEGMENTS = new Set([
+	"node_modules",
+	".npm",
+	".pnpm-store",
+	".yarn",
+	".cargo",
+	".rustup",
+	".nvm",
+	".pyenv",
+	".rbenv",
+	".sdkman",
+	".gradle",
+	".m2",
+	".nuget",
+	".cache",
+	"site-packages",
+	".venv",
+	"venv",
+]);
+
+export function isToolchainPath(filePath: string): boolean {
+	return pathShapeText(filePath)
+		.split("/")
+		.some((segment) => TOOLCHAIN_SEGMENTS.has(segment.toLowerCase()));
+}
+
+/**
  * `realpathOrResolve` for a caller that already awaits (#4689 batch 10): the
  * same identity, climbed by the same walk, resolved through
  * `fs/promises.realpath`. Both that call and `realpathSync.native` are

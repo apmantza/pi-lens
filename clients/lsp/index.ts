@@ -25,8 +25,11 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
+	registeredOutsideRoots,
+	type OutsideWatchRoot,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
+export type { OutsideWatchRoot };
 import {
 	noteWorkspaceFileCreated,
 	noteWorkspaceFilesChangedOnDisk,
@@ -95,9 +98,9 @@ import {
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	isUnderDir,
-	joinPathForShape,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	outsideWirePath,
 	pathToUri,
 	rootsOverlap,
 	toPosix,
@@ -968,9 +971,6 @@ export interface ClosedFile {
  */
 const GONE_STAMP: ContentStamp = { size: -1, mtimeMs: 0 };
 
-/** #6637: one outside folder a client registered to watch. */
-export type OutsideWatchRoot = string | { readonly registeredDir: string };
-
 /** A live primary client that asked to be told of closed files' changes. */
 export interface ClosedFileWatcher {
 	client: LSPClientInfo;
@@ -991,35 +991,14 @@ export interface ClosedFileWatcher {
 	registrationRoots?: readonly string[];
 }
 
-function outsideRootSpellings(watcher: ClosedFileWatcher): string[] {
-	const raw: readonly OutsideWatchRoot[] = [
-		...(watcher.outsideRoots ?? []),
-		...(watcher.registrationRoots ?? []),
-	];
-	const seen = new Set<string>();
-	const roots: string[] = [];
-	for (const entry of raw) {
-		const registeredDir =
-			typeof entry === "string" ? entry : entry?.registeredDir;
-		if (typeof registeredDir !== "string" || registeredDir.length === 0)
-			continue;
-		const trimmed =
-			registeredDir.length > 1 && registeredDir.endsWith("/")
-				? registeredDir.slice(0, -1)
-				: registeredDir;
-		if (seen.has(trimmed)) continue;
-		seen.add(trimmed);
-		roots.push(trimmed);
-	}
-	return roots;
-}
-
 /** A path spelled the way `client` registered the outside folder it is under. */
 function outsideSpellingFor(
 	client: LSPClientInfo,
 	filePath: string,
 ): { filePath: string; outside: boolean } {
-	const roots = client.watchedFileRoots?.() ?? [];
+	const roots = (client.watchedFileRoots?.() ?? []).filter(
+		(root) => root.unreadable === undefined,
+	);
 	if (roots.length === 0) return { filePath, outside: false };
 	const clientKey = normalizeMapKey(client.root);
 	const key = normalizeMapKey(filePath);
@@ -1035,7 +1014,7 @@ function outsideSpellingFor(
 	if (best === undefined) return { filePath, outside: false };
 	const relative = key === best.key ? "" : key.slice(best.key.length + 1);
 	return {
-		filePath: joinPathForShape(best.registeredDir, relative),
+		filePath: outsideWirePath(best.registeredDir, best.key, relative),
 		outside: true,
 	};
 }
@@ -3622,13 +3601,13 @@ export class LSPService {
 				}
 				return known;
 			};
-			const outsideRoots = [
-				...new Set(
-					(client.watchedFileRoots?.() ?? []).map(
-						({ registeredDir }) => registeredDir,
-					),
-				),
-			];
+			const outsideRoots: OutsideWatchRoot[] = registeredOutsideRoots({
+				outsideRoots: client.watchedFileRoots?.() ?? [],
+			}).map(({ registeredDir, unreadable }) =>
+				unreadable === undefined
+					? registeredDir
+					: { registeredDir, unreadable },
+			);
 			watchers.push({
 				client,
 				root: normalizeMapKey(client.root),
@@ -3666,7 +3645,10 @@ export class LSPService {
 		>();
 		for (const watcher of watchers) {
 			const entries: Array<{ registeredDir: string; key: string }> = [];
-			for (const registeredDir of outsideRootSpellings(watcher)) {
+			for (const { registeredDir, unreadable } of registeredOutsideRoots(
+				watcher,
+			)) {
+				if (unreadable !== undefined) continue;
 				const key = normalizeMapKey(registeredDir);
 				if (!entries.some((entry) => entry.key === key))
 					entries.push({ registeredDir, key });
@@ -3685,11 +3667,13 @@ export class LSPService {
 			watcher: ClosedFileWatcher,
 			file: { filePath: string; key: string },
 		): string => {
+			if (file.key === watcher.root || file.key.startsWith(`${watcher.root}/`))
+				return file.filePath;
 			const entry = coveringOutside(watcher, file.key);
 			if (!entry) return file.filePath;
 			const relative =
 				file.key === entry.key ? "" : file.key.slice(entry.key.length + 1);
-			return joinPathForShape(entry.registeredDir, relative);
+			return outsideWirePath(entry.registeredDir, entry.key, relative);
 		};
 		const readClosed = (file: { filePath: string; key: string }) =>
 			watchers.filter(

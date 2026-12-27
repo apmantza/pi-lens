@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
@@ -27,7 +28,8 @@ import {
 	getLSPService,
 	resetLSPService,
 } from "../../clients/lsp/capabilities.js";
-import type { LSPService } from "../../clients/lsp/index.js";
+import { LSPService } from "../../clients/lsp/index.js";
+import { resetWorkspaceDiagnosticsCacheSession } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	_setRecentPhasesForTest,
 	clearLatencyLog,
@@ -39,7 +41,6 @@ import {
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
 import {
-	outsideWatchRootsForClient,
 	readWatchMatchers,
 	readWatchRegistration,
 } from "../../clients/lsp/watch-queue.js";
@@ -55,6 +56,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
+import { makeClientNotifyDouble } from "../support/lsp-client-notify-double.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { pinFixtureHome, setupTestEnvironment } from "./test-utils.js";
@@ -66,6 +68,7 @@ let project: string;
 let dep: string;
 let watchers: Watcher[] = [];
 let synced: string[] = [];
+let syncedWatchers: Watcher[][] = [];
 const cleanups: Array<() => void> = [];
 const previousInterval = process.env.PI_LENS_DECLARATION_LOOK_MS;
 
@@ -78,9 +81,13 @@ function write(file: string, text: string, old = false): void {
 	}
 }
 
+type OutsideRootInput =
+	| string
+	| { readonly registeredDir?: string; readonly unreadable?: string };
+
 function watcherFor(
 	root: string,
-	outsideRoots: readonly string[] = [],
+	outsideRoots: readonly OutsideRootInput[] = [],
 	launchedAt = 0,
 ): Watcher {
 	return {
@@ -101,8 +108,10 @@ function installService(): void {
 			syncClosedFiles: async (
 				_root: string,
 				files: ReadonlyArray<{ filePath: string }>,
+				recipients?: ReadonlyArray<Watcher>,
 			) => {
 				synced.push(...files.map((file) => file.filePath));
+				syncedWatchers.push([...(recipients ?? [])]);
 				return files.length;
 			},
 			sendGoneDocuments: () => {},
@@ -191,6 +200,7 @@ beforeEach(() => {
 	fs.mkdirSync(dep, { recursive: true });
 	watchers = [];
 	synced = [];
+	syncedWatchers = [];
 	setProjectTrustState("trusted");
 	installService();
 	process.env.PI_LENS_DECLARATION_LOOK_MS = "0";
@@ -258,29 +268,42 @@ describe("a dependency folder beside the project (#6637)", () => {
 		expect(changeTypes(outside[0])).toEqual([["dep/Cargo.toml", "changed"]]);
 	}, 30_000);
 
-	it("marks project files unconfirmed and replays no cache when an outside folder is refused", async () => {
+	it("keeps a plain project confirmed and records never-checked folders once", async () => {
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
 		const home = pinFixtureHome("6637-outside-home");
 		cleanups.push(home.restore);
-		const refused = path.join(env.tmpDir, "outside-parent");
-		fs.mkdirSync(refused);
-		watchers = [watcherFor(project, [home.home, refused], Date.now() - 60_000)];
+		const parent = path.dirname(project);
+		const nodeModules = path.join(env.tmpDir, "node_modules", "pkg", "lib");
+		fs.mkdirSync(nodeModules, { recursive: true });
+		const main = path.join(project, "src", "main.rs");
+		watchers = [
+			watcherFor(
+				project,
+				[home.home, parent, nodeModules, "/", "//server/share/dep"],
+				Date.now() - 60_000,
+			),
+		];
 
-		const answer = await lookBeforeAnswer(
-			project,
-			[path.join(project, "src", "main.rs")],
-			{
-				closedFileWatchers: () => watchers,
-				livePrimaryClientRoots: () => [],
-			},
-		);
-		expect(answer.mayBeStale(path.join(project, "src", "main.rs"))).toBe(true);
-		expect(answer.diskStamp).toBeUndefined();
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
 		const skipped = getDegradationSummary().filter(
 			(entry) => entry.kind === "lsp-outside-root-look-skipped",
 		);
-		expect(skipped.length).toBeGreaterThan(0);
-		expect(skipped.every((entry) => entry.count === 1)).toBe(true);
+		expect(skipped).toHaveLength(1);
+		expect(skipped[0]?.count).toBe(5);
+		await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+				.map((entry) => entry.count),
+		).toEqual([5]);
 	}, 30_000);
 
 	it("never reads an outside folder when the project is not trusted", async () => {
@@ -326,9 +349,13 @@ describe("a dependency folder beside the project (#6637)", () => {
 				),
 			).toEqual([]);
 			expect(answer.mayBeStale(path.join(project, "src", "main.rs"))).toBe(
-				true,
+				false,
 			);
-			expect(answer.diskStamp).toBeUndefined();
+			expect(answer.diskStamp).toBeDefined();
+			const skipped = getDegradationSummary().filter(
+				(entry) => entry.kind === "lsp-outside-root-look-skipped",
+			);
+			expect(skipped.map((entry) => entry.count)).toEqual([1]);
 		} finally {
 			fsp.readdir = realReaddir;
 			fsp.readFile = realReadFile;
@@ -384,20 +411,22 @@ describe("a dependency folder beside the project (#6637)", () => {
 		).toEqual([]);
 	}, 30_000);
 
-	it("refuses an outside folder that contains the project", async () => {
+	it("refuses an outside folder that contains the project and keeps master answers", async () => {
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
 		const parent = path.dirname(project);
+		const main = path.join(project, "src", "main.rs");
 		watchers = [watcherFor(project, [parent], Date.now() - 60_000)];
-		const answer = await lookBeforeAnswer(
-			project,
-			[path.join(project, "src", "main.rs")],
-			{
-				closedFileWatchers: () => watchers,
-				livePrimaryClientRoots: () => [],
-			},
-		);
-		expect(answer.mayBeStale(path.join(project, "src", "main.rs"))).toBe(true);
-		expect(answer.diskStamp).toBeUndefined();
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+				.map((entry) => entry.count),
+		).toEqual([1]);
 	}, 30_000);
 
 	it("refuses a link to a refused folder by its real path", async () => {
@@ -406,16 +435,143 @@ describe("a dependency folder beside the project (#6637)", () => {
 		const link = path.join(env.tmpDir, "dep-link");
 		fs.symlinkSync(home.home, link);
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		const main = path.join(project, "src", "main.rs");
 		watchers = [watcherFor(project, [link], Date.now() - 60_000)];
-		const answer = await lookBeforeAnswer(
-			project,
-			[path.join(project, "src", "main.rs")],
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+				.map((entry) => entry.count),
+		).toEqual([1]);
+	}, 30_000);
+
+	it("walks a relative glob whose registered text crosses .. beside the project", async () => {
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
+		const parsed = readWatchRegistration(
 			{
-				closedFileWatchers: () => watchers,
-				livePrimaryClientRoots: () => [],
+				watchers: [
+					{
+						globPattern: {
+							baseUri: pathToFileURL(project).href,
+							pattern: "../dep/**/*.rs",
+						},
+					},
+				],
 			},
+			project,
+			() => {},
 		);
-		expect(answer.mayBeStale(path.join(project, "src", "main.rs"))).toBe(true);
+		expect(parsed.roots.map((root) => root.registeredDir)).toEqual([
+			`${project}/../dep`,
+		]);
+		watchers = [
+			watcherFor(
+				project,
+				parsed.roots.map((root) => root.registeredDir),
+				Date.now() - 60_000,
+			),
+		];
+		await lookForOutOfBandChanges(project, "tool_result");
+		write(path.join(dep, "src", "lib.rs"), "pub fn changed() {}\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(project, "tool_result");
+		const outside = seen.filter(
+			(change) => change.root === normalizeMapKey(dep),
+		);
+		expect(outside).toHaveLength(1);
+		expect(changeTypes(outside[0])).toEqual([["dep/src/lib.rs", "changed"]]);
+	}, 30_000);
+
+	it("walks an in-project symlink that points outside", async () => {
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
+		const link = path.join(project, "dep-link");
+		fs.symlinkSync(dep, link);
+		watchers = [watcherFor(project, [link], Date.now() - 60_000)];
+		await lookForOutOfBandChanges(project, "tool_result");
+		write(path.join(dep, "src", "lib.rs"), "pub fn changed() {}\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(project, "tool_result");
+		const outside = seen.filter(
+			(change) => change.root === normalizeMapKey(dep),
+		);
+		expect(outside).toHaveLength(1);
+		expect(changeTypes(outside[0])).toEqual([["dep/src/lib.rs", "changed"]]);
+	}, 30_000);
+
+	it("never walks node_modules and records it once", async () => {
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		const nodeModules = path.join(env.tmpDir, "node_modules", "pkg", "lib");
+		write(
+			path.join(nodeModules, "types.d.ts"),
+			"declare const X: number;\n",
+			true,
+		);
+		const nodeKey = normalizeMapKey(nodeModules);
+		const realReaddir = fsp.readdir;
+		const walks: string[] = [];
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)).startsWith(nodeKey))
+				walks.push(String(target));
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		const main = path.join(project, "src", "main.rs");
+		watchers = [watcherFor(project, [nodeModules], Date.now() - 60_000)];
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(walks).toEqual([]);
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+				.map((entry) => entry.count),
+		).toEqual([1]);
+	}, 30_000);
+
+	it("marks it unconfirmed and records once for a malformed RelativePattern baseUri", async () => {
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		const parsed = readWatchRegistration(
+			{
+				watchers: [{ globPattern: { baseUri: "file://%zz", pattern: "*.rs" } }],
+			},
+			project,
+			() => {},
+		);
+		expect(parsed.roots).toHaveLength(1);
+		const main = path.join(project, "src", "main.rs");
+		watchers = [
+			watcherFor(
+				project,
+				parsed.roots.map((root) => ({
+					registeredDir: root.registeredDir,
+					unreadable: root.unreadable,
+				})),
+				Date.now() - 60_000,
+			),
+		];
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(true);
+		expect(answer.diskStamp).toBeUndefined();
+		const skipped = getDegradationSummary().filter(
+			(entry) => entry.kind === "lsp-outside-root-look-skipped",
+		);
+		expect(skipped.map((entry) => entry.count)).toEqual([1]);
 	}, 30_000);
 
 	it("refuses an outside folder whose path cannot be resolved", async () => {
@@ -547,6 +703,13 @@ describe("a dependency folder beside the project (#6637)", () => {
 				)
 				.map((entry) => entry.count),
 		).toContain(1);
+		const main = path.join(project, "src", "main.rs");
+		const degraded = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(degraded.mayBeStale(main)).toBe(true);
+		expect(degraded.diskStamp).toBeUndefined();
 		for (const cleanup of cleanups.splice(0)) cleanup();
 		write(path.join(dep, "src", "lib.rs"), "pub fn recovered() {}\n");
 		const recovered = recordPublishes();
@@ -604,28 +767,92 @@ describe("a dependency folder beside the project (#6637)", () => {
 		expect(seen).toEqual([]);
 	}, 30_000);
 
-	it("shares the 5,000-file budget with vendored folders", async () => {
+	it("walks outside folders before vendor so a large vendor folder does not starve a sibling dep", async () => {
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
-		for (let index = 0; index < 5_001; index++)
+		for (let index = 0; index < 4_900; index++)
 			write(path.join(project, "vendor", `f${index}.rs`), "fn v() {}\n", true);
-		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
+		for (let index = 0; index < 200; index++)
+			write(path.join(dep, "src", `f${index}.rs`), "pub fn d() {}\n", true);
+		const main = path.join(project, "src", "main.rs");
 		watchers = [watcherFor(project, [dep], Date.now() - 60_000)];
 		resetDegradationLedger();
-		const answer = await lookBeforeAnswer(
-			project,
-			[path.join(project, "src", "main.rs")],
-			{
-				closedFileWatchers: () => watchers,
-				livePrimaryClientRoots: () => [],
-			},
-		);
-		expect(answer.mayBeStale(path.join(project, "src", "main.rs"))).toBe(true);
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(false);
+		const summary = getDegradationSummary();
 		expect(
-			getDegradationSummary()
+			summary
 				.filter((entry) => entry.kind === "lsp-outside-root-look-capped")
 				.map((entry) => entry.count),
+		).toEqual([]);
+		expect(
+			summary
+				.filter((entry) => entry.kind === "lsp-vendored-look-capped")
+				.map((entry) => entry.count),
 		).toEqual([1]);
+		const seen = recordPublishes();
+		write(path.join(dep, "src", "f0.rs"), "pub fn changed() {}\n");
+		await lookForOutOfBandChanges(project, "tool_result");
+		const outside = seen.filter(
+			(change) => change.root === normalizeMapKey(dep),
+		);
+		expect(outside).toHaveLength(1);
+		expect(changeTypes(outside[0])).toEqual([["dep/src/f0.rs", "changed"]]);
 	}, 60_000);
+
+	it("walks a nested outside folder once under its admitted ancestor", async () => {
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		const deps = path.join(env.tmpDir, "deps");
+		const sub = path.join(deps, "sub");
+		write(path.join(sub, "x.ts"), "export const x = 1;\n", true);
+		watchers = [watcherFor(project, [deps, sub], Date.now() - 60_000)];
+		await lookForOutOfBandChanges(project, "tool_result");
+		const realReaddir = fsp.readdir;
+		let subReads = 0;
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)) === normalizeMapKey(sub))
+				subReads += 1;
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		write(path.join(sub, "x.ts"), "export const x = 2;\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(project, "tool_result");
+		const file = normalizeMapKey(path.join(sub, "x.ts"));
+		const publishes = seen.filter((change) =>
+			(change.pathChanges ?? []).some(
+				(entry) => normalizeMapKey(entry.filePath) === file,
+			),
+		);
+		expect(publishes).toHaveLength(1);
+		expect(subReads).toBe(1);
+	}, 30_000);
+
+	it("does not report an existing file as deleted when watcher coverage narrows", async () => {
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(dep, "a.ts"), "export const a = 1;\n", true);
+		write(path.join(dep, "b.tsx"), "export const b = 1;\n", true);
+		let includeTsx = true;
+		const watcher = {
+			...watcherFor(project, [dep], Date.now() - 60_000),
+			wants: (filePath: string) => includeTsx || !filePath.endsWith(".tsx"),
+		} as Watcher;
+		watchers = [watcher];
+		await lookForOutOfBandChanges(project, "tool_result");
+		includeTsx = false;
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(project, "tool_result");
+		expect(
+			seen.flatMap((change) =>
+				(change.pathChanges ?? []).filter((entry) => entry.type === "deleted"),
+			),
+		).toEqual([]);
+	}, 30_000);
 
 	it("shares one folder record and sends one change to each of two sessions", async () => {
 		const projectB = path.join(env.tmpDir, "app-b");
@@ -657,6 +884,11 @@ describe("a dependency folder beside the project (#6637)", () => {
 					normalizeMapKey(path.join(dep, "src", "lib.rs")),
 			).length,
 		).toBeGreaterThanOrEqual(1);
+		expect(
+			syncedWatchers.some(
+				(recipients) => recipients.includes(a) && recipients.includes(b),
+			),
+		).toBe(true);
 	}, 30_000);
 
 	it("announces an outside declaration edited before the first complete recovery", async () => {
@@ -847,6 +1079,24 @@ describe("outside folder admission by path shape (#6637)", () => {
 			kind: "admit",
 		});
 	});
+
+	it("uses path-shape identity for temp and refuses when the home folder is unknown", () => {
+		const win = bounds({
+			projectRoot: "C:/work/app",
+			homeDir: "C:/Users/jane",
+			tempDir: "C:/Temp",
+			dataDirs: ["C:/Users/jane/.pi-lens"],
+			configDirs: ["C:/Users/jane/.config"],
+		});
+		expect(judgeOutsideFolderPath("c:/temp", win)).toEqual({
+			kind: "refuse",
+			reason: "a temp folder",
+		});
+		expect(judgeOutsideFolderPath("/etc", bounds({ homeDir: "" }))).toEqual({
+			kind: "refuse",
+			reason: "the home folder is unknown",
+		});
+	});
 });
 
 describe("path helpers used by outside admission (#6637)", () => {
@@ -870,6 +1120,61 @@ describe("path helpers used by outside admission (#6637)", () => {
 			"/work/dep/src/lib.rs",
 		);
 	});
+
+	it("builds a dot-segment outside wire path physically in syncClosedFiles", async () => {
+		const workspace = path.join(env.tmpDir, "wire");
+		const link = path.join(workspace, "link");
+		const inner = path.join(workspace, "elsewhere", "inner");
+		const depDir = path.join(workspace, "elsewhere", "dep");
+		fs.mkdirSync(path.join(depDir, "src"), { recursive: true });
+		fs.mkdirSync(inner, { recursive: true });
+		if (!fs.existsSync(link)) fs.symlinkSync(inner, link);
+		const file = path.join(depDir, "src", "lib.ts");
+		write(file, "export const a = 1;\n", true);
+		const registered = `${workspace.split(path.sep).join("/")}/link/../dep`;
+		const sent: Array<[string, number]> = [];
+		const service = new LSPService(undefined, project);
+		const notify = makeClientNotifyDouble();
+		notify.watchedFileChange.mockImplementation(
+			(wirePath: string, type: number) => {
+				sent.push([wirePath, type]);
+			},
+		);
+		const client = Object.create(null) as Record<string, unknown>;
+		client.serverId = "wire-6637";
+		client.root = normalizeMapKey(project);
+		client.isAlive = () => true;
+		client.isDocumentOpen = () => false;
+		client.notify = notify;
+		const watcher = {
+			client,
+			root: normalizeMapKey(project),
+			launchedAt: 0,
+			serves: () => true,
+			wants: () => true,
+			outsideRoots: [registered],
+		};
+		const stat = fs.statSync(file);
+		try {
+			const count = await service.syncClosedFiles(
+				normalizeMapKey(depDir),
+				[
+					{
+						filePath: file,
+						key: `${normalizeMapKey(depDir)}/src/lib.ts`,
+						size: stat.size,
+						mtimeMs: stat.mtimeMs,
+					},
+				],
+				[watcher as never],
+			);
+			expect(count).toBe(1);
+			expect(sent).toEqual([[file, 2]]);
+		} finally {
+			await service.shutdown().catch(() => {});
+			resetWorkspaceDiagnosticsCacheSession();
+		}
+	}, 30_000);
 });
 
 describe("watcher registration outside roots (#6637)", () => {
@@ -891,7 +1196,7 @@ describe("watcher registration outside roots (#6637)", () => {
 		]);
 	});
 
-	it("keeps a symlink spelling from a drive-letter RelativePattern and reports a bad baseUri", () => {
+	it("keeps a symlink spelling from a drive-letter RelativePattern and carries a bad baseUri root", () => {
 		const unreadable: string[] = [];
 		const parsed = readWatchRegistration(
 			{
@@ -908,13 +1213,59 @@ describe("watcher registration outside roots (#6637)", () => {
 			"C:/work/app",
 			(detail) => unreadable.push(detail),
 		);
-		expect(parsed.roots.map((root) => root.registeredDir)).toEqual([
-			"C:/work/dep-link",
+		expect(
+			parsed.roots.map((root) => ({
+				registeredDir: root.registeredDir,
+				unreadable: root.unreadable,
+			})),
+		).toEqual([
+			{ registeredDir: "C:/work/dep-link", unreadable: undefined },
+			{ registeredDir: "file://%zz", unreadable: expect.any(String) },
 		]);
 		expect(unreadable).toHaveLength(1);
 	});
 
-	it("drops watcher roots inside the client project at registration", () => {
+	it("does not resolve network or settings folders before refusing them", async () => {
+		const home = pinFixtureHome("6637-no-io");
+		cleanups.push(home.restore);
+		const configDir = path.join(home.home, ".config", "rust-analyzer");
+		fs.mkdirSync(configDir, { recursive: true });
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		const configKey = normalizeMapKey(configDir);
+		const realpaths = spyRealpathCalls();
+		cleanups.push(realpaths.restore);
+		const parsed = readWatchRegistration(
+			{
+				watchers: [
+					{ globPattern: "//server/share/dep/**/*.rs" },
+					{ globPattern: `${configDir}/**/*.rs` },
+				],
+			},
+			project,
+			() => {},
+		);
+		const touched = (calls: readonly string[]) =>
+			calls.filter(
+				(call) =>
+					call.includes("server/share") ||
+					call.replace(/\\/g, "/").startsWith(configKey),
+			);
+		expect(touched(realpaths.calls)).toEqual([]);
+		watchers = [
+			watcherFor(
+				project,
+				parsed.roots.map((root) => root.registeredDir),
+				Date.now() - 60_000,
+			),
+		];
+		await lookBeforeAnswer(project, [path.join(project, "src", "main.rs")], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(touched(realpaths.calls)).toEqual([]);
+	}, 30_000);
+
+	it("keeps raw registration roots until admission resolves identity", () => {
 		const parsed = readWatchRegistration(
 			{
 				watchers: [
@@ -926,14 +1277,14 @@ describe("watcher registration outside roots (#6637)", () => {
 			"/work/app",
 			() => {},
 		);
-		expect(
-			outsideWatchRootsForClient(parsed.roots, "/work/app").map(
-				(root) => root.registeredDir,
-			),
-		).toEqual(["/work/dep"]);
+		expect(parsed.roots.map((root) => root.registeredDir)).toEqual([
+			"/work/app",
+			"/work/app/src",
+			"/work/dep",
+		]);
 	});
 
-	it("keeps the legacy matcher root for absolute and relative patterns", () => {
+	it("keeps the registered root spelling for absolute and relative patterns", () => {
 		const base = path.resolve("work", "proj");
 		const vendor = path.join(base, "vendor");
 		const roots = readWatchMatchers(
@@ -945,8 +1296,11 @@ describe("watcher registration outside roots (#6637)", () => {
 			},
 			() => {},
 			base,
-		).map((matcher) => matcher.root);
-		expect(roots).toEqual([normalizeMapKey(vendor), normalizeMapKey(vendor)]);
+		).map((matcher) => matcher.registeredRoot);
+		expect(roots).toEqual([
+			vendor.split(path.sep).join("/"),
+			`${base.split(path.sep).join("/")}/vendor`,
+		]);
 	});
 });
 
@@ -987,11 +1341,103 @@ describe("folder lifecycle outside the project (#6637)", () => {
 				livePrimaryClientRoots: () => [],
 			},
 		);
-		expect(before.mayBeStale(path.join(project, "src", "main.rs"))).toBe(true);
+		expect(before.mayBeStale(path.join(project, "src", "main.rs"))).toBe(false);
+		expect(before.diskStamp).toBeDefined();
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+				.map((entry) => entry.count),
+		).toEqual([1]);
 		setProjectTrustState("trusted");
 		write(path.join(dep, "types.d.ts"), "declare const NEW: number;\n");
 		const seen = recordPublishes();
 		await lookForOutOfBandChanges(project, "tool_result");
 		expect(changeTypes(seen[0])).toEqual([["dep/types.d.ts", "changed"]]);
+	}, 30_000);
+});
+
+describe("outside look flights (#6637)", () => {
+	it("runs one trailing outside look for a second root that joins after an edit", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		fs.mkdirSync(path.join(projectB, ".git"), { recursive: true });
+		write(path.join(projectB, ".git", "HEAD"), "ref: refs/heads/main\n", true);
+		write(path.join(project, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		const target = path.join(dep, "types.d.ts");
+		write(target, "declare const OLD: number;\n", true);
+		const a = watcherFor(project, [dep], Date.now() - 60_000);
+		const b = watcherFor(projectB, [dep], Date.now() - 60_000);
+		watchers = [a, b];
+		await Promise.all([
+			lookForOutOfBandChanges(project, "tool_result"),
+			lookForOutOfBandChanges(projectB, "tool_result"),
+		]);
+
+		let releaseStat!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseStat = resolve;
+		});
+		let reachedStat!: () => void;
+		const paused = new Promise<void>((resolve) => {
+			reachedStat = resolve;
+		});
+		const realStat = fsp.stat;
+		let pausedOnce = false;
+		fsp.stat = (async (input: fs.PathLike, options?: unknown) => {
+			// oxlint-disable-next-line typescript/no-explicit-any
+			const result = await (realStat as any)(input, options);
+			if (
+				!pausedOnce &&
+				normalizeMapKey(String(input)) === normalizeMapKey(target)
+			) {
+				pausedOnce = true;
+				reachedStat();
+				await gate;
+			}
+			return result;
+		}) as typeof fsp.stat;
+		cleanups.push(() => {
+			fsp.stat = realStat;
+		});
+
+		const realpath = fs.realpathSync as typeof fs.realpathSync & {
+			native: typeof fs.realpathSync;
+		};
+		const originalNative = realpath.native;
+		let bResolved!: () => void;
+		const bPlan = new Promise<void>((resolve) => {
+			bResolved = resolve;
+		});
+		const depKey = normalizeMapKey(dep);
+		let armed = false;
+		realpath.native = ((input: fs.PathLike, options?: unknown) => {
+			const result = (
+				originalNative as unknown as (t: fs.PathLike, o?: unknown) => string
+			)(input, options);
+			if (armed && String(input).replace(/\\/g, "/") === depKey) bResolved();
+			return result;
+		}) as typeof fs.realpathSync;
+		cleanups.push(() => {
+			realpath.native = originalNative;
+		});
+
+		const seen = recordPublishes();
+		const lookA = lookForOutOfBandChanges(project, "tool_result");
+		await paused;
+		write(target, "declare const NEW: number;\n");
+		armed = true;
+		const lookB = lookForOutOfBandChanges(projectB, "tool_result");
+		await bPlan;
+		releaseStat();
+		await Promise.all([lookA, lookB]);
+		const outside = seen.filter(
+			(change) =>
+				change.root === normalizeMapKey(dep) &&
+				(change.pathChanges ?? []).some(
+					(entry) =>
+						normalizeMapKey(entry.filePath) === normalizeMapKey(target),
+				),
+		);
+		expect(outside).toHaveLength(1);
 	}, 30_000);
 });

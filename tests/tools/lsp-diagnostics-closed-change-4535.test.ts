@@ -178,6 +178,8 @@ beforeAll(async () => {
 			'	const suffix = name.includes("-link-") ? "-link" : "-real";',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", name + suffix).split(path.sep).join("/") + "/**/*.ts";',
 			"}",
+			'else if (name.startsWith("outside-dotdot-"))',
+			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: posixRoot + "/../link-dotdot/../dep-dotdot/**/*.ts" }]);',
 			'else if (name.startsWith("vendor-malformed-"))',
 			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: { baseUri: "file://%zz", pattern: "*.ts" } }]);',
 			'else if (name.startsWith("vendor-unreadable-"))',
@@ -584,6 +586,31 @@ describe("a dependency folder outside the project (#6637)", () => {
 		const lines = traceLines(at("")).slice(mark);
 		expect(lines).toContain(`watched ${registeredUri} 2`);
 		expect(lines).not.toContain(`watched ${realUri} 2`);
+	}, 30_000);
+
+	it("resolves dot segments physically when an outside registration crosses a symlink", async () => {
+		const at = project("outside-dotdot-6637", {
+			"main.zed": "export const main = 1;\n",
+		});
+		const link = path.join(workspace, "link-dotdot");
+		const inner = path.join(workspace, "elsewhere-dotdot", "inner-dotdot");
+		const depDir = path.join(workspace, "elsewhere-dotdot", "dep-dotdot");
+		fs.mkdirSync(inner, { recursive: true });
+		if (!fs.existsSync(link)) fs.symlinkSync(inner, link);
+		write(path.join(depDir, "src", "lib.ts"), OLD, true);
+		expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(CLEAN);
+		expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(CLEAN);
+		const mark = traceLines(at("")).length;
+		write(path.join(depDir, "src", "lib.ts"), NEW);
+
+		expect(await diagnose({ path: at("main.zed") }, at(""))).toContain(CLEAN);
+		const scannedUri = pathToFileURL(path.join(depDir, "src", "lib.ts")).href;
+		const lexicalUri = pathToFileURL(
+			path.join(workspace, "dep-dotdot", "src", "lib.ts"),
+		).href;
+		const lines = traceLines(at("")).slice(mark);
+		expect(lines).toContain(`watched ${scannedUri} 2`);
+		expect(lines).not.toContain(`watched ${lexicalUri} 2`);
 	}, 30_000);
 });
 

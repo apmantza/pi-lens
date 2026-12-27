@@ -131,7 +131,6 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
-	outsideWatchRootsForClient,
 	readWatchRegistration,
 	type WatchedFileRoot,
 	WatchedFilesQueue,
@@ -3983,10 +3982,7 @@ export function setupIncomingHandlers(
 									);
 									return {
 										watchers: parsed.matchers,
-										watchedRoots: outsideWatchRootsForClient(
-											parsed.roots,
-											state.root,
-										),
+										watchedRoots: parsed.roots,
 									};
 								})()
 							: {}),
@@ -6939,17 +6935,27 @@ function watchedFileMatcher(
 
 /** #6637: the folder candidates the live watched-files registrations root. */
 function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
-	const byDir = new Map<string, WatchMatcher[]>();
+	const byDir = new Map<
+		string,
+		{ matcher: WatchMatcher[]; unreadable?: string }
+	>();
 	for (const registration of state.dynamicRegistrations.values())
 		for (const root of registration.watchedRoots ?? []) {
-			const list = byDir.get(root.registeredDir) ?? [];
-			list.push(root.matcher);
-			byDir.set(root.registeredDir, list);
+			const key = `${root.registeredDir}\0${root.unreadable ?? ""}`;
+			const entry = byDir.get(key) ?? {
+				matcher: [],
+				...(root.unreadable === undefined
+					? {}
+					: { unreadable: root.unreadable }),
+			};
+			entry.matcher.push(root.matcher);
+			byDir.set(key, entry);
 		}
-	return [...byDir].map(([registeredDir, matchers]) => ({
-		registeredDir,
+	return [...byDir].map(([key, { matcher, unreadable }]) => ({
+		registeredDir: key.slice(0, key.indexOf("\0")),
 		matcher: (fileName: string) =>
-			matchers.some((matcher) => matcher(fileName)),
+			matcher.some((candidate) => candidate(fileName)),
+		...(unreadable === undefined ? {} : { unreadable }),
 	}));
 }
 
