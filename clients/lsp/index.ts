@@ -2679,6 +2679,76 @@ export class LSPService {
 	}
 
 	/**
+	 * #6653/#6676: the one owner for a late primary open's delivery to its
+	 * leased client. The client's notify queue sends the text first and follows
+	 * it with the save only when the server registered `textDocumentSync.save`;
+	 * the pull is asked only when the server supports it and only after the text
+	 * was delivered. Resolves true only when this client received the text in
+	 * its present lifetime, so a refusal, rejection, timeout or a newer read
+	 * superseding it leaves the pair owed for the next reconcile.
+	 */
+	private async deliverPendingPrimaryOpen(
+		client: LSPClientInfo,
+		server: LSPServerInfo,
+		filePath: string,
+		text: string,
+		readStartedAt: number,
+		readStamp: number,
+		intent: { saved: boolean; silent: boolean },
+	): Promise<boolean> {
+		const contentHash = this.hashContent(text);
+		let delivered: boolean;
+		if (this.shouldSkipNotify(filePath, contentHash, server.id, client)) {
+			// The server already holds these bytes: no content push, only the
+			// save it registered (when owed) and the pull it supports.
+			delivered = !this.checkDestroyed() && client.isAlive();
+			if (
+				delivered &&
+				intent.saved &&
+				client.getSaveOptions?.() !== undefined
+			) {
+				const saved = await withDeadline(client.notify.save!(filePath, true), {
+					ms: notifyWriteBudgetMs(),
+				});
+				if (saved === false) delivered = false;
+			}
+		} else {
+			const sent = await withDeadline(
+				client.notify.open(
+					filePath,
+					text,
+					lspLanguageIdForFile(filePath),
+					undefined,
+					intent.silent,
+					intent.saved,
+					readStamp,
+				),
+				{ ms: notifyWriteBudgetMs() },
+			);
+			delivered = sent !== false && !this.checkDestroyed() && client.isAlive();
+		}
+		this.recordFullyCoveredSync(
+			filePath,
+			text,
+			[{ client, info: server }],
+			delivered,
+			readStartedAt,
+		);
+		if (
+			delivered &&
+			client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
+			!this.checkDestroyed() &&
+			client.isAlive()
+		) {
+			await client.waitForDiagnostics(filePath, undefined, {
+				pullOnly: true,
+				abortSignal: this.shutdownController.signal,
+			});
+		}
+		return delivered;
+	}
+
+	/**
 	 * #6645 r3: the one idempotent reconcile: open an owed, unopened file on a
 	 * live primary, reading current disk bytes, checking the sync limits,
 	 * recording full coverage and pulling once for a pull server. With no
@@ -2742,7 +2812,6 @@ export class LSPService {
 				const read = await readBoundedFileAsync(filePath, { ownRecord: true });
 				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
-				const openDoc = documentIsOpenOn(client, filePath);
 				const giveUp = (reason: string) =>
 					this.endPrimaryPairsAsGap(
 						this.latePrimaryGiveUpTargets(filePath, server.id, [
@@ -2777,49 +2846,17 @@ export class LSPService {
 				const owedNow = this.pendingPrimaryPairs(filePath, server.id);
 				if (owedNow.length === 0) return;
 				const { saved, silent } = owedOpenIntent(owedNow);
-				if (openDoc) {
-					// #6653: the document is already open, so take the normal edit
-					// route on an open document: the touch path sends the changed
-					// text first, the save only for a server that registered it, and
-					// the pull its capabilities ask for, with no second copy of those
-					// decisions here.
-					await this.touchFile(filePath, read.text, {
-						diagnostics: "document",
-						clientScope: "primary",
-						source: "late_primary_open",
-						saved,
-						silent,
-					});
-					markPendingLatePrimaryServed(owedNow);
-					return;
-				}
-				const sent = await client.notify.open(
+				const delivered = await this.deliverPendingPrimaryOpen(
+					client,
+					server,
 					filePath,
 					read.text,
-					lspLanguageIdForFile(filePath),
-					undefined,
-					silent,
-					saved,
-					readStamp,
-				);
-				if (sent !== false) markPendingLatePrimaryServed(owedNow);
-				this.recordFullyCoveredSync(
-					filePath,
-					read.text,
-					[{ client, info: server }],
-					sent !== false,
 					readStartedAt,
+					readStamp,
+					{ saved, silent },
 				);
-				if (
-					client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
-					!this.checkDestroyed() &&
-					client.isAlive()
-				) {
-					await client.waitForDiagnostics(filePath, undefined, {
-						pullOnly: true,
-						abortSignal: this.shutdownController.signal,
-					});
-				}
+				if (delivered) markPendingLatePrimaryServed(owedNow);
+				return;
 			} finally {
 				this.clientRegistry.releaseClientLease(leaseKey, server);
 			}
