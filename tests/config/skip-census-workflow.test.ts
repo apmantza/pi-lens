@@ -15,6 +15,7 @@ type Step = {
 	if?: unknown;
 	run?: unknown;
 	shell?: unknown;
+	env?: Record<string, unknown>;
 	"continue-on-error"?: unknown;
 };
 type Doc = {
@@ -32,6 +33,7 @@ function steps(job: string): Step[] {
 function censusStep(job: string, lane: string): Step | undefined {
 	return steps(job).find(
 		(step) =>
+			step.name === "Skip census" &&
 			typeof step.run === "string" &&
 			step.run.includes(SCRIPT) &&
 			step.run.includes(`--lane ${lane}`),
@@ -69,6 +71,15 @@ describe("ci.yml skip census steps (#6122)", () => {
 		expect(String(step?.run)).toContain(
 			'--report "$RUNNER_TEMP/windows-vitest-results.json"',
 		);
+		expect(step?.env?.EVENT_NAME).toBe("${{ github.event_name }}");
+		const runText = String(step?.run ?? "");
+		expect(runText).toContain('if [[ "$EVENT_NAME" == "pull_request" ]]; then');
+		expect(runText).toContain(
+			'node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit --metadata "$RUNNER_TEMP/windows-vitest-pr-selection.json"',
+		);
+		expect(runText).toContain(
+			'node scripts/check-skip-census.mjs --lane win32 --report "$RUNNER_TEMP/windows-vitest-results.json" --shard windows-unit\n',
+		);
 		expect(
 			steps("unit-tests-windows").filter(
 				(entry) => entry["continue-on-error"] !== undefined,
@@ -78,7 +89,10 @@ describe("ci.yml skip census steps (#6122)", () => {
 
 	it("names one census step per wired lane", () => {
 		const all = [...steps("test"), ...steps("unit-tests-windows")].filter(
-			(step) => typeof step.run === "string" && step.run.includes(SCRIPT),
+			(step) =>
+				step.name === "Skip census" &&
+				typeof step.run === "string" &&
+				step.run.includes(SCRIPT),
 		);
 		assertNonEmptyScan("skip census steps", all.length, 2);
 		expect(all).toHaveLength(2);

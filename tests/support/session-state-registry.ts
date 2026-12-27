@@ -1204,7 +1204,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2807,7 +2807,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/aux-notify-pacer.ts": 5,
 	"lsp/capabilities.ts": 1,
 	"lsp/cascade-tier.ts": 1,
-	"lsp/client-registry.ts": 20,
+	// #6638: 20 -> 22 for `startAttemptCounts` and `slowStartKeys`, the
+	// slow-start retry pause and marker of the shared client pool; same lifetime
+	// as `failureCounts`.
+	"lsp/client-registry.ts": 22,
 	// #2065 fix round 1: 2 -> 3 for activeLspClients (see
 	// EXEMPT_SESSION_STATE_FILES).
 	// #2130 round 2: 3 -> 2. The `activeLspClients` module-level `new Set` moved
@@ -2851,9 +2854,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
-	// settle-claim set (2 → 3), cleared by the same reset.
+	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
+	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
 	"lsp/opengrep-private-root.ts": 1,
-	"lsp/pending-aux-coverage.ts": 3,
+	"lsp/pending-aux-coverage.ts": 4,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
 	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the

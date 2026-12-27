@@ -9594,6 +9594,7 @@ export async function createLSPClient(options: {
 	setupConnectionLifecycle(state, recentStderr);
 
 	let initResult: Awaited<ReturnType<typeof safeSendRequest>>;
+	const initializeStartedAt = Date.now();
 	try {
 		initResult = await withDeadline(
 			safeSendRequest(connection, "initialize", {
@@ -9610,7 +9611,17 @@ export async function createLSPClient(options: {
 						: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
-			{ ms: initializeTimeoutMs },
+			{
+				ms: initializeTimeoutMs,
+				// #6638: the spawn/initialize catch tells a slow start from a crash by
+				// this typed deadline, never by matching the error message.
+				timeoutError: (ms) =>
+					new LspRequestTimeoutError(
+						"initialize",
+						ms,
+						Date.now() - initializeStartedAt,
+					),
+			},
 		);
 	} catch (err) {
 		// #1969: claim this kill BEFORE issuing it. `setupConnectionLifecycle`

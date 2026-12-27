@@ -78,15 +78,24 @@ import {
 } from "./document-drift.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
+	type PendingAuxCoverageEntry,
 	captureAuxPublicationBacklog,
+	giveUpPendingLatePrimaryPair,
+	hasDeliveredAnswer,
 	hasPendingAuxiliaryCoverage,
 	markUnpublishedScan,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	markPendingLatePrimaryServed,
 	napiFallbackCoveredSince,
+	owedOpenIntent,
+	pendingPairGivenUpReason,
+	peekLatePrimaryPairsToSettle,
 } from "./pending-aux-coverage.js";
+import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	isUnderDir,
+	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	pathToUri,
 	rootsOverlap,
@@ -972,7 +981,7 @@ export interface ClosedFileWatcher {
 }
 
 /** Whether the path is absent, as opposed to unreadable. */
-function isGone(filePath: string): boolean {
+export function isGone(filePath: string): boolean {
 	try {
 		return nodeFs.statSync(filePath, { throwIfNoEntry: false }) === undefined;
 	} catch {
@@ -1153,6 +1162,21 @@ export class LSPService {
 					// (the wait skip, the eligibility gates, the capability snapshots)
 					// agreeing without a second check at each.
 					this.state.diagnosticsUnsupported.delete(serverId);
+				},
+				onClientReady: (key, client, server) => {
+					// #6644: detached from spawnClient; an error is recorded, never
+					// surfaced as an unhandled rejection or a spawn delay.
+					void this.reconcilePendingPrimaryOpen(undefined, server.id, {
+						key,
+						client,
+						server,
+					}).catch((cause: unknown) => {
+						incrementDegradationCount({
+							kind: "lsp-late-primary-open",
+							subject: `${server.id}:${normalizeMapKey(key)}`,
+							reason: `late primary ready hook failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+						});
+					});
 				},
 			},
 			generationHandoff,
@@ -2548,6 +2572,304 @@ export class LSPService {
 	}
 
 	/**
+	 * #6644: a collecting touch that leaves a primary spawn in flight marks a
+	 * late-answer pair for each such primary, so the first answer that arrives
+	 * after the edit wait is collected instead of lost with the touch.
+	 */
+	private markInFlightPrimaries(
+		filePath: string,
+		resolvedPrimaryRoots: ReadonlyMap<string, string>,
+		spawned: readonly SpawnedServer[],
+		startedAt: number,
+		options: LSPTouchFileOptions,
+	): void {
+		if (options.collectDiagnostics !== true) return;
+		const ready = new Set(spawned.map((entry) => entry.info.id));
+		const serverIds: string[] = [];
+		const live: Array<{
+			serverId: string;
+			root: string;
+			client: LSPClientInfo;
+		}> = [];
+		for (const [serverId, root] of resolvedPrimaryRoots) {
+			if (ready.has(serverId)) continue;
+			const key = `${serverId}:${root}`;
+			const client = this.state.clients.get(key);
+			if (client?.isAlive()) {
+				serverIds.push(serverId);
+				live.push({ serverId, root, client });
+			} else if (this.clientRegistry.isKeyInFlight(key)) {
+				serverIds.push(serverId);
+			}
+		}
+		if (serverIds.length === 0) return;
+		markPendingLatePrimaryCoverage(
+			filePath,
+			serverIds,
+			startedAt,
+			undefined,
+			options.sessionId,
+			undefined,
+			undefined,
+			undefined,
+			{
+				saved: options.saved === true,
+				silent: options.silent === true,
+			},
+		);
+		if (live.length === 0) return;
+		const servers = getServersForFileWithConfig(filePath);
+		for (const { serverId, root, client } of live) {
+			const server = servers.find(
+				(entry) => entry.id === serverId && !isAuxiliary(entry),
+			);
+			if (!server) continue;
+			void this.openPendingPrimaryFile(
+				`${serverId}:${root}`,
+				client,
+				server,
+				filePath,
+			);
+		}
+	}
+
+	/** #6645: the primary pairs of this file and server still owed an answer. */
+	private pendingPrimaryPairs(
+		filePath: string,
+		serverId: string,
+	): ReturnType<typeof peekLatePrimaryPairsToSettle> {
+		const fileKey = normalizeEphemeralMapKey(filePath);
+		return peekLatePrimaryPairsToSettle().filter(
+			(pair) =>
+				pair.role === "primary" &&
+				!hasDeliveredAnswer(pair) &&
+				pendingPairGivenUpReason(pair) === undefined &&
+				pair.serverId === serverId &&
+				normalizeEphemeralMapKey(pair.filePath) === fileKey,
+		);
+	}
+
+	/**
+	 * #6645 r6/r8: the pairs a give-up outcome applies to: those that authorised
+	 * this read, plus every pair owed now for the same file and server. Every
+	 * caller has just checked the document is not open on the live server, so a
+	 * previously served pair is owed again after a restart or crash.
+	 */
+	private latePrimaryGiveUpTargets(
+		filePath: string,
+		serverId: string,
+		authorised: readonly PendingAuxCoverageEntry[] = [],
+	): PendingAuxCoverageEntry[] {
+		const targets = new Set<PendingAuxCoverageEntry>(authorised);
+		for (const pair of this.pendingPrimaryPairs(filePath, serverId))
+			targets.add(pair);
+		return [...targets];
+	}
+
+	/**
+	 * #6645 r4: mark a primary pair given up; turn end or settle records its
+	 * gap and tells the agent. Pairs held by a drain or settle claim are marked
+	 * on the snapshot as well as the stored entry.
+	 */
+	private endPrimaryPairsAsGap(
+		pairs: readonly PendingAuxCoverageEntry[],
+		reason: string,
+	): void {
+		for (const pair of pairs) giveUpPendingLatePrimaryPair(pair, reason);
+	}
+
+	/**
+	 * #6645 r3: the one idempotent reconcile: open an owed, unopened file on a
+	 * live primary, reading current disk bytes, checking the sync limits,
+	 * recording full coverage and pulling once for a pull server. With no
+	 * `filePath` it takes every owed file of the ready server; `ready` carries
+	 * the spawn's key, client and server directly.
+	 */
+	private async openPendingPrimaryFile(
+		key: string,
+		client: LSPClientInfo,
+		server: LSPServerInfo,
+		filePath: string,
+	): Promise<void> {
+		try {
+			if (this.checkDestroyed() || !client.isAlive()) return;
+			const initialPairs = this.pendingPrimaryPairs(filePath, server.id);
+			if (initialPairs.length === 0) return;
+			if (documentIsOpenOn(client, filePath)) return;
+			const root = await this.clientRegistry.resolveServerRoot(
+				server,
+				filePath,
+			);
+			if (!root) return;
+			if (
+				`${server.id}:${normalizeMapKey(root)}` !== key ||
+				normalizeMapKey(client.root) !== normalizeMapKey(root)
+			)
+				return;
+			if (
+				this.checkDestroyed() ||
+				!client.isAlive() ||
+				documentIsOpenOn(client, filePath)
+			)
+				return;
+			// #5957: the launch is known only now, so a server may turn out not to
+			// serve this document (plugin-less TypeScript and Vue).
+			if (!this.clientRegistry.servesDocument(server, filePath, client)) {
+				this.endPrimaryPairsAsGap(
+					this.latePrimaryGiveUpTargets(filePath, server.id, initialPairs),
+					"late-primary-document-declined",
+				);
+				return;
+			}
+			const leaseKey = await this.clientRegistry.acquireClientLease(
+				{ client, info: server },
+				filePath,
+			);
+			if (!leaseKey) return;
+			try {
+				if (
+					this.checkDestroyed() ||
+					!client.isAlive() ||
+					documentIsOpenOn(client, filePath)
+				)
+					return;
+				// Pairs owed when the read starts, kept for the give-up targets even
+				// if a drain empties the store before the read returns.
+				const readPairs = this.pendingPrimaryPairs(filePath, server.id);
+				const readStartedAt = Date.now();
+				const readStamp = performance.now();
+				const read = await readBoundedFileAsync(filePath, { ownRecord: true });
+				if (
+					this.checkDestroyed() ||
+					!client.isAlive() ||
+					documentIsOpenOn(client, filePath)
+				)
+					return;
+				const giveUp = (reason: string) =>
+					this.endPrimaryPairsAsGap(
+						this.latePrimaryGiveUpTargets(filePath, server.id, [
+							...initialPairs,
+							...readPairs,
+						]),
+						reason,
+					);
+				if (read.kind === "too-large") {
+					giveUp("late-primary-sync-limit");
+					return;
+				}
+				if (read.kind !== "ok") {
+					if (read.kind !== "missing") {
+						incrementDegradationCount({
+							kind: "lsp-late-primary-open",
+							subject: `${server.id}:${normalizeMapKey(filePath)}`,
+							reason: `late primary document read ${read.kind}: ${read.error instanceof Error ? read.error.message : String(read.error)}`,
+						});
+					}
+					return;
+				}
+				if (exceedsLspSyncLimits(read.text).tooLarge) {
+					giveUp("late-primary-sync-limit");
+					return;
+				}
+				// #6645 r6: everything this send does uses the pairs owed now, in
+				// one synchronous turn from the read result to notify.open. A newer
+				// touch or a re-arm clone supplies its own merged intent; drained or
+				// consumed pairs send nothing here (an existing reconcile covers a
+				// re-armed drain).
+				const owedNow = this.pendingPrimaryPairs(filePath, server.id);
+				if (owedNow.length === 0) return;
+				const { saved, silent } = owedOpenIntent(owedNow);
+				const sent = await client.notify.open(
+					filePath,
+					read.text,
+					lspLanguageIdForFile(filePath),
+					undefined,
+					silent,
+					saved,
+					readStamp,
+				);
+				if (sent !== false) markPendingLatePrimaryServed(owedNow);
+				this.recordFullyCoveredSync(
+					filePath,
+					read.text,
+					[{ client, info: server }],
+					sent !== false,
+					readStartedAt,
+				);
+				if (
+					client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
+					!this.checkDestroyed() &&
+					client.isAlive()
+				) {
+					await client.waitForDiagnostics(filePath, undefined, {
+						pullOnly: true,
+						abortSignal: this.shutdownController.signal,
+					});
+				}
+			} finally {
+				this.clientRegistry.releaseClientLease(leaseKey, server);
+			}
+		} catch (cause) {
+			incrementDegradationCount({
+				kind: "lsp-late-primary-open",
+				subject: `${server.id}:${normalizeMapKey(filePath)}`,
+				reason: `late primary open failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+			});
+		}
+	}
+
+	async reconcilePendingPrimaryOpen(
+		filePath: string | undefined,
+		serverId: string,
+		ready?: { key: string; client: LSPClientInfo; server: LSPServerInfo },
+	): Promise<void> {
+		if (this.checkDestroyed()) return;
+		if (ready && isAuxiliary(ready.server)) return;
+		const pairs =
+			filePath === undefined
+				? peekLatePrimaryPairsToSettle().filter(
+						(pair) =>
+							pair.role === "primary" &&
+							pair.serverId === serverId &&
+							!hasDeliveredAnswer(pair) &&
+							pendingPairGivenUpReason(pair) === undefined,
+					)
+				: this.pendingPrimaryPairs(filePath, serverId);
+		if (pairs.length === 0) return;
+		const paths = new Map<string, string>();
+		for (const pair of pairs)
+			paths.set(normalizeEphemeralMapKey(pair.filePath), pair.filePath);
+		for (const path of paths.values()) {
+			try {
+				let key = ready?.key;
+				let client = ready?.client;
+				let server = ready?.server;
+				if (!key || !client || !server) {
+					server = getServersForFileWithConfig(path).find(
+						(entry) => entry.id === serverId && !isAuxiliary(entry),
+					);
+					if (!server) continue;
+					const root = await this.clientRegistry.resolveServerRoot(
+						server,
+						path,
+					);
+					if (!root) continue;
+					key = `${serverId}:${normalizeMapKey(root)}`;
+					client = this.state.clients.get(key);
+					if (!client?.isAlive()) continue;
+				}
+				await this.openPendingPrimaryFile(key, client, server, path);
+			} catch (cause) {
+				incrementDegradationCount({
+					kind: "lsp-late-primary-open",
+					subject: `${serverId}:${normalizeMapKey(path)}`,
+					reason: `late primary reconcile failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+				});
+			}
+		}
+	}
+
+	/**
 	 * #2001/#2002 collect-later: read-only cached-diagnostics probe for the
 	 * turn-end late-auxiliary delivery (`clients/runtime-turn.ts`). Like
 	 * the Gate-B readiness check, this NEVER creates or warms a client — it only
@@ -2637,12 +2959,29 @@ export class LSPService {
 						notifyStallDemoted: true,
 						demotedAt,
 					});
+				} else if (
+					!isAuxiliary(server) &&
+					this.clientRegistry.isKeyInFlight(key)
+				) {
+					// #6644: still starting; the ready hook opens the file on it.
+					out.set(server.id, {
+						diags: [],
+						answerRecoveryOwed: false,
+						hasSpoken: false,
+					});
 				}
 				continue;
 			}
 			// A replacement is live again. The old generation's marker no longer
 			// describes this client and must not make a later absence look transient.
 			this.notifyPacer.clearStallDemotion(key);
+			// #6644: deleted before its primary was up, so nothing opens it there.
+			if (
+				!isAuxiliary(server) &&
+				!documentIsOpenOn(client, filePath) &&
+				isGone(filePath)
+			)
+				continue;
 			const path = normalizeMapKey(filePath);
 			const entry = client.getAllDiagnostics(path).get(path);
 			// #6041: a publication the client could not attribute may be an
@@ -4207,6 +4546,13 @@ export class LSPService {
 						: 0;
 		}
 		if (spawned.length === 0) {
+			this.markInFlightPrimaries(
+				filePath,
+				resolvedPrimaryRoots,
+				spawned,
+				startedAt,
+				options,
+			);
 			// A bounded caller can lose the client race while the single-flight spawn
 			// it started is still progressing. Preserve that lifecycle evidence in the
 			// touch verdict instead of reclassifying an empty ready set as absence.
@@ -7024,6 +7370,13 @@ export class LSPService {
 			// changes no verdict here and adds no wait. A superseded send leaves
 			// the newer touch's pair as it is.
 			if (options.collectDiagnostics === true) {
+				this.markInFlightPrimaries(
+					filePath,
+					resolvedPrimaryRoots,
+					spawned,
+					startedAt,
+					options,
+				);
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const serverId = entry.info.id;
@@ -7087,6 +7440,11 @@ export class LSPService {
 									),
 								},
 						entry.client.getDocumentChangedAtMs?.(filePath),
+						{
+							saved: options.saved === true,
+							silent: options.silent === true,
+						},
+						documentIsOpenOn(entry.client, filePath),
 					);
 				}
 			}

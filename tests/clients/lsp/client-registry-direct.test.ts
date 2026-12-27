@@ -49,6 +49,11 @@ import {
 	resetSessionRootsForTests,
 } from "../../../clients/lsp/session-roots.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { LspRequestTimeoutError } from "../../../clients/lsp/request-timeout-error.js";
+import {
+	flushSessionStartLog,
+	SESSIONSTART_LOG_FILE,
+} from "../../../clients/sessionstart-logger.js";
 import {
 	_clearSuccessfulLspSpawnHistoryForTests,
 	getSuccessfulLspSpawnDurationMs,
@@ -1283,6 +1288,8 @@ const priv = (registry: ClientRegistry) =>
 		runtimeExitCounts: Map<string, number>;
 		runtimeExitWindow: Map<string, number[]>;
 		failureCounts: Map<string, number>;
+		startAttemptCounts: Map<string, number>;
+		slowStartKeys: Set<string>;
 		lastSpawnVerdict: Map<string, "failed" | "declined">;
 		generationHandoff: Promise<void> | undefined;
 		inFlight: Map<string, Promise<unknown>>;
@@ -2081,8 +2088,9 @@ describe("ClientRegistry.spawnClient breaker ladder (#4449)", () => {
 		const outcomes: string[] = [];
 		const result = await f.ensure((o) => outcomes.push(o));
 		const cooldown = f.registry.broken.get(f.key);
+		const status = f.registry.getBrokenStatus();
 		f.registry.broken.delete(f.key);
-		return { result, outcomes, cooldown };
+		return { result, outcomes, cooldown, status };
 	}
 
 	// Recurrence (#1127): a server that cannot be spawned at all (binary missing
@@ -2148,6 +2156,171 @@ describe("ClientRegistry.spawnClient breaker ladder (#4449)", () => {
 		]);
 	});
 
+	// #6638: a start that ran out of its initialize budget is a slow start, not a
+	// crash strike. It keeps the growing, capped pause, records ONE bounded ledger
+	// row, and never latches permanentlyBroken.
+	it("keeps a slow-start timeout retryable through the capped ladder and records it once", async () => {
+		const f = ensureFixture();
+		createLSPClient.mockRejectedValue(
+			new LspRequestTimeoutError("initialize", 15_000, 15_000),
+		);
+		const expected = [15_000, 30_000, 60_000, 120_000, 240_000, 300_000];
+		for (
+			let attemptNumber = 1;
+			attemptNumber <= expected.length;
+			attemptNumber++
+		) {
+			const { result, outcomes, cooldown, status } = await attempt(f);
+			expect(result).toBeUndefined();
+			expect(outcomes).toEqual(["spawn-failure"]);
+			expect(cooldown).toBe(T0 + expected[attemptNumber - 1]);
+			expect(priv(f.registry).failureCounts.has(f.key)).toBe(false);
+			expect(priv(f.registry).startAttemptCounts.get(f.key)).toBe(
+				attemptNumber,
+			);
+			expect(f.registry.permanentlyBroken.has(f.key)).toBe(false);
+			expect(status).toEqual([
+				expect.objectContaining({
+					serverId: "ts",
+					failures: 0,
+					permanentlyBroken: false,
+					slowToStart: true,
+				}),
+			]);
+		}
+		expect(ledger("lsp-slow-start")?.count).toBe(1);
+		expect(ledger("lsp-slow-start")?.latestReasons).toEqual([
+			{ subject: f.key, reason: "slow to start, next try in 15 s" },
+		]);
+		expect(ledger("lsp-breaker")).toBeUndefined();
+	});
+
+	// #6638 mixed sequence: timeouts between crashes neither add to nor clear the
+	// crash strike count, while every failed/timed-out start still grows the pause.
+	it("keeps slow-start timeouts from adding to or clearing the crash strike count", async () => {
+		const f = ensureFixture();
+		const timeout = () =>
+			new LspRequestTimeoutError("initialize", 15_000, 15_000);
+		const crash = () => new Error("initialize failed");
+		const sequence = [
+			{
+				error: crash(),
+				failureCount: 1,
+				attempts: 1,
+				pause: 15_000,
+				slow: false,
+				latched: false,
+			},
+			{
+				error: crash(),
+				failureCount: 2,
+				attempts: 2,
+				pause: 30_000,
+				slow: false,
+				latched: false,
+			},
+			{
+				error: timeout(),
+				failureCount: 2,
+				attempts: 3,
+				pause: 60_000,
+				slow: true,
+				latched: false,
+			},
+			{
+				error: crash(),
+				failureCount: 3,
+				attempts: 4,
+				pause: 120_000,
+				slow: false,
+				latched: false,
+			},
+			{
+				error: crash(),
+				failureCount: 4,
+				attempts: 5,
+				pause: 240_000,
+				slow: false,
+				latched: false,
+			},
+			{
+				error: timeout(),
+				failureCount: 4,
+				attempts: 6,
+				pause: 300_000,
+				slow: true,
+				latched: false,
+			},
+			{
+				error: crash(),
+				failureCount: 5,
+				attempts: 7,
+				pause: 300_000,
+				slow: false,
+				latched: true,
+			},
+		];
+		for (const step of sequence) {
+			createLSPClient.mockRejectedValue(step.error);
+			const { result, cooldown, status } = await attempt(f);
+			expect(result).toBeUndefined();
+			expect(cooldown).toBe(T0 + step.pause);
+			expect(priv(f.registry).failureCounts.get(f.key)).toBe(step.failureCount);
+			expect(priv(f.registry).startAttemptCounts.get(f.key)).toBe(
+				step.attempts,
+			);
+			expect(f.registry.permanentlyBroken.has(f.key)).toBe(step.latched);
+			expect(status?.[0]?.slowToStart === true).toBe(step.slow);
+		}
+		expect(ledger("lsp-slow-start")?.count).toBe(1);
+		expect(ledger("lsp-breaker")?.latestReasons).toEqual([
+			{
+				subject: f.key,
+				reason: "permanently disabled after 5 spawn/initialize failures",
+			},
+		]);
+	});
+
+	// #6638: classification is by the typed error, never by its message text. A
+	// plain Error that spells the old timeout message is a crash; the typed error
+	// is a slow start even when its message does not say "Timeout after".
+	it("classifies a start timeout by its typed error, not by message text", async () => {
+		const plain = ensureFixture("ts");
+		createLSPClient.mockRejectedValue(new Error("Timeout after 15000ms"));
+		const first = await attempt(plain);
+		expect(priv(plain.registry).failureCounts.get(plain.key)).toBe(1);
+		expect(priv(plain.registry).slowStartKeys.has(plain.key)).toBe(false);
+		expect(first.status?.[0]?.slowToStart).toBeUndefined();
+
+		const typed = ensureFixture("ts-typed");
+		createLSPClient.mockRejectedValue(
+			new LspRequestTimeoutError("initialize", 15_000, 15_000),
+		);
+		const second = await attempt(typed);
+		expect(priv(typed.registry).failureCounts.has(typed.key)).toBe(false);
+		expect(priv(typed.registry).slowStartKeys.has(typed.key)).toBe(true);
+		expect(second.status?.[0]?.slowToStart).toBe(true);
+	});
+
+	// #6638: a successful start clears the slow-start marker and both counters.
+	it("clears the slow-start marker and counters on a successful start", async () => {
+		const f = ensureFixture();
+		createLSPClient.mockRejectedValueOnce(
+			new LspRequestTimeoutError("initialize", 15_000, 15_000),
+		);
+		await attempt(f);
+		createLSPClient.mockRejectedValueOnce(new Error("initialize failed"));
+		await attempt(f);
+		expect(priv(f.registry).failureCounts.get(f.key)).toBe(1);
+		expect(priv(f.registry).startAttemptCounts.get(f.key)).toBe(2);
+		const started = await f.ensure();
+		expect(started?.client).toBe(f.spawned[0]);
+		expect(priv(f.registry).failureCounts.has(f.key)).toBe(false);
+		expect(priv(f.registry).startAttemptCounts.has(f.key)).toBe(false);
+		expect(priv(f.registry).slowStartKeys.has(f.key)).toBe(false);
+		expect(f.registry.getBrokenStatus()).toEqual([]);
+	});
+
 	// Recurrence: the ladder is capped at five minutes. A sixth step would otherwise
 	// double past it; `Math.min` flipped to `max` made the FIRST cooldown five
 	// minutes and the cap meaningless.
@@ -2155,6 +2328,7 @@ describe("ClientRegistry.spawnClient breaker ladder (#4449)", () => {
 		const f = ensureFixture();
 		createLSPClient.mockRejectedValue(new Error("boom"));
 		priv(f.registry).failureCounts.set(f.key, 7);
+		priv(f.registry).startAttemptCounts.set(f.key, 7);
 		const { cooldown } = await attempt(f);
 		expect(cooldown).toBe(T0 + 300_000);
 	});
@@ -2185,6 +2359,42 @@ describe("ClientRegistry.spawnClient breaker ladder (#4449)", () => {
 		expect(codeOutcomes).toEqual(["trust-refused"]);
 		expect(code.spawn).not.toHaveBeenCalled();
 		expect(code.registry.broken.has(code.key)).toBe(false);
+	});
+});
+
+describe("ClientRegistry slow-start log (#6638)", () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(T0);
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("logs the slow start with its next retry, never disabled", async () => {
+		const f = ensureFixture();
+		createLSPClient.mockRejectedValue(
+			new LspRequestTimeoutError("initialize", 15_000, 15_000),
+		);
+		const savedMode = process.env.PI_LENS_TEST_MODE;
+		process.env.PI_LENS_TEST_MODE = "0";
+		try {
+			await flushSessionStartLog();
+			const offset = fs.existsSync(SESSIONSTART_LOG_FILE)
+				? fs.statSync(SESSIONSTART_LOG_FILE).size
+				: 0;
+			await f.ensure();
+			await flushSessionStartLog();
+			const tail = fs
+				.readFileSync(SESSIONSTART_LOG_FILE)
+				.subarray(offset)
+				.toString("utf8");
+			expect(tail).toContain("lsp spawn ts: slow to start, next try in 15 s");
+			expect(tail).not.toContain("permanently disabled");
+		} finally {
+			if (savedMode === undefined) delete process.env.PI_LENS_TEST_MODE;
+			else process.env.PI_LENS_TEST_MODE = savedMode;
+		}
 	});
 });
 

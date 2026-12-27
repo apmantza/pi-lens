@@ -186,6 +186,47 @@ describe("createNdjsonLogger", () => {
 		expect(readLines(logFile)).toHaveLength(3);
 	});
 
+	// #4909: `index-4483-first-write-seed-witness` counted raw latency.log
+	// lines after `flushLatencyLog()` and saw an off-by-one count when a row
+	// landed after the drain loop emptied its queue and before `finally`
+	// cleared `drainPromise`. That line was pushed onto the queue, `drain()`
+	// returned the settling promise, and the flush resolved without it.
+	it("flushes a line logged after the queue empties, before the drain clears", async () => {
+		const logger = createNdjsonLogger({ filePath: logFile });
+		let first = true;
+		vi.spyOn(caseSink, "appendFile").mockImplementation(((...args) => {
+			const [target, data, options] = args;
+			if (first && String(data).includes('"first"')) {
+				first = false;
+				const written = realAppendFile(target, data, options);
+				return {
+					then(
+						onFulfilled: (value: void) => unknown,
+						onRejected?: (reason: unknown) => unknown,
+					) {
+						return written.then((value) => {
+							onFulfilled(value);
+							// Two microtask hops: the drain's write resumes and empties
+							// the queue, then this line logs before the promise
+							// reaction clears `drainPromise`.
+							queueMicrotask(() =>
+								queueMicrotask(() => logger.log({ row: "late" })),
+							);
+						}, onRejected);
+					},
+				} as unknown as Promise<void>;
+			}
+			return realAppendFile(target, data, options);
+		}) as typeof fs.promises.appendFile);
+
+		logger.log({ row: "first" });
+		await logger.flush();
+		expect(readLines(logFile).map((line) => JSON.parse(line))).toEqual([
+			{ row: "first" },
+			{ row: "late" },
+		]);
+	});
+
 	it("real session_shutdown drains an in-flight writer before exit flushSync", async () => {
 		// Tier 2: the extension's own `session_shutdown` handler runs through pi's
 		// extension runner and returns the bounded NDJSON drain. The writer it

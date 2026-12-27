@@ -36,6 +36,7 @@ import {
 	isAuxBacklogPublished,
 	keepSettledPrimaryPair,
 	owesAnswer,
+	pendingPairGivenUpReason,
 	releaseClaimedSettledPairs,
 	withPendingPairClaimsAtSettle,
 } from "./lsp/pending-aux-coverage.js";
@@ -55,7 +56,7 @@ import {
 	claimMissingAnswerLine,
 	queueMissingAnswerLine,
 } from "./agent-nudge.js";
-import { getLSPService } from "./lsp/capabilities.js";
+import { getLSPService, isGone } from "./lsp/capabilities.js";
 import {
 	AUX_ANSWER_ALLOWANCE_MS,
 	auxiliaryAnswerDeadline,
@@ -216,6 +217,8 @@ function judgeAnswer(args: {
 	recordedBlockers?: () => readonly Diagnostic[] | undefined;
 }): LateAnswerVerdict {
 	const { pair, entry } = args;
+	// #6645 r4: a late open that gave the pair up has no answer to wait for.
+	if (pendingPairGivenUpReason(pair) !== undefined) return { kind: "gone" };
 	if (!entry) return { kind: "gone" };
 	const isPrimaryPair = pair.role === "primary";
 	if (entry.notifyStallDemoted) {
@@ -883,8 +886,12 @@ export async function absorbLatePrimaryBlockers(
 					publishedAtMs: entry?.publishedAt,
 					keys: [],
 				})
-			)
+			) {
+				// #6645 r5: a clean primary answer is a finished boundary for its
+				// errors, as the settle and turn-end drains record it.
+				noteLateAnswer(pair.filePath, pair.serverId, []);
 				recordJudgedAnswer(pair, entry, verdict);
+			}
 		}
 	}
 	return { recorded, retired, retiredFiles };
@@ -992,7 +999,8 @@ export async function collectSettledLateAnswers(args: {
 				const lost = unreachable.get(pair);
 				const reason = isPrimaryPair
 					? lost
-						? "late-primary-client-gone-at-settle"
+						? (pendingPairGivenUpReason(pair) ??
+							"late-primary-client-gone-at-settle")
 						: "late-primary-answer-never-published-at-settle-bound"
 					: lost === "gone"
 						? "late-auxiliary-client-gone-at-settle"
@@ -1041,6 +1049,16 @@ export async function collectSettledLateAnswers(args: {
 			}
 			return undefined;
 		};
+		// #6645 r4: a given-up primary ended for good; once its gap is recorded
+		// and the line queued, drop it so the next reader does not record again.
+		const releaseRecordedUnanswered = (
+			pairs: readonly PendingAuxCoverageEntry[],
+		) => {
+			for (const pair of pairs)
+				if (pendingPairGivenUpReason(pair) !== undefined)
+					consumeSettledPendingPair(pair);
+			return releaseClaimedSettledPairs(pairs);
+		};
 		const stoppedForAbort = (
 			unanswered: readonly PendingAuxCoverageEntry[],
 		): undefined => {
@@ -1050,7 +1068,7 @@ export async function collectSettledLateAnswers(args: {
 				args.scope ?? args.runtime.sessionScope,
 				gapServers,
 			);
-			releaseClaimedSettledPairs([
+			releaseRecordedUnanswered([
 				...processed.map((item) => item.pair),
 				...owed,
 			]);
@@ -1168,6 +1186,10 @@ export async function collectSettledLateAnswers(args: {
 				)
 					continue;
 				heldPart.set(pair, verdict.kind === "waiting" && verdict.partial);
+				if (verdict.kind === "gone" && isGone(pair.filePath)) {
+					consumeSettledPendingPair(pair);
+					continue;
+				}
 				if (verdict.kind === "gone" || verdict.kind === "demoted") {
 					unreachable.set(pair, verdict.kind);
 					continue;
@@ -1207,8 +1229,8 @@ export async function collectSettledLateAnswers(args: {
 				const answer = verdict;
 				const kept = answer.kind === "answered" ? answer.kept : [];
 				if (
-					!isPrimaryPair &&
-					(answer.kind === "clean" || answer.kind === "answered")
+					answer.kind === "clean" ||
+					(answer.kind === "answered" && !answer.partial)
 				)
 					noteLateAnswer(pair.filePath, pair.serverId, kept);
 				// Reconcile before another await can absorb a newer clean answer. An
@@ -1272,18 +1294,13 @@ export async function collectSettledLateAnswers(args: {
 				// #6623: a row the transcript shows, or this message carries, is
 				// not told again. #6625: an old or unplaced warning starts no
 				// request, and neither does an error the agent still has before it.
-				const split = splitLateRows(
-					isPrimaryPair ? untold : markLateAnswerRows(pair.filePath, untold),
-					{
-						file: displayPath,
-						filePath: pair.filePath,
-						transcript: args.transcript,
-						composed,
-					},
-				);
-				const starts =
-					split.listed.length > 0 &&
-					(isPrimaryPair || startsRequest(split.listed));
+				const split = splitLateRows(markLateAnswerRows(pair.filePath, untold), {
+					file: displayPath,
+					filePath: pair.filePath,
+					transcript: args.transcript,
+					composed,
+				});
+				const starts = split.listed.length > 0 && startsRequest(split.listed);
 				item.held =
 					!starts &&
 					split.listed.length + split.repeated.length + split.unknown.length >
@@ -1343,7 +1360,7 @@ export async function collectSettledLateAnswers(args: {
 		if (!args.isCurrent()) return undefined;
 		if (args.signal?.aborted) return stoppedForAbort(unanswered);
 		emitCoverageGaps(unanswered);
-		const restored = releaseClaimedSettledPairs(unanswered);
+		const restored = releaseRecordedUnanswered(unanswered);
 		// #6623: this message starts a request, and one finding starts at most one
 		// for each prompt of the user. With no other finding to tell, nothing is
 		// sent: the pairs stay as they are for the next turn end or prompt.

@@ -19,6 +19,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { chai, expect, it } from "vitest";
+import { waitFor } from "../clients/interleaving-kit.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	GATE_BLOCK,
@@ -120,7 +121,7 @@ export async function raisedSession(
 		...after(target),
 	]);
 	await handle.prompt("raise a blocker");
-	expectRaised(handle, proj);
+	await expectRaised(handle, proj);
 	return { proj, target, handle };
 }
 
@@ -266,10 +267,27 @@ export function expectAgreement(
  * whose raise silently failed would otherwise pass for the wrong reason (a
  * clear reader after a blocker that never existed).
  */
-export function expectRaised(handle: PiSession, proj: string): void {
+export async function expectRaised(
+	handle: PiSession,
+	proj: string,
+): Promise<void> {
+	const owner = handle.session.sessionManager.getSessionId();
+	// The footer projection and the persisted record are published from the
+	// loaded copy; a loaded shard can settle them just after prompt resolves, so
+	// read the observable state rather than racing its delivery.
+	await waitFor(
+		() => ({
+			footer: footerText(handle),
+			record: gateRecord(proj),
+		}),
+		(seen) =>
+			footerVerdict(seen.footer) === "blocking" &&
+			seen.record?.sessionId === owner &&
+			seen.record.hasBlockers === true,
+	);
 	expect(footerVerdict(footerText(handle))).toBe("blocking");
 	expect(gateRecord(proj)).toEqual({
-		sessionId: handle.session.sessionManager.getSessionId(),
+		sessionId: owner,
 		hasBlockers: true,
 	});
 }

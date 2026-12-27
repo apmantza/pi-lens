@@ -167,6 +167,8 @@ const CELLS: Record<string, Cell> = {
 	"upsert-tracking-issue.mjs": {},
 	// No --skip-file: the usage line and exit 2, no write.
 	"windows-weekly-population.mjs": {},
+	// Unknown flag: the usage line and exit 2, no write.
+	"windows-pr-known-red.mjs": {},
 };
 
 /**

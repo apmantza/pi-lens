@@ -1383,6 +1383,12 @@ export type DegradationKind =
 	 * file. Counted: each unresolved file is a separate decision.
 	 */
 	| "lsp-implicit-scope-unknown"
+	/**
+	 * `lsp-late-primary-open`: #6644: opening the pending late-primary files when
+	 * their server published failed to read a file or open the document, so the
+	 * owed first answer was not requested. Subject is `<serverId>:<filePath>`.
+	 */
+	| "lsp-late-primary-open"
 	/*
 	 * `lsp-liveness-probe-failed`: A liveness probe (`clientPingLiveness`,
 	 * `clients/lsp/client.ts`) did not answer at all — it threw. The caller's
@@ -1668,6 +1674,13 @@ export type DegradationKind =
 	 * times five checks. Counted: each refusal is a touch that paid for it.
 	 */
 	| "lsp-silence-refused"
+	/**
+	 * `lsp-slow-start`: #6638: a language-server start exhausted its initialize
+	 * budget. The client stays retryable after a growing, capped pause and is
+	 * never latched off for a slow start. Subject is the server/root client key;
+	 * recorded once per key per session, not once per try.
+	 */
+	| "lsp-slow-start"
 	/**
 	 * `lsp-source-look-capped`: #4535: the look for source files another
 	 * program changed passed its directory or file cap under a root whose server

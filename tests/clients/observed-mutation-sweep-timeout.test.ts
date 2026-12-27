@@ -547,17 +547,33 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				fs.writeFileSync(file, SOURCE);
 				return file;
 			});
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const cached = new Map<string, fs.Stats>();
+			for (const file of tracked)
+				cached.set(path.resolve(file), await realStat(file));
+			// The baseline pass is set-up, not the deadline under test.
+			_setObservedTimeBoundsForTests({ captureMs: 60_000 });
 			await runObservedSettledSweep({
 				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
 			});
-			const realStat = fs.promises.stat.bind(fs.promises);
-			const stat = vi
-				.spyOn(fs.promises, "stat")
-				.mockImplementation(realStat as typeof fs.promises.stat);
-			delayInside(stat as never, 250);
+			_setObservedTimeBoundsForTests({});
+			// Park deterministically: the first stat returns from cached data and
+			// advances the clock past the inner deadline, without a real timer that
+			// can outrun the outer race on a loaded runner.
+			const realNow = Date.now;
+			let offsetMs = 0;
+			const now = vi
+				.spyOn(Date, "now")
+				.mockImplementation(() => realNow() + offsetMs);
+			const stat = vi.spyOn(fs.promises, "stat").mockImplementation((async (
+				file: Parameters<typeof realStat>[0],
+			) => {
+				offsetMs = 250;
+				return cached.get(path.resolve(String(file))) ?? realStat(file);
+			}) as typeof fs.promises.stat);
 			const parked = await runObservedSettledSweep({
 				projectRoot: env.tmpDir,
 				turnIndex: 1,
@@ -567,20 +583,25 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(parked.reason).toBe("window-parked");
 			expect(_observedMutationStateForTests().sweepCursor).toBe(1);
 			stat.mockRestore();
+			now.mockRestore();
 
 			await sinkReader.clearBusRows();
-			const wedged = vi
-				.spyOn(fs.promises, "stat")
-				.mockImplementation(realStat as typeof fs.promises.stat);
-			delayInside(wedged as never, 450);
+			let releaseStat!: () => void;
+			const statGate = new Promise<void>((resolve) => {
+				releaseStat = resolve;
+			});
+			const wedged = vi.spyOn(fs.promises, "stat").mockImplementation((async (
+				file: Parameters<typeof realStat>[0],
+			) => {
+				await statGate;
+				return realStat(file);
+			}) as typeof fs.promises.stat);
 			const stalled = await runObservedSettledSweep({
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
 				projectRoot: env.tmpDir,
 			});
-			await Promise.all(wedged.mock.results.map((result) => result.value));
-			wedged.mockRestore();
 			expect(stalled.reason).toBe("timeout");
 			const [record] = await skipRecords();
 			expect(record?.filePath).toBe(normalizeMapKey(path.resolve(tracked[1])));
@@ -588,6 +609,9 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(unscannedFilesOf(record)).toBe("b.ts, +2 not yet classified");
 			// Past the stalled file b, not parked on it.
 			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
+			releaseStat();
+			await Promise.all(wedged.mock.results.map((result) => result.value));
+			wedged.mockRestore();
 		} finally {
 			env.cleanup();
 		}
@@ -732,8 +756,8 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		// nothing on a timeout and left the cursor, so one slow-but-finite stat
 		// (1500 ms, every call) made every sweep time out on the same window and
 		// a change outside it was never reported again. Master reported it at
-		// sweep 5. The cursor must pass the stalled file: the outside change to
-		// f200 is reported before the rotation wraps.
+		// sweep 5. The cursor must pass the stalled file: the outside change next
+		// to it is reported before the rotation wraps.
 		const env = setupTestEnvironment("pi-lens-6219-liveness-");
 		try {
 			const tracked = Array.from({ length: 300 }, (_, i) => {
@@ -741,10 +765,23 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				fs.writeFileSync(file, SOURCE);
 				return file;
 			});
-			// Four baseline passes of 128 leave the cursor at 212, so the window
-			// reaches f0 (the stalled file) after 88 healthy files.
-			// The set-up is not under test: a loaded runner parked it short of its
-			// 128 files (master run 51679811884, cursor 166). Wide bounds here only.
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const cached = new Map<string, fs.Stats>();
+			for (const file of tracked)
+				cached.set(path.resolve(file), await realStat(file));
+			let stalledKey: string | undefined;
+			let stallGate: Promise<void> | undefined;
+			const stat = vi.spyOn(fs.promises, "stat").mockImplementation((async (
+				file: Parameters<typeof realStat>[0],
+			) => {
+				const key = path.resolve(String(file));
+				if (key === stalledKey && stallGate !== undefined) await stallGate;
+				return cached.get(key) ?? realStat(file);
+			}) as typeof fs.promises.stat);
+			// Four baseline passes of 128 leave the cursor at 212. The set-up is
+			// not under test: a loaded runner parked it short of its 128 files
+			// (master run 51679811884, cursor 166). Wide bounds here only; the
+			// passes under test keep the real budget.
 			_setObservedTimeBoundsForTests({ captureMs: 60_000 });
 			for (let pass = 0; pass < 4; pass += 1) {
 				await runObservedSettledSweep({
@@ -756,9 +793,17 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			}
 			_setObservedTimeBoundsForTests({});
 			expect(_observedMutationStateForTests().sweepCursor).toBe(212);
-			fs.writeFileSync(tracked[200], REWRITTEN);
+			// The stalled file sits AT the cursor (no healthy prefix can eat the
+			// 200 ms budget first), and the changed file sits right after it, so a
+			// cursor left on the stalled file never reaches the drift.
+			fs.writeFileSync(tracked[213], REWRITTEN);
+			cached.set(path.resolve(tracked[213]), await realStat(tracked[213]));
+			let releaseStall!: () => void;
+			stallGate = new Promise<void>((resolve) => {
+				releaseStall = resolve;
+			});
+			stalledKey = path.resolve(tracked[212]);
 
-			const stat = stallPath(tracked[0], 1500);
 			const recorded = sink();
 			const sweep = (turnIndex: number) =>
 				runObservedSettledSweep({
@@ -770,17 +815,17 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const first = await sweep(11);
 			const second = await sweep(12);
 			const third = await sweep(13);
-			await Promise.all(stat.mock.results.map((result) => result.value));
-			stat.mockRestore();
 			expect(first.reason).toBe("timeout");
-			// f200 sits in the second window after the stalled file; the cursor
-			// reaches it before the rotation wraps.
 			expect(
 				[first, second, third].flatMap((result) => result.drifted),
-			).toEqual([normalizeMapKey(path.resolve(tracked[200]))]);
+			).toEqual([normalizeMapKey(path.resolve(tracked[213]))]);
 			expect(recorded.entries.map((entry) => entry.filePath)).toEqual([
-				normalizeMapKey(path.resolve(tracked[200])),
+				normalizeMapKey(path.resolve(tracked[213])),
 			]);
+			releaseStall();
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			stat.mockRestore();
 		} finally {
 			env.cleanup();
 		}
@@ -801,16 +846,37 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			});
 			const tracked = [a, b, c];
 			const keyOf = (file: string) => normalizeMapKey(path.resolve(file));
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const cached = new Map<string, fs.Stats>();
+			for (const file of tracked) cached.set(keyOf(file), await realStat(file));
+			let stalledKey: string | undefined;
+			let stallGate: Promise<void> | undefined;
+			const stat = vi.spyOn(fs.promises, "stat").mockImplementation((async (
+				file: Parameters<typeof realStat>[0],
+			) => {
+				const key = keyOf(String(file));
+				if (key === stalledKey && stallGate !== undefined) await stallGate;
+				return cached.get(key) ?? realStat(file);
+			}) as typeof fs.promises.stat);
+			// The baseline seeding is set-up, not the sweep under test.
+			_setObservedTimeBoundsForTests({ captureMs: 60_000 });
 			await runObservedSettledSweep({
 				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
 			});
+			_setObservedTimeBoundsForTests({});
 			fs.writeFileSync(a, REWRITTEN);
 			fs.writeFileSync(b, REWRITTEN);
+			cached.set(keyOf(a), await realStat(a));
+			cached.set(keyOf(b), await realStat(b));
+			let releaseStall!: () => void;
+			stallGate = new Promise<void>((resolve) => {
+				releaseStall = resolve;
+			});
+			stalledKey = keyOf(b);
 
-			const stat = stallPath(b, 450);
 			const realRead = fs.promises.readFile.bind(fs.promises);
 			const read = vi
 				.spyOn(fs.promises, "readFile")
@@ -822,13 +888,19 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				getTrackedPaths: () => tracked,
 				record: first.record,
 			});
-			expect(timedOut.reason).toBe("timeout");
-			expect(timedOut.scanned).toBe(1);
-			expect(timedOut.drifted).toEqual([keyOf(a)]);
-			expect(first.entries.map((entry) => entry.filePath)).toEqual([keyOf(a)]);
-			// Past b, to c.
-			expect(timedOut.cursor).toBe(2);
-			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
+			try {
+				expect(timedOut.reason).toBe("timeout");
+				expect(timedOut.scanned).toBe(1);
+				expect(timedOut.drifted).toEqual([keyOf(a)]);
+				expect(first.entries.map((entry) => entry.filePath)).toEqual([
+					keyOf(a),
+				]);
+				// Past b, to c.
+				expect(timedOut.cursor).toBe(2);
+				expect(_observedMutationStateForTests().sweepCursor).toBe(2);
+			} finally {
+				releaseStall();
+			}
 			// The stalled scan resumes, finds b changed and keeps going.
 			await untilLateScanEnds(stat, read);
 			stat.mockRestore();
@@ -841,6 +913,9 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				keyOf(b),
 			]);
 
+			// The follow-up sweep verifies the kept baseline; widen its budget so
+			// shard load cannot park it before it reports b.
+			_setObservedTimeBoundsForTests({ captureMs: 60_000 });
 			const next = sink();
 			const second = await runObservedSettledSweep({
 				projectRoot: env.tmpDir,
@@ -848,6 +923,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				getTrackedPaths: () => tracked,
 				record: next.record,
 			});
+			_setObservedTimeBoundsForTests({});
 			expect(second.reason).toBeUndefined();
 			expect(second.drifted).toEqual([keyOf(b)]);
 			expect(next.entries.map((entry) => entry.filePath)).toEqual([keyOf(b)]);

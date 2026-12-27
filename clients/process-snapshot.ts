@@ -926,27 +926,45 @@ export async function readOwnerTags(
 
 /**
  * Linux, synchronous, spawn-free (an exit handler may call it): the owner tag
- * each pid carries, and the pids whose environment this process may not read
- * (another user's, or a non-dumpable process, #5985 B2). A pid that is gone
- * or lives in another pid namespace carries no tag here (#3539 review F1).
+ * each pid carries, the pids whose environment this process may not read
+ * (another user's, or a non-dumpable process, #5985 B2), and the pids that
+ * exited before the read answered (gone). A pid in another pid namespace
+ * carries no tag here (#3539 review F1).
  */
 export function readLinuxOwnerTags(pids: readonly number[]): {
 	tags: Map<number, OwnerTag>;
 	unreadable: number[];
+	gone: number[];
 } {
 	const tags = new Map<number, OwnerTag>();
 	const unreadable: number[] = [];
+	const gone: number[] = [];
 	const own = ownPidNamespace();
 	for (const pid of pids) {
 		const read = readLinuxEnvironmentVariable(pid, OWNER_TAG_ENV);
-		if (read.status === "unreadable") unreadable.push(pid);
-		if (read.status !== "ok") continue;
+		if (read.status === "gone") {
+			gone.push(pid);
+			continue;
+		}
+		if (read.status === "unreadable") {
+			unreadable.push(pid);
+			continue;
+		}
 		const namespace = readLinuxPidNamespace(pid);
-		if (namespace === undefined || namespace !== own) continue;
+		if (namespace === undefined) {
+			// The pid can exit between the environment read and the namespace
+			// read. Ask again: a gone answer drops the member, while a readable
+			// environment means the namespace, not the process, is unreadable.
+			if (readLinuxEnvironmentVariable(pid, OWNER_TAG_ENV).status === "gone")
+				gone.push(pid);
+			else unreadable.push(pid);
+			continue;
+		}
+		if (namespace !== own) continue;
 		const tag = parseOwnerTag(read.value);
 		if (tag) tags.set(pid, tag);
 	}
-	return { tags, unreadable };
+	return { tags, unreadable, gone };
 }
 
 /**
@@ -1003,7 +1021,10 @@ export function judgeLinuxGroup(
 	const { members } = walk;
 	if (members.length === 0) return "empty";
 	if (owner === undefined) return "unconfirmed";
-	return judgeGroupOwner({ members, ...readLinuxOwnerTags(members) }, owner);
+	const { tags, unreadable, gone } = readLinuxOwnerTags(members);
+	const live = members.filter((pid) => !gone.includes(pid));
+	if (live.length === 0) return "empty";
+	return judgeGroupOwner({ members: live, tags, unreadable }, owner);
 }
 
 /**

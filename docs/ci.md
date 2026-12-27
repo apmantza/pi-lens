@@ -254,6 +254,55 @@ hygiene census asserts on every lane, `win32` included, and its teardown
 prints `verdict=asserted`. A census a lane declines still leaves a record:
 it prints `verdict=declined`, so a quarantine shows in the log.
 
+On a pull request the same enumeration step also adds every `tests/**/*.test.ts`
+file the diff against the merge base adds, changes or renames (deleted files are
+out; a rename uses its new name). Exclusions use closed facts only: a file in
+`lspSpawnHeavyInclude`, `integrationInclude` or `realHarnessInclude` (the three
+arrays live in `scripts/lib/vitest-lane-lists.mjs`, imported by
+`vitest.config.ts` and the enumeration script), under `tests/real-harness/`, or
+ending `.integration.test.ts` is left out. Source text never decides: a
+POSIX-only or macOS-only file runs and its own Windows gate skips it. An
+unreadable or empty lane list fails the step. Excluded files and the reason for
+each are listed in the job summary. The diff is computed with `git merge-base`
+and `git diff --name-status -M -z` between the pull request head and the merge
+base; a missing base or failed diff fails the enumeration step, which never
+falls back to the plain subset.
+
+At most 12 added or changed files are added to the subset (`WINDOWS_PR_EXTRA_FILE_CAP`).
+The last ten job durations read on 2026-12-26 with `gh run list --workflow ci.yml`
+and `gh api repos/apmantza/pi-lens/actions/jobs/<id>` ranged from 212 s to
+320 s against the 13-minute job timeout. Job 160792928422 ran its 60-file
+Windows test step in 241 s, so 12 extra files at that observed average add
+about 48 s and leave about 412 s of the 460 s headroom
+(`tests/fixtures/windows-pr-cap-measurements.json`). The cap is a file-count
+bound from these durations, not a worst-case wall-time proof. Over the cap, new
+files are selected first, then changed files; the rest are listed in the job
+summary as not run. An extra file that ran 0 tests (all skipped) is also named
+in the summary, so it reads as unexecuted rather than covered.
+
+Pull request failures are compared with the weekly Windows known-red baseline
+(`tests/support/windows-nightly-known-red.json`) through the nightly's own
+comparison (`scripts/lib/nightly-known-red.mjs`). A baselined failure is excused
+only when its file is in the selection metadata's `selected` list and not in the
+plain subset; a failure in a plain-subset file always fails, baselined or not.
+Missing or unreadable selection metadata excuses nothing and fails the run. A
+new failure, timeout or incomplete run fails the job, and baseline rows for
+files not run are ignored. Push, schedule and merge runs keep the plain subset
+and fail on any failing test as before. On a pull request the `windows-vitest`
+execution floor counts passed plus failed tests for `metadata.subset` files
+from the JSON report and selection metadata (through
+`check-skip-census.mjs --executed-count`), so extra PR files cannot hide a
+plain-subset shortfall; missing, unreadable or empty metadata or report refuses
+rather than producing a number. Push, schedule and merge runs keep the log
+count command. On a pull request the `Skip census` step also passes the
+selection metadata so the `win32` census judges only files in `metadata.subset`;
+a missing or unreadable metadata file fails, colliding skip identities are
+checked only in scope, structural report checks stay whole-report, and a scope
+with no assertions refuses while an all-skipped in-scope file is valid
+evidence. Skips in extra PR files are not census-gated and are listed in the
+job summary. Push, schedule and merge runs keep the plain census command over
+the whole report.
+
 ## The weekly Windows full suite
 
 `unit-windows-nightly.yml` (the file and workflow id keep their old name) runs

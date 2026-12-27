@@ -104,6 +104,15 @@ export function readLateAuxRearmTtlMs(): number {
 export type PendingLateRole = "auxiliary" | "primary";
 
 /**
+ * #6645 r6: what a touch asked a late primary open to pass to notify.open.
+ * The two flags travel together; only {@link mergeOpenIntent} combines them.
+ */
+export interface PendingOpenIntent {
+	readonly saved: boolean;
+	readonly silent: boolean;
+}
+
+/**
  * #6206: entries are frozen when stored and readonly in the type. Only this
  * module writes the store, through the named operations below; a caller
  * holding an entry (a peek, a drain) can read it but not change it.
@@ -136,6 +145,12 @@ export interface PendingAuxCoverageEntry {
 	 * passed none; consumers fall back to their own session then.
 	 */
 	readonly sessionId?: string;
+	/**
+	 * #6645 r5/r6: what the touch(es) marking this pair asked a deferred open
+	 * to pass: saved and silent together. Merged while the document was never
+	 * opened; a served pair starts from the new touch alone.
+	 */
+	readonly intent?: PendingOpenIntent;
 	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
@@ -196,6 +211,92 @@ export interface DeliveredLateAnswer {
 	readonly keys: readonly string[];
 }
 
+/**
+ * #6645 r4/r5/r9: one held-status record per pair object, kept off the frozen
+ * stored entry so a status-only update never replaces the object a drain or
+ * settle claim holds. `served` and `givenUpReason` travel together; a new
+ * touch allocates a fresh object with no record.
+ */
+interface PendingPairHeld {
+	readonly givenUpReason?: string;
+	readonly served?: boolean;
+}
+let pairHeld = new WeakMap<PendingAuxCoverageEntry, PendingPairHeld>();
+
+function updatePairHeld(
+	pair: PendingAuxCoverageEntry,
+	patch: PendingPairHeld,
+): void {
+	pairHeld.set(pair, { ...pairHeld.get(pair), ...patch });
+}
+
+/** #6645 r4: the reason a late primary open gave this pair up, if any. */
+export function pendingPairGivenUpReason(
+	pair: PendingAuxCoverageEntry,
+): string | undefined {
+	return pairHeld.get(pair)?.givenUpReason;
+}
+
+/** #6645 r6/r9: the late open sent this pair's document to its live server. */
+export function pendingPairServed(pair: PendingAuxCoverageEntry): boolean {
+	return pairHeld.get(pair)?.served === true;
+}
+
+/**
+ * #6645 r6: the one place that combines two open intentions. Saved is
+ * requested by either touch; silent survives only when both were silent.
+ */
+function mergeOpenIntent(
+	existing: PendingOpenIntent | undefined,
+	next: PendingOpenIntent | undefined,
+): PendingOpenIntent | undefined {
+	if (!existing) return next;
+	if (!next) return existing;
+	return {
+		saved: existing.saved || next.saved,
+		silent: existing.silent && next.silent,
+	};
+}
+
+/**
+ * #6645 r6: a later touch merging into a pair whose document was never opened
+ * combines intents; a served pair (or a touch that already opened it) starts
+ * from the new touch alone; a re-arm with no new touch keeps the old intent.
+ */
+function intentForPair(
+	existing: PendingAuxCoverageEntry | undefined,
+	next: PendingOpenIntent | undefined,
+	servedNow = false,
+): PendingOpenIntent | undefined {
+	if (!next) return existing?.intent;
+	if (!existing || pendingPairServed(existing) || servedNow) return next;
+	return mergeOpenIntent(existing.intent, next);
+}
+
+/** #6645 r6: the one intent one late-open send uses for the pairs owed now. */
+export function owedOpenIntent(
+	pairs: readonly PendingAuxCoverageEntry[],
+): PendingOpenIntent {
+	let merged: PendingOpenIntent | undefined;
+	for (const pair of pairs) merged = mergeOpenIntent(merged, pair.intent);
+	return merged ?? { saved: false, silent: false };
+}
+
+/**
+ * #6645 r5: clone a pair for the same pending state (re-arm, keep, mark
+ * update) with its give-up mark copied. A new touch builds a fresh object and
+ * deliberately does not call this. The one place a clone keeps the reason.
+ */
+function clonePendingPair(
+	source: PendingAuxCoverageEntry,
+	build: () => PendingAuxCoverageEntry,
+): PendingAuxCoverageEntry {
+	const clone = build();
+	const held = pairHeld.get(source);
+	if (held !== undefined) pairHeld.set(clone, { ...held });
+	return clone;
+}
+
 function withDelivered(
 	pair: PendingAuxCoverageEntry,
 	answer: DeliveredLateAnswer | undefined,
@@ -203,13 +304,13 @@ function withDelivered(
 	if (!answer) return pair;
 	// Whatever was delivered is newer than the carried findings, or is them.
 	const { carried: _told, ...rest } = pair;
-	return {
+	return clonePendingPair(pair, () => ({
 		...rest,
 		...(answer.publishedAtMs !== undefined && {
 			deliveredAnswerAtMs: answer.publishedAtMs,
 		}),
 		toldKeys: new Set([...(pair.toldKeys ?? []), ...answer.keys]),
-	};
+	}));
 }
 
 /**
@@ -455,6 +556,10 @@ export function markPendingAuxiliaryCoverage(
 	told?: DeliveredLateAnswer,
 	/** When the text the server holds last changed. */
 	textChangedAtMs?: number,
+	/** #6645 r6: the touching caller's saved and silent intent. */
+	intent?: PendingOpenIntent,
+	/** #6645 r6: this touch already opened the document on the server. */
+	served?: boolean,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId, sessionId);
@@ -476,19 +581,24 @@ export function markPendingAuxiliaryCoverage(
 					lastRearmedAtMs: _rearmed,
 					rearmCount: _count,
 					deliveredAnswerAtMs: _delivered,
+					intent: _intent,
 					toldKeys,
 					...rest
 				} = pair;
-				storeEntry(heldKey, {
+				const mergedIntent = intentForPair(pair, intent, served === true);
+				const entry: PendingAuxCoverageEntry = {
 					...rest,
 					...(toldKeys && !textChanged && { toldKeys }),
 					markedAtMs,
 					// The mark passes the changed file's time, and what this touch
 					// read is still untold there (#6528 V1).
 					...(told && { deliveredAnswerAtMs: owedSince }),
+					...(mergedIntent && { intent: mergedIntent }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
-				});
+				};
+				if (served === true) updatePairHeld(entry, { served: true });
+				storeEntry(heldKey, entry);
 			}
 			continue;
 		}
@@ -504,8 +614,9 @@ export function markPendingAuxiliaryCoverage(
 			// read as stale, permanently dropping current-revision findings.
 			// A re-arm form never moves the baseline — only the TTL anchor.
 			// #3482: the backlog travels with the baseline.
-			storeEntry(
-				key,
+			const mergedIntent = intentForPair(existing, intent, served === true);
+			const nowServed = rearmedAtMs === undefined && served === true;
+			const entry =
 				rearmedAtMs === undefined
 					? withDelivered(
 							{
@@ -518,28 +629,30 @@ export function markPendingAuxiliaryCoverage(
 								...((sessionId ?? existing.sessionId)
 									? { sessionId: sessionId ?? existing.sessionId }
 									: {}),
+								...(mergedIntent && { intent: mergedIntent }),
 								...(backlog && { backlog }),
 								...(noAnswerDue && { noAnswerDue }),
 								...(existing.carried && { carried: existing.carried }),
 							},
 							told,
 						)
-					: {
+					: clonePendingPair(existing, () => ({
 							filePath,
 							serverId,
 							...(existing.role ? { role: existing.role } : {}),
 							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
+							...(mergedIntent && { intent: mergedIntent }),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.noAnswerDue && { noAnswerDue: true }),
 							...(existing.backlog && { backlog: existing.backlog }),
-						},
-			);
+						}));
+			if (nowServed) updatePairHeld(entry, { served: true });
+			storeEntry(key, entry);
 			continue;
 		}
-		storeEntry(
-			key,
+		const entry =
 			rearmedAtMs === undefined
 				? withDelivered(
 						{
@@ -548,6 +661,7 @@ export function markPendingAuxiliaryCoverage(
 							markedAtMs,
 							...(role ? { role } : {}),
 							...(sessionId ? { sessionId } : {}),
+							...(intent && { intent }),
 							...(backlog && { backlog }),
 							...(noAnswerDue && { noAnswerDue }),
 						},
@@ -558,12 +672,14 @@ export function markPendingAuxiliaryCoverage(
 						serverId,
 						...(role ? { role } : {}),
 						...(sessionId ? { sessionId } : {}),
+						...(intent && { intent }),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
 						...(backlog && { backlog }),
-					},
-		);
+					};
+		if (served === true) updatePairHeld(entry, { served: true });
+		storeEntry(key, entry);
 	}
 }
 
@@ -597,11 +713,15 @@ function rearmEntry(
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
 	const existing = pending.get(key);
 	if (existing !== undefined && existing !== pair) return false;
-	storeEntry(key, {
-		...withDelivered(pair, delivered),
-		lastRearmedAtMs: rearmedAtMs,
-		rearmCount: (pair.rearmCount ?? 0) + 1,
-	});
+	const base = withDelivered(pair, delivered);
+	storeEntry(
+		key,
+		clonePendingPair(base, () => ({
+			...base,
+			lastRearmedAtMs: rearmedAtMs,
+			rearmCount: (pair.rearmCount ?? 0) + 1,
+		})),
+	);
 	return true;
 }
 
@@ -641,6 +761,8 @@ export function markPendingLatePrimaryCoverage(
 	noAnswerDue?: boolean,
 	told?: DeliveredLateAnswer,
 	textChangedAtMs?: number,
+	intent?: PendingOpenIntent,
+	served?: boolean,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -654,6 +776,8 @@ export function markPendingLatePrimaryCoverage(
 		noAnswerDue,
 		told,
 		textChangedAtMs,
+		intent,
+		served,
 	);
 }
 
@@ -685,10 +809,13 @@ export function carryUntoldFindings(
 				(finding) => !pair.toldKeys?.has(lateFindingKey(finding)),
 			),
 		);
-		storeEntry(key, {
-			...rest,
-			...(untold.length > 0 && { carried: untold }),
-		});
+		storeEntry(
+			key,
+			clonePendingPair(pair, () => ({
+				...rest,
+				...(untold.length > 0 && { carried: untold }),
+			})),
+		);
 	}
 }
 
@@ -800,7 +927,9 @@ export function keepCutPair(
 	pair: PendingAuxCoverageEntry,
 	toldKeys: readonly string[],
 ): boolean {
-	return restoreEntry({ ...pair, toldKeys: new Set(toldKeys) });
+	return restoreEntry(
+		clonePendingPair(pair, () => ({ ...pair, toldKeys: new Set(toldKeys) })),
+	);
 }
 
 /**
@@ -984,6 +1113,35 @@ export function consumeSettledPendingPair(
 }
 
 /**
+ * #6645 r6: the late open sent this document; the pairs it served now start
+ * from a later touch's intent alone. Exact stored identity only, so a newer
+ * replacement marked during the send keeps its own state.
+ */
+export function markPendingLatePrimaryServed(
+	pairs: readonly PendingAuxCoverageEntry[],
+): void {
+	for (const pair of pairs) {
+		const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+		if (pending.get(key) !== pair || pendingPairServed(pair)) continue;
+		updatePairHeld(pair, { served: true });
+	}
+}
+
+/**
+ * #6645 r4/r5: give up an owed primary pair the late open cannot sync, keeping
+ * it for turn end or settle to record its gap and tell the agent once. The
+ * reason sits on the pair object itself in the weak map; the stored entry is
+ * never replaced, so a drain or settle claim holding the exact object still
+ * owns it, and a newer touch allocates a fresh pair with no reason.
+ */
+export function giveUpPendingLatePrimaryPair(
+	pair: PendingAuxCoverageEntry,
+	reason: string,
+): void {
+	updatePairHeld(pair, { givenUpReason: reason });
+}
+
+/**
  * #6094/#6430: keep a primary pair that settle or the commit gate read,
  * watermarked with the answer it read, without spending the re-arm budget
  * (rearmCount and lastRearmedAtMs stay exactly). An empty answer is kept the
@@ -1120,6 +1278,7 @@ export function resetNapiFallbackCoverageForTests(): void {
 export function resetPendingAuxiliaryCoverage(): void {
 	pending.clear();
 	claimedPairs = new WeakSet();
+	pairHeld = new WeakMap();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
 }

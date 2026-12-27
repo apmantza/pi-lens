@@ -927,13 +927,20 @@ function drain(state: NdjsonWriterState): Promise<void> {
 	// Serialize: a single in-flight drain owns the canonical per-file queue.
 	// This guard lives in global state, so module re-evaluation cannot create a
 	// second drainer for the same path.
-	if (!state.drainPromise) {
-		state.drainPromise = Promise.resolve()
-			.then(() => drainLoop(state))
-			.finally(() => {
-				state.drainPromise = null;
-			});
-	}
+	if (state.drainPromise) return state.drainPromise;
+	// Keep draining until the queue is still empty when this promise clears
+	// its handle: a line enqueued after the loop's last check but before the
+	// old `.finally` ran stayed queued behind an already-settling flush.
+	state.drainPromise = (async () => {
+		await Promise.resolve();
+		try {
+			do {
+				await drainLoop(state);
+			} while (state.queue.length > 0);
+		} finally {
+			state.drainPromise = null;
+		}
+	})();
 	return state.drainPromise;
 }
 

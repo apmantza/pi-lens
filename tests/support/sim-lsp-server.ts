@@ -49,6 +49,16 @@ export type Peer = ReturnType<typeof createMessageConnection>;
 interface PeerRequests {
 	/** The client's `initialize` params. */
 	onInitialize?: (params: any) => void;
+	/** Each `textDocument/didOpen`, before the shared text handler. */
+	onDidOpen?: (uri: string, text: string, version: number) => void;
+	/** Each `textDocument/didSave`, with the text a server asking for it was sent. */
+	onDidSave?: (uri: string, text?: string) => void;
+	/** Called for every notification the client sends to this server. */
+	onNotification?: (method: string, params: any) => void;
+	/** Additional server capabilities merged into the initialize reply. */
+	extraCapabilities?: Record<string, unknown>;
+	/** The advertised `textDocumentSync`; defaults to the bare full-change number. */
+	textDocumentSync?: unknown;
 	/** The liveness probe of a silence that may read clean. */
 	onProbe?: () => Promise<void>;
 	/** tsserver's direct command, answered with the whole response. */
@@ -60,7 +70,17 @@ interface PeerRequests {
 /** The only simulated part: a language server process, over two pipes. */
 export function simSpawn(
 	onText: (peer: Peer, uri: string, text: string, version: number) => void,
-	{ onInitialize, onProbe, onCommand, onPull }: PeerRequests = {},
+	{
+		onInitialize,
+		onDidOpen,
+		onDidSave,
+		onNotification,
+		extraCapabilities,
+		textDocumentSync,
+		onProbe,
+		onCommand,
+		onPull,
+	}: PeerRequests = {},
 ) {
 	const peers: Peer[] = [];
 	const exits: Array<() => void> = [];
@@ -96,7 +116,8 @@ export function simSpawn(
 			onInitialize?.(params);
 			return {
 				capabilities: {
-					textDocumentSync: 1,
+					textDocumentSync: textDocumentSync ?? 1,
+					...extraCapabilities,
 					documentSymbolProvider: true,
 					workspaceSymbolProvider: true,
 					...(onCommand && {
@@ -131,6 +152,11 @@ export function simSpawn(
 		peer.onRequest("shutdown", () => null);
 		peer.onNotification("exit", exit);
 		peer.onNotification("textDocument/didOpen", (p: any) => {
+			onDidOpen?.(
+				p.textDocument.uri,
+				p.textDocument.text,
+				p.textDocument.version,
+			);
 			onText(
 				peer,
 				p.textDocument.uri,
@@ -145,6 +171,12 @@ export function simSpawn(
 				p.contentChanges.at(-1).text,
 				p.textDocument.version,
 			);
+		});
+		peer.onNotification("textDocument/didSave", (p: any) => {
+			onDidSave?.(p.textDocument.uri, p.text);
+		});
+		peer.onNotification((method: string, params: any) => {
+			onNotification?.(method, params);
 		});
 		peer.listen();
 		peers.push(peer);

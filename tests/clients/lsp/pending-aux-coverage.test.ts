@@ -21,10 +21,16 @@ import {
 	isAuxBacklogPublished,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
+	giveUpPendingLatePrimaryPair,
+	keepCutPair,
 	isPendingAuxiliaryPastRearmTtl,
+	pendingPairGivenUpReason,
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	markPendingLatePrimaryServed,
+	owedOpenIntent,
+	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	pendingAuxiliaryCoverageSize,
@@ -113,6 +119,259 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		mark(3000, undefined, ["other"]);
 		mark(1500);
 		expect(peekLatePrimaryPairsToSettle()).toEqual(pairs);
+	});
+
+	it("a new touch clears a pair's given-up reason without and with a session", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+		);
+		giveUpPendingLatePrimaryPair(
+			peekPendingLatePrimaryCoverage()[0]!,
+			"late-primary-sync-limit",
+		);
+		expect(pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!)).toBe(
+			"late-primary-sync-limit",
+		);
+		markPendingLatePrimaryCoverage("/w/a.ts", ["ts"], 2000);
+		expect(
+			pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!),
+		).toBeUndefined();
+		giveUpPendingLatePrimaryPair(
+			peekPendingLatePrimaryCoverage()[0]!,
+			"late-primary-document-declined",
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			3000,
+			undefined,
+			"session-x",
+		);
+		expect(
+			pendingPairGivenUpReason(peekPendingLatePrimaryCoverage()[0]!),
+		).toBeUndefined();
+	});
+
+	// #6645 r5 JLc9o: a status-only give-up must not replace the stored entry,
+	// or a settle claim that holds the old object drops the pair with no gap.
+	it("a given-up pair keeps the same stored object for a settle claim", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+		);
+		const pair = peekLatePrimaryPairsToSettle()[0]!;
+		giveUpPendingLatePrimaryPair(pair, "late-primary-sync-limit");
+		expect(peekLatePrimaryPairsToSettle()[0]).toBe(pair);
+	});
+
+	it("every clone of a given-up pair keeps its reason while a new touch is fresh", () => {
+		const reason = "late-primary-sync-limit";
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+		);
+		giveUpPendingLatePrimaryPair(peekLatePrimaryPairsToSettle()[0]!, reason);
+		// A re-arm mark of the same pair is a clone, not a new touch.
+		markPendingAuxiliaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			2000,
+			undefined,
+			undefined,
+			"primary",
+			"session-x",
+		);
+		expect(pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!)).toBe(
+			reason,
+		);
+		let [drained] = drainPendingAuxiliaryCoverage();
+		rearmPendingAuxiliaryCoverage(drained!, 3000);
+		expect(pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!)).toBe(
+			reason,
+		);
+		[drained] = drainPendingAuxiliaryCoverage();
+		keepCutPair(drained!, ["row"]);
+		expect(pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!)).toBe(
+			reason,
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			4000,
+			undefined,
+			"session-x",
+		);
+		expect(
+			pendingPairGivenUpReason(peekLatePrimaryPairsToSettle()[0]!),
+		).toBeUndefined();
+	});
+
+	// #6645 r6: saved and silent combine while the document was never opened;
+	// once the late open served it, a later touch starts from its own intent.
+	it("unserved intents merge, and a served pair takes the later touch alone", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: true },
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: false },
+		);
+		const [merged] = peekLatePrimaryPairsToSettle();
+		expect(merged?.intent).toEqual({ saved: true, silent: false });
+		markPendingLatePrimaryServed([merged!]);
+		expect(pendingPairServed(peekLatePrimaryPairsToSettle()[0]!)).toBe(true);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			3000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: true },
+		);
+		const [served] = peekLatePrimaryPairsToSettle();
+		expect(pendingPairServed(served!)).toBe(false);
+		expect(served?.intent).toEqual({ saved: false, silent: true });
+	});
+
+	it("a re-arm mark preserves intent and silent stays only when both asked", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: true },
+			true,
+		);
+		markPendingAuxiliaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			2000,
+			undefined,
+			undefined,
+			"primary",
+			"session-x",
+		);
+		expect(peekLatePrimaryPairsToSettle()[0]?.intent).toEqual({
+			saved: false,
+			silent: true,
+		});
+		expect(pendingPairServed(peekLatePrimaryPairsToSettle()[0]!)).toBe(true);
+	});
+
+	it("a new touch sets served from its own argument instead of inheriting it", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+			true,
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const [afterSecond] = peekLatePrimaryPairsToSettle();
+		expect(pendingPairServed(afterSecond!)).toBe(false);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			3000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: false },
+		);
+		expect(peekLatePrimaryPairsToSettle()[0]?.intent).toEqual({
+			saved: true,
+			silent: false,
+		});
+	});
+
+	it("pairs with no recorded intent default to unsaved and not silent", () => {
+		expect(
+			owedOpenIntent([
+				{ filePath: "/w/a.ts", serverId: "ts", markedAtMs: 1000 },
+			]),
+		).toEqual({ saved: false, silent: false });
+	});
+
+	it("a sessionless new touch resets served on a held pair", () => {
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			1000,
+			undefined,
+			"session-x",
+			false,
+			undefined,
+			undefined,
+			{ saved: true, silent: true },
+			true,
+		);
+		markPendingLatePrimaryCoverage(
+			"/w/a.ts",
+			["ts"],
+			2000,
+			undefined,
+			undefined,
+			false,
+			undefined,
+			undefined,
+			{ saved: false, silent: false },
+		);
+		const pair = peekLatePrimaryPairsToSettle().find(
+			(candidate) => candidate.sessionId === "session-x",
+		)!;
+		expect(pendingPairServed(pair)).toBe(false);
+		expect(pair.intent).toEqual({ saved: false, silent: false });
 	});
 
 	// Recurrence (#6528 V1): that touch moved the mark past an answer the session
