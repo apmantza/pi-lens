@@ -1812,6 +1812,23 @@ async function runGroup(
 						runner.id,
 						deltaBaselineFactKey(ctx.filePath),
 					);
+			// #6523 F8: pin a skipped dispatch's pre-rewrite baseline when the
+			// dispatch is queued, before runCollectLater can coalesce the slot.
+			if (latePlace)
+				retargetSpawnTimeoutRetry(
+					ctx.sessionId ?? "",
+					runner.id,
+					(previous: unknown) =>
+						pinRetryTarget(
+							{
+								ctx: runnerCtx,
+								semantic,
+								markedAtMs,
+								place: latePlace,
+							},
+							previous as LateRunTarget,
+						),
+				);
 			const run = async (): Promise<RunnerResult> => {
 				const startedAtMs = Date.now();
 				const result = attributeGeneratedResult(
@@ -3107,6 +3124,23 @@ interface LateRunTarget {
 	markedAtMs: number;
 	/** The delta answer from the evidence the run started with. */
 	place: (result: RunnerResult) => RunnerResult;
+	/**
+	 * #6523 F8: the first pre-skip delta answer pinned per file while the one
+	 * retry is pending. Carried by the retry target; released with it.
+	 */
+	pins?: Map<string, (result: RunnerResult) => RunnerResult>;
+}
+
+/** Keep a file's first pre-skip pin across retargets of one pending retry. */
+function pinRetryTarget(
+	target: LateRunTarget,
+	previous?: LateRunTarget,
+): LateRunTarget {
+	const pins =
+		previous?.pins ?? new Map<string, (result: RunnerResult) => RunnerResult>();
+	const place = pins.get(target.ctx.filePath) ?? target.place;
+	pins.set(target.ctx.filePath, place);
+	return { ...target, place, pins };
 }
 
 const RETRY_PENDING_NOTE =
@@ -3312,7 +3346,12 @@ async function runRunner(
 	// edits. "Not checked", never clean; the skip is recorded once per session.
 	if (!options.retry && isInSpawnTimeoutCooldown(runner.id)) {
 		if (postWrite)
-			retargetSpawnTimeoutRetry(ctx.sessionId ?? "", runner.id, target);
+			retargetSpawnTimeoutRetry(
+				ctx.sessionId ?? "",
+				runner.id,
+				(previous: unknown) =>
+					pinRetryTarget(target, previous as LateRunTarget),
+			);
 		recordDegradationOnce({
 			kind: "runner-spawn-timeout-cooldown",
 			subject: runner.id,
@@ -3345,7 +3384,7 @@ async function runRunner(
 			reserved ??= reserveSpawnTimeoutRetry(
 				ctx.sessionId ?? "",
 				runner.id,
-				target,
+				pinRetryTarget(target),
 			);
 		return true;
 	};

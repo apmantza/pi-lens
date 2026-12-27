@@ -870,7 +870,9 @@ describe("every announced retry ends with one message (#6520)", () => {
 			file: "a.ts",
 		});
 		settleSpawnTimeoutRetry(retry!, false);
-		retargetSpawnTimeoutRetry(SESSION, "spent-runner", { file: "b.ts" });
+		retargetSpawnTimeoutRetry(SESSION, "spent-runner", () => ({
+			file: "b.ts",
+		}));
 		expect(retry!.target).toBeUndefined();
 	});
 
@@ -946,6 +948,7 @@ const rowOf = (
 	message: string,
 	severity: "error" | "warning" = "warning",
 	line = 1,
+	semantic: "warning" | "blocking" = "warning",
 ) => ({
 	id: message,
 	rule: message,
@@ -955,7 +958,7 @@ const rowOf = (
 	column: 1,
 	tool: RUNNER,
 	severity,
-	semantic: "warning" as const,
+	semantic,
 });
 
 describe("a late linter result follows the delta rule (#6625, #6520)", () => {
@@ -1422,6 +1425,23 @@ describe("the retry's closing line is decided after the filters (#6523)", () => 
 		expect(delivered).toContain("b.ts: no new findings");
 	});
 
+	it("shows a blocking-only retry error and no closing line", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "BLOCKMARK", "error", 1, "blocking")],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("BLOCKMARK");
+		expect(delivered).not.toContain("checked clean");
+		expect(delivered).not.toContain("no new findings");
+		expect(delivered).not.toContain("Deferred runner slow-lint retry");
+	});
+
 	it("keeps another lane's cooldown record when the retry recovers", async () => {
 		children = ["hang", "ok"];
 		const dir = project();
@@ -1500,6 +1520,150 @@ describe("the retry's closing line is decided after the filters (#6523)", () => 
 				?.content ?? "";
 		expect(delivered).toContain("checked clean");
 		expect(delivered).toContain("Historical finding");
+	});
+});
+
+describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
+	/** One retry is pending after a.ts times out; b.ts/c.ts answer `rows`. */
+	function pinnedSetup(initialRows: string[]) {
+		let rows = initialRows;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		let afterSpawn!: () => void;
+		const spawned = new Promise<void>((resolve) => (afterSpawn = resolve));
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (ctx) => {
+					if (path.basename(ctx.filePath) === "a.ts") {
+						await safeSpawnAsync(process.execPath, ["lint"], {
+							timeout: 40,
+						});
+						afterSpawn();
+						await held;
+						return { status: "skipped", diagnostics: [], semantic: "none" };
+					}
+					return {
+						status: "succeeded",
+						semantic: "warning",
+						diagnostics: rows.map((one) =>
+							rowOf(path.resolve(ctx.filePath), one),
+						),
+					};
+				},
+			}),
+		);
+		return {
+			registry,
+			release,
+			spawned,
+			setRows: (next: string[]) => {
+				rows = next;
+			},
+		};
+	}
+
+	it("keeps b's pin across a second skipped write of b", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = write(dir, "b.ts");
+		const facts = new FactStore();
+		const { registry, release, spawned } = pinnedSetup([
+			"B-OLD-WARN",
+			"B-NEW-WARN",
+		]);
+		const first = await dispatch(registry, dir, b, true, RUNNER, { facts });
+		expect(first.diagnostics.map((d) => d.message)).toEqual([
+			"B-OLD-WARN",
+			"B-NEW-WARN",
+		]);
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		fs.writeFileSync(b, "export const v = 2;\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).not.toContain("B-NEW-WARN");
+		expect(delivered).toContain("b.ts: no new findings");
+	});
+
+	it("keeps b's pin when a skipped write to c intervenes", async () => {
+		const dirA = project();
+		const dir = project();
+		const a = write(dirA, "a.ts");
+		const b = write(dir, "b.ts");
+		const c = write(dir, "c.ts");
+		const facts = new FactStore();
+		const { registry, release, spawned } = pinnedSetup([
+			"B-OLD-WARN",
+			"B-NEW-WARN",
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dirA, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		await dispatch(registry, dir, c, true, RUNNER, { facts });
+		fs.writeFileSync(b, "export const v = 2;\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).not.toContain("B-NEW-WARN");
+		expect(delivered).toContain("b.ts: no new findings");
+	});
+
+	it("hides b's pinned old warning and shows a new warning added meanwhile", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = write(dir, "b.ts");
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup(["B-OLD-WARN"]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		setRows(["B-OLD-WARN", "B-NEW-WARN"]);
+		fs.writeFileSync(b, "export const v = 2;\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).toContain("B-NEW-WARN");
+	});
+
+	it("keeps b's pin when b is deleted and recreated while the retry is pending", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = write(dir, "b.ts");
+		const facts = new FactStore();
+		const { registry, release, spawned } = pinnedSetup(["B-OLD-WARN"]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		fs.unlinkSync(b);
+		write(dir, "b.ts");
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).toContain("b.ts: no new findings");
 	});
 });
 

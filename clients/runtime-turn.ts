@@ -2334,8 +2334,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (result.timeoutRetry === true && rowsShown) return undefined;
 		const note = `Deferred runner ${pending.runnerId} retry, ${
 			result.timeoutRetry !== true
-				? (result.failureMessage ??
-					`${path}: The retry did not finish. This file is not checked.`)
+				? result.failureMessage
 				: `${path}: ${
 						changed
 							? "the file changed, so it is not checked"

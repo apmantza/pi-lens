@@ -220,10 +220,10 @@ export function reserveSpawnTimeoutRetry<T>(
 export function retargetSpawnTimeoutRetry<T>(
 	sessionId: string,
 	runnerId: string,
-	target: T,
+	target: (previous: unknown) => T,
 ): void {
 	const retry = state().retries.get(retryKey(sessionId, runnerId));
-	if (retry?.target) retry.target = target;
+	if (retry?.target) retry.target = target(retry.target);
 }
 
 /** The target to retry, or `undefined` when a session reset cancelled it. */
