@@ -401,7 +401,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 						getVerifiedToolPath("helm", cwd, env),
 					environment: async () => {
 						environmentCalls += 1;
-						return { ...process.env, PATH: emptyDir };
+						return { PATH: emptyDir };
 					},
 				},
 			);
