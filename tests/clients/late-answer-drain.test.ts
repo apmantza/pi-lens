@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import {
 	resetLateDelta,
+	errorGoneAt,
 	setRequirePreExistingFixes,
 } from "../../clients/dispatch/late-delta.js";
 import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
@@ -53,7 +54,11 @@ import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { readTranscript, toldRow } from "../../clients/transcript-delivery.js";
+import {
+	noteLateAnswer,
+	readTranscript,
+	toldRow,
+} from "../../clients/transcript-delivery.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 import { resetDegradationLedger } from "../../clients/degradation-ledger.js";
 import {
@@ -3085,12 +3090,21 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
 		});
 		markPendingAuxiliaryCoverage(spelling, ["opengrep"], Date.now() - 2000);
+		noteLateAnswer(spelling, "opengrep", []);
 		const text = JSON.stringify(
 			(await collectSettledLateAnswers(args)) ?? null,
 		);
 		expect(text).toContain(
 			"from july (already in the file before this edit; fix it too)",
 		);
+		expect(text).toContain("code.py:3:1");
+		expect(text).not.toContain(args.cwd);
+		const error = convertLspDiagnostics([found], args.file, {
+			tool: "opengrep",
+		})[0]!;
+		expect(
+			errorGoneAt(spelling, toldRow(error, "", args.file).id.split("@")[0]!),
+		).toBeDefined();
 	});
 });
 

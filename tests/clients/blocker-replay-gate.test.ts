@@ -15,12 +15,22 @@
  * (F4), the turn-end caps were decided outside the gate (F3), and a mixed set
  * promised the LSP probe for a runner's blocker (C2).
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { judgeLateAnswer } from "../../clients/late-answer-drain.js";
+import {
+	markPendingLatePrimaryCoverage,
+	peekPendingLatePrimaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../clients/lsp/pending-aux-coverage.js";
+import { normalizeMapKey } from "../../clients/path-utils.js";
+import { setupTestEnvironment } from "./test-utils.js";
 import {
 	admitBlockerReplay,
 	commitBlockerReplay,
@@ -119,6 +129,71 @@ describe("admitBlockerReplay lifecycle (#5784)", () => {
 		for (let i = 1; i <= 1_000; i += 1) replay(`/project/src/file-${i}.ts`);
 		// Evicted: delivered once more, never held back forever by a lost key.
 		expect(replay(first)).toBe("deliver");
+	});
+});
+
+describe("late-answer blocker path identity in replay (#6122)", () => {
+	it("suppresses a replay when the late producer normalizes an alternate spelling", () => {
+		const env = setupTestEnvironment("pi-lens-replay-path-");
+		try {
+			const canonical = path.join(env.tmpDir, "src", "a.ts");
+			fs.mkdirSync(path.dirname(canonical), { recursive: true });
+			fs.writeFileSync(canonical, "const a = 1;\n");
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(canonical, past, past);
+			const nested = path.join(env.tmpDir, "nested");
+			fs.mkdirSync(nested, { recursive: true });
+			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}src${path.sep}a.ts`;
+			resetPendingAuxiliaryCoverage();
+			markPendingLatePrimaryCoverage(spelling, ["rust"], Date.now() - 2_000);
+			const pair = peekPendingLatePrimaryCoverage()[0]!;
+			const verdict = judgeLateAnswer({
+				pair,
+				entry: {
+					diags: [
+						{
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 5 },
+							},
+							severity: 1,
+							code: "E1",
+							source: "rustc",
+							message: "REPLAY-DUP",
+						},
+					],
+					publishedAt: Date.now(),
+					answerRecoveryOwed: false,
+				},
+				cwd: env.tmpDir,
+				readContent: () => fs.readFileSync(canonical, "utf8"),
+				quiet: true,
+			});
+			resetPendingAuxiliaryCoverage();
+			expect(verdict.kind).toBe("answered");
+			const kept = verdict.kind === "answered" ? verdict.kept : [];
+			const lateRow = { ...kept[0]!, unconfirmedBy: "rust" };
+			const canonicalRow = {
+				...lateRow,
+				filePath: normalizeMapKey(canonical),
+			};
+			const first = admitBlockerReplay({
+				surface: "withheld-line",
+				filePath: canonical,
+				blockers: [canonicalRow],
+			});
+			expect(first.shown).toBe("deliver");
+			commitBlockerReplay(first.commit!);
+			const second = admitBlockerReplay({
+				surface: "withheld-line",
+				filePath: canonical,
+				blockers: [lateRow],
+			});
+			expect(second.shown).toBe("suppress");
+		} finally {
+			resetPendingAuxiliaryCoverage();
+			env.cleanup();
+		}
 	});
 });
 

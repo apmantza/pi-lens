@@ -503,6 +503,12 @@
 			"test": "#5950 grid row 5: the record read by a new activation of the same session > X13 reload: file fixed outside pi: one refusal naming the re-check, then clear"
 		},
 		{
+			"file": "tests/index-two-session-blockers.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011557286) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the first prompt's turn-end message names one of the two blockers a two-write turn raised",
+			"intermittent": true,
+			"test": "#5999 addressee slots > #5999 S1: a blocker that is gone leaves its session's waiting message > P's next prompt names only its live blocker after S fixed the other and took the record"
+		},
+		{
 			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
 			"reason": "a real pi session start costs 1 to 8 s on windows-latest (windows-repeat-probe 50011570998: 10 of 11 cases pass alone, one runs 5.18 s against the default 5 s budget), so under the weekly shard load three cases time out and the next case reads the tool-set rows the timed-out one left; no budget is raised here (#6122 remainder)",
 			"intermittent": true,

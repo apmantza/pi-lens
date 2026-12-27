@@ -43,7 +43,7 @@ import {
  * and rule; without its message it read as the old one.
  */
 const placedMessage = (d: Diagnostic): string =>
-	`${crossLaneKey({ ...d, filePath: normalizeMapKey(d.filePath) })}\0${foldSpace(d.message)}`;
+	`${crossLaneKey(d)}\0${foldSpace(d.message)}`;
 
 /** Call where the run is deferred: it reads the facts a later write replaces. */
 export function lateDeltaAnswer(
