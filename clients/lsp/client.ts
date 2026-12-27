@@ -133,6 +133,7 @@ import {
 	FILE_DELETED,
 	readWatchRegistration,
 	type WatchedFileRoot,
+	watchesCreateFor,
 	WatchedFilesQueue,
 	watchedChangesFor,
 	type WatchMatcher,
@@ -645,6 +646,8 @@ export interface LSPClientInfo {
 			 * `true`. Omitted: always send.
 			 */
 			heldSendStands?: (sentAtMs: number) => boolean,
+			/** #6660: this open carries a path the service saw return; announce it directly. */
+			returned?: boolean,
 		): Promise<boolean | void>;
 		change(
 			filePath: string,
@@ -687,6 +690,14 @@ export interface LSPClientInfo {
 		announceCreated(
 			entries: ReadonlyArray<{ filePath: string; stat: BirthStat }>,
 		): void;
+		/**
+		 * #6660: deliver one watched-files event per path after the service saw
+		 * it absent and now present. Bypasses the per-client announced mark and
+		 * the bounded appearance cache: clears the old announced mark, sends
+		 * Created when a covering watcher accepts Create (and the strategy does
+		 * not skip unopened Created), else Changed, and flushes the batch.
+		 */
+		announceReturned(filePaths: readonly string[]): void;
 	};
 	getDiagnostics(filePath: string): LSPDiagnostic[];
 	/**
@@ -6953,8 +6964,10 @@ function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
 		}
 	return [...byDir].map(([key, { matcher, unreadable }]) => ({
 		registeredDir: key.slice(0, key.indexOf("\0")),
-		matcher: (fileName: string) =>
-			matcher.some((candidate) => candidate(fileName)),
+		matcher: Object.assign(
+			(fileName: string) => matcher.some((candidate) => candidate(fileName)),
+			{ acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate) },
+		),
 		...(unreadable === undefined ? {} : { unreadable }),
 	}));
 }
@@ -7043,6 +7056,89 @@ function watchedTypeForExisting(
 	return state.createdAnnounced?.has(normalizedPath)
 		? FILE_CHANGED
 		: FILE_CREATED;
+}
+
+/**
+ * #6660: the watched-files type for a path the service saw absent and present
+ * again. Created when no covering watcher exists or one accepts Create (and
+ * `skipUnopenedCreatedWatch` does not hold for an unopened path); Change-only
+ * clients take Changed. Never reads `createdAnnounced` or the bounded
+ * appearance cache.
+ */
+function returnedWatchedType(
+	state: LSPClientState,
+	filePath: string,
+	normalizedPath: string,
+): number {
+	if (
+		!state.openDocuments.has(normalizedPath) &&
+		getStrategy(state.serverId, state.launchVariant).skipUnopenedCreatedWatch
+	) {
+		return FILE_CHANGED;
+	}
+	return watchesCreateFor(
+		state.dynamicRegistrations.values(),
+		basename(filePath),
+	)
+		? FILE_CREATED
+		: FILE_CHANGED;
+}
+
+/**
+ * #6660: queue and flush a direct return notice for `filePaths`. The caller
+ * (LSPService) already made the once-per-return decision from its absence
+ * record; this clears any old announced mark and sends without consulting the
+ * per-client memory or the appearance cache. Each returned path matching
+ * `fileOperations.didCreate` gets `didCreateFiles` whatever its watched-files
+ * type is.
+ */
+function handleAnnounceReturned(
+	state: LSPClientState,
+	filePaths: readonly string[],
+): void {
+	if (!isClientAlive(state)) return;
+	const returned: Array<{ filePath: string; uri: string }> = [];
+	for (const filePath of filePaths) {
+		const normalizedPath = normalizeMapKey(filePath);
+		const uri = documentUri(state, filePath, normalizedPath);
+		const type = returnedWatchedType(state, filePath, normalizedPath);
+		enqueueWatchedChange(state, normalizedPath, uri, type, true);
+		returned.push({ filePath, uri });
+		if (type !== FILE_CREATED) {
+			// The return replaces any older announced identity; mark the path as
+			// announced so a later announce/open in the same return cannot add a
+			// second Created event.
+			const id = (state.nextCreationId ?? 0) + 1;
+			state.nextCreationId = id;
+			state.createdAnnounced?.set(normalizedPath, id);
+		}
+	}
+	state.watchQueue.flush();
+	void (async () => {
+		const didCreateUris: string[] = [];
+		for (const { filePath, uri } of returned) {
+			if (
+				await fileOperationFiltersMatch(
+					state.fileOperationFilters?.didCreate,
+					uri,
+					uri,
+					filePath,
+					filePath,
+				)
+			)
+				didCreateUris.push(uri);
+		}
+		if (didCreateUris.length > 0 && isClientAlive(state))
+			await safeSendNotification(state.connection, "workspace/didCreateFiles", {
+				files: didCreateUris.map((uri) => ({ uri })),
+			});
+	})().catch((cause: unknown) => {
+		incrementDegradationCount({
+			kind: "lsp-sibling-announcement",
+			subject: `${state.serverId}:workspace/didCreateFiles`,
+			reason: `didCreateFiles failed: ${String(cause)}`,
+		});
+	});
 }
 
 async function handleAnnounceCreated(
@@ -7384,6 +7480,7 @@ async function handleNotifyOpenOnce(
 	saved = false,
 	contentHash?: string,
 	heldSendStands?: (sentAtMs: number) => boolean,
+	returned = false,
 ): Promise<boolean> {
 	if (!isClientAlive(state)) return false;
 	const normalizedPath = normalizeMapKey(filePath);
@@ -7528,7 +7625,9 @@ async function handleNotifyOpenOnce(
 			// absent: Created
 		}
 	}
-	if (!silent) {
+	// #6660: a returned path's direct watched notice was sent by the service
+	// before this open; this open only sends the document content.
+	if (!silent && !returned) {
 		const onDisk = info !== undefined;
 		const watchedType = info
 			? watchedTypeForExisting(state, normalizedPath, info)
@@ -7872,6 +7971,8 @@ export function handleNotifyOpen(
 	contentHash?: string,
 	/** See `notify.open`. */
 	heldSendStands?: (sentAtMs: number) => boolean,
+	/** #6660: the path was seen absent and is present again. */
+	returned = false,
 ): Promise<boolean> {
 	// #3543: no dead-client check here. The queued run makes it and resolves
 	// false; an early return only duplicated that answer.
@@ -7892,6 +7993,7 @@ export function handleNotifyOpen(
 				queuedSaved,
 				wire.contentHash,
 				heldSendStands,
+				returned,
 			),
 		saved,
 		readStamp,
@@ -9835,6 +9937,7 @@ export async function createLSPClient(options: {
 				readStamp,
 				contentHash,
 				heldSendStands,
+				returned,
 			) {
 				return handleNotifyOpen(
 					state,
@@ -9847,6 +9950,7 @@ export async function createLSPClient(options: {
 					readStamp,
 					contentHash,
 					heldSendStands,
+					returned,
 				);
 			},
 			async change(filePath, content, contentHash) {
@@ -9871,6 +9975,9 @@ export async function createLSPClient(options: {
 						reason: `didCreateFiles failed: ${String(cause)}`,
 					});
 				});
+			},
+			announceReturned(filePaths) {
+				handleAnnounceReturned(state, filePaths);
 			},
 		},
 

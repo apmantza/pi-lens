@@ -903,7 +903,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		"clients/git-check-attr.ts#safeSpawn": {
 			sites: 1,
 			pins: [
-				`"git" [...args] {cwd, timeout: GIT_ATTRIBUTE_TIMEOUT_MS, resourceLabel: "generated-attributes", env: {GIT_TERMINAL_PROMPT: "0", LC_ALL: "C"}, ...(input === undefined ? {} : {input})}`,
+				`"git" [...args] {cwd, timeout: GIT_ATTRIBUTE_TIMEOUT_MS, resourceLabel: "generated-attributes", env: {GIT_TERMINAL_PROMPT: "0", LC_ALL: "C"}, ...(input === undefined ? {} : {input}), ...(maxBuffer === undefined ? {} : {maxBuffer})}`,
 			],
 		},
 	}),

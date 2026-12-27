@@ -110,6 +110,8 @@ export interface WatchMatcher {
 	 * no filesystem call runs before admission's no-I/O refusals.
 	 */
 	readonly registeredRoot?: string;
+	/** #6660: whether its LSP `WatchKind` accepts Create (bit 1; omitted = 7). */
+	readonly acceptsCreate: boolean;
 }
 
 /** #6637: one outside-folder candidate a registration names. */
@@ -183,7 +185,16 @@ const NAME_SEGMENT =
 	/^(?:[\w .~-]|\*|\?)*(?:\{[\w .~*?-]+(?:,[\w .~*?-]+)+\}(?:[\w .~-]|\*|\?)*)?$/;
 
 /** A watcher this client cannot read covers everything: send, never drop. */
-const matchAll: WatchMatcher = () => true;
+const matchAll: WatchMatcher = Object.assign(() => true, {
+	acceptsCreate: true,
+});
+
+function matcherFor(
+	match: (fileName: string) => boolean,
+	acceptsCreate: boolean,
+): WatchMatcher {
+	return Object.assign(match, { acceptsCreate });
+}
 
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
@@ -282,6 +293,13 @@ interface ParsedWatcher {
 	unreadableRoot?: { registeredDir: string; detail: string };
 }
 
+function watcherAcceptsCreate(watcher: unknown): boolean {
+	const kind = (watcher as { kind?: unknown } | null | undefined)?.kind;
+	// LSP WatchKind: 1 Create, 2 Change, 4 Delete; omitted is 7. An unreadable
+	// value conservatively accepts Create.
+	return typeof kind !== "number" || !Number.isFinite(kind) || (kind & 1) !== 0;
+}
+
 function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
 		?.globPattern;
@@ -301,8 +319,10 @@ function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 	try {
 		// `dot` and `nocase` only widen the match.
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
-		const matcher = ((fileName: string) =>
-			glob.match(fileName)) as WatchMatcher;
+		const matcher = matcherFor(
+			(fileName: string) => glob.match(fileName),
+			watcherAcceptsCreate(watcher),
+		);
 		const root = readWatcherRootText(
 			pattern,
 			isRelative ? (globPattern as { baseUri?: unknown }).baseUri : undefined,
@@ -375,6 +395,24 @@ export function readWatchRegistration(
 }
 
 /**
+ * #6660: whether a server accepts Created for `fileName`. A covering watcher
+ * that declares only Change events makes this false; no covering watcher
+ * (including a server that registered none) keeps the existing Created
+ * default.
+ */
+export function watchesCreateFor(
+	registrations: Iterable<{ readonly watchers?: readonly WatchMatcher[] }>,
+	fileName: string,
+): boolean {
+	const covering = [...registrations]
+		.flatMap((registration) => registration.watchers ?? [])
+		.filter((matcher) => matcher(fileName));
+	return (
+		covering.length === 0 || covering.some((matcher) => matcher.acceptsCreate)
+	);
+}
+
+/**
  * The matchers of one `workspace/didChangeWatchedFiles` registration.
  * `onUnreadable` hears of each part that could not be read. A relative
  * pattern is anchored at `baseRoot` when the caller supplies it.
@@ -393,8 +431,9 @@ export function readWatchMatchers(
 	return watchers.map((watcher) => {
 		const parsed = parseWatcher(watcher, baseRoot);
 		if (parsed.matcher) return parsed.matcher;
+		const acceptsCreate = watcherAcceptsCreate(watcher);
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-		return matchAll;
+		return acceptsCreate ? matchAll : matcherFor(() => true, false);
 	});
 }
 

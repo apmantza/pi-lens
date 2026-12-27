@@ -213,7 +213,11 @@ import {
 	PRIMARY_SERVER_SOURCES,
 } from "./clients/cascade-format.js";
 import { initLSPConfig } from "./clients/lsp/config.js";
-import { getLSPService, resetLSPService } from "./clients/lsp/capabilities.js";
+import {
+	getLSPService,
+	peekLSPService,
+	resetLSPService,
+} from "./clients/lsp/capabilities.js";
 import { shouldInitializeSessionRoot } from "./clients/lsp/session-roots.js";
 import { warmLspService } from "./clients/lsp-lazy.js";
 import {
@@ -4607,7 +4611,7 @@ function activateExtension(
 	// turn ended through the SAME turn-end cascade seam (append a CascadeRun the
 	// next turn_end merges), reusing the existing neighbor→turn-end formatting —
 	// previously this outcome was logs-only, a silent under-report (#533).
-	registerCascadeTierReconcileTask(() => getLSPService(), {
+	registerCascadeTierReconcileTask(() => peekLSPService(), {
 		// #4495 round 3: the whole neighbour goes through, so its read bound
 		// (`touchedAt`) reaches the run with its publish stamp.
 		onResolvedFound: (neighbor) => {

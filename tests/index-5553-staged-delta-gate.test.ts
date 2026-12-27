@@ -1579,12 +1579,23 @@ describe("#6621 a read that lands while the event loop is blocked", () => {
 			if (stat.split(") ")[1]?.startsWith("Z")) return;
 		}
 	};
+	/** Spin until the process has stopped itself before exec. */
+	const untilStopped = (pid: number | undefined): void => {
+		if (pid === undefined) throw new Error("dry-run child has no pid");
+		const end = performance.now() + 8_000;
+		while (performance.now() < end) {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+			if (stat.split(") ")[1]?.startsWith("T")) return;
+		}
+		throw new Error(`dry-run child ${pid} did not stop`);
+	};
 
 	/**
-	 * Real children only. The first `git commit --dry-run` is stopped at birth
-	 * and finishes inside an I/O callback while another child's SIGCHLD is
-	 * pending, so Node emits its `exit` before its `data`; the helper's `exit`
-	 * then holds the loop past the grace. `order` says whether that happened.
+	 * Real children only. The first `git commit --dry-run` stops itself before
+	 * exec, so it cannot finish before the stop lands, and finishes inside an
+	 * I/O callback while another child's SIGCHLD is pending, so Node emits its
+	 * `exit` before its `data`; the helper's `exit` then holds the loop past
+	 * the grace. `order` says whether that happened.
 	 */
 	function forceDryRunRace(): { order: string } {
 		const forced = { order: "" };
@@ -1592,17 +1603,27 @@ describe("#6621 a read that lands while the event loop is blocked", () => {
 		childProcess.spawn = ((
 			...call: Parameters<typeof realSpawn>
 		): ReturnType<typeof realSpawn> => {
-			const child = realSpawn(...call);
 			if (raced || !(call[1] as readonly string[]).includes("--dry-run"))
-				return child;
+				return realSpawn(...call);
 			raced = true;
+			const child = realSpawn(
+				"sh",
+				[
+					"-c",
+					'kill -STOP "$$"; exec "$@"',
+					"sh",
+					call[0],
+					...(call[1] as readonly string[]),
+				],
+				call[2],
+			);
 			child.stdout?.once("data", () => {
 				forced.order ||= "data-first";
 			});
 			child.once("exit", () => {
 				forced.order ||= "exit-first";
 			});
-			process.kill(child.pid as number, "SIGSTOP");
+			untilStopped(child.pid);
 			setImmediate(() => {
 				const helper = realSpawn("true", [], { stdio: "ignore" });
 				helper.on("exit", () => block(200));

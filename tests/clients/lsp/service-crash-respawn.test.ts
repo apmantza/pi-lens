@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as clientModule from "../../../clients/lsp/client.js";
 import { publicationCountsForPath } from "../../../clients/lsp/diagnostic-evidence.js";
 import { LSPService } from "../../../clients/lsp/index.js";
+import { resetPendingAuxiliaryCoverage } from "../../../clients/lsp/pending-aux-coverage.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { createMockState } from "./mock-client-state.js";
@@ -200,10 +201,12 @@ const DISPATCH = {
 // dropped after each case, so no describe reads a list an earlier describe
 // armed (a shuffled run orders the describes freely).
 beforeEach(() => {
+	resetPendingAuxiliaryCoverage();
 	_setServersForFileForTests(getServersForFileWithConfig);
 });
 afterEach(() => {
 	_setServersForFileForTests(undefined);
+	resetPendingAuxiliaryCoverage();
 });
 
 describe("#3501 — a touch-debounce entry does not outlive its client", () => {

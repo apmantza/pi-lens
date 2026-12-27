@@ -21,9 +21,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getProjectIgnoreMatcher } from "./file-utils.js";
 import {
-	classifyGeneratedOrArtifactDetailed,
-	type GeneratedArtifactClassification,
-	isDeclarationFile,
 	probeSourceGeneratedArtifact,
 	SourceAttributeBatch,
 } from "./generated-artifacts.js";
@@ -475,49 +472,6 @@ function logSourceWalkSkipsIfAny(
 }
 
 /**
- * Full verdict+evidence form of {@link shouldSkipGeneratedOrArtifact} (#1107
- * phase 2) — exposes `classifyGeneratedOrArtifactDetailed`'s `"override"`
- * outcome (a WEAK name-only match the content-probe escape hatch rescued)
- * AND, for a `"generated"` verdict, WHICH evidence tier decided it, so
- * `classifyEntry` can count a genuine skip, a rescue, and the residual
- * "unconfirmed name-only skip" bucket all distinctly. See
- * `GeneratedArtifactEvidence`'s doc for why the tier split matters: a
- * tool-facing notice keyed on the RAW skip count fires permanently on any
- * repo with a lockfile, drowning the signal it exists to surface.
- */
-function classifySkipGeneratedOrArtifact(
-	filePath: string,
-	options?: Pick<
-		SourceCollectionOptions,
-		"includeGenerated" | "includeDeclarationFiles" | "inspectGeneratedHeaders"
-	>,
-): GeneratedArtifactClassification {
-	const includeDeclarations = options?.includeDeclarationFiles === true;
-	if (options?.includeGenerated === true) {
-		return !includeDeclarations && isDeclarationFile(filePath)
-			? { verdict: "generated", evidence: "strong" }
-			: { verdict: "clean" };
-	}
-
-	return classifyGeneratedOrArtifactDetailed(filePath, {
-		readContentHeader: options?.inspectGeneratedHeaders !== false,
-		includeDeclarations: !includeDeclarations,
-	});
-}
-
-function shouldSkipGeneratedOrArtifact(
-	filePath: string,
-	options?: Pick<
-		SourceCollectionOptions,
-		"includeGenerated" | "includeDeclarationFiles" | "inspectGeneratedHeaders"
-	>,
-): boolean {
-	return (
-		classifySkipGeneratedOrArtifact(filePath, options).verdict === "generated"
-	);
-}
-
-/**
  * Extract the basename (filename without extension) from a path.
  */
 function getBasename(filePath: string): string {
@@ -600,28 +554,39 @@ export function filterSourceFiles(
 		"includeGenerated" | "includeDeclarationFiles" | "inspectGeneratedHeaders"
 	>,
 ): string[] {
-	// Track which files we're keeping and why we're skipping others
 	const keep: string[] = [];
-	const skipReasons = new Map<string, string>(); // skipped file -> kept source
-	// This is itself one enumeration over `filePaths`, so a per-call memo is
-	// safe by the same point-in-time-snapshot reasoning as the directory
-	// walkers below (refs #191).
+	// This is itself one enumeration over `filePaths`, so per-call memos and the
+	// per-call attribute batch are safe by the same point-in-time-snapshot
+	// reasoning as the directory walkers below (refs #191).
 	const probeCache = createArtifactProbeCache();
+	const attributeBatch = new SourceAttributeBatch();
 
 	for (const filePath of filePaths) {
-		const sourceSibling = findSourceSibling(filePath, probeCache);
-		if (sourceSibling) {
-			// This is a build artifact, skip it
-			skipReasons.set(filePath, sourceSibling);
-		} else if (shouldSkipGeneratedOrArtifact(filePath, options)) {
-			// Generated/codegen outputs are not hand-written source.
-			skipReasons.set(filePath, "generated-or-artifact");
-		} else {
-			// No higher-precedence source, keep it
-			keep.push(filePath);
+		if (findSourceSibling(filePath, probeCache)) continue;
+		const probe = probeSourceGeneratedArtifact(
+			filePath,
+			options,
+			attributeBatch.memo,
+		);
+		if ("pending" in probe) {
+			attributeBatch.push(filePath, probe.pending, options);
+			continue;
 		}
+		// Generated/codegen outputs are not hand-written source.
+		if (probe.classification.verdict === "generated") continue;
+		attributeBatch.pushResolved(filePath);
 	}
-
+	attributeBatch.flush({
+		maxFiles: filePaths.length,
+		pushKept(filePath) {
+			keep.push(filePath);
+		},
+		counters: {
+			generatedOrArtifactSkips: 0,
+			generatedNameOnlySkips: 0,
+			generatedNameOverrides: 0,
+		},
+	});
 	return keep;
 }
 

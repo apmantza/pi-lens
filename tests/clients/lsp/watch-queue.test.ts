@@ -8,6 +8,7 @@ import {
 	WATCH_BIRTH_MARGIN_MS,
 	WATCH_DEBOUNCE_MS,
 	readWatchMatchers,
+	watchesCreateFor,
 	WatchedFilesQueue,
 	watchedChangesFor,
 	watchedTypeForOpen,
@@ -285,6 +286,18 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		const globPattern = { baseUri: "file://%zz", pattern: "*.gleam" };
 		expect(sent([{ globPattern, kind: 1 }], "a.gleam")).toBe(true);
 		expect(sent([{ globPattern, kind: 1.5 }], "a.erl")).toBe(false);
+	});
+
+	it("keeps a readable Change-only kind when the glob is unreadable, matching every name", () => {
+		const unreadable: string[] = [];
+		const watchers = readWatchMatchers(
+			{ watchers: [{ globPattern: "**/[Cc]argo.toml", kind: 2 }] },
+			(detail) => unreadable.push(detail),
+		);
+		expect(unreadable).toHaveLength(1);
+		expect(watchers).toHaveLength(1);
+		expect(watchers[0]?.("src/anything.ts")).toBe(true);
+		expect(watchesCreateFor([{ watchers }], "src/anything.ts")).toBe(false);
 	});
 
 	it.each([

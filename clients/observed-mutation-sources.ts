@@ -20,7 +20,7 @@
  * entry, the attributed change-log receipt and the deferred format at
  * `agent_settled` are the SAME code path a `write` takes.
  */
-import { getLSPService } from "./lsp/capabilities.js";
+import { peekLSPService } from "./lsp/capabilities.js";
 import { getMutationBridge } from "./mutation-bridge.js";
 import type { ObservedReplayEntry } from "./observed-mutation.js";
 import { getFileDiagnosticSummaries } from "./widget-state.js";
@@ -70,7 +70,7 @@ export function collectTrackedPaths(args: TrackedPathArgs): string[] {
 	}
 	if (args.cwd) {
 		try {
-			add(getLSPService().getOpenDocumentPaths(args.cwd));
+			add(peekLSPService()?.getOpenDocumentPaths(args.cwd) ?? []);
 		} catch {
 			// No pool, or a client torn down mid-enumeration.
 		}

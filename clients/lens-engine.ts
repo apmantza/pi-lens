@@ -27,7 +27,7 @@ import {
 } from "./instance-registry.js";
 import { resolveLanguageScope } from "./language-registry.js";
 import { initLSPConfig } from "./lsp/config.js";
-import { getLSPService } from "./lsp/capabilities.js";
+import { peekLSPService } from "./lsp/capabilities.js";
 import { slowStartRetryNotice } from "./lsp/client-registry.js";
 import { acquireWarmWordIndex } from "./mcp/analyze.js";
 import {
@@ -278,14 +278,17 @@ export interface LspStatus {
 			message: string;
 		}>;
 	}>;
-	brokenServers: ReturnType<
-		ReturnType<typeof getLSPService>["getBrokenStatus"]
+	brokenServers: Awaited<
+		ReturnType<
+			NonNullable<ReturnType<typeof peekLSPService>>["getBrokenStatus"]
+		>
 	>;
 }
 
 /** Alive LSP client count + per-server status. */
 export function lspStatus(): LspStatus {
-	const lsp = getLSPService();
+	const lsp = peekLSPService();
+	if (!lsp) return { aliveClients: 0, servers: [], brokenServers: [] };
 	return {
 		aliveClients: lsp.getAliveClientCount(),
 		servers: lsp.getStatus(),

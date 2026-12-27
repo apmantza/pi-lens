@@ -24,7 +24,7 @@ import {
 	nonNegativeIntEnv,
 	positiveIntEnv,
 } from "../env-utils.js";
-import { detectFileRole } from "../file-role.js";
+import { testGateRole } from "../file-role.js";
 import { getProjectIgnoreMatcher, isExcludedDirName } from "../file-utils.js";
 import { logLatency, phaseFinished, phaseStarted } from "../latency-logger.js";
 import {
@@ -1644,7 +1644,7 @@ export class WorkspaceSweep {
 				// runner skips on the same file.
 				const filteredDiagnostics = diagnostics
 					? applyAuxiliarySuppressions(diagnostics, content, {
-							fileRole: detectFileRole(filePath, content),
+							fileRole: testGateRole(filePath),
 							filePath,
 							scanRoot: root,
 						})
