@@ -179,7 +179,9 @@ const BEST_EFFORT_LOCK_CALLS = [
  *  consumers like `runner-helpers.ts`'s managed tools-dir path, never racy). */
 function isBestEffortGlobalDirWriter(source: string): boolean {
 	const code = stripSource(source, { strings: "blank" });
-	const callsGlobalDir = /\bgetGlobalPiLensDir\s*\(/.test(code);
+	const callsGlobalDir = /\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(
+		code,
+	);
 	const callsBestEffortLock = BEST_EFFORT_LOCK_CALLS.some((needle) =>
 		code.includes(needle),
 	);
@@ -412,7 +414,7 @@ function topLevelFunctionBodies(strippedCode: string): Map<string, string> {
 function hazardousExportedNames(strippedCode: string): string[] {
 	const bodies = topLevelFunctionBodies(strippedCode);
 	const callsPrimitiveDirectly = (body: string): boolean =>
-		/\bgetGlobalPiLensDir\s*\(/.test(body) ||
+		/\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(body) ||
 		BEST_EFFORT_LOCK_CALLS.some((needle) => body.includes(needle));
 	const hazardous = new Set<string>();
 	for (const [name, body] of bodies) {
@@ -501,7 +503,7 @@ describe("clients/ hazardous exported registry symbols stay derived, not guessed
 		const direct = new Set<string>();
 		for (const [name, body] of bodies) {
 			if (
-				/\bgetGlobalPiLensDir\s*\(/.test(body) ||
+				/\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(body) ||
 				BEST_EFFORT_LOCK_CALLS.some((needle) => body.includes(needle))
 			) {
 				direct.add(name);
@@ -663,7 +665,7 @@ function touchesGlobalDirRegistry(
 	if (!namesTargetFile) return undefined;
 	const referencesHome =
 		/\bPI_LENS_HOME\b/.test(commentsBlankedStringsKept) ||
-		/\bgetGlobalPiLensDir\s*\(/.test(stringsBlankedCode);
+		/\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(stringsBlankedCode);
 	return referencesHome
 		? { reason: "target-file", matchedSymbols: [] }
 		: undefined;
@@ -800,8 +802,8 @@ function isIsolated(
 	if (
 		mockOverridesSymbol(
 			commentsBlankedStringsKept,
-			"file-utils.js",
-			"getGlobalPiLensDir",
+			"probe-home-state.js",
+			"machineStateDir",
 		)
 	) {
 		return true;
@@ -907,7 +909,7 @@ describe("no tests/**/*.test.ts file drives a producer's registry against the ru
 				remediation:
 					"Pin this file's own process.env.PI_LENS_HOME in beforeEach/" +
 					"afterEach (tests/clients/lsp-budget.test.ts's shape), or mock " +
-					"clients/file-utils.js's getGlobalPiLensDir (tests/clients/" +
+					"clients/probe-home-state.js's machineStateDir (tests/clients/" +
 					"instance-registry.test.ts's shape) — see #3042/#3050.",
 			});
 			expect(audit.problems).toEqual([]);
@@ -1168,6 +1170,61 @@ describe("no tests/**/*.test.ts file drives a producer's registry against the ru
 			commentsBlankedStringsKept.includes(`"${filename}"`),
 		);
 		expect(quotedOnly).toBe(false);
+	});
+
+	it("CR7: mocking file-utils getGlobalPiLensDir no longer isolates a producer that calls machineStateDir", () => {
+		const oldIdiom = [
+			'import { registerInstance } from "../../clients/instance-registry.js";',
+			'vi.mock("../../clients/file-utils.js", async (importOriginal) => {',
+			"	const actual = await importOriginal();",
+			'	return { ...actual, getGlobalPiLensDir: () => "/tmp/pinned" };',
+			"});",
+			'registerInstance("/x");',
+		].join("\n");
+		const newIdiom = oldIdiom
+			.replace("file-utils.js", "probe-home-state.js")
+			.replace("getGlobalPiLensDir", "machineStateDir");
+		for (const [source, expected] of [
+			[oldIdiom, false],
+			[newIdiom, true],
+		] as const) {
+			const commentsBlankedStringsKept = stripSource(source, {
+				strings: "keep",
+			});
+			const stringsBlankedCode = stripSource(source, { strings: "blank" });
+			const touch = touchesGlobalDirRegistry(
+				commentsBlankedStringsKept,
+				stringsBlankedCode,
+			);
+			expect(touch?.matchedSymbols).toEqual(["registerInstance"]);
+			expect(
+				isIsolated(
+					commentsBlankedStringsKept,
+					stringsBlankedCode,
+					touch?.matchedSymbols ?? [],
+				),
+			).toBe(expected);
+		}
+	});
+
+	it("folder resolver parity: getGlobalPiLensDir and machineStateDir agree on overrides and defaults", async () => {
+		const { getGlobalPiLensDir } = await import("../../clients/file-utils.js");
+		const { machineStateDir } =
+			await import("../../clients/probe-home-state.js");
+		try {
+			vi.stubEnv("PI_LENS_HOME", "");
+			expect(getGlobalPiLensDir()).toBe(machineStateDir());
+			for (const value of [
+				"/tmp/registry-override",
+				"relative-home",
+				"C:\\Users\\agent\\.pi-lens",
+			]) {
+				vi.stubEnv("PI_LENS_HOME", value);
+				expect(getGlobalPiLensDir()).toBe(machineStateDir());
+			}
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
 	it("reviewer probe (round 2, F4a): a bare reference passthrough with no trailing call does not isolate", () => {

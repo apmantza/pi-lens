@@ -1105,6 +1105,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the real Biome binary's wrapping at the 80-column boundary is the subject; a mocked spawn can only restate the argv the fix chose",
 	},
+	// 2026-12-27 (#6647): the subject is git's own `check-attr` answer over a
+	// real repository, and the real dispatcher, project scan and commit gate
+	// over it; a stub would encode the wrong attribute premise.
+	"real-process-spawn:clients/git-generated-attributes.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"git's own check-attr answer, cache invalidation on attribute/index changes, and the real dispatch, project-scan and commit-gate paths over a real repository; a stub would encode the premise",
+	},
 	// 2026-10-22 (#4739): real `bash -c` is the oracle for whether each
 	// spelling of git or its verb runs `git commit` or `git push`; the gate
 	// read token text no shell reads, and a stubbed shell decodes nothing.

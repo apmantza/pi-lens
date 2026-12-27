@@ -27,7 +27,9 @@ import {
 	dispatchForFile,
 	formatLatencyReport,
 	getLatencyReports,
+	isAttributeGeneratedFile,
 	isPromotableWarning,
+	isSecretScanRunner,
 	recheckRunners,
 	type RunnerLatency,
 	RunnerRegistry,
@@ -4034,18 +4036,24 @@ function selectSeedLanes(
 	};
 	const kind = base.kind;
 	if (!kind) return { skip: "no-kind" };
-	if (base.fileRole === "generated") return { skip: "generated" };
+	const attributeGenerated = isAttributeGeneratedFile(base);
+	if (base.fileRole === "generated" && !attributeGenerated)
+		return { skip: "generated" };
 	const groups = withSpotbugsGroup(
 		kind,
 		getDispatchGroupsForKind(kind, pi),
 		base,
 	).flatMap((group) => {
 		const runnerIds = group.runnerIds.filter(
-			(id) => isPreEditSeedRunner(id, spanless) && admit(id),
+			(id) =>
+				isPreEditSeedRunner(id, spanless) &&
+				admit(id) &&
+				(!attributeGenerated || isSecretScanRunner(id)),
 		);
 		return runnerIds.length > 0 ? [{ ...group, runnerIds }] : [];
 	});
-	if (groups.length === 0) return { skip: "no-linter" };
+	if (groups.length === 0)
+		return { skip: attributeGenerated ? "generated" : "no-linter" };
 	// An unregistered id reads the disk too: refusing it content is the safe side.
 	const readsDisk =
 		copyAt !== undefined &&

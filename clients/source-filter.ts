@@ -24,6 +24,8 @@ import {
 	classifyGeneratedOrArtifactDetailed,
 	type GeneratedArtifactClassification,
 	isDeclarationFile,
+	probeSourceGeneratedArtifact,
+	SourceAttributeBatch,
 } from "./generated-artifacts.js";
 import {
 	isCodeKindFile,
@@ -278,23 +280,35 @@ export interface SourceCollectionOptions {
 function createKeptFilesAccumulator(
 	maxFiles: number,
 	prioritizeCodeKinds: boolean,
-): { push(file: string): void; isFull(): boolean; list(): string[] } {
+): {
+	push(file: string): void;
+	isFull(): boolean;
+	remaining(): number;
+	list(): string[];
+} {
 	if (!prioritizeCodeKinds) {
 		const files: string[] = [];
+		const remaining = () => Math.max(0, maxFiles - files.length);
 		return {
-			push: (file) => void files.push(file),
-			isFull: () => files.length >= maxFiles,
+			push(file) {
+				if (remaining() > 0) files.push(file);
+			},
+			isFull: () => remaining() === 0,
+			remaining,
 			list: () => files,
 		};
 	}
 	const codeFiles: string[] = [];
 	const otherFiles: string[] = [];
+	const remaining = () => Math.max(0, maxFiles - codeFiles.length);
 	return {
 		push(file) {
-			if (isCodeKindFile(file)) codeFiles.push(file);
-			else if (otherFiles.length < maxFiles) otherFiles.push(file);
+			if (isCodeKindFile(file)) {
+				if (remaining() > 0) codeFiles.push(file);
+			} else if (otherFiles.length < maxFiles) otherFiles.push(file);
 		},
-		isFull: () => codeFiles.length >= maxFiles,
+		isFull: () => remaining() === 0,
+		remaining,
 		list: () => [...codeFiles, ...otherFiles].slice(0, maxFiles),
 	};
 }
@@ -373,6 +387,17 @@ export interface SourceCollectionResult {
 	generatedDirSkips?: number;
 	generatedNameOverrides?: number;
 	generatedNameOnlySkips?: number;
+	/**
+	 * Files classified generated ONLY by the repository's
+	 * `linguist-generated` attribute (#6647). They leave `files`, while the
+	 * project scan runs secret checks over them; absent when none.
+	 */
+	attributeGeneratedFiles?: string[];
+	/**
+	 * True when attribute-generated secret files were left out of the one
+	 * `maxFiles` budget (ordinary files take their slots first) (#6647 CR8b).
+	 */
+	attributeGeneratedFilesTruncated?: boolean;
 	/**
 	 * Directory entries the walk touched (#1979), ignored and skipped ones
 	 * included: the unit the entry budget counts. With the walk's wall time it
@@ -674,6 +699,8 @@ function classifyEntry(
 	probeCache?: ArtifactProbeCache,
 	skipCounters?: SourceWalkSkipCounters,
 	siblings?: DirectoryListing,
+	attributeBatch?: SourceAttributeBatch,
+	folderPath?: string,
 ): { recurseInto?: string; keepFile?: string } {
 	const { ignoreMatcher, extraExcludePatterns, extensions, options } = cfg;
 	if (entry.isDirectory()) {
@@ -732,7 +759,18 @@ function classifyEntry(
 		// content-CONFIRMED skip (expected, not a coverage-hole signal) from
 		// the residual "name-only" skip (unconfirmed — the one bucket a
 		// tool-facing notice should actually key off).
-		const classification = classifySkipGeneratedOrArtifact(fullPath, options);
+		const probe = probeSourceGeneratedArtifact(
+			fullPath,
+			options,
+			attributeBatch?.memo,
+			folderPath,
+		);
+		if ("pending" in probe) {
+			if (!attributeBatch) return {};
+			attributeBatch.push(fullPath, probe.pending, options);
+			return {};
+		}
+		const classification = probe.classification;
 		if (classification.verdict === "generated") {
 			if (skipCounters) {
 				skipCounters.generatedOrArtifactSkips += 1;
@@ -746,6 +784,10 @@ function classifyEntry(
 			skipCounters.generatedNameOverrides += 1;
 		}
 		if (options?.includeFile?.(fullPath) === false) return {};
+		if (attributeBatch && attributeBatch.pendingCount > 0) {
+			attributeBatch.pushResolved(fullPath);
+			return {};
+		}
 		return { keepFile: fullPath };
 	}
 	return {};
@@ -803,15 +845,31 @@ export function collectSourceFilesWithBudget(
 	const budget = createEntryBudget(cfg.maxScanEntries);
 	// #1107: per-walk skip counters, discarded on return like the probe cache.
 	const skipCounters = createSourceWalkSkipCounters();
+	const attributeBatch = new SourceAttributeBatch();
+	const attributeHost = {
+		maxFiles: cfg.maxFiles,
+		includeFile: cfg.options?.includeFile,
+		counters: skipCounters,
+		pushKept(filePath: string): void {
+			kept.push(filePath);
+		},
+	};
 
 	// #761: immediate-descent recursion driver (result-array order preserved),
 	// with both caps kept as this walker's own per-entry policy: the hard
 	// `maxFiles` results cap (#250) is checked BEFORE charging the entry budget
 	// (#760), and a file that reaches `maxFiles` is the last one kept — the cap
 	// then trips on the following entry, matching the pre-#761 loop exactly.
+	let lastSiblings: DirectoryListing | undefined;
+	let lastFolder = rootDir;
 	walkTreeRecursiveSync(rootDir, (entry, fullPath, siblings) => {
 		if (kept.isFull()) return "stop"; // hard cap (#250)
 		if (!chargeEntryBudget(budget)) return "stop"; // entry budget (#760)
+		const folder =
+			siblings === lastSiblings
+				? lastFolder
+				: (lastFolder = path.dirname(fullPath));
+		lastSiblings = siblings;
 		const { recurseInto, keepFile } = classifyEntry(
 			entry,
 			fullPath,
@@ -819,11 +877,26 @@ export function collectSourceFilesWithBudget(
 			probeCache,
 			skipCounters,
 			siblings,
+			attributeBatch,
+			folder,
 		);
 		if (recurseInto) return "recurse";
 		if (keepFile) kept.push(keepFile);
+		if (
+			attributeBatch.pendingCount >= 256 ||
+			(attributeBatch.pendingCount >= 32 &&
+				attributeBatch.pendingCount >= kept.remaining())
+		) {
+			attributeBatch.flush(attributeHost);
+			if (kept.isFull()) return "stop";
+		}
 		return "skip";
 	});
+	attributeBatch.flush(attributeHost);
+	const attributeResult = attributeBatch.attributeResult(
+		kept.list().length,
+		cfg.maxFiles,
+	);
 	logSourceWalkSkipsIfAny(rootDir, skipCounters);
 	return {
 		files: kept.list(),
@@ -833,6 +906,12 @@ export function collectSourceFilesWithBudget(
 		generatedDirSkips: skipCounters.generatedDirSkips,
 		generatedNameOverrides: skipCounters.generatedNameOverrides,
 		generatedNameOnlySkips: skipCounters.generatedNameOnlySkips,
+		...(attributeResult.attributeGeneratedFiles.length > 0 && {
+			attributeGeneratedFiles: attributeResult.attributeGeneratedFiles,
+		}),
+		...(attributeResult.attributeGeneratedFilesTruncated && {
+			attributeGeneratedFilesTruncated: true,
+		}),
 		entriesVisited: budget.visited,
 	};
 }
@@ -886,17 +965,33 @@ export async function collectSourceFilesWithBudgetAsync(
 	const budget = createEntryBudget(cfg.maxScanEntries);
 	// #1107: per-walk skip counters, discarded on return like the probe cache.
 	const skipCounters = createSourceWalkSkipCounters();
+	const attributeBatch = new SourceAttributeBatch();
+	const attributeHost = {
+		maxFiles: cfg.maxFiles,
+		includeFile: cfg.options?.includeFile,
+		counters: skipCounters,
+		pushKept(filePath: string): void {
+			kept.push(filePath);
+		},
+	};
 
 	// #761: shared depth-first stack driver (its reverse-push mirrors the sync
 	// collector's left-to-right recursion). The async collector charges the
 	// entry budget (#760) FIRST, then checks the `maxFiles` cap immediately
 	// after keeping a file — subtly different from the sync collector's ordering
 	// but preserved verbatim, so both stay byte-identical to their pre-#761 form.
+	let lastSiblings: DirectoryListing | undefined;
+	let lastFolder = rootDir;
 	await walkTreeStackAsync(
 		rootDir,
 		(entry, fullPath, siblings) => {
 			options?.onEntryVisited?.();
 			if (!chargeEntryBudget(budget)) return "stop"; // entry budget (#760)
+			const folder =
+				siblings === lastSiblings
+					? lastFolder
+					: (lastFolder = path.dirname(fullPath));
+			lastSiblings = siblings;
 			const { recurseInto, keepFile } = classifyEntry(
 				entry,
 				fullPath,
@@ -904,11 +999,21 @@ export async function collectSourceFilesWithBudgetAsync(
 				probeCache,
 				skipCounters,
 				siblings,
+				attributeBatch,
+				folder,
 			);
 			if (recurseInto) return "recurse";
 			if (keepFile) {
 				kept.push(keepFile);
 				if (kept.isFull()) return "stop"; // hard cap (#250)
+			}
+			if (
+				attributeBatch.pendingCount >= 256 ||
+				(attributeBatch.pendingCount >= 32 &&
+					attributeBatch.pendingCount >= kept.remaining())
+			) {
+				attributeBatch.flush(attributeHost);
+				if (kept.isFull()) return "stop";
 			}
 			return "skip";
 		},
@@ -924,6 +1029,11 @@ export async function collectSourceFilesWithBudgetAsync(
 			beforeWalk: () => cfg.ignoreMatcher.ensureTrackedIndex(),
 		},
 	);
+	attributeBatch.flush(attributeHost);
+	const attributeResult = attributeBatch.attributeResult(
+		kept.list().length,
+		cfg.maxFiles,
+	);
 
 	logSourceWalkSkipsIfAny(rootDir, skipCounters);
 	return {
@@ -934,6 +1044,12 @@ export async function collectSourceFilesWithBudgetAsync(
 		generatedDirSkips: skipCounters.generatedDirSkips,
 		generatedNameOverrides: skipCounters.generatedNameOverrides,
 		generatedNameOnlySkips: skipCounters.generatedNameOnlySkips,
+		...(attributeResult.attributeGeneratedFiles.length > 0 && {
+			attributeGeneratedFiles: attributeResult.attributeGeneratedFiles,
+		}),
+		...(attributeResult.attributeGeneratedFilesTruncated && {
+			attributeGeneratedFilesTruncated: true,
+		}),
 		entriesVisited: budget.visited,
 	};
 }

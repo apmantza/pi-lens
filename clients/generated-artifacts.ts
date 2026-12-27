@@ -11,6 +11,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { basenameForShape } from "./path-utils.js";
 import { BoundedLruCache } from "./bounded-cache.js";
+import {
+	attributeForPendingProbe,
+	createGitAttributeWalkMemo,
+	type GitAttributeWalkMemo,
+	type PendingGitAttributeProbe,
+	probeGitAttribute,
+	resetGitAttributeReaderCaches,
+	resolvePendingGitAttributes,
+} from "./git-check-attr.js";
 
 const DEFAULT_HEADER_BYTES = 4096;
 
@@ -291,9 +300,245 @@ const headerAnalysisMemo = new BoundedLruCache<string, FileHeaderAnalysis>(
 	HEADER_VERDICT_MEMO_CAP,
 );
 
-/** Test-only: drop the header-analysis memo so fixtures don't leak across cases. */
+// --- Git `linguist-generated` attributes (#6647) ---------------------------
+// The attribute-file reader and git query cache live in `git-check-attr.ts`;
+// this seam combines the attribute answer with the path/content rules.
+
+export function probeGeneratedOrArtifactDetailed(
+	filePath: string,
+	options: GeneratedArtifactOptions = {},
+	memo?: GitAttributeWalkMemo,
+	folderPath?: string,
+): GeneratedArtifactProbe {
+	if (hasStrongGeneratedArtifactPath(filePath)) {
+		return {
+			classification: { verdict: "generated", evidence: "strong" },
+		};
+	}
+	if (options.includeDeclarations && isDeclarationFile(filePath)) {
+		return {
+			classification: { verdict: "generated", evidence: "strong" },
+		};
+	}
+	const probe = probeGitAttribute(filePath, memo, folderPath);
+	if (probe.kind === "pending") return { pending: probe.token };
+	return {
+		classification: classifyWithAttribute(filePath, options, probe.value),
+	};
+}
+
+export interface SourceAttributeOptions {
+	includeGenerated?: boolean;
+	includeDeclarationFiles?: boolean;
+	inspectGeneratedHeaders?: boolean;
+}
+
+function sourceGeneratedOptions(
+	options: SourceAttributeOptions | undefined,
+): GeneratedArtifactOptions {
+	return {
+		readContentHeader: options?.inspectGeneratedHeaders !== false,
+		includeDeclarations: options?.includeDeclarationFiles !== true,
+	};
+}
+
+export interface SourceAttributeHost {
+	maxFiles: number;
+	includeFile?: ((filePath: string) => boolean) | undefined;
+	pushKept(filePath: string): void;
+	counters: {
+		generatedOrArtifactSkips: number;
+		generatedNameOnlySkips: number;
+		generatedNameOverrides: number;
+	};
+}
+
+export function probeSourceGeneratedArtifact(
+	filePath: string,
+	options: SourceAttributeOptions | undefined,
+	memo?: GitAttributeWalkMemo,
+	folderPath?: string,
+): GeneratedArtifactProbe {
+	if (options?.includeGenerated === true) {
+		return {
+			classification:
+				options.includeDeclarationFiles !== true && isDeclarationFile(filePath)
+					? { verdict: "generated", evidence: "strong" }
+					: { verdict: "clean" },
+		};
+	}
+	return probeGeneratedOrArtifactDetailed(
+		filePath,
+		sourceGeneratedOptions(options),
+		memo,
+		folderPath,
+	);
+}
+
+/** Per-walk ordered buffer for files whose attribute answer needs one git call. */
+export class SourceAttributeBatch {
+	readonly memo: GitAttributeWalkMemo = createGitAttributeWalkMemo();
+	private readonly entries: Array<
+		| {
+				kind: "pending";
+				filePath: string;
+				probe: PendingGitAttributeProbe;
+				options: SourceAttributeOptions | undefined;
+		  }
+		| { kind: "resolved"; filePath: string }
+	> = [];
+	private readonly attributeGeneratedFiles: string[] = [];
+	private attributeOverflow = false;
+
+	get pendingCount(): number {
+		return this.entries.length;
+	}
+
+	push(
+		filePath: string,
+		probe: PendingGitAttributeProbe,
+		options?: SourceAttributeOptions,
+	): void {
+		this.entries.push({ kind: "pending", filePath, probe, options });
+	}
+
+	pushResolved(filePath: string): void {
+		this.entries.push({ kind: "resolved", filePath });
+	}
+
+	recordAttributeGenerated(filePath: string, maxFiles: number): void {
+		if (this.attributeGeneratedFiles.length < maxFiles)
+			this.attributeGeneratedFiles.push(filePath);
+		else this.attributeOverflow = true;
+	}
+
+	/** Resolve buffered probes in order, then report each classification to the host. */
+	flush(host: SourceAttributeHost): number {
+		if (this.entries.length === 0) return 0;
+		const entries = this.entries.splice(0);
+		resolvePendingAttributes(
+			entries.flatMap((entry) =>
+				entry.kind === "pending" ? [entry.probe] : [],
+			),
+		);
+		let added = 0;
+		for (const entry of entries) {
+			if (entry.kind === "resolved") {
+				host.pushKept(entry.filePath);
+				added += 1;
+				continue;
+			}
+			const classification = classificationForAttributeProbe(
+				entry.probe,
+				sourceGeneratedOptions(entry.options),
+			);
+			if (classification.verdict === "generated") {
+				host.counters.generatedOrArtifactSkips += 1;
+				if (classification.evidence === "name-only")
+					host.counters.generatedNameOnlySkips += 1;
+				if (classification.evidence === "attribute")
+					this.recordAttributeGenerated(entry.filePath, host.maxFiles);
+				continue;
+			}
+			if (classification.verdict === "override")
+				host.counters.generatedNameOverrides += 1;
+			if (host.includeFile?.(entry.filePath) === false) continue;
+			host.pushKept(entry.filePath);
+			added += 1;
+		}
+		return added;
+	}
+
+	attributeResult(
+		keptCount: number,
+		maxFiles: number,
+	): {
+		attributeGeneratedFiles: string[];
+		attributeGeneratedFilesTruncated: boolean;
+	} {
+		const remaining = Math.max(0, maxFiles - keptCount);
+		const truncated =
+			this.attributeOverflow || this.attributeGeneratedFiles.length > remaining;
+		return {
+			attributeGeneratedFiles: this.attributeGeneratedFiles.slice(0, remaining),
+			attributeGeneratedFilesTruncated: truncated,
+		};
+	}
+}
+
+function classifyWithAttribute(
+	filePath: string,
+	options: GeneratedArtifactOptions,
+	attribute: string | undefined,
+): GeneratedArtifactClassification {
+	if (attribute === "set" || attribute === "true") {
+		return { verdict: "generated", evidence: "attribute" };
+	}
+	const attributeDeniesGeneration =
+		attribute === "unset" || attribute === "false";
+	const weakNameMatch = hasWeakGeneratedFileNamePattern(filePath);
+	if (options.content !== undefined) {
+		if (hasGeneratedArtifactContent(options.content)) {
+			return { verdict: "generated", evidence: "content" };
+		}
+		const shape = classifyMachineEmittedLineShape(options.content);
+		if (shape.generated) {
+			return {
+				verdict: "generated",
+				evidence: "line-shape",
+				lineShapeMean: shape.meanLineLength,
+			};
+		}
+		return { verdict: weakNameMatch ? "override" : "clean" };
+	}
+	if (options.readContentHeader) {
+		const analysis = analyzeFileHeader(
+			filePath,
+			options.maxHeaderBytes ?? DEFAULT_HEADER_BYTES,
+		);
+		if (analysis?.banner) {
+			return { verdict: "generated", evidence: "content" };
+		}
+		if (analysis?.shape.generated) {
+			return {
+				verdict: "generated",
+				evidence: "line-shape",
+				lineShapeMean: analysis.shape.meanLineLength,
+			};
+		}
+		return { verdict: weakNameMatch ? "override" : "clean" };
+	}
+	if (attributeDeniesGeneration) {
+		return weakNameMatch ? { verdict: "override" } : { verdict: "clean" };
+	}
+	return weakNameMatch
+		? { verdict: "generated", evidence: "name-only" }
+		: { verdict: "clean" };
+}
+
+/** Resolve pending per-file attribute probes in one batch per repository. */
+export function resolvePendingAttributes(
+	tokens: readonly PendingGitAttributeProbe[],
+): void {
+	resolvePendingGitAttributes(tokens);
+}
+
+/** Finish a probe after its batch, falling back to old rules on failure. */
+export function classificationForAttributeProbe(
+	probe: PendingGitAttributeProbe,
+	options: GeneratedArtifactOptions = {},
+): GeneratedArtifactClassification {
+	return classifyWithAttribute(
+		probe.filePath,
+		options,
+		attributeForPendingProbe(probe),
+	);
+}
+
+/** Test-only: drop the classification memos so fixtures don't leak across cases. */
 export function _resetGeneratedArtifactCaches(): void {
 	headerAnalysisMemo.clear();
+	resetGitAttributeReaderCaches();
 }
 
 function readFileHeader(
@@ -384,6 +629,10 @@ type GeneratedArtifactVerdict = "generated" | "override" | "clean";
  *    minified/bundle/chunk output) or the explicit declaration-file opt-in —
  *    no content probe involved, conclusive by construction. Expected on
  *    almost every repo and NOT a coverage-hole signal.
+ *  - `"attribute"`: `git check-attr linguist-generated` answered `set` or
+ *    `true` for the path from the repository's `.gitattributes` files or
+ *    common `.git/info/attributes`. The repository marks the file generated;
+ *    it is not a coverage-hole signal. Global git attributes are ignored.
  *  - `"content"`: a WEAK name match CONFIRMED by a generated-code header (or
  *    caller-supplied `content`) — the escape hatch checked and the evidence
  *    came back positive. Also not a coverage-hole signal: this is exactly
@@ -407,9 +656,14 @@ type GeneratedArtifactVerdict = "generated" | "override" | "clean";
  */
 export type GeneratedArtifactEvidence =
 	| "strong"
+	| "attribute"
 	| "content"
 	| "line-shape"
 	| "name-only";
+
+export type GeneratedArtifactProbe =
+	| { readonly classification: GeneratedArtifactClassification }
+	| { readonly pending: PendingGitAttributeProbe };
 
 export interface GeneratedArtifactClassification {
 	verdict: GeneratedArtifactVerdict;
@@ -461,58 +715,10 @@ export function classifyGeneratedOrArtifactDetailed(
 	filePath: string,
 	options: GeneratedArtifactOptions = {},
 ): GeneratedArtifactClassification {
-	if (hasStrongGeneratedArtifactPath(filePath)) {
-		return { verdict: "generated", evidence: "strong" };
-	}
-	if (options.includeDeclarations && isDeclarationFile(filePath)) {
-		return { verdict: "generated", evidence: "strong" };
-	}
-
-	const weakNameMatch = hasWeakGeneratedFileNamePattern(filePath);
-
-	if (options.content !== undefined) {
-		if (hasGeneratedArtifactContent(options.content)) {
-			return { verdict: "generated", evidence: "content" };
-		}
-		const shape = classifyMachineEmittedLineShape(options.content);
-		if (shape.generated) {
-			return {
-				verdict: "generated",
-				evidence: "line-shape",
-				lineShapeMean: shape.meanLineLength,
-			};
-		}
-		return { verdict: weakNameMatch ? "override" : "clean" };
-	}
-
-	if (options.readContentHeader) {
-		const analysis = analyzeFileHeader(
-			filePath,
-			options.maxHeaderBytes ?? DEFAULT_HEADER_BYTES,
-		);
-		if (analysis?.banner) {
-			return { verdict: "generated", evidence: "content" };
-		}
-		if (analysis?.shape.generated) {
-			return {
-				verdict: "generated",
-				evidence: "line-shape",
-				lineShapeMean: analysis.shape.meanLineLength,
-			};
-		}
-		return { verdict: weakNameMatch ? "override" : "clean" };
-	}
-
-	// No content/header probe was supplied or enabled: there is no cheap way
-	// to evaluate evidence (b) here, so a WEAK name match falls back to the
-	// pre-#1107-phase-2 behavior (trust the name, skip it) rather than
-	// silently activating the escape hatch for callers that opted out of the
-	// probe for performance. The escape hatch only activates when a header
-	// probe actually ran and did not confirm. Evidence "name-only" — the one
-	// residual at-risk bucket, see {@link GeneratedArtifactEvidence}.
-	return weakNameMatch
-		? { verdict: "generated", evidence: "name-only" }
-		: { verdict: "clean" };
+	const probe = probeGeneratedOrArtifactDetailed(filePath, options);
+	if ("classification" in probe) return probe.classification;
+	resolvePendingAttributes([probe.pending]);
+	return classificationForAttributeProbe(probe.pending, options);
 }
 
 /** Verdict-only convenience wrapper over {@link classifyGeneratedOrArtifactDetailed}. */

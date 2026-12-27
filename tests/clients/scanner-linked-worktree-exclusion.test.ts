@@ -57,10 +57,18 @@ const safeSpawnAsync = vi.hoisted(() =>
 			},
 	),
 );
-vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
-	safeSpawnAsync,
-}));
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
+	const original =
+		await importOriginal<typeof import("../../clients/safe-spawn.js")>();
+	return {
+		...original,
+		// Only the scanner process is faked; git reads keep their real answers.
+		safeSpawnAsync: (...call: Parameters<typeof original.safeSpawnAsync>) =>
+			call[0] === "git"
+				? original.safeSpawnAsync(...call)
+				: safeSpawnAsync(...call),
+	};
+});
 
 import {
 	getDegradationSummary,

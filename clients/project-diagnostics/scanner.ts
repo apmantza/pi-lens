@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+	classifyDefect,
+	isSecretDiagnostic,
+} from "../dispatch/diagnostic-taxonomy.js";
 import { createDispatchContext } from "../dispatch/dispatcher.js";
 import { runRules } from "../dispatch/fact-rule-runner.js";
 import { runProviders } from "../dispatch/fact-runner.js";
@@ -148,6 +152,7 @@ async function scanFileMajorRules(
 	cwd: string,
 	files: string[],
 	signal?: AbortSignal,
+	secretOnlyFiles: ReadonlySet<string> = new Set(),
 ): Promise<FileMajorScan> {
 	const client = getSharedTreeSitterClient();
 	// #1715: grow the tree cache to span this scan's working set BEFORE
@@ -213,6 +218,7 @@ async function scanFileMajorRules(
 		filePath: string,
 		langId: string | undefined,
 		content: string | null,
+		secretOnly: boolean,
 	): Promise<void> => {
 		if (!langId) return;
 		if (!client || !treeSitterReady || content === null) {
@@ -230,6 +236,13 @@ async function scanFileMajorRules(
 			if (!run.parsed || !run.value.complete) markPartial("tree-sitter");
 			const found = run.parsed ? run.value.matches : [];
 			for (const { queryDef: query, match } of found) {
+				if (
+					secretOnly &&
+					(query.defect_class ??
+						classifyDefect(query.id, "tree-sitter", query.message)) !==
+						"secrets"
+				)
+					continue;
 				treeSitter.push({
 					filePath,
 					line: match.line ?? 1,
@@ -255,6 +268,7 @@ async function scanFileMajorRules(
 	const scanFactRulesFile = async (
 		filePath: string,
 		content: string | null,
+		secretOnly: boolean,
 	): Promise<void> => {
 		facts.dropFileFacts(filePath);
 		// Seed the exact bytes already supplied to tree-sitter so the file-content
@@ -267,6 +281,7 @@ async function scanFileMajorRules(
 			const run = runRules(ctx);
 			if (run.unevaluated.length > 0) markPartial("fact-rules");
 			for (const diagnostic of run.diagnostics) {
+				if (secretOnly && !isSecretDiagnostic(diagnostic)) continue;
 				factRules.push(fromDispatchDiagnostic(diagnostic, "fact-rules"));
 			}
 		} catch {
@@ -279,6 +294,7 @@ async function scanFileMajorRules(
 		filePath: string,
 		content: string,
 		lang: NonNullable<ReturnType<typeof astGrepGetLang>>,
+		secretOnly: boolean,
 	): void => {
 		const startedAt = Date.now();
 		try {
@@ -299,6 +315,7 @@ async function scanFileMajorRules(
 			);
 			if (unevaluated.length > 0) markPartial("ast-grep-napi");
 			for (const diagnostic of fileDiagnostics) {
+				if (secretOnly && !isSecretDiagnostic(diagnostic)) continue;
 				astGrep.push(fromDispatchDiagnostic(diagnostic, "ast-grep-napi"));
 			}
 		} catch {
@@ -319,6 +336,7 @@ async function scanFileMajorRules(
 				break;
 			}
 			if (isTestFile(filePath)) continue;
+			const secretOnly = secretOnlyFiles.has(filePath);
 			const ext = path.extname(filePath).toLowerCase();
 			// A grammar is not a consumer: only a language this project has
 			// ENABLED rules for can turn this file's bytes into a finding.
@@ -375,14 +393,14 @@ async function scanFileMajorRules(
 				treeSitter.length + factRules.length + astGrep.length;
 
 			try {
-				await scanTreeSitterFile(filePath, langId, content);
+				await scanTreeSitterFile(filePath, langId, content, secretOnly);
 				if (isTreeSitterWasmAborted()) {
 					wasmAborted = true;
 					break;
 				}
 
 				if (factEligible) {
-					await scanFactRulesFile(filePath, content);
+					await scanFactRulesFile(filePath, content, secretOnly);
 					if (isTreeSitterWasmAborted()) {
 						wasmAborted = true;
 						break;
@@ -392,7 +410,7 @@ async function scanFileMajorRules(
 				let graphIr:
 					| Awaited<ReturnType<typeof captureReviewGraphStructuralIr>>
 					| undefined;
-				if (content !== null) {
+				if (content !== null && !secretOnly) {
 					try {
 						graphIr = await captureReviewGraphStructuralIr(
 							filePath,
@@ -418,7 +436,7 @@ async function scanFileMajorRules(
 				}
 				if (astGrepEligible) {
 					if (astGrepLang && content !== null) {
-						scanAstGrepFile(filePath, content, astGrepLang);
+						scanAstGrepFile(filePath, content, astGrepLang, secretOnly);
 					} else markPartial("ast-grep-napi");
 				}
 				if (signal?.aborted) break;
@@ -578,17 +596,26 @@ export async function scanProjectDiagnostics(
 				includeGenerated: options.includeGenerated === true,
 			});
 	const files = collected.files;
+	const secretFiles = collected.attributeGeneratedFiles ?? [];
+	const secretOnlyFiles = new Set(secretFiles);
+	const scanFiles =
+		secretFiles.length === 0 ? files : [...new Set([...files, ...secretFiles])];
 	// Check cancellation before and during the file-major pass so a full-mode
 	// scan stops promptly when the agent/user aborts (#341).
 	const runners: string[] = [];
 	const diagnostics: ProjectDiagnostic[] = [];
 	let fileFingerprints: Record<string, ProjectScanFileFingerprint> = {};
 	let wasmAborted = false;
-	let filesScanned = files.length;
+	let filesScanned = scanFiles.length;
 	let partialRunners: Record<string, number> = {};
 	if (!signal?.aborted) {
 		// All in-process syntax consumers share one file-major pass (#675/#896).
-		const scanned = await scanFileMajorRules(cwd, files, signal);
+		const scanned = await scanFileMajorRules(
+			cwd,
+			scanFiles,
+			signal,
+			secretOnlyFiles,
+		);
 		diagnostics.push(...scanned.treeSitter, ...scanned.factRules);
 		runners.push("tree-sitter", "fact-rules");
 		wasmAborted = scanned.wasmAborted;
@@ -620,7 +647,11 @@ export async function scanProjectDiagnostics(
 	};
 	// #760: only present when true — keeps existing snapshots/serializations
 	// byte-identical for the untruncated (normal) case.
-	if (collected.entryBudgetExceeded) snapshot.scanTruncated = true;
+	if (
+		collected.entryBudgetExceeded ||
+		collected.attributeGeneratedFilesTruncated === true
+	)
+		snapshot.scanTruncated = true;
 	if (Object.keys(partialRunners).length > 0) {
 		snapshot.partialRunners = partialRunners;
 	}

@@ -79,3 +79,18 @@ export function classifyDiagnostic(
 ): DefectClass {
 	return classifyDefect(d.rule, d.tool, d.message);
 }
+
+/**
+ * Whether a finding is a secret finding. The producer's explicit
+ * `defectClass` wins (tree-sitter rules carry `defect_class: secrets` even
+ * when their id does not name a secret); otherwise the shared taxonomy reads
+ * the rule, tool and message.
+ */
+export function isSecretDiagnostic(
+	d: Pick<Diagnostic, "defectClass" | "rule" | "tool" | "message">,
+): boolean {
+	return (
+		d.defectClass === "secrets" ||
+		classifyDefect(d.rule, d.tool, d.message) === "secrets"
+	);
+}
