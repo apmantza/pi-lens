@@ -127,6 +127,7 @@ function makeClient(
 		notifyDelayMs?: number;
 		waitForDiagnosticsRejects?: boolean;
 		workspaceMode?: "push-only" | "pull";
+		rawCapabilityKeys?: string[];
 		/**
 		 * #5128: publish only for content containing this marker, like
 		 * groovy-language-server, which sends nothing for a file that compiles.
@@ -163,7 +164,8 @@ function makeClient(
 		getOperationSupport: () => ({}),
 		getAdvertisedCommands: () => [],
 		getRawCapabilityKeys: () =>
-			options.workspaceMode === "pull" ? ["diagnosticProvider"] : [],
+			options.rawCapabilityKeys ??
+			(options.workspaceMode === "pull" ? ["diagnosticProvider"] : []),
 		getLaunchVariant: () => undefined,
 		serverId: options.serverId,
 		customServer: options.customServer === true,
@@ -1607,18 +1609,37 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(result?.skipReason).toBeUndefined();
 	});
 
-	it("keeps the wait when the negotiated capability is pull despite the declaration", async () => {
-		const primary = makeClient(100, [], {
-			serverId: "cmake",
-			workspaceMode: "pull",
-		});
-		const service = await mountService({ primary, aux: [] });
+	it("keeps the wait when negotiated capability or a publish contradicts the declaration", async () => {
+		for (const clientOptions of [
+			{ serverId: "cmake", workspaceMode: "pull" as const },
+			{
+				serverId: "cmake",
+				rawCapabilityKeys: ["diagnosticProvider"],
+			},
+		]) {
+			const primary = makeClient(100, [], clientOptions);
+			const service = await mountService({ primary, aux: [] });
+			getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
+			createLSPClient.mockResolvedValue(primary);
+
+			const result = await touchOnce(service);
+
+			expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+			expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
+		}
+		const published = makeClient(100, [], { serverId: "cmake" });
+		const service = await mountService({ primary: published, aux: [] });
 		getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
-		createLSPClient.mockResolvedValue(primary);
+		createLSPClient.mockImplementation(
+			async (options: { onDiagnosticsPublished?: (id: string) => void }) => {
+				options.onDiagnosticsPublished?.("cmake");
+				return published;
+			},
+		);
 
 		const result = await touchOnce(service);
 
-		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(published.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
 	});
 

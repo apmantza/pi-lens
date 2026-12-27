@@ -211,7 +211,6 @@ import {
 	getStrategy,
 	judgeSilence,
 	measuredQuietWindowMs,
-	serverReportsNoDiagnostics,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
@@ -5425,15 +5424,18 @@ export class LSPService {
 				// capabilities: a pull provider or an observed publish keeps the wait.
 				noDiagnosticsServerIds = spawned
 					.filter((entry) => {
+						if (noDiagnosticsDeclarationFor(entry.info) === undefined)
+							return false;
 						try {
-							return serverReportsNoDiagnostics(entry.info, {
-								workspaceDiagnosticsSupport:
-									entry.client.getWorkspaceDiagnosticsSupport(),
-								diagnosticsPublished: this.state.diagnosticsPublished.has(
-									entry.info.id,
-								),
-								rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
-							});
+							if (entry.client.getWorkspaceDiagnosticsSupport().mode === "pull")
+								return false;
+							if (
+								entry.client
+									.getRawCapabilityKeys?.()
+									.includes("diagnosticProvider") === true
+							)
+								return false;
+							return !this.state.diagnosticsPublished.has(entry.info.id);
 						} catch {
 							// none: capability uncertainty keeps the ordinary wait.
 							return false;

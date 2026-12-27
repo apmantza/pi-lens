@@ -11,41 +11,12 @@ import { isAuxiliary } from "../server-traits.js";
 import type { LSPService } from "../index.js";
 import { getStrategy } from "./strategies.js";
 import type { LSPCapabilitySnapshot } from "./capability-snapshot.js";
-import {
-	noDiagnosticsDeclarationFor,
-	type DeviationBearer,
-} from "../spec-contract.js";
 
 export type CascadeWaitTier =
 	| "pull-capable"
 	| "tier3-silent"
 	| "diagnostics-unsupported"
 	| "waits";
-
-/**
- * #6175: does this server report no diagnostics? Negotiated capability first
- * (a pull provider or any observed publish means it does report), the measured
- * server-definition declaration second. A user's own server entry for the same
- * id carries no declaration, and one that negotiates pull or publishes is kept.
- */
-export function serverReportsNoDiagnostics(
-	server: DeviationBearer | undefined,
-	capabilities:
-		| {
-				workspaceDiagnosticsSupport?: { mode?: string } | undefined;
-				diagnosticsPublished?: boolean | undefined;
-				rawCapabilityKeys?: readonly string[] | undefined;
-		  }
-		| undefined,
-): boolean {
-	if (noDiagnosticsDeclarationFor(server) === undefined) return false;
-	if (!capabilities) return false;
-	if (capabilities.workspaceDiagnosticsSupport?.mode === "pull") return false;
-	if (capabilities.rawCapabilityKeys?.includes("diagnosticProvider") === true)
-		return false;
-	if (capabilities.diagnosticsPublished === true) return false;
-	return true;
-}
 
 /**
  * Classify a SINGLE server (by id, given its live capability snapshot — or

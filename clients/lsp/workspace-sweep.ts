@@ -1613,17 +1613,17 @@ export class WorkspaceSweep {
 						? "budget"
 						: declinedOutsideRoot
 							? "outside_project_root"
-							: noDiagnosticsDeclined
-								? "no-diagnostics"
-								: inconclusive
-									? touchResult?.inconclusiveReason === "primary-unavailable"
-										? SWEEP_REASON_FOR_CAUSE[
-												touchResult.primaryUnavailableCause ?? "unstarted"
-											]
-										: "inconclusive"
-									: !primaryAnswered
-										? "primary_no_diagnostics"
-										: undefined;
+							: inconclusive
+								? touchResult?.inconclusiveReason === "primary-unavailable"
+									? SWEEP_REASON_FOR_CAUSE[
+											touchResult.primaryUnavailableCause ?? "unstarted"
+										]
+									: "inconclusive"
+								: !primaryAnswered
+									? noDiagnosticsDeclined
+										? "no-diagnostics"
+										: "primary_no_diagnostics"
+									: undefined;
 				// #1104 (shape 5 — AGENTS.md): the touch's content binding is an
 				// EXPLICIT enumerable field on the wrapper now (#1179), so it survives
 				// `applyAuxiliarySuppressions` below rebuilding `.diags` via `.filter()`
