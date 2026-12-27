@@ -170,8 +170,6 @@ export function runCli(argv, { log = console.log, root = ROOT } = {}) {
 		const loaded = loadReport();
 		if (loaded.error) return fail(loaded.error);
 		const parsedReport = readReport(loaded.report, { root: options.root });
-		if (parsedReport.error)
-			return fail(`${options.shard}: ${parsedReport.error}`);
 		const scoped = scopeReport(parsedReport, scopeFiles);
 		if (scoped.error) return fail(`${options.shard}: ${scoped.error}`);
 		log(String(scoped.executed));

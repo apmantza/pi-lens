@@ -1330,22 +1330,50 @@ describe("skip census scoped view and count (#6122 round 10)", () => {
 			selected: [],
 			subset: ["tests/scripts/probe.test.ts"],
 		});
-		const cases: Array<[string, string, string | null]> = [
-			["missing metadata", validReport, null],
-			["unreadable metadata", validReport, writeJson("{not json")],
-			["metadata missing subset", validReport, writeJson({ selected: [] })],
+		const cases: Array<[string, string, string | null, string]> = [
+			["missing metadata flag", validReport, null, "requires --metadata"],
+			[
+				"missing metadata file",
+				validReport,
+				path.join(env.tmpDir, "absent-selection.json"),
+				"selection metadata",
+			],
+			[
+				"unreadable metadata",
+				validReport,
+				writeJson("{not json"),
+				"selection metadata",
+			],
+			[
+				"metadata missing subset",
+				validReport,
+				writeJson({ selected: [] }),
+				"selection metadata",
+			],
 			[
 				"empty metadata subset",
 				validReport,
 				writeJson({ selected: [], subset: [] }),
+				"no test assertions in scope",
 			],
 			[
 				"missing report",
 				path.join(env.tmpDir, "absent-report.json"),
 				validMetadata,
+				"report not found",
 			],
-			["unreadable report", writeJson("{not json"), validMetadata],
-			["empty report", writeJson({ testResults: [] }), validMetadata],
+			[
+				"unreadable report",
+				writeJson("{not json"),
+				validMetadata,
+				"report cannot be read",
+			],
+			[
+				"empty report",
+				writeJson({ testResults: [] }),
+				validMetadata,
+				"report is empty",
+			],
 			[
 				"report with only extra files",
 				reportFile([
@@ -1355,9 +1383,10 @@ describe("skip census scoped view and count (#6122 round 10)", () => {
 					},
 				]),
 				validMetadata,
+				"no test assertions in scope",
 			],
 		];
-		for (const [label, report, metadata] of cases) {
+		for (const [label, report, metadata, expected] of cases) {
 			const args = [
 				"--lane",
 				"win32",
@@ -1373,6 +1402,7 @@ describe("skip census scoped view and count (#6122 round 10)", () => {
 			const result = run(args);
 			expect(result.code, `${label}: ${result.out}`).toBe(1);
 			expect(result.out, label).toContain("refused");
+			expect(result.out, label).toContain(expected);
 			expect(result.out, label).not.toMatch(/^\d+$/);
 		}
 	});
