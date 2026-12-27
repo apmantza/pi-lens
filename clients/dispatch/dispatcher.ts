@@ -50,7 +50,10 @@ import {
 } from "../spawn-abort-scope.js";
 import { isInSpawnTimeoutCooldown } from "../spawn-timeout-cooldown.js";
 import { RUNTIME_CONFIG, getRunnerTimeoutFloorMs } from "../runtime-config.js";
-import { classifyDiagnostic } from "./diagnostic-taxonomy.js";
+import {
+	classifyDiagnostic,
+	isSecretDiagnostic,
+} from "./diagnostic-taxonomy.js";
 import { createAvailabilityChecker } from "./runners/utils/runner-helpers.js";
 import type { FactStore } from "./fact-store.js";
 import {
@@ -1781,9 +1784,12 @@ async function runGroup(
 			// measured from its own start, never from a queued write's mark.
 			const run = async (): Promise<RunnerResult> => {
 				const startedAtMs = Date.now();
-				const result = await runRunner(runnerCtx, runner, semantic, {
-					holdFlightUntilSettled: true,
-				});
+				const result = attributeGeneratedResult(
+					ctx,
+					await runRunner(runnerCtx, runner, semantic, {
+						holdFlightUntilSettled: true,
+					}),
+				);
 				const durationMs = Date.now() - startedAtMs;
 				observeRunnerTier({
 					filePath: ctx.filePath,
@@ -1877,9 +1883,12 @@ async function runGroup(
 			continue;
 		}
 
-		const result = await runRunner(runnerCtx, runner, semantic, {
-			dispatch: ctx,
-		});
+		const result = attributeGeneratedResult(
+			ctx,
+			await runRunner(runnerCtx, runner, semantic, {
+				dispatch: ctx,
+			}),
+		);
 		onRunnerResult?.(runnerId, result);
 		const runnerEnd = Date.now();
 		const duration = runnerEnd - runnerStart;
@@ -2074,15 +2083,46 @@ async function runGroup(
 }
 
 /**
- * The generated-file policy, or `undefined` for any other file. It runs before
- * every dispatch return that runs nothing (#5285 r3: the `--no-lsp` and
- * adopted-root returns came first, so a generated file there lacked
- * `inapplicable` and the footer counted it).
+ * A file generated only by the repository's `linguist-generated` attribute
+ * still gets the secret scanners (#6647). Other generated evidence (a lockfile,
+ * a generated name/header/line shape) keeps its existing full skip.
  */
-export function skipGeneratedFile(
+export function isAttributeGeneratedFile(ctx: DispatchContext): boolean {
+	return ctx.fileRole === "generated" && ctx.generatedEvidence === "attribute";
+}
+
+// The primary language server is deliberately absent: editing an
+// attribute-generated file must not open/touch it in the primary or auxiliary
+// servers (F2). The opengrep auxiliary LSP scanner therefore does not run here;
+// the CLI/in-process secret lanes below still do.
+const SECRET_SCAN_RUNNER_IDS: ReadonlySet<string> = new Set([
+	"tree-sitter",
+	"ast-grep-napi",
+	"fact-rules",
+]);
+
+/** Whether this runner can produce a secret finding for a generated file. */
+export function isSecretScanRunner(runnerId: string): boolean {
+	return SECRET_SCAN_RUNNER_IDS.has(runnerId);
+}
+
+/**
+ * On an attribute-generated file only secret findings survive, including for a
+ * collect-later answer: the same filter runs before the result is deferred so
+ * turn end cannot deliver a non-secret finding the edit path dropped (CR2).
+ */
+function attributeGeneratedResult(
 	ctx: DispatchContext,
-): DispatchResult | undefined {
-	if (ctx.fileRole !== "generated") return undefined;
+	result: RunnerResult,
+): RunnerResult {
+	if (!isAttributeGeneratedFile(ctx)) return result;
+	return {
+		...result,
+		diagnostics: result.diagnostics.filter(isSecretDiagnostic),
+	};
+}
+
+function logGeneratedSkip(ctx: DispatchContext): void {
 	// The generated short-circuit (refs #2346): never ran before this fix
 	// for name-less machine-emitted files (a scraped/minified page has no
 	// `.min.js` pattern to catch it), so the classification now also has a
@@ -2108,10 +2148,27 @@ export function skipGeneratedFile(
 			},
 		});
 	}
+}
+
+function generatedSkipResult(): DispatchResult {
 	// #5258: the file is skipped by design, which is not a clean result.
 	return emptyDispatchResult(
 		unchecked("generated file (not analyzed)", { inapplicable: true }),
 	);
+}
+
+/**
+ * The generated-file policy, or `undefined` for any other file. It runs before
+ * every dispatch return that runs nothing (#5285 r3: the `--no-lsp` and
+ * adopted-root returns came first, so a generated file there lacked
+ * `inapplicable` and the footer counted it).
+ */
+export function skipGeneratedFile(
+	ctx: DispatchContext,
+): DispatchResult | undefined {
+	if (ctx.fileRole !== "generated") return undefined;
+	logGeneratedSkip(ctx);
+	return generatedSkipResult();
 }
 
 // --- Main Dispatch Function ---
@@ -2129,8 +2186,20 @@ export async function dispatchForFile(
 	options?: { dedupeCoverageNotice?: boolean },
 ): Promise<DispatchResult> {
 	const _overallStart = Date.now();
-	const generated = skipGeneratedFile(ctx);
-	if (generated) return generated;
+	const attributeGenerated = isAttributeGeneratedFile(ctx);
+	if (attributeGenerated) {
+		logGeneratedSkip(ctx);
+		groups = groups
+			.map((group) => ({
+				...group,
+				runnerIds: group.runnerIds.filter(isSecretScanRunner),
+			}))
+			.filter((group) => group.runnerIds.length > 0);
+		if (groups.length === 0) return generatedSkipResult();
+	} else {
+		const generated = skipGeneratedFile(ctx);
+		if (generated) return generated;
+	}
 	// #6625: a post-write dispatch. Before any run, so the baseline read is the
 	// one the write found.
 	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
@@ -2295,8 +2364,29 @@ export async function dispatchForFile(
 		for (const id of groupAnswerKind) answerKindRunnerIds.add(id);
 		coveredRunners.push(...groupCovered);
 
-		allDiagnostics.push(...groupDiags);
-		if (hadBlocker) stopped = true;
+		const diagnosticsForFile = attributeGenerated
+			? groupDiags.filter(isSecretDiagnostic)
+			: groupDiags;
+		allDiagnostics.push(...diagnosticsForFile);
+		if (
+			attributeGenerated
+				? diagnosticsForFile.some((d) => d.semantic === "blocking")
+				: hadBlocker
+		)
+			stopped = true;
+	}
+	if (
+		attributeGenerated &&
+		allDiagnostics.length === 0 &&
+		inconclusiveRunnerIds.size === 0 &&
+		inconclusiveServerIds.size === 0 &&
+		answeredRunnerIds.size > 0
+	) {
+		// Only a secret pass that actually answered clean keeps the generated
+		// skip reading. A failed, timed-out, missing or inconclusive secret check
+		// keeps its own runner/coverage state instead of being masked as skipped
+		// (F1: a skipped check must not read as a clean check).
+		return generatedSkipResult();
 	}
 	// #4484 round 7: a covered skip is a verdict only when the lane it defers
 	// to answered: its runner answered (a verdict that is not a skip, #6201
