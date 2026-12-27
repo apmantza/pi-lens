@@ -511,12 +511,18 @@ describe("the Windows per-PR test selection (#6122)", () => {
 			"tests/real-harness/harness.test.ts: needs the real harness lane",
 		);
 		expect(text).toContain("tests/old.test.ts: over the cap of 2");
-		const zeroLine = lines.find(
-			(line) =>
-				line.includes("ran 0 tests") && line.includes("selected-skipped"),
-		);
-		expect(zeroLine).toBeDefined();
-		expect(zeroLine).not.toContain("selected-passed");
+		expect(
+			lines.some(
+				(line) =>
+					line.includes("ran 0 tests") && line.includes("selected-skipped"),
+			),
+		).toBe(true);
+		expect(
+			lines.some(
+				(line) =>
+					line.includes("ran 0 tests") && line.includes("selected-passed"),
+			),
+		).toBe(false);
 		const skipLine = lines.find(
 			(line) =>
 				line.includes("skipped extra") &&
