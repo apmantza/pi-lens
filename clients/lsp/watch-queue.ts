@@ -183,7 +183,8 @@ function readWatcherRoot(
 			: baseRoot;
 		if (decoded === undefined) return undefined;
 		const base = toPosix(decoded);
-		rootText = prefix === "" ? base : `${base.replace(/\/+$/, "")}/${prefix}`;
+		const trimmed = base.endsWith("/") ? base.slice(0, -1) : base;
+		rootText = prefix === "" ? base : `${trimmed}/${prefix}`;
 	}
 	return rootText === undefined ? undefined : normalizeMapKey(rootText);
 }
