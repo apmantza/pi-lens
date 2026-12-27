@@ -40,7 +40,7 @@ import {
 } from "../test-utils.js";
 
 const PREFIX = "pi-lens-4742-unheld-pyright-";
-const env = setupTestEnvironment(PREFIX);
+let env: ReturnType<typeof setupTestEnvironment>;
 
 function executableOnPath(name: string): string | undefined {
 	for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -101,6 +101,10 @@ function git(cwd: string, ...args: string[]): string {
 beforeAll(() => {
 	// Host-boundary stub: a project-local server binary needs pi's trust answer.
 	setProjectTrustState("trusted");
+	// Create the fixture root only when a test will run (#6654): with pyright
+	// absent both cases skip, Vitest runs no hook, and a module-level root is
+	// left for the shared exit sweep (which is racy under a loaded pool).
+	env = setupTestEnvironment(PREFIX);
 });
 
 afterAll(async () => {
