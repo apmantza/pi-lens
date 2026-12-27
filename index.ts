@@ -213,7 +213,11 @@ import {
 	PRIMARY_SERVER_SOURCES,
 } from "./clients/cascade-format.js";
 import { initLSPConfig } from "./clients/lsp/config.js";
-import { peekLSPService, resetLSPService } from "./clients/lsp/capabilities.js";
+import {
+	getLSPService,
+	peekLSPService,
+	resetLSPService,
+} from "./clients/lsp/capabilities.js";
 import { shouldInitializeSessionRoot } from "./clients/lsp/session-roots.js";
 import { warmLspService } from "./clients/lsp-lazy.js";
 import {
@@ -1299,7 +1303,7 @@ function activateExtension(
 			// failed server is suppressed when a live sibling covers its language
 			// (alt-LSP fallback) or its kind is no longer in use this session.
 			const { activeIds, failedIds } = selectLspStatus(
-				peekLSPService()?.getAliveServerIds() ?? [],
+				getLSPService().getAliveServerIds(),
 				getFailedLspServerIds(),
 				getSessionLanguages(),
 			);
@@ -2139,7 +2143,7 @@ function activateExtension(
 			}
 
 			// LSP status
-			const lspClients = peekLSPService()?.getStatus() ?? [];
+			const lspClients = getLSPService().getStatus();
 			if (lspClients.length > 0) {
 				lines.push("", "LSP servers:");
 				for (const { serverId, root, connected } of lspClients) {

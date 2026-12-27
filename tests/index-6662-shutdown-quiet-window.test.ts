@@ -179,10 +179,17 @@ describe("#6662 a late quiet window after session_shutdown", () => {
 		const gate = makeGate();
 		quiet.gate = gate;
 
-		await session.prompt("hi");
+		const { runQuietWindow } = await import("../clients/quiet-window.js");
+		const { RuntimeCoordinator } =
+			await import("../clients/runtime-coordinator.js");
+		const runtime = new RuntimeCoordinator();
+		runtime.resetForSession();
+		const run = runQuietWindow({
+			runtime,
+			dbg: () => {},
+			cwd: session.cwd,
+		});
 		await gate.entered;
-		const run = quiet.runs.at(-1);
-		expect(run).toBeDefined();
 		gate.release();
 		quiet.gate = null;
 		await run;

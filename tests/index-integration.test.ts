@@ -1880,8 +1880,6 @@ describe("index.ts integration", () => {
 			await installLspServiceDouble(overrides, {
 				beforeReset: resetLSPService,
 			});
-			const { getLSPService } = await import("../clients/lsp/capabilities.js");
-			getLSPService();
 			const { default: registerExtension } = await import("../index.js");
 			const { pi, handlers } = createMockPi();
 			registerExtension(pi as any);
@@ -2832,8 +2830,6 @@ describe("index.ts integration", () => {
 					{ serverId: "typescript", root: tmpDir, connected: true },
 				],
 			});
-			const { getLSPService } = await import("../clients/lsp/capabilities.js");
-			getLSPService();
 			const { default: registerExtension } = await import("../index.js");
 			const { pi, commands } = createMockPi();
 			registerExtension(pi as any);

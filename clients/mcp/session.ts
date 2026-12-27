@@ -40,7 +40,7 @@ import { resetDispatchBaselines } from "../dispatch/integration.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { resetFormatService } from "../format-service.js";
 import { getPiLensGlobalConfigPath } from "../lens-config.js";
-import { peekLSPService, resetLSPService } from "../lsp/capabilities.js";
+import { getLSPService, resetLSPService } from "../lsp/capabilities.js";
 import { normalizeMapKey, realpathOrResolve } from "../path-utils.js";
 import { resolveHostToolPath } from "../host-tool-path.js";
 import {
@@ -369,7 +369,7 @@ async function runSessionStartImpl(cwd: string): Promise<SessionStartOutcome> {
 		errorDebtBaseline: baseline
 			? { testsPassed: baseline.testsPassed, buildPassed: baseline.buildPassed }
 			: undefined,
-		aliveLspClients: peekLSPService()?.getAliveClientCount() ?? 0,
+		aliveLspClients: getLSPService().getAliveClientCount(),
 	};
 }
 

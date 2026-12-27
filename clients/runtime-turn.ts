@@ -184,7 +184,7 @@ import { getPrimaryDispatchGroup } from "./language-policy.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
-import { getLSPService, isGone, peekLSPService } from "./lsp/capabilities.js";
+import { getLSPService, isGone } from "./lsp/capabilities.js";
 import {
 	type DeliveredLateAnswer,
 	type DrainedPairSettlement,
@@ -6612,14 +6612,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			else byFile.set(pair.filePath, [pair]);
 		}
 		try {
-			const service = peekLSPService();
+			const service = getLSPService();
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
-				if (!service) {
-					lateAuxProbeFailed += pairs.length;
-					for (const pair of pairs) countLateAuxSettlement(settleLateAux(pair));
-					continue;
-				}
 				try {
 					cached = await readLateAnswers({
 						service,

@@ -25,7 +25,6 @@ import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../support/trusted-project.js";
-import { getLSPService } from "../../clients/lsp/capabilities.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
@@ -273,7 +272,6 @@ beforeEach(async () => {
 	await installLspServiceDouble({
 		readCachedDiagnosticsForServers,
 	});
-	getLSPService();
 	_resetStateCacheForTests();
 	resetDegradationLedger();
 	resetBoundedTelemetry();

@@ -10,7 +10,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
-import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import {
@@ -103,7 +102,6 @@ let previousDataDir: string | undefined;
 
 beforeEach(async () => {
 	await installLspServiceDouble({ getAliveClientCount: () => 2 });
-	getLSPService();
 	previousDataDir = process.env.PILENS_DATA_DIR;
 	handleSessionStart.mockClear();
 	handleTurnEnd.mockClear();

@@ -7,7 +7,6 @@ import { getEffectiveLspIdleResetMs } from "../clients/runtime-turn.js";
 import { createPiMock } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
-import { getLSPService } from "../clients/lsp/capabilities.js";
 import { installLspServiceDouble } from "./support/lsp-service-seam.js";
 import {
 	aliveServerHolder,
@@ -54,7 +53,6 @@ async function setupLspStatusRepaint(
 	// the entry import: the install evaluates the fresh graph, whose import-time
 	// configure would otherwise replace the lifecycle (lsp-service-seam, step 2).
 	await installLspServiceDouble(overrides, { beforeReset: resetLSPService });
-	getLSPService();
 	const { default: registerExtension } = await import("../index.js");
 	const { pi, handlers } = createMockPi(options.config);
 	registerExtension(pi);

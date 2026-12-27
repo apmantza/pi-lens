@@ -313,7 +313,6 @@ describe("turn end keeps the pair while the check may add findings (#6471)", () 
 						],
 					]),
 			});
-			getLSPService();
 			markPendingLatePrimaryCoverage(
 				args.file,
 				["rust"],
@@ -608,7 +607,6 @@ describe("each reader tells what the pair has not told yet (#6471)", () => {
 					],
 				]),
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
@@ -662,7 +660,6 @@ describe("settle judges an unreachable server as turn end does (#6471)", () => {
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probe,
 		});
-		getLSPService();
 		markPendingAuxiliaryCoverage(
 			args.file,
 			["opengrep"],
@@ -687,7 +684,6 @@ describe("settle judges an unreachable server as turn end does (#6471)", () => {
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probe,
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
@@ -718,7 +714,6 @@ describe("settle releases an unreachable pair on every exit (#6471)", () => {
 				ids: Iterable<string>,
 			) => new Map([...ids][0] === SERVER ? [[SERVER, { diags: [] }]] : []),
 		});
-		getLSPService();
 		markPendingAuxiliaryCoverage(
 			args.file,
 			["opengrep"],
@@ -775,7 +770,6 @@ describe("an answer a reader cannot act on writes nothing (#6471)", () => {
 		await installLspServiceDouble({
 			readCachedDiagnosticsForServers: probed,
 		});
-		// The absorb peeks the owned service; it never creates one.
 		// The absorb peeks the owned service; it never creates one.
 		getLSPService();
 		markPendingLatePrimaryCoverage(
@@ -848,7 +842,6 @@ describe("settle sends no recovery at its wall (#6460 carry)", () => {
 					[SERVER, { diags: [], answerRecoveryOwed: Date.now() >= wall }],
 				]),
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
@@ -885,7 +878,6 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 					],
 				]),
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
@@ -928,7 +920,6 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 				]);
 			},
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
@@ -973,7 +964,6 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 				]);
 			},
 		});
-		getLSPService();
 		for (const file of [slow, args.file])
 			markPendingLatePrimaryCoverage(
 				file,
@@ -1016,7 +1006,6 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 					],
 				]),
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
@@ -1066,7 +1055,6 @@ describe("settle reads once more at its wall (#6460 carry)", () => {
 				]);
 			},
 		});
-		getLSPService();
 		markPendingLatePrimaryCoverage(
 			args.file,
 			[SERVER],
