@@ -3052,6 +3052,45 @@ describe("#6625 an idle-time scanner answer obeys delta", () => {
 			"from july (already in the file before this edit; fix it too)",
 		);
 	});
+
+	it("marks an old error old when the answer names the file under another spelling", async () => {
+		const args = fixture();
+		const content = "value = 1\n".repeat(4);
+		fs.writeFileSync(args.file, content);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(args.file, past, past);
+		const found = {
+			severity: 1 as const,
+			message: "from july",
+			code: "rule-x",
+			source: "opengrep",
+			range: {
+				start: { line: 2, character: 0 },
+				end: { line: 2, character: 5 },
+			},
+		};
+		await dispatchEditedLine(
+			args.file,
+			args.cwd,
+			content,
+			1,
+			convertLspDiagnostics([found], args.file, { tool: "opengrep" }),
+		);
+		const nested = `${args.cwd}${path.sep}sub`;
+		fs.mkdirSync(nested, { recursive: true });
+		const spelling = `${nested}${path.sep}..${path.sep}${path.basename(args.file)}`;
+		await installLspServiceDouble({
+			readCachedDiagnosticsForServers: async () =>
+				new Map([["opengrep", { diags: [found], publishedAt: Date.now() }]]),
+		});
+		markPendingAuxiliaryCoverage(spelling, ["opengrep"], Date.now() - 2000);
+		const text = JSON.stringify(
+			(await collectSettledLateAnswers(args)) ?? null,
+		);
+		expect(text).toContain(
+			"from july (already in the file before this edit; fix it too)",
+		);
+	});
 });
 
 describe("#6644 a late primary answer obeys the same delta rule", () => {
