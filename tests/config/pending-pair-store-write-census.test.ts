@@ -100,7 +100,7 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 	},
 	markPendingLatePrimaryServed: {
 		file: "clients/lsp/index.ts",
-		why: "the late open marks the pairs it sent as served so a later touch starts its own intent",
+		why: "the late open marks the pairs it sent as served on the held pair record so a later touch starts its own intent without replacing a settle claim",
 	},
 	keepSettledPrimaryPair: {
 		file: "clients/late-answer-drain.ts",
@@ -164,6 +164,7 @@ const READ: ReadonlySet<string> = new Set([
 	"pendingAuxiliaryCoverageClaimCountForTests",
 	"pendingAuxiliaryCoverageSize",
 	"pendingPairGivenUpReason",
+	"pendingPairServed",
 	"readLateAuxRearmTtlMs",
 ]);
 

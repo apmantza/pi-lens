@@ -1204,7 +1204,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "lsp:pending-aux-coverage",
 		module: "lsp/pending-aux-coverage.ts",
 		state:
-			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); givenUpHeld WeakMap of late-open give-ups (#6645 r4)",
+			"pending Map (filePath,serverId) pairs; napiFallbackCoverage Map (filePath) (#2324 R2-A); claimedPairs WeakSet of settle claims (#6430); pairHeld WeakMap of held pair status (served, late-open give-up reason) (#6645 r4/r9)",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2852,7 +2852,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// (1 → 2). Registered above and cleared by the same
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
-	// `givenUpHeld`, the weak give-up map (3 → 4), replaced by the same reset.
+	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
 	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 4,
 	"lsp/ruby-drive-dirs.ts": 1,

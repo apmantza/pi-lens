@@ -6153,13 +6153,13 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const opened = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-served",
 		)!;
-		expect(opened.served).toBe(true);
+		expect(pairStore.pendingPairServed(opened)).toBe(true);
 		await touchWritten(second, { saved: false });
 		const after = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-served",
 		)!;
 		expect(after.intent).toEqual({ saved: false, silent: false });
-		expect(after.served).toBe(true);
+		expect(pairStore.pendingPairServed(after)).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 	}, 30_000);
 
@@ -6204,7 +6204,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				(pair) =>
 					pair.serverId === "cold-live-open" && pair.sessionId === "other",
 			)!;
-			expect(livePair.served).toBe(true);
+			expect(pairStore.pendingPairServed(livePair)).toBe(true);
 			watchingRelease = true;
 			pause.release.resolve();
 			await openReleased.promise;
@@ -6245,7 +6245,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const served = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-restart",
 		)!;
-		expect(served.served).toBe(true);
+		expect(pairStore.pendingPairServed(served)).toBe(true);
 		await service.restartPrimaryClientsUnder(env.tmpDir);
 		const gate2 = deferred<void>();
 		const second = coldServer({
@@ -6259,13 +6259,13 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const afterSecond = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-restart",
 		)!;
-		expect(afterSecond.served).toBeUndefined();
+		expect(pairStore.pendingPairServed(afterSecond)).toBe(false);
 		expect(afterSecond.intent).toEqual({ saved: true, silent: false });
 		await touchWritten("export const a: number = 3;\n", { saved: false });
 		const afterThird = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-restart",
 		)!;
-		expect(afterThird.served).toBeUndefined();
+		expect(pairStore.pendingPairServed(afterThird)).toBe(false);
 		expect(afterThird.intent).toEqual({ saved: true, silent: false });
 		gate2.resolve();
 		const opened = await until(() => second.didOpens.length > 0, 5_000);
@@ -6295,7 +6295,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const served = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.serverId === "cold-served-limit",
 		)!;
-		expect(served.served).toBe(true);
+		expect(pairStore.pendingPairServed(served)).toBe(true);
 		await service.restartPrimaryClientsUnder(env.tmpDir);
 		fs.writeFileSync(file, "const a = 1;\n".repeat(5001));
 		const gate2 = deferred<void>();
@@ -6372,7 +6372,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const live = peekPendingLatePrimaryCoverage().find(
 			(pair) => pair.sessionId === "other",
 		)!;
-		expect(live.served).toBe(true);
+		expect(pairStore.pendingPairServed(live)).toBe(true);
 		Object.assign(cold.server, { servesDocument: () => false });
 		releaseRoot.resolve();
 		await new Promise((resolve) => setImmediate(resolve));
@@ -6416,7 +6416,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			const live = peekPendingLatePrimaryCoverage().find(
 				(pair) => pair.sessionId === "other",
 			)!;
-			expect(live.served).toBe(true);
+			expect(pairStore.pendingPairServed(live)).toBe(true);
 			watchingRelease = true;
 			releaseLease.resolve();
 			await openReleased.promise;
@@ -6426,6 +6426,139 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		} finally {
 			acquireSpy.mockRestore();
 			releaseSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a late open sent while settle holds its probe delivers the answer in that settle", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-settle-open",
+			gate,
+			message: "ERR-SETTLE-RACE",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		await touchWritten(content);
+		const pair = peekPendingLatePrimaryCoverage().find(
+			(candidate) => candidate.serverId === "cold-settle-open",
+		)!;
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		let pauseFirst = true;
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				if (
+					pauseFirst &&
+					filePath === file &&
+					serverIds.has("cold-settle-open")
+				) {
+					pauseFirst = false;
+					enteredProbe.resolve();
+					await releaseProbe.promise;
+				}
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			markEdit();
+			const settling = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await enteredProbe.promise;
+			gate.resolve();
+			const opened = await until(() => cold.didOpens.length > 0, 5_000);
+			expect(opened).toBe(true);
+			await waitForPublished("cold-settle-open", file, 0);
+			releaseProbe.resolve();
+			const text = await settling;
+			expect(text).toContain("ERR-SETTLE-RACE");
+			expect(text?.match(/ERR-SETTLE-RACE/g) ?? []).toHaveLength(1);
+			// The pair's own served status no longer replaces the claimed object.
+			expect(pair).toBeDefined();
+		} finally {
+			readSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a newer touch during the settle probe keeps its own pair for the next reader", async () => {
+		const gate = deferred<void>();
+		const cold = coldServer({
+			id: "cold-settle-replaced",
+			gate,
+			message: "ERR-SETTLE-NEW",
+		});
+		register([cold.server]);
+		const first = "export const a: number = 1;\n";
+		const second = "export const a: number = 2;\n";
+		await touchWritten(first);
+		const oldPair = peekPendingLatePrimaryCoverage().find(
+			(candidate) => candidate.serverId === "cold-settle-replaced",
+		)!;
+		const originalRead = service.readCachedDiagnosticsForServers.bind(service);
+		const enteredProbe = deferred<void>();
+		const releaseProbe = deferred<void>();
+		let pauseFirst = true;
+		const readSpy = vi
+			.spyOn(service, "readCachedDiagnosticsForServers")
+			.mockImplementation(async (filePath, serverIds) => {
+				if (
+					pauseFirst &&
+					filePath === file &&
+					serverIds.has("cold-settle-replaced")
+				) {
+					pauseFirst = false;
+					enteredProbe.resolve();
+					await releaseProbe.promise;
+				}
+				return originalRead(filePath, serverIds);
+			});
+		try {
+			markEdit();
+			const settling = collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			await enteredProbe.promise;
+			await touchWritten(second);
+			const newerPair = peekPendingLatePrimaryCoverage().find(
+				(candidate) => candidate.serverId === "cold-settle-replaced",
+			)!;
+			expect(newerPair).not.toBe(oldPair);
+			gate.resolve();
+			const opened = await until(() => cold.didOpens.length > 0, 5_000);
+			expect(opened).toBe(true);
+			await waitForPublished("cold-settle-replaced", file, 0);
+			releaseProbe.resolve();
+			expect(await settling).toBeUndefined();
+			const left = peekPendingLatePrimaryCoverage().find(
+				(candidate) => candidate.serverId === "cold-settle-replaced",
+			)!;
+			expect(left).toBe(newerPair);
+			expect(left.markedAtMs).toBe(newerPair.markedAtMs);
+			const next = await collectSettledLateAnswers({
+				cwd: env.tmpDir,
+				sessionId: "cold",
+				signal: undefined,
+				isCurrent: () => true,
+				runtime,
+				cacheManager,
+				lensGuardEnabled: false,
+			});
+			expect(next).toContain("ERR-SETTLE-NEW");
+		} finally {
+			readSpy.mockRestore();
 		}
 	}, 30_000);
 });

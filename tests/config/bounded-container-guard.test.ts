@@ -33,12 +33,13 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// C2.1 and C3.1 exercise replacement/eviction while 50 pairs are held.
 	"clients/lsp/pending-aux-coverage.ts#pending:ebf09bc0":
 		"weak membership over pending objects and each live settle call's at-most-50 object snapshot; no strong references, removed in the owner's finally and replaced at session reset; it cannot retain evicted or replaced entries",
-	// #6645 r4: weak membership keyed by pending pair objects a drain or settle
-	// claim holds; each entry dies with its pair and the map is replaced at
-	// session reset, so it cannot retain evicted pairs or grow with files,
-	// paths or sessions beyond the pending population.
-	"clients/lsp/pending-aux-coverage.ts#readLateAuxRearmTtlMs:6259b192":
-		"weak membership keyed by pending pair objects a drain or settle claim holds; at most the store's bounded pending population plus held snapshots, entries reclaimed with their pairs, replaced at session reset; no strong references and cannot grow with files, paths or sessions",
+	// #6645 r4/r9: weak membership keyed by pending pair objects a drain or
+	// settle claim holds; one record per pair carries served and give-up
+	// status, dies with its pair, and is replaced at session reset, so it
+	// cannot retain evicted pairs or grow with files, paths or sessions beyond
+	// the pending population.
+	"clients/lsp/pending-aux-coverage.ts#readLateAuxRearmTtlMs:c059d679":
+		"weak membership keyed by pending pair objects a drain or settle claim holds; one held record per pair (served + givenUpReason), at most the store's bounded pending population plus held snapshots, entries reclaimed with their pairs, replaced at session reset; no strong references and cannot grow with files, paths or sessions",
 
 	// #4483: files whose pre-edit linter capture is still running. Each capture
 	// adds its own file before its linters run and deletes it in `finally`.

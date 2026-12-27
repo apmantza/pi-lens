@@ -30,6 +30,7 @@ import {
 	markPendingLatePrimaryCoverage,
 	markPendingLatePrimaryServed,
 	owedOpenIntent,
+	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	pendingAuxiliaryCoverageSize,
@@ -244,7 +245,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		const [merged] = peekLatePrimaryPairsToSettle();
 		expect(merged?.intent).toEqual({ saved: true, silent: false });
 		markPendingLatePrimaryServed([merged!]);
-		expect(peekLatePrimaryPairsToSettle()[0]?.served).toBe(true);
+		expect(pendingPairServed(peekLatePrimaryPairsToSettle()[0]!)).toBe(true);
 		markPendingLatePrimaryCoverage(
 			"/w/a.ts",
 			["ts"],
@@ -257,7 +258,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			{ saved: false, silent: true },
 		);
 		const [served] = peekLatePrimaryPairsToSettle();
-		expect(served?.served).toBeUndefined();
+		expect(pendingPairServed(served!)).toBe(false);
 		expect(served?.intent).toEqual({ saved: false, silent: true });
 	});
 
@@ -288,7 +289,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			saved: false,
 			silent: true,
 		});
-		expect(peekLatePrimaryPairsToSettle()[0]?.served).toBe(true);
+		expect(pendingPairServed(peekLatePrimaryPairsToSettle()[0]!)).toBe(true);
 	});
 
 	it("a new touch sets served from its own argument instead of inheriting it", () => {
@@ -316,7 +317,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 			{ saved: true, silent: false },
 		);
 		const [afterSecond] = peekLatePrimaryPairsToSettle();
-		expect(afterSecond?.served).toBeUndefined();
+		expect(pendingPairServed(afterSecond!)).toBe(false);
 		markPendingLatePrimaryCoverage(
 			"/w/a.ts",
 			["ts"],
@@ -369,7 +370,7 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 		const pair = peekLatePrimaryPairsToSettle().find(
 			(candidate) => candidate.sessionId === "session-x",
 		)!;
-		expect(pair.served).toBeUndefined();
+		expect(pendingPairServed(pair)).toBe(false);
 		expect(pair.intent).toEqual({ saved: false, silent: false });
 	});
 

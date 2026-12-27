@@ -152,11 +152,6 @@ export interface PendingAuxCoverageEntry {
 	 */
 	readonly intent?: PendingOpenIntent;
 	/**
-	 * #6645 r6: the document was already sent to this server, so a later touch
-	 * starts its own intent rather than combining with the old one.
-	 */
-	readonly served?: boolean;
-	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
 	 * would predate it). The turn-end gate stats the file against
@@ -217,18 +212,34 @@ export interface DeliveredLateAnswer {
 }
 
 /**
- * #6645 r4/r5: the weak map carries a late primary open's give-up reason on
- * the pair object itself, stored or held frozen by a drain or settle claim.
- * The stored entry is never replaced for a status-only update, so a claim
- * keeps its exact identity; a new touch allocates a fresh object with no mark.
+ * #6645 r4/r5/r9: one held-status record per pair object, kept off the frozen
+ * stored entry so a status-only update never replaces the object a drain or
+ * settle claim holds. `served` and `givenUpReason` travel together; a new
+ * touch allocates a fresh object with no record.
  */
-let givenUpHeld = new WeakMap<PendingAuxCoverageEntry, string>();
+interface PendingPairHeld {
+	readonly givenUpReason?: string;
+	readonly served?: boolean;
+}
+let pairHeld = new WeakMap<PendingAuxCoverageEntry, PendingPairHeld>();
+
+function updatePairHeld(
+	pair: PendingAuxCoverageEntry,
+	patch: PendingPairHeld,
+): void {
+	pairHeld.set(pair, { ...pairHeld.get(pair), ...patch });
+}
 
 /** #6645 r4: the reason a late primary open gave this pair up, if any. */
 export function pendingPairGivenUpReason(
 	pair: PendingAuxCoverageEntry,
 ): string | undefined {
-	return givenUpHeld.get(pair);
+	return pairHeld.get(pair)?.givenUpReason;
+}
+
+/** #6645 r6/r9: the late open sent this pair's document to its live server. */
+export function pendingPairServed(pair: PendingAuxCoverageEntry): boolean {
+	return pairHeld.get(pair)?.served === true;
 }
 
 /**
@@ -258,7 +269,7 @@ function intentForPair(
 	servedNow = false,
 ): PendingOpenIntent | undefined {
 	if (!next) return existing?.intent;
-	if (!existing || existing.served === true || servedNow) return next;
+	if (!existing || pendingPairServed(existing) || servedNow) return next;
 	return mergeOpenIntent(existing.intent, next);
 }
 
@@ -281,8 +292,8 @@ function clonePendingPair(
 	build: () => PendingAuxCoverageEntry,
 ): PendingAuxCoverageEntry {
 	const clone = build();
-	const reason = givenUpHeld.get(source);
-	if (reason !== undefined) givenUpHeld.set(clone, reason);
+	const held = pairHeld.get(source);
+	if (held !== undefined) pairHeld.set(clone, { ...held });
 	return clone;
 }
 
@@ -571,12 +582,11 @@ export function markPendingAuxiliaryCoverage(
 					rearmCount: _count,
 					deliveredAnswerAtMs: _delivered,
 					intent: _intent,
-					served: _served,
 					toldKeys,
 					...rest
 				} = pair;
 				const mergedIntent = intentForPair(pair, intent, served === true);
-				storeEntry(heldKey, {
+				const entry: PendingAuxCoverageEntry = {
 					...rest,
 					...(toldKeys && !textChanged && { toldKeys }),
 					markedAtMs,
@@ -584,10 +594,11 @@ export function markPendingAuxiliaryCoverage(
 					// read is still untold there (#6528 V1).
 					...(told && { deliveredAnswerAtMs: owedSince }),
 					...(mergedIntent && { intent: mergedIntent }),
-					...(served === true && { served: true }),
 					...(backlog && { backlog }),
 					...(noAnswerDue && { noAnswerDue }),
-				});
+				};
+				if (served === true) updatePairHeld(entry, { served: true });
+				storeEntry(heldKey, entry);
 			}
 			continue;
 		}
@@ -607,9 +618,8 @@ export function markPendingAuxiliaryCoverage(
 			const nowServed =
 				rearmedAtMs === undefined
 					? served === true
-					: served === true || existing.served === true;
-			storeEntry(
-				key,
+					: served === true || pendingPairServed(existing);
+			const entry =
 				rearmedAtMs === undefined
 					? withDelivered(
 							{
@@ -623,7 +633,6 @@ export function markPendingAuxiliaryCoverage(
 									? { sessionId: sessionId ?? existing.sessionId }
 									: {}),
 								...(mergedIntent && { intent: mergedIntent }),
-								...(nowServed && { served: true }),
 								...(backlog && { backlog }),
 								...(noAnswerDue && { noAnswerDue }),
 								...(existing.carried && { carried: existing.carried }),
@@ -636,18 +645,17 @@ export function markPendingAuxiliaryCoverage(
 							...(existing.role ? { role: existing.role } : {}),
 							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
 							...(mergedIntent && { intent: mergedIntent }),
-							...(nowServed && { served: true }),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
 							...(existing.noAnswerDue && { noAnswerDue: true }),
 							...(existing.backlog && { backlog: existing.backlog }),
-						})),
-			);
+						}));
+			if (nowServed) updatePairHeld(entry, { served: true });
+			storeEntry(key, entry);
 			continue;
 		}
-		storeEntry(
-			key,
+		const entry =
 			rearmedAtMs === undefined
 				? withDelivered(
 						{
@@ -657,7 +665,6 @@ export function markPendingAuxiliaryCoverage(
 							...(role ? { role } : {}),
 							...(sessionId ? { sessionId } : {}),
 							...(intent && { intent }),
-							...(served === true && { served: true }),
 							...(backlog && { backlog }),
 							...(noAnswerDue && { noAnswerDue }),
 						},
@@ -669,13 +676,13 @@ export function markPendingAuxiliaryCoverage(
 						...(role ? { role } : {}),
 						...(sessionId ? { sessionId } : {}),
 						...(intent && { intent }),
-						...(served === true && { served: true }),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
 						...(backlog && { backlog }),
-					},
-		);
+					};
+		if (served === true) updatePairHeld(entry, { served: true });
+		storeEntry(key, entry);
 	}
 }
 
@@ -1118,11 +1125,8 @@ export function markPendingLatePrimaryServed(
 ): void {
 	for (const pair of pairs) {
 		const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
-		if (pending.get(key) !== pair || pair.served === true) continue;
-		storeEntry(
-			key,
-			clonePendingPair(pair, () => ({ ...pair, served: true })),
-		);
+		if (pending.get(key) !== pair || pendingPairServed(pair)) continue;
+		updatePairHeld(pair, { served: true });
 	}
 }
 
@@ -1137,7 +1141,7 @@ export function giveUpPendingLatePrimaryPair(
 	pair: PendingAuxCoverageEntry,
 	reason: string,
 ): void {
-	givenUpHeld.set(pair, reason);
+	updatePairHeld(pair, { givenUpReason: reason });
 }
 
 /**
@@ -1277,7 +1281,7 @@ export function resetNapiFallbackCoverageForTests(): void {
 export function resetPendingAuxiliaryCoverage(): void {
 	pending.clear();
 	claimedPairs = new WeakSet();
-	givenUpHeld = new WeakMap();
+	pairHeld = new WeakMap();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
 }
