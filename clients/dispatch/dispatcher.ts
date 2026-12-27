@@ -131,7 +131,11 @@ import {
 	stampRows,
 	withoutUnknownNotes,
 } from "./earlier-look.js";
-import { lateDeltaAnswer, rememberLateDelta } from "./late-delta.js";
+import {
+	extendLateDeltaAnswer,
+	lateDeltaAnswer,
+	rememberLateDelta,
+} from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -3138,7 +3142,10 @@ function pinRetryTarget(
 ): LateRunTarget {
 	const pins =
 		previous?.pins ?? new Map<string, (result: RunnerResult) => RunnerResult>();
-	const place = pins.get(target.ctx.filePath) ?? target.place;
+	const place = extendLateDeltaAnswer(
+		pins.get(target.ctx.filePath),
+		target.place,
+	);
 	pins.set(target.ctx.filePath, place);
 	return { ...target, place, pins };
 }

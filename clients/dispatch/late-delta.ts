@@ -20,9 +20,20 @@
  */
 import * as fs from "node:fs";
 import { BoundedLruCache } from "../bounded-cache.js";
-import { crossLaneKey, foldSpace } from "../finding-identity.js";
+import {
+	ANY_POSITION,
+	crossLaneKey,
+	foldSpace,
+	recordedFindingsStillReported,
+} from "../finding-identity.js";
 import { normalizeToLF } from "../host-edit-normalize.js";
-import { alignLines, type LineMap, lineHashesOf } from "../line-alignment.js";
+import {
+	alignLines,
+	type LineMap,
+	lineHashesOf,
+	linesOfRanges,
+	rangesOfLines,
+} from "../line-alignment.js";
 import { normalizeMapKey, pathsEqual } from "../path-utils.js";
 import {
 	coversEveryLine,
@@ -34,6 +45,7 @@ import {
 	type Diagnostic,
 	type DispatchContext,
 	isReportedError,
+	type ModifiedRange,
 	type RunnerResult,
 	spanOverlapsModifiedRanges,
 } from "./types.js";
@@ -45,41 +57,67 @@ import {
 const placedMessage = (d: Diagnostic): string =>
 	`${crossLaneKey(d)}\0${foldSpace(d.message)}`;
 
-/** Call where the run is deferred: it reads the facts a later write replaces. */
-export function lateDeltaAnswer(
-	ctx: DispatchContext,
-	runnerId: string,
-	/** The dispatcher's key of this file's delta snapshot. */
-	snapshotKey: string,
-): (result: RunnerResult) => RunnerResult {
-	if (!ctx.deltaMode) return (result) => result;
-	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
-	const seen = new Set(previous?.map(placedMessage));
-	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
-		preEditSeedFactKey(ctx.filePath),
-	);
-	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
-	// The closure outlives the write (`byFile`), so it keeps no file text: not
-	// this string, and not `ctx`, whose fact store holds it.
-	const { filePath } = ctx;
-	const hashes = content ? lineHashesOf(content) : undefined;
-	// The absent note is never read once a snapshot exists, so under the store's
-	// LRU it leaves before the snapshot does.
-	const createdByThisWrite =
-		previous === undefined &&
-		ctx.facts.hasBoundedSessionFact(preEditAbsentFactKey(ctx.filePath));
-	const ranges = ctx.modifiedRanges;
-	const namedLines =
-		ranges?.length &&
-		content !== undefined &&
-		!coversEveryLine(ranges, normalizeToLF(content).split("\n").length)
-			? ranges
-			: undefined;
-	return (result) => {
+interface LateDeltaPlace {
+	(result: RunnerResult): RunnerResult;
+	state?: LateDeltaState;
+}
+
+interface LateDeltaState {
+	filePath: string;
+	runnerId: string;
+	/** The rows the delta snapshot held when this answer started. */
+	knownRows: readonly Diagnostic[] | undefined;
+	seed: readonly Diagnostic[] | undefined;
+	createdByThisWrite: boolean;
+	hashes: Uint32Array | undefined;
+	/** The lines any waiting write named, in the latest content's coordinates. */
+	changedLines: readonly ModifiedRange[];
+	/** The latest write's ranges, for the seed's edit-gated runners. */
+	ranges: readonly ModifiedRange[] | undefined;
+}
+
+function answerFromState(state: LateDeltaState): LateDeltaPlace {
+	const {
+		filePath,
+		runnerId,
+		knownRows,
+		seed,
+		createdByThisWrite,
+		hashes,
+		changedLines,
+		ranges,
+	} = state;
+	const seen = new Set(knownRows?.map(placedMessage));
+	const answer: LateDeltaPlace = (result) => {
 		const rows = result.diagnostics.map((d) => ({
 			...d,
 			runnerId: d.runnerId ?? runnerId,
 		}));
+		const ownRows = rows.filter((d) => pathsEqual(d.filePath, filePath));
+		const moved = new Set(
+			recordedFindingsStillReported(knownRows ?? [], ownRows, {
+				positionOf: () => ANY_POSITION,
+				matchesAnywhere: (prior, observed) => {
+					if (
+						prior.lineHash !== undefined &&
+						observed.line !== undefined &&
+						hashes?.[observed.line - 1] === prior.lineHash
+					)
+						return true;
+					// A row an edit moved onto a line a waiting write changed must
+					// stay old, never turn new because the line moved.
+					return (
+						observed.line !== undefined &&
+						changedLines.length > 0 &&
+						spanOverlapsModifiedRanges(
+							observed.line,
+							observed.line,
+							changedLines,
+						)
+					);
+				},
+			}).map(({ observed }) => observed),
+		);
 		const seeded = new Set<Diagnostic>(
 			seed && hashes
 				? seededFindings(
@@ -95,19 +133,100 @@ export function lateDeltaAnswer(
 			...result,
 			...(hashes && { lineHashes: hashes }),
 			diagnostics: rows.map((d): Diagnostic => {
-				if (seen.has(placedMessage(d)) || seeded.has(d))
+				if (seen.has(placedMessage(d)) || moved.has(d) || seeded.has(d))
 					return { ...d, lateDelta: "old" };
 				const onNamedLine =
-					namedLines !== undefined &&
+					changedLines.length > 0 &&
 					d.line !== undefined &&
 					pathsEqual(d.filePath, filePath) &&
-					spanOverlapsModifiedRanges(d.line, d.line, namedLines);
+					spanOverlapsModifiedRanges(d.line, d.line, changedLines);
 				return createdByThisWrite || onNamedLine
 					? d
 					: { ...d, lateDelta: "unknown" };
 			}),
 		};
 	};
+	answer.state = state;
+	return answer;
+}
+
+/** Call where the run is deferred: it reads the facts a later write replaces. */
+export function lateDeltaAnswer(
+	ctx: DispatchContext,
+	runnerId: string,
+	/** The dispatcher's key of this file's delta snapshot. */
+	snapshotKey: string,
+): LateDeltaPlace {
+	if (!ctx.deltaMode) return (result) => result;
+	const previous = ctx.facts.getBoundedSessionFact<Diagnostic[]>(snapshotKey);
+	const seed = ctx.facts.getBoundedSessionFact<Diagnostic[]>(
+		preEditSeedFactKey(ctx.filePath),
+	);
+	const content = ctx.facts.getFileFact<string>(ctx.filePath, "file.content");
+	// The closure outlives the write (`byFile`), so it keeps no file text: not
+	// this string, and not `ctx`, whose fact store holds it.
+	const hashes = content ? lineHashesOf(content) : undefined;
+	// The absent note is never read once a snapshot exists, so under the store's
+	// LRU it leaves before the snapshot does.
+	const createdByThisWrite =
+		previous === undefined &&
+		ctx.facts.hasBoundedSessionFact(preEditAbsentFactKey(ctx.filePath));
+	const ranges = ctx.modifiedRanges;
+	const namedLines =
+		ranges?.length &&
+		content !== undefined &&
+		!coversEveryLine(ranges, normalizeToLF(content).split("\n").length)
+			? ranges
+			: undefined;
+	return answerFromState({
+		filePath: ctx.filePath,
+		runnerId,
+		knownRows: previous,
+		seed,
+		createdByThisWrite,
+		hashes,
+		changedLines: namedLines ? [...namedLines] : [],
+		ranges,
+	});
+}
+
+/**
+ * #6523 F13: extend a pinned answer with a later waiting write. The first
+ * pre-skip baseline stays the old rows; the changed lines are carried through
+ * the line alignment to the latest content and joined with the new write's;
+ * the line hashes are the latest content's. No previous state is retained, so
+ * the closure does not grow with each write.
+ */
+export function extendLateDeltaAnswer(
+	previous: LateDeltaPlace | undefined,
+	current: LateDeltaPlace,
+): LateDeltaPlace {
+	const prev = previous?.state;
+	const next = current.state;
+	if (!prev || !next) return current;
+	const map =
+		prev.hashes && next.hashes
+			? alignLines(prev.hashes, next.hashes)
+			: undefined;
+	const carried = map
+		? linesOfRanges(prev.changedLines).flatMap((line) => {
+				const at = map(line);
+				return at === undefined ? [] : [at];
+			})
+		: linesOfRanges(prev.changedLines);
+	return answerFromState({
+		filePath: prev.filePath,
+		runnerId: prev.runnerId,
+		knownRows: prev.knownRows,
+		seed: prev.seed,
+		createdByThisWrite: prev.createdByThisWrite,
+		hashes: next.hashes,
+		changedLines: rangesOfLines([
+			...carried,
+			...linesOfRanges(next.changedLines),
+		]),
+		ranges: next.ranges,
+	});
 }
 
 /** The file held this row before the write. */

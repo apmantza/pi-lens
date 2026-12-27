@@ -1524,8 +1524,17 @@ describe("the retry's closing line is decided after the filters (#6523)", () => 
 });
 
 describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
+	type PinnedRow =
+		| string
+		| { message: string; line?: number; severity?: "error" | "warning" };
+	const rowMessage = (one: PinnedRow) =>
+		typeof one === "string" ? one : one.message;
+	const rowLine = (one: PinnedRow) =>
+		typeof one === "string" ? 1 : (one.line ?? 1);
+	const rowSeverity = (one: PinnedRow) =>
+		typeof one === "string" ? "warning" : (one.severity ?? "warning");
 	/** One retry is pending after a.ts times out; b.ts/c.ts answer `rows`. */
-	function pinnedSetup(initialRows: string[]) {
+	function pinnedSetup(initialRows: PinnedRow[]) {
 		let rows = initialRows;
 		let release!: () => void;
 		const held = new Promise<void>((resolve) => (release = resolve));
@@ -1550,7 +1559,12 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 						status: "succeeded",
 						semantic: "warning",
 						diagnostics: rows.map((one) =>
-							rowOf(path.resolve(ctx.filePath), one),
+							rowOf(
+								path.resolve(ctx.filePath),
+								rowMessage(one),
+								rowSeverity(one),
+								rowLine(one),
+							),
 						),
 					};
 				},
@@ -1560,7 +1574,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 			registry,
 			release,
 			spawned,
-			setRows: (next: string[]) => {
+			setRows: (next: PinnedRow[]) => {
 				rows = next;
 			},
 		};
@@ -1664,6 +1678,267 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		const delivered = await turnEnd(dir);
 		expect(delivered).not.toContain("B-OLD-WARN");
 		expect(delivered).toContain("b.ts: no new findings");
+	});
+
+	it("shows a new warning on a line only a later skipped write edited", async () => {
+		// Recurrence (#6523 F13): the pin kept the first skip's whole closure,
+		// so a line changed only by a later waiting write was unprovable and
+		// the new warning there was left out as unknown.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = write(dir, "b.ts");
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "B-OLD-WARN", line: 1 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		setRows([
+			{ message: "B-OLD-WARN", line: 1 },
+			{ message: "B-LATER-WARN", line: 5 },
+		]);
+		fs.writeFileSync(
+			b,
+			"export const v = 2;\nexport const w = 2;\nexport const x = 2;\nexport const y = 2;\nexport const z = 2;\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 5, end: 5 }],
+		});
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).toContain("B-LATER-WARN");
+	});
+
+	it("shows new warnings on both the first and a later skipped write's lines", async () => {
+		// Taking only the newest write's ranges would lose the first write's
+		// line, which this pin still holds.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		fs.writeFileSync(
+			b,
+			"export const a = 1;\nexport const b = 1;\nexport const c = 1;\nexport const d = 1;\nexport const e = 1;\n",
+		);
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "B-OLD-WARN", line: 1 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		fs.writeFileSync(
+			b,
+			"export const a = 2;\nexport const b = 1;\nexport const c = 1;\nexport const d = 1;\nexport const e = 1;\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 1, end: 1 }],
+		});
+		setRows([
+			{ message: "B-OLD-WARN", line: 1 },
+			{ message: "B-FIRST-WARN", line: 1 },
+			{ message: "B-LATER-WARN", line: 5 },
+		]);
+		fs.writeFileSync(
+			b,
+			"export const a = 2;\nexport const b = 1;\nexport const c = 1;\nexport const d = 1;\nexport const e = 2;\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 5, end: 5 }],
+		});
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).toContain("B-FIRST-WARN");
+		expect(delivered).toContain("B-LATER-WARN");
+	});
+
+	it("follows a first skipped write's line through a later move and keeps old rows old", async () => {
+		// Recurrence (#6523 F13): lines moved between waiting writes; the first
+		// write's changed line and the old rows must follow, and an old row on
+		// a line a waiting write changed must not turn new.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = write(dir, "b.ts");
+		const base = Array.from(
+			{ length: 8 },
+			(_, i) => `const l${i + 1} = ${i + 1};`,
+		);
+		fs.writeFileSync(b, base.join("\n") + "\n");
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "B-OLD-F", line: 3 },
+			{ message: "B-OLD-U", line: 7 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		const first = base.map((s, i) => (i === 2 ? "const l3 = 30;" : s));
+		fs.writeFileSync(b, first.join("\n") + "\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 3, end: 3 }],
+		});
+		setRows([
+			{ message: "B-OLD-F", line: 7 },
+			{ message: "B-NEW-F", line: 7 },
+			{ message: "B-OLD-U", line: 11 },
+			{ message: "B-NEW-L", line: 9 },
+			{ message: "B-NEW-U", line: 11 },
+		]);
+		const moved = [
+			"const ins1 = 1;",
+			"const ins2 = 2;",
+			"const ins3 = 3;",
+			"const ins4 = 4;",
+			...first.map((s, i) => (i === 4 ? "const l5 = 50;" : s)),
+		];
+		fs.writeFileSync(b, moved.join("\n") + "\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [
+				{ start: 1, end: 4 },
+				{ start: 9, end: 9 },
+			],
+		});
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-F");
+		expect(delivered).not.toContain("B-OLD-U");
+		expect(delivered).toContain("B-NEW-F");
+		expect(delivered).toContain("B-NEW-L");
+		expect(delivered).not.toContain("B-NEW-U");
+		expect(delivered).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("keeps a whole-file skipped write from marking every unseen line new", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		fs.writeFileSync(
+			b,
+			"export const a = 1;\nexport const b = 1;\nexport const c = 1;\n",
+		);
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "B-OLD-WARN", line: 1 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		fs.writeFileSync(
+			b,
+			"export const a = 2;\nexport const b = 2;\nexport const c = 2;\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 1, end: 4 }],
+		});
+		setRows([
+			{ message: "B-OLD-WARN", line: 1 },
+			{ message: "B-UNSEEN-WARN", line: 2 },
+		]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-OLD-WARN");
+		expect(delivered).not.toContain("B-UNSEEN-WARN");
+		expect(delivered).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("keeps the first write's line when the later write is too large to align", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		const base = Array.from(
+			{ length: 1005 },
+			(_, i) => `const l${i + 1} = ${i + 1};`,
+		);
+		fs.writeFileSync(b, base.join("\n") + "\n");
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		const first = base.map((s, i) => (i === 2 ? "const l3 = 30;" : s));
+		fs.writeFileSync(b, first.join("\n") + "\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 3, end: 3 }],
+		});
+		const later = first.map((s, i) =>
+			i >= 9 && i <= 1009 ? `const changed${i + 1} = ${i + 1};` : s,
+		);
+		fs.writeFileSync(b, later.join("\n") + "\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 10, end: 1010 }],
+		});
+		setRows([
+			{ message: "B-FIRST-WARN", line: 3 },
+			{ message: "B-LATER-WARN", line: 10 },
+		]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("B-FIRST-WARN");
+		expect(delivered).toContain("B-LATER-WARN");
+	});
+
+	it("keeps a file created by the first skipped write new across a later write", async () => {
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		fs.writeFileSync(b, "export const v = 1;\n");
+		stamp(b, -1_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([]);
+		const { preEditAbsentFactKey } =
+			await import("../../../clients/dispatch/pre-edit-seed.js");
+		facts.setBoundedSessionFact(preEditAbsentFactKey(b), true);
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 1, end: 1 }],
+		});
+		fs.writeFileSync(b, "export const v = 2;\nexport const w = 2;\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 2, end: 2 }],
+		});
+		setRows([{ message: "B-CREATED-WARN", line: 1 }]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).toContain("B-CREATED-WARN");
 	});
 });
 
