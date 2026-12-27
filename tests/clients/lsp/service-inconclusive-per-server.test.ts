@@ -1657,5 +1657,6 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
 		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.diags.map((d) => d.message)).toContain("reporter finding");
+		expect(result?.primaryAnswered).toBe(true);
 	});
 });
