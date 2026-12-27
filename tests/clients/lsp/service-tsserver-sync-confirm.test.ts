@@ -711,15 +711,25 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		createLSPClient.mockResolvedValue(client);
 		getServersForFileWithConfig.mockReturnValue([makeServer(serverId)]);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const result = await new LSPService().touchFile(FILE, "const x = 1;\n", {
-			clientScope: "primary",
-			diagnostics: "document",
-			collectDiagnostics: true,
-			maxDiagnosticsWaitMs: waitMs,
-			source: "test-6581",
-		});
-		const questions = syncQuestions(executeReadOnlyCommand as Mock);
-		return { result, asked: questions.length, questions };
+		// The sync race checks its deadline against Date.now() before each of its
+		// three asks. Keep the test clock fixed while the mock answers them
+		// immediately, so a real-clock tick cannot turn the expected three asks
+		// into two (the 1 ms wait budget would then cut the third ask) or into
+		// six through the end-of-wait retry.
+		const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+		try {
+			const result = await new LSPService().touchFile(FILE, "const x = 1;\n", {
+				clientScope: "primary",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				maxDiagnosticsWaitMs: waitMs,
+				source: "test-6581",
+			});
+			const questions = syncQuestions(executeReadOnlyCommand as Mock);
+			return { result, asked: questions.length, questions };
+		} finally {
+			clock.mockRestore();
+		}
 	}
 
 	// The push wait answers at once with an empty publication.

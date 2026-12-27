@@ -23,7 +23,7 @@
  *    invent a heuristic or silently drop a potentially actionable file, and must
  *    never convert an incomplete/indeterminate computation into a clean result.
  */
-import { detectFileRole } from "./file-role.js";
+import { isTestRolePath } from "./file-role.js";
 
 /**
  * True when `filePath` is a KNOWN test-role file that must not surface as a
@@ -33,7 +33,7 @@ import { detectFileRole } from "./file-role.js";
  */
 export function isTestRoleCollateral(filePath: string): boolean {
 	try {
-		return detectFileRole(filePath) === "test";
+		return isTestRolePath(filePath);
 	} catch {
 		return false;
 	}

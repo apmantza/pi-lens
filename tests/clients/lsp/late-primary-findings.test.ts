@@ -5151,6 +5151,18 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			);
 			expect(shutdownDone).toBe(true);
 			expect(releasedDone).toBe(true);
+			// The two timers the ready hook armed are the watched-files debounce
+			// (WatchedFilesQueue, 100 ms) and the hanging pull's safeSendRequest
+			// timeout (10 s). Shutdown cancels both; wait for that cleanup event
+			// rather than reading the count before its callbacks have run.
+			await waitFor(
+				() => vi.getTimerCount(),
+				(count) => count === 0,
+				{
+					timeoutMs: 1_000,
+					yieldControl: () => new Promise((resolve) => setImmediate(resolve)),
+				},
+			);
 			expect(vi.getTimerCount()).toBe(0);
 			await new Promise((resolve) => setImmediate(resolve));
 			expect(unhandled).toEqual([]);

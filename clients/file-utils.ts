@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { readBoundedFile } from "./bounded-file-read.js";
 import { Minimatch, type MinimatchOptions } from "./deps/minimatch.js";
-import { detectFileRole } from "./file-role.js";
+import { isTestRolePath } from "./file-role.js";
 import { FRESHNESS_CADENCE_MS } from "./freshness-cadence.js";
 import { isInSpawnTimeoutCooldown } from "./spawn-timeout-cooldown.js";
 import {
@@ -2128,7 +2128,7 @@ export async function detectFileChangedAfterCommand(
  * mocks and test helpers remain this skip gate's separate policy.
  */
 export function isTestFile(filePath: string): boolean {
-	if (detectFileRole(filePath) === "test") return true;
+	if (isTestRolePath(filePath)) return true;
 	const normalized = toPosix(filePath);
 	return (
 		normalized.includes("test-utils") ||
