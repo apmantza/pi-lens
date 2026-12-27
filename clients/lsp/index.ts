@@ -3915,10 +3915,11 @@ export class LSPService {
 					resolved,
 				);
 				if (!root) continue;
-				let index = indexes.get(root);
+				const rootKey = normalizeMapKey(root);
+				let index = indexes.get(rootKey);
 				if (index === undefined) {
 					index = loadReverseDependencyIndexFromSnapshot({ cwd: root });
-					indexes.set(root, index);
+					indexes.set(rootKey, index);
 				}
 				for (const importer of index
 					? getReverseDepsFromIndex(index, resolved)
