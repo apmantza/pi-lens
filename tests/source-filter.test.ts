@@ -2,8 +2,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isGeneratedOrArtifact } from "../clients/generated-artifacts.js";
+import {
+	_resetGeneratedArtifactCaches,
+	isGeneratedOrArtifact,
+} from "../clients/generated-artifacts.js";
 import { normalizeEphemeralMapKey } from "../clients/path-utils.js";
+import * as safeSpawnModule from "../clients/safe-spawn.js";
 import {
 	collectSourceFiles,
 	collectSourceFilesAsync,
@@ -27,6 +31,8 @@ import { removeTempDirSync } from "./clients/test-utils.js";
 let existsSyncProbeCount = 0;
 /** Every path `existsSync` was asked about, in call order (#1979). */
 const existsSyncProbedPaths: string[] = [];
+/** `statSync` calls on a `.gitattributes` file, for the per-folder memo pin. */
+const gitAttributesStatsByPath = new Map<string, number>();
 /**
  * When set, `existsSync` answers like a filesystem that matches names up to
  * `fold` (case-insensitive on Windows and default macOS, normalization-
@@ -51,6 +57,16 @@ vi.mock("node:fs", async (importOriginal) => {
 				return entries.some((name) => fold(name) === wanted);
 			}
 			return actual.existsSync(p);
+		},
+		statSync: (...args: Parameters<typeof actual.statSync>) => {
+			if (String(args[0]).endsWith(".gitattributes")) {
+				const key = String(args[0]);
+				gitAttributesStatsByPath.set(
+					key,
+					(gitAttributesStatsByPath.get(key) ?? 0) + 1,
+				);
+			}
+			return actual.statSync(...args);
 		},
 	};
 });
@@ -330,6 +346,65 @@ describe("filterSourceFiles", () => {
 
 	it("returns an empty array for empty input", () => {
 		expect(filterSourceFiles([])).toEqual([]);
+	});
+
+	it("batches repository attribute probes for a filtered file list", () => {
+		const files: Record<string, string> = {};
+		for (let i = 0; i < 10; i += 1)
+			files[`${i}.ts`] = `export const x = ${i};\n`;
+		const { dir, cleanup } = createTempDir(files);
+		_resetGeneratedArtifactCaches();
+		gitAttributesStatsByPath.clear();
+		try {
+			fs.mkdirSync(path.join(dir, ".git"));
+			fs.writeFileSync(
+				path.join(dir, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			fs.writeFileSync(
+				path.join(dir, ".git", "config"),
+				"[core]\n\trepositoryformatversion = 0\n",
+			);
+			fs.writeFileSync(
+				path.join(dir, ".gitattributes"),
+				"*.ts linguist-generated\n",
+			);
+			const spawnSpy = vi
+				.spyOn(safeSpawnModule, "safeSpawn")
+				.mockImplementation((command, args, options) => {
+					if (command !== "git" || args[0] !== "check-attr") {
+						return { stdout: "", stderr: "unexpected", status: 1 };
+					}
+					const input =
+						(options as { input?: string } | undefined)?.input ?? "";
+					const paths = input.split("\0").filter(Boolean);
+					return {
+						stdout: paths
+							.map((file) => `${file}\0linguist-generated\0set\0`)
+							.join(""),
+						stderr: "",
+						status: 0,
+					};
+				});
+			try {
+				const paths = Object.keys(files).map((name) => path.join(dir, name));
+				const result = filterSourceFiles(paths);
+				expect(result).toEqual([]);
+				expect(spawnSpy).toHaveBeenCalledTimes(1);
+				const attributePath = path.join(dir, ".gitattributes");
+				expect(
+					gitAttributesStatsByPath.get(attributePath) ?? 0,
+				).toBeGreaterThan(0);
+				expect(
+					gitAttributesStatsByPath.get(attributePath) ?? 0,
+				).toBeLessThanOrEqual(4);
+			} finally {
+				spawnSpy.mockRestore();
+				_resetGeneratedArtifactCaches();
+			}
+		} finally {
+			cleanup();
+		}
 	});
 
 	it("filters out generated artifact paths", () => {

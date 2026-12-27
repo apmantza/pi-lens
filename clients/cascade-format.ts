@@ -11,7 +11,7 @@ import {
 	loadProjectRulePolicy,
 	renderedRuleIdentities,
 } from "./dispatch/finding-policy.js";
-import { detectFileRole } from "./file-role.js";
+import { testGateRole } from "./file-role.js";
 import { displayedMessage } from "./finding-identity.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import {
@@ -408,7 +408,7 @@ export function applyCascadeDisplayPolicy(
 	// surface anchors a mark against — never a hardcoded `tool: "lsp"`.
 	const retained = retagAuxiliaryDiagnostics(converted, live, content ?? "", {
 		cwd,
-		fileRole: detectFileRole(filePath, content),
+		fileRole: testGateRole(filePath),
 	});
 	const { kept } = applyFindingPolicy(retained, {
 		cwd: policyRoot,

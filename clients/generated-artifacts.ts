@@ -714,8 +714,9 @@ export interface GeneratedArtifactClassification {
 export function classifyGeneratedOrArtifactDetailed(
 	filePath: string,
 	options: GeneratedArtifactOptions = {},
+	memo?: GitAttributeWalkMemo,
 ): GeneratedArtifactClassification {
-	const probe = probeGeneratedOrArtifactDetailed(filePath, options);
+	const probe = probeGeneratedOrArtifactDetailed(filePath, options, memo);
 	if ("classification" in probe) return probe.classification;
 	resolvePendingAttributes([probe.pending]);
 	return classificationForAttributeProbe(probe.pending, options);
@@ -725,13 +726,15 @@ export function classifyGeneratedOrArtifactDetailed(
 function classifyGeneratedOrArtifact(
 	filePath: string,
 	options: GeneratedArtifactOptions = {},
+	memo?: GitAttributeWalkMemo,
 ): GeneratedArtifactVerdict {
-	return classifyGeneratedOrArtifactDetailed(filePath, options).verdict;
+	return classifyGeneratedOrArtifactDetailed(filePath, options, memo).verdict;
 }
 
 export function isGeneratedOrArtifact(
 	filePath: string,
 	options: GeneratedArtifactOptions = {},
+	memo?: GitAttributeWalkMemo,
 ): boolean {
-	return classifyGeneratedOrArtifact(filePath, options) === "generated";
+	return classifyGeneratedOrArtifact(filePath, options, memo) === "generated";
 }

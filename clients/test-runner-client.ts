@@ -28,7 +28,7 @@ import {
 	DOTNET_CSHARP_ROOT_MARKERS,
 	type FileKind,
 } from "./file-kinds.js";
-import { detectFileRole } from "./file-role.js";
+import { isTestRolePath } from "./file-role.js";
 import { resolveLanguageRootForFile } from "./language-profile.js";
 import {
 	findGlobalBinary,
@@ -1484,7 +1484,7 @@ export class TestRunnerClient {
 		cwd: string,
 		runner: string,
 	): boolean {
-		let result = detectFileRole(sourceFilePath) === "test";
+		let result = isTestRolePath(sourceFilePath);
 
 		if (runner === "vitest") {
 			const globs = this.parseVitestTestGlobs(cwd);
