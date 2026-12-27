@@ -44,6 +44,7 @@ import {
 } from "../clients/session-lifecycle.js";
 import { type SessionScope, scopeOfSession } from "../clients/session-scope.js";
 import {
+	drainPiSessionWrites,
 	fauxAssistantMessage,
 	fauxText,
 	piSessionFixture,
@@ -57,13 +58,24 @@ const fixture = piSessionFixture();
 // home the copy writes (`startPiSession` pins the same path), so no read here
 // reaches the worker's home, even one made before a case's first start.
 let previousHome: string | undefined;
+let previousQuietWindow: string | undefined;
 beforeEach(() => {
 	previousHome = process.env.PI_LENS_HOME;
 	process.env.PI_LENS_HOME = path.join(fixture.root, "home");
+	// The quiet window is unawaited by pi; a task left by one case must not
+	// create an LSP service after the next case's teardown.
+	previousQuietWindow = process.env.PI_LENS_QUIET_WINDOW;
+	process.env.PI_LENS_QUIET_WINDOW = "0";
 });
-afterEach(() => {
+afterEach(async () => {
+	// Dispose this case's sessions while its pinned home is still active, then
+	// restore the environment for the next case.
+	await drainPiSessionWrites();
 	if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 	else process.env.PI_LENS_HOME = previousHome;
+	if (previousQuietWindow === undefined)
+		delete process.env.PI_LENS_QUIET_WINDOW;
+	else process.env.PI_LENS_QUIET_WINDOW = previousQuietWindow;
 });
 
 /** The record the shared teardown leaves when it runs for a secondary. */
