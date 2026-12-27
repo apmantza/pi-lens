@@ -4761,6 +4761,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		env = setupTestEnvironment("pi-lens-cold-primary-");
 		service = new LSPService();
 		installLspService(service);
+		getLSPService();
 		resetPendingAuxiliaryCoverage();
 		resetDegradationLedger();
 		resetBoundedTelemetry();
