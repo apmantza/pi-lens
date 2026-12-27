@@ -25,8 +25,9 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
+import { warmGuardedSession } from "./support/pi-session-commit-gate.js";
 import {
 	fauxAssistantMessage,
 	fauxText,
@@ -41,6 +42,10 @@ import {
 import { withGlobalConfig } from "./support/global-config.js";
 
 const fixture = piSessionFixture();
+
+// The first real pi session in a worker pays the cold extension, rule and
+// pipeline load (seconds on Windows); pay it in the hook, not in a case.
+beforeAll(() => warmGuardedSession(fixture.root));
 
 const READY = fauxAssistantMessage(fauxText("ready"));
 const ACTIVATE = "pi_lens_activate_tools";

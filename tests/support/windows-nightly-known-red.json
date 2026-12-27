@@ -148,31 +148,6 @@
 			"shape": "backslash-expectation"
 		},
 		{
-			"file": "tests/index-commit-gate-records.test.ts",
-			"shape": "backslash-expectation",
-			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > clears a day-old live-blocker record once the session fixes the file it names, and the next session commits"
-		},
-		{
-			"file": "tests/index-commit-gate-records.test.ts",
-			"shape": "backslash-expectation",
-			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > clears a day-old record the --lens-guard-off writer left at the first clean turn end, and the next turn commits"
-		},
-		{
-			"file": "tests/index-commit-gate-records.test.ts",
-			"shape": "backslash-expectation",
-			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > lets the first commit of a session through when the only record is a day-old no-blocker claim"
-		},
-		{
-			"file": "tests/index-commit-gate-records.test.ts",
-			"shape": "backslash-expectation",
-			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > retires a day-old record that claims no blocker at the first session's clean turn, and the next session commits"
-		},
-		{
-			"file": "tests/index-commit-gate-records.test.ts",
-			"shape": "backslash-expectation",
-			"test": "#4725 stale gate record > #4725: a record an earlier session left does not refuse every later commit > still refuses a day-old record whose blocker is live, after a clean turn elsewhere, and names the file to fix"
-		},
-		{
 			"file": "tests/index-4943-telemetry-session-stamp.test.ts",
 			"shape": "backslash-expectation"
 		},
