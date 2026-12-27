@@ -15,7 +15,15 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import {
 	effectiveConfig,
 	type EffectiveConfigView,
@@ -38,6 +46,25 @@ import { createEffectiveConfigTool } from "../../tools/effective-config.js";
 import { useConfigPath } from "../support/global-config.js";
 import { removeTempDirSync } from "./test-utils.js";
 
+// The launcher caches `PI_LENS_BIN_DIR` from `PI_LENS_HOME` at module load and
+// appends it to every LSP child's PATH when it exists. Pin it to an empty
+// per-file home before the graph loads, so a binary a sibling file left in the
+// worker's managed bin dir cannot answer these absent-binary cases.
+const effcfgHome = await vi.hoisted(async () => {
+	const nodeFs = await import("node:fs");
+	const nodeOs = await import("node:os");
+	const nodePath = await import("node:path");
+	const home = nodeFs.mkdtempSync(
+		nodePath.join(nodeOs.tmpdir(), "pi-lens-effcfg6051-home-"),
+	);
+	const { getTmpRootRegistry, registerTmpRoot } =
+		await import("../support/tmp-root-registry.js");
+	registerTmpRoot(getTmpRootRegistry(), home, "registered");
+	const previous = process.env.PI_LENS_HOME;
+	process.env.PI_LENS_HOME = nodePath.join(home, ".pi-lens");
+	return { home, previous };
+});
+
 const setConfigPath = useConfigPath();
 
 const tempRoots: string[] = [];
@@ -55,6 +82,9 @@ afterAll(() => {
 	if (savedKillSwitch === undefined)
 		delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
 	else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedKillSwitch;
+	removeTempDirSync(effcfgHome.home);
+	if (effcfgHome.previous === undefined) delete process.env.PI_LENS_HOME;
+	else process.env.PI_LENS_HOME = effcfgHome.previous;
 });
 
 afterEach(() => {
