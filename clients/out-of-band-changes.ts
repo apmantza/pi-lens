@@ -1141,8 +1141,12 @@ export async function lookBeforeAnswer(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);
 	const vendoredUnseen = watchers.filter(({ root }) => {
-		const record = records.get(root);
-		return !unlooked.has(root) && record !== undefined && !record.vendoredSeen;
+		const rootRecord = records.get(root);
+		return (
+			!unlooked.has(root) &&
+			rootRecord !== undefined &&
+			!rootRecord.vendoredSeen
+		);
 	});
 	return {
 		mayBeStale: (filePath) =>
