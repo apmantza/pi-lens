@@ -28,6 +28,7 @@ import {
 import { resolveLanguageScope } from "./language-registry.js";
 import { initLSPConfig } from "./lsp/config.js";
 import { getLSPService } from "./lsp/capabilities.js";
+import { slowStartRetryNotice } from "./lsp/client-registry.js";
 import { acquireWarmWordIndex } from "./mcp/analyze.js";
 import {
 	normalizeEphemeralMapKey,
@@ -295,11 +296,15 @@ export function lspStatus(): LspStatus {
 export function renderLspBrokenStatusLines(
 	brokenServers: LspStatus["brokenServers"],
 ): string[] {
-	return brokenServers.map((server) =>
-		server.permanentlyBroken
-			? `  ✗ ${server.serverId} — disabled after ${server.failures} failures (${server.root})`
-			: `  ✗ ${server.serverId} — cooling down after ${server.failures} failure(s) until ${new Date(server.cooldownUntil).toISOString()} (${server.root})`,
-	);
+	return brokenServers.map((server) => {
+		if (server.permanentlyBroken) {
+			return `  ✗ ${server.serverId} — disabled after ${server.failures} failures (${server.root})`;
+		}
+		if (server.slowToStart) {
+			return `  ✗ ${server.serverId} — ${slowStartRetryNotice(server.cooldownUntil - Date.now())} (${server.root})`;
+		}
+		return `  ✗ ${server.serverId} — cooling down after ${server.failures} failure(s) until ${new Date(server.cooldownUntil).toISOString()} (${server.root})`;
+	});
 }
 
 /** Session diagnostic counters (shown / auto-fixed / unresolved …). */

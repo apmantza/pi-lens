@@ -46,6 +46,21 @@ describe("withDeadline", () => {
 				/Timeout after/,
 			);
 		});
+		it("uses a caller's typed timeout error when one is supplied", async () => {
+			class TypedTimeout extends Error {
+				readonly timeoutMs: number;
+				constructor(ms: number) {
+					super(`typed timeout ${ms}`);
+					this.timeoutMs = ms;
+				}
+			}
+			const rejection = withDeadline(slow("x", 1000), {
+				ms: 10,
+				timeoutError: (ms) => new TypedTimeout(ms),
+			});
+			await expect(rejection).rejects.toBeInstanceOf(TypedTimeout);
+			await expect(rejection).rejects.toMatchObject({ timeoutMs: 10 });
+		});
 	});
 
 	describe("resolve-undefined-on-timeout mode", () => {

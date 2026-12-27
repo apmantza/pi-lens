@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { renderLspBrokenStatusLines } from "../../../clients/lens-engine.js";
 
@@ -50,5 +50,26 @@ describe("LSP circuit-breaker health (#927)", () => {
 		const line = renderLspBrokenStatusLines(service.getBrokenStatus())[0];
 		expect(line).toContain("ruff — cooling down after 2 failure(s)");
 		expect(line).toContain("2026-07-30T12:00:00.000Z");
+	});
+
+	it("renders a slow start with its next retry, never disabled", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-07-30T12:00:00.000Z"));
+		try {
+			const line = renderLspBrokenStatusLines([
+				{
+					serverId: "rust",
+					root: "/work/project",
+					failures: 0,
+					permanentlyBroken: false,
+					cooldownUntil: Date.now() + 45_000,
+					slowToStart: true,
+				},
+			])[0];
+			expect(line).toContain("rust — slow to start, next try in 45 s");
+			expect(line).not.toContain("disabled");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

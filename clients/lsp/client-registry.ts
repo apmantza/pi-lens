@@ -77,6 +77,7 @@ import {
 	isOutsideAllSessionRoots,
 } from "./session-roots.js";
 import { recordSuccessfulLspSpawn } from "./spawn-history.js";
+import { isLspRequestTimeoutError } from "./request-timeout-error.js";
 
 /** Phase A bound: adopted roots are foreign workspaces, not session roots. */
 const ADOPTED_ROOT_CAP = 2;
@@ -173,7 +174,15 @@ function mergeClassicInitialization(
 
 export const BROKEN_BASE_COOLDOWN_MS = 15_000;
 const BROKEN_MAX_COOLDOWN_MS = 5 * 60_000; // cap at 5 minutes
-const BROKEN_PERMANENT_AFTER = 5; // disable for session after N consecutive failures
+// Non-timeout crashes, missing binaries, refused/failed starts, and early
+// post-init exits latch the server off after this many strikes. A start that
+// only outran its initialize budget never strikes (#6638).
+const BROKEN_PERMANENT_AFTER = 5;
+/** The short, user-facing and log-facing wording for a timed-out start. */
+export function slowStartRetryNotice(remainingMs: number): string {
+	const seconds = Math.max(0, Math.ceil(remainingMs / 1000));
+	return `slow to start, next try in ${seconds} s`;
+}
 // #1127: a client that dies THIS soon after a successful spawn/initialize is
 // treated as a crash-loop symptom (opengrep's post-init "Unhandled message"
 // exit), not a legitimate long-running server that happened to restart once.
@@ -188,10 +197,12 @@ const RUNTIME_EXIT_UPTIME_THRESHOLD_MS = 60_000;
 // non-intentional deaths within a rolling M-minute window trip the breaker
 // regardless of each death's individual lifetime.
 //   N = BROKEN_PERMANENT_AFTER (5): one uniform "5 strikes" give-up count
-//       across both streams, and high enough that the benign over-threshold
-//       deaths that reach this path (a one-off crash after a long healthy run;
-//       a single sleep/resume connection drop) — at most one per key per event
-//       — cannot approach it.
+//       across both runtime-exit streams and non-timeout spawn/initialize
+//       failures, and high enough that the benign over-threshold deaths that
+//       reach this path (a one-off crash after a long healthy run; a single
+//       sleep/resume connection drop) — at most one per key per event — cannot
+//       approach it. A start timeout is a slow start, not a strike: it grows
+//       the pause and never latches the server off (#6638).
 //   M = 15 min: wide enough for a genuine slow loop (each life ~65-90s, so 5
 //       death→respawn cycles land in ~6-15 min of active churn) to accumulate
 //       5, yet short enough that sparse benign crashes (e.g. "twice last hour,
@@ -395,8 +406,17 @@ export class ClientRegistry {
 		string,
 		"failed" | "declined" | "trust-refused"
 	>();
-	/** Consecutive failure counts for exponential backoff circuit breaker */
+	/**
+	 * Consecutive NON-timeout spawn/initialize failures (crash, missing binary,
+	 * refused/failed initialize). These are the only start strikes that latch
+	 * `permanentlyBroken` at {@link BROKEN_PERMANENT_AFTER}. A slow-start timeout
+	 * leaves this map untouched: it neither adds a strike nor clears the streak.
+	 */
 	private readonly failureCounts = new Map<string, number>();
+	/** Consecutive failed/timed-out starts feeding the growing, capped pause. */
+	private readonly startAttemptCounts = new Map<string, number>();
+	/** Keys whose latest start outcome was an initialize timeout (slow start). */
+	private readonly slowStartKeys = new Set<string>();
 	/**
 	 * #1127: consecutive EARLY post-init runtime exits — a client that closed
 	 * unexpectedly (not via our own `shutdown()`) with an uptime under
@@ -1411,6 +1431,7 @@ export class ClientRegistry {
 		}
 		if (typeof brokenUntil === "number" && brokenUntil <= Date.now()) {
 			this.broken.delete(key);
+			this.slowStartKeys.delete(key);
 			if (isOptionalServer) this.optionalDisabled.delete(key);
 		}
 
@@ -1654,6 +1675,7 @@ export class ClientRegistry {
 					logSessionStart(
 						`lsp spawn ${server.id}: unavailable with install disabled; temporary cooldown only`,
 					);
+					this.slowStartKeys.delete(key);
 					this.broken.set(key, Date.now() + BROKEN_BASE_COOLDOWN_MS);
 					// #1934 review F1: this branch sets a cooldown but is a POLICY
 					// decline by the comment above — the binary may appear on PATH
@@ -1671,8 +1693,11 @@ export class ClientRegistry {
 
 				const uCount = (this.failureCounts.get(key) ?? 0) + 1;
 				this.failureCounts.set(key, uCount);
+				const uAttempts = (this.startAttemptCounts.get(key) ?? 0) + 1;
+				this.startAttemptCounts.set(key, uAttempts);
+				this.slowStartKeys.delete(key);
 				const uCooldown = Math.min(
-					BROKEN_BASE_COOLDOWN_MS * 2 ** (uCount - 1),
+					BROKEN_BASE_COOLDOWN_MS * 2 ** (uAttempts - 1),
 					BROKEN_MAX_COOLDOWN_MS,
 				);
 				this.broken.set(key, Date.now() + uCooldown);
@@ -1805,6 +1830,8 @@ export class ClientRegistry {
 			this.clientLastUsedAt.set(key, Date.now());
 			this.scheduleIdleEviction(key, server);
 			this.failureCounts.delete(key);
+			this.startAttemptCounts.delete(key);
+			this.slowStartKeys.delete(key);
 			if (isOptionalServer) {
 				this.optionalDisabled.delete(key);
 				this.optionalFailureLogged.delete(key);
@@ -1858,24 +1885,49 @@ export class ClientRegistry {
 			}
 			return { client, info: server };
 		} catch (err) {
-			recordLsp(server.id, root, "spawn_failed", Date.now() - startedAt);
+			const elapsedMs = Date.now() - startedAt;
+			recordLsp(server.id, root, "spawn_failed", elapsedMs);
+			// #6638: a typed deadline means the start ran out of its initialize
+			// budget. It keeps the growing, capped pause but is not a crash strike:
+			// the server stays retryable for the whole session. Only a non-timeout
+			// crash, missing binary, or refused/failed initialize adds a strike.
+			const timedOut = isLspRequestTimeoutError(err);
+			const attempts = (this.startAttemptCounts.get(key) ?? 0) + 1;
+			this.startAttemptCounts.set(key, attempts);
+			const pauseMs = isOptionalServer
+				? OPTIONAL_LSP_RETRY_COOLDOWN_MS
+				: Math.min(
+						BROKEN_BASE_COOLDOWN_MS * 2 ** (attempts - 1),
+						BROKEN_MAX_COOLDOWN_MS,
+					);
+			this.broken.set(key, Date.now() + pauseMs);
+			if (timedOut) {
+				this.slowStartKeys.add(key);
+				const notice = slowStartRetryNotice(pauseMs);
+				if (!isOptionalServer || !this.optionalFailureLogged.has(key)) {
+					logSessionStart(`lsp spawn ${server.id}: ${notice} (${elapsedMs}ms)`);
+					if (isOptionalServer) this.optionalFailureLogged.add(key);
+				}
+				recordDegradationOnce({
+					kind: "lsp-slow-start",
+					subject: key,
+					reason: notice,
+				});
+				if (isOptionalServer) this.optionalDisabled.add(key);
+				this.noteSpawnVerdict(key, "failed");
+				return undefined;
+			}
+			this.slowStartKeys.delete(key);
+			const eCount = (this.failureCounts.get(key) ?? 0) + 1;
+			this.failureCounts.set(key, eCount);
 			if (!isOptionalServer || !this.optionalFailureLogged.has(key)) {
 				logSessionStart(
-					`lsp spawn ${server.id}: failed (${Date.now() - startedAt}ms) error=${err instanceof Error ? err.message : String(err)}`,
+					`lsp spawn ${server.id}: failed (${elapsedMs}ms) error=${err instanceof Error ? err.message : String(err)}`,
 				);
 				if (isOptionalServer) {
 					this.optionalFailureLogged.add(key);
 				}
 			}
-			const eCount = (this.failureCounts.get(key) ?? 0) + 1;
-			this.failureCounts.set(key, eCount);
-			const eCooldown = isOptionalServer
-				? OPTIONAL_LSP_RETRY_COOLDOWN_MS
-				: Math.min(
-						BROKEN_BASE_COOLDOWN_MS * 2 ** (eCount - 1),
-						BROKEN_MAX_COOLDOWN_MS,
-					);
-			this.broken.set(key, Date.now() + eCooldown);
 			if (!isOptionalServer && eCount >= BROKEN_PERMANENT_AFTER) {
 				this.permanentlyBroken.add(key);
 				this.recordBreaker(
@@ -2010,7 +2062,7 @@ export class ClientRegistry {
 	 * Read-only circuit-breaker status, including server/root pairs that have no
 	 * live client and would therefore be absent from getStatus().
 	 *
-	 * #1127: `failureCounts` (spawn/init failures) and `runtimeExitCounts`
+	 * #1127: `failureCounts` (non-timeout spawn/init failures) and `runtimeExitCounts`
 	 * (early post-init runtime exits) are two INDEPENDENT streams feeding one
 	 * circuit — either can trip its own cooldown/permanent-disable on its own
 	 * threshold, without the other. `failures` below is their SUM, purely for
@@ -2023,6 +2075,7 @@ export class ClientRegistry {
 		failures: number;
 		permanentlyBroken: boolean;
 		cooldownUntil: number;
+		slowToStart?: boolean;
 	}> {
 		const keys = new Set([...this.broken.keys(), ...this.permanentlyBroken]);
 		return [...keys].map((key) => {
@@ -2044,6 +2097,8 @@ export class ClientRegistry {
 					),
 				permanentlyBroken: this.permanentlyBroken.has(key),
 				cooldownUntil: this.broken.get(key) ?? 0,
+				...(this.slowStartKeys.has(key) &&
+					!this.permanentlyBroken.has(key) && { slowToStart: true }),
 			};
 		});
 	}
