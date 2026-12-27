@@ -967,6 +967,8 @@ export interface ClosedFileWatcher {
 	serves(filePath: string): boolean;
 	/** Whether its server handles `filePath` and watches its name. */
 	wants(filePath: string): boolean;
+	/** #6637: folders its live watched-files registrations are rooted at, normalized. */
+	registrationRoots?: readonly string[];
 }
 
 /** Whether the path is absent, as opposed to unreadable. */
@@ -3222,6 +3224,7 @@ export class LSPService {
 				serves,
 				wants: (filePath) =>
 					serves(filePath) && covers(path.basename(filePath)),
+				registrationRoots: client.watchedFileRoots?.() ?? [],
 			});
 		}
 		return watchers;

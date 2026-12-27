@@ -544,6 +544,15 @@ interface DeclarationWalk {
 	 * reason other than absence: `sources` may lack a change there.
 	 */
 	sourcesUnreadable: boolean;
+	/**
+	 * #6637: live registrations rooted in folders this walk could not examine
+	 * (outside the root, skipped as excluded, or under an unreadable folder):
+	 * a change there may reach no server. `needsRecord` is false when an
+	 * unreadable folder below already carries the look's own record.
+	 */
+	watchedUnseen:
+		| { first: string; count: number; needsRecord: boolean }
+		| undefined;
 }
 
 /**
@@ -578,6 +587,14 @@ async function walkDeclarations(
 	let sources: ClosedFile[] | undefined = [];
 	let sourcesUnreadable = false;
 	const unreadableFiles: string[] = [];
+	const watchedRoots = [
+		...new Set(watchers.flatMap((watcher) => watcher.registrationRoots ?? [])),
+	];
+	const unseenRoots = new Set<string>();
+	const noteWatchedRoots = (folder: string) => {
+		for (const watched of watchedRoots)
+			if (isUnderDir(watched, folder)) unseenRoots.add(watched);
+	};
 	/**
 	 * #4535: stat the files of `dir` a live server watches. Synchronous per
 	 * directory: a fifth of the cost of one promise per file (measured), with the
@@ -630,13 +647,24 @@ async function walkDeclarations(
 				entries = await fsp.readdir(dir, { withFileTypes: true });
 			} catch (err) {
 				unreadable.push(dir);
-				if (!isAbsence(err) && !isSealed(dir, err)) sourcesUnreadable = true;
+				if (!isAbsence(err)) {
+					noteWatchedRoots(dir);
+					if (!isSealed(dir, err)) sourcesUnreadable = true;
+				}
 				continue;
 			}
 			addSources(dir, entries);
 			for (const entry of entries) {
 				if (entry.isDirectory()) {
-					if (!isExcludedDirName(entry.name)) queue.push(join(dir, entry.name));
+					const child = join(dir, entry.name);
+					// #6637: enter an excluded folder only when a live registration
+					// is rooted in or under it; a plain `**/*` watcher stays out.
+					if (
+						!isExcludedDirName(entry.name) ||
+						watchedRoots.some((watched) => isUnderDir(watched, child))
+					)
+						queue.push(child);
+					else noteWatchedRoots(child);
 				} else if (
 					entry.isFile() &&
 					(DECLARATION_FILE.test(entry.name) ||
@@ -657,6 +685,20 @@ async function walkDeclarations(
 			Array.from({ length: DECLARATION_WALK_CONCURRENCY }, worker),
 		);
 	if (capped) return undefined;
+	// #6637: a registration rooted outside this walk root was not examined here.
+	for (const watched of watchedRoots)
+		if (!isUnderDir(watched, rootKey)) unseenRoots.add(watched);
+	const unseen = [...unseenRoots].sort(compareOrdinal);
+	const watchedUnseen =
+		unseen.length > 0
+			? {
+					first: unseen[0] as string,
+					count: unseen.length,
+					needsRecord: unseen.some(
+						(watched) => !unreadable.some((dir) => isUnderDir(watched, dir)),
+					),
+				}
+			: undefined;
 	// Deterministic, code-unit order (Sonar S2871): `declarations` inserts in
 	// this order, so every class `diffDeclarations` emits is in this order. The
 	// finished `changes` array is not globally sorted — it is the walk's class
@@ -703,6 +745,7 @@ async function walkDeclarations(
 		unreadableFiles: [...new Set(unreadableFiles)],
 		sources,
 		sourcesUnreadable,
+		watchedUnseen,
 	};
 }
 
@@ -1146,9 +1189,20 @@ async function lookOnce(
 		declarations,
 		walkedAt: walkDue && !incomplete ? started : (prior?.walkedAt ?? started),
 		sourcesSeen: walkDue
-			? walked?.sources !== undefined && !walked.sourcesUnreadable
+			? walked?.sources !== undefined &&
+				!walked.sourcesUnreadable &&
+				walked.watchedUnseen === undefined
 			: (prior?.sourcesSeen ?? false),
 	});
+	if (walkDue && walked?.watchedUnseen?.needsRecord) {
+		const { count, first } = walked.watchedUnseen;
+		recordDegradationOnce({
+			kind: "lsp-source-look-unseen",
+			subject: key,
+			reason: `the look could not examine ${count} folder(s) a live server registration is rooted at, first \`${first}\`; a change there may reach no language server, so its files read unconfirmed, not clean`,
+			metadata: { watchedFolders: count, firstWatchedFolder: first },
+		});
+	}
 	if (walkDue && watchers.length > 0 && !walked?.sources)
 		recordDegradationOnce({
 			kind: "lsp-source-look-capped",

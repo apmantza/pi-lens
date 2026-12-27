@@ -2087,8 +2087,9 @@ function handle(raw) {
 			registerPull();
 		}
 		// #4535: comma-separated globs the server asks to be told of, as pyright
-		// (`**`), gopls and rust-analyzer do.
-		if (process.env.FAKE_LSP_WATCH_GLOBS) {
+		// (`**`), gopls and rust-analyzer do. #6637: FAKE_LSP_WATCH_WATCHERS takes
+		// the whole watcher array as JSON, so a probe can send a RelativePattern.
+		if (process.env.FAKE_LSP_WATCH_GLOBS || process.env.FAKE_LSP_WATCH_WATCHERS) {
 			send({
 				jsonrpc: "2.0",
 				id: REGISTER_WATCH_ID,
@@ -2099,9 +2100,11 @@ function handle(raw) {
 							id: "fake-watch-registration",
 							method: "workspace/didChangeWatchedFiles",
 							registerOptions: {
-								watchers: process.env.FAKE_LSP_WATCH_GLOBS.split(",").map(
-									(globPattern) => ({ globPattern }),
-								),
+								watchers: process.env.FAKE_LSP_WATCH_WATCHERS
+									? JSON.parse(process.env.FAKE_LSP_WATCH_WATCHERS)
+									: process.env.FAKE_LSP_WATCH_GLOBS.split(",").map(
+											(globPattern) => ({ globPattern }),
+										),
 							},
 						},
 					],

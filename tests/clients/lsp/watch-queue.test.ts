@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeMapKey, toPosix } from "../../../clients/path-utils.js";
 import {
 	FILE_CHANGED,
 	FILE_CREATED,
@@ -308,6 +309,102 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		const unreadable: string[] = [];
 		expect(sent(watchers, "src/a.rs", unreadable)).toBe(true);
 		expect(unreadable).toHaveLength(1);
+	});
+
+	// #6637: a registration keeps the folder it is rooted at, so the declaration
+	// walk can tell a watched excluded folder from one a plain `**/*` matched.
+	describe("the folder a registration is rooted at (#6637)", () => {
+		const roots = (
+			watchers: unknown,
+			baseRoot?: string,
+		): Array<string | undefined> =>
+			readWatchMatchers({ watchers }, () => {}, baseRoot).map(
+				(matcher) => matcher.root,
+			);
+		const base = path.resolve("work", "proj");
+		const vendor = path.join(base, "vendor");
+		const elsewhere = path.resolve("work", "elsewhere");
+		const posixBase = toPosix(base);
+		const posixVendor = toPosix(vendor);
+
+		it.each([
+			[
+				"an absolute glob below an excluded name",
+				[{ globPattern: `${posixVendor}/**/*.rs` }],
+				undefined,
+				vendor,
+			],
+			[
+				"an absolute glob whose first directory segment is a wildcard",
+				[{ globPattern: `${posixBase}/**/Cargo.{toml,lock}` }],
+				undefined,
+				base,
+			],
+			[
+				"a RelativePattern baseUri folder",
+				[
+					{
+						globPattern: {
+							baseUri: pathToFileURL(vendor).href,
+							pattern: "**/*.rs",
+						},
+					},
+				],
+				elsewhere,
+				vendor,
+			],
+			[
+				"a WorkspaceFolder baseUri with a relative prefix",
+				[
+					{
+						globPattern: {
+							baseUri: { uri: pathToFileURL(base).href, name: "p" },
+							pattern: "vendor/**/*.rs",
+						},
+					},
+				],
+				undefined,
+				vendor,
+			],
+			[
+				"a relative prefix under the client root",
+				[{ globPattern: "vendor/**/*.rs" }],
+				base,
+				vendor,
+			],
+			[
+				"a plain glob rooted at the client root",
+				[{ globPattern: "**/*.rs" }],
+				base,
+				base,
+			],
+		])("keeps the root of %s", (_name, watchers, baseRoot, expected) => {
+			expect(roots(watchers, baseRoot)).toEqual([normalizeMapKey(expected)]);
+		});
+
+		it.each([
+			[
+				"a literal absolute file path",
+				[{ globPattern: `${posixBase}/Cargo.toml` }],
+			],
+			[
+				"a user-config literal outside the project",
+				[{ globPattern: "/home/u/.config/rust-analyzer" }],
+			],
+			[
+				"a malformed baseUri",
+				[{ globPattern: { baseUri: "file://%zz", pattern: "*.gleam" } }],
+			],
+			["an unreadable watcher", [{ globPattern: "a".repeat(70_000) }]],
+		])("leaves no folder root for %s", (_name, watchers) => {
+			expect(roots(watchers)).toEqual([undefined]);
+		});
+
+		it("reads a Windows-shaped absolute glob with win32 rules on every host", () => {
+			expect(roots([{ globPattern: "C:/repo/vendor/**/*.rs" }])).toEqual([
+				normalizeMapKey("C:/repo/vendor"),
+			]);
+		});
 	});
 
 	it("sends an own notice whose URI names no file path", () => {

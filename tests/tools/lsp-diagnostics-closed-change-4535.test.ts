@@ -156,9 +156,20 @@ beforeAll(async () => {
 	fs.writeFileSync(
 		shim,
 		[
+			'import path from "node:path";',
+			'import { pathToFileURL } from "node:url";',
 			'process.env.FAKE_LSP_CLOSED_FILE_CACHE = "1";',
+			"const root = process.cwd();",
+			"const name = path.basename(root);",
+			// #6637: a registration rooted in `vendor/`, as rust-analyzer sends it.
+			'if (name.startsWith("vendor-base-"))',
+			'	process.env.FAKE_LSP_WATCH_WATCHERS = JSON.stringify([{ globPattern: { baseUri: pathToFileURL(path.join(root, "vendor")).href, pattern: "**/*.ts" } }]);',
+			'else if (name.startsWith("vendor-absolute-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = path.join(root, "vendor").split(path.sep).join("/") + "/**/*.ts";',
+			'else if (name.startsWith("outside-root-"))',
+			'	process.env.FAKE_LSP_WATCH_GLOBS = path.resolve(root, "..", "extdep").split(path.sep).join("/") + "/**/*.ts";',
 			// A project named `unwatched-*` has a server that registers nothing.
-			'if (!process.cwd().includes("unwatched-"))',
+			'else if (!root.includes("unwatched-"))',
 			'	process.env.FAKE_LSP_WATCH_GLOBS = "**/*.ts,**/*.md";',
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(traces + path.sep)} + process.cwd().split(${JSON.stringify(path.sep)}).at(-1);`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
@@ -412,6 +423,104 @@ describe("a closed file another program changed (#4535)", () => {
 		await diagnose({ path: at("main.zed") }, at(""));
 
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["2"]);
+	}, 30_000);
+});
+
+// #6637: a registration rooted in an excluded folder is one the walk could
+// not see, so a change there reached no server and the old answer stayed
+// confirmed. The plain `**/*` control keeps its fast path and its confirmed
+// answer; a watched folder the look cannot read reads unconfirmed.
+describe("a watched excluded folder (#6637)", () => {
+	const vendorProject = (name: string) =>
+		project(name, {
+			"main.zed": 'import { OLD } from "./vendor/dep";\n',
+			"vendor/dep.ts": OLD,
+		});
+
+	it.each(["vendor-absolute", "vendor-base"])(
+		"tells the server of a change under a watched excluded folder, %s",
+		async (kind) => {
+			const at = vendorProject(`${kind}-6637`);
+			const ask = () => diagnose({ path: at("main.zed") }, at(""));
+			expect(await ask()).toContain(CLEAN);
+			const mark = traceLines(at("")).length;
+			write(at("vendor/dep.ts"), NEW);
+
+			expect(await ask()).toContain(GONE);
+			const file = at("vendor/dep.ts");
+			expect(
+				traceLines(at(""))
+					.slice(mark)
+					.flatMap((line) =>
+						line.startsWith(`watched ${pathToFileURL(file).href} `)
+							? [line.slice(-1)]
+							: [],
+					),
+			).toContain("2");
+		},
+		30_000,
+	);
+
+	it("keeps a plain glob out of the excluded folder and its answer confirmed", async () => {
+		const at = vendorProject("plain-vendor-6637");
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		expect(await ask()).toContain(CLEAN);
+		const mark = traceLines(at("")).length;
+		write(at("vendor/dep.ts"), NEW);
+
+		const answer = await ask();
+		expect(answer).toContain(CLEAN);
+		expect(answer).not.toContain("unconfirmed");
+		expect(
+			traceLines(at(""))
+				.slice(mark)
+				.filter((line) => line.startsWith("watched ")),
+		).toEqual([]);
+	}, 30_000);
+
+	// lane: every POSIX lane that is not root; win32 has no mode bits.
+	it("reads unconfirmed when a watched folder cannot be listed", async (ctx) => {
+		if (process.platform === "win32" || process.getuid?.() === 0)
+			ctx.skip("chmod 000 leaves the folder readable here");
+		const at = vendorProject("vendor-absolute-sealed-6637");
+		const ask = () => diagnose({ path: at("main.zed") }, at(""));
+		expect(await ask()).toContain(CLEAN);
+		resetDegradationLedger();
+		fs.chmodSync(at("vendor"), 0o000);
+		try {
+			const answer = await ask();
+			expect(answer).toContain("or the check failed");
+			expect(answer).not.toContain(CLEAN);
+		} finally {
+			fs.chmodSync(at("vendor"), 0o755);
+		}
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-declaration-walk-unreadable")
+				.map((entry) => entry.count),
+		).toEqual([1]);
+	}, 30_000);
+
+	it("reads unconfirmed for a registration rooted outside the project", async () => {
+		const at = project("outside-root-6637", {
+			"main.zed": 'import { OLD } from "./dep";\n',
+			"dep.ts": OLD,
+		});
+		write(path.join(workspace, "extdep", "dep.ts"), OLD, true);
+		// The first call starts the server; the look with its live registration
+		// comes after it.
+		await diagnose({ path: at("main.zed") }, at(""));
+		resetDegradationLedger();
+		const answer = await diagnose({ path: at("main.zed") }, at(""));
+		expect(answer).not.toContain(CLEAN);
+		expect(answer).toContain("or the check failed");
+		const again = await diagnose({ path: at("main.zed") }, at(""));
+		expect(again).not.toContain(CLEAN);
+		expect(
+			getDegradationSummary()
+				.filter((entry) => entry.kind === "lsp-source-look-unseen")
+				.map((entry) => entry.count),
+		).toEqual([1]);
 	}, 30_000);
 });
 

@@ -26,7 +26,12 @@
 
 import * as path from "node:path";
 import { Minimatch } from "../deps/minimatch.js";
-import { decodeFileUri } from "../path-utils.js";
+import {
+	decodeFileUri,
+	isAbsoluteFilePath,
+	normalizeMapKey,
+	toPosix,
+} from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -102,7 +107,15 @@ export function serverCouldAlreadySee(
 }
 
 /** Whether one registered `FileSystemWatcher` could cover a file of this name. */
-export type WatchMatcher = (fileName: string) => boolean;
+export interface WatchMatcher {
+	(fileName: string): boolean;
+	/**
+	 * #6637: the folder the registration is rooted at, normalized, when its
+	 * pattern names a folder (a RelativePattern's baseUri, or an absolute or
+	 * relative glob). A literal file path names no folder and has none here.
+	 */
+	readonly root?: string;
+}
 
 /**
  * The last pattern segments read as written: literals, `*`, `?` and at most one
@@ -118,13 +131,73 @@ const matchAll: WatchMatcher = () => true;
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
 
-function readWatcher(watcher: unknown): WatchMatcher | undefined {
+const hasGlobMeta = (text: string): boolean => /[*?{[]/.test(text);
+
+/** The URI string of a RelativePattern's `baseUri` (a URI or a WorkspaceFolder). */
+function baseUriString(baseUri: unknown): string | undefined {
+	if (typeof baseUri === "string") return baseUri;
+	if (baseUri && typeof baseUri === "object") {
+		const uri = (baseUri as { uri?: unknown }).uri;
+		if (typeof uri === "string") return uri;
+	}
+	return undefined;
+}
+
+/** The literal directory prefix of a slash-separated glob pattern. */
+function patternFolderPrefix(pattern: string): string {
+	const lastSlash = pattern.lastIndexOf("/");
+	if (lastSlash < 0) return "";
+	const directories = pattern.slice(0, lastSlash);
+	let firstMeta = -1;
+	for (let index = 0; index < directories.length; index++) {
+		if (hasGlobMeta(directories[index] as string)) {
+			firstMeta = index;
+			break;
+		}
+	}
+	const prefix = firstMeta < 0 ? directories : directories.slice(0, firstMeta);
+	return prefix.length > 1 ? prefix.replace(/\/+$/, "") : prefix;
+}
+
+/**
+ * #6637: the folder a watcher's pattern is rooted at. A RelativePattern's
+ * baseUri (or a relative pattern's client root) anchors a relative pattern; an
+ * absolute glob anchors itself. A literal path names one file, not a folder.
+ */
+function readWatcherRoot(
+	pattern: string,
+	baseUri: unknown,
+	baseRoot: string | undefined,
+): string | undefined {
+	const relativePattern = baseUri !== undefined;
+	if (!relativePattern && !hasGlobMeta(pattern)) return undefined;
+	const absolute = pattern.startsWith("/") || isAbsoluteFilePath(pattern);
+	const prefix = patternFolderPrefix(pattern);
+	let rootText: string | undefined;
+	if (absolute) {
+		if (prefix !== "") rootText = prefix;
+		else if (pattern.startsWith("/")) rootText = "/";
+	} else {
+		const decoded = relativePattern
+			? decodeFileUri(baseUriString(baseUri) ?? "")
+			: baseRoot;
+		if (decoded === undefined) return undefined;
+		const base = toPosix(decoded);
+		rootText = prefix === "" ? base : `${base.replace(/\/+$/, "")}/${prefix}`;
+	}
+	return rootText === undefined ? undefined : normalizeMapKey(rootText);
+}
+
+function readWatcher(
+	watcher: unknown,
+	baseRoot?: string,
+): WatchMatcher | undefined {
 	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
 		?.globPattern;
-	const pattern =
-		typeof globPattern === "object" && globPattern !== null
-			? (globPattern as { pattern?: unknown }).pattern
-			: globPattern;
+	const isRelative = typeof globPattern === "object" && globPattern !== null;
+	const pattern = isRelative
+		? (globPattern as { pattern?: unknown }).pattern
+		: globPattern;
 	if (
 		typeof pattern !== "string" ||
 		count(pattern, "{") !== count(pattern, "}") ||
@@ -137,7 +210,16 @@ function readWatcher(watcher: unknown): WatchMatcher | undefined {
 	try {
 		// `dot` and `nocase` only widen the match.
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
-		return (fileName) => glob.match(fileName);
+		const matcher = ((fileName: string) =>
+			glob.match(fileName)) as WatchMatcher;
+		const root = readWatcherRoot(
+			pattern,
+			isRelative ? (globPattern as { baseUri?: unknown }).baseUri : undefined,
+			baseRoot,
+		);
+		if (root !== undefined)
+			Object.defineProperty(matcher, "root", { value: root });
+		return matcher;
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
 		return undefined;
@@ -151,6 +233,7 @@ function readWatcher(watcher: unknown): WatchMatcher | undefined {
 export function readWatchMatchers(
 	registerOptions: unknown,
 	onUnreadable: (detail: string) => void,
+	baseRoot?: string,
 ): WatchMatcher[] {
 	const watchers = (registerOptions as { watchers?: unknown } | undefined)
 		?.watchers;
@@ -159,7 +242,7 @@ export function readWatchMatchers(
 		return [matchAll];
 	}
 	return watchers.map((watcher) => {
-		const matcher = readWatcher(watcher);
+		const matcher = readWatcher(watcher, baseRoot);
 		if (matcher) return matcher;
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
 		return matchAll;
