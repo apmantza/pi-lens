@@ -1513,11 +1513,22 @@ describe("runner status/semantic edge cases", () => {
 		// conclusive answer. A build before the field sends only that, and its
 		// missing confirmation is what withholds the verdict.
 		it.each([
-			["states its decline", false, "outside-project-root"],
-			["was built before the field", true, undefined],
+			[
+				"states its decline",
+				false,
+				"outside-project-root" as const,
+				"outside-project-root" as const,
+			],
+			[
+				"names a no-diagnostics server",
+				false,
+				"no-diagnostics" as const,
+				"no-diagnostics" as const,
+			],
+			["was built before the field", true, undefined, undefined],
 		] as const)(
 			"reads no verdict from an incumbent that declined the file and %s (#6105)",
-			async (_label, dropField, skipReason) => {
+			async (_label, dropField, skipReason, wireSkipReason) => {
 				const runner = (
 					await import("../../../../clients/dispatch/runners/lsp.js")
 				).default;
@@ -1526,7 +1537,12 @@ describe("runner status/semantic edge cases", () => {
 					fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
 					const answer = await incumbentAnswer(
 						env.tmpDir,
-						diagsResult([], { skipReason: "outside-project-root" }),
+						diagsResult(
+							[],
+							wireSkipReason === undefined
+								? { skipReason: "outside-project-root" }
+								: { skipReason: wireSkipReason },
+						),
 					);
 					if (dropField) delete answer.response.skipReason;
 					warmAttach.diagnostics.mockResolvedValue(answer);
