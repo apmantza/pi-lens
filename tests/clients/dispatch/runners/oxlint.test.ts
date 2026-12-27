@@ -172,6 +172,8 @@ describe("oxlint runner", () => {
 			"runtime-missing",
 			// #6105: the touch declined the file and asked no language server.
 			"outside-project-root",
+			// #6175: the file's server declares it reports no diagnostics.
+			"no-diagnostics",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",

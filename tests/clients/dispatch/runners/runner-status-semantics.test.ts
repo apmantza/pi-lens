@@ -36,7 +36,7 @@ const diagsResult = (
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
 		diagnosticsUnsupportedServerIds?: string[];
 		answeredServerIds?: string[];
-		skipReason?: "outside-project-root";
+		skipReason?: "outside-project-root" | "no-diagnostics";
 	} = {},
 ) => ({ diags, ...extra });
 const readFileContent = vi.fn(() => "const x = 1;\n");
@@ -1118,6 +1118,11 @@ describe("runner status/semantic edge cases", () => {
 			"declined the file",
 			{ skipReason: "outside-project-root" as const },
 			"outside-project-root",
+		],
+		[
+			"declared its server reports no diagnostics",
+			{ skipReason: "no-diagnostics" as const },
+			"no-diagnostics",
 		],
 		[
 			"names a server that publishes no diagnostics",

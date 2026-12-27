@@ -351,6 +351,9 @@ const lspRunner: RunnerDefinition = {
 				...(warm.skipReason === "outside-project-root" && {
 					skipReason: "outside-project-root" as const,
 				}),
+				...(warm.skipReason === "no-diagnostics" && {
+					skipReason: "no-diagnostics" as const,
+				}),
 				// #5030: the incumbent's content binding, so a stale-bound answer
 				// takes the same withholding below as a local one. An incumbent
 				// that sends none reads as not current (`warmAnswerBinding`).
@@ -527,6 +530,8 @@ const lspRunner: RunnerDefinition = {
 			// list is no answer. The skip states its own cause: no server failed.
 			if (touched?.skipReason === "outside-project-root")
 				return skipped("outside-project-root");
+			if (touched?.skipReason === "no-diagnostics")
+				return skipped("no-diagnostics");
 			if (touched === undefined) {
 				lspClientReady = false;
 			} else {

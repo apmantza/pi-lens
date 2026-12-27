@@ -463,7 +463,7 @@ export interface WarmDiagnosticsResponse {
 	 * (`TouchFileResult.skipReason`). Absent otherwise, and from an incumbent
 	 * built before the field, whose decline then carries no `confirmation`.
 	 */
-	skipReason?: "outside-project-root";
+	skipReason?: "outside-project-root" | "no-diagnostics";
 	/**
 	 * #4645: the incumbent's own tsserver answer to "which project owns this
 	 * file", asked only when a row could be demoted by it. `diagnostics` stay the

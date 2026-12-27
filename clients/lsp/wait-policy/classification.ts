@@ -11,12 +11,48 @@ import { isAuxiliary } from "../server-traits.js";
 import type { LSPService } from "../index.js";
 import { getStrategy } from "./strategies.js";
 import type { LSPCapabilitySnapshot } from "./capability-snapshot.js";
+import {
+	noDiagnosticsDeclarationFor,
+	type DeviationBearer,
+} from "../spec-contract.js";
 
 export type CascadeWaitTier =
 	| "pull-capable"
 	| "tier3-silent"
 	| "diagnostics-unsupported"
 	| "waits";
+
+/** The one read of a server definition's measured no-diagnostics declaration (#6175). */
+export function declaresNoDiagnostics(
+	server: DeviationBearer | undefined,
+): boolean {
+	return noDiagnosticsDeclarationFor(server) !== undefined;
+}
+
+type NegotiatedDiagnostics = {
+	workspaceDiagnosticsSupport?: { mode?: string } | undefined;
+	diagnosticsPublished?: boolean | undefined;
+	rawCapabilityKeys?: readonly string[] | undefined;
+};
+
+/**
+ * #6175: does this server report no diagnostics? Negotiated capability first
+ * (a pull provider or any observed publish means it does report), the measured
+ * server-definition declaration second. A user's own server entry for the same
+ * id carries no declaration, and one that negotiates pull or publishes is kept.
+ */
+export function serverReportsNoDiagnostics(
+	server: DeviationBearer | undefined,
+	snapshot: NegotiatedDiagnostics | undefined,
+): boolean {
+	if (!declaresNoDiagnostics(server)) return false;
+	if (!snapshot) return false;
+	if (snapshot.workspaceDiagnosticsSupport?.mode === "pull") return false;
+	if (snapshot.rawCapabilityKeys?.includes("diagnosticProvider") === true)
+		return false;
+	if (snapshot.diagnosticsPublished === true) return false;
+	return true;
+}
 
 /**
  * Classify a SINGLE server (by id, given its live capability snapshot — or
@@ -46,6 +82,13 @@ export function classifyServerWaitTier(
 		return "diagnostics-unsupported";
 	}
 	if (mode !== "push-only") return "waits";
+	if (
+		snapshot.noDiagnosticsDeclared === true &&
+		snapshot.diagnosticsPublished !== true &&
+		snapshot.rawCapabilityKeys?.includes("diagnosticProvider") !== true
+	) {
+		return "diagnostics-unsupported";
+	}
 
 	const strategy = getStrategy(serverId, snapshot.launchVariant);
 	if (strategy.silentOnClean !== true) return "waits"; // 2*/unknown push-only

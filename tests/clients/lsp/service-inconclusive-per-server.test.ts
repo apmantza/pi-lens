@@ -126,6 +126,7 @@ function makeClient(
 		/** Model a write that lands LATE (past the caller's notify budget). */
 		notifyDelayMs?: number;
 		waitForDiagnosticsRejects?: boolean;
+		workspaceMode?: "push-only" | "pull";
 		/**
 		 * #5128: publish only for content containing this marker, like
 		 * groovy-language-server, which sends nothing for a file that compiles.
@@ -149,14 +150,20 @@ function makeClient(
 	return {
 		isAlive: () => true,
 		shutdown: async () => {},
-		getWorkspaceDiagnosticsSupport: () => ({
-			advertised: false,
-			mode: "push-only" as const,
-			diagnosticProviderKind: "none",
+		getWorkspaceDiagnosticsSupport: (): {
+			advertised: boolean;
+			mode: "push-only" | "pull";
+			diagnosticProviderKind: string;
+		} => ({
+			advertised: options.workspaceMode === "pull",
+			mode: options.workspaceMode ?? "push-only",
+			diagnosticProviderKind:
+				options.workspaceMode === "pull" ? "object" : "none",
 		}),
 		getOperationSupport: () => ({}),
 		getAdvertisedCommands: () => [],
-		getRawCapabilityKeys: () => [],
+		getRawCapabilityKeys: () =>
+			options.workspaceMode === "pull" ? ["diagnosticProvider"] : [],
 		getLaunchVariant: () => undefined,
 		serverId: options.serverId,
 		customServer: options.customServer === true,
@@ -313,6 +320,7 @@ async function touchOnce(
 					inconclusiveReason?: string;
 					unconfirmedServerIds?: string[];
 					diagnosticsUnsupportedServerIds?: string[];
+					skipReason?: string;
 					coldSpawnServerIds?: string[];
 			  }
 			| undefined
@@ -1511,5 +1519,143 @@ describe("#5128 — a publish after the first-contact latch clears it", () => {
 			inconclusiveServerIds: ["rust", "typescript"],
 			inconclusiveReason: "diagnostics-wait",
 		});
+	});
+});
+
+describe("#6175 — a declared no-diagnostics server is not waited on", () => {
+	beforeEach(async () => {
+		vi.useFakeTimers();
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+		logLatency.mockReset();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	const NO_DIAGNOSTICS = {
+		noDiagnostics: {
+			rule: "REPUBLISH_ON_CHANGE" as const,
+			observed: "test server declares no diagnostics",
+			measuredIn: {
+				probe: "republish-on-change" as const,
+				server: "cmake-language-server 0.1.11",
+				asOf: "2026-12-20",
+				evidence: "test fixture",
+			},
+		},
+	};
+
+	function cmakeServer() {
+		return {
+			...makeServer("cmake"),
+			deviations: NO_DIAGNOSTICS,
+		};
+	}
+
+	it("skips the wait, names the server unsupported, and says no server checks the file", async () => {
+		const primary = makeClient(1500, [], { serverId: "cmake" });
+		const service = await mountService({ primary, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
+		createLSPClient.mockResolvedValue(primary);
+
+		const result = await touchOnce(service);
+
+		expect(primary.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(result?.diagnosticsUnsupportedServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusive).toBeUndefined();
+		expect(result?.confirmation).toBeUndefined();
+		expect(result?.unconfirmedServerIds).toBeUndefined();
+		expect(result?.primaryAnswered).toBe(false);
+		expect(result?.skipReason).toBe("no-diagnostics");
+		const snapshots = await service.getCapabilitySnapshots(FILE);
+		expect(
+			snapshots.find((s) => s.serverId === "cmake")?.noDiagnosticsDeclared,
+		).toBe(true);
+	});
+
+	it("keeps the wait for a user's own same-id server entry that reports diagnostics", async () => {
+		const primary = makeClient(100, [makeDiagnostic("custom cmake finding")], {
+			serverId: "cmake",
+			customServer: true,
+		});
+		const service = await mountService({ primary, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("cmake", undefined, true),
+		]);
+		createLSPClient.mockResolvedValue(primary);
+
+		const result = await touchOnce(service);
+
+		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.diags.map((d) => d.message)).toContain(
+			"custom cmake finding",
+		);
+		expect(result?.skipReason).toBeUndefined();
+	});
+
+	it("keeps the wait when the negotiated capability is pull despite the declaration", async () => {
+		const primary = makeClient(100, [], {
+			serverId: "cmake",
+			workspaceMode: "pull",
+		});
+		const service = await mountService({ primary, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
+		createLSPClient.mockResolvedValue(primary);
+
+		const result = await touchOnce(service);
+
+		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
+	});
+
+	it("keeps the wait for an auxiliary that answers clean beside a declared primary", async () => {
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const aux = makeClient(10, [], {
+			serverId: "opengrep",
+			publishesWhenClean: true,
+		});
+		const service = await mountService({ primary: cmake, aux });
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("opengrep", "auxiliary"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : aux,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(aux.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.skipReason).toBeUndefined();
+	});
+
+	it("skips only the declared server and still waits for a second reporting server", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const reporter = makeClient(100, [makeDiagnostic("reporter finding")], {
+			serverId: "reporter",
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("reporter"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : reporter,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.diags.map((d) => d.message)).toContain("reporter finding");
 	});
 });

@@ -334,7 +334,7 @@ type FileDiagnosticResult = {
 	/** #4403: see `DiagnosticsCollectionResult.primaryUnavailableCause`. */
 	primaryUnavailableCause?: PrimaryUnavailableCause;
 	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
-	skipReason?: "outside-project-root";
+	skipReason?: "outside-project-root" | "no-diagnostics";
 	/** #4535: its server may hold older bytes of a file it reads. */
 	staleRisk?: true;
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
@@ -446,6 +446,20 @@ export function renderBatchOutcomeLines(
 		}
 	}
 	return lines;
+}
+
+/** #6175: files whose server declares it reports no diagnostics. */
+function noDiagnosticsFilesLine(
+	results: readonly FileDiagnosticResult[],
+	formatFile: (file: string) => string = toDisplayPath,
+): string | undefined {
+	const files = results.filter(
+		(result) => result.skipReason === "no-diagnostics",
+	);
+	if (files.length === 0) return undefined;
+	const shown = files.slice(0, 5).map((result) => formatFile(result.file));
+	const more = files.length - shown.length;
+	return `${files.length} file${files.length === 1 ? "" : "s"} where no server checks this file: ${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}.`;
 }
 
 function batchFileDeadlineMs(): number {
@@ -1012,7 +1026,7 @@ export const STALE_RISK_REASON =
 type DiagnosticsCollectionResult = {
 	diagnostics: LSPDiagnostic[];
 	tooLargeReason?: string;
-	skipReason?: "outside-project-root";
+	skipReason?: "outside-project-root" | "no-diagnostics";
 	/**
 	 * #570: true when the priming `touchFile` call could not confirm its
 	 * result (notify write and/or diagnostics wait timed out) before the
@@ -1541,6 +1555,9 @@ async function resolvePrimaryVerdict(
 		diagnostics: raw,
 		unanswered,
 	});
+	if (collected.skipReason === "no-diagnostics") {
+		return { confirmation: undefined, diagnostics: raw, unanswered: true };
+	}
 	if (
 		collected.primaryDiagnosticsUnsupported ||
 		collected.skipReason !== undefined ||
@@ -2422,6 +2439,11 @@ export function primaryVerdictLine(
 		const why = describeUnavailableReason(primaryId, rootFallback);
 		return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
 	}
+	// #6175: the declared server reports no diagnostics, so no server checks this
+	// file. Not a timeout, not unconfirmed, never clean.
+	if (skipReason === "no-diagnostics") {
+		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`;
+	}
 	// #6105: nothing was asked, so no server-shaped cause fits.
 	if (skipReason !== undefined) {
 		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
@@ -2882,6 +2904,8 @@ function classifyBatchFileOutcome(
 ): BatchFileOutcome {
 	if (result.error) return "failed";
 	if (result.tooLargeReason) return "too_large";
+	if (result.skipReason === "no-diagnostics" && result.diagnostics.length === 0)
+		return "unsupported";
 	// #4322: this read acquired no client at all, and a primary resolved a root
 	// for the file. The result is unconfirmed, but "unavailable" names why.
 	if (result.noClientAnswered && result.primaryUnavailable !== undefined) {
@@ -3472,6 +3496,8 @@ async function runBatchFileDiagnostics(
 			`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? "" : "s"} were not confirmed because the batch was aborted.`,
 		);
 	}
+	const noDiagnosticsLine = noDiagnosticsFilesLine(results);
+	if (noDiagnosticsLine) lines.push("", noDiagnosticsLine);
 	if (fileErrors.length > 0) lines.push("", "File errors:", ...fileErrors);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
 		file: normalizeMapKey(result.file),
@@ -3741,6 +3767,9 @@ async function runDirectoryDiagnostics(
 	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, (file) =>
 		toDisplayPath(path.relative(absPath, file)),
 	);
+	const noDiagnosticsLine = noDiagnosticsFilesLine(results, (file) =>
+		toDisplayPath(path.relative(absPath, file)),
+	);
 
 	const withheldDirectory = mergeWithheld(
 		results.map((r) => r.withheldCompile),
@@ -3771,6 +3800,7 @@ async function runDirectoryDiagnostics(
 						...lspHealthWarnings.slice(0, 10),
 					]
 				: []),
+			...(noDiagnosticsLine ? ["", noDiagnosticsLine] : []),
 			// #4403: an unconfirmed file says why even beside a health warning,
 			// which names what was missing but not that the file is unconfirmed.
 			...(cleanLineShown ? [cleanLine] : []),
@@ -3793,6 +3823,7 @@ async function runDirectoryDiagnostics(
 			...(lspHealthWarnings.length > 0
 				? ["", "LSP health warnings:", ...lspHealthWarnings.slice(0, 10)]
 				: []),
+			...(noDiagnosticsLine ? ["", noDiagnosticsLine] : []),
 			// #533/#570: the remaining clean-looking files in a mixed scan may
 			// still be unconfirmed — say so even though the directory as a
 			// whole found diagnostics elsewhere.

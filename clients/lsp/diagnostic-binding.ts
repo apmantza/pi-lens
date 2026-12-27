@@ -137,8 +137,8 @@ export interface TouchFileResult {
 	 * new consumer cannot forget the unsupported-primary case.
 	 */
 	primaryAnswered?: boolean;
-	/** The file was declined because its nearest root is outside the session. */
-	skipReason?: "outside-project-root";
+	/** The file was declined (`outside-project-root`) or no server checks it (`no-diagnostics`). */
+	skipReason?: "outside-project-root" | "no-diagnostics";
 	confirmation?: "confirmed" | "partial";
 	inconclusive?: boolean;
 	/**

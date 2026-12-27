@@ -248,6 +248,24 @@ describe("only the lsp runner's no-files-matched silences the notice", () => {
 		);
 	}
 
+	it("says no server checks the file when the lsp runner reports a no-diagnostics server", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "skipped",
+					diagnostics: [],
+					semantic: "none",
+					skipReason: "no-diagnostics",
+				},
+			],
+		]);
+		expect(result.output).not.toContain(UNAVAILABLE);
+		expect(uncheckedReason(result)).toBe(
+			"not analyzed (no server checks this file)",
+		);
+	});
+
 	it("stays quiet when the lsp row is the only primary row that ran", async () => {
 		const result = await dispatchCsharp([["lsp", NOT_APPLICABLE]]);
 		expect(result.output).not.toContain(UNAVAILABLE);

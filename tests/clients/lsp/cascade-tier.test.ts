@@ -14,6 +14,7 @@ import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.j
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { setupTestEnvironment } from "../test-utils.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
+import { serverReportsNoDiagnostics } from "../../../clients/lsp/wait-policy/classification.js";
 
 const getServersForFileWithConfig = vi.fn();
 const registerQuietWindowTask = vi.fn();
@@ -238,6 +239,94 @@ describe("classifyCascadeWaitTier", () => {
 		expect(mod.classifyCascadeWaitTier({} as any, FILE, snapshots as any)).toBe(
 			"tier3-silent",
 		);
+	});
+
+	it("classifies a server declared to report no diagnostics as diagnostics-unsupported only when its negotiated capabilities agree (#6175)", () => {
+		const declared = (overrides: Record<string, unknown> = {}) => ({
+			serverId: "cmake",
+			root: "C:/repo",
+			noDiagnosticsDeclared: true,
+			operationSupport: {} as any,
+			workspaceDiagnosticsSupport: { mode: "push-only" as const },
+			advertisedCommands: [],
+			rawCapabilityKeys: [],
+			...overrides,
+		});
+		expect(mod.classifyServerWaitTier("cmake", declared() as any)).toBe(
+			"diagnostics-unsupported",
+		);
+		// Negotiated capability first: a pull provider keeps its pull wait.
+		expect(
+			mod.classifyServerWaitTier(
+				"cmake",
+				declared({ workspaceDiagnosticsSupport: { mode: "pull" } }) as any,
+			),
+		).toBe("pull-capable");
+		// A server that has published diagnostics is not a no-diagnostics server.
+		expect(
+			mod.classifyServerWaitTier(
+				"cmake",
+				declared({ diagnosticsPublished: true }) as any,
+			),
+		).toBe("waits");
+		expect(
+			mod.classifyServerWaitTier(
+				"cmake",
+				declared({ noDiagnosticsDeclared: false }) as any,
+			),
+		).toBe("waits");
+		expect(
+			mod.classifyServerWaitTier(
+				"cmake",
+				declared({ rawCapabilityKeys: ["diagnosticProvider"] }) as any,
+			),
+		).toBe("waits");
+	});
+
+	it("reads negotiated capability before the no-diagnostics declaration (#6175)", () => {
+		const declared = {
+			deviations: {
+				noDiagnostics: {
+					rule: "REPUBLISH_ON_CHANGE",
+					observed: "test",
+					measuredIn: {
+						probe: "republish-on-change",
+						server: "test",
+						asOf: "2026-12-20",
+						evidence: "test",
+					},
+				},
+			},
+		};
+		const snapshot = (overrides: Record<string, unknown> = {}) => ({
+			workspaceDiagnosticsSupport: { mode: "push-only" as const },
+			diagnosticsPublished: false,
+			rawCapabilityKeys: [],
+			...overrides,
+		});
+		expect(serverReportsNoDiagnostics(declared as any, snapshot())).toBe(true);
+		expect(serverReportsNoDiagnostics(undefined, snapshot())).toBe(false);
+		expect(
+			serverReportsNoDiagnostics({ deviations: {} } as any, snapshot()),
+		).toBe(false);
+		expect(
+			serverReportsNoDiagnostics(
+				declared as any,
+				snapshot({ workspaceDiagnosticsSupport: { mode: "pull" } }),
+			),
+		).toBe(false);
+		expect(
+			serverReportsNoDiagnostics(
+				declared as any,
+				snapshot({ rawCapabilityKeys: ["diagnosticProvider"] }),
+			),
+		).toBe(false);
+		expect(
+			serverReportsNoDiagnostics(
+				declared as any,
+				snapshot({ diagnosticsPublished: true }),
+			),
+		).toBe(false);
 	});
 
 	it("classifies a pull-mode server as pull-capable", () => {

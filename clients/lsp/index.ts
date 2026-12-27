@@ -208,9 +208,11 @@ import {
 import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
 import {
 	classifyServerWaitTier,
+	declaresNoDiagnostics,
 	getStrategy,
 	judgeSilence,
 	measuredQuietWindowMs,
+	serverReportsNoDiagnostics,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
@@ -5417,7 +5419,28 @@ export class LSPService {
 			// published, or did not, is then no proof of a clean file.
 			let askUnanswered = false;
 			let diagnosticsUnsupportedServerIds: string[] = [];
+			let noDiagnosticsServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
+				// #6175: ask each server's declaration once, after its negotiated
+				// capabilities: a pull provider or an observed publish keeps the wait.
+				noDiagnosticsServerIds = spawned
+					.filter((entry) => {
+						try {
+							return serverReportsNoDiagnostics(entry.info, {
+								workspaceDiagnosticsSupport:
+									entry.client.getWorkspaceDiagnosticsSupport(),
+								diagnosticsPublished: this.state.diagnosticsPublished.has(
+									entry.info.id,
+								),
+								rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
+							});
+						} catch {
+							// none: capability uncertainty keeps the ordinary wait.
+							return false;
+						}
+					})
+					.map((entry) => entry.info.id);
+				diagnosticsUnsupportedServerIds = [...noDiagnosticsServerIds];
 				// Resolution: env wins so users can tune the cap without rebuilding.
 				// Otherwise, on the single-server hot path (primary scope), use that
 				// server's own strategy budget (wait-policy/strategies.ts) so a fast server
@@ -5499,6 +5522,7 @@ export class LSPService {
 							diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(
 								entry.info.id,
 							),
+							noDiagnosticsDeclared: declaresNoDiagnostics(entry.info),
 							advertisedCommands: entry.client.getAdvertisedCommands(),
 							rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
 							launchVariant: entry.client.getLaunchVariant?.(),
@@ -5734,15 +5758,20 @@ export class LSPService {
 							},
 						);
 						if (snapshots !== undefined) {
-							diagnosticsUnsupportedServerIds = spawned
-								.filter(
-									(entry) =>
-										classifyServerWaitTier(
-											entry.info.id,
-											snapshots.find((s) => s.serverId === entry.info.id),
-										) === "diagnostics-unsupported",
-								)
-								.map((entry) => entry.info.id);
+							diagnosticsUnsupportedServerIds = [
+								...new Set([
+									...diagnosticsUnsupportedServerIds,
+									...spawned
+										.filter(
+											(entry) =>
+												classifyServerWaitTier(
+													entry.info.id,
+													snapshots.find((s) => s.serverId === entry.info.id),
+												) === "diagnostics-unsupported",
+										)
+										.map((entry) => entry.info.id),
+								]),
+							];
 						}
 					} catch {
 						// Capability uncertainty fails closed and retains the wait.
@@ -7877,11 +7906,25 @@ export class LSPService {
 			if (collected !== undefined && auxCoveredAtMerge.size > 0) {
 				result.answeredServerIds = [...auxCoveredAtMerge];
 			}
+			// #6175: every primary server declares it reports no diagnostics, and
+			// no other server answered with findings: the result says no server
+			// checks this file, never unconfirmed and never clean.
+			if (
+				collected !== undefined &&
+				noDiagnosticsServerIds.length > 0 &&
+				primaryEntries.length > 0 &&
+				primaryEntries.every((entry) =>
+					noDiagnosticsServerIds.includes(entry.info.id),
+				) &&
+				collected.length === 0 &&
+				auxCoveredAtMerge.size === 0
+			) {
+				result.skipReason = "no-diagnostics";
+			}
 			const primaryDiagnosticsUnsupported =
-				diagnosticsUnsupportedServerIds.some((serverId) =>
-					spawned.some(
-						(entry) => entry.info.id === serverId && !isAuxiliary(entry.info),
-					),
+				primaryEntries.length > 0 &&
+				primaryEntries.every((entry) =>
+					diagnosticsUnsupportedServerIds.includes(entry.info.id),
 				);
 			if (diagnosticsUnsupportedServerIds.length > 0) {
 				result.diagnosticsUnsupportedServerIds =
@@ -8081,6 +8124,7 @@ export class LSPService {
 					}),
 					notifySkipped,
 					notifyWriteTimedOut,
+					...(noDiagnosticsServerIds.length > 0 && { noDiagnosticsServerIds }),
 					// #743: per-server detail — which servers' writes actually timed out.
 					// Absent when none did. `notifyWriteTimedOut` is the file-level "at
 					// least one" summary.
@@ -9126,6 +9170,7 @@ export class LSPService {
 					diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(
 						server.id,
 					),
+					noDiagnosticsDeclared: declaresNoDiagnostics(server),
 					advertisedCommands: client.getAdvertisedCommands(),
 					rawCapabilityKeys: client.getRawCapabilityKeys?.() ?? [],
 					textDocumentSave: textDocumentSaveOf(client),
@@ -9147,6 +9192,9 @@ export class LSPService {
 				customServer: this.state.servers.get(serverId)?.custom,
 				diagnosticsPublished: this.state.diagnosticsPublished.has(serverId),
 				diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(serverId),
+				noDiagnosticsDeclared: declaresNoDiagnostics(
+					this.state.servers.get(serverId),
+				),
 				advertisedCommands: client.getAdvertisedCommands(),
 				rawCapabilityKeys: client.getRawCapabilityKeys?.() ?? [],
 				textDocumentSave: textDocumentSaveOf(client),

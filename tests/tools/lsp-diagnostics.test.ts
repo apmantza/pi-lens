@@ -3428,6 +3428,58 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		}
 	}
 
+	it("a declared no-diagnostics primary says no server checks the file, not unconfirmed or clean (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			skipReason: "no-diagnostics",
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).not.toContain("unconfirmed");
+		expect(single.details?.unconfirmed).toBe(false);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			unsupported: 1,
+			clean: 0,
+		});
+		expect(batch.details?.outcomeCounts?.unconfirmed ?? 0).toBe(0);
+		expect(batch.text).toContain("no server checks this file");
+	});
+
+	it("a directory scan names a declared no-diagnostics file and does not count it unconfirmed (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			skipReason: "no-diagnostics",
+			primaryAnswered: false,
+		});
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6175-"));
+		fs.writeFileSync(
+			path.join(tmpDir, "probe.ts"),
+			"export const value = 1;\n",
+		);
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-6175-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			expect(String(result.content[0]?.text)).toContain(
+				"no server checks this file",
+			);
+			expect(result.details?.outcomeCounts).toMatchObject({
+				unsupported: 1,
+				clean: 0,
+			});
+			expect(result.details?.outcomeCounts?.unconfirmed ?? 0).toBe(0);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	// Recurrence: the getDiagnostics fallback (the touch resolved no client)
 	// returned the last known answer and the empty-result classifier read the
 	// file clean, though no server answered this content.

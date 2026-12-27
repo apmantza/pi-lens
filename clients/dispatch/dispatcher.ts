@@ -1082,6 +1082,17 @@ function primaryCoverageNotice(
 		return {
 			verdict: unchecked(`not analyzed (${NO_SERVER_REASON})`),
 		};
+	// #6175: the file's language server declares it reports no diagnostics, so
+	// no server checks this file. It is not a timeout, not unconfirmed and not
+	// clean; the verdict says what the result is.
+	if (
+		relevant.every(
+			(r) => r.runnerId === "lsp" && r.skipReason === "no-diagnostics",
+		)
+	)
+		return {
+			verdict: unchecked("not analyzed (no server checks this file)"),
+		};
 
 	// #4403: no primary checked this file. When the runner knows why, the
 	// status line says it; otherwise it says what the notice says.
