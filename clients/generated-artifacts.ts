@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
 	basenameForShape,
+	isUnderDir,
 	isWindowsPath,
 	realpathOrResolve,
 } from "./path-utils.js";
@@ -376,24 +377,17 @@ function nativePathFromGitPath(top: string, gitPath: string): string {
 }
 
 function gitPathFromAbsolute(top: string, absFile: string): string | undefined {
-	const relative = path.relative(top, absFile);
-	if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative))
-		return undefined;
-	return relative.split(path.sep).join("/");
+	if (!isUnderDir(absFile, top) || absFile === top) return undefined;
+	return path.relative(top, absFile).split(path.sep).join("/");
 }
 
 /** `.gitattributes` files that can apply to `absFile`, root first. */
 function ancestorAttributePaths(top: string, absFile: string): string[] {
 	const paths = [path.join(top, ".gitattributes")];
-	const relativeDir = path.relative(top, path.dirname(absFile));
-	if (
-		relativeDir === "" ||
-		relativeDir.startsWith("..") ||
-		path.isAbsolute(relativeDir)
-	)
-		return paths;
+	const dir = path.dirname(absFile);
+	if (!isUnderDir(dir, top) || dir === top) return paths;
 	let current = top;
-	for (const segment of relativeDir.split(path.sep)) {
+	for (const segment of path.relative(top, dir).split(path.sep)) {
 		current = path.join(current, segment);
 		paths.push(path.join(current, ".gitattributes"));
 	}

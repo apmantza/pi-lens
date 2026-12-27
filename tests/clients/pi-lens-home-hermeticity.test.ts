@@ -179,7 +179,9 @@ const BEST_EFFORT_LOCK_CALLS = [
  *  consumers like `runner-helpers.ts`'s managed tools-dir path, never racy). */
 function isBestEffortGlobalDirWriter(source: string): boolean {
 	const code = stripSource(source, { strings: "blank" });
-	const callsGlobalDir = /\bgetGlobalPiLensDir\s*\(/.test(code);
+	const callsGlobalDir = /\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(
+		code,
+	);
 	const callsBestEffortLock = BEST_EFFORT_LOCK_CALLS.some((needle) =>
 		code.includes(needle),
 	);
@@ -412,7 +414,7 @@ function topLevelFunctionBodies(strippedCode: string): Map<string, string> {
 function hazardousExportedNames(strippedCode: string): string[] {
 	const bodies = topLevelFunctionBodies(strippedCode);
 	const callsPrimitiveDirectly = (body: string): boolean =>
-		/\bgetGlobalPiLensDir\s*\(/.test(body) ||
+		/\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(body) ||
 		BEST_EFFORT_LOCK_CALLS.some((needle) => body.includes(needle));
 	const hazardous = new Set<string>();
 	for (const [name, body] of bodies) {
@@ -501,7 +503,7 @@ describe("clients/ hazardous exported registry symbols stay derived, not guessed
 		const direct = new Set<string>();
 		for (const [name, body] of bodies) {
 			if (
-				/\bgetGlobalPiLensDir\s*\(/.test(body) ||
+				/\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(body) ||
 				BEST_EFFORT_LOCK_CALLS.some((needle) => body.includes(needle))
 			) {
 				direct.add(name);
@@ -663,7 +665,7 @@ function touchesGlobalDirRegistry(
 	if (!namesTargetFile) return undefined;
 	const referencesHome =
 		/\bPI_LENS_HOME\b/.test(commentsBlankedStringsKept) ||
-		/\bgetGlobalPiLensDir\s*\(/.test(stringsBlankedCode);
+		/\b(?:getGlobalPiLensDir|machineStateDir)\s*\(/.test(stringsBlankedCode);
 	return referencesHome
 		? { reason: "target-file", matchedSymbols: [] }
 		: undefined;
