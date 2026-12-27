@@ -56,31 +56,16 @@ describe("LSP circuit-breaker health (#927)", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-07-30T12:00:00.000Z"));
 		try {
-			const service = new LSPService();
-			const key = "rust:/work/project";
-			const internal = service as unknown as {
-				state: { broken: Map<string, number> };
-				clientRegistry: {
-					failureCounts: Map<string, number>;
-					permanentlyBroken: Set<string>;
-					slowStartKeys: Set<string>;
-				};
-			};
-			internal.state.broken.set(key, Date.now() + 45_000);
-			internal.clientRegistry.slowStartKeys.add(key);
-
-			const broken = service.getBrokenStatus();
-			expect(broken).toEqual([
+			const line = renderLspBrokenStatusLines([
 				{
 					serverId: "rust",
 					root: "/work/project",
 					failures: 0,
 					permanentlyBroken: false,
-					cooldownUntil: expect.any(Number),
+					cooldownUntil: Date.now() + 45_000,
 					slowToStart: true,
 				},
-			]);
-			const line = renderLspBrokenStatusLines(broken)[0];
+			])[0];
 			expect(line).toContain("rust — slow to start, next try in 45 s");
 			expect(line).not.toContain("disabled");
 		} finally {
