@@ -26,7 +26,10 @@ import {
 	classifyGeneratedOrArtifactDetailed,
 	isGeneratedOrArtifact,
 } from "../../clients/generated-artifacts.js";
-import { resetDispatchBaselines } from "../../clients/dispatch/integration.js";
+import {
+	capturePreEditLinterFindings,
+	resetDispatchBaselines,
+} from "../../clients/dispatch/integration.js";
 import { GitleaksClient } from "../../clients/gitleaks-client.js";
 import { OpengrepClient } from "../../clients/opengrep-client.js";
 import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
@@ -425,6 +428,23 @@ describe("secret scanning still covers attribute-generated files", () => {
 		expect(isSecretScanRunner("eslint")).toBe(false);
 	});
 
+	it("pre-edit capture skips an attribute-generated file", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"generated.ts linguist-generated\n",
+		);
+		const generated = path.join(root, "generated.ts");
+		fs.writeFileSync(generated, "export const x = 1;\n");
+		const outcome = await capturePreEditLinterFindings(
+			generated,
+			root,
+			{ getFlag: () => undefined },
+			{ isCurrent: () => true },
+		);
+		expect(outcome).toMatchObject({ outcome: "skipped", reason: "generated" });
+	});
+
 	it("project scan runs secret rules but filters other rules on attribute-generated files", async () => {
 		initRepo(root);
 		fs.writeFileSync(
@@ -433,7 +453,12 @@ describe("secret scanning still covers attribute-generated files", () => {
 		);
 		fs.writeFileSync(
 			path.join(root, "generated.ts"),
-			'// password: "hunter2secret"\ndebugger;\n',
+			[
+				'// password: "hunter2secret"',
+				"// This can be extended in the future",
+				"debugger;",
+				"",
+			].join("\n"),
 		);
 		fs.writeFileSync(
 			path.join(root, "generated.py"),
@@ -462,6 +487,9 @@ describe("secret scanning still covers attribute-generated files", () => {
 			generatedRows.some((d) => d.rule === "no-commented-credentials"),
 		).toBe(true);
 		expect(generatedRows.some((d) => d.rule === "debugger-statement")).toBe(
+			false,
+		);
+		expect(generatedRows.some((d) => d.rule === "placeholder-comments")).toBe(
 			false,
 		);
 		const pythonRows = snapshot.diagnostics.filter(
