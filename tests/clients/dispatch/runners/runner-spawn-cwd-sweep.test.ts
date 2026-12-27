@@ -247,7 +247,7 @@ const EXPECTED_WRAPPERS = [
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/git-check-attr.ts#resolvePendingGitAttributes:13efe69d~0f8a6d30",
+		"clients/git-check-attr.ts#resolvePendingGitAttributes:868f9b4d~0f8a6d30",
 		"asks git check-attr from the repository top carried by each attribute token, the directory whose repository attributes the query reports on",
 	],
 	[
