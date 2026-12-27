@@ -257,10 +257,10 @@ export interface TmpRootSweep {
  *  (SIGTERM) must still find it (AGENTS.md shape 47).
  *
  *  `removeObserved` extends the sweep to file-owned (`observed`) roots that were
- *  never seen absent. Only the natural-exit sweep passes it, and only for a
- *  worker whose tests all skipped (#6654): no hook ran, so the file could not
- *  clean them, while a file that ran a test keeps its forgotten cleanup for the
- *  hygiene owner to red. */
+ *  never seen absent. Both the exit and SIGTERM sweeps pass it when the worker
+ *  executed no test (#6654): no hook ran, so the file could not clean them,
+ *  while a file that ran a test keeps its forgotten cleanup for the hygiene
+ *  owner to red. */
 export function sweepTmpRoots(
 	registry: TmpRootRegistry,
 	io: { exists: (dir: string) => boolean; remove: (dir: string) => void },
