@@ -242,6 +242,40 @@ describe("unmeasuredTouch admits the primary-answer verdict (#6083)", () => {
 			),
 		).toBeDefined();
 	});
+	// #6669: after #6564 an empty set overtaken by an older owed send leaves the
+	// touch a quiet deadline carrying the reused-answer note. That note does not
+	// say the send failed; its absence blanked marksman's withdrawal and clean-open.
+	it("admits a quiet-deadline touch carrying a reused answer", () => {
+		expect(
+			unmeasuredTouch(
+				{
+					diags: [],
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["marksman"],
+					primaryAnswered: false,
+					binding: { boundToCurrentDisk: "unknown" },
+					reusedAnswer: { serverId: "marksman", publishedAt: 1 },
+				},
+				"marksman",
+			),
+		).toBeUndefined();
+	});
+	// A confirmed touch that reused an older answer did not answer this send,
+	// so it is still refused rather than admitted as this window's evidence.
+	it("refuses a confirmed touch whose answer was reused", () => {
+		expect(
+			unmeasuredTouch(
+				{
+					diags: [],
+					confirmation: "confirmed",
+					primaryAnswered: true,
+					reusedAnswer: { serverId: "marksman", publishedAt: 1 },
+				},
+				"marksman",
+			),
+		).toBeDefined();
+	});
 });
 
 describe("classifyCleanBehavior (phase-aware 4-way)", () => {
@@ -1953,6 +1987,25 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				touchFile: async (sim, file, content) => {
 					const real = await sim.touchFile(file, content);
 					return content === fixture.kit.cleanText ? QUIET_DEADLINE : real;
+				},
+			},
+		);
+		expect(row.withdrawal).toBe("yes");
+		expect(row.openClean).toBe("silent");
+		expect(row.detail).not.toContain("not measured");
+	});
+	it("measures a withdrawal whose quiet-deadline touch reported a reused answer (#6669)", async () => {
+		const { row } = await measure(
+			{ publishes: "on-change", withdraws: true },
+			{
+				touchFile: async (sim, file, content) => {
+					const real = await sim.touchFile(file, content);
+					return content === fixture.kit.cleanText
+						? {
+								...QUIET_DEADLINE,
+								reusedAnswer: { serverId: "marksman", publishedAt: 1 },
+							}
+						: real;
 				},
 			},
 		);
