@@ -247,10 +247,14 @@ real seam. Check that every gate the diff adds is exercised through that path.
 - For every relaxed or rewritten existing assertion, mutate the behaviour the
   test is named for; a rewrite that stays green is a finding (#4390). This is
   the exception to the one-spot-check cap above.
-- Repeat the pattern and population sweeps. Check blast radius, bounded
-  observability, changelog, commit, and PR-body requirements.
+- Check blast radius, bounded observability, changelog, commit, and PR-body
+  requirements.
 - Re-run the PR's `### Class sweep` search yourself and widen it when the
-  named shape is broader than the touched seam (#4273, #4268).
+  named shape is broader than the touched seam (#4273, #4268). Then look past
+  the brief: which other language servers, languages, hosts or operating
+  systems have this defect, and does the fix reach them? One that the body
+  neither fixes nor names is a finding against the brief as much as the code
+  (#6637).
 - Read the `### Fold check` against the open issues and pull requests the PR's
   mechanism has: the lint checks the form (candidate, decision, reason), not
   that every candidate was found, so decide whether the section's search was
