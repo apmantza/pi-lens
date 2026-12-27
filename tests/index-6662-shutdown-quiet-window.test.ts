@@ -201,6 +201,27 @@ describe("#6662 a late quiet window after session_shutdown", () => {
 		).toEqual([]);
 	}, 60_000);
 
+	it("plain status and open-doc readers do not create an LSP service", async () => {
+		const session = await startInlineSession("plain-readers", []);
+		expect(session.errors).toEqual([]);
+		const { resetLSPService } = await import("../clients/lsp/capabilities.js");
+		const { peekOwnedLspService } =
+			await import("../clients/lsp/service-singleton.js");
+		const { lspStatus } = await import("../clients/lens-engine.js");
+		const { collectTrackedPaths } =
+			await import("../clients/observed-mutation-sources.js");
+		resetLSPService({ reason: "idle" });
+		expect(peekOwnedLspService()).toBeUndefined();
+
+		expect(lspStatus()).toEqual({
+			aliveClients: 0,
+			servers: [],
+			brokenServers: [],
+		});
+		expect(collectTrackedPaths({ cwd: session.cwd, limit: 10 })).toEqual([]);
+		expect(peekOwnedLspService()).toBeUndefined();
+	}, 60_000);
+
 	it.each([
 		["reload", { reason: "reload" } as const],
 		["new session", { reason: "new" } as const],
