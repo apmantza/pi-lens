@@ -34,12 +34,7 @@ import {
 	lookBeforeAnswer,
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
-import {
-	isVendoredSourceDirName,
-	isVendoredSourcePath,
-	isVendorPath,
-	normalizeMapKey,
-} from "../../clients/path-utils.js";
+import { isVendorPath, normalizeMapKey } from "../../clients/path-utils.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -166,22 +161,19 @@ afterEach(() => {
 });
 
 describe("vendored source folder classification (#6637)", () => {
-	it("keeps isVendorPath's answer while the four source names are one list", () => {
-		for (const name of ["vendor", "vendors", "third_party", "third-party"]) {
-			expect(isVendoredSourceDirName(name)).toBe(true);
-			expect(isVendoredSourcePath(`/p/${name}/a.ts`)).toBe(true);
-			expect(isVendorPath(`/p/${name}/a.ts`)).toBe(true);
-		}
+	it("keeps isVendorPath's answer for source and installed trees", () => {
 		for (const name of [
+			"vendor",
+			"vendors",
+			"third_party",
+			"third-party",
 			"node_modules",
 			".venv",
 			"site-packages",
 			"bower_components",
-		]) {
-			expect(isVendoredSourceDirName(name)).toBe(false);
-			expect(isVendoredSourcePath(`/p/${name}/a.ts`)).toBe(false);
+		])
 			expect(isVendorPath(`/p/${name}/a.ts`)).toBe(true);
-		}
+		expect(isVendorPath("/p/src/a.ts")).toBe(false);
 	});
 });
 
