@@ -3149,19 +3149,9 @@ export class LSPService {
 		type: number,
 	): Promise<void> {
 		if (this.checkDestroyed()) return;
-		if (type !== FILE_DELETED) {
-			const key = normalizeMapKey(filePath);
-			if (this.unheldStamps.get(key) === GONE_STAMP) {
-				const stat = nodeFs.statSync(filePath, { throwIfNoEntry: false });
-				if (stat) {
-					this.noteUnheldPresent(key, {
-						size: stat.size,
-						mtimeMs: stat.mtimeMs,
-					});
-					this.deliverReturnedPaths([filePath]);
-					return;
-				}
-			}
+		if (type !== FILE_DELETED && this.takeReturned(filePath) === "returned") {
+			this.deliverReturnedPaths([filePath]);
+			return;
 		}
 		for (const server of this.serversWithLiveReaderRoots(filePath)) {
 			const root = await this.clientRegistry.resolveServerRoot(
@@ -3263,24 +3253,12 @@ export class LSPService {
 		const returned: string[] = [];
 		for (const { filePath, type } of changes) {
 			if (type !== FILE_DELETED) {
-				const key = normalizeMapKey(filePath);
-				if (this.unheldStamps.get(key) === GONE_STAMP) {
-					let stat: nodeFs.Stats | undefined;
-					try {
-						stat = nodeFs.statSync(filePath, { throwIfNoEntry: false });
-					} catch {
-						// none: an unstattable path keeps GONE_STAMP for the next look.
-						continue;
-					}
-					if (stat) {
-						this.noteUnheldPresent(key, {
-							size: stat.size,
-							mtimeMs: stat.mtimeMs,
-						});
-						returned.push(filePath);
-						continue;
-					}
+				const outcome = this.takeReturned(filePath);
+				if (outcome === "returned") {
+					returned.push(filePath);
+					continue;
 				}
+				if (outcome === "unreadable") continue;
 			}
 			// #4532 gap 12: a config file a server reads once is routed by name
 			// (its extension names a JSON or TOML server, never pyright), and still
@@ -3308,6 +3286,31 @@ export class LSPService {
 		const reappeared = this.unheldStamps.get(key) === GONE_STAMP;
 		this.unheldStamps.set(key, stamp);
 		return reappeared;
+	}
+
+	/**
+	 * #6660: a path recorded {@link GONE_STAMP} whose stat now answers delivers
+	 * it once as returned. A path that cannot be statted (EACCES, EIO, ELOOP)
+	 * keeps GONE_STAMP for the next look. `unreadable` lets
+	 * {@link notifyOutOfBandFileChanges} skip that hole while the other callers
+	 * continue their normal flow.
+	 */
+	private takeReturned(filePath: string): "returned" | "unreadable" | "none" {
+		const key = normalizeMapKey(filePath);
+		if (this.unheldStamps.get(key) !== GONE_STAMP) return "none";
+		let stat: nodeFs.Stats | undefined;
+		try {
+			stat = nodeFs.statSync(filePath, { throwIfNoEntry: false });
+		} catch {
+			// none: an unstattable path keeps GONE_STAMP for the next look.
+			return "unreadable";
+		}
+		if (!stat) return "none";
+		this.noteUnheldPresent(key, {
+			size: stat.size,
+			mtimeMs: stat.mtimeMs,
+		});
+		return "returned";
 	}
 
 	/**
@@ -4529,15 +4532,8 @@ export class LSPService {
 		const contentHash = this.hashContent(content);
 		const normalizedPath = normalizeMapKey(filePath);
 		let returnedClients: ReadonlySet<LSPClientInfo> | undefined;
-		if (this.unheldStamps.get(normalizedPath) === GONE_STAMP) {
-			const stat = nodeFs.statSync(filePath, { throwIfNoEntry: false });
-			if (stat) {
-				this.noteUnheldPresent(normalizedPath, {
-					size: stat.size,
-					mtimeMs: stat.mtimeMs,
-				});
-				returnedClients = this.deliverReturnedPaths([filePath]);
-			}
+		if (this.takeReturned(filePath) === "returned") {
+			returnedClients = this.deliverReturnedPaths([filePath]);
 		}
 		if (typeof content === "string" && !returnedClients) {
 			void this.announceToSiblings(filePath, content, contentHash).catch(
