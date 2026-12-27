@@ -265,12 +265,16 @@ export function detectFileRolesBatch(filePaths: readonly string[]): FileRole[] {
 		pending.push(probe.pending);
 		return { kind: "pending" as const, probe: probe.pending, shape };
 	});
-	if (pending.length > 0) resolvePendingAttributes(pending);
+	const answers =
+		pending.length > 0
+			? resolvePendingAttributes(pending)
+			: new Map<string, string>();
 	return entries.map((entry) => {
 		if (entry.kind === "role") return entry.role;
 		const classification = classificationForAttributeProbe(
 			entry.probe,
 			options,
+			answers,
 		);
 		return classification.verdict === "generated"
 			? "generated"

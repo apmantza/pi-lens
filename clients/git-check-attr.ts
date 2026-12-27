@@ -52,7 +52,7 @@ export function parseCheckAttrZ(stdout: string): CheckAttrRow[] {
 }
 
 const GIT_ATTRIBUTE_TIMEOUT_MS = 5000;
-const GIT_ATTRIBUTE_PATHS_PER_CALL = 16_384;
+const GIT_ATTRIBUTE_PATHS_PER_CALL = 4_096;
 const GIT_ATTRIBUTE_FILE_MAX_BYTES = 1024 * 1024;
 const GIT_ATTRIBUTE_TEXT_CACHE_FILES = 512;
 const GIT_ATTRIBUTE_ANSWER_CACHE_PATHS = 8192;
@@ -351,6 +351,7 @@ function runGitAttributeRead(
 	args: readonly string[],
 	cwd: string,
 	input?: string,
+	maxBuffer?: number,
 ): string | undefined {
 	const result = safeSpawn("git", [...args], {
 		cwd,
@@ -358,6 +359,7 @@ function runGitAttributeRead(
 		resourceLabel: "generated-attributes",
 		env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
 		...(input === undefined ? {} : { input }),
+		...(maxBuffer === undefined ? {} : { maxBuffer }),
 	});
 	if (!result) {
 		recordGitAttributeUnavailable("git check-attr returned no process result");
@@ -422,10 +424,15 @@ export function probeGitAttribute(
 /** Resolve pending per-file git attribute probes in one `--stdin` call per repository. */
 export function resolvePendingGitAttributes(
 	tokens: readonly PendingGitAttributeProbe[],
-): void {
+): Map<string, string> {
+	const answers = new Map<string, string>();
 	const groups = new Map<string, Map<string, PendingGitAttributeProbe[]>>();
 	for (const token of tokens) {
-		if (gitAttributeAnswers.get(token.answerKey) !== undefined) continue;
+		const cached = gitAttributeAnswers.get(token.answerKey);
+		if (cached !== undefined) {
+			answers.set(token.answerKey, cached);
+			continue;
+		}
 		let repo = groups.get(token.top);
 		if (!repo) {
 			repo = new Map();
@@ -442,10 +449,12 @@ export function resolvePendingGitAttributes(
 		let failed = false;
 		for (let at = 0; at < paths.length; at += GIT_ATTRIBUTE_PATHS_PER_CALL) {
 			const batch = paths.slice(at, at + GIT_ATTRIBUTE_PATHS_PER_CALL);
+			const joined = batch.join("\0");
 			const output = runGitAttributeRead(
 				attrArgs,
 				top,
-				`${batch.join("\0")}\0`,
+				`${joined}\0`,
+				Buffer.byteLength(joined, "utf8") + 64 * batch.length,
 			);
 			if (output === undefined) {
 				noteGitAttributeFailure(top);
@@ -469,19 +478,24 @@ export function resolvePendingGitAttributes(
 				const value = values.get(queryPath);
 				if (value === undefined) continue;
 				for (const token of byPath.get(queryPath) ?? []) {
+					answers.set(token.answerKey, value);
 					gitAttributeAnswers.set(token.answerKey, value);
 				}
 			}
 		}
 		if (!failed) gitAttributeRetries.delete(top);
 	}
+	return answers;
 }
 
-/** The cached git answer for a pending probe, or undefined when git failed. */
+/** The git answer for a pending probe: this call's map first, else the cache. */
 export function attributeForPendingProbe(
 	probe: PendingGitAttributeProbe,
+	answers?: ReadonlyMap<string, string>,
 ): string | undefined {
-	return gitAttributeAnswers.get(probe.answerKey);
+	return answers === undefined
+		? gitAttributeAnswers.get(probe.answerKey)
+		: answers.get(probe.answerKey);
 }
 
 /** Drop the reader's bounded memos for tests. */

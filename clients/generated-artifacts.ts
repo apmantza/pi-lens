@@ -416,7 +416,7 @@ export class SourceAttributeBatch {
 	flush(host: SourceAttributeHost): number {
 		if (this.entries.length === 0) return 0;
 		const entries = this.entries.splice(0);
-		resolvePendingAttributes(
+		const answers = resolvePendingAttributes(
 			entries.flatMap((entry) =>
 				entry.kind === "pending" ? [entry.probe] : [],
 			),
@@ -431,6 +431,7 @@ export class SourceAttributeBatch {
 			const classification = classificationForAttributeProbe(
 				entry.probe,
 				sourceGeneratedOptions(entry.options),
+				answers,
 			);
 			if (classification.verdict === "generated") {
 				host.counters.generatedOrArtifactSkips += 1;
@@ -519,19 +520,20 @@ function classifyWithAttribute(
 /** Resolve pending per-file attribute probes in one batch per repository. */
 export function resolvePendingAttributes(
 	tokens: readonly PendingGitAttributeProbe[],
-): void {
-	resolvePendingGitAttributes(tokens);
+): Map<string, string> {
+	return resolvePendingGitAttributes(tokens);
 }
 
 /** Finish a probe after its batch, falling back to old rules on failure. */
 export function classificationForAttributeProbe(
 	probe: PendingGitAttributeProbe,
 	options: GeneratedArtifactOptions = {},
+	answers?: ReadonlyMap<string, string>,
 ): GeneratedArtifactClassification {
 	return classifyWithAttribute(
 		probe.filePath,
 		options,
-		attributeForPendingProbe(probe),
+		attributeForPendingProbe(probe, answers),
 	);
 }
 
@@ -718,8 +720,8 @@ export function classifyGeneratedOrArtifactDetailed(
 ): GeneratedArtifactClassification {
 	const probe = probeGeneratedOrArtifactDetailed(filePath, options, memo);
 	if ("classification" in probe) return probe.classification;
-	resolvePendingAttributes([probe.pending]);
-	return classificationForAttributeProbe(probe.pending, options);
+	const answers = resolvePendingAttributes([probe.pending]);
+	return classificationForAttributeProbe(probe.pending, options, answers);
 }
 
 /** Verdict-only convenience wrapper over {@link classifyGeneratedOrArtifactDetailed}. */

@@ -91,7 +91,7 @@ describe("lens_diagnostics full-scan binding occupancy", () => {
 	);
 
 	it(
-		"asks git once per repository and stats each attribute file once per folder for 5,000 files",
+		"asks git per 4,096-path batch and stats each attribute file once per folder for 5,000 files",
 		{ timeout: 30_000 },
 		async () => {
 			const attrRoot = fs.mkdtempSync(
@@ -200,8 +200,8 @@ describe("lens_diagnostics full-scan binding occupancy", () => {
 				}
 				expect(
 					spawnCalls.filter((call) => call.includes("check-attr")),
-				).toHaveLength(1);
-				expect(spawnCalls.filter((call) => call[0] === "git")).toHaveLength(1);
+				).toHaveLength(2);
+				expect(spawnCalls.filter((call) => call[0] === "git")).toHaveLength(2);
 				expect(statsByPath.get(attributePath) ?? 0).toBeGreaterThan(0);
 				expect(statsByPath.get(attributePath) ?? 0).toBeLessThanOrEqual(4);
 			} finally {
