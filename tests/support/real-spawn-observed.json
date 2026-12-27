@@ -204,6 +204,12 @@
       "execFile:getconf via tests/clients/ext-gate-before-ignore.test.ts:157"
     ]
   },
+  "clients/file-role.test.ts": {
+    "reason": "the source-role cell classifies the real clients/tool-event.ts path, so generated-artifacts reads the repository's linguist-generated attribute through safeSpawn's synchronous git check-attr; the production path starts the child from the test's synchronous call",
+    "routes": [
+      "spawnSync:git via tests/clients/file-role.test.ts:165"
+    ]
+  },
   "clients/fix-run-restore.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/fix-run-restore.test.ts:115), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
