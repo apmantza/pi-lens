@@ -7,9 +7,21 @@ import vitestConfig from "../../vitest.config.ts";
 import { assertSortedRegistry } from "../support/sweep-kit.js";
 
 const CONFIG = path.join(process.cwd(), "vitest.config.ts");
+const LANE_LISTS = path.join(
+	process.cwd(),
+	"scripts/lib/vitest-lane-lists.mjs",
+);
+const SHARED_LISTS = new Set([
+	"integrationInclude",
+	"lspSpawnHeavyInclude",
+	"realHarnessInclude",
+]);
 
 function laneEntries(name: string): string[] {
-	const source = fs.readFileSync(CONFIG, "utf8");
+	const source = fs.readFileSync(
+		SHARED_LISTS.has(name) ? LANE_LISTS : CONFIG,
+		"utf8",
+	);
 	const body = source.match(
 		new RegExp(`const ${name} = \\[([\\s\\S]*?)\\n\\];`),
 	)?.[1];

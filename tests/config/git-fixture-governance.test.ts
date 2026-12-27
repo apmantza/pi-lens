@@ -40,6 +40,10 @@ const NOT_A_FIXTURE = [
 	// repo through gitFixtureEnv.
 	"scripts/lib/test-history-selection.mjs",
 	"scripts/prune-agent-worktrees.mjs",
+	// #6122: reads THIS pull request's own merge-base diff in the CI checkout
+	// to select changed tests; its tests inject `git` through `main`'s deps seam,
+	// so no fixture repository is involved.
+	"scripts/lib/win32-gate-population.mjs",
 	// #2698: reads THIS checkout's own `git ls-files` state (untracked+
 	// ignored .js siblings, tracked .ts sources) before `knip` runs — same
 	// "drives the real repo" shape as the two scripts above, not a fixture.

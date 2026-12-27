@@ -627,12 +627,15 @@ const WHY = {
 };
 
 /** The Markdown body of the tracking issue and the job summary. */
-export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
+export function renderReport(
+	verdict,
+	{ runUrl, limit = 100, scope = "full-suite" } = {},
+) {
 	const lines = [];
 	const head =
 		verdict.status === "clean"
-			? `The ${verdict.platform} full-suite run matches its known-red baseline: clean.`
-			: `The ${verdict.platform} full-suite run differs from its known-red baseline.`;
+			? `The ${verdict.platform} ${scope} run matches its known-red baseline: clean.`
+			: `The ${verdict.platform} ${scope} run differs from its known-red baseline.`;
 	lines.push(head);
 	if (runUrl) lines.push("", `Run: ${runUrl}`);
 	const { files, tests, failed } = verdict.observed;

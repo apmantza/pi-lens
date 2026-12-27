@@ -433,6 +433,131 @@ describe("skip census input validation and scope (#6122 round 7)", () => {
 		expect(result.out).toContain("2 files, 1 skipped, 1 census rows");
 	});
 
+	it("judges only metadata.subset files on win32 and ignores a skipped POSIX-only extra file", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = reportFile(
+			[
+				{
+					file: "tests/scripts/probe.test.ts",
+					tests: [
+						{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+					],
+				},
+				{
+					file: "tests/clients/atomic-write.test.ts",
+					tests: [
+						{
+							title: "preserves permissions on POSIX",
+							status: "skipped",
+							ancestors: ["writeFileAtomic"],
+						},
+					],
+				},
+			],
+			root,
+		);
+		const metadata = writeJson({
+			selected: [
+				{
+					file: "tests/clients/atomic-write.test.ts",
+					kind: "added",
+					status: "A",
+				},
+			],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([{ ...ROW, lane: "win32" }]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).not.toContain("atomic-write");
+		expect(result.out).toContain("1 files, 1 skipped,");
+		expect(result.out).toContain("skip-census: clean (win32, windows-unit;");
+	});
+
+	it("still refuses an unlisted skip in a metadata.subset file", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = reportFile(
+			[
+				{
+					file: "tests/scripts/probe.test.ts",
+					tests: [{ title: "new subset skip", status: "skipped" }],
+				},
+			],
+			root,
+		);
+		const metadata = writeJson({
+			selected: [],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain(
+			"unlisted skip [win32] tests/scripts/probe.test.ts > new subset skip",
+		);
+	});
+
+	it("fails when --metadata is missing, unreadable or lacks subset", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = reportFile(
+			[
+				{
+					file: "tests/clients/atomic-write.test.ts",
+					tests: [{ title: "a skip", status: "skipped" }],
+				},
+			],
+			root,
+		);
+		const census = censusFile([]);
+		for (const metadata of [
+			path.join(env.tmpDir, "absent-selection.json"),
+			writeJson("{not json"),
+			writeJson({ selected: [] }),
+		]) {
+			const result = run([
+				"--lane",
+				"win32",
+				"--report",
+				report,
+				"--census",
+				census,
+				"--shard",
+				"windows-unit",
+				"--metadata",
+				metadata,
+				"--root",
+				root,
+			]);
+			expect(result.code, `${metadata}: ${result.out}`).toBe(1);
+			expect(result.out).toContain("selection metadata");
+			expect(result.out).not.toContain("skip-census: clean");
+		}
+	});
+
 	it("keeps win32 judging a skip outside tests/scripts", () => {
 		const report = reportFile([
 			{
@@ -646,7 +771,7 @@ describe("skip census report identity and malformed entries (#6122 round 8)", ()
 		]);
 		expect(result.code, result.out).toBe(1);
 		expect(result.out).toContain("is outside root");
-		expect(result.out).toContain(outside);
+		expect(result.out).toContain(JSON.stringify(outside));
 	});
 
 	it("uses the report's own root when one is recorded", () => {
@@ -981,6 +1106,304 @@ describe("skip census ambiguity and path forms (#6122 round 9)", () => {
 			expect(result.out).toContain(
 				contained ? "1 files, 1 skipped, 1 census rows" : "is outside root",
 			);
+		}
+	});
+});
+
+describe("skip census scoped view and count (#6122 round 10)", () => {
+	const root = () => path.resolve(env.tmpDir);
+
+	it("refuses when no metadata.subset file with assertions is in the report", () => {
+		const report = reportFile([
+			{
+				file: "tests/clients/atomic-write.test.ts",
+				tests: [{ title: "an extra skip", status: "skipped" }],
+			},
+		]);
+		const metadata = writeJson({
+			selected: [{ file: "tests/clients/atomic-write.test.ts" }],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root(),
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain("no test assertions in scope");
+		expect(result.out).toContain("skip-census: refused");
+		expect(result.out).not.toContain("skip-census: clean");
+	});
+
+	it("accepts a metadata.subset file whose assertions are all skipped", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [
+					{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+				],
+			},
+		]);
+		const metadata = writeJson({
+			selected: [],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([{ ...ROW, lane: "win32" }]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root(),
+		]);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).toContain("1 files, 1 skipped,");
+		expect(result.out).toContain("skip-census: clean");
+	});
+
+	it("ignores colliding skip identities in an out-of-scope extra file", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+			{
+				file: "tests/clients/atomic-write.test.ts",
+				tests: [
+					{ title: "suite > same", status: "skipped" },
+					{ title: "suite > same", status: "passed" },
+				],
+			},
+		]);
+		const metadata = writeJson({
+			selected: [{ file: "tests/clients/atomic-write.test.ts" }],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root(),
+		]);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).not.toContain("collid");
+		expect(result.out).toContain("1 files, 0 skipped,");
+		expect(result.out).toContain("skip-census: clean");
+	});
+
+	it("still refuses colliding skip identities in a metadata.subset file", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [
+					{ title: "suite > same", status: "skipped" },
+					{ title: "suite > same", status: "passed" },
+				],
+			},
+		]);
+		const metadata = writeJson({
+			selected: [],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root(),
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain("collid");
+		expect(result.out).not.toContain("skip-census: clean");
+	});
+
+	it("keeps structural report validation over extra files in scope mode", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+			{
+				file: "tests/clients/atomic-write.test.ts",
+				tests: [{ title: "bad status", status: "weird" }],
+			},
+		]);
+		const metadata = writeJson({
+			selected: [{ file: "tests/clients/atomic-write.test.ts" }],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root(),
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain("unknown status");
+		expect(result.out).toContain("atomic-write.test.ts");
+		expect(result.out).not.toContain("skip-census: clean");
+	});
+
+	it("prints only the scoped executed count for --executed-count", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [
+					{ title: "p1", status: "passed" },
+					{ title: "p2", status: "passed" },
+					{ title: "f1", status: "failed" },
+					{ title: "s1", status: "skipped" },
+				],
+			},
+			{
+				file: "tests/clients/atomic-write.test.ts",
+				tests: [{ title: "extra pass", status: "passed" }],
+			},
+		]);
+		const metadata = writeJson({
+			selected: [{ file: "tests/clients/atomic-write.test.ts" }],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--shard",
+			"windows-unit",
+			"--metadata",
+			metadata,
+			"--root",
+			root(),
+			"--executed-count",
+		]);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).toBe("3");
+	});
+
+	it("refuses --executed-count on missing, unreadable or empty metadata or report", () => {
+		const validReport = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+		]);
+		const validMetadata = writeJson({
+			selected: [],
+			subset: ["tests/scripts/probe.test.ts"],
+		});
+		const cases: Array<[string, string, string | null, string]> = [
+			["missing metadata flag", validReport, null, "requires --metadata"],
+			[
+				"missing metadata file",
+				validReport,
+				path.join(env.tmpDir, "absent-selection.json"),
+				"selection metadata",
+			],
+			[
+				"unreadable metadata",
+				validReport,
+				writeJson("{not json"),
+				"selection metadata",
+			],
+			[
+				"metadata missing subset",
+				validReport,
+				writeJson({ selected: [] }),
+				"selection metadata",
+			],
+			[
+				"empty metadata subset",
+				validReport,
+				writeJson({ selected: [], subset: [] }),
+				"no test assertions in scope",
+			],
+			[
+				"missing report",
+				path.join(env.tmpDir, "absent-report.json"),
+				validMetadata,
+				"report not found",
+			],
+			[
+				"unreadable report",
+				writeJson("{not json"),
+				validMetadata,
+				"report cannot be read",
+			],
+			[
+				"empty report",
+				writeJson({ testResults: [] }),
+				validMetadata,
+				"report is empty",
+			],
+			[
+				"report with only extra files",
+				reportFile([
+					{
+						file: "tests/clients/atomic-write.test.ts",
+						tests: [{ title: "extra pass", status: "passed" }],
+					},
+				]),
+				validMetadata,
+				"no test assertions in scope",
+			],
+		];
+		for (const [label, report, metadata, expected] of cases) {
+			const args = [
+				"--lane",
+				"win32",
+				"--report",
+				report,
+				"--shard",
+				"windows-unit",
+				"--root",
+				root(),
+				"--executed-count",
+			];
+			if (metadata !== null) args.push("--metadata", metadata);
+			const result = run(args);
+			expect(result.code, `${label}: ${result.out}`).toBe(1);
+			expect(result.out, label).toContain("refused");
+			expect(result.out, label).toContain(expected);
+			expect(result.out, label).not.toMatch(/^\d+$/);
 		}
 	});
 });

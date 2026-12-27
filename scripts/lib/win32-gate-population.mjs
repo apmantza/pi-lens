@@ -1,8 +1,15 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { BoundedSet } from "../../clients/bounded-cache.js";
+import { normalizeTestFile } from "../test-history-rollup.mjs";
 import { walkFiles } from "./walk-files.mjs";
 import { isMainModule } from "./is-main-module.mjs";
+import {
+	integrationInclude,
+	lspSpawnHeavyInclude,
+	realHarnessInclude,
+} from "./vitest-lane-lists.mjs";
 
 const TESTS_ROOT = "tests";
 const TEST_FILE = /\.test\.ts$/;
@@ -258,27 +265,401 @@ export function getWin32LaneFiles(cwd = process.cwd()) {
 	);
 }
 
-function main() {
-	const args = process.argv.slice(2);
-	const root = process.cwd();
-	const files = getWin32LaneFiles(root);
-	if (files.length === 0) throw new Error("win32-gate population is empty");
-	if (args.includes("--summary")) {
-		const listIndex = args.indexOf("--executed-file-list");
-		const listPath = listIndex >= 0 ? args[listIndex + 1] : undefined;
-		const executedFiles = listPath
-			? readFileSync(resolve(root, listPath), "utf8")
-					.split(/\r?\n/)
-					.filter(Boolean)
-			: files;
-		const executed = new Set(executedFiles);
-		const testsExecuted = findWin32Gates(root).filter((gate) =>
-			executed.has(gate.file),
-		).length;
-		console.log(
-			`win32-gate population: ${executed.size} files, ${testsExecuted} tests executed`,
-		);
-	} else if (args.includes("--files")) console.log(files.join("\n"));
+export const WINDOWS_PR_EXTRA_FILE_CAP = 12;
+
+const PR_TEST_FILE = /^tests\/(?!fixtures\/).+\.test\.ts$/;
+
+function isPrTestFile(file) {
+	return (
+		typeof file === "string" &&
+		PR_TEST_FILE.test(file) &&
+		!file.split("/").includes("..")
+	);
 }
 
-if (isMainModule(import.meta.url)) main();
+function ensureLaneSet(values, name) {
+	const set = values instanceof Set ? values : new Set(values);
+	if (set.size === 0) {
+		throw new Error(`vitest lane list ${name} is empty or unreadable`);
+	}
+	return set;
+}
+
+function loadLaneMetadata(override) {
+	const source = override ?? {
+		lspSpawnHeavy: lspSpawnHeavyInclude,
+		integration: integrationInclude,
+		realHarness: realHarnessInclude,
+	};
+	return {
+		lspSpawnHeavy: ensureLaneSet(source.lspSpawnHeavy, "lspSpawnHeavyInclude"),
+		integration: ensureLaneSet(source.integration, "integrationInclude"),
+		realHarness: ensureLaneSet(source.realHarness, "realHarnessInclude"),
+	};
+}
+
+export function parseGitNameStatus(output) {
+	const tokens = String(output ?? "").split("\0");
+	if (tokens.length > 0 && tokens[tokens.length - 1] === "") tokens.pop();
+	const entries = [];
+	let index = 0;
+	while (index < tokens.length) {
+		const status = tokens[index++];
+		const match = /^([ACDMRTUXB])(\d*)$/.exec(status);
+		if (!match) {
+			throw new Error(
+				`unreadable git name-status token ${JSON.stringify(status)}`,
+			);
+		}
+		const kind = match[1];
+		if (kind === "R" || kind === "C") {
+			if (index + 1 >= tokens.length)
+				throw new Error("truncated git name-status rename record");
+			const oldFile = tokens[index++];
+			const file = tokens[index++];
+			entries.push({ status, oldFile, file });
+		} else {
+			if (index >= tokens.length)
+				throw new Error("truncated git name-status path record");
+			entries.push({ status, file: tokens[index++] });
+		}
+	}
+	return entries;
+}
+
+export function classifyChangedTestFile(_root, file, laneMetadata) {
+	const metadata = loadLaneMetadata(laneMetadata);
+	const rules = [
+		[
+			metadata.realHarness.has(file) || file.startsWith("tests/real-harness/"),
+			"real harness",
+			"needs the real harness lane",
+		],
+		[
+			file.endsWith(".integration.test.ts"),
+			"real servers",
+			"needs real servers (real-server integration lane)",
+		],
+		[
+			metadata.lspSpawnHeavy.has(file),
+			"real servers",
+			"needs real servers (lsp-spawn-heavy language-server lane)",
+		],
+		[
+			metadata.integration.has(file),
+			"real servers",
+			"needs real servers (integration lane)",
+		],
+	];
+	for (const [matches, category, reason] of rules)
+		if (matches) return { category, reason };
+	return undefined;
+}
+
+function compareStrings(a, b) {
+	if (String(a) < String(b)) return -1;
+	if (String(a) > String(b)) return 1;
+	return 0;
+}
+
+function byFile(a, b) {
+	return compareStrings(a.file, b.file);
+}
+
+export function planChangedTestSelection({
+	root,
+	changes = [],
+	baseFiles = [],
+	cap = WINDOWS_PR_EXTRA_FILE_CAP,
+	laneMetadata,
+} = {}) {
+	if (!Number.isInteger(cap) || cap < 0)
+		throw new Error(`cap must be a non-negative integer, got ${String(cap)}`);
+	const baseSet = new Set(baseFiles);
+	const lanes = loadLaneMetadata(laneMetadata);
+	const metadata = {
+		cap,
+		subset: [...baseSet].sort(compareStrings),
+		added: [],
+		changed: [],
+		deleted: [],
+		excluded: [],
+		notRun: [],
+		selected: [],
+	};
+	const seen = new Set();
+	const candidates = [];
+	for (const change of changes) {
+		if (change.status === "D") {
+			if (isPrTestFile(change.file) && !metadata.deleted.includes(change.file))
+				metadata.deleted.push(change.file);
+			continue;
+		}
+		if (!isPrTestFile(change.file)) continue;
+		if (seen.has(change.file)) continue;
+		seen.add(change.file);
+		const kind = change.status.startsWith("A") ? "added" : "changed";
+		const entry = { file: change.file, kind, status: change.status };
+		if (kind === "added") metadata.added.push(entry);
+		else metadata.changed.push(entry);
+		if (baseSet.has(change.file)) continue;
+		const classification = classifyChangedTestFile(root, change.file, lanes);
+		if (classification) {
+			metadata.excluded.push({
+				...entry,
+				reason: classification.reason,
+			});
+			continue;
+		}
+		candidates.push(entry);
+	}
+	const ordered = [
+		...candidates.filter((entry) => entry.kind === "added").sort(byFile),
+		...candidates.filter((entry) => entry.kind === "changed").sort(byFile),
+	];
+	const selected = ordered.slice(0, cap);
+	metadata.selected = selected;
+	metadata.notRun = ordered.slice(cap).map((entry) => ({
+		...entry,
+		reason: `over the cap of ${cap} added/changed test files`,
+	}));
+	const runFiles = [
+		...new Set([...baseFiles, ...selected.map((entry) => entry.file)]),
+	].sort(compareStrings);
+	return { runFiles, metadata };
+}
+
+export function formatPrSelectionSummary(metadata) {
+	if (!metadata) return [];
+	const added = Array.isArray(metadata.added) ? metadata.added : [];
+	const changed = Array.isArray(metadata.changed) ? metadata.changed : [];
+	const excluded = Array.isArray(metadata.excluded) ? metadata.excluded : [];
+	const notRun = Array.isArray(metadata.notRun) ? metadata.notRun : [];
+	const all = [...added, ...changed].sort(byFile);
+	const lines = [];
+	if (all.length === 0) {
+		lines.push("PR changed tests: none");
+		return lines;
+	}
+	const excludedFiles = new Set(excluded.map((entry) => entry.file));
+	const notRunFiles = new Set(notRun.map((entry) => entry.file));
+	const run = all.filter(
+		(entry) => !excludedFiles.has(entry.file) && !notRunFiles.has(entry.file),
+	);
+	lines.push(
+		`PR changed tests: ${all.length} changed, ${run.length} run, ${excluded.length} excluded, ${notRun.length} not run (cap ${metadata.cap})`,
+	);
+	lines.push("PR changed tests run:");
+	for (const entry of run) lines.push(`  ${entry.kind}: ${entry.file}`);
+	if (excluded.length > 0) {
+		lines.push(`PR changed tests excluded (${excluded.length}):`);
+		for (const entry of excluded)
+			lines.push(`  ${entry.file}: ${entry.reason}`);
+	}
+	if (notRun.length > 0) {
+		lines.push(
+			`PR changed tests not run (cap ${metadata.cap}, ${notRun.length}):`,
+		);
+		for (const entry of notRun) lines.push(`  ${entry.file}: ${entry.reason}`);
+	}
+	return lines;
+}
+
+function formatExtraTestSummary(metadata, report) {
+	const selected = Array.isArray(metadata?.selected) ? metadata.selected : [];
+	if (selected.length === 0) return [];
+	const results = new Map();
+	for (const result of Array.isArray(report?.testResults)
+		? report.testResults
+		: []) {
+		if (!result || typeof result.name !== "string") continue;
+		const assertions = Array.isArray(result.assertionResults)
+			? result.assertionResults
+			: [];
+		let executed = 0;
+		const skipped = [];
+		for (const assertion of assertions) {
+			if (assertion?.status === "passed" || assertion?.status === "failed")
+				executed += 1;
+			else if (
+				assertion?.status === "skipped" ||
+				assertion?.status === "pending" ||
+				assertion?.status === "todo"
+			)
+				skipped.push(
+					[...(assertion.ancestorTitles ?? []), assertion.title ?? ""]
+						.filter(Boolean)
+						.join(" > "),
+				);
+		}
+		results.set(normalizeTestFile(result.name), { executed, skipped });
+	}
+	const lines = [];
+	const skippedLines = [];
+	for (const entry of selected) {
+		const file = typeof entry === "string" ? entry : entry?.file;
+		if (typeof file !== "string" || file === "") continue;
+		const stats = results.get(normalizeTestFile(file));
+		if (!stats || stats.executed === 0)
+			lines.push(
+				`PR extra test ran 0 tests (all skipped): ${file}${stats ? ` (${stats.skipped.length} skipped)` : " (not in report)"}`,
+			);
+		for (const title of stats?.skipped ?? [])
+			skippedLines.push(
+				`  skipped extra: ${file}${title ? ` > ${title}` : ""}`,
+			);
+	}
+	if (skippedLines.length > 0)
+		lines.push(
+			`PR extra test skips (not judged by skip census): ${skippedLines.length}`,
+			...skippedLines,
+		);
+	return lines;
+}
+
+function defaultGit(args, { cwd }) {
+	return execFileSync("git", args, {
+		cwd,
+		encoding: "utf8",
+		timeout: 60_000,
+		maxBuffer: 64 * 1024 * 1024,
+	});
+}
+
+function parseCliArgs(argv) {
+	const values = new Set();
+	const withValue = new Map();
+	let index = 0;
+	while (index < argv.length) {
+		const arg = argv[index++];
+		if (["--files", "--summary"].includes(arg)) {
+			values.add(arg);
+			continue;
+		}
+		if (
+			[
+				"--executed-file-list",
+				"--event",
+				"--base",
+				"--head",
+				"--metadata",
+				"--results",
+			].includes(arg)
+		) {
+			const value = argv[index++];
+			if (value === undefined || value.startsWith("--"))
+				throw new Error(`${arg} requires a value`);
+			withValue.set(arg, value);
+			continue;
+		}
+		throw new Error(`unknown argument ${arg}`);
+	}
+	return { values, withValue };
+}
+
+export function main(
+	argv = process.argv.slice(2),
+	root = process.cwd(),
+	io = console,
+	deps = {},
+) {
+	try {
+		const { values, withValue } = parseCliArgs(argv);
+		const resolvedRoot = resolve(root);
+		const files = getWin32LaneFiles(resolvedRoot);
+		if (files.length === 0) throw new Error("win32-gate population is empty");
+		if (values.has("--summary")) {
+			const listPath = withValue.get("--executed-file-list");
+			const executedFiles = listPath
+				? readFileSync(resolve(resolvedRoot, listPath), "utf8")
+						.split(/\r?\n/)
+						.filter(Boolean)
+				: files;
+			const executed = new Set(executedFiles);
+			const testsExecuted = findWin32Gates(resolvedRoot).filter((gate) =>
+				executed.has(gate.file),
+			).length;
+			io.log(
+				`win32-gate population: ${executed.size} files, ${testsExecuted} tests executed`,
+			);
+			const metadataPath = withValue.get("--metadata");
+			if (metadataPath && existsSync(resolve(resolvedRoot, metadataPath))) {
+				const metadata = JSON.parse(
+					readFileSync(resolve(resolvedRoot, metadataPath), "utf8"),
+				);
+				if (metadata?.event === "pull_request") {
+					for (const line of formatPrSelectionSummary(metadata)) io.log(line);
+					const resultsPath = withValue.get("--results");
+					if (resultsPath && existsSync(resolve(resolvedRoot, resultsPath))) {
+						const results = JSON.parse(
+							readFileSync(resolve(resolvedRoot, resultsPath), "utf8"),
+						);
+						for (const line of formatExtraTestSummary(metadata, results))
+							io.log(line);
+					}
+				}
+			}
+			return 0;
+		}
+		if (values.has("--files")) {
+			let runFiles = files;
+			if (withValue.get("--event") === "pull_request") {
+				const base = withValue.get("--base");
+				if (!base) throw new Error("pull request enumeration requires --base");
+				const git = deps.git ?? defaultGit;
+				const head = withValue.get("--head") ?? "HEAD";
+				let mergeBase;
+				let diff;
+				try {
+					mergeBase = String(
+						git(["merge-base", base, head], { cwd: resolvedRoot }),
+					).trim();
+					if (!mergeBase)
+						throw new Error(
+							`git merge-base ${base} ${head} returned no commit`,
+						);
+					diff = git(["diff", "--name-status", "-M", "-z", mergeBase, head], {
+						cwd: resolvedRoot,
+					});
+				} catch (error) {
+					throw new Error(
+						`diff unavailable (merge-base ${base}): ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+				const changes = parseGitNameStatus(diff);
+				const selection = planChangedTestSelection({
+					root: resolvedRoot,
+					changes,
+					baseFiles: files,
+				});
+				runFiles = selection.runFiles;
+				const metadataPath = withValue.get("--metadata");
+				if (metadataPath) {
+					writeFileSync(
+						resolve(resolvedRoot, metadataPath),
+						`${JSON.stringify(
+							{
+								event: "pull_request",
+								base,
+								mergeBase,
+								...selection.metadata,
+							},
+							null,
+							2,
+						)}\n`,
+					);
+				}
+			}
+			io.log(runFiles.join("\n"));
+			return 0;
+		}
+		return 0;
+	} catch (error) {
+		io.error(
+			`[win32-gate-population] ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return 1;
+	}
+}
+
+if (isMainModule(import.meta.url)) process.exitCode = main();

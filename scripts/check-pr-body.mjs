@@ -2437,6 +2437,9 @@ function identifierIsRead(code, scopes, assertions, identifier) {
 // that moves the default reds there, and this constant moves with it.
 const VITEST_DEFAULT_INCLUDE = ["**/*.{test,spec}.?(c|m)[jt]s?(x)"];
 const VITEST_CONFIG = "vitest.config.ts";
+// The Vitest lane arrays moved out of the config into this shared module (#6122);
+// append it so the config reader resolves the names the config imports.
+const VITEST_LANE_LISTS = "scripts/lib/vitest-lane-lists.mjs";
 // A conditional list's own choice (`process.env.npm_lifecycle_event ===
 // "test:unit" ? A : B`), read the way the config module reads it when it
 // loads: the lint sees the lists the run sees. `undefined` is "this reader
@@ -2464,6 +2467,8 @@ function vitestCollectedPaths(cwd = REPO_ROOT) {
 	let source;
 	try {
 		source = readFileSync(resolve(cwd, VITEST_CONFIG), "utf8");
+		if (source.includes(VITEST_LANE_LISTS))
+			source += `\n${readFileSync(resolve(cwd, VITEST_LANE_LISTS), "utf8")}`;
 	} catch {
 		return null;
 	}

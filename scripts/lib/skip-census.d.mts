@@ -16,9 +16,21 @@ export interface SkippedTest {
 	title: string;
 	status: string;
 }
+export interface ReportAssertion {
+	title: string;
+	status: string;
+}
 export interface ReportRead {
 	error?: string;
+	files?: Map<string, ReportAssertion[]>;
+	assertions?: number;
+	skipped?: SkippedTest[];
+}
+export interface ScopedReport {
+	error?: string;
 	files?: Map<string, Map<string, string>>;
+	assertions?: number;
+	executed?: number;
 	skipped?: SkippedTest[];
 }
 export interface Verdict {
@@ -40,6 +52,10 @@ export function readReport(
 	report: unknown,
 	options?: { root?: string },
 ): ReportRead;
+export function scopeReport(
+	parsed: ReportRead,
+	subset?: Iterable<string> | null,
+): ScopedReport;
 export function judgeReport(options: {
 	report: unknown;
 	lane: string;
@@ -47,6 +63,7 @@ export function judgeReport(options: {
 	label?: string;
 	censusErrors?: string[];
 	root?: string;
+	scopeFiles?: Iterable<string> | null;
 }): Verdict;
 export function formatSummary(
 	verdict: Verdict,
