@@ -647,7 +647,11 @@ export async function scanProjectDiagnostics(
 	};
 	// #760: only present when true — keeps existing snapshots/serializations
 	// byte-identical for the untruncated (normal) case.
-	if (collected.entryBudgetExceeded) snapshot.scanTruncated = true;
+	if (
+		collected.entryBudgetExceeded ||
+		collected.attributeGeneratedFilesTruncated === true
+	)
+		snapshot.scanTruncated = true;
 	if (Object.keys(partialRunners).length > 0) {
 		snapshot.partialRunners = partialRunners;
 	}

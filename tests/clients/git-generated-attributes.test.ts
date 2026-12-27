@@ -17,6 +17,14 @@ import {
 	isSecretScanRunner,
 	RunnerRegistry,
 } from "../../clients/dispatch/dispatcher.js";
+import {
+	observeRunnerLatency,
+	resetObservedRunnerLatency,
+} from "../../clients/dispatch/collect-later-tier.js";
+import {
+	drainPendingRunnerFindings,
+	resetPendingRunnerFindings,
+} from "../../clients/dispatch/pending-runner-findings.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import { runProviders } from "../../clients/dispatch/fact-runner.js";
 import "../../clients/dispatch/integration.js";
@@ -80,6 +88,8 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	resetProjectTrust();
 	resetDispatchBaselines();
+	resetObservedRunnerLatency();
+	resetPendingRunnerFindings();
 	resetDegradationLedger();
 	_resetGeneratedArtifactCaches();
 	removeTempDirSync(root);
@@ -180,6 +190,20 @@ describe("git linguist-generated attribute classification", () => {
 		expect(isGeneratedOrArtifact(outerRuleInside)).toBe(false);
 	});
 
+	it("reads a nested ancestor .gitattributes even when the root has no attribute line", () => {
+		initRepo(root);
+		fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt text\n");
+		const nested = path.join(root, "nested");
+		fs.mkdirSync(nested);
+		fs.writeFileSync(
+			path.join(nested, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		const file = path.join(nested, "a.ts");
+		fs.writeFileSync(file, "export {};\n");
+		expect(isGeneratedOrArtifact(file)).toBe(true);
+	});
+
 	it("reads .git/info/attributes too", () => {
 		initRepo(root);
 		const infoDir = path.join(root, ".git", "info");
@@ -193,17 +217,15 @@ describe("git linguist-generated attribute classification", () => {
 		expect(isGeneratedOrArtifact(file)).toBe(true);
 	});
 
-	it("batches repository attribute reads, keeps the answer, and invalidates on .gitattributes, info/attributes, or index change", () => {
+	it("reads only applicable attribute files, caches by stamp, and ignores git index changes", () => {
 		initRepo(root);
 		fs.writeFileSync(
 			path.join(root, ".gitattributes"),
 			"*.marked.ts linguist-generated\n",
 		);
-		for (let i = 0; i < 20; i++)
-			fs.writeFileSync(path.join(root, `plain${i}.ts`), "export {};\n");
 		fs.writeFileSync(path.join(root, "one.marked.ts"), "export {};\n");
 		fs.writeFileSync(path.join(root, "changed.ts"), "export {};\n");
-
+		fs.writeFileSync(path.join(root, "plain.ts"), "export {};\n");
 		const original = safeSpawnModule.safeSpawn;
 		const calls: string[][] = [];
 		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
@@ -212,49 +234,270 @@ describe("git linguist-generated attribute classification", () => {
 				return original(command, args, options);
 			},
 		);
-
-		for (let i = 0; i < 20; i++)
-			expect(isGeneratedOrArtifact(path.join(root, `plain${i}.ts`))).toBe(
-				false,
-			);
 		expect(isGeneratedOrArtifact(path.join(root, "one.marked.ts"))).toBe(true);
-		expect(calls.filter((a) => a[1] === "check-attr")).toHaveLength(1);
-		expect(calls.length).toBeLessThanOrEqual(4);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(1);
+		expect(calls.every((a) => a.includes("check-attr"))).toBe(true);
+		expect(calls[0]).toContain("-c");
+		expect(calls[0]).toContain("core.attributesFile=");
+		expect(isGeneratedOrArtifact(path.join(root, "one.marked.ts"))).toBe(true);
+		expect(calls).toHaveLength(1);
 
-		const beforeEdit = calls.length;
+		git(["add", "one.marked.ts"], root);
+		expect(isGeneratedOrArtifact(path.join(root, "one.marked.ts"))).toBe(true);
+		expect(calls).toHaveLength(1);
+
 		fs.writeFileSync(
 			path.join(root, ".gitattributes"),
 			"*.marked.ts linguist-generated\nchanged.ts linguist-generated\n",
 		);
 		expect(isGeneratedOrArtifact(path.join(root, "changed.ts"))).toBe(true);
-		expect(calls.length).toBeGreaterThan(beforeEdit);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(2);
 
-		const beforeNested = calls.length;
-		const freshDir = path.join(root, "freshdir");
-		fs.mkdirSync(freshDir);
+		const nested = path.join(root, "sub");
+		fs.mkdirSync(nested);
 		fs.writeFileSync(
-			path.join(freshDir, ".gitattributes"),
+			path.join(nested, ".gitattributes"),
 			"*.ts linguist-generated\n",
 		);
-		const freshFile = path.join(freshDir, "fresh.ts");
+		const freshFile = path.join(nested, "fresh.ts");
 		fs.writeFileSync(freshFile, "export {};\n");
 		expect(isGeneratedOrArtifact(freshFile)).toBe(true);
-		expect(calls.length).toBeGreaterThan(beforeNested);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(3);
 
-		const beforeInfo = calls.length;
 		const infoDir = path.join(root, ".git", "info");
 		fs.mkdirSync(infoDir, { recursive: true });
 		fs.writeFileSync(
 			path.join(infoDir, "attributes"),
-			"plain0.ts linguist-generated\n",
+			"plain.ts linguist-generated\n",
 		);
-		expect(isGeneratedOrArtifact(path.join(root, "plain0.ts"))).toBe(true);
-		expect(calls.length).toBeGreaterThan(beforeInfo);
+		expect(isGeneratedOrArtifact(path.join(root, "plain.ts"))).toBe(true);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(4);
+	});
 
-		const beforeAdd = calls.length;
-		git(["add", "changed.ts"], root);
-		isGeneratedOrArtifact(path.join(root, "plain1.ts"));
-		expect(calls.length).toBeGreaterThan(beforeAdd);
+	it("does not watch a sibling directory's .gitattributes when the queried file cannot see it (CR5)", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.marked.ts linguist-generated\n",
+		);
+		const rootFile = path.join(root, "one.marked.ts");
+		fs.writeFileSync(rootFile, "export {};\n");
+		const sub = path.join(root, "sub");
+		fs.mkdirSync(sub);
+		fs.writeFileSync(
+			path.join(sub, ".gitattributes"),
+			"*.txt linguist-generated\n",
+		);
+		const calls: string[][] = [];
+		const original = safeSpawnModule.safeSpawn;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		expect(isGeneratedOrArtifact(rootFile)).toBe(true);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(1);
+		fs.writeFileSync(
+			path.join(sub, ".gitattributes"),
+			"*.txt linguist-generated\n*.md linguist-generated\n",
+		);
+		expect(isGeneratedOrArtifact(rootFile)).toBe(true);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(1);
+	});
+
+	it("queries a gitignored file once per path and never lists the repository (F3)", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.marked.ts linguist-generated\n",
+		);
+		fs.writeFileSync(path.join(root, ".gitignore"), "ignored/\n");
+		const ignored = path.join(root, "ignored");
+		fs.mkdirSync(ignored);
+		const first = path.join(ignored, "a.ts");
+		const second = path.join(ignored, "b.ts");
+		fs.writeFileSync(first, "export {};\n");
+		fs.writeFileSync(second, "export {};\n");
+		const calls: string[][] = [];
+		const original = safeSpawnModule.safeSpawn;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		expect(isGeneratedOrArtifact(first)).toBe(false);
+		expect(isGeneratedOrArtifact(first)).toBe(false);
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.includes("check-attr")).toBe(true);
+		expect(calls[0]?.join(" ")).not.toMatch(/ls-files|rev-parse/);
+		expect(isGeneratedOrArtifact(second)).toBe(false);
+		expect(calls).toHaveLength(2);
+		expect(isGeneratedOrArtifact(first)).toBe(false);
+		expect(calls).toHaveLength(2);
+	});
+
+	it("prefilters applicable attribute text: no linguist-generated line starts no git", () => {
+		initRepo(root);
+		fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt text\n");
+		const nested = path.join(root, "nested");
+		fs.mkdirSync(nested);
+		fs.writeFileSync(path.join(nested, ".gitattributes"), "*.md text\n");
+		const file = path.join(nested, "plain.ts");
+		fs.writeFileSync(file, "export {};\n");
+		const spawn = vi.spyOn(safeSpawnModule, "safeSpawn");
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+		expect(spawn).not.toHaveBeenCalled();
+	});
+
+	it("invalidates a cached answer when an applicable attribute file changes", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"a.ts linguist-generated\n",
+		);
+		const a = path.join(root, "a.ts");
+		const b = path.join(root, "b.ts");
+		fs.writeFileSync(a, "export {};\n");
+		fs.writeFileSync(b, "export {};\n");
+		const calls: string[][] = [];
+		const original = safeSpawnModule.safeSpawn;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		expect(isGeneratedOrArtifact(b)).toBe(false);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(1);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"a.ts linguist-generated\nb.ts linguist-generated\n",
+		);
+		expect(isGeneratedOrArtifact(b)).toBe(true);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(2);
+	});
+
+	it("treats a git success with no row as a failure with one bounded record", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"marked.ts linguist-generated\n",
+		);
+		const file = path.join(root, "marked.ts");
+		fs.writeFileSync(file, "export {};\n");
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockReturnValue({
+			stdout: "",
+			stderr: "",
+			status: 0,
+		});
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "git-attributes-unavailable",
+			)?.count,
+		).toBe(1);
+	});
+
+	it("ignores global core.attributesFile entries and disables core.attributesFile for git", () => {
+		initRepo(root);
+		const globalAttributes = path.join(root, "global-attributes");
+		fs.writeFileSync(globalAttributes, "global-only.ts linguist-generated\n");
+		git(["config", "core.attributesFile", globalAttributes], root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"repo-marked.ts linguist-generated\n",
+		);
+		const repoMarked = path.join(root, "repo-marked.ts");
+		const globalOnly = path.join(root, "global-only.ts");
+		fs.writeFileSync(repoMarked, "export {};\n");
+		fs.writeFileSync(globalOnly, "export {};\n");
+		expect(isGeneratedOrArtifact(repoMarked)).toBe(true);
+		expect(isGeneratedOrArtifact(globalOnly)).toBe(false);
+		fs.writeFileSync(path.join(root, ".gitattributes"), "*.txt text\n");
+		_resetGeneratedArtifactCaches();
+		const spawn = vi.spyOn(safeSpawnModule, "safeSpawn");
+		expect(isGeneratedOrArtifact(globalOnly)).toBe(false);
+		expect(spawn).not.toHaveBeenCalled();
+	});
+
+	it("an unreadable applicable attribute asks git and falls back with one bounded record", () => {
+		initRepo(root);
+		fs.mkdirSync(path.join(root, ".gitattributes"));
+		const file = path.join(root, "marked.ts");
+		fs.writeFileSync(file, "export {};\n");
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockReturnValue({
+			stdout: "",
+			stderr: "fatal: simulated failure",
+			status: 128,
+		});
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "git-attributes-unavailable",
+			)?.count,
+		).toBe(1);
+	});
+
+	it("does not permanently cache a missing repository before git init (CR3)", () => {
+		const file = path.join(root, "before.ts");
+		fs.writeFileSync(file, "export {};\n");
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"before.ts linguist-generated\n",
+		);
+		expect(isGeneratedOrArtifact(file)).toBe(true);
+	});
+
+	it("retries a failed git read after a growing pause instead of caching no forever (F4)", () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"marked.ts linguist-generated\n",
+		);
+		const marked = path.join(root, "marked.ts");
+		fs.writeFileSync(marked, "export {};\n");
+		const original = safeSpawnModule.safeSpawn;
+		let now = 100_000;
+		const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+		let calls = 0;
+		let fail = true;
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls += 1;
+				if (fail)
+					return { status: 128, stdout: "", stderr: "fatal: transient" };
+				return original(command, args, options);
+			},
+		);
+		try {
+			expect(isGeneratedOrArtifact(marked)).toBe(false);
+			expect(calls).toBe(1);
+			expect(
+				getDegradationSummary().find(
+					(group) => group.kind === "git-attributes-unavailable",
+				)?.count,
+			).toBe(1);
+			now += 999;
+			expect(isGeneratedOrArtifact(marked)).toBe(false);
+			expect(calls).toBe(1);
+			now += 1;
+			expect(isGeneratedOrArtifact(marked)).toBe(false);
+			expect(calls).toBe(2);
+			now += 1999;
+			expect(isGeneratedOrArtifact(marked)).toBe(false);
+			expect(calls).toBe(2);
+			now += 1;
+			fail = false;
+			expect(isGeneratedOrArtifact(marked)).toBe(true);
+			expect(calls).toBe(3);
+		} finally {
+			nowSpy.mockRestore();
+		}
 	});
 
 	it("does not treat a HEAD-only .git marker as a usable git repository", () => {
@@ -270,7 +513,7 @@ describe("git linguist-generated attribute classification", () => {
 		expect(spawn).not.toHaveBeenCalled();
 	});
 
-	it("bounds the collected attribute-generated secret files by maxFiles", async () => {
+	it("uses one maxFiles budget for ordinary then attribute-generated secret files and marks secret truncation", async () => {
 		initRepo(root);
 		fs.writeFileSync(
 			path.join(root, ".gitattributes"),
@@ -281,11 +524,71 @@ describe("git linguist-generated attribute classification", () => {
 		const sync = collectSourceFilesWithBudget(root, { maxFiles: 2 });
 		expect(sync.files).toEqual([]);
 		expect(sync.attributeGeneratedFiles).toHaveLength(2);
+		expect(sync.attributeGeneratedFilesTruncated).toBe(true);
 		const asyncResult = await collectSourceFilesWithBudgetAsync(root, {
 			maxFiles: 2,
 		});
 		expect(asyncResult.files).toEqual([]);
 		expect(asyncResult.attributeGeneratedFiles).toHaveLength(2);
+		expect(asyncResult.attributeGeneratedFilesTruncated).toBe(true);
+
+		const mixed = path.join(root, "mixed");
+		fs.mkdirSync(mixed);
+		initRepo(mixed);
+		_resetGeneratedArtifactCaches();
+		fs.writeFileSync(
+			path.join(mixed, ".gitattributes"),
+			"secret-a.ts linguist-generated\nsecret-b.ts linguist-generated\n",
+		);
+		for (const name of ["ordinary.ts", "secret-a.ts", "secret-b.ts"])
+			fs.writeFileSync(path.join(mixed, name), "export {};\n");
+		const capped = collectSourceFilesWithBudget(mixed, { maxFiles: 2 });
+		expect(capped.files).toEqual([path.join(mixed, "ordinary.ts")]);
+		expect(capped.attributeGeneratedFiles).toEqual([
+			path.join(mixed, "secret-a.ts"),
+		]);
+		expect(capped.attributeGeneratedFilesTruncated).toBe(true);
+	});
+
+	it("a project scan with secret files left out by maxFiles reports incomplete", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 4; i++)
+			fs.writeFileSync(path.join(root, `file${i}.ts`), "export {};\n");
+		const snapshot = await scanProjectDiagnostics({
+			cwd: root,
+			tier: "cheap",
+			maxFiles: 2,
+		});
+		expect(snapshot.scanTruncated).toBe(true);
+	});
+
+	it("a project scan batches all attribute candidate paths into one git check-attr call", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"*.ts linguist-generated\n",
+		);
+		for (let i = 0; i < 12; i++)
+			fs.writeFileSync(path.join(root, `batch${i}.ts`), "export {};\n");
+		const original = safeSpawnModule.safeSpawn;
+		const calls: string[][] = [];
+		vi.spyOn(safeSpawnModule, "safeSpawn").mockImplementation(
+			(command, args, options) => {
+				calls.push([command, ...args]);
+				return original(command, args, options);
+			},
+		);
+		const result = await collectSourceFilesWithBudgetAsync(root, {
+			maxFiles: 50,
+		});
+		expect(result.attributeGeneratedFiles).toHaveLength(12);
+		expect(calls.filter((a) => a.includes("check-attr"))).toHaveLength(1);
+		const first = calls.find((a) => a.includes("check-attr"));
+		expect(first?.join("\0")).toContain("--stdin");
 	});
 
 	it("falls back to existing rules and records one bounded degradation when there is no repository, git fails, or git times out", () => {
@@ -464,12 +767,209 @@ describe("secret scanning still covers attribute-generated files", () => {
 		});
 	});
 
-	it("admits only secret-capable dispatch runners in the generated-file pass", () => {
+	it("admits only secret-capable dispatch runners and leaves lsp out (F2)", () => {
 		expect(isSecretScanRunner("tree-sitter")).toBe(true);
 		expect(isSecretScanRunner("ast-grep-napi")).toBe(true);
 		expect(isSecretScanRunner("fact-rules")).toBe(true);
-		expect(isSecretScanRunner("lsp")).toBe(true);
+		expect(isSecretScanRunner("lsp")).toBe(false);
 		expect(isSecretScanRunner("eslint")).toBe(false);
+	});
+
+	it("dispatch keeps failed, timed-out and missing secret runner state instead of generated skip (F1)", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"generated.ts linguist-generated\n",
+		);
+		const generated = path.join(root, "generated.ts");
+		fs.writeFileSync(generated, "export const x = 1;\n");
+		const cases: Array<{
+			status: "failed" | "skipped";
+			failureKind?: string;
+			failureMessage?: string;
+			skipReason?: "not-installed";
+		}> = [
+			{ status: "failed", failureKind: "timeout" },
+			{
+				status: "failed",
+				failureKind: "exception",
+				failureMessage: "scanner crashed",
+			},
+			{ status: "skipped", skipReason: "not-installed" },
+		];
+		for (const [index, result] of cases.entries()) {
+			const registry = new RunnerRegistry();
+			registry.register(
+				createMockRunner({
+					id: "fact-rules",
+					appliesTo: ["jsts"],
+					runResult: {
+						status: result.status,
+						diagnostics: [],
+						semantic: "warning",
+						...(result.failureKind !== undefined && {
+							failureKind: result.failureKind,
+						}),
+						...(result.failureMessage !== undefined && {
+							failureMessage: result.failureMessage,
+						}),
+						...(result.skipReason !== undefined && {
+							skipReason: result.skipReason,
+						}),
+					},
+				}),
+			);
+			const file = path.join(root, `generated-${index}.ts`);
+			fs.writeFileSync(file, "export const x = 1;\n");
+			fs.writeFileSync(
+				path.join(root, ".gitattributes"),
+				`${path.basename(file)} linguist-generated\n`,
+			);
+			_resetGeneratedArtifactCaches();
+			const ctx = createDispatchContext(
+				file,
+				root,
+				{ getFlag: (flag) => flag === "no-delta" },
+				new FactStore("test"),
+				false,
+			);
+			expect(ctx.generatedEvidence).toBe("attribute");
+			const dispatch = await dispatchForFile(
+				ctx,
+				[{ mode: "all", runnerIds: ["fact-rules"] }],
+				registry,
+			);
+			expect(dispatch.verdict).not.toMatchObject({
+				checked: false,
+				reason: "generated file (not analyzed)",
+			});
+			expect(dispatch.inconclusiveSources?.runnerIds).toContain("fact-rules");
+			expect(
+				dispatch.latencyReport?.runners.find(
+					(row) => row.runnerId === "fact-rules",
+				)?.status,
+			).toBe(result.status);
+		}
+	});
+
+	it("dispatch never runs the lsp runner on an attribute-generated file (F2)", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"generated.ts linguist-generated\n",
+		);
+		const generated = path.join(root, "generated.ts");
+		fs.writeFileSync(generated, "export const x = 1;\n");
+		const registry = new RunnerRegistry();
+		let lspRuns = 0;
+		let secretRuns = 0;
+		registry.register(
+			createMockRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				runResult: { status: "succeeded", diagnostics: [], semantic: "none" },
+				when: () => {
+					lspRuns += 1;
+					return true;
+				},
+			}),
+		);
+		registry.register(
+			createMockRunner({
+				id: "fact-rules",
+				appliesTo: ["jsts"],
+				runResult: { status: "succeeded", diagnostics: [], semantic: "none" },
+				when: () => {
+					secretRuns += 1;
+					return true;
+				},
+			}),
+		);
+		const ctx = createDispatchContext(
+			generated,
+			root,
+			{ getFlag: (flag) => flag === "no-delta" },
+			new FactStore("test"),
+			false,
+		);
+		const dispatch = await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: ["lsp", "fact-rules"] }],
+			registry,
+		);
+		expect(lspRuns).toBe(0);
+		expect(secretRuns).toBe(1);
+		expect(dispatch.verdict).toMatchObject({
+			checked: false,
+			reason: "generated file (not analyzed)",
+		});
+	});
+
+	it("late collect-later results of an attribute-generated file pass the same secret filter (CR2)", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"generated.ts linguist-generated\n",
+		);
+		const generated = path.join(root, "generated.ts");
+		fs.writeFileSync(generated, "export const x = 1;\n");
+		observeRunnerLatency({
+			projectRoot: root,
+			runnerId: "fact-rules",
+			durationMs: 999_999,
+		});
+		const registry = new RunnerRegistry();
+		registry.register(
+			createMockRunner({
+				id: "fact-rules",
+				appliesTo: ["jsts"],
+				runResult: {
+					status: "succeeded",
+					semantic: "warning",
+					diagnostics: [
+						{
+							id: "secret-row",
+							message: "hardcoded secret hunter2",
+							filePath: generated,
+							line: 1,
+							severity: "error",
+							semantic: "warning",
+							tool: "fact-rules",
+							rule: "hardcoded-secret",
+						},
+						{
+							id: "debugger-row",
+							message: "debugger statement",
+							filePath: generated,
+							line: 1,
+							severity: "warning",
+							semantic: "warning",
+							tool: "fact-rules",
+							rule: "debugger-statement",
+						},
+					],
+				},
+			}),
+		);
+		const ctx = createDispatchContext(
+			generated,
+			root,
+			{ getFlag: (flag) => flag === "no-delta" },
+			new FactStore("test"),
+			false,
+		);
+		Object.defineProperty(ctx, "writeIndex", { value: 1 });
+		const pending = await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: ["fact-rules"] }],
+			registry,
+		);
+		expect(pending.inconclusiveSources?.runnerIds).toContain("fact-rules");
+		const settled = await drainPendingRunnerFindings(100);
+		expect(settled).toHaveLength(1);
+		expect(settled[0]?.result?.diagnostics.map((d) => d.rule)).toEqual([
+			"hardcoded-secret",
+		]);
 	});
 
 	it("pre-edit capture skips an attribute-generated file", async () => {

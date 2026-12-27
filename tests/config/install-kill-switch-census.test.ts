@@ -842,7 +842,7 @@ const STAGED_REPLAY =
 const REGISTRY_PATH =
 	"a PowerShell -Command whose script is one fixed string literal reading the Machine and User Path variables (readWindowsRegistryPathAsync); it starts no installer, and its script is pinned by text, so a changed script is a finding";
 const GIT_ATTRIBUTES =
-	"the generated-file classifier's git attribute reads (runGitAttributeRead in clients/generated-artifacts.ts): fixed git rev-parse, ls-files and check-attr requests over the repository top; the argv is computed from literal subcommand arrays and stdin path lists, and no verb it runs installs anything";
+	"the generated-file classifier's git attribute reads (runGitAttributeRead in clients/git-check-attr.ts): fixed git check-attr requests over the repository top with global attributes disabled; the argv and stdin path list are computed locally, and no verb it runs installs anything";
 
 const ROWS: Readonly<Record<string, Row>> = {
 	// ROWS-BEGIN
@@ -900,7 +900,7 @@ const ROWS: Readonly<Record<string, Row>> = {
 		},
 	}),
 	...because(GIT_ATTRIBUTES, {
-		"clients/generated-artifacts.ts#safeSpawn": {
+		"clients/git-check-attr.ts#safeSpawn": {
 			sites: 1,
 			pins: [
 				`"git" [...args] {cwd, timeout: GIT_ATTRIBUTE_TIMEOUT_MS, resourceLabel: "generated-attributes", env: {GIT_TERMINAL_PROMPT: "0", LC_ALL: "C"}, ...(input === undefined ? {} : {input})}`,

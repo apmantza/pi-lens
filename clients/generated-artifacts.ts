@@ -9,19 +9,15 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { basenameForShape } from "./path-utils.js";
+import { BoundedLruCache } from "./bounded-cache.js";
 import {
-	basenameForShape,
-	isUnderDir,
-	isWindowsPath,
-	realpathOrResolve,
-} from "./path-utils.js";
-import { resolveGitCheckout } from "./review-graph/git-identity.js";
-import { BoundedLruCache, BoundedSet } from "./bounded-cache.js";
-import { recordDegradationOnce } from "./degradation-ledger.js";
-import { checkAttrZArgs, parseCheckAttrZ } from "./git-check-attr.js";
-import { normalizeToLF } from "./host-edit-normalize.js";
-import { logLatency } from "./latency-logger.js";
-import { safeSpawn } from "./safe-spawn.js";
+	attributeForPendingProbe,
+	type PendingGitAttributeProbe,
+	probeGitAttribute,
+	resetGitAttributeReaderCaches,
+	resolvePendingGitAttributes,
+} from "./git-check-attr.js";
 
 const DEFAULT_HEADER_BYTES = 4096;
 
@@ -303,266 +299,103 @@ const headerAnalysisMemo = new BoundedLruCache<string, FileHeaderAnalysis>(
 );
 
 // --- Git `linguist-generated` attributes (#6647) ---------------------------
-//
-// The classification is synchronous and on hot paths, so a repository's
-// answers are read in one batch and kept until the attributes or the index
-// change. `git check-attr -z --stdin linguist-generated` is the only reader:
-// no `.gitattributes` parser lives here. A failure falls back to the rules
-// above and a single bounded degradation record, never to "generated".
-const GIT_ATTRIBUTE_TIMEOUT_MS = 5000;
-const GIT_ATTRIBUTE_PATHS_PER_CALL = 4096;
-const GIT_ATTRIBUTE_REPOSITORIES = 64;
-const GIT_ATTRIBUTE_ROOT_DIRS = 2048;
+// The attribute-file reader and git query cache live in `git-check-attr.ts`;
+// this seam combines the attribute answer with the path/content rules.
 
-interface GitAttributeRepoInfo {
-	top: string;
-	indexFile: string;
-	infoAttributesFile: string;
-}
-
-interface GitAttributeRepoState {
-	info: GitAttributeRepoInfo;
-	/** Every path sent to `check-attr`, keyed exactly as git spelled it. */
-	attributes: Map<string, string>;
-	/** Files whose stat state decides whether the batch is still current. */
-	watched: Map<string, string>;
-}
-
-const gitAttributeRepos = new BoundedLruCache<
-	string,
-	GitAttributeRepoState | null
->(GIT_ATTRIBUTE_REPOSITORIES);
-const gitAttributeRootDirs = new BoundedLruCache<string, string | null>(
-	GIT_ATTRIBUTE_ROOT_DIRS,
-);
-const gitAttributeNoRepoRecorded = new BoundedSet<string>(4);
-
-function recordGitAttributeUnavailable(reason: string): void {
-	recordDegradationOnce({
-		kind: "git-attributes-unavailable",
-		subject: "git check-attr",
-		reason,
-	});
-}
-
-function recordNoRepositoryForAttributes(reason: string): void {
-	if (gitAttributeNoRepoRecorded.has(reason)) return;
-	gitAttributeNoRepoRecorded.add(reason);
-	logLatency({
-		type: "phase",
-		phase: "git_attributes_unavailable",
-		filePath: "",
-		durationMs: 0,
-		metadata: { reason },
-	});
-}
-
-function gitStatState(filePath: string): string {
-	try {
-		const st = fs.statSync(filePath);
-		return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
-	} catch (error) {
-		// none: an absent or unreadable path is part of the state fingerprint; a later appearance or permission change moves it
-		const code = (error as NodeJS.ErrnoException).code ?? "unknown";
-		return `err:${code}`;
+export function probeGeneratedOrArtifactDetailed(
+	filePath: string,
+	options: GeneratedArtifactOptions = {},
+): GeneratedArtifactProbe {
+	if (hasStrongGeneratedArtifactPath(filePath)) {
+		return {
+			classification: { verdict: "generated", evidence: "strong" },
+		};
 	}
-}
-
-function isAbsentGitStat(state: string): boolean {
-	return state === "err:ENOENT" || state === "err:ENOTDIR";
-}
-
-function nativePathFromGitPath(top: string, gitPath: string): string {
-	return path.join(top, ...gitPath.split("/"));
-}
-
-function gitPathFromAbsolute(top: string, absFile: string): string | undefined {
-	if (!isUnderDir(absFile, top) || absFile === top) return undefined;
-	return path.relative(top, absFile).split(path.sep).join("/");
-}
-
-/** `.gitattributes` files that can apply to `absFile`, root first. */
-function ancestorAttributePaths(top: string, absFile: string): string[] {
-	const paths = [path.join(top, ".gitattributes")];
-	const dir = path.dirname(absFile);
-	if (!isUnderDir(dir, top) || dir === top) return paths;
-	let current = top;
-	for (const segment of path.relative(top, dir).split(path.sep)) {
-		current = path.join(current, segment);
-		paths.push(path.join(current, ".gitattributes"));
+	if (options.includeDeclarations && isDeclarationFile(filePath)) {
+		return {
+			classification: { verdict: "generated", evidence: "strong" },
+		};
 	}
-	return paths;
-}
-
-function repoTopForDir(startDir: string): string | null {
-	const cached = gitAttributeRootDirs.get(startDir);
-	if (cached !== undefined) return cached;
-	// `resolveGitCheckout` owns the `.git` marker walk. A marker without a
-	// git config (the HEAD-only fixture markers) is not a repository `git`
-	// can answer for, so it stays out of the attribute read.
-	const checkout = resolveGitCheckout(startDir);
-	const usable =
-		checkout !== null && fs.existsSync(path.join(checkout.commonDir, "config"));
-	const result = usable ? checkout.root : null;
-	gitAttributeRootDirs.set(startDir, result);
-	return result;
-}
-
-function runGitAttributeRead(
-	args: readonly string[],
-	cwd: string,
-	input?: string,
-): string | undefined {
-	const result = safeSpawn("git", [...args], {
-		cwd,
-		timeout: GIT_ATTRIBUTE_TIMEOUT_MS,
-		resourceLabel: "generated-attributes",
-		env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
-		...(input === undefined ? {} : { input }),
-	});
-	if (result.status === 0 && result.error === undefined) return result.stdout;
-	const detail = result.error
-		? result.error.message
-		: `exit ${String(result.status)}${result.stderr.trim() ? `: ${result.stderr.trim().split("\n")[0]}` : ""}`;
-	recordGitAttributeUnavailable(`git ${args[0] ?? ""} failed (${detail})`);
-	return undefined;
-}
-
-function resolveGitAttributeRepoInfo(
-	top: string,
-): GitAttributeRepoInfo | undefined {
-	const stdout = runGitAttributeRead(
-		[
-			"rev-parse",
-			"--path-format=absolute",
-			"--show-toplevel",
-			"--git-path",
-			"index",
-			"--git-path",
-			"info/attributes",
-		],
-		top,
-	);
-	if (stdout === undefined) return undefined;
-	const lines = normalizeToLF(stdout).split("\n");
-	const [reportedTop, indexFile, infoAttributesFile] = lines;
-	if (!reportedTop || !indexFile || !infoAttributesFile) {
-		recordGitAttributeUnavailable(
-			"git rev-parse returned an incomplete repository layout",
-		);
-		return undefined;
-	}
+	const probe = probeGitAttribute(filePath);
+	if (probe.kind === "pending") return { pending: probe.token };
 	return {
-		top: path.resolve(reportedTop),
-		indexFile: path.resolve(indexFile),
-		infoAttributesFile: path.resolve(infoAttributesFile),
+		classification: classifyWithAttribute(filePath, options, probe.value),
 	};
 }
 
-function loadGitAttributeState(
-	info: GitAttributeRepoInfo,
-	absFile: string,
-): GitAttributeRepoState | undefined {
-	const listed = runGitAttributeRead(
-		["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-		info.top,
-	);
-	if (listed === undefined) return undefined;
-	const queryPath = gitPathFromAbsolute(info.top, absFile);
-	if (queryPath === undefined) return undefined;
-	const listedPaths = listed.split("\0").filter((entry) => entry !== "");
-	const paths = listedPaths.includes(queryPath)
-		? listedPaths
-		: [...listedPaths, queryPath];
-	const attributeFiles = new Set<string>(
-		ancestorAttributePaths(info.top, absFile),
-	);
-	for (const entry of listedPaths) {
-		if (basenameForShape(entry) === ".gitattributes")
-			attributeFiles.add(nativePathFromGitPath(info.top, entry));
+function classifyWithAttribute(
+	filePath: string,
+	options: GeneratedArtifactOptions,
+	attribute: string | undefined,
+): GeneratedArtifactClassification {
+	if (attribute === "set" || attribute === "true") {
+		return { verdict: "generated", evidence: "attribute" };
 	}
-	const attributes = new Map<string, string>();
-	for (let at = 0; at < paths.length; at += GIT_ATTRIBUTE_PATHS_PER_CALL) {
-		const batch = paths.slice(at, at + GIT_ATTRIBUTE_PATHS_PER_CALL);
-		const input = `${batch.join("\0")}\0`;
-		const output = runGitAttributeRead(
-			checkAttrZArgs("linguist-generated"),
-			info.top,
-			input,
+	const attributeDeniesGeneration =
+		attribute === "unset" || attribute === "false";
+	const weakNameMatch = hasWeakGeneratedFileNamePattern(filePath);
+	if (options.content !== undefined) {
+		if (hasGeneratedArtifactContent(options.content)) {
+			return { verdict: "generated", evidence: "content" };
+		}
+		const shape = classifyMachineEmittedLineShape(options.content);
+		if (shape.generated) {
+			return {
+				verdict: "generated",
+				evidence: "line-shape",
+				lineShapeMean: shape.meanLineLength,
+			};
+		}
+		return { verdict: weakNameMatch ? "override" : "clean" };
+	}
+	if (options.readContentHeader) {
+		const analysis = analyzeFileHeader(
+			filePath,
+			options.maxHeaderBytes ?? DEFAULT_HEADER_BYTES,
 		);
-		if (output === undefined) return undefined;
-		for (const row of parseCheckAttrZ(output)) {
-			if (row.attribute === "linguist-generated")
-				attributes.set(row.path, row.value);
+		if (analysis?.banner) {
+			return { verdict: "generated", evidence: "content" };
 		}
+		if (analysis?.shape.generated) {
+			return {
+				verdict: "generated",
+				evidence: "line-shape",
+				lineShapeMean: analysis.shape.meanLineLength,
+			};
+		}
+		return { verdict: weakNameMatch ? "override" : "clean" };
 	}
-	const watched = new Map<string, string>();
-	watched.set(info.indexFile, gitStatState(info.indexFile));
-	watched.set(info.infoAttributesFile, gitStatState(info.infoAttributesFile));
-	for (const file of attributeFiles) watched.set(file, gitStatState(file));
-	return { info, attributes, watched };
+	if (attributeDeniesGeneration) {
+		return weakNameMatch ? { verdict: "override" } : { verdict: "clean" };
+	}
+	return weakNameMatch
+		? { verdict: "generated", evidence: "name-only" }
+		: { verdict: "clean" };
 }
 
-function gitAttributeStateIsCurrent(
-	state: GitAttributeRepoState,
-	absFile: string,
-): boolean {
-	for (const [file, recorded] of state.watched)
-		if (gitStatState(file) !== recorded) return false;
-	for (const file of ancestorAttributePaths(state.info.top, absFile)) {
-		if (state.watched.has(file)) continue;
-		if (!isAbsentGitStat(gitStatState(file))) return false;
-	}
-	return true;
+/** Resolve pending per-file attribute probes in one batch per repository. */
+export function resolvePendingAttributes(
+	tokens: readonly PendingGitAttributeProbe[],
+): void {
+	resolvePendingGitAttributes(tokens);
 }
 
-function gitGeneratedAttributeFor(filePath: string): string | undefined {
-	if (isWindowsPath(filePath) && process.platform !== "win32") return undefined;
-	if (!path.isAbsolute(filePath) && !fs.existsSync(filePath)) return undefined;
-	const absFile = realpathOrResolve(path.resolve(filePath));
-	const top = repoTopForDir(path.dirname(absFile));
-	if (top === null) {
-		recordNoRepositoryForAttributes("no git repository contains the path");
-		return undefined;
-	}
-	let state = gitAttributeRepos.get(top);
-	if (state === undefined) {
-		const info = resolveGitAttributeRepoInfo(top);
-		if (info === undefined) {
-			gitAttributeRepos.set(top, null);
-			return undefined;
-		}
-		state = loadGitAttributeState(info, absFile);
-		if (state === undefined) {
-			gitAttributeRepos.set(top, null);
-			return undefined;
-		}
-		gitAttributeRepos.set(top, state);
-	}
-	if (state === null) return undefined;
-	const queryPath = gitPathFromAbsolute(state.info.top, absFile);
-	if (queryPath === undefined) return undefined;
-	if (
-		!gitAttributeStateIsCurrent(state, absFile) ||
-		!state.attributes.has(queryPath)
-	) {
-		const reloaded = loadGitAttributeState(state.info, absFile);
-		if (reloaded === undefined) {
-			gitAttributeRepos.set(top, null);
-			return undefined;
-		}
-		gitAttributeRepos.set(top, reloaded);
-		state = reloaded;
-	}
-	return state.attributes.get(queryPath) ?? "unspecified";
+/** Finish a probe after its batch, falling back to old rules on failure. */
+export function classificationForAttributeProbe(
+	probe: PendingGitAttributeProbe,
+	options: GeneratedArtifactOptions = {},
+): GeneratedArtifactClassification {
+	return classifyWithAttribute(
+		probe.filePath,
+		options,
+		attributeForPendingProbe(probe),
+	);
 }
 
 /** Test-only: drop the classification memos so fixtures don't leak across cases. */
 export function _resetGeneratedArtifactCaches(): void {
 	headerAnalysisMemo.clear();
-	gitAttributeRepos.clear();
-	gitAttributeRootDirs.clear();
-	gitAttributeNoRepoRecorded.clear();
+	resetGitAttributeReaderCaches();
 }
 
 function readFileHeader(
@@ -654,9 +487,9 @@ type GeneratedArtifactVerdict = "generated" | "override" | "clean";
  *    no content probe involved, conclusive by construction. Expected on
  *    almost every repo and NOT a coverage-hole signal.
  *  - `"attribute"`: `git check-attr linguist-generated` answered `set` or
- *    `true` for the path (`.gitattributes` at any level, `.git/info/attributes`,
- *    or the index). The repository marks the file generated; it is not a
- *    coverage-hole signal.
+ *    `true` for the path from the repository's `.gitattributes` files or
+ *    common `.git/info/attributes`. The repository marks the file generated;
+ *    it is not a coverage-hole signal. Global git attributes are ignored.
  *  - `"content"`: a WEAK name match CONFIRMED by a generated-code header (or
  *    caller-supplied `content`) — the escape hatch checked and the evidence
  *    came back positive. Also not a coverage-hole signal: this is exactly
@@ -684,6 +517,10 @@ export type GeneratedArtifactEvidence =
 	| "content"
 	| "line-shape"
 	| "name-only";
+
+export type GeneratedArtifactProbe =
+	| { readonly classification: GeneratedArtifactClassification }
+	| { readonly pending: PendingGitAttributeProbe };
 
 export interface GeneratedArtifactClassification {
 	verdict: GeneratedArtifactVerdict;
@@ -735,72 +572,10 @@ export function classifyGeneratedOrArtifactDetailed(
 	filePath: string,
 	options: GeneratedArtifactOptions = {},
 ): GeneratedArtifactClassification {
-	if (hasStrongGeneratedArtifactPath(filePath)) {
-		return { verdict: "generated", evidence: "strong" };
-	}
-	if (options.includeDeclarations && isDeclarationFile(filePath)) {
-		return { verdict: "generated", evidence: "strong" };
-	}
-	const attribute = gitGeneratedAttributeFor(filePath);
-	if (attribute === "set" || attribute === "true") {
-		return { verdict: "generated", evidence: "attribute" };
-	}
-	const attributeDeniesGeneration =
-		attribute === "unset" || attribute === "false";
-
-	const weakNameMatch = hasWeakGeneratedFileNamePattern(filePath);
-
-	if (options.content !== undefined) {
-		if (hasGeneratedArtifactContent(options.content)) {
-			return { verdict: "generated", evidence: "content" };
-		}
-		const shape = classifyMachineEmittedLineShape(options.content);
-		if (shape.generated) {
-			return {
-				verdict: "generated",
-				evidence: "line-shape",
-				lineShapeMean: shape.meanLineLength,
-			};
-		}
-		return { verdict: weakNameMatch ? "override" : "clean" };
-	}
-
-	if (options.readContentHeader) {
-		const analysis = analyzeFileHeader(
-			filePath,
-			options.maxHeaderBytes ?? DEFAULT_HEADER_BYTES,
-		);
-		if (analysis?.banner) {
-			return { verdict: "generated", evidence: "content" };
-		}
-		if (analysis?.shape.generated) {
-			return {
-				verdict: "generated",
-				evidence: "line-shape",
-				lineShapeMean: analysis.shape.meanLineLength,
-			};
-		}
-		return { verdict: weakNameMatch ? "override" : "clean" };
-	}
-
-	// An explicit `linguist-generated=false`/`-linguist-generated` overrides
-	// the weak name patterns (a lockfile or other STRONG path already returned
-	// above and stays generated). Content evidence was checked above and stays
-	// conclusive; only the unverified name-only fallback yields here.
-	if (attributeDeniesGeneration) {
-		return weakNameMatch ? { verdict: "override" } : { verdict: "clean" };
-	}
-
-	// No content/header probe was supplied or enabled: there is no cheap way
-	// to evaluate evidence (b) here, so a WEAK name match falls back to the
-	// pre-#1107-phase-2 behavior (trust the name, skip it) rather than
-	// silently activating the escape hatch for callers that opted out of the
-	// probe for performance. The escape hatch only activates when a header
-	// probe actually ran and did not confirm. Evidence "name-only" — the one
-	// residual at-risk bucket, see {@link GeneratedArtifactEvidence}.
-	return weakNameMatch
-		? { verdict: "generated", evidence: "name-only" }
-		: { verdict: "clean" };
+	const probe = probeGeneratedOrArtifactDetailed(filePath, options);
+	if ("classification" in probe) return probe.classification;
+	resolvePendingAttributes([probe.pending]);
+	return classificationForAttributeProbe(probe.pending, options);
 }
 
 /** Verdict-only convenience wrapper over {@link classifyGeneratedOrArtifactDetailed}. */

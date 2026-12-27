@@ -1784,9 +1784,12 @@ async function runGroup(
 			// measured from its own start, never from a queued write's mark.
 			const run = async (): Promise<RunnerResult> => {
 				const startedAtMs = Date.now();
-				const result = await runRunner(runnerCtx, runner, semantic, {
-					holdFlightUntilSettled: true,
-				});
+				const result = attributeGeneratedResult(
+					ctx,
+					await runRunner(runnerCtx, runner, semantic, {
+						holdFlightUntilSettled: true,
+					}),
+				);
 				const durationMs = Date.now() - startedAtMs;
 				observeRunnerTier({
 					filePath: ctx.filePath,
@@ -1880,9 +1883,12 @@ async function runGroup(
 			continue;
 		}
 
-		const result = await runRunner(runnerCtx, runner, semantic, {
-			dispatch: ctx,
-		});
+		const result = attributeGeneratedResult(
+			ctx,
+			await runRunner(runnerCtx, runner, semantic, {
+				dispatch: ctx,
+			}),
+		);
 		onRunnerResult?.(runnerId, result);
 		const runnerEnd = Date.now();
 		const duration = runnerEnd - runnerStart;
@@ -2085,8 +2091,11 @@ export function isAttributeGeneratedFile(ctx: DispatchContext): boolean {
 	return ctx.fileRole === "generated" && ctx.generatedEvidence === "attribute";
 }
 
+// The primary language server is deliberately absent: editing an
+// attribute-generated file must not open/touch it in the primary or auxiliary
+// servers (F2). The opengrep auxiliary LSP scanner therefore does not run here;
+// the CLI/in-process secret lanes below still do.
 const SECRET_SCAN_RUNNER_IDS: ReadonlySet<string> = new Set([
-	"lsp",
 	"tree-sitter",
 	"ast-grep-napi",
 	"fact-rules",
@@ -2095,6 +2104,22 @@ const SECRET_SCAN_RUNNER_IDS: ReadonlySet<string> = new Set([
 /** Whether this runner can produce a secret finding for a generated file. */
 export function isSecretScanRunner(runnerId: string): boolean {
 	return SECRET_SCAN_RUNNER_IDS.has(runnerId);
+}
+
+/**
+ * On an attribute-generated file only secret findings survive, including for a
+ * collect-later answer: the same filter runs before the result is deferred so
+ * turn end cannot deliver a non-secret finding the edit path dropped (CR2).
+ */
+function attributeGeneratedResult(
+	ctx: DispatchContext,
+	result: RunnerResult,
+): RunnerResult {
+	if (!isAttributeGeneratedFile(ctx)) return result;
+	return {
+		...result,
+		diagnostics: result.diagnostics.filter(isSecretDiagnostic),
+	};
 }
 
 function logGeneratedSkip(ctx: DispatchContext): void {
@@ -2350,8 +2375,17 @@ export async function dispatchForFile(
 		)
 			stopped = true;
 	}
-	if (attributeGenerated && allDiagnostics.length === 0) {
-		// The secret pass found nothing: keep the generated skip's reading.
+	if (
+		attributeGenerated &&
+		allDiagnostics.length === 0 &&
+		inconclusiveRunnerIds.size === 0 &&
+		inconclusiveServerIds.size === 0 &&
+		answeredRunnerIds.size > 0
+	) {
+		// Only a secret pass that actually answered clean keeps the generated
+		// skip reading. A failed, timed-out, missing or inconclusive secret check
+		// keeps its own runner/coverage state instead of being masked as skipped
+		// (F1: a skipped check must not read as a clean check).
 		return generatedSkipResult();
 	}
 	// #4484 round 7: a covered skip is a verdict only when the lane it defers

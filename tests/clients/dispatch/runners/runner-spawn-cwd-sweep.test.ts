@@ -161,7 +161,7 @@ const POPULATION_FILES = [
 // finds the exclude file for a seed copy).
 // #5410 D9: 81 -> 80, clients/dispatch/runners/utils/lazy-installer.ts deleted
 // (its lazy-install spawns went with it; one direct site, see 127 -> 126 below).
-// #6647: 80 -> 81, clients/generated-artifacts.ts (git check-attr reads).
+// #6647: 80 -> 81, clients/git-check-attr.ts (git check-attr reads).
 const EXPECTED_FILES = 81;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
@@ -194,10 +194,7 @@ const EXPECTED_WRAPPER_SITES = [
 	"clients/dispatch/runners/helm-render.ts:runIacPass",
 	"clients/dispatch/runners/helm-render.ts:renderAndValidate",
 	"clients/dispatch/runners/psscriptanalyzer.ts:spawnPs",
-	"clients/generated-artifacts.ts:runGitAttributeRead",
-	"clients/generated-artifacts.ts:runGitAttributeRead",
-	"clients/generated-artifacts.ts:runGitAttributeRead",
-	"clients/generated-artifacts.ts:resolveGitAttributeRepoInfo",
+	"clients/git-check-attr.ts:runGitAttributeRead",
 	"clients/git-tracked-ignore.ts:fetchUntrackedIgnoredIds",
 	"clients/git-tracked-ignore.ts:fetchTrackedFiles",
 	"clients/gitleaks-client.ts:runScan",
@@ -250,20 +247,8 @@ const EXPECTED_WRAPPERS = [
  */
 const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/generated-artifacts.ts#resolveGitAttributeRepoInfo:e0b083dd~0f8a6d30",
-		"reads the repository layout at the repository top through runGitAttributeRead; its caller passes the resolved repository root, and the wrapper's origin row covers the git cwd",
-	],
-	[
-		"clients/generated-artifacts.ts#loadGitAttributeState:4876e97f~4927f7a4",
-		"lists the repository's tracked and untracked attribute paths at the repository top, the directory git ls-files reports on",
-	],
-	[
-		"clients/generated-artifacts.ts#loadGitAttributeState:89f8ef50~4927f7a4",
-		"asks git check-attr about the staged attribute paths at the repository top, the directory the attribute query reports on",
-	],
-	[
-		"clients/generated-artifacts.ts#gitGeneratedAttributeFor:4cb4a1d2~557fae4f",
-		"forwards the repository top found for the queried file to the repository layout read; the call site carries the repository root",
+		"clients/git-check-attr.ts#resolvePendingGitAttributes:3b995e35~0f8a6d30",
+		"asks git check-attr from the repository top carried by each attribute token, the directory whose repository attributes the query reports on",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#recoverOpaqueChangesViaGit:02eb5ccf~02eb5ccf",
@@ -425,8 +410,8 @@ const NO_CWD_EXEMPTION_ROWS: ReadonlyArray<readonly [string, string]> = [
 ];
 const ORIGIN_ADMISSION_ROWS: ReadonlyArray<readonly [string, string]> = [
 	[
-		"clients/generated-artifacts.ts#runGitAttributeRead:4826d029~dbf27697",
-		"cwd is runGitAttributeRead's own cwd parameter, the repository top (or the queried file's directory for the attribute query); git check-attr and ls-files report on that repository, and the four wrapper call sites are the rows above",
+		"clients/git-check-attr.ts#runGitAttributeRead:4826d029~dbf27697",
+		"cwd is runGitAttributeRead's own cwd parameter, the repository top for the attribute query; the wrapper's one call site passes that resolved top",
 	],
 	[
 		"clients/opaque-mutation-scan.ts#readGitIntegrationMarkers:5feab072~edb3d44f",

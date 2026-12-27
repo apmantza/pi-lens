@@ -51,14 +51,33 @@ for the consumer-facing version of this routing.
 pi-lens treats a file as generated when its path matches the built-in
 generated names, directories, lockfiles, minified/bundle patterns, or
 generated-code header, and when the repository marks it `linguist-generated`
-in a `.gitattributes` file at any level or in `.git/info/attributes`. Git's
-`check-attr` reports `set` or `true` for the attribute; `unset` or `false`
-overrides the weak generated-name patterns while a strong lockfile stays a
-lockfile. Normal analysis skips generated files, but secret scanning still
-covers files that are generated only by the attribute. A repository's attribute
-answers are read in batches and cached until the attribute files or the git
-index change. With no git, no repository, or a failed git read, the
-path/content rules apply unchanged.
+in a `.gitattributes` file at any level or in the repository's
+`.git/info/attributes`. Git's `check-attr` reports `set` or `true` for the
+attribute; `unset` or `false` overrides the weak generated-name patterns while
+a strong lockfile stays a lockfile. Only the repository's own attribute files
+count: a personal `core.attributesFile` or global git attributes file is
+ignored because GitHub reads only the repository's attributes.
+
+For one file pi-lens reads only the `.gitattributes` files that can apply to it
+and the common git folder's `info/attributes`. If none names
+`linguist-generated`, no git process starts. Otherwise `git check-attr` gives
+the verdict, cached by the path and the stamps of those attribute files, so a
+`git add` costs nothing and a changed attribute file invalidates its answer. A
+project scan batches all candidate paths into one `git check-attr --stdin`
+call. A failed or timed-out git read falls back to the path/content rules with
+one bounded record and retries after a short growing pause.
+
+Normal analysis skips generated files, but secret scanning still covers files
+that are generated only by the attribute: dispatch and the commit gate run the
+secret-capable in-process lanes (`tree-sitter`, `ast-grep-napi`, `fact-rules`),
+and the gitleaks, trivy, and opengrep command scanners still scan the
+repository. The opengrep auxiliary language-server scanner is not run on an
+attribute-generated file because editing one must not start or ask the primary
+language server; use the opengrep command scanner for that coverage. A failed,
+missing, or inconclusive secret check keeps its own runner and coverage state
+instead of reading as a generated skip. In a project scan ordinary files take
+the `maxFiles` budget before attribute-generated secret files, and any secret
+file left out marks the scan incomplete.
 
 ## Agent tools
 
