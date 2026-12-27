@@ -208,6 +208,7 @@
    "\"primary refused, project not trusted\"",
    "\"primary refused (project not trusted) or not started\"",
    "\"primary disabled in config\"",
+   "\"no server checks the file\"",
    {
     "literal": "\"primary published no diagnostics\"",
     "count": 1
