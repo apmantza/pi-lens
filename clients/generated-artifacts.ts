@@ -11,14 +11,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
 	basenameForShape,
-	isRealGitMarker,
 	isWindowsPath,
 	realpathOrResolve,
 } from "./path-utils.js";
-import { BoundedLruCache } from "./bounded-cache.js";
+import { resolveGitCheckout } from "./review-graph/git-identity.js";
+import { BoundedLruCache, BoundedSet } from "./bounded-cache.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { checkAttrZArgs, parseCheckAttrZ } from "./git-check-attr.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
+import { logLatency } from "./latency-logger.js";
 import { safeSpawn } from "./safe-spawn.js";
 
 const DEFAULT_HEADER_BYTES = 4096;
@@ -333,12 +334,25 @@ const gitAttributeRepos = new BoundedLruCache<
 const gitAttributeRootDirs = new BoundedLruCache<string, string | null>(
 	GIT_ATTRIBUTE_ROOT_DIRS,
 );
+const gitAttributeNoRepoRecorded = new BoundedSet<string>(4);
 
 function recordGitAttributeUnavailable(reason: string): void {
 	recordDegradationOnce({
 		kind: "git-attributes-unavailable",
 		subject: "git check-attr",
 		reason,
+	});
+}
+
+function recordNoRepositoryForAttributes(reason: string): void {
+	if (gitAttributeNoRepoRecorded.has(reason)) return;
+	gitAttributeNoRepoRecorded.add(reason);
+	logLatency({
+		type: "phase",
+		phase: "git_attributes_unavailable",
+		filePath: "",
+		durationMs: 0,
+		metadata: { reason },
 	});
 }
 
@@ -387,25 +401,16 @@ function ancestorAttributePaths(top: string, absFile: string): string[] {
 }
 
 function repoTopForDir(startDir: string): string | null {
-	const visited: string[] = [];
-	let current = startDir;
-	let result: string | null = null;
-	for (;;) {
-		const cached = gitAttributeRootDirs.get(current);
-		if (cached !== undefined) {
-			result = cached;
-			break;
-		}
-		visited.push(current);
-		if (isRealGitMarker(path.join(current, ".git"))) {
-			result = current;
-			break;
-		}
-		const parent = path.dirname(current);
-		if (parent === current) break;
-		current = parent;
-	}
-	for (const dir of visited) gitAttributeRootDirs.set(dir, result);
+	const cached = gitAttributeRootDirs.get(startDir);
+	if (cached !== undefined) return cached;
+	// `resolveGitCheckout` owns the `.git` marker walk. A marker without a
+	// git config (the HEAD-only fixture markers) is not a repository `git`
+	// can answer for, so it stays out of the attribute read.
+	const checkout = resolveGitCheckout(startDir);
+	const usable =
+		checkout !== null && fs.existsSync(path.join(checkout.commonDir, "config"));
+	const result = usable ? checkout.root : null;
+	gitAttributeRootDirs.set(startDir, result);
 	return result;
 }
 
@@ -523,7 +528,7 @@ function gitGeneratedAttributeFor(filePath: string): string | undefined {
 	const absFile = realpathOrResolve(path.resolve(filePath));
 	const top = repoTopForDir(path.dirname(absFile));
 	if (top === null) {
-		recordGitAttributeUnavailable("no git repository contains the path");
+		recordNoRepositoryForAttributes("no git repository contains the path");
 		return undefined;
 	}
 	let state = gitAttributeRepos.get(top);
@@ -540,12 +545,7 @@ function gitGeneratedAttributeFor(filePath: string): string | undefined {
 		}
 		gitAttributeRepos.set(top, state);
 	}
-	if (state === null) {
-		recordGitAttributeUnavailable(
-			"the repository's git attributes could not be read",
-		);
-		return undefined;
-	}
+	if (state === null) return undefined;
 	const queryPath = gitPathFromAbsolute(state.info.top, absFile);
 	if (queryPath === undefined) return undefined;
 	if (
@@ -568,6 +568,7 @@ export function _resetGeneratedArtifactCaches(): void {
 	headerAnalysisMemo.clear();
 	gitAttributeRepos.clear();
 	gitAttributeRootDirs.clear();
+	gitAttributeNoRepoRecorded.clear();
 }
 
 function readFileHeader(

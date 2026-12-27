@@ -2753,9 +2753,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"formatters.ts": 6,
 	// #2442 review F2: the container regex now recognises BoundedFifoMap /
 	// BoundedLruCache, so this file's module-level bounded cache is counted.
-	// #6647 adds the bounded per-repository attribute memo and the directory ->
-	// repository root memo (3).
-	"generated-artifacts.ts": 3,
+	// #6647 adds the bounded per-repository attribute memo, the directory ->
+	// repository root memo, and the no-repository phase-record set (4).
+	"generated-artifacts.ts": 4,
 	"generation-guard.ts": 1,
 	"generation-lock.ts": 1,
 	"git-guard.ts": 0,

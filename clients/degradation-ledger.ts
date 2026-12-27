@@ -708,9 +708,11 @@ export type DegradationKind =
 	/**
 	 * `git-attributes-unavailable`: #6647: the synchronous generated-file check
 	 * could not read a repository's `linguist-generated` attribute through
-	 * `git check-attr` (no git, no repository, git failed or timed out). The
-	 * check falls back to its path/content rules, never to "generated". Once per
-	 * session; subject is `git check-attr`.
+	 * `git check-attr` (git failed or timed out in a repository). The check
+	 * falls back to its path/content rules, never to "generated". Once per
+	 * session; subject is `git check-attr`. A path outside every repository
+	 * records the bounded `git_attributes_unavailable` latency phase instead,
+	 * not a degradation, so healthy non-repository dispatches stay clean.
 	 */
 	| "git-attributes-unavailable"
 	/**

@@ -31,6 +31,7 @@ import {
 	resetDispatchBaselines,
 } from "../../clients/dispatch/integration.js";
 import { GitleaksClient } from "../../clients/gitleaks-client.js";
+import * as latencyLogger from "../../clients/latency-logger.js";
 import { OpengrepClient } from "../../clients/opengrep-client.js";
 import { resetProjectLensConfigCache } from "../../clients/project-lens-config.js";
 import { scanProjectDiagnostics } from "../../clients/project-diagnostics/scanner.js";
@@ -256,6 +257,19 @@ describe("git linguist-generated attribute classification", () => {
 		expect(calls.length).toBeGreaterThan(beforeAdd);
 	});
 
+	it("does not treat a HEAD-only .git marker as a usable git repository", () => {
+		fs.writeFileSync(path.join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"marked.ts linguist-generated\n",
+		);
+		const file = path.join(root, "marked.ts");
+		fs.writeFileSync(file, "export const x = 1;\n");
+		const spawn = vi.spyOn(safeSpawnModule, "safeSpawn");
+		expect(isGeneratedOrArtifact(file)).toBe(false);
+		expect(spawn).not.toHaveBeenCalled();
+	});
+
 	it("bounds the collected attribute-generated secret files by maxFiles", async () => {
 		initRepo(root);
 		fs.writeFileSync(
@@ -277,16 +291,22 @@ describe("git linguist-generated attribute classification", () => {
 	it("falls back to existing rules and records one bounded degradation when there is no repository, git fails, or git times out", () => {
 		const file = path.join(root, "gen.ts");
 		fs.writeFileSync(file, "export const x = 1;\n");
+		const latency = vi.spyOn(latencyLogger, "logLatency");
 		for (let i = 0; i < 3; i++)
 			expect(
 				classifyGeneratedOrArtifactDetailed(file, { readContentHeader: true })
 					.verdict,
 			).toBe("override");
-		const noRepo = getDegradationSummary().filter(
-			(group) => group.kind === "git-attributes-unavailable",
-		);
-		expect(noRepo).toHaveLength(1);
-		expect(noRepo[0]?.count).toBe(1);
+		expect(
+			latency.mock.calls.filter(
+				([entry]) => entry.phase === "git_attributes_unavailable",
+			),
+		).toHaveLength(1);
+		expect(
+			getDegradationSummary().some(
+				(group) => group.kind === "git-attributes-unavailable",
+			),
+		).toBe(false);
 
 		resetDegradationLedger();
 		_resetGeneratedArtifactCaches();
