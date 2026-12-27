@@ -1574,6 +1574,9 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(result?.unconfirmedServerIds).toBeUndefined();
 		expect(result?.primaryAnswered).toBe(false);
 		expect(result?.skipReason).toBe("no-diagnostics");
+		expect(latencyRows("lsp_touch_file")[0]?.metadata).toMatchObject({
+			noDiagnosticsServerIds: ["cmake"],
+		});
 		const snapshots = await service.getCapabilitySnapshots(FILE);
 		expect(
 			snapshots.find((s) => s.serverId === "cmake")?.noDiagnosticsDeclared,
