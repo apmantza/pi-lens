@@ -48,6 +48,15 @@ export function isWindowsPath(filePath: string): boolean {
 }
 
 /**
+ * Whether a path names a network location by shape: a UNC spelling
+ * (`\\server\share` or `//server/share`). The shape is refused before any
+ * filesystem call so a remote stat storm cannot reach the edit hot path.
+ */
+export function isUncPath(filePath: string): boolean {
+	return filePath.startsWith("\\\\") || toPosix(filePath).startsWith("//");
+}
+
+/**
  * The last segment of a path, read with the separators ITS OWN spelling uses
  * (AGENTS.md shape 2): a Windows-SHAPED path (`isWindowsPath`) is parsed with
  * `path.win32` on every host, anything else with the host's `path`. The
@@ -558,6 +567,32 @@ function posixPathIdentity(spelled: string): string {
  */
 export function realpathOrResolve(filePath: string): string {
 	return kernelRealPath(filePath, path) ?? path.resolve(filePath);
+}
+
+/**
+ * The kernel-real path of an existing path, or `undefined` when the kernel
+ * cannot resolve it. Unlike {@link realpathOrResolve}, this never invents an
+ * ancestor-plus-tail answer: a caller that must fail closed on an unresolvable
+ * path (an outside folder admission) reads the missing answer as refusal.
+ */
+export function existingRealPath(filePath: string): string | undefined {
+	if (isUncPath(filePath)) return undefined;
+	try {
+		return realpathSync.native(filePath);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Join `relativePath` (slash-separated) under `base`, using the path shape of
+ * `base` so a Windows-shaped registration spelling is joined with win32 rules
+ * on every host.
+ */
+export function joinPathForShape(base: string, relativePath: string): string {
+	const p = isWindowsPath(base) ? win32 : path;
+	if (relativePath.length === 0) return base;
+	return p.join(base, ...relativePath.split("/").filter(Boolean));
 }
 
 /**

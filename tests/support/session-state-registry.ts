@@ -2298,7 +2298,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"out-of-band-changes.ts": {
 		ownerKey: "project",
 		reason:
-			"root records and owed walks are keyed by project root; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
+			"root records, outside-folder records and owed walks are keyed by project root or real folder path; the last forwarded event per path (#4535) names the live clients it went to, so a later session's servers void it",
 	},
 	"package-root.ts": {
 		ownerKey: "project",
@@ -2925,7 +2925,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
 	// #4535: 2 -> 3, `forwardedEvents`, in the entry above.
-	"out-of-band-changes.ts": 3,
+	// #6637: 3 -> 4, `outsideRecords`, keyed by real folder path, in the entry above.
+	"out-of-band-changes.ts": 4,
 	// #1602 added `globalBinDirCache` (1 → 2), cleared by the same
 	// `_resetPackageManagerCache` the registry entry above names.
 	"package-manager.ts": 2,

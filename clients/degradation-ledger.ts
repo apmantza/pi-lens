@@ -1467,6 +1467,23 @@ export type DegradationKind =
 	/** `lsp-open-document-cap-close-failed`: #5737: a cap eviction's `didClose` failed, leaving the document open. */
 	| "lsp-open-document-cap-close-failed"
 	/**
+	 * `lsp-outside-root-look-capped`: #6637: the outside-folder walk passed the
+	 * shared vendored/outside 5,000-file or 1,024-directory budget. Project
+	 * files its server serves read unconfirmed, not clean. Subject is the
+	 * folder's identity; once per folder per session.
+	 */
+	| "lsp-outside-root-look-capped"
+	/**
+	 * `lsp-outside-root-look-skipped`: #6637: an outside dependency folder a
+	 * live server's watcher registration named was refused by the admission
+	 * rule (home or above, root, parent of project, temp/data folder, network
+	 * path, unresolved path, untrusted project, or past the per-client cap) or
+	 * could not be read completely. Project files its server serves read
+	 * unconfirmed, not clean. Subject is the folder's identity; once per folder
+	 * per session.
+	 */
+	| "lsp-outside-root-look-skipped"
+	/**
 	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
 	 * no sent-content snapshot for the answered version (or a related/hover
 	 * document), so the result keeps the raw server offsets instead of

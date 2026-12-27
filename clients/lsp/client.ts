@@ -131,7 +131,9 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
-	readWatchMatchers,
+	outsideWatchRootsForClient,
+	readWatchRegistration,
+	type WatchedFileRoot,
 	WatchedFilesQueue,
 	watchedChangesFor,
 	type WatchMatcher,
@@ -1025,6 +1027,12 @@ export interface LSPClientInfo {
 	 * that predates it watches none.
 	 */
 	watchedFileMatcher?(): ((fileName: string) => boolean) | undefined;
+	/**
+	 * #6637: outside folder candidates named by this client's live
+	 * `workspace/didChangeWatchedFiles` registrations, with their basename
+	 * matcher and registered spelling. Empty when the server registered none.
+	 */
+	watchedFileRoots?(): readonly WatchedFileRoot[];
 	/** Whether this client currently has an LSP request in flight. */
 	isBusy?(): boolean;
 	/** URI spelling used when this document was opened. */
@@ -1539,6 +1547,8 @@ export interface DynamicRegistration {
 	/** #5961: `registerOptions.watchers` of a `workspace/didChangeWatchedFiles`
 	 *  registration, compiled. Present on those registrations only. */
 	readonly watchers?: readonly WatchMatcher[];
+	/** #6637: folder candidates the registration's watchers root at. */
+	readonly watchedRoots?: readonly WatchedFileRoot[];
 }
 
 export interface LSPClientState {
@@ -3960,15 +3970,25 @@ export function setupIncomingHandlers(
 							: {}),
 						...(commands ? { commands } : {}),
 						...(reg.method === "workspace/didChangeWatchedFiles"
-							? {
-									watchers: readWatchMatchers(options, (detail) =>
-										recordDegradationOnce({
-											kind: "lsp-watch-pattern-unreadable",
-											subject: state.serverId,
-											reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
-										}),
-									),
-								}
+							? (() => {
+									const parsed = readWatchRegistration(
+										options,
+										state.root,
+										(detail) =>
+											recordDegradationOnce({
+												kind: "lsp-watch-pattern-unreadable",
+												subject: state.serverId,
+												reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
+											}),
+									);
+									return {
+										watchers: parsed.matchers,
+										watchedRoots: outsideWatchRootsForClient(
+											parsed.roots,
+											state.root,
+										),
+									};
+								})()
 							: {}),
 					});
 				}
@@ -6917,6 +6937,22 @@ function watchedFileMatcher(
 	);
 	if (watchers.length === 0) return undefined;
 	return (fileName) => watchers.some((covers) => covers(fileName));
+}
+
+/** #6637: the folder candidates the live watched-files registrations root. */
+function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
+	const byDir = new Map<string, WatchMatcher[]>();
+	for (const registration of state.dynamicRegistrations.values())
+		for (const root of registration.watchedRoots ?? []) {
+			const list = byDir.get(root.registeredDir) ?? [];
+			list.push(root.matcher);
+			byDir.set(root.registeredDir, list);
+		}
+	return [...byDir].map(([registeredDir, matchers]) => ({
+		registeredDir,
+		matcher: (fileName: string) =>
+			matchers.some((matcher) => matcher(fileName)),
+	}));
 }
 
 /** One `lsp_project_refresh` row per reload, naming the creations it answers. */
@@ -10157,6 +10193,10 @@ export async function createLSPClient(options: {
 
 		watchedFileMatcher() {
 			return watchedFileMatcher(state);
+		},
+
+		watchedFileRoots() {
+			return watchedFileRoots(state);
 		},
 
 		hasNotifyInFlight(filePath) {

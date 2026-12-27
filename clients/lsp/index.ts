@@ -95,6 +95,7 @@ import {
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
 	isUnderDir,
+	joinPathForShape,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
 	pathToUri,
@@ -966,6 +967,9 @@ export interface ClosedFile {
  */
 const GONE_STAMP: ContentStamp = { size: -1, mtimeMs: 0 };
 
+/** #6637: one outside folder a client registered to watch. */
+export type OutsideWatchRoot = string | { readonly registeredDir: string };
+
 /** A live primary client that asked to be told of closed files' changes. */
 export interface ClosedFileWatcher {
 	client: LSPClientInfo;
@@ -976,6 +980,63 @@ export interface ClosedFileWatcher {
 	serves(filePath: string): boolean;
 	/** Whether its server handles `filePath` and watches its name. */
 	wants(filePath: string): boolean;
+	/**
+	 * #6637: outside folders the server registered to watch, in the spelling
+	 * the server used. A registration names the folder; only folders outside
+	 * the project reach the outside look.
+	 */
+	outsideRoots?: readonly OutsideWatchRoot[];
+	/** Older doubles/tests spell the same list `registrationRoots`. */
+	registrationRoots?: readonly string[];
+}
+
+function outsideRootSpellings(watcher: ClosedFileWatcher): string[] {
+	const raw: readonly OutsideWatchRoot[] = [
+		...(watcher.outsideRoots ?? []),
+		...(watcher.registrationRoots ?? []),
+	];
+	const seen = new Set<string>();
+	const roots: string[] = [];
+	for (const entry of raw) {
+		const registeredDir =
+			typeof entry === "string" ? entry : entry?.registeredDir;
+		if (typeof registeredDir !== "string" || registeredDir.length === 0)
+			continue;
+		const trimmed =
+			registeredDir.length > 1 && registeredDir.endsWith("/")
+				? registeredDir.slice(0, -1)
+				: registeredDir;
+		if (seen.has(trimmed)) continue;
+		seen.add(trimmed);
+		roots.push(trimmed);
+	}
+	return roots;
+}
+
+/** A path spelled the way `client` registered the outside folder it is under. */
+function outsideSpellingFor(
+	client: LSPClientInfo,
+	filePath: string,
+): { filePath: string; outside: boolean } {
+	const roots = client.watchedFileRoots?.() ?? [];
+	if (roots.length === 0) return { filePath, outside: false };
+	const clientKey = normalizeMapKey(client.root);
+	const key = normalizeMapKey(filePath);
+	if (key === clientKey || key.startsWith(`${clientKey}/`))
+		return { filePath, outside: false };
+	let best: { key: string; registeredDir: string } | undefined;
+	for (const root of roots) {
+		const rootKey = normalizeMapKey(root.registeredDir);
+		if (key !== rootKey && !key.startsWith(`${rootKey}/`)) continue;
+		if (best === undefined || rootKey.length > best.key.length)
+			best = { key: rootKey, registeredDir: root.registeredDir };
+	}
+	if (best === undefined) return { filePath, outside: false };
+	const relative = key === best.key ? "" : key.slice(best.key.length + 1);
+	return {
+		filePath: joinPathForShape(best.registeredDir, relative),
+		outside: true,
+	};
 }
 
 /** Whether the path is absent, as opposed to unreadable. */
@@ -1334,7 +1395,13 @@ export class LSPService {
 			) {
 				continue;
 			}
-			client.notify.watchedFileChange(filePath, type);
+			const spelled = outsideSpellingFor(client, filePath);
+			client.notify.watchedFileChange(spelled.filePath, type);
+			// A change under an outside folder can alter any project file the
+			// server answers for: refuse the root's stored answers as the
+			// root-walk path does.
+			if (spelled.outside)
+				noteWorkspaceFilesChangedOnDisk(client.root, [client.root], Date.now());
 			notified = true;
 		}
 		return notified;
@@ -3554,6 +3621,13 @@ export class LSPService {
 				}
 				return known;
 			};
+			const outsideRoots = [
+				...new Set(
+					(client.watchedFileRoots?.() ?? []).map(
+						({ registeredDir }) => registeredDir,
+					),
+				),
+			];
 			watchers.push({
 				client,
 				root: normalizeMapKey(client.root),
@@ -3561,6 +3635,7 @@ export class LSPService {
 				serves,
 				wants: (filePath) =>
 					serves(filePath) && covers(path.basename(filePath)),
+				...(outsideRoots.length > 0 ? { outsideRoots } : {}),
 			});
 		}
 		return watchers;
@@ -3584,10 +3659,41 @@ export class LSPService {
 	): Promise<number> {
 		if (this.checkDestroyed()) return 0;
 		const at = Date.now();
+		const outsideCoverage = new Map<
+			ClosedFileWatcher,
+			Array<{ registeredDir: string; key: string }>
+		>();
+		for (const watcher of watchers) {
+			const entries: Array<{ registeredDir: string; key: string }> = [];
+			for (const registeredDir of outsideRootSpellings(watcher)) {
+				const key = normalizeMapKey(registeredDir);
+				if (!entries.some((entry) => entry.key === key))
+					entries.push({ registeredDir, key });
+			}
+			entries.sort((left, right) => right.key.length - left.key.length);
+			outsideCoverage.set(watcher, entries);
+		}
+		const coveringOutside = (watcher: ClosedFileWatcher, fileKey: string) =>
+			(outsideCoverage.get(watcher) ?? []).find(
+				(entry) => fileKey === entry.key || fileKey.startsWith(`${entry.key}/`),
+			);
+		const coversFile = (watcher: ClosedFileWatcher, fileKey: string) =>
+			fileKey.startsWith(`${watcher.root}/`) ||
+			coveringOutside(watcher, fileKey) !== undefined;
+		const wirePathFor = (
+			watcher: ClosedFileWatcher,
+			file: { filePath: string; key: string },
+		): string => {
+			const entry = coveringOutside(watcher, file.key);
+			if (!entry) return file.filePath;
+			const relative =
+				file.key === entry.key ? "" : file.key.slice(entry.key.length + 1);
+			return joinPathForShape(entry.registeredDir, relative);
+		};
 		const readClosed = (file: { filePath: string; key: string }) =>
 			watchers.filter(
 				(watcher) =>
-					file.key.startsWith(`${watcher.root}/`) &&
+					coversFile(watcher, file.key) &&
 					watcher.wants(file.filePath) &&
 					watcher.client.isAlive() &&
 					!documentIsOpenOn(watcher.client, file.filePath),
@@ -3678,7 +3784,8 @@ export class LSPService {
 				list.push(change);
 				told.set(watcher, list);
 			}
-		for (const [{ client }, list] of told) {
+		for (const [watcher, list] of told) {
+			const { client } = watcher;
 			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
 			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
 			// An edit is dated now, the time of its own event. An older event can
@@ -3692,14 +3799,15 @@ export class LSPService {
 						Date.now() + (type === FILE_DELETED ? 1 : 0),
 					);
 			for (const { file, type } of list)
-				client.notify.watchedFileChange(file.filePath, type);
+				client.notify.watchedFileChange(wirePathFor(watcher, file), type);
 			client.notify.flushWatched?.();
 			// One no look had seen may be new to the server: only Created clears a
 			// cached failed import (#4320), and the client knows which are new to it.
 			const created = list.flatMap(({ file, born }) => {
 				if (!born) return [];
-				const stat = nodeFs.statSync(file.filePath, { throwIfNoEntry: false });
-				return stat ? [{ filePath: file.filePath, stat }] : [];
+				const wirePath = wirePathFor(watcher, file);
+				const stat = nodeFs.statSync(wirePath, { throwIfNoEntry: false });
+				return stat ? [{ filePath: wirePath, stat }] : [];
 			});
 			if (created.length > 0) client.notify.announceCreated(created);
 		}

@@ -26,7 +26,12 @@
 
 import * as path from "node:path";
 import { Minimatch } from "../deps/minimatch.js";
-import { decodeFileUri } from "../path-utils.js";
+import {
+	decodeFileUri,
+	isAbsoluteFilePath,
+	normalizeMapKey,
+	toPosix,
+} from "../path-utils.js";
 
 /** LSP `FileChangeType`: 1 Created, 2 Changed, 3 Deleted. */
 export interface WatchedFileChange {
@@ -102,7 +107,26 @@ export function serverCouldAlreadySee(
 }
 
 /** Whether one registered `FileSystemWatcher` could cover a file of this name. */
-export type WatchMatcher = (fileName: string) => boolean;
+export interface WatchMatcher {
+	(fileName: string): boolean;
+	/**
+	 * #6637: the folder the registration is rooted at, normalized, when its
+	 * pattern names a folder. A literal absolute file path names no folder.
+	 */
+	readonly root?: string;
+	/**
+	 * #6637: the same folder in the spelling the server registered, kept for the
+	 * exact-URI watched-files event (a symlinked dependency must be named back
+	 * to the server with the spelling the server used).
+	 */
+	readonly registeredRoot?: string;
+}
+
+/** #6637: one outside-folder candidate a registration names. */
+export interface WatchedFileRoot {
+	readonly registeredDir: string;
+	readonly matcher: WatchMatcher;
+}
 
 /**
  * The last pattern segments read as written: literals, `*`, `?` and at most one
@@ -118,39 +142,192 @@ const matchAll: WatchMatcher = () => true;
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
 
-function readWatcher(watcher: unknown): WatchMatcher | undefined {
+const hasGlobMeta = (text: string): boolean => /[*?{[]/.test(text);
+
+/** The URI string of a RelativePattern's `baseUri` (a URI or a WorkspaceFolder). */
+function baseUriString(baseUri: unknown): string | undefined {
+	if (typeof baseUri === "string") return baseUri;
+	if (baseUri && typeof baseUri === "object") {
+		const uri = (baseUri as { uri?: unknown }).uri;
+		if (typeof uri === "string") return uri;
+	}
+	return undefined;
+}
+
+/**
+ * The literal directory prefix of a slash-separated glob pattern: every
+ * segment before the first one carrying glob syntax. A literal final filename
+ * without any glob segment is a file path, not a folder.
+ */
+function patternFolderPrefix(pattern: string): {
+	prefix: string;
+	sawMeta: boolean;
+} {
+	const parts = pattern.split("/");
+	const prefix: string[] = [];
+	for (let index = 0; index < parts.length; index++) {
+		const part = parts[index] as string;
+		if (hasGlobMeta(part)) return { prefix: prefix.join("/"), sawMeta: true };
+		if (index === parts.length - 1)
+			return { prefix: prefix.join("/"), sawMeta: false };
+		prefix.push(part);
+	}
+	return { prefix: prefix.join("/"), sawMeta: false };
+}
+
+function joinPatternPrefix(base: string, prefix: string): string {
+	if (prefix.length === 0) return base;
+	const trimmed =
+		base.endsWith("/") && base.length > 1 ? base.slice(0, -1) : base;
+	return trimmed.endsWith("/") ? `${trimmed}${prefix}` : `${trimmed}/${prefix}`;
+}
+
+/**
+ * #6637: the folder a watcher pattern is rooted at, in the spelling the server
+ * gave it. `RelativePattern` is anchored at its `baseUri` plus any literal
+ * leading pattern segments; an absolute string glob is anchored at its literal
+ * directory prefix; a relative string glob is anchored at the client root (and
+ * therefore names the project itself, never an outside folder). A literal
+ * absolute file path names no folder.
+ */
+function readWatcherRootText(
+	pattern: string,
+	baseUri: unknown,
+	baseRoot: string | undefined,
+): {
+	registeredDir?: string;
+	rootIssue?: string;
+} {
+	const relativePattern = baseUri !== undefined;
+	const absolute = pattern.startsWith("/") || isAbsoluteFilePath(pattern);
+	if (!relativePattern && !hasGlobMeta(pattern)) return {};
+	const { prefix: prefixText, sawMeta } = patternFolderPrefix(pattern);
+	if (absolute) {
+		if (!sawMeta) return {};
+		let rootText: string;
+		if (prefixText !== "") rootText = prefixText;
+		else if (pattern.startsWith("/")) rootText = "/";
+		else rootText = "";
+		if (/^[A-Za-z]:$/.test(rootText)) rootText = `${rootText}/`;
+		return rootText === "" ? {} : { registeredDir: rootText };
+	}
+	const decoded = relativePattern
+		? decodeFileUri(baseUriString(baseUri) ?? "")
+		: baseRoot;
+	if (decoded === undefined) {
+		return relativePattern
+			? {
+					rootIssue: `RelativePattern baseUri could not be decoded: ${String(
+						baseUriString(baseUri) ?? baseUri,
+					).slice(0, 120)}`,
+				}
+			: {};
+	}
+	const base = toPosix(decoded);
+	const registeredDir =
+		prefixText === "" ? base : joinPatternPrefix(base, prefixText);
+	return { registeredDir };
+}
+
+interface ParsedWatcher {
+	matcher?: WatchMatcher;
+	rootIssue?: string;
+}
+
+function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 	const globPattern = (watcher as { globPattern?: unknown } | null | undefined)
 		?.globPattern;
-	const pattern =
-		typeof globPattern === "object" && globPattern !== null
-			? (globPattern as { pattern?: unknown }).pattern
-			: globPattern;
+	const isRelative = typeof globPattern === "object" && globPattern !== null;
+	const pattern = isRelative
+		? (globPattern as { pattern?: unknown }).pattern
+		: globPattern;
 	if (
 		typeof pattern !== "string" ||
 		count(pattern, "{") !== count(pattern, "}") ||
 		count(pattern, "[") !== count(pattern, "]")
 	) {
-		return undefined;
+		return {};
 	}
 	const segment = pattern.slice(pattern.lastIndexOf("/") + 1);
-	if (segment === "" || !NAME_SEGMENT.test(segment)) return undefined;
+	if (segment === "" || !NAME_SEGMENT.test(segment)) return {};
 	try {
 		// `dot` and `nocase` only widen the match.
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
-		return (fileName) => glob.match(fileName);
+		const matcher = ((fileName: string) =>
+			glob.match(fileName)) as WatchMatcher;
+		const root = readWatcherRootText(
+			pattern,
+			isRelative ? (globPattern as { baseUri?: unknown }).baseUri : undefined,
+			baseRoot,
+		);
+		if (root.registeredDir !== undefined) {
+			Object.defineProperties(matcher, {
+				root: {
+					value: normalizeMapKey(root.registeredDir),
+					enumerable: false,
+				},
+				registeredRoot: {
+					value: root.registeredDir,
+					enumerable: false,
+				},
+			});
+		}
+		return {
+			matcher,
+			...(root.rootIssue === undefined ? {} : { rootIssue: root.rootIssue }),
+		};
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
-		return undefined;
+		return {};
 	}
 }
 
 /**
+ * The matchers and folder candidates of one
+ * `workspace/didChangeWatchedFiles` registration. `onUnreadable` hears of each
+ * part that could not be read, including a `RelativePattern` baseUri that
+ * cannot be decoded into a folder.
+ */
+export function readWatchRegistration(
+	registerOptions: unknown,
+	baseRoot: string | undefined,
+	onUnreadable: (detail: string) => void,
+): { matchers: WatchMatcher[]; roots: WatchedFileRoot[] } {
+	const watchers = (registerOptions as { watchers?: unknown } | undefined)
+		?.watchers;
+	if (!Array.isArray(watchers)) {
+		onUnreadable("no watchers array");
+		return { matchers: [matchAll], roots: [] };
+	}
+	const matchers: WatchMatcher[] = [];
+	const roots: WatchedFileRoot[] = [];
+	for (const watcher of watchers) {
+		const parsed = parseWatcher(watcher, baseRoot);
+		if (!parsed.matcher) {
+			onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
+			matchers.push(matchAll);
+			continue;
+		}
+		if (parsed.rootIssue) onUnreadable(parsed.rootIssue);
+		matchers.push(parsed.matcher);
+		if (parsed.matcher.registeredRoot !== undefined)
+			roots.push({
+				registeredDir: parsed.matcher.registeredRoot,
+				matcher: parsed.matcher,
+			});
+	}
+	return { matchers, roots };
+}
+
+/**
  * The matchers of one `workspace/didChangeWatchedFiles` registration.
- * `onUnreadable` hears of each part that could not be read.
+ * `onUnreadable` hears of each part that could not be read. A relative
+ * pattern is anchored at `baseRoot` when the caller supplies it.
  */
 export function readWatchMatchers(
 	registerOptions: unknown,
 	onUnreadable: (detail: string) => void,
+	baseRoot?: string,
 ): WatchMatcher[] {
 	const watchers = (registerOptions as { watchers?: unknown } | undefined)
 		?.watchers;
@@ -159,10 +336,26 @@ export function readWatchMatchers(
 		return [matchAll];
 	}
 	return watchers.map((watcher) => {
-		const matcher = readWatcher(watcher);
-		if (matcher) return matcher;
+		const parsed = parseWatcher(watcher, baseRoot);
+		if (parsed.matcher) return parsed.matcher;
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
 		return matchAll;
+	});
+}
+
+/**
+ * #6637: keep only the registration folders outside the client's project. A
+ * root inside the project is the project walk's own scope, not an outside
+ * folder; keeping it would make every relative watcher look external.
+ */
+export function outsideWatchRootsForClient(
+	roots: readonly WatchedFileRoot[],
+	clientRoot: string,
+): readonly WatchedFileRoot[] {
+	const clientRootKey = normalizeMapKey(clientRoot);
+	return roots.filter(({ registeredDir }) => {
+		const key = normalizeMapKey(registeredDir);
+		return key !== clientRootKey && !key.startsWith(`${clientRootKey}/`);
 	});
 }
 
