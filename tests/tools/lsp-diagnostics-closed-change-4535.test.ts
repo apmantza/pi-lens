@@ -26,12 +26,14 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { LSPService } from "../../clients/lsp/index.js";
+import { initLSPConfig } from "../../clients/lsp/config.js";
 import {
 	lookBeforeAnswer,
 	lookForOutOfBandChanges,
 } from "../../clients/out-of-band-changes.js";
 import { resetPathBirthForTests } from "../../clients/path-birth.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
+import { waitFor } from "../clients/interleaving-kit.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -88,6 +90,59 @@ const eventsFor = (file: string, from: number): string[] =>
 				? [line.slice(-1)]
 				: [],
 		);
+
+/** Lines of one server's own trace file. */
+const traceAt = (trace: string): string[] =>
+	fs.existsSync(trace)
+		? fs.readFileSync(trace, "utf8").split("\n").filter(Boolean)
+		: [];
+
+/** Watched-files types one server received for `file` since `from`. */
+const eventsAt = (trace: string, file: string, from: number): string[] => {
+	const prefix = `watched ${pathToFileURL(file).href} `;
+	return traceAt(trace)
+		.slice(from)
+		.flatMap((line) =>
+			line.startsWith(prefix) ? [line.slice(prefix.length)] : [],
+		);
+};
+
+/** Run `act` while `wants` paths report the old NTFS birth time. */
+async function withOldBirthFor(
+	wants: (filePath: string) => boolean,
+	oldBirth: number,
+	act: () => Promise<void>,
+): Promise<void> {
+	const statSync = fs.statSync.bind(fs);
+	const stat = fsp.stat.bind(fsp);
+	const withOld = <T>(filePath: unknown, value: T): T =>
+		typeof filePath === "string" &&
+		wants(filePath) &&
+		typeof value === "object" &&
+		value !== null
+			? (Object.create(value as object, {
+					birthtimeMs: { value: oldBirth },
+				}) as T)
+			: value;
+	// Host boundary: NTFS hands the recreated paths their old creation time.
+	const spies = [
+		vi
+			.spyOn(fs, "statSync")
+			.mockImplementation(((filePath: unknown, ...rest: never[]) =>
+				withOld(filePath, statSync(filePath as never, ...rest))) as never),
+		vi
+			.spyOn(fsp, "stat")
+			.mockImplementation((async (filePath: unknown, ...rest: never[]) =>
+				withOld(filePath, await stat(filePath as never, ...rest))) as never),
+	];
+	syncBuiltinESMExports();
+	try {
+		await act();
+	} finally {
+		for (const spy of spies) spy.mockRestore();
+		syncBuiltinESMExports();
+	}
+}
 
 /** A project with its own root, whose files are older than any server here. */
 function project(
@@ -1372,4 +1427,265 @@ describe("a write that lands during the look (#4535)", () => {
 
 		expect(eventsFor(at("dep.ts"), mark)).toEqual(["2"]);
 	}, 30_000);
+});
+
+/**
+ * #6660 round 2: a returning path carries its event directly to every live
+ * client, without relying on the bounded appearance cache or on a client's
+ * per-path announced memory.
+ */
+describe("a returned path reaches every live client (#6660 r2)", () => {
+	function serverShim(
+		name: string,
+		traceFile: string,
+		options: { watchGlobs?: string; watchKind?: number } = {},
+	): string {
+		const shim = path.join(workspace, `r2-shim-${name}.mjs`);
+		fs.writeFileSync(
+			shim,
+			[
+				'process.env.FAKE_LSP_CLOSED_FILE_CACHE = "1";',
+				...(options.watchGlobs
+					? [
+							`process.env.FAKE_LSP_WATCH_GLOBS = ${JSON.stringify(options.watchGlobs)};`,
+						]
+					: []),
+				...(options.watchKind !== undefined
+					? [`process.env.FAKE_LSP_WATCH_KIND = "${options.watchKind}";`]
+					: []),
+				`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(traceFile)};`,
+				`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
+				"",
+			].join("\n"),
+		);
+		return shim;
+	}
+
+	function projectConfig(
+		root: string,
+		servers: Record<string, { shim: string; extensions?: string[] }>,
+	): void {
+		write(path.join(root, "package.json"), "{}\n", true);
+		write(
+			path.join(root, ".pi-lens", "lsp.json"),
+			JSON.stringify({
+				servers: Object.fromEntries(
+					Object.entries(servers).map(([id, server]) => [
+						id,
+						{
+							name: id,
+							extensions: server.extensions ?? [".ts"],
+							command: process.execPath,
+							args: [server.shim],
+							rootMarkers: ["package.json"],
+						},
+					]),
+				),
+				disabledServers: [
+					"typescript",
+					"deno",
+					"python",
+					"python-jedi",
+					"opengrep",
+					"ast-grep",
+					"typos",
+				],
+			}),
+		);
+	}
+
+	it("delivers one Created to a watching primary and an unwatched auxiliary", async () => {
+		const root = setupTestEnvironment(PREFIX).tmpDir;
+		fs.mkdirSync(traces, { recursive: true });
+		const primaryTrace = path.join(traces, "r2-two-primary.log");
+		const auxTrace = path.join(traces, "r2-two-aux.log");
+		projectConfig(root, {
+			"r2-primary": {
+				shim: serverShim("two-primary", primaryTrace, {
+					watchGlobs: "**/*.ts",
+				}),
+			},
+			"r2-aux": { shim: serverShim("two-aux", auxTrace) },
+		});
+		const main = path.join(root, "main.ts");
+		const dep = path.join(root, "dep.ts");
+		write(main, 'import { OLD } from "./dep";\nexport const x = OLD;\n', true);
+		await initLSPConfig(root);
+		await diagnose({ path: main }, root, "all");
+		write(dep, "export const OLD = 1;\n");
+		await diagnose({ path: main }, root, "all");
+		const del1 = traceAt(primaryTrace).length;
+		fs.unlinkSync(dep);
+		await diagnose({ path: main }, root, "all");
+		expect(eventsAt(primaryTrace, dep, del1)).toContain("3");
+		const ret1 = traceAt(primaryTrace).length;
+		const ret2 = traceAt(auxTrace).length;
+		write(dep, "export const OLD = 1;\n");
+		await diagnose({ path: main }, root, "all");
+		expect(eventsAt(primaryTrace, dep, ret1)).toEqual(["1"]);
+		expect(eventsAt(auxTrace, dep, ret2)).toEqual(["1"]);
+		await diagnose({ path: main }, root, "all");
+		expect(eventsAt(primaryTrace, dep, ret1)).toEqual(["1"]);
+		expect(eventsAt(auxTrace, dep, ret2)).toEqual(["1"]);
+	}, 60_000);
+
+	it("delivers one Changed after a pi-written return is evicted by the open cap", async () => {
+		const savedCap = process.env.PI_LENS_LSP_OPEN_DOCUMENT_CAP;
+		process.env.PI_LENS_LSP_OPEN_DOCUMENT_CAP = "2";
+		try {
+			const root = setupTestEnvironment(PREFIX).tmpDir;
+			const traceFile = path.join(traces, "r2-open-cap.log");
+			projectConfig(root, {
+				"r2-cap": {
+					shim: serverShim("open-cap", traceFile, {
+						watchGlobs: "**/*.ts",
+					}),
+				},
+			});
+			const dep = path.join(root, "dep.ts");
+			const user = path.join(root, "user.ts");
+			const other1 = path.join(root, "other1.ts");
+			const other2 = path.join(root, "other2.ts");
+			write(
+				user,
+				'import { NEW } from "./dep";\nexport const u = NEW;\n',
+				true,
+			);
+			write(dep, "export const OLD = 1;\n", true);
+			write(other1, "export const a = 1;\n", true);
+			write(other2, "export const b = 1;\n", true);
+			await initLSPConfig(root);
+			await diagnose({ path: user }, root);
+			await diagnose({ path: user }, root);
+			fs.unlinkSync(dep);
+			await diagnose({ path: user }, root);
+
+			const writeMark = traceAt(traceFile).length;
+			const content = "export const NEW = 1;\n";
+			write(dep, content);
+			await service.touchFile(dep, content, {
+				diagnostics: "none",
+				source: "write-6660-r2",
+			});
+			expect(eventsAt(traceFile, dep, writeMark)).toEqual(["1"]);
+			expect(service.getStampedPaths()).toContain(normalizeMapKey(dep));
+
+			await service.touchFile(other1, fs.readFileSync(other1, "utf8"), {
+				diagnostics: "none",
+				source: "open-6660-r2",
+			});
+			await service.touchFile(other2, fs.readFileSync(other2, "utf8"), {
+				diagnostics: "none",
+				source: "open-6660-r2",
+			});
+			const depKey = normalizeMapKey(dep);
+			const openPaths = await waitFor(
+				() => service.getOpenDocumentPaths(root),
+				(paths) => !paths.includes(depKey),
+				{ timeoutMs: 2_000, yieldControl: () => setImmediate() },
+			);
+			expect(openPaths).not.toContain(depKey);
+
+			const editMark = traceAt(traceFile).length;
+			write(dep, "export const NEW = 2;\n");
+			await diagnose({ path: user }, root);
+			expect(eventsAt(traceFile, dep, editMark)).toEqual(["2"]);
+		} finally {
+			if (savedCap === undefined)
+				delete process.env.PI_LENS_LSP_OPEN_DOCUMENT_CAP;
+			else process.env.PI_LENS_LSP_OPEN_DOCUMENT_CAP = savedCap;
+		}
+	}, 60_000);
+
+	it("returns 1,026 files Created when the appearance cache would evict an early one", async () => {
+		const root = setupTestEnvironment(PREFIX).tmpDir;
+		const traceFile = path.join(traces, "r2-many-files.log");
+		projectConfig(root, {
+			"r2-many": {
+				shim: serverShim("many", traceFile, { watchGlobs: "**/*.ts" }),
+			},
+		});
+		const user = path.join(root, "user.ts");
+		write(user, "export const u = 1;\n", true);
+		const files = Array.from({ length: 1026 }, (_, index) =>
+			path.join(root, `f_${String(index).padStart(4, "0")}.ts`),
+		);
+		for (const file of files) write(file, "export const v = 0;\n", true);
+		await initLSPConfig(root);
+		await diagnose({ path: user }, root);
+		await diagnose({ path: user }, root);
+		for (const file of files) fs.unlinkSync(file);
+		await diagnose({ path: user }, root);
+
+		for (const file of files) write(file, "export const v = 1;\n");
+		const mark = traceAt(traceFile).length;
+		await withOldBirthFor(
+			(filePath) => filePath.startsWith(`${root}${path.sep}f_`),
+			Date.now() - 60_000,
+			async () => {
+				await diagnose({ path: user }, root);
+			},
+		);
+		const returned = traceAt(traceFile)
+			.slice(mark)
+			.filter((line) => /^watched .*\/f_\d{4}\.ts 1$/.test(line));
+		expect(returned).toHaveLength(1026);
+		expect(eventsAt(traceFile, files[0]!, mark)).toEqual(["1"]);
+		expect(eventsAt(traceFile, files[1025]!, mark)).toEqual(["1"]);
+	}, 120_000);
+
+	it("sends Changed for an unopened returned file on skipUnopenedCreatedWatch", async () => {
+		const root = setupTestEnvironment(PREFIX).tmpDir;
+		const traceFile = path.join(traces, "r2-kotlin-skip.log");
+		projectConfig(root, {
+			kotlin: {
+				shim: serverShim("kotlin-skip", traceFile, {
+					watchGlobs: "**/*.ts",
+				}),
+			},
+		});
+		const main = path.join(root, "main.ts");
+		const dep = path.join(root, "dep.ts");
+		write(main, 'import { OLD } from "./dep";\nexport const x = OLD;\n', true);
+		write(dep, "export const OLD = 1;\n", true);
+		await initLSPConfig(root);
+		await diagnose({ path: main }, root);
+		await diagnose({ path: main }, root);
+		const delMark = traceAt(traceFile).length;
+		fs.unlinkSync(dep);
+		await diagnose({ path: main }, root);
+		expect(eventsAt(traceFile, dep, delMark)).toContain("3");
+		const mark = traceAt(traceFile).length;
+		write(dep, "export const OLD = 1;\n");
+		await diagnose({ path: main }, root);
+		expect(eventsAt(traceFile, dep, mark)).toEqual(["2"]);
+	}, 60_000);
+
+	it("sends Changed to a watcher that takes only Change events", async () => {
+		const root = setupTestEnvironment(PREFIX).tmpDir;
+		const traceFile = path.join(traces, "r2-change-only.log");
+		projectConfig(root, {
+			"r2-change-only": {
+				shim: serverShim("change-only", traceFile, {
+					watchGlobs: "**/*.ts",
+					watchKind: 2,
+				}),
+			},
+		});
+		const main = path.join(root, "main.ts");
+		const dep = path.join(root, "dep.ts");
+		write(main, 'import { OLD } from "./dep";\nexport const x = OLD;\n', true);
+		write(dep, "export const OLD = 1;\n", true);
+		await initLSPConfig(root);
+		await diagnose({ path: main }, root);
+		await diagnose({ path: main }, root);
+		const delMark = traceAt(traceFile).length;
+		fs.unlinkSync(dep);
+		await diagnose({ path: main }, root);
+		expect(eventsAt(traceFile, dep, delMark)).toContain("3");
+		const mark = traceAt(traceFile).length;
+		write(dep, "export const OLD = 1;\n");
+		await diagnose({ path: main }, root);
+		expect(eventsAt(traceFile, dep, mark)).toEqual(["2"]);
+	}, 60_000);
 });

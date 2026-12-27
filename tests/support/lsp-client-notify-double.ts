@@ -30,6 +30,7 @@ export function makeClientNotifyDouble(
 		watchedFileChange: vi.fn<ClientNotify["watchedFileChange"]>(),
 		flushWatched: vi.fn<NonNullable<ClientNotify["flushWatched"]>>(),
 		announceCreated: vi.fn<NonNullable<ClientNotify["announceCreated"]>>(),
+		announceReturned: vi.fn<NonNullable<ClientNotify["announceReturned"]>>(),
 		...overrides,
 	};
 }
