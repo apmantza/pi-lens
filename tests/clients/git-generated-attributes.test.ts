@@ -14,6 +14,7 @@ import {
 import {
 	createDispatchContext,
 	dispatchForFile,
+	isSecretScanRunner,
 	RunnerRegistry,
 } from "../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
@@ -37,6 +38,7 @@ import {
 import { TrivyClient } from "../../clients/trivy-client.js";
 import * as safeSpawnModule from "../../clients/safe-spawn.js";
 import { gateStagedDelta } from "../../clients/staged-delta.js";
+import { createMockRunner } from "../mocks/runner-factory.js";
 import { execFileSync } from "../support/git-fixture-env.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -339,6 +341,88 @@ describe("secret scanning still covers attribute-generated files", () => {
 		expect(
 			result.diagnostics.some((d) => d.rule === "debugger-statement"),
 		).toBe(false);
+	});
+
+	it("dispatch does not run a non-secret runner on an attribute-generated file", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"generated.ts linguist-generated\n",
+		);
+		const generated = path.join(root, "generated.ts");
+		fs.writeFileSync(generated, "export const x = 1;\n");
+		const registry = new RunnerRegistry();
+		let runs = 0;
+		registry.register(
+			createMockRunner({
+				id: "would-report",
+				appliesTo: [],
+				runResult: {
+					status: "succeeded",
+					diagnostics: [],
+					semantic: "warning",
+				},
+				when: () => {
+					runs += 1;
+					return true;
+				},
+			}),
+		);
+		const ctx = createDispatchContext(
+			generated,
+			root,
+			{ getFlag: (flag) => flag === "no-delta" },
+			new FactStore("test"),
+			false,
+		);
+		const result = await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: ["would-report"] }],
+			registry,
+		);
+		expect(runs).toBe(0);
+		expect(result.verdict).toMatchObject({
+			checked: false,
+			reason: "generated file (not analyzed)",
+		});
+	});
+
+	it("keeps the generated skip reading when the secret pass finds nothing", async () => {
+		initRepo(root);
+		fs.writeFileSync(
+			path.join(root, ".gitattributes"),
+			"clean.ts linguist-generated\n",
+		);
+		const clean = path.join(root, "clean.ts");
+		fs.writeFileSync(clean, "export const x = 1;\n");
+		const registry = new RunnerRegistry();
+		registerDefaultRunners(registry);
+		const ctx = createDispatchContext(
+			clean,
+			root,
+			{ getFlag: (flag) => flag === "no-delta" },
+			new FactStore("test"),
+			false,
+		);
+		await runProviders(ctx);
+		const result = await dispatchForFile(
+			ctx,
+			[{ mode: "all", runnerIds: ["fact-rules"] }],
+			registry,
+		);
+		expect(result.diagnostics).toEqual([]);
+		expect(result.verdict).toMatchObject({
+			checked: false,
+			reason: "generated file (not analyzed)",
+		});
+	});
+
+	it("admits only secret-capable dispatch runners in the generated-file pass", () => {
+		expect(isSecretScanRunner("tree-sitter")).toBe(true);
+		expect(isSecretScanRunner("ast-grep-napi")).toBe(true);
+		expect(isSecretScanRunner("fact-rules")).toBe(true);
+		expect(isSecretScanRunner("lsp")).toBe(true);
+		expect(isSecretScanRunner("eslint")).toBe(false);
 	});
 
 	it("project scan runs secret rules but filters other rules on attribute-generated files", async () => {
