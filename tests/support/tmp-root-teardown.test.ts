@@ -195,6 +195,11 @@ describe("shared setup tmp-root sweep, through the real hooks (#2912)", () => {
 		).toContain("stragglers=1");
 	});
 
+	it("keeps a forgotten raw root when a file that ran tests exits through the exit event", () => {
+		expect(outcomeOf("forgotten-exit.fixture.ts")).toBe("passed");
+		expect(leftovers("pi-lens-6654-forgotten-exit-raw-")).toHaveLength(1);
+	});
+
 	it("leaves a forgotten raw root and a root it did not create for the hygiene owner", () => {
 		expect(outcomeOf("genuine-leak.fixture.ts")).toBe("passed");
 		const left = leftovers();
