@@ -591,7 +591,10 @@ describe("the record of a sent change (#4532 gap 13)", () => {
 			expect(
 				sent.some(
 					(row) =>
-						row.result === "changed:1" && row.metadata?.paths?.includes(dep),
+						row.result === "changed:1" &&
+						row.metadata?.paths?.some(
+							(path) => normalizeMapKey(path) === normalizeMapKey(dep),
+						),
 				),
 			).toBe(true);
 		} finally {
