@@ -484,7 +484,7 @@ function loadGitAttributeState(
 		ancestorAttributePaths(info.top, absFile),
 	);
 	for (const entry of listedPaths) {
-		if (path.posix.basename(entry) === ".gitattributes")
+		if (basenameForShape(entry) === ".gitattributes")
 			attributeFiles.add(nativePathFromGitPath(info.top, entry));
 	}
 	const attributes = new Map<string, string>();
