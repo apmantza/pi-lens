@@ -386,6 +386,7 @@ export const TRUST_BOUNDARY_PATHS = [
 	"clients/dispatch/runners/utils/availability-policy.ts",
 	"clients/dispatch/runners/utils/candidate-probe.ts",
 	"clients/dispatch/runners/utils/runner-helpers.ts",
+	"clients/verified-tool-path.ts",
 	"clients/lsp/jvm-runtime.ts",
 	"clients/project-diagnostics/fresh-fetch.ts",
 	// 8. The classifier itself: a PR that narrows this list or the label arm
