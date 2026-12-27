@@ -930,6 +930,85 @@ describe("a dependency folder beside the project (#6637)", () => {
 		);
 		expect(answer.mayBeStale(path.join(project, "src", "main.rs"))).toBe(false);
 	}, 30_000);
+
+	it("announces a sibling file that returns once through the returned-path owner", async () => {
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		const depDir = path.join(env.tmpDir, "dep");
+		const file = path.join(depDir, "src", "lib.ts");
+		write(file, "export const a = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, project);
+		installLspService(service);
+		getLSPService();
+		const notify = makeClientNotifyDouble();
+		const client = Object.create(null) as Record<string, unknown>;
+		client.serverId = "typescript";
+		client.root = normalizeMapKey(project);
+		client.isAlive = () => true;
+		client.isDocumentOpen = () => false;
+		client.watchedFileMatcher = () => () => true;
+		client.watchedFileRoots = () => [
+			{
+				registeredDir: depDir,
+				matcher: Object.assign(() => true, { acceptsCreate: true }),
+			},
+		];
+		client.notify = notify;
+		client.shutdown = async () => {};
+		client.getWorkspaceDiagnosticsSupport = () => ({
+			advertised: false,
+			mode: "push-only",
+			diagnosticProviderKind: "none",
+		});
+		client.getOperationSupport = () => ({});
+		client.diagnosticsVersion = 0;
+		client.getDiagnostics = () => [];
+		client.waitForDiagnostics = async () => undefined;
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(project)}`, client);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await lookForOutOfBandChanges(project, "tool_result");
+			notify.watchedFileChange.mockClear();
+			notify.announceReturned.mockClear();
+			notify.announceCreated.mockClear();
+			fs.rmSync(file);
+			await lookForOutOfBandChanges(project, "tool_result");
+			expect(
+				notify.watchedFileChange.mock.calls.some(
+					([target, type]) => target === file && type === 3,
+				),
+			).toBe(true);
+			notify.watchedFileChange.mockClear();
+			notify.announceReturned.mockClear();
+			notify.announceCreated.mockClear();
+			write(file, "export const a = 2;\n");
+			await lookForOutOfBandChanges(project, "tool_result");
+			expect(notify.announceReturned).toHaveBeenCalledTimes(1);
+			expect(notify.announceReturned).toHaveBeenCalledWith([file]);
+			expect(
+				notify.watchedFileChange.mock.calls.filter(
+					([target, type]) => target === file && (type === 1 || type === 2),
+				),
+			).toEqual([]);
+			expect(
+				notify.announceCreated.mock.calls.flatMap(([entries]) =>
+					Array.isArray(entries)
+						? entries.filter(
+								(entry: { filePath?: string }) => entry.filePath === file,
+							)
+						: [],
+				),
+			).toEqual([]);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
 });
 
 describe("outside folder admission by path shape (#6637)", () => {
