@@ -27,7 +27,6 @@ import {
 	type ProjectTrustState,
 	readAdoptedProjectTrust,
 	withProjectTrustRefused,
-	withProjectTrustTrusted,
 } from "./project-trust.js";
 import { resolveGitCheckout } from "./review-graph/git-identity.js";
 import {
@@ -64,34 +63,16 @@ const RUNS_NO_PROJECT_CODE: ReadonlySet<string> = new Set([
  * resources as trusted, so without this rule a subfolder of a refused project
  * would run.
  */
-function sharesSessionCheckout(root: string, sessionRoot: string): boolean {
-	const rootCheckout = resolveGitCheckout(root);
-	const sessionCheckout = resolveGitCheckout(sessionRoot);
-	return (
-		rootCheckout !== null &&
-		sessionCheckout !== null &&
-		pathsEqual(rootCheckout.commonDir, sessionCheckout.commonDir)
-	);
-}
-
 async function rootMayRunItsCode(
 	root: string,
 	sessionRoot: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	const sessionState = getProjectTrustState();
-	const session = sessionState === "trusted";
-	const sessionRefused = sessionState === "untrusted";
+	const session = getProjectTrustState() === "trusted";
 	const inside = isWithinIdentity(root, sessionRoot);
 	const around = isWithinIdentity(sessionRoot, root);
 	if (inside && around) return session;
-	if (
-		sessionRefused &&
-		(inside ||
-			around ||
-			sharesSessionCheckout(root, sessionRoot) ||
-			isUntrustedProjectPath(root))
-	)
+	if (!session && (inside || around || isUntrustedProjectPath(root)))
 		return false;
 	return (await readAdoptedProjectTrust(root, signal, inside)) === "trusted";
 }
@@ -205,11 +186,7 @@ export async function runInFileProject<T>(
 	for (const root of asked) {
 		if (!(await rootMayRunItsCode(root, session))) refused.push(root);
 	}
-	if (refused.length === 0) {
-		return getProjectTrustState() === "trusted"
-			? run()
-			: withProjectTrustTrusted(run);
-	}
+	if (refused.length === 0) return run();
 	return withProjectTrustRefused(() => withUnadmittedRootSpawns(refused, run));
 }
 

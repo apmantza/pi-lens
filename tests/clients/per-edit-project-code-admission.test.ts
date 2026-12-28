@@ -1449,7 +1449,7 @@ describePosix(
 		});
 
 		it.each([true, false])(
-			"asks pi for an outside project while the session is refused (saved=%s)",
+			"starts nothing in an outside project while the session is refused (saved=%s)",
 			async (saved) => {
 				const sessionRoot = sessionProject();
 				const outside = project("outside-project", "sql");
@@ -1468,7 +1468,7 @@ describePosix(
 				await analyzeFile(file, sessionRoot, {
 					flags: { "no-lsp": true },
 				});
-				expect(starts(outside).length > 0).toBe(saved);
+				expect(starts(outside)).toEqual([]);
 			},
 		);
 
@@ -1486,7 +1486,7 @@ describePosix(
 		});
 
 		it.each([false, true])(
-			"asks pi for an outside project's language server while the session is refused (trusted=%s)",
+			"starts no language server in an outside project while the session is refused (trusted=%s)",
 			async (trusted) => {
 				resetLSPService();
 				const sessionRoot = sessionProject();
@@ -1511,9 +1511,7 @@ describePosix(
 					path: file,
 					view: "json",
 				});
-				expect(rustStarted(outside).length > 0, `trusted=${trusted}`).toBe(
-					trusted,
-				);
+				expect(rustStarted(outside)).toEqual([]);
 			},
 		);
 

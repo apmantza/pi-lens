@@ -47,6 +47,8 @@ beforeEach(() => {
 	}
 	fs.writeFileSync(path.join(B, "main.rs"), "fn main() {}\n");
 	vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+	// The session runs in A: B must not count as files of the process's own folder.
+	vi.spyOn(process, "cwd").mockReturnValue(A);
 	resetSessionRootsForTests();
 	registerSessionRoot(A);
 	resetDegradationLedger();

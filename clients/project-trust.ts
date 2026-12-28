@@ -95,7 +95,6 @@ const answer = () =>
 
 /** Built on first use: an active store taxes every promise in the process. */
 let refusedScope: AsyncLocalStorage<true> | undefined;
-let trustedScope: AsyncLocalStorage<true> | undefined;
 
 /**
  * Run `run`, and all it starts, as a session that pi refuses. For the events
@@ -106,22 +105,10 @@ export function withProjectTrustRefused<T>(run: () => T): T {
 	return refusedScope.run(true, run);
 }
 
-/**
- * Run `run`, and all it starts, for a root whose own answer pi allows while the
- * session root is refused. The positive answer covers only the work the caller
- * already admitted for that root.
- */
-export function withProjectTrustTrusted<T>(run: () => T): T {
-	trustedScope ??= new AsyncLocalStorage<true>();
-	return trustedScope.run(true, run);
-}
-
-/** Distinct inside both scopes, so a memo never crosses any two answers. */
+/** Negative inside a refused scope, so a memo never crosses the two answers. */
 export function getProjectTrustGeneration(): number {
 	const { generation } = answer();
-	if (refusedScope?.getStore()) return -1 - generation;
-	if (trustedScope?.getStore()) return 1_000_000_000 + generation;
-	return generation;
+	return refusedScope?.getStore() ? -1 - generation : generation;
 }
 
 function latchProjectTrustState(next: ProjectTrustState): void {
@@ -211,9 +198,7 @@ export function adoptProjectTrustFromPorts(
 }
 
 export function getProjectTrustState(): ProjectTrustState {
-	if (refusedScope?.getStore()) return "untrusted";
-	if (trustedScope?.getStore()) return "trusted";
-	return answer().state;
+	return refusedScope?.getStore() ? "untrusted" : answer().state;
 }
 
 /** Test/teardown-only: back to the fail-open default. */
