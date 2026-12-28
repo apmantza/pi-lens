@@ -218,7 +218,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"reads a raw TOML scalar the caller may not have folded (a pyproject section); TOML ends a line at LF or CRLF, so the triple-quote arm takes `\r?\n` and a lone CR is not TOML",
 	"clients/complexity-client.ts regex x3": ANALYSIS,
 	"clients/dead-code-client.ts regex x1": OUTPUT,
-	"clients/diagnostic-dispositions.ts regex x3": HOST_LINES,
+	"clients/diagnostic-dispositions.ts regex x2": HOST_LINES,
 	"clients/dispatch/indent-detect.ts regex x1": ANALYSIS,
 	"clients/dispatch/integration.ts regex x1": CONFIG,
 	"clients/dispatch/pre-edit-seed.ts regex x1": HOST_LINES,

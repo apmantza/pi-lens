@@ -17,7 +17,6 @@ import { BoundedLruCache } from "../clients/bounded-cache.js";
 import { forgetCascadePendingNeighbor } from "../clients/cascade-format.js";
 import { Type } from "../clients/deps/typebox.js";
 import {
-	anchorsForDiagnostic,
 	applyDispositions,
 	applyWeakDispositions,
 	applyWeakDispositionsMultiFile,
@@ -25,6 +24,7 @@ import {
 	hasAnyDispositionMarks,
 	hasStrictDispositionMarks,
 	getDisposition,
+	weakAnchorForDiagnostic,
 	type CachedAnchorMarks,
 	type DispositionCandidate,
 } from "../clients/diagnostic-dispositions.js";
@@ -2612,12 +2612,7 @@ async function applyInlineSuppressionsToSummaries(
 			for (const d of pythonKept.kept) {
 				// flagged is weak-anchored (module doc, diagnostic-dispositions.ts) so
 				// the tag survives incidental edits to the flagged line itself.
-				const { weak } = anchorsForDiagnostic(
-					cwd,
-					summary.filePath,
-					d,
-					content,
-				);
+				const weak = weakAnchorForDiagnostic(cwd, summary.filePath, d);
 				if (getDisposition(cwd, weak)?.disposition === "flagged") {
 					(d as { flagged?: boolean }).flagged = true;
 				}
