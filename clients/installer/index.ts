@@ -4028,7 +4028,7 @@ export async function findManagedToolBinary(
 }
 
 /** Every suffix pi-lens gives a launcher it writes or runs on Windows. */
-const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|bat|cmd|ps1)$/i;
+const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|com|bat|cmd|ps1)$/i;
 
 function hasExecutableExtension(name: string): boolean {
 	return WINDOWS_LAUNCHER_SUFFIX.test(name);

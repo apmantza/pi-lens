@@ -21,7 +21,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { withEnv } from "../../../support/with-env.js";
 
-const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
+const { safeSpawnAsync, fakeWindowsFiles } = vi.hoisted(() => ({
+	safeSpawnAsync: vi.fn(),
+	fakeWindowsFiles: new Set<string>(),
+}));
 
 vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -29,6 +32,24 @@ vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	>()),
 	safeSpawnAsync,
 }));
+
+// The Windows resolver stats win32 paths with the host filesystem API, which
+// no POSIX fixture directory can satisfy; these names answer as real files so
+// the PATHEXT walk runs on every lane (shape 35).
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		statSync: ((candidate: unknown, options?: unknown) => {
+			const key = String(candidate);
+			if (fakeWindowsFiles.has(key)) {
+				return { isFile: () => true, size: 4 };
+			}
+			if (/^[A-Za-z]:[\\/]/.test(key)) throw new Error(`ENOENT: ${key}`);
+			return actual.statSync(candidate as never, options as never);
+		}) as typeof actual.statSync,
+	};
+});
 
 const fixtures = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -99,6 +120,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	process.env.PATH = originalPath;
+	fakeWindowsFiles.clear();
 	fs.rmSync(workspace, { recursive: true, force: true });
 });
 
@@ -164,9 +186,12 @@ describe("helm availability probe", () => {
 	// the tool rejects turns every good install into "installed but does not run".
 	it("verifies a bare Windows PATH command at the executable PATH names (#6670)", async () => {
 		const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });
-		const bin = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-helm-exe-"));
-		const exe = path.join(bin, "helm.exe");
-		fs.writeFileSync(exe, "stub");
+		const { setProjectTrustState } =
+			await import("../../../../clients/project-trust.js");
+		setProjectTrustState("trusted");
+		const dir = "C:\\pi-lens-helm-exe";
+		const exe = path.win32.join(dir, "helm.exe");
+		fakeWindowsFiles.add(exe);
 		safeSpawnAsync.mockReset();
 		safeSpawnAsync.mockResolvedValue({
 			error: null,
@@ -175,7 +200,7 @@ describe("helm availability probe", () => {
 			stderr: "",
 		});
 		try {
-			const restorePath = withEnv({ PATH: bin });
+			const restorePath = withEnv({ PATH: dir, PATHEXT: ".EXE" });
 			try {
 				const { verifyToolBinary } =
 					await import("../../../../clients/installer/index.js");
@@ -191,11 +216,79 @@ describe("helm availability probe", () => {
 			}
 		} finally {
 			restorePlatform();
-			fs.rmSync(bin, { recursive: true, force: true });
+		}
+	});
+
+	it("resolves and probes the Windows launcher PATHEXT picks, not a fixed suffix order (#6670)", async () => {
+		const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });
+		const { setProjectTrustState } =
+			await import("../../../../clients/project-trust.js");
+		setProjectTrustState("trusted");
+		const dir = "C:\\pi-lens-helm-pathext";
+		const cmd = path.win32.join(dir, "helm.cmd");
+		const exe = path.win32.join(dir, "helm.exe");
+		fakeWindowsFiles.add(cmd);
+		fakeWindowsFiles.add(exe);
+		try {
+			const { verifyToolBinary } =
+				await import("../../../../clients/installer/index.js");
+			for (const [pathext, expected, verdict] of [
+				[".CMD;.EXE", cmd, true],
+				[".EXE;.CMD", exe, false],
+			] as const) {
+				safeSpawnAsync.mockReset();
+				safeSpawnAsync.mockImplementation(async (command: string) =>
+					command === cmd
+						? { error: null, status: 0, stdout: "v4.3.0", stderr: "" }
+						: { error: null, status: 1, stdout: "", stderr: "rejected" },
+				);
+				const restorePath = withEnv({ PATH: dir, PATHEXT: pathext });
+				try {
+					expect(
+						await verifyToolBinary("helm", undefined, undefined, 5000, [
+							"version",
+							"--short",
+						]),
+						pathext,
+					).toBe(verdict);
+					expect(safeSpawnAsync.mock.calls[0]?.[0], pathext).toBe(expected);
+				} finally {
+					restorePath();
+				}
+			}
+		} finally {
+			restorePlatform();
+		}
+	});
+
+	it("start-checks a Windows .com launcher as itself, not with .cmd appended (#6670)", async () => {
+		const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });
+		const com = "C:\\pi-lens-tools\\helm.com";
+		safeSpawnAsync.mockReset();
+		safeSpawnAsync.mockResolvedValue({
+			error: null,
+			status: 1,
+			stdout: "",
+			stderr: "broken",
+		});
+		try {
+			const { verifyToolBinary } =
+				await import("../../../../clients/installer/index.js");
+			const transient = vi.fn();
+			expect(await verifyToolBinary(com, undefined, transient, 5000)).toBe(
+				false,
+			);
+			expect(safeSpawnAsync.mock.calls[0]?.[0]).toBe(com);
+			expect(transient).not.toHaveBeenCalled();
+		} finally {
+			restorePlatform();
 		}
 	});
 
 	it("never resolves a bare Windows name to an extensionless shim (#6670)", async () => {
+		const { setProjectTrustState } =
+			await import("../../../../clients/project-trust.js");
+		setProjectTrustState("trusted");
 		const cases = [
 			["extensionless only", ["helm"], null],
 			["extensionless beside helm.exe", ["helm", "helm.exe"], "helm.exe"],
@@ -206,84 +299,81 @@ describe("helm availability probe", () => {
 				"helm.exe",
 			],
 		] as const;
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-helm-shim-"));
-		try {
-			for (const [label, files, expected] of cases) {
-				const dir = path.join(root, label.replace(/[^a-z0-9]+/gi, "-"));
-				fs.mkdirSync(dir, { recursive: true });
-				for (const name of files)
-					fs.writeFileSync(path.join(dir, name), "stub");
-				const restorePath = withEnv({ PATH: dir });
-				try {
-					const { findCommandOnPath } =
-						await import("../../../../clients/command-path.js");
-					expect(findCommandOnPath("helm", true), label).toBe(
-						expected === null ? null : path.join(dir, expected),
-					);
-				} finally {
-					restorePath();
-				}
-			}
-			// The shim earlier on PATH must not hide an executable in a later dir.
-			const shimDir = path.join(root, "shim-dir");
-			const exeDir = path.join(root, "exe-dir");
-			const cmdDir = path.join(root, "cmd-dir");
-			for (const dir of [shimDir, exeDir, cmdDir])
-				fs.mkdirSync(dir, { recursive: true });
-			fs.writeFileSync(path.join(shimDir, "helm"), "stub");
-			fs.writeFileSync(path.join(exeDir, "helm.exe"), "stub");
-			fs.writeFileSync(path.join(cmdDir, "helm.cmd"), "stub");
-			const { findCommandOnPath } =
-				await import("../../../../clients/command-path.js");
-			for (const [realDir, expected] of [
-				[exeDir, "helm.exe"],
-				[cmdDir, "helm.cmd"],
-			] as const) {
-				const restorePath = withEnv({
-					PATH: `${shimDir}${path.delimiter}${realDir}`,
-				});
-				try {
-					expect(findCommandOnPath("helm", true)).toBe(
-						path.join(realDir, expected),
-					);
-				} finally {
-					restorePath();
-				}
-			}
-			const restorePath = withEnv({ PATH: exeDir });
+		const root = "C:\\pi-lens-helm-shim";
+		const pathext = ".COM;.EXE;.BAT;.CMD";
+		for (const [label, files, expected] of cases) {
+			const dir = path.win32.join(root, label.replace(/[^a-z0-9]+/gi, "-"));
+			for (const name of files)
+				fakeWindowsFiles.add(path.win32.join(dir, name));
+			const restorePath = withEnv({ PATH: dir, PATHEXT: pathext });
 			try {
-				expect(findCommandOnPath("helm.exe", true)).toBe(
-					path.join(exeDir, "helm.exe"),
+				const { findCommandOnPath } =
+					await import("../../../../clients/command-path.js");
+				expect(findCommandOnPath("helm", true), label).toBe(
+					expected === null ? null : path.win32.join(dir, expected),
 				);
 			} finally {
 				restorePath();
 			}
+		}
+		// The shim earlier on PATH must not hide an executable in a later dir.
+		const shimDir = path.win32.join(root, "shim-dir");
+		const exeDir = path.win32.join(root, "exe-dir");
+		const cmdDir = path.win32.join(root, "cmd-dir");
+		for (const candidate of [
+			path.win32.join(shimDir, "helm"),
+			path.win32.join(exeDir, "helm.exe"),
+			path.win32.join(cmdDir, "helm.cmd"),
+		])
+			fakeWindowsFiles.add(candidate);
+		const { findCommandOnPath } =
+			await import("../../../../clients/command-path.js");
+		for (const [realDir, expected] of [
+			[exeDir, "helm.exe"],
+			[cmdDir, "helm.cmd"],
+		] as const) {
+			const restorePath = withEnv({
+				PATH: `${shimDir};${realDir}`,
+				PATHEXT: pathext,
+			});
+			try {
+				expect(findCommandOnPath("helm", true)).toBe(
+					path.win32.join(realDir, expected),
+				);
+			} finally {
+				restorePath();
+			}
+		}
+		const restorePath = withEnv({ PATH: exeDir, PATHEXT: pathext });
+		try {
+			expect(findCommandOnPath("helm.exe", true)).toBe(
+				path.win32.join(exeDir, "helm.exe"),
+			);
 		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
+			restorePath();
 		}
 	});
 
 	it("finds a bare Windows name whose only executable is a .com, as safe-spawn does (#6670)", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-helm-com-"));
+		const { setProjectTrustState } =
+			await import("../../../../clients/project-trust.js");
+		setProjectTrustState("trusted");
+		const dir = "C:\\pi-lens-helm-com";
+		const com = path.win32.join(dir, "helm.com");
+		// An extensionless companion must not shadow the runnable .com.
+		fakeWindowsFiles.add(path.win32.join(dir, "helm"));
+		fakeWindowsFiles.add(com);
+		const restorePath = withEnv({
+			PATH: dir,
+			PATHEXT: ".COM;.EXE;.BAT;.CMD",
+		});
 		try {
-			// An extensionless companion must not shadow the runnable .com.
-			fs.writeFileSync(path.join(dir, "helm"), "stub");
-			fs.writeFileSync(path.join(dir, "helm.com"), "stub");
-			const restorePath = withEnv({ PATH: dir });
-			try {
-				const { findCommandOnPath } =
-					await import("../../../../clients/command-path.js");
-				expect(findCommandOnPath("helm", true)).toBe(
-					path.join(dir, "helm.com"),
-				);
-				expect(findCommandOnPath("helm.com", true)).toBe(
-					path.join(dir, "helm.com"),
-				);
-			} finally {
-				restorePath();
-			}
+			const { findCommandOnPath } =
+				await import("../../../../clients/command-path.js");
+			expect(findCommandOnPath("helm", true)).toBe(com);
+			expect(findCommandOnPath("helm.com", true)).toBe(com);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			restorePath();
 		}
 	});
 

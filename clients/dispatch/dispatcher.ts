@@ -227,11 +227,11 @@ function runnerAppliesToKind(
 
 /**
  * Normalize a command name to a FactStore session key.
- * Strips .cmd/.exe suffixes (case-insensitive) and lowercases,
+ * Strips .cmd/.exe/.bat/.com suffixes (case-insensitive) and lowercases,
  * then prefixes with "session.toolCache.".
  */
 export function normalizeCacheKey(cmd: string): string {
-	const normalized = cmd.replace(/\.(cmd|exe)$/i, "").toLowerCase();
+	const normalized = cmd.replace(/\.(cmd|exe|bat|com)$/i, "").toLowerCase();
 	return `session.toolCache.${normalized}`;
 }
 

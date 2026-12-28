@@ -3074,12 +3074,9 @@ export class LSPService {
 	getDocumentUri(filePath: string): string | undefined {
 		for (const server of getServersForFileWithConfig(filePath)) {
 			if (isAuxiliary(server)) continue;
-			const live = [...this.state.clients.values()].some(
-				(client) => client.serverId === server.id && client.isAlive(),
-			);
-			if (!live) continue;
 			const held = this.clientHolding(filePath, server.id)?.[1];
-			return held?.getDocumentUri?.(filePath);
+			const uri = held?.getDocumentUri?.(filePath);
+			if (uri !== undefined) return uri;
 		}
 		return undefined;
 	}

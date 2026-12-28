@@ -1053,6 +1053,43 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		).toEqual([longUri, longUri, longUri]);
 	});
 
+	it("getDocumentUri skips a live primary that does not hold the file and reads a later holder (#6670)", async () => {
+		const longPath = "C:/Users/runneradmin/repo/main.ts";
+		const longUri = pathToUri(longPath);
+		const first = makeClient();
+		first.serverId = "eslint";
+		Object.assign(first, {
+			isDocumentOpen: vi.fn(() => false),
+			getDocumentUri: vi.fn(() => "file:///C:/wrong.ts"),
+		});
+		const holder = makeClient();
+		holder.serverId = "typescript";
+		Object.assign(holder, {
+			isDocumentOpen: vi.fn((file: string) => file === longPath),
+			getDocumentUri: vi.fn((file: string) =>
+				file === longPath ? longUri : undefined,
+			),
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("eslint"),
+			makeServer("typescript"),
+		]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const clients = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients;
+		clients.set("eslint:C:/repo", first);
+		clients.set("typescript:C:/repo", holder);
+
+		expect(service.getDocumentUri(longPath)).toBe(longUri);
+
+		// No primary holds the document: keep the caller's spelling (undefined).
+		clients.delete("typescript:C:/repo");
+		expect(service.getDocumentUri(longPath)).toBeUndefined();
+	});
+
 	// Recurrence: #6175. A classic typescript-language-server edit waited a
 	// 300 ms pre-command delay although the sync commands alone decide (#6015
 	// r2). The clock is faked and never advanced, so only an undelayed request

@@ -33,8 +33,40 @@ import {
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { makeRunnerCtx } from "../support/runner-ctx.js";
 import { removeTempDirSync } from "./test-utils.js";
+
+const { resolveWindowsImpl } = vi.hoisted(() => ({
+	resolveWindowsImpl: {
+		current: undefined as
+			| ((
+					command: string,
+					cwd: string | undefined,
+					env: NodeJS.ProcessEnv,
+			  ) => { resolvedPath: string; ext: string } | null)
+			| undefined,
+	},
+}));
+
+// The split-layout case resolves a Windows launcher in one directory while the
+// extensionless package anchor sits in another; the resolver is replaced only
+// for that case and delegates to the real one everywhere else.
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/safe-spawn.js")>();
+	return {
+		...actual,
+		resolveWindowsCommandForEnvironment: (
+			command: string,
+			cwd: string | undefined,
+			env: NodeJS.ProcessEnv,
+		) =>
+			resolveWindowsImpl.current
+				? resolveWindowsImpl.current(command, cwd, env)
+				: actual.resolveWindowsCommandForEnvironment(command, cwd, env),
+	};
+});
 
 /** Behaviour keyed by the last argv entry, so one package serves every case. */
 const STAND_IN_MAIN = `
@@ -151,6 +183,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	resolveWindowsImpl.current = undefined;
 	vi.unstubAllEnvs();
 	removeTempDirSync(root);
 });
@@ -233,6 +266,37 @@ describe("locateCli2Entry finds the package the resolved command belongs to", ()
 		const shim = writeShim(path.join(root, "bin", "markdownlint-cli2"));
 
 		expect(locateCli2Entry(shim)).toBeNull();
+	});
+
+	it("finds the package beside the extensionless PATH anchor when the resolved Windows launcher is elsewhere (#6670)", () => {
+		const bin = path.join(root, "node_modules", ".bin");
+		const entry = writePackage(
+			path.join(root, "node_modules", "markdownlint-cli2"),
+		);
+		writeShim(path.join(bin, "markdownlint-cli2"));
+		const launcherDir = path.join(root, "global-bin");
+		fs.mkdirSync(launcherDir, { recursive: true });
+		const launcher = path.join(launcherDir, "markdownlint-cli2.cmd");
+		fs.writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		vi.stubEnv(
+			"PATH",
+			`${launcherDir}${path.delimiter}${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+		);
+		resolveWindowsImpl.current = (command) =>
+			command === "markdownlint-cli2"
+				? { resolvedPath: launcher, ext: ".cmd" }
+				: null;
+
+		withPlatform("win32", () => {
+			expect(locateCli2Entry("markdownlint-cli2")).toBe(entry);
+			const invocation = markdownlintNoFixInvocation({
+				command: "markdownlint-cli2",
+				cwd: root,
+				args: ["doc.md"],
+			});
+			expect(invocation.command).toBe(process.execPath);
+			expect(invocation.args).toContain(entry);
+		});
 	});
 });
 

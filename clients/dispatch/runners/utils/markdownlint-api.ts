@@ -23,7 +23,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readProjectJson } from "../../../json-cache-read.js";
-import { findCommandOnPath } from "../../../command-path.js";
+import {
+	findCommandOnPath,
+	findExactCommandOnPath,
+} from "../../../command-path.js";
 import { recordDegradationOnce } from "../../../degradation-ledger.js";
 import { resolvePackagePath } from "../../../package-root.js";
 import { realpathOrResolve } from "../../../path-utils.js";
@@ -37,16 +40,21 @@ const PACKAGE_NAME = "markdownlint-cli2";
  * counts when its package.json names markdownlint-cli2.
  */
 export function locateCli2Entry(command: string): string | null {
-	const shim = /[\\/]/.test(command)
-		? command
-		: findCommandOnPath(command, process.platform === "win32");
-	if (!shim) return null;
-	const shimDir = path.dirname(shim);
-	const candidates = [
-		path.join(shimDir, "..", PACKAGE_NAME),
-		path.join(shimDir, "node_modules", PACKAGE_NAME),
-	];
-	candidates.push(path.dirname(realpathOrResolve(shim)));
+	const isWindows = process.platform === "win32";
+	const shims = /[\\/]/.test(command)
+		? [command]
+		: [
+				findCommandOnPath(command, isWindows),
+				...(isWindows ? [findExactCommandOnPath(command)] : []),
+			].filter((shim): shim is string => shim !== null);
+	const candidates = shims.flatMap((shim) => {
+		const shimDir = path.dirname(shim);
+		return [
+			path.join(shimDir, "..", PACKAGE_NAME),
+			path.join(shimDir, "node_modules", PACKAGE_NAME),
+			path.dirname(realpathOrResolve(shim)),
+		];
+	});
 	for (const dir of candidates) {
 		try {
 			const read = readProjectJson<{ name?: unknown; exports?: unknown }>(
