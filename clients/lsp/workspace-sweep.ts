@@ -36,6 +36,7 @@ import type { ProjectDiskStamp } from "../project-disk-stamp.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { isWarmAttached, tryWarmAttachedDiagnostics } from "../warm-attach.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
+import { notifyContentDelivered } from "./notify-delivery.js";
 import type { SpawnedServer } from "./client-registry.js";
 import { getServersForFileWithConfig } from "./config.js";
 import {
@@ -1393,10 +1394,12 @@ export class WorkspaceSweep {
 							// here would only claim a coverage this loop does not have.
 							await this.host.preOpenNotify(auxKey, entry, async () => {
 								try {
-									return await entry.client.notify.open(
-										filePath,
-										content,
-										languageId,
+									return notifyContentDelivered(
+										await entry.client.notify.open(
+											filePath,
+											content,
+											languageId,
+										),
 									);
 								} catch {
 									// Best-effort: a failed pre-open just means processFile's own

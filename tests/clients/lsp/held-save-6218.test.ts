@@ -26,6 +26,10 @@ import {
 import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
 import { TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL } from "../../../clients/lsp/sync-kind.js";
 import { createMockState } from "./mock-client-state.js";
+import {
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
 
 const FILE = path.join(path.parse(process.cwd()).root, "project", "Facts.fs");
 const URI = pathToUri(FILE);
@@ -131,6 +135,16 @@ async function evictFileText(s: ReturnType<typeof arm>): Promise<void> {
 afterEach(() => {
 	vi.restoreAllMocks();
 });
+
+function didSaveStamp(state: LSPClientState, filePath = FILE): number {
+	return workspaceFileCreatedAtFor(
+		() => false,
+		(candidate) => normalizeMapKey(candidate) === normalizeMapKey(state.root),
+		(creation) =>
+			creation.path === normalizeMapKey(filePath) &&
+			creation.sentTo === "holders",
+	);
+}
 
 describe("#6218: didSave waits for the answer to its change (didSaveOvertakesChange)", () => {
 	it("sends the save of a change only after a publish stamped with its version", async () => {
@@ -393,6 +407,60 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	// check, when it runs, that the record still holds its save. The newer
 	// record holds none, and sending one would give a background touch a save
 	// it did not ask for (#3405), released by the newer version's publish.
+	it("records freshness when a held save is released, not when it is queued", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		const firstStamp = didSaveStamp(s.state);
+		expect(firstStamp).toBeGreaterThan(0);
+		await s.publish(0);
+		vi.useFakeTimers({ toFake: ["Date"], now: firstStamp + 1000 });
+		try {
+			await s.touch(REAL);
+			expect(didSaveStamp(s.state)).toBe(firstStamp);
+			expect(s.wire().slice(2)).toEqual([["textDocument/didChange", 1, null]]);
+			await s.publish(1);
+			expect(didSaveStamp(s.state)).toBe(firstStamp + 1000);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didSave", null, REAL],
+		]);
+	});
+
+	it("records no freshness for a held save that is dropped before release", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		const firstStamp = didSaveStamp(s.state);
+		expect(firstStamp).toBeGreaterThan(0);
+		await s.publish(0);
+		vi.useFakeTimers({ toFake: ["Date"], now: firstStamp + 1000 });
+		try {
+			await s.touch(REAL);
+			await handleNotifyOpen(
+				s.state,
+				FILE,
+				SNAPSHOT,
+				"fsharp",
+				false,
+				true,
+				false,
+			);
+			await s.publish(1);
+			await s.publish(2);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didChange", 2, null],
+		]);
+		expect(didSaveStamp(s.state)).toBe(firstStamp);
+	});
+
 	it("sends no save for an unsaved touch the release waited behind", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);

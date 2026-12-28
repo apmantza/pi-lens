@@ -60,6 +60,12 @@ import {
 import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
+import {
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import { fingerprintDocumentContent } from "../../../clients/lsp/document-drift.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -4596,6 +4602,14 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				return sim.spawn();
 			},
 		};
+		const publish = (version?: number, diagnostics?: unknown[]) => {
+			if (lastOpen === undefined) return;
+			void lastOpen.peer.sendNotification("textDocument/publishDiagnostics", {
+				uri: lastOpen.uri,
+				version: version ?? lastOpen.version,
+				diagnostics: diagnostics ?? [diag],
+			});
+		};
 		return {
 			server,
 			didOpens,
@@ -4604,6 +4618,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			texts,
 			pulls,
 			notifications,
+			publish,
 		};
 	}
 
@@ -4643,6 +4658,32 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			sessionId: "reader",
 			...extra,
 		});
+	}
+
+	function holderStamp(filePath: string): number {
+		return workspaceFileCreatedAtFor(
+			() => false,
+			(candidate) => normalizeMapKey(candidate) === normalizeMapKey(env.tmpDir),
+			(creation) =>
+				creation.path === normalizeMapKey(filePath) &&
+				creation.sentTo === "holders",
+		);
+	}
+
+	function failDidSave(client: any) {
+		const original = client.connection.sendNotification.bind(client.connection);
+		const spy = vi
+			.spyOn(client.connection, "sendNotification")
+			.mockImplementation(((method: string, params: unknown) => {
+				if (method === "textDocument/didSave")
+					return Promise.reject(
+						Object.assign(new Error("stream write failed"), {
+							code: "ERR_STREAM_WRITE_AFTER_END",
+						}),
+					);
+				return original(method, params);
+			}) as never);
+		return () => spy.mockRestore();
 	}
 
 	async function turnEnd() {
@@ -7042,6 +7083,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 	}, 30_000);
 
 	it("a single-session late open sends exactly one open, one save and one pull", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		const gate = deferred<void>();
 		const cold = coldServer({
@@ -7063,6 +7105,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(cold.didOpens).toHaveLength(1);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(cold.pulls).toHaveLength(1);
+		expect(holderStamp(file)).toBeGreaterThan(0);
 		await waitForPublished("cold-single-open", file, 0);
 		markEdit();
 		const text = await turnEnd();
@@ -7435,6 +7478,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 	}, 30_000);
 
 	it("a late open's landed save makes a dependent's next touch ask again", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
 		const gate = deferred<void>();
 		gate.resolve();
 		const cold = coldServer({
@@ -7460,53 +7504,50 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		});
 		expect(first?.confirmation).toBe("confirmed");
 		expect(first?.diags.length).toBeGreaterThan(0);
-		const noteSpy = vi.spyOn(service as any, "noteSavedChange");
+		markPendingLatePrimaryCoverage(
+			header,
+			["cold-save-freshness-open"],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		expect(holderStamp(header)).toBe(0);
+		await service.reconcilePendingPrimaryOpen(
+			header,
+			"cold-save-freshness-open",
+		);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(holderStamp(header)).toBeGreaterThan(0);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		const versionBefore = client.getDiagnosticsVersionForPath(dependent);
+		const waitSpy = vi.spyOn(client, "waitForDiagnostics");
 		try {
-			markPendingLatePrimaryCoverage(
-				header,
-				["cold-save-freshness-open"],
-				Date.now(),
-				undefined,
-				"cold",
-				undefined,
-				undefined,
-				undefined,
-				{ saved: true, silent: false },
+			await service.touchFile(dependent, dependentText, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				maxClientWaitMs: 300,
+				sessionId: "reader",
+			});
+			// The re-check wait waits for the server's NEXT answer: an options
+			// `minVersion`, not the stored answer's own version.
+			expect(waitSpy).toHaveBeenCalledWith(
+				dependent,
+				expect.any(Number),
+				expect.objectContaining({ minVersion: versionBefore }),
 			);
-			await service.reconcilePendingPrimaryOpen(
-				header,
-				"cold-save-freshness-open",
-			);
-			expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
-			const client = [...(service as any).state.clients.values()][0] as any;
-			const versionBefore = client.getDiagnosticsVersionForPath(dependent);
-			const waitSpy = vi.spyOn(client, "waitForDiagnostics");
-			try {
-				await service.touchFile(dependent, dependentText, {
-					diagnostics: "document",
-					collectDiagnostics: true,
-					clientScope: "primary",
-					source: "dispatch",
-					maxClientWaitMs: 300,
-					sessionId: "reader",
-				});
-				// The re-check wait waits for the server's NEXT answer: an options
-				// `minVersion`, not the stored answer's own version.
-				expect(waitSpy).toHaveBeenCalledWith(
-					dependent,
-					expect.any(Number),
-					expect.objectContaining({ minVersion: versionBefore }),
-				);
-			} finally {
-				waitSpy.mockRestore();
-			}
-			expect(noteSpy).toHaveBeenCalledTimes(1);
 		} finally {
-			noteSpy.mockRestore();
+			waitSpy.mockRestore();
 		}
 	}, 30_000);
 
 	it("a late open's held-bytes save makes a dependent's next touch ask again", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
 		const gate = deferred<void>();
 		gate.resolve();
 		const cold = coldServer({
@@ -7540,11 +7581,300 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			maxClientWaitMs: 500,
 			sessionId: "reader",
 		});
-		const noteSpy = vi.spyOn(service as any, "noteSavedChange");
+		markPendingLatePrimaryCoverage(
+			header,
+			["cold-save-freshness-skip"],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		expect(holderStamp(header)).toBe(0);
+		await service.reconcilePendingPrimaryOpen(
+			header,
+			"cold-save-freshness-skip",
+		);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(2);
+		expect(holderStamp(header)).toBeGreaterThan(0);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		const versionBefore = client.getDiagnosticsVersionForPath(dependent);
+		const waitSpy = vi.spyOn(client, "waitForDiagnostics");
+		try {
+			await service.touchFile(dependent, dependentText, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				maxClientWaitMs: 300,
+				sessionId: "reader",
+			});
+			expect(waitSpy).toHaveBeenCalledWith(
+				dependent,
+				expect.any(Number),
+				expect.objectContaining({ minVersion: versionBefore }),
+			);
+		} finally {
+			waitSpy.mockRestore();
+		}
+	}, 30_000);
+
+	it("a refused didSave on the open branch leaves the pair unserved and records no freshness", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-did-save-open-refused";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			message: "COLD-DID-SAVE-OPEN-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		const restore = failDidSave(client);
+		try {
+			await service.reconcilePendingPrimaryOpen(file, serverId);
+			expect(
+				pendingPairServed(
+					peekPendingLatePrimaryCoverage().find(
+						(pair) => pair.serverId === serverId,
+					)!,
+				),
+			).toBe(false);
+			expect(cold.didSaves).toHaveLength(0);
+			expect(holderStamp(file)).toBe(0);
+			expect(client.getSentContent?.(file)?.hash).toBe(
+				hashDiagnosticContent(editText),
+			);
+			expect(client.getSentContent?.(file)?.savedHash).not.toBe(
+				hashDiagnosticContent(editText),
+			);
+		} finally {
+			restore();
+		}
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+		expect(holderStamp(file)).toBeGreaterThan(0);
+	}, 30_000);
+
+	it("a refused didSave on the save-alone branch leaves the pair unserved and records no freshness", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-did-save-save-alone-refused";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			message: "COLD-DID-SAVE-SAVE-ALONE-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		const restore = failDidSave(client);
+		try {
+			await service.reconcilePendingPrimaryOpen(file, serverId);
+			expect(
+				pendingPairServed(
+					peekPendingLatePrimaryCoverage().find(
+						(pair) => pair.serverId === serverId,
+					)!,
+				),
+			).toBe(false);
+			expect(cold.didSaves).toHaveLength(0);
+			expect(holderStamp(file)).toBe(0);
+		} finally {
+			restore();
+		}
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+		expect(holderStamp(file)).toBeGreaterThan(0);
+	}, 30_000);
+
+	it("two sessions on one server share one sent save and its freshness stamp", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-two-sessions-save";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			message: "COLD-TWO-SESSIONS-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		for (const sessionId of ["cold", "second"])
+			markPendingLatePrimaryCoverage(
+				file,
+				[serverId],
+				Date.now(),
+				undefined,
+				sessionId,
+				undefined,
+				undefined,
+				undefined,
+				{ saved: true, silent: false },
+			);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(holderStamp(file)).toBeGreaterThan(0);
+		const pairs = peekPendingLatePrimaryCoverage().filter(
+			(pair) => pair.serverId === serverId,
+		);
+		expect(pairs).toHaveLength(2);
+		expect(pairs.every((pair) => pendingPairServed(pair))).toBe(true);
+	}, 30_000);
+
+	it("a held save leaves the pair unserved and records freshness when the release sends it", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "fsharp";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-HELD-ERR",
+		});
+		register([cold.server]);
+		const oldText = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(oldText);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(oldText);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(0);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(false);
+		expect(holderStamp(file)).toBe(0);
+		cold.publish(1);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(holderStamp(file)).toBeGreaterThan(0);
+		const stamped = holderStamp(file);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(holderStamp(file)).toBe(stamped);
+	}, 30_000);
+
+	it("an already-satisfied save serves the pair without a new freshness stamp", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-save-already-satisfied";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-ALREADY-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		const header = path.join(env.tmpDir, "header.ts");
+		fs.writeFileSync(header, content);
+		await service.touchFile(header, content, {
+			diagnostics: "none",
+			collectDiagnostics: false,
+			clientScope: "primary",
+			source: "dispatch",
+			maxClientWaitMs: 500,
+			sessionId: "cold",
+			saved: true,
+		});
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		const firstStamp = holderStamp(header);
+		expect(firstStamp).toBeGreaterThan(0);
+		vi.useFakeTimers({ toFake: ["Date"], now: firstStamp + 1000 });
 		try {
 			markPendingLatePrimaryCoverage(
 				header,
-				["cold-save-freshness-skip"],
+				[serverId],
 				Date.now(),
 				undefined,
 				"cold",
@@ -7553,109 +7883,80 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				undefined,
 				{ saved: true, silent: false },
 			);
-			await service.reconcilePendingPrimaryOpen(
-				header,
-				"cold-save-freshness-skip",
-			);
-			expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
-			expect(cold.didOpens).toHaveLength(2);
-			const client = [...(service as any).state.clients.values()][0] as any;
-			const versionBefore = client.getDiagnosticsVersionForPath(dependent);
-			const waitSpy = vi.spyOn(client, "waitForDiagnostics");
-			try {
-				await service.touchFile(dependent, dependentText, {
-					diagnostics: "document",
-					collectDiagnostics: true,
-					clientScope: "primary",
-					source: "dispatch",
-					maxClientWaitMs: 300,
-					sessionId: "reader",
-				});
-				expect(waitSpy).toHaveBeenCalledWith(
-					dependent,
-					expect.any(Number),
-					expect.objectContaining({ minVersion: versionBefore }),
-				);
-			} finally {
-				waitSpy.mockRestore();
-			}
-			expect(noteSpy).toHaveBeenCalledTimes(1);
+			await service.reconcilePendingPrimaryOpen(header, serverId);
 		} finally {
-			noteSpy.mockRestore();
+			vi.useRealTimers();
 		}
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(holderStamp(header)).toBe(firstStamp);
 	}, 30_000);
 
-	it.each(["open", "skip"] as const)(
-		"a refused late save on the %s branch leaves a dependent's answer fresh",
-		async (branch) => {
-			const gate = deferred<void>();
-			gate.resolve();
-			const serverId = `cold-save-refused-${branch}`;
-			const cold = coldServer({
-				id: serverId,
-				gate,
-				save: true,
-				message: "COLD-DEP-REFUSED-ERR",
-			});
-			register([cold.server]);
-			const dependent = path.join(env.tmpDir, "dependent.ts");
-			const header = path.join(env.tmpDir, "header.ts");
-			const dependentText = "export const dep: number = 1;\n";
-			const headerText = "export const header: number = 1;\n";
-			fs.writeFileSync(dependent, dependentText);
-			fs.writeFileSync(header, headerText);
-			const first = await service.touchFile(dependent, dependentText, {
-				diagnostics: "document",
-				collectDiagnostics: true,
-				clientScope: "primary",
-				source: "dispatch",
-				maxClientWaitMs: 500,
-				sessionId: "reader",
-			});
-			expect(first?.confirmation).toBe("confirmed");
-			if (branch === "skip")
-				await service.touchFile(header, headerText, {
-					diagnostics: "document",
-					collectDiagnostics: true,
-					clientScope: "primary",
-					source: "dispatch",
-					maxClientWaitMs: 500,
-					sessionId: "reader",
-				});
-			const client = [...(service as any).state.clients.values()][0] as any;
-			const sendSpy = vi
-				.spyOn(client.notify, branch === "skip" ? "save" : "open")
-				.mockResolvedValueOnce(false);
-			const noteSpy = vi.spyOn(service as any, "noteSavedChange");
-			try {
-				markPendingLatePrimaryCoverage(
-					header,
-					[serverId],
-					Date.now(),
-					undefined,
-					"cold",
-					undefined,
-					undefined,
-					undefined,
-					{ saved: true, silent: false },
-				);
-				await service.reconcilePendingPrimaryOpen(header, serverId);
-				expect(noteSpy).not.toHaveBeenCalled();
-				expect(cold.didSaves).toHaveLength(0);
-				const again = await service.touchFile(dependent, dependentText, {
-					diagnostics: "document",
-					collectDiagnostics: true,
-					clientScope: "primary",
-					source: "dispatch",
-					maxClientWaitMs: 300,
-					sessionId: "reader",
-				});
-				expect(again?.confirmation).toBe("confirmed");
-			} finally {
-				sendSpy.mockRestore();
-				noteSpy.mockRestore();
-			}
-		},
-		30_000,
-	);
+	it("a refused didSave on the reopen path leaves the pair unserved and records no freshness", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "docker-official";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-REOPEN-ERR",
+		});
+		register([cold.server]);
+		const oldText = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(oldText);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(oldText);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		const restore = failDidSave(client);
+		try {
+			await service.reconcilePendingPrimaryOpen(file, serverId);
+			expect(await until(() => cold.didOpens.length >= 2, 2_000)).toBe(true);
+			expect(cold.didOpens).toHaveLength(2);
+			expect(cold.didSaves).toHaveLength(0);
+			expect(
+				pendingPairServed(
+					peekPendingLatePrimaryCoverage().find(
+						(pair) => pair.serverId === serverId,
+					)!,
+				),
+			).toBe(false);
+			expect(holderStamp(file)).toBe(0);
+		} finally {
+			restore();
+		}
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(2);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+		expect(holderStamp(file)).toBeGreaterThan(0);
+	}, 30_000);
 });

@@ -47,6 +47,10 @@ import {
 
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import {
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
+import {
 	negotiateSaveOptions,
 	TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL,
 } from "../../../clients/lsp/sync-kind.js";
@@ -68,6 +72,16 @@ function sentParams(state: LSPClientState, method: string): unknown {
 		.mocked(state.connection.sendNotification)
 		.mock.calls.find((entry) => String(entry[0]) === method);
 	return call?.[1];
+}
+
+function didSaveStamp(state: LSPClientState, filePath: string): number {
+	return workspaceFileCreatedAtFor(
+		() => false,
+		(candidate) => normalizeMapKey(candidate) === normalizeMapKey(state.root),
+		(creation) =>
+			creation.path === normalizeMapKey(filePath) &&
+			creation.sentTo === "holders",
+	);
 }
 
 describe("negotiateSaveOptions — the `save` half of textDocumentSync (#3405)", () => {
@@ -393,6 +407,84 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 		expect(sentMethods(state)).toEqual([
 			"textDocument/didOpen",
 			"textDocument/didChange",
+		]);
+	});
+
+	it("records save freshness once when didSave lands", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		expect(sentMethods(state)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didSave",
+		]);
+		expect(didSaveStamp(state, TEST_FILE)).toBeGreaterThan(0);
+	});
+
+	it("records no save freshness when didSave is refused", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		vi.mocked(state.connection.sendNotification).mockImplementation((async (
+			method: string,
+		) => {
+			if (method === "textDocument/didSave")
+				throw Object.assign(new Error("stream write failed"), {
+					code: "ERR_STREAM_WRITE_AFTER_END",
+				});
+		}) as never);
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		expect(sentMethods(state)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didSave",
+		]);
+		expect(didSaveStamp(state, TEST_FILE)).toBe(0);
+		expect(sentContentFor(state, TEST_FILE)?.savedHash).not.toBe(
+			sentContentFor(state, TEST_FILE)?.hash,
+		);
+	});
+
+	it("records no second save freshness for an already-satisfied save", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		const firstStamp = didSaveStamp(state, TEST_FILE);
+		expect(firstStamp).toBeGreaterThan(0);
+		vi.useFakeTimers({ toFake: ["Date"], now: firstStamp + 1000 });
+		try {
+			await expect(handleNotifySave(state, TEST_FILE, true)).resolves.toBe(
+				true,
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(didSaveStamp(state, TEST_FILE)).toBe(firstStamp);
+		expect(sentMethods(state)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didSave",
 		]);
 	});
 
