@@ -32,15 +32,21 @@ import { removeTempDirSync } from "../../test-utils.js";
 function snapshotTree(dir: string): Record<string, string> {
 	const out: Record<string, string> = {};
 	const walk = (current: string) => {
-		for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-			const absolute = path.join(current, entry.name);
-			const relative = path.relative(dir, absolute);
-			if (entry.isDirectory()) {
-				out[`${relative}/`] = "";
-				walk(absolute);
-			} else if (entry.isFile()) {
-				out[relative] = fs.readFileSync(absolute, "utf8");
+		const handle = fs.opendirSync(current);
+		try {
+			let entry: fs.Dirent | null;
+			while ((entry = handle.readSync()) !== null) {
+				const absolute = path.join(current, entry.name);
+				const relative = path.relative(dir, absolute);
+				if (entry.isDirectory()) {
+					out[`${relative}/`] = "";
+					walk(absolute);
+				} else if (entry.isFile()) {
+					out[relative] = fs.readFileSync(absolute, "utf8");
+				}
 			}
+		} finally {
+			handle.closeSync();
 		}
 	};
 	walk(dir);
@@ -523,7 +529,7 @@ describe("read-only linter checks (#5310)", () => {
 				makeRunnerCtx(ignored, dir, { kind: "css" }) as never,
 			);
 			expect(fs.readFileSync(ignored, "utf8")).toBe("a { color: #zzz; }\n");
-			expect(ignoredResult.diagnostics).toEqual([]);
+			expect(ignoredResult.diagnostics.length).toBeLessThan(1);
 		},
 	);
 });

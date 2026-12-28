@@ -7,6 +7,9 @@ import { writePresenceStub } from "../../../helpers/captured-runner-output.js";
 
 const safeSpawnAsync = vi.fn();
 const hasMarkdownlintConfigMock = vi.fn(() => true);
+const { cli2Command } = vi.hoisted(() => ({
+	cli2Command: { current: "markdownlint-cli2" },
+}));
 
 vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -23,7 +26,7 @@ vi.mock(
 			typeof import("../../../../clients/dispatch/runners/utils/runner-helpers.js")
 		>()),
 		resolveToolCommandWithInstallFallback: vi.fn(
-			async () => "markdownlint-cli2",
+			async () => cli2Command.current,
 		),
 	}),
 );
@@ -47,10 +50,10 @@ function createCtx(filePath: string, cwd: string) {
 	return makeRunnerCtx(filePath, cwd, { kind: "markdown" });
 }
 
-/** Give the bare resolved command a package beside it, as a real install has. */
+/** Give the resolved command a package beside it, as a real install has. */
 function plantCli2(dir: string): void {
 	writePresenceStub(dir, "markdownlint-cli2");
-	vi.stubEnv("PATH", dir);
+	cli2Command.current = path.join(dir, "markdownlint-cli2");
 }
 
 describe("markdownlint runner — fixable metadata", () => {
@@ -65,6 +68,7 @@ describe("markdownlint runner — fixable metadata", () => {
 	});
 
 	afterEach(() => {
+		cli2Command.current = "markdownlint-cli2";
 		vi.unstubAllEnvs();
 	});
 

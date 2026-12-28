@@ -28,7 +28,7 @@ import {
 import { getToolPath } from "../../../installer/index.js";
 import { readProjectJson } from "../../../json-cache-read.js";
 import { resolvePackagePath } from "../../../package-root.js";
-import { realpathOrResolve } from "../../../path-utils.js";
+import { realpathOrResolve, walkUpDirs } from "../../../path-utils.js";
 import type { AutofixToolName } from "../../../tool-policy.js";
 
 export type ReadOnlyCheckRow =
@@ -217,12 +217,11 @@ function packageDirsBeside(commandPath: string, packageName: string): string[] {
 		path.join(shimDir, "..", packageName),
 		path.join(shimDir, "node_modules", packageName),
 	];
-	let current = path.dirname(realpathOrResolve(commandPath));
-	for (let depth = 0; depth < 5; depth += 1) {
-		dirs.push(current);
-		const parent = path.dirname(current);
-		if (parent === current) break;
-		current = parent;
+	let depth = 0;
+	for (const dir of walkUpDirs(path.dirname(realpathOrResolve(commandPath)))) {
+		dirs.push(dir);
+		depth += 1;
+		if (depth >= 5) break;
 	}
 	return dirs;
 }
