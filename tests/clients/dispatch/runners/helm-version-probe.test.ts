@@ -39,8 +39,21 @@ vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 // the PATHEXT walk runs on every lane (shape 35).
 vi.mock("node:fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs")>();
+	// A POSIX kernel reads `\home\x` as a relative name, so it would place
+	// every simulated win32 path inside the project the trust judge asks about.
+	const nativeRealpath = (candidate: string) =>
+		actual.realpathSync.native(
+			path.sep === "/" && candidate.startsWith("\\")
+				? candidate.replaceAll("\\", "/")
+				: candidate,
+		);
 	return {
 		...actual,
+		realpathSync: Object.assign(
+			(...args: Parameters<typeof actual.realpathSync>) =>
+				actual.realpathSync(...args),
+			{ native: nativeRealpath },
+		),
 		statSync: ((candidate: unknown, options?: unknown) => {
 			const key = String(candidate);
 			if (fakeWindowsFiles.has(key)) {
@@ -48,31 +61,6 @@ vi.mock("node:fs", async (importOriginal) => {
 			}
 			return actual.statSync(candidate as never, options as never);
 		}) as typeof actual.statSync,
-	};
-});
-
-// The simulated win32 lookup hands the trust judge `\\home\\x`, which a POSIX
-// host reads as a relative name inside the project. Only that spelling is
-// translated back; the judge, the trust filter and the resolver are real.
-vi.mock("../../../../clients/session-repository.js", async (importOriginal) => {
-	const actual =
-		await importOriginal<
-			typeof import("../../../../clients/session-repository.js")
-		>();
-	const hostSpelling = (target: string) =>
-		path.sep === "/" && target.startsWith("\\")
-			? target.replaceAll("\\", "/")
-			: target;
-	return {
-		...actual,
-		sessionRepositoryJudge: () => {
-			const judge = actual.sessionRepositoryJudge();
-			return (target: string) => judge(hostSpelling(target));
-		},
-		isSessionRepositoryPath: (target: string) =>
-			actual.isSessionRepositoryPath(hostSpelling(target)),
-		isUntrustedProjectPath: (target: string) =>
-			actual.isUntrustedProjectPath(hostSpelling(target)),
 	};
 });
 
@@ -417,8 +405,10 @@ describe("helm availability probe", () => {
 		fs.mkdirSync(project);
 		const exeIn = (dir: string) =>
 			path.win32.join(path.win32.normalize(dir), "helm.exe");
-		fakeWindowsFiles.add(exeIn(project));
-		fakeWindowsFiles.add(exeIn(machine));
+		for (const dir of [project, machine]) {
+			fs.writeFileSync(path.join(dir, "helm.exe"), "MZ");
+			fakeWindowsFiles.add(exeIn(dir));
+		}
 		// The trust filter splits PATH with the host's delimiter, the Windows
 		// resolver with `;`: on POSIX this separator ends the first entry for both.
 		const separator = path.delimiter === ";" ? ";" : ";:";
