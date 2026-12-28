@@ -316,6 +316,14 @@ describe("watched-files own-notice filtering (#5961)", () => {
 			false,
 		);
 		expect(roots).toEqual([]);
+		const omittedKind = readWatchRegistration(
+			{ watchers: [{ globPattern: "**/[Cc]argo.toml" }] },
+			undefined,
+			() => {},
+		);
+		expect(
+			watchesCreateFor([{ watchers: omittedKind.matchers }], "Cargo.toml"),
+		).toBe(true);
 	});
 
 	it.each([
