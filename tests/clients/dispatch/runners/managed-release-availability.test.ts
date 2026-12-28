@@ -216,7 +216,7 @@ describe("availability probe: pi-lens's own managed bin dir (#2140)", () => {
 			outcome: "success",
 			// Which directory answered, in the record a log reader already reads:
 			// `binary` present IS a managed hit, absent is PATH/venv.
-			evidence: { binary: "actionlint", source: "github-release" },
+			evidence: { binary: path.basename(managed), source: "github-release" },
 		});
 	});
 
