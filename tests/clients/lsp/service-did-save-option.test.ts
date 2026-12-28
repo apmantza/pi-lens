@@ -282,7 +282,7 @@ describe("#3405 — a save is not debounced away with the push it rides on", () 
 			);
 			expect(opens).toHaveLength(1);
 			expect(opens[0]?.[5]).toBe(false);
-			expect(saves).toEqual([[file, true]]);
+			expect(saves).toEqual([[file, true, "const x = 1;\n"]]);
 		},
 	);
 
@@ -375,6 +375,6 @@ describe("#3405 — a save is not debounced away with the push it rides on", () 
 			],
 			{ includeText: false },
 		);
-		expect(saves).toEqual([[file, true]]);
+		expect(saves).toEqual([[file, true, "const x = 1;\n"]]);
 	});
 });

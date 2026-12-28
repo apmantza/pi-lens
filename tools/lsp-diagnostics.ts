@@ -335,6 +335,10 @@ type FileDiagnosticResult = {
 	primaryUnavailableCause?: PrimaryUnavailableCause;
 	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
 	skipReason?: "outside-project-root";
+	/** #6175: every primary declares it reports no diagnostics (wording only). */
+	primaryNoDiagnostics?: true;
+	/** #6175: auxiliaries that answered beside a no-diagnostics primary. */
+	answeredServerIds?: readonly string[];
 	/** #4535: its server may hold older bytes of a file it reads. */
 	staleRisk?: true;
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
@@ -446,6 +450,20 @@ export function renderBatchOutcomeLines(
 		}
 	}
 	return lines;
+}
+
+/** #6175: files whose server declares it reports no diagnostics. */
+function noDiagnosticsFilesLine(
+	results: readonly FileDiagnosticResult[],
+	formatFile: (file: string) => string = toDisplayPath,
+): string | undefined {
+	const files = results.filter(
+		(result) => result.primaryNoDiagnostics === true,
+	);
+	if (files.length === 0) return undefined;
+	const shown = files.slice(0, 5).map((result) => formatFile(result.file));
+	const more = files.length - shown.length;
+	return `${files.length} file${files.length === 1 ? "" : "s"} where no server checks this file: ${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}.`;
 }
 
 function batchFileDeadlineMs(): number {
@@ -1042,6 +1060,10 @@ type DiagnosticsCollectionResult = {
 	 * honest.
 	 */
 	unconfirmedServerIds: readonly string[];
+	/** #6175: every primary declares it reports no diagnostics (wording only). */
+	primaryNoDiagnostics: boolean;
+	/** #6175: auxiliaries whose answer stands beside a no-diagnostics primary. */
+	answeredServerIds: readonly string[];
 	/**
 	 * #6083: did the primary answer this read? The touch's own shared
 	 * verdict (`touchPrimaryAnswered`), carried here so no verdict below
@@ -1158,6 +1180,8 @@ async function collectDiagnosticsForFile(
 				timedOut: false,
 				answer: "none",
 				unconfirmedServerIds: [],
+				primaryNoDiagnostics: false,
+				answeredServerIds: [],
 				primaryAnswered: false,
 				primaryDiagnosticsUnsupported: false,
 				content,
@@ -1226,6 +1250,8 @@ async function collectDiagnosticsForFile(
 					// field across the socket. An older incumbent omits it → empty → the
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
+					primaryNoDiagnostics: answer.primaryNoDiagnostics === true,
+					answeredServerIds: answer.answeredServerIds ?? [],
 					// #6083: the incumbent's verdict crosses the socket;
 					// ids never do, so the cause label derives from the
 					// verdict field as the local branch does (F3).
@@ -1359,6 +1385,8 @@ async function collectDiagnosticsForFile(
 		// the getDiagnostics fallback never reports one, which is honest — that
 		// path claims no confirmation at all.
 		unconfirmedServerIds: touchCoverageGap(touched),
+		primaryNoDiagnostics: touched?.primaryNoDiagnostics === true,
+		answeredServerIds: touched?.answeredServerIds ?? [],
 		primaryAnswered: touchPrimaryAnswered(touched),
 		// #6083: the cause label. The producer's unsupported ids, or its
 		// explicit `primaryAnswered: false` on a completed (non-inconclusive)
@@ -1366,8 +1394,10 @@ async function collectDiagnosticsForFile(
 		// that merely carries no confirmation is no-cause: it stays the
 		// `unanswered` read below, whose rows write no footer row.
 		primaryDiagnosticsUnsupported:
-			(touched?.diagnosticsUnsupportedServerIds ?? []).length > 0 ||
-			(touched?.primaryAnswered === false && touched.inconclusive !== true),
+			touched?.primaryAnswered === false && touched.inconclusive !== true
+				? true
+				: touched?.primaryAnswered === undefined &&
+					(touched?.diagnosticsUnsupportedServerIds ?? []).length > 0,
 		content,
 		binding,
 	};
@@ -2143,6 +2173,8 @@ async function collectFileDiagnosticResult(
 		timedOut,
 		serverNotReady,
 		unconfirmedServerIds,
+		primaryNoDiagnostics,
+		answeredServerIds,
 		primaryAnswered,
 		primaryDiagnosticsUnsupported,
 		content: collectedContent,
@@ -2311,6 +2343,11 @@ async function collectFileDiagnosticResult(
 		...(auxiliaryUnconfirmedOnly && {
 			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
 		}),
+		...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
+		...(primaryNoDiagnostics &&
+			answeredServerIds.length > 0 && {
+				answeredServerIds: [...answeredServerIds],
+			}),
 		...(skipReason !== undefined && { skipReason }),
 		...(primaryUnavailable !== undefined && {
 			primaryUnavailable,
@@ -2422,6 +2459,11 @@ export function primaryVerdictLine(
 		const why = describeUnavailableReason(primaryId, rootFallback);
 		return why ? `${primaryUnavailable} ${why}.` : primaryUnavailable;
 	}
+	// #6175: the declared server reports no diagnostics, so no server checks this
+	// file. Wording-only: the outcome is master's timed-out primary outcome.
+	if (collected.primaryNoDiagnostics === true) {
+		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`;
+	}
 	// #6105: nothing was asked, so no server-shaped cause fits.
 	if (skipReason !== undefined) {
 		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
@@ -2531,6 +2573,8 @@ async function runFileDiagnostics(
 	const {
 		timedOut,
 		unconfirmedServerIds,
+		primaryNoDiagnostics,
+		answeredServerIds,
 		content: collectedContent,
 		tooLargeReason,
 		skipReason,
@@ -2594,19 +2638,19 @@ async function runFileDiagnostics(
 	effectiveRawDiags = policy.kept;
 	const filtered = applySeverityFilter(effectiveRawDiags, severity);
 	const total = filtered.length;
-	const truncated = total > MAX_DIAGNOSTICS;
 	const primaryId = primaryServerId(absPath);
 	// PR #6027 review B4: the primary's verdict and count read every primary
-	// row, and the cap drops auxiliary rows first: sync rows arrive last, so a
-	// plain slice hid the primary's error behind a "confirmed clean" line.
-	const primaryRows = filtered.filter((d) => d.serverId === primaryId);
-	const auxiliaryRows = filtered.filter((d) => d.serverId !== primaryId);
-	const primaryDiags = primaryRows.slice(0, MAX_DIAGNOSTICS);
-	const auxiliaryDiags = auxiliaryRows.slice(
-		0,
-		MAX_DIAGNOSTICS - primaryDiags.length,
-	);
-	const limited = truncated ? [...primaryDiags, ...auxiliaryDiags] : filtered;
+	// row. #6680: the one cap ranks primary errors, other primary rows,
+	// auxiliary errors, then other auxiliary rows, and renders the kept rows in
+	// their original order.
+	const isPrimaryRow = (d: (typeof filtered)[number]) =>
+		d.serverId === primaryId;
+	const primaryRows = filtered.filter(isPrimaryRow);
+	const capped = capDiagnostics(filtered, isPrimaryRow);
+	const limited = capped.kept;
+	const primaryDiags = limited.filter(isPrimaryRow);
+	const auxiliaryDiags = limited.filter((d) => !isPrimaryRow(d));
+	const truncated = capped.truncated;
 	const unconfirmed = confirmation === "unconfirmed";
 	const verdict = reconcileWidgetFromLspResult(
 		absPath,
@@ -2671,19 +2715,24 @@ async function runFileDiagnostics(
 		"No auxiliary findings.",
 		...auxiliaryNotRunSentences(notRunServerIds),
 	].join(" ");
+	const auxiliaryAnsweredLine =
+		primaryNoDiagnostics && answeredServerIds.length > 0
+			? `Auxiliary answered: ${answeredServerIds.join(", ")}.`
+			: undefined;
 
 	let text: string;
 	if (total === 0) {
 		text = [
 			primaryLine,
 			"",
-			unavailable ?? noAuxiliaryLine,
+			unavailable ?? auxiliaryAnsweredLine ?? noAuxiliaryLine,
 			...(coverageLine ? [coverageLine] : []),
 			...(suppressedLine ? [suppressedLine] : []),
 			...(withheldLine ? [withheldLine] : []),
 		].join("\n");
 	} else {
 		const lines = [primaryLine, ""];
+		if (auxiliaryAnsweredLine) lines.push(auxiliaryAnsweredLine, "");
 		if (primaryDiags.length > 0) {
 			lines.push(...primaryDiags.map(formatDiag), "");
 		}
@@ -2697,9 +2746,7 @@ async function runFileDiagnostics(
 		if (withheldLine) lines.push("", withheldLine);
 		if (unavailable) lines.unshift(unavailable, "");
 		if (truncated) {
-			lines.unshift(
-				`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}; auxiliary rows dropped first):`,
-			);
+			lines.unshift(diagnosticsCapSummary(total, limited.length, capped));
 		}
 		text = lines.join("\n");
 	}
@@ -2731,6 +2778,7 @@ async function runFileDiagnostics(
 				withheldCompile: policy.withheld,
 			}),
 			truncated,
+			...(truncated ? { omittedErrors: capped.omittedErrors } : {}),
 			unconfirmed,
 			timedOut: unconfirmed ? timedOut : undefined,
 			...(skipReason !== undefined && { skipReason }),
@@ -2745,6 +2793,12 @@ async function runFileDiagnostics(
 			// speaks for all of them.
 			...(unconfirmedServerIds.length > 0 && {
 				unconfirmedServerIds: [...unconfirmedServerIds],
+			}),
+			...(primaryNoDiagnostics && {
+				primaryNoDiagnostics: true as const,
+				...(answeredServerIds.length > 0 && {
+					answeredServerIds: [...answeredServerIds],
+				}),
 			}),
 			lspHealth,
 			waitMs,
@@ -2822,7 +2876,14 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				notChecked.push(serverNotReadyText(result.serverNotReady));
 			else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
 			else if (result.staleRisk) notChecked.push(STALE_RISK_REASON);
-			else if (result.skipReason)
+			else if (result.primaryNoDiagnostics === true) {
+				const answered = result.answeredServerIds ?? [];
+				notChecked.push(
+					`no server checks this file (the server reports no diagnostics)${
+						answered.length > 0 ? `; ${answered.join(", ")} answered` : ""
+					}`,
+				);
+			} else if (result.skipReason)
 				notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
 			else if (result.timedOut) timedOut += 1;
 			// #4322: so is a file whose language server never answered.
@@ -3092,6 +3153,8 @@ async function collectBatchDiagnostics(
 	lspHealthWarnings: string[];
 	total: number;
 	truncated: boolean;
+	omittedDiagnostics: number;
+	omittedErrors: number;
 	display: FileDiag[];
 	primaryDisplay: FileDiag[];
 	auxiliaryDisplay: FileDiag[];
@@ -3238,8 +3301,19 @@ async function collectBatchDiagnostics(
 	);
 	const allDiags = results.flatMap((result) => result.diagnostics);
 	const total = allDiags.length;
-	const truncated = total > MAX_DIAGNOSTICS;
-	const display = truncated ? allDiags.slice(0, MAX_DIAGNOSTICS) : allDiags;
+	// #6680: per-file primary-server lookup so a flattened multi-file list can
+	// still be split into "primary findings" vs "auxiliary findings" — `clean`/
+	// `unconfirmed` above already reflect ONLY the primary server's
+	// confirmation. The one cap ranks before keeping any row; the kept subset
+	// stays in its original display order.
+	const primaryIdByFile = new Map(
+		results.map((r) => [r.file, r.primaryServerId] as const),
+	);
+	const isPrimaryRow = (d: FileDiag): boolean =>
+		d.serverId === primaryIdByFile.get(d.file);
+	const capped = capDiagnostics(allDiags, isPrimaryRow);
+	const display = capped.kept;
+	const truncated = capped.truncated;
 	const {
 		clean,
 		unconfirmed,
@@ -3268,25 +3342,16 @@ async function collectBatchDiagnostics(
 			results.filter((result) => result.outcome === outcome).length,
 		]),
 	) as Record<BatchFileOutcome, number>;
-	// Per-file primary-server lookup so a flattened multi-file `display` list
-	// can still be split into "primary findings" vs "auxiliary findings" —
-	// `clean`/`unconfirmed` above already reflect ONLY the primary server's
-	// confirmation; this split does the same job for the listed diagnostics.
-	const primaryIdByFile = new Map(
-		results.map((r) => [r.file, r.primaryServerId] as const),
-	);
-	const primaryDisplay = display.filter(
-		(d) => d.serverId === primaryIdByFile.get(d.file),
-	);
-	const auxiliaryDisplay = display.filter(
-		(d) => d.serverId !== primaryIdByFile.get(d.file),
-	);
+	const primaryDisplay = display.filter(isPrimaryRow);
+	const auxiliaryDisplay = display.filter((d) => !isPrimaryRow(d));
 	return {
 		results,
 		fileErrors,
 		lspHealthWarnings,
 		total,
 		truncated,
+		omittedDiagnostics: capped.omitted,
+		omittedErrors: capped.omittedErrors,
 		display,
 		primaryDisplay,
 		auxiliaryDisplay,
@@ -3417,6 +3482,8 @@ async function runBatchFileDiagnostics(
 		lspHealthWarnings,
 		total,
 		truncated,
+		omittedDiagnostics,
+		omittedErrors,
 		display,
 		primaryDisplay,
 		auxiliaryDisplay,
@@ -3472,6 +3539,8 @@ async function runBatchFileDiagnostics(
 			`Batch incomplete: ${incompleteFiles} file${incompleteFiles === 1 ? "" : "s"} were not confirmed because the batch was aborted.`,
 		);
 	}
+	const noDiagnosticsLine = noDiagnosticsFilesLine(results);
+	if (noDiagnosticsLine) lines.push("", noDiagnosticsLine);
 	if (fileErrors.length > 0) lines.push("", "File errors:", ...fileErrors);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
 		file: normalizeMapKey(result.file),
@@ -3532,10 +3601,7 @@ async function runBatchFileDiagnostics(
 			lines.push(...auxiliaryDisplay.map(formatDisplayDiag));
 		}
 		if (truncated) {
-			lines.push(
-				"",
-				`... (${total - MAX_DIAGNOSTICS} more diagnostics not shown)`,
-			);
+			lines.push("", omittedDiagnosticsLine(omittedDiagnostics, omittedErrors));
 		}
 	}
 	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
@@ -3561,6 +3627,7 @@ async function runBatchFileDiagnostics(
 			...(dispositionSuppressed > 0 && { dispositionSuppressed }),
 			...(withheldBatch && { withheldCompile: withheldBatch }),
 			truncated,
+			...(truncated ? { omittedErrors } : {}),
 			cleanFiles: clean,
 			unconfirmedFiles: unconfirmed,
 			timedOutFiles: timedOut > 0 ? timedOut : undefined,
@@ -3709,6 +3776,8 @@ async function runDirectoryDiagnostics(
 		lspHealthWarnings,
 		total,
 		truncated,
+		omittedDiagnostics,
+		omittedErrors,
 		display,
 		primaryDisplay,
 		auxiliaryDisplay,
@@ -3741,6 +3810,9 @@ async function runDirectoryDiagnostics(
 	const tooLargeLines = renderBatchOutcomeLines(outcomeDetails, (file) =>
 		toDisplayPath(path.relative(absPath, file)),
 	);
+	const noDiagnosticsLine = noDiagnosticsFilesLine(results, (file) =>
+		toDisplayPath(path.relative(absPath, file)),
+	);
 
 	const withheldDirectory = mergeWithheld(
 		results.map((r) => r.withheldCompile),
@@ -3771,6 +3843,7 @@ async function runDirectoryDiagnostics(
 						...lspHealthWarnings.slice(0, 10),
 					]
 				: []),
+			...(noDiagnosticsLine ? ["", noDiagnosticsLine] : []),
 			// #4403: an unconfirmed file says why even beside a health warning,
 			// which names what was missing but not that the file is unconfirmed.
 			...(cleanLineShown ? [cleanLine] : []),
@@ -3788,11 +3861,12 @@ async function runDirectoryDiagnostics(
 		const lines: string[] = [
 			`Directory: ${toDisplayPath(absPath)}`,
 			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
-			`Files with errors: ${new Set(display.map((d) => d.file)).size}`,
+			`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`,
 			`Total diagnostics: ${total}`,
 			...(lspHealthWarnings.length > 0
 				? ["", "LSP health warnings:", ...lspHealthWarnings.slice(0, 10)]
 				: []),
+			...(noDiagnosticsLine ? ["", noDiagnosticsLine] : []),
 			// #533/#570: the remaining clean-looking files in a mixed scan may
 			// still be unconfirmed — say so even though the directory as a
 			// whole found diagnostics elsewhere.
@@ -3827,10 +3901,7 @@ async function runDirectoryDiagnostics(
 			lines.push(...auxiliaryDisplay.map(toRelative).map(formatDisplayDiag));
 		}
 		if (truncated) {
-			lines.push(
-				"",
-				`... (${total - MAX_DIAGNOSTICS} more diagnostics not shown)`,
-			);
+			lines.push("", omittedDiagnosticsLine(omittedDiagnostics, omittedErrors));
 		}
 		if (suppressedLine) lines.push("", suppressedLine);
 		// #4638 review (F6): disclose a withheld row even beside survivors.
@@ -3865,6 +3936,7 @@ async function runDirectoryDiagnostics(
 			...(dispositionSuppressed > 0 && { dispositionSuppressed }),
 			...(withheldDirectory && { withheldCompile: withheldDirectory }),
 			truncated,
+			...(truncated ? { omittedErrors } : {}),
 			cleanFiles: clean,
 			unconfirmedFiles: unconfirmed,
 			outcomes: outcomeDetails,
@@ -3880,6 +3952,113 @@ async function runDirectoryDiagnostics(
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
+
+/**
+ * #6680: the one cap for a diagnostics list. Rows are kept in priority order
+ * (primary errors, other primary rows, auxiliary errors, other auxiliary rows)
+ * and then returned in their original order. A slice before ranking let
+ * auxiliary hints in an early file decide which later primary errors survived.
+ */
+type CappedDiagnostics<T> = {
+	kept: T[];
+	truncated: boolean;
+	omitted: number;
+	omittedErrors: number;
+	/** Hidden primary rows that are not errors. */
+	omittedPrimary: number;
+	omittedAuxiliary: number;
+};
+
+function capDiagnostics<T extends { severity: number }>(
+	rows: readonly T[],
+	isPrimary: (row: T) => boolean,
+	cap = MAX_DIAGNOSTICS,
+): CappedDiagnostics<T> {
+	if (rows.length <= cap) {
+		return {
+			kept: [...rows],
+			truncated: false,
+			omitted: 0,
+			omittedErrors: 0,
+			omittedPrimary: 0,
+			omittedAuxiliary: 0,
+		};
+	}
+	const buckets: number[][] = [[], [], [], []];
+	const primaryFlags: boolean[] = [];
+	for (let index = 0; index < rows.length; index++) {
+		const row = rows[index]!;
+		const primary = isPrimary(row);
+		primaryFlags.push(primary);
+		const error = row.severity === 1;
+		const rank = primary ? (error ? 0 : 1) : error ? 2 : 3;
+		buckets[rank]!.push(index);
+	}
+	const selected: number[] = [];
+	for (const bucket of buckets) {
+		for (const index of bucket) {
+			if (selected.length >= cap) break;
+			selected.push(index);
+		}
+		if (selected.length >= cap) break;
+	}
+	selected.sort((left, right) => left - right);
+	const keptSet = new Set(selected);
+	const kept = selected.map((index) => rows[index]!);
+	let omittedErrors = 0;
+	let omittedPrimary = 0;
+	let omittedAuxiliary = 0;
+	for (let index = 0; index < rows.length; index++) {
+		if (keptSet.has(index)) continue;
+		const error = rows[index]!.severity === 1;
+		if (error) omittedErrors += 1;
+		if (!primaryFlags[index]) omittedAuxiliary += 1;
+		else if (!error) omittedPrimary += 1;
+	}
+	return {
+		kept,
+		truncated: true,
+		omitted: rows.length - kept.length,
+		omittedErrors,
+		omittedPrimary,
+		omittedAuxiliary,
+	};
+}
+
+function diagnosticsCapSummary(
+	total: number,
+	shown: number,
+	omitted: Pick<
+		CappedDiagnostics<unknown>,
+		"omittedErrors" | "omittedPrimary" | "omittedAuxiliary"
+	>,
+): string {
+	const reasons: string[] = [];
+	if (omitted.omittedErrors > 0) {
+		reasons.push(
+			`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? "" : "s"} not shown`,
+		);
+	}
+	if (omitted.omittedPrimary > 0) {
+		reasons.push(
+			`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? "" : "s"} not shown`,
+		);
+	}
+	if (omitted.omittedAuxiliary > 0)
+		reasons.push("auxiliary rows dropped first");
+	return `Found ${total} diagnostics (showing ${shown}; ${reasons.join("; ")}):`;
+}
+
+function omittedDiagnosticsLine(
+	omitted: number,
+	omittedErrors: number,
+): string {
+	const errorClause =
+		omittedErrors > 0
+			? `, including ${omittedErrors} error${omittedErrors === 1 ? "" : "s"}`
+			: "";
+	return `... (${omitted} more diagnostics not shown${errorClause})`;
+}
 
 function applySeverityFilter<T extends { severity: number }>(
 	diags: T[],

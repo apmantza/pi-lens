@@ -248,6 +248,136 @@ describe("only the lsp runner's no-files-matched silences the notice", () => {
 		);
 	}
 
+	it("says no server checks the file when the lsp runner reports a no-diagnostics server", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "skipped",
+					diagnostics: [],
+					semantic: "none",
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					unconfirmedServerIds: ["csharp"],
+					primaryNoDiagnostics: true,
+				},
+			],
+		]);
+		expect(result.output).not.toContain(UNAVAILABLE);
+		expect(uncheckedReason(result)).toBe(
+			"not analyzed (no server checks this file)",
+		);
+	});
+
+	it("names an answering auxiliary beside a no-diagnostics primary (#6175)", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "skipped",
+					diagnostics: [],
+					semantic: "none",
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					unconfirmedServerIds: ["csharp"],
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			],
+		]);
+		expect(result.output).not.toContain(UNAVAILABLE);
+		expect(uncheckedReason(result)).toBe(
+			"not analyzed (no server checks this file); opengrep answered",
+		);
+		expect(uncheckedReason(result)).not.toContain("clean");
+	});
+
+	it("does not call an auxiliary with findings clean (#6175)", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "failed",
+					diagnostics: [
+						{
+							id: "opengrep/rule",
+							rule: "opengrep/rule",
+							message: "aux finding",
+							severity: "warning",
+							filePath: "Program.cs",
+							line: 1,
+							column: 1,
+							tool: "opengrep",
+							semantic: "warning",
+						},
+					],
+					semantic: "warning",
+					inconclusive: true,
+					unconfirmedServerIds: ["csharp"],
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			],
+		]);
+		expect(uncheckedReason(result)).toContain("no server checks this file");
+		expect(uncheckedReason(result)).toContain("opengrep answered");
+		expect(uncheckedReason(result)).not.toContain("answered clean");
+	});
+
+	it("names an unconfirmed auxiliary beside a no-diagnostics primary (#6175)", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "skipped",
+					diagnostics: [],
+					semantic: "none",
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					unconfirmedServerIds: ["csharp", "opengrep"],
+					deferredServerIds: ["opengrep"],
+					primaryNoDiagnostics: true,
+				},
+			],
+		]);
+		expect(result.output).not.toContain(UNAVAILABLE);
+		expect(result.output).toContain("opengrep deferred");
+		expect(result.output).toContain("findings arrive at turn end");
+		expect(result.output).toContain("no server checks this file");
+	});
+
+	it("names both an answering and an unconfirmed auxiliary beside a no-diagnostics primary (#6175)", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "failed",
+					diagnostics: [
+						{
+							id: "opengrep/rule",
+							rule: "opengrep/rule",
+							message: "aux finding",
+							severity: "warning",
+							filePath: "Program.cs",
+							line: 1,
+							column: 1,
+							tool: "opengrep",
+							semantic: "warning",
+						},
+					],
+					semantic: "warning",
+					inconclusive: true,
+					unconfirmedServerIds: ["csharp", "typos"],
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			],
+		]);
+		expect(result.output).toContain("typos silent");
+		expect(result.output).toContain("no server checks this file");
+		expect(result.output).toContain("opengrep answered");
+	});
+
 	it("stays quiet when the lsp row is the only primary row that ran", async () => {
 		const result = await dispatchCsharp([["lsp", NOT_APPLICABLE]]);
 		expect(result.output).not.toContain(UNAVAILABLE);

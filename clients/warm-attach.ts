@@ -320,6 +320,9 @@ async function serveRequest(
 			...(touched?.skipReason !== undefined && {
 				skipReason: touched.skipReason,
 			}),
+			...(touched?.primaryNoDiagnostics === true && {
+				primaryNoDiagnostics: true as const,
+			}),
 		},
 	};
 }

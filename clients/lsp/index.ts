@@ -25,8 +25,11 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
+	registeredOutsideRoots,
+	type OutsideWatchRoot,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
+export type { OutsideWatchRoot };
 import {
 	noteWorkspaceFileCreated,
 	noteWorkspaceFilesChangedOnDisk,
@@ -90,23 +93,35 @@ import {
 	napiFallbackCoveredSince,
 	owedOpenIntent,
 	pendingPairGivenUpReason,
+	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
+	isGone,
 	isUnderDir,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	outsideWirePath,
 	pathToUri,
 	rootsOverlap,
 	toPosix,
 	uriToPath,
 } from "../path-utils.js";
+import {
+	admitOutsideFolder,
+	type OutsideFolderBounds,
+} from "../out-of-band-changes.js";
+export { isGone };
 import type {
 	LSPClientInfo,
 	LSPOperationSupport,
 	LSPShutdownOptions,
 } from "./client.js";
+import {
+	notifyContentDelivered,
+	notifySaveOutcome,
+} from "./notify-delivery.js";
 import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
 import {
 	auxiliaryCoverageGap,
@@ -206,6 +221,7 @@ import {
 	DEFAULT_AUX_GRACE_CEILING_MS,
 } from "./auxiliary-lifecycle.js";
 import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
+import { serverReportsNoDiagnostics } from "./wait-policy/no-diagnostics.js";
 import {
 	classifyServerWaitTier,
 	getStrategy,
@@ -831,9 +847,9 @@ export interface LSPTouchFileOptions {
 	 * bytes whose fingerprint moved), with the disk-change resyncs of the
 	 * same kind of change (#4535 F2: the HEAD move's primary push and the
 	 * changed paths of the head-move, settled-sweep and recovered-drift
-	 * resyncs). A landed save of bytes a holding client had not saved notes a
-	 * `holders` record (`noteSavedChange`, #4535 F1), so the cache refuses
-	 * the file's dependents' entries. When a recent unsaved push of the
+	 * resyncs). A save that really leaves the client notes a `holders` record at
+	 * the client's one didSave send point (#4535 F1, #6676 r4), so the cache
+	 * refuses the file's dependents' entries. When a recent unsaved push of the
 	 * same bytes debounces a saved touch, the save goes alone
 	 * (`saveDebouncedPush`). Sweep warm-ups, cascade neighbour reads, the
 	 * importers a Git-change resync adds and the
@@ -978,16 +994,49 @@ export interface ClosedFileWatcher {
 	serves(filePath: string): boolean;
 	/** Whether its server handles `filePath` and watches its name. */
 	wants(filePath: string): boolean;
+	/**
+	 * #6637: outside folders the server registered to watch, in the spelling
+	 * the server used. A registration names the folder; only folders outside
+	 * the project reach the outside look.
+	 */
+	outsideRoots?: readonly OutsideWatchRoot[];
+	/** Older doubles/tests spell the same list `registrationRoots`. */
+	registrationRoots?: readonly string[];
 }
 
-/** Whether the path is absent, as opposed to unreadable. */
-export function isGone(filePath: string): boolean {
-	try {
-		return nodeFs.statSync(filePath, { throwIfNoEntry: false }) === undefined;
-	} catch {
-		// none: unreadable is not absent.
-		return false;
+/** A path spelled the way `client` registered the outside folder it is under. */
+function outsideSpellingFor(
+	client: LSPClientInfo,
+	filePath: string,
+): { filePath: string; outside: boolean } {
+	const roots = registeredOutsideRoots({
+		outsideRoots: client.watchedFileRoots?.() ?? [],
+	}).filter((root) => root.unreadable === undefined);
+	if (roots.length === 0) return { filePath, outside: false };
+	const clientKey = normalizeMapKey(client.root);
+	const key = normalizeMapKey(filePath);
+	if (key === clientKey || key.startsWith(`${clientKey}/`))
+		return { filePath, outside: false };
+	let best: { key: string; registeredDir: string } | undefined;
+	const boundsCache: { value?: OutsideFolderBounds } = {};
+	for (const root of roots) {
+		const decision = admitOutsideFolder(
+			root.registeredDir,
+			client.root,
+			boundsCache,
+		);
+		if (decision.kind !== "admit") continue;
+		const rootKey = normalizeMapKey(decision.realDir);
+		if (key !== rootKey && !key.startsWith(`${rootKey}/`)) continue;
+		if (best === undefined || rootKey.length > best.key.length)
+			best = { key: rootKey, registeredDir: root.registeredDir };
 	}
+	if (best === undefined) return { filePath, outside: false };
+	const relative = key === best.key ? "" : key.slice(best.key.length + 1);
+	return {
+		filePath: outsideWirePath(best.registeredDir, best.key, relative),
+		outside: true,
+	};
 }
 
 export class LSPService {
@@ -1336,7 +1385,13 @@ export class LSPService {
 			) {
 				continue;
 			}
-			client.notify.watchedFileChange(filePath, type);
+			const spelled = outsideSpellingFor(client, filePath);
+			client.notify.watchedFileChange(spelled.filePath, type);
+			// A change under an outside folder can alter any project file the
+			// server answers for: refuse the root's stored answers as the
+			// root-walk path does.
+			if (spelled.outside)
+				noteWorkspaceFilesChangedOnDisk(client.root, [client.root], Date.now());
 			notified = true;
 		}
 		return notified;
@@ -1538,7 +1593,7 @@ export class LSPService {
 
 	/**
 	 * When a save of another file last landed on `client` (a `holders` record:
-	 * `noteSavedChange` or the drift heal), 0 when none did. Clangd and Pyrefly
+	 * the client's sent didSave or the drift heal), 0 when none did. Clangd and Pyrefly
 	 * re-check a saved file's dependents, so an older stored answer of
 	 * `filePath` may be about to change. Its own save is not one (#6299).
 	 */
@@ -1592,6 +1647,7 @@ export class LSPService {
 		saved: boolean,
 		sentContentHash: string,
 		retryOnFailure = true,
+		text?: string,
 	): string | undefined {
 		if (!saved) return undefined;
 		const previous = this.recentTouches.get(
@@ -1610,7 +1666,14 @@ export class LSPService {
 		if (!save) return undefined;
 		const recover = () => {
 			if (retryOnFailure) {
-				this.saveDebouncedPush(filePath, entry, true, sentContentHash, false);
+				this.saveDebouncedPush(
+					filePath,
+					entry,
+					true,
+					sentContentHash,
+					false,
+					text,
+				);
 				return;
 			}
 			// The bound is spent: no later attempt is made for these bytes, so the
@@ -1622,30 +1685,10 @@ export class LSPService {
 				metadata: { filePath },
 			});
 		};
-		void save.call(entry.client.notify, filePath, true).then((sent) => {
-			if (sent === false) recover();
-			else this.noteSavedChange(filePath, entry.client);
+		void save.call(entry.client.notify, filePath, true, text).then((sent) => {
+			if (notifySaveOutcome(sent) === "refused") recover();
 		}, recover);
 		return entry.info.id;
-	}
-
-	/**
-	 * #4535 F1: a save of `filePath` landed on `client`, riding a push or
-	 * alone for bytes it had not saved, and clangd and Pyrefly re-check the
-	 * file's dependents on it. A push of identical bytes notes one too; it
-	 * costs one refused entry, and the debounce makes it rare. Note it under the client's root so the cache
-	 * refuses the dependents' entries, which pi-lens never re-touched. It is a
-	 * `holders` record: the client was told, so the touch-skip clock does not
-	 * re-send a dependent's identical bytes, which would clear the answer the
-	 * server is about to publish.
-	 */
-	private noteSavedChange(filePath: string, client: LSPClientInfo): void {
-		noteWorkspaceFilesChangedOnDisk(
-			client.root,
-			[normalizeMapKey(filePath)],
-			Date.now(),
-			"holders",
-		);
 	}
 
 	private recentTouchKey(filePath: string, serverId: string): string {
@@ -2679,6 +2722,105 @@ export class LSPService {
 	}
 
 	/**
+	 * #6653/#6676: the one owner for a late primary open's delivery to its
+	 * leased client. The client's notify queue sends the text first and follows
+	 * it with the save only when the server registered `textDocumentSync.save`;
+	 * the pull is asked only when the server supports it and only after the text
+	 * and any owed save were delivered. Resolves true only when this client
+	 * received the text in its present lifetime and every owed save landed or
+	 * was already satisfied, so a refusal, rejection, timeout, held save or a
+	 * newer read superseding it leaves the pair owed for the next reconcile.
+	 * #6676 r5: once the text landed on the live client, a later reconcile takes
+	 * the save-only branch and never pushes the same text again for a held save;
+	 * the client holding it owns its release, and a refused save is retried
+	 * alone.
+	 */
+	private async deliverPendingPrimaryOpen(
+		client: LSPClientInfo,
+		server: LSPServerInfo,
+		filePath: string,
+		text: string,
+		readStartedAt: number,
+		readStamp: number,
+		intent: { saved: boolean; silent: boolean },
+	): Promise<boolean> {
+		const contentHash = this.hashContent(text);
+		const saveSatisfied = (outcome: string) =>
+			outcome === "sent" || outcome === "satisfied";
+		// #6676 r5: text landed and save owed are two facts. A save held for a
+		// version-matched publication is the client's to release; pushing the
+		// same text again moves the version and strands the held save.
+		const textHeld =
+			documentIsOpenOn(client, filePath) &&
+			client.getSentContent?.(filePath)?.hash === contentHash &&
+			client.hasNotifyInFlight?.(filePath) === false &&
+			client.owesRecheck?.(filePath) !== true;
+		let delivered: boolean;
+		if (
+			this.shouldSkipNotify(filePath, contentHash, server.id, client) ||
+			textHeld
+		) {
+			// The server already holds these bytes: no content push, only the
+			// save it registered (when owed) and the pull it supports.
+			delivered = !this.checkDestroyed() && client.isAlive();
+			if (
+				delivered &&
+				intent.saved &&
+				client.getSaveOptions?.() !== undefined
+			) {
+				const saved = await withDeadline(
+					client.notify.save!(filePath, true, text),
+					{ ms: notifyWriteBudgetMs() },
+				);
+				if (!saveSatisfied(notifySaveOutcome(saved))) delivered = false;
+			}
+		} else {
+			const sent = await withDeadline(
+				client.notify.open(
+					filePath,
+					text,
+					lspLanguageIdForFile(filePath),
+					undefined,
+					intent.silent,
+					intent.saved,
+					readStamp,
+				),
+				{ ms: notifyWriteBudgetMs() },
+			);
+			delivered =
+				notifyContentDelivered(sent) &&
+				!this.checkDestroyed() &&
+				client.isAlive();
+			if (
+				delivered &&
+				intent.saved &&
+				client.getSaveOptions?.() !== undefined
+			) {
+				if (!saveSatisfied(notifySaveOutcome(sent))) delivered = false;
+			}
+		}
+		this.recordFullyCoveredSync(
+			filePath,
+			text,
+			[{ client, info: server }],
+			delivered,
+			readStartedAt,
+		);
+		if (
+			delivered &&
+			client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
+			!this.checkDestroyed() &&
+			client.isAlive()
+		) {
+			await client.waitForDiagnostics(filePath, undefined, {
+				pullOnly: true,
+				abortSignal: this.shutdownController.signal,
+			});
+		}
+		return delivered;
+	}
+
+	/**
 	 * #6645 r3: the one idempotent reconcile: open an owed, unopened file on a
 	 * live primary, reading current disk bytes, checking the sync limits,
 	 * recording full coverage and pulling once for a pull server. With no
@@ -2695,7 +2837,16 @@ export class LSPService {
 			if (this.checkDestroyed() || !client.isAlive()) return;
 			const initialPairs = this.pendingPrimaryPairs(filePath, server.id);
 			if (initialPairs.length === 0) return;
-			if (documentIsOpenOn(client, filePath)) return;
+			// #6653: an open document another session opened read-only is an edit
+			// still owed its saved text, save notice and answer. A served pair
+			// means another touch already routed this open document, so this one
+			// leaves it to that send.
+			const openRoutedElsewhere = () =>
+				documentIsOpenOn(client, filePath) &&
+				this.pendingPrimaryPairs(filePath, server.id).some((pair) =>
+					pendingPairServed(pair),
+				);
+			if (openRoutedElsewhere()) return;
 			const root = await this.clientRegistry.resolveServerRoot(
 				server,
 				filePath,
@@ -2706,11 +2857,7 @@ export class LSPService {
 				normalizeMapKey(client.root) !== normalizeMapKey(root)
 			)
 				return;
-			if (
-				this.checkDestroyed() ||
-				!client.isAlive() ||
-				documentIsOpenOn(client, filePath)
-			)
+			if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 				return;
 			// #5957: the launch is known only now, so a server may turn out not to
 			// serve this document (plugin-less TypeScript and Vue).
@@ -2727,11 +2874,7 @@ export class LSPService {
 			);
 			if (!leaseKey) return;
 			try {
-				if (
-					this.checkDestroyed() ||
-					!client.isAlive() ||
-					documentIsOpenOn(client, filePath)
-				)
+				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
 				// Pairs owed when the read starts, kept for the give-up targets even
 				// if a drain empties the store before the read returns.
@@ -2739,11 +2882,7 @@ export class LSPService {
 				const readStartedAt = Date.now();
 				const readStamp = performance.now();
 				const read = await readBoundedFileAsync(filePath, { ownRecord: true });
-				if (
-					this.checkDestroyed() ||
-					!client.isAlive() ||
-					documentIsOpenOn(client, filePath)
-				)
+				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
 				const giveUp = (reason: string) =>
 					this.endPrimaryPairsAsGap(
@@ -2779,33 +2918,17 @@ export class LSPService {
 				const owedNow = this.pendingPrimaryPairs(filePath, server.id);
 				if (owedNow.length === 0) return;
 				const { saved, silent } = owedOpenIntent(owedNow);
-				const sent = await client.notify.open(
+				const delivered = await this.deliverPendingPrimaryOpen(
+					client,
+					server,
 					filePath,
 					read.text,
-					lspLanguageIdForFile(filePath),
-					undefined,
-					silent,
-					saved,
-					readStamp,
-				);
-				if (sent !== false) markPendingLatePrimaryServed(owedNow);
-				this.recordFullyCoveredSync(
-					filePath,
-					read.text,
-					[{ client, info: server }],
-					sent !== false,
 					readStartedAt,
+					readStamp,
+					{ saved, silent },
 				);
-				if (
-					client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
-					!this.checkDestroyed() &&
-					client.isAlive()
-				) {
-					await client.waitForDiagnostics(filePath, undefined, {
-						pullOnly: true,
-						abortSignal: this.shutdownController.signal,
-					});
-				}
+				if (delivered) markPendingLatePrimaryServed(owedNow);
+				return;
 			} finally {
 				this.clientRegistry.releaseClientLease(leaseKey, server);
 			}
@@ -3121,16 +3244,20 @@ export class LSPService {
 			const key = `${server.id}:${normalizeMapKey(root)}`;
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) return false;
+			const result = await client.notify.open(
+				filePath,
+				content,
+				lspLanguageIdForFile(filePath),
+				false,
+				true,
+				true,
+				readStamp,
+			);
 			const sent =
-				(await client.notify.open(
-					filePath,
-					content,
-					lspLanguageIdForFile(filePath),
-					false,
-					true,
-					true,
-					readStamp,
-				)) === true;
+				result === true ||
+				(typeof result === "object" &&
+					result !== null &&
+					notifyContentDelivered(result));
 			logLatency({
 				type: "phase",
 				phase: "lsp_aux_pair_recovery",
@@ -3358,7 +3485,7 @@ export class LSPService {
 				roots.push(key);
 				byRoot.set(client.root, roots);
 				const list = byClient.get(client) ?? [];
-				list.push(filePath);
+				list.push(outsideSpellingFor(client, filePath).filePath);
 				byClient.set(client, list);
 			}
 		}
@@ -3703,6 +3830,13 @@ export class LSPService {
 				}
 				return known;
 			};
+			const outsideRoots: OutsideWatchRoot[] = registeredOutsideRoots({
+				outsideRoots: client.watchedFileRoots?.() ?? [],
+			}).map(({ registeredDir, unreadable }) =>
+				unreadable === undefined
+					? registeredDir
+					: { registeredDir, unreadable },
+			);
 			watchers.push({
 				client,
 				root: normalizeMapKey(client.root),
@@ -3710,6 +3844,7 @@ export class LSPService {
 				serves,
 				wants: (filePath) =>
 					serves(filePath) && covers(path.basename(filePath)),
+				...(outsideRoots.length > 0 ? { outsideRoots } : {}),
 			});
 		}
 		return watchers;
@@ -3733,10 +3868,53 @@ export class LSPService {
 	): Promise<number> {
 		if (this.checkDestroyed()) return 0;
 		const at = Date.now();
+		const outsideCoverage = new Map<
+			ClosedFileWatcher,
+			Array<{ registeredDir: string; key: string }>
+		>();
+		for (const watcher of watchers) {
+			const entries: Array<{ registeredDir: string; key: string }> = [];
+			const boundsCache: { value?: OutsideFolderBounds } = {};
+			for (const { registeredDir, unreadable } of registeredOutsideRoots(
+				watcher,
+			)) {
+				if (unreadable !== undefined) continue;
+				const decision = admitOutsideFolder(
+					registeredDir,
+					watcher.root,
+					boundsCache,
+				);
+				if (decision.kind !== "admit") continue;
+				const key = normalizeMapKey(decision.realDir);
+				if (!entries.some((entry) => entry.key === key))
+					entries.push({ registeredDir, key });
+			}
+			entries.sort((left, right) => right.key.length - left.key.length);
+			outsideCoverage.set(watcher, entries);
+		}
+		const coveringOutside = (watcher: ClosedFileWatcher, fileKey: string) =>
+			(outsideCoverage.get(watcher) ?? []).find(
+				(entry) => fileKey === entry.key || fileKey.startsWith(`${entry.key}/`),
+			);
+		const coversFile = (watcher: ClosedFileWatcher, fileKey: string) =>
+			fileKey.startsWith(`${watcher.root}/`) ||
+			coveringOutside(watcher, fileKey) !== undefined;
+		const wirePathFor = (
+			watcher: ClosedFileWatcher,
+			file: { filePath: string; key: string },
+		): string => {
+			if (file.key === watcher.root || file.key.startsWith(`${watcher.root}/`))
+				return file.filePath;
+			const entry = coveringOutside(watcher, file.key);
+			if (!entry) return file.filePath;
+			const relative =
+				file.key === entry.key ? "" : file.key.slice(entry.key.length + 1);
+			return outsideWirePath(entry.registeredDir, entry.key, relative);
+		};
 		const readClosed = (file: { filePath: string; key: string }) =>
 			watchers.filter(
 				(watcher) =>
-					file.key.startsWith(`${watcher.root}/`) &&
+					coversFile(watcher, file.key) &&
 					watcher.wants(file.filePath) &&
 					watcher.client.isAlive() &&
 					!documentIsOpenOn(watcher.client, file.filePath),
@@ -3839,7 +4017,8 @@ export class LSPService {
 				list.push(change);
 				told.set(watcher, list);
 			}
-		for (const [{ client }, list] of told) {
+		for (const [watcher, list] of told) {
+			const { client } = watcher;
 			noteWorkspaceFileCreated(client.serverId, client.root, [client.root], at);
 			// #6574: a `silent` server's re-send is decided per path (`createdSince`).
 			// An edit is dated now, the time of its own event. An older event can
@@ -3853,14 +4032,15 @@ export class LSPService {
 						Date.now() + (type === FILE_DELETED ? 1 : 0),
 					);
 			for (const { file, type } of list)
-				client.notify.watchedFileChange(file.filePath, type);
+				client.notify.watchedFileChange(wirePathFor(watcher, file), type);
 			client.notify.flushWatched?.();
 			// One no look had seen may be new to the server: only Created clears a
 			// cached failed import (#4320), and the client knows which are new to it.
 			const created = list.flatMap(({ file, born }) => {
 				if (!born) return [];
-				const stat = nodeFs.statSync(file.filePath, { throwIfNoEntry: false });
-				return stat ? [{ filePath: file.filePath, stat }] : [];
+				const wirePath = wirePathFor(watcher, file);
+				const stat = nodeFs.statSync(wirePath, { throwIfNoEntry: false });
+				return stat ? [{ filePath: wirePath, stat }] : [];
 			});
 			if (created.length > 0) client.notify.announceCreated(created);
 		}
@@ -4843,6 +5023,8 @@ export class LSPService {
 							entry,
 							options.saved === true,
 							contentHash,
+							true,
+							content,
 						) ?? [],
 				);
 				logLatency({
@@ -4927,6 +5109,8 @@ export class LSPService {
 							entry,
 							options.saved === true,
 							contentHash,
+							true,
+							content,
 						) ?? [])
 					: [],
 			);
@@ -5224,12 +5408,6 @@ export class LSPService {
 							// touch that looks fully delivered (which the silent-clean gates
 							// would then read as a confirmed clean).
 							this.markTouched(filePath, entry.info.id, entry.client);
-							// A save rode the push only where the server declared one.
-							if (
-								options.saved === true &&
-								entry.client.getSaveOptions?.() !== undefined
-							)
-								this.noteSavedChange(filePath, entry.client);
 						} else if (write.outcome === "superseded") {
 							// #3481: the server does not hold `content` (a later read, a
 							// closing/closed path, or a dead client, #3543), so no debounce
@@ -5428,7 +5606,27 @@ export class LSPService {
 			// published, or did not, is then no proof of a clean file.
 			let askUnanswered = false;
 			let diagnosticsUnsupportedServerIds: string[] = [];
+			let noDiagnosticsServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
+				// #6175: ask each server's declaration once, after its negotiated
+				// capabilities: a pull provider or an observed publish keeps the wait.
+				noDiagnosticsServerIds = spawned
+					.filter((entry) => {
+						try {
+							return serverReportsNoDiagnostics(entry.info, {
+								workspaceDiagnosticsSupport:
+									entry.client.getWorkspaceDiagnosticsSupport(),
+								diagnosticsPublished: this.state.diagnosticsPublished.has(
+									entry.info.id,
+								),
+								rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
+							});
+						} catch {
+							// none: capability uncertainty keeps the ordinary wait.
+							return false;
+						}
+					})
+					.map((entry) => entry.info.id);
 				// Resolution: env wins so users can tune the cap without rebuilding.
 				// Otherwise, on the single-server hot path (primary scope), use that
 				// server's own strategy budget (wait-policy/strategies.ts) so a fast server
@@ -5975,6 +6173,17 @@ export class LSPService {
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
 						diagnosticsUnsupportedServerIds.includes(entry.info.id)
 					) {
+						return Promise.resolve(undefined);
+					}
+					// #6175: a declared no-diagnostics primary is not waited on, and its
+					// outcome is the one a timed-out primary produces on master. Mark it
+					// expired+unlapsed so the wait-outcome block derives that outcome
+					// without recording a timeout it did not have.
+					if (noDiagnosticsServerIds.includes(entry.info.id)) {
+						if (!isAuxiliary(entry.info)) {
+							expiredWaitServerIds.add(entry.info.id);
+							unlapsedWaitServerIds.add(entry.info.id);
+						}
 						return Promise.resolve(undefined);
 					}
 					// #1459: a DEFERRED server never received this content, so its version
@@ -7888,6 +8097,20 @@ export class LSPService {
 			if (collected !== undefined && auxCoveredAtMerge.size > 0) {
 				result.answeredServerIds = [...auxCoveredAtMerge];
 			}
+			// #6175: every primary server declares it reports no diagnostics. A fact
+			// about the primary only, recorded beside any auxiliary answer or gap.
+			const primaryNoDiagnostics =
+				collected !== undefined &&
+				noDiagnosticsServerIds.length > 0 &&
+				primaryEntries.length > 0 &&
+				primaryEntries.every((entry) =>
+					noDiagnosticsServerIds.includes(entry.info.id),
+				);
+			if (primaryNoDiagnostics && collected !== undefined) {
+				// #6175: the one extra field wording reads; the outcome above is the
+				// same one a timed-out primary produces on master.
+				result.primaryNoDiagnostics = true;
+			}
 			const primaryDiagnosticsUnsupported =
 				diagnosticsUnsupportedServerIds.some((serverId) =>
 					spawned.some(
@@ -8092,6 +8315,7 @@ export class LSPService {
 					}),
 					notifySkipped,
 					notifyWriteTimedOut,
+					...(noDiagnosticsServerIds.length > 0 && { noDiagnosticsServerIds }),
 					// #743: per-server detail — which servers' writes actually timed out.
 					// Absent when none did. `notifyWriteTimedOut` is the file-level "at
 					// least one" summary.

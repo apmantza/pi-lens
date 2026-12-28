@@ -37,6 +37,7 @@ import {
 } from "../../clients/pipeline.js";
 import {
 	readTranscript,
+	toldRow,
 	withToldTexts,
 } from "../../clients/transcript-delivery.js";
 import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
@@ -657,6 +658,45 @@ describe("Pipeline", () => {
 		expect(result.output).toContain("🔴 STOP — 1 issue(s) must be fixed");
 		expect(result.output).toContain(
 			"new in this edit → blocks in delta mode; pre-existing unused declarations only advise.",
+		);
+	});
+
+	it("records a blocker the STOP block tells as a told row (#6520)", async () => {
+		const filePath = createTempFile(
+			tmpDir,
+			"told-blocker.ts",
+			"const x = 1;\n",
+		);
+		const blocker: Diagnostic = {
+			id: "told-blocker",
+			rule: "told-rule",
+			message: "TOLD-BLOCKER-MARK",
+			filePath,
+			line: 1,
+			column: 1,
+			severity: "error",
+			semantic: "blocking",
+			tool: "lsp",
+		};
+		vi.mocked(dispatchLintWithResult).mockResolvedValue({
+			diagnostics: [blocker],
+			blockers: [blocker],
+			warnings: [],
+			baselineWarningCount: 0,
+			fixed: [],
+			resolvedCount: 0,
+			output: "",
+			blockerOutput: "",
+			verdict: CHECKED_BY_FIXTURE,
+			hasBlockers: true,
+		});
+		const result = await runPipeline(
+			createMockContext(filePath),
+			createMockDeps(),
+		);
+		expect(result.output).toContain("TOLD-BLOCKER-MARK");
+		expect(result.told?.rows.map((row) => row.id)).toContain(
+			toldRow(blocker, "told-blocker.ts", filePath).id,
 		);
 	});
 

@@ -41,10 +41,17 @@ export interface SpawnCooldownIdentity {
 	/** Which lane paid the budget ("lint", "autofix"). */
 	phase: string;
 	/**
+	 * #6520: told synchronously when this spawn's own budget expired. `false`
+	 * means the run's session is gone: arm no cooldown in its successor.
+	 */
+	onTimeout?: () => boolean;
+	/**
 	 * Set by the spawn seam when it refused to start this runner's tool, so the
 	 * dispatcher reports the runner as not run whatever the runner made of it.
 	 */
 	startRefused?: boolean;
+	/** #6520: on a retry's run, the identity of the first run it retries. */
+	retryOf?: SpawnCooldownIdentity;
 }
 
 /**

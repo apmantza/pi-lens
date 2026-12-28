@@ -332,23 +332,20 @@ describe("observed runner collect-later tier (#2116)", () => {
 					await settlePendingRunnerFindingsForTests();
 					const late = await drainPendingRunnerFindings(0);
 					expect(
-						late.map((entry) => [
-							entry.writeIndex,
-							entry.result?.status,
-							entry.result?.failureKind,
-						]),
-					).toEqual(
-						mode === "preset"
-							? [
-									[1, "failed", "timeout"],
-									[2, "succeeded", undefined],
-									[3, "succeeded", undefined],
-								]
-							: [
-									[2, "succeeded", undefined],
-									[3, "succeeded", undefined],
-								],
-					);
+						late
+							.map((entry) => [
+								entry.writeIndex,
+								entry.result?.status,
+								entry.result?.failureKind,
+							])
+							.sort((a, b) => Number(a[0]) - Number(b[0])),
+						// #6520: the run that outlived its budget keeps its answer, inline
+						// or collect-later.
+					).toEqual([
+						[1, "succeeded", undefined],
+						[2, "succeeded", undefined],
+						[3, "succeeded", undefined],
+					]);
 					await flushLatencyLog();
 					const rows = readNdjsonRows<{
 						runnerId?: string;
@@ -359,10 +356,19 @@ describe("observed runner collect-later tier (#2116)", () => {
 					expect(rows.rows).toContainEqual(
 						expect.objectContaining({
 							runnerId: "budget-flight-runner",
-							status: "failed",
-							metadata: expect.objectContaining({ failureKind: "timeout" }),
+							status: "succeeded",
 						}),
 					);
+					// Recurrence (review F6): with the late result dropped, a preset
+					// run's row read `failed` while the other rows satisfied the above.
+					if (mode === "preset")
+						expect(
+							rows.rows.filter(
+								(row) =>
+									row.runnerId === "budget-flight-runner" &&
+									row.status === "failed",
+							),
+						).toEqual([]);
 				} finally {
 					resetObservedRunnerLatency();
 					for (const release of gates) release();
@@ -790,7 +796,8 @@ describe("observed runner collect-later tier (#2116)", () => {
 						row.type === "runner" &&
 						row.metadata?.tier === "collect-later" &&
 						row.status !== "pending" &&
-						row.filePath === filePath,
+						row.filePath !== undefined &&
+						normalizeMapKey(row.filePath) === normalizeMapKey(filePath),
 				);
 			const metadataOf = (runnerId: string) =>
 				rows.find((row) => row.runnerId === runnerId)?.metadata;
@@ -1165,7 +1172,8 @@ describe("observed runner collect-later tier (#2116)", () => {
 					(row) =>
 						row.type === "phase" &&
 						row.phase === "runner_collect_later_tier_flip" &&
-						row.filePath === filePath &&
+						row.filePath !== undefined &&
+						normalizeMapKey(row.filePath) === normalizeMapKey(filePath) &&
 						row.metadata?.runnerId === runnerId,
 				)
 				.map((row) => row.metadata);
@@ -1182,12 +1190,12 @@ describe("observed runner collect-later tier (#2116)", () => {
 					runnerId: "flip-down-runner",
 					from: "inline",
 					to: "collect-later",
-					projectRoot,
+					projectRoot: normalizeMapKey(projectRoot),
 				},
 			]);
 			expect(counted?.count).toBe(1);
 			expect(counted?.latestReasons[0]?.subject).toBe(
-				`${projectRoot}:flip-down-runner`,
+				`${normalizeMapKey(projectRoot)}:flip-down-runner`,
 			);
 			expect(counted?.latestReasons[0]?.reason).toMatch(
 				/^observed \d+ms, threshold 5000ms \(count: 1\)$/,
@@ -1218,7 +1226,7 @@ describe("observed runner collect-later tier (#2116)", () => {
 					runnerId: "recovering-runner",
 					from: "collect-later",
 					to: "inline",
-					projectRoot,
+					projectRoot: normalizeMapKey(projectRoot),
 				},
 			]);
 			expect(counted).toBeUndefined();
@@ -1237,7 +1245,7 @@ describe("observed runner collect-later tier (#2116)", () => {
 			expect(flips).toEqual([]);
 			expect(counted?.count).toBe(1);
 			expect(counted?.latestReasons[0]?.subject).toBe(
-				`${projectRoot}:still-slow-runner`,
+				`${normalizeMapKey(projectRoot)}:still-slow-runner`,
 			);
 			expect(counted?.latestReasons[0]?.reason).toMatch(
 				/^observed \d+ms, threshold 5000ms \(count: 1\)$/,

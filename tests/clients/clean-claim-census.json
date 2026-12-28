@@ -88,7 +88,7 @@
    "\"confirmed diagnostic result failed during widget reconciliation\"",
    "`${formatted.content[0].text}\\n\\n${withheldText}`",
    "`\\n\\n⚠ LSP sweep: ${confirmedLspResults.length} file(s) confirmed via LSP, `",
-   "`${unconfirmedLspResults.length} unconfirmed (${formatUnconfirmedReasonClause( unconfirmedByReason, )})${serverBreakdownClause} — NOT the same as 0 diagnostics for: ${unconfirmedLspResults .slice(0, 20) .map((result) => result.filePath) .join( \", \", )}${unconfirmedLspResults.length > 20 ? \", …\" : \"\"}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).`",
+   "`${unconfirmedLspResults.length} unconfirmed (${formatUnconfirmedReasonClause( unconfirmedByReason, )})${serverBreakdownClause} — NOT the same as 0 diagnostics for: ${unconfirmedLspResults .slice(0, 20) .map((result) => result.filePath) .join( \", \", )}${unconfirmedLspResults.length > 20 ? \", …\" : \"\"}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).${noDiagnosticsAnsweredNote}`",
    "`\\n\\n⚠ Auxiliary coverage incomplete: ${uncoveredScannerIds.join(\", \")} did not answer for ${partiallyCoveredLspResults.length} file(s). Findings from answering servers are included; this is not a clean verdict for the named scanner lane(s).`",
    "\"Switched off, not run (auxiliary LSP)\"",
    "`\\n\\nLSP sweep findings: ${lspPrimaryVsAuxiliary.primary} primary (language server), `",
@@ -266,7 +266,15 @@
    "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
    "\"its latest write\"",
-   "\"scan-truncated\""
+   "\"scan-truncated\"",
+   "\"no server checks the file\"",
+   "\"no-diagnostics\"",
+   "\"no server checks this file (the server reports no diagnostics)\"",
+   "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
+   "`${result.filePath} (${result.diagnostics?.length})`",
+   "` and ${noDiagnosticsDropped.length - 5} more file(s)`",
+   "`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName(\"lens_diagnostics\", options.host ?? \"pi\") ?? \"diagnostics\"} source=lsp with the file as path`",
+   "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`"
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -376,7 +384,7 @@
    "`Primary findings (${primaryDisplay.length}):`",
    "`Auxiliary findings (${auxiliaryDisplay.length}):`",
    "\"LSP unavailable for one or more files:\"",
-   "`Files with errors: ${new Set(display.map((d) => d.file)).size}`",
+   "`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`",
    "\"no language server answer for this file's current content arrived\"",
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `"
   ],
@@ -428,7 +436,11 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${primaryRows.length} diagnostic${primaryRows.length === 1 ? \"\" : \"s\"}.`",
    "\" \"",
    "\"\\n\"",
-   "`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}; auxiliary rows dropped first):`",
+   "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
+   "`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? \"\" : \"s\"} not shown`",
+   "`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
+   "\"auxiliary rows dropped first\"",
+   "`, including ${omittedErrors} error${omittedErrors === 1 ? \"\" : \"s\"}`",
    "\"unstarted\"",
    "\"so the language itself was not confirmed.\"",
    "`${head}.`",
@@ -450,7 +462,7 @@
    "`Wait budget: ${options.waitMs}ms`",
    "`Outcomes: ${Object.entries(outcomeCounts) .map(([outcome, count]) => `${outcome}=${count}`) .join(\", \")}`",
    "\"Files too large for LSP diagnostics:\"",
-   "`... (${total - MAX_DIAGNOSTICS} more diagnostics not shown)`",
+   "`... (${omitted} more diagnostics not shown${errorClause})`",
    "`No supported source files found in: ${listed.map(toDisplayPath).join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}`",
    "\"directory\"",
    "`Directory: ${toDisplayPath(absPath)}`",
@@ -476,7 +488,11 @@
    "\"PI_LENS_LSP_BATCH_FILE_MS\"",
    "\"max\"",
    "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
-   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`"
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`",
+   "`${files.length} file${files.length === 1 ? \"\" : \"s\"} where no server checks this file: ${shown.join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}.`",
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
+   "`no server checks this file (the server reports no diagnostics)${ answered.length > 0 ? `; ${answered.join(\", \")} answered` : \"\" }`",
+   "`Auxiliary answered: ${answeredServerIds.join(\", \")}.`"
   ]
  },
  "index.ts": {
@@ -1281,6 +1297,11 @@
     "count": 1,
     "producer": "own",
     "why": "turn_end latency row result before blocker parts are counted"
+   },
+   "`Deferred runner ${pending.runnerId} retry, ${ result.timeoutRetry !== true ? result.failureMessage : `${path}: ${ changed ? \"the file changed, so it is not checked\" : verdict.suppressed > 0 ? `checked; ${verdict.suppressed} finding${verdict.suppressed === 1 ? \"\" : \"s\"} suppressed by your marks` : onlyOld > 0 || told > 0 ? \"no new findings\" : \"checked clean\" }` }`": {
+    "count": 1,
+    "producer": "own",
+    "why": "#6520/#6523: the announced retry's closing line, decided after policy, delta and told filters: checked clean only when conclusive with nothing found, no new findings when only old/told warnings remain, the suppressed count when all are marked, and the gap reason (with partial findings beside it) when the retry did not finish"
    }
   },
   "finding": [
@@ -1644,7 +1665,8 @@
    "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
    "\"late-auxiliary-never-published-at-rearm-ceiling\"",
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
-   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\""
+   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\"",
+   "\"retry\""
   ]
  },
  "clients/runtime-tool-result.ts": {
