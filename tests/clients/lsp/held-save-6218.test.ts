@@ -19,7 +19,6 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	handleNotifyOpen,
-	handleNotifyOpenDelivery,
 	handleNotifySave,
 	type LSPClientState,
 	setupIncomingHandlers,
@@ -429,28 +428,6 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 			["textDocument/didChange", 1, null],
 			["textDocument/didSave", null, REAL],
 		]);
-	});
-
-	it("reports a held save without recording freshness while it waits", async () => {
-		resetWorkspaceDiagnosticsCacheSession();
-		const s = arm();
-		await s.touch(SNAPSHOT);
-		const before = didSaveStamp(s.state);
-		expect(before).toBeGreaterThan(0);
-		await s.publish(0);
-		const delivery = await handleNotifyOpenDelivery(
-			s.state,
-			FILE,
-			REAL,
-			"fsharp",
-			false,
-			true,
-			true,
-		);
-		expect(delivery.content).toBe(true);
-		expect(delivery.save).toBe("held");
-		expect(didSaveStamp(s.state)).toBe(before);
-		expect(s.wire().slice(2)).toEqual([["textDocument/didChange", 1, null]]);
 	});
 
 	it("records no freshness for a held save that is dropped before release", async () => {

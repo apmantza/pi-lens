@@ -7981,7 +7981,7 @@ function toWireDocument(
 	};
 }
 
-export function handleNotifyOpenDelivery(
+function handleNotifyOpenDelivery(
 	state: LSPClientState,
 	filePath: string,
 	content: string,

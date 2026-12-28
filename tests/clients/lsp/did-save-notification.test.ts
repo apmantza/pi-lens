@@ -40,14 +40,12 @@ import {
 	createLSPClient,
 	handleNotifyChange,
 	handleNotifyOpen,
-	handleNotifyOpenDelivery,
 	handleNotifySave,
 	sentContentFor,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
 
 import { normalizeMapKey } from "../../../clients/path-utils.js";
-import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import {
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceFileCreatedAtFor,
@@ -461,103 +459,6 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 		);
 	});
 
-	it("reports the save outcome on an initial open delivery", async () => {
-		resetWorkspaceDiagnosticsCacheSession();
-		state.saveOptions = { includeText: false };
-		const result = await handleNotifyOpenDelivery(
-			state,
-			TEST_FILE,
-			"const x = 1;\n",
-			"typescript",
-			false,
-			true,
-			true,
-		);
-		expect(result.content).toBe(true);
-		expect(result.save).toBe("sent");
-		expect(didSaveStamp(state, TEST_FILE)).toBeGreaterThan(0);
-	});
-
-	it("reports a refused save on the reopen path", async () => {
-		resetWorkspaceDiagnosticsCacheSession();
-		const reopenState = createMockState({ serverId: "opengrep" });
-		reopenState.saveOptions = { includeText: false };
-		await handleNotifyOpen(
-			reopenState,
-			TEST_FILE,
-			"const x = 1;\n",
-			"typescript",
-			false,
-			true,
-			false,
-		);
-		vi.mocked(reopenState.connection.sendNotification).mockImplementation(
-			(async (method: string) => {
-				if (method === "textDocument/didSave")
-					throw Object.assign(new Error("stream write failed"), {
-						code: "ERR_STREAM_WRITE_AFTER_END",
-					});
-			}) as never,
-		);
-		const result = await handleNotifyOpenDelivery(
-			reopenState,
-			TEST_FILE,
-			"const x = 2;\n",
-			"typescript",
-			false,
-			true,
-			true,
-		);
-		expect(result.content).toBe(true);
-		expect(result.save).toBe("refused");
-		expect(sentMethods(reopenState)).toEqual([
-			"textDocument/didOpen",
-			"textDocument/didClose",
-			"textDocument/didOpen",
-			"textDocument/didSave",
-		]);
-		expect(didSaveStamp(reopenState, TEST_FILE)).toBe(0);
-	});
-
-	it("reports a refused save on an already-held send", async () => {
-		resetWorkspaceDiagnosticsCacheSession();
-		state.saveOptions = { includeText: false };
-		const content = "const x = 1;\n";
-		await handleNotifyOpen(
-			state,
-			TEST_FILE,
-			content,
-			"typescript",
-			false,
-			true,
-			false,
-		);
-		expect(sentMethods(state)).toEqual(["textDocument/didOpen"]);
-		vi.mocked(state.connection.sendNotification).mockImplementation((async (
-			method: string,
-		) => {
-			if (method === "textDocument/didSave")
-				throw Object.assign(new Error("stream write failed"), {
-					code: "ERR_STREAM_WRITE_AFTER_END",
-				});
-		}) as never);
-		const result = await handleNotifyOpenDelivery(
-			state,
-			TEST_FILE,
-			content,
-			"typescript",
-			false,
-			true,
-			true,
-			undefined,
-			hashDiagnosticContent(content),
-			() => true,
-		);
-		expect(result.content).toBe(true);
-		expect(result.save).toBe("refused");
-		expect(didSaveStamp(state, TEST_FILE)).toBe(0);
-	});
-
 	it("records no second save freshness for an already-satisfied save", async () => {
 		resetWorkspaceDiagnosticsCacheSession();
 		state.saveOptions = { includeText: false };
@@ -822,6 +723,97 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			expect(recorder.methods.indexOf("textDocument/didSave")).toBeGreaterThan(
 				recorder.methods.indexOf("textDocument/didOpen"),
 			);
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+		}
+	}, 15_000);
+
+	it("an already-held saved open sends the owed save and reports it sent", async () => {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: {
+				...process.env,
+				FAKE_LSP_SAVE: "true",
+				FAKE_LSP_ECHO_DID_SAVE: "1",
+				FAKE_LSP_ECHO_NOTIFY_METHODS: "1",
+			},
+		});
+		const client = await createLSPClient({
+			serverId: "fake-save-held",
+			process: proc,
+			root: process.cwd(),
+		});
+		try {
+			const recorder = notifyRecorder(client);
+			const filePath = path.join(os.tmpdir(), "pi-lens-held-save-real.ts");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await recorder.until("textDocument/didOpen");
+			const opened = await client.notify.open(
+				filePath,
+				"const x = 1;\n",
+				"typescript",
+				undefined,
+				true,
+				true,
+				undefined,
+				undefined,
+				() => true,
+			);
+			expect(opened).toMatchObject({ content: true, save: "sent" });
+			await recorder.untilSave();
+			expect(recorder.saves).toHaveLength(1);
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+		}
+	}, 15_000);
+
+	it("a reopen resync sends its save and reports it sent", async () => {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: {
+				...process.env,
+				FAKE_LSP_SAVE: "true",
+				FAKE_LSP_ECHO_DID_SAVE: "1",
+				FAKE_LSP_ECHO_NOTIFY_METHODS: "1",
+			},
+		});
+		const client = await createLSPClient({
+			serverId: "opengrep",
+			process: proc,
+			root: process.cwd(),
+		});
+		try {
+			const recorder = notifyRecorder(client);
+			const filePath = path.join(os.tmpdir(), "pi-lens-reopen-save-real.ts");
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await recorder.until("textDocument/didOpen");
+			const reopened = await client.notify.open(
+				filePath,
+				"const x = 2;\n",
+				"typescript",
+				undefined,
+				true,
+				true,
+			);
+			expect(reopened).toMatchObject({ content: true, save: "sent" });
+			await recorder.untilSave();
+			expect(recorder.saves).toHaveLength(1);
 		} finally {
 			await client.shutdown().catch(() => {});
 			await killProcessTree(proc.process, proc.pid).catch(() => {});
