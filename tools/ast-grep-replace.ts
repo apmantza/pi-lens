@@ -7,6 +7,7 @@
 import * as path from "node:path";
 import { Type } from "../clients/deps/typebox.js";
 import type { AstGrepClient } from "../clients/ast-grep-client.js";
+import { runInFileProject } from "../clients/project-code-admission.js";
 import { combineAbortSignals } from "../clients/deadline-utils.js";
 import type { LineageHandle } from "../clients/session-scope.js";
 import {
@@ -232,7 +233,14 @@ export function createAstGrepReplaceTool(
 					details: {},
 				};
 			}
-			if (!(await astGrepClient.ensureAvailable())) {
+			const searchPaths = pathsRead.entries;
+			const sessionRoot = path.resolve(ctx.cwd ?? process.cwd());
+			const inFileProject = <T>(run: () => Promise<T>): Promise<T> =>
+				searchPaths.reduceRight(
+					(next, file) => () => runInFileProject(file, sessionRoot, next),
+					run,
+				)();
+			if (!(await inFileProject(() => astGrepClient.ensureAvailable()))) {
 				logOutcome("error", { errorRaw: "ast-grep CLI not found" });
 				return {
 					content: [
@@ -262,12 +270,10 @@ export function createAstGrepReplaceTool(
 					details: {},
 				};
 			}
-			const searchPaths = pathsRead.entries;
 			// #5417: an apply refuses the session's writable roots in the client (a
 			// sibling repo, a vendor path). The workspace root is the call's cwd,
 			// which `paths` resolved against. `autofix.enabled=false` does not
 			// disable this agent-chosen apply (#6445).
-			const sessionRoot = path.resolve(ctx.cwd ?? process.cwd());
 
 			// Phase 3: structural-intent params → synthesize YAML with fix: field
 			if (
@@ -304,11 +310,14 @@ export function createAstGrepReplaceTool(
 						details: {},
 					};
 				}
-				const ruleResult = await astGrepClient.replaceWithRule(
-					ruleYaml,
-					searchPaths,
-					applyFlag,
-					{ lineage, toolCallId: _toolCallId, sessionId, signal, sessionRoot },
+				const ruleResult = await inFileProject(() =>
+					astGrepClient.replaceWithRule(ruleYaml, searchPaths, applyFlag, {
+						lineage,
+						toolCallId: _toolCallId,
+						sessionId,
+						signal,
+						sessionRoot,
+					}),
 				);
 				if (ruleResult.stalePreview) {
 					logOutcome("error", { errorRaw: "stale_preview" });
@@ -359,20 +368,15 @@ export function createAstGrepReplaceTool(
 				};
 			}
 
-			const result = await astGrepClient.replace(
-				pattern,
-				rewrite,
-				lang,
-				searchPaths,
-				applyFlag,
-				{
+			const result = await inFileProject(() =>
+				astGrepClient.replace(pattern, rewrite, lang, searchPaths, applyFlag, {
 					strictness,
 					lineage,
 					toolCallId: _toolCallId,
 					sessionId,
 					signal,
 					sessionRoot,
-				},
+				}),
 			);
 
 			if (result.stalePreview) {

@@ -13,12 +13,20 @@
 
 import * as path from "node:path";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { isWithinIdentity } from "./path-utils.js";
+import { detectFileKind } from "./file-kinds.js";
+import {
+	isWithinIdentity,
+	pathsEqual,
+	realpathOrResolve,
+} from "./path-utils.js";
+import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
 import {
 	getProjectTrustState,
 	PROJECT_CODE_REFUSED,
 	readAdoptedProjectTrust,
+	withProjectTrustRefused,
 } from "./project-trust.js";
+import { resolveGitCheckout } from "./review-graph/git-identity.js";
 import {
 	isUntrustedProjectPath,
 	withUnadmittedRootSpawns,
@@ -69,6 +77,67 @@ async function rootMayRunItsCode(
 	if (!session && (inside || around || isUntrustedProjectPath(root)))
 		return false;
 	return (await readAdoptedProjectTrust(root, undefined, inside)) === "trusted";
+}
+
+/**
+ * The project folder a file belongs to. A file under the session root stays
+ * bounded by it: its project is the session's own unless a package inside
+ * names itself. A file outside is bounded by pi's home ceiling.
+ */
+function fileProjectRoot(file: string, sessionRoot: string): string {
+	const resolved = realpathOrResolve(file);
+	const session = realpathOrResolve(sessionRoot);
+	const underSession = isWithinIdentity(resolved, session);
+	const options = underSession ? { cwd: session } : {};
+	const kind = detectFileKind(resolved);
+	const named =
+		(kind
+			? resolveProjectRoot(resolved, `language:${kind}`, options)?.root
+			: undefined) ??
+		resolveProjectRoot(resolved, "language:jsts", {
+			...options,
+			rootMarkers: PROJECT_ROOT_MARKERS,
+		})?.root;
+	if (named) return realpathOrResolve(named);
+	return underSession ? session : path.dirname(resolved);
+}
+
+/**
+ * Run `run`, the edit work for `file`, only when the file's own project may
+ * run its code. The file's nearest project root and the git checkout that
+ * holds it are both asked through {@link rootMayRunItsCode}; either refused
+ * runs the work inside both refusal scopes, so every child sees the refusal
+ * and no executable from the root starts. A file whose only root is the
+ * session root keeps today's behaviour with no trust-store read.
+ */
+export async function runInFileProject<T>(
+	file: string,
+	sessionRoot: string,
+	run: () => T | Promise<T>,
+): Promise<T> {
+	const session = realpathOrResolve(sessionRoot);
+	const projectRoot = fileProjectRoot(file, session);
+	const checkoutRoot = resolveGitCheckout(
+		path.dirname(realpathOrResolve(file)),
+	)?.root;
+	const roots: string[] = [];
+	for (const root of [projectRoot, checkoutRoot]) {
+		if (root !== undefined && !roots.some((known) => pathsEqual(known, root)))
+			roots.push(realpathOrResolve(root));
+	}
+	if (roots.length === 1 && pathsEqual(roots[0]!, session)) return run();
+	const refused: string[] = [];
+	for (const root of roots) {
+		if (!(await rootMayRunItsCode(root, session))) refused.push(root);
+	}
+	if (refused.length === 0) return run();
+	const scopeRoot =
+		refused.find((candidate) =>
+			refused.every((other) => isWithinIdentity(other, candidate)),
+		) ?? refused[0]!;
+	return withProjectTrustRefused(() =>
+		withUnadmittedRootSpawns(scopeRoot, run),
+	);
 }
 
 /**

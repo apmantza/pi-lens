@@ -46,6 +46,7 @@ import { queueAgentAdvisory } from "./agent-nudge.js";
 import { holdFileMutationQueue } from "./file-mutation-queue.js";
 import { renderFixRunLoss } from "./fix-run-restore.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
+import { runInFileProject } from "./project-code-admission.js";
 import { recordPiLensWrite } from "./mutation-bridge.js";
 import { noteCascadeWrite } from "./cascade-format.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
@@ -279,26 +280,27 @@ async function drainAgentEnd(
 	const syncDrainWrite = async (
 		filePath: string,
 		read: () => { content: string; readStamp: number },
-	): Promise<LspResyncOutcome | undefined> => {
-		if (
-			session.guardedWrite(filePath, () =>
-				lspService.guardedWrite(filePath, () => true),
-			)
-		) {
-			const { content, readStamp } = read();
-			return resyncLspFile(
-				filePath,
-				content,
-				true,
-				false,
-				getFlag,
-				dbg,
-				readStamp,
-			);
-		}
-		await resyncHeldLspDocument(filePath);
-		return undefined;
-	};
+	): Promise<LspResyncOutcome | undefined> =>
+		runInFileProject(filePath, ctxCwd ?? runtime.projectRoot, async () => {
+			if (
+				session.guardedWrite(filePath, () =>
+					lspService.guardedWrite(filePath, () => true),
+				)
+			) {
+				const { content, readStamp } = read();
+				return resyncLspFile(
+					filePath,
+					content,
+					true,
+					false,
+					getFlag,
+					dbg,
+					readStamp,
+				);
+			}
+			await resyncHeldLspDocument(filePath);
+			return undefined;
+		});
 	const { claimed, staleClaimed, deferredToOwner, droppedOrphans } =
 		runtime.claimDeferredMutations(
 			currentSessionId,
@@ -671,16 +673,21 @@ async function drainAgentEnd(
 		const fixHold = holdFileMutationQueue(filePath);
 		let restoring: Awaited<ReturnType<typeof runAutofix>>["restoring"];
 		try {
-			const result = await runAutofix(
+			const result = await runInFileProject(
 				filePath,
-				record.cwd,
-				getFlag,
-				dbg,
-				{ biomeClient, ruffClient, fixedThisTurn },
-				getFlagSource,
-				fixHold,
 				ctxCwd ?? runtime.projectRoot,
-				ownWrite,
+				() =>
+					runAutofix(
+						filePath,
+						record.cwd,
+						getFlag,
+						dbg,
+						{ biomeClient, ruffClient, fixedThisTurn },
+						getFlagSource,
+						fixHold,
+						ctxCwd ?? runtime.projectRoot,
+						ownWrite,
+					),
 			);
 			restoring = result.restoring;
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
@@ -911,16 +918,21 @@ async function drainAgentEnd(
 				// child settles.
 				const formatHold = holdFileMutationQueue(filePath);
 				try {
-					const phase = runFormatPhase(
+					const phase = runInFileProject(
 						filePath,
-						getFormatService,
-						dbg,
-						ambientSignal,
-						DEFERRED_FORMAT_BUDGET_MS,
-						"agent_settled",
-						formatHold,
 						ctxCwd ?? runtime.projectRoot,
-						ownWrite,
+						() =>
+							runFormatPhase(
+								filePath,
+								getFormatService,
+								dbg,
+								ambientSignal,
+								DEFERRED_FORMAT_BUDGET_MS,
+								"agent_settled",
+								formatHold,
+								ctxCwd ?? runtime.projectRoot,
+								ownWrite,
+							),
 					).finally(() => formatHold?.release());
 					work[index] = {
 						record,
@@ -936,11 +948,13 @@ async function drainAgentEnd(
 					const abandoned = work[index]?.result?.abandoned;
 					if (abandoned) {
 						lateFormatCompletions.push(
-							chainLateFormatResync(
-								abandoned,
-								"deferred",
-								{ toolName: "agent_end", filePath, startedAt: fileStart },
-								dbg,
+							runInFileProject(filePath, ctxCwd ?? runtime.projectRoot, () =>
+								chainLateFormatResync(
+									abandoned,
+									"deferred",
+									{ toolName: "agent_end", filePath, startedAt: fileStart },
+									dbg,
+								),
 							),
 						);
 					}
@@ -953,70 +967,87 @@ async function drainAgentEnd(
 							unsettledFormatPaths.add(filePath);
 							publishUnsettled();
 						}
-						void (async () => {
-							let outcome: LspResyncOutcome | "stale-session" | "read-failed" =
-								"stale-session";
-							try {
-								// #3599: the abandoned formatter's command resolution can outlive
-								// every leaf bound (an auto-install has none), so wait for the
-								// formatter under the drain's own budget instead of forever. A
-								// wait that expires is a degradation, recorded once by
-								// `bounded()` as `off_hook:deferred-format-post-exit-resync`.
-								const formatterSettling = phase
-									.then((summary) => summary.abandoned)
-									.then(() => true as const);
-								const formatterSettled = await bounded(formatterSettling, {
-									ms: DEFERRED_FORMAT_BUDGET_MS,
-									signal: ambientSignal,
-									hook: "off_hook",
-									label: "deferred-format-post-exit-resync",
-								});
-								if (formatterSettled === undefined) {
-									// The formatter is still running, so a read now could publish
-									// bytes it is about to replace. Report this resync as abandoned
-									// and chain the same resync onto the formatter's settlement
-									// instead (#3828): it parks no awaiting task and holds no
-									// resource, it is one more reaction on a promise the formatter
-									// already owns.
-									outcome = "abandoned";
-									// Held-only in every case (#3828): the install can outlive
-									// the client (idle eviction), and this must never open a
-									// file or spawn for it.
-									lateFormatCompletions.push(
-										chainLateFormatResync(
-											formatterSettling,
-											"deferred",
-											{ toolName: "agent_end", filePath, startedAt: fileStart },
-											dbg,
-										),
+						void runInFileProject(
+							filePath,
+							ctxCwd ?? runtime.projectRoot,
+							async () => {
+								let outcome:
+									| LspResyncOutcome
+									| "stale-session"
+									| "read-failed" = "stale-session";
+								try {
+									// #3599: the abandoned formatter's command resolution can outlive
+									// every leaf bound (an auto-install has none), so wait for the
+									// formatter under the drain's own budget instead of forever. A
+									// wait that expires is a degradation, recorded once by
+									// `bounded()` as `off_hook:deferred-format-post-exit-resync`.
+									const formatterSettling = phase
+										.then((summary) => summary.abandoned)
+										.then(() => true as const);
+									const formatterSettled = await bounded(formatterSettling, {
+										ms: DEFERRED_FORMAT_BUDGET_MS,
+										signal: ambientSignal,
+										hook: "off_hook",
+										label: "deferred-format-post-exit-resync",
+									});
+									if (formatterSettled === undefined) {
+										// The formatter is still running, so a read now could publish
+										// bytes it is about to replace. Report this resync as abandoned
+										// and chain the same resync onto the formatter's settlement
+										// instead (#3828): it parks no awaiting task and holds no
+										// resource, it is one more reaction on a promise the formatter
+										// already owns.
+										outcome = "abandoned";
+										// Held-only in every case (#3828): the install can outlive
+										// the client (idle eviction), and this must never open a
+										// file or spawn for it.
+										lateFormatCompletions.push(
+											runInFileProject(
+												filePath,
+												ctxCwd ?? runtime.projectRoot,
+												() =>
+													chainLateFormatResync(
+														formatterSettling,
+														"deferred",
+														{
+															toolName: "agent_end",
+															filePath,
+															startedAt: fileStart,
+														},
+														dbg,
+													),
+											),
+										);
+									} else {
+										// #3528 r1 F1, #3576: a replaced session or a retired LSP
+										// service gets no touch that would spawn a server.
+										outcome =
+											(await syncDrainWrite(filePath, () => {
+												const readStamp = performance.now();
+												return {
+													readStamp,
+													content: nodeFs.readFileSync(filePath, "utf-8"),
+												};
+											})) ?? "stale-session";
+									}
+								} catch (err) {
+									outcome = "read-failed";
+									dbg(
+										`agent_end deferred_format post-exit resync failed for ${filePath}: ${err}`,
 									);
-								} else {
-									// #3528 r1 F1, #3576: a replaced session or a retired LSP
-									// service gets no touch that would spawn a server.
-									outcome =
-										(await syncDrainWrite(filePath, () => {
-											const readStamp = performance.now();
-											return {
-												readStamp,
-												content: nodeFs.readFileSync(filePath, "utf-8"),
-											};
-										})) ?? "stale-session";
 								}
-							} catch (err) {
-								outcome = "read-failed";
-								dbg(
-									`agent_end deferred_format post-exit resync failed for ${filePath}: ${err}`,
-								);
-							}
-							logLatency({
-								type: "phase",
-								toolName: "agent_end",
-								filePath,
-								phase: "deferred_format_post_exit_resync",
-								durationMs: Date.now() - fileStart,
-								metadata: { outcome },
-							});
-						})();
+								logLatency({
+									type: "phase",
+									toolName: "agent_end",
+									filePath,
+									phase: "deferred_format_post_exit_resync",
+									durationMs: Date.now() - fileStart,
+									metadata: { outcome },
+								});
+							},
+						).catch(() => {
+							// none: the detached resync logs its own failures inside the try/catch above; a scope lookup failure has no hook left to surface to.
+						});
 					}
 				} catch (err) {
 					work[index] = {

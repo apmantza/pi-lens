@@ -26,6 +26,7 @@ import { PathKeyedMap } from "./path-keyed-map.js";
 import {
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
+	realpathOrResolve,
 	toDisplayPath,
 } from "./path-utils.js";
 import { resolveProjectRoot } from "./tool-cwd.js";
@@ -125,6 +126,7 @@ import type { FormatService } from "./format-service.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
+import { unadmittedSpawnRoot } from "./session-repository.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
@@ -823,6 +825,13 @@ function refuseUntrustedAutofix(toolName: string): boolean {
 		kind: "autofix-agreement-unavailable",
 		subject: `autofix:${toolName}`,
 		reason: `the project is not trusted for ${toolName} config execution`,
+	});
+	const root = unadmittedSpawnRoot();
+	recordDegradationOnce({
+		kind: "trust-refusal",
+		subject:
+			root === undefined ? toolName : `${toolName}:${realpathOrResolve(root)}`,
+		reason: PROJECT_CODE_REFUSED,
 	});
 	return true;
 }

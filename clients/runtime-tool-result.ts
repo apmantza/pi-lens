@@ -83,6 +83,7 @@ import {
 } from "./path-utils.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import { resolveLanguageRootForFile } from "./language-profile.js";
+import { runInFileProject } from "./project-code-admission.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	classifyMutatingTool,
@@ -1882,91 +1883,93 @@ async function dispatchPipelineAnalysis(args: {
 	// server answered for, so a crash, timeout or abort leaves the file's
 	// pending cascade errors standing at turn end.
 	let cascadeWrite = noteCascadeWrite(filePath, []);
-	const pipelinePromise = runPipeline(
-		{
-			signal: deps.signal,
-			inlineDeliveryAvailable: () =>
-				!args.delivery.abandoned && !deps.hostDelivery?.abandoned,
-			filePath,
-			cwd: dispatchCwd,
-			projectRoot: turnStateCwd,
-			analysisRootMode,
-			toolName: event.toolName,
-			autofixMode,
-			allowAutonomousWriters,
-			bytesAuthored,
-			...(withheldEvidence !== undefined && { withheldEvidence }),
-			modifiedRanges,
-			// #4484 r2: read when the dispatch returns, so a collect-later answer
-			// absorbed meanwhile is part of what the run carries forward.
-			transcript: deps.transcript,
-			priorInlineBlockers: () =>
-				runtime.blockers.getInlineBlockerDiagnostics(filePath),
-			// #4484 round 3: what those blockers' lines refer to.
-			priorAnalysisAnchor: () => runtime.blockers.getAnalysisAnchor(filePath),
-			ownWrite: holdBlockersOverOwnWrite(runtime),
-			telemetry: {
-				model: runtime.telemetryModel,
-				// #4943: the writing session, which the log rows and a collect-later
-				// answer (`PendingRunnerFindings.sessionId`) are keyed by.
-				sessionId: deps.sessionId ?? runtime.telemetrySessionId,
-				turnIndex: runtime.turnIndex,
-				writeIndex,
-				orderTurn: writeOrderTurn,
-				modelId: runtime.telemetryModelId,
-				provider: runtime.telemetryProviderId,
-			},
-			getFlag,
-			getFlagSource,
-			dbg,
-			// #451: hand the deferred cascade live sequence accessors so the
-			// review-graph builder can skip its per-build O(project) sweep when
-			// only pi-observed edits happened. projectSeq is a function because the
-			// cascade runs after this returns (#450) — read current, not captured.
-			seqState: {
-				projectSeq: () => runtime.projectSeq,
-				getFilesChangedSince: (seq: number) =>
-					runtime.getFilesChangedSince(seq),
-			},
-			// The settle clock is live because the deferred cascade may reach its
-			// budget derivation before or after turn_end starts waiting.
-			turnEndCascadeSettleStart: () => runtime.getTurnEndCascadeSettleStart(),
-			// #348 phase 2: live reference so the deferred cascade can update the
-			// warm word index in place at the same seam as the graph rebuild.
-			// `runtime.wordIndex` is read fresh (not captured) via this closure-free
-			// property access being re-evaluated at object-literal construction
-			// time here — that's fine because runPipeline reads `ctx.wordIndex`
-			// synchronously into computeCascadeForFile's options before returning
-			// (the deferred part is the cascade's OWN execution, not this handoff).
-			wordIndex: runtime.wordIndex,
-			onWordIndexUpdated: (index) => {
-				scheduleWordIndexPersist(dispatchCwd, index, dbg);
-			},
-			sessionGeneration,
-			// #6296 r5: the owner's cascade cell object, captured at handler entry.
-			cascadeOwner,
-			// #3830: a whole-package fixer's restore ends after this result, so its
-			// loss notice is queued for the session this dispatch belongs to.
-			onFixRunLoss: (notice) =>
-				queueAgentAdvisory(notice, deps.advisoryScope ?? sessionGeneration),
-			// #3559: the re-token's turn, read when it is drawn.
-			nextWriteIndex: () => {
-				// #5834 r3: the claim follows the token to the re-read bytes, so a
-				// write after the re-read detaches it and one before it does not.
-				cascadeWrite = cascadeWrite.reread();
-				return {
+	const pipelinePromise = runInFileProject(filePath, turnStateCwd, () =>
+		runPipeline(
+			{
+				signal: deps.signal,
+				inlineDeliveryAvailable: () =>
+					!args.delivery.abandoned && !deps.hostDelivery?.abandoned,
+				filePath,
+				cwd: dispatchCwd,
+				projectRoot: turnStateCwd,
+				analysisRootMode,
+				toolName: event.toolName,
+				autofixMode,
+				allowAutonomousWriters,
+				bytesAuthored,
+				...(withheldEvidence !== undefined && { withheldEvidence }),
+				modifiedRanges,
+				// #4484 r2: read when the dispatch returns, so a collect-later answer
+				// absorbed meanwhile is part of what the run carries forward.
+				transcript: deps.transcript,
+				priorInlineBlockers: () =>
+					runtime.blockers.getInlineBlockerDiagnostics(filePath),
+				// #4484 round 3: what those blockers' lines refer to.
+				priorAnalysisAnchor: () => runtime.blockers.getAnalysisAnchor(filePath),
+				ownWrite: holdBlockersOverOwnWrite(runtime),
+				telemetry: {
+					model: runtime.telemetryModel,
+					// #4943: the writing session, which the log rows and a collect-later
+					// answer (`PendingRunnerFindings.sessionId`) are keyed by.
+					sessionId: deps.sessionId ?? runtime.telemetrySessionId,
 					turnIndex: runtime.turnIndex,
-					orderTurn: runtime.writeOrderTurn,
-					writeIndex: runtime.nextWriteIndex(),
-				};
+					writeIndex,
+					orderTurn: writeOrderTurn,
+					modelId: runtime.telemetryModelId,
+					provider: runtime.telemetryProviderId,
+				},
+				getFlag,
+				getFlagSource,
+				dbg,
+				// #451: hand the deferred cascade live sequence accessors so the
+				// review-graph builder can skip its per-build O(project) sweep when
+				// only pi-observed edits happened. projectSeq is a function because the
+				// cascade runs after this returns (#450) — read current, not captured.
+				seqState: {
+					projectSeq: () => runtime.projectSeq,
+					getFilesChangedSince: (seq: number) =>
+						runtime.getFilesChangedSince(seq),
+				},
+				// The settle clock is live because the deferred cascade may reach its
+				// budget derivation before or after turn_end starts waiting.
+				turnEndCascadeSettleStart: () => runtime.getTurnEndCascadeSettleStart(),
+				// #348 phase 2: live reference so the deferred cascade can update the
+				// warm word index in place at the same seam as the graph rebuild.
+				// `runtime.wordIndex` is read fresh (not captured) via this closure-free
+				// property access being re-evaluated at object-literal construction
+				// time here — that's fine because runPipeline reads `ctx.wordIndex`
+				// synchronously into computeCascadeForFile's options before returning
+				// (the deferred part is the cascade's OWN execution, not this handoff).
+				wordIndex: runtime.wordIndex,
+				onWordIndexUpdated: (index) => {
+					scheduleWordIndexPersist(dispatchCwd, index, dbg);
+				},
+				sessionGeneration,
+				// #6296 r5: the owner's cascade cell object, captured at handler entry.
+				cascadeOwner,
+				// #3830: a whole-package fixer's restore ends after this result, so its
+				// loss notice is queued for the session this dispatch belongs to.
+				onFixRunLoss: (notice) =>
+					queueAgentAdvisory(notice, deps.advisoryScope ?? sessionGeneration),
+				// #3559: the re-token's turn, read when it is drawn.
+				nextWriteIndex: () => {
+					// #5834 r3: the claim follows the token to the re-read bytes, so a
+					// write after the re-read detaches it and one before it does not.
+					cascadeWrite = cascadeWrite.reread();
+					return {
+						turnIndex: runtime.turnIndex,
+						orderTurn: runtime.writeOrderTurn,
+						writeIndex: runtime.nextWriteIndex(),
+					};
+				},
 			},
-		},
-		{
-			biomeClient: biomeClient!,
-			ruffClient: ruffClient!,
-			getFormatService,
-			fixedThisTurn,
-		},
+			{
+				biomeClient: biomeClient!,
+				ruffClient: ruffClient!,
+				getFormatService,
+				fixedThisTurn,
+			},
+		),
 	);
 	const pipelineTelemetry: InFlightPipeline = {
 		promise: pipelinePromise,

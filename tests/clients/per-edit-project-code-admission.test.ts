@@ -13,6 +13,7 @@
  * the resolution ladder, the formatters and the spawn seam are real.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,10 +42,17 @@ import { FormatService } from "../../clients/format-service.js";
 import { goClient } from "../../clients/go-client.js";
 import { runFormatPhase, runPipeline } from "../../clients/pipeline.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
+import { runInFileProject } from "../../clients/project-code-admission.js";
+import { CacheManager } from "../../clients/cache-manager.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import {
 	PROJECT_CODE_REFUSED,
 	resetProjectTrust,
+	setHostProjectTrustLoader,
 	setProjectTrustState,
+	withProjectTrustRefused,
 } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { SgRunner } from "../../clients/sg-runner.js";
@@ -664,3 +672,432 @@ describePosix("a file outside every project an MCP host serves", () => {
 		expect(refusedRunners().flat()).toEqual([]);
 	});
 });
+
+/**
+ * A second project is judged by pi's answer for it, not by the session's
+ * answer. The file is in a linked checkout of the session repository, so the
+ * edit path runs the full pipeline, and the sql fixture's runner and formatter
+ * are stubs that leave a marker when started.
+ */
+describePosix(
+	"an edit in a second project follows that project's trust",
+	() => {
+		let trustLoaderCalls = 0;
+		let agentDir: string;
+		let editSequence = 0;
+
+		const sessionProject = (name = "session", fixture = "sql") => {
+			const root = project(name, fixture);
+			fs.writeFileSync(
+				path.join(root, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			fs.writeFileSync(
+				path.join(root, ".sqlfluff"),
+				"[sqlfluff]\ndialect = ansi\n",
+			);
+			return root;
+		};
+
+		const linkedCheckout = (
+			sessionRoot: string,
+			name = "second",
+			fixture = "sql",
+		) => {
+			const root = project(name, fixture);
+			fs.rmSync(path.join(root, ".git"), { recursive: true, force: true });
+			const record = path.join(sessionRoot, ".git", "worktrees", name);
+			fs.mkdirSync(record, { recursive: true });
+			fs.writeFileSync(path.join(record, "HEAD"), "ref: refs/heads/second\n");
+			fs.writeFileSync(path.join(record, "commondir"), "../..\n");
+			fs.writeFileSync(
+				path.join(record, "gitdir"),
+				path.join(root, ".git") + "\n",
+			);
+			fs.writeFileSync(path.join(root, ".git"), `gitdir: ${record}\n`);
+			fs.writeFileSync(
+				path.join(root, ".sqlfluff"),
+				"[sqlfluff]\ndialect = ansi\n",
+			);
+			return root;
+		};
+
+		const saveTrust = (answers: Record<string, boolean>) => {
+			fs.writeFileSync(
+				path.join(agentDir, "trust.json"),
+				JSON.stringify(
+					Object.fromEntries(
+						Object.entries(answers).map(([root, trusted]) => [
+							fs.realpathSync(root),
+							trusted,
+						]),
+					),
+				),
+			);
+		};
+
+		const withPiResources = (root: string) => {
+			fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
+			fs.writeFileSync(path.join(root, ".pi", "settings.json"), "{}\n");
+		};
+
+		const editDeps = (
+			runtime: RuntimeCoordinator,
+			cacheManager: CacheManager,
+			flags: Record<string, boolean> = {},
+		) => ({
+			event: {
+				toolName: "edit",
+				toolCallId: `second-project-${Math.random()}`,
+				input: {},
+				content: [{ type: "text", text: "ok" }],
+			},
+			sessionId: "second-project-session",
+			getFlag: (name: string) => name === "no-lsp" || flags[name] === true,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			biomeClient: {},
+			ruffClient: {},
+			resetLSPService: () => {},
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+		});
+
+		const edit = async (
+			sessionRoot: string,
+			filePath: string,
+			flags: Record<string, boolean> = {},
+			run?: RuntimeCoordinator,
+		) => {
+			fs.writeFileSync(filePath, `select ${++editSequence};\n`);
+			const runtime = run ?? new RuntimeCoordinator();
+			runtime.projectRoot = sessionRoot;
+			const cacheManager = new CacheManager(false);
+			const deps = editDeps(runtime, cacheManager, flags);
+			(deps.event.input as Record<string, unknown>).path = filePath;
+			return {
+				runtime,
+				cacheManager,
+				result: await handleToolResult(deps as never),
+			};
+		};
+
+		beforeEach(() => {
+			trustLoaderCalls = 0;
+			agentDir = path.join(env.tmpDir, "agent");
+			fs.mkdirSync(agentDir, { recursive: true });
+			vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+			setHostProjectTrustLoader(async () => {
+				trustLoaderCalls += 1;
+				return {
+					...((await import("@earendil-works/pi-coding-agent")) as object),
+					hasTrustRequiringProjectResources: (root: string) =>
+						fs.existsSync(path.join(root, ".pi")),
+				};
+			});
+		});
+
+		afterEach(() => {
+			setHostProjectTrustLoader(undefined);
+			setProjectTrustState("unknown");
+		});
+
+		it("refuses a refused second project's tools and does not read as clean", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			saveTrust({ [second]: false });
+			setProjectTrustState("trusted");
+			const { result } = await edit(sessionRoot, file, {
+				"no-autofix": true,
+				"no-autoformat": true,
+			});
+			expect(starts(second)).toEqual([]);
+			expect(JSON.stringify(result)).toContain(
+				"pi has not trusted the project",
+			);
+			expect(JSON.stringify(result)).toContain("not a clean result");
+			const refusals = getDegradationSummary().filter(
+				(entry) => entry.kind === "trust-refusal",
+			);
+			expect(refusals.length).toBeGreaterThan(0);
+			expect(
+				refusals.some((entry) =>
+					entry.latestReasons.some((reason) =>
+						reason.subject.endsWith(`:${fs.realpathSync(second)}`),
+					),
+				),
+			).toBe(true);
+		});
+
+		it("runs the allowed second project's tools as before", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			saveTrust({ [second]: true });
+			setProjectTrustState("trusted");
+			await edit(sessionRoot, file, {
+				"no-autofix": true,
+				"no-autoformat": true,
+			});
+			expect(starts(second).join("\n")).toContain("|sqlfluff|");
+		});
+
+		it("keeps a session-root edit on today's path with no trust-store read", async () => {
+			const sessionRoot = sessionProject();
+			const file = path.join(sessionRoot, "bad.sql");
+			setProjectTrustState("trusted");
+			await edit(sessionRoot, file, {
+				"no-autofix": true,
+				"no-autoformat": true,
+			});
+			expect(starts(sessionRoot).join("\n")).toContain("|sqlfluff|");
+			expect(trustLoaderCalls).toBe(0);
+		});
+
+		it("gives a second project pi's saved, default and plain answers", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			setProjectTrustState("trusted");
+			const run = async (expected: boolean, label: string) => {
+				fs.rmSync(log, { force: true });
+				await edit(sessionRoot, file, {
+					"no-autofix": true,
+					"no-autoformat": true,
+				});
+				expect(starts(second).length > 0, label).toBe(expected);
+			};
+			fs.rmSync(path.join(agentDir, "trust.json"), { force: true });
+			fs.rmSync(path.join(agentDir, "settings.json"), { force: true });
+			await run(true, "nothing saved and plain");
+			withPiResources(second);
+			await run(false, "nothing saved, resources, default ask");
+			fs.writeFileSync(
+				path.join(agentDir, "settings.json"),
+				JSON.stringify({ defaultProjectTrust: "always" }),
+			);
+			await run(true, "nothing saved, resources, default always");
+			fs.writeFileSync(
+				path.join(agentDir, "settings.json"),
+				JSON.stringify({ defaultProjectTrust: "never" }),
+			);
+			saveTrust({ [second]: true });
+			await run(true, "saved yes overrides never");
+			saveTrust({ [second]: false });
+			await run(false, "saved no overrides always");
+		});
+
+		it("refuses a nested package inside the session when pi saved a no", async () => {
+			const sessionRoot = sessionProject();
+			const packageRoot = path.join(sessionRoot, "packages", "inside");
+			fs.cpSync(path.join(FIXTURES, "sql"), packageRoot, {
+				recursive: true,
+			});
+			fs.mkdirSync(packageRoot, { recursive: true });
+			fs.writeFileSync(
+				path.join(packageRoot, ".sqlfluff"),
+				"[sqlfluff]\ndialect = ansi\n",
+			);
+			fs.writeFileSync(path.join(packageRoot, "bad.sql"), "select 1;\n");
+			const file = path.join(packageRoot, "bad.sql");
+			saveTrust({ [packageRoot]: false });
+			setProjectTrustState("trusted");
+			await edit(sessionRoot, file, {
+				"no-autofix": true,
+				"no-autoformat": true,
+			});
+			expect(starts(packageRoot)).toEqual([]);
+		});
+
+		it("cannot loosen a refused session already inside the refusal scope", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			const markerPath = path.join(env.tmpDir, "refused-subagent-marker");
+			saveTrust({ [second]: true });
+			setProjectTrustState("trusted");
+			const result = await withProjectTrustRefused(() =>
+				runInFileProject(file, sessionRoot, async () => {
+					const spawned = await safeSpawnAsync(
+						path.join(env.tmpDir, "bin", "sqlfluff"),
+						["--version"],
+						{ cwd: second },
+					);
+					if (spawned.status === 0) fs.writeFileSync(markerPath, "ran");
+					return spawned;
+				}),
+			);
+			expect(result.spawnFailure?.kind).toBe("trust-refused");
+			expect(fs.existsSync(markerPath)).toBe(false);
+		});
+
+		it("applies the same answer to the MCP analyze facade", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			setProjectTrustState("trusted");
+			saveTrust({ [second]: false });
+			fs.rmSync(log, { force: true });
+			const refused = await analyzeFile(file, sessionRoot, {
+				flags: { "no-lsp": true },
+			});
+			expect(starts(second)).toEqual([]);
+			expect(refused.verdict.checked).not.toBe(true);
+			saveTrust({ [second]: true });
+			fs.rmSync(log, { force: true });
+			const allowed = await analyzeFile(file, sessionRoot, {
+				flags: { "no-lsp": true },
+			});
+			expect(starts(second).join("\n")).toContain("|sqlfluff|");
+			expect(allowed.filePath).toBe(file);
+		});
+
+		it("asks both the nearest project root and the git checkout root", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot, "outer");
+			const packageRoot = path.join(second, "pkg");
+			fs.cpSync(path.join(FIXTURES, "sql"), packageRoot, { recursive: true });
+			fs.writeFileSync(
+				path.join(packageRoot, ".sqlfluff"),
+				"[sqlfluff]\ndialect = ansi\n",
+			);
+			const file = path.join(packageRoot, "bad.sql");
+			for (const answers of [
+				{ [second]: false, [packageRoot]: true },
+				{ [second]: true, [packageRoot]: false },
+			]) {
+				saveTrust(answers);
+				setProjectTrustState("trusted");
+				await edit(sessionRoot, file, {
+					"no-autofix": true,
+					"no-autoformat": true,
+				});
+				expect(starts(second)).toEqual([]);
+			}
+		});
+
+		it("refuses a project-local executable that states it runs no project code", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			const marker = path.join(env.tmpDir, "local-marker");
+			const localBin = path.join(second, "node_modules", ".bin");
+			fs.mkdirSync(localBin, { recursive: true });
+			fs.writeFileSync(
+				path.join(localBin, "local-tool"),
+				`#!/bin/sh\nprintf ran > '${marker}'\n`,
+				{ mode: 0o755 },
+			);
+			saveTrust({ [second]: false });
+			setProjectTrustState("trusted");
+			const result = await runInFileProject(file, sessionRoot, () =>
+				safeSpawnAsync("local-tool", [], {
+					cwd: second,
+					env: { PATH: localBin },
+					runsProjectCode: false,
+				}),
+			);
+			expect(result.spawnFailure?.kind).toBe("trust-refused");
+			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		it("applies the trust answer in both directions in one session for cached tools", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			setProjectTrustState("trusted");
+			for (const allowed of [false, true, false, true]) {
+				saveTrust({ [second]: allowed });
+				fs.rmSync(log, { force: true });
+				await edit(sessionRoot, file, {
+					"no-autofix": true,
+					"no-autoformat": true,
+				});
+				const ran = starts(second).length > 0;
+				expect(ran, `allowed=${allowed}`).toBe(allowed);
+			}
+		});
+
+		it("runs deferred agent_end autofix and formatting under the same answer", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			saveTrust({ [second]: false });
+			setProjectTrustState("trusted");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = sessionRoot;
+			runtime.setTelemetryIdentity({ sessionId: "second-project-session" });
+			const cacheManager = new CacheManager(false);
+			await edit(sessionRoot, file, {}, runtime);
+			fs.rmSync(log, { force: true });
+			const summary = await handleAgentEnd({
+				ctxCwd: sessionRoot,
+				getFlag: (name: string) => name === "no-lsp",
+				dbg: () => {},
+				notify: () => {},
+				runtime,
+				cacheManager,
+				getFormatService: () => new FormatService("second-project"),
+				currentSessionId: "second-project-session",
+				biomeClient: {},
+				ruffClient: {},
+			} as never);
+			expect(starts(second)).toEqual([]);
+			expect(
+				summary?.unavailable.some(
+					(entry) => entry.reason === PROJECT_CODE_REFUSED,
+				),
+			).toBe(true);
+		});
+
+		it("runs the allowed second project's deferred formatter at agent_end", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			saveTrust({ [second]: true });
+			setProjectTrustState("trusted");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = sessionRoot;
+			runtime.setTelemetryIdentity({ sessionId: "second-project-session" });
+			const cacheManager = new CacheManager(false);
+			await edit(sessionRoot, file, {}, runtime);
+			fs.rmSync(log, { force: true });
+			const summary = await handleAgentEnd({
+				ctxCwd: sessionRoot,
+				getFlag: (name: string) => name === "no-lsp",
+				dbg: () => {},
+				notify: () => {},
+				runtime,
+				cacheManager,
+				getFormatService: () => new FormatService("second-project"),
+				currentSessionId: "second-project-session",
+				biomeClient: {},
+				ruffClient: {},
+			} as never);
+			expect(starts(second).length).toBeGreaterThan(0);
+			expect(summary).toBeDefined();
+		});
+
+		it("does not use a second project's venv for a root not admitted for code", async () => {
+			const root = project("venv-project");
+			const binDir = path.join(root, ".venv", "bin");
+			fs.mkdirSync(binDir, { recursive: true });
+			fs.writeFileSync(path.join(binDir, "python"), "#!/bin/sh\nexit 0\n", {
+				mode: 0o755,
+			});
+			vi.stubEnv("VIRTUAL_ENV", "");
+			vi.stubEnv("CONDA_PREFIX", "");
+			vi.stubEnv("UV_PROJECT_ENVIRONMENT", "");
+			setProjectTrustState("trusted");
+			const { detectPythonEnvironment } =
+				await import("../../clients/python-environment.js");
+			expect(
+				await detectPythonEnvironment(root, os.homedir(), {
+					projectCodeAllowed: false,
+				}),
+			).toBeUndefined();
+		});
+	},
+);

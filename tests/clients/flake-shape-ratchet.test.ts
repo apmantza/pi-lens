@@ -1574,7 +1574,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/per-edit-project-code-admission.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the claim is that no tool starts in an untrusted project; only a real child that records its own start shows what the spawn gate let through",
+			"the claim is that no tool starts in an untrusted or refused second project; only a real child that records its own start shows what the spawn gate let through",
 	},
 	"real-process-spawn:clients/project-data-dir-slug.test.ts": {
 		detector: "real-process-spawn",

@@ -432,16 +432,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"after 45011ms`.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#drainAgentEnd:aeec4a09~51275360": {
-		family: "hook-await",
-		site: "agent_settled",
-		reason:
-			"`runAutofix` on the deferred drain: per-runner spawn timeouts " +
-			"exist at the leaf, nothing bounds the phase above them. #3506 " +
-			"hands it a hold on pi's per-file mutation queue, which each " +
-			"fixer branch enters after its resolver (same await, same key).",
-		owner: "#2523 slice 2",
-	},
 	"clients/runtime-agent-end.ts#drainAgentEnd:b8100bef~7c97ebe3": {
 		family: "hook-await",
 		site: "agent_settled",
@@ -452,6 +442,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"builds a service or spawns, and each resync is one bounded notify " +
 			"write, at most four per drift pass. The pass above it has no " +
 			"aggregate bound, like the live resync it replaces.",
+		owner: "#2523 slice 2",
+	},
+	"clients/runtime-agent-end.ts#drainAgentEnd:c6870955~51275360": {
+		family: "hook-await",
+		site: "agent_settled",
+		reason:
+			"`runAutofix` through `runInFileProject` on the deferred drain: " +
+			"per-runner spawn timeouts exist at the leaf, nothing bounds the " +
+			"phase above them. #3506 hands it a hold on pi's per-file mutation " +
+			"queue, which each fixer branch enters after its resolver (same " +
+			"await, same key).",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-agent-end.ts#drainAgentEnd:f0b9e5ad~c7623832": {
