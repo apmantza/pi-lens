@@ -2638,19 +2638,19 @@ async function runFileDiagnostics(
 	effectiveRawDiags = policy.kept;
 	const filtered = applySeverityFilter(effectiveRawDiags, severity);
 	const total = filtered.length;
-	const truncated = total > MAX_DIAGNOSTICS;
 	const primaryId = primaryServerId(absPath);
 	// PR #6027 review B4: the primary's verdict and count read every primary
-	// row, and the cap drops auxiliary rows first: sync rows arrive last, so a
-	// plain slice hid the primary's error behind a "confirmed clean" line.
-	const primaryRows = filtered.filter((d) => d.serverId === primaryId);
-	const auxiliaryRows = filtered.filter((d) => d.serverId !== primaryId);
-	const primaryDiags = primaryRows.slice(0, MAX_DIAGNOSTICS);
-	const auxiliaryDiags = auxiliaryRows.slice(
-		0,
-		MAX_DIAGNOSTICS - primaryDiags.length,
-	);
-	const limited = truncated ? [...primaryDiags, ...auxiliaryDiags] : filtered;
+	// row. #6680: the one cap ranks primary errors, other primary rows,
+	// auxiliary errors, then other auxiliary rows, and renders the kept rows in
+	// their original order.
+	const isPrimaryRow = (d: (typeof filtered)[number]) =>
+		d.serverId === primaryId;
+	const primaryRows = filtered.filter(isPrimaryRow);
+	const capped = capDiagnostics(filtered, isPrimaryRow);
+	const limited = capped.kept;
+	const primaryDiags = limited.filter(isPrimaryRow);
+	const auxiliaryDiags = limited.filter((d) => !isPrimaryRow(d));
+	const truncated = capped.truncated;
 	const unconfirmed = confirmation === "unconfirmed";
 	const verdict = reconcileWidgetFromLspResult(
 		absPath,
@@ -2746,9 +2746,7 @@ async function runFileDiagnostics(
 		if (withheldLine) lines.push("", withheldLine);
 		if (unavailable) lines.unshift(unavailable, "");
 		if (truncated) {
-			lines.unshift(
-				`Found ${total} diagnostics (showing first ${MAX_DIAGNOSTICS}; auxiliary rows dropped first):`,
-			);
+			lines.unshift(diagnosticsCapSummary(total, limited.length, capped));
 		}
 		text = lines.join("\n");
 	}
@@ -3154,6 +3152,8 @@ async function collectBatchDiagnostics(
 	lspHealthWarnings: string[];
 	total: number;
 	truncated: boolean;
+	omittedDiagnostics: number;
+	omittedErrors: number;
 	display: FileDiag[];
 	primaryDisplay: FileDiag[];
 	auxiliaryDisplay: FileDiag[];
@@ -3300,8 +3300,19 @@ async function collectBatchDiagnostics(
 	);
 	const allDiags = results.flatMap((result) => result.diagnostics);
 	const total = allDiags.length;
-	const truncated = total > MAX_DIAGNOSTICS;
-	const display = truncated ? allDiags.slice(0, MAX_DIAGNOSTICS) : allDiags;
+	// #6680: per-file primary-server lookup so a flattened multi-file list can
+	// still be split into "primary findings" vs "auxiliary findings" — `clean`/
+	// `unconfirmed` above already reflect ONLY the primary server's
+	// confirmation. The one cap ranks before keeping any row; the kept subset
+	// stays in its original display order.
+	const primaryIdByFile = new Map(
+		results.map((r) => [r.file, r.primaryServerId] as const),
+	);
+	const isPrimaryRow = (d: FileDiag): boolean =>
+		d.serverId === primaryIdByFile.get(d.file);
+	const capped = capDiagnostics(allDiags, isPrimaryRow);
+	const display = capped.kept;
+	const truncated = capped.truncated;
 	const {
 		clean,
 		unconfirmed,
@@ -3330,25 +3341,16 @@ async function collectBatchDiagnostics(
 			results.filter((result) => result.outcome === outcome).length,
 		]),
 	) as Record<BatchFileOutcome, number>;
-	// Per-file primary-server lookup so a flattened multi-file `display` list
-	// can still be split into "primary findings" vs "auxiliary findings" —
-	// `clean`/`unconfirmed` above already reflect ONLY the primary server's
-	// confirmation; this split does the same job for the listed diagnostics.
-	const primaryIdByFile = new Map(
-		results.map((r) => [r.file, r.primaryServerId] as const),
-	);
-	const primaryDisplay = display.filter(
-		(d) => d.serverId === primaryIdByFile.get(d.file),
-	);
-	const auxiliaryDisplay = display.filter(
-		(d) => d.serverId !== primaryIdByFile.get(d.file),
-	);
+	const primaryDisplay = display.filter(isPrimaryRow);
+	const auxiliaryDisplay = display.filter((d) => !isPrimaryRow(d));
 	return {
 		results,
 		fileErrors,
 		lspHealthWarnings,
 		total,
 		truncated,
+		omittedDiagnostics: capped.omitted,
+		omittedErrors: capped.omittedErrors,
 		display,
 		primaryDisplay,
 		auxiliaryDisplay,
@@ -3479,6 +3481,8 @@ async function runBatchFileDiagnostics(
 		lspHealthWarnings,
 		total,
 		truncated,
+		omittedDiagnostics,
+		omittedErrors,
 		display,
 		primaryDisplay,
 		auxiliaryDisplay,
@@ -3596,10 +3600,7 @@ async function runBatchFileDiagnostics(
 			lines.push(...auxiliaryDisplay.map(formatDisplayDiag));
 		}
 		if (truncated) {
-			lines.push(
-				"",
-				`... (${total - MAX_DIAGNOSTICS} more diagnostics not shown)`,
-			);
+			lines.push("", omittedDiagnosticsLine(omittedDiagnostics, omittedErrors));
 		}
 	}
 	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
@@ -3773,6 +3774,8 @@ async function runDirectoryDiagnostics(
 		lspHealthWarnings,
 		total,
 		truncated,
+		omittedDiagnostics,
+		omittedErrors,
 		display,
 		primaryDisplay,
 		auxiliaryDisplay,
@@ -3856,7 +3859,7 @@ async function runDirectoryDiagnostics(
 		const lines: string[] = [
 			`Directory: ${toDisplayPath(absPath)}`,
 			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
-			`Files with errors: ${new Set(display.map((d) => d.file)).size}`,
+			`Files with errors: ${new Set(results.filter((result) => result.diagnostics.length > 0).map((result) => result.file)).size}`,
 			`Total diagnostics: ${total}`,
 			...(lspHealthWarnings.length > 0
 				? ["", "LSP health warnings:", ...lspHealthWarnings.slice(0, 10)]
@@ -3896,10 +3899,7 @@ async function runDirectoryDiagnostics(
 			lines.push(...auxiliaryDisplay.map(toRelative).map(formatDisplayDiag));
 		}
 		if (truncated) {
-			lines.push(
-				"",
-				`... (${total - MAX_DIAGNOSTICS} more diagnostics not shown)`,
-			);
+			lines.push("", omittedDiagnosticsLine(omittedDiagnostics, omittedErrors));
 		}
 		if (suppressedLine) lines.push("", suppressedLine);
 		// #4638 review (F6): disclose a withheld row even beside survivors.
@@ -3949,6 +3949,110 @@ async function runDirectoryDiagnostics(
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
+
+/**
+ * #6680: the one cap for a diagnostics list. Rows are kept in priority order
+ * (primary errors, other primary rows, auxiliary errors, other auxiliary rows)
+ * and then returned in their original order. A slice before ranking let
+ * auxiliary hints in an early file decide which later primary errors survived.
+ */
+type CappedDiagnostics<T> = {
+	kept: T[];
+	truncated: boolean;
+	omitted: number;
+	omittedErrors: number;
+	omittedPrimary: number;
+	omittedAuxiliary: number;
+};
+
+function capDiagnostics<T extends { severity: number }>(
+	rows: readonly T[],
+	isPrimary: (row: T) => boolean,
+	cap = MAX_DIAGNOSTICS,
+): CappedDiagnostics<T> {
+	if (rows.length <= cap) {
+		return {
+			kept: [...rows],
+			truncated: false,
+			omitted: 0,
+			omittedErrors: 0,
+			omittedPrimary: 0,
+			omittedAuxiliary: 0,
+		};
+	}
+	const buckets: number[][] = [[], [], [], []];
+	const primaryFlags: boolean[] = [];
+	for (let index = 0; index < rows.length; index++) {
+		const row = rows[index]!;
+		const primary = isPrimary(row);
+		primaryFlags.push(primary);
+		const error = row.severity === 1;
+		const rank = primary ? (error ? 0 : 1) : error ? 2 : 3;
+		buckets[rank]!.push(index);
+	}
+	const selected: number[] = [];
+	for (const bucket of buckets) {
+		for (const index of bucket) {
+			if (selected.length >= cap) break;
+			selected.push(index);
+		}
+		if (selected.length >= cap) break;
+	}
+	selected.sort((left, right) => left - right);
+	const keptSet = new Set(selected);
+	const kept = selected.map((index) => rows[index]!);
+	let omittedErrors = 0;
+	let omittedPrimary = 0;
+	let omittedAuxiliary = 0;
+	for (let index = 0; index < rows.length; index++) {
+		if (keptSet.has(index)) continue;
+		if (rows[index]!.severity === 1) omittedErrors += 1;
+		if (primaryFlags[index]) omittedPrimary += 1;
+		else omittedAuxiliary += 1;
+	}
+	return {
+		kept,
+		truncated: true,
+		omitted: rows.length - kept.length,
+		omittedErrors,
+		omittedPrimary,
+		omittedAuxiliary,
+	};
+}
+
+function diagnosticsCapSummary(
+	total: number,
+	shown: number,
+	omitted: Pick<
+		CappedDiagnostics<unknown>,
+		"omittedErrors" | "omittedPrimary" | "omittedAuxiliary"
+	>,
+): string {
+	const reasons: string[] = [];
+	if (omitted.omittedErrors > 0) {
+		reasons.push(
+			`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? "" : "s"} not shown`,
+		);
+	} else if (omitted.omittedPrimary > 0) {
+		reasons.push(
+			`${omitted.omittedPrimary} primary row${omitted.omittedPrimary === 1 ? "" : "s"} not shown`,
+		);
+	}
+	if (omitted.omittedAuxiliary > 0)
+		reasons.push("auxiliary rows dropped first");
+	return `Found ${total} diagnostics (showing ${shown}; ${reasons.join("; ")}):`;
+}
+
+function omittedDiagnosticsLine(
+	omitted: number,
+	omittedErrors: number,
+): string {
+	const errorClause =
+		omittedErrors > 0
+			? `, including ${omittedErrors} error${omittedErrors === 1 ? "" : "s"}`
+			: "";
+	return `... (${omitted} more diagnostics not shown${errorClause})`;
+}
 
 function applySeverityFilter<T extends { severity: number }>(
 	diags: T[],
