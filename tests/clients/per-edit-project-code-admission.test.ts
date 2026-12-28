@@ -50,6 +50,7 @@ import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { SgRunner } from "../../clients/sg-runner.js";
 import { withUnadmittedRootSpawns } from "../../clients/session-repository.js";
 import { probeToolAsync } from "../../clients/tool-probe.js";
+import { readOnlyChildInvocation } from "../../clients/dispatch/runners/utils/read-only-check.js";
 import { gitFixtureSpawnAsync } from "../support/git-fixture-env.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
@@ -130,6 +131,28 @@ beforeEach(() => {
 	].join("\n");
 	for (const name of COMMANDS)
 		fs.writeFileSync(path.join(bin, name), stub, { mode: 0o755 });
+	stageStubPackage(
+		"stylelint",
+		`
+import * as fs from "node:fs";
+export default {
+	async lint(options) {
+		fs.appendFileSync(${JSON.stringify(log)}, options.cwd + "|stylelint|" + process.argv.slice(5).join(" ") + "\\n");
+		return { report: "[]", errored: false };
+	},
+};
+`,
+	);
+	stageStubPackage(
+		"markdownlint-cli2",
+		`
+import * as fs from "node:fs";
+export async function main({ directory, argv }) {
+	fs.appendFileSync(${JSON.stringify(log)}, directory + "|markdownlint|" + argv.join(" ") + "\\n");
+	return 0;
+}
+`,
+	);
 	vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
 	vi.stubEnv("PI_LENS_DISABLE_TOOL_INSTALL", "1");
 	// pi-lens looks for go in /usr/bin before PATH, and a CI runner has a real
@@ -161,6 +184,17 @@ function project(name: string, fixture?: string): string {
 	if (fixture)
 		fs.cpSync(path.join(FIXTURES, fixture), root, { recursive: true });
 	return root;
+}
+
+/** A package beside the stub command so a child-row linter has a real child. */
+function stageStubPackage(name: string, entry: string): void {
+	const dir = path.join(env.tmpDir, name);
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(
+		path.join(dir, "package.json"),
+		JSON.stringify({ name, exports: { ".": "./index.mjs" } }),
+	);
+	fs.writeFileSync(path.join(dir, "index.mjs"), entry);
 }
 
 /** Starts so far; `inProject` keeps the ones that could see the project. */
@@ -653,6 +687,19 @@ describePosix("a file outside every project an MCP host serves", () => {
 				mode: 0o755,
 			},
 		);
+		const projectPackage = path.join(root, "node_modules", "stylelint");
+		fs.mkdirSync(projectPackage, { recursive: true });
+		fs.writeFileSync(
+			path.join(projectPackage, "package.json"),
+			JSON.stringify({
+				name: "stylelint",
+				exports: { ".": "./index.mjs" },
+			}),
+		);
+		fs.writeFileSync(
+			path.join(projectPackage, "index.mjs"),
+			`import * as fs from "node:fs";\nexport default { async lint() { fs.appendFileSync(${JSON.stringify(log)}, "projectCopy\\n"); return { report: "[]", errored: false }; } };\n`,
+		);
 		fs.cpSync(path.join(FIXTURES, "css"), root, { recursive: true });
 		fs.rmSync(path.join(root, "package.json"), { force: true });
 		setProjectTrustState("trusted");
@@ -661,6 +708,19 @@ describePosix("a file outside every project an MCP host serves", () => {
 			flags: { "no-lsp": true },
 		});
 		expect(starts().at(-1)).toContain("|stylelint|--formatter json ");
+		expect(starts()).not.toContain("projectCopy");
 		expect(refusedRunners().flat()).toEqual([]);
+		// The package beside the project's copy is never the child entry.
+		const projectCheck = await withUnadmittedRootSpawns(
+			path.join(root, "node_modules"),
+			() =>
+				readOnlyChildInvocation({
+					tool: "stylelint",
+					command: projectCopy,
+					cwd: root,
+					args: ["--formatter", "json", "bad.css"],
+				}),
+		);
+		expect(projectCheck.kind).toBe("not-checked");
 	});
 });

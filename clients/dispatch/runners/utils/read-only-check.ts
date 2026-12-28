@@ -21,7 +21,8 @@
  *   A candidate entry the command admission refuses is dropped before the
  *   managed fallback. When neither has an admitted package the check is
  *   `not-checked`, which the runner maps to a stated skip, never a clean result
- *   and never the plain command.
+ *   and never the plain command. Call {@link readOnlyChildInvocation} for these
+ *   rows; {@link readOnlyCheckInvocation} handles every other row.
  * - `cannot`: no project setting makes the check write; the reason names the
  *   documentation or probe.
  */
@@ -153,14 +154,25 @@ export const READ_ONLY_CHECK_ROWS = {
 			"oxlint fixes only with --fix/--fix-suggestions; .oxlintrc.json rejects fix as an unknown field (oxlint 1.97.0 probe)",
 	},
 } as const satisfies Record<AutofixToolName, ReadOnlyCheckRow>;
-export interface ReadOnlyCheckRequest {
-	tool: AutofixToolName;
+interface ReadOnlyBaseRequest<K extends AutofixToolName> {
+	tool: K;
 	command: string;
 	cwd: string;
 	args: string[];
-	/** Target file whose bytes a `stdin` row pipes to the tool. */
-	filePath?: string;
 }
+
+type ReadOnlyNonChildTool = Exclude<AutofixToolName, ReadOnlyChildTool>;
+
+/** Request for a `flags`, `stdin` or `cannot` row; `stdin` requires the file. */
+export type ReadOnlyCheckRequest = {
+	[K in ReadOnlyNonChildTool]: ReadOnlyBaseRequest<K> &
+		((typeof READ_ONLY_CHECK_ROWS)[K]["mode"] extends "stdin"
+			? { filePath: string }
+			: { filePath?: string });
+}[ReadOnlyNonChildTool];
+
+/** Request for a `child` row. */
+export type ReadOnlyChildRequest = ReadOnlyBaseRequest<ReadOnlyChildTool>;
 
 export type ReadOnlyCheckResult =
 	| { kind: "spawn"; command: string; args: string[]; input?: string }
@@ -314,26 +326,12 @@ export type ReadOnlyStdinTool = {
 }[AutofixToolName];
 
 /**
- * Return what to spawn for a read-only diagnostics check of `tool`, or
- * `not-checked` when a `child` row's package is unavailable.
+ * Return what to spawn for a read-only diagnostics check of a `flags`, `stdin`
+ * or `cannot` row. A `child` row must call {@link readOnlyChildInvocation}.
  */
-export function readOnlyCheckInvocation(
-	request: ReadOnlyCheckRequest & {
-		tool: ReadOnlyStdinTool;
-		filePath: string;
-	},
-): Promise<ReadOnlySpawn>;
-export function readOnlyCheckInvocation(
-	request: ReadOnlyCheckRequest & { tool: ReadOnlyChildTool },
-): Promise<ReadOnlySpawn | ReadOnlyNotChecked>;
-export function readOnlyCheckInvocation(
-	request: ReadOnlyCheckRequest & {
-		tool: Exclude<AutofixToolName, ReadOnlyChildTool | ReadOnlyStdinTool>;
-	},
-): Promise<ReadOnlySpawn>;
 export async function readOnlyCheckInvocation(
 	request: ReadOnlyCheckRequest,
-): Promise<ReadOnlyCheckResult> {
+): Promise<ReadOnlySpawn> {
 	const row = READ_ONLY_CHECK_ROWS[request.tool];
 	if (row.mode === "cannot") {
 		return { kind: "spawn", command: request.command, args: request.args };
@@ -345,19 +343,27 @@ export async function readOnlyCheckInvocation(
 			args: withFlags(request.args, row),
 		};
 	}
-	if (row.mode === "stdin") {
-		if (!request.filePath) {
-			throw new Error(`read-only check for ${request.tool} needs filePath`);
-		}
-		const read = readBoundedFile(path.resolve(request.cwd, request.filePath));
-		if (read.kind !== "ok") throw read.error;
-		return {
-			kind: "spawn",
-			command: request.command,
-			args: [...request.args, "--stdin", request.filePath],
-			input: read.text,
-		};
+	if (!request.filePath) {
+		throw new Error(`read-only check for ${request.tool} needs filePath`);
 	}
+	const read = readBoundedFile(path.resolve(request.cwd, request.filePath));
+	if (read.kind !== "ok") throw read.error;
+	return {
+		kind: "spawn",
+		command: request.command,
+		args: [...request.args, "--stdin", request.filePath],
+		input: read.text,
+	};
+}
+
+/**
+ * Return what to spawn for a read-only diagnostics check of a `child` row, or
+ * `not-checked` when its package is unavailable.
+ */
+export async function readOnlyChildInvocation(
+	request: ReadOnlyChildRequest,
+): Promise<ReadOnlySpawn | ReadOnlyNotChecked> {
+	const row = READ_ONLY_CHECK_ROWS[request.tool];
 	const entry = await locateChildPackage(
 		request.command,
 		row.packageName,

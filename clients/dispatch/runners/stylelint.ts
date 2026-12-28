@@ -22,7 +22,7 @@ import {
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor, skipped } from "../types.js";
-import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
+import { readOnlyChildInvocation } from "./utils/read-only-check.js";
 
 // stylelint exit codes (its "Exit codes" docs page): 0 = no problems, 1 = a
 // fatal error, 2 = lint problems found, 78 = a configuration error.
@@ -193,7 +193,7 @@ const stylelintRunner: RunnerDefinition = {
 
 		if (!cmd) return toolAbsentSkip(cwd, { id: "stylelint" });
 
-		const invocation = await readOnlyCheckInvocation({
+		const invocation = await readOnlyChildInvocation({
 			tool: "stylelint",
 			command: cmd,
 			cwd,

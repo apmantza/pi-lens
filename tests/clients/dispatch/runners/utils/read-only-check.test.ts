@@ -11,6 +11,7 @@ import { getGlobalPiLensDir } from "../../../../../clients/file-utils.js";
 import {
 	READ_ONLY_CHECK_ROWS,
 	readOnlyCheckInvocation,
+	readOnlyChildInvocation,
 } from "../../../../../clients/dispatch/runners/utils/read-only-check.js";
 import { withUnadmittedRootSpawns } from "../../../../../clients/session-repository.js";
 import { setupTestEnvironment } from "../../../test-utils.js";
@@ -192,7 +193,7 @@ describe("read-only check table (#5310)", () => {
 		const shim = writeShim(
 			path.join(root, "node_modules", ".bin", "stylelint"),
 		);
-		const result = await readOnlyCheckInvocation({
+		const result = await readOnlyChildInvocation({
 			tool: "stylelint",
 			command: shim,
 			cwd: root,
@@ -214,7 +215,7 @@ describe("read-only check table (#5310)", () => {
 			path.join(root, "node_modules", ".bin", "stylelint"),
 		);
 
-		const result = await readOnlyCheckInvocation({
+		const result = await readOnlyChildInvocation({
 			tool: "stylelint",
 			command: shim,
 			cwd: root,
@@ -240,7 +241,7 @@ describe("read-only check table (#5310)", () => {
 		fs.mkdirSync(path.dirname(link), { recursive: true });
 		fs.symlinkSync(entry, link);
 
-		const result = await readOnlyCheckInvocation({
+		const result = await readOnlyChildInvocation({
 			tool: "stylelint",
 			command: link,
 			cwd: root,
@@ -272,7 +273,7 @@ describe("read-only check table (#5310)", () => {
 			);
 			writeShim(path.join(managedBin, binary));
 
-			const result = await readOnlyCheckInvocation({
+			const result = await readOnlyChildInvocation({
 				tool: "markdownlint",
 				command: wrapper,
 				cwd: root,
@@ -291,7 +292,7 @@ describe("read-only check table (#5310)", () => {
 
 	it("returns not-checked for a child row with no package beside the command or in the managed tree", async () => {
 		const wrapper = writeShim(path.join(root, "shims", "markdownlint-cli2"));
-		const result = await readOnlyCheckInvocation({
+		const result = await readOnlyChildInvocation({
 			tool: "markdownlint",
 			command: wrapper,
 			cwd: root,
@@ -327,7 +328,7 @@ describe("read-only check table (#5310)", () => {
 		writeShim(managedBin);
 		try {
 			const result = await withUnadmittedRootSpawns(refusedRoot, () =>
-				readOnlyCheckInvocation({
+				readOnlyChildInvocation({
 					tool: "markdownlint",
 					command,
 					cwd: root,
@@ -356,7 +357,7 @@ describe("read-only check table (#5310)", () => {
 		);
 
 		const result = await withUnadmittedRootSpawns(refusedRoot, () =>
-			readOnlyCheckInvocation({
+			readOnlyChildInvocation({
 				tool: "markdownlint",
 				command,
 				cwd: root,
@@ -379,7 +380,7 @@ describe("read-only check table (#5310)", () => {
 		);
 
 		const result = await withUnadmittedRootSpawns(refusedRoot, () =>
-			readOnlyCheckInvocation({
+			readOnlyChildInvocation({
 				tool: "markdownlint",
 				command,
 				cwd: root,
@@ -400,7 +401,7 @@ describe("read-only check table (#5310)", () => {
 			path.join(root, "node_modules", ".bin", "markdownlint-cli2"),
 		);
 
-		const result = await readOnlyCheckInvocation({
+		const result = await readOnlyChildInvocation({
 			tool: "markdownlint",
 			command: shim,
 			cwd: root,

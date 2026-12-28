@@ -22,7 +22,7 @@ import * as path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import markdownlintRunner from "../../clients/dispatch/runners/markdownlint.js";
-import { readOnlyCheckInvocation } from "../../clients/dispatch/runners/utils/read-only-check.js";
+import { readOnlyChildInvocation } from "../../clients/dispatch/runners/utils/read-only-check.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { withPlatform } from "../support/platform-stub.js";
@@ -136,7 +136,7 @@ let root: string;
 
 /** The package entry the seam locates for markdownlint, or null. */
 async function locateEntry(command: string): Promise<string | null> {
-	const invocation = await readOnlyCheckInvocation({
+	const invocation = await readOnlyChildInvocation({
 		tool: "markdownlint",
 		command,
 		cwd: root,
@@ -152,7 +152,7 @@ async function spawnNoFixLint(options: {
 	args: string[];
 	timeoutMs: number;
 }) {
-	const invocation = await readOnlyCheckInvocation({
+	const invocation = await readOnlyChildInvocation({
 		tool: "markdownlint",
 		command: options.command,
 		cwd: options.cwd,
@@ -302,7 +302,7 @@ describe("the child package locator finds the package the resolved command belon
 
 		await withPlatform("win32", async () => {
 			expect(await locateEntry("markdownlint-cli2")).toBe(entry);
-			const invocation = await readOnlyCheckInvocation({
+			const invocation = await readOnlyChildInvocation({
 				tool: "markdownlint",
 				command: "markdownlint-cli2",
 				cwd: root,
@@ -516,7 +516,7 @@ describe("markdownlint's read-only invocation runs cli2's main with fix off, in 
 		});
 
 		for (let i = 0; i < 2; i += 1) {
-			const invocation = await readOnlyCheckInvocation({
+			const invocation = await readOnlyChildInvocation({
 				tool: "markdownlint",
 				command: shim,
 				cwd: root,

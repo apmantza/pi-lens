@@ -18,7 +18,7 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import { skipped } from "../types.js";
-import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
+import { readOnlyChildInvocation } from "./utils/read-only-check.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
@@ -171,7 +171,7 @@ const markdownlintRunner: RunnerDefinition = {
 		// #5310: the shared read-only check runs cli2's `main` with fix off in a
 		// package-owned child; with no package beside the command or in the
 		// managed tree the check is skipped, never run as the plain CLI.
-		const invocation = await readOnlyCheckInvocation({
+		const invocation = await readOnlyChildInvocation({
 			tool: "markdownlint",
 			command: cmd,
 			cwd,
