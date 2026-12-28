@@ -206,6 +206,7 @@ import {
 	DEFAULT_AUX_GRACE_CEILING_MS,
 } from "./auxiliary-lifecycle.js";
 import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
+import { serverReportsNoDiagnostics } from "./wait-policy/no-diagnostics.js";
 import {
 	classifyServerWaitTier,
 	getStrategy,
@@ -5417,7 +5418,27 @@ export class LSPService {
 			// published, or did not, is then no proof of a clean file.
 			let askUnanswered = false;
 			let diagnosticsUnsupportedServerIds: string[] = [];
+			let noDiagnosticsServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
+				// #6175: ask each server's declaration once, after its negotiated
+				// capabilities: a pull provider or an observed publish keeps the wait.
+				noDiagnosticsServerIds = spawned
+					.filter((entry) => {
+						try {
+							return serverReportsNoDiagnostics(entry.info, {
+								workspaceDiagnosticsSupport:
+									entry.client.getWorkspaceDiagnosticsSupport(),
+								diagnosticsPublished: this.state.diagnosticsPublished.has(
+									entry.info.id,
+								),
+								rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
+							});
+						} catch {
+							// none: capability uncertainty keeps the ordinary wait.
+							return false;
+						}
+					})
+					.map((entry) => entry.info.id);
 				// Resolution: env wins so users can tune the cap without rebuilding.
 				// Otherwise, on the single-server hot path (primary scope), use that
 				// server's own strategy budget (wait-policy/strategies.ts) so a fast server
@@ -5964,6 +5985,17 @@ export class LSPService {
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
 						diagnosticsUnsupportedServerIds.includes(entry.info.id)
 					) {
+						return Promise.resolve(undefined);
+					}
+					// #6175: a declared no-diagnostics primary is not waited on, and its
+					// outcome is the one a timed-out primary produces on master. Mark it
+					// expired+unlapsed so the wait-outcome block derives that outcome
+					// without recording a timeout it did not have.
+					if (noDiagnosticsServerIds.includes(entry.info.id)) {
+						if (!isAuxiliary(entry.info)) {
+							expiredWaitServerIds.add(entry.info.id);
+							unlapsedWaitServerIds.add(entry.info.id);
+						}
 						return Promise.resolve(undefined);
 					}
 					// #1459: a DEFERRED server never received this content, so its version
@@ -7877,6 +7909,20 @@ export class LSPService {
 			if (collected !== undefined && auxCoveredAtMerge.size > 0) {
 				result.answeredServerIds = [...auxCoveredAtMerge];
 			}
+			// #6175: every primary server declares it reports no diagnostics. A fact
+			// about the primary only, recorded beside any auxiliary answer or gap.
+			const primaryNoDiagnostics =
+				collected !== undefined &&
+				noDiagnosticsServerIds.length > 0 &&
+				primaryEntries.length > 0 &&
+				primaryEntries.every((entry) =>
+					noDiagnosticsServerIds.includes(entry.info.id),
+				);
+			if (primaryNoDiagnostics && collected !== undefined) {
+				// #6175: the one extra field wording reads; the outcome above is the
+				// same one a timed-out primary produces on master.
+				result.primaryNoDiagnostics = true;
+			}
 			const primaryDiagnosticsUnsupported =
 				diagnosticsUnsupportedServerIds.some((serverId) =>
 					spawned.some(
@@ -8081,6 +8127,7 @@ export class LSPService {
 					}),
 					notifySkipped,
 					notifyWriteTimedOut,
+					...(noDiagnosticsServerIds.length > 0 && { noDiagnosticsServerIds }),
 					// #743: per-server detail — which servers' writes actually timed out.
 					// Absent when none did. `notifyWriteTimedOut` is the file-level "at
 					// least one" summary.

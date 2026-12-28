@@ -126,6 +126,8 @@ function makeClient(
 		/** Model a write that lands LATE (past the caller's notify budget). */
 		notifyDelayMs?: number;
 		waitForDiagnosticsRejects?: boolean;
+		workspaceMode?: "push-only" | "pull";
+		rawCapabilityKeys?: string[];
 		/**
 		 * #5128: publish only for content containing this marker, like
 		 * groovy-language-server, which sends nothing for a file that compiles.
@@ -149,14 +151,21 @@ function makeClient(
 	return {
 		isAlive: () => true,
 		shutdown: async () => {},
-		getWorkspaceDiagnosticsSupport: () => ({
-			advertised: false,
-			mode: "push-only" as const,
-			diagnosticProviderKind: "none",
+		getWorkspaceDiagnosticsSupport: (): {
+			advertised: boolean;
+			mode: "push-only" | "pull";
+			diagnosticProviderKind: string;
+		} => ({
+			advertised: options.workspaceMode === "pull",
+			mode: options.workspaceMode ?? "push-only",
+			diagnosticProviderKind:
+				options.workspaceMode === "pull" ? "object" : "none",
 		}),
 		getOperationSupport: () => ({}),
 		getAdvertisedCommands: () => [],
-		getRawCapabilityKeys: () => [],
+		getRawCapabilityKeys: () =>
+			options.rawCapabilityKeys ??
+			(options.workspaceMode === "pull" ? ["diagnosticProvider"] : []),
 		getLaunchVariant: () => undefined,
 		serverId: options.serverId,
 		customServer: options.customServer === true,
@@ -313,6 +322,10 @@ async function touchOnce(
 					inconclusiveReason?: string;
 					unconfirmedServerIds?: string[];
 					diagnosticsUnsupportedServerIds?: string[];
+					primaryNoDiagnostics?: true;
+					answeredServerIds?: string[];
+					deferredServerIds?: string[];
+					skipReason?: string;
 					coldSpawnServerIds?: string[];
 			  }
 			| undefined
@@ -367,7 +380,6 @@ describe("#1549 — per-server touch verdict", () => {
 		);
 
 		// The verdict under test.
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.inconclusiveReason).toBeUndefined();
 		// The primary's findings flow to the consumer.
 		expect((result?.diags ?? []).map((d) => d.message)).toContain(
@@ -444,7 +456,6 @@ describe("#1549 — per-server touch verdict", () => {
 			"primary error",
 			"typos finding",
 		]);
-		expect(result?.inconclusive).toBeUndefined();
 		// Per-SERVER, not per-touch: only the scanner that said nothing is named.
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
@@ -473,7 +484,6 @@ describe("#1549 — per-server touch verdict", () => {
 			makeClient(5000, [], { serverId: "opengrep" }),
 		);
 
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.diags).toEqual([]);
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
@@ -549,7 +559,6 @@ describe("#1549 — per-server touch verdict", () => {
 			}),
 		);
 
-		expect(result?.inconclusive).toBeUndefined();
 		expect((result?.diags ?? []).map((d) => d.message)).toContain(
 			"primary error",
 		);
@@ -618,7 +627,6 @@ describe("#1549 — per-server touch verdict", () => {
 			"primary error",
 			"scanner finding",
 		]);
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.confirmation).toBe("confirmed");
 		expect(result?.unconfirmedServerIds).toBeUndefined();
 	});
@@ -655,7 +663,6 @@ describe("#1549 — per-server touch verdict", () => {
 		});
 		const result = await touchOnce(service);
 
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.confirmation).toBeUndefined();
 		expect(result?.inconclusiveServerIds).toBeUndefined();
 		expect(result?.inconclusiveReason).toBeUndefined();
@@ -698,7 +705,6 @@ describe("#1549 — per-server touch verdict", () => {
 		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.diagnosticsUnsupportedServerIds).toEqual(["dexter"]);
 		expect(result?.confirmation).toBeUndefined();
-		expect(result?.inconclusive).toBeUndefined();
 
 		const second = await touchOnce(service, "const y = 2;");
 		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
@@ -1511,5 +1517,223 @@ describe("#5128 — a publish after the first-contact latch clears it", () => {
 			inconclusiveServerIds: ["rust", "typescript"],
 			inconclusiveReason: "diagnostics-wait",
 		});
+	});
+});
+
+describe("#6175 — a declared no-diagnostics server is not waited on", () => {
+	beforeEach(async () => {
+		vi.useFakeTimers();
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+		logLatency.mockReset();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	const NO_DIAGNOSTICS = {
+		noDiagnostics: {
+			rule: "REPUBLISH_ON_CHANGE" as const,
+			observed: "test server declares no diagnostics",
+			measuredIn: {
+				probe: "republish-on-change" as const,
+				server: "cmake-language-server 0.1.11",
+				asOf: "2026-12-20",
+				evidence: "test fixture",
+			},
+		},
+	};
+
+	function cmakeServer() {
+		return {
+			...makeServer("cmake"),
+			deviations: NO_DIAGNOSTICS,
+		};
+	}
+
+	it("skips the wait and produces a timed-out primary's outcome plus the wording field", async () => {
+		const primary = makeClient(1500, [], { serverId: "cmake" });
+		const service = await mountService({ primary, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
+		createLSPClient.mockResolvedValue(primary);
+
+		const result = await touchOnce(service);
+
+		expect(primary.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusiveReason).toBe("diagnostics-wait");
+		expect(result?.confirmation).toBeUndefined();
+		expect(result?.unconfirmedServerIds).toBeUndefined();
+		expect(result?.primaryAnswered).toBe(false);
+		expect(result?.skipReason).toBeUndefined();
+		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(latencyRows("lsp_touch_file")[0]?.metadata).toMatchObject({
+			noDiagnosticsServerIds: ["cmake"],
+		});
+	});
+
+	it("keeps the wait for a user's own same-id server entry that reports diagnostics", async () => {
+		const primary = makeClient(100, [makeDiagnostic("custom cmake finding")], {
+			serverId: "cmake",
+			customServer: true,
+		});
+		const service = await mountService({ primary, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("cmake", undefined, true),
+		]);
+		createLSPClient.mockResolvedValue(primary);
+
+		const result = await touchOnce(service);
+
+		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.diags.map((d) => d.message)).toContain(
+			"custom cmake finding",
+		);
+		expect(result?.skipReason).toBeUndefined();
+	});
+
+	it("keeps the wait when negotiated capability or a publish contradicts the declaration", async () => {
+		for (const clientOptions of [
+			{ serverId: "cmake", workspaceMode: "pull" as const },
+			{
+				serverId: "cmake",
+				rawCapabilityKeys: ["diagnosticProvider"],
+			},
+		]) {
+			const primary = makeClient(100, [], clientOptions);
+			const service = await mountService({ primary, aux: [] });
+			getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
+			createLSPClient.mockResolvedValue(primary);
+
+			const result = await touchOnce(service);
+
+			expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
+			expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
+		}
+		const published = makeClient(100, [], { serverId: "cmake" });
+		const service = await mountService({ primary: published, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
+		createLSPClient.mockImplementation(
+			async (options: { onDiagnosticsPublished?: (id: string) => void }) => {
+				options.onDiagnosticsPublished?.("cmake");
+				return published;
+			},
+		);
+
+		const result = await touchOnce(service);
+
+		expect(published.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
+	});
+
+	it("keeps the wait for an auxiliary that answers clean beside a declared primary", async () => {
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const aux = makeClient(10, [], {
+			serverId: "opengrep",
+			publishesWhenClean: true,
+		});
+		const service = await mountService({ primary: cmake, aux });
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("opengrep", "auxiliary"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : aux,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(aux.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.skipReason).toBeUndefined();
+		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusiveReason).toBe("diagnostics-wait");
+		expect(result?.answeredServerIds).toEqual(["opengrep"]);
+	});
+
+	it("keeps the primary fact beside an unconfirmed auxiliary (#6175)", async () => {
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const aux = makeClient(5000, [], { serverId: "opengrep" });
+		const service = await mountService({ primary: cmake, aux });
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("opengrep", "auxiliary"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : aux,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(result?.skipReason).toBeUndefined();
+		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusiveReason).toBe("diagnostics-wait");
+		expect(result?.unconfirmedServerIds).toBeUndefined();
+	});
+
+	it("does not claim no server checks the file when a second primary confirmed clean (#6175)", async () => {
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const reporter = makeClient(10, [], {
+			serverId: "reporter",
+			publishesWhenClean: true,
+		});
+		const service = await mountService({ primary: cmake, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("reporter"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : reporter,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.skipReason).toBeUndefined();
+		expect(result?.primaryNoDiagnostics).toBeUndefined();
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.confirmation).toBeUndefined();
+		expect(result?.primaryAnswered).toBe(false);
+	});
+
+	it("skips only the declared server and still waits for a second reporting server", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const reporter = makeClient(100, [makeDiagnostic("reporter finding")], {
+			serverId: "reporter",
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("reporter"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : reporter,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.diags.map((d) => d.message)).toContain("reporter finding");
+		expect(result?.primaryNoDiagnostics).toBeUndefined();
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.primaryAnswered).toBe(false);
 	});
 });

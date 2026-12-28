@@ -214,6 +214,10 @@ export interface LSPWorkspaceDiagnosticResult {
 	 * produces; absent only on a legacy/test double that predates this field.
 	 */
 	unconfirmedReason?: LSPWorkspaceUnconfirmedReason;
+	/** #6175: every primary declares it reports no diagnostics (primary fact only). */
+	primaryNoDiagnostics?: true;
+	/** #6175: auxiliary servers whose answer stands beside a no-diagnostics primary. */
+	answeredServerIds?: string[];
 	/**
 	 * Auxiliary lanes that did not contribute evidence for this file. Their
 	 * absence narrows coverage, but does not invalidate diagnostics returned by
@@ -1519,6 +1523,12 @@ export class WorkspaceSweep {
 							...(answer.skipReason !== undefined && {
 								skipReason: answer.skipReason,
 							}),
+							...(answer.primaryNoDiagnostics === true && {
+								primaryNoDiagnostics: true as const,
+							}),
+							...(answer.answeredServerIds !== undefined && {
+								answeredServerIds: answer.answeredServerIds,
+							}),
 							// #6083: the incumbent's shared primary-answer verdict
 							// crosses the socket as an explicit DTO field; an older
 							// incumbent's confirmation stands in for it.
@@ -1581,6 +1591,7 @@ export class WorkspaceSweep {
 				// loop below, which replays that false clean on every later sweep.
 				const declinedOutsideRoot =
 					touchResult?.skipReason === "outside-project-root";
+				const primaryNoDiagnostics = touchResult?.primaryNoDiagnostics === true;
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
@@ -1654,6 +1665,11 @@ export class WorkspaceSweep {
 					diagnostics: filteredDiagnostics ?? [],
 					count: filteredDiagnostics?.length ?? 0,
 					...(timedOut && { timedOut: true, unconfirmedReason }),
+					...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
+					...(touchResult?.answeredServerIds !== undefined &&
+						touchResult.answeredServerIds.length > 0 && {
+							answeredServerIds: [...touchResult.answeredServerIds],
+						}),
 					...(coverageGap && {
 						unconfirmedServerIds: [...unconfirmedServerIds],
 					}),

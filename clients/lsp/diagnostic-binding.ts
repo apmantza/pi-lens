@@ -139,6 +139,14 @@ export interface TouchFileResult {
 	primaryAnswered?: boolean;
 	/** The file was declined because its nearest root is outside the session. */
 	skipReason?: "outside-project-root";
+	/**
+	 * #6175: every primary server for this file declares it reports no
+	 * diagnostics (`deviations.noDiagnostics`). Wording-only extra field: the
+	 * touch's outcome is the same one a timed-out primary produces on master
+	 * (`inconclusive`, `inconclusiveReason: "diagnostics-wait"`), and readers
+	 * use this field only to say why. Read it through {@link noDiagnosticsStatus}.
+	 */
+	primaryNoDiagnostics?: true;
 	confirmation?: "confirmed" | "partial";
 	inconclusive?: boolean;
 	/**
@@ -547,6 +555,41 @@ export function touchCoverageGap(
 	result: TouchFileResult | undefined,
 ): readonly string[] {
 	return result?.unconfirmedServerIds ?? [];
+}
+
+/**
+ * #6175: the wording fields carried beside a primary that reports no
+ * diagnostics. `answeredServerIds` are auxiliaries whose answer stands beside
+ * the primary fact; `unconfirmedServerIds`/`deferredServerIds` are the
+ * auxiliary gap, when one was carried. The fact never makes the result clean,
+ * confirmed, or cached: its outcome is master's timed-out primary outcome.
+ */
+export interface NoDiagnosticsStatus {
+	answeredServerIds: readonly string[];
+	unconfirmedServerIds: readonly string[];
+	deferredServerIds: readonly string[];
+}
+
+/**
+ * #6175: the one reading of the wording-only `primaryNoDiagnostics` field.
+ * Surfaces call this and render the fields; verdicts never read it.
+ */
+export function noDiagnosticsStatus(
+	input:
+		| {
+				readonly primaryNoDiagnostics?: boolean | undefined;
+				readonly answeredServerIds?: readonly string[] | undefined;
+				readonly unconfirmedServerIds?: readonly string[] | undefined;
+				readonly deferredServerIds?: readonly string[] | undefined;
+		  }
+		| undefined,
+): NoDiagnosticsStatus | undefined {
+	if (input?.primaryNoDiagnostics !== true) return undefined;
+	return {
+		answeredServerIds: input.answeredServerIds ?? [],
+		unconfirmedServerIds: input.unconfirmedServerIds ?? [],
+		deferredServerIds: input.deferredServerIds ?? [],
+	};
 }
 
 /**

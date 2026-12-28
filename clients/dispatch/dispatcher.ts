@@ -178,9 +178,11 @@ import {
 	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./utils/format-utils.js";
 import { isCrossFileBlocker } from "../inline-blocker-fields.js";
+import { primaryServerId } from "../lsp/config.js";
 import { registerRunnerId } from "./known-runner-ids.js";
 import {
 	combinePrimaryUnavailableCauses,
+	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	TOUCH_INCONCLUSIVE_REASON_PHRASE,
 	type PrimaryUnavailableCause,
@@ -809,6 +811,7 @@ export interface RunnerLatency {
 	/** #5285 r3: the run read part of the file (`RunnerResult.inconclusive`). */
 	inconclusive?: true;
 	skipReason?: RunnerSkipReason;
+	primaryNoDiagnostics?: true;
 	inconclusiveReason?: import("../lsp/diagnostic-binding.js").TouchInconclusiveReason;
 	/** WHO supplied the `covered-by-primary` claim (#3968 F2). */
 	claimSource?: RunnerClaimSource;
@@ -894,27 +897,63 @@ function primaryCoverageNotice(
 	// #1867 catalog shape 4: this is correlation, not classification. The LSP
 	// touch already decided which scanner publications were absent for these
 	// bytes; the runner and latency assembly only preserve that exact set.
-	const unconfirmedServerIds = [
+	// #6175: the file's language server declares it reports no diagnostics. The
+	// fact is about the primary only; an auxiliary that answered is named beside
+	// it, and an unconfirmed/deferred auxiliary stays the ordinary partial gap.
+	// The primary's own id rides in unconfirmedServerIds (master's timed-out
+	// shape), so the wording filters it out of the scanner gap.
+	const rawUnconfirmedServerIds = [
 		...new Set(relevant.flatMap((r) => r.unconfirmedServerIds ?? [])),
 	];
-	const inconclusiveDetails = [
-		...new Set(
-			relevant.flatMap((r) => {
-				if (
-					r.inconclusiveReason === undefined ||
-					r.inconclusiveReason === "primary-unavailable"
-				)
-					return [];
-				const ids = r.unconfirmedServerIds ?? [];
-				const subject = ids.length > 0 ? `${ids.join(", ")}: ` : "";
-				const cause = TOUCH_INCONCLUSIVE_REASON_PHRASE[r.inconclusiveReason];
-				return [`${subject}${cause}`];
-			}),
-		),
-	];
+	const noDiag = relevant.every((r) => r.runnerId === "lsp")
+		? noDiagnosticsStatus({
+				primaryNoDiagnostics: relevant.some(
+					(r) => r.primaryNoDiagnostics === true,
+				),
+				answeredServerIds: relevant.flatMap((r) => r.answeredServerIds ?? []),
+				unconfirmedServerIds: rawUnconfirmedServerIds,
+				deferredServerIds: relevant.flatMap((r) => r.deferredServerIds ?? []),
+			})
+		: undefined;
+	const noDiagPrimaryId = noDiag ? primaryServerId(ctx.filePath) : undefined;
+	const noDiagAnswered = noDiag ? [...new Set(noDiag.answeredServerIds)] : [];
+	const noDiagAttribution = noDiag
+		? `no server checks this file (the server reports no diagnostics)${
+				noDiagAnswered.length > 0
+					? `; ${noDiagAnswered.join(", ")} answered`
+					: ""
+			}`
+		: "";
+	const unconfirmedServerIds = noDiag
+		? rawUnconfirmedServerIds.filter((id) => id !== noDiagPrimaryId)
+		: rawUnconfirmedServerIds;
+	const noDiagAuxUnconfirmed = unconfirmedServerIds;
+	const noDiagAuxDeferred = noDiag
+		? noDiag.deferredServerIds.filter((id) => id !== noDiagPrimaryId)
+		: [];
+	const inconclusiveDetails = noDiag
+		? []
+		: [
+				...new Set(
+					relevant.flatMap((r) => {
+						if (
+							r.inconclusiveReason === undefined ||
+							r.inconclusiveReason === "primary-unavailable"
+						)
+							return [];
+						const ids = r.unconfirmedServerIds ?? [];
+						const subject = ids.length > 0 ? `${ids.join(", ")}: ` : "";
+						const cause =
+							TOUCH_INCONCLUSIVE_REASON_PHRASE[r.inconclusiveReason];
+						return [`${subject}${cause}`];
+					}),
+				),
+			];
 	if (unconfirmedServerIds.length > 0) {
 		const deferredIds = new Set(
-			relevant.flatMap((r) => r.deferredServerIds ?? []),
+			relevant
+				.flatMap((r) => r.deferredServerIds ?? [])
+				.filter((id) => id !== noDiagPrimaryId),
 		);
 		const markerFor = (ids: readonly string[]) => {
 			const shown = ids.slice(0, 4);
@@ -973,7 +1012,9 @@ function primaryCoverageNotice(
 		if (silentServerIds.length > 0)
 			statusParts.push(`${markerFor(silentServerIds)} silent`);
 		const verdict = unchecked(
-			`${statusParts.join(", ")} (diagnostics are incomplete)`,
+			`${statusParts.join(", ")} (diagnostics are incomplete)${
+				noDiag ? `; ${noDiagAttribution}` : ""
+			}`,
 		);
 		if (dedupe) {
 			if (coverageNoticeSeen.has(onceKey))
@@ -993,6 +1034,9 @@ function primaryCoverageNotice(
 		}
 		if (inconclusiveDetails.length > 0) {
 			coverageParts.push(`cause: ${inconclusiveDetails.join("; ")}.`);
+		}
+		if (noDiag) {
+			coverageParts.push(`primary: ${noDiagAttribution}.`);
 		}
 		return {
 			notice: {
@@ -1097,6 +1141,19 @@ function primaryCoverageNotice(
 		return {
 			verdict: unchecked(`not analyzed (${NO_SERVER_REASON})`),
 		};
+	if (
+		noDiag &&
+		noDiagAuxUnconfirmed.length === 0 &&
+		noDiagAuxDeferred.length === 0
+	) {
+		return {
+			verdict: unchecked(
+				noDiagAnswered.length > 0
+					? `not analyzed (no server checks this file); ${noDiagAnswered.join(", ")} answered`
+					: "not analyzed (no server checks this file)",
+			),
+		};
+	}
 
 	// #4403: no primary checked this file. When the runner knows why, the
 	// status line says it; otherwise it says what the notice says.
@@ -1999,6 +2056,9 @@ async function runGroup(
 			}),
 			...(skipReason !== undefined && {
 				skipReason,
+			}),
+			...(result.primaryNoDiagnostics === true && {
+				primaryNoDiagnostics: true as const,
 			}),
 			...(claimSource !== undefined && {
 				claimSource,
