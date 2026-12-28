@@ -153,10 +153,10 @@ const SHARP_HOST =
  */
 const BASELINE: Readonly<Record<string, Admission>> = {
 	"clients/actionable-warnings.ts": {
-		silent: 4,
-		sites: "57020207eac7a4be",
+		silent: 3,
+		sites: "09f2f38c8d623ac8",
 		reason: PRE_RULE,
-	}, // :1178, :1357, :2086, :2300 (#5983 removed the two catch-to-empty readers)
+	}, // :1177, :1360, :2302 (#5983 removed the two catch-to-empty readers, #6382 the history append)
 	"clients/advisory-provenance.ts": {
 		silent: 3,
 		sites: "9b103100799abbd8",
@@ -257,11 +257,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "5b3e0cc2b4626e61",
 		reason: PRE_RULE,
 	}, // :50, :185, :200, :207
-	"clients/code-quality-warnings.ts": {
-		silent: 1,
-		sites: "bc3ea41936d8f1b4",
-		reason: PRE_RULE,
-	}, // :361
 	"clients/codebase-model.ts": {
 		silent: 2,
 		sites: "78e8593b696101c4",
@@ -1410,7 +1405,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
 // 1111 -> 1109 (#6425): direct message_end/agent_settled registration removed
 // two silent handlers.
-const PINNED_TOTAL = 1107;
+const PINNED_TOTAL = 1105;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

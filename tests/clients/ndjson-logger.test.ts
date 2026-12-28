@@ -482,6 +482,63 @@ describe("createNdjsonLogger", () => {
 		expect(JSON.parse(lines[0])).toEqual({ after: 1 });
 	});
 
+	it("a lazy-path logger drops idle writers past its cap and never a queued one (#6382)", async () => {
+		const fileOf = (n: number) => path.join(tmpDir, `p${n}`, "history.jsonl");
+		let current = "";
+		const logger = createNdjsonLogger({
+			filePath: () => current,
+			maxBytes: 1024,
+		});
+		const logTo = (n: number, line: string) => {
+			current = fileOf(n);
+			logger.append(line);
+		};
+		const before = _exitFlushersForTest().size;
+
+		// One tick, so every writer still holds its line past the cap.
+		for (let n = 0; n < 40; n += 1) logTo(n, `first-${n}`);
+		expect(_exitFlushersForTest().size).toBe(before + 40);
+		await flushAllNdjsonWriters();
+
+		logTo(0, "second-0");
+		expect(_exitFlushersForTest().size).toBe(before + 16);
+		await logger.flush();
+		// An evicted path starts over from the file on disk.
+		logTo(1, "second-1");
+		await logger.flush();
+		expect(_exitFlushersForTest().size).toBe(before + 16);
+		expect(readLines(fileOf(0))).toEqual(["first-0", "second-0"]);
+		expect(readLines(fileOf(1))).toEqual(["first-1", "second-1"]);
+		for (let n = 2; n < 40; n += 1)
+			expect(readLines(fileOf(n))).toEqual([`first-${n}`]);
+	});
+
+	it("dropping an old writer keeps the path's reopened one (#6382)", async () => {
+		const lazy = () => {
+			let current = "";
+			const logger = createNdjsonLogger({ filePath: () => current });
+			return (name: string) => {
+				current = path.join(tmpDir, name);
+				logger.append(name);
+			};
+		};
+		const logA = lazy();
+		const logB = lazy();
+		logA("shared");
+		logB("shared");
+		await flushAllNdjsonWriters();
+		// A drops the shared writer and reopens it; B still holds the dropped one.
+		for (let n = 0; n < 16; n += 1) logA(`a${n}`);
+		await flushAllNdjsonWriters();
+		logA("shared");
+		for (let n = 0; n < 16; n += 1) logB(`b${n}`);
+		const writers = _exitFlushersForTest().size;
+		lazy()("shared");
+		expect(_exitFlushersForTest().size).toBe(writers);
+		await flushAllNdjsonWriters();
+		expect(readLines(path.join(tmpDir, "shared"))).toHaveLength(4);
+	});
+
 	it("append() adds the trailing newline itself", async () => {
 		const logger = createNdjsonLogger({ filePath: logFile });
 		logger.append('{"raw":true}');

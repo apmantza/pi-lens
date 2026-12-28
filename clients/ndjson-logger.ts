@@ -21,6 +21,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { BoundedFifoMap } from "./bounded-cache.js";
 import { normalizeFilePath } from "./path-utils.js";
 import { isTestProcessTargetingRealHome } from "./probe-home-state.js";
 import { redactSecrets } from "./redact/secrets.js";
@@ -944,12 +945,22 @@ function drain(state: NdjsonWriterState): Promise<void> {
 	return state.drainPromise;
 }
 
+/**
+ * Paths one lazy-path logger keeps writer state for (#6382). A path per project
+ * or per day would otherwise hold a state and an exit flusher for the life of
+ * the process.
+ */
+const MAX_LAZY_WRITERS = 16;
+
 export function createNdjsonLogger(options: NdjsonLoggerOptions): NdjsonLogger {
 	const states = new Set<NdjsonWriterState>();
 	// Static logger paths are canonicalized once. Lazy diagnostic paths are
 	// resolved at enqueue time, but each resolved raw path is canonicalized only
 	// once (normally once per date), keeping realpath work off the hot path.
-	const canonicalPaths = new Map<string, string>();
+	// Twice the writer cap: a path and its backup path.
+	const canonicalPaths = new BoundedFifoMap<string, string>(
+		2 * MAX_LAZY_WRITERS,
+	);
 	const staticFile =
 		typeof options.filePath === "string"
 			? normalizeLogPath(options.filePath)
@@ -976,7 +987,24 @@ export function createNdjsonLogger(options: NdjsonLoggerOptions): NdjsonLogger {
 				: undefined;
 		const state = createWriterState(file, options.maxBytes, backupPath);
 		states.add(state);
+		evictIdleWriters(state);
 		return state;
+	}
+
+	/**
+	 * Drop the oldest writers past the cap. A drain runs until the queue is
+	 * empty, so a writer without one owes nothing; the others stay.
+	 */
+	function evictIdleWriters(current: NdjsonWriterState): void {
+		for (const state of states) {
+			if (states.size <= MAX_LAZY_WRITERS) return;
+			if (state === current || state.drainPromise !== null) continue;
+			states.delete(state);
+			exitFlushers.delete(state.exitFlusher);
+			const { writers } = requireCurrentGlobalState();
+			// Another logger may have reopened this path under a new state.
+			if (writers.get(state.file) === state) writers.delete(state.file);
+		}
 	}
 
 	if (staticFile !== undefined) {
