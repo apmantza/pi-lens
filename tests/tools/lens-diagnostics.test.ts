@@ -2714,13 +2714,67 @@ describe("lens_diagnostics mode=full", () => {
 		expect(text).toContain("no server checks this file");
 		expect(text).toContain("opengrep answered");
 		expect(text).toContain(
-			"1 finding(s) from answering scanners left out of this merge; run lsp_diagnostics on the file to see them",
+			"1 finding(s) from answering scanners left out of this merge, in /proj/src/CMakeLists.txt (1); to see them, run lens_diagnostics source=lsp with the file as path",
 		);
 		expect(result.details).toMatchObject({
 			lspFilesConfirmed: 0,
 			lspFilesUnconfirmed: 1,
 			clean: false,
 		});
+	});
+
+	// Recurrence: the first wording named `lsp_diagnostics`, which no host
+	// registers, and gave no file, so the omitted findings could not be found.
+	it("names the files with left-out rows and the tool this host can call (#6175)", async () => {
+		const row = {
+			severity: 2,
+			message: "aux finding",
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+			source: "opengrep",
+			serverId: "opengrep",
+		};
+		const noServer = {
+			timedOut: true,
+			unconfirmedReason: "inconclusive",
+			primaryNoDiagnostics: true,
+			answeredServerIds: ["opengrep"],
+		};
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					...noServer,
+					filePath: "/proj/quiet/CMakeLists.txt",
+					diagnostics: [],
+					count: 0,
+				},
+				...[1, 2, 3, 4, 5, 6].map((n) => ({
+					...noServer,
+					filePath: `/proj/p${n}/CMakeLists.txt`,
+					diagnostics: [row, row],
+					count: 2,
+				})),
+			]),
+		};
+		const result = await makeTool({}, lspService).execute(
+			"1",
+			{ mode: "full" },
+			new AbortController().signal,
+			null,
+			{ cwd: "/proj", host: "mcp" },
+		);
+		const text = String(result.content[0].text);
+
+		expect(text).toContain(
+			"12 finding(s) from answering scanners left out of this merge, in /proj/p1/CMakeLists.txt (2), ",
+		);
+		expect(text).toContain(
+			"/proj/p5/CMakeLists.txt (2) and 1 more file(s); to see them, run pilens_diagnostics source=lsp",
+		);
+		expect(text).not.toContain("/proj/quiet/CMakeLists.txt (0)");
+		expect(text).not.toContain("run lsp_diagnostics");
 	});
 
 	// #1618 review round 2: `findFullScanBindingMismatches` discovers a stale

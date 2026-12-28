@@ -3471,9 +3471,8 @@ async function formatFullMode(
 			noDiagnosticsResults.flatMap((result) => result.answeredServerIds ?? []),
 		),
 	].sort((a, b) => Number(a > b) - Number(a < b));
-	const noDiagnosticsDroppedRows = noDiagnosticsResults.reduce(
-		(total, result) => total + (result.diagnostics?.length ?? 0),
-		0,
+	const noDiagnosticsDropped = noDiagnosticsResults.filter(
+		(result) => (result.diagnostics?.length ?? 0) > 0,
 	);
 	const noDiagnosticsParts: string[] = [];
 	if (noDiagnosticsAnsweredServerIds.length > 0) {
@@ -3481,9 +3480,21 @@ async function formatFullMode(
 			`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(", ")}`,
 		);
 	}
-	if (noDiagnosticsDroppedRows > 0) {
+	if (noDiagnosticsDropped.length > 0) {
+		const rows = noDiagnosticsDropped.reduce(
+			(total, result) => total + (result.diagnostics?.length ?? 0),
+			0,
+		);
+		const files = noDiagnosticsDropped
+			.slice(0, 5)
+			.map((result) => `${result.filePath} (${result.diagnostics?.length})`)
+			.join(", ");
+		const more =
+			noDiagnosticsDropped.length > 5
+				? ` and ${noDiagnosticsDropped.length - 5} more file(s)`
+				: "";
 		noDiagnosticsParts.push(
-			`${noDiagnosticsDroppedRows} finding(s) from answering scanners left out of this merge; run lsp_diagnostics on the file to see them`,
+			`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName("lens_diagnostics", options.host ?? "pi") ?? "diagnostics"} source=lsp with the file as path`,
 		);
 	}
 	const noDiagnosticsAnsweredNote =
