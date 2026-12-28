@@ -151,7 +151,7 @@ describe("read-only check table (#5310)", () => {
 				kind: "spawn",
 				command: "rubocop",
 				args: ["--format", "json", "--no-color", "--stdin", "target.rb"],
-				input: content,
+				input: Buffer.from(content),
 			});
 		},
 	);

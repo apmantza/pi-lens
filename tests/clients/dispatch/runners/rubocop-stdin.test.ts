@@ -38,11 +38,15 @@ function fixture(version: string): Fixture {
 	) as Fixture;
 }
 
-const SOURCE = "def greet\n  x=1\n  x\nend\n";
+// Bytes that are not UTF-8: a decoded copy would reach RuboCop altered.
+const SOURCE = Buffer.from(
+	'# encoding: Shift_JIS\ndef greet\n  x=1\n  x\nend\nputs "\x95\x5c"\n',
+	"latin1",
+);
 
 let env: ReturnType<typeof setupTestEnvironment>;
 let filePath: string;
-let recordedInputs: Array<string | undefined>;
+let recordedInputs: Array<string | Buffer | undefined>;
 
 beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-rubocop-stdin-");
@@ -71,7 +75,11 @@ for (const version of ["1.70.0", "1.93.0"]) {
 		const captured = fixture(version);
 		expect(captured.stdout).toContain("====================");
 		safeSpawnAsync.mockImplementation(
-			async (_cmd: string, args: string[], options?: { input?: string }) => {
+			async (
+				_cmd: string,
+				args: string[],
+				options?: { input?: string | Buffer },
+			) => {
 				if (args.includes("--version")) {
 					return {
 						error: null,
@@ -110,7 +118,7 @@ for (const version of ["1.70.0", "1.93.0"]) {
 			["--format", "json", "--no-color", "--stdin", filePath],
 		]);
 		expect(recordedInputs).toEqual([SOURCE]);
-		expect(fs.readFileSync(filePath, "utf8")).toBe(SOURCE);
+		expect(fs.readFileSync(filePath)).toEqual(SOURCE);
 		expect(result.diagnostics.map((d) => d.rule)).toContain(
 			"Layout/SpaceAroundOperators",
 		);
@@ -140,6 +148,12 @@ it("reports a missing stdin target as unchecked, never clean", async () => {
 		registry,
 	);
 
+	// The dispatcher turns the mock's throw into "unchecked" too, so count spawns.
+	expect(
+		safeSpawnAsync.mock.calls.filter(
+			(call) => !(call[1] as string[]).includes("--version"),
+		),
+	).toEqual([]);
 	expect(result.verdict.checked).toBe(false);
 	expect(
 		result.warnings.some((w) => w.message.includes("not a clean result")),

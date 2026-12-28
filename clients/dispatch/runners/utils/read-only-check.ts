@@ -175,7 +175,7 @@ export type ReadOnlyCheckRequest = {
 export type ReadOnlyChildRequest = ReadOnlyBaseRequest<ReadOnlyChildTool>;
 
 export type ReadOnlyCheckResult =
-	| { kind: "spawn"; command: string; args: string[]; input?: string }
+	| { kind: "spawn"; command: string; args: string[]; input?: Buffer }
 	| { kind: "not-checked"; reason: string };
 
 /** The package entry to import, or null when no candidate names `packageName`. */
@@ -345,7 +345,8 @@ export async function readOnlyCheckInvocation(
 		kind: "spawn",
 		command: request.command,
 		args: [...request.args, "--stdin", request.filePath],
-		input: read.text,
+		// The bytes, not the text: a source may declare another encoding.
+		input: read.bytes,
 	};
 }
 
