@@ -580,11 +580,11 @@ export interface NoDiagnosticsStatus {
 export function noDiagnosticsStatus(
 	input:
 		| {
-				readonly primaryNoDiagnostics?: boolean;
-				readonly skipReason?: string;
-				readonly answeredServerIds?: readonly string[];
-				readonly unconfirmedServerIds?: readonly string[];
-				readonly deferredServerIds?: readonly string[];
+				readonly primaryNoDiagnostics?: boolean | undefined;
+				readonly skipReason?: string | undefined;
+				readonly answeredServerIds?: readonly string[] | undefined;
+				readonly unconfirmedServerIds?: readonly string[] | undefined;
+				readonly deferredServerIds?: readonly string[] | undefined;
 		  }
 		| undefined,
 ): NoDiagnosticsStatus | undefined {

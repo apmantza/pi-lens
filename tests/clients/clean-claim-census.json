@@ -267,15 +267,16 @@
    "` … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`",
    "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
    "\"its latest write\"",
-   "\"scan-truncated\""
+   "\"scan-truncated\"",
+   "\"no-diagnostics\""
   ]
  },
  "tools/lsp-diagnostics.ts": {
   "claim": {
    "\"clean\"": {
-    "count": 4,
+    "count": 5,
     "producer": "own",
-    "why": "outcome and confirmation values: every file and server answered with no findings"
+    "why": "outcome and confirmation values: every file and server answered with no findings, including an auxiliary answered clean beside a no-diagnostics primary"
    },
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: confirmed clean.`": {
     "count": 1,
@@ -317,6 +318,11 @@
     "count": 1,
     "producer": "own",
     "why": "batch count line from classifyBatchFileOutcome"
+   },
+   "`Auxiliary answered clean: ${noDiag.answeredServerIds.join(\", \")}.`": {
+    "count": 1,
+    "producer": "own",
+    "why": "auxiliary server answered clean for these bytes beside a no-diagnostics primary; noDiag.answeredServerIds names it"
    }
   },
   "finding": [
@@ -361,8 +367,6 @@
    "`${rootFallbackReasons.join(\"; \")} (${unconfirmed} unconfirmed in all).`",
    "`auxiliary server ${names}`",
    "`auxiliary servers ${names}`",
-   "`${label} did not confirm clean (primary confirmed clean)`",
-   "`${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (primary confirmed clean)`",
    "`${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`",
    "`${timedOut} timed out (check didn't complete within budget) and `",
    "`${silent} from a server that cannot confirm clean (push-only, `",
@@ -379,7 +383,13 @@
    "\"LSP unavailable for one or more files:\"",
    "`Files with errors: ${new Set(display.map((d) => d.file)).size}`",
    "\"no language server answer for this file's current content arrived\"",
-   "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `"
+   "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
+   "`${label} did not confirm clean (${primaryNote})`",
+   "`${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (${primaryNote})`",
+   {
+    "literal": "\"primary confirmed clean\"",
+    "count": 1
+   }
   ],
   "neutral": [
    "\"information\"",
@@ -479,7 +489,8 @@
    "\"a file it reads may have been changed by another program, and the project is too large to check for that (or the check failed)\"",
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`",
    "`${files.length} file${files.length === 1 ? \"\" : \"s\"} where no server checks this file: ${shown.join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}.`",
-   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`"
+   "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
+   "\"no server checks the file (the server reports no diagnostics)\""
   ]
  },
  "index.ts": {

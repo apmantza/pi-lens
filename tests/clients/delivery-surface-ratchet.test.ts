@@ -338,7 +338,7 @@ const CENSUS_FILES = [
 	"clients/runtime-turn.ts",
 	"clients/runtime-tool-result.ts",
 ];
-const OWN_CLAIM_CEILING = 33;
+const OWN_CLAIM_CEILING = 35;
 
 /**
  * Registered delivery surfaces outside the census, each with why it renders no

@@ -36,18 +36,30 @@ export function classifyServerWaitTier(
 ): CascadeWaitTier {
 	if (!snapshot) return "waits"; // no live snapshot yet — fail-safe
 
-	const mode = snapshot.workspaceDiagnosticsSupport?.mode;
+	const {
+		workspaceDiagnosticsSupport,
+		noDiagnosticsDeclared,
+		diagnosticsPublished,
+		rawCapabilityKeys,
+	} = snapshot;
+	const mode = workspaceDiagnosticsSupport?.mode;
 	if (mode === "pull") return "pull-capable";
 	if (
 		snapshot.customServer === true &&
 		mode === "push-only" &&
 		snapshot.diagnosticsUnsupported === true &&
-		snapshot.diagnosticsPublished !== true
+		diagnosticsPublished !== true
 	) {
 		return "diagnostics-unsupported";
 	}
 	if (mode !== "push-only") return "waits";
-	if (reportsNoDiagnostics(snapshot.noDiagnosticsDeclared === true, snapshot)) {
+	if (
+		reportsNoDiagnostics(noDiagnosticsDeclared === true, {
+			workspaceDiagnosticsSupport,
+			diagnosticsPublished,
+			rawCapabilityKeys,
+		})
+	) {
 		return "diagnostics-unsupported";
 	}
 
