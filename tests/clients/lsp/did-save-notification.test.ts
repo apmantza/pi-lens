@@ -697,7 +697,7 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			},
 		});
 		const client = await createLSPClient({
-			serverId: "fake-save",
+			serverId: "opengrep",
 			process: proc,
 			root: process.cwd(),
 		});
@@ -724,86 +724,7 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			expect(recorder.methods.indexOf("textDocument/didSave")).toBeGreaterThan(
 				recorder.methods.indexOf("textDocument/didOpen"),
 			);
-		} finally {
-			await client.shutdown().catch(() => {});
-			await killProcessTree(proc.process, proc.pid).catch(() => {});
-		}
-	}, 15_000);
 
-	it("an already-held saved open sends the owed save and reports it sent", async () => {
-		const proc = await spawnFakeLspServer({
-			cwd: process.cwd(),
-			env: {
-				...process.env,
-				FAKE_LSP_SAVE: "true",
-				FAKE_LSP_ECHO_DID_SAVE: "1",
-				FAKE_LSP_ECHO_NOTIFY_METHODS: "1",
-			},
-		});
-		const client = await createLSPClient({
-			serverId: "fake-save-held",
-			process: proc,
-			root: process.cwd(),
-		});
-		try {
-			const recorder = notifyRecorder(client);
-			const filePath = path.join(os.tmpdir(), "pi-lens-held-save-real.ts");
-			await client.notify.open(
-				filePath,
-				"const x = 1;\n",
-				"typescript",
-				undefined,
-				true,
-				false,
-			);
-			await recorder.until("textDocument/didOpen");
-			const opened = await client.notify.open(
-				filePath,
-				"const x = 1;\n",
-				"typescript",
-				undefined,
-				true,
-				true,
-				undefined,
-				hashDiagnosticContent("const x = 1;\n"),
-				() => true,
-			);
-			expect(opened).toMatchObject({ content: true, save: "sent" });
-			await recorder.untilSave();
-			expect(recorder.saves).toHaveLength(1);
-		} finally {
-			await client.shutdown().catch(() => {});
-			await killProcessTree(proc.process, proc.pid).catch(() => {});
-		}
-	}, 15_000);
-
-	it("a reopen resync sends its save and reports it sent", async () => {
-		const proc = await spawnFakeLspServer({
-			cwd: process.cwd(),
-			env: {
-				...process.env,
-				FAKE_LSP_SAVE: "true",
-				FAKE_LSP_ECHO_DID_SAVE: "1",
-				FAKE_LSP_ECHO_NOTIFY_METHODS: "1",
-			},
-		});
-		const client = await createLSPClient({
-			serverId: "opengrep",
-			process: proc,
-			root: process.cwd(),
-		});
-		try {
-			const recorder = notifyRecorder(client);
-			const filePath = path.join(os.tmpdir(), "pi-lens-reopen-save-real.ts");
-			await client.notify.open(
-				filePath,
-				"const x = 1;\n",
-				"typescript",
-				undefined,
-				true,
-				false,
-			);
-			await recorder.until("textDocument/didOpen");
 			const reopened = await client.notify.open(
 				filePath,
 				"const x = 2;\n",
@@ -813,8 +734,33 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 				true,
 			);
 			expect(reopened).toMatchObject({ content: true, save: "sent" });
-			await recorder.untilSave();
-			expect(recorder.saves).toHaveLength(1);
+			await client.pingLiveness?.(5000);
+			expect(recorder.saves).toHaveLength(2);
+
+			const heldPath = path.join(os.tmpdir(), "pi-lens-held-save-real.ts");
+			await client.notify.open(
+				heldPath,
+				"const x = 3;\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await client.pingLiveness?.(5000);
+			const held = await client.notify.open(
+				heldPath,
+				"const x = 3;\n",
+				"typescript",
+				undefined,
+				true,
+				true,
+				undefined,
+				hashDiagnosticContent("const x = 3;\n"),
+				() => true,
+			);
+			expect(held).toMatchObject({ content: true, save: "sent" });
+			await client.pingLiveness?.(5000);
+			expect(recorder.saves).toHaveLength(3);
 		} finally {
 			await client.shutdown().catch(() => {});
 			await killProcessTree(proc.process, proc.pid).catch(() => {});
