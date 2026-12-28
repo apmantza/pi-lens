@@ -1766,10 +1766,171 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		expect(delivered).toContain("B-LATER-WARN");
 	});
 
-	it("follows a first skipped write's line through a later move and keeps old rows old", async () => {
-		// Recurrence (#6523 F13): lines moved between waiting writes; the first
-		// write's changed line and the old rows must follow, and an old row on
-		// a line a waiting write changed must not turn new.
+	it("leaves a same-rule row on a changed line unknown when its old occurrence is gone", async () => {
+		// Recurrence (#6523 F14): a changed-line fallback marked a row old from
+		// identity and changed-line overlap alone, hiding a new occurrence
+		// without a word.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		const base = Array.from(
+			{ length: 8 },
+			(_, i) => `const l${i + 1} = ${i + 1};`,
+		);
+		base[2] = "const dup = 1;";
+		fs.writeFileSync(b, base.join("\n") + "\n");
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "DUP-RULE", line: 3 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		fs.writeFileSync(
+			b,
+			base.map((s, i) => (i === 2 ? "const fixed = 1;" : s)).join("\n") + "\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 3, end: 3 }],
+		});
+		fs.writeFileSync(
+			b,
+			base
+				.map((s, i) =>
+					i === 2 ? "const fixed = 1;" : i === 4 ? "const dup = 2;" : s,
+				)
+				.join("\n") + "\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 5, end: 5 }],
+		});
+		setRows([{ message: "DUP-RULE", line: 5 }]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("DUP-RULE");
+		expect(delivered).not.toContain("no new findings");
+		expect(delivered).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("lists a second same-rule row on a changed line when the old occurrence is still reported", async () => {
+		// Recurrence (#6523 F14): a known row matched by place is used up and
+		// vouches for no second row.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		const base = Array.from(
+			{ length: 8 },
+			(_, i) => `const l${i + 1} = ${i + 1};`,
+		);
+		base[2] = "const dup = 1;";
+		fs.writeFileSync(b, base.join("\n") + "\n");
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "DUP-RULE", line: 3 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 3, end: 3 }],
+		});
+		fs.writeFileSync(
+			b,
+			base.map((s, i) => (i === 4 ? "const dup = 2;" : s)).join("\n") + "\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 5, end: 5 }],
+		});
+		setRows([
+			{ message: "DUP-RULE", line: 3 },
+			{ message: "DUP-RULE", line: 5 },
+		]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("b.ts:3");
+		expect(delivered).toContain("b.ts:5:1 [DUP-RULE] DUP-RULE");
+	});
+
+	it("does not let a placed row stand in for another unmatched old row", async () => {
+		// Recurrence (#6523 F14): an observed row matched by place is used up
+		// too, so a second old occurrence stays unmatched and its same-rule
+		// row on a changed line is unknown, not new.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		const base = [
+			"}",
+			"const l2 = 2;",
+			"}",
+			"const l4 = 4;",
+			"}",
+			"const l6 = 6;",
+			"const l7 = 7;",
+			"const l8 = 8;",
+		];
+		fs.writeFileSync(b, base.join("\n") + "\n");
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([
+			{ message: "DUP-RULE", line: 3 },
+			{ message: "DUP-RULE", line: 5 },
+		]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		fs.writeFileSync(
+			b,
+			base.map((s, i) => (i === 4 ? "const fixed = 1;" : s)).join("\n") + "\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 5, end: 5 }],
+		});
+		fs.writeFileSync(
+			b,
+			base
+				.map((s, i) =>
+					i === 4 ? "const fixed = 1;" : i === 6 ? "const dup = 2;" : s,
+				)
+				.join("\n") + "\n",
+		);
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 7, end: 7 }],
+		});
+		setRows([
+			{ message: "DUP-RULE", line: 3 },
+			{ message: "DUP-RULE", line: 7 },
+		]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("b.ts:3");
+		expect(delivered).not.toContain("b.ts:7");
+		expect(delivered).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("follows a first skipped write's line through a later move and keeps a moved old row old", async () => {
+		// Recurrence (#6523 F13, F14): lines moved between waiting writes; the
+		// first write's changed line and the old rows must follow, an old row on
+		// a line a waiting write changed must not turn new, and one whose line
+		// text changed is disclosed as unknown.
 		const dir = project();
 		const a = write(dir, "a.ts");
 		const b = write(dir, "b.ts");
@@ -1826,7 +1987,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		expect(delivered).toContain("B-NEW-F");
 		expect(delivered).toContain("B-NEW-L");
 		expect(delivered).not.toContain("B-NEW-U");
-		expect(delivered).toContain("cannot tell whether 1 more note is new");
+		expect(delivered).toContain("cannot tell whether 2 more notes are new");
 	});
 
 	it("keeps a whole-file skipped write from marking every unseen line new", async () => {
@@ -1920,7 +2081,11 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		const { registry, release, spawned, setRows } = pinnedSetup([]);
 		const { preEditAbsentFactKey } =
 			await import("../../../clients/dispatch/pre-edit-seed.js");
-		facts.setBoundedSessionFact(preEditAbsentFactKey(b), true);
+		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
+		facts.setBoundedSessionFact(
+			preEditAbsentFactKey(normalizeMapKey(path.resolve(dir, "b.ts"))),
+			true,
+		);
 		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
 		await spawned;
 		await dispatch(registry, dir, b, true, RUNNER, {

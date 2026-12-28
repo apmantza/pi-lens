@@ -8,12 +8,16 @@
  * tool reported it (`isReportedError`), is listed whatever its mark, and
  * {@link inFileBeforeNote} asks for the old ones' fix.
  *
- * - `old`: the delta snapshot has its `crossLaneKey` with its message, or the
- *   pre-edit seed holds its identity on its line's text.
+ * - `old`: the delta snapshot has its `crossLaneKey` with its message, a known
+ *   row's line text appears again (a moved row), or the pre-edit seed holds
+ *   its identity on its line's text.
  * - new (no mark): it sits on a line this write named, short of the whole
- *   file, or the file did not exist before its first dispatch.
- * - `unknown`: neither. A snapshot lacks every row of a runner that always
- *   runs late, so a row's absence there proves nothing.
+ *   file, or the file did not exist before its first dispatch, and no
+ *   unmatched known row shares its identity.
+ * - `unknown`: neither, including a row on a changed line that shares its
+ *   identity with an unmatched known row: that proves nothing about whether
+ *   the old occurrence is gone. A snapshot lacks every row of a runner that
+ *   always runs late, so a row's absence there proves nothing.
  *
  * A language server's late answer has no run to carry the mark, so each
  * post-write dispatch keeps its file's closure ({@link rememberLateDelta}).
@@ -23,6 +27,7 @@ import { BoundedLruCache } from "../bounded-cache.js";
 import {
 	ANY_POSITION,
 	crossLaneKey,
+	foldedFindingIdentity,
 	foldSpace,
 	recordedFindingsStillReported,
 } from "../finding-identity.js";
@@ -94,29 +99,33 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 			runnerId: d.runnerId ?? runnerId,
 		}));
 		const ownRows = rows.filter((d) => pathsEqual(d.filePath, filePath));
-		const moved = new Set(
-			recordedFindingsStillReported(knownRows ?? [], ownRows, {
+		// A known row matched by place is used up before line text matches, so
+		// it cannot vouch for a second occurrence on a changed line (#6523 F14).
+		const known = knownRows ?? [];
+		const observedPlaced = new Set(ownRows.map(placedMessage));
+		const remainingKnown = known.filter(
+			(prior) => !observedPlaced.has(placedMessage(prior)),
+		);
+		const remainingOwn = ownRows.filter((d) => !seen.has(placedMessage(d)));
+		const matched = recordedFindingsStillReported(
+			remainingKnown,
+			remainingOwn,
+			{
 				positionOf: () => ANY_POSITION,
-				matchesAnywhere: (prior, observed) => {
-					if (
-						prior.lineHash !== undefined &&
-						observed.line !== undefined &&
-						hashes?.[observed.line - 1] === prior.lineHash
-					)
-						return true;
-					// A row an edit moved onto a line a waiting write changed must
-					// stay old, never turn new because the line moved.
-					return (
-						observed.line !== undefined &&
-						changedLines.length > 0 &&
-						spanOverlapsModifiedRanges(
-							observed.line,
-							observed.line,
-							changedLines,
-						)
-					);
-				},
-			}).map(({ observed }) => observed),
+				// Line text only: sharing identity on a changed line proves nothing
+				// about whether the row is the old one (#6523 F14).
+				matchesAnywhere: (prior, observed) =>
+					prior.lineHash !== undefined &&
+					observed.line !== undefined &&
+					hashes?.[observed.line - 1] === prior.lineHash,
+			},
+		);
+		const moved = new Set(matched.map(({ observed }) => observed));
+		const matchedKnown = new Set(matched.map(({ recorded }) => recorded));
+		const unmatchedKnownIdentities = new Set(
+			remainingKnown
+				.filter((prior) => !matchedKnown.has(prior))
+				.map(foldedFindingIdentity),
 		);
 		const seeded = new Set<Diagnostic>(
 			seed && hashes
@@ -140,6 +149,11 @@ function answerFromState(state: LateDeltaState): LateDeltaPlace {
 					d.line !== undefined &&
 					pathsEqual(d.filePath, filePath) &&
 					spanOverlapsModifiedRanges(d.line, d.line, changedLines);
+				const sharesUnmatchedKnown =
+					pathsEqual(d.filePath, filePath) &&
+					unmatchedKnownIdentities.has(foldedFindingIdentity(d));
+				if (onNamedLine && sharesUnmatchedKnown)
+					return { ...d, lateDelta: "unknown" };
 				return createdByThisWrite || onNamedLine
 					? d
 					: { ...d, lateDelta: "unknown" };
