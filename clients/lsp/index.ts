@@ -97,6 +97,7 @@ import {
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
+	isGone,
 	isUnderDir,
 	normalizeEphemeralMapKey,
 	normalizeMapKey,
@@ -106,6 +107,11 @@ import {
 	toPosix,
 	uriToPath,
 } from "../path-utils.js";
+import {
+	admitOutsideFolder,
+	type OutsideFolderBounds,
+} from "../out-of-band-changes.js";
+export { isGone };
 import type {
 	LSPClientInfo,
 	LSPOperationSupport,
@@ -996,17 +1002,24 @@ function outsideSpellingFor(
 	client: LSPClientInfo,
 	filePath: string,
 ): { filePath: string; outside: boolean } {
-	const roots = (client.watchedFileRoots?.() ?? []).filter(
-		(root) => root.unreadable === undefined,
-	);
+	const roots = registeredOutsideRoots({
+		outsideRoots: client.watchedFileRoots?.() ?? [],
+	}).filter((root) => root.unreadable === undefined);
 	if (roots.length === 0) return { filePath, outside: false };
 	const clientKey = normalizeMapKey(client.root);
 	const key = normalizeMapKey(filePath);
 	if (key === clientKey || key.startsWith(`${clientKey}/`))
 		return { filePath, outside: false };
 	let best: { key: string; registeredDir: string } | undefined;
+	const boundsCache: { value?: OutsideFolderBounds } = {};
 	for (const root of roots) {
-		const rootKey = normalizeMapKey(root.registeredDir);
+		const decision = admitOutsideFolder(
+			root.registeredDir,
+			client.root,
+			boundsCache,
+		);
+		if (decision.kind !== "admit") continue;
+		const rootKey = normalizeMapKey(decision.realDir);
 		if (key !== rootKey && !key.startsWith(`${rootKey}/`)) continue;
 		if (best === undefined || rootKey.length > best.key.length)
 			best = { key: rootKey, registeredDir: root.registeredDir };
@@ -1017,16 +1030,6 @@ function outsideSpellingFor(
 		filePath: outsideWirePath(best.registeredDir, best.key, relative),
 		outside: true,
 	};
-}
-
-/** Whether the path is absent, as opposed to unreadable. */
-export function isGone(filePath: string): boolean {
-	try {
-		return nodeFs.statSync(filePath, { throwIfNoEntry: false }) === undefined;
-	} catch {
-		// none: unreadable is not absent.
-		return false;
-	}
 }
 
 export class LSPService {
@@ -3782,11 +3785,18 @@ export class LSPService {
 		>();
 		for (const watcher of watchers) {
 			const entries: Array<{ registeredDir: string; key: string }> = [];
+			const boundsCache: { value?: OutsideFolderBounds } = {};
 			for (const { registeredDir, unreadable } of registeredOutsideRoots(
 				watcher,
 			)) {
 				if (unreadable !== undefined) continue;
-				const key = normalizeMapKey(registeredDir);
+				const decision = admitOutsideFolder(
+					registeredDir,
+					watcher.root,
+					boundsCache,
+				);
+				if (decision.kind !== "admit") continue;
+				const key = normalizeMapKey(decision.realDir);
 				if (!entries.some((entry) => entry.key === key))
 					entries.push({ registeredDir, key });
 			}

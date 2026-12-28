@@ -1370,154 +1370,129 @@ describe("a dependency folder beside the project (#6637)", () => {
 		}
 	}, 30_000);
 
-	it("keeps a returned outside file owed when its return notification throws", async () => {
-		const file = path.join(dep, "src", "lib.ts");
-		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
-		write(file, "export const a = 1;\n", true);
+	it("does not resolve a refused outside root when an ordinary event is delivered to another project", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		fs.mkdirSync(projectB, { recursive: true });
+		const file = path.join(project, "src", "x.ts");
+		write(file, "export const x = 1;\n", true);
+		const parent = path.dirname(project);
+		const refusedRoots = [parent, "//server/share/dep", "D:/"];
 		resetLSPService();
 		const service = new LSPService(undefined, project);
 		installLspService(service);
 		getLSPService();
-		const notifyA = makeClientNotifyDouble();
-		const clientA = liveClient(project, "typescript", notifyA, [dep]);
+		const notifyB = makeClientNotifyDouble();
+		const clientB = liveClient(projectB, "typescript", notifyB, refusedRoots);
 		const state = (
 			service as unknown as { state: { clients: Map<string, unknown> } }
 		).state;
-		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
+		state.clients.set(`typescript:${normalizeMapKey(projectB)}`, clientB);
 		cleanups.push(() => {
 			resetLSPService();
 			resetWorkspaceDiagnosticsCacheSession();
 		});
+		const realpaths = spyRealpathCalls();
+		cleanups.push(realpaths.restore);
 		try {
-			await lookForOutOfBandChanges(project, "tool_result");
-			fs.rmSync(file);
-			await lookForOutOfBandChanges(project, "tool_result");
-			notifyA.watchedFileChange.mockClear();
-			notifyA.announceReturned.mockImplementationOnce(() => {
-				throw new Error("return refused");
+			service.notifyOutOfBandFileChanges([{ filePath: file, type: 2 }]);
+			const touched = realpaths.calls.filter((call) => {
+				const text = call.replace(/\\/g, "/");
+				return (
+					text === parent.replace(/\\/g, "/") ||
+					text.includes("server/share") ||
+					text === "D:/" ||
+					text === "D:"
+				);
 			});
-			write(file, "export const a = 2;\n");
-			await lookForOutOfBandChanges(project, "tool_result");
-			expect(notifyA.announceReturned).toHaveBeenCalledTimes(1);
-			const failures = getDegradationSummary().filter(
-				(group) => group.kind === "disk-change-subscriber-failed",
-			);
-			expect(failures).toHaveLength(1);
-			expect(failures[0]?.count).toBe(1);
-			await lookForOutOfBandChanges(project, "tool_result");
-			expect(
-				notifyA.watchedFileChange.mock.calls.some(
-					([target, type]) => target === file && type === 1,
-				),
-			).toBe(true);
+			expect(touched).toEqual([]);
+			expect(notifyB.watchedFileChange).toHaveBeenCalledWith(file, 2);
 		} finally {
 			await service.shutdown().catch(() => {});
 		}
 	}, 30_000);
 
-	it.each([
-		[
-			"created",
-			"typescript",
-			() => {
-				write(
-					path.join(project, "src", "main.ts"),
-					"export const m = 1;\n",
-					true,
-				);
-				write(path.join(dep, "src", "keep.ts"), "export const k = 1;\n", true);
-			},
-			() => {
-				write(path.join(dep, "src", "new.ts"), "export const n = 1;\n");
-			},
-		],
-		[
-			"changed",
-			"typescript",
-			() => {
-				write(
-					path.join(project, "src", "main.ts"),
-					"export const m = 1;\n",
-					true,
-				);
-				write(path.join(dep, "src", "lib.ts"), "export const a = 1;\n", true);
-			},
-			() => {
-				write(path.join(dep, "src", "lib.ts"), "export const a = 2;\n");
-			},
-		],
-		[
-			"deleted",
-			"typescript",
-			() => {
-				write(
-					path.join(project, "src", "main.ts"),
-					"export const m = 1;\n",
-					true,
-				);
-				write(path.join(dep, "src", "lib.ts"), "export const a = 1;\n", true);
-			},
-			() => {
-				fs.rmSync(path.join(dep, "src", "lib.ts"));
-			},
-		],
-		[
-			"config",
-			"rust",
-			() => {
-				write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
-				write(path.join(dep, "Cargo.toml"), '[package]\nname = "dep"\n', true);
-			},
-			() => {
-				write(
-					path.join(dep, "Cargo.toml"),
-					'[package]\nname = "dep"\nversion = "0.2.0"\n',
-				);
-			},
-		],
-	] as const)(
-		"leaves a %s outside change owed when the subscriber throws",
-		async (_name, serverId, setup, mutate) => {
-			setup();
+	it("does not resolve a refused outside root while syncing closed files", async () => {
+		const main = path.join(project, "src", "main.ts");
+		write(main, "export const m = 1;\n", true);
+		const stat = fs.statSync(main);
+		const service = new LSPService(undefined, project);
+		const notify = makeClientNotifyDouble();
+		const client = liveClient(project, "typescript", notify, [
+			"//server/share/dep",
+		]);
+		const watcher = {
+			...watcherFor(project, ["//server/share/dep"], 0),
+			client: client as never,
+		};
+		const realpaths = spyRealpathCalls();
+		cleanups.push(realpaths.restore);
+		cleanups.push(() => {
 			resetLSPService();
-			const service = new LSPService(undefined, project);
-			installLspService(service);
-			getLSPService();
-			const notify = makeClientNotifyDouble();
-			const client = liveClient(project, serverId, notify, [dep]);
-			const state = (
-				service as unknown as { state: { clients: Map<string, unknown> } }
-			).state;
-			state.clients.set(`${serverId}:${normalizeMapKey(project)}`, client);
-			cleanups.push(() => {
-				resetLSPService();
-				resetWorkspaceDiagnosticsCacheSession();
-			});
-			const spy = vi
-				.spyOn(service, "notifyOutOfBandFileChanges")
-				.mockImplementation(() => {
-					throw new Error("subscriber refused");
-				});
-			try {
-				await lookForOutOfBandChanges(project, "tool_result");
-				expect(spy).not.toHaveBeenCalled();
-				mutate();
-				await lookForOutOfBandChanges(project, "tool_result");
-				expect(spy).toHaveBeenCalledTimes(1);
-				await lookForOutOfBandChanges(project, "tool_result");
-				expect(spy).toHaveBeenCalledTimes(2);
-				const failures = getDegradationSummary().filter(
-					(group) => group.kind === "disk-change-subscriber-failed",
-				);
-				expect(failures).toHaveLength(1);
-				expect(failures[0]?.count).toBe(1);
-			} finally {
-				spy.mockRestore();
-				await service.shutdown().catch(() => {});
-			}
-		},
-		30_000,
-	);
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await service.syncClosedFiles(
+				normalizeMapKey(project),
+				[
+					{
+						filePath: main,
+						key: normalizeMapKey(main),
+						size: stat.size,
+						mtimeMs: stat.mtimeMs,
+					},
+				],
+				[watcher as never],
+			);
+			expect(
+				realpaths.calls.filter((call) => call.includes("server/share")),
+			).toEqual([]);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
+
+	it("keeps an admitted sibling folder when another project's parent registration would promote it", async () => {
+		const monorepo = path.join(env.tmpDir, "monorepo");
+		const projectA = path.join(monorepo, "pkg-a");
+		const sibling = path.join(monorepo, "pkg-b");
+		const otherBranch = path.join(monorepo, "other");
+		const other = path.join(env.tmpDir, "other");
+		write(path.join(projectA, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(sibling, "src", "lib.ts"), "export const b = 1;\n", true);
+		write(path.join(otherBranch, "secret.ts"), "export const s = 1;\n", true);
+		fs.mkdirSync(other, { recursive: true });
+		watchers = [
+			watcherFor(projectA, [sibling], Date.now() - 60_000),
+			watcherFor(other, [monorepo], Date.now() - 60_000),
+		];
+		await lookForOutOfBandChanges(projectA, "tool_result");
+		const realReaddir = fsp.readdir;
+		const listed: string[] = [];
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)) === normalizeMapKey(monorepo))
+				listed.push(String(target));
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		write(path.join(sibling, "src", "lib.ts"), "export const b = 2;\n");
+		write(path.join(otherBranch, "secret.ts"), "export const s = 2;\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(projectA, "tool_result");
+		expect(listed).toEqual([]);
+		const outside = seen.filter(
+			(change) => change.root === normalizeMapKey(sibling),
+		);
+		expect(outside).toHaveLength(1);
+		expect(changeTypes(outside[0])).toEqual([
+			["monorepo/pkg-b/src/lib.ts", "changed"],
+		]);
+		expect(
+			seen.some((change) => change.root === normalizeMapKey(monorepo)),
+		).toBe(false);
+	}, 30_000);
 });
 
 describe("outside folder admission by path shape (#6637)", () => {

@@ -585,6 +585,16 @@ export function existingRealPath(filePath: string): string | undefined {
 	}
 }
 
+/** Whether the path is absent, as opposed to unreadable. */
+export function isGone(filePath: string): boolean {
+	try {
+		return statSync(filePath, { throwIfNoEntry: false }) === undefined;
+	} catch {
+		// none: unreadable is not absent.
+		return false;
+	}
+}
+
 /**
  * Join `relativePath` (slash-separated) under `base`, using the path shape of
  * `base` so a Windows-shaped registration spelling is joined with win32 rules

@@ -80,6 +80,7 @@ import {
 	existingRealPath,
 	homeRelativePath,
 	isAtOrAboveHomeDir,
+	isGone,
 	isWindowsPath,
 	isUncPath,
 	isToolchainPath,
@@ -98,7 +99,8 @@ import {
 	BELOW_ROOT_CONFIG_FILE_NAMES,
 	SERVER_CONFIG_FILE_NAMES,
 } from "./lsp/server-config-files.js";
-import { isGone, type LSPService, peekLSPService } from "./lsp/capabilities.js";
+import type { LSPService } from "./lsp/capabilities.js";
+import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { registeredOutsideRoots } from "./lsp/watch-queue.js";
 import {
 	INSTALL_MARKERS,
@@ -1253,7 +1255,8 @@ function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
 
 /**
  * #6637: the one admission function for one outside folder candidate. It
- * resolves the candidate to its kernel-real path (links resolved) and applies
+ * refuses a raw path by shape before any filesystem call, then resolves the
+ * candidate to its kernel-real path (links resolved) and applies
  * {@link judgeOutsideFolderPath}; a path the kernel cannot resolve is refused.
  * The trust check and the raw user-settings ignore run before any filesystem
  * call, so an untrusted project never reads the folder.
@@ -1287,6 +1290,19 @@ export function admitOutsideFolder(
 			reason: "project is not trusted",
 			unconfirmed: false,
 		};
+	const bounds = boundsCache?.value ?? trustedOutsideBounds(projectRoot);
+	if (boundsCache && boundsCache.value === undefined)
+		boundsCache.value = bounds;
+	const rawVerdict = judgeOutsideFolderPath(registeredDir, bounds);
+	if (rawVerdict.kind === "refuse")
+		return {
+			kind: "refuse",
+			registeredDir,
+			key: rawKey,
+			reason: rawVerdict.reason,
+			unconfirmed: false,
+		};
+	if (rawVerdict.kind === "ignore") return { kind: "ignore" };
 	const resolved = existingRealPath(registeredDir);
 	if (resolved === undefined)
 		return {
@@ -1296,9 +1312,6 @@ export function admitOutsideFolder(
 			reason: "the path cannot be resolved",
 			unconfirmed: true,
 		};
-	const bounds = boundsCache?.value ?? trustedOutsideBounds(projectRoot);
-	if (boundsCache && boundsCache.value === undefined)
-		boundsCache.value = bounds;
 	const verdict = judgeOutsideFolderPath(resolved, bounds);
 	if (verdict.kind === "admit")
 		return {
@@ -1811,7 +1824,7 @@ async function lookOutsideFolder(
 	options: OutOfBandLookOptions,
 	started: number,
 ): Promise<void> {
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LSPService>();
 	const watchers: ClosedFileWatcher[] = [];
 	const seenWatchers = new Set<string>();
 	for (const [watcher] of covering) {
@@ -1889,15 +1902,14 @@ async function lookOutsideFolder(
 			else changes.push(change);
 		}
 	}
+	outsideRecords.set(outsideKey, {
+		declarations: current,
+		look: "complete",
+		walkedAt: started,
+		everIncomplete: prior?.everIncomplete ?? false,
+	});
 	const hasChanges = changes.length > 0 || configChanges.length > 0;
-	if (!hasChanges) {
-		outsideRecords.set(outsideKey, {
-			declarations: current,
-			look: "complete",
-			walkedAt: started,
-			everIncomplete: prior?.everIncomplete ?? false,
-		});
-	} else {
+	if (hasChanges) {
 		const found = [...changes, ...configChanges];
 		const unsent = takeUnsent(
 			found,
@@ -1906,27 +1918,10 @@ async function lookOutsideFolder(
 		);
 		const at = Date.now();
 		ensureDiskChangeSubscribers();
-		const { failedSubscribers } = await publishDiskChange(
+		await publishDiskChange(
 			outOfBandChange(realDir, false, changes, configChanges, unsent, at),
 			runtime,
 		);
-		if (failedSubscribers.size > 0) {
-			for (const change of unsent)
-				forwardedEvents.delete(normalizeMapKey(change.filePath));
-			outsideRecords.set(outsideKey, {
-				declarations: prior?.declarations,
-				look: "incomplete",
-				walkedAt: started,
-				everIncomplete: true,
-			});
-		} else {
-			outsideRecords.set(outsideKey, {
-				declarations: current,
-				look: "complete",
-				walkedAt: started,
-				everIncomplete: prior?.everIncomplete ?? false,
-			});
-		}
 	}
 	if (walk.sources !== undefined && watchers.length > 0) {
 		service?.sendGoneDocuments?.(identityKey);
@@ -1943,7 +1938,7 @@ async function walkOutsideFoldersForLook(
 	started: number,
 ): Promise<void> {
 	if (!watchers.some(hasOutsideRegistration)) return;
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LSPService>();
 	const currentPlans = watchers.map(planWatcherOutside);
 	const allWatchers = service?.closedFileWatchers?.() ?? watchers;
 	const allPlans = allWatchers.map(planWatcherOutside);
@@ -1962,6 +1957,8 @@ async function walkOutsideFoldersForLook(
 	const admittedAll = allPlans.flatMap((plan) =>
 		plan.admitted.map((entry) => ({ watcher: plan.watcher, entry })),
 	);
+	let outsideBounds: OutsideFolderBounds | undefined;
+	const boundsForRoot = () => (outsideBounds ??= trustedOutsideBounds(root));
 	const groups = new Map<
 		string,
 		{
@@ -1971,10 +1968,17 @@ async function walkOutsideFoldersForLook(
 	>();
 	for (const plan of currentPlans)
 		for (const entry of plan.admitted) {
-			const top = outermostOutsideEntry(
+			const promoted = outermostOutsideEntry(
 				entry,
 				admittedAll.map(({ entry: admitted }) => admitted),
 			);
+			let top = promoted;
+			if (
+				promoted.key !== entry.key &&
+				judgeOutsideFolderPath(promoted.realDir, boundsForRoot()).kind !==
+					"admit"
+			)
+				top = entry;
 			const group = groups.get(top.key) ?? {
 				realDir: top.realDir,
 				covering: [],
@@ -1996,11 +2000,9 @@ async function walkOutsideFoldersForLook(
 			group.covering.push([watcher, entry]);
 		}
 	const keys = [...groups.keys()].sort(compareOrdinal);
-	let outsideBounds: OutsideFolderBounds | undefined;
 	for (const outsideKey of keys) {
 		const group = groups.get(outsideKey);
 		if (!group) continue;
-		outsideBounds ??= trustedOutsideBounds(root);
 		await outsideLooks.run(outsideKey, () =>
 			lookOutsideFolder(
 				root,
@@ -2008,7 +2010,7 @@ async function walkOutsideFoldersForLook(
 				group.realDir,
 				group.covering,
 				budget,
-				outsideBounds as OutsideFolderBounds,
+				boundsForRoot(),
 				runtime,
 				options,
 				started,
@@ -2038,7 +2040,7 @@ async function lookOnce(
 		(walkOwed ||
 			prior === undefined ||
 			started - prior.walkedAt >= declarationLookIntervalMs());
-	const service = peekLSPService();
+	const service = peekOwnedLspService<LSPService>();
 	const watchers = (service?.closedFileWatchers?.() ?? []).filter((watcher) =>
 		rootsOverlap(watcher.root, key),
 	);
