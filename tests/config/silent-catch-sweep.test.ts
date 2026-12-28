@@ -1214,9 +1214,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "0c6f88de3151fb67",
 		reason: PRE_RULE,
 	}, // :238, :406
+	// #5260: the per-rule probe's handler moved from
+	// `compileQueryBatchOnce.build` to `probeBatchRules`, unchanged.
 	"clients/tree-sitter-client.ts": {
 		silent: 19,
-		sites: "d7c09b824290d90b",
+		sites: "b63077e54bd9af5d",
 		reason: PRE_RULE,
 	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
 	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep

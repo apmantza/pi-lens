@@ -2866,6 +2866,7 @@ export class TreeSitterClient {
 						faultedRules: 0,
 					});
 				} catch (err) {
+					// none: the probes below compile each rule and report the one at fault.
 					if (this.reportWasmAbort(err, batchInput)) return null;
 					this.dbg(`Batch: probing each rule for ${languageId}: ${err}`);
 				}
