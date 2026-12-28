@@ -641,8 +641,11 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 			// Read first, or the blind-write note joins the clean line.
 			const { handle } = await start("told-line-clean", (root) => {
 				const file = path.join(root, "src", "good.yaml");
-				fs.writeFileSync(file, "a: 0\n");
-				return [step(readTarget(file)), ...write(root, "good.yaml", "a: 1\n")];
+				fs.writeFileSync(file, "---\na: 0\n");
+				return [
+					step(readTarget(file)),
+					...write(root, "good.yaml", "---\na: 1\n"),
+				];
 			});
 			await handle.prompt("/lens-context-show-toggle");
 			await handle.prompt("p1");
@@ -663,7 +666,8 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 			const proj = path.join(home, "proj");
 			try {
 				fs.mkdirSync(path.join(proj, "src"), { recursive: true });
-				const again = () => step(writeTarget("~/proj/src/good.yaml", "a: 1\n"));
+				const again = () =>
+					step(writeTarget("~/proj/src/good.yaml", "---\na: 1\n"));
 				const handle = await startPiSession({
 					root: fixture.root,
 					cwd: proj,
@@ -694,7 +698,7 @@ describe("#6623: the terminal shows what pi-lens added to an edit", () => {
 			// RECURRENCE GUARDED: #6623 F6. The mark for a clean line must not hide
 			// a note that joined it: here, that the third equal write got nowhere.
 			const { handle } = await start("told-line-joined", (root) => {
-				const again = () => write(root, "good.yaml", "a: 1\n")[0]!;
+				const again = () => write(root, "good.yaml", "---\na: 1\n")[0]!;
 				return [again(), again(), again(), endTurn("done")];
 			});
 			await handle.prompt("/lens-context-show-toggle");
