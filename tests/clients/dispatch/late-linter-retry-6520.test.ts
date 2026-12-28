@@ -2706,6 +2706,60 @@ describe("a cap-held retry replay keeps what it said (#6523 r11)", () => {
 			expect(evaluateGitGuard(runtime, cacheManager, dir).block).toBe(true);
 		});
 
+		it("does not retire a collect-later blocker when only the held advisory replays", async () => {
+			const dir = project();
+			const file = write(dir);
+			const fillerFile = filler(dir, 300);
+			const blocker = rowOf(file, "R13-COLLECT-BLOCK", "error", 1, "blocking");
+			const advisory = rowOf(file, "R13-COLLECT-ADV", "warning", 2);
+			deferRunnerFindings({
+				filePath: file,
+				cwd: dir,
+				projectRoot: dir,
+				runnerId: RUNNER,
+				markedAtMs: Date.now(),
+				promise: Promise.resolve({
+					status: "succeeded",
+					semantic: "blocking",
+					diagnostics: [blocker, advisory],
+				}),
+			});
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+			const saved = cap.maxChars;
+			cap.maxChars = 330;
+			try {
+				await handleTurnEndOnly(dir);
+				consumeTurnEndFindings(cacheManager, dir, runtime);
+			} finally {
+				cap.maxChars = saved;
+			}
+			expect(pendingRunnerFindingsSize()).toBe(1);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain("R13-COLLECT-BLOCK");
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			expect(evaluateGitGuard(runtime, cacheManager, dir).block).toBe(true);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain("R13-COLLECT-BLOCK");
+			await turnEnd(dir);
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain("R13-COLLECT-BLOCK");
+		});
+
 		it("still retires the blocker when the next full run no longer reports it", async () => {
 			const { dir, file, fillerFile } = await retryWithHeldAdvisory();
 			runtime.beginTurn();
