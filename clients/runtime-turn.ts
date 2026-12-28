@@ -216,6 +216,7 @@ import {
 } from "./late-answer-drain.js";
 import { queueMissingAnswerLine } from "./agent-nudge.js";
 import {
+	findingsResult,
 	hasEntries,
 	hasUsableResult,
 	isReportedError,
@@ -2073,7 +2074,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		onHeldSelfFenced: true,
 		onHeld: () => {
 			if (!canHoldPendingNote(pending)) return;
-			requeueHeldEntry(pending, result, result.diagnostics, retryNote);
+			if (retryNote !== undefined) {
+				requeueHeldEntry(pending, result, result.diagnostics, retryNote);
+				return;
+			}
+			requeueRunnerFindings({
+				...pending,
+				result,
+				carriedFromTurnKey: deliveryTurnOrder,
+				deliveryReplay: true,
+			});
 		},
 		onDropped: () => {
 			incrementDegradationCount({
@@ -2288,9 +2298,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// cuts this part, hand back only the NON-blocking half this advisory
 			// carried; the blocking survivors live in the blocker map (#3814), which
 			// the replay persists for the next turn.
+			const {
+				failureKind: _kind,
+				failureMessage: _message,
+				...findingsOnly
+			} = result;
 			const requeue = (diagnostics: readonly Diagnostic[]): void => {
 				if (!hasEntries(diagnostics)) return;
-				requeueHeldEntry(pending, result, diagnostics);
+				if (result.timeoutRetry) {
+					requeueHeldEntry(pending, result, diagnostics);
+					return;
+				}
+				requeueRunnerFindings({
+					...pending,
+					result: findingsResult(diagnostics, findingsOnly),
+					deliveryReplay: true,
+				});
 			};
 			deliveryHolds.push({
 				part: lateRunnerPart,
