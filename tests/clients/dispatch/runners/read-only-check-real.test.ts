@@ -456,6 +456,35 @@ describe("read-only linter checks (#5310)", () => {
 		},
 	);
 
+	it("stylelint with no package beside the command and no managed copy skips instead of writing", async () => {
+		const dir = path.join(root, "style-wrapper");
+		fs.mkdirSync(dir);
+		fs.writeFileSync(
+			path.join(dir, ".stylelintrc.json"),
+			JSON.stringify({ fix: true, rules: { "color-hex-length": "short" } }),
+		);
+		const filePath = path.join(dir, "a.css");
+		const source = "a {\n  color: #ffffff;\n}\n";
+		fs.writeFileSync(filePath, source);
+		const bin = path.join(root, "style-wrapper-bin");
+		fs.mkdirSync(bin);
+		const wrapper = path.join(bin, "stylelint");
+		fs.writeFileSync(
+			wrapper,
+			'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "stylelint 18.3.0"; exit 0; fi\nexit 0\n',
+			{ mode: 0o755 },
+		);
+		vi.stubEnv("PATH", `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`);
+
+		const result = await stylelintRunner.run(
+			makeRunnerCtx(filePath, dir, { kind: "css" }) as never,
+		);
+
+		expect(fs.readFileSync(filePath, "utf8")).toBe(source);
+		expect(result.status).toBe("skipped");
+		expect(result.skipReason).toBe("read-only-check-unavailable");
+	});
+
 	it.skipIf(findOnPath("stylelint") === null)(
 		"stylelint keeps config extends, overrides, ignoreFiles, plugins and custom syntax working under fix: false",
 		async () => {
