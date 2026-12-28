@@ -117,3 +117,31 @@ for (const version of ["1.70.0", "1.93.0"]) {
 		expect(result.diagnostics).toHaveLength(7);
 	});
 }
+
+it("reports a missing stdin target as unchecked, never clean", async () => {
+	safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) => {
+		if (args.includes("--version")) {
+			return { error: null, status: 0, stdout: "1.93.0\n", stderr: "" };
+		}
+		throw new Error("the missing file must not reach the work spawn");
+	});
+	fs.rmSync(filePath);
+	const { dispatchForFile, RunnerRegistry } =
+		await import("../../../../clients/dispatch/dispatcher.js");
+	const runner = (
+		await import("../../../../clients/dispatch/runners/rubocop.js")
+	).default;
+	const registry = new RunnerRegistry();
+	registry.register(runner);
+
+	const result = await dispatchForFile(
+		makeRunnerCtx(filePath, env.tmpDir, { kind: "ruby" }) as never,
+		[{ mode: "fallback", runnerIds: ["rubocop"] }],
+		registry,
+	);
+
+	expect(result.verdict.checked).toBe(false);
+	expect(
+		result.warnings.some((w) => w.message.includes("not a clean result")),
+	).toBe(true);
+});

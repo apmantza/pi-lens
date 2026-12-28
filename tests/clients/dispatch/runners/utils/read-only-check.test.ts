@@ -12,6 +12,8 @@ import {
 	READ_ONLY_CHECK_ROWS,
 	readOnlyCheckInvocation,
 } from "../../../../../clients/dispatch/runners/utils/read-only-check.js";
+import { withUnadmittedRootSpawns } from "../../../../../clients/session-repository.js";
+import { setupTestEnvironment } from "../../../test-utils.js";
 
 const TOOL_NAMES = [
 	"biome",
@@ -62,17 +64,17 @@ const CANNOT_TOOLS = [
 	"oxlint",
 ] as const;
 
+let env: ReturnType<typeof setupTestEnvironment>;
 let root: string;
 
 beforeEach(() => {
-	root = fs.mkdtempSync(
-		path.join(process.env.TMPDIR ?? "", "pi-lens-ro-unit-"),
-	);
+	env = setupTestEnvironment("pi-lens-ro-unit-");
+	root = env.tmpDir;
 });
 
 afterEach(() => {
+	env.cleanup();
 	vi.unstubAllEnvs();
-	fs.rmSync(root, { recursive: true, force: true });
 });
 
 function writePackage(
@@ -296,6 +298,97 @@ describe("read-only check table (#5310)", () => {
 			args: ["doc.md"],
 		});
 		expect(result.kind).toBe("not-checked");
+	});
+
+	it("drops a refused local entry and uses its managed copy", async () => {
+		const refusedRoot = path.join(root, "refused");
+		const localEntry = writePackage(
+			path.join(refusedRoot, "node_modules", "markdownlint-cli2"),
+			"markdownlint-cli2",
+		);
+		const command = writeShim(
+			path.join(refusedRoot, "node_modules", ".bin", "markdownlint-cli2"),
+		);
+		const managedRoot = path.join(getGlobalPiLensDir(), "tools");
+		const managedPackage = path.join(
+			managedRoot,
+			"node_modules",
+			"markdownlint-cli2",
+		);
+		const managedBin = path.join(
+			managedRoot,
+			"node_modules",
+			".bin",
+			process.platform === "win32"
+				? "markdownlint-cli2.cmd"
+				: "markdownlint-cli2",
+		);
+		const managedEntry = writePackage(managedPackage, "markdownlint-cli2");
+		writeShim(managedBin);
+		try {
+			const result = await withUnadmittedRootSpawns(refusedRoot, () =>
+				readOnlyCheckInvocation({
+					tool: "markdownlint",
+					command,
+					cwd: root,
+					args: ["doc.md"],
+				}),
+			);
+
+			expect(result.kind).toBe("spawn");
+			if (result.kind !== "spawn") return;
+			expect(result.args[2]).toBe(managedEntry);
+			expect(result.args[2]).not.toBe(localEntry);
+		} finally {
+			fs.rmSync(managedPackage, { recursive: true, force: true });
+			fs.rmSync(managedBin, { force: true });
+		}
+	});
+
+	it("returns not-checked when the only child package entry is refused", async () => {
+		const refusedRoot = path.join(root, "refused");
+		writePackage(
+			path.join(refusedRoot, "node_modules", "markdownlint-cli2"),
+			"markdownlint-cli2",
+		);
+		const command = writeShim(
+			path.join(refusedRoot, "node_modules", ".bin", "markdownlint-cli2"),
+		);
+
+		const result = await withUnadmittedRootSpawns(refusedRoot, () =>
+			readOnlyCheckInvocation({
+				tool: "markdownlint",
+				command,
+				cwd: root,
+				args: ["doc.md"],
+			}),
+		);
+		expect(result.kind).toBe("not-checked");
+	});
+
+	it("still uses its own package outside a refused root", async () => {
+		const refusedRoot = path.join(root, "refused");
+		fs.mkdirSync(refusedRoot);
+		const allowedRoot = path.join(root, "allowed");
+		const entry = writePackage(
+			path.join(allowedRoot, "node_modules", "markdownlint-cli2"),
+			"markdownlint-cli2",
+		);
+		const command = writeShim(
+			path.join(allowedRoot, "node_modules", ".bin", "markdownlint-cli2"),
+		);
+
+		const result = await withUnadmittedRootSpawns(refusedRoot, () =>
+			readOnlyCheckInvocation({
+				tool: "markdownlint",
+				command,
+				cwd: root,
+				args: ["doc.md"],
+			}),
+		);
+		expect(result.kind).toBe("spawn");
+		if (result.kind !== "spawn") return;
+		expect(result.args[2]).toBe(entry);
 	});
 
 	it("refuses a package whose manifest names a different package", async () => {

@@ -6,7 +6,9 @@
  * read-only under a project config, and still report its findings. One row per
  * `AutofixToolName`; a tool absent on this host skips, never claims the row.
  */
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +28,7 @@ import stylelintRunner from "../../../../clients/dispatch/runners/stylelint.js";
 import type { RunnerResult } from "../../../../clients/dispatch/types.js";
 import { setProjectTrustState } from "../../../../clients/project-trust.js";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
-import { removeTempDirSync } from "../../test-utils.js";
+import { setupTestEnvironment } from "../../test-utils.js";
 
 /** Every file under `dir`, path -> bytes, so a stray write or cache file reds. */
 function snapshotTree(dir: string): Record<string, string> {
@@ -64,31 +66,115 @@ function findOnPath(binary: string): string | null {
 	return null;
 }
 
-/** The package version near a command, without spawning it. */
-function packageVersionNear(
+/** A package directory and manifest near a command, without spawning it. */
+function packageNear(
 	command: string,
 	packageName: string,
-): string | null {
+): { dir: string; manifest: Record<string, unknown> } | null {
 	let dir = path.dirname(fs.realpathSync(command));
-	for (let depth = 0; depth < 5; depth += 1) {
-		try {
-			const manifest = JSON.parse(
-				fs.readFileSync(path.join(dir, "package.json"), "utf8"),
-			) as { name?: unknown; version?: unknown };
-			if (
-				manifest.name === packageName &&
-				typeof manifest.version === "string"
-			) {
-				return manifest.version;
+	for (let depth = 0; depth < 6; depth += 1) {
+		for (const candidate of [
+			dir,
+			path.join(dir, packageName),
+			path.join(dir, "node_modules", packageName),
+		]) {
+			try {
+				const manifest = JSON.parse(
+					fs.readFileSync(path.join(candidate, "package.json"), "utf8"),
+				) as Record<string, unknown>;
+				if (manifest.name === packageName) return { dir: candidate, manifest };
+			} catch {
+				// none: keep walking to the package root
 			}
-		} catch {
-			// none: keep walking to the package root
 		}
 		const parent = path.dirname(dir);
 		if (parent === dir) break;
 		dir = parent;
 	}
 	return null;
+}
+
+/** The package version near a command, without spawning it. */
+function packageVersionNear(
+	command: string,
+	packageName: string,
+): string | null {
+	const pkg = packageNear(command, packageName);
+	return typeof pkg?.manifest.version === "string"
+		? pkg.manifest.version
+		: null;
+}
+
+/** Resolve a package's ESM entry from its manifest, with a known fallback. */
+function packageEntryPath(
+	dir: string,
+	manifest: Record<string, unknown>,
+	fallback: string,
+): string {
+	let relative: string | null = null;
+	const exportsField = manifest.exports;
+	if (typeof exportsField === "string") {
+		relative = exportsField;
+	} else if (
+		exportsField &&
+		typeof exportsField === "object" &&
+		!Array.isArray(exportsField)
+	) {
+		const map = exportsField as Record<string, unknown>;
+		const root = "." in map ? map["."] : map;
+		if (typeof root === "string") {
+			relative = root;
+		} else if (root && typeof root === "object" && !Array.isArray(root)) {
+			const conditions = root as Record<string, unknown>;
+			for (const value of [
+				conditions.default,
+				conditions.import,
+				conditions.require,
+				conditions.node,
+			]) {
+				if (typeof value === "string") {
+					relative = value;
+					break;
+				}
+			}
+		}
+	}
+	if (!relative) {
+		if (typeof manifest.main === "string") relative = manifest.main;
+		else if (typeof manifest.module === "string") relative = manifest.module;
+	}
+	return path.resolve(dir, relative ?? fallback);
+}
+
+/** A command stand-in in the platform spelling the resolver reads. */
+function writeCommandStub(
+	dir: string,
+	name: string,
+	posix: string,
+	windows: string,
+): string {
+	fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(
+		dir,
+		process.platform === "win32" ? `${name}.cmd` : name,
+	);
+	fs.writeFileSync(
+		file,
+		process.platform === "win32" ? windows : posix,
+		process.platform === "win32" ? undefined : { mode: 0o755 },
+	);
+	return file;
+}
+
+/** Whether the isolated test environment's cargo can run clippy. */
+function cargoClippyAvailable(): boolean {
+	const cargo = findOnPath("cargo");
+	if (!cargo) return false;
+	const probe = spawnSync(cargo, ["clippy", "--version"], {
+		encoding: "utf8",
+		timeout: 30_000,
+	});
+	return probe.status === 0;
 }
 
 /** ESLint 7+ accepts the runner's `--no-error-on-unmatched-pattern` flag. */
@@ -131,17 +217,17 @@ function rows(): RealRow[] {
 		},
 		{
 			tool: "golangci-lint",
-			expectedRule: "errcheck",
+			expectedRule: "gofmt",
 			available: () => findOnPath("golangci-lint") !== null,
 			plant: (dir) => {
 				fs.writeFileSync(
 					path.join(dir, ".golangci.yml"),
-					'version: "2"\nissues:\n  fix: true\n',
+					'version: "2"\nformatters:\n  enable:\n    - gofmt\nissues:\n  fix: true\n',
 				);
 				fs.writeFileSync(path.join(dir, "go.mod"), "module ro\n\ngo 1.21\n");
 				fs.writeFileSync(
 					path.join(dir, "bad.go"),
-					'package main\n\nimport "os"\n\nfunc main() {\n\tos.Remove("x")\n}\n\nfunc unused() {}\n',
+					'package main\n\nimport "os"\n\nfunc main(){\n\tos.Remove("x")\n}\n\nfunc unused() {}\n',
 				);
 			},
 			run: async (filePath, dir) =>
@@ -304,12 +390,7 @@ function rows(): RealRow[] {
 		{
 			tool: "rust-clippy",
 			expectedRule: "unused_variables",
-			available: () =>
-				findOnPath("cargo") !== null &&
-				// The worker pins HOME; a rustup shim needs the real toolchain
-				// home in RUSTUP_HOME to find clippy.
-				(process.env.RUSTUP_HOME !== undefined ||
-					fs.existsSync(path.join(process.env.HOME ?? "", ".rustup"))),
+			available: cargoClippyAvailable,
 			plant: (dir) => {
 				fs.writeFileSync(
 					path.join(dir, "Cargo.toml"),
@@ -371,11 +452,12 @@ function rows(): RealRow[] {
 	];
 }
 
+let env: ReturnType<typeof setupTestEnvironment>;
 let root: string;
 
 beforeEach(() => {
-	root = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "", "pi-lens-ro-"));
-	fs.mkdirSync(path.join(root, ".git"));
+	env = setupTestEnvironment("pi-lens-ro-");
+	root = env.tmpDir;
 	// Cargo writes build output under target/; keep it outside every project
 	// tree snapshot so source, config and lock file stay asserted.
 	vi.stubEnv("CARGO_TARGET_DIR", path.join(root, "cargo-target"));
@@ -385,7 +467,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.unstubAllEnvs();
 	setProjectTrustState("unknown");
-	removeTempDirSync(root);
+	env.cleanup();
 });
 
 for (const row of rows()) {
@@ -446,17 +528,14 @@ describe("read-only linter checks (#5310)", () => {
 			const source = "# Title\n\ntext   \n";
 			fs.writeFileSync(filePath, source);
 			const bin = path.join(root, "wrapper-bin");
-			fs.mkdirSync(bin);
-			const wrapper = path.join(bin, "markdownlint-cli2");
-			fs.writeFileSync(
-				wrapper,
-				`#!/bin/sh\nexec "${findOnPath("markdownlint-cli2") as string}" "$@"\n`,
-				{ mode: 0o755 },
+			const target = findOnPath("markdownlint-cli2") as string;
+			writeCommandStub(
+				bin,
+				"markdownlint-cli2",
+				`#!/bin/sh\nexec "${target}" "$@"\n`,
+				`@echo off\r\ncall "${target}" %*\r\n`,
 			);
-			vi.stubEnv(
-				"PATH",
-				`${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`,
-			);
+			vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
 
 			const result = await markdownlintRunner.run(
 				makeRunnerCtx(filePath, dir, { kind: "markdown" }) as never,
@@ -479,14 +558,13 @@ describe("read-only linter checks (#5310)", () => {
 		const source = "a {\n  color: #ffffff;\n}\n";
 		fs.writeFileSync(filePath, source);
 		const bin = path.join(root, "style-wrapper-bin");
-		fs.mkdirSync(bin);
-		const wrapper = path.join(bin, "stylelint");
-		fs.writeFileSync(
-			wrapper,
+		writeCommandStub(
+			bin,
+			"stylelint",
 			'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "stylelint 18.3.0"; exit 0; fi\nexit 0\n',
-			{ mode: 0o755 },
+			'@echo off\r\nif "%1"=="--version" (echo stylelint 18.3.0 & exit /b 0)\r\nexit /b 0\r\n',
 		);
-		vi.stubEnv("PATH", `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`);
+		vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
 
 		const result = await stylelintRunner.run(
 			makeRunnerCtx(filePath, dir, { kind: "css" }) as never,
@@ -512,12 +590,14 @@ describe("read-only linter checks (#5310)", () => {
 			path.join(pkg, "lib", "index.cjs"),
 			`module.exports = { lint: async ({ files }) => ({ errored: false, output: JSON.stringify([{ source: files[0], warnings: [{ line: 1, column: 1, severity: "error", rule: "color-no-invalid-hex", text: "bad hex" }], parseErrors: [] }]) }) };\n`,
 		);
-		const shim = path.join(dir, "node_modules", ".bin", "stylelint");
-		fs.writeFileSync(
-			shim,
+		const binDir = path.join(dir, "node_modules", ".bin");
+		writeCommandStub(
+			binDir,
+			"stylelint",
 			'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "13.13.1"; exit 0; fi\nexit 0\n',
-			{ mode: 0o755 },
+			'@echo off\r\nif "%1"=="--version" (echo 13.13.1 & exit /b 0)\r\nexit /b 0\r\n',
 		);
+		vi.stubEnv("PATH", `${binDir}${path.delimiter}${process.env.PATH ?? ""}`);
 		const filePath = path.join(dir, "a.css");
 		const source = "a { color: #zzz; }\n";
 		fs.writeFileSync(filePath, source);
@@ -538,17 +618,27 @@ describe("read-only linter checks (#5310)", () => {
 			const dir = path.join(root, "style-features");
 			fs.mkdirSync(path.join(dir, "rules"), { recursive: true });
 			fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
-			const bin = findOnPath("stylelint") as string;
-			const modulesDir = path.join(path.dirname(bin), "..");
-			const postcssEntry = path.join(
-				fs.realpathSync(path.join(modulesDir, "postcss")),
-				"lib",
-				"postcss.mjs",
+			const command = findOnPath("stylelint") as string;
+			const stylelintPkg = packageNear(command, "stylelint");
+			if (!stylelintPkg) {
+				throw new Error(`stylelint package not found near ${command}`);
+			}
+			const stylelintEntry = packageEntryPath(
+				stylelintPkg.dir,
+				stylelintPkg.manifest,
+				"lib/index.mjs",
 			);
-			const stylelintEntry = path.join(
-				fs.realpathSync(path.join(modulesDir, "stylelint")),
-				"lib",
-				"index.mjs",
+			const postcssManifestPath = createRequire(
+				path.join(stylelintPkg.dir, "package.json"),
+			).resolve("postcss/package.json");
+			const postcssDir = path.dirname(postcssManifestPath);
+			const postcssManifest = JSON.parse(
+				fs.readFileSync(postcssManifestPath, "utf8"),
+			) as Record<string, unknown>;
+			const postcssEntry = packageEntryPath(
+				postcssDir,
+				postcssManifest,
+				"lib/postcss.mjs",
 			);
 			fs.writeFileSync(
 				path.join(dir, "base.json"),

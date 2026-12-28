@@ -18,13 +18,16 @@
  *   runs the tool's own API with fixing forced off. The package is located
  *   beside the resolved command, else pi-lens's managed copy when already
  *   installed (the installer's store-only lookup; it never starts an install).
- *   When neither has the package the check is `not-checked`, which the runner
- *   maps to a stated skip, never a clean result and never the plain command.
+ *   A candidate entry the command admission refuses is dropped before the
+ *   managed fallback. When neither has an admitted package the check is
+ *   `not-checked`, which the runner maps to a stated skip, never a clean result
+ *   and never the plain command.
  * - `cannot`: no project setting makes the check write; the reason names the
  *   documentation or probe.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readBoundedFile } from "../../../bounded-file-read.js";
 import {
 	findCommandOnPath,
 	findExactCommandOnPath,
@@ -33,6 +36,10 @@ import { getToolPath } from "../../../installer/index.js";
 import { readProjectJson } from "../../../json-cache-read.js";
 import { resolvePackagePath } from "../../../package-root.js";
 import { realpathOrResolve, walkUpDirs } from "../../../path-utils.js";
+import {
+	isRefusedCommandPath,
+	recordProjectCommandRefusal,
+} from "../../../session-repository.js";
 import type { AutofixToolName } from "../../../tool-policy.js";
 
 export type ReadOnlyCheckRow =
@@ -253,19 +260,24 @@ async function locateChildPackage(
 		const anchor = findExactCommandOnPath(command);
 		if (anchor && anchor !== resolved) commandPaths.push(anchor);
 	}
-	for (const commandPath of commandPaths) {
+	const admittedEntry = (commandPath: string): string | null => {
 		for (const dir of packageDirsBeside(commandPath, packageName)) {
 			const entry = packageEntryAt(dir, packageName);
-			if (entry) return entry;
+			if (!entry) continue;
+			if (isRefusedCommandPath(entry)) {
+				recordProjectCommandRefusal(entry);
+				continue;
+			}
+			return entry;
 		}
+		return null;
+	};
+	for (const commandPath of commandPaths) {
+		const entry = admittedEntry(commandPath);
+		if (entry) return entry;
 	}
 	const managed = await getToolPath(installerId, { storeOnly: true });
-	if (managed) {
-		for (const dir of packageDirsBeside(managed, packageName)) {
-			const entry = packageEntryAt(dir, packageName);
-			if (entry) return entry;
-		}
-	}
+	if (managed) return admittedEntry(managed);
 	return null;
 }
 
@@ -337,14 +349,13 @@ export async function readOnlyCheckInvocation(
 		if (!request.filePath) {
 			throw new Error(`read-only check for ${request.tool} needs filePath`);
 		}
+		const read = readBoundedFile(path.resolve(request.cwd, request.filePath));
+		if (read.kind !== "ok") throw read.error;
 		return {
 			kind: "spawn",
 			command: request.command,
 			args: [...request.args, "--stdin", request.filePath],
-			input: fs.readFileSync(
-				path.resolve(request.cwd, request.filePath),
-				"utf8",
-			),
+			input: read.text,
 		};
 	}
 	const entry = await locateChildPackage(

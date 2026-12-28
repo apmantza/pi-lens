@@ -361,11 +361,17 @@ export function recordProjectCommandRefusal(resolvedCommand: string): void {
  */
 export function admittedLookupAnswer(stdout: string): string | null {
 	const answer = stdout.trim().split(/\r?\n/)[0] || null;
-	if (
-		answer === null ||
-		!(isUntrustedProjectPath(answer) || inUnadmittedSpawnRoot(answer))
-	)
-		return answer;
+	if (answer === null || !isRefusedCommandPath(answer)) return answer;
 	recordProjectCommandRefusal(answer);
 	return null;
+}
+
+/**
+ * Whether a command or package-entry path is refused by either admission rule:
+ * the session repository's bytes under untrusted pi trust (#4530), or a file in
+ * the unadmitted LSP root of this context (#5674), judged on its real path.
+ */
+export function isRefusedCommandPath(target: string): boolean {
+	const real = realpathOrResolve(target);
+	return isUntrustedProjectPath(real) || inUnadmittedSpawnRoot(real);
 }
