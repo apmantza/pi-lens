@@ -78,8 +78,12 @@ import type {
 } from "./types.js";
 
 export type { DispatchLatencyReport, RunnerLatency };
-// Re-export latency tracking types and functions
-export { clearLatencyReports, formatLatencyReport, getLatencyReports };
+export {
+	clearLatencyReports,
+	formatLatencyReport,
+	getLatencyReports,
+	isPromotableWarning,
+};
 
 import { randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs";
