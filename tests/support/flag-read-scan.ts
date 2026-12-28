@@ -9,7 +9,13 @@
  * see it.
  *
  * Population: the TypeScript files the caller hands in (`clients/`, `tools/`,
- * `mcp/`, `index.ts`). Input: the raw source, parsed by the census AST seam
+ * `mcp/`, `index.ts`). A file is parsed only when its raw text carries a
+ * needle: `Flag` (every reader name matching {@link READER_NAME}, every
+ * `<x>Flag` field name, and `registerFlag` contain it) or the bound name of a
+ * forwarder discovered in an earlier pass (R3; the name need not contain
+ * `Flag`, so it is added to the needle set before the file is considered).
+ * A file with no needle cannot contain any form the scan reads, so skipping
+ * it hides no site. Input: the raw source, parsed by the census AST seam
  * (`ast-census.ts`). No regex reads source text: a comment is a `comment` node
  * and a string (a template's fixed parts included) is a `string` node, so
  * neither can hold a call or a `<x>Flag` field (a template's `${..}`
@@ -88,8 +94,20 @@
  *   "killSwitchFlag", ..)` and `Reflect.set(p, "killSwitchFlag", ..)`.
  */
 import type { SgNode } from "@ast-grep/napi";
-import { parseNodes } from "./ast-census.js";
+import { parseRoot } from "./ast-census.js";
 import { lineOf } from "./sweep-kit.js";
+
+/** The node kinds the scan classifies; one native query returns them in document order. */
+const CANDIDATE_KINDS = [
+	"call_expression",
+	"identifier",
+	"property_identifier",
+	"shorthand_property_identifier",
+	"shorthand_property_identifier_pattern",
+	"subscript_expression",
+	"string",
+	"template_string",
+] as const;
 
 /** The callee names that read a flag: `getFlag`, `getLensFlag`, `getFlagSource`, ... */
 const READER_NAME = /^get\w*Flag\w*$/;
@@ -381,46 +399,60 @@ export function scanFlagReads(
 	registeredByRegistry: Iterable<string>,
 	admitted: FlagReadAdmission = {},
 ): FlagReadScan {
-	const parsed = Object.entries(files).map(([file, raw]) => {
-		const nodes = parseNodes(raw);
-		// Each node's kind is asked once here; every pass below reads this array
-		// (`node.kind()` is a native call plus a string allocation, and three
-		// whole-file passes ask the same node the same question).
-		const kinds = nodes.map(kindOf);
-		const calls = nodes.filter((_, i) => kinds[i] === "call_expression");
-		return { file, text: raw, nodes, kinds, calls };
-	});
-	const registered = new Set(registeredByRegistry);
-	for (const { calls } of parsed)
-		for (const node of calls) {
-			const { name } = calleeName(node.field("function") as SgNode);
-			if (name !== "registerFlag") continue;
-			const first = firstArgument(node);
-			const value = first ? literalValue(first) : undefined;
-			if (value !== undefined) registered.add(value);
-		}
-
+	// One file's tree is live at a time, and only the candidate nodes are
+	// materialized as NAPI handles. Holding every file's whole node array at
+	// once peaked over the per-worker budget (#4909); only the derived facts
+	// survive a file.
+	const entries = Object.entries(files);
 	const readers = new Set<string>();
 	const isReader = (name: string | undefined): boolean =>
 		name !== undefined && (READER_NAME.test(name) || readers.has(name));
+	/** A file without `Flag` or a known forwarder name holds no form the scan reads. */
+	const needsParse = (text: string): boolean => {
+		if (text.includes("Flag")) return true;
+		for (const reader of readers) if (text.includes(reader)) return true;
+		return false;
+	};
 
-	// R3 fixpoint: a forwarder bound to a bare name is a reader too.
-	for (let grew = true; grew;) {
-		grew = false;
-		for (const { calls } of parsed)
+	const registered = new Set(registeredByRegistry);
+	const forwarderFacts: Array<{ callee: string; bound: string }> = [];
+	const factScanned = new Set<number>();
+	let scannedAny = true;
+	while (scannedAny) {
+		scannedAny = false;
+		for (const [at, [, raw]] of entries.entries()) {
+			if (factScanned.has(at) || !needsParse(raw)) continue;
+			factScanned.add(at);
+			scannedAny = true;
+			const calls = parseRoot(raw).findAll({
+				rule: { kind: "call_expression" },
+			});
 			for (const node of calls) {
 				const { name } = calleeName(node.field("function") as SgNode);
-				if (!isReader(name)) continue;
+				if (name === "registerFlag") {
+					const first = firstArgument(node);
+					const value = first ? literalValue(first) : undefined;
+					if (value !== undefined) registered.add(value);
+				}
+				if (name === undefined) continue;
 				const first = firstArgument(node);
 				const fn = enclosingFunction(node);
 				if (!first || !fn || kindOf(first) !== "identifier") continue;
 				if (!parameterNames(fn).has(first.text())) continue;
 				const bound = boundName(fn);
-				if (bound !== undefined && !readers.has(bound)) {
-					readers.add(bound);
-					grew = true;
-				}
+				if (bound !== undefined) forwarderFacts.push({ callee: name, bound });
 			}
+		}
+		// R3 fixpoint: a forwarder bound to a bare name is a reader too, and its
+		// name widens the needle set for the next pass.
+		for (let grew = true; grew;) {
+			grew = false;
+			for (const { callee, bound } of forwarderFacts) {
+				if (!isReader(callee) || readers.has(bound)) continue;
+				readers.add(bound);
+				grew = true;
+			}
+		}
 	}
 
 	const literalReads: FlagReadScan["literalReads"][number][] = [];
@@ -512,9 +544,13 @@ export function scanFlagReads(
 		refuse(file, text, slot, `${name} as form \`${kind}\``);
 	};
 
-	for (const { file, text, nodes, kinds } of parsed)
-		for (const [at, node] of nodes.entries()) {
-			const kind = kinds[at] as string;
+	for (const [file, text] of entries) {
+		if (!needsParse(text)) continue;
+		const nodes = parseRoot(text).findAll({
+			rule: { any: CANDIDATE_KINDS.map((kind) => ({ kind })) },
+		});
+		for (const node of nodes) {
+			const kind = kindOf(node);
 			if (kind === "call_expression") {
 				const callee = node.field("function") as SgNode;
 				const { name, computed } = calleeName(callee);
@@ -561,6 +597,7 @@ export function scanFlagReads(
 			if (field === undefined || !isFlagFieldName(field.name)) continue;
 			checkField(file, text, field.name, field.slot);
 		}
+	}
 
 	const counts = new Map<string, number>();
 	for (const site of sites)
