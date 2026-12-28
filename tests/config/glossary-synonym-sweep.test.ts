@@ -788,6 +788,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/actionable-warnings.ts": 69,
 		"clients/ast-grep-client.ts": 4,
 		"clients/code-quality-warnings.ts": 32,
+		// #6680: the severity-rank table's `warning` key — the literal LSP
+		// severity tier name (AuxiliarySeverityName), unavoidable as a Record
+		// key over that tier union; the string-literal tier uses are blanked
+		// and uncounted.
+		"clients/dispatch/auxiliary-summary.ts": 1,
 		"clients/dispatch/runners/rubocop.ts": 1,
 		"clients/dispatch/runners/shellcheck.ts": 1,
 		"clients/dispatch/runners/swiftlint.ts": 1,

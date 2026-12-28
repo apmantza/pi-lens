@@ -7094,9 +7094,8 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-fwd-"));
 		const file = path.join(cwd, "a.ts");
 		fs.writeFileSync(file, "export const a = 1;\n");
-		const service = {
-			announceCreatedFiles: vi.fn(),
-			sweepDocumentDrift: vi.fn(async () => undefined),
+		const service = makeLspServiceDouble({
+			// No touch answer: the row arrives via getDiagnostics below.
 			touchFile: vi.fn(async () => undefined),
 			getDiagnostics: vi.fn(async () => [
 				{
@@ -7111,9 +7110,7 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 					code: "w-rule",
 				},
 			]),
-			getCapabilitySnapshots: vi.fn(async () => []),
-			getDiagnosticsHealth: vi.fn().mockReturnValue(undefined),
-		};
+		});
 		try {
 			_setRecentPhasesForTest([]);
 			const result = await run(

@@ -211,6 +211,8 @@ export type DegradationKind =
 	 * after the count-bound stops naming files.
 	 */
 	| "aux-runner-findings-lost"
+	/** `auxiliary-profile-semantic-failed`: #6680: an auxiliary profile's `semantic()` threw while `isPromotedAuxiliaryRow` judged promotion; the row is treated as not promoted (summarized, never inline) and the failure records once per profile server id. */
+	| "auxiliary-profile-semantic-failed"
 	/** `availability-probe-overrun`: An availability probe exceeded its advertised wall-clock budget (#2131). */
 	| "availability-probe-overrun"
 	/**

@@ -11,6 +11,7 @@
  * (post-severity) counts.
  */
 
+import { recordDegradationOnce } from "../degradation-ledger.js";
 import type { LSPDiagnostic } from "../lsp/client.js";
 import { getServerById } from "../lsp/server.js";
 import { LSP_SEVERITY_NAMES } from "../lsp/severity-names.js";
@@ -440,6 +441,15 @@ export function isPromotedAuxiliaryRow(
 	try {
 		return profile.semantic(lspLike, { blockingAllowed }) === "blocking";
 	} catch {
+		// A throwing profile must not lose the row or crash the render: it
+		// stays unpromoted (summarized), and the failure records once per
+		// profile so the degradation is observable, not silent.
+		recordDegradationOnce({
+			kind: "auxiliary-profile-semantic-failed",
+			subject: profile.serverId ?? profile.tool,
+			reason:
+				"auxiliary profile semantic() threw during promotion check; row treated as not promoted",
+		});
 		return false;
 	}
 }

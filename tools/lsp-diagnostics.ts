@@ -3971,6 +3971,7 @@ async function runBatchFileDiagnostics(
 					withheld
 						? `No diagnostics found. ${withheld}`
 						: "No diagnostics found.",
+					...(suppressedLine ? ["", suppressedLine] : []),
 				].join("\n")
 			: assembled.text;
 

@@ -995,13 +995,17 @@ describe("the bounds of the look (#4535)", () => {
 		await single();
 		const before = await single();
 		expect(before).toContain(CLEAN);
-		expect(before).toContain("Auxiliary findings (1)");
+		// #6680: the default auxiliary presentation is the summary, so the
+		// auxiliary finding renders as a grouped rule row, not inline.
+		expect(before).toContain("Auxiliary summary (1 remaining");
+		expect(before).toContain("typos:FAKE1001");
 		for (let i = 0; i < 4100; i++) fs.mkdirSync(at(`d${i}`));
 
 		const after = await single();
 		expect(after).not.toContain(CLEAN);
 		expect(after).toContain("too large to check");
-		expect(after).toContain("Auxiliary findings (1)");
+		expect(after).toContain("Auxiliary summary (1 remaining");
+		expect(after).toContain("typos:FAKE1001");
 		expect(await batch()).toContain("too large to check");
 	}, 60_000);
 

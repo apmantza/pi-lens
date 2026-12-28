@@ -1560,7 +1560,7 @@ interface DeltaFileGroup {
 	readonly actionableLines: string[];
 	readonly qualityLines: string[];
 	readonly projectLines: string[];
-	/** #6680: the warning each actionable/quality line renders, parallel to
+	/** #6680: the cache entry each actionable/quality line renders, parallel to
 	 * its lines array, so the final char-budget assembly can recount the
 	 * auxiliary rows that actually survived. */
 	readonly actionableOwners: unknown[];
@@ -1698,31 +1698,31 @@ function formatDeltaMode(
 	const auxParams = auxiliaryParams ?? defaultAuxiliaryParams();
 	const deltaAdapted = [
 		...filteredActionableFiles.flatMap((file) =>
-			file.warnings.map((warning) => ({
-				warning,
+			file.warnings.map((item) => ({
+				item,
 				file: file.filePath,
-				severity: warning.severity,
-				tool: (warning as { tool?: string }).tool,
-				source: (warning as { source?: string }).source,
-				rule: (warning as { rule?: string }).rule,
-				code: (warning as { code?: string }).code,
-				flagged: (warning as { flagged?: boolean }).flagged,
-				semantic: (warning as { semantic?: string }).semantic,
-				message: warning.message,
+				severity: item.severity,
+				tool: (item as { tool?: string }).tool,
+				source: (item as { source?: string }).source,
+				rule: (item as { rule?: string }).rule,
+				code: (item as { code?: string }).code,
+				flagged: (item as { flagged?: boolean }).flagged,
+				semantic: (item as { semantic?: string }).semantic,
+				message: item.message,
 			})),
 		),
 		...filteredQualityFiles.flatMap((file) =>
-			file.warnings.map((warning) => ({
-				warning,
+			file.warnings.map((item) => ({
+				item,
 				file: file.filePath,
-				severity: warning.severity,
-				tool: (warning as { tool?: string }).tool,
-				source: (warning as { source?: string }).source,
-				rule: (warning as { rule?: string }).rule,
-				code: (warning as { code?: string }).code,
-				flagged: (warning as { flagged?: boolean }).flagged,
-				semantic: (warning as { semantic?: string }).semantic,
-				message: warning.message,
+				severity: item.severity,
+				tool: (item as { tool?: string }).tool,
+				source: (item as { source?: string }).source,
+				rule: (item as { rule?: string }).rule,
+				code: (item as { code?: string }).code,
+				flagged: (item as { flagged?: boolean }).flagged,
+				semantic: (item as { semantic?: string }).semantic,
+				message: item.message,
 			})),
 		),
 	];
@@ -1732,11 +1732,11 @@ function formatDeltaMode(
 		auxParams,
 		cwd,
 	);
-	const deltaKeptWarnings = new Set(
+	const deltaKeptItems = new Set(
 		auxParams.effectiveMode === "full"
-			? deltaRuleFiltered.kept.map((entry) => entry.warning)
+			? deltaRuleFiltered.kept.map((entry) => entry.item)
 			: [...deltaPartition.primary, ...deltaPartition.promoted].map(
-					(entry) => entry.warning,
+					(entry) => entry.item,
 				),
 	);
 	const deltaSummaryRows =
@@ -1749,7 +1749,7 @@ function formatDeltaMode(
 		resolveLensToolName("lens_diagnostics", host ?? "pi"),
 	);
 	const deltaAuxiliaryShownCount = deltaRuleFiltered.kept.filter(
-		(entry) => isAuxiliaryRow(entry) && deltaKeptWarnings.has(entry.warning),
+		(entry) => isAuxiliaryRow(entry) && deltaKeptItems.has(entry.item),
 	).length;
 	const deltaAuxiliaryOmittedCount =
 		deltaRuleFiltered.kept.filter((entry) => isAuxiliaryRow(entry)).length -
@@ -1766,17 +1766,13 @@ function formatDeltaMode(
 	const deltaKeptActionableFiles = filteredActionableFiles
 		.map((file) => ({
 			...file,
-			warnings: file.warnings.filter((warning) =>
-				deltaKeptWarnings.has(warning),
-			),
+			warnings: file.warnings.filter((item) => deltaKeptItems.has(item)),
 		}))
 		.filter((file) => file.warnings.length > 0);
 	const deltaKeptQualityFiles = filteredQualityFiles
 		.map((file) => ({
 			...file,
-			warnings: file.warnings.filter((warning) =>
-				deltaKeptWarnings.has(warning),
-			),
+			warnings: file.warnings.filter((item) => deltaKeptItems.has(item)),
 		}))
 		.filter((file) => file.warnings.length > 0);
 
@@ -1842,23 +1838,21 @@ function formatDeltaMode(
 	const lines: string[] = [];
 	// #6680: parallel to `lines`, the adapted entry each line renders, so
 	// shown/omitted counts are recomputed from what survives the budget.
-	const deltaAdaptedByWarning = new Map(
-		deltaAdapted.map((entry) => [entry.warning, entry]),
+	const deltaAdaptedByItem = new Map(
+		deltaAdapted.map((entry) => [entry.item, entry]),
 	);
 	const deltaLineEntries: Array<{
 		line: string;
 		aux?: (typeof deltaAdapted)[number];
 		error: boolean;
 	}> = [];
-	const pushDeltaLine = (line: string, warning?: unknown): void => {
+	const pushDeltaLine = (line: string, item?: unknown): void => {
 		lines.push(line);
 		const aux =
-			warning === undefined
-				? undefined
-				: deltaAdaptedByWarning.get(warning as never);
+			item === undefined ? undefined : deltaAdaptedByItem.get(item as never);
 		deltaLineEntries.push({
 			line,
-			aux,
+			...(aux !== undefined ? { aux } : {}),
 			error:
 				aux !== undefined &&
 				(aux.severity === "error" || aux.semantic === "blocking"),
@@ -1880,7 +1874,7 @@ function formatDeltaMode(
 	}
 	const deltaPlanOmittedErrors = deltaAdapted.filter(
 		(entry) =>
-			!deltaKeptWarnings.has(entry.warning) &&
+			!deltaKeptItems.has(entry.item) &&
 			(entry.severity === "error" || entry.semantic === "blocking"),
 	).length;
 
@@ -4950,7 +4944,11 @@ async function formatAllMode(
 		error = false,
 	): void => {
 		lines.push(line);
-		listingEntries.push({ line, aux, error });
+		listingEntries.push({
+			line,
+			...(aux !== undefined ? { aux } : {}),
+			error,
+		});
 	};
 	let totalBlocking = 0;
 	let totalErrors = 0;
