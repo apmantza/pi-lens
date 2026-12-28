@@ -263,6 +263,30 @@ describe("helm availability probe", () => {
 		}
 	});
 
+	it("finds a bare Windows name whose only executable is a .com, as safe-spawn does (#6670)", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-helm-com-"));
+		try {
+			// An extensionless companion must not shadow the runnable .com.
+			fs.writeFileSync(path.join(dir, "helm"), "stub");
+			fs.writeFileSync(path.join(dir, "helm.com"), "stub");
+			const restorePath = withEnv({ PATH: dir });
+			try {
+				const { findCommandOnPath } =
+					await import("../../../../clients/command-path.js");
+				expect(findCommandOnPath("helm", true)).toBe(
+					path.join(dir, "helm.com"),
+				);
+				expect(findCommandOnPath("helm.com", true)).toBe(
+					path.join(dir, "helm.com"),
+				);
+			} finally {
+				restorePath();
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("the installer's helm and spotbugs rows probe with an argv their tool accepts", async () => {
 		const { TOOLS, verifyToolBinary } =
 			await import("../../../../clients/installer/index.js");

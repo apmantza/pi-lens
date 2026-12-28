@@ -8,6 +8,7 @@ import {
 	isUntrustedProjectPath,
 	recordProjectCommandRefusal,
 } from "./session-repository.js";
+import { WINDOWS_DIRECT_RESOLVABLE_EXTS } from "./safe-spawn.js";
 
 /**
  * The first PATH candidate that is a real file with non-zero size (a broken
@@ -22,14 +23,15 @@ export function findCommandOnPath(
 		process.env.PATH || process.env.Path || process.env.path || "";
 	const dirs = pathEnv.split(path.delimiter);
 
-	// On Windows a bare name runs only through a PATHEXT executable suffix;
-	// an extensionless npm shell shim cannot be started there and must never
-	// shadow `helm.exe`/`helm.cmd`. An explicit executable suffix is exact.
+	// On Windows a bare name runs only through an executable suffix from the
+	// one shared list (`WINDOWS_DIRECT_RESOLVABLE_EXTS`); an extensionless npm
+	// shell shim cannot be started there and must never shadow `helm.exe`/
+	// `helm.cmd`. An explicit executable suffix is exact.
 	// On Unix, probe bare name and extensionless (scripts, symlinks).
 	const names = isWindows
-		? /\.(?:exe|cmd|bat|com)$/i.test(command)
+		? WINDOWS_DIRECT_RESOLVABLE_EXTS.has(path.extname(command).toLowerCase())
 			? [command]
-			: [`${command}.exe`, `${command}.cmd`, `${command}.bat`]
+			: [...WINDOWS_DIRECT_RESOLVABLE_EXTS].map((ext) => `${command}${ext}`)
 		: [command];
 
 	for (const dir of dirs) {
