@@ -2,12 +2,15 @@
  * Compile-guard for every shipped tree-sitter rule (#884).
  *
  * A rule whose query fails to compile against its grammar is silently dead:
- * `compileQueryBatch` drops it from the batch and `compileRawQuery` returns
- * null, so `runQueryOnFile`/`runQueriesOnFile` report zero matches forever —
+ * `compileQueryBatch` drops it from the batch and `compileRawQuery` skips it,
+ * so `runQueryOnFile`/`runQueriesOnFile` report zero matches forever —
  * indistinguishable from "this rule found nothing". #884 found 32 enabled
  * rules in exactly this state. This test compiles every non-disabled rule
  * against its language's real grammar so a newly-broken query fails CI
  * instead of silently returning nothing forever.
+ *
+ * `compileQueryBatch` also relies on this sweep: it does not probe a shipped
+ * rule on its own, because every one is compiled alone here (#5260).
  *
  * It sweeps the rule set each language is actually DISPATCHED (
  * `queriesForLanguage`), not the raw loader map, so a rule is also compiled
@@ -64,8 +67,7 @@ type PrivateCompile = {
 		languageId: string,
 		postFilter?: string,
 		postFilterParams?: unknown,
-		// biome-ignore lint/suspicious/noExplicitAny: return shape is an internal compiled-query record
-	): Promise<any | null>;
+	): Promise<{ compiled: unknown } | { skipped: string }>;
 };
 
 describe("tree-sitter rule compile guard (#884)", () => {
@@ -119,7 +121,7 @@ describe("tree-sitter rule compile guard (#884)", () => {
 					query.post_filter_params,
 				);
 
-				if (compiled === null) {
+				if ("skipped" in compiled) {
 					stillBroken.add(key);
 					if (!KNOWN_BROKEN.has(key)) {
 						expect.fail(
