@@ -1220,6 +1220,23 @@ describe("CI-only pre-push tier (#3426 H3432-1)", () => {
 		}
 	});
 
+	// Recurrence (#4724): the idle-startup witness (64 s) was added after the other
+	// real-harness suites were deferred and stayed on the hook. A suite joins this
+	// check when scripts/test-shard-weights.json next records its time.
+	it("defers every real-harness suite that records 10 s or more of CI time", () => {
+		const { files } = JSON.parse(
+			readFileSync(resolve(ROOT, "scripts/test-shard-weights.json"), "utf8"),
+		) as { files: Record<string, number> };
+		const slow = Object.keys(files).filter(
+			(file) =>
+				file.startsWith("tests/real-harness/") && (files[file] ?? 0) >= 10,
+		);
+		expect(slow.length).toBeGreaterThanOrEqual(3);
+		expect(
+			slow.filter((file) => !Object.hasOwn(CI_ONLY_PRE_PUSH_TESTS, file)),
+		).toEqual([]);
+	});
+
 	// Recurrence (#3215): the table's CI row was the advisory job that passed
 	// `--include-ci-only`; with that job gone the row is the gating Unit shards,
 	// which must run the whole collection (no file list narrowing them) and
