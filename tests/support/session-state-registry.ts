@@ -1706,17 +1706,6 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 			"#2815: turn context is process-singleton-backed state with per-session counters. Its reset must run once from the primary session_start closure, after concurrent-secondary classification, so a secondary cannot erase the primary's live turn identity; the coordinator only changes identity and begins turns.",
 	},
 	{
-		id: "verified-tool-path:verifiedPathCommands",
-		module: "verified-tool-path.ts",
-		state: "verifiedPathCommands",
-		policy: "session_start",
-		ownerKey:
-			"process-wide: a verified PATH command is a fact about this machine, keyed by tool id",
-		resetName: "resetVerifiedToolPaths",
-		reason:
-			"#6670: the installer's verified PATH verdict is session-scoped like the resolved-path cache it mirrors; a new session on a changed PATH must probe again.",
-	},
-	{
 		id: "workspace-modules:moduleSourceFilesMemo",
 		module: "review-graph/workspace-modules.ts",
 		state: "_moduleSourceFilesMemo",
@@ -3113,8 +3102,6 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// not count.
 	"turn-end-deliveries.ts": 0,
 	"turn-summary.ts": 1,
-	// #6670: one session-scoped verified PATH command cache.
-	"verified-tool-path.ts": 1,
 	// #5036 N1: `state.servedDiagnosticHashes` (a member of the module-level
 	// `state` literal).
 	"warm-attach.ts": 1,

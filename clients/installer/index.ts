@@ -81,6 +81,7 @@ import {
 import { realIsPidAlive } from "../pid-liveness.js";
 import {
 	assertInstallAllowed,
+	getProjectTrustGeneration,
 	projectTrustDenialReason,
 } from "../project-trust.js";
 import {
@@ -103,13 +104,6 @@ import {
 import { notifyUserDegradation } from "../user-notify.js";
 import { commitDurableStoreAsync } from "../durable-store.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
-import {
-	captureVerifiedToolPath,
-	forgetVerifiedToolPath,
-	pathWalkMemoKey,
-	publishVerifiedToolPath,
-	resetVerifiedToolPaths,
-} from "../verified-tool-path.js";
 import { createGenerationMap } from "../generation-guard.js";
 import {
 	type GenerationHeartbeat,
@@ -2520,7 +2514,6 @@ const resolvedPathCache = new BoundedLruCache<string, string>(256);
  */
 export function resetResolvedPathCache(): void {
 	resolvedPathCache.clear();
-	resetVerifiedToolPaths();
 	installAttempts.clear();
 }
 
@@ -3016,6 +3009,15 @@ export function _peekEnsureInFlightForTesting(): Map<
 
 const pathWalkMemo = new Map<string, boolean>();
 
+function hashSync(value: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < value.length; i += 1) {
+		hash ^= value.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16);
+}
+
 export function resetPathWalkMemo(): void {
 	pathWalkMemo.clear();
 }
@@ -3053,7 +3055,7 @@ export async function isSpawnableCommand(command: string): Promise<boolean> {
 		}
 	}
 	// #4530: the walk's answer depends on project trust as well as PATH.
-	const memoKey = pathWalkMemoKey(command);
+	const memoKey = `${getProjectTrustGeneration()}:${command}:${hashSync(process.env.PATH || "")}`;
 	if (pathWalkMemo.has(memoKey)) return pathWalkMemo.get(memoKey) ?? false;
 	const isSpawnable = await isCommandAvailable(command);
 	pathWalkMemo.set(memoKey, isSpawnable);
@@ -3739,9 +3741,6 @@ async function getToolPathResolved(
 	onTransient: () => void,
 	storeOnly: boolean,
 ): Promise<string | undefined> {
-	// A fresh resolution replaces any earlier PATH verdict for this tool; only
-	// the PATH branch below records a new one when its own probe proved it.
-	forgetVerifiedToolPath(toolId);
 	const tool = TOOLS.find((t) => t.id === toolId);
 	if (!tool) return undefined;
 
@@ -3931,17 +3930,9 @@ async function getToolPathResolved(
 		// so `checkArgs` is no verdict here either — a nonzero exit from that probe
 		// would drop a working PATH install for a managed one.
 		if (tool.verification === "tree-manifest") return tool.checkCommand;
-		// #6670 round 3 B: the verdict's evidence is read BEFORE the probe and
-		// published only if the same file, memo key and stamp survive it. The
-		// probe runs the file the spawn resolves (PATHEXT on Windows), not a
-		// second fixed-order suffix list.
-		const pathCapture = captureVerifiedToolPath(
-			tool.checkCommand,
-			installerPlatform() === "win32",
-		);
 		let probeStalled = false;
 		const verified = await verifyToolBinary(
-			pathCapture?.resolvedPath ?? tool.checkCommand,
+			tool.checkCommand,
 			undefined,
 			() => {
 				probeStalled = true;
@@ -3954,11 +3945,6 @@ async function getToolPathResolved(
 				probeStalled = true;
 			},
 		);
-		if (verified && pathCapture) {
-			// A verified PATH candidate's verdict is reusable by the runner (#6670).
-			// A stall is not a verdict: the runner still probes once, as before.
-			publishVerifiedToolPath(toolId, pathCapture);
-		}
 		if (verified || probeStalled) return tool.checkCommand;
 		// One record per tool per session: the rejected candidate and the check
 		// that rejected it. verifyToolBinary already logged the kind/exit code.

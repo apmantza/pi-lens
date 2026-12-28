@@ -26,9 +26,10 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 }));
 
 vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../clients/installer/index.js")
-	>()),
+	// #5410 D9: `shouldAutoInstallTool` reads the opt-in off the real `TOOLS`.
+	TOOLS: (
+		await importOriginal<typeof import("../../clients/installer/index.js")>()
+	).TOOLS,
 	ensureTool: vi.fn(async () => null),
 	findManagedToolBinary: vi.fn(async () => undefined),
 	isSpawnableCommand: vi.fn(async () => true),

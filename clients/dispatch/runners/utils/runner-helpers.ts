@@ -74,13 +74,6 @@ import {
 import { probeToolAsync, untrustedProbeOptions } from "../../../tool-probe.js";
 import { compareOrdinal } from "../../../string-utils.js";
 import {
-	fileStampFromStat,
-	getVerifiedToolPath,
-	resetVerifiedToolPaths,
-	type StampedVerdict,
-	stampedVerdictHolds,
-} from "../../../verified-tool-path.js";
-import {
 	getToolCommandSpec,
 	shouldAutoInstallTool,
 } from "../../../tool-policy.js";
@@ -333,7 +326,7 @@ function managedNodeToolCandidates(tool: string): string[] {
 type ManagedVerdict = "absent" | "ok" | "broken" | "unverified";
 
 type ManagedVerdictMemo =
-	| { verdict: "ok" | "broken"; stamped?: StampedVerdict }
+	| { verdict: "ok" | "broken" }
 	/**
 	 * A probe that never got a fair run. Held under a cooldown, not forever: a
 	 * cold-cache host can blow the budget on a perfectly good shim, and one slow
@@ -449,20 +442,15 @@ async function verifyManagedCandidate(
 	verificationArgs: string[] = ["--version"],
 ): Promise<ManagedVerdict> {
 	let stamp: string;
-	let verdictStamp: string;
 	try {
 		const stat = fs.statSync(candidate);
 		stamp = `${candidate}:${stat.mtimeMs}:${stat.size}`;
-		// The stamp the verdict was earned under, read before the probe: the
-		// reusable verdict carries this, never a post-probe re-read (#6670).
-		verdictStamp = fileStampFromStat(stat);
 	} catch {
 		return "absent";
 	}
 	const memo = managedBinaryVerdicts.get(stamp);
 	let priorAttempts = 0;
 	if (memo) {
-		rememberManagedCandidate(candidate, memo.verdict, verdictStamp);
 		if (memo.verdict !== "unverified") return memo.verdict;
 		if (Date.now() < memo.retryAtMs) return "unverified";
 		priorAttempts = memo.attempts;
@@ -470,28 +458,21 @@ async function verifyManagedCandidate(
 	const existing = managedVerifyInFlight.get(stamp);
 	if (existing) return existing;
 	const generation = availabilityGeneration.capture();
-	const startGeneration = availabilityGeneration.current();
 	const probe = runManagedVerification(
 		candidate,
 		stamp,
 		priorAttempts,
 		generation,
 		verificationArgs,
-	)
-		.then((verdict) => {
-			if (availabilityGeneration.current() === startGeneration)
-				rememberManagedCandidate(candidate, verdict, verdictStamp);
-			return verdict;
-		})
-		.finally(() => {
-			// A settling old-session probe must not evict the live entry a new
-			// session already started for the same shim (#1674 review F5).
-			generation.guardedWrite(stamp, () => {
-				if (managedVerifyInFlight.get(stamp) === probe) {
-					managedVerifyInFlight.delete(stamp);
-				}
-			});
+	).finally(() => {
+		// A settling old-session probe must not evict the live entry a new
+		// session already started for the same shim (#1674 review F5).
+		generation.guardedWrite(stamp, () => {
+			if (managedVerifyInFlight.get(stamp) === probe) {
+				managedVerifyInFlight.delete(stamp);
+			}
 		});
+	});
 	managedVerifyInFlight.set(stamp, probe);
 	return probe;
 }
@@ -701,45 +682,6 @@ export function createVenvFinder(
 	};
 }
 
-const MANAGED_LATEST_KEY = "latest:";
-
-function rememberManagedCandidate(
-	candidate: string,
-	verdict: ManagedVerdict,
-	stamp: string,
-): void {
-	if (verdict === "ok") {
-		managedBinaryVerdicts.set(`${MANAGED_LATEST_KEY}${candidate}`, {
-			verdict: "ok",
-			stamped: { resolvedPath: candidate, stamp },
-		});
-	} else if (verdict === "unverified") {
-		managedBinaryVerdicts.set(`${MANAGED_LATEST_KEY}${candidate}`, {
-			verdict: "unverified",
-			attempts: 1,
-			retryAtMs: 0,
-		});
-	} else {
-		managedBinaryVerdicts.delete(`${MANAGED_LATEST_KEY}${candidate}`);
-	}
-}
-
-/**
- * Whether `candidate`'s most recent managed verification proved it runnable.
- * The checker takes that verdict instead of spawning a second serial probe
- * only while the file still carries the stamp the verification was earned
- * under; `unverified` is a probe that did not finish, not proof, so the
- * checker still probes once (#6670).
- */
-function managedCandidateVerdict(candidate: string): boolean {
-	const memo = managedBinaryVerdicts.get(`${MANAGED_LATEST_KEY}${candidate}`);
-	return (
-		memo?.verdict === "ok" &&
-		memo.stamped !== undefined &&
-		stampedVerdictHolds(memo.stamped)
-	);
-}
-
 /**
  * The managed rungs of the ladder: the npm shim, then the release binary.
  *
@@ -915,16 +857,6 @@ export interface AvailabilityCheckerOptions {
 	acceptProbeResult?: (
 		result: Awaited<ReturnType<typeof safeSpawnAsync>>,
 	) => boolean;
-	/**
-	 * A PATH command the installer's own verification already proved runnable
-	 * this session (#6670). When the ladder resolves the bare PATH rung to
-	 * exactly this command in this launch context, the checker takes that
-	 * verdict and spawns no second serial probe.
-	 */
-	verifiedPathCommand?: (
-		cwd: string,
-		env: NodeJS.ProcessEnv | undefined,
-	) => string | null | undefined;
 	/**
 	 * Rung order after the project (#5492 r2). `managed-first` (the default,
 	 * every runner): managed installs, then PATH. `path-first` (formatters): the
@@ -1332,7 +1264,6 @@ function emitCompensatingAvailableRow(
 
 /** Reset availability/install suppression at the session boundary. */
 export function resetDispatchAvailabilityState(): void {
-	resetVerifiedToolPaths();
 	installAttemptsByCwd.clear();
 	resolveInstallInFlightByCwd.clear();
 	correctedAvailabilityByCwd.clear();
@@ -1738,8 +1669,6 @@ export function createAvailabilityChecker(
 				// slow --version under host stall (#1467) is transient evidence,
 				// and session-long suppression from it would contradict the
 				// #1494 retry ladder this classification exists for.
-				// Asked BEFORE any reused verdict: a cached success never outranks
-				// this refusal (#6670 round 3 A).
 				if (isInSpawnTimeoutCooldown(cmd)) {
 					note({
 						available: false,
@@ -1755,36 +1684,6 @@ export function createAvailabilityChecker(
 					return false;
 				}
 				const env = await options.environment?.(resolvedCwd);
-				// #6670: the installer (or the managed rung just above) already
-				// probed this same binary; take that verdict rather than paying a
-				// second serial probe. Managed transient verdicts are not proof and
-				// still fall through to the probe below. Checked after the cooldown
-				// and the environment, so a reused verdict never outranks a refusal
-				// the probe path would have given, and it names the file this launch
-				// context resolves.
-				const installerVerified =
-					resolution.rung === "path" &&
-					options.verifiedPathCommand?.(resolvedCwd, env) === cmd;
-				const managedVerified =
-					(resolution.rung === "managed-dir" ||
-						resolution.rung === "managed-release") &&
-					managedCandidateVerdict(cmd);
-				if (installerVerified || managedVerified) {
-					note({
-						available: true,
-						command: cmd,
-						outcome: "success",
-						cause: "ok",
-						elapsedMs: 0,
-						hostStallMs: 0,
-						classifiedBy: "caller",
-						evidence: {
-							resolveMs,
-							...describeManagedResolution(command, resolution),
-						},
-					});
-					return true;
-				}
 				// The probe budget is enforced by a HOST-side timer, so host event-loop
 				// stalls are charged to the child. Measure the stall that overlapped the
 				// window and hand it to the classifier (#1467).
@@ -2327,10 +2226,6 @@ function toolBinaryChecker(
 							order,
 							boundPath: toolId === "markdownlint" || toolId === "mypy",
 						}),
-			...(order === "managed-first" && {
-				verifiedPathCommand: (cwd, env) =>
-					getVerifiedToolPath(toolId, cwd, env),
-			}),
 			// CLI2 exits with status 2 before it reads config when it prints help.
 			...(markdownlintHelp && {
 				acceptProbeResult: ({ status, stdout }) =>

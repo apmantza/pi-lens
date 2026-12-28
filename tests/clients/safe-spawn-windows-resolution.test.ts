@@ -14,17 +14,6 @@ import {
 	resetSafeSpawnWindowsCommandCache,
 	resolveWindowsCommandForEnvironment,
 } from "../../clients/safe-spawn.js";
-import {
-	captureVerifiedToolPath,
-	getVerifiedToolPath,
-	publishVerifiedToolPath,
-	resetVerifiedToolPaths,
-} from "../../clients/verified-tool-path.js";
-import {
-	resetProjectTrust,
-	setProjectTrustState,
-} from "../../clients/project-trust.js";
-import { withEnv } from "../support/with-env.js";
 
 // Absolute fixtures keep pure resolver tests independent from process.cwd;
 // relative-cwd/PATH behavior is covered explicitly in the dedicated cases.
@@ -611,51 +600,5 @@ describe("Windows command resolution against a child environment (#1199)", () =>
 		expect(
 			resolveWindowsCommandForEnvironment("tool", undefined, { PATH: bin }),
 		).toEqual({ resolvedPath: executable, ext: ".exe" });
-	});
-});
-
-describe("verified PATH verdict follows the spawn's own resolver (#6670)", () => {
-	beforeEach(() => {
-		resetSafeSpawnWindowsCommandCache();
-		resetVerifiedToolPaths();
-		statSyncMock.mockReset();
-		setProjectTrustState("trusted");
-	});
-
-	it("reuses a verdict both resolvers name helm.cmd for, and refuses it when only the suffix order changes (#6670)", () => {
-		// One absolute directory holding both suffixes, so a path mismatch cannot
-		// refuse the verdict: the positive control must reuse helm.cmd, and only
-		// the PATHEXT order then changes.
-		const binDir = winAbsolute("suffix-bin");
-		const helmCmd = path.win32.join(binDir, "helm.cmd");
-		const helmBat = path.win32.join(binDir, "helm.bat");
-		markFilesAsPresent(helmCmd, helmBat);
-		const restoreEnv = withEnv({
-			PATH: binDir,
-			PATHEXT: ".CMD;.BAT",
-		});
-		try {
-			const capture = captureVerifiedToolPath("helm", true);
-			expect(capture?.resolvedPath).toBe(helmCmd);
-			if (!capture) throw new Error("expected a verified capture");
-			publishVerifiedToolPath("helm", capture);
-			// Positive control: both name helm.cmd and the verdict is reused.
-			expect(getVerifiedToolPath("helm")).toBe("helm");
-			// Change only the suffix order; the spawn now resolves helm.bat.
-			const restoreSuffix = withEnv({ PATHEXT: ".BAT;.CMD" });
-			try {
-				expect(
-					resolveWindowsCommandForEnvironment("helm", undefined, process.env)
-						?.resolvedPath,
-				).toBe(helmBat);
-				expect(getVerifiedToolPath("helm")).toBeUndefined();
-			} finally {
-				restoreSuffix();
-			}
-		} finally {
-			restoreEnv();
-			resetProjectTrust();
-			resetVerifiedToolPaths();
-		}
 	});
 });
