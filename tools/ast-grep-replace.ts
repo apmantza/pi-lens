@@ -236,10 +236,7 @@ export function createAstGrepReplaceTool(
 			const searchPaths = pathsRead.entries;
 			const sessionRoot = path.resolve(ctx.cwd ?? process.cwd());
 			const inFileProject = <T>(run: () => Promise<T>): Promise<T> =>
-				searchPaths.reduceRight(
-					(next, file) => () => runInFileProject(file, sessionRoot, next),
-					run,
-				)();
+				runInFileProject(searchPaths, sessionRoot, run);
 			if (!(await inFileProject(() => astGrepClient.ensureAvailable()))) {
 				logOutcome("error", { errorRaw: "ast-grep CLI not found" });
 				return {

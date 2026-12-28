@@ -98,7 +98,6 @@ import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
 import { normalizeMapKey, toDisplayPath } from "../clients/path-utils.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
-import { runInFileProject } from "../clients/project-code-admission.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
@@ -2398,27 +2397,6 @@ export async function checkFile(
 		mayBeStale?: boolean;
 	},
 ): Promise<FileCheck> {
-	return runInFileProject(absPath, options.cwd, () =>
-		checkFileInProject(absPath, lspService, options),
-	);
-}
-
-async function checkFileInProject(
-	absPath: string,
-	lspService: NonNullable<ReturnType<typeof getLSPService>>,
-	options: {
-		cwd: string;
-		severity: string;
-		source: "lsp_diagnostics" | "lsp_navigation";
-		sessionId: string | undefined;
-		waitMs?: number | undefined;
-		serverScope?: "primary" | "all";
-		/** #4323: see `BatchOptions.excludeServerIds`. */
-		excludeServerIds?: ReadonlySet<string> | undefined;
-		/** #4535: see `lookBeforeAnswer`. */
-		mayBeStale?: boolean;
-	},
-): Promise<FileCheck> {
 	// Resolved once, before the touch, so the policy seam stays synchronous.
 	const pythonCompileTarget = await detectPythonTargetVersion(absPath);
 	// #4346: a module this file imports, created outside pi-lens, reaches its
@@ -3268,21 +3246,19 @@ async function collectBatchDiagnostics(
 				async (file) => {
 					// Keep duplicate explicit paths in their original result slots.
 					const index = pendingIndices.get(file)!.shift()!;
-					const work = runInFileProject(file, resolvedCwd, () =>
-						collectFileDiagnosticResult(
-							file,
-							severity,
-							lspService,
-							options.waitMs,
-							options.nextWriteIndex,
-							options.serverScope,
-							cacheCtx,
-							scopeKeyFor(file),
-							resolvedCwd,
-							options.onConfirmedNoBlockers,
-							excludeForFile(file),
-							options.mayBeStale?.(file),
-						),
+					const work = collectFileDiagnosticResult(
+						file,
+						severity,
+						lspService,
+						options.waitMs,
+						options.nextWriteIndex,
+						options.serverScope,
+						cacheCtx,
+						scopeKeyFor(file),
+						resolvedCwd,
+						options.onConfirmedNoBlockers,
+						excludeForFile(file),
+						options.mayBeStale?.(file),
 					);
 					const bounded = withDeadline(work, {
 						ms: batchFileDeadlineMs(),

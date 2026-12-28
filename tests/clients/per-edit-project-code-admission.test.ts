@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
+	truncateForLedger,
 } from "../../clients/degradation-ledger.js";
 import {
 	clearCoverageNoticeState,
@@ -42,6 +43,11 @@ import { FormatService } from "../../clients/format-service.js";
 import { goClient } from "../../clients/go-client.js";
 import { runFormatPhase, runPipeline } from "../../clients/pipeline.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
+import { resetLSPService } from "../../clients/lsp/index.js";
+import {
+	launchLSP,
+	withLspProjectCodePermission,
+} from "../../clients/lsp/launch.js";
 import { runInFileProject } from "../../clients/project-code-admission.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
@@ -58,12 +64,19 @@ import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { SgRunner } from "../../clients/sg-runner.js";
 import { withUnadmittedRootSpawns } from "../../clients/session-repository.js";
 import { probeToolAsync } from "../../clients/tool-probe.js";
+import {
+	beginTurnContext,
+	resetTurnContext,
+	runWithTurnContext,
+} from "../../clients/turn-context.js";
 import { gitFixtureSpawnAsync } from "../support/git-fixture-env.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
 import { createAstGrepOutlineTool } from "../../tools/ast-grep-outline.js";
 import { createAstGrepReplaceTool } from "../../tools/ast-grep-replace.js";
 import { createAstGrepSearchTool } from "../../tools/ast-grep-search.js";
+import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import { createLspNavigationTool } from "../../tools/lsp-navigation.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const FIXTURES = fileURLToPath(
@@ -788,6 +801,7 @@ describePosix(
 			agentDir = path.join(env.tmpDir, "agent");
 			fs.mkdirSync(agentDir, { recursive: true });
 			vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+			resetLSPService();
 			setHostProjectTrustLoader(async () => {
 				trustLoaderCalls += 1;
 				return {
@@ -799,6 +813,7 @@ describePosix(
 		});
 
 		afterEach(() => {
+			resetLSPService();
 			setHostProjectTrustLoader(undefined);
 			setProjectTrustState("unknown");
 		});
@@ -905,6 +920,10 @@ describePosix(
 			);
 			saveTrust({ [second]: true });
 			await run(true, "saved yes overrides never");
+			fs.writeFileSync(
+				path.join(agentDir, "settings.json"),
+				JSON.stringify({ defaultProjectTrust: "always" }),
+			);
 			saveTrust({ [second]: false });
 			await run(false, "saved no overrides always");
 		});
@@ -1139,6 +1158,666 @@ describePosix(
 				starts(packageRoot).some((line) => line.includes("|rust-analyzer|")),
 			).toBe(trusted);
 		});
+
+		const rustPackage = (sessionRoot: string, name = "crate") => {
+			const root = path.join(sessionRoot, "packages", name);
+			fs.cpSync(path.join(FIXTURES, "rust"), root, { recursive: true });
+			return root;
+		};
+
+		const addRustAnalyzer = () => {
+			const bin = path.join(env.tmpDir, "bin");
+			fs.copyFileSync(
+				path.join(bin, "rustfmt"),
+				path.join(bin, "rust-analyzer"),
+			);
+		};
+
+		const addAstGrepStub = () => {
+			const bin = path.join(env.tmpDir, "bin");
+			fs.writeFileSync(
+				path.join(bin, "ast-grep"),
+				[
+					"#!/bin/sh",
+					`printf '%s|%s|%s\\n' "$PWD" "\${0##*/}" "$*" >> '${log}'`,
+					'case "$*" in *ersion*) echo "ast-grep 0.45.3" ;; *) echo "[]" ;; esac',
+					"exit 0",
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+		};
+
+		const runNavigation = (
+			sessionRoot: string,
+			params: Record<string, unknown>,
+		) =>
+			createLspNavigationTool(() => false).execute(
+				"second-project-nav",
+				params,
+				new AbortController().signal,
+				undefined,
+				{ cwd: sessionRoot } as never,
+			);
+
+		const runDiagnostics = (
+			sessionRoot: string,
+			params: Record<string, unknown>,
+		) =>
+			createLspDiagnosticsTool().execute(
+				"second-project-diag",
+				params,
+				new AbortController().signal,
+				undefined,
+				{ cwd: sessionRoot } as never,
+			);
+
+		const rustStarted = (root: string) =>
+			starts(root).filter((line) => line.includes("|rust-analyzer|"));
+
+		const lspOperations: ReadonlyArray<
+			[
+				string,
+				string,
+				(
+					sessionRoot: string,
+					packageRoot: string,
+					file: string,
+				) => Promise<unknown>,
+			]
+		> = [
+			[
+				"navigation one operation",
+				"main.rs",
+				(sessionRoot, _packageRoot, file) =>
+					runNavigation(sessionRoot, {
+						operation: "documentSymbol",
+						path: file,
+						view: "json",
+					}),
+			],
+			[
+				"navigation retry on an empty result",
+				"main.rs",
+				(sessionRoot, _packageRoot, file) =>
+					runNavigation(sessionRoot, {
+						operation: "definition",
+						path: file,
+						line: 1,
+						character: 4,
+						view: "json",
+					}),
+			],
+			[
+				"navigation document-symbol fallback",
+				"main.rs",
+				(sessionRoot, _packageRoot, file) =>
+					runNavigation(sessionRoot, {
+						operation: "definition",
+						path: file,
+						line: 1,
+						character: 4,
+						view: "json",
+					}),
+			],
+			[
+				"workspace symbols with a file",
+				"main.rs",
+				(sessionRoot, _packageRoot, file) =>
+					runNavigation(sessionRoot, {
+						operation: "workspaceSymbol",
+						path: file,
+						query: "main",
+						view: "json",
+					}),
+			],
+			[
+				"batch diagnostics",
+				"main.rs",
+				(sessionRoot, _packageRoot, file) =>
+					runDiagnostics(sessionRoot, {
+						paths: [file],
+						severity: "all",
+						waitMs: 50,
+					}),
+			],
+			[
+				"directory diagnostics",
+				"main.rs",
+				(sessionRoot, packageRoot) =>
+					runDiagnostics(sessionRoot, {
+						path: packageRoot,
+						severity: "all",
+						waitMs: 50,
+					}),
+			],
+		];
+
+		it.each(lspOperations)(
+			"cold %s asks the package trust answer",
+			async (_name, _file, run) => {
+				for (const trusted of [false, true]) {
+					resetLSPService();
+					const sessionRoot = sessionProject(
+						`session-${trusted ? "yes" : "no"}`,
+					);
+					const packageRoot = rustPackage(sessionRoot);
+					const file = path.join(packageRoot, "src", _file);
+					addRustAnalyzer();
+					saveTrust({ [packageRoot]: trusted });
+					setProjectTrustState("trusted");
+					fs.rmSync(log, { force: true });
+					await run(sessionRoot, packageRoot, file);
+					expect(
+						rustStarted(packageRoot).length > 0,
+						`trusted=${trusted}`,
+					).toBe(trusted);
+				}
+			},
+		);
+
+		it("asks the saved answer again when the server is warm", async () => {
+			resetLSPService();
+			const sessionRoot = sessionProject();
+			const packageRoot = rustPackage(sessionRoot, "warm");
+			const file = path.join(packageRoot, "src", "main.rs");
+			const bin = path.join(env.tmpDir, "bin");
+			const fakeLsp = fileURLToPath(
+				new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
+			);
+			fs.writeFileSync(
+				path.join(bin, "rust-analyzer"),
+				[
+					"#!/bin/sh",
+					`printf '%s|%s|%s\\n' "$PWD" "rust-analyzer" "$*" >> '${log}'`,
+					`exec '${process.execPath}' '${fakeLsp}' "$@"`,
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+			saveTrust({ [packageRoot]: true });
+			setProjectTrustState("trusted");
+			fs.rmSync(log, { force: true });
+			const turnSession = "warm-lsp-session";
+			resetTurnContext(turnSession);
+			beginTurnContext(turnSession);
+			const navigate = () =>
+				runWithTurnContext(turnSession, () =>
+					runNavigation(sessionRoot, {
+						operation: "documentSymbol",
+						path: file,
+						view: "json",
+					}),
+				);
+			const first = await navigate();
+			expect(JSON.stringify(first)).toContain("greet");
+			expect(rustStarted(packageRoot).length).toBe(1);
+			saveTrust({ [packageRoot]: false });
+			const refused = await navigate();
+			expect(JSON.stringify(refused)).not.toContain("greet");
+			expect(rustStarted(packageRoot).length).toBe(1);
+		});
+
+		it("asks the saved answer for a joined in-flight spawn", async () => {
+			resetLSPService();
+			const sessionRoot = sessionProject();
+			const packageRoot = rustPackage(sessionRoot, "inflight");
+			const file = path.join(packageRoot, "src", "main.rs");
+			const bin = path.join(env.tmpDir, "bin");
+			const fakeLsp = fileURLToPath(
+				new URL("../fixtures/fake-lsp-server.mjs", import.meta.url),
+			);
+			fs.writeFileSync(
+				path.join(bin, "rust-analyzer"),
+				[
+					"#!/bin/sh",
+					`printf '%s|%s|%s\n' "$PWD" "rust-analyzer" "$*" >> '${log}'`,
+					`exec '${process.execPath}' '${fakeLsp}' "$@"`,
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+			saveTrust({ [packageRoot]: true });
+			setProjectTrustState("trusted");
+			const turnSession = "inflight-lsp-session";
+			resetTurnContext(turnSession);
+			beginTurnContext(turnSession);
+			const navigate = () =>
+				runWithTurnContext(turnSession, () =>
+					runNavigation(sessionRoot, {
+						operation: "documentSymbol",
+						path: file,
+						view: "json",
+					}),
+				);
+			let loaderCalls = 0;
+			let notifyStarted!: () => void;
+			const loaderStarted = new Promise<void>((resolve) => {
+				notifyStarted = resolve;
+			});
+			let releaseLoader!: () => void;
+			const held = new Promise<void>((resolve) => {
+				releaseLoader = resolve;
+			});
+			setHostProjectTrustLoader(async () => {
+				loaderCalls += 1;
+				const sdk = await import("@earendil-works/pi-coding-agent");
+				const loader = {
+					...sdk,
+					hasTrustRequiringProjectResources: (root: string) =>
+						fs.existsSync(path.join(root, ".pi")),
+				};
+				if (loaderCalls === 1) {
+					notifyStarted();
+					await held;
+				}
+				return loader as never;
+			});
+			fs.rmSync(log, { force: true });
+			const first = navigate();
+			await loaderStarted;
+			saveTrust({ [packageRoot]: false });
+			const second = await navigate();
+			expect(JSON.stringify(second)).not.toContain("greet");
+			expect(rustStarted(packageRoot).length).toBe(0);
+			saveTrust({ [packageRoot]: true });
+			releaseLoader();
+			const firstResult = await first;
+			expect(JSON.stringify(firstResult)).toContain("greet");
+			expect(rustStarted(packageRoot).length).toBe(1);
+		});
+
+		it("refuses an approved crate inside a refused checkout outside the session", async () => {
+			const sessionRoot = sessionProject();
+			const checkout = project("outside-checkout", "rust");
+			fs.writeFileSync(
+				path.join(checkout, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			const crate = path.join(checkout, "crate");
+			fs.cpSync(path.join(FIXTURES, "rust"), crate, { recursive: true });
+			const file = path.join(crate, "src", "main.rs");
+			addRustAnalyzer();
+			saveTrust({ [crate]: true, [checkout]: false });
+			setProjectTrustState("trusted");
+			await runNavigation(sessionRoot, {
+				operation: "documentSymbol",
+				path: file,
+				view: "json",
+			});
+			expect(rustStarted(crate)).toEqual([]);
+		});
+
+		it.each([true, false])(
+			"asks pi for an outside project while the session is refused (saved=%s)",
+			async (saved) => {
+				const sessionRoot = sessionProject();
+				const outside = project("outside-project", "sql");
+				fs.writeFileSync(
+					path.join(outside, ".git", "HEAD"),
+					"ref: refs/heads/main\n",
+				);
+				fs.writeFileSync(
+					path.join(outside, ".sqlfluff"),
+					"[sqlfluff]\ndialect = ansi\n",
+				);
+				saveTrust({ [outside]: saved });
+				setProjectTrustState("untrusted");
+				const file = path.join(outside, "bad.sql");
+				fs.rmSync(log, { force: true });
+				await analyzeFile(file, sessionRoot, {
+					flags: { "no-lsp": true },
+				});
+				expect(starts(outside).length > 0).toBe(saved);
+			},
+		);
+
+		it("refuses a linked checkout of the session repository while the session is refused", async () => {
+			const sessionRoot = sessionProject();
+			const second = linkedCheckout(sessionRoot);
+			const file = path.join(second, "bad.sql");
+			saveTrust({ [second]: true });
+			setProjectTrustState("untrusted");
+			await edit(sessionRoot, file, {
+				"no-autofix": true,
+				"no-autoformat": true,
+			});
+			expect(starts(second)).toEqual([]);
+		});
+
+		it.each([false, true])(
+			"asks pi for an outside project's language server while the session is refused (trusted=%s)",
+			async (trusted) => {
+				resetLSPService();
+				const sessionRoot = sessionProject();
+				const outside = project("outside-lsp", "rust");
+				fs.writeFileSync(
+					path.join(outside, ".git", "HEAD"),
+					"ref: refs/heads/main\n",
+				);
+				const file = path.join(outside, "src", "main.rs");
+				const stubBin = path.join(outside, "bin");
+				fs.mkdirSync(stubBin, { recursive: true });
+				fs.copyFileSync(
+					path.join(env.tmpDir, "bin", "rustfmt"),
+					path.join(stubBin, "rust-analyzer"),
+				);
+				vi.stubEnv("PATH", [stubBin, "/usr/bin", "/bin"].join(path.delimiter));
+				saveTrust({ [outside]: trusted });
+				setProjectTrustState("untrusted");
+				fs.rmSync(log, { force: true });
+				await runNavigation(sessionRoot, {
+					operation: "documentSymbol",
+					path: file,
+					view: "json",
+				});
+				expect(rustStarted(outside).length > 0, `trusted=${trusted}`).toBe(
+					trusted,
+				);
+			},
+		);
+
+		it("keeps every refused root in an LSP launch environment", async () => {
+			const first = project("launch-first", "sql");
+			const second = project("launch-second", "sql");
+			const marker = path.join(env.tmpDir, "launch-root-marker");
+			const bin = path.join(first, "bin");
+			fs.mkdirSync(bin, { recursive: true });
+			fs.writeFileSync(
+				path.join(bin, "lsp-tool"),
+				`#!/bin/sh\nprintf ran > '${marker}'\n`,
+				{ mode: 0o755 },
+			);
+			setProjectTrustState("trusted");
+			await withUnadmittedRootSpawns(first, () =>
+				withLspProjectCodePermission(false, () =>
+					launchLSP("lsp-tool", [], {
+						cwd: second,
+						env: { PATH: bin },
+					}),
+				),
+			).catch(() => undefined);
+			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		it("keeps every refused root across nested spawn scopes", async () => {
+			const sessionRoot = sessionProject();
+			const first = linkedCheckout(sessionRoot, "first");
+			const second = linkedCheckout(sessionRoot, "second");
+			const marker = path.join(env.tmpDir, "nested-root-marker");
+			const bin = path.join(first, "bin");
+			fs.mkdirSync(bin, { recursive: true });
+			fs.writeFileSync(
+				path.join(bin, "nested-tool"),
+				`#!/bin/sh\nprintf ran > '${marker}'\n`,
+				{ mode: 0o755 },
+			);
+			setProjectTrustState("trusted");
+			const result = await withUnadmittedRootSpawns(first, () =>
+				withUnadmittedRootSpawns(second, () =>
+					safeSpawnAsync("nested-tool", [], {
+						cwd: first,
+						env: { PATH: bin },
+						runsProjectCode: false,
+					}),
+				),
+			);
+			expect(result.spawnFailure?.kind).toBe("trust-refused");
+			expect(fs.existsSync(marker)).toBe(false);
+		});
+
+		it("keeps every refused root in one multi-path call and names the root that matched", async () => {
+			const sessionRoot = sessionProject();
+			const first = project("multi-first", "sql");
+			const second = project("multi-second", "sql");
+			const marker = path.join(env.tmpDir, "multi-root-marker");
+			const bin = path.join(second, "bin");
+			fs.mkdirSync(bin, { recursive: true });
+			fs.writeFileSync(
+				path.join(bin, "multi-tool"),
+				`#!/bin/sh\nprintf ran > '${marker}'\n`,
+				{ mode: 0o755 },
+			);
+			saveTrust({ [first]: false, [second]: false });
+			setProjectTrustState("trusted");
+			vi.spyOn(process, "cwd").mockReturnValue(sessionRoot);
+			resetDegradationLedger();
+			const result = await runInFileProject(
+				[path.join(first, "bad.sql"), path.join(second, "bad.sql")],
+				sessionRoot,
+				() =>
+					safeSpawnAsync("multi-tool", [], {
+						cwd: second,
+						env: { PATH: bin },
+						runsProjectCode: false,
+					}),
+			);
+			expect(result.spawnFailure?.kind).toBe("trust-refused");
+			expect(fs.existsSync(marker)).toBe(false);
+			const refusals = getDegradationSummary().filter(
+				(entry) => entry.kind === "trust-refusal",
+			);
+			const expected = truncateForLedger(
+				`lookup resolved outside the session's project and was refused (${fs.realpathSync(second)})`,
+			);
+			expect(
+				refusals.some((entry) =>
+					entry.latestReasons.some((reason) => reason.reason === expected),
+				),
+			).toBe(true);
+		});
+
+		it.each([false, true])(
+			"asks ast_grep_replace about a directory target itself (trusted=%s)",
+			async (trusted) => {
+				const sessionRoot = sessionProject();
+				const packageRoot = path.join(sessionRoot, "packages", "denied");
+				fs.mkdirSync(packageRoot, { recursive: true });
+				fs.writeFileSync(path.join(packageRoot, "package.json"), "{}\n");
+				const file = path.join(packageRoot, "a.js");
+				fs.writeFileSync(file, "var a = 1;\n");
+				addAstGrepStub();
+				vi.spyOn(process, "cwd").mockReturnValue(sessionRoot);
+				vi.stubEnv("HOME", env.tmpDir);
+				saveTrust({ [packageRoot]: trusted });
+				setProjectTrustState("trusted");
+				const tool = createAstGrepReplaceTool(new AstGrepClient());
+				const run = (paths: string[]) =>
+					tool.execute(
+						"ast-dir",
+						{
+							pattern: "var $X = $Y",
+							rewrite: "let $X = $Y",
+							lang: "javascript",
+							paths,
+							apply: false,
+						},
+						new AbortController().signal,
+						undefined,
+						{ cwd: sessionRoot } as never,
+					);
+				fs.rmSync(log, { force: true });
+				await run([packageRoot]);
+				const dirStarts = starts().filter((line) =>
+					line.includes("|ast-grep|"),
+				);
+				fs.rmSync(log, { force: true });
+				await run([file]);
+				const fileStarts = starts().filter((line) =>
+					line.includes("|ast-grep|"),
+				);
+				expect(dirStarts.length > 0).toBe(trusted);
+				expect(fileStarts.length > 0).toBe(trusted);
+			},
+		);
+
+		it("does not latch ast-grep missing from a refused discovery", async () => {
+			const sessionRoot = sessionProject();
+			const packageRoot = path.join(sessionRoot, "packages", "denied");
+			fs.mkdirSync(packageRoot, { recursive: true });
+			fs.writeFileSync(path.join(packageRoot, "package.json"), "{}\n");
+			const file = path.join(packageRoot, "a.js");
+			fs.writeFileSync(file, "var a = 1;\n");
+			const onlyBin = path.join(env.tmpDir, "ast-grep-only");
+			fs.mkdirSync(onlyBin);
+			fs.writeFileSync(
+				path.join(onlyBin, "ast-grep"),
+				[
+					"#!/bin/sh",
+					`printf '%s|%s|%s\\n' "$PWD" "\${0##*/}" "$*" >> '${log}'`,
+					'case "$*" in *ersion*) echo "ast-grep 0.45.3" ;; *) echo "[]" ;; esac',
+					"exit 0",
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", onlyBin);
+			vi.spyOn(process, "cwd").mockReturnValue(sessionRoot);
+			vi.stubEnv("HOME", env.tmpDir);
+			saveTrust({ [packageRoot]: false });
+			setProjectTrustState("trusted");
+			const client = new AstGrepClient();
+			await createAstGrepReplaceTool(client).execute(
+				"ast-refused-first",
+				{
+					pattern: "var $X = $Y",
+					rewrite: "let $X = $Y",
+					lang: "javascript",
+					paths: [file],
+					apply: false,
+				},
+				new AbortController().signal,
+				undefined,
+				{ cwd: sessionRoot } as never,
+			);
+			fs.rmSync(log, { force: true });
+			saveTrust({ [packageRoot]: true });
+			await createAstGrepSearchTool(client).execute(
+				"ast-search-second",
+				{
+					pattern: "var $X = $Y",
+					lang: "javascript",
+					paths: [file],
+				},
+				new AbortController().signal,
+				undefined,
+				{ cwd: sessionRoot } as never,
+			);
+			expect(starts().some((line) => line.includes("|ast-grep|"))).toBe(true);
+		});
+
+		it("does not latch ast-grep missing from an unadmitted root scope", async () => {
+			const sessionRoot = sessionProject();
+			const elsewhere = path.join(
+				sessionRoot,
+				"a",
+				"b",
+				"c",
+				"d",
+				"e",
+				"f",
+				"g",
+				"project",
+			);
+			const packageRoot = path.join(elsewhere, "pkg");
+			const bin = path.join(packageRoot, "bin");
+			fs.mkdirSync(bin, { recursive: true });
+			fs.writeFileSync(
+				path.join(bin, "ast-grep"),
+				[
+					"#!/bin/sh",
+					`printf '%s|%s|%s\n' "$PWD" "\${0##*/}" "$*" >> '${log}'`,
+					'case "$*" in *ersion*) echo "ast-grep 0.45.3" ;; *) echo "[]" ;; esac',
+					"exit 0",
+					"",
+				].join("\n"),
+				{ mode: 0o755 },
+			);
+			vi.stubEnv("PATH", bin);
+			vi.spyOn(process, "cwd").mockReturnValue(elsewhere);
+			vi.stubEnv("HOME", env.tmpDir);
+			vi.spyOn(process, "arch", "get").mockReturnValue("ia32");
+			setProjectTrustState("trusted");
+			const runner = new SgRunner();
+			expect(
+				await withUnadmittedRootSpawns(packageRoot, () =>
+					runner.ensureAvailable(),
+				),
+			).toBe(false);
+			expect(await runner.ensureAvailable()).toBe(true);
+		});
+
+		it.each(["format", "autofix"] as const)(
+			"skips deferred %s when the session is replaced while the trust answer is awaited",
+			async (kind) => {
+				const sessionRoot = sessionProject();
+				const packageRoot = path.join(sessionRoot, "packages", "drain");
+				fs.cpSync(path.join(FIXTURES, "sql"), packageRoot, {
+					recursive: true,
+				});
+				fs.writeFileSync(
+					path.join(packageRoot, ".sqlfluff"),
+					"[sqlfluff]\ndialect = ansi\n",
+				);
+				const file = path.join(packageRoot, "bad.sql");
+				fs.writeFileSync(file, "select 1;\n");
+				saveTrust({ [packageRoot]: true });
+				setProjectTrustState("trusted");
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = sessionRoot;
+				runtime.setTelemetryIdentity({ sessionId: "second-project-session" });
+				if (kind === "format") {
+					runtime.deferFormat(file, sessionRoot, "edit", sessionRoot);
+				} else {
+					runtime.deferMutation(
+						file,
+						sessionRoot,
+						"edit",
+						sessionRoot,
+						"autofix",
+					);
+				}
+				let notifyStarted!: () => void;
+				const loaderStarted = new Promise<void>((resolve) => {
+					notifyStarted = resolve;
+				});
+				let releaseLoader!: (value: unknown) => void;
+				const held = new Promise((resolve) => {
+					releaseLoader = resolve;
+				});
+				setHostProjectTrustLoader(async () => {
+					notifyStarted();
+					return (await held) as never;
+				});
+				fs.rmSync(log, { force: true });
+				const draining = handleAgentEnd({
+					ctxCwd: sessionRoot,
+					getFlag: (name: string) => name === "no-lsp",
+					dbg: () => {},
+					notify: () => {},
+					runtime,
+					cacheManager: new CacheManager(false),
+					getFormatService: () => new FormatService("second-project"),
+					currentSessionId: "second-project-session",
+					biomeClient: {},
+					ruffClient: {},
+				} as never);
+				await loaderStarted;
+				runtime.resetForSession();
+				const sdk = await import("@earendil-works/pi-coding-agent");
+				releaseLoader({
+					...sdk,
+					hasTrustRequiringProjectResources: (root: string) =>
+						fs.existsSync(path.join(root, ".pi")),
+				});
+				const summary = await draining;
+				expect(starts(packageRoot)).toEqual([]);
+				expect(summary?.skipped).toContainEqual({
+					filePath: file,
+					reason: "session-replaced",
+				});
+			},
+		);
 
 		it("does not use a second project's venv for a root not admitted for code", async () => {
 			const root = project("venv-project");

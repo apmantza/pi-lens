@@ -27,7 +27,6 @@ import {
 	uriToPath,
 } from "../clients/path-utils.js";
 import { resolveHostToolPath } from "../clients/host-tool-path.js";
-import { runInFileProject } from "../clients/project-code-admission.js";
 import { escapeRegExp } from "../clients/string-utils.js";
 import { isRecordableProjectPath } from "../clients/file-utils.js";
 import {
@@ -2051,15 +2050,9 @@ export function createLspNavigationTool(
 			let result: unknown;
 			let usedDocumentSymbolFallback = false;
 			let definitionTimeout: LspRequestTimeoutError | undefined;
-			const runForFile = () =>
-				filePath
-					? runInFileProject(filePath, ctx.cwd || process.cwd(), () =>
-							runOperation(),
-						)
-					: runOperation();
 			try {
 				try {
-					result = await runForFile();
+					result = await runOperation();
 					const isEmptyInitial =
 						!result || (Array.isArray(result) && result.length === 0);
 					const shouldRetryOnEmpty =
@@ -2082,7 +2075,7 @@ export function createLspNavigationTool(
 							filePath,
 							true,
 						);
-						result = await runForFile();
+						result = await runOperation();
 					}
 				} catch (err) {
 					if (

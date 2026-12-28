@@ -14,7 +14,10 @@ import { findGlobalBinary } from "./package-manager.js";
 import { findNearestContaining, walkUpDirs } from "./path-utils.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
-import { isSessionRepositoryPath } from "./session-repository.js";
+import {
+	isSessionRepositoryPath,
+	unadmittedSpawnRoot,
+} from "./session-repository.js";
 import { findLocalSgconfig, getBundledSgconfig } from "./sgconfig.js";
 import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
 import { getIsolatedNpxSpawnOptions, probeToolAsync } from "./tool-probe.js";
@@ -371,6 +374,25 @@ export class SgRunner {
 	 * per-sweep state, not concurrency state.
 	 */
 	async ensureAvailable(): Promise<boolean> {
+		// A discovery under a refused root has no fair verdict about the tool: the
+		// spawn gate refuses every candidate inside that root. Leave the latch
+		// empty so the next caller outside the refused scope probes again instead
+		// of inheriting "missing" from a scope it never ran in (#6550).
+		if (unadmittedSpawnRoot() !== undefined) {
+			this.availabilityLatch.reset();
+			logAvailabilityDecision({
+				tool: "ast-grep",
+				verdict: "unavailable",
+				outcome: "transient",
+				cause: "policy-denied",
+				elapsedMs: 0,
+				latched: false,
+				hostStallMs: 0,
+				budgetMs: PROBE_TIMEOUT_MS,
+				classifiedBy: "caller",
+			});
+			return false;
+		}
 		// Fast path: already decided. `read()` returns null when the last verdict
 		// was transient and its cooldown expired, which re-enters the sweep.
 		const memo = this.availabilityLatch.read();

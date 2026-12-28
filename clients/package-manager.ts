@@ -55,6 +55,7 @@ import {
 	trustedProjectRoot,
 	withUnadmittedRootSpawns,
 	unadmittedSpawnRoot,
+	unadmittedSpawnRoots,
 } from "./session-repository.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { logExtension } from "./extension-log.js";
@@ -190,7 +191,7 @@ function getLatch(pm: NodePackageManager, scope: string): LatchSlot {
 function probeScope(env: NodeJS.ProcessEnv): string {
 	return JSON.stringify([
 		getProjectTrustState(),
-		unadmittedSpawnRoot(),
+		unadmittedSpawnRoots(),
 		process.cwd(),
 		env,
 	]);
@@ -549,16 +550,21 @@ export async function allAvailableGlobalBinDirs(
 	onTransient?: () => void,
 	root: string = process.cwd(),
 ): Promise<string[]> {
-	const refusedRoot = refusedRootFor(root);
-	if (refusedRoot !== undefined && unadmittedSpawnRoot() === undefined) {
-		return withUnadmittedRootSpawns(refusedRoot, () =>
+	const refusedRoots = refusedRootsFor(root);
+	if (refusedRoots.length > 0 && unadmittedSpawnRoot() === undefined) {
+		return withUnadmittedRootSpawns(refusedRoots, () =>
 			allAvailableGlobalBinDirs(onTransient, root),
 		);
 	}
+	const rootEntry =
+		refusedRoots.length === 0
+			? undefined
+			: (entry: string) =>
+					refusedRoots.some((refused) => projectSearchJudge(refused)(entry));
 	const scopedEnv = trustScopedEnvironment(
 		process.env,
 		process.cwd(),
-		refusedRoot === undefined ? undefined : projectSearchJudge(refusedRoot),
+		rootEntry,
 	);
 	// safeSpawn merges ambient env underneath overrides. Preserve a deleted
 	// PATH as an explicit undefined override, including Windows key spellings.
@@ -593,14 +599,13 @@ export async function allAvailableGlobalBinDirs(
 }
 
 /**
- * The root a global lookup for `root` refuses: launch's unadmitted root when
+ * The roots a global lookup for `root` refuses: launch's unadmitted roots when
  * this context runs inside one, else `root` unless pi trusts the project.
  */
-function refusedRootFor(root: string): string | undefined {
-	return (
-		unadmittedSpawnRoot() ??
-		(getProjectTrustState() === "trusted" ? undefined : root)
-	);
+function refusedRootsFor(root: string): string[] {
+	const unadmitted = unadmittedSpawnRoots();
+	if (unadmitted.length > 0) return [...unadmitted];
+	return getProjectTrustState() === "trusted" ? [] : [root];
 }
 
 /**
@@ -622,9 +627,12 @@ export async function findGlobalBinary(
 	const candidates = onWindows()
 		? [`${command}${windowsExt}`, `${command}.exe`, command]
 		: [command];
-	const refusedRoot = refusedRootFor(root);
+	const refusedRoots = refusedRootsFor(root);
 	const inRefusedRoot =
-		refusedRoot === undefined ? undefined : projectSearchJudge(refusedRoot);
+		refusedRoots.length === 0
+			? undefined
+			: (entry: string) =>
+					refusedRoots.some((refused) => projectSearchJudge(refused)(entry));
 	try {
 		for (const binDir of await allAvailableGlobalBinDirs(undefined, root)) {
 			for (const name of candidates) {

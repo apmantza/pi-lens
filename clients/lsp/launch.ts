@@ -19,14 +19,18 @@ import path from "node:path";
 import { isTestMode } from "../env-utils.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { getGlobalPiLensLogDir } from "../probe-home-state.js";
-import { isFullyQualified, realpathOrResolve } from "../path-utils.js";
+import {
+	isFullyQualified,
+	pathsEqual,
+	realpathOrResolve,
+} from "../path-utils.js";
 import { findGlobalBinary, isProjectLocalBinPath } from "../package-manager.js";
 import {
 	isSessionRepositoryPath,
 	isUntrustedProjectPath,
 	projectSearchJudge,
 	withUnadmittedRootSpawns,
-	unadmittedSpawnRoot,
+	unadmittedSpawnRoots,
 	recordProjectCommandRefusal,
 } from "../session-repository.js";
 import {
@@ -1080,7 +1084,10 @@ export async function launchLSP(
 	} = {},
 ): Promise<LSPProcess> {
 	const cwd = String(options.cwd ?? process.cwd());
-	if (!isLspProjectCodeAdmitted() && unadmittedSpawnRoot() === undefined) {
+	if (
+		!isLspProjectCodeAdmitted() &&
+		!unadmittedSpawnRoots().some((root) => pathsEqual(root, cwd))
+	) {
 		return withUnadmittedRootSpawns(cwd, () =>
 			launchLSP(command, args, options),
 		);
@@ -1099,7 +1106,11 @@ export async function launchLSP(
 	// entry that reaches the root (relative entries resolve against it).
 	const reachesRoot = isLspProjectCodeAdmitted()
 		? undefined
-		: projectSearchJudge(cwd);
+		: (() => {
+				const roots = [...new Set([...unadmittedSpawnRoots(), cwd])];
+				return (entry: string) =>
+					roots.some((root) => projectSearchJudge(root)(entry));
+			})();
 	const env: NodeJS.ProcessEnv = trustScopedEnvironment(
 		{
 			...mergedEnv,

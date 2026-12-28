@@ -11,6 +11,7 @@
  * setting. Anything but `trusted` refuses.
  */
 
+import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { detectFileKind } from "./file-kinds.js";
@@ -23,8 +24,10 @@ import { PROJECT_ROOT_MARKERS } from "./project-root-markers.js";
 import {
 	getProjectTrustState,
 	PROJECT_CODE_REFUSED,
+	type ProjectTrustState,
 	readAdoptedProjectTrust,
 	withProjectTrustRefused,
+	withProjectTrustTrusted,
 } from "./project-trust.js";
 import { resolveGitCheckout } from "./review-graph/git-identity.js";
 import {
@@ -47,11 +50,6 @@ const RUNS_NO_PROJECT_CODE: ReadonlySet<string> = new Set([
 	"opengrep",
 ]);
 
-/** The session project's answer: pi's, as latched for the current event. */
-function sessionMayRunItsCode(): boolean {
-	return getProjectTrustState() === "trusted";
-}
-
 /**
  * The answer for `root` in a session whose project is `sessionRoot`.
  *
@@ -66,84 +64,153 @@ function sessionMayRunItsCode(): boolean {
  * resources as trusted, so without this rule a subfolder of a refused project
  * would run.
  */
+function sharesSessionCheckout(root: string, sessionRoot: string): boolean {
+	const rootCheckout = resolveGitCheckout(root);
+	const sessionCheckout = resolveGitCheckout(sessionRoot);
+	return (
+		rootCheckout !== null &&
+		sessionCheckout !== null &&
+		pathsEqual(rootCheckout.commonDir, sessionCheckout.commonDir)
+	);
+}
+
 async function rootMayRunItsCode(
 	root: string,
 	sessionRoot: string,
+	signal?: AbortSignal,
 ): Promise<boolean> {
-	const session = sessionMayRunItsCode();
+	const sessionState = getProjectTrustState();
+	const session = sessionState === "trusted";
+	const sessionRefused = sessionState === "untrusted";
 	const inside = isWithinIdentity(root, sessionRoot);
 	const around = isWithinIdentity(sessionRoot, root);
 	if (inside && around) return session;
-	if (!session && (inside || around || isUntrustedProjectPath(root)))
+	if (
+		sessionRefused &&
+		(inside ||
+			around ||
+			sharesSessionCheckout(root, sessionRoot) ||
+			isUntrustedProjectPath(root))
+	)
 		return false;
-	return (await readAdoptedProjectTrust(root, undefined, inside)) === "trusted";
+	return (await readAdoptedProjectTrust(root, signal, inside)) === "trusted";
+}
+
+/** The directory a target stands for: itself for a directory, its parent otherwise. */
+function targetDirectory(resolved: string): string {
+	try {
+		if (nodeFs.statSync(resolved).isDirectory()) return resolved;
+	} catch {
+		// none: a missing target is a file path whose project is its parent's.
+	}
+	return path.dirname(resolved);
 }
 
 /**
- * The project folder a file belongs to. A file under the session root stays
+ * The project folder a target belongs to. A target under the session root stays
  * bounded by it: its project is the session's own unless a package inside
- * names itself. A file outside is bounded by pi's home ceiling.
+ * names itself. A target outside is bounded by pi's home ceiling.
  */
-function fileProjectRoot(file: string, sessionRoot: string): string {
-	const resolved = realpathOrResolve(file);
+function fileProjectRoot(target: string, sessionRoot: string): string {
+	const resolved = realpathOrResolve(target);
+	const directory = targetDirectory(resolved);
 	const session = realpathOrResolve(sessionRoot);
-	const underSession = isWithinIdentity(resolved, session);
-	const options = underSession ? { cwd: session } : {};
-	const kind = detectFileKind(resolved);
+	const underSession = isWithinIdentity(directory, session);
+	const options = underSession
+		? { cwd: session, fromDir: true }
+		: { fromDir: true };
+	const kind = directory === resolved ? undefined : detectFileKind(resolved);
 	const named =
 		(kind
-			? resolveProjectRoot(resolved, `language:${kind}`, options)?.root
+			? resolveProjectRoot(directory, `language:${kind}`, options)?.root
 			: undefined) ??
-		resolveProjectRoot(resolved, "language:jsts", {
+		resolveProjectRoot(directory, "language:jsts", {
 			...options,
 			rootMarkers: PROJECT_ROOT_MARKERS,
 		})?.root;
 	if (named) return realpathOrResolve(named);
-	return underSession ? session : path.dirname(resolved);
+	return underSession ? session : directory;
+}
+
+/** Every root that decides a target's answer, nearest root and git checkout. */
+function trustRootsForTargets(
+	targets: readonly string[],
+	sessionRoot: string,
+): { session: string; roots: string[] } {
+	const session = realpathOrResolve(sessionRoot);
+	const roots: string[] = [];
+	for (const target of targets) {
+		const projectRoot = fileProjectRoot(target, session);
+		const resolved = realpathOrResolve(target);
+		const directory = targetDirectory(resolved);
+		const checkoutRoot = resolveGitCheckout(directory)?.root;
+		// The session's own answer covers its files. A repository around a
+		// session that started in one of its packages is not asked about them.
+		const aroundSession =
+			checkoutRoot !== undefined &&
+			isWithinIdentity(directory, session) &&
+			isWithinIdentity(session, realpathOrResolve(checkoutRoot));
+		for (const root of [
+			projectRoot,
+			aroundSession ? undefined : checkoutRoot,
+		]) {
+			if (root !== undefined && !roots.some((known) => pathsEqual(known, root)))
+				roots.push(realpathOrResolve(root));
+		}
+	}
+	return { session, roots };
 }
 
 /**
- * Run `run`, the edit work for `file`, only when the file's own project may
- * run its code. The file's nearest project root and the git checkout that
- * holds it, unless that checkout surrounds the session, are both asked through
- * {@link rootMayRunItsCode}; either refused
- * runs the work inside both refusal scopes, so every child sees the refusal
- * and no executable from the root starts. A file whose only root is the
- * session root keeps today's behaviour with no trust-store read.
+ * One root's trust decision for server and edit starts: the nearest project
+ * root and its git checkout, through {@link rootMayRunItsCode}. A target that
+ * resolves only to the session root keeps the session answer with no
+ * trust-store read.
+ */
+export async function fileProjectTrust(
+	target: string,
+	sessionRoot: string,
+	options: { signal?: AbortSignal } = {},
+): Promise<ProjectTrustState> {
+	const { session, roots } = trustRootsForTargets([target], sessionRoot);
+	const asked = roots.filter((root) => !pathsEqual(root, session));
+	if (asked.length === 0) return getProjectTrustState();
+	for (const root of asked) {
+		if (!(await rootMayRunItsCode(root, session, options.signal)))
+			return "untrusted";
+	}
+	return "trusted";
+}
+
+/**
+ * Run `run`, the edit work for `file` (or every file in a multi-path call),
+ * only when each file's own project may run its code. Every nearest project
+ * root and git checkout root is asked through {@link rootMayRunItsCode}; any
+ * refused root runs the work inside both refusal scopes, with the whole
+ * refused root set, so every child sees the refusal and no executable from a
+ * refused root starts. Files whose only root is the session root keep today's
+ * behaviour with no trust-store read.
  */
 export async function runInFileProject<T>(
-	file: string,
+	file: string | readonly string[],
 	sessionRoot: string,
 	run: () => T | Promise<T>,
 ): Promise<T> {
-	const session = realpathOrResolve(sessionRoot);
-	const projectRoot = fileProjectRoot(file, session);
-	const resolved = realpathOrResolve(file);
-	const checkoutRoot = resolveGitCheckout(path.dirname(resolved))?.root;
-	// The session's own answer covers its files. A repository around a session
-	// that started in one of its packages is not asked about them.
-	const aroundSession =
-		checkoutRoot !== undefined &&
-		isWithinIdentity(resolved, session) &&
-		isWithinIdentity(session, realpathOrResolve(checkoutRoot));
-	const roots: string[] = [];
-	for (const root of [projectRoot, aroundSession ? undefined : checkoutRoot]) {
-		if (root !== undefined && !roots.some((known) => pathsEqual(known, root)))
-			roots.push(realpathOrResolve(root));
-	}
-	if (roots.length === 1 && pathsEqual(roots[0]!, session)) return run();
+	const files = typeof file === "string" ? [file] : file;
+	if (files.length === 0) return run();
+	const { session, roots } = trustRootsForTargets(files, sessionRoot);
+	const asked = roots.filter((root) => !pathsEqual(root, session));
+	if (asked.length === 0) return run();
 	const refused: string[] = [];
-	for (const root of roots) {
+	for (const root of asked) {
 		if (!(await rootMayRunItsCode(root, session))) refused.push(root);
 	}
-	if (refused.length === 0) return run();
-	const scopeRoot =
-		refused.find((candidate) =>
-			refused.every((other) => isWithinIdentity(other, candidate)),
-		) ?? refused[0]!;
-	return withProjectTrustRefused(() =>
-		withUnadmittedRootSpawns(scopeRoot, run),
-	);
+	if (refused.length === 0) {
+		return getProjectTrustState() === "trusted"
+			? run()
+			: withProjectTrustTrusted(run);
+	}
+	return withProjectTrustRefused(() => withUnadmittedRootSpawns(refused, run));
 }
 
 /**

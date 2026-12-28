@@ -590,7 +590,7 @@ export async function analyzeFile(
 	// an adopted (foreign) root is served read-only here too.
 	const analysisRootMode = resolveAnalysisRoot(absPath, cwd);
 	if (options.warmLsp !== false) {
-		await runInFileProject(absPath, cwd, () => warmLspForFile(absPath, host));
+		await warmLspForFile(absPath, host);
 	}
 
 	const start = Date.now();
