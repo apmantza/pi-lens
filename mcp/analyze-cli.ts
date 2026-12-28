@@ -78,7 +78,12 @@ function formatReport(result: McpAnalyzeResult, cwd: string): string {
 			? []
 			: [`  ⚠ not checked: ${notChecked} (no findings is not a clean result)`]),
 	];
-	for (const d of result.diagnostics.slice(0, 30)) {
+	// Blocking rows first: the cut must not hide what the header counts.
+	const ranked = [...result.diagnostics].sort(
+		(a, b) =>
+			Number(b.semantic === "blocking") - Number(a.semantic === "blocking"),
+	);
+	for (const d of ranked.slice(0, 30)) {
 		const marker = d.semantic === "blocking" ? "🔴" : "⚠";
 		const label = d.rule ?? d.tool;
 		lines.push(`  ${marker} L${d.line ?? "?"} ${label}: ${d.message}`);

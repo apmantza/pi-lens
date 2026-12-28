@@ -192,6 +192,34 @@ describe("pi-lens-analyze bin", { retry: 2 }, () => {
 		expect(header).toMatch(/0 blocking/);
 	}, 45_000);
 
+	// #6680: the list is cut at 30 rows, and blockers sat behind the warnings, so
+	// the header counted blocking findings that no row named.
+	it("lists blocking findings before the 30-row cut", async () => {
+		const file = path.join(tmpDir, "many.js");
+		const warnings = Array.from(
+			{ length: 12 },
+			(_, i) =>
+				`export function f${i}(x) { console.log(x); return x ? 1 : x > 2 ? 3 : new Array(${i}, 2); }`,
+		);
+		fs.writeFileSync(
+			file,
+			[
+				...warnings,
+				"export function last(code) { return eval(code); }",
+				"",
+			].join("\n"),
+		);
+		const { stdout, code } = await runBin([
+			`--file=${file}`,
+			`--cwd=${tmpDir}`,
+		]);
+		expect(code).toBe(0);
+		expect(stdout).toMatch(/… [1-9]\d* more/);
+		const rows = stdout.split("\n").filter((line) => /^ {2}\S+ L\d/.test(line));
+		expect(rows).toHaveLength(30);
+		expect(rows[0]).toMatch(/^ {2}🔴 L13 /);
+	}, 45_000);
+
 	it("prints the ignored result instead of a clean or not-checked report", async () => {
 		const ignoredDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-cli-ignored-"),
