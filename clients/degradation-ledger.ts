@@ -1487,7 +1487,7 @@ export type DegradationKind =
 	 * `lsp-outside-root-look-skipped`: #6637: an outside dependency folder a
 	 * live server's watcher registration named was never checked by rule
 	 * (parent of project, home or above, root, temp/data folder, network path,
-	 * node_modules or toolchain folder, untrusted project, or unresolvable) or
+	 * node_modules or toolchain folder name, untrusted project, or unresolvable) or
 	 * could not be checked (malformed baseUri, past the per-client cap, or an
 	 * incomplete read). A folder that could not be checked leaves the project
 	 * files its server serves unconfirmed, not clean; a never-checked folder

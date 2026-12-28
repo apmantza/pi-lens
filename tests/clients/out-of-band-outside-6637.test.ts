@@ -100,6 +100,39 @@ function watcherFor(
 	} as Watcher;
 }
 
+function liveClient(
+	root: string,
+	serverId: string,
+	notify: ReturnType<typeof makeClientNotifyDouble>,
+	outsideRoots: readonly string[] | undefined,
+): Record<string, unknown> {
+	const client = Object.create(null) as Record<string, unknown>;
+	client.serverId = serverId;
+	client.root = normalizeMapKey(root);
+	client.isAlive = () => true;
+	client.isDocumentOpen = () => false;
+	if (outsideRoots !== undefined) {
+		client.watchedFileMatcher = () => () => true;
+		client.watchedFileRoots = () =>
+			outsideRoots.map((registeredDir) => ({
+				registeredDir,
+				matcher: Object.assign(() => true, { acceptsCreate: true }),
+			}));
+	}
+	client.notify = notify;
+	client.shutdown = async () => {};
+	client.getWorkspaceDiagnosticsSupport = () => ({
+		advertised: false,
+		mode: "push-only",
+		diagnosticProviderKind: "none",
+	});
+	client.getOperationSupport = () => ({});
+	client.diagnosticsVersion = 0;
+	client.getDiagnostics = () => [];
+	client.waitForDiagnostics = async () => undefined;
+	return client;
+}
+
 function installService(): void {
 	resetLSPService();
 	installLspService(
@@ -210,6 +243,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	for (const cleanup of cleanups.splice(0)) cleanup();
 	if (previousInterval === undefined)
 		delete process.env.PI_LENS_DECLARATION_LOOK_MS;
@@ -409,6 +443,60 @@ describe("a dependency folder beside the project (#6637)", () => {
 				entry.replace(/\\/g, "/").startsWith(configKey),
 			),
 		).toEqual([]);
+	}, 30_000);
+
+	it("skips a user-settings or pi-lens data folder inside an admitted outside folder", async () => {
+		const home = pinFixtureHome("6637-outside-nested");
+		cleanups.push(home.restore);
+		const settings = path.join(dep, "settings");
+		const data = path.join(dep, "nested", "data");
+		write(
+			path.join(settings, "types.d.ts"),
+			"declare const S: number;\n",
+			true,
+		);
+		write(path.join(data, "types.d.ts"), "declare const D: number;\n", true);
+		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);
+		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+		vi.stubEnv("XDG_CONFIG_HOME", settings);
+		vi.stubEnv("PI_LENS_HOME", data);
+		const skippedKeys = [normalizeMapKey(settings), normalizeMapKey(data)];
+		const realReaddir = fsp.readdir;
+		const walked: string[] = [];
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			const text = normalizeMapKey(String(target));
+			if (skippedKeys.some((key) => text === key || text.startsWith(`${key}/`)))
+				walked.push(String(target));
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		watchers = [watcherFor(project, [dep], Date.now() - 60_000)];
+		await lookForOutOfBandChanges(project, "tool_result");
+		write(path.join(settings, "types.d.ts"), "declare const S2: number;\n");
+		write(path.join(data, "types.d.ts"), "declare const D2: number;\n");
+		write(path.join(dep, "src", "lib.rs"), "pub fn changed() {}\n");
+		const seen = recordPublishes();
+		const main = path.join(project, "src", "main.rs");
+		const answer = await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(walked).toEqual([]);
+		expect(changeTypes(seen[0])).toEqual([["dep/src/lib.rs", "changed"]]);
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
+		const skipped = getDegradationSummary()
+			.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+			.flatMap((entry) => entry.latestReasons);
+		expect(
+			skipped.some((entry) => entry.subject.endsWith("/dep/nested/data")),
+		).toBe(true);
+		expect(
+			skipped.some((entry) => entry.subject.endsWith("/dep/settings")),
+		).toBe(false);
 	}, 30_000);
 
 	it("refuses an outside folder that contains the project and keeps master answers", async () => {
@@ -833,6 +921,31 @@ describe("a dependency folder beside the project (#6637)", () => {
 		expect(subReads).toBe(1);
 	}, 30_000);
 
+	it("sends a nested outside change to the parent and nested watchers", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		fs.mkdirSync(projectB, { recursive: true });
+		const deps = path.join(env.tmpDir, "deps");
+		const sub = path.join(deps, "sub");
+		const file = path.join(sub, "x.ts");
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(file, "export const x = 1;\n", true);
+		const a = watcherFor(project, [deps], Date.now() - 60_000);
+		const b = watcherFor(projectB, [sub], Date.now() - 60_000);
+		watchers = [a, b];
+		await lookForOutOfBandChanges(project, "tool_result");
+		write(file, "export const x = 2;\n");
+		synced = [];
+		syncedWatchers = [];
+		await lookForOutOfBandChanges(project, "tool_result");
+		const index = synced.findIndex(
+			(entry) => normalizeMapKey(entry) === normalizeMapKey(file),
+		);
+		expect(index).toBeGreaterThanOrEqual(0);
+		expect(syncedWatchers[index]).toContain(a);
+		expect(syncedWatchers[index]).toContain(b);
+	}, 30_000);
+
 	it("does not report an existing file as deleted when watcher coverage narrows", async () => {
 		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
 		write(path.join(dep, "a.ts"), "export const a = 1;\n", true);
@@ -1009,6 +1122,108 @@ describe("a dependency folder beside the project (#6637)", () => {
 			await service.shutdown().catch(() => {});
 		}
 	}, 30_000);
+
+	it("sends an outside change only to a client whose registration covers it", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		const projectC = path.join(env.tmpDir, "app-c");
+		fs.mkdirSync(projectB, { recursive: true });
+		fs.mkdirSync(projectC, { recursive: true });
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(path.join(projectC, "src", "main.ts"), "export const c = 1;\n", true);
+		const file = path.join(dep, "src", "lib.ts");
+		write(file, "export const a = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, project);
+		installLspService(service);
+		getLSPService();
+		const notifyA = makeClientNotifyDouble();
+		const notifyB = makeClientNotifyDouble();
+		const notifyC = makeClientNotifyDouble();
+		const clientA = liveClient(project, "typescript", notifyA, [dep]);
+		// Registered for its own root only, not for the outside folder.
+		const clientB = liveClient(projectB, "typescript", notifyB, [projectB]);
+		// Registered for nothing.
+		const clientC = liveClient(projectC, "typescript", notifyC, undefined);
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
+		state.clients.set(`typescript:${normalizeMapKey(projectB)}`, clientB);
+		state.clients.set(`typescript:${normalizeMapKey(projectC)}`, clientC);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await lookForOutOfBandChanges(project, "tool_result");
+			notifyA.watchedFileChange.mockClear();
+			notifyB.watchedFileChange.mockClear();
+			notifyC.watchedFileChange.mockClear();
+			write(file, "export const a = 2;\n");
+			await lookForOutOfBandChanges(project, "tool_result");
+			expect(
+				notifyA.watchedFileChange.mock.calls.some(
+					([target, type]) => target === file && type === 2,
+				),
+			).toBe(true);
+			expect(
+				notifyB.watchedFileChange.mock.calls.filter(
+					([target]) => target === file,
+				),
+			).toEqual([]);
+			expect(
+				notifyC.watchedFileChange.mock.calls.filter(
+					([target]) => target === file,
+				),
+			).toEqual([]);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
+
+	it("notifies both a parent-folder and a nested-folder watcher of one change", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		fs.mkdirSync(projectB, { recursive: true });
+		const deps = path.join(env.tmpDir, "deps");
+		const sub = path.join(deps, "sub");
+		const file = path.join(sub, "x.ts");
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(file, "export const x = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, project);
+		installLspService(service);
+		getLSPService();
+		const notifyA = makeClientNotifyDouble();
+		const notifyB = makeClientNotifyDouble();
+		const clientA = liveClient(project, "typescript", notifyA, [deps]);
+		const clientB = liveClient(projectB, "typescript", notifyB, [sub]);
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
+		state.clients.set(`typescript:${normalizeMapKey(projectB)}`, clientB);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await lookForOutOfBandChanges(project, "tool_result");
+			notifyA.watchedFileChange.mockClear();
+			notifyB.watchedFileChange.mockClear();
+			write(file, "export const x = 2;\n");
+			await lookForOutOfBandChanges(project, "tool_result");
+			const told = (notify: ReturnType<typeof makeClientNotifyDouble>) =>
+				notify.watchedFileChange.mock.calls.some(
+					([target, type]) => target === file && type === 2,
+				);
+			expect(told(notifyA)).toBe(true);
+			expect(told(notifyB)).toBe(true);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
 });
 
 describe("outside folder admission by path shape (#6637)", () => {
@@ -1053,6 +1268,11 @@ describe("outside folder admission by path shape (#6637)", () => {
 			"the global pi-lens data folder",
 			"/home/u/.pi-lens",
 			"a pi-lens data folder",
+		],
+		[
+			"a node_modules folder name",
+			"/work/node_modules/pkg",
+			"matched by name as a node_modules or toolchain folder",
 		],
 		["a network UNC path", "//server/share/dep", "network path"],
 		["a backslash UNC path", "\\\\server\\share\\dep", "network path"],

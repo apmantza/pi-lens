@@ -995,15 +995,18 @@ export interface ClosedFileWatcher {
 function outsideSpellingFor(
 	client: LSPClientInfo,
 	filePath: string,
-): { filePath: string; outside: boolean } {
-	const roots = (client.watchedFileRoots?.() ?? []).filter(
-		(root) => root.unreadable === undefined,
-	);
-	if (roots.length === 0) return { filePath, outside: false };
-	const clientKey = normalizeMapKey(client.root);
+): { filePath: string; outside: boolean } | undefined {
+	const clientRoot = client.root;
+	if (typeof clientRoot !== "string" || clientRoot.length === 0)
+		return { filePath, outside: false };
+	const clientKey = normalizeMapKey(clientRoot);
 	const key = normalizeMapKey(filePath);
 	if (key === clientKey || key.startsWith(`${clientKey}/`))
 		return { filePath, outside: false };
+	const roots = (client.watchedFileRoots?.() ?? []).filter(
+		(root) => root.unreadable === undefined,
+	);
+	if (roots.length === 0) return undefined;
 	let best: { key: string; registeredDir: string } | undefined;
 	for (const root of roots) {
 		const rootKey = normalizeMapKey(root.registeredDir);
@@ -1011,7 +1014,7 @@ function outsideSpellingFor(
 		if (best === undefined || rootKey.length > best.key.length)
 			best = { key: rootKey, registeredDir: root.registeredDir };
 	}
-	if (best === undefined) return { filePath, outside: false };
+	if (best === undefined) return undefined;
 	const relative = key === best.key ? "" : key.slice(best.key.length + 1);
 	return {
 		filePath: outsideWirePath(best.registeredDir, best.key, relative),
@@ -1376,6 +1379,7 @@ export class LSPService {
 				continue;
 			}
 			const spelled = outsideSpellingFor(client, filePath);
+			if (spelled === undefined) continue;
 			client.notify.watchedFileChange(spelled.filePath, type);
 			// A change under an outside folder can alter any project file the
 			// server answers for: refuse the root's stored answers as the

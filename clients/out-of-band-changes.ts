@@ -671,6 +671,7 @@ async function walkScope(
 	maxSources: number,
 	maxStattedFiles: number | undefined,
 	budget?: ScopeBudget,
+	outsideBounds?: OutsideFolderBounds,
 ): Promise<ScopeWalk & { vendoredRoots: string[] }> {
 	const rootKey = normalizeMapKey(root);
 	let sources: ClosedFile[] | undefined = [];
@@ -827,6 +828,22 @@ async function walkScope(
 						if (!excluded || isVendoredSourceDirName(entry.name))
 							queue.push(child);
 					} else if (!excluded) {
+						if (mode === "outside" && outsideBounds !== undefined) {
+							const verdict = judgeOutsideFolderPath(child, outsideBounds);
+							if (verdict.kind !== "admit") {
+								if (verdict.kind === "refuse")
+									noteOutsideBlocked([
+										{
+											registeredDir: child,
+											key: outsideFolderKey(child),
+											kind: "skipped",
+											unconfirmed: false,
+											reason: verdict.reason,
+										},
+									]);
+								continue;
+							}
+						}
 						queue.push(child);
 					}
 				} else if (entry.isFile()) {
@@ -1146,7 +1163,10 @@ export function judgeOutsideFolderPath(
 	if (isWithinPathShape(bounds.projectRoot, realDir))
 		return { kind: "refuse", reason: "a parent of the project" };
 	if (isToolchainPath(realDir))
-		return { kind: "refuse", reason: "a node_modules or toolchain folder" };
+		return {
+			kind: "refuse",
+			reason: "matched by name as a node_modules or toolchain folder",
+		};
 	if (
 		isWithinPathShape(realDir, bounds.tempDir) &&
 		isWithinPathShape(bounds.tempDir, realDir)
@@ -1786,6 +1806,7 @@ async function lookOutsideFolder(
 	realDir: string,
 	covering: ReadonlyArray<readonly [ClosedFileWatcher, OutsidePlanEntry]>,
 	budget: ScopeBudget,
+	outsideBounds: OutsideFolderBounds,
 	runtime: DiskChangeRuntime | undefined,
 	options: OutOfBandLookOptions,
 	started: number,
@@ -1814,6 +1835,7 @@ async function lookOutsideFolder(
 		VENDORED_LOOK_MAX_FILES,
 		VENDORED_LOOK_MAX_FILES,
 		budget,
+		outsideBounds,
 	);
 	const prior = outsideRecords.get(outsideKey);
 	const complete =
@@ -1956,9 +1978,11 @@ async function walkOutsideFoldersForLook(
 			group.covering.push([watcher, entry]);
 		}
 	const keys = [...groups.keys()].sort(compareOrdinal);
+	let outsideBounds: OutsideFolderBounds | undefined;
 	for (const outsideKey of keys) {
 		const group = groups.get(outsideKey);
 		if (!group) continue;
+		outsideBounds ??= trustedOutsideBounds(root);
 		await outsideLooks.run(outsideKey, () =>
 			lookOutsideFolder(
 				root,
@@ -1966,6 +1990,7 @@ async function walkOutsideFoldersForLook(
 				group.realDir,
 				group.covering,
 				budget,
+				outsideBounds as OutsideFolderBounds,
 				runtime,
 				options,
 				started,
