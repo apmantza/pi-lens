@@ -2956,7 +2956,10 @@ function recordSentContent(
 	state.documentContentHashes.set(normalizedPath, {
 		version,
 		hash,
-		savedHash: previous?.savedHash,
+		// #6676 r7: a save receipt belongs to the bytes as installed now. An
+		// unsaved round trip away and back must not inherit the earlier save's
+		// evidence, or an owed save for the restored bytes reads satisfied.
+		savedHash: previous?.hash === hash ? previous.savedHash : undefined,
 		// #6222 r6 (N7): a re-send of the same bytes still owes their held save.
 		heldSave: previous?.hash === hash ? previous.heldSave : undefined,
 		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),

@@ -6989,6 +6989,74 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		expect(cold.didSaves[0]?.text).toBe(content);
 	}, 30_000);
 
+	it("a save owed after an unsaved round trip back to saved bytes sends once", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-saved-hash-restore";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			saveOnly: true,
+			message: "COLD-SAVED-HASH-RESTORE-ERR",
+		});
+		register([cold.server]);
+		const savedText = "export const a: number = 1;\n";
+		const unsavedText = "export const a: number = 2;\n";
+		writeDisk(savedText);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await touch(file, savedText, {
+			saved: true,
+			diagnostics: "none",
+			collectDiagnostics: false,
+		});
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		writeDisk(unsavedText);
+		await readOnlyOpen(unsavedText);
+		expect(await until(() => cold.texts.length === 2, 2_000)).toBe(true);
+		writeDisk(savedText);
+		await readOnlyOpen(savedText);
+		expect(await until(() => cold.texts.length === 3, 2_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length === 2, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(2);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId && pair.sessionId === "cold",
+				)!,
+			),
+		).toBe(true);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"second",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(cold.didSaves).toHaveLength(2);
+	}, 30_000);
+
 	it("a refused didSave on the open branch retries with the text on an includeText server", async () => {
 		resetWorkspaceDiagnosticsCacheSession();
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
