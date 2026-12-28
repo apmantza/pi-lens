@@ -10,6 +10,10 @@
  * - `flags`: command-line arguments that outrank the project config. The
  *   runner keeps its own spawn, budget and output cap; this module only
  *   returns the command and arguments with the flags placed.
+ * - `stdin`: the tool reads the target's bytes from stdin under its own path
+ *   (`--stdin <path>`), so a project fix setting rewrites its in-memory copy
+ *   and never the file. This module returns the command, arguments and input;
+ *   the runner passes the input to its spawn.
  * - `child`: a package-owned child process (config/read-only-check/run.mjs)
  *   runs the tool's own API with fixing forced off. The package is located
  *   beside the resolved command, else pi-lens's managed copy when already
@@ -38,6 +42,10 @@ export type ReadOnlyCheckRow =
 			flags: string[];
 			/** `after-subcommand` keeps `run`/`check` first; `append` adds after args. */
 			placement: "after-subcommand" | "append";
+			evidence: string;
+	  }
+	| {
+			mode: "stdin";
 			evidence: string;
 	  }
 	| {
@@ -81,7 +89,7 @@ export const READ_ONLY_CHECK_ROWS = {
 		packageName: "stylelint",
 		installerId: "stylelint",
 		evidence:
-			"stylelint 18.3.0: config fix: true rewrites and reports clean; resolveConfig + lint({config:{...c,fix:false}}) keeps bytes and findings (probe)",
+			"stylelint 13.13.1/15.11.0/16.23.1 and 18.3.0 probes: 15+ config fix: true is beaten by resolveConfig + lint(config fix:false); 13 has no resolveConfig and lint without override matches the CLI; clean, findings, syntax-error and missing-config findings and exit codes match",
 	},
 	sqlfluff: {
 		mode: "cannot",
@@ -89,16 +97,14 @@ export const READ_ONLY_CHECK_ROWS = {
 			"sqlfluff lint never writes; fixes are the separate `sqlfluff fix` command (sqlfluff 4.6.0 probe; CLI docs)",
 	},
 	rubocop: {
-		mode: "flags",
-		flags: ["--diff"],
-		placement: "append",
+		mode: "stdin",
 		evidence:
-			"RuboCop options.rb parses .rubocop args before CLI args, --diff keeps corrections in memory and writes nothing, and JSON formatter output suppresses the diff (source; no rubocop binary here)",
+			"RuboCop 1.70.0 and 1.93.0 probes: --stdin <path> with the bytes on stdin keeps the file unchanged and reports findings under .rubocop -A; 1.70.0 rejects --diff, so stdin replaces it",
 	},
 	ktlint: {
 		mode: "cannot",
 		reason:
-			"ktlint formats only with the --format/-F CLI flag; .editorconfig has no format toggle (ktlint README/docs; binary needs Java, absent here)",
+			"ktlint 1.8.0 probe: plain run left Bad.kt unchanged and reported op-spacing; only --format rewrote it; .editorconfig has no format toggle",
 	},
 	ktfmt: {
 		mode: "cannot",
@@ -108,24 +114,24 @@ export const READ_ONLY_CHECK_ROWS = {
 	"rust-clippy": {
 		mode: "cannot",
 		reason:
-			"cargo clippy writes only with --fix; clippy.toml/Cargo config has no fix switch (clippy README)",
+			"clippy 0.1.100 (Rust 1.100.1) probe: clippy.toml rejects fix = true as an unknown field; plain cargo clippy left src/main.rs unchanged, only --fix rewrote it",
 	},
 	"dart-analyze": {
 		mode: "cannot",
 		reason:
-			"dart analyze never writes; fixes are the separate `dart fix --apply` command (dart.dev/tools/dart-fix)",
+			"dart analyze 3.14.5 probe: left bad.dart unchanged and reported invalid_assignment and avoid_print; fixes are the separate `dart fix --apply` command (dart.dev/tools/dart-fix)",
 	},
 	"golangci-lint": {
 		mode: "flags",
 		flags: ["--fix=false"],
 		placement: "after-subcommand",
 		evidence:
-			"golangci-lint issues.fix config value is beaten by the documented run --fix=false flag (#5119; no binary on this host)",
+			"golangci-lint 1.64.8 and 2.14.0 probes: issues.fix: true with gofmt rewrote main.go without --fix=false; with --fix=false bytes stayed unchanged and the gofmt finding was reported",
 	},
 	detekt: {
 		mode: "cannot",
 		reason:
-			"detekt auto-correction needs the --auto-correct CLI master switch; config autoCorrect only narrows rules under it (detekt docs; CliArgs.kt)",
+			"detekt 1.23.8 probe with the formatting plugin: NoTrailingSpaces autoCorrect: true left Bad.kt unchanged without --auto-correct; only --auto-correct rewrote it (config cannot enable it)",
 	},
 	markdownlint: {
 		mode: "child",
@@ -145,10 +151,12 @@ export interface ReadOnlyCheckRequest {
 	command: string;
 	cwd: string;
 	args: string[];
+	/** Target file whose bytes a `stdin` row pipes to the tool. */
+	filePath?: string;
 }
 
 export type ReadOnlyCheckResult =
-	| { kind: "spawn"; command: string; args: string[] }
+	| { kind: "spawn"; command: string; args: string[]; input?: string }
 	| { kind: "not-checked"; reason: string };
 
 /** The package entry to import, or null when no candidate names `packageName`. */
@@ -183,7 +191,7 @@ function resolvePackageEntry(
 ): string | null {
 	let root: unknown = manifest.exports;
 	if (root !== undefined) {
-		for (let depth = 0; depth < 3; depth += 1) {
+		for (let depth = 0; depth < 4; depth += 1) {
 			if (root === undefined || root === null) break;
 			if (typeof root === "string") return path.resolve(dir, root);
 			if (typeof root !== "object" || Array.isArray(root)) break;
@@ -286,16 +294,29 @@ export type ReadOnlyChildTool = {
 	]: (typeof READ_ONLY_CHECK_ROWS)[K]["mode"] extends "child" ? K : never;
 }[AutofixToolName];
 
+/** Tools whose row is `stdin`, so their callers must hand over the file. */
+export type ReadOnlyStdinTool = {
+	[
+		K in AutofixToolName
+	]: (typeof READ_ONLY_CHECK_ROWS)[K]["mode"] extends "stdin" ? K : never;
+}[AutofixToolName];
+
 /**
  * Return what to spawn for a read-only diagnostics check of `tool`, or
  * `not-checked` when a `child` row's package is unavailable.
  */
 export function readOnlyCheckInvocation(
+	request: ReadOnlyCheckRequest & {
+		tool: ReadOnlyStdinTool;
+		filePath: string;
+	},
+): Promise<ReadOnlySpawn>;
+export function readOnlyCheckInvocation(
 	request: ReadOnlyCheckRequest & { tool: ReadOnlyChildTool },
 ): Promise<ReadOnlySpawn | ReadOnlyNotChecked>;
 export function readOnlyCheckInvocation(
 	request: ReadOnlyCheckRequest & {
-		tool: Exclude<AutofixToolName, ReadOnlyChildTool>;
+		tool: Exclude<AutofixToolName, ReadOnlyChildTool | ReadOnlyStdinTool>;
 	},
 ): Promise<ReadOnlySpawn>;
 export async function readOnlyCheckInvocation(
@@ -310,6 +331,20 @@ export async function readOnlyCheckInvocation(
 			kind: "spawn",
 			command: request.command,
 			args: withFlags(request.args, row),
+		};
+	}
+	if (row.mode === "stdin") {
+		if (!request.filePath) {
+			throw new Error(`read-only check for ${request.tool} needs filePath`);
+		}
+		return {
+			kind: "spawn",
+			command: request.command,
+			args: [...request.args, "--stdin", request.filePath],
+			input: fs.readFileSync(
+				path.resolve(request.cwd, request.filePath),
+				"utf8",
+			),
 		};
 	}
 	const entry = await locateChildPackage(

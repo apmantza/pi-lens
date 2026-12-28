@@ -69,6 +69,40 @@ const SEVERITY_MAP: Record<string, "error" | "warning" | "info"> = {
 	refactor: "info",
 };
 
+/**
+ * The first complete JSON value in `raw` (#5310): RuboCop with autocorrection
+ * on and stdin prints the corrected source after its JSON report (after a
+ * `====================` line), so the report is the first JSON object, not
+ * the whole output. Returns null when no complete value opens the stream.
+ */
+function firstJsonValue(raw: string): string | null {
+	const start = raw.search(/[[{]/);
+	if (start < 0) return null;
+	const stack: string[] = [];
+	let inString = false;
+	let escaped = false;
+	for (let index = start; index < raw.length; index += 1) {
+		const char = raw[index];
+		if (inString) {
+			if (escaped) escaped = false;
+			else if (char === "\\") escaped = true;
+			else if (char === '"') inString = false;
+			continue;
+		}
+		if (char === '"') {
+			inString = true;
+			continue;
+		}
+		if (char === "{") stack.push("}");
+		else if (char === "[") stack.push("]");
+		else if (char === "}" || char === "]") {
+			if (stack.pop() !== char) return null;
+			if (stack.length === 0) return raw.slice(start, index + 1);
+		}
+	}
+	return null;
+}
+
 /** `null` is "no rubocop report" (#5258); `EMPTY_REPORT` is a report holding nothing. */
 function parseRubocopJson(
 	raw: string,
@@ -76,7 +110,9 @@ function parseRubocopJson(
 	cwd: string,
 	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	const output = sink.json(raw, RUBOCOP_REPORT);
+	const value = firstJsonValue(raw);
+	if (!value) return null;
+	const output = sink.json(value, RUBOCOP_REPORT);
 	if (!output) return null;
 	const autofix = getAutofixCapability("rubocop");
 	const diagnostics: Diagnostic[] = [];
@@ -130,11 +166,13 @@ const rubocopRunner: RunnerDefinition = {
 			tool: "rubocop",
 			command: cmd,
 			cwd,
-			args: [...args, "--format", "json", "--no-color", ctx.filePath],
+			filePath: ctx.filePath,
+			args: [...args, "--format", "json", "--no-color"],
 		});
 		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 30000,
 			cwd,
+			...(invocation.input !== undefined && { input: invocation.input }),
 		});
 
 		// EXIT TABLE (RuboCop 1.66 docs https://docs.rubocop.org/rubocop/usage/basic_usage.html): 0 = clean, 1 = offenses/findings, 2 = fatal/error or rejected

@@ -57,13 +57,16 @@ function stylelintTargets(argv) {
 
 async function runStylelint(mod) {
 	const stylelint = mod.default;
-	if (
-		!stylelint ||
-		typeof stylelint.resolveConfig !== "function" ||
-		typeof stylelint.lint !== "function"
-	) {
+	if (!stylelint || typeof stylelint.lint !== "function") {
 		throw new Error(`${entry} exports no stylelint API`);
 	}
+	// resolveConfig arrived in 14.2.0 and the `fix` config key in 15.6.0; a
+	// version without resolveConfig cannot carry the setting, so lint without
+	// the override as the CLI did before (#5310).
+	const resolveConfig =
+		typeof stylelint.resolveConfig === "function"
+			? stylelint.resolveConfig.bind(stylelint)
+			: null;
 	const files = stylelintTargets(args);
 	if (files.length === 0) {
 		throw new Error("stylelint read-only check needs a target file");
@@ -72,15 +75,19 @@ async function runStylelint(mod) {
 	let errored = false;
 	for (const file of files) {
 		const target = path.resolve(cwd, file);
-		const config = await stylelint.resolveConfig(target, { cwd });
-		const result = await stylelint.lint({
-			files: [target],
-			config: { ...config, fix: false },
-			formatter: "json",
-			cwd,
-		});
+		const options = { files: [target], formatter: "json", cwd };
+		if (resolveConfig) {
+			const config = await resolveConfig(target, { cwd });
+			options.config = { ...config, fix: false };
+		}
+		const result = await stylelint.lint(options);
 		if (result.errored) errored = true;
-		reports.push(result.report);
+		const report =
+			typeof result.report === "string" ? result.report : result.output;
+		if (typeof report !== "string") {
+			throw new Error(`${entry} returned no formatted report`);
+		}
+		reports.push(report);
 	}
 	if (reports.length === 1) {
 		process.stdout.write(reports[0]);

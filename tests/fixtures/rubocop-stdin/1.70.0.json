@@ -1,0 +1,20 @@
+{
+  "provenance": {
+    "runner": "rubocop",
+    "tool": "rubocop",
+    "version": "1.70.0",
+    "command": "rubocop --stdin bad.rb --no-color",
+    "argv": [
+      "--stdin",
+      "bad.rb",
+      "--no-color"
+    ],
+    "workspace": "per-run scratch",
+    "platform": "linux-x64",
+    "capturedAt": "2026-12-28"
+  },
+  "file": "bad.rb",
+  "exitCode": 0,
+  "stdout": "{\"metadata\":{\"rubocop_version\":\"1.70.0\",\"ruby_engine\":\"ruby\",\"ruby_version\":\"3.3.14\",\"ruby_patchlevel\":\"208\",\"ruby_platform\":\"x86_64-linux\"},\"files\":[{\"path\":\"bad.rb\",\"offenses\":[{\"severity\":\"convention\",\"message\":\"Style/FrozenStringLiteralComment: Missing frozen string literal comment.\",\"cop_name\":\"Style/FrozenStringLiteralComment\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":1,\"start_column\":1,\"last_line\":1,\"last_column\":1,\"length\":1,\"line\":1,\"column\":1}},{\"severity\":\"convention\",\"message\":\"Layout/EmptyLineAfterMagicComment: Add an empty line after magic comments.\",\"cop_name\":\"Layout/EmptyLineAfterMagicComment\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":2,\"start_column\":1,\"last_line\":2,\"last_column\":1,\"length\":1,\"line\":2,\"column\":1}},{\"severity\":\"convention\",\"message\":\"Style/RedundantAssignment: Redundant assignment before returning detected.\",\"cop_name\":\"Style/RedundantAssignment\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":2,\"start_column\":3,\"last_line\":2,\"last_column\":5,\"length\":3,\"line\":2,\"column\":3}},{\"severity\":\"convention\",\"message\":\"Layout/SpaceAroundOperators: Surrounding space missing for operator `=`.\",\"cop_name\":\"Layout/SpaceAroundOperators\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":2,\"start_column\":4,\"last_line\":2,\"last_column\":4,\"length\":1,\"line\":2,\"column\":4}},{\"severity\":\"convention\",\"message\":\"Style/RedundantAssignment: Redundant assignment before returning detected.\",\"cop_name\":\"Style/RedundantAssignment\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":3,\"start_column\":3,\"last_line\":3,\"last_column\":7,\"length\":5,\"line\":3,\"column\":3}},{\"severity\":\"convention\",\"message\":\"Layout/EmptyLinesAroundMethodBody: Extra empty line detected at method body end.\",\"cop_name\":\"Layout/EmptyLinesAroundMethodBody\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":5,\"start_column\":1,\"last_line\":6,\"last_column\":1,\"length\":1,\"line\":5,\"column\":1}},{\"severity\":\"convention\",\"message\":\"Layout/TrailingWhitespace: Trailing whitespace detected.\",\"cop_name\":\"Layout/TrailingWhitespace\",\"corrected\":true,\"correctable\":true,\"location\":{\"start_line\":5,\"start_column\":1,\"last_line\":5,\"last_column\":2,\"length\":2,\"line\":5,\"column\":1}}]}],\"summary\":{\"offense_count\":7,\"target_file_count\":1,\"inspected_file_count\":1}}====================\n# frozen_string_literal: true\n\ndef greet\n  1\nend\n",
+  "stderr": ""
+}

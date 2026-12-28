@@ -48,11 +48,6 @@ const FLAGS_ROWS = [
 		args: ["run", "--output.json.path=stdout", "a.go"],
 		expected: ["run", "--fix=false", "--output.json.path=stdout", "a.go"],
 	},
-	{
-		tool: "rubocop",
-		args: ["--format", "json", "--no-color", "a.rb"],
-		expected: ["--format", "json", "--no-color", "a.rb", "--diff"],
-	},
 ] as const;
 
 const CANNOT_TOOLS = [
@@ -133,6 +128,31 @@ describe("read-only check table (#5310)", () => {
 		},
 	);
 
+	it.each([
+		["empty", ""],
+		["CRLF", "def greet\r\n  x=1\r\n  x\r\nend\r\n"],
+		["non-ASCII", "# café\n  x=1\n"],
+	])(
+		"rubocop reads the %s file bytes for --stdin without touching disk",
+		async (_name, content) => {
+			const target = path.join(root, "target.rb");
+			fs.writeFileSync(target, content);
+			const result = await readOnlyCheckInvocation({
+				tool: "rubocop",
+				command: "rubocop",
+				cwd: root,
+				filePath: "target.rb",
+				args: ["--format", "json", "--no-color"],
+			});
+			expect(result).toEqual({
+				kind: "spawn",
+				command: "rubocop",
+				args: ["--format", "json", "--no-color", "--stdin", "target.rb"],
+				input: content,
+			});
+		},
+	);
+
 	it.each(CANNOT_TOOLS)(
 		"%s has no config-driven write, so its args pass through unchanged",
 		async (tool) => {
@@ -146,6 +166,40 @@ describe("read-only check table (#5310)", () => {
 			expect(result).toEqual({ kind: "spawn", command: "tool", args });
 		},
 	);
+
+	it("resolves a nested import/require exports map to the import entry", async () => {
+		const pkg = path.join(root, "node_modules", "stylelint");
+		fs.mkdirSync(path.join(pkg, "lib"), { recursive: true });
+		fs.writeFileSync(
+			path.join(pkg, "package.json"),
+			JSON.stringify({
+				name: "stylelint",
+				exports: {
+					".": {
+						import: { default: "./lib/index.mjs" },
+						require: { default: "./lib/index.cjs" },
+					},
+				},
+			}),
+		);
+		fs.writeFileSync(path.join(pkg, "lib", "index.mjs"), "export {};\n");
+		fs.writeFileSync(
+			path.join(pkg, "lib", "index.cjs"),
+			"module.exports = {};\n",
+		);
+		const shim = writeShim(
+			path.join(root, "node_modules", ".bin", "stylelint"),
+		);
+		const result = await readOnlyCheckInvocation({
+			tool: "stylelint",
+			command: shim,
+			cwd: root,
+			args: ["a.css"],
+		});
+		expect(result.kind).toBe("spawn");
+		if (result.kind !== "spawn") return;
+		expect(result.args[2]).toBe(path.join(pkg, "lib", "index.mjs"));
+	});
 
 	it("locates a child package beside a plain node_modules/.bin shim", async () => {
 		const entry = writePackage(
