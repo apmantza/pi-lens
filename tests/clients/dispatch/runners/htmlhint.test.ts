@@ -113,6 +113,8 @@ describe("htmlhint runner", () => {
 		const env = setupTestEnvironment("pi-lens-htmlhint-glob-");
 		try {
 			const filePath = path.join(env.tmpDir, name);
+			// On Windows the backslash name is a file in a subdirectory.
+			fs.mkdirSync(path.dirname(filePath), { recursive: true });
 			fs.writeFileSync(filePath, "<div>\n");
 			safeSpawnAsync.mockResolvedValue({
 				error: null,
