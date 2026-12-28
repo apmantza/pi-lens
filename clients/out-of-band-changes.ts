@@ -1711,7 +1711,11 @@ function outOfBandChange(
 	changes: ReadonlyArray<{ filePath: string; type: number }>,
 	configChanges: ReadonlyArray<{ filePath: string; type: number }>,
 	/** The changes above no other root's look has sent yet (#4535). */
-	unsent: ReadonlyArray<{ filePath: string; type: number }>,
+	unsent: ReadonlyArray<{
+		filePath: string;
+		type: number;
+		clientKeys?: readonly string[];
+	}>,
 	at: number,
 ): DiskChangeInput {
 	const sources = [
@@ -1722,6 +1726,9 @@ function outOfBandChange(
 	const pathChanges = unsent.map((change) => ({
 		filePath: change.filePath,
 		type: CHANGE_TYPE[change.type as 1 | 2 | 3],
+		...(change.clientKeys !== undefined
+			? { clientKeys: change.clientKeys }
+			: {}),
 	}));
 	return {
 		root,
@@ -1897,7 +1904,21 @@ async function lookOutsideFolder(
 	});
 	const hasChanges = changes.length > 0 || configChanges.length > 0;
 	if (hasChanges) {
-		const found = [...changes, ...configChanges];
+		const recipientsFor = (filePath: string): string[] => {
+			const keys = new Set<string>();
+			for (const [watcher, entry] of covering) {
+				if (!isWithinPathShape(filePath, entry.realDir)) continue;
+				const serverId = (watcher.client as { serverId?: string } | undefined)
+					?.serverId;
+				if (typeof serverId !== "string" || serverId.length === 0) continue;
+				keys.add(`${serverId}:${normalizeMapKey(watcher.root)}`);
+			}
+			return [...keys].sort(compareOrdinal);
+		};
+		const found = [...changes, ...configChanges].map((change) => ({
+			...change,
+			clientKeys: recipientsFor(change.filePath),
+		}));
 		const unsent = takeUnsent(
 			found,
 			(filePath) => current.get(filePath),

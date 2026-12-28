@@ -1794,6 +1794,14 @@ describe("a returned path reaches every live client (#6660 r2)", () => {
 				diagnostics: "none",
 				source: "write-6660-r2",
 			});
+			// touchFile's return does not await the queued watched-files flush, and
+			// the fake server writes its trace after it reads the event: wait for
+			// the line before reading the trace.
+			await waitFor(
+				() => eventsAt(traceFile, dep, writeMark),
+				(lines) => lines.length > 0,
+				{ timeoutMs: 1_000, yieldControl: () => setImmediate() },
+			);
 			expect(eventsAt(traceFile, dep, writeMark)).toEqual(["1"]);
 			expect(service.getStampedPaths()).toContain(normalizeMapKey(dep));
 

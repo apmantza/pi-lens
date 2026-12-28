@@ -995,18 +995,15 @@ export interface ClosedFileWatcher {
 function outsideSpellingFor(
 	client: LSPClientInfo,
 	filePath: string,
-): { filePath: string; outside: boolean } | undefined {
-	const clientRoot = client.root;
-	if (typeof clientRoot !== "string" || clientRoot.length === 0)
-		return { filePath, outside: false };
-	const clientKey = normalizeMapKey(clientRoot);
-	const key = normalizeMapKey(filePath);
-	if (key === clientKey || key.startsWith(`${clientKey}/`))
-		return { filePath, outside: false };
+): { filePath: string; outside: boolean } {
 	const roots = (client.watchedFileRoots?.() ?? []).filter(
 		(root) => root.unreadable === undefined,
 	);
-	if (roots.length === 0) return undefined;
+	if (roots.length === 0) return { filePath, outside: false };
+	const clientKey = normalizeMapKey(client.root);
+	const key = normalizeMapKey(filePath);
+	if (key === clientKey || key.startsWith(`${clientKey}/`))
+		return { filePath, outside: false };
 	let best: { key: string; registeredDir: string } | undefined;
 	for (const root of roots) {
 		const rootKey = normalizeMapKey(root.registeredDir);
@@ -1014,7 +1011,7 @@ function outsideSpellingFor(
 		if (best === undefined || rootKey.length > best.key.length)
 			best = { key: rootKey, registeredDir: root.registeredDir };
 	}
-	if (best === undefined) return undefined;
+	if (best === undefined) return { filePath, outside: false };
 	const relative = key === best.key ? "" : key.slice(best.key.length + 1);
 	return {
 		filePath: outsideWirePath(best.registeredDir, best.key, relative),
@@ -1367,6 +1364,7 @@ export class LSPService {
 		type: number,
 		ownKey: string,
 		includeOwn: boolean,
+		recipients?: ReadonlySet<string>,
 	): boolean {
 		let notified = false;
 		const prefix = `${serverId}:`;
@@ -1378,8 +1376,8 @@ export class LSPService {
 			) {
 				continue;
 			}
+			if (recipients !== undefined && !recipients.has(key)) continue;
 			const spelled = outsideSpellingFor(client, filePath);
-			if (spelled === undefined) continue;
 			client.notify.watchedFileChange(spelled.filePath, type);
 			// A change under an outside folder can alter any project file the
 			// server answers for: refuse the root's stored answers as the
@@ -3296,12 +3294,16 @@ export class LSPService {
 	 * such an event. Never spawns.
 	 */
 	notifyOutOfBandFileChanges(
-		changes: ReadonlyArray<{ filePath: string; type: number }>,
+		changes: ReadonlyArray<{
+			filePath: string;
+			type: number;
+			clientKeys?: readonly string[];
+		}>,
 	): void {
 		if (this.checkDestroyed() || changes.length === 0) return;
 		const at = Date.now();
 		const returned: string[] = [];
-		for (const { filePath, type } of changes) {
+		for (const { filePath, type, clientKeys } of changes) {
 			if (type !== FILE_DELETED) {
 				const outcome = this.takeReturned(filePath);
 				if (outcome === "returned") {
@@ -3317,8 +3319,17 @@ export class LSPService {
 				...(serverIdsForConfigFile(filePath) ?? []),
 				...getServersForFileWithConfig(filePath).map((server) => server.id),
 			]);
+			const recipients =
+				clientKeys === undefined ? undefined : new Set(clientKeys);
 			for (const serverId of serverIds)
-				this.notifyLiveClientsForServer(serverId, filePath, type, "", true);
+				this.notifyLiveClientsForServer(
+					serverId,
+					filePath,
+					type,
+					"",
+					true,
+					recipients,
+				);
 			this.noteUnheldSent(filePath);
 		}
 		if (returned.length > 0) this.deliverReturnedPaths(returned, at);

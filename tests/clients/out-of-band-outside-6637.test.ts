@@ -1182,6 +1182,44 @@ describe("a dependency folder beside the project (#6637)", () => {
 		}
 	}, 30_000);
 
+	it("reaches both clients rooted in sibling packages for an in-project write", async () => {
+		const packageA = path.join(project, "packages", "a");
+		const packageB = path.join(project, "packages", "b");
+		const file = path.join(packageB, "src", "x.ts");
+		write(path.join(packageA, "src", "a.ts"), "export const a = 1;\n", true);
+		write(file, "export const x = 1;\n", true);
+		write(path.join(dep, "src", "types.ts"), "export const d = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, project);
+		installLspService(service);
+		getLSPService();
+		const notifyA = makeClientNotifyDouble();
+		const notifyB = makeClientNotifyDouble();
+		// A registers the outside folder; B registers only its own package root.
+		const clientA = liveClient(packageA, "typescript", notifyA, [dep]);
+		const clientB = liveClient(packageB, "typescript", notifyB, []);
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(packageA)}`, clientA);
+		state.clients.set(`typescript:${normalizeMapKey(packageB)}`, clientB);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			service.notifyOutOfBandFileChanges([{ filePath: file, type: 2 }]);
+			const told = (notify: ReturnType<typeof makeClientNotifyDouble>) =>
+				notify.watchedFileChange.mock.calls.some(
+					([target, type]) => target === file && type === 2,
+				);
+			expect(told(notifyA)).toBe(true);
+			expect(told(notifyB)).toBe(true);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
+
 	it("notifies both a parent-folder and a nested-folder watcher of one change", async () => {
 		const projectB = path.join(env.tmpDir, "app-b");
 		fs.mkdirSync(projectB, { recursive: true });

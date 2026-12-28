@@ -51,6 +51,8 @@ import {
 export interface DiskPathChangeEvent {
 	filePath: string;
 	type: "created" | "changed" | "deleted";
+	/** The recipients an outside-folder look named, when it named them. */
+	clientKeys?: readonly string[];
 }
 
 /** `file.uri`-typed watched-files events: Created=1, Changed=2, Deleted=3. */
@@ -424,6 +426,9 @@ async function outOfBandLsp(
 		events.map((event) => ({
 			filePath: event.filePath,
 			type: WATCHED_FILE_TYPE[event.type],
+			...(event.clientKeys !== undefined
+				? { clientKeys: event.clientKeys }
+				: {}),
 		})),
 	);
 	return { restarted };
