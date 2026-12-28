@@ -50,7 +50,10 @@ vi.mock("../../clients/widget-state.js", async (importOriginal) => ({
 	retireWidgetCitedRows: () => 0,
 }));
 
-import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import {
+	checkFile,
+	createLspDiagnosticsTool,
+} from "../../tools/lsp-diagnostics.js";
 import {
 	normalizeMapKey,
 	toDisplayPath,
@@ -3561,6 +3564,33 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(batch.text).not.toContain("silent-on-clean");
 		expect(batch.details?.outcomeCounts).toMatchObject({ findings: 1 });
 		expect(batch.details?.unconfirmedFiles).toBe(0);
+	});
+
+	it("treats an auxiliary clean answer beside a no-diagnostics primary as proven, not unanswered (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6175-check-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			const check = await checkFile(file, mocked.service as any, {
+				cwd: tmpDir,
+				severity: "all",
+				source: "lsp_diagnostics",
+				sessionId: undefined,
+			});
+			expect(check.verdict.confirmation).toBe("clean");
+			expect(check.verdict.unanswered).toBe(false);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
 	});
 
 	it("keeps an unconfirmed auxiliary gap beside an answered auxiliary's findings (#6175)", async () => {
