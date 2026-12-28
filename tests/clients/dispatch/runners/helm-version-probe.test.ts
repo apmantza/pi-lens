@@ -45,7 +45,6 @@ vi.mock("node:fs", async (importOriginal) => {
 			if (fakeWindowsFiles.has(key)) {
 				return { isFile: () => true, size: 4 };
 			}
-			if (/^[A-Za-z]:[\\/]/.test(key)) throw new Error(`ENOENT: ${key}`);
 			return actual.statSync(candidate as never, options as never);
 		}) as typeof actual.statSync,
 	};
