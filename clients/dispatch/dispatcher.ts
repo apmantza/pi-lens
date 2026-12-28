@@ -45,11 +45,20 @@ import {
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
+import { getAmbientAbortSignal } from "../safe-spawn.js";
 import {
 	type SpawnCooldownIdentity,
 	spawnCooldownScope,
 } from "../spawn-abort-scope.js";
-import { isInSpawnTimeoutCooldown } from "../spawn-timeout-cooldown.js";
+import { freshnessFromMtime } from "../freshness.js";
+import {
+	isInSpawnTimeoutCooldown,
+	reserveSpawnTimeoutRetry,
+	retargetSpawnTimeoutRetry,
+	type SpawnTimeoutRetry,
+	settleSpawnTimeoutRetry,
+	startSpawnTimeoutRetry,
+} from "../spawn-timeout-cooldown.js";
 import { RUNTIME_CONFIG, getRunnerTimeoutFloorMs } from "../runtime-config.js";
 import {
 	classifyDiagnostic,
@@ -68,8 +77,9 @@ import {
 	inlineBlockerIdentities,
 } from "./finding-policy.js";
 import { getToolPlan } from "./plan.js";
-import { resolveRunnerPath } from "./runner-context.js";
+import { resolveRunnerPath, toRunnerDisplayPath } from "./runner-context.js";
 import {
+	DROPPED_BY_RESET,
 	classifyObservedRunner,
 	holdFlight,
 	runnerFlightKey,
@@ -121,7 +131,11 @@ import {
 	stampRows,
 	withoutUnknownNotes,
 } from "./earlier-look.js";
-import { lateDeltaAnswer, rememberLateDelta } from "./late-delta.js";
+import {
+	extendLateDeltaAnswer,
+	lateDeltaAnswer,
+	rememberLateDelta,
+} from "./late-delta.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -134,6 +148,7 @@ import {
 	NO_ANALYZER_REASON,
 	NO_SERVER_REASON,
 	noPrimaryCheckerReason,
+	hasUsableResult,
 	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
 	skipped,
@@ -1794,12 +1809,38 @@ async function runGroup(
 			// #5413: at most one run of this runner in flight per project; a
 			// write meanwhile owes one rerun for its file. The run's latency is
 			// measured from its own start, never from a queued write's mark.
+			const latePlace = ctx.importRecheck
+				? undefined
+				: lateDeltaAnswer(
+						runnerCtx,
+						runner.id,
+						deltaBaselineFactKey(ctx.filePath),
+					);
+			// #6523 F8: pin a skipped dispatch's pre-rewrite baseline when the
+			// dispatch is queued, before runCollectLater can coalesce the slot.
+			if (latePlace)
+				retargetSpawnTimeoutRetry(
+					ctx.sessionId ?? "",
+					runner.id,
+					(previous: unknown) =>
+						pinRetryTarget(
+							runner.id,
+							{
+								ctx: runnerCtx,
+								semantic,
+								markedAtMs,
+								place: latePlace,
+							},
+							previous as LateRunTarget,
+						),
+				);
 			const run = async (): Promise<RunnerResult> => {
 				const startedAtMs = Date.now();
 				const result = attributeGeneratedResult(
 					ctx,
 					await runRunner(runnerCtx, runner, semantic, {
 						holdFlightUntilSettled: true,
+						...(latePlace && { place: latePlace }),
 					}),
 				);
 				const durationMs = Date.now() - startedAtMs;
@@ -1844,14 +1885,10 @@ async function runGroup(
 				writeIndex: ctx.writeIndex,
 				// On this entry alone: a write's own run of the file may share the
 				// answer, and it delivers all of it.
-				promise: deferred.then(
+				promise: deferred.then((answer) =>
 					ctx.importRecheck
-						? importRecheckAnswer(ctx, runner.id)
-						: lateDeltaAnswer(
-								runnerCtx,
-								runner.id,
-								deltaBaselineFactKey(ctx.filePath),
-							),
+						? importRecheckAnswer(ctx, runner.id)(answer)
+						: (latePlace ?? ((result: RunnerResult) => result))(answer),
 				),
 				session: ctx.sessionGeneration,
 				sessionId: ctx.sessionId,
@@ -3085,6 +3122,223 @@ function observeRunnerTier(options: {
 	}
 }
 
+/** What a run that outlived its dispatch is about: the evidence at its start. */
+interface LateRunTarget {
+	ctx: DispatchContext;
+	semantic: OutputSemantic;
+	markedAtMs: number;
+	/** The delta answer from the evidence the run started with. */
+	place: (result: RunnerResult) => RunnerResult;
+	/**
+	 * #6523 F8: the first pre-skip delta answer pinned per file while the one
+	 * retry is pending. Carried by the retry target; released with it.
+	 */
+	pins?: Map<string, (result: RunnerResult) => RunnerResult>;
+}
+
+/** Keep a file's first pre-skip pin across retargets of one pending retry. */
+function pinRetryTarget(
+	runnerId: string,
+	target: LateRunTarget,
+	previous?: LateRunTarget,
+): LateRunTarget {
+	if (previous) {
+		const previousRoot = normalizeMapKey(
+			previous.ctx.projectRoot ?? previous.ctx.cwd,
+		);
+		const nextRoot = normalizeMapKey(target.ctx.projectRoot ?? target.ctx.cwd);
+		// #6523 r12: a reservation keeps the root it was announced for. Taking
+		// another root's target would run the retry on that root's file while it
+		// still waits on this root's queue, so two of the runner's children could
+		// run at once there; the other root's edit keeps its own dispatch.
+		if (previousRoot !== nextRoot) {
+			recordDegradationOnce({
+				kind: "runner-timeout-retry",
+				subject: `${runnerId}:kept-root`,
+				reason:
+					"a write in another project root did not take the reserved retry",
+			});
+			return previous;
+		}
+	}
+	const pins =
+		previous?.pins ?? new Map<string, (result: RunnerResult) => RunnerResult>();
+	const place = extendLateDeltaAnswer(
+		pins.get(target.ctx.filePath),
+		target.place,
+	);
+	pins.set(target.ctx.filePath, place);
+	return { ...target, place, pins };
+}
+
+const RETRY_PENDING_NOTE =
+	"Timed out; one background retry is pending. This file is not checked.";
+const RETRY_EXHAUSTED_NOTE =
+	"Timed out again; skipping this runner for this session. This file is not checked.";
+
+/**
+ * #6520: hand a result no dispatch is waiting for to the turn-end store, with
+ * the stamp of the run that produced it, so a newer edit drops it as stale.
+ */
+function publishLateResult(
+	target: LateRunTarget,
+	runnerId: string,
+	result: RunnerResult,
+): void {
+	const { ctx, markedAtMs } = target;
+	deferRunnerFindings({
+		filePath: ctx.filePath,
+		cwd: ctx.cwd,
+		projectRoot: ctx.projectRoot ?? ctx.cwd,
+		runnerId,
+		markedAtMs,
+		...(ctx.writeIndex !== undefined && { writeIndex: ctx.writeIndex }),
+		promise: Promise.resolve(
+			target.place(attributeGeneratedResult(ctx, result)),
+		),
+		...(ctx.sessionGeneration && { session: ctx.sessionGeneration }),
+		...(ctx.sessionId !== undefined && { sessionId: ctx.sessionId }),
+	});
+}
+
+function normalizeRunnerResult(
+	ctx: DispatchContext,
+	result: RunnerResult,
+	defaultSemantic: OutputSemantic,
+): RunnerResult {
+	return {
+		...result,
+		diagnostics: result.diagnostics.map((d) => ({
+			...d,
+			filePath: normalizeDiagnosticFilePath(ctx, d.filePath),
+		})),
+		semantic: result.semantic ?? defaultSemantic,
+	};
+}
+
+function recordTimeoutRetry(runnerId: string, stage: string): void {
+	recordDegradationOnce({
+		kind: "runner-timeout-retry",
+		subject: `${runnerId}:${stage}`,
+		reason: `background retry ${stage} after a spawn timeout`,
+	});
+}
+
+/** A retry that checked nothing, in the words the agent reads. */
+function retryGap(ctx: DispatchContext, why: string): RunnerResult {
+	return {
+		status: "failed",
+		diagnostics: [],
+		semantic: "warning",
+		failureKind: "timeout",
+		failureMessage: `${toRunnerDisplayPath(ctx.cwd, ctx.filePath)}: ${why} This file is not checked.`,
+		timeoutRetry: "gap",
+	};
+}
+
+/** Run the reserved retry; every answer but a verdict is a gap with a reason. */
+async function attemptTimeoutRetry(
+	runner: RunnerDefinition,
+	target: LateRunTarget,
+	retry: SpawnTimeoutRetry<LateRunTarget>,
+	retryOf: SpawnCooldownIdentity,
+): Promise<RunnerResult> {
+	const { ctx, markedAtMs } = target;
+	const gap = (why: string) => retryGap(ctx, why);
+	const signal = getAmbientAbortSignal();
+	try {
+		const stat = fs.statSync(ctx.filePath, { throwIfNoEntry: false });
+		if (!stat) return gap("Timed out; the file was deleted before the retry.");
+		const facts = { mtimeMs: stat.mtimeMs, referenceMs: markedAtMs };
+		if (freshnessFromMtime(facts).verdict !== "fresh")
+			return gap(
+				"Timed out; the file changed before the retry, so it did not run.",
+			);
+		// A first run's admission checks, read now (#6520).
+		const root = ctx.projectRoot ?? ctx.cwd;
+		const policy = resolveDispatchPolicyConfigForFile(ctx.filePath, root);
+		if (disabledRunnerIdsFor(policy)?.has(runner.id))
+			return gap(
+				"Timed out; no retry ran: the runner is disabled by configuration.",
+			);
+		if (
+			isUnconfiguredLinter(configuredLintFor(policy, ctx.filePath), runner.id)
+		)
+			return gap(
+				"Timed out; no retry ran: another linter is configured for this language.",
+			);
+		recordTimeoutRetry(runner.id, "started");
+		const result = await runRunner(ctx, runner, target.semantic, {
+			holdFlightUntilSettled: true,
+			retry,
+			retryOf,
+		});
+		if (hasUsableResult(result) && result.inconclusive !== true)
+			return { ...result, timeoutRetry: true };
+		const notFinished = (why: string): RunnerResult => {
+			const unanswered = gap(why);
+			return result.diagnostics.length > 0
+				? { ...unanswered, diagnostics: result.diagnostics }
+				: unanswered;
+		};
+		if (result.failureMessage === RETRY_EXHAUSTED_NOTE)
+			return notFinished(
+				"Timed out again; skipping this runner for this session.",
+			);
+		const skip = result.skipReason && SKIP_REASON_PHRASE[result.skipReason];
+		const why = signal?.aborted
+			? "it was aborted"
+			: (result.failureMessage ?? skip ?? "it reached no verdict");
+		return notFinished(`The retry did not finish: ${why}.`);
+	} catch (error) {
+		const why = String(error).slice(0, 120);
+		recordDegradationOnce({
+			kind: "runner-timeout-retry",
+			subject: `${runner.id}:errored`,
+			reason: why,
+		});
+		return gap(`The retry could not start: ${why}.`);
+	}
+}
+
+/**
+ * #6520: queue the one retry behind every run of this runner, so it starts
+ * only after the timed-out child is torn down. `run` is the one place a retry
+ * ends: a live session gets one outcome for the announced file (and one for
+ * the newer file it moved to), a gone session gets nothing.
+ */
+function queueTimeoutRetry(
+	runner: RunnerDefinition,
+	retry: SpawnTimeoutRetry<LateRunTarget>,
+	announced: LateRunTarget,
+	firstRun: SpawnCooldownIdentity,
+): void {
+	const { ctx } = announced;
+	recordTimeoutRetry(runner.id, "reserved");
+	const run = async (): Promise<RunnerResult> => {
+		const target = startSpawnTimeoutRetry(retry);
+		if (!target) return DROPPED_BY_RESET;
+		if (target.ctx.filePath !== ctx.filePath) {
+			const to = toRunnerDisplayPath(ctx.cwd, target.ctx.filePath);
+			const gap = retryGap(ctx, `Timed out; the retry moved to ${to}.`);
+			publishLateResult(announced, runner.id, gap);
+		}
+		const result = await attemptTimeoutRetry(runner, target, retry, firstRun);
+		const recovered = result.timeoutRetry === true;
+		settleSpawnTimeoutRetry(retry, recovered, firstRun);
+		recordTimeoutRetry(runner.id, recovered ? "recovered" : "exhausted");
+		publishLateResult(target, runner.id, result);
+		return result;
+	};
+	void runCollectLater({
+		projectRoot: ctx.projectRoot ?? ctx.cwd,
+		runnerId: runner.id,
+		// Its own queue slot: a queued write's rerun of this file keeps its own.
+		filePath: `${ctx.filePath}\0retry`,
+		start: run,
+	}).promise;
+}
+
 async function runRunner(
 	ctx: DispatchContext,
 	runner: RunnerDefinition,
@@ -3093,12 +3347,39 @@ async function runRunner(
 		holdFlightUntilSettled?: boolean;
 		/** The dispatch an inline claim belongs to (#5547 F7). */
 		dispatch?: DispatchContext;
+		/** #6520: this run is the reserved retry; it passes the cooldown. */
+		retry?: SpawnTimeoutRetry<LateRunTarget>;
+		/** #6520: the identity of the run `retry` follows. */
+		retryOf?: SpawnCooldownIdentity;
+		/** #6625: the delta answer pinned by the collect-later dispatch. */
+		place?: (result: RunnerResult) => RunnerResult;
 	} = {},
 ): Promise<RunnerResult> {
+	const startedAtMs = Date.now();
+	// Only a post-write dispatch has a turn end to deliver a later answer to.
+	const postWrite = ctx.writeIndex !== undefined;
+	const target: LateRunTarget = {
+		ctx,
+		semantic: defaultSemantic,
+		markedAtMs: startedAtMs,
+		// Pinned to the evidence this run started with, never a later edit's.
+		place:
+			options.place ??
+			(postWrite
+				? lateDeltaAnswer(ctx, runner.id, deltaBaselineFactKey(ctx.filePath))
+				: (result) => result),
+	};
 	// #5413: a runner whose own spawn timed out this session is not run again,
 	// not even for its availability probe: a wedged binary does not heal between
 	// edits. "Not checked", never clean; the skip is recorded once per session.
-	if (isInSpawnTimeoutCooldown(runner.id)) {
+	if (!options.retry && isInSpawnTimeoutCooldown(runner.id)) {
+		if (postWrite)
+			retargetSpawnTimeoutRetry(
+				ctx.sessionId ?? "",
+				runner.id,
+				(previous: unknown) =>
+					pinRetryTarget(runner.id, target, previous as LateRunTarget),
+			);
 		recordDegradationOnce({
 			kind: "runner-spawn-timeout-cooldown",
 			subject: runner.id,
@@ -3120,6 +3401,39 @@ async function runRunner(
 	// pointer. See `phaseStarted`'s doc comment for the identity-token
 	// reasoning and the cost note (negligible next to a runner invocation).
 	const phaseToken = phaseStarted(runner.id);
+	let childTimedOut = false;
+	let reserved: SpawnTimeoutRetry<LateRunTarget> | undefined;
+	// Reserves before any await, the moment the child's own budget expires.
+	const onTimeout = (): boolean => {
+		// #6520: a gone session reserves nothing and cools down nothing.
+		if (ctx.sessionGeneration?.isCurrent() === false) return false;
+		childTimedOut = true;
+		if (postWrite)
+			reserved ??= reserveSpawnTimeoutRetry(
+				ctx.sessionId ?? "",
+				runner.id,
+				pinRetryTarget(runner.id, target),
+			);
+		return true;
+	};
+	let announced = false;
+	// A child timeout that left no usable result says what happens next, on the
+	// inline notice channel and in the turn-end failure note.
+	const noteTimeout = (result: RunnerResult): RunnerResult => {
+		const note = options.retry
+			? RETRY_EXHAUSTED_NOTE
+			: reserved && RETRY_PENDING_NOTE;
+		if (!childTimedOut || !note || hasUsableResult(result)) return result;
+		announced = true;
+		return {
+			status: "failed",
+			diagnostics: result.diagnostics,
+			semantic: result.semantic,
+			failureKind: "timeout",
+			failureMessage: note,
+			withheldNotice: `${runner.id}: ${note}`,
+		};
+	};
 	try {
 		// `withBudget` settles `undefined` when the budget lapses; boxing the
 		// runner's value tells that apart from a runner that resolved nothing.
@@ -3129,10 +3443,22 @@ async function runRunner(
 			tool: runner.id,
 			subject: runner.id,
 			phase: "lint",
+			onTimeout,
+			...(options.retryOf && { retryOf: options.retryOf }),
 		};
 		const runnerPromise = spawnCooldownScope
 			.run(identity, () => runner.run(ctx))
 			.then((value) => ({ value }));
+		void Promise.allSettled([runnerPromise]).then(([run]) => {
+			if (!reserved) return;
+			if (
+				!announced &&
+				run.status === "fulfilled" &&
+				hasUsableResult(run.value.value)
+			)
+				settleSpawnTimeoutRetry(reserved, false);
+			else queueTimeoutRetry(runner, reserved, target, identity);
+		});
 		// Claim before the first await: concurrent first writes must see this run,
 		// even before its budget observation promotes it to collect-later (#5547).
 		if (ctx.writeIndex !== undefined && !options.holdFlightUntilSettled) {
@@ -3142,16 +3468,41 @@ async function runRunner(
 				options.dispatch,
 			);
 		}
-		const outcome = await withBudget(runnerPromise, timeoutMs);
+		let outcome = await withBudget(runnerPromise, timeoutMs);
 		if (outcome === undefined) {
 			// A collect-later flight must remain occupied while its child is still
 			// alive. The budget still determines the timeout result, but releasing
 			// the flight at that point starts a second child on the next write
 			// (#5547). Runner-owned spawn timeouts bound this wait and settle the
 			// same cooldown transition as a successful runner.
-			if (options.holdFlightUntilSettled)
-				await Promise.allSettled([runnerPromise]);
-			throw new Error(`Runner ${runner.id} timed out after ${timeoutMs}ms`);
+			// #6520: a result that arrives after the budget is still an answer.
+			if (options.holdFlightUntilSettled) {
+				const [late] = await Promise.allSettled([runnerPromise]);
+				// Any settled answer is handled as it would have been before the
+				// deadline: a retry still turns a failed, non-usable result into a
+				// gap that keeps its partial findings, never a verdict.
+				if (late.status === "fulfilled") outcome = late.value;
+			} else if (postWrite) {
+				// A late rejection reached no result, so there is nothing to tell.
+				void Promise.allSettled([runnerPromise]).then(([late]) => {
+					if (late.status !== "fulfilled" || !hasUsableResult(late.value.value))
+						return;
+					const lateResult = normalizeRunnerResult(
+						ctx,
+						late.value.value,
+						defaultSemantic,
+					);
+					publishLateResult(
+						target,
+						runner.id,
+						identity.startRefused && lateResult.diagnostics.length === 0
+							? skipped("trust-refused")
+							: lateResult,
+					);
+				});
+			}
+			if (outcome === undefined)
+				throw new Error(`Runner ${runner.id} timed out after ${timeoutMs}ms`);
 		}
 		const result = outcome.value;
 		// The spawn seam refused this runner's tool. Each runner reads a failed
@@ -3161,26 +3512,19 @@ async function runRunner(
 		if (identity.startRefused && result.diagnostics.length === 0)
 			return skipped("trust-refused");
 
-		const diagnostics = result.diagnostics.map((d) => ({
-			...d,
-			filePath: normalizeDiagnosticFilePath(ctx, d.filePath),
-		}));
-
-		return {
-			...result,
-			diagnostics,
-			semantic: result.semantic ?? defaultSemantic,
-		};
+		return noteTimeout(
+			normalizeRunnerResult(ctx, outcome.value, defaultSemantic),
+		);
 	} catch (error) {
 		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		const message = error instanceof Error ? error.message : String(error);
-		return {
+		return noteTimeout({
 			status: "failed",
 			diagnostics: [],
 			semantic: defaultSemantic,
 			failureKind: message.includes("timed out") ? "timeout" : "exception",
 			failureMessage: message.slice(0, 200),
-		};
+		});
 	} finally {
 		phaseFinished(phaseToken);
 	}

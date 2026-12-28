@@ -815,6 +815,12 @@ export interface RunnerResult {
 	/** Bounded machine-readable reason when status is an expected skip. */
 	skipReason?: RunnerSkipReason;
 	/**
+	 * #6520: a background retry's outcome; turn end always reports it. `true` is
+	 * a conclusive recovered verdict; `"gap"` reached no verdict (with any
+	 * partial findings kept beside the gap message).
+	 */
+	timeoutRetry?: true | "gap";
+	/**
 	 * #4130: a skip that is a runner fault, not an absent tool. The tool was
 	 * invoked and broke (killed, timed out, rejected its invocation, wrote no
 	 * report), so the run reached no verdict for a reason the user cannot act
