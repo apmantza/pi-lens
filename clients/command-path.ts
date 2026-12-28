@@ -8,10 +8,7 @@ import {
 	isUntrustedProjectPath,
 	recordProjectCommandRefusal,
 } from "./session-repository.js";
-import {
-	resolveWindowsCommandForEnvironment,
-	statIsFile,
-} from "./safe-spawn.js";
+import { resolveWindowsCommandAdmitted } from "./safe-spawn.js";
 
 /**
  * The first PATH candidate that is a real file with non-zero size (a broken
@@ -23,18 +20,17 @@ export function findCommandOnPath(
 	isWindows: boolean,
 ): string | null {
 	if (isWindows) {
-		const resolved = resolveWindowsCommandForEnvironment(
+		const lookup = resolveWindowsCommandAdmitted(
 			command,
 			undefined,
 			process.env,
-		)?.resolvedPath;
-		if (!resolved || !statIsFile(resolved)) return null;
-		if (statSync(resolved).size === 0) return null;
-		if (isUntrustedProjectPath(resolved)) {
-			recordProjectCommandRefusal(resolved);
-			return null;
-		}
-		return resolved;
+		);
+		const resolved = lookup.admitted
+			? lookup.resolved?.resolvedPath
+			: undefined;
+		if (!resolved) return null;
+		const stat = statSync(resolved, { throwIfNoEntry: false });
+		return stat && stat.size !== 0 ? resolved : null;
 	}
 	const pathEnv =
 		process.env.PATH || process.env.Path || process.env.path || "";

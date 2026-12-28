@@ -19,6 +19,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
+import { withPlatform } from "../../../support/platform-stub.js";
 import { withEnv } from "../../../support/with-env.js";
 
 const { safeSpawnAsync, fakeWindowsFiles } = vi.hoisted(() => ({
@@ -47,6 +48,31 @@ vi.mock("node:fs", async (importOriginal) => {
 			}
 			return actual.statSync(candidate as never, options as never);
 		}) as typeof actual.statSync,
+	};
+});
+
+// The simulated win32 lookup hands the trust judge `\\home\\x`, which a POSIX
+// host reads as a relative name inside the project. Only that spelling is
+// translated back; the judge, the trust filter and the resolver are real.
+vi.mock("../../../../clients/session-repository.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<
+			typeof import("../../../../clients/session-repository.js")
+		>();
+	const hostSpelling = (target: string) =>
+		path.sep === "/" && target.startsWith("\\")
+			? target.replaceAll("\\", "/")
+			: target;
+	return {
+		...actual,
+		sessionRepositoryJudge: () => {
+			const judge = actual.sessionRepositoryJudge();
+			return (target: string) => judge(hostSpelling(target));
+		},
+		isSessionRepositoryPath: (target: string) =>
+			actual.isSessionRepositoryPath(hostSpelling(target)),
+		isUntrustedProjectPath: (target: string) =>
+			actual.isUntrustedProjectPath(hostSpelling(target)),
 	};
 });
 
@@ -378,6 +404,44 @@ describe("helm availability probe", () => {
 			expect(findCommandOnPath("helm.com", true)).toBe(com);
 		} finally {
 			restorePath();
+		}
+	});
+
+	it("finds the machine's Windows tool behind an untrusted project's copy (#6670)", async () => {
+		const { setProjectTrustState } =
+			await import("../../../../clients/project-trust.js");
+		const { findCommandOnPath } =
+			await import("../../../../clients/command-path.js");
+		const machine = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-machine-"));
+		const project = path.join(workspace, "tools");
+		fs.mkdirSync(project);
+		const exeIn = (dir: string) =>
+			path.win32.join(path.win32.normalize(dir), "helm.exe");
+		fakeWindowsFiles.add(exeIn(project));
+		fakeWindowsFiles.add(exeIn(machine));
+		// The trust filter splits PATH with the host's delimiter, the Windows
+		// resolver with `;`: on POSIX this separator ends the first entry for both.
+		const separator = path.delimiter === ";" ? ";" : ";:";
+		const restoreEnv = withEnv({
+			PATH: [project, machine].join(separator),
+			PATHEXT: ".EXE",
+		});
+		const previousCwd = process.cwd();
+		process.chdir(workspace);
+		try {
+			setProjectTrustState("untrusted");
+			expect(withPlatform("win32", () => findCommandOnPath("helm", true))).toBe(
+				exeIn(machine),
+			);
+			setProjectTrustState("trusted");
+			expect(withPlatform("win32", () => findCommandOnPath("helm", true))).toBe(
+				exeIn(project),
+			);
+		} finally {
+			setProjectTrustState("trusted");
+			process.chdir(previousCwd);
+			restoreEnv();
+			fs.rmSync(machine, { recursive: true, force: true });
 		}
 	});
 

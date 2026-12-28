@@ -57,14 +57,17 @@ vi.mock("../../clients/safe-spawn.js", async (importOriginal) => {
 		await importOriginal<typeof import("../../clients/safe-spawn.js")>();
 	return {
 		...actual,
-		resolveWindowsCommandForEnvironment: (
+		resolveWindowsCommandAdmitted: (
 			command: string,
 			cwd: string | undefined,
 			env: NodeJS.ProcessEnv,
 		) =>
 			resolveWindowsImpl.current
-				? resolveWindowsImpl.current(command, cwd, env)
-				: actual.resolveWindowsCommandForEnvironment(command, cwd, env),
+				? {
+						admitted: true,
+						resolved: resolveWindowsImpl.current(command, cwd, env),
+					}
+				: actual.resolveWindowsCommandAdmitted(command, cwd, env),
 	};
 });
 
