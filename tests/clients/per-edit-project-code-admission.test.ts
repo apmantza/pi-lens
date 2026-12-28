@@ -1100,6 +1100,46 @@ describePosix(
 			expect(summary).toBeDefined();
 		});
 
+		// Recurrence it prevents: the drain tells the language servers what it
+		// wrote, and that touch started a server for a package pi was told not to
+		// trust. The formatter and the autofix ask on their own.
+		it.each([
+			["starts no server for a package pi saved a no for", false],
+			["starts the server of a package pi saved a yes for", true],
+		])("the agent_end resync %s", async (_name, trusted) => {
+			const sessionRoot = sessionProject();
+			const packageRoot = path.join(sessionRoot, "packages", "crate");
+			fs.cpSync(path.join(FIXTURES, "rust"), packageRoot, { recursive: true });
+			const bin = path.join(env.tmpDir, "bin");
+			fs.copyFileSync(
+				path.join(bin, "rustfmt"),
+				path.join(bin, "rust-analyzer"),
+			);
+			saveTrust({ [packageRoot]: trusted });
+			setProjectTrustState("trusted");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = sessionRoot;
+			runtime.setTelemetryIdentity({ sessionId: "second-project-session" });
+			const file = path.join(packageRoot, "src", "main.rs");
+			await edit(sessionRoot, file, {}, runtime);
+			fs.rmSync(log, { force: true });
+			await handleAgentEnd({
+				ctxCwd: sessionRoot,
+				getFlag: () => false,
+				dbg: () => {},
+				notify: () => {},
+				runtime,
+				cacheManager: new CacheManager(false),
+				getFormatService: () => new FormatService("second-project"),
+				currentSessionId: "second-project-session",
+				biomeClient: {},
+				ruffClient: {},
+			} as never);
+			expect(
+				starts(packageRoot).some((line) => line.includes("|rust-analyzer|")),
+			).toBe(trusted);
+		});
+
 		it("does not use a second project's venv for a root not admitted for code", async () => {
 			const root = project("venv-project");
 			const binDir = path.join(root, ".venv", "bin");
