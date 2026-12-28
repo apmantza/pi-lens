@@ -461,6 +461,64 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 		);
 	});
 
+	it("reports the save outcome on an initial open delivery", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		const result = await handleNotifyOpenDelivery(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		expect(result.content).toBe(true);
+		expect(result.save).toBe("sent");
+		expect(didSaveStamp(state, TEST_FILE)).toBeGreaterThan(0);
+	});
+
+	it("reports a refused save on the reopen path", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const reopenState = createMockState({ serverId: "opengrep" });
+		reopenState.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			reopenState,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			false,
+		);
+		vi.mocked(reopenState.connection.sendNotification).mockImplementation(
+			(async (method: string) => {
+				if (method === "textDocument/didSave")
+					throw Object.assign(new Error("stream write failed"), {
+						code: "ERR_STREAM_WRITE_AFTER_END",
+					});
+			}) as never,
+		);
+		const result = await handleNotifyOpenDelivery(
+			reopenState,
+			TEST_FILE,
+			"const x = 2;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		expect(result.content).toBe(true);
+		expect(result.save).toBe("refused");
+		expect(sentMethods(reopenState)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didClose",
+			"textDocument/didOpen",
+			"textDocument/didSave",
+		]);
+		expect(didSaveStamp(reopenState, TEST_FILE)).toBe(0);
+	});
+
 	it("reports a refused save on an already-held send", async () => {
 		resetWorkspaceDiagnosticsCacheSession();
 		state.saveOptions = { includeText: false };
@@ -744,7 +802,7 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 		try {
 			const recorder = notifyRecorder(client);
 			const filePath = path.join(os.tmpdir(), "pi-lens-did-save-real.ts");
-			await client.notify.open(
+			const opened = await client.notify.open(
 				filePath,
 				"const x = 1;\n",
 				"typescript",
@@ -752,6 +810,7 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 				true,
 				true,
 			);
+			expect(opened).toMatchObject({ content: true, save: "sent" });
 			await recorder.untilSave();
 			// #3407: the inventory reads the same negotiated value.
 			expect(client.getSaveOptions?.()).toEqual({ includeText: false });
