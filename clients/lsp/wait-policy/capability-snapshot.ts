@@ -17,10 +17,6 @@ export interface LSPCapabilitySnapshot {
 	diagnosticsPublished?: boolean;
 	/** True after the session's bounded first-contact wait proved no diagnostics path. */
 	diagnosticsUnsupported?: boolean;
-	/** #6175: the selected server definition declares it publishes no diagnostics
-	 *  (`deviations.noDiagnostics`). Read only after negotiated capabilities show
-	 *  no pull provider and no observed publish. */
-	noDiagnosticsDeclared?: boolean;
 	operationSupport: LSPOperationSupport;
 	workspaceDiagnosticsSupport: LSPWorkspaceDiagnosticsSupport;
 	/** Commands the server advertised for workspace/executeCommand (the allowlist) */

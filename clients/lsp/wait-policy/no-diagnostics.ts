@@ -1,8 +1,8 @@
 /**
  * #6175: the one owner of "this server declares it reports no diagnostics, and
  * negotiated capability or an observed publish does not contradict it":
- * declared, not pull, no `diagnosticProvider`, never published. Both the
- * wait-tier classifier and the touch's skip decision read it here.
+ * declared, not pull, no `diagnosticProvider`, never published. The touch's
+ * skip decision reads it here.
  */
 
 import {
@@ -16,7 +16,7 @@ export type NegotiatedNoDiagnostics = {
 	rawCapabilityKeys?: readonly string[] | undefined;
 };
 
-export function reportsNoDiagnostics(
+function reportsNoDiagnostics(
 	declared: boolean,
 	capabilities: NegotiatedNoDiagnostics | undefined,
 ): boolean {

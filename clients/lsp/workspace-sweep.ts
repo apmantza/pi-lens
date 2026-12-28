@@ -166,10 +166,7 @@ export type LSPWorkspaceUnconfirmedReason =
 	// did not answer — a custom primary with no pull provider has published
 	// nothing for this file. Retrying after it publishes may help; until
 	// then the file is unconfirmed, never a confirmed clean.
-	| "primary_no_diagnostics"
-	// #6175: the server declares it reports no diagnostics, so no server checks
-	// the file. A rerun cannot change that; it is never a confirmed clean.
-	| "no-diagnostics";
+	| "primary_no_diagnostics";
 
 /** #4403: the sweep reason for a touch whose primaries did not answer. */
 const SWEEP_REASON_FOR_CAUSE: Record<
@@ -1595,8 +1592,6 @@ export class WorkspaceSweep {
 				const declinedOutsideRoot =
 					touchResult?.skipReason === "outside-project-root";
 				const primaryNoDiagnostics = touchResult?.primaryNoDiagnostics === true;
-				const noDiagnosticsDeclined =
-					touchResult?.skipReason === "no-diagnostics";
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
@@ -1631,9 +1626,7 @@ export class WorkspaceSweep {
 										]
 									: "inconclusive"
 								: !primaryAnswered
-									? primaryNoDiagnostics || noDiagnosticsDeclined
-										? "no-diagnostics"
-										: "primary_no_diagnostics"
+									? "primary_no_diagnostics"
 									: undefined;
 				// #1104 (shape 5 — AGENTS.md): the touch's content binding is an
 				// EXPLICIT enumerable field on the wrapper now (#1179), so it survives
@@ -1673,8 +1666,7 @@ export class WorkspaceSweep {
 					count: filteredDiagnostics?.length ?? 0,
 					...(timedOut && { timedOut: true, unconfirmedReason }),
 					...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
-					...(primaryNoDiagnostics &&
-						touchResult?.answeredServerIds !== undefined &&
+					...(touchResult?.answeredServerIds !== undefined &&
 						touchResult.answeredServerIds.length > 0 && {
 							answeredServerIds: [...touchResult.answeredServerIds],
 						}),

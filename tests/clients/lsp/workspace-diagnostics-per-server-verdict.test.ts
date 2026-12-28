@@ -109,7 +109,7 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
 	});
 
-	it("names a declared no-diagnostics touch with reason no-diagnostics and never caches it", async () => {
+	it("names a declared no-diagnostics touch with master's timed-out reason and never caches it", async () => {
 		const filePath = path.join(root, "CMakeLists.txt");
 		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
 
@@ -125,9 +125,11 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		} as never);
 		vi.spyOn(service, "touchFile").mockResolvedValue({
 			diags: [],
-			skipReason: "no-diagnostics",
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
 			primaryAnswered: false,
-			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryNoDiagnostics: true,
 		} as never);
 
 		const [result] = await service.runWorkspaceDiagnostics(root, {
@@ -135,7 +137,8 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		});
 
 		expect(result.timedOut).toBe(true);
-		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(result.unconfirmedReason).toBe("inconclusive");
+		expect(result.primaryNoDiagnostics).toBe(true);
 		expect(
 			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
 		).toBeUndefined();
@@ -157,10 +160,11 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		} as never);
 		vi.spyOn(service, "touchFile").mockResolvedValue({
 			diags: [],
-			skipReason: "no-diagnostics",
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
 			primaryNoDiagnostics: true,
 			primaryAnswered: false,
-			diagnosticsUnsupportedServerIds: ["cmake"],
 			unconfirmedServerIds: ["opengrep"],
 			deferredServerIds: ["opengrep"],
 		} as never);
@@ -170,7 +174,7 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		});
 
 		expect(result.timedOut).toBe(true);
-		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(result.unconfirmedReason).toBe("inconclusive");
 		expect(result.primaryNoDiagnostics).toBe(true);
 		expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
 	});
@@ -191,9 +195,11 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		} as never);
 		const touchFile = vi.spyOn(service, "touchFile").mockResolvedValue({
 			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
 			primaryNoDiagnostics: true,
 			primaryAnswered: false,
-			diagnosticsUnsupportedServerIds: ["cmake"],
 			answeredServerIds: ["opengrep"],
 		} as never);
 
@@ -202,7 +208,7 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		});
 
 		expect(result.timedOut).toBe(true);
-		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(result.unconfirmedReason).toBe("inconclusive");
 		expect(result.primaryNoDiagnostics).toBe(true);
 		expect(result.answeredServerIds).toEqual(["opengrep"]);
 		expect(
@@ -239,9 +245,11 @@ describe("#1549 workspace sweep per-server verdict", () => {
 					serverId: "opengrep",
 				},
 			],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
 			primaryNoDiagnostics: true,
 			primaryAnswered: false,
-			diagnosticsUnsupportedServerIds: ["cmake"],
 			answeredServerIds: ["opengrep"],
 			unconfirmedServerIds: ["typos"],
 		} as never);
@@ -251,7 +259,7 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		});
 
 		expect(result.timedOut).toBe(true);
-		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(result.unconfirmedReason).toBe("inconclusive");
 		expect(result.diagnostics).toHaveLength(1);
 		expect(result.unconfirmedServerIds).toEqual(["typos"]);
 		expect(

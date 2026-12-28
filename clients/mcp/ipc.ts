@@ -463,11 +463,11 @@ export interface WarmDiagnosticsResponse {
 	 * (`TouchFileResult.skipReason`). Absent otherwise, and from an incumbent
 	 * built before the field, whose decline then carries no `confirmation`.
 	 */
-	skipReason?: "outside-project-root" | "no-diagnostics";
+	skipReason?: "outside-project-root";
 	/**
 	 * #6175: every primary server declares it reports no diagnostics
-	 * (`TouchFileResult.primaryNoDiagnostics`). Absent from an older incumbent,
-	 * whose readers fall back to `skipReason`.
+	 * (`TouchFileResult.primaryNoDiagnostics`). Wording-only extra field; the
+	 * outcome is master's timed-out primary outcome.
 	 */
 	primaryNoDiagnostics?: true;
 	/**

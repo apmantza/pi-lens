@@ -188,7 +188,7 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 		});
 
 		expect(result?.timedOut).toBe(true);
-		expect(result?.unconfirmedReason).toBe("no-diagnostics");
+		expect(result?.unconfirmedReason).toBe("primary_no_diagnostics");
 		expect(result?.primaryNoDiagnostics).toBe(true);
 		expect(result?.answeredServerIds).toEqual(["typos"]);
 		const { cacheKeyFor, loadWorkspaceDiagnosticsCache } =

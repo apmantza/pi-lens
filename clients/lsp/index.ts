@@ -215,7 +215,6 @@ import {
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
-import { noDiagnosticsDeclarationFor } from "./spec-contract.js";
 import {
 	classifyCascadeWaitTier as classifyCascadeLaneTier,
 	isTierAwareCascadeEnabled,
@@ -5440,7 +5439,6 @@ export class LSPService {
 						}
 					})
 					.map((entry) => entry.info.id);
-				diagnosticsUnsupportedServerIds = [...noDiagnosticsServerIds];
 				// Resolution: env wins so users can tune the cap without rebuilding.
 				// Otherwise, on the single-server hot path (primary scope), use that
 				// server's own strategy budget (wait-policy/strategies.ts) so a fast server
@@ -5757,20 +5755,15 @@ export class LSPService {
 							},
 						);
 						if (snapshots !== undefined) {
-							diagnosticsUnsupportedServerIds = [
-								...new Set([
-									...diagnosticsUnsupportedServerIds,
-									...spawned
-										.filter(
-											(entry) =>
-												classifyServerWaitTier(
-													entry.info.id,
-													snapshots.find((s) => s.serverId === entry.info.id),
-												) === "diagnostics-unsupported",
-										)
-										.map((entry) => entry.info.id),
-								]),
-							];
+							diagnosticsUnsupportedServerIds = spawned
+								.filter(
+									(entry) =>
+										classifyServerWaitTier(
+											entry.info.id,
+											snapshots.find((s) => s.serverId === entry.info.id),
+										) === "diagnostics-unsupported",
+								)
+								.map((entry) => entry.info.id);
 						}
 					} catch {
 						// Capability uncertainty fails closed and retains the wait.
@@ -5992,6 +5985,17 @@ export class LSPService {
 						this.state.diagnosticsUnsupported.has(entry.info.id) ||
 						diagnosticsUnsupportedServerIds.includes(entry.info.id)
 					) {
+						return Promise.resolve(undefined);
+					}
+					// #6175: a declared no-diagnostics primary is not waited on, and its
+					// outcome is the one a timed-out primary produces on master. Mark it
+					// expired+unlapsed so the wait-outcome block derives that outcome
+					// without recording a timeout it did not have.
+					if (noDiagnosticsServerIds.includes(entry.info.id)) {
+						if (!isAuxiliary(entry.info)) {
+							expiredWaitServerIds.add(entry.info.id);
+							unlapsedWaitServerIds.add(entry.info.id);
+						}
 						return Promise.resolve(undefined);
 					}
 					// #1459: a DEFERRED server never received this content, so its version
@@ -7915,17 +7919,15 @@ export class LSPService {
 					noDiagnosticsServerIds.includes(entry.info.id),
 				);
 			if (primaryNoDiagnostics && collected !== undefined) {
+				// #6175: the one extra field wording reads; the outcome above is the
+				// same one a timed-out primary produces on master.
 				result.primaryNoDiagnostics = true;
-				// No other server answered: the result says no server checks this
-				// file, never unconfirmed and never clean.
-				if (collected.length === 0 && auxCoveredAtMerge.size === 0) {
-					result.skipReason = "no-diagnostics";
-				}
 			}
 			const primaryDiagnosticsUnsupported =
-				primaryEntries.length > 0 &&
-				primaryEntries.every((entry) =>
-					diagnosticsUnsupportedServerIds.includes(entry.info.id),
+				diagnosticsUnsupportedServerIds.some((serverId) =>
+					spawned.some(
+						(entry) => entry.info.id === serverId && !isAuxiliary(entry.info),
+					),
 				);
 			if (diagnosticsUnsupportedServerIds.length > 0) {
 				result.diagnosticsUnsupportedServerIds =
@@ -9171,8 +9173,6 @@ export class LSPService {
 					diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(
 						server.id,
 					),
-					noDiagnosticsDeclared:
-						noDiagnosticsDeclarationFor(server) !== undefined,
 					advertisedCommands: client.getAdvertisedCommands(),
 					rawCapabilityKeys: client.getRawCapabilityKeys?.() ?? [],
 					textDocumentSave: textDocumentSaveOf(client),

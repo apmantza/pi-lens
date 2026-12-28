@@ -163,6 +163,7 @@ import {
 	WARNINGS_AS_ERRORS_PROMOTION_NOTE,
 } from "./utils/format-utils.js";
 import { isCrossFileBlocker } from "../inline-blocker-fields.js";
+import { primaryServerId } from "../lsp/config.js";
 import { registerRunnerId } from "./known-runner-ids.js";
 import {
 	combinePrimaryUnavailableCauses,
@@ -881,42 +882,25 @@ function primaryCoverageNotice(
 	// #1867 catalog shape 4: this is correlation, not classification. The LSP
 	// touch already decided which scanner publications were absent for these
 	// bytes; the runner and latency assembly only preserve that exact set.
-	const unconfirmedServerIds = [
-		...new Set(relevant.flatMap((r) => r.unconfirmedServerIds ?? [])),
-	];
-	const inconclusiveDetails = [
-		...new Set(
-			relevant.flatMap((r) => {
-				if (
-					r.inconclusiveReason === undefined ||
-					r.inconclusiveReason === "primary-unavailable"
-				)
-					return [];
-				const ids = r.unconfirmedServerIds ?? [];
-				const subject = ids.length > 0 ? `${ids.join(", ")}: ` : "";
-				const cause = TOUCH_INCONCLUSIVE_REASON_PHRASE[r.inconclusiveReason];
-				return [`${subject}${cause}`];
-			}),
-		),
-	];
 	// #6175: the file's language server declares it reports no diagnostics. The
 	// fact is about the primary only; an auxiliary that answered is named beside
 	// it, and an unconfirmed/deferred auxiliary stays the ordinary partial gap.
+	// The primary's own id rides in unconfirmedServerIds (master's timed-out
+	// shape), so the wording filters it out of the scanner gap.
+	const rawUnconfirmedServerIds = [
+		...new Set(relevant.flatMap((r) => r.unconfirmedServerIds ?? [])),
+	];
 	const noDiag = relevant.every((r) => r.runnerId === "lsp")
 		? noDiagnosticsStatus({
 				primaryNoDiagnostics: relevant.some(
 					(r) => r.primaryNoDiagnostics === true,
 				),
-				skipReason: relevant.every((r) => r.skipReason === "no-diagnostics")
-					? "no-diagnostics"
-					: undefined,
 				answeredServerIds: relevant.flatMap((r) => r.answeredServerIds ?? []),
-				unconfirmedServerIds: relevant.flatMap(
-					(r) => r.unconfirmedServerIds ?? [],
-				),
+				unconfirmedServerIds: rawUnconfirmedServerIds,
 				deferredServerIds: relevant.flatMap((r) => r.deferredServerIds ?? []),
 			})
 		: undefined;
+	const noDiagPrimaryId = noDiag ? primaryServerId(ctx.filePath) : undefined;
 	const noDiagAnswered = noDiag ? [...new Set(noDiag.answeredServerIds)] : [];
 	const noDiagAttribution = noDiag
 		? `no server checks this file (the server reports no diagnostics)${
@@ -925,9 +909,36 @@ function primaryCoverageNotice(
 					: ""
 			}`
 		: "";
+	const unconfirmedServerIds = noDiag
+		? rawUnconfirmedServerIds.filter((id) => id !== noDiagPrimaryId)
+		: rawUnconfirmedServerIds;
+	const noDiagAuxUnconfirmed = unconfirmedServerIds;
+	const noDiagAuxDeferred = noDiag
+		? noDiag.deferredServerIds.filter((id) => id !== noDiagPrimaryId)
+		: [];
+	const inconclusiveDetails = noDiag
+		? []
+		: [
+				...new Set(
+					relevant.flatMap((r) => {
+						if (
+							r.inconclusiveReason === undefined ||
+							r.inconclusiveReason === "primary-unavailable"
+						)
+							return [];
+						const ids = r.unconfirmedServerIds ?? [];
+						const subject = ids.length > 0 ? `${ids.join(", ")}: ` : "";
+						const cause =
+							TOUCH_INCONCLUSIVE_REASON_PHRASE[r.inconclusiveReason];
+						return [`${subject}${cause}`];
+					}),
+				),
+			];
 	if (unconfirmedServerIds.length > 0) {
 		const deferredIds = new Set(
-			relevant.flatMap((r) => r.deferredServerIds ?? []),
+			relevant
+				.flatMap((r) => r.deferredServerIds ?? [])
+				.filter((id) => id !== noDiagPrimaryId),
 		);
 		const markerFor = (ids: readonly string[]) => {
 			const shown = ids.slice(0, 4);
@@ -1117,8 +1128,8 @@ function primaryCoverageNotice(
 		};
 	if (
 		noDiag &&
-		noDiag.unconfirmedServerIds.length === 0 &&
-		noDiag.deferredServerIds.length === 0
+		noDiagAuxUnconfirmed.length === 0 &&
+		noDiagAuxDeferred.length === 0
 	) {
 		return {
 			verdict: unchecked(

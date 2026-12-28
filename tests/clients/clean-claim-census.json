@@ -132,8 +132,7 @@
    "`⚠ ${unchecked.length} file${unchecked.length === 1 ? \"\" : \"s\"} not checked, so no findings is not a clean result: ${named.join(\"; \")}${more > 0 ? `; +${more} more` : \"\"}.${notes.join(\"\")}`",
    "`${recordsHeld.line}\\n`",
    "`\\n${recordsHeld.line}`",
-   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`",
-   "`\\n\\n⚠ No server checks this file (the server reports no diagnostics); ${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}.`"
+   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`"
   ],
   "neutral": [
    "\"refreshRunners not requested this call (quick mode) — pass \"",
@@ -209,7 +208,6 @@
    "\"primary refused, project not trusted\"",
    "\"primary refused (project not trusted) or not started\"",
    "\"primary disabled in config\"",
-   "\"no server checks the file\"",
    {
     "literal": "\"primary published no diagnostics\"",
     "count": 1
@@ -269,7 +267,12 @@
    "`\\nSummary (${visibleSummaries.length} files diagnosed this session):`",
    "\"its latest write\"",
    "\"scan-truncated\"",
-   "\"no-diagnostics\""
+   "\"no server checks the file\"",
+   "\"no-diagnostics\"",
+   "\"no server checks this file (the server reports no diagnostics)\"",
+   "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
+   "`${noDiagnosticsDroppedRows} finding(s) from answering scanners left out of this merge; run lsp_diagnostics on the file to see them`",
+   "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`"
   ]
  },
  "tools/lsp-diagnostics.ts": {
@@ -363,6 +366,8 @@
    "`${rootFallbackReasons.join(\"; \")} (${unconfirmed} unconfirmed in all).`",
    "`auxiliary server ${names}`",
    "`auxiliary servers ${names}`",
+   "`${label} did not confirm clean (primary confirmed clean)`",
+   "`${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (primary confirmed clean)`",
    "`${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`",
    "`${timedOut} timed out (check didn't complete within budget) and `",
    "`${silent} from a server that cannot confirm clean (push-only, `",
@@ -379,13 +384,7 @@
    "\"LSP unavailable for one or more files:\"",
    "`Files with errors: ${new Set(display.map((d) => d.file)).size}`",
    "\"no language server answer for this file's current content arrived\"",
-   "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `",
-   "`${label} did not confirm clean (${primaryNote})`",
-   "`${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (${primaryNote})`",
-   {
-    "literal": "\"primary confirmed clean\"",
-    "count": 1
-   }
+   "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `"
   ],
   "neutral": [
    "\"information\"",
@@ -486,10 +485,8 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`",
    "`${files.length} file${files.length === 1 ? \"\" : \"s\"} where no server checks this file: ${shown.join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}.`",
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
-   "`Auxiliary answered: ${noDiag.answeredServerIds.join(\", \")}.`",
    "`no server checks this file (the server reports no diagnostics)${ answered.length > 0 ? `; ${answered.join(\", \")} answered` : \"\" }`",
-   "`; ${auxiliaryUnconfirmed.answeredServerIds.join(\", \")} answered`",
-   "`no server checks the file (the server reports no diagnostics)${answeredNote}`"
+   "`Auxiliary answered: ${answeredServerIds.join(\", \")}.`"
   ]
  },
  "index.ts": {

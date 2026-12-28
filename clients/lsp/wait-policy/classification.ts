@@ -11,7 +11,6 @@ import { isAuxiliary } from "../server-traits.js";
 import type { LSPService } from "../index.js";
 import { getStrategy } from "./strategies.js";
 import type { LSPCapabilitySnapshot } from "./capability-snapshot.js";
-import { reportsNoDiagnostics } from "./no-diagnostics.js";
 
 export type CascadeWaitTier =
 	| "pull-capable"
@@ -36,32 +35,17 @@ export function classifyServerWaitTier(
 ): CascadeWaitTier {
 	if (!snapshot) return "waits"; // no live snapshot yet — fail-safe
 
-	const {
-		workspaceDiagnosticsSupport,
-		noDiagnosticsDeclared,
-		diagnosticsPublished,
-		rawCapabilityKeys,
-	} = snapshot;
-	const mode = workspaceDiagnosticsSupport?.mode;
+	const mode = snapshot.workspaceDiagnosticsSupport?.mode;
 	if (mode === "pull") return "pull-capable";
 	if (
 		snapshot.customServer === true &&
 		mode === "push-only" &&
 		snapshot.diagnosticsUnsupported === true &&
-		diagnosticsPublished !== true
+		snapshot.diagnosticsPublished !== true
 	) {
 		return "diagnostics-unsupported";
 	}
 	if (mode !== "push-only") return "waits";
-	if (
-		reportsNoDiagnostics(noDiagnosticsDeclared === true, {
-			workspaceDiagnosticsSupport,
-			diagnosticsPublished,
-			rawCapabilityKeys,
-		})
-	) {
-		return "diagnostics-unsupported";
-	}
 
 	const strategy = getStrategy(serverId, snapshot.launchVariant);
 	if (strategy.silentOnClean !== true) return "waits"; // 2*/unknown push-only

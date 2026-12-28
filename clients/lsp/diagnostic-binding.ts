@@ -137,14 +137,14 @@ export interface TouchFileResult {
 	 * new consumer cannot forget the unsupported-primary case.
 	 */
 	primaryAnswered?: boolean;
-	/** The file was declined (`outside-project-root`) or no server checks it (`no-diagnostics`). */
-	skipReason?: "outside-project-root" | "no-diagnostics";
+	/** The file was declined because its nearest root is outside the session. */
+	skipReason?: "outside-project-root";
 	/**
 	 * #6175: every primary server for this file declares it reports no
-	 * diagnostics (`deviations.noDiagnostics`). This is a fact about the primary
-	 * servers only; it never stands for the whole result. Read it through
-	 * {@link noDiagnosticsStatus}, which pairs it with the auxiliary coverage it
-	 * must be rendered beside.
+	 * diagnostics (`deviations.noDiagnostics`). Wording-only extra field: the
+	 * touch's outcome is the same one a timed-out primary produces on master
+	 * (`inconclusive`, `inconclusiveReason: "diagnostics-wait"`), and readers
+	 * use this field only to say why. Read it through {@link noDiagnosticsStatus}.
 	 */
 	primaryNoDiagnostics?: true;
 	confirmation?: "confirmed" | "partial";
@@ -558,12 +558,11 @@ export function touchCoverageGap(
 }
 
 /**
- * #6175: the auxiliary coverage carried beside a primary that reports no
+ * #6175: the wording fields carried beside a primary that reports no
  * diagnostics. `answeredServerIds` are auxiliaries whose answer stands beside
- * the primary fact (findings, if any, ride in `.diags`);
- * `unconfirmedServerIds`/`deferredServerIds` are the auxiliary gap, named
- * exactly as beside a normal primary. The primary's fact never makes the
- * result clean, confirmed, or cached.
+ * the primary fact; `unconfirmedServerIds`/`deferredServerIds` are the
+ * auxiliary gap, when one was carried. The fact never makes the result clean,
+ * confirmed, or cached: its outcome is master's timed-out primary outcome.
  */
 export interface NoDiagnosticsStatus {
 	answeredServerIds: readonly string[];
@@ -572,28 +571,20 @@ export interface NoDiagnosticsStatus {
 }
 
 /**
- * #6175: the one reading of a result whose primary reports no diagnostics.
- * "No diagnostics" is a fact about the primary server only; it never stands
- * for the whole result. Surfaces call this and render the fields, never
- * re-deciding from `skipReason` alone.
+ * #6175: the one reading of the wording-only `primaryNoDiagnostics` field.
+ * Surfaces call this and render the fields; verdicts never read it.
  */
 export function noDiagnosticsStatus(
 	input:
 		| {
 				readonly primaryNoDiagnostics?: boolean | undefined;
-				readonly skipReason?: string | undefined;
 				readonly answeredServerIds?: readonly string[] | undefined;
 				readonly unconfirmedServerIds?: readonly string[] | undefined;
 				readonly deferredServerIds?: readonly string[] | undefined;
 		  }
 		| undefined,
 ): NoDiagnosticsStatus | undefined {
-	if (input === undefined) return undefined;
-	if (
-		input.primaryNoDiagnostics !== true &&
-		input.skipReason !== "no-diagnostics"
-	)
-		return undefined;
+	if (input?.primaryNoDiagnostics !== true) return undefined;
 	return {
 		answeredServerIds: input.answeredServerIds ?? [],
 		unconfirmedServerIds: input.unconfirmedServerIds ?? [],

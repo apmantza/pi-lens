@@ -2640,7 +2640,8 @@ describe("lens_diagnostics mode=full", () => {
 					diagnostics: [],
 					count: 0,
 					timedOut: true,
-					unconfirmedReason: "no-diagnostics",
+					unconfirmedReason: "inconclusive",
+					primaryNoDiagnostics: true,
 				},
 			]),
 		};
@@ -2656,35 +2657,6 @@ describe("lens_diagnostics mode=full", () => {
 		});
 	});
 
-	it("names an unconfirmed auxiliary beside a no-diagnostics file and advises a rerun (#6175)", async () => {
-		const lspService = {
-			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
-				{
-					filePath: "/proj/src/CMakeLists.txt",
-					diagnostics: [],
-					count: 0,
-					timedOut: true,
-					unconfirmedReason: "no-diagnostics",
-					primaryNoDiagnostics: true,
-					unconfirmedServerIds: ["opengrep"],
-					deferredServerIds: ["opengrep"],
-				},
-			]),
-		};
-		const result = await run(makeTool({}, lspService), { mode: "full" });
-		const text = String(result.content[0].text);
-
-		expect(text).toContain("no server checks this file");
-		expect(text).toContain("Auxiliary coverage incomplete: opengrep");
-		expect(text).toContain("re-run mode=full to retry them");
-		expect(result.details).toMatchObject({
-			lspFilesConfirmed: 0,
-			lspFilesUnconfirmed: 1,
-			lspFilesPartiallyCovered: 1,
-			clean: false,
-		});
-	});
-
 	it("names an answering scanner beside a no-diagnostics file and keeps it unconfirmed (#6175)", async () => {
 		const lspService = {
 			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
@@ -2693,7 +2665,7 @@ describe("lens_diagnostics mode=full", () => {
 					diagnostics: [],
 					count: 0,
 					timedOut: true,
-					unconfirmedReason: "no-diagnostics",
+					unconfirmedReason: "inconclusive",
 					primaryNoDiagnostics: true,
 					answeredServerIds: ["opengrep"],
 				},
@@ -2704,6 +2676,46 @@ describe("lens_diagnostics mode=full", () => {
 
 		expect(text).toContain("no server checks this file");
 		expect(text).toContain("opengrep answered");
+		expect(result.details).toMatchObject({
+			lspFilesConfirmed: 0,
+			lspFilesUnconfirmed: 1,
+			clean: false,
+		});
+	});
+
+	it("says how many answering-scanner rows full mode left out and how to see them (#6175)", async () => {
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					filePath: "/proj/src/CMakeLists.txt",
+					diagnostics: [
+						{
+							severity: 2,
+							message: "aux finding",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 1 },
+							},
+							source: "opengrep",
+							serverId: "opengrep",
+						},
+					],
+					count: 1,
+					timedOut: true,
+					unconfirmedReason: "inconclusive",
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			]),
+		};
+		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const text = String(result.content[0].text);
+
+		expect(text).toContain("no server checks this file");
+		expect(text).toContain("opengrep answered");
+		expect(text).toContain(
+			"1 finding(s) from answering scanners left out of this merge; run lsp_diagnostics on the file to see them",
+		);
 		expect(result.details).toMatchObject({
 			lspFilesConfirmed: 0,
 			lspFilesUnconfirmed: 1,

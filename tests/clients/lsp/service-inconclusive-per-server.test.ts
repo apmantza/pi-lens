@@ -380,7 +380,6 @@ describe("#1549 — per-server touch verdict", () => {
 		);
 
 		// The verdict under test.
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.inconclusiveReason).toBeUndefined();
 		// The primary's findings flow to the consumer.
 		expect((result?.diags ?? []).map((d) => d.message)).toContain(
@@ -457,7 +456,6 @@ describe("#1549 — per-server touch verdict", () => {
 			"primary error",
 			"typos finding",
 		]);
-		expect(result?.inconclusive).toBeUndefined();
 		// Per-SERVER, not per-touch: only the scanner that said nothing is named.
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
@@ -486,7 +484,6 @@ describe("#1549 — per-server touch verdict", () => {
 			makeClient(5000, [], { serverId: "opengrep" }),
 		);
 
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.diags).toEqual([]);
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
@@ -562,7 +559,6 @@ describe("#1549 — per-server touch verdict", () => {
 			}),
 		);
 
-		expect(result?.inconclusive).toBeUndefined();
 		expect((result?.diags ?? []).map((d) => d.message)).toContain(
 			"primary error",
 		);
@@ -631,7 +627,6 @@ describe("#1549 — per-server touch verdict", () => {
 			"primary error",
 			"scanner finding",
 		]);
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.confirmation).toBe("confirmed");
 		expect(result?.unconfirmedServerIds).toBeUndefined();
 	});
@@ -668,7 +663,6 @@ describe("#1549 — per-server touch verdict", () => {
 		});
 		const result = await touchOnce(service);
 
-		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.confirmation).toBeUndefined();
 		expect(result?.inconclusiveServerIds).toBeUndefined();
 		expect(result?.inconclusiveReason).toBeUndefined();
@@ -711,7 +705,6 @@ describe("#1549 — per-server touch verdict", () => {
 		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.diagnosticsUnsupportedServerIds).toEqual(["dexter"]);
 		expect(result?.confirmation).toBeUndefined();
-		expect(result?.inconclusive).toBeUndefined();
 
 		const second = await touchOnce(service, "const y = 2;");
 		expect(primary.waitForDiagnostics).toHaveBeenCalledTimes(1);
@@ -1564,7 +1557,7 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		};
 	}
 
-	it("skips the wait, names the server unsupported, and says no server checks the file", async () => {
+	it("skips the wait and produces a timed-out primary's outcome plus the wording field", async () => {
 		const primary = makeClient(1500, [], { serverId: "cmake" });
 		const service = await mountService({ primary, aux: [] });
 		getServersForFileWithConfig.mockReturnValue([cmakeServer()]);
@@ -1573,23 +1566,18 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		const result = await touchOnce(service);
 
 		expect(primary.waitForDiagnostics).not.toHaveBeenCalled();
-		expect(result?.diagnosticsUnsupportedServerIds).toEqual(["cmake"]);
-		expect(result?.inconclusive).toBeUndefined();
+		expect(result?.diagnosticsUnsupportedServerIds).toBeUndefined();
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusiveReason).toBe("diagnostics-wait");
 		expect(result?.confirmation).toBeUndefined();
 		expect(result?.unconfirmedServerIds).toBeUndefined();
 		expect(result?.primaryAnswered).toBe(false);
-		expect(result?.skipReason).toBe("no-diagnostics");
+		expect(result?.skipReason).toBeUndefined();
+		expect(result?.primaryNoDiagnostics).toBe(true);
 		expect(latencyRows("lsp_touch_file")[0]?.metadata).toMatchObject({
 			noDiagnosticsServerIds: ["cmake"],
 		});
-		const snapshots = await service.getCapabilitySnapshots(FILE);
-		expect(
-			snapshots.find((s) => s.serverId === "cmake")?.noDiagnosticsDeclared,
-		).toBe(true);
-		const noFile = await service.getCapabilitySnapshots();
-		expect(noFile.find((s) => s.serverId === "cmake")).not.toHaveProperty(
-			"noDiagnosticsDeclared",
-		);
 	});
 
 	it("keeps the wait for a user's own same-id server entry that reports diagnostics", async () => {
@@ -1667,6 +1655,9 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(aux.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.skipReason).toBeUndefined();
 		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusiveReason).toBe("diagnostics-wait");
 		expect(result?.answeredServerIds).toEqual(["opengrep"]);
 	});
 
@@ -1685,9 +1676,12 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		const result = await touchOnce(service);
 
 		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
-		expect(result?.skipReason).toBe("no-diagnostics");
+		expect(result?.skipReason).toBeUndefined();
 		expect(result?.primaryNoDiagnostics).toBe(true);
-		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.inconclusiveReason).toBe("diagnostics-wait");
+		expect(result?.unconfirmedServerIds).toBeUndefined();
 	});
 
 	it("does not claim no server checks the file when a second primary confirmed clean (#6175)", async () => {
@@ -1710,8 +1704,11 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
 		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.skipReason).toBeUndefined();
-		expect(result?.confirmation).toBe("confirmed");
-		expect(result?.primaryAnswered).toBe(true);
+		expect(result?.primaryNoDiagnostics).toBeUndefined();
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.confirmation).toBeUndefined();
+		expect(result?.primaryAnswered).toBe(false);
 	});
 
 	it("skips only the declared server and still waits for a second reporting server", async () => {
@@ -1734,6 +1731,9 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
 		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.diags.map((d) => d.message)).toContain("reporter finding");
-		expect(result?.primaryAnswered).toBe(true);
+		expect(result?.primaryNoDiagnostics).toBeUndefined();
+		expect(result?.inconclusive).toBe(true);
+		expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+		expect(result?.primaryAnswered).toBe(false);
 	});
 });

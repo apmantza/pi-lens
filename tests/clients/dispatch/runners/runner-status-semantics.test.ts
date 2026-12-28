@@ -36,8 +36,9 @@ const diagsResult = (
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
 		diagnosticsUnsupportedServerIds?: string[];
 		answeredServerIds?: string[];
+		primaryAnswered?: boolean;
 		primaryNoDiagnostics?: true;
-		skipReason?: "outside-project-root" | "no-diagnostics";
+		skipReason?: "outside-project-root";
 	} = {},
 ) => ({ diags, ...extra });
 const readFileContent = vi.fn(() => "const x = 1;\n");
@@ -1121,11 +1122,6 @@ describe("runner status/semantic edge cases", () => {
 			"outside-project-root",
 		],
 		[
-			"declared its server reports no diagnostics",
-			{ skipReason: "no-diagnostics" as const },
-			"no-diagnostics",
-		],
-		[
 			"names a server that publishes no diagnostics",
 			{ diagnosticsUnsupportedServerIds: ["dexter"] },
 			undefined,
@@ -1174,37 +1170,9 @@ describe("runner status/semantic edge cases", () => {
 		},
 	);
 
-	// #6175: "no diagnostics" is a fact about the primary server only. The skip
-	// must carry the auxiliary coverage it was reported beside.
-	it("carries an unconfirmed and deferred auxiliary beside a no-diagnostics skip (#6175)", async () => {
-		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
-			.default;
-		const env = setupTestEnvironment("pi-lens-lsp-6175-aux-gap-");
-		try {
-			const filePath = path.join(env.tmpDir, "main.ts");
-			fs.writeFileSync(filePath, "const x = 1;\n");
-			supportsLSP.mockReturnValue(true);
-			touchFile.mockResolvedValue(
-				diagsResult([], {
-					skipReason: "no-diagnostics",
-					primaryNoDiagnostics: true,
-					unconfirmedServerIds: ["opengrep"],
-					deferredServerIds: ["opengrep"],
-				}),
-			);
-
-			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
-			expect(result.status).toBe("deferred");
-			expect(result.skipReason).toBeUndefined();
-			expect(result.primaryNoDiagnostics).toBe(true);
-			expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
-			expect(result.deferredServerIds).toEqual(["opengrep"]);
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	it("carries an answered auxiliary clean beside a no-diagnostics primary (#6175)", async () => {
+	// #6175: a declared no-diagnostics primary produces the same outcome as a
+	// timed-out primary on master; only the wording field and wait time differ.
+	it("carries a no-diagnostics primary's timed-out outcome and auxiliary answer (#6175)", async () => {
 		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
 			.default;
 		const env = setupTestEnvironment("pi-lens-lsp-6175-aux-clean-");
@@ -1214,6 +1182,10 @@ describe("runner status/semantic edge cases", () => {
 			supportsLSP.mockReturnValue(true);
 			touchFile.mockResolvedValue(
 				diagsResult([], {
+					inconclusive: true,
+					inconclusiveServerIds: ["cmake"],
+					inconclusiveReason: "diagnostics-wait",
+					primaryAnswered: false,
 					primaryNoDiagnostics: true,
 					answeredServerIds: ["opengrep"],
 				}),
@@ -1222,6 +1194,8 @@ describe("runner status/semantic edge cases", () => {
 			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
 			expect(result.status).toBe("skipped");
 			expect(result.skipReason).toBeUndefined();
+			expect(result.inconclusiveReason).toBe("diagnostics-wait");
+			expect(result.unconfirmedServerIds).toEqual(["cmake"]);
 			expect(result.primaryNoDiagnostics).toBe(true);
 			expect(result.answeredServerIds).toEqual(["opengrep"]);
 		} finally {
@@ -1569,22 +1543,11 @@ describe("runner status/semantic edge cases", () => {
 		// conclusive answer. A build before the field sends only that, and its
 		// missing confirmation is what withholds the verdict.
 		it.each([
-			[
-				"states its decline",
-				false,
-				"outside-project-root" as const,
-				"outside-project-root" as const,
-			],
-			[
-				"names a no-diagnostics server",
-				false,
-				"no-diagnostics" as const,
-				"no-diagnostics" as const,
-			],
-			["was built before the field", true, undefined, undefined],
+			["states its decline", false, "outside-project-root" as const],
+			["was built before the field", true, undefined],
 		] as const)(
 			"reads no verdict from an incumbent that declined the file and %s (#6105)",
-			async (_label, dropField, skipReason, wireSkipReason) => {
+			async (_label, dropField, skipReason) => {
 				const runner = (
 					await import("../../../../clients/dispatch/runners/lsp.js")
 				).default;
@@ -1593,12 +1556,7 @@ describe("runner status/semantic edge cases", () => {
 					fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
 					const answer = await incumbentAnswer(
 						env.tmpDir,
-						diagsResult(
-							[],
-							wireSkipReason === undefined
-								? { skipReason: "outside-project-root" }
-								: { skipReason: wireSkipReason },
-						),
+						diagsResult([], { skipReason: "outside-project-root" }),
 					);
 					if (dropField) delete answer.response.skipReason;
 					warmAttach.diagnostics.mockResolvedValue(answer);
@@ -1632,7 +1590,10 @@ describe("runner status/semantic edge cases", () => {
 					warmAttach.diagnostics.mockResolvedValue(
 						await incumbentAnswer(env.tmpDir, {
 							diags: [],
-							diagnosticsUnsupportedServerIds: ["custom"],
+							inconclusive: true,
+							inconclusiveServerIds: ["cmake"],
+							inconclusiveReason: "diagnostics-wait",
+							primaryAnswered: false,
 							primaryNoDiagnostics: true,
 							binding: { boundToCurrentDisk: true },
 							...aux,
@@ -1677,7 +1638,6 @@ describe("runner status/semantic edge cases", () => {
 					diags: [warmRow],
 					primaryNoDiagnostics: true,
 					primaryAnswered: false,
-					diagnosticsUnsupportedServerIds: ["cmake"],
 					answeredServerIds: ["opengrep"],
 					unconfirmedServerIds: ["typos"],
 					deferredServerIds: ["typos"],
@@ -1686,9 +1646,12 @@ describe("runner status/semantic edge cases", () => {
 				warmAttach.diagnostics.mockResolvedValue(answer);
 				touchFile.mockResolvedValueOnce(
 					diagsResult([], {
-						skipReason: "no-diagnostics",
+						inconclusive: true,
+						inconclusiveServerIds: ["cmake"],
+						inconclusiveReason: "diagnostics-wait",
+						primaryAnswered: false,
 						primaryNoDiagnostics: true,
-						diagnosticsUnsupportedServerIds: ["cmake"],
+						binding: { boundToCurrentDisk: true },
 					}),
 				);
 				const result = await runner.run(

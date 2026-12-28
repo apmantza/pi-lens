@@ -235,7 +235,6 @@ const lspRunner: RunnerDefinition = {
 		// diagnostics means clean".
 		let unconfirmedServerIds: readonly string[] = [];
 		let primaryNoDiagnostics = false;
-		let skippedNoDiagnostics = false;
 		let deferredServerIds: readonly string[] = [];
 		// Deferred warm auxiliaries whose local retry failed and owns no pair.
 		let deferredWarmServerIds: readonly string[] = [];
@@ -352,9 +351,6 @@ const lspRunner: RunnerDefinition = {
 				primaryAnswered: touchPrimaryAnswered(warm),
 				...(warm.skipReason === "outside-project-root" && {
 					skipReason: "outside-project-root" as const,
-				}),
-				...(warm.skipReason === "no-diagnostics" && {
-					skipReason: "no-diagnostics" as const,
 				}),
 				...(warm.primaryNoDiagnostics === true && {
 					primaryNoDiagnostics: true as const,
@@ -566,7 +562,6 @@ const lspRunner: RunnerDefinition = {
 				deferredServerIds = touched.deferredServerIds ?? [];
 				answeredServerIds = touched.answeredServerIds ?? [];
 				primaryNoDiagnostics = touched.primaryNoDiagnostics === true;
-				skippedNoDiagnostics = touched.skipReason === "no-diagnostics";
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
 				// #6218: a row citing a line this file does not have is the answer's
@@ -833,38 +828,28 @@ const lspRunner: RunnerDefinition = {
 			// withdraws the claim of FULL coverage (the coverage notice) and keeps
 			// that auxiliary's own recorded blockers. #1470/#1493: a hung or silent
 			// scanner must not read as a clean bill of health on the security lane.
-			const skipNoDiagnostics = skippedNoDiagnostics;
+			const noDiagnostics = primaryNoDiagnostics
+				? { primaryNoDiagnostics: true as const }
+				: {};
 			const fields: VerdictFields =
 				deferredServerIds.length > 0
 					? {
 							unconfirmedServerIds: [...unconfirmedServerIds],
 							deferredServerIds: [...deferredServerIds],
 							...answered,
-							...(primaryNoDiagnostics && {
-								primaryNoDiagnostics: true as const,
-							}),
+							...noDiagnostics,
 						}
 					: unconfirmedServerIds.length > 0
 						? {
 								unconfirmedServerIds: [...unconfirmedServerIds],
-								...(skipNoDiagnostics && {
-									skipReason: "no-diagnostics" as const,
-								}),
 								...answered,
-								...(primaryNoDiagnostics && {
-									primaryNoDiagnostics: true as const,
-								}),
+								...noDiagnostics,
 							}
 						: {
 								rawOutput: "no-diagnostics",
 								...(withheldNotice !== undefined && { withheldNotice }),
-								...(skipNoDiagnostics && {
-									skipReason: "no-diagnostics" as const,
-								}),
 								...answered,
-								...(primaryNoDiagnostics && {
-									primaryNoDiagnostics: true as const,
-								}),
+								...noDiagnostics,
 							};
 			return finishLaneRun({
 				findings: [],
@@ -872,15 +857,7 @@ const lspRunner: RunnerDefinition = {
 					// The unchecked answer names the gap, not the clean run's output.
 					deferredServerIds.length > 0 || unconfirmedServerIds.length > 0
 						? fields
-						: {
-								...(skipNoDiagnostics && {
-									skipReason: "no-diagnostics" as const,
-								}),
-								...answered,
-								...(primaryNoDiagnostics && {
-									primaryNoDiagnostics: true as const,
-								}),
-							},
+						: { ...answered, ...noDiagnostics },
 				),
 				fields,
 			});

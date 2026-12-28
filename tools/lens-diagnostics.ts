@@ -36,7 +36,6 @@ import { readFileContent } from "../clients/dispatch/runners/utils.js";
 import {
 	cleanVerdict,
 	semanticFor,
-	SKIP_REASON_PHRASE,
 	type Diagnostic,
 } from "../clients/dispatch/types.js";
 import {
@@ -114,7 +113,6 @@ import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
 	hashDiagnosticContent,
-	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	type BoundToCurrentDisk,
 } from "../clients/lsp/diagnostic-binding.js";
@@ -2134,10 +2132,11 @@ function summarizeDiagnostics(
 // #1618: sentence form used when exactly one reason accounts for every
 // unconfirmed file — mirrors the pre-#1618 two-case ternary's phrasing so
 // existing single-reason callers see unchanged text.
-const UNCONFIRMED_REASON_SENTENCE: Record<
-	LSPWorkspaceUnconfirmedReason,
-	string
-> = {
+type UnconfirmedDisplayReason =
+	| LSPWorkspaceUnconfirmedReason
+	| "no-diagnostics";
+
+const UNCONFIRMED_REASON_SENTENCE: Record<UnconfirmedDisplayReason, string> = {
 	budget: "check didn't complete within budget",
 	inconclusive:
 		"check was inconclusive (notify-write or diagnostics wait timed out)",
@@ -2168,32 +2167,31 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 		"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)",
 	// #6175: the server declares it reports no diagnostics. Permanent for this
 	// file, so the note must not advise a rerun.
-	"no-diagnostics": SKIP_REASON_PHRASE["no-diagnostics"],
+	"no-diagnostics":
+		"no server checks this file (the server reports no diagnostics)",
 };
 
 // Short per-reason label used only when MORE than one reason is present, so
 // the note can still say "N timed out, M errored" instead of collapsing to
 // one sentence that can't carry two counts.
-const UNCONFIRMED_REASON_COUNT_LABEL: Record<
-	LSPWorkspaceUnconfirmedReason,
-	string
-> = {
-	budget: "timed out",
-	inconclusive: "inconclusive",
-	coverage_gap: "coverage gap",
-	service_destroyed: "service reset mid-sweep",
-	error: "errored",
-	binding_mismatch: "stale binding",
-	stale_risk: "incomplete look for another program's changes",
-	outside_project_root: "outside project root",
-	primary_unavailable: "no primary started",
-	primary_trust_refused: "primary refused, project not trusted",
-	primary_trust_mixed: "primary refused (project not trusted) or not started",
-	primary_disabled: "primary disabled in config",
-	primary_disabled_fallback: "primary disabled, fallback did not answer",
-	primary_no_diagnostics: "primary published no diagnostics",
-	"no-diagnostics": "no server checks the file",
-};
+const UNCONFIRMED_REASON_COUNT_LABEL: Record<UnconfirmedDisplayReason, string> =
+	{
+		budget: "timed out",
+		inconclusive: "inconclusive",
+		coverage_gap: "coverage gap",
+		service_destroyed: "service reset mid-sweep",
+		error: "errored",
+		binding_mismatch: "stale binding",
+		stale_risk: "incomplete look for another program's changes",
+		outside_project_root: "outside project root",
+		primary_unavailable: "no primary started",
+		primary_trust_refused: "primary refused, project not trusted",
+		primary_trust_mixed: "primary refused (project not trusted) or not started",
+		primary_disabled: "primary disabled in config",
+		primary_disabled_fallback: "primary disabled, fallback did not answer",
+		primary_no_diagnostics: "primary published no diagnostics",
+		"no-diagnostics": "no server checks the file",
+	};
 
 /**
  * #1618: a result predating the `unconfirmedReason` field (a legacy/test
@@ -2216,8 +2214,9 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 function classifyUnconfirmedReason(
 	result: WorkspaceLspDiagnosticResult,
 	mismatched: WeakSet<WorkspaceLspDiagnosticResult>,
-): LSPWorkspaceUnconfirmedReason {
+): UnconfirmedDisplayReason {
 	if (mismatched.has(result)) return "binding_mismatch";
+	if (result.primaryNoDiagnostics === true) return "no-diagnostics";
 	return result.unconfirmedReason ?? (result.error ? "error" : "budget");
 }
 
@@ -2232,8 +2231,8 @@ function classifyUnconfirmedReason(
 function tallyUnconfirmedReasons(
 	results: readonly WorkspaceLspDiagnosticResult[],
 	mismatched: WeakSet<WorkspaceLspDiagnosticResult>,
-): Map<LSPWorkspaceUnconfirmedReason, number> {
-	const tally = new Map<LSPWorkspaceUnconfirmedReason, number>();
+): Map<UnconfirmedDisplayReason, number> {
+	const tally = new Map<UnconfirmedDisplayReason, number>();
 	for (const result of results) {
 		const reason = classifyUnconfirmedReason(result, mismatched);
 		tally.set(reason, (tally.get(reason) ?? 0) + 1);
@@ -2245,7 +2244,7 @@ function tallyUnconfirmedReasons(
  *  "unconfirmed (...)" note — a single sentence when one reason accounts for
  *  everything, else a comma-joined "N label" breakdown. */
 function formatUnconfirmedReasonClause(
-	tally: Map<LSPWorkspaceUnconfirmedReason, number>,
+	tally: Map<UnconfirmedDisplayReason, number>,
 ): string {
 	const entries = [...tally.entries()].filter(([, count]) => count > 0);
 	if (entries.length === 0) return "";
@@ -3015,7 +3014,7 @@ async function formatFullMode(
 	const fullyCoveredLspResults = confirmedLspResults.filter(
 		(result) => (result.unconfirmedServerIds?.length ?? 0) === 0,
 	);
-	const partiallyCoveredLspResults = lspResults.filter(
+	const partiallyCoveredLspResults = confirmedLspResults.filter(
 		(result) => (result.unconfirmedServerIds?.length ?? 0) > 0,
 	);
 	const unconfirmedLspResults = lspResults.filter(
@@ -3449,18 +3448,11 @@ async function formatFullMode(
 	// #6098: nor can it change a project-trust refusal.
 	// #6175: an unconfirmed auxiliary beside a no-diagnostics primary can still
 	// answer on a retry, so its gap keeps the rerun advice.
-	const needsAuxiliaryRerun = unconfirmedLspResults.some((result) => {
-		const status = noDiagnosticsStatus({
-			primaryNoDiagnostics: result.primaryNoDiagnostics === true,
-			skipReason:
-				result.unconfirmedReason === "no-diagnostics"
-					? "no-diagnostics"
-					: undefined,
-			unconfirmedServerIds: result.unconfirmedServerIds,
-			answeredServerIds: result.answeredServerIds,
-		});
-		return (status?.unconfirmedServerIds.length ?? 0) > 0;
-	});
+	const needsAuxiliaryRerun = unconfirmedLspResults.some(
+		(result) =>
+			result.primaryNoDiagnostics === true &&
+			(result.unconfirmedServerIds?.length ?? 0) > 0,
+	);
 	const retryClause =
 		!needsAuxiliaryRerun &&
 		[...unconfirmedByReason.keys()].every(
@@ -3471,16 +3463,32 @@ async function formatFullMode(
 		)
 			? ""
 			: "; re-run mode=full to retry them";
+	const noDiagnosticsResults = unconfirmedLspResults.filter(
+		(result) => result.primaryNoDiagnostics === true,
+	);
 	const noDiagnosticsAnsweredServerIds = [
 		...new Set(
-			unconfirmedLspResults
-				.filter((result) => result.primaryNoDiagnostics === true)
-				.flatMap((result) => result.answeredServerIds ?? []),
+			noDiagnosticsResults.flatMap((result) => result.answeredServerIds ?? []),
 		),
 	].sort((a, b) => Number(a > b) - Number(a < b));
+	const noDiagnosticsDroppedRows = noDiagnosticsResults.reduce(
+		(total, result) => total + (result.diagnostics?.length ?? 0),
+		0,
+	);
+	const noDiagnosticsParts: string[] = [];
+	if (noDiagnosticsAnsweredServerIds.length > 0) {
+		noDiagnosticsParts.push(
+			`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(", ")}`,
+		);
+	}
+	if (noDiagnosticsDroppedRows > 0) {
+		noDiagnosticsParts.push(
+			`${noDiagnosticsDroppedRows} finding(s) from answering scanners left out of this merge; run lsp_diagnostics on the file to see them`,
+		);
+	}
 	const noDiagnosticsAnsweredNote =
-		noDiagnosticsAnsweredServerIds.length > 0
-			? `\n\n⚠ No server checks this file (the server reports no diagnostics); ${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(", ")}.`
+		noDiagnosticsResults.length > 0
+			? `\n\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join("; ")}` : ""}.`
 			: "";
 	const unconfirmedLspNote =
 		unconfirmedLspResults.length > 0

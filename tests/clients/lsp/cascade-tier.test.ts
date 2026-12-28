@@ -240,34 +240,6 @@ describe("classifyCascadeWaitTier", () => {
 		);
 	});
 
-	it("classifies a server declared to report no diagnostics as diagnostics-unsupported only when its negotiated capabilities agree (#6175)", () => {
-		const declared = (overrides: Record<string, unknown> = {}) => ({
-			serverId: "cmake",
-			root: "C:/repo",
-			noDiagnosticsDeclared: true,
-			operationSupport: {} as any,
-			workspaceDiagnosticsSupport: { mode: "push-only" as const },
-			advertisedCommands: [],
-			rawCapabilityKeys: [],
-			...overrides,
-		});
-		const cases: Array<[string, Record<string, unknown>, string]> = [
-			["declared", {}, "diagnostics-unsupported"],
-			[
-				"pull",
-				{ workspaceDiagnosticsSupport: { mode: "pull" } },
-				"pull-capable",
-			],
-			["published", { diagnosticsPublished: true }, "waits"],
-			["undeclared", { noDiagnosticsDeclared: false }, "waits"],
-			["raw provider", { rawCapabilityKeys: ["diagnosticProvider"] }, "waits"],
-		];
-		for (const [label, overrides, tier] of cases)
-			expect(
-				mod.classifyServerWaitTier("cmake", declared(overrides) as any),
-				label,
-			).toBe(tier);
-	});
 	it("classifies a pull-mode server as pull-capable", () => {
 		getServersForFileWithConfig.mockReturnValue([server("rust")]);
 		const snapshots = [

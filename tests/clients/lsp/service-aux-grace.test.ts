@@ -755,7 +755,11 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 				makeAuxServer("opengrep"),
 			]);
 			createLSPClient
-				.mockResolvedValueOnce(makeClient(0, [], { serverId: "cmake" }))
+				.mockResolvedValueOnce(
+					Object.assign(makeClient(0, [], { serverId: "cmake" }), {
+						getAllDiagnostics: () => new Map(),
+					}),
+				)
 				.mockResolvedValueOnce(auxiliaryClient);
 			process.env.PI_LENS_AUX_GRACE_MS = "500";
 			await service.getClientsForFile(file);
@@ -767,11 +771,14 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 			});
 			await vi.advanceTimersByTimeAsync(1500);
 			const result = await touch;
-			expect(result?.skipReason).toBe("no-diagnostics");
+			expect(result?.inconclusive).toBe(true);
+			expect(result?.inconclusiveReason).toBe("diagnostics-wait");
+			expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
 			expect(result?.primaryNoDiagnostics).toBe(true);
-			expect(result?.unconfirmedServerIds).toContain("opengrep");
-			expect(result?.deferredServerIds).toEqual(["opengrep"]);
-			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+			expect(result?.skipReason).toBeUndefined();
+			// Master's timed-out primary marks its own late pair beside the cut-off
+			// auxiliary pair.
+			expect(pendingAuxiliaryCoverageSize()).toBe(2);
 			publishedAt = Date.now();
 			vi.useRealTimers();
 			installLspService(service);
@@ -816,7 +823,8 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 					env.tmpDir,
 				)?.data?.content,
 			).toContain("late opengrep finding");
-			expect(pendingAuxiliaryCoverageSize()).toBe(0);
+			// The primary's own late pair stays waiting (master's timed-out shape).
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
 		} finally {
 			await service.shutdown();
 			env.cleanup();
