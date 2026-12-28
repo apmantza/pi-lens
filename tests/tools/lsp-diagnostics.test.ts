@@ -3576,7 +3576,6 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 				binding: { boundToCurrentDisk: true },
 				primaryNoDiagnostics: true,
 				primaryAnswered: false,
-				skipReason: "no-diagnostics",
 				answeredServerIds: ["typos"],
 				unconfirmedServerIds: ["opengrep"],
 			},
