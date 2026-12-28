@@ -260,7 +260,37 @@ interface ScopeBudget {
 const outsideRecords = new BoundedFifoMap<string, OutsideFolderRecord>(
 	MAX_ROOTS,
 );
-const outsideLooks = createSingleFlight<boolean>({ coalesceTrailing: true });
+/**
+ * #6637: looks at one outside folder run one after another, each with its own
+ * caller's closure (watchers, bounds, budget and options). No caller joins or
+ * inherits another's trailing rerun. The tail is dropped when idle; a skipped
+ * or failed pass still advances it.
+ */
+const OUTSIDE_LOOK_MAX_TAIL_FOLDERS = MAX_ROOTS * OUTSIDE_LOOK_MAX_ROOTS;
+const outsideFolderTails = new BoundedFifoMap<string, Promise<void>>(
+	OUTSIDE_LOOK_MAX_TAIL_FOLDERS,
+);
+
+function runOutsideFolderLook(
+	outsideKey: string,
+	options: OutOfBandLookOptions,
+	run: () => Promise<boolean>,
+): Promise<boolean> {
+	const previous = outsideFolderTails.get(outsideKey) ?? Promise.resolve();
+	const result = previous.then(() => (options.signal?.aborted ? false : run()));
+	const tail = result.then(
+		() => undefined,
+		() => {
+			// none: the caller receives the rejection; only the queue tail must settle.
+		},
+	);
+	outsideFolderTails.set(outsideKey, tail);
+	void tail.then(() => {
+		if (outsideFolderTails.get(outsideKey) === tail)
+			outsideFolderTails.delete(outsideKey);
+	});
+	return result;
+}
 
 /**
  * #4535: the last watched-files event a look forwarded for each path, and the
@@ -675,6 +705,7 @@ async function walkScope(
 	maxStattedFiles: number | undefined,
 	budget?: ScopeBudget,
 	outsideBounds?: OutsideFolderBounds,
+	ownSourceRoots?: ReadonlyMap<ClosedFileWatcher, readonly string[]>,
 ): Promise<ScopeWalk & { vendoredRoots: string[] }> {
 	const rootKey = normalizeMapKey(root);
 	let sources: ClosedFile[] | undefined = [];
@@ -734,9 +765,15 @@ async function walkScope(
 		if (!sources) return;
 		const below = toPosix(relative(root, dir));
 		const dirKey = below ? `${rootKey}/${below}` : rootKey;
-		const reading = watchers.filter((watcher) =>
-			`${dirKey}/`.startsWith(`${watcher.root}/`),
-		);
+		const reading = watchers.filter((watcher) => {
+			if (`${dirKey}/`.startsWith(`${watcher.root}/`)) return true;
+			return (
+				ownSourceRoots
+					?.get(watcher)
+					?.some((sourceRoot) => `${dirKey}/`.startsWith(`${sourceRoot}/`)) ===
+				true
+			);
+		});
 		if (reading.length === 0) return;
 		for (const entry of entries) {
 			if (!sources) return;
@@ -949,6 +986,7 @@ async function walkScope(
 async function walkOwnDeclarations(
 	root: string,
 	watchers: readonly ClosedFileWatcher[],
+	ownSourceRoots?: ReadonlyMap<ClosedFileWatcher, readonly string[]>,
 ): Promise<
 	| { own: ScopeWalk & { vendoredRoots: string[] }; budget: ScopeBudget }
 	| undefined
@@ -967,6 +1005,9 @@ async function walkOwnDeclarations(
 		DECLARATION_WALK_MAX_FILES,
 		SOURCE_WALK_MAX_FILES,
 		undefined,
+		undefined,
+		undefined,
+		ownSourceRoots,
 	);
 	return own.capped ? undefined : { own, budget };
 }
@@ -1135,6 +1176,26 @@ export interface OutsideFolderBounds {
 	trusted: boolean;
 }
 
+/** Bounds cache shared by one look's admission checks; `load` builds them on first need. */
+interface OutsideBoundsCache {
+	value?: OutsideFolderBounds;
+	load?: () => OutsideFolderBounds;
+}
+
+function boundsFor(
+	boundsCache: OutsideBoundsCache | undefined,
+	projectRoot: string,
+): OutsideFolderBounds {
+	const bounds =
+		boundsCache?.value ??
+		(boundsCache?.load
+			? boundsCache.load()
+			: trustedOutsideBounds(projectRoot));
+	if (boundsCache && boundsCache.value === undefined)
+		boundsCache.value = bounds;
+	return bounds;
+}
+
 function isFilesystemRootShape(dir: string): boolean {
 	const text = pathShapeText(dir);
 	return text === "/" || /^[A-Za-z]:$/.test(text);
@@ -1188,7 +1249,7 @@ export type OutsideFolderDecision =
 			realDir: string;
 			key: string;
 	  }
-	| { kind: "inside" }
+	| { kind: "inside"; realDir: string; key: string }
 	| { kind: "ignore" }
 	| {
 			kind: "refuse";
@@ -1265,7 +1326,7 @@ function trustedOutsideBounds(projectRoot: string): OutsideFolderBounds {
 export function admitOutsideFolder(
 	registeredDir: string,
 	projectRoot: string,
-	boundsCache?: { value?: OutsideFolderBounds },
+	boundsCache?: OutsideBoundsCache,
 ): OutsideFolderDecision {
 	const rawKey = outsideFolderKey(registeredDir);
 	const homeRaw = os.homedir();
@@ -1291,9 +1352,7 @@ export function admitOutsideFolder(
 			reason: "project is not trusted",
 			unconfirmed: false,
 		};
-	const bounds = boundsCache?.value ?? trustedOutsideBounds(projectRoot);
-	if (boundsCache && boundsCache.value === undefined)
-		boundsCache.value = bounds;
+	const bounds = boundsFor(boundsCache, projectRoot);
 	const rawVerdict = judgeOutsideFolderPath(registeredDir, bounds);
 	if (rawVerdict.kind === "refuse")
 		return {
@@ -1314,19 +1373,16 @@ export function admitOutsideFolder(
 			unconfirmed: true,
 		};
 	const verdict = judgeOutsideFolderPath(resolved, bounds);
+	const key = outsideFolderKey(normalizeMapKey(resolved));
 	if (verdict.kind === "admit")
-		return {
-			kind: "admit",
-			registeredDir,
-			realDir: resolved,
-			key: outsideFolderKey(normalizeMapKey(resolved)),
-		};
-	if (verdict.kind === "inside") return { kind: "inside" };
+		return { kind: "admit", registeredDir, realDir: resolved, key };
+	if (verdict.kind === "inside")
+		return { kind: "inside", realDir: resolved, key };
 	if (verdict.kind === "ignore") return { kind: "ignore" };
 	return {
 		kind: "refuse",
 		registeredDir,
-		key: outsideFolderKey(normalizeMapKey(resolved)),
+		key,
 		reason: verdict.reason,
 		unconfirmed: false,
 	};
@@ -1351,6 +1407,7 @@ interface OutsideWatcherPlan {
 	watcher: ClosedFileWatcher;
 	admitted: OutsidePlanEntry[];
 	blocked: OutsideBlockedEntry[];
+	inside: OutsidePlanEntry[];
 }
 
 function hasOutsideRegistration(watcher: ClosedFileWatcher): boolean {
@@ -1382,10 +1439,11 @@ function outermostOutsideEntry(
 
 function planWatcherOutside(
 	watcher: ClosedFileWatcher,
-	boundsCache: { value?: OutsideFolderBounds } = {},
+	boundsCache: OutsideBoundsCache = {},
 ): OutsideWatcherPlan {
 	const admitted: OutsidePlanEntry[] = [];
 	const blocked: OutsideBlockedEntry[] = [];
+	const inside: OutsidePlanEntry[] = [];
 	const seenKeys = new Set<string>();
 	for (const candidate of registeredOutsideRoots(watcher)) {
 		if (candidate.unreadable !== undefined) {
@@ -1403,7 +1461,15 @@ function planWatcherOutside(
 			watcher.root,
 			boundsCache,
 		);
-		if (decision.kind === "inside" || decision.kind === "ignore") continue;
+		if (decision.kind === "inside") {
+			inside.push({
+				registeredDir: candidate.registeredDir,
+				realDir: decision.realDir,
+				key: decision.key,
+			});
+			continue;
+		}
+		if (decision.kind === "ignore") continue;
 		if (decision.kind === "refuse") {
 			blocked.push({
 				registeredDir: decision.registeredDir,
@@ -1432,7 +1498,34 @@ function planWatcherOutside(
 			key: decision.key,
 		});
 	}
-	return { watcher, admitted, blocked };
+	return { watcher, admitted, blocked, inside };
+}
+
+function ownWalkReaches(rootKey: string, realDir: string): boolean {
+	if (!isWithinPathShape(realDir, rootKey)) return false;
+	const rel = toPosix(relative(rootKey, realDir));
+	if (rel === "") return true;
+	return rel.split("/").every((segment) => !isExcludedDirName(segment));
+}
+
+interface OutsideLookPlan {
+	currentPlans: OutsideWatcherPlan[];
+	boundsCache: OutsideBoundsCache;
+}
+
+function planCurrentOutsideWatchers(
+	root: string,
+	watchers: readonly ClosedFileWatcher[],
+): OutsideLookPlan {
+	const boundsCache: OutsideBoundsCache = {
+		load: () => trustedOutsideBounds(root),
+	};
+	return {
+		currentPlans: watchers.map((watcher) =>
+			planWatcherOutside(watcher, boundsCache),
+		),
+		boundsCache,
+	};
 }
 
 function noteOutsideBlocked(blocked: readonly OutsideBlockedEntry[]): void {
@@ -1609,7 +1702,6 @@ export async function lookBeforeAnswer(
 			root !== cwdKey &&
 			targetKeys.some((target) => rootsOverlap(target, root)),
 	);
-	const watchers = service.closedFileWatchers?.() ?? [];
 	const unlooked = new Set(
 		asked.slice(ANSWER_LOOK_MAX_ROOTS).map(({ root }) => root),
 	);
@@ -1651,6 +1743,7 @@ export async function lookBeforeAnswer(
 	// pi-lens and not the disk; after the look, so a client it restarted gets them.
 	if (!signal?.aborted)
 		await service.sweepDocumentDrift?.({ force: true, full: true });
+	const watchers = service.closedFileWatchers?.() ?? [];
 	const unseen = watchers.filter(
 		({ root }) => unlooked.has(root) || !records.get(root)?.sourcesSeen,
 	);
@@ -1930,17 +2023,13 @@ async function walkOutsideFoldersForLook(
 	runtime: DiskChangeRuntime | undefined,
 	options: OutOfBandLookOptions,
 	started: number,
+	plan: OutsideLookPlan,
 ): Promise<OutsideLookReport> {
 	const report = new Set<string>();
 	if (!watchers.some(hasOutsideRegistration)) return report;
 	const service = peekOwnedLspService<LSPService>();
-	let outsideBounds: OutsideFolderBounds | undefined;
-	const boundsForRoot = () => (outsideBounds ??= trustedOutsideBounds(root));
-	const rootBounds: { value?: OutsideFolderBounds } = {};
-	const currentPlans = watchers.map((watcher) => {
-		rootBounds.value = boundsForRoot();
-		return planWatcherOutside(watcher, rootBounds);
-	});
+	const { currentPlans, boundsCache } = plan;
+	const boundsForRoot = () => boundsFor(boundsCache, root);
 	const allWatchers = service?.closedFileWatchers?.() ?? watchers;
 	const allPlans = allWatchers.map((watcher) => planWatcherOutside(watcher));
 	noteOutsideBlocked(currentPlans.flatMap((plan) => plan.blocked));
@@ -1998,7 +2087,7 @@ async function walkOutsideFoldersForLook(
 	for (const outsideKey of keys) {
 		const group = groups.get(outsideKey);
 		if (!group) continue;
-		const complete = await outsideLooks.run(outsideKey, () =>
+		const complete = await runOutsideFolderLook(outsideKey, options, () =>
 			lookOutsideFolder(
 				root,
 				outsideKey,
@@ -2050,11 +2139,37 @@ async function lookOnce(
 	const installPromise = readInstallStamp(root);
 	let walked: DeclarationWalk | undefined;
 	if (walkDue) {
-		const ownWalk = await walkOwnDeclarations(root, watchers);
+		let outsidePlan: OutsideLookPlan | undefined;
+		let ownSourceRoots:
+			| ReadonlyMap<ClosedFileWatcher, readonly string[]>
+			| undefined;
+		if (watchers.some(hasOutsideRegistration)) {
+			outsidePlan = planCurrentOutsideWatchers(root, watchers);
+			const rootKey = normalizeMapKey(root);
+			const sourceRoots = new Map<ClosedFileWatcher, string[]>();
+			for (const plan of outsidePlan.currentPlans) {
+				const roots: string[] = [];
+				for (const entry of plan.inside) {
+					const realDir = normalizeMapKey(entry.realDir);
+					if (ownWalkReaches(rootKey, realDir)) roots.push(realDir);
+					else
+						plan.blocked.push({
+							registeredDir: entry.registeredDir,
+							key: entry.key,
+							kind: "skipped",
+							unconfirmed: false,
+							reason: "inside the project and not read by its own walk",
+						});
+				}
+				if (roots.length > 0) sourceRoots.set(plan.watcher, roots);
+			}
+			ownSourceRoots = sourceRoots;
+		}
+		const ownWalk = await walkOwnDeclarations(root, watchers, ownSourceRoots);
 		if (ownWalk) {
 			// #6637: outside folders are walked before vendor/ so a large vendor
 			// tree cannot starve a sibling dependency folder.
-			if (watchers.some(hasOutsideRegistration))
+			if (outsidePlan)
 				outsideReport = await walkOutsideFoldersForLook(
 					root,
 					watchers,
@@ -2062,6 +2177,7 @@ async function lookOnce(
 					runtime,
 					options,
 					started,
+					outsidePlan,
 				);
 			const vendored = await walkVendoredDeclarations(
 				root,

@@ -221,6 +221,42 @@ function spyRealpathCalls(): { calls: string[]; restore: () => void } {
 	};
 }
 
+function spyRealpathWhen(dir: string): {
+	reached: Promise<void>;
+	arm: () => void;
+	restore: () => void;
+} {
+	const realpath = fs.realpathSync as typeof fs.realpathSync & {
+		native: typeof fs.realpathSync;
+	};
+	const original = realpath.native;
+	const dirText = toPosix(normalizeMapKey(dir));
+	let armed = false;
+	let resolveReached!: () => void;
+	const reached = new Promise<void>((resolve) => {
+		resolveReached = resolve;
+	});
+	realpath.native = ((target: fs.PathLike, options?: unknown) => {
+		const result = (
+			original as unknown as (t: fs.PathLike, o?: unknown) => string
+		)(target, options);
+		if (armed && toPosix(String(target)) === dirText) {
+			armed = false;
+			resolveReached();
+		}
+		return result;
+	}) as typeof fs.realpathSync;
+	return {
+		reached,
+		arm: () => {
+			armed = true;
+		},
+		restore: () => {
+			realpath.native = original;
+		},
+	};
+}
+
 beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-6637-outside-");
 	project = path.join(env.tmpDir, "app");
@@ -1987,6 +2023,61 @@ describe("watcher registration outside roots (#6637)", () => {
 		expect(touched(realpaths.calls)).toEqual([]);
 	}, 30_000);
 
+	it("builds initiating bounds lazily for ignored, network, and untrusted folders", async () => {
+		const home = pinFixtureHome("6637-lazy-bounds");
+		cleanups.push(home.restore);
+		const configDir = path.join(home.home, ".config");
+		fs.mkdirSync(configDir, { recursive: true });
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(dep, "src", "lib.ts"), "export const d = 1;\n", true);
+		const main = path.join(project, "src", "main.ts");
+		const configDirText = toPosix(existingRealPath(configDir) ?? configDir);
+		const depText = toPosix(existingRealPath(dep) ?? dep);
+		const realpaths = spyRealpathCalls();
+		cleanups.push(realpaths.restore);
+		const realReaddir = fsp.readdir;
+		const listedDirs: string[] = [];
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			listedDirs.push(toPosix(String(target)));
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		const under = (calls: readonly string[], dir: string) =>
+			calls.filter((call) => {
+				const text = toPosix(call);
+				return text === dir || text.startsWith(`${dir}/`);
+			});
+		watchers = [watcherFor(project, [configDir], Date.now() - 60_000)];
+		await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(under(realpaths.calls, configDirText)).toEqual([]);
+		expect(under(listedDirs, configDirText)).toEqual([]);
+
+		watchers = [
+			watcherFor(project, ["//server/share/dep"], Date.now() - 60_000),
+		];
+		await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(
+			realpaths.calls.filter((call) => call.includes("server/share")),
+		).toEqual([]);
+		watchers = [watcherFor(project, [dep], Date.now() - 60_000)];
+		setProjectTrustState("untrusted");
+		await lookBeforeAnswer(project, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(under(realpaths.calls, depText)).toEqual([]);
+		expect(under(listedDirs, depText)).toEqual([]);
+	}, 30_000);
+
 	it("keeps raw registration roots until admission resolves identity", () => {
 		const parsed = readWatchRegistration(
 			{
@@ -2051,6 +2142,43 @@ describe("folder lifecycle outside the project (#6637)", () => {
 		});
 		await lookForOutOfBandChanges(projectA, "tool_result");
 		expect(walked).toEqual([]);
+		const skipped = getDegradationSummary()
+			.filter((entry) => entry.kind === "lsp-outside-root-look-skipped")
+			.flatMap((entry) => entry.latestReasons);
+		expect(skipped.some((entry) => entry.subject.endsWith("/.git"))).toBe(true);
+	}, 30_000);
+
+	it("reads a registered sibling package inside the initiating root in the own walk", async () => {
+		const repo = path.join(env.tmpDir, "repo");
+		const packageA = path.join(repo, "pkg-a");
+		const packageB = path.join(repo, "pkg-b");
+		const siblingFile = path.join(packageB, "src", "lib.ts");
+		write(path.join(repo, "src", "root.ts"), "export const r = 1;\n", true);
+		write(path.join(packageA, "src", "a.ts"), "export const a = 1;\n", true);
+		write(siblingFile, "export const b = 1;\n", true);
+		const watcher = watcherFor(packageA, [packageB], Date.now() - 60_000);
+		watchers = [watcher];
+		await lookForOutOfBandChanges(repo, "tool_result");
+		const realReaddir = fsp.readdir;
+		let siblingReads = 0;
+		const siblingKey = normalizeMapKey(packageB);
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)) === siblingKey) siblingReads += 1;
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		write(siblingFile, "export const b = 2;\n");
+		synced = [];
+		syncedWatchers = [];
+		await lookForOutOfBandChanges(repo, "tool_result");
+		expect(siblingReads).toBe(1);
+		expect(synced.map(normalizeMapKey)).toContain(normalizeMapKey(siblingFile));
+		expect(
+			syncedWatchers.some((recipients) => recipients.includes(watcher)),
+		).toBe(true);
 	}, 30_000);
 
 	it("returns an outside watcher as unconfirmed when the root's walk is skipped", async () => {
@@ -2195,5 +2323,482 @@ describe("outside look flights (#6637)", () => {
 				),
 		);
 		expect(outside).toHaveLength(1);
+	}, 30_000);
+});
+
+describe("outside folder serialization and answer snapshot (#6637)", () => {
+	it("runs a joining caller's own watcher scope at the same outside folder", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		write(path.join(project, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(path.join(dep, "types.d.ts"), "declare const D: number;\n", true);
+		write(path.join(dep, "src", "lib.ts"), "export const l = 1;\n", true);
+		const a = {
+			...watcherFor(project, [dep], Date.now() - 60_000),
+			wants: (filePath: string) => filePath.endsWith(".ts"),
+		};
+		const b = {
+			...watcherFor(projectB, [dep], Date.now() - 60_000),
+			wants: (filePath: string) => filePath.endsWith(".tsx"),
+		};
+		watchers = [a];
+		await lookForOutOfBandChanges(project, "tool_result");
+
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached!: () => void;
+		const paused = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const realStat = fsp.stat;
+		let pausedOnce = false;
+		const target = normalizeMapKey(path.join(dep, "types.d.ts"));
+		fsp.stat = (async (input: fs.PathLike, options?: unknown) => {
+			// oxlint-disable-next-line typescript/no-explicit-any
+			const result = await (realStat as any)(input, options);
+			if (!pausedOnce && normalizeMapKey(String(input)) === target) {
+				pausedOnce = true;
+				reached();
+				await gate;
+			}
+			return result;
+		}) as typeof fsp.stat;
+		cleanups.push(() => {
+			fsp.stat = realStat;
+		});
+
+		const seen = recordPublishes();
+		const lookA = lookForOutOfBandChanges(project, "tool_result");
+		await paused;
+		const newFile = path.join(dep, "src", "new.tsx");
+		write(newFile, "export const n = 1;\n");
+		watchers = [a, b];
+		const bPlan = spyRealpathWhen(dep);
+		cleanups.push(bPlan.restore);
+		bPlan.arm();
+		const lookB = lookForOutOfBandChanges(projectB, "tool_result");
+		await bPlan.reached;
+		release();
+		await Promise.all([lookA, lookB]);
+		const created = seen
+			.filter((change) => change.root === normalizeMapKey(dep))
+			.flatMap((change) => change.pathChanges ?? []);
+		expect(
+			created.some(
+				(entry) =>
+					normalizeMapKey(entry.filePath) === normalizeMapKey(newFile) &&
+					entry.type === "created",
+			),
+		).toBe(true);
+	}, 30_000);
+
+	it("charges a joining caller's own budget at the same outside folder", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		const big = path.join(env.tmpDir, "aaa-big");
+		fs.mkdirSync(big, { recursive: true });
+		for (let index = 0; index < 1022; index++)
+			fs.mkdirSync(path.join(big, `d${index}`));
+		write(path.join(project, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(path.join(dep, "src", "lib.ts"), "export const l = 1;\n", true);
+		const a = watcherFor(project, [big, dep], Date.now() - 60_000);
+		const b = watcherFor(projectB, [dep], Date.now() - 60_000);
+		watchers = [a];
+
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached!: () => void;
+		const paused = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const realReaddir = fsp.readdir;
+		let pausedOnce = false;
+		const depKey = normalizeMapKey(dep);
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (!pausedOnce && normalizeMapKey(String(target)) === depKey) {
+				pausedOnce = true;
+				reached();
+				await gate;
+			}
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+
+		const lookA = lookForOutOfBandChanges(project, "tool_result");
+		await paused;
+		watchers = [a, b];
+		const bPlan = spyRealpathWhen(dep);
+		cleanups.push(bPlan.restore);
+		bPlan.arm();
+		const lookB = lookForOutOfBandChanges(projectB, "tool_result");
+		await bPlan.reached;
+		release();
+		const [reportA, reportB] = await Promise.all([lookA, lookB]);
+		expect(reportA.size).toBe(1);
+		expect(reportB.size).toBe(0);
+	}, 60_000);
+
+	it("runs the same watchers' second closure with its own look options", async () => {
+		const monorepo = path.join(env.tmpDir, "monorepo");
+		const projectA = path.join(monorepo, "pkg-a");
+		const projectB = path.join(monorepo, "pkg-b");
+		write(path.join(projectA, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(path.join(dep, "types.d.ts"), "declare const D: number;\n", true);
+		const watcher = watcherFor(monorepo, [dep], Date.now() - 60_000);
+		watchers = [watcher];
+
+		const depKey = normalizeMapKey(dep);
+		const realReaddir = fsp.readdir;
+		let mode: "deny" | "gate" | "pass" = "deny";
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached!: () => void;
+		const paused = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)) === depKey) {
+				if (mode === "deny")
+					throw Object.assign(new Error("EACCES: permission denied"), {
+						code: "EACCES",
+					});
+				if (mode === "gate") {
+					mode = "pass";
+					reached();
+					await gate;
+					throw Object.assign(new Error("EACCES: permission denied"), {
+						code: "EACCES",
+					});
+				}
+			}
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+
+		try {
+			await lookForOutOfBandChanges(projectA, "tool_result");
+			mode = "gate";
+			const seen = recordPublishes();
+			const lookA = lookForOutOfBandChanges(
+				projectA,
+				"tool_result",
+				undefined,
+				{
+					walk: "always",
+					liveClients: () => [
+						{ root: normalizeMapKey(projectA), spawnedAt: Date.now() },
+					],
+				},
+			);
+			await paused;
+			const bPlan = spyRealpathWhen(dep);
+			cleanups.push(bPlan.restore);
+			bPlan.arm();
+			const lookB = lookForOutOfBandChanges(
+				projectB,
+				"tool_result",
+				undefined,
+				{
+					walk: "always",
+					liveClients: () => [
+						{
+							root: normalizeMapKey(projectB),
+							spawnedAt: Date.now() - 120_000,
+						},
+					],
+				},
+			);
+			await bPlan.reached;
+			release();
+			await Promise.all([lookA, lookB]);
+			const changed = seen
+				.filter((change) => change.root === normalizeMapKey(dep))
+				.flatMap((change) => change.pathChanges ?? []);
+			expect(
+				changed.some(
+					(entry) =>
+						normalizeMapKey(entry.filePath) ===
+							normalizeMapKey(path.join(dep, "types.d.ts")) &&
+						entry.type === "changed",
+				),
+			).toBe(true);
+		} finally {
+			release();
+		}
+	}, 30_000);
+
+	it("runs queued looks one after another and continues after a failed pass", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		const projectC = path.join(env.tmpDir, "app-c");
+		write(path.join(project, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(path.join(projectC, "src", "main.ts"), "export const c = 1;\n", true);
+		write(path.join(dep, "base.ts"), "export const base = 1;\n", true);
+		const a = watcherFor(project, [dep], Date.now() - 60_000);
+		const b = watcherFor(projectB, [dep], Date.now() - 60_000);
+		const c = watcherFor(projectC, [dep], Date.now() - 60_000);
+		watchers = [a, b, c];
+		let watcherCalls = 0;
+		let bQueued!: () => void;
+		const bReady = new Promise<void>((resolve) => {
+			bQueued = resolve;
+		});
+		let cQueued!: () => void;
+		const cReady = new Promise<void>((resolve) => {
+			cQueued = resolve;
+		});
+		let syncCalls = 0;
+		resetLSPService();
+		installLspService(
+			makeLspServiceDouble({
+				closedFileWatchers: () => {
+					watcherCalls += 1;
+					if (watcherCalls === 4) bQueued();
+					if (watcherCalls === 6) cQueued();
+					return watchers;
+				},
+				syncClosedFiles: async (
+					_root: string,
+					files: ReadonlyArray<{ filePath: string }>,
+				) => {
+					syncCalls += 1;
+					if (syncCalls === 1) throw new Error("outside sync failed");
+					return files.length;
+				},
+				sendGoneDocuments: () => {},
+				liveClients: () => [],
+				livePrimaryClientRoots: () => [],
+			}),
+		);
+		getLSPService();
+		const depKey = normalizeMapKey(dep);
+		const realReaddir = fsp.readdir;
+		let depListings = 0;
+		let cStarted = false;
+		let reachedA!: () => void;
+		const aPaused = new Promise<void>((resolve) => {
+			reachedA = resolve;
+		});
+		let releaseA!: () => void;
+		const gateA = new Promise<void>((resolve) => {
+			releaseA = resolve;
+		});
+		let reachedB!: () => void;
+		const bPaused = new Promise<void>((resolve) => {
+			reachedB = resolve;
+		});
+		let releaseB!: () => void;
+		const gateB = new Promise<void>((resolve) => {
+			releaseB = resolve;
+		});
+		cleanups.push(() => releaseA());
+		cleanups.push(() => releaseB());
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)) === depKey) {
+				depListings += 1;
+				if (depListings === 1) {
+					reachedA();
+					await gateA;
+				} else if (depListings === 2) {
+					reachedB();
+					await gateB;
+				} else if (depListings === 3) {
+					cStarted = true;
+				}
+			}
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+
+		const lookA = lookForOutOfBandChanges(project, "tool_result");
+		const aFailed = expect(lookA).rejects.toThrow("outside sync failed");
+		await aPaused;
+		const lookB = lookForOutOfBandChanges(projectB, "tool_result");
+		await bReady;
+		releaseA();
+		await aFailed;
+		await bPaused;
+		const lookC = lookForOutOfBandChanges(projectC, "tool_result");
+		await cReady;
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(cStarted).toBe(false);
+		expect(depListings).toBe(2);
+		releaseB();
+		await expect(lookB).resolves.toBeDefined();
+		await expect(lookC).resolves.toBeDefined();
+	}, 30_000);
+
+	it("skips an aborted queued caller without blocking the next look", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		const projectC = path.join(env.tmpDir, "app-c");
+		write(path.join(project, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(path.join(projectC, "src", "main.ts"), "export const c = 1;\n", true);
+		write(path.join(dep, "base.ts"), "export const base = 1;\n", true);
+		const a = {
+			...watcherFor(project, [dep], Date.now() - 60_000),
+			wants: (filePath: string) => filePath.endsWith("base.ts"),
+		};
+		const b = {
+			...watcherFor(projectB, [dep], Date.now() - 60_000),
+			wants: (filePath: string) => filePath.endsWith(".aborted"),
+		};
+		const c = {
+			...watcherFor(projectC, [dep], Date.now() - 60_000),
+			wants: (filePath: string) => filePath.endsWith(".mjs"),
+		};
+		watchers = [a];
+		await lookForOutOfBandChanges(project, "tool_result");
+
+		const depKey = normalizeMapKey(dep);
+		const realReaddir = fsp.readdir;
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached!: () => void;
+		const paused = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		let pausedOnce = false;
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (!pausedOnce && normalizeMapKey(String(target)) === depKey) {
+				pausedOnce = true;
+				reached();
+				await gate;
+			}
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+
+		try {
+			const seen = recordPublishes();
+			const lookA = lookForOutOfBandChanges(project, "tool_result");
+			await paused;
+			write(path.join(dep, "x.aborted"), "export const x = 1;\n");
+			write(path.join(dep, "new.mjs"), "export const n = 1;\n");
+			watchers = [a, b, c];
+			const bPlan = spyRealpathWhen(dep);
+			cleanups.push(bPlan.restore);
+			bPlan.arm();
+			const controller = new AbortController();
+			const lookB = lookForOutOfBandChanges(
+				projectB,
+				"tool_result",
+				undefined,
+				{ walk: "always", signal: controller.signal },
+			);
+			await bPlan.reached;
+			controller.abort();
+			await lookB;
+			watchers = [a, c];
+			const cPlan = spyRealpathWhen(dep);
+			cleanups.push(cPlan.restore);
+			cPlan.arm();
+			const lookC = lookForOutOfBandChanges(
+				projectC,
+				"tool_result",
+				undefined,
+				{
+					walk: "always",
+				},
+			);
+			await cPlan.reached;
+			release();
+			await Promise.all([lookA, lookC]);
+			await lookForOutOfBandChanges(projectB, "tool_result");
+			const changed = seen
+				.filter((change) => change.root === normalizeMapKey(dep))
+				.flatMap((change) => change.pathChanges ?? []);
+			expect(
+				changed.some(
+					(entry) =>
+						normalizeMapKey(entry.filePath) ===
+						normalizeMapKey(path.join(dep, "x.aborted")),
+				),
+			).toBe(false);
+			expect(
+				changed.some(
+					(entry) =>
+						normalizeMapKey(entry.filePath) ===
+						normalizeMapKey(path.join(dep, "new.mjs")),
+				),
+			).toBe(true);
+		} finally {
+			release();
+		}
+	}, 30_000);
+
+	it("reads the answer's watcher list after the look when a client is replaced", async () => {
+		const main = path.join(project, "src", "main.ts");
+		write(main, "export const m = 1;\n", true);
+		const missing = path.join(env.tmpDir, "missing-outside");
+		const clientA = watcherFor(project, [], 1);
+		const clientA2 = watcherFor(project, [missing], 2);
+		watchers = [clientA];
+		await lookForOutOfBandChanges(project, "tool_result");
+		write(path.join(project, "package-lock.json"), "{}\n");
+
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let reached!: () => void;
+		const publishStarted = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		let holding = true;
+		cleanups.push(
+			subscribeDiskChange(
+				"t6671-c-holds-install",
+				async (change) => {
+					if (
+						holding &&
+						change.root === normalizeMapKey(project) &&
+						change.sources.includes("install")
+					) {
+						holding = false;
+						reached();
+						await gate;
+					}
+				},
+				["out-of-band"],
+			),
+		);
+		cleanups.push(() => release());
+		try {
+			const answer = lookBeforeAnswer(project, [main], {
+				closedFileWatchers: () => watchers,
+				livePrimaryClientRoots: () => [],
+			});
+			await publishStarted;
+			const join = lookForOutOfBandChanges(project, "tool_result");
+			watchers = [clientA2];
+			release();
+			const [evidence] = await Promise.all([answer, join]);
+			expect(evidence.mayBeStale(main)).toBe(true);
+			expect(evidence.diskStamp).toBeUndefined();
+		} finally {
+			release();
+		}
 	}, 30_000);
 });

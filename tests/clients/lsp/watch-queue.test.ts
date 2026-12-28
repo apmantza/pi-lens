@@ -301,6 +301,30 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		expect(watchesCreateFor([{ watchers }], "src/anything.ts")).toBe(false);
 	});
 
+	it("records a malformed baseUri whose toString throws as unreadable and keeps later watchers", () => {
+		const unreadable: string[] = [];
+		const parsed = readWatchRegistration(
+			{
+				watchers: [
+					{ globPattern: { baseUri: { toString: null }, pattern: "*.rs" } },
+					{ globPattern: "/work/dep/**/*.ts" },
+				],
+			},
+			"/work/app",
+			(detail) => unreadable.push(detail),
+		);
+		expect(parsed.roots).toHaveLength(2);
+		expect(parsed.roots[0]?.unreadable).toContain(
+			"baseUri could not be decoded",
+		);
+		expect(parsed.roots[1]?.registeredDir).toBe("/work/dep");
+		expect(parsed.matchers).toHaveLength(2);
+		expect(parsed.matchers[0]?.("a.rs")).toBe(true);
+		expect(parsed.matchers[1]?.("b.ts")).toBe(true);
+		expect(parsed.matchers[1]?.("b.rs")).toBe(false);
+		expect(unreadable).toHaveLength(1);
+	});
+
 	it("keeps a readable Change-only kind in the registration fallback, matching every name", () => {
 		const unreadable: string[] = [];
 		const { matchers, roots } = readWatchRegistration(

@@ -269,7 +269,13 @@ function readWatcherRootText(
 		? decodeFileUri(baseUriString(baseUri) ?? "")
 		: baseRoot;
 	if (decoded === undefined) {
-		const raw = String(baseUriString(baseUri) ?? baseUri);
+		let raw: string;
+		try {
+			raw = String(baseUriString(baseUri) ?? baseUri);
+		} catch {
+			// none: a malformed baseUri is recorded as unreadable by readWatchRegistration.
+			raw = "[unreadable baseUri]";
+		}
 		return relativePattern
 			? {
 					unreadableRoot: {
