@@ -43,6 +43,7 @@ import {
 } from "../clients/python-environment.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../clients/env-utils.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
+import { capFindings } from "../clients/findings-cap.js";
 import {
 	combineAbortSignals,
 	untilAborted,
@@ -3954,10 +3955,11 @@ async function runDirectoryDiagnostics(
 // ── helpers ─────────────────────────────────────────────────────────────
 
 /**
- * #6680: the one cap for a diagnostics list. Rows are kept in priority order
- * (primary errors, other primary rows, auxiliary errors, other auxiliary rows)
- * and then returned in their original order. A slice before ranking let
- * auxiliary hints in an early file decide which later primary errors survived.
+ * #6680: the one cap for a diagnostics list. `capFindings` selects in priority
+ * order (primary errors, other primary rows, auxiliary errors, other auxiliary
+ * rows); this caller keeps the selected rows in their original display order
+ * and counts the hidden rows by kind. A slice before ranking let auxiliary
+ * hints in an early file decide which later primary errors survived.
  */
 type CappedDiagnostics<T> = {
 	kept: T[];
@@ -3974,51 +3976,22 @@ function capDiagnostics<T extends { severity: number }>(
 	isPrimary: (row: T) => boolean,
 	cap = MAX_DIAGNOSTICS,
 ): CappedDiagnostics<T> {
-	if (rows.length <= cap) {
-		return {
-			kept: [...rows],
-			truncated: false,
-			omitted: 0,
-			omittedErrors: 0,
-			omittedPrimary: 0,
-			omittedAuxiliary: 0,
-		};
-	}
-	const buckets: number[][] = [[], [], [], []];
-	const primaryFlags: boolean[] = [];
-	for (let index = 0; index < rows.length; index++) {
-		const row = rows[index]!;
-		const primary = isPrimary(row);
-		primaryFlags.push(primary);
-		const error = row.severity === 1;
-		const rank = primary ? (error ? 0 : 1) : error ? 2 : 3;
-		buckets[rank]!.push(index);
-	}
-	const selected: number[] = [];
-	for (const bucket of buckets) {
-		for (const index of bucket) {
-			if (selected.length >= cap) break;
-			selected.push(index);
-		}
-		if (selected.length >= cap) break;
-	}
-	selected.sort((left, right) => left - right);
-	const keptSet = new Set(selected);
-	const kept = selected.map((index) => rows[index]!);
+	const { kept, hidden } = capFindings(rows, cap, (row) =>
+		isPrimary(row) ? (row.severity === 1 ? 0 : 1) : row.severity === 1 ? 2 : 3,
+	);
 	let omittedErrors = 0;
 	let omittedPrimary = 0;
 	let omittedAuxiliary = 0;
-	for (let index = 0; index < rows.length; index++) {
-		if (keptSet.has(index)) continue;
-		const error = rows[index]!.severity === 1;
+	for (const row of hidden) {
+		const error = row.severity === 1;
 		if (error) omittedErrors += 1;
-		if (!primaryFlags[index]) omittedAuxiliary += 1;
+		if (!isPrimary(row)) omittedAuxiliary += 1;
 		else if (!error) omittedPrimary += 1;
 	}
 	return {
 		kept,
-		truncated: true,
-		omitted: rows.length - kept.length,
+		truncated: hidden.length > 0,
+		omitted: hidden.length,
 		omittedErrors,
 		omittedPrimary,
 		omittedAuxiliary,
