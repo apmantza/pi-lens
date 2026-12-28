@@ -126,11 +126,11 @@ describe("deferred cascade settle (#450)", () => {
 		const runtime = new RuntimeCoordinator();
 		let chained = Promise.resolve(run("chained.ts"));
 		for (let hop = 0; hop < 20; hop++) chained = chained.then((r) => r);
-		for (const cascade of [
-			Promise.resolve(run("done.ts")),
-			chained,
-			new Promise<CascadeRun>(() => {}),
-		])
+		let release!: (r: CascadeRun) => void;
+		const pending = new Promise<CascadeRun>((resolve) => {
+			release = resolve;
+		});
+		for (const cascade of [Promise.resolve(run("done.ts")), chained, pending])
 			runtime.appendCascadePromise(
 				cascade,
 				runtime.captureSessionGeneration(),
@@ -139,6 +139,11 @@ describe("deferred cascade settle (#450)", () => {
 		await expect(runtime.settleCascadeRuns(0)).resolves.toEqual({
 			settled: 2,
 			timedOut: 1,
+		});
+		release(run("late.ts"));
+		await expect(runtime.settleCascadeRuns(1000)).resolves.toEqual({
+			settled: 1,
+			timedOut: 0,
 		});
 	});
 	it("does not hold the event loop open while it waits", async () => {
