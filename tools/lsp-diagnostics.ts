@@ -61,6 +61,7 @@ import {
 } from "../clients/python-environment.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../clients/env-utils.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
+import { capFindings } from "../clients/findings-cap.js";
 import {
 	combineAbortSignals,
 	untilAborted,
@@ -4466,10 +4467,15 @@ async function runDirectoryDiagnostics(
 // ── helpers ─────────────────────────────────────────────────────────────
 
 /**
- * #6680: the one cap for a diagnostics list. Rows are kept in priority order
- * (primary errors, other primary rows, auxiliary errors, other auxiliary rows)
- * and then returned in their original order. A slice before ranking let
- * auxiliary hints in an early file decide which later primary errors survived.
+ * #6680: the one cap for a diagnostics list. `capFindings` (the shared owner
+ * in `clients/findings-cap.ts`) selects in priority order (primary errors,
+ * other primary rows, promoted auxiliary rows, auxiliary errors, other
+ * auxiliary rows; without a promoted predicate the middle three collapse to
+ * auxiliary errors); this caller counts the hidden rows by kind. A slice before
+ * ranking let auxiliary hints in an early file decide which later primary
+ * errors survived.
+ * and counts the hidden rows by kind. A slice before ranking let auxiliary
+ * hints in an early file decide which later primary errors survived.
  */
 type CappedDiagnostics<T> = {
 	kept: T[];
@@ -4489,70 +4495,25 @@ function capDiagnostics<T extends { severity: number }>(
 	// (budget priority 3 over 5); absent, the pre-#6680 four buckets hold.
 	isPromoted?: (row: T) => boolean,
 ): CappedDiagnostics<T> {
-	if (rows.length <= cap) {
-		return {
-			kept: [...rows],
-			truncated: false,
-			omitted: 0,
-			omittedErrors: 0,
-			omittedPrimary: 0,
-			omittedAuxiliary: 0,
-		};
-	}
-	const buckets: number[][] = isPromoted
-		? [[], [], [], [], []]
-		: [[], [], [], []];
-	const primaryFlags: boolean[] = [];
-	for (let index = 0; index < rows.length; index++) {
-		const row = rows[index]!;
-		const primary = isPrimary(row);
-		primaryFlags.push(primary);
+	const { kept, hidden } = capFindings(rows, cap, (row) => {
 		const error = row.severity === 1;
-		const rank =
-			isPromoted !== undefined
-				? primary
-					? error
-						? 0
-						: 1
-					: isPromoted(row)
-						? 2
-						: error
-							? 3
-							: 4
-				: primary
-					? error
-						? 0
-						: 1
-					: error
-						? 2
-						: 3;
-		buckets[rank]!.push(index);
-	}
-	const selected: number[] = [];
-	for (const bucket of buckets) {
-		for (const index of bucket) {
-			if (selected.length >= cap) break;
-			selected.push(index);
-		}
-		if (selected.length >= cap) break;
-	}
-	selected.sort((left, right) => left - right);
-	const keptSet = new Set(selected);
-	const kept = selected.map((index) => rows[index]!);
+		if (isPrimary(row)) return error ? 0 : 1;
+		if (isPromoted !== undefined) return isPromoted(row) ? 2 : error ? 3 : 4;
+		return error ? 2 : 3;
+	});
 	let omittedErrors = 0;
 	let omittedPrimary = 0;
 	let omittedAuxiliary = 0;
-	for (let index = 0; index < rows.length; index++) {
-		if (keptSet.has(index)) continue;
-		const error = rows[index]!.severity === 1;
+	for (const row of hidden) {
+		const error = row.severity === 1;
 		if (error) omittedErrors += 1;
-		if (!primaryFlags[index]) omittedAuxiliary += 1;
+		if (!isPrimary(row)) omittedAuxiliary += 1;
 		else if (!error) omittedPrimary += 1;
 	}
 	return {
 		kept,
-		truncated: true,
-		omitted: rows.length - kept.length,
+		truncated: hidden.length > 0,
+		omitted: hidden.length,
 		omittedErrors,
 		omittedPrimary,
 		omittedAuxiliary,

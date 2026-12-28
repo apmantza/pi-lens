@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { capFindings } from "./findings-cap.js";
 import {
 	canGoUnasked,
 	type GetFlag,
@@ -3975,16 +3976,16 @@ function holdsOutOfDateRow(rec: FileRecord): boolean {
 function capStoredDiagnostics(
 	diagnostics: WidgetDiagnostic[],
 ): WidgetDiagnostic[] {
+	// Every widget write reaches this fast path; only an over-cap list pays for
+	// ranking and selection.
 	if (diagnostics.length <= MAX_STORED_DIAGNOSTICS_PER_FILE) return diagnostics;
-	const blockers = diagnostics.filter(isBlocking);
-	if (blockers.length >= MAX_STORED_DIAGNOSTICS_PER_FILE) {
-		return blockers.slice(0, MAX_STORED_DIAGNOSTICS_PER_FILE);
-	}
-	const rest = diagnostics.filter((d) => !isBlocking(d));
-	return [
-		...blockers,
-		...rest.slice(0, MAX_STORED_DIAGNOSTICS_PER_FILE - blockers.length),
-	];
+	const rank = (d: WidgetDiagnostic) => (isBlocking(d) ? 0 : 1);
+	const { kept } = capFindings(
+		diagnostics,
+		MAX_STORED_DIAGNOSTICS_PER_FILE,
+		rank,
+	);
+	return kept.sort((left, right) => rank(left) - rank(right));
 }
 
 function countTotalIn(
