@@ -552,6 +552,7 @@ function tsserverSyncChannel(
 			return reply;
 		},
 		getSentSettings: () => client.getSentSettings?.(),
+		getDocumentUri: (filePath: string) => client.getDocumentUri?.(filePath),
 		getHeldSend: (filePath: string) => heldSendOn(client, filePath),
 	};
 }
@@ -3175,6 +3176,16 @@ export class LSPService {
 				documentIsOpenOn(held, filePath),
 		);
 		return holding.length === 1 ? holding[0] : undefined;
+	}
+
+	getDocumentUri(filePath: string): string | undefined {
+		for (const server of getServersForFileWithConfig(filePath)) {
+			if (isAuxiliary(server)) continue;
+			const held = this.clientHolding(filePath, server.id)?.[1];
+			const uri = held?.getDocumentUri?.(filePath);
+			if (uri !== undefined) return uri;
+		}
+		return undefined;
 	}
 
 	/**

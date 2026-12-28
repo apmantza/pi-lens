@@ -671,10 +671,6 @@
 			"shape": "undiagnosed-dispatch-runner"
 		},
 		{
-			"file": "tests/clients/dispatch/runners/managed-release-availability.test.ts",
-			"shape": "undiagnosed-dispatch-runner"
-		},
-		{
 			"file": "tests/clients/dispatch/runners/oxlint-vp-resolver-5410.test.ts",
 			"shape": "undiagnosed-dispatch-runner"
 		},

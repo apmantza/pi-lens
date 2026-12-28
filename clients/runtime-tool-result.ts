@@ -309,7 +309,7 @@ export function isGitIntegrationCommand(command: string): boolean {
 		const executable = path.win32
 			.basename(tokens[0] ?? "")
 			.toLowerCase()
-			.replace(/\.(?:cmd|exe)$/, "");
+			.replace(/\.(?:cmd|exe|bat|com)$/, "");
 		if (executable !== "git") return false;
 		for (let index = 1; index < tokens.length; index += 1) {
 			const token = tokens[index] ?? "";

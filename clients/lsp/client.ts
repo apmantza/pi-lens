@@ -6647,6 +6647,13 @@ function emptyPushRefusedAtBudget(reading: {
  * in-tree link still names the file where the project sees it; a file outside
  * the root either way keeps its spelling too.
  */
+function openDocumentUri(
+	state: LSPClientState,
+	filePath: string,
+): string | undefined {
+	return state.openDocumentUris?.get(normalizeMapKey(filePath));
+}
+
 function documentUri(
 	state: LSPClientState,
 	filePath: string,
@@ -7789,6 +7796,7 @@ async function handleNotifyOpenOnce(
 		commandChannel: {
 			executeCommand: (command, args) =>
 				runReadOnlyServerCommand(state, command, args),
+			getDocumentUri: (file) => openDocumentUri(state, file),
 		},
 	});
 	return { content: openSent, save };
@@ -10460,7 +10468,7 @@ export async function createLSPClient(options: {
 		},
 
 		getDocumentUri(filePath) {
-			return state.openDocumentUris?.get(normalizeMapKey(filePath));
+			return openDocumentUri(state, filePath);
 		},
 
 		async workspaceSymbol(query) {

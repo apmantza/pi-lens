@@ -23,7 +23,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readProjectJson } from "../../../json-cache-read.js";
-import { findCommandOnPath } from "../../../command-path.js";
+import {
+	findCommandOnPath,
+	findExactCommandOnPath,
+} from "../../../command-path.js";
 import { recordDegradationOnce } from "../../../degradation-ledger.js";
 import { resolvePackagePath } from "../../../package-root.js";
 import { realpathOrResolve } from "../../../path-utils.js";
@@ -47,6 +50,15 @@ export function locateCli2Entry(command: string): string | null {
 		path.join(shimDir, "node_modules", PACKAGE_NAME),
 	];
 	candidates.push(path.dirname(realpathOrResolve(shim)));
+	if (process.platform === "win32" && !/[\\/]/.test(command)) {
+		const anchor = findExactCommandOnPath(command);
+		if (anchor)
+			candidates.push(
+				path.join(path.dirname(anchor), "..", PACKAGE_NAME),
+				path.join(path.dirname(anchor), "node_modules", PACKAGE_NAME),
+				path.dirname(realpathOrResolve(anchor)),
+			);
+	}
 	for (const dir of candidates) {
 		try {
 			const read = readProjectJson<{ name?: unknown; exports?: unknown }>(
