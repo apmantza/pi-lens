@@ -219,26 +219,31 @@ describe("helm availability probe", () => {
 		}
 	});
 
-	it("resolves and probes the Windows launcher PATHEXT picks, not a fixed suffix order (#6670)", async () => {
-		const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });
-		const { setProjectTrustState } =
-			await import("../../../../clients/project-trust.js");
-		setProjectTrustState("trusted");
-		const dir = "C:\\pi-lens-helm-pathext";
-		const cmd = path.win32.join(dir, "helm.cmd");
-		const exe = path.win32.join(dir, "helm.exe");
-		fakeWindowsFiles.add(cmd);
-		fakeWindowsFiles.add(exe);
-		try {
-			const { verifyToolBinary } =
-				await import("../../../../clients/installer/index.js");
-			for (const [pathext, expected, verdict] of [
-				[".CMD;.EXE", cmd, true],
-				[".EXE;.CMD", exe, false],
-			] as const) {
+	it.each([
+		[".CMD;.EXE helm.cmd works", ".CMD;.EXE", "helm.cmd", "helm.cmd", true],
+		[".CMD;.EXE helm.exe works", ".CMD;.EXE", "helm.exe", "helm.cmd", false],
+		[".EXE;.CMD helm.exe works", ".EXE;.CMD", "helm.exe", "helm.exe", true],
+		[".EXE;.CMD helm.cmd works", ".EXE;.CMD", "helm.cmd", "helm.exe", false],
+	] as const)(
+		"resolves and probes the Windows launcher PATHEXT picks: %s (#6670)",
+		async (label, pathext, workingName, expectedName, verdict) => {
+			const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });
+			const { setProjectTrustState } =
+				await import("../../../../clients/project-trust.js");
+			setProjectTrustState("trusted");
+			const dir = "C:\\pi-lens-helm-pathext";
+			const cmd = path.win32.join(dir, "helm.cmd");
+			const exe = path.win32.join(dir, "helm.exe");
+			const working = path.win32.join(dir, workingName);
+			const expected = path.win32.join(dir, expectedName);
+			fakeWindowsFiles.add(cmd);
+			fakeWindowsFiles.add(exe);
+			try {
+				const { verifyToolBinary } =
+					await import("../../../../clients/installer/index.js");
 				safeSpawnAsync.mockReset();
 				safeSpawnAsync.mockImplementation(async (command: string) =>
-					command === cmd
+					command === working
 						? { error: null, status: 0, stdout: "v4.3.0", stderr: "" }
 						: { error: null, status: 1, stdout: "", stderr: "rejected" },
 				);
@@ -249,17 +254,17 @@ describe("helm availability probe", () => {
 							"version",
 							"--short",
 						]),
-						pathext,
+						label,
 					).toBe(verdict);
-					expect(safeSpawnAsync.mock.calls[0]?.[0], pathext).toBe(expected);
+					expect(safeSpawnAsync.mock.calls[0]?.[0], label).toBe(expected);
 				} finally {
 					restorePath();
 				}
+			} finally {
+				restorePlatform();
 			}
-		} finally {
-			restorePlatform();
-		}
-	});
+		},
+	);
 
 	it("start-checks a Windows .com launcher as itself, not with .cmd appended (#6670)", async () => {
 		const restorePlatform = withEnv({ PI_LENS_TEST_PLATFORM: "win32" });

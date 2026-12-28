@@ -40,21 +40,25 @@ const PACKAGE_NAME = "markdownlint-cli2";
  * counts when its package.json names markdownlint-cli2.
  */
 export function locateCli2Entry(command: string): string | null {
-	const isWindows = process.platform === "win32";
-	const shims = /[\\/]/.test(command)
-		? [command]
-		: [
-				findCommandOnPath(command, isWindows),
-				...(isWindows ? [findExactCommandOnPath(command)] : []),
-			].filter((shim): shim is string => shim !== null);
-	const candidates = shims.flatMap((shim) => {
-		const shimDir = path.dirname(shim);
-		return [
-			path.join(shimDir, "..", PACKAGE_NAME),
-			path.join(shimDir, "node_modules", PACKAGE_NAME),
-			path.dirname(realpathOrResolve(shim)),
-		];
-	});
+	const shim = /[\\/]/.test(command)
+		? command
+		: findCommandOnPath(command, process.platform === "win32");
+	if (!shim) return null;
+	const shimDir = path.dirname(shim);
+	const candidates = [
+		path.join(shimDir, "..", PACKAGE_NAME),
+		path.join(shimDir, "node_modules", PACKAGE_NAME),
+	];
+	candidates.push(path.dirname(realpathOrResolve(shim)));
+	if (process.platform === "win32" && !/[\\/]/.test(command)) {
+		const anchor = findExactCommandOnPath(command);
+		if (anchor)
+			candidates.push(
+				path.join(path.dirname(anchor), "..", PACKAGE_NAME),
+				path.join(path.dirname(anchor), "node_modules", PACKAGE_NAME),
+				path.dirname(realpathOrResolve(anchor)),
+			);
+	}
 	for (const dir of candidates) {
 		try {
 			const read = readProjectJson<{ name?: unknown; exports?: unknown }>(

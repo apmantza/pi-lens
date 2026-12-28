@@ -1202,9 +1202,8 @@ export interface ResolvedWindowsCommand {
 }
 
 /**
- * The one Windows executable-suffix list, shared with the installer's PATH
- * discovery (`command-path.ts`): `.exe`/`.com` and `.cmd`/`.bat`, independent
- * of PATHEXT. An explicit suffix
+ * The extensions this resolver treats as executable suffixes on their own,
+ * independent of PATHEXT: `.exe`/`.com` and `.cmd`/`.bat`. An explicit suffix
  * outside this set is not treated as a "known executable extension" unless
  * the caller's own PATHEXT says so (#1201).
  *
@@ -1218,7 +1217,7 @@ export interface ResolvedWindowsCommand {
  * contains `.VBS`/`.JS`/`.WSF`/`.MSC`, and the set here is strictly narrower
  * than the pre-#1201 behavior. Only the doc claim was ever wrong.
  */
-export const WINDOWS_DIRECT_RESOLVABLE_EXTS = new Set([
+const WINDOWS_DIRECT_RESOLVABLE_EXTS = new Set([
 	".exe",
 	".com",
 	".cmd",
@@ -1729,7 +1728,7 @@ function resolveWindowsCommand(
  */
 function isNpxCommand(command: string): boolean {
 	const base = command.split(/[\\/]/).pop() ?? command;
-	return /^npx(?:\.(?:cmd|exe|bat))?$/i.test(base);
+	return /^npx(?:\.(?:com|cmd|exe|bat))?$/i.test(base);
 }
 
 /**

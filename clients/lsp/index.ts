@@ -3055,22 +3055,6 @@ export class LSPService {
 		return holding.length === 1 ? holding[0] : undefined;
 	}
 
-	/**
-	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
-	 * where its publication names neither the bytes nor what was checked.
-	 * `undefined` when it did not answer, or when the text it holds may have
-	 * changed around the ask. The caller compares `aboutHash` with
-	 * the disk after this returns, so a file that changed meanwhile keeps its
-	 * rows. Never spawns, never sends the document.
-	 */
-	/**
-	 * The URI the client that receives a file's tsserver command opened it
-	 * under, whichever path spelling the caller used. Walks the file's primary
-	 * servers in routing order and reads the unique live holder's URI, so an
-	 * auxiliary or other live client spelling the file differently never
-	 * answers for the primary (#6670). Falls back to the caller's spelling when
-	 * no primary holds the document open.
-	 */
 	getDocumentUri(filePath: string): string | undefined {
 		for (const server of getServersForFileWithConfig(filePath)) {
 			if (isAuxiliary(server)) continue;
@@ -3081,6 +3065,14 @@ export class LSPService {
 		return undefined;
 	}
 
+	/**
+	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
+	 * where its publication names neither the bytes nor what was checked.
+	 * `undefined` when it did not answer, or when the text it holds may have
+	 * changed around the ask. The caller compares `aboutHash` with
+	 * the disk after this returns, so a file that changed meanwhile keeps its
+	 * rows. Never spawns, never sends the document.
+	 */
 	async confirmCachedAnswer(
 		filePath: string,
 		serverId: string,
