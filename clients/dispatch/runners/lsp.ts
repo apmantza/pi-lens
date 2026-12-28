@@ -234,6 +234,7 @@ const lspRunner: RunnerDefinition = {
 		// so this is tracked separately: the only claim it invalidates is "0
 		// diagnostics means clean".
 		let unconfirmedServerIds: readonly string[] = [];
+		let primaryNoDiagnostics = false;
 		let deferredServerIds: readonly string[] = [];
 		// Deferred warm auxiliaries whose local retry failed and owns no pair.
 		let deferredWarmServerIds: readonly string[] = [];
@@ -353,6 +354,9 @@ const lspRunner: RunnerDefinition = {
 				}),
 				...(warm.skipReason === "no-diagnostics" && {
 					skipReason: "no-diagnostics" as const,
+				}),
+				...(warm.primaryNoDiagnostics === true && {
+					primaryNoDiagnostics: true as const,
 				}),
 				// #5030: the incumbent's content binding, so a stale-bound answer
 				// takes the same withholding below as a local one. An incumbent
@@ -530,8 +534,19 @@ const lspRunner: RunnerDefinition = {
 			// list is no answer. The skip states its own cause: no server failed.
 			if (touched?.skipReason === "outside-project-root")
 				return skipped("outside-project-root");
-			if (touched?.skipReason === "no-diagnostics")
-				return skipped("no-diagnostics");
+			if (touched?.skipReason === "no-diagnostics") {
+				const gap = touchCoverageGap(touched);
+				return withVerdictFields(skipped("no-diagnostics"), {
+					...(touched.primaryNoDiagnostics === true && {
+						primaryNoDiagnostics: true as const,
+					}),
+					...(gap.length > 0 && { unconfirmedServerIds: [...gap] }),
+					...(touched.deferredServerIds !== undefined &&
+						touched.deferredServerIds.length > 0 && {
+							deferredServerIds: [...touched.deferredServerIds],
+						}),
+				});
+			}
 			if (touched === undefined) {
 				lspClientReady = false;
 			} else {
@@ -562,6 +577,7 @@ const lspRunner: RunnerDefinition = {
 				];
 				deferredServerIds = touched.deferredServerIds ?? [];
 				answeredServerIds = touched.answeredServerIds ?? [];
+				primaryNoDiagnostics = touched.primaryNoDiagnostics === true;
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
 				// #6218: a row citing a line this file does not have is the answer's
@@ -788,6 +804,7 @@ const lspRunner: RunnerDefinition = {
 				...(primaryUnavailable?.primaryUnavailableCause === "trustRefused" && {
 					skipReason: "trust-refused" as const,
 				}),
+				...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
 			};
 		}
 
@@ -833,13 +850,25 @@ const lspRunner: RunnerDefinition = {
 							unconfirmedServerIds: [...unconfirmedServerIds],
 							deferredServerIds: [...deferredServerIds],
 							...answered,
+							...(primaryNoDiagnostics && {
+								primaryNoDiagnostics: true as const,
+							}),
 						}
 					: unconfirmedServerIds.length > 0
-						? { unconfirmedServerIds: [...unconfirmedServerIds], ...answered }
+						? {
+								unconfirmedServerIds: [...unconfirmedServerIds],
+								...answered,
+								...(primaryNoDiagnostics && {
+									primaryNoDiagnostics: true as const,
+								}),
+							}
 						: {
 								rawOutput: "no-diagnostics",
 								...(withheldNotice !== undefined && { withheldNotice }),
 								...answered,
+								...(primaryNoDiagnostics && {
+									primaryNoDiagnostics: true as const,
+								}),
 							};
 			return finishLaneRun({
 				findings: [],
@@ -847,7 +876,12 @@ const lspRunner: RunnerDefinition = {
 					// The unchecked answer names the gap, not the clean run's output.
 					deferredServerIds.length > 0 || unconfirmedServerIds.length > 0
 						? fields
-						: { ...answered },
+						: {
+								...answered,
+								...(primaryNoDiagnostics && {
+									primaryNoDiagnostics: true as const,
+								}),
+							},
 				),
 				fields,
 			});
@@ -1036,6 +1070,7 @@ const lspRunner: RunnerDefinition = {
 			}),
 			...(outOfEditScope.length > 0 && { outOfEditScope }),
 			...(withheldNotice !== undefined && { withheldNotice }),
+			...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
 		};
 		return finishLaneRun({
 			findings: keptDiagnostics,

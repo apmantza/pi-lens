@@ -818,6 +818,12 @@ export interface RunnerResult {
 	/** Bounded machine-readable reason when status is an expected skip. */
 	skipReason?: RunnerSkipReason;
 	/**
+	 * #6175: every primary server for this file declares it reports no
+	 * diagnostics. A fact about the primary only; read it beside
+	 * `unconfirmedServerIds`/`answeredServerIds` through `noDiagnosticsStatus`.
+	 */
+	primaryNoDiagnostics?: true;
+	/**
 	 * #4130: a skip that is a runner fault, not an absent tool. The tool was
 	 * invoked and broke (killed, timed out, rejected its invocation, wrote no
 	 * report), so the run reached no verdict for a reason the user cannot act

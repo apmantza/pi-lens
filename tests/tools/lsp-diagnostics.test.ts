@@ -3480,6 +3480,89 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		}
 	});
 
+	it("names an unconfirmed auxiliary beside a no-diagnostics primary (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			skipReason: "no-diagnostics",
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			unconfirmedServerIds: ["opengrep"],
+			deferredServerIds: ["opengrep"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — opengrep");
+		expect(single.text).toContain("re-check after the next edit");
+		expect(single.details?.unconfirmed).toBe(true);
+		expect(single.details?.unconfirmedServerIds).toEqual(["opengrep"]);
+		expect(single.details?.skipReason).toBe("no-diagnostics");
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).toContain("no server checks this file");
+		expect(batch.text).toContain(
+			"auxiliary server opengrep did not confirm clean",
+		);
+		expect(batch.text).toContain(
+			"no server checks the file (the server reports no diagnostics)",
+		);
+		expect(batch.text).not.toContain("silent-on-clean");
+		expect(batch.details?.unconfirmedFiles).toBe(1);
+		expect(batch.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+	});
+
+	it("shows an auxiliary clean answer beside a no-diagnostics primary (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary answered clean: opengrep.");
+		expect(single.text).not.toContain(
+			"a custom server with no pull provider has not published diagnostics yet",
+		);
+		expect(single.details?.unconfirmed).toBe(false);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).not.toContain("silent-on-clean");
+		expect(batch.details?.outcomeCounts).toMatchObject({ clean: 1 });
+		expect(batch.details?.unconfirmedFiles).toBe(0);
+	});
+
+	it("delivers auxiliary findings beside a no-diagnostics primary (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				{
+					severity: 1,
+					message: "aux finding",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary findings (1)");
+		expect(single.text).not.toContain(
+			"a custom server with no pull provider has not published diagnostics yet",
+		);
+		expect(single.details?.unconfirmed).toBe(false);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).not.toContain("silent-on-clean");
+		expect(batch.details?.outcomeCounts).toMatchObject({ findings: 1 });
+		expect(batch.details?.unconfirmedFiles).toBe(0);
+	});
+
 	// Recurrence: the getDiagnostics fallback (the touch resolved no client)
 	// returned the last known answer and the empty-result classifier read the
 	// file clean, though no server answered this content.

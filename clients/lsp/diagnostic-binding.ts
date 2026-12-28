@@ -139,6 +139,14 @@ export interface TouchFileResult {
 	primaryAnswered?: boolean;
 	/** The file was declined (`outside-project-root`) or no server checks it (`no-diagnostics`). */
 	skipReason?: "outside-project-root" | "no-diagnostics";
+	/**
+	 * #6175: every primary server for this file declares it reports no
+	 * diagnostics (`deviations.noDiagnostics`). This is a fact about the primary
+	 * servers only; it never stands for the whole result. Read it through
+	 * {@link noDiagnosticsStatus}, which pairs it with the auxiliary coverage it
+	 * must be rendered beside.
+	 */
+	primaryNoDiagnostics?: true;
 	confirmation?: "confirmed" | "partial";
 	inconclusive?: boolean;
 	/**
@@ -547,6 +555,60 @@ export function touchCoverageGap(
 	result: TouchFileResult | undefined,
 ): readonly string[] {
 	return result?.unconfirmedServerIds ?? [];
+}
+
+/**
+ * #6175: the auxiliary coverage carried beside a primary that reports no
+ * diagnostics. `answeredServerIds` are auxiliaries whose answer (clean, since
+ * findings would be in `.diags`) stands beside the primary fact;
+ * `unconfirmedServerIds`/`deferredServerIds` are the auxiliary gap, named
+ * exactly as beside a normal primary. When all three are empty the primary's
+ * fact is the whole result: no server checks this file.
+ */
+export interface NoDiagnosticsStatus {
+	answeredServerIds: readonly string[];
+	unconfirmedServerIds: readonly string[];
+	deferredServerIds: readonly string[];
+}
+
+/**
+ * #6175: the one reading of a result whose primary reports no diagnostics.
+ * "No diagnostics" is a fact about the primary server only; it never stands
+ * for the whole result. Surfaces call this and render the fields, never
+ * re-deciding from `skipReason` alone.
+ */
+export function noDiagnosticsStatus(
+	input:
+		| {
+				readonly primaryNoDiagnostics?: boolean;
+				readonly skipReason?: string;
+				readonly answeredServerIds?: readonly string[];
+				readonly unconfirmedServerIds?: readonly string[];
+				readonly deferredServerIds?: readonly string[];
+		  }
+		| undefined,
+): NoDiagnosticsStatus | undefined {
+	if (input === undefined) return undefined;
+	if (
+		input.primaryNoDiagnostics !== true &&
+		input.skipReason !== "no-diagnostics"
+	)
+		return undefined;
+	return {
+		answeredServerIds: input.answeredServerIds ?? [],
+		unconfirmedServerIds: input.unconfirmedServerIds ?? [],
+		deferredServerIds: input.deferredServerIds ?? [],
+	};
+}
+
+/** True when the primary's no-diagnostics fact is the whole result. */
+export function noDiagnosticsIsWholeResult(
+	status: NoDiagnosticsStatus,
+): boolean {
+	return (
+		status.answeredServerIds.length === 0 &&
+		status.unconfirmedServerIds.length === 0
+	);
 }
 
 /**

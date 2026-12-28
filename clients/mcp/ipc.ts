@@ -465,6 +465,12 @@ export interface WarmDiagnosticsResponse {
 	 */
 	skipReason?: "outside-project-root" | "no-diagnostics";
 	/**
+	 * #6175: every primary server declares it reports no diagnostics
+	 * (`TouchFileResult.primaryNoDiagnostics`). Absent from an older incumbent,
+	 * whose readers fall back to `skipReason`.
+	 */
+	primaryNoDiagnostics?: true;
+	/**
 	 * #4645: the incumbent's own tsserver answer to "which project owns this
 	 * file", asked only when a row could be demoted by it. `diagnostics` stay the
 	 * server's raw rows: the reader runs the one demotion pipeline itself with

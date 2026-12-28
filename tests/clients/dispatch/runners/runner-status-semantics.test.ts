@@ -36,6 +36,7 @@ const diagsResult = (
 		binding?: { boundToCurrentDisk: boolean | "unknown" };
 		diagnosticsUnsupportedServerIds?: string[];
 		answeredServerIds?: string[];
+		primaryNoDiagnostics?: true;
 		skipReason?: "outside-project-root" | "no-diagnostics";
 	} = {},
 ) => ({ diags, ...extra });
@@ -1173,6 +1174,61 @@ describe("runner status/semantic edge cases", () => {
 		},
 	);
 
+	// #6175: "no diagnostics" is a fact about the primary server only. The skip
+	// must carry the auxiliary coverage it was reported beside.
+	it("carries an unconfirmed and deferred auxiliary beside a no-diagnostics skip (#6175)", async () => {
+		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
+			.default;
+		const env = setupTestEnvironment("pi-lens-lsp-6175-aux-gap-");
+		try {
+			const filePath = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			supportsLSP.mockReturnValue(true);
+			touchFile.mockResolvedValue(
+				diagsResult([], {
+					skipReason: "no-diagnostics",
+					primaryNoDiagnostics: true,
+					unconfirmedServerIds: ["opengrep"],
+					deferredServerIds: ["opengrep"],
+				}),
+			);
+
+			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
+			expect(result.status).toBe("skipped");
+			expect(result.skipReason).toBe("no-diagnostics");
+			expect(result.primaryNoDiagnostics).toBe(true);
+			expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
+			expect(result.deferredServerIds).toEqual(["opengrep"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("carries an answered auxiliary clean beside a no-diagnostics primary (#6175)", async () => {
+		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
+			.default;
+		const env = setupTestEnvironment("pi-lens-lsp-6175-aux-clean-");
+		try {
+			const filePath = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+			supportsLSP.mockReturnValue(true);
+			touchFile.mockResolvedValue(
+				diagsResult([], {
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				}),
+			);
+
+			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
+			expect(result.status).toBe("skipped");
+			expect(result.skipReason).toBeUndefined();
+			expect(result.primaryNoDiagnostics).toBe(true);
+			expect(result.answeredServerIds).toEqual(["opengrep"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// Review r2 (F4), the arm with no named gap: the same stale-bound answer
 	// with nothing unconfirmed. Every server answered, so no id names the gap and
 	// only the binding says the answer was computed for other bytes; a
@@ -1577,6 +1633,7 @@ describe("runner status/semantic edge cases", () => {
 						await incumbentAnswer(env.tmpDir, {
 							diags: [],
 							diagnosticsUnsupportedServerIds: ["custom"],
+							primaryNoDiagnostics: true,
 							binding: { boundToCurrentDisk: true },
 							...aux,
 						}),
@@ -1585,6 +1642,7 @@ describe("runner status/semantic edge cases", () => {
 						ctx(warmFile(env.tmpDir), env.tmpDir) as never,
 					);
 					expect(result.status).toBe("skipped");
+					expect(result.primaryNoDiagnostics).toBe(true);
 					expect(result.answeredServerIds).toEqual(answered);
 				} finally {
 					env.cleanup();

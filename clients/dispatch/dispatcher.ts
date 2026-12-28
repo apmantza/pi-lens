@@ -166,6 +166,7 @@ import { isCrossFileBlocker } from "../inline-blocker-fields.js";
 import { registerRunnerId } from "./known-runner-ids.js";
 import {
 	combinePrimaryUnavailableCauses,
+	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	TOUCH_INCONCLUSIVE_REASON_PHRASE,
 	type PrimaryUnavailableCause,
@@ -794,6 +795,7 @@ export interface RunnerLatency {
 	/** #5285 r3: the run read part of the file (`RunnerResult.inconclusive`). */
 	inconclusive?: true;
 	skipReason?: RunnerSkipReason;
+	primaryNoDiagnostics?: true;
 	inconclusiveReason?: import("../lsp/diagnostic-binding.js").TouchInconclusiveReason;
 	/** WHO supplied the `covered-by-primary` claim (#3968 F2). */
 	claimSource?: RunnerClaimSource;
@@ -1082,17 +1084,35 @@ function primaryCoverageNotice(
 		return {
 			verdict: unchecked(`not analyzed (${NO_SERVER_REASON})`),
 		};
-	// #6175: the file's language server declares it reports no diagnostics, so
-	// no server checks this file. It is not a timeout, not unconfirmed and not
-	// clean; the verdict says what the result is.
-	if (
-		relevant.every(
-			(r) => r.runnerId === "lsp" && r.skipReason === "no-diagnostics",
-		)
-	)
+	// #6175: the file's language server declares it reports no diagnostics. The
+	// fact is about the primary only; an auxiliary that answered clean is named
+	// beside it, and an unconfirmed/deferred auxiliary returned above as the
+	// ordinary partial coverage notice.
+	const noDiag = relevant.every((r) => r.runnerId === "lsp")
+		? noDiagnosticsStatus({
+				primaryNoDiagnostics: relevant.some(
+					(r) => r.primaryNoDiagnostics === true,
+				),
+				skipReason: relevant.every((r) => r.skipReason === "no-diagnostics")
+					? "no-diagnostics"
+					: undefined,
+				answeredServerIds: relevant.flatMap((r) => r.answeredServerIds ?? []),
+				unconfirmedServerIds: relevant.flatMap(
+					(r) => r.unconfirmedServerIds ?? [],
+				),
+				deferredServerIds: relevant.flatMap((r) => r.deferredServerIds ?? []),
+			})
+		: undefined;
+	if (noDiag && noDiag.unconfirmedServerIds.length === 0) {
+		const answered = [...new Set(noDiag.answeredServerIds)];
 		return {
-			verdict: unchecked("not analyzed (no server checks this file)"),
+			verdict: unchecked(
+				answered.length > 0
+					? `not analyzed (no server checks this file); ${answered.join(", ")} answered clean`
+					: "not analyzed (no server checks this file)",
+			),
 		};
+	}
 
 	// #4403: no primary checked this file. When the runner knows why, the
 	// status line says it; otherwise it says what the notice says.
@@ -1973,6 +1993,9 @@ async function runGroup(
 			}),
 			...(skipReason !== undefined && {
 				skipReason,
+			}),
+			...(result.primaryNoDiagnostics === true && {
+				primaryNoDiagnostics: true as const,
 			}),
 			...(claimSource !== undefined && {
 				claimSource,

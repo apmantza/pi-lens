@@ -206,6 +206,7 @@ import {
 	DEFAULT_AUX_GRACE_CEILING_MS,
 } from "./auxiliary-lifecycle.js";
 import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
+import { serverReportsNoDiagnostics } from "./wait-policy/no-diagnostics.js";
 import {
 	classifyServerWaitTier,
 	getStrategy,
@@ -5424,18 +5425,15 @@ export class LSPService {
 				// capabilities: a pull provider or an observed publish keeps the wait.
 				noDiagnosticsServerIds = spawned
 					.filter((entry) => {
-						if (noDiagnosticsDeclarationFor(entry.info) === undefined)
-							return false;
 						try {
-							if (entry.client.getWorkspaceDiagnosticsSupport().mode === "pull")
-								return false;
-							if (
-								entry.client
-									.getRawCapabilityKeys?.()
-									.includes("diagnosticProvider") === true
-							)
-								return false;
-							return !this.state.diagnosticsPublished.has(entry.info.id);
+							return serverReportsNoDiagnostics(entry.info, {
+								workspaceDiagnosticsSupport:
+									entry.client.getWorkspaceDiagnosticsSupport(),
+								diagnosticsPublished: this.state.diagnosticsPublished.has(
+									entry.info.id,
+								),
+								rawCapabilityKeys: entry.client.getRawCapabilityKeys?.() ?? [],
+							});
 						} catch {
 							// none: capability uncertainty keeps the ordinary wait.
 							return false;
@@ -7907,20 +7905,22 @@ export class LSPService {
 			if (collected !== undefined && auxCoveredAtMerge.size > 0) {
 				result.answeredServerIds = [...auxCoveredAtMerge];
 			}
-			// #6175: every primary server declares it reports no diagnostics, and
-			// no other server answered with findings: the result says no server
-			// checks this file, never unconfirmed and never clean.
-			if (
+			// #6175: every primary server declares it reports no diagnostics. A fact
+			// about the primary only, recorded beside any auxiliary answer or gap.
+			const primaryNoDiagnostics =
 				collected !== undefined &&
 				noDiagnosticsServerIds.length > 0 &&
 				primaryEntries.length > 0 &&
 				primaryEntries.every((entry) =>
 					noDiagnosticsServerIds.includes(entry.info.id),
-				) &&
-				collected.length === 0 &&
-				auxCoveredAtMerge.size === 0
-			) {
-				result.skipReason = "no-diagnostics";
+				);
+			if (primaryNoDiagnostics && collected !== undefined) {
+				result.primaryNoDiagnostics = true;
+				// No other server answered: the result says no server checks this
+				// file, never unconfirmed and never clean.
+				if (collected.length === 0 && auxCoveredAtMerge.size === 0) {
+					result.skipReason = "no-diagnostics";
+				}
 			}
 			const primaryDiagnosticsUnsupported =
 				primaryEntries.length > 0 &&

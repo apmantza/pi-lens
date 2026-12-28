@@ -322,6 +322,9 @@ async function touchOnce(
 					inconclusiveReason?: string;
 					unconfirmedServerIds?: string[];
 					diagnosticsUnsupportedServerIds?: string[];
+					primaryNoDiagnostics?: true;
+					answeredServerIds?: string[];
+					deferredServerIds?: string[];
 					skipReason?: string;
 					coldSpawnServerIds?: string[];
 			  }
@@ -1663,6 +1666,52 @@ describe("#6175 — a declared no-diagnostics server is not waited on", () => {
 		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
 		expect(aux.waitForDiagnostics).toHaveBeenCalledTimes(1);
 		expect(result?.skipReason).toBeUndefined();
+		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(result?.answeredServerIds).toEqual(["opengrep"]);
+	});
+
+	it("keeps the primary fact beside an unconfirmed auxiliary (#6175)", async () => {
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const aux = makeClient(5000, [], { serverId: "opengrep" });
+		const service = await mountService({ primary: cmake, aux });
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("opengrep", "auxiliary"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : aux,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(result?.skipReason).toBe("no-diagnostics");
+		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
+	});
+
+	it("does not claim no server checks the file when a second primary confirmed clean (#6175)", async () => {
+		const cmake = makeClient(1500, [], { serverId: "cmake" });
+		const reporter = makeClient(10, [], {
+			serverId: "reporter",
+			publishesWhenClean: true,
+		});
+		const service = await mountService({ primary: cmake, aux: [] });
+		getServersForFileWithConfig.mockReturnValue([
+			cmakeServer(),
+			makeServer("reporter"),
+		]);
+		createLSPClient.mockImplementation(async (options: { serverId?: string }) =>
+			options?.serverId === "cmake" ? cmake : reporter,
+		);
+
+		const result = await touchOnce(service);
+
+		expect(cmake.waitForDiagnostics).not.toHaveBeenCalled();
+		expect(reporter.waitForDiagnostics).toHaveBeenCalledTimes(1);
+		expect(result?.skipReason).toBeUndefined();
+		expect(result?.confirmation).toBe("confirmed");
+		expect(result?.primaryAnswered).toBe(true);
 	});
 
 	it("skips only the declared server and still waits for a second reporting server", async () => {

@@ -266,6 +266,45 @@ describe("only the lsp runner's no-files-matched silences the notice", () => {
 		);
 	});
 
+	it("names an auxiliary clean answer beside a no-diagnostics primary (#6175)", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "skipped",
+					diagnostics: [],
+					semantic: "none",
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			],
+		]);
+		expect(result.output).not.toContain(UNAVAILABLE);
+		expect(uncheckedReason(result)).toBe(
+			"not analyzed (no server checks this file); opengrep answered clean",
+		);
+	});
+
+	it("names an unconfirmed auxiliary beside a no-diagnostics primary (#6175)", async () => {
+		const result = await dispatchCsharp([
+			[
+				"lsp",
+				{
+					status: "skipped",
+					diagnostics: [],
+					semantic: "none",
+					skipReason: "no-diagnostics",
+					primaryNoDiagnostics: true,
+					unconfirmedServerIds: ["opengrep"],
+					deferredServerIds: ["opengrep"],
+				},
+			],
+		]);
+		expect(result.output).not.toContain(UNAVAILABLE);
+		expect(result.output).toContain("opengrep deferred");
+		expect(result.output).toContain("findings arrive at turn end");
+	});
+
 	it("stays quiet when the lsp row is the only primary row that ran", async () => {
 		const result = await dispatchCsharp([["lsp", NOT_APPLICABLE]]);
 		expect(result.output).not.toContain(UNAVAILABLE);

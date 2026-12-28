@@ -80,6 +80,8 @@ import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import {
 	combinePrimaryUnavailableCauses,
 	hashDiagnosticContent,
+	noDiagnosticsIsWholeResult,
+	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	primaryUnavailableCause,
 	touchPrimaryAnswered,
@@ -335,6 +337,12 @@ type FileDiagnosticResult = {
 	primaryUnavailableCause?: PrimaryUnavailableCause;
 	/** #6105: see `DiagnosticsCollectionResult.skipReason`. */
 	skipReason?: "outside-project-root" | "no-diagnostics";
+	/** #6175: every primary declares it reports no diagnostics (primary fact only). */
+	primaryNoDiagnostics?: true;
+	/** #6175: auxiliaries that answered clean beside a no-diagnostics primary. */
+	answeredServerIds?: readonly string[];
+	/** #6175: auxiliaries that did not answer beside a no-diagnostics primary. */
+	unconfirmedServerIds?: readonly string[];
 	/** #4535: its server may hold older bytes of a file it reads. */
 	staleRisk?: true;
 	/** #4322: see `DiagnosticsCollectionResult.noClientAnswered`. */
@@ -1056,6 +1064,10 @@ type DiagnosticsCollectionResult = {
 	 * honest.
 	 */
 	unconfirmedServerIds: readonly string[];
+	/** #6175: every primary declares it reports no diagnostics (primary fact only). */
+	primaryNoDiagnostics: boolean;
+	/** #6175: auxiliaries whose answer stands beside a no-diagnostics primary. */
+	answeredServerIds: readonly string[];
 	/**
 	 * #6083: did the primary answer this read? The touch's own shared
 	 * verdict (`touchPrimaryAnswered`), carried here so no verdict below
@@ -1172,6 +1184,8 @@ async function collectDiagnosticsForFile(
 				timedOut: false,
 				answer: "none",
 				unconfirmedServerIds: [],
+				primaryNoDiagnostics: false,
+				answeredServerIds: [],
 				primaryAnswered: false,
 				primaryDiagnosticsUnsupported: false,
 				content,
@@ -1240,6 +1254,8 @@ async function collectDiagnosticsForFile(
 					// field across the socket. An older incumbent omits it → empty → the
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
+					primaryNoDiagnostics: answer.primaryNoDiagnostics === true,
+					answeredServerIds: answer.answeredServerIds ?? [],
 					// #6083: the incumbent's verdict crosses the socket;
 					// ids never do, so the cause label derives from the
 					// verdict field as the local branch does (F3).
@@ -1373,6 +1389,8 @@ async function collectDiagnosticsForFile(
 		// the getDiagnostics fallback never reports one, which is honest — that
 		// path claims no confirmation at all.
 		unconfirmedServerIds: touchCoverageGap(touched),
+		primaryNoDiagnostics: touched?.primaryNoDiagnostics === true,
+		answeredServerIds: touched?.answeredServerIds ?? [],
 		primaryAnswered: touchPrimaryAnswered(touched),
 		// #6083: the cause label. The producer's explicit verdict on a completed
 		// (non-inconclusive) touch; an older result without it falls back to the
@@ -1536,6 +1554,9 @@ async function resolvePrimaryVerdict(
 		| "skipReason"
 		| "primaryUnavailable"
 		| "primaryDiagnosticsUnsupported"
+		| "primaryNoDiagnostics"
+		| "answeredServerIds"
+		| "unconfirmedServerIds"
 	>,
 	lspService: NonNullable<ReturnType<typeof getLSPService>>,
 ): Promise<{
@@ -1557,7 +1578,28 @@ async function resolvePrimaryVerdict(
 		diagnostics: raw,
 		unanswered,
 	});
-	if (collected.skipReason === "no-diagnostics") {
+	const noDiag = noDiagnosticsStatus({
+		primaryNoDiagnostics: collected.primaryNoDiagnostics,
+		skipReason: collected.skipReason,
+		answeredServerIds: collected.answeredServerIds,
+		unconfirmedServerIds: collected.unconfirmedServerIds,
+	});
+	if (noDiag) {
+		if (noDiag.unconfirmedServerIds.length > 0) {
+			return {
+				confirmation: "unconfirmed",
+				diagnostics: raw,
+				unanswered: true,
+			};
+		}
+		if (!noDiagnosticsIsWholeResult(noDiag)) {
+			return {
+				confirmation:
+					applySeverityFilter(raw, severity).length === 0 ? "clean" : undefined,
+				diagnostics: raw,
+				unanswered: false,
+			};
+		}
 		return { confirmation: undefined, diagnostics: raw, unanswered: true };
 	}
 	if (
@@ -2162,6 +2204,8 @@ async function collectFileDiagnosticResult(
 		timedOut,
 		serverNotReady,
 		unconfirmedServerIds,
+		primaryNoDiagnostics,
+		answeredServerIds,
 		primaryAnswered,
 		primaryDiagnosticsUnsupported,
 		content: collectedContent,
@@ -2197,9 +2241,10 @@ async function collectFileDiagnosticResult(
 	// be claiming coverage this batch does not have. Demote it — that also keeps
 	// the entry out of the workspace cache below, which would otherwise replay the
 	// partial answer as a confirmed clean on every later sweep.
-	const auxiliaryUnconfirmedOnly =
-		unconfirmedServerIds.length > 0 && confirmation === "clean";
-	if (auxiliaryUnconfirmedOnly) {
+	const auxiliaryUnconfirmed =
+		unconfirmedServerIds.length > 0 &&
+		(confirmation === "clean" || primaryNoDiagnostics);
+	if (auxiliaryUnconfirmed && confirmation === "clean") {
 		confirmation = "unconfirmed";
 	}
 	// #1645 review F3: one demotion rule for every writer of the widget store.
@@ -2327,7 +2372,14 @@ async function collectFileDiagnosticResult(
 			inconclusiveReason: STALE_RISK_REASON,
 		}),
 		...(rootFallback && { rootFallback }),
-		...(auxiliaryUnconfirmedOnly && {
+		...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
+		...(answeredServerIds.length > 0 && {
+			answeredServerIds: [...answeredServerIds],
+		}),
+		...(unconfirmedServerIds.length > 0 && {
+			unconfirmedServerIds: [...unconfirmedServerIds],
+		}),
+		...(auxiliaryUnconfirmed && {
 			unconfirmedAuxiliaryServerIds: [...unconfirmedServerIds],
 		}),
 		...(skipReason !== undefined && { skipReason }),
@@ -2426,6 +2478,7 @@ export function primaryVerdictLine(
 		timedOut,
 		serverNotReady,
 		primaryDiagnosticsUnsupported,
+		primaryNoDiagnostics,
 		skipReason,
 		primaryUnavailable,
 	} = collected;
@@ -2443,7 +2496,7 @@ export function primaryVerdictLine(
 	}
 	// #6175: the declared server reports no diagnostics, so no server checks this
 	// file. Not a timeout, not unconfirmed, never clean.
-	if (skipReason === "no-diagnostics") {
+	if (primaryNoDiagnostics || skipReason === "no-diagnostics") {
 		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`;
 	}
 	// #6105: nothing was asked, so no server-shaped cause fits.
@@ -2555,6 +2608,8 @@ async function runFileDiagnostics(
 	const {
 		timedOut,
 		unconfirmedServerIds,
+		primaryNoDiagnostics,
+		answeredServerIds,
 		content: collectedContent,
 		tooLargeReason,
 		skipReason,
@@ -2695,13 +2750,23 @@ async function runFileDiagnostics(
 		"No auxiliary findings.",
 		...auxiliaryNotRunSentences(notRunServerIds),
 	].join(" ");
+	const noDiag = noDiagnosticsStatus({
+		primaryNoDiagnostics,
+		skipReason,
+		answeredServerIds,
+		unconfirmedServerIds,
+	});
+	const auxiliaryAnsweredLine =
+		noDiag !== undefined && noDiag.answeredServerIds.length > 0
+			? `Auxiliary answered clean: ${noDiag.answeredServerIds.join(", ")}.`
+			: undefined;
 
 	let text: string;
 	if (total === 0) {
 		text = [
 			primaryLine,
 			"",
-			unavailable ?? noAuxiliaryLine,
+			unavailable ?? auxiliaryAnsweredLine ?? noAuxiliaryLine,
 			...(coverageLine ? [coverageLine] : []),
 			...(suppressedLine ? [suppressedLine] : []),
 			...(withheldLine ? [withheldLine] : []),
@@ -2770,6 +2835,12 @@ async function runFileDiagnostics(
 			...(unconfirmedServerIds.length > 0 && {
 				unconfirmedServerIds: [...unconfirmedServerIds],
 			}),
+			...(noDiag !== undefined && {
+				primaryNoDiagnostics: true as const,
+				...(noDiag.answeredServerIds.length > 0 && {
+					answeredServerIds: [...noDiag.answeredServerIds],
+				}),
+			}),
 			lspHealth,
 			waitMs,
 		},
@@ -2787,6 +2858,7 @@ async function runFileDiagnostics(
 type AuxiliaryUnconfirmedTally = {
 	count: number;
 	serverIds: readonly string[];
+	primaryNoDiagnostics: boolean;
 };
 
 function tallyConfirmation(results: FileDiagnosticResult[]): {
@@ -2809,6 +2881,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 	const rootFallbackReasons = new Set<string>();
 	let auxiliaryUnconfirmedCount = 0;
 	const auxiliaryUnconfirmedServerIds = new Set<string>();
+	let auxiliaryUnconfirmedPrimaryNoDiagnostics = false;
 	let tooLarge = 0;
 	for (const result of results) {
 		if (result.tooLargeReason) {
@@ -2838,17 +2911,24 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 		}
 		if (result.confirmation === "unconfirmed") {
 			unconfirmed += 1;
+			const primaryNoDiagnosticsAuxGap =
+				result.primaryNoDiagnostics === true &&
+				(result.unconfirmedAuxiliaryServerIds?.length ?? 0) > 0;
 			// #570: timed-out checks are a subset of "unconfirmed" — tallied
 			// separately so the aggregate text can say WHY, not just THAT.
 			// #5487: a server that said why it gave no verdict did not time out.
 			// #5258: neither did a read no recognized confirmation answered.
-			if (result.serverNotReady)
-				notChecked.push(serverNotReadyText(result.serverNotReady));
-			else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
-			else if (result.staleRisk) notChecked.push(STALE_RISK_REASON);
-			else if (result.skipReason)
-				notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
-			else if (result.timedOut) timedOut += 1;
+			// #6175: a no-diagnostics primary's auxiliary gap is named by the
+			// auxiliaryUnconfirmed clause, not as a primary no-answer.
+			if (!primaryNoDiagnosticsAuxGap) {
+				if (result.serverNotReady)
+					notChecked.push(serverNotReadyText(result.serverNotReady));
+				else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
+				else if (result.staleRisk) notChecked.push(STALE_RISK_REASON);
+				else if (result.skipReason)
+					notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
+				else if (result.timedOut) timedOut += 1;
+			}
 			// #4322: so is a file whose language server never answered.
 			if (result.primaryUnavailable !== undefined) {
 				primaryUnavailable += 1;
@@ -2873,6 +2953,8 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				result.unconfirmedAuxiliaryServerIds.length > 0
 			) {
 				auxiliaryUnconfirmedCount += 1;
+				if (result.primaryNoDiagnostics === true)
+					auxiliaryUnconfirmedPrimaryNoDiagnostics = true;
 				for (const serverId of result.unconfirmedAuxiliaryServerIds) {
 					auxiliaryUnconfirmedServerIds.add(serverId);
 				}
@@ -2896,6 +2978,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 		auxiliaryUnconfirmed: {
 			count: auxiliaryUnconfirmedCount,
 			serverIds: [...auxiliaryUnconfirmedServerIds],
+			primaryNoDiagnostics: auxiliaryUnconfirmedPrimaryNoDiagnostics,
 		},
 		tooLarge,
 	};
@@ -2907,7 +2990,9 @@ function classifyBatchFileOutcome(
 	if (result.error) return "failed";
 	if (result.tooLargeReason) return "too_large";
 	if (result.skipReason === "no-diagnostics" && result.diagnostics.length === 0)
-		return "unsupported";
+		return (result.unconfirmedAuxiliaryServerIds?.length ?? 0) > 0
+			? "inconclusive"
+			: "unsupported";
 	// #4322: this read acquired no client at all, and a primary resolved a root
 	// for the file. The result is unconfirmed, but "unavailable" names why.
 	if (result.noClientAnswered && result.primaryUnavailable !== undefined) {
@@ -3017,6 +3102,7 @@ function unconfirmedReasonClause(
 	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally = {
 		count: 0,
 		serverIds: [],
+		primaryNoDiagnostics: false,
 	},
 ): string {
 	// #4322: a fourth, disjoint reason — no language server answered at all.
@@ -3061,10 +3147,13 @@ function unconfirmedReasonClause(
 			auxiliaryUnconfirmed.serverIds.length === 1
 				? `auxiliary server ${names}`
 				: `auxiliary servers ${names}`;
+		const primaryNote = auxiliaryUnconfirmed.primaryNoDiagnostics
+			? "no server checks the file (the server reports no diagnostics)"
+			: "primary confirmed clean";
 		const head =
 			auxiliaryUnconfirmed.count === unconfirmed
-				? `${label} did not confirm clean (primary confirmed clean)`
-				: `${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (primary confirmed clean)`;
+				? `${label} did not confirm clean (${primaryNote})`
+				: `${auxiliaryUnconfirmed.count} where ${label} did not confirm clean (${primaryNote})`;
 		const rest = unconfirmed - auxiliaryUnconfirmed.count;
 		return rest > 0
 			? `${head}; the other ${rest}: ${unconfirmedReasonClause(rest, timedOut, rootFallbackReasons)}`

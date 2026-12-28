@@ -46,6 +46,7 @@ import {
 import {
 	type BoundToCurrentDisk,
 	hashDiagnosticContent,
+	noDiagnosticsStatus,
 	type PrimaryUnavailableCause,
 	primaryUnavailableCause,
 	type TouchFileResult,
@@ -217,6 +218,10 @@ export interface LSPWorkspaceDiagnosticResult {
 	 * produces; absent only on a legacy/test double that predates this field.
 	 */
 	unconfirmedReason?: LSPWorkspaceUnconfirmedReason;
+	/** #6175: every primary declares it reports no diagnostics (primary fact only). */
+	primaryNoDiagnostics?: true;
+	/** #6175: auxiliary servers whose answer stands beside a no-diagnostics primary. */
+	answeredServerIds?: string[];
 	/**
 	 * Auxiliary lanes that did not contribute evidence for this file. Their
 	 * absence narrows coverage, but does not invalidate diagnostics returned by
@@ -1522,6 +1527,15 @@ export class WorkspaceSweep {
 							...(answer.skipReason !== undefined && {
 								skipReason: answer.skipReason,
 							}),
+							...(answer.primaryNoDiagnostics === true && {
+								primaryNoDiagnostics: true as const,
+							}),
+							...(answer.answeredServerIds !== undefined && {
+								answeredServerIds: answer.answeredServerIds,
+							}),
+							...(answer.deferredServerIds !== undefined && {
+								deferredServerIds: answer.deferredServerIds,
+							}),
 							// #6083: the incumbent's shared primary-answer verdict
 							// crosses the socket as an explicit DTO field; an older
 							// incumbent's confirmation stands in for it.
@@ -1584,8 +1598,18 @@ export class WorkspaceSweep {
 				// loop below, which replays that false clean on every later sweep.
 				const declinedOutsideRoot =
 					touchResult?.skipReason === "outside-project-root";
+				const primaryNoDiagnostics = touchResult?.primaryNoDiagnostics === true;
 				const noDiagnosticsDeclined =
 					touchResult?.skipReason === "no-diagnostics";
+				const noDiag = noDiagnosticsStatus({
+					primaryNoDiagnostics,
+					skipReason: touchResult?.skipReason,
+					answeredServerIds: touchResult?.answeredServerIds,
+					unconfirmedServerIds,
+					deferredServerIds: touchResult?.deferredServerIds,
+				});
+				const noDiagAnswered =
+					noDiag !== undefined && noDiag.answeredServerIds.length > 0;
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
@@ -1593,12 +1617,14 @@ export class WorkspaceSweep {
 				// touch is neither inconclusive nor coverage-gapped, so reading
 				// only those two persisted it as confirmed clean below. The
 				// touch's own verdict is the one shared answer.
+				// #6175: an auxiliary that answered beside a no-diagnostics primary
+				// is its answer (clean or findings), not a timeout.
 				const primaryAnswered = touchPrimaryAnswered(touchResult);
 				const timedOut =
 					touchResult === undefined ||
 					inconclusive ||
 					declinedOutsideRoot ||
-					!primaryAnswered;
+					(!primaryAnswered && !noDiagAnswered);
 				if (timedOut) timedOutFiles += 1;
 				// #1618: WHY, in priority order — the outer deadline (nothing came
 				// back at all) outranks an inner inconclusive signal, which outranks
@@ -1661,6 +1687,12 @@ export class WorkspaceSweep {
 					diagnostics: filteredDiagnostics ?? [],
 					count: filteredDiagnostics?.length ?? 0,
 					...(timedOut && { timedOut: true, unconfirmedReason }),
+					...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
+					...(primaryNoDiagnostics &&
+						touchResult?.answeredServerIds !== undefined &&
+						touchResult.answeredServerIds.length > 0 && {
+							answeredServerIds: [...touchResult.answeredServerIds],
+						}),
 					...(coverageGap && {
 						unconfirmedServerIds: [...unconfirmedServerIds],
 					}),

@@ -114,6 +114,7 @@ import { unaskedServerIds } from "../clients/lsp/grouping.js";
 import { demoteInferredProjectSweepResults } from "../clients/lsp/inferred-project.js";
 import {
 	hashDiagnosticContent,
+	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	type BoundToCurrentDisk,
 } from "../clients/lsp/diagnostic-binding.js";
@@ -257,6 +258,10 @@ type WorkspaceLspDiagnosticResult = {
 	timedOut?: boolean;
 	// #1618: WHY `timedOut` is true — see LSPWorkspaceUnconfirmedReason.
 	unconfirmedReason?: LSPWorkspaceUnconfirmedReason;
+	// #6175: every primary declares it reports no diagnostics (primary fact only).
+	primaryNoDiagnostics?: true;
+	// #6175: auxiliary servers whose answer stands beside a no-diagnostics primary.
+	answeredServerIds?: string[];
 	// Auxiliary lanes that did not answer. Other servers' diagnostics remain
 	// usable, but this result must not replace fully-covered cached/widget state.
 	unconfirmedServerIds?: string[];
@@ -3010,7 +3015,7 @@ async function formatFullMode(
 	const fullyCoveredLspResults = confirmedLspResults.filter(
 		(result) => (result.unconfirmedServerIds?.length ?? 0) === 0,
 	);
-	const partiallyCoveredLspResults = confirmedLspResults.filter(
+	const partiallyCoveredLspResults = lspResults.filter(
 		(result) => (result.unconfirmedServerIds?.length ?? 0) > 0,
 	);
 	const unconfirmedLspResults = lspResults.filter(
@@ -3442,14 +3447,30 @@ async function formatFullMode(
 	// #4403 round 4 (N3): a retry cannot change a denial, so a sweep whose
 	// every unconfirmed file is a disabled primary does not suggest one.
 	// #6098: nor can it change a project-trust refusal.
-	const retryClause = [...unconfirmedByReason.keys()].every(
-		(reason) =>
-			reason === "primary_disabled" ||
-			reason === "primary_trust_refused" ||
-			reason === "no-diagnostics",
-	)
-		? ""
-		: "; re-run mode=full to retry them";
+	// #6175: an unconfirmed auxiliary beside a no-diagnostics primary can still
+	// answer on a retry, so its gap keeps the rerun advice.
+	const needsAuxiliaryRerun = unconfirmedLspResults.some((result) => {
+		const status = noDiagnosticsStatus({
+			primaryNoDiagnostics: result.primaryNoDiagnostics === true,
+			skipReason:
+				result.unconfirmedReason === "no-diagnostics"
+					? "no-diagnostics"
+					: undefined,
+			unconfirmedServerIds: result.unconfirmedServerIds,
+			answeredServerIds: result.answeredServerIds,
+		});
+		return (status?.unconfirmedServerIds.length ?? 0) > 0;
+	});
+	const retryClause =
+		!needsAuxiliaryRerun &&
+		[...unconfirmedByReason.keys()].every(
+			(reason) =>
+				reason === "primary_disabled" ||
+				reason === "primary_trust_refused" ||
+				reason === "no-diagnostics",
+		)
+			? ""
+			: "; re-run mode=full to retry them";
 	const unconfirmedLspNote =
 		unconfirmedLspResults.length > 0
 			? `\n\n⚠ LSP sweep: ${confirmedLspResults.length} file(s) confirmed via LSP, ` +
