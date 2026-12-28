@@ -105,7 +105,8 @@ function fileProjectRoot(file: string, sessionRoot: string): string {
 /**
  * Run `run`, the edit work for `file`, only when the file's own project may
  * run its code. The file's nearest project root and the git checkout that
- * holds it are both asked through {@link rootMayRunItsCode}; either refused
+ * holds it, unless that checkout surrounds the session, are both asked through
+ * {@link rootMayRunItsCode}; either refused
  * runs the work inside both refusal scopes, so every child sees the refusal
  * and no executable from the root starts. A file whose only root is the
  * session root keeps today's behaviour with no trust-store read.
@@ -117,11 +118,16 @@ export async function runInFileProject<T>(
 ): Promise<T> {
 	const session = realpathOrResolve(sessionRoot);
 	const projectRoot = fileProjectRoot(file, session);
-	const checkoutRoot = resolveGitCheckout(
-		path.dirname(realpathOrResolve(file)),
-	)?.root;
+	const resolved = realpathOrResolve(file);
+	const checkoutRoot = resolveGitCheckout(path.dirname(resolved))?.root;
+	// The session's own answer covers its files. A repository around a session
+	// that started in one of its packages is not asked about them.
+	const aroundSession =
+		checkoutRoot !== undefined &&
+		isWithinIdentity(resolved, session) &&
+		isWithinIdentity(session, realpathOrResolve(checkoutRoot));
 	const roots: string[] = [];
-	for (const root of [projectRoot, checkoutRoot]) {
+	for (const root of [projectRoot, aroundSession ? undefined : checkoutRoot]) {
 		if (root !== undefined && !roots.some((known) => pathsEqual(known, root)))
 			roots.push(realpathOrResolve(root));
 	}

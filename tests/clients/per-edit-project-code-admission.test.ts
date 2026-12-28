@@ -856,6 +856,26 @@ describePosix(
 			expect(trustLoaderCalls).toBe(0);
 		});
 
+		// The user approved the package they started pi in. The repository around it
+		// is not the edited project, so its open question must not stop their tools.
+		it("keeps today's path when the session is a package of an unanswered repository", async () => {
+			const repository = sessionProject("repository");
+			withPiResources(repository);
+			const sessionRoot = path.join(repository, "packages", "app");
+			fs.cpSync(path.join(FIXTURES, "sql"), sessionRoot, { recursive: true });
+			fs.writeFileSync(
+				path.join(sessionRoot, ".sqlfluff"),
+				"[sqlfluff]\ndialect = ansi\n",
+			);
+			setProjectTrustState("trusted");
+			await edit(sessionRoot, path.join(sessionRoot, "bad.sql"), {
+				"no-autofix": true,
+				"no-autoformat": true,
+			});
+			expect(starts(sessionRoot).join("\n")).toContain("|sqlfluff|");
+			expect(trustLoaderCalls).toBe(0);
+		});
+
 		it("gives a second project pi's saved, default and plain answers", async () => {
 			const sessionRoot = sessionProject();
 			const second = linkedCheckout(sessionRoot);
