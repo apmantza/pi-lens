@@ -82,6 +82,8 @@ const CONSUMERS = [
 	"tests/clients/socket-error-listener-sweep.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
 	"tests/config/bounded-eviction-idiom-sweep.test.ts",
+	// #6388: refuses a cooldown formula or install gate beside the policy.
+	"tests/config/cooldown-policy-census.test.ts",
 	// #6166: classifies every numeric coercion of environment text by AST.
 	"tests/config/env-knob-parse-census.test.ts",
 	"tests/config/flag-read-registry-sweep.test.ts",
@@ -179,6 +181,19 @@ interface AccessorAdmission {
  * anything reds too.
  */
 const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
+	{
+		file: "tests/config/cooldown-policy-census.test.ts",
+		text: "return isNumberOnly(node.child(1));",
+		count: 1,
+		reason: "#6388: unwraps a parenthesized expression to its single child",
+	},
+	{
+		file: "tests/config/cooldown-policy-census.test.ts",
+		text: "return node.children().some((child) => holdsClock(child, clocks));",
+		count: 1,
+		reason:
+			"#6388: `holdsClock` stops at functions, call arguments, objects and arrays, so it is not the pre-order walk",
+	},
 	{
 		file: "tests/config/env-knob-parse-census.test.ts",
 		text: "return node ? node.namedChildren() : [];",
