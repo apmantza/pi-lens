@@ -170,6 +170,12 @@ describe("adopted root start decision (#5469)", () => {
 								? 1
 								: 0,
 						);
+						// #4299: B's own tool copies stay out, also when pi trusts B.
+						for (const [, options] of spawn.mock.calls as unknown as [
+							string,
+							{ projectCodeAllowed: boolean },
+						][])
+							expect(options.projectCodeAllowed).toBe(false);
 						if (!projectCode || host === "MCP")
 							expect(load).not.toHaveBeenCalled();
 						if (host === "pi" && projectCode && !c.expected)
