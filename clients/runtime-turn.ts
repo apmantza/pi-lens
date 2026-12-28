@@ -216,7 +216,6 @@ import {
 } from "./late-answer-drain.js";
 import { queueMissingAnswerLine } from "./agent-nudge.js";
 import {
-	findingsResult,
 	hasEntries,
 	hasUsableResult,
 	isReportedError,
@@ -2038,24 +2037,43 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	): boolean =>
 		turnScope.isLive() &&
 		(pending.session === undefined || pending.session.isCurrent());
+	/**
+	 * #6523 r11: what a cap-held runner entry carries into the next turn. Both
+	 * requeue sites (a held note and cut late rows) build the replay here: the
+	 * result keeps every verdict fact — status, failureKind, failureMessage,
+	 * timeoutRetry, inconclusive — and only its diagnostics become the rows this
+	 * hold carries; a held retry closing line travels in `retryNote` so the
+	 * replay does not re-derive it from an emptied payload.
+	 */
+	const requeueHeldEntry = (
+		pending: (typeof pendingRunnerFindings)[number],
+		result: RunnerResult,
+		diagnostics: readonly Diagnostic[],
+		retryNote?: string,
+	): void => {
+		const { retryNote: _prior, ...rest } = pending;
+		requeueRunnerFindings({
+			...rest,
+			result: { ...result, diagnostics },
+			...(retryNote !== undefined && { retryNote }),
+			carriedFromTurnKey: deliveryTurnOrder,
+			deliveryReplay: true,
+		});
+	};
 	const cutNoteHold = (
 		pending: (typeof pendingRunnerFindings)[number],
 		result: RunnerResult,
 		cause: string,
 		label: "failed" | "skipped",
 		part: string,
+		retryNote?: string,
 	): DeliveryHold => ({
 		part,
 		canHold: () => canHoldPendingNote(pending),
 		onHeldSelfFenced: true,
 		onHeld: () => {
 			if (!canHoldPendingNote(pending)) return;
-			requeueRunnerFindings({
-				...pending,
-				result,
-				carriedFromTurnKey: deliveryTurnOrder,
-				deliveryReplay: true,
-			});
+			requeueHeldEntry(pending, result, result.diagnostics, retryNote);
 		},
 		onDropped: () => {
 			incrementDegradationCount({
@@ -2270,18 +2288,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// cuts this part, hand back only the NON-blocking half this advisory
 			// carried; the blocking survivors live in the blocker map (#3814), which
 			// the replay persists for the next turn.
-			const {
-				failureKind: _kind,
-				failureMessage: _message,
-				...findingsOnly
-			} = result;
 			const requeue = (diagnostics: readonly Diagnostic[]): void => {
 				if (!hasEntries(diagnostics)) return;
-				requeueRunnerFindings({
-					...pending,
-					result: findingsResult(diagnostics, findingsOnly),
-					deliveryReplay: true,
-				});
+				requeueHeldEntry(pending, result, diagnostics);
 			};
 			deliveryHolds.push({
 				part: lateRunnerPart,
@@ -2332,7 +2341,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const onlyOld = split?.old ?? 0;
 		const told = split?.alreadyTold ?? 0;
 		if (result.timeoutRetry === true && rowsShown) return undefined;
-		const note = `Deferred runner ${pending.runnerId} retry, ${
+		const carried = pending.retryNote;
+		// A rows-only replay of a partial retry: its closing line was delivered or
+		// held on its own entry, so this entry carries rows only.
+		if (
+			result.timeoutRetry !== true &&
+			pending.deliveryReplay === true &&
+			carried === undefined
+		)
+			return undefined;
+		const computed = `Deferred runner ${pending.runnerId} retry, ${
 			result.timeoutRetry !== true
 				? result.failureMessage
 				: `${path}: ${
@@ -2345,14 +2363,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 									: "checked clean"
 					}`
 		}`;
+		const note =
+			carried !== undefined && !(result.timeoutRetry === true && changed)
+				? carried
+				: computed;
+		const replayResult =
+			result.timeoutRetry !== true ? { ...result, diagnostics: [] } : result;
 		deliveryHolds.push(
-			cutNoteHold(
-				pending,
-				{ ...result, diagnostics: [] },
-				"retry",
-				"skipped",
-				note,
-			),
+			cutNoteHold(pending, replayResult, "retry", "skipped", note, note),
 		);
 		return note;
 	}

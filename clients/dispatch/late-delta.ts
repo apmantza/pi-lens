@@ -222,12 +222,14 @@ export function extendLateDeltaAnswer(
 		prev.hashes && next.hashes
 			? alignLines(prev.hashes, next.hashes)
 			: undefined;
+	// When alignment gives up the old line numbers are not current coordinates:
+	// drop them so their rows stay unknown instead of becoming new.
 	const carried = map
 		? linesOfRanges(prev.changedLines).flatMap((line) => {
 				const at = map(line);
 				return at === undefined ? [] : [at];
 			})
-		: linesOfRanges(prev.changedLines);
+		: [];
 	return answerFromState({
 		filePath: prev.filePath,
 		runnerId: prev.runnerId,

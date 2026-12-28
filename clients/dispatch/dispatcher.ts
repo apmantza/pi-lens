@@ -3457,8 +3457,10 @@ async function runRunner(
 			// #6520: a result that arrives after the budget is still an answer.
 			if (options.holdFlightUntilSettled) {
 				const [late] = await Promise.allSettled([runnerPromise]);
-				if (late.status === "fulfilled" && hasUsableResult(late.value.value))
-					outcome = late.value;
+				// Any settled answer is handled as it would have been before the
+				// deadline: a retry still turns a failed, non-usable result into a
+				// gap that keeps its partial findings, never a verdict.
+				if (late.status === "fulfilled") outcome = late.value;
 			} else if (postWrite) {
 				// A late rejection reached no result, so there is nothing to tell.
 				void Promise.allSettled([runnerPromise]).then(([late]) => {

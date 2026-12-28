@@ -74,6 +74,7 @@ const { setupTestEnvironment } = await import("../test-utils.js");
 const { hashContentBytes } = await import("../../../clients/content-stamp.js");
 const { markDisposition } =
 	await import("../../../clients/diagnostic-dispositions.js");
+const { RUNTIME_CONFIG } = await import("../../../clients/runtime-config.js");
 
 const SESSION = "s-6520";
 const PENDING =
@@ -2028,7 +2029,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		expect(delivered).toContain("cannot tell whether 1 more note is new");
 	});
 
-	it("keeps the first write's line when the later write is too large to align", async () => {
+	it("drops a carried changed line when the later write is too large to align", async () => {
 		const dir = project();
 		const a = write(dir, "a.ts");
 		const b = path.join(dir, "b.ts");
@@ -2067,8 +2068,60 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		await edit;
 		await idle(dir);
 		const delivered = await turnEnd(dir);
-		expect(delivered).toContain("B-FIRST-WARN");
+		expect(delivered).not.toContain("B-FIRST-WARN");
 		expect(delivered).toContain("B-LATER-WARN");
+		expect(delivered).toContain("cannot tell whether 1 more note is new");
+	});
+
+	it("does not mark an untouched warning new at a dropped line when alignment fails", async () => {
+		// Recurrence (CodeRabbit 14aff1ee2): alignment gives up after the later
+		// write inserts a line and rewrites more than 500; the old changed line 3
+		// now holds the unchanged former line 2, so using the old number would
+		// list that untouched warning as new.
+		const dir = project();
+		const a = write(dir, "a.ts");
+		const b = path.join(dir, "b.ts");
+		const base = Array.from(
+			{ length: 1005 },
+			(_, i) => `const l${i + 1} = ${i + 1};`,
+		);
+		fs.writeFileSync(b, base.join("\n") + "\n");
+		stamp(b, -2_000);
+		const facts = new FactStore();
+		const { registry, release, spawned, setRows } = pinnedSetup([]);
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
+		await spawned;
+		const first = base.map((s, i) => (i === 2 ? "const l3 = 30;" : s));
+		fs.writeFileSync(b, first.join("\n") + "\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [{ start: 3, end: 3 }],
+		});
+		const later = [
+			"const inserted = 0;",
+			...first.map((s, i) =>
+				i >= 9 ? `const changed${i + 1} = ${i + 1};` : s,
+			),
+		];
+		fs.writeFileSync(b, later.join("\n") + "\n");
+		stamp(b, -1_000);
+		await dispatch(registry, dir, b, true, RUNNER, {
+			facts,
+			ranges: [
+				{ start: 1, end: 1 },
+				{ start: 11, end: 1006 },
+			],
+		});
+		setRows([{ message: "B-UNTOUCHED-WARN", line: 3 }]);
+		release();
+		await edit;
+		await idle(dir);
+		const delivered = await turnEnd(dir);
+		expect(delivered).not.toContain("B-UNTOUCHED-WARN");
+		expect(delivered).not.toContain("no new findings");
+		expect(delivered).toContain("cannot tell whether 1 more note is new");
 	});
 
 	it("keeps a file created by the first skipped write new across a later write", async () => {
@@ -2241,6 +2294,229 @@ describe("the retry of a PATH-resolved linter (#6520 F12)", () => {
 				});
 			expect(await run.retried(another)).toBe(1);
 			expect(retryRows()).toContain("phpstan:exhausted");
+		},
+	);
+});
+
+describe("a cap-held retry replay keeps what it said (#6523 r11)", () => {
+	function filler(dir: string, chars = 300): string {
+		const file = path.join(dir, "filler.ts");
+		fs.writeFileSync(file, "export const f = 1;\n");
+		const prefix = "Unresolved from this turn — filler.ts:\n";
+		const header = "🔴 STOP — filler blocker";
+		const lines: string[] = [];
+		let remaining = chars - prefix.length - header.length;
+		while (remaining > 1) {
+			const n = Math.min(100, remaining - 1);
+			lines.push("x".repeat(n));
+			remaining -= n + 1;
+		}
+		const summary = [
+			header + "x".repeat(Math.max(0, remaining)),
+			...lines,
+		].join("\n");
+		runtime.blockers.recordInlineBlockers(
+			file,
+			summary,
+			runtime.nextWriteIndex(),
+			["eslint"],
+			[1],
+		);
+		return file;
+	}
+
+	function retryAnswers(
+		answer: (
+			ctx: ReturnType<typeof createDispatchContext>,
+			run: number,
+		) => RunnerResult | Promise<RunnerResult>,
+		timeoutMs?: number,
+	) {
+		const state = { starts: 0 };
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				...(timeoutMs && { timeoutMs }),
+				run: async (ctx) => {
+					state.starts += 1;
+					if (state.starts === 1) {
+						await safeSpawnAsync(process.execPath, ["lint"], {
+							timeout: 40,
+						});
+						return { status: "skipped", diagnostics: [], semantic: "none" };
+					}
+					return answer(ctx, state.starts);
+				},
+			}),
+		);
+		return { state, registry };
+	}
+
+	it("keeps a cap-held partial retry a gap with its reason and older blocker", async () => {
+		const dir = project();
+		const file = write(dir);
+		const bytes = fs.readFileSync(file);
+		const oldBlocker = {
+			...rowOf(file, "OLD-BLOCK", "error", 1, "blocking"),
+			runnerId: RUNNER,
+		};
+		runtime.blockers.recordInlineBlockers(
+			file,
+			"OLD-BLOCK",
+			undefined,
+			[RUNNER],
+			[1],
+			{ size: bytes.length, sha256: hashContentBytes(bytes) },
+			[oldBlocker],
+			undefined,
+			Date.now() - 10_000,
+			SESSION,
+		);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "failed",
+			failureKind: "parser_error",
+			failureMessage: "exited 1",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "R11-PART")],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const fillerFile = filler(dir, 300);
+		const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+		const saved = cap.maxChars;
+		cap.maxChars = 330;
+		try {
+			await handleTurnEndOnly(dir);
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			cap.maxChars = saved;
+			const delivered = await turnEnd(dir);
+			expect(delivered).toContain(
+				"Deferred runner slow-lint retry, a.ts: The retry did not finish: exited 1. This file is not checked.",
+			);
+			expect(delivered).toContain("R11-PART");
+			expect(delivered).not.toContain("retry, undefined");
+			expect(delivered).not.toContain("checked clean");
+			expect(delivered.match(/Deferred runner slow-lint retry/g)).toHaveLength(
+				1,
+			);
+			expect(runtime.blockers.getInlineBlockerDiagnostics(file)).toHaveLength(
+				1,
+			);
+		} finally {
+			cap.maxChars = saved;
+		}
+	});
+
+	it("keeps a cap-held no-new-findings closing line", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "R11-OLD")],
+		}));
+		await dispatch(registry, dir, file, true, RUNNER, {
+			prepare(facts, ctx) {
+				facts.setBoundedSessionFact(deltaBaselineFactKey(ctx.filePath), [
+					rowOf(ctx.filePath, "R11-OLD"),
+				]);
+			},
+		});
+		await idle(dir);
+		const fillerFile = filler(dir, 300);
+		const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+		const saved = cap.maxChars;
+		cap.maxChars = 330;
+		try {
+			await handleTurnEndOnly(dir);
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			const delivered = await turnEnd(dir);
+			expect(delivered).toContain("a.ts: no new findings");
+			expect(delivered).not.toContain("checked clean");
+		} finally {
+			cap.maxChars = saved;
+		}
+	});
+
+	it("keeps a cap-held closing line through two holds", async () => {
+		const dir = project();
+		const file = write(dir);
+		markDisposition(
+			dir,
+			{
+				cwd: dir,
+				filePath: path.resolve(file),
+				tool: RUNNER,
+				rule: "R11-SUPP",
+				message: "R11-SUPP",
+				line: 1,
+				content: fs.readFileSync(file, "utf8"),
+			},
+			"suppress",
+		);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "R11-SUPP")],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const fillerFile = filler(dir, 300);
+		const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+		const saved = cap.maxChars;
+		cap.maxChars = 330;
+		try {
+			await handleTurnEndOnly(dir);
+			runtime.beginTurn();
+			await handleTurnEndOnly(dir);
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			const delivered = await turnEnd(dir);
+			expect(delivered).toContain("1 finding suppressed by your marks");
+			expect(delivered).not.toContain("checked clean");
+		} finally {
+			cap.maxChars = saved;
+		}
+	});
+
+	it.each([10, 90])(
+		"keeps a partial retry's findings when it settles %ims around the dispatcher deadline",
+		async (delayMs) => {
+			const dir = project();
+			const file = write(dir);
+			const { registry } = retryAnswers(async (ctx) => {
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+				return {
+					status: "failed",
+					failureKind: "parser_error",
+					failureMessage: "exited 1",
+					semantic: "warning",
+					diagnostics: [rowOf(ctx.filePath, "R11-LATE-PART")],
+				};
+			}, 60);
+			await dispatch(registry, dir, file);
+			await idle(dir);
+			const delivered = await turnEnd(dir);
+			expect(delivered).toContain("R11-LATE-PART");
+			expect(delivered).toContain(
+				"Deferred runner slow-lint retry, a.ts: The retry did not finish: exited 1. This file is not checked.",
+			);
+			expect(delivered).not.toContain("timed out after");
+			expect(delivered).not.toContain("checked clean");
 		},
 	);
 });

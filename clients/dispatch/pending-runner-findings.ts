@@ -44,6 +44,12 @@ export interface PendingRunnerFindings {
 	 * turn-end delivery holds in `clients/runtime-turn.ts`.
 	 */
 	deliveryReplay?: true | undefined;
+	/**
+	 * #6523 r11: the closing line a cap-held retry owed, carried verbatim so the
+	 * replay says what it would have said then unless the file changed since.
+	 * One field for every closing outcome; absent on a rows-only replay.
+	 */
+	retryNote?: string | undefined;
 }
 
 interface PendingRunnerPromise extends Omit<PendingRunnerFindings, "result"> {
@@ -72,6 +78,7 @@ function settledSnapshot(entry: PendingRunnerPromise): PendingRunnerFindings {
 		sessionId: entry.sessionId,
 		carriedFromTurnKey: entry.carriedFromTurnKey,
 		deliveryReplay: entry.deliveryReplay,
+		retryNote: entry.retryNote,
 		result: entry.result,
 	};
 }
