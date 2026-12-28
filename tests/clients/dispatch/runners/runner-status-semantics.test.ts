@@ -1194,8 +1194,8 @@ describe("runner status/semantic edge cases", () => {
 			);
 
 			const result = await runner.run(ctx(filePath, env.tmpDir) as never);
-			expect(result.status).toBe("skipped");
-			expect(result.skipReason).toBe("no-diagnostics");
+			expect(result.status).toBe("deferred");
+			expect(result.skipReason).toBeUndefined();
 			expect(result.primaryNoDiagnostics).toBe(true);
 			expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
 			expect(result.deferredServerIds).toEqual(["opengrep"]);
@@ -1649,6 +1649,62 @@ describe("runner status/semantic edge cases", () => {
 				}
 			},
 		);
+
+		// #6175 r4: a warm reply that answered one scanner and deferred another,
+		// followed by a local retry that declares the primary no-diagnostics and
+		// answered nothing of its own, keeps the warm findings and the answered id.
+		// The terminal verdict is computed after the merge.
+		it("keeps a warm answered scanner's findings beside a local no-diagnostics skip (#6175)", async () => {
+			const runner = (
+				await import("../../../../clients/dispatch/runners/lsp.js")
+			).default;
+			const env = setupTestEnvironment("pi-lens-lsp-6175-merge-");
+			try {
+				const { reachedNoVerdict } =
+					await import("../../../../clients/dispatch/types.js");
+				fs.writeFileSync(warmFile(env.tmpDir), "const x = 1;\n");
+				const warmRow = {
+					severity: 1,
+					message: "warm opengrep finding",
+					source: "opengrep",
+					serverId: "opengrep",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+				};
+				const answer = await incumbentAnswer(env.tmpDir, {
+					diags: [warmRow],
+					primaryNoDiagnostics: true,
+					primaryAnswered: false,
+					diagnosticsUnsupportedServerIds: ["cmake"],
+					answeredServerIds: ["opengrep"],
+					unconfirmedServerIds: ["typos"],
+					deferredServerIds: ["typos"],
+					binding: { boundToCurrentDisk: true },
+				});
+				warmAttach.diagnostics.mockResolvedValue(answer);
+				touchFile.mockResolvedValueOnce(
+					diagsResult([], {
+						skipReason: "no-diagnostics",
+						primaryNoDiagnostics: true,
+						diagnosticsUnsupportedServerIds: ["cmake"],
+					}),
+				);
+				const result = await runner.run(
+					ctx(warmFile(env.tmpDir), env.tmpDir) as never,
+				);
+				expect(
+					result.diagnostics.map((d: { message: string }) => d.message),
+				).toContain("warm opengrep finding");
+				expect(result.answeredServerIds).toEqual(["opengrep"]);
+				expect(result.unconfirmedServerIds).toEqual(["typos"]);
+				expect(result.primaryNoDiagnostics).toBe(true);
+				expect(reachedNoVerdict(result)).toBe(true);
+			} finally {
+				env.cleanup();
+			}
+		});
 
 		// Mixed builds: an incumbent built before #5030 sends no binding. The
 		// absence is "not current", never "current" (the same fail-closed rule the

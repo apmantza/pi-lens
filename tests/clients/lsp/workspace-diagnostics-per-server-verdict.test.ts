@@ -175,7 +175,44 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		expect(result.unconfirmedServerIds).toEqual(["opengrep"]);
 	});
 
-	it("treats an auxiliary clean answer beside a no-diagnostics primary as its answer (#6175)", async () => {
+	it("keeps an auxiliary clean answer beside a no-diagnostics primary out of the cache (#6175)", async () => {
+		const filePath = path.join(root, "CMakeLists.txt");
+		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		const touchFile = vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			answeredServerIds: ["opengrep"],
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(result.primaryNoDiagnostics).toBe(true);
+		expect(result.answeredServerIds).toEqual(["opengrep"]);
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
+		await service.runWorkspaceDiagnostics(root, { files: [filePath] });
+		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("keeps an answered auxiliary beside a no-diagnostics primary unconfirmed and uncached (#6175)", async () => {
 		const filePath = path.join(root, "CMakeLists.txt");
 		fs.writeFileSync(filePath, "cmake_minimum_required(VERSION 3.10)\n");
 
@@ -190,21 +227,36 @@ describe("#1549 workspace sweep per-server verdict", () => {
 			primarySpawnInFlight: false,
 		} as never);
 		vi.spyOn(service, "touchFile").mockResolvedValue({
-			diags: [],
+			diags: [
+				{
+					severity: 1,
+					message: "aux finding",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
 			primaryNoDiagnostics: true,
 			primaryAnswered: false,
 			diagnosticsUnsupportedServerIds: ["cmake"],
 			answeredServerIds: ["opengrep"],
+			unconfirmedServerIds: ["typos"],
 		} as never);
 
 		const [result] = await service.runWorkspaceDiagnostics(root, {
 			files: [filePath],
 		});
 
-		expect(result.timedOut).toBeUndefined();
-		expect(result.unconfirmedReason).toBeUndefined();
-		expect(result.primaryNoDiagnostics).toBe(true);
-		expect(result.answeredServerIds).toEqual(["opengrep"]);
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("no-diagnostics");
+		expect(result.diagnostics).toHaveLength(1);
+		expect(result.unconfirmedServerIds).toEqual(["typos"]);
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
 	});
 
 	it("keeps an answered primary's empty sweep result confirmed", async () => {

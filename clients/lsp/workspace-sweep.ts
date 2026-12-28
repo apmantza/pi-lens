@@ -46,7 +46,6 @@ import {
 import {
 	type BoundToCurrentDisk,
 	hashDiagnosticContent,
-	noDiagnosticsStatus,
 	type PrimaryUnavailableCause,
 	primaryUnavailableCause,
 	type TouchFileResult,
@@ -1598,15 +1597,6 @@ export class WorkspaceSweep {
 				const primaryNoDiagnostics = touchResult?.primaryNoDiagnostics === true;
 				const noDiagnosticsDeclined =
 					touchResult?.skipReason === "no-diagnostics";
-				const noDiag = noDiagnosticsStatus({
-					primaryNoDiagnostics,
-					skipReason: touchResult?.skipReason,
-					answeredServerIds: touchResult?.answeredServerIds,
-					unconfirmedServerIds,
-					deferredServerIds: touchResult?.deferredServerIds,
-				});
-				const noDiagAnswered =
-					noDiag !== undefined && noDiag.answeredServerIds.length > 0;
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
@@ -1614,14 +1604,12 @@ export class WorkspaceSweep {
 				// touch is neither inconclusive nor coverage-gapped, so reading
 				// only those two persisted it as confirmed clean below. The
 				// touch's own verdict is the one shared answer.
-				// #6175: an auxiliary that answered beside a no-diagnostics primary
-				// is its answer (clean or findings), not a timeout.
 				const primaryAnswered = touchPrimaryAnswered(touchResult);
 				const timedOut =
 					touchResult === undefined ||
 					inconclusive ||
 					declinedOutsideRoot ||
-					(!primaryAnswered && !noDiagAnswered);
+					!primaryAnswered;
 				if (timedOut) timedOutFiles += 1;
 				// #1618: WHY, in priority order — the outer deadline (nothing came
 				// back at all) outranks an inner inconclusive signal, which outranks
@@ -1643,7 +1631,7 @@ export class WorkspaceSweep {
 										]
 									: "inconclusive"
 								: !primaryAnswered
-									? noDiagnosticsDeclined
+									? primaryNoDiagnostics || noDiagnosticsDeclined
 										? "no-diagnostics"
 										: "primary_no_diagnostics"
 									: undefined;

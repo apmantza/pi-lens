@@ -3471,6 +3471,17 @@ async function formatFullMode(
 		)
 			? ""
 			: "; re-run mode=full to retry them";
+	const noDiagnosticsAnsweredServerIds = [
+		...new Set(
+			unconfirmedLspResults
+				.filter((result) => result.primaryNoDiagnostics === true)
+				.flatMap((result) => result.answeredServerIds ?? []),
+		),
+	].sort((a, b) => Number(a > b) - Number(a < b));
+	const noDiagnosticsAnsweredNote =
+		noDiagnosticsAnsweredServerIds.length > 0
+			? `\n\n⚠ No server checks this file (the server reports no diagnostics); ${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(", ")}.`
+			: "";
 	const unconfirmedLspNote =
 		unconfirmedLspResults.length > 0
 			? `\n\n⚠ LSP sweep: ${confirmedLspResults.length} file(s) confirmed via LSP, ` +
@@ -3481,7 +3492,7 @@ async function formatFullMode(
 					.map((result) => result.filePath)
 					.join(
 						", ",
-					)}${unconfirmedLspResults.length > 20 ? ", …" : ""}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).`
+					)}${unconfirmedLspResults.length > 20 ? ", …" : ""}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).${noDiagnosticsAnsweredNote}`
 			: "";
 	// Code-unit comparator (#1883): this list ships as the
 	// `unconfirmedLspServerIds` structured field and as the lane names in the

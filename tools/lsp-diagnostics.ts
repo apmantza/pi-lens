@@ -80,7 +80,6 @@ import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import {
 	combinePrimaryUnavailableCauses,
 	hashDiagnosticContent,
-	noDiagnosticsIsWholeResult,
 	noDiagnosticsStatus,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	primaryUnavailableCause,
@@ -339,7 +338,7 @@ type FileDiagnosticResult = {
 	skipReason?: "outside-project-root" | "no-diagnostics";
 	/** #6175: every primary declares it reports no diagnostics (primary fact only). */
 	primaryNoDiagnostics?: true;
-	/** #6175: auxiliaries that answered clean beside a no-diagnostics primary. */
+	/** #6175: auxiliaries that answered beside a no-diagnostics primary. */
 	answeredServerIds?: readonly string[];
 	/** #6175: auxiliaries that did not answer beside a no-diagnostics primary. */
 	unconfirmedServerIds?: readonly string[];
@@ -462,7 +461,7 @@ function noDiagnosticsFilesLine(
 	formatFile: (file: string) => string = toDisplayPath,
 ): string | undefined {
 	const files = results.filter(
-		(result) => result.skipReason === "no-diagnostics",
+		(result) => noDiagnosticsStatus(result) !== undefined,
 	);
 	if (files.length === 0) return undefined;
 	const shown = files.slice(0, 5).map((result) => formatFile(result.file));
@@ -1578,30 +1577,6 @@ async function resolvePrimaryVerdict(
 		diagnostics: raw,
 		unanswered,
 	});
-	const noDiag = noDiagnosticsStatus({
-		primaryNoDiagnostics: collected.primaryNoDiagnostics,
-		skipReason: collected.skipReason,
-		answeredServerIds: collected.answeredServerIds,
-		unconfirmedServerIds: collected.unconfirmedServerIds,
-	});
-	if (noDiag) {
-		if (noDiag.unconfirmedServerIds.length > 0) {
-			return {
-				confirmation: "unconfirmed",
-				diagnostics: raw,
-				unanswered: true,
-			};
-		}
-		if (!noDiagnosticsIsWholeResult(noDiag)) {
-			return {
-				confirmation:
-					applySeverityFilter(raw, severity).length === 0 ? "clean" : undefined,
-				diagnostics: raw,
-				unanswered: false,
-			};
-		}
-		return { confirmation: undefined, diagnostics: raw, unanswered: true };
-	}
 	if (
 		collected.primaryDiagnosticsUnsupported ||
 		collected.skipReason !== undefined ||
@@ -2379,6 +2354,10 @@ async function collectFileDiagnosticResult(
 			inconclusiveReason: STALE_RISK_REASON,
 		}),
 		...(rootFallback && { rootFallback }),
+		...(primaryNoDiagnostics &&
+			confirmation === "unconfirmed" && {
+				inconclusiveReason: SKIP_REASON_PHRASE["no-diagnostics"],
+			}),
 		...(primaryNoDiagnostics && { primaryNoDiagnostics: true as const }),
 		...(answeredServerIds.length > 0 && {
 			answeredServerIds: [...answeredServerIds],
@@ -2770,7 +2749,7 @@ async function runFileDiagnostics(
 	});
 	const auxiliaryAnsweredLine =
 		noDiag !== undefined && noDiag.answeredServerIds.length > 0
-			? `Auxiliary answered clean: ${noDiag.answeredServerIds.join(", ")}.`
+			? `Auxiliary answered: ${noDiag.answeredServerIds.join(", ")}.`
 			: undefined;
 
 	let text: string;
@@ -2785,6 +2764,7 @@ async function runFileDiagnostics(
 		].join("\n");
 	} else {
 		const lines = [primaryLine, ""];
+		if (auxiliaryAnsweredLine) lines.push(auxiliaryAnsweredLine, "");
 		if (primaryDiags.length > 0) {
 			lines.push(...primaryDiags.map(formatDiag), "");
 		}
@@ -2871,6 +2851,7 @@ type AuxiliaryUnconfirmedTally = {
 	count: number;
 	serverIds: readonly string[];
 	primaryNoDiagnostics: boolean;
+	answeredServerIds: readonly string[];
 };
 
 function tallyConfirmation(results: FileDiagnosticResult[]): {
@@ -2894,6 +2875,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 	let auxiliaryUnconfirmedCount = 0;
 	const auxiliaryUnconfirmedServerIds = new Set<string>();
 	let auxiliaryUnconfirmedPrimaryNoDiagnostics = false;
+	const auxiliaryUnconfirmedAnsweredServerIds = new Set<string>();
 	let tooLarge = 0;
 	for (const result of results) {
 		if (result.tooLargeReason) {
@@ -2937,7 +2919,14 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 					notChecked.push(serverNotReadyText(result.serverNotReady));
 				else if (result.unanswered) notChecked.push(NO_ANSWER_REASON);
 				else if (result.staleRisk) notChecked.push(STALE_RISK_REASON);
-				else if (result.skipReason)
+				else if (result.primaryNoDiagnostics === true) {
+					const answered = result.answeredServerIds ?? [];
+					notChecked.push(
+						`no server checks this file (the server reports no diagnostics)${
+							answered.length > 0 ? `; ${answered.join(", ")} answered` : ""
+						}`,
+					);
+				} else if (result.skipReason)
 					notChecked.push(SKIP_REASON_PHRASE[result.skipReason]);
 				else if (result.timedOut) timedOut += 1;
 			}
@@ -2970,6 +2959,9 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 				for (const serverId of result.unconfirmedAuxiliaryServerIds) {
 					auxiliaryUnconfirmedServerIds.add(serverId);
 				}
+				for (const serverId of result.answeredServerIds ?? []) {
+					auxiliaryUnconfirmedAnsweredServerIds.add(serverId);
+				}
 			}
 		} else if (classifyBatchFileOutcome(result) === "clean") {
 			// Unsupported, unavailable and failed files were never checked.
@@ -2991,6 +2983,7 @@ function tallyConfirmation(results: FileDiagnosticResult[]): {
 			count: auxiliaryUnconfirmedCount,
 			serverIds: [...auxiliaryUnconfirmedServerIds],
 			primaryNoDiagnostics: auxiliaryUnconfirmedPrimaryNoDiagnostics,
+			answeredServerIds: [...auxiliaryUnconfirmedAnsweredServerIds],
 		},
 		tooLarge,
 	};
@@ -3001,10 +2994,6 @@ function classifyBatchFileOutcome(
 ): BatchFileOutcome {
 	if (result.error) return "failed";
 	if (result.tooLargeReason) return "too_large";
-	if (result.skipReason === "no-diagnostics" && result.diagnostics.length === 0)
-		return (result.unconfirmedAuxiliaryServerIds?.length ?? 0) > 0
-			? "inconclusive"
-			: "unsupported";
 	// #4322: this read acquired no client at all, and a primary resolved a root
 	// for the file. The result is unconfirmed, but "unavailable" names why.
 	if (result.noClientAnswered && result.primaryUnavailable !== undefined) {
@@ -3115,6 +3104,7 @@ function unconfirmedReasonClause(
 		count: 0,
 		serverIds: [],
 		primaryNoDiagnostics: false,
+		answeredServerIds: [],
 	},
 ): string {
 	// #4322: a fourth, disjoint reason — no language server answered at all.
@@ -3159,8 +3149,12 @@ function unconfirmedReasonClause(
 			auxiliaryUnconfirmed.serverIds.length === 1
 				? `auxiliary server ${names}`
 				: `auxiliary servers ${names}`;
+		const answeredNote =
+			auxiliaryUnconfirmed.answeredServerIds.length > 0
+				? `; ${auxiliaryUnconfirmed.answeredServerIds.join(", ")} answered`
+				: "";
 		const primaryNote = auxiliaryUnconfirmed.primaryNoDiagnostics
-			? "no server checks the file (the server reports no diagnostics)"
+			? `no server checks the file (the server reports no diagnostics)${answeredNote}`
 			: "primary confirmed clean";
 		const head =
 			auxiliaryUnconfirmed.count === unconfirmed

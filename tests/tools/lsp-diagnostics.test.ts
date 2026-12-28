@@ -3431,7 +3431,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		}
 	}
 
-	it("a declared no-diagnostics primary says no server checks the file, not unconfirmed or clean (#6175)", async () => {
+	it("a declared no-diagnostics primary is unconfirmed and says no server checks the file (#6175)", async () => {
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
 			diags: [],
 			skipReason: "no-diagnostics",
@@ -3440,18 +3440,19 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		});
 		const single = await check({ severity: "all" });
 		expect(single.text).toContain("no server checks this file");
-		expect(single.text).not.toContain("unconfirmed");
-		expect(single.details?.unconfirmed).toBe(false);
+		expect(single.text).not.toContain("confirmed clean");
+		expect(single.details?.unconfirmed).toBe(true);
 		const batch = await check({ paths: true, severity: "all" });
 		expect(batch.details?.outcomeCounts).toMatchObject({
-			unsupported: 1,
+			inconclusive: 1,
+			unsupported: 0,
 			clean: 0,
 		});
-		expect(batch.details?.outcomeCounts?.unconfirmed ?? 0).toBe(0);
+		expect(batch.details?.unconfirmedFiles).toBe(1);
 		expect(batch.text).toContain("no server checks this file");
 	});
 
-	it("a directory scan names a declared no-diagnostics file and does not count it unconfirmed (#6175)", async () => {
+	it("a directory scan names a declared no-diagnostics file as unconfirmed (#6175)", async () => {
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
 			diags: [],
 			skipReason: "no-diagnostics",
@@ -3474,10 +3475,11 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 				"no server checks this file",
 			);
 			expect(result.details?.outcomeCounts).toMatchObject({
-				unsupported: 1,
+				inconclusive: 1,
+				unsupported: 0,
 				clean: 0,
 			});
-			expect(result.details?.outcomeCounts?.unconfirmed ?? 0).toBe(0);
+			expect(result.details?.unconfirmedFiles).toBe(1);
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -3513,7 +3515,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(batch.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
 	});
 
-	it("shows an auxiliary clean answer beside a no-diagnostics primary (#6175)", async () => {
+	it("keeps an auxiliary clean answer beside a no-diagnostics primary unconfirmed (#6175)", async () => {
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
 			diags: [],
 			primaryNoDiagnostics: true,
@@ -3523,18 +3525,58 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		});
 		const single = await check({ severity: "all" });
 		expect(single.text).toContain("no server checks this file");
-		expect(single.text).toContain("Auxiliary answered clean: opengrep.");
+		expect(single.text).toContain("Auxiliary answered: opengrep.");
+		expect(single.text).not.toContain("answered clean");
 		expect(single.text).not.toContain(
 			"a custom server with no pull provider has not published diagnostics yet",
 		);
-		expect(single.details?.unconfirmed).toBe(false);
+		expect(single.details?.unconfirmed).toBe(true);
 		const batch = await check({ paths: true, severity: "all" });
 		expect(batch.text).not.toContain("silent-on-clean");
-		expect(batch.details?.outcomeCounts).toMatchObject({ clean: 1 });
-		expect(batch.details?.unconfirmedFiles).toBe(0);
+		expect(batch.text).toContain("no server checks this file");
+		expect(batch.text).toContain("opengrep answered");
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			inconclusive: 1,
+			clean: 0,
+		});
+		expect(batch.details?.unconfirmedFiles).toBe(1);
 	});
 
-	it("delivers auxiliary findings beside a no-diagnostics primary (#6175)", async () => {
+	it("a directory scan names an answered auxiliary beside a no-diagnostics file (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6175-dir-"));
+		fs.writeFileSync(
+			path.join(tmpDir, "probe.ts"),
+			"export const value = 1;\n",
+		);
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-6175-dir-aux",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("no server checks this file");
+			expect(text).toContain("opengrep answered");
+			expect(result.details?.outcomeCounts).toMatchObject({
+				inconclusive: 1,
+				clean: 0,
+			});
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("delivers auxiliary findings beside a no-diagnostics primary without confirming it (#6175)", async () => {
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
 			diags: [
 				{
@@ -3556,14 +3598,74 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		const single = await check({ severity: "all" });
 		expect(single.text).toContain("no server checks this file");
 		expect(single.text).toContain("Auxiliary findings (1)");
+		expect(single.text).toContain("Auxiliary answered: opengrep.");
+		expect(single.text).not.toContain("answered clean");
 		expect(single.text).not.toContain(
 			"a custom server with no pull provider has not published diagnostics yet",
 		);
-		expect(single.details?.unconfirmed).toBe(false);
+		expect(single.details?.unconfirmed).toBe(true);
+		expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
+		expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
 		const batch = await check({ paths: true, severity: "all" });
 		expect(batch.text).not.toContain("silent-on-clean");
-		expect(batch.details?.outcomeCounts).toMatchObject({ findings: 1 });
-		expect(batch.details?.unconfirmedFiles).toBe(0);
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			inconclusive: 1,
+			findings: 0,
+		});
+		expect(batch.details?.unconfirmedFiles).toBe(1);
+	});
+
+	it("does not replace stored findings or claim lsp coverage from an answered auxiliary (#6175)", async () => {
+		const onConfirmedNoBlockers = vi.fn();
+		// The real store returns false for an incomplete reconcile, so the
+		// callback below only fires when the read claimed a complete answer.
+		reconcileScanDiagnosticsMock.mockImplementation(
+			(
+				_file: unknown,
+				_diags: unknown,
+				_confirmed: unknown,
+				_writeIndex: unknown,
+				_observedAt: unknown,
+				incomplete: unknown,
+			) => incomplete !== true,
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				{
+					severity: 2,
+					message: "aux warning",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6175-store-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			await createLspDiagnosticsTool(() => 1, onConfirmedNoBlockers).execute(
+				"diag-6175-store",
+				{ path: file, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			);
+			expect(onConfirmedNoBlockers).not.toHaveBeenCalled();
+			expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
+			expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
 	});
 
 	it("carries the primary fact and auxiliary answer from a warm incumbent (#6175)", async () => {
@@ -3582,12 +3684,13 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		});
 		const single = await check({ severity: "all" });
 		expect(single.text).toContain("no server checks this file");
-		expect(single.text).toContain("Auxiliary answered clean: typos.");
+		expect(single.text).toContain("Auxiliary answered: typos.");
+		expect(single.text).not.toContain("answered clean");
 		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — opengrep");
 		expect(single.details?.unconfirmed).toBe(true);
 	});
 
-	it("treats an auxiliary clean answer beside a no-diagnostics primary as proven, not unanswered (#6175)", async () => {
+	it("keeps an auxiliary clean answer beside a no-diagnostics primary unconfirmed, not proven (#6175)", async () => {
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
 			diags: [],
 			primaryNoDiagnostics: true,
@@ -3607,7 +3710,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 				source: "lsp_diagnostics",
 				sessionId: undefined,
 			});
-			expect(check.verdict.confirmation).toBe("clean");
+			expect(check.verdict.confirmation).toBe("unconfirmed");
 			expect(check.verdict.unanswered).toBe(false);
 		} finally {
 			removeTempDirSync(tmpDir);
@@ -3638,7 +3741,10 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		const single = await check({ severity: "all" });
 		expect(single.text).toContain("Auxiliary findings (1)");
 		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — typos");
+		expect(single.text).toContain("Auxiliary answered: opengrep.");
 		expect(single.details?.unconfirmed).toBe(true);
+		expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
+		expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
 	});
 
 	// Recurrence: the getDiagnostics fallback (the touch resolved no client)

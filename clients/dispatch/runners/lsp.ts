@@ -235,6 +235,7 @@ const lspRunner: RunnerDefinition = {
 		// diagnostics means clean".
 		let unconfirmedServerIds: readonly string[] = [];
 		let primaryNoDiagnostics = false;
+		let skippedNoDiagnostics = false;
 		let deferredServerIds: readonly string[] = [];
 		// Deferred warm auxiliaries whose local retry failed and owns no pair.
 		let deferredWarmServerIds: readonly string[] = [];
@@ -534,19 +535,6 @@ const lspRunner: RunnerDefinition = {
 			// list is no answer. The skip states its own cause: no server failed.
 			if (touched?.skipReason === "outside-project-root")
 				return skipped("outside-project-root");
-			if (touched?.skipReason === "no-diagnostics") {
-				const gap = touchCoverageGap(touched);
-				return withVerdictFields(skipped("no-diagnostics"), {
-					...(touched.primaryNoDiagnostics === true && {
-						primaryNoDiagnostics: true as const,
-					}),
-					...(gap.length > 0 && { unconfirmedServerIds: [...gap] }),
-					...(touched.deferredServerIds !== undefined &&
-						touched.deferredServerIds.length > 0 && {
-							deferredServerIds: [...touched.deferredServerIds],
-						}),
-				});
-			}
 			if (touched === undefined) {
 				lspClientReady = false;
 			} else {
@@ -578,6 +566,7 @@ const lspRunner: RunnerDefinition = {
 				deferredServerIds = touched.deferredServerIds ?? [];
 				answeredServerIds = touched.answeredServerIds ?? [];
 				primaryNoDiagnostics = touched.primaryNoDiagnostics === true;
+				skippedNoDiagnostics = touched.skipReason === "no-diagnostics";
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
 				// #6218: a row citing a line this file does not have is the answer's
@@ -844,6 +833,7 @@ const lspRunner: RunnerDefinition = {
 			// withdraws the claim of FULL coverage (the coverage notice) and keeps
 			// that auxiliary's own recorded blockers. #1470/#1493: a hung or silent
 			// scanner must not read as a clean bill of health on the security lane.
+			const skipNoDiagnostics = skippedNoDiagnostics;
 			const fields: VerdictFields =
 				deferredServerIds.length > 0
 					? {
@@ -857,6 +847,9 @@ const lspRunner: RunnerDefinition = {
 					: unconfirmedServerIds.length > 0
 						? {
 								unconfirmedServerIds: [...unconfirmedServerIds],
+								...(skipNoDiagnostics && {
+									skipReason: "no-diagnostics" as const,
+								}),
 								...answered,
 								...(primaryNoDiagnostics && {
 									primaryNoDiagnostics: true as const,
@@ -865,6 +858,9 @@ const lspRunner: RunnerDefinition = {
 						: {
 								rawOutput: "no-diagnostics",
 								...(withheldNotice !== undefined && { withheldNotice }),
+								...(skipNoDiagnostics && {
+									skipReason: "no-diagnostics" as const,
+								}),
 								...answered,
 								...(primaryNoDiagnostics && {
 									primaryNoDiagnostics: true as const,
@@ -877,6 +873,9 @@ const lspRunner: RunnerDefinition = {
 					deferredServerIds.length > 0 || unconfirmedServerIds.length > 0
 						? fields
 						: {
+								...(skipNoDiagnostics && {
+									skipReason: "no-diagnostics" as const,
+								}),
 								...answered,
 								...(primaryNoDiagnostics && {
 									primaryNoDiagnostics: true as const,

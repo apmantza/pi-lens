@@ -559,11 +559,11 @@ export function touchCoverageGap(
 
 /**
  * #6175: the auxiliary coverage carried beside a primary that reports no
- * diagnostics. `answeredServerIds` are auxiliaries whose answer (clean, since
- * findings would be in `.diags`) stands beside the primary fact;
+ * diagnostics. `answeredServerIds` are auxiliaries whose answer stands beside
+ * the primary fact (findings, if any, ride in `.diags`);
  * `unconfirmedServerIds`/`deferredServerIds` are the auxiliary gap, named
- * exactly as beside a normal primary. When all three are empty the primary's
- * fact is the whole result: no server checks this file.
+ * exactly as beside a normal primary. The primary's fact never makes the
+ * result clean, confirmed, or cached.
  */
 export interface NoDiagnosticsStatus {
 	answeredServerIds: readonly string[];
@@ -599,16 +599,6 @@ export function noDiagnosticsStatus(
 		unconfirmedServerIds: input.unconfirmedServerIds ?? [],
 		deferredServerIds: input.deferredServerIds ?? [],
 	};
-}
-
-/** True when the primary's no-diagnostics fact is the whole result. */
-export function noDiagnosticsIsWholeResult(
-	status: NoDiagnosticsStatus,
-): boolean {
-	return (
-		status.answeredServerIds.length === 0 &&
-		status.unconfirmedServerIds.length === 0
-	);
 }
 
 /**

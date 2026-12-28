@@ -88,7 +88,7 @@
    "\"confirmed diagnostic result failed during widget reconciliation\"",
    "`${formatted.content[0].text}\\n\\n${withheldText}`",
    "`\\n\\n⚠ LSP sweep: ${confirmedLspResults.length} file(s) confirmed via LSP, `",
-   "`${unconfirmedLspResults.length} unconfirmed (${formatUnconfirmedReasonClause( unconfirmedByReason, )})${serverBreakdownClause} — NOT the same as 0 diagnostics for: ${unconfirmedLspResults .slice(0, 20) .map((result) => result.filePath) .join( \", \", )}${unconfirmedLspResults.length > 20 ? \", …\" : \"\"}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).`",
+   "`${unconfirmedLspResults.length} unconfirmed (${formatUnconfirmedReasonClause( unconfirmedByReason, )})${serverBreakdownClause} — NOT the same as 0 diagnostics for: ${unconfirmedLspResults .slice(0, 20) .map((result) => result.filePath) .join( \", \", )}${unconfirmedLspResults.length > 20 ? \", …\" : \"\"}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).${noDiagnosticsAnsweredNote}`",
    "`\\n\\n⚠ Auxiliary coverage incomplete: ${uncoveredScannerIds.join(\", \")} did not answer for ${partiallyCoveredLspResults.length} file(s). Findings from answering servers are included; this is not a clean verdict for the named scanner lane(s).`",
    "\"Switched off, not run (auxiliary LSP)\"",
    "`\\n\\nLSP sweep findings: ${lspPrimaryVsAuxiliary.primary} primary (language server), `",
@@ -132,7 +132,8 @@
    "`⚠ ${unchecked.length} file${unchecked.length === 1 ? \"\" : \"s\"} not checked, so no findings is not a clean result: ${named.join(\"; \")}${more > 0 ? `; +${more} more` : \"\"}.${notes.join(\"\")}`",
    "`${recordsHeld.line}\\n`",
    "`\\n${recordsHeld.line}`",
-   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`"
+   "`\\n\\n⚠ Not checked again by this run: ${keptRows} stored finding(s) from ${[...keptIds].sort((a, b) => Number(a > b) - Number(a < b)).join(\", \")}, shown from an earlier check.`",
+   "`\\n\\n⚠ No server checks this file (the server reports no diagnostics); ${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}.`"
   ],
   "neutral": [
    "\"refreshRunners not requested this call (quick mode) — pass \"",
@@ -274,9 +275,9 @@
  "tools/lsp-diagnostics.ts": {
   "claim": {
    "\"clean\"": {
-    "count": 5,
+    "count": 4,
     "producer": "own",
-    "why": "outcome and confirmation values: every file and server answered with no findings, including an auxiliary answered clean beside a no-diagnostics primary"
+    "why": "outcome and confirmation values: every file and server answered with no findings"
    },
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: confirmed clean.`": {
     "count": 1,
@@ -318,11 +319,6 @@
     "count": 1,
     "producer": "own",
     "why": "batch count line from classifyBatchFileOutcome"
-   },
-   "`Auxiliary answered clean: ${noDiag.answeredServerIds.join(\", \")}.`": {
-    "count": 1,
-    "producer": "own",
-    "why": "auxiliary server answered clean for these bytes beside a no-diagnostics primary; noDiag.answeredServerIds names it"
    }
   },
   "finding": [
@@ -490,7 +486,10 @@
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: ${listed}unconfirmed — ${STALE_RISK_REASON}. NOT the same as 0 diagnostics.`",
    "`${files.length} file${files.length === 1 ? \"\" : \"s\"} where no server checks this file: ${shown.join(\", \")}${more > 0 ? ` (+${more} more)` : \"\"}.`",
    "`Primary LSP${primaryId ? ` (${primaryId})` : \"\"}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`",
-   "\"no server checks the file (the server reports no diagnostics)\""
+   "`Auxiliary answered: ${noDiag.answeredServerIds.join(\", \")}.`",
+   "`no server checks this file (the server reports no diagnostics)${ answered.length > 0 ? `; ${answered.join(\", \")} answered` : \"\" }`",
+   "`; ${auxiliaryUnconfirmed.answeredServerIds.join(\", \")} answered`",
+   "`no server checks the file (the server reports no diagnostics)${answeredNote}`"
   ]
  },
  "index.ts": {

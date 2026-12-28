@@ -899,6 +899,32 @@ function primaryCoverageNotice(
 			}),
 		),
 	];
+	// #6175: the file's language server declares it reports no diagnostics. The
+	// fact is about the primary only; an auxiliary that answered is named beside
+	// it, and an unconfirmed/deferred auxiliary stays the ordinary partial gap.
+	const noDiag = relevant.every((r) => r.runnerId === "lsp")
+		? noDiagnosticsStatus({
+				primaryNoDiagnostics: relevant.some(
+					(r) => r.primaryNoDiagnostics === true,
+				),
+				skipReason: relevant.every((r) => r.skipReason === "no-diagnostics")
+					? "no-diagnostics"
+					: undefined,
+				answeredServerIds: relevant.flatMap((r) => r.answeredServerIds ?? []),
+				unconfirmedServerIds: relevant.flatMap(
+					(r) => r.unconfirmedServerIds ?? [],
+				),
+				deferredServerIds: relevant.flatMap((r) => r.deferredServerIds ?? []),
+			})
+		: undefined;
+	const noDiagAnswered = noDiag ? [...new Set(noDiag.answeredServerIds)] : [];
+	const noDiagAttribution = noDiag
+		? `no server checks this file (the server reports no diagnostics)${
+				noDiagAnswered.length > 0
+					? `; ${noDiagAnswered.join(", ")} answered`
+					: ""
+			}`
+		: "";
 	if (unconfirmedServerIds.length > 0) {
 		const deferredIds = new Set(
 			relevant.flatMap((r) => r.deferredServerIds ?? []),
@@ -960,7 +986,9 @@ function primaryCoverageNotice(
 		if (silentServerIds.length > 0)
 			statusParts.push(`${markerFor(silentServerIds)} silent`);
 		const verdict = unchecked(
-			`${statusParts.join(", ")} (diagnostics are incomplete)`,
+			`${statusParts.join(", ")} (diagnostics are incomplete)${
+				noDiag ? `; ${noDiagAttribution}` : ""
+			}`,
 		);
 		if (dedupe) {
 			if (coverageNoticeSeen.has(onceKey))
@@ -980,6 +1008,9 @@ function primaryCoverageNotice(
 		}
 		if (inconclusiveDetails.length > 0) {
 			coverageParts.push(`cause: ${inconclusiveDetails.join("; ")}.`);
+		}
+		if (noDiag) {
+			coverageParts.push(`primary: ${noDiagAttribution}.`);
 		}
 		return {
 			notice: {
@@ -1084,31 +1115,15 @@ function primaryCoverageNotice(
 		return {
 			verdict: unchecked(`not analyzed (${NO_SERVER_REASON})`),
 		};
-	// #6175: the file's language server declares it reports no diagnostics. The
-	// fact is about the primary only; an auxiliary that answered clean is named
-	// beside it, and an unconfirmed/deferred auxiliary returned above as the
-	// ordinary partial coverage notice.
-	const noDiag = relevant.every((r) => r.runnerId === "lsp")
-		? noDiagnosticsStatus({
-				primaryNoDiagnostics: relevant.some(
-					(r) => r.primaryNoDiagnostics === true,
-				),
-				skipReason: relevant.every((r) => r.skipReason === "no-diagnostics")
-					? "no-diagnostics"
-					: undefined,
-				answeredServerIds: relevant.flatMap((r) => r.answeredServerIds ?? []),
-				unconfirmedServerIds: relevant.flatMap(
-					(r) => r.unconfirmedServerIds ?? [],
-				),
-				deferredServerIds: relevant.flatMap((r) => r.deferredServerIds ?? []),
-			})
-		: undefined;
-	if (noDiag && noDiag.unconfirmedServerIds.length === 0) {
-		const answered = [...new Set(noDiag.answeredServerIds)];
+	if (
+		noDiag &&
+		noDiag.unconfirmedServerIds.length === 0 &&
+		noDiag.deferredServerIds.length === 0
+	) {
 		return {
 			verdict: unchecked(
-				answered.length > 0
-					? `not analyzed (no server checks this file); ${answered.join(", ")} answered clean`
+				noDiagAnswered.length > 0
+					? `not analyzed (no server checks this file); ${noDiagAnswered.join(", ")} answered`
 					: "not analyzed (no server checks this file)",
 			),
 		};

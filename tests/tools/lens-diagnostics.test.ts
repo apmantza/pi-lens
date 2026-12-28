@@ -2685,6 +2685,32 @@ describe("lens_diagnostics mode=full", () => {
 		});
 	});
 
+	it("names an answering scanner beside a no-diagnostics file and keeps it unconfirmed (#6175)", async () => {
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					filePath: "/proj/src/CMakeLists.txt",
+					diagnostics: [],
+					count: 0,
+					timedOut: true,
+					unconfirmedReason: "no-diagnostics",
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			]),
+		};
+		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const text = String(result.content[0].text);
+
+		expect(text).toContain("no server checks this file");
+		expect(text).toContain("opengrep answered");
+		expect(result.details).toMatchObject({
+			lspFilesConfirmed: 0,
+			lspFilesUnconfirmed: 1,
+			clean: false,
+		});
+	});
+
 	// #1618 review round 2: `findFullScanBindingMismatches` discovers a stale
 	// binding (`boundToCurrentDisk: false`) AFTER the sweep already returned
 	// the result as confirmed — no `.timedOut`, no `.error`, no

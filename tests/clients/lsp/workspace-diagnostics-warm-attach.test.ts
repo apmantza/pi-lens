@@ -167,7 +167,7 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 	});
 
 	// #6175: the warm re-wrap carries the primary fact and the auxiliary answer
-	// beside it, so an auxiliary clean answer is its answer on this route too.
+	// beside it; the no-diagnostics primary stays unconfirmed and uncached.
 	it("keeps the primary fact and auxiliary answer from a warm incumbent (#6175)", async () => {
 		const file = path.join(tmp, "a.ts");
 		fs.writeFileSync(file, "const x = 1;\n");
@@ -187,10 +187,15 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 			files: [file],
 		});
 
-		expect(result?.timedOut).toBeUndefined();
-		expect(result?.unconfirmedReason).toBeUndefined();
+		expect(result?.timedOut).toBe(true);
+		expect(result?.unconfirmedReason).toBe("no-diagnostics");
 		expect(result?.primaryNoDiagnostics).toBe(true);
 		expect(result?.answeredServerIds).toEqual(["typos"]);
+		const { cacheKeyFor, loadWorkspaceDiagnosticsCache } =
+			await import("../../../clients/lsp/workspace-diagnostics-cache.js");
+		expect(
+			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(file)],
+		).toBeUndefined();
 	});
 
 	// #6083 review F1: a legacy incumbent missing the verdict field (and
