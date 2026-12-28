@@ -236,7 +236,7 @@ export class BiomeClient {
 		);
 		// `missing` IS the install-failure arm (#1500 review). `resolveManagedToolClient`
 		// only reaches the installer when the probe said `missing`, so every `missing`
-		// verdict here has already been through it — declined, suppressed, or tried
+		// verdict here has already been through it — declined, cooling down, or tried
 		// and failed, which is what `describeInstallAttempt` separates. The earlier
 		// marker sat on the `non-installable` arm instead, and that arm cannot happen
 		// for biome at all: its `acceptInstalled` always accepts. So the one row that

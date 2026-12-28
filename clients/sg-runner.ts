@@ -541,7 +541,7 @@ export class SgRunner {
 		// is recorded as evidence rather than folded into the verdict: it is the one
 		// fact separating "never installable here" from "the download failed", and
 		// from "no install was attempted at all" (auto-install off, trust denied,
-		// or an attempt already suppressed this session).
+		// or an earlier failed attempt still cooling down).
 		const { getInstallAttempt } = await import("./installer/index.js");
 		return this.noteUnavailable(
 			startedAt,
