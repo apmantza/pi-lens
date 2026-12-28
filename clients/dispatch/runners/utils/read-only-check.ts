@@ -28,7 +28,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { readBoundedFile } from "../../../bounded-file-read.js";
+import { readBoundedFileAsync } from "../../../bounded-file-read.js";
 import {
 	findCommandOnPath,
 	findExactCommandOnPath,
@@ -339,7 +339,9 @@ export async function readOnlyCheckInvocation(
 	if (!request.filePath) {
 		throw new Error(`read-only check for ${request.tool} needs filePath`);
 	}
-	const read = readBoundedFile(path.resolve(request.cwd, request.filePath));
+	const read = await readBoundedFileAsync(
+		path.resolve(request.cwd, request.filePath),
+	);
 	if (read.kind !== "ok") throw read.error;
 	return {
 		kind: "spawn",
