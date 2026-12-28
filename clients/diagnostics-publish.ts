@@ -59,6 +59,7 @@
  * fields may be added under `v: 1`; a breaking change to an existing field's
  * meaning must bump `v`.
  */
+import { capFindings } from "./findings-cap.js";
 import { normalizeFilePath } from "./path-utils.js";
 import {
 	createBusPublisher,
@@ -164,25 +165,16 @@ function capDiagnostics(diagnostics: PilensDiagnosticEntry[]): {
 	capped: PilensDiagnosticEntry[];
 	truncated: boolean;
 } {
-	if (diagnostics.length <= MAX_DIAGNOSTICS_PER_FILE_EVENT) {
-		return { capped: diagnostics, truncated: false };
-	}
 	// Prioritize errors first (same "blockers first" spirit as the widget cap).
-	const errors = diagnostics.filter((d) => d.severity === "error");
-	const rest = diagnostics.filter((d) => d.severity !== "error");
-	if (errors.length >= MAX_DIAGNOSTICS_PER_FILE_EVENT) {
-		return {
-			capped: errors.slice(0, MAX_DIAGNOSTICS_PER_FILE_EVENT),
-			truncated: true,
-		};
-	}
-	return {
-		capped: [
-			...errors,
-			...rest.slice(0, MAX_DIAGNOSTICS_PER_FILE_EVENT - errors.length),
-		],
-		truncated: true,
-	};
+	const rank = (d: PilensDiagnosticEntry) => (d.severity === "error" ? 0 : 1);
+	const { kept, hidden } = capFindings(
+		diagnostics,
+		MAX_DIAGNOSTICS_PER_FILE_EVENT,
+		rank,
+	);
+	if (hidden.length === 0) return { capped: diagnostics, truncated: false };
+	kept.sort((left, right) => rank(left) - rank(right));
+	return { capped: kept, truncated: true };
 }
 
 /**
