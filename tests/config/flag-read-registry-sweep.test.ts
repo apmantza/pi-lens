@@ -352,6 +352,24 @@ describe("the detector's admitted forms and refusals (#4946)", () => {
 				),
 			).toEqual(["unregistered enabled(...) `no-typos`"]);
 		});
+
+		it("follows a forwarder chain across files that carry no Flag needle", () => {
+			const files = {
+				"a.ts":
+					"const enabled = (flag: string): boolean => !deps.getFlag(flag);",
+				"b.ts": "const outer = (flag: string): boolean => enabled(flag);",
+				"c.ts": 'outer("no-typos");',
+			};
+			expect(
+				scanFlagReads(files, ["no-lsp"]).unadmitted.map(
+					(s) => `${s.file}:${s.detail}`,
+				),
+			).toEqual(["c.ts:unregistered outer(...) `no-typos`"]);
+			expect(
+				scanFlagReads({ ...files, "c.ts": 'outer("no-lsp");' }, ["no-lsp"])
+					.unadmitted,
+			).toEqual([]);
+		});
 	});
 
 	describe("an admission row admits a stated number of sites", () => {

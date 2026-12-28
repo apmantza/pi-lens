@@ -73,6 +73,7 @@ import {
 	splitLateRows,
 	splitTold,
 	type toldBlocker,
+	toldBlockerRows,
 	sectionId,
 	type ToldRow,
 	type ToldTopic,
@@ -3355,12 +3356,18 @@ async function analysePipeline(
 		durationMs: elapsed,
 	});
 
+	const blockerRows = allowAutonomousWriters
+		? toldBlockerRows(output, {
+				file: toldFile,
+				fresh: openFindings(deliverableBlockers, owner),
+			})
+		: [];
 	return {
 		output,
 		told: {
 			sections,
 			topics,
-			rows: openErrors.rows,
+			rows: [...openErrors.rows, ...blockerRows],
 			allClear,
 			...(allowAutonomousWriters &&
 				(recordBlockers.length > 0 ||

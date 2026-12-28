@@ -1291,6 +1291,11 @@
     "count": 1,
     "producer": "own",
     "why": "turn_end latency row result before blocker parts are counted"
+   },
+   "`Deferred runner ${pending.runnerId} retry, ${ result.timeoutRetry !== true ? result.failureMessage : `${path}: ${ changed ? \"the file changed, so it is not checked\" : verdict.suppressed > 0 ? `checked; ${verdict.suppressed} finding${verdict.suppressed === 1 ? \"\" : \"s\"} suppressed by your marks` : onlyOld > 0 || told > 0 ? \"no new findings\" : \"checked clean\" }` }`": {
+    "count": 1,
+    "producer": "own",
+    "why": "#6520/#6523: the announced retry's closing line, decided after policy, delta and told filters: checked clean only when conclusive with nothing found, no new findings when only old/told warnings remain, the suppressed count when all are marked, and the gap reason (with partial findings beside it) when the retry did not finish"
    }
   },
   "finding": [
@@ -1654,7 +1659,8 @@
    "\"late-primary-no-settled-answer-at-rearm-ceiling\"",
    "\"late-auxiliary-never-published-at-rearm-ceiling\"",
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
-   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\""
+   "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\"",
+   "\"retry\""
   ]
  },
  "clients/runtime-tool-result.ts": {
