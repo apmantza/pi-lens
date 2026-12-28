@@ -4214,7 +4214,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(text).toContain("primary error last");
 			expect(text).not.toContain("primary warning 199");
 			expect(text).toContain("Found 201 diagnostics (showing 200;");
-			expect(text).toContain("1 primary row not shown");
+			expect(text).toContain("1 non-error primary row not shown");
 			expect(text).not.toContain("auxiliary rows dropped first");
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(201);
@@ -4234,18 +4234,19 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			diag(1, `primary error ${index}`, "typescript"),
 		);
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
-			diags: errors,
+			diags: [...errors, diag(2, "primary warning", "typescript")],
 			confirmation: "confirmed",
 		});
 		try {
 			const result = await runTool({ path: file }, tmpDir);
 			const text = String(result.content?.[0]?.text ?? "");
 			expect(text).toContain(
-				"Found 201 diagnostics (showing 200; 1 error not shown):",
+				"Found 202 diagnostics (showing 200; 1 error not shown; 1 non-error primary row not shown):",
 			);
 			expect(result.details?.truncated).toBe(true);
-			expect(result.details?.totalDiagnostics).toBe(201);
-			expect(result.details?.primaryDiagnosticsCount).toBe(201);
+			expect(result.details?.omittedErrors).toBe(1);
+			expect(result.details?.totalDiagnostics).toBe(202);
+			expect(result.details?.primaryDiagnosticsCount).toBe(202);
 			expect(result.details?.diagnostics).toHaveLength(200);
 		} finally {
 			removeTempDirSync(tmpDir);
@@ -4269,6 +4270,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(text).toMatch(/Outcomes: .*clean=0.*findings=2/);
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(205);
+			expect(result.details?.omittedErrors).toBe(5);
 			expect(result.details?.primaryDiagnosticsCount).toBe(200);
 			expect(result.details?.outcomeCounts).toMatchObject({
 				findings: 2,
@@ -4320,6 +4322,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			expect(text).not.toContain("No diagnostics found.");
 			expect(result.details?.truncated).toBe(true);
 			expect(result.details?.totalDiagnostics).toBe(205);
+			expect(result.details?.omittedErrors).toBe(5);
 			expect(result.details?.primaryDiagnosticsCount).toBe(200);
 			expect(result.details?.outcomeCounts).toMatchObject({
 				findings: 2,

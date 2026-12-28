@@ -438,7 +438,7 @@
    "\"\\n\"",
    "`Found ${total} diagnostics (showing ${shown}; ${reasons.join(\"; \")}):`",
    "`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? \"\" : \"s\"} not shown`",
-   "`${omitted.omittedPrimary} primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
+   "`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? \"\" : \"s\"} not shown`",
    "\"auxiliary rows dropped first\"",
    "`, including ${omittedErrors} error${omittedErrors === 1 ? \"\" : \"s\"}`",
    "\"unstarted\"",

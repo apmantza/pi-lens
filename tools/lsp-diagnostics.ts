@@ -2778,6 +2778,7 @@ async function runFileDiagnostics(
 				withheldCompile: policy.withheld,
 			}),
 			truncated,
+			...(truncated ? { omittedErrors: capped.omittedErrors } : {}),
 			unconfirmed,
 			timedOut: unconfirmed ? timedOut : undefined,
 			...(skipReason !== undefined && { skipReason }),
@@ -3626,6 +3627,7 @@ async function runBatchFileDiagnostics(
 			...(dispositionSuppressed > 0 && { dispositionSuppressed }),
 			...(withheldBatch && { withheldCompile: withheldBatch }),
 			truncated,
+			...(truncated ? { omittedErrors } : {}),
 			cleanFiles: clean,
 			unconfirmedFiles: unconfirmed,
 			timedOutFiles: timedOut > 0 ? timedOut : undefined,
@@ -3934,6 +3936,7 @@ async function runDirectoryDiagnostics(
 			...(dispositionSuppressed > 0 && { dispositionSuppressed }),
 			...(withheldDirectory && { withheldCompile: withheldDirectory }),
 			truncated,
+			...(truncated ? { omittedErrors } : {}),
 			cleanFiles: clean,
 			unconfirmedFiles: unconfirmed,
 			outcomes: outcomeDetails,
@@ -3961,6 +3964,7 @@ type CappedDiagnostics<T> = {
 	truncated: boolean;
 	omitted: number;
 	omittedErrors: number;
+	/** Hidden primary rows that are not errors. */
 	omittedPrimary: number;
 	omittedAuxiliary: number;
 };
@@ -4006,9 +4010,10 @@ function capDiagnostics<T extends { severity: number }>(
 	let omittedAuxiliary = 0;
 	for (let index = 0; index < rows.length; index++) {
 		if (keptSet.has(index)) continue;
-		if (rows[index]!.severity === 1) omittedErrors += 1;
-		if (primaryFlags[index]) omittedPrimary += 1;
-		else omittedAuxiliary += 1;
+		const error = rows[index]!.severity === 1;
+		if (error) omittedErrors += 1;
+		if (!primaryFlags[index]) omittedAuxiliary += 1;
+		else if (!error) omittedPrimary += 1;
 	}
 	return {
 		kept,
@@ -4033,9 +4038,10 @@ function diagnosticsCapSummary(
 		reasons.push(
 			`${omitted.omittedErrors} error${omitted.omittedErrors === 1 ? "" : "s"} not shown`,
 		);
-	} else if (omitted.omittedPrimary > 0) {
+	}
+	if (omitted.omittedPrimary > 0) {
 		reasons.push(
-			`${omitted.omittedPrimary} primary row${omitted.omittedPrimary === 1 ? "" : "s"} not shown`,
+			`${omitted.omittedPrimary} non-error primary row${omitted.omittedPrimary === 1 ? "" : "s"} not shown`,
 		);
 	}
 	if (omitted.omittedAuxiliary > 0)
