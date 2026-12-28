@@ -15,7 +15,6 @@
  */
 import { statSync } from "node:fs";
 import { BoundedLruCache } from "./bounded-cache.js";
-import { findCommandOnPath } from "./command-path.js";
 import {
 	createGenerationSource,
 	type GenerationHandle,
@@ -131,10 +130,9 @@ export interface VerifiedPathCapture {
 }
 
 /**
- * Capture the exact spawn file, memo key and stamp BEFORE probing. On Windows
- * the installer's verification probes the file `findCommandOnPath` names; the
- * verdict is reusable only when the spawn's own resolver names that same file
- * (#6670).
+ * Capture the exact spawn file, memo key and stamp BEFORE probing. The
+ * installer probes this file, so the verdict names the same file the spawn
+ * starts (#6670).
  */
 export function captureVerifiedToolPath(
 	command: string,
@@ -150,10 +148,6 @@ export function captureVerifiedToolPath(
 		isWindows,
 	);
 	if (!spawnPath) return undefined;
-	if (isWindows) {
-		const verifiedPath = findCommandOnPath(command, true);
-		if (verifiedPath !== spawnPath) return undefined;
-	}
 	const stamp = readFileStamp(spawnPath);
 	if (stamp === undefined) return undefined;
 	return {
@@ -200,22 +194,6 @@ export function publishVerifiedToolPath(
 			stamp: capture.stamp,
 		});
 	});
-}
-
-/** Record that `toolId` resolved to the verified PATH `command`. */
-export function noteVerifiedToolPath(
-	toolId: string,
-	command: string,
-	isWindows = process.platform === "win32",
-	env: NodeJS.ProcessEnv = process.env,
-	cwd: string = process.cwd(),
-): void {
-	const capture = captureVerifiedToolPath(command, isWindows, env, cwd);
-	if (!capture) {
-		verifiedPathCommands.delete(toolId);
-		return;
-	}
-	publishVerifiedToolPath(toolId, capture, env, cwd);
 }
 
 /** Drop a tool's verified PATH verdict (a fresh resolution replaces it). */

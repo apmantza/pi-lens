@@ -725,19 +725,19 @@ function rememberManagedCandidate(
 }
 
 /**
- * What `candidate`'s most recent managed verification answered. The checker
- * takes `ok` instead of spawning a second serial probe only while the file
- * still carries the stamp the verification was earned under; `unverified` is a
- * probe that did not finish, not proof, so the checker still probes once
- * (#6670).
+ * Whether `candidate`'s most recent managed verification proved it runnable.
+ * The checker takes that verdict instead of spawning a second serial probe
+ * only while the file still carries the stamp the verification was earned
+ * under; `unverified` is a probe that did not finish, not proof, so the
+ * checker still probes once (#6670).
  */
-function managedCandidateVerdict(
-	candidate: string,
-): ManagedVerdict | undefined {
+function managedCandidateVerdict(candidate: string): boolean {
 	const memo = managedBinaryVerdicts.get(`${MANAGED_LATEST_KEY}${candidate}`);
-	if (!memo) return undefined;
-	if (memo.verdict !== "ok") return memo.verdict;
-	return memo.stamped && stampedVerdictHolds(memo.stamped) ? "ok" : undefined;
+	return (
+		memo?.verdict === "ok" &&
+		memo.stamped !== undefined &&
+		stampedVerdictHolds(memo.stamped)
+	);
 }
 
 /**
@@ -1765,12 +1765,11 @@ export function createAvailabilityChecker(
 				const installerVerified =
 					resolution.rung === "path" &&
 					options.verifiedPathCommand?.(resolvedCwd, env) === cmd;
-				const managedVerdict =
-					resolution.rung === "managed-dir" ||
-					resolution.rung === "managed-release"
-						? managedCandidateVerdict(cmd)
-						: undefined;
-				if (installerVerified || managedVerdict === "ok") {
+				const managedVerified =
+					(resolution.rung === "managed-dir" ||
+						resolution.rung === "managed-release") &&
+					managedCandidateVerdict(cmd);
+				if (installerVerified || managedVerified) {
 					note({
 						available: true,
 						command: cmd,

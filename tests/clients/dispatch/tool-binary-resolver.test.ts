@@ -25,6 +25,7 @@ import {
 	createDispatchContext,
 	dispatchForFile,
 } from "../../../clients/dispatch/dispatcher.js";
+import { registeredBackgroundWriteDrainsForTests } from "../../../clients/background-write-drains.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -187,12 +188,14 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
 				"helm",
 			);
-			expect(
-				spawnCalls.filter(
-					(call) =>
-						toolBaseName(call.cmd) === "helm" && call.args.includes("version"),
-				),
-			).toHaveLength(1);
+			const installerProbes = spawnCalls.filter(
+				(call) =>
+					toolBaseName(call.cmd) === "helm" && call.args.includes("version"),
+			);
+			expect(installerProbes).toHaveLength(1);
+			// The installer probes the exact file the spawn resolves, not the
+			// bare name through a second resolver.
+			expect(installerProbes[0].cmd).toBe(helm);
 
 			expect(
 				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
@@ -335,12 +338,74 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		}
 	});
 
-	it("records no PATH verdict when the command no longer resolves (#6670)", async () => {
-		vi.stubEnv("PATH", pathEnv.tmpDir);
-		const { noteVerifiedToolPath, getVerifiedToolPath } =
-			await import("../../../clients/verified-tool-path.js");
-		noteVerifiedToolPath("helm", "no-such-helm", process.platform === "win32");
-		expect(getVerifiedToolPath("helm")).toBeUndefined();
+	// #6670 round 4: a probe-cache hit is a remembered path, not a passed
+	// check. A stalled installer probe leaves a transient entry; the next
+	// ensure served from that entry must not publish a verdict, so the runner
+	// still probes once and reports a broken tool unavailable, as master does.
+	it("probes a broken PATH tool after a stalled probe is served from the disk cache (#6670)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const helm = toolFilePath(pathEnv.tmpDir, "helm");
+		fs.writeFileSync(helm, "#!/bin/sh\nexit 0\n");
+		fs.chmodSync(helm, 0o755);
+		const decoy = setupTestEnvironment("pi-lens-5410-decoy-");
+		fs.writeFileSync(path.join(decoy.tmpDir, "helm"), "#!/bin/sh\nexit 0\n");
+		const originalCwd = process.cwd();
+		process.chdir(decoy.tmpDir);
+		const installer = await import("../../../clients/installer/index.js");
+		const original = safeSpawnAsync.getMockImplementation();
+		installer.resetProbeCacheStateForTesting();
+		try {
+			let helmProbes = 0;
+			safeSpawnAsync.mockImplementation(
+				async (cmd: string, args: readonly string[] = []) => {
+					if (toolBaseName(String(cmd)) === "helm") {
+						helmProbes += 1;
+						if (helmProbes === 1) {
+							return {
+								error: new Error("timed out"),
+								status: null,
+								stdout: "",
+								stderr: "",
+								failure: "timeout",
+								spawnFailure: { kind: "timeout" },
+							} as never;
+						}
+						return {
+							error: null,
+							status: 1,
+							stdout: "",
+							stderr: "broken\n",
+						} as never;
+					}
+					return original!(cmd, args);
+				},
+			);
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const settle = registeredBackgroundWriteDrainsForTests().find(
+				({ drain }) => drain.name === "settleProbeCacheForTests",
+			);
+			expect(settle).toBeDefined();
+			if (!settle) throw new Error("installer probe-cache drain missing");
+			expect(await settle.drain()).toBeUndefined();
+			// Drop the in-memory layer so the second ensure reads the entry on disk.
+			installer.resetProbeCacheStateForTesting();
+			expect(await installer.ensureTool("helm", { allowInstall: false })).toBe(
+				"helm",
+			);
+			const afterEnsure = safeSpawnAsync.mock.calls.length;
+			expect(
+				await resolveToolCommandWithInstallFallback(project.tmpDir, "helm"),
+			).toBeNull();
+			expect(safeSpawnAsync.mock.calls.length).toBe(afterEnsure + 1);
+		} finally {
+			if (original) safeSpawnAsync.mockImplementation(original);
+			process.chdir(originalCwd);
+			decoy.cleanup();
+			installer.resetProbeCacheStateForTesting();
+			installer.resetResolvedPathCache();
+		}
 	});
 
 	// #6670 round 3 A: a reused verdict never outranks a refusal the checker

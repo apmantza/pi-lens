@@ -106,7 +106,6 @@ import { getGlobalPiLensDir } from "../file-utils.js";
 import {
 	captureVerifiedToolPath,
 	forgetVerifiedToolPath,
-	noteVerifiedToolPath,
 	pathWalkMemoKey,
 	publishVerifiedToolPath,
 	resetVerifiedToolPaths,
@@ -3933,14 +3932,16 @@ async function getToolPathResolved(
 		// would drop a working PATH install for a managed one.
 		if (tool.verification === "tree-manifest") return tool.checkCommand;
 		// #6670 round 3 B: the verdict's evidence is read BEFORE the probe and
-		// published only if the same file, memo key and stamp survive it.
+		// published only if the same file, memo key and stamp survive it. The
+		// probe runs the file the spawn resolves (PATHEXT on Windows), not a
+		// second fixed-order suffix list.
 		const pathCapture = captureVerifiedToolPath(
 			tool.checkCommand,
 			installerPlatform() === "win32",
 		);
 		let probeStalled = false;
 		const verified = await verifyToolBinary(
-			tool.checkCommand,
+			pathCapture?.resolvedPath ?? tool.checkCommand,
 			undefined,
 			() => {
 				probeStalled = true;
@@ -7578,8 +7579,6 @@ async function ensureToolResolved(
 	const diskCached = await checkProbeCache(toolId);
 	if (diskCached) {
 		resolvedPathCache.set(toolId, diskCached);
-		if (!isFullyQualified(diskCached))
-			noteVerifiedToolPath(toolId, diskCached, installerPlatform() === "win32");
 		lastEnsureResolutionSource.set(toolId, "probe-cache");
 		logSessionStart(
 			`auto-install ensure ${toolId}: probe cache hit → ${diskCached}`,

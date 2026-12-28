@@ -81,7 +81,11 @@ let cwd = "";
  * name on win32), so one fixture covers both lanes without a platform skip.
  */
 function writeManagedBinary(): string {
-	const binPath = path.join(tmpHome, "bin", "actionlint");
+	const binPath = path.join(
+		tmpHome,
+		"bin",
+		process.platform === "win32" ? "actionlint.exe" : "actionlint",
+	);
 	fs.mkdirSync(path.dirname(binPath), { recursive: true });
 	fs.writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
 	fs.chmodSync(binPath, 0o755);

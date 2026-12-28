@@ -15,8 +15,9 @@ import {
 	resolveWindowsCommandForEnvironment,
 } from "../../clients/safe-spawn.js";
 import {
+	captureVerifiedToolPath,
 	getVerifiedToolPath,
-	noteVerifiedToolPath,
+	publishVerifiedToolPath,
 	resetVerifiedToolPaths,
 } from "../../clients/verified-tool-path.js";
 import {
@@ -621,26 +622,36 @@ describe("verified PATH verdict follows the spawn's own resolver (#6670)", () =>
 		setProjectTrustState("trusted");
 	});
 
-	it("does not reuse a verified helm.cmd when the spawn resolves helm.bat (#6670)", () => {
-		// A drive-less PATH entry so the POSIX test host's findCommandOnPath
-		// (host path.join, ':' delimiter) still walks it; the spawn resolver
-		// joins the same entry with path.win32. Both suffixes exist.
-		statSyncMock.mockImplementation((candidate: unknown) => {
-			const base = String(candidate).split(/[\\/]/).pop();
-			if (base === "helm.cmd" || base === "helm.bat") {
-				return { isFile: () => true, size: 10, mtimeMs: 123 };
-			}
-			throw new Error("ENOENT");
-		});
+	it("reuses a verdict both resolvers name helm.cmd for, and refuses it when only the suffix order changes (#6670)", () => {
+		// One absolute directory holding both suffixes, so a path mismatch cannot
+		// refuse the verdict: the positive control must reuse helm.cmd, and only
+		// the PATHEXT order then changes.
+		const binDir = winAbsolute("suffix-bin");
+		const helmCmd = path.win32.join(binDir, "helm.cmd");
+		const helmBat = path.win32.join(binDir, "helm.bat");
+		markFilesAsPresent(helmCmd, helmBat);
 		const restoreEnv = withEnv({
-			PATH: "winbin",
-			PATHEXT: ".COM;.EXE;.BAT;.CMD",
+			PATH: binDir,
+			PATHEXT: ".CMD;.BAT",
 		});
 		try {
-			// Installer verification probed helm.cmd (findCommandOnPath order
-			// .exe, .cmd, .bat); the spawn's PATHEXT order resolves helm.bat.
-			noteVerifiedToolPath("helm", "helm", true);
-			expect(getVerifiedToolPath("helm")).toBeUndefined();
+			const capture = captureVerifiedToolPath("helm", true);
+			expect(capture?.resolvedPath).toBe(helmCmd);
+			if (!capture) throw new Error("expected a verified capture");
+			publishVerifiedToolPath("helm", capture);
+			// Positive control: both name helm.cmd and the verdict is reused.
+			expect(getVerifiedToolPath("helm")).toBe("helm");
+			// Change only the suffix order; the spawn now resolves helm.bat.
+			const restoreSuffix = withEnv({ PATHEXT: ".BAT;.CMD" });
+			try {
+				expect(
+					resolveWindowsCommandForEnvironment("helm", undefined, process.env)
+						?.resolvedPath,
+				).toBe(helmBat);
+				expect(getVerifiedToolPath("helm")).toBeUndefined();
+			} finally {
+				restoreSuffix();
+			}
 		} finally {
 			restoreEnv();
 			resetProjectTrust();
