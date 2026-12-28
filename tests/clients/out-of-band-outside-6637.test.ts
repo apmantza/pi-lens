@@ -1297,6 +1297,14 @@ describe("a dependency folder beside the project (#6637)", () => {
 					([target, type]) => target === file && type === 2,
 				),
 			).toBe(true);
+			fs.rmSync(file);
+			await lookForOutOfBandChanges(projectB, "tool_result");
+			notifyA.announceReturned.mockClear();
+			notifyB.announceReturned.mockClear();
+			write(file, "export const x = 3;\n");
+			await lookForOutOfBandChanges(projectB, "tool_result");
+			expect(notifyA.announceReturned).toHaveBeenCalledWith([aliasFile]);
+			expect(notifyB.announceReturned).toHaveBeenCalledWith([file]);
 		} finally {
 			await service.shutdown().catch(() => {});
 		}
