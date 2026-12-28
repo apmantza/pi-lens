@@ -332,9 +332,9 @@ interface SiteRow {
 
 const WRITE_SITES: Record<string, SiteRow> = {
 	"clients/actionable-warnings.ts": {
-		sites: 4,
+		sites: 2,
 		cls: "state",
-		why: "the actionable-warnings report, its history and its durable store under the project data directory",
+		why: "the actionable-warnings durable store under the project data directory",
 	},
 	"clients/ast-grep-client.ts": {
 		sites: 10,
@@ -377,11 +377,6 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		sites: 3,
 		cls: "state",
 		why: "the call-graph cache file",
-	},
-	"clients/code-quality-warnings.ts": {
-		sites: 2,
-		cls: "state",
-		why: "the code-quality report and its history",
 	},
 	"clients/codebase-model.ts": {
 		sites: 3,
@@ -599,7 +594,7 @@ const WRITE_SITES: Record<string, SiteRow> = {
 	"clients/ndjson-logger.ts": {
 		sites: 10,
 		cls: "state",
-		why: "pi-lens NDJSON logs and their rotation",
+		why: "pi-lens NDJSON logs, the project warning histories, and their rotation",
 	},
 	"clients/out-of-band-changes.ts": {
 		sites: 3,
