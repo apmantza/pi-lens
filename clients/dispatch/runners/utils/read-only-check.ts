@@ -318,13 +318,6 @@ export type ReadOnlyChildTool = {
 	]: (typeof READ_ONLY_CHECK_ROWS)[K]["mode"] extends "child" ? K : never;
 }[AutofixToolName];
 
-/** Tools whose row is `stdin`, so their callers must hand over the file. */
-export type ReadOnlyStdinTool = {
-	[
-		K in AutofixToolName
-	]: (typeof READ_ONLY_CHECK_ROWS)[K]["mode"] extends "stdin" ? K : never;
-}[AutofixToolName];
-
 /**
  * Return what to spawn for a read-only diagnostics check of a `flags`, `stdin`
  * or `cannot` row. A `child` row must call {@link readOnlyChildInvocation}.
