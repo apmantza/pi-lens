@@ -179,6 +179,8 @@ describe("tool roster description budget", () => {
 		// #5506: lsp_navigation's commandArguments schema gained strict-compatible
 		// typed items, moving the measured roster by 66 bytes.
 		// #5873: those typed items became `{}`, 60 bytes less.
+		// #6680: lens_diagnostics gained auxiliary/includeRules/excludeRules/
+		// ruleOffset (+990 schema bytes); budget re-derived at the same 1.1x.
 		expect(total, detail).toBeLessThanOrEqual(baseline.pi.budget);
 		expect(baseline.pi.budget).toBe(
 			Math.ceil((descriptionTotal + schemaTotal) * 1.1),
@@ -221,6 +223,8 @@ describe("tool roster description budget", () => {
 		// #5506: pilens_lsp_navigation mirrors the typed commandArguments schema,
 		// moving the measured roster by 66 bytes.
 		// #5873: those typed items became `{}`, 60 bytes less.
+		// #6680: pilens_diagnostics mirrors the four new parameters (+990
+		// schema bytes); budget re-derived at the same 1.1x.
 		expect(total, detail).toBeLessThanOrEqual(baseline.mcp.budget);
 		expect(baseline.mcp.budget).toBe(
 			Math.ceil((descriptionTotal + schemaTotal) * 1.1),

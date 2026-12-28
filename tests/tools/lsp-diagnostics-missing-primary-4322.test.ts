@@ -381,7 +381,12 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 
 		expect(result.text).toContain("Primary LSP: check timed out");
 		expect(result.details.auxiliaryDiagnosticsCount).toBe(1);
-		expect(result.text).toContain(TYPOS_FINDING);
+		// #6680: typos' row renders through the default summary (its message is
+		// pinned on the record below).
+		expect(result.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(result.text).toContain("- typos:FAKE1001 [error] ×1");
 		expect(retired).toEqual([]);
 		expect(
 			getFileDiagnostics(slow)
@@ -397,7 +402,10 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 
 		// typos really answered for this file: its finding is delivered.
 		expect(result.details.auxiliaryDiagnosticsCount).toBe(1);
-		expect(result.text).toContain(TYPOS_FINDING);
+		expect(result.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(result.text).toContain("- typos:FAKE1001 [error] ×1");
 		expect(result.details.unconfirmed).toBe(true);
 		expect(result.text).toContain("Primary LSP (json): not available");
 	}, 30_000);
@@ -436,7 +444,10 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 			(info) => retired.push(info.coveredSources),
 		);
 
-		expect(result.text).toContain(TYPOS_FINDING);
+		expect(result.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(result.text).toContain("- typos:FAKE1001 [error] ×1");
 		expect(result.text).toContain(
 			"1 file with auxiliary or fallback findings only: no primary language server answered",
 		);
@@ -455,7 +466,10 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 
 		const result = await diagnose("all", { path: dir });
 
-		expect(result.text).toContain(TYPOS_FINDING);
+		expect(result.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(result.text).toContain("- typos:FAKE1001 [error] ×1");
 		expect(result.text).toContain(
 			"1 file with auxiliary or fallback findings only: no primary language server answered",
 		);

@@ -4287,8 +4287,13 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 	});
 
 	it("a paths batch names hidden errors and never reads a fully cut file as clean", async () => {
+		// Messages are padded to a fixed width so the 16,000-char budget cut
+		// below does not depend on the host's tmpdir path length: with short
+		// messages the 200 row-capped lines fit the budget whole under a
+		// short Linux CI tmpdir (`/tmp/...`) while exceeding it under a long
+		// local one, flipping `truncatedByChars` by environment.
 		const firstRows = Array.from({ length: 200 }, (_, index) =>
-			primaryError(`first error ${index}`),
+			primaryError(`first error ${index}`.padEnd(60, "-")),
 		);
 		const secondRows = Array.from({ length: 5 }, (_, index) =>
 			primaryError(`second error ${index}`),
@@ -4391,8 +4396,10 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		const mdFile = path.join(tmpDir, "b.md");
 		fs.writeFileSync(tsFile, "export const a = 1;\n");
 		fs.writeFileSync(mdFile, "# Title\n");
+		// Padded like the paths-batch case above: the char-budget cut this
+		// case pins must not depend on the host tmpdir path length.
 		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
-			diag(2, `aux warning ${index}`, "ast-grep"),
+			diag(2, `aux warning ${index}`.padEnd(60, "-"), "ast-grep"),
 		);
 		const mdRows = [
 			diag(1, "marksman primary error", "marksman"),
@@ -4439,7 +4446,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 				.map((row: any) => row.message)
 				.filter((message: string) => text.includes(message));
 			expect(auxShown).toEqual(expectedAuxShown);
-			expect(auxShown[0]).toBe("aux warning 0");
+			expect(auxShown[0]).toBe("aux warning 0".padEnd(60, "-"));
 			expect(result.details?.diagnostics.length).toBe(
 				expectedAuxShown.length + 3,
 			);
