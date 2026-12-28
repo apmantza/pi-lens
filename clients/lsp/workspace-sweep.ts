@@ -1533,9 +1533,6 @@ export class WorkspaceSweep {
 							...(answer.answeredServerIds !== undefined && {
 								answeredServerIds: answer.answeredServerIds,
 							}),
-							...(answer.deferredServerIds !== undefined && {
-								deferredServerIds: answer.deferredServerIds,
-							}),
 							// #6083: the incumbent's shared primary-answer verdict
 							// crosses the socket as an explicit DTO field; an older
 							// incumbent's confirmation stands in for it.

@@ -3566,6 +3566,28 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(batch.details?.unconfirmedFiles).toBe(0);
 	});
 
+	it("carries the primary fact and auxiliary answer from a warm incumbent (#6175)", async () => {
+		mocked.warmAttached = true;
+		mocked.attachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: {
+				contentHash: "",
+				diagnostics: [],
+				binding: { boundToCurrentDisk: true },
+				primaryNoDiagnostics: true,
+				primaryAnswered: false,
+				skipReason: "no-diagnostics",
+				answeredServerIds: ["typos"],
+				unconfirmedServerIds: ["opengrep"],
+			},
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary answered clean: typos.");
+		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — opengrep");
+		expect(single.details?.unconfirmed).toBe(true);
+	});
+
 	it("treats an auxiliary clean answer beside a no-diagnostics primary as proven, not unanswered (#6175)", async () => {
 		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
 			diags: [],
