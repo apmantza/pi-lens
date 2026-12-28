@@ -4224,6 +4224,28 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
+	it("a single-file check with exactly 200 rows is not cut", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6680-boundary-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: Array.from({ length: 200 }, (_, index) =>
+				diag(1, `primary error ${index}`, "typescript"),
+			),
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			expect(result.details?.truncated).toBe(false);
+			expect(result.details?.diagnostics).toHaveLength(200);
+			expect(String(result.content?.[0]?.text ?? "")).not.toContain("showing");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("a single-file check names the hidden errors when errors alone exceed the cap", async () => {
 		const tmpDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6680-errors-"),
