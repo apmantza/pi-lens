@@ -4,7 +4,8 @@
  * Callers own what a row's rank means and how the cut is worded; this module
  * owns the cut. Rows are kept by ascending rank, with equal ranks preserving
  * their input order, up to `cap`. Kept and hidden rows are returned in input
- * order; a caller whose display order is ranked sorts its own kept rows.
+ * order, always as new arrays, so a caller whose display order is ranked can
+ * sort its own kept rows without changing its input.
  */
 export interface CappedFindings<T> {
 	/** Rows the cap kept, in input order. */
@@ -19,7 +20,7 @@ export function capFindings<T>(
 	rank: (row: T) => number,
 ): CappedFindings<T> {
 	if (rows.length <= cap) {
-		return { kept: rows as T[], hidden: [] };
+		return { kept: [...rows], hidden: [] };
 	}
 	const buckets = new Map<number, number[]>();
 	for (let index = 0; index < rows.length; index++) {
