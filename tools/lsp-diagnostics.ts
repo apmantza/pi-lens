@@ -2241,9 +2241,16 @@ async function collectFileDiagnosticResult(
 	// be claiming coverage this batch does not have. Demote it — that also keeps
 	// the entry out of the workspace cache below, which would otherwise replay the
 	// partial answer as a confirmed clean on every later sweep.
+	const noDiagStatus = noDiagnosticsStatus({
+		primaryNoDiagnostics,
+		skipReason,
+		answeredServerIds,
+		unconfirmedServerIds,
+	});
 	const auxiliaryUnconfirmed =
 		unconfirmedServerIds.length > 0 &&
-		(confirmation === "clean" || primaryNoDiagnostics);
+		(confirmation === "clean" ||
+			(noDiagStatus?.unconfirmedServerIds.length ?? 0) > 0);
 	if (auxiliaryUnconfirmed && confirmation === "clean") {
 		confirmation = "unconfirmed";
 	}
@@ -2496,7 +2503,12 @@ export function primaryVerdictLine(
 	}
 	// #6175: the declared server reports no diagnostics, so no server checks this
 	// file. Not a timeout, not unconfirmed, never clean.
-	if (primaryNoDiagnostics || skipReason === "no-diagnostics") {
+	if (
+		noDiagnosticsStatus({
+			primaryNoDiagnostics,
+			skipReason,
+		}) !== undefined
+	) {
 		return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: no server checks this file — the server reports no diagnostics. NOT the same as 0 diagnostics.`;
 	}
 	// #6105: nothing was asked, so no server-shaped cause fits.
