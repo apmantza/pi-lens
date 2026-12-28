@@ -3563,6 +3563,33 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(batch.details?.unconfirmedFiles).toBe(0);
 	});
 
+	it("keeps an unconfirmed auxiliary gap beside an answered auxiliary's findings (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				{
+					severity: 1,
+					message: "aux finding",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			primaryNoDiagnostics: true,
+			diagnosticsUnsupportedServerIds: ["cmake"],
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+			unconfirmedServerIds: ["typos"],
+			deferredServerIds: ["typos"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("Auxiliary findings (1)");
+		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — typos");
+		expect(single.details?.unconfirmed).toBe(true);
+	});
+
 	// Recurrence: the getDiagnostics fallback (the touch resolved no client)
 	// returned the last known answer and the empty-result classifier read the
 	// file clean, though no server answered this content.
