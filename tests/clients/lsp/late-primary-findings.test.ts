@@ -7042,18 +7042,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 				)!,
 			),
 		).toBe(true);
-		markPendingLatePrimaryCoverage(
-			file,
-			[serverId],
-			Date.now(),
-			undefined,
-			"second",
-			undefined,
-			undefined,
-			undefined,
-			{ saved: true, silent: false },
-		);
-		await service.reconcilePendingPrimaryOpen(file, serverId);
+		// A second save asked for the same bytes sends nothing. Asked at the client,
+		// because the reconcile stops earlier when the document is already open.
+		const client = [...(service as any).state.clients.values()][0];
+		const repeated = await client.notify.save(file, true, savedText);
+		expect(repeated?.save).toBe("satisfied");
 		expect(cold.didSaves).toHaveLength(2);
 	}, 30_000);
 
