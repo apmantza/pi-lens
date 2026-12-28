@@ -41,7 +41,7 @@
  * | A6  | a free name in {@link GLOBALS}, any use [JSON in 27 runners]            |
  * | A7  | `Object.<m>` / `process.<m>` for a member in {@link GLOBAL_MEMBERS}     |
  * |     |   [detekt.ts, oxlint.ts, elixir-check.ts, pyright.ts]                   |
- * | A8  | `import.meta.url` [utils/markdownlint-api.ts]                           |
+ * | A8  | `import.meta.url` [utils/read-only-check.ts]                           |
  * | A9  | a static import, re-export or literal `import("...")` of a relative     |
  * |     |   module other than `types`, or of a module in {@link ADMITTED_BARE}    |
  * |     |   [every runner; `import()` in utils/runner-helpers.ts]                 |

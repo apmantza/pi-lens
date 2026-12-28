@@ -18,7 +18,7 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import { skipped } from "../types.js";
-import { markdownlintNoFixInvocation } from "./utils/markdownlint-api.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
@@ -168,12 +168,18 @@ const markdownlintRunner: RunnerDefinition = {
 		const target = optionSafeTargetArg(cwd, ctx.filePath);
 		const scope = markdownlintTargetScope(cwd, target);
 		const args = [...scope.flags, ...configArgs, target, ...scope.excludes];
-		// #5119: cli2's own `fix` option cannot be turned off from the CLI, and a
-		// project `"fix": true` rewrote the file on a diagnostics pass. Lint
-		// through its exported `main` with `optionsOverride: { fix: false }` in a
-		// package-owned child, under the same spawn budget and kill; the bare
-		// command is spawned (never with --fix) only when no package is found.
-		const invocation = markdownlintNoFixInvocation({ command: cmd, cwd, args });
+		// #5310: the shared read-only check runs cli2's `main` with fix off in a
+		// package-owned child; with no package beside the command or in the
+		// managed tree the check is skipped, never run as the plain CLI.
+		const invocation = await readOnlyCheckInvocation({
+			tool: "markdownlint",
+			command: cmd,
+			cwd,
+			args,
+		});
+		if (invocation.kind === "not-checked") {
+			return skipped("read-only-check-unavailable");
+		}
 		// #5413: a timeout arms the cooldown in `safeSpawnAsync`, keyed by this
 		// runner's id (the dispatcher's runner scope), and the dispatcher skips
 		// the runner before it runs again this session.

@@ -33,6 +33,7 @@ import {
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
 // A rubocop report is an object whose `files` each carry `offenses` (fixture
 // runner-output/rubocop/real); a file or offense that misses a field the finding
@@ -125,12 +126,16 @@ const rubocopRunner: RunnerDefinition = {
 		if (!resolved) return toolAbsentSkip(cwd, { id: "rubocop" });
 		const { cmd, args } = resolved;
 
-		// Lint only — no auto-correct (formatter handles that)
-		const result = await safeSpawnAsync(
-			cmd,
-			[...args, "--format", "json", "--no-color", ctx.filePath],
-			{ timeout: 30000, cwd },
-		);
+		const invocation = await readOnlyCheckInvocation({
+			tool: "rubocop",
+			command: cmd,
+			cwd,
+			args: [...args, "--format", "json", "--no-color", ctx.filePath],
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+			timeout: 30000,
+			cwd,
+		});
 
 		// EXIT TABLE (RuboCop 1.66 docs https://docs.rubocop.org/rubocop/usage/basic_usage.html): 0 = clean, 1 = offenses/findings, 2 = fatal/error or rejected
 		// invocation. A nonzero exit with valid JSON remains findings; a nonzero

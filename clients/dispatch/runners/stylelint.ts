@@ -21,7 +21,8 @@ import {
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { hasEntries, semanticFor } from "../types.js";
+import { hasEntries, semanticFor, skipped } from "../types.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
 // stylelint exit codes (its "Exit codes" docs page): 0 = no problems, 1 = a
 // fatal error, 2 = lint problems found, 78 = a configuration error.
@@ -192,11 +193,19 @@ const stylelintRunner: RunnerDefinition = {
 
 		if (!cmd) return toolAbsentSkip(cwd, { id: "stylelint" });
 
-		const result = await safeSpawnAsync(
-			cmd,
-			["--formatter", "json", ctx.filePath],
-			{ timeout: 20000, cwd },
-		);
+		const invocation = await readOnlyCheckInvocation({
+			tool: "stylelint",
+			command: cmd,
+			cwd,
+			args: ["--formatter", "json", ctx.filePath],
+		});
+		if (invocation.kind === "not-checked") {
+			return skipped("read-only-check-unavailable");
+		}
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+			timeout: 20000,
+			cwd,
+		});
 
 		// #1816: this runner read `result.status` zero times, so an exit-78
 		// config error (or an exit-1 crash) fell through parseStylelintJson's

@@ -4,11 +4,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 import { plantGateConfig } from "../../../support/gate-config-fixtures.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { plantChildRowCommand } from "../../../support/read-only-check-fixtures.js";
 
-const { safeSpawnAsync, getLinterPolicyForCwd } = vi.hoisted(() => ({
-	safeSpawnAsync: vi.fn(),
-	getLinterPolicyForCwd: vi.fn(),
-}));
+const { safeSpawnAsync, getLinterPolicyForCwd, commandOverrides } = vi.hoisted(
+	() => ({
+		safeSpawnAsync: vi.fn(),
+		getLinterPolicyForCwd: vi.fn(),
+		commandOverrides: { current: new Map<string, string>() },
+	}),
+);
 
 vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -54,7 +58,7 @@ vi.mock(
 		resolveToolCommandWithInstallFallback: async (
 			_cwd: string,
 			toolId: string,
-		) => toolId,
+		) => commandOverrides.current.get(toolId) ?? toolId,
 	}),
 );
 
@@ -233,6 +237,7 @@ describe("exit-blind runners no longer report a clean file after a failed run", 
 		safeSpawnAsync.mockReset();
 		getLinterPolicyForCwd.mockReset();
 		getLinterPolicyForCwd.mockReturnValue(null);
+		commandOverrides.current = new Map();
 	});
 
 	// `vi.resetModules()` gives each test a FRESH module graph, so the ledger
@@ -250,6 +255,11 @@ describe("exit-blind runners no longer report a clean file after a failed run", 
 			try {
 				const summary = await ledger();
 				plantGateConfig(testCase.tool, env.tmpDir);
+				commandOverrides.current = new Map();
+				const childCommand = plantChildRowCommand(env.tmpDir, testCase.tool);
+				if (childCommand) {
+					commandOverrides.current.set(testCase.tool, childCommand);
+				}
 				for (const [name, body] of Object.entries(testCase.extraFiles ?? {})) {
 					fs.writeFileSync(path.join(env.tmpDir, name), body);
 				}
@@ -296,6 +306,11 @@ describe("exit-blind runners no longer report a clean file after a failed run", 
 			try {
 				await ledger();
 				plantGateConfig(testCase.tool, env.tmpDir);
+				commandOverrides.current = new Map();
+				const childCommand = plantChildRowCommand(env.tmpDir, testCase.tool);
+				if (childCommand) {
+					commandOverrides.current.set(testCase.tool, childCommand);
+				}
 				for (const [name, body] of Object.entries(testCase.extraFiles ?? {})) {
 					fs.writeFileSync(path.join(env.tmpDir, name), body);
 				}
@@ -328,6 +343,11 @@ describe("exit-blind runners no longer report a clean file after a failed run", 
 			try {
 				const summary = await ledger();
 				plantGateConfig(testCase.tool, env.tmpDir);
+				commandOverrides.current = new Map();
+				const childCommand = plantChildRowCommand(env.tmpDir, testCase.tool);
+				if (childCommand) {
+					commandOverrides.current.set(testCase.tool, childCommand);
+				}
 				for (const [name, body] of Object.entries(testCase.extraFiles ?? {})) {
 					fs.writeFileSync(path.join(env.tmpDir, name), body);
 				}

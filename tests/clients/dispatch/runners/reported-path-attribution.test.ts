@@ -60,14 +60,18 @@ import { describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 import { pathsEqual } from "../../../../clients/path-utils.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { plantChildRowCommand } from "../../../support/read-only-check-fixtures.js";
 
-const { safeSpawnAsync, unavailableCommands, CARGO_PATH } = vi.hoisted(() => ({
-	safeSpawnAsync: vi.fn(),
-	/** Commands the availability double reports as absent (cpp-check's MSVC arm). */
-	unavailableCommands: { current: new Set<string>() },
-	/** rust-clippy resolves cargo through its own client, not the shared probe. */
-	CARGO_PATH: "/usr/bin/cargo",
-}));
+const { safeSpawnAsync, unavailableCommands, CARGO_PATH, commandOverrides } =
+	vi.hoisted(() => ({
+		safeSpawnAsync: vi.fn(),
+		/** Commands the availability double reports as absent (cpp-check's MSVC arm). */
+		unavailableCommands: { current: new Set<string>() },
+		/** Tools whose resolved command a child-row case plants with a package. */
+		commandOverrides: { current: new Map<string, string>() },
+		/** rust-clippy resolves cargo through its own client, not the shared probe. */
+		CARGO_PATH: "/usr/bin/cargo",
+	}));
 
 vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<
@@ -93,7 +97,10 @@ vi.mock(
 		resolveToolCommandWithInstallFallback: async (
 			_cwd: string,
 			toolId: string,
-		) => (unavailableCommands.current.has(toolId) ? null : toolId),
+		) =>
+			unavailableCommands.current.has(toolId)
+				? null
+				: (commandOverrides.current.get(toolId) ?? toolId),
 		createCwdCachedProbe: () =>
 			Object.assign(async () => true, {
 				getVerdict: () => ({ outcome: "ok" as const }),
@@ -200,6 +207,7 @@ async function dispatch(
 	vi.resetModules();
 	safeSpawnAsync.mockReset();
 	unavailableCommands.current = new Set(member.unavailable ?? []);
+	commandOverrides.current = new Map();
 	const env = setupTestEnvironment(`pi-lens-3278-${member.runnerId}-`);
 	try {
 		// NESTED: the runner cwd is never `process.cwd()`, which is what makes a
@@ -212,6 +220,10 @@ async function dispatch(
 		fs.writeFileSync(absFile, member.fileContent);
 		fs.writeFileSync(absSibling, member.fileContent);
 		member.prepare?.(root);
+		const childCommand = plantChildRowCommand(root, member.runnerId);
+		if (childCommand) {
+			commandOverrides.current.set(member.runnerId, childCommand);
+		}
 
 		const { createDispatchContext, dispatchForFile, RunnerRegistry } =
 			await import("../../../../clients/dispatch/dispatcher.js");

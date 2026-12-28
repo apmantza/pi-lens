@@ -18,6 +18,7 @@ import type {
 import { PRIORITY } from "../priorities.js";
 import { semanticFor } from "../types.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
 const dart = createAvailabilityChecker("dart", ".exe");
 const flutter = createAvailabilityChecker("flutter", ".bat");
@@ -192,7 +193,16 @@ const dartAnalyzeRunner: RunnerDefinition = {
 			? ["analyze", "--format=machine", absPath]
 			: ["analyze", "--machine", absPath];
 
-		const result = await safeSpawnAsync(cmd, args, { cwd, timeout: 30000 });
+		const invocation = await readOnlyCheckInvocation({
+			tool: "dart-analyze",
+			command: cmd,
+			cwd,
+			args,
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+			cwd,
+			timeout: 30000,
+		});
 
 		// dart analyze writes diagnostics to stderr in machine format
 		const raw = (result.stderr || "") + (result.stdout || "");

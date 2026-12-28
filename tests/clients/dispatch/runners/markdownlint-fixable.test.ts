@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { writePresenceStub } from "../../../helpers/captured-runner-output.js";
 
 const safeSpawnAsync = vi.fn();
 const hasMarkdownlintConfigMock = vi.fn(() => true);
@@ -44,6 +45,12 @@ vi.mock("../../../../clients/tool-policy.js", async (importOriginal) => {
 
 function createCtx(filePath: string, cwd: string) {
 	return makeRunnerCtx(filePath, cwd, { kind: "markdown" });
+}
+
+/** Give the bare resolved command a package beside it, as a real install has. */
+function plantCli2(dir: string): void {
+	writePresenceStub(dir, "markdownlint-cli2");
+	vi.stubEnv("PATH", dir);
 }
 
 describe("markdownlint runner — fixable metadata", () => {
@@ -96,6 +103,7 @@ describe("markdownlint runner — fixable metadata", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "README.md");
 			fs.writeFileSync(filePath, "# Title\n");
+			plantCli2(env.tmpDir);
 
 			// MD009 (trailing spaces) is fixable; MD013 (line-length) is not.
 			safeSpawnAsync.mockResolvedValueOnce({
@@ -118,11 +126,14 @@ describe("markdownlint runner — fixable metadata", () => {
 			// #5544: the path cli2 is handed is the one relative to that cwd — its
 			// `ignores` globs match against that string, and an absolute one lets a
 			// glob naming an ancestor of the file exclude the file from its own lint.
-			expect(safeSpawnAsync).toHaveBeenCalledWith(
-				"markdownlint-cli2",
-				["README.md"],
-				expect.objectContaining({ cwd: env.tmpDir, timeout: 15000 }),
-			);
+			const call = safeSpawnAsync.mock.calls[0] as [
+				string,
+				string[],
+				{ timeout: number },
+			];
+			expect(call[0]).toBe(process.execPath);
+			expect(call[1].slice(4)).toEqual(["README.md"]);
+			expect(call[2].timeout).toBe(15000);
 			expect(result.diagnostics.length).toBeGreaterThanOrEqual(2);
 			const md009 = result.diagnostics.find((d) => d.rule === "MD009");
 			const md013 = result.diagnostics.find((d) => d.rule === "MD013");
@@ -140,6 +151,7 @@ describe("markdownlint runner — fixable metadata", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "README.md");
 			fs.writeFileSync(filePath, "# Title\n");
+			plantCli2(env.tmpDir);
 			hasMarkdownlintConfigMock.mockReturnValue(false);
 			safeSpawnAsync.mockResolvedValueOnce({
 				error: null,
@@ -153,11 +165,12 @@ describe("markdownlint runner — fixable metadata", () => {
 			).default;
 			await runner.run(createCtx(filePath, env.tmpDir) as never);
 
-			const [, args] = safeSpawnAsync.mock.calls[0] as [
+			const [, fullArgs] = safeSpawnAsync.mock.calls[0] as [
 				string,
 				string[],
 				unknown,
 			];
+			const args = fullArgs.slice(4);
 			expect(args[0]).toBe("--config");
 			expect(args).not.toContain("--disable");
 			expect(args).not.toContain("MD013");
@@ -198,6 +211,7 @@ describe("markdownlint runner — fixable metadata", () => {
 			try {
 				const filePath = path.join(env.tmpDir, name);
 				fs.writeFileSync(filePath, "# Title\n");
+				plantCli2(env.tmpDir);
 				safeSpawnAsync.mockResolvedValueOnce({
 					error: null,
 					status: 0,
@@ -233,6 +247,7 @@ describe("markdownlint runner — fixable metadata", () => {
 		try {
 			const filePath = path.join(env.tmpDir, "README.md");
 			fs.writeFileSync(filePath, "#Title\n");
+			plantCli2(env.tmpDir);
 
 			safeSpawnAsync.mockResolvedValueOnce({
 				error: null,

@@ -177,6 +177,14 @@
       "execFile:getconf via tests/clients/dispatch/runners/oxlint-config-cwd.test.ts:82"
     ]
   },
+  "clients/dispatch/runners/read-only-check-real.test.ts": {
+    "reason": "#5310: real linters (stylelint, markdownlint-cli2, ruff, sqlfluff, oxlint, biome) are the only witness that a diagnostics pass leaves bytes untouched under a fix-enabling config and still reports findings; a fake spawn cannot exercise the tool's own config loader or fixer, and the child-row cases must run the package-owned child process.",
+    "routes": [
+      "spawn:stylelint via async tests/clients/dispatch/runners/read-only-check-real.test.ts:63",
+      "spawn:node via async tests/clients/dispatch/runners/read-only-check-real.test.ts:63",
+      "spawn:markdownlint-cli2 via async tests/clients/dispatch/runners/read-only-check-real.test.ts:94"
+    ]
+  },
   "clients/effective-config-launch-not-found-6051.test.ts": {
     "reason": "#6051: the launch record `effective_config` overlays is made only by the production launcher's typed `tool-not-found` from a real spawn of an absent binary (`fsautocomplete`, and `which` for its PATH probe); the install kill switch is on and PATH is one empty directory, so every spawn fails ENOENT. A mocked spawn would seed the record the case asserts.",
     "routes": [

@@ -1,0 +1,338 @@
+/**
+ * The one owner of "this diagnostics check must not write" (#5310).
+ *
+ * Every linter that can fix answers in {@link READ_ONLY_CHECK_ROWS}: a project
+ * setting must never turn a diagnostics-only runner into a fixer. The table is
+ * keyed by `AutofixToolName`, so a new fixing tool does not compile until it
+ * states how its check stays read-only.
+ *
+ * Rows:
+ * - `flags`: command-line arguments that outrank the project config. The
+ *   runner keeps its own spawn, budget and output cap; this module only
+ *   returns the command and arguments with the flags placed.
+ * - `child`: a package-owned child process (config/read-only-check/run.mjs)
+ *   runs the tool's own API with fixing forced off. The package is located
+ *   beside the resolved command, else pi-lens's managed copy when already
+ *   installed (the installer's store-only lookup; it never starts an install).
+ *   When neither has the package the check is `not-checked`, which the runner
+ *   maps to a stated skip, never a clean result and never the plain command.
+ * - `cannot`: no project setting makes the check write; the reason names the
+ *   documentation or probe.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+	findCommandOnPath,
+	findExactCommandOnPath,
+} from "../../../command-path.js";
+import { getToolPath } from "../../../installer/index.js";
+import { readProjectJson } from "../../../json-cache-read.js";
+import { resolvePackagePath } from "../../../package-root.js";
+import { realpathOrResolve } from "../../../path-utils.js";
+import type { AutofixToolName } from "../../../tool-policy.js";
+
+export type ReadOnlyCheckRow =
+	| {
+			mode: "flags";
+			/** Arguments that beat the project's own fix setting. */
+			flags: string[];
+			/** `after-subcommand` keeps `run`/`check` first; `append` adds after args. */
+			placement: "after-subcommand" | "append";
+			evidence: string;
+	  }
+	| {
+			mode: "child";
+			/** The package whose API runs with fixing forced off. */
+			packageName: string;
+			/** Installer registry id used for the managed-copy store lookup. */
+			installerId: string;
+			evidence: string;
+	  }
+	| {
+			mode: "cannot";
+			reason: string;
+	  };
+
+/**
+ * One row per fixing tool. `flags` rows carry arguments probed against the real
+ * binary or its documented option parser; `cannot` rows name the docs or probe
+ * that shows the tool has no config key for fixing.
+ */
+export const READ_ONLY_CHECK_ROWS = {
+	biome: {
+		mode: "cannot",
+		reason:
+			"biome lint writes only with --write/--fix; biome.json rejects fix as an unknown key (biome 2.6.11 probe)",
+	},
+	eslint: {
+		mode: "cannot",
+		reason:
+			"ESLint fixes only with --fix; .eslintrc rejects fix as an unexpected top-level property (eslint 6.4.0 probe)",
+	},
+	ruff: {
+		mode: "flags",
+		flags: ["--no-fix", "--no-fix-only"],
+		placement: "after-subcommand",
+		evidence:
+			"ruff 0.17.3 probe: a config with fix = true / fix-only = true writes without these flags (#5119)",
+	},
+	stylelint: {
+		mode: "child",
+		packageName: "stylelint",
+		installerId: "stylelint",
+		evidence:
+			"stylelint 18.3.0: config fix: true rewrites and reports clean; resolveConfig + lint({config:{...c,fix:false}}) keeps bytes and findings (probe)",
+	},
+	sqlfluff: {
+		mode: "cannot",
+		reason:
+			"sqlfluff lint never writes; fixes are the separate `sqlfluff fix` command (sqlfluff 4.6.0 probe; CLI docs)",
+	},
+	rubocop: {
+		mode: "flags",
+		flags: ["--diff"],
+		placement: "append",
+		evidence:
+			"RuboCop options.rb parses .rubocop args before CLI args, --diff keeps corrections in memory and writes nothing, and JSON formatter output suppresses the diff (source; no rubocop binary here)",
+	},
+	ktlint: {
+		mode: "cannot",
+		reason:
+			"ktlint formats only with the --format/-F CLI flag; .editorconfig has no format toggle (ktlint README/docs; binary needs Java, absent here)",
+	},
+	ktfmt: {
+		mode: "cannot",
+		reason:
+			"ktfmt has no check mode: it formats in place when the formatter stage invokes it, and no diagnostics runner runs it (Main.kt/ParsedArgs.kt)",
+	},
+	"rust-clippy": {
+		mode: "cannot",
+		reason:
+			"cargo clippy writes only with --fix; clippy.toml/Cargo config has no fix switch (clippy README)",
+	},
+	"dart-analyze": {
+		mode: "cannot",
+		reason:
+			"dart analyze never writes; fixes are the separate `dart fix --apply` command (dart.dev/tools/dart-fix)",
+	},
+	"golangci-lint": {
+		mode: "flags",
+		flags: ["--fix=false"],
+		placement: "after-subcommand",
+		evidence:
+			"golangci-lint issues.fix config value is beaten by the documented run --fix=false flag (#5119; no binary on this host)",
+	},
+	detekt: {
+		mode: "cannot",
+		reason:
+			"detekt auto-correction needs the --auto-correct CLI master switch; config autoCorrect only narrows rules under it (detekt docs; CliArgs.kt)",
+	},
+	markdownlint: {
+		mode: "child",
+		packageName: "markdownlint-cli2",
+		installerId: "markdownlint",
+		evidence:
+			"markdownlint-cli2 0.24.2: main({optionsOverride:{fix:false}}) keeps bytes and findings under config fix: true (#5119 probe)",
+	},
+	oxlint: {
+		mode: "cannot",
+		reason:
+			"oxlint fixes only with --fix/--fix-suggestions; .oxlintrc.json rejects fix as an unknown field (oxlint 1.97.0 probe)",
+	},
+} as const satisfies Record<AutofixToolName, ReadOnlyCheckRow>;
+export interface ReadOnlyCheckRequest {
+	tool: AutofixToolName;
+	command: string;
+	cwd: string;
+	args: string[];
+}
+
+export type ReadOnlyCheckResult =
+	| { kind: "spawn"; command: string; args: string[] }
+	| { kind: "not-checked"; reason: string };
+
+/** The package entry to import, or null when no candidate names `packageName`. */
+function packageEntryAt(dir: string, packageName: string): string | null {
+	try {
+		const read = readProjectJson<{
+			name?: unknown;
+			exports?: unknown;
+			main?: unknown;
+			module?: unknown;
+		}>(path.join(dir, "package.json"));
+		if (read.kind !== "ok") return null;
+		const manifest = read.value;
+		if (manifest.name !== packageName) return null;
+		const entryPath = resolvePackageEntry(dir, manifest);
+		if (!entryPath) return null;
+		if (fs.statSync(entryPath).isFile()) return entryPath;
+	} catch {
+		// none: a directory with no readable manifest or entry is not the package
+	}
+	return null;
+}
+
+/**
+ * Resolve the package's importable entry from `exports` (string or condition
+ * map), falling back to `main` / `module`. Handles both markdownlint-cli2's
+ * string export and stylelint's `{ types, default }` condition.
+ */
+function resolvePackageEntry(
+	dir: string,
+	manifest: { exports?: unknown; main?: unknown; module?: unknown },
+): string | null {
+	let root: unknown = manifest.exports;
+	if (root !== undefined) {
+		for (let depth = 0; depth < 3; depth += 1) {
+			if (root === undefined || root === null) break;
+			if (typeof root === "string") return path.resolve(dir, root);
+			if (typeof root !== "object" || Array.isArray(root)) break;
+			const map = root as Record<string, unknown>;
+			const next =
+				map["."] ??
+				map.default ??
+				map.import ??
+				map.require ??
+				map.node ??
+				undefined;
+			if (next === undefined && depth === 0 && !("." in map)) {
+				// `exports` is itself a condition map (`{ import, require }`).
+				root = map;
+				continue;
+			}
+			root = next;
+		}
+	}
+	if (typeof manifest.main === "string")
+		return path.resolve(dir, manifest.main);
+	if (typeof manifest.module === "string")
+		return path.resolve(dir, manifest.module);
+	return null;
+}
+
+/** Candidate package roots beside a command path, including its link target. */
+function packageDirsBeside(commandPath: string, packageName: string): string[] {
+	const shimDir = path.dirname(commandPath);
+	const dirs = [
+		path.join(shimDir, "..", packageName),
+		path.join(shimDir, "node_modules", packageName),
+	];
+	let current = path.dirname(realpathOrResolve(commandPath));
+	for (let depth = 0; depth < 5; depth += 1) {
+		dirs.push(current);
+		const parent = path.dirname(current);
+		if (parent === current) break;
+		current = parent;
+	}
+	return dirs;
+}
+
+/**
+ * Locate a child-row package: beside the resolved command, else pi-lens's
+ * managed copy when already installed. No install, no PATH search beyond the
+ * command resolution the runner already made.
+ */
+async function locateChildPackage(
+	command: string,
+	packageName: string,
+	installerId: string,
+): Promise<string | null> {
+	const commandPaths: string[] = [];
+	const resolved = /[\\/]/.test(command)
+		? command
+		: findCommandOnPath(command, process.platform === "win32");
+	if (resolved) commandPaths.push(resolved);
+	if (process.platform === "win32" && !/[\\/]/.test(command)) {
+		const anchor = findExactCommandOnPath(command);
+		if (anchor && anchor !== resolved) commandPaths.push(anchor);
+	}
+	for (const commandPath of commandPaths) {
+		for (const dir of packageDirsBeside(commandPath, packageName)) {
+			const entry = packageEntryAt(dir, packageName);
+			if (entry) return entry;
+		}
+	}
+	const managed = await getToolPath(installerId, { storeOnly: true });
+	if (managed) {
+		for (const dir of packageDirsBeside(managed, packageName)) {
+			const entry = packageEntryAt(dir, packageName);
+			if (entry) return entry;
+		}
+	}
+	return null;
+}
+
+/** The command line for a `flags` row, with subcommand placement kept. */
+function withFlags(
+	args: readonly string[],
+	row: Extract<ReadOnlyCheckRow, { mode: "flags" }>,
+): string[] {
+	if (row.placement === "append") return [...args, ...row.flags];
+	// `after-subcommand` keeps `run [--fix=false]` / `check [--no-fix]` valid.
+	return args.length > 0
+		? [args[0] as string, ...row.flags, ...args.slice(1)]
+		: [...row.flags];
+}
+
+export type ReadOnlySpawn = Extract<ReadOnlyCheckResult, { kind: "spawn" }>;
+export type ReadOnlyNotChecked = Extract<
+	ReadOnlyCheckResult,
+	{ kind: "not-checked" }
+>;
+
+/** Tools whose row is `child`, so their callers must handle `not-checked`. */
+export type ReadOnlyChildTool = {
+	[
+		K in AutofixToolName
+	]: (typeof READ_ONLY_CHECK_ROWS)[K]["mode"] extends "child" ? K : never;
+}[AutofixToolName];
+
+/**
+ * Return what to spawn for a read-only diagnostics check of `tool`, or
+ * `not-checked` when a `child` row's package is unavailable.
+ */
+export function readOnlyCheckInvocation(
+	request: ReadOnlyCheckRequest & { tool: ReadOnlyChildTool },
+): Promise<ReadOnlySpawn | ReadOnlyNotChecked>;
+export function readOnlyCheckInvocation(
+	request: ReadOnlyCheckRequest & {
+		tool: Exclude<AutofixToolName, ReadOnlyChildTool>;
+	},
+): Promise<ReadOnlySpawn>;
+export async function readOnlyCheckInvocation(
+	request: ReadOnlyCheckRequest,
+): Promise<ReadOnlyCheckResult> {
+	const row = READ_ONLY_CHECK_ROWS[request.tool];
+	if (row.mode === "cannot") {
+		return { kind: "spawn", command: request.command, args: request.args };
+	}
+	if (row.mode === "flags") {
+		return {
+			kind: "spawn",
+			command: request.command,
+			args: withFlags(request.args, row),
+		};
+	}
+	const entry = await locateChildPackage(
+		request.command,
+		row.packageName,
+		row.installerId,
+	);
+	if (!entry) {
+		return {
+			kind: "not-checked",
+			reason: `no ${row.packageName} package sits beside ${request.command} or in the managed tools tree`,
+		};
+	}
+	return {
+		kind: "spawn",
+		command: process.execPath,
+		args: [
+			resolvePackagePath(import.meta.url, "config/read-only-check/run.mjs"),
+			request.tool,
+			entry,
+			request.cwd,
+			...request.args,
+		],
+	};
+}
