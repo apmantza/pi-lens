@@ -128,6 +128,7 @@ import { getProjectTrustState, PROJECT_CODE_REFUSED } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
+import { truncateForLedger } from "./ledger-bounds.js";
 import { type PostAutofixNotice } from "./post-autofix-notice.js";
 import { emitLensAnalysisComplete } from "./lens-events.js";
 import { publishFilesTouched } from "./bus-publish.js";
@@ -1933,7 +1934,7 @@ type OnceText = (
 ) => string;
 
 /**
- * The line a write with nothing else to say ends with. #4403: "clean" only
+ * The status a write with nothing else to say ends with. #4403: "clean" only
  * when the file's primary group checked it; otherwise one line naming why not
  * (`DispatchResult.verdict`), so a write after the once-only coverage notice
  * does not read as a clean result. #5258: `checked` is the only way to the
@@ -1942,6 +1943,7 @@ type OnceText = (
  */
 function buildAllClearOutput(
 	dispatchResult: DispatchResult,
+	warnings: readonly Diagnostic[],
 	elapsed: number,
 	filePath: string,
 	tellOnce: OnceText,
@@ -1953,6 +1955,15 @@ function buildAllClearOutput(
 	const { verdict } = dispatchResult;
 	// #5258 r2: a slow primary's line already printed for this file; stay quiet.
 	if (!verdict.checked && verdict.repeat) return "";
+	const [first] = warnings;
+	if (verdict.checked && first) {
+		const count = warnings.length;
+		const label = crossFileRowLabel(first, filePath);
+		const line = first.line ? `L${first.line}: ` : "";
+		const message = truncateForLedger(foldSpace(first.message));
+		const more = count > 1 ? ` (+${count - 1} more)` : "";
+		return `\u26a0 ${langLabel}: ${count} new warning${count === 1 ? "" : "s"}, no blockers · ${elapsed}ms\n  ${label}${line}${message}${more}`;
+	}
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
 		: tellOnce(
@@ -2780,7 +2791,7 @@ async function analysePipeline(
 	const piApi: PiAgentAPI = {
 		getFlag: getFlag as (flag: string) => boolean | string | undefined,
 	};
-	const { dispatchLintWithResult, computeCascadeForFile } =
+	const { dispatchLintWithResult, computeCascadeForFile, isPromotableWarning } =
 		await loadDispatchIntegration();
 	// Capture the bytes the pipeline presents to analysis before the dispatch
 	// promise can yield to another writer. The blocker evidence below belongs to
@@ -3317,12 +3328,21 @@ async function analysePipeline(
 	// #5784: a held-back replay still has blockers on the file, so no all-clear
 	// (not even an unconfirmed one) may stand in for the line it replaced.
 	if (!output && !postAutofixNotice && !replaySuppressed) {
-		output = buildAllClearOutput(dispatchResult, elapsed, filePath, tellOnce);
-		allClear = dispatchResult.verdict.checked && formattersRefused.length === 0;
+		const warnings = dispatchResult.warnings.filter(isPromotableWarning);
+		output = buildAllClearOutput(
+			dispatchResult,
+			warnings,
+			elapsed,
+			filePath,
+			tellOnce,
+		);
+		allClear =
+			dispatchResult.verdict.checked &&
+			warnings.length === 0 &&
+			formattersRefused.length === 0;
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding
-		// (a warning renders no text) and no blocker it keeps (a held-back one
-		// renders none in a run without authorship).
+		// (a hint renders no text) and no blocker it keeps.
 		// A refused formatter leaves the run incomplete.
 		checkedClean =
 			formattersRefused.length === 0 &&
