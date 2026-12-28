@@ -102,9 +102,11 @@ import {
 	retireInlineBlockerAndResyncGuard,
 } from "../clients/git-guard.js";
 import {
+	getServersForFileWithConfig,
 	primaryServerId,
 	resolveLspCwdForFile,
 } from "../clients/lsp/config.js";
+import { isAuxiliary } from "../clients/lsp/server-traits.js";
 import type { LSPDiagnostic } from "../clients/lsp/client.js";
 import type { LSPWorkspaceUnconfirmedReason } from "../clients/lsp/capabilities.js";
 import { getFullScanWallClockMs } from "../clients/lsp/workspace-sweep-hold.js";
@@ -1967,7 +1969,13 @@ function formatDeltaMode(
 			content: [{ type: "text" as const, text: emptyAssembled.text }],
 			details: {
 				mode: "delta",
-				warnings: 0,
+				// #6680: this branch also fires when every row was summarized
+				// (not promoted inline), so the counts stay the PRE-plan
+				// `aw`/`cq` the listing branch reports — a summarized row
+				// never reads as no finding here either.
+				actionableWarnings: aw,
+				qualityIssues: cq,
+				warnings: aw + cq,
 				...deltaAuxDetails,
 				truncatedByChars: emptyAssembled.truncatedByChars,
 				...(emptyAssembled.truncatedByChars
@@ -2701,12 +2709,39 @@ function tallyLspPrimaryVsAuxiliary(results: WorkspaceLspDiagnosticResult[]): {
 } {
 	let primary = 0;
 	let auxiliary = 0;
+	// #2776/#6680: the delivering server's role is read off the server
+	// selection the sweep itself used (`getServersForFileWithConfig`), not
+	// only off the static registry `isAuxiliaryRow` consults — a selected
+	// server the static list does not carry (a config-defined server, a
+	// test-injected one) keeps its declared role here instead of falling
+	// through to the tool-id guess and counting as primary.
+	const roleByServerId = new Map<string, Map<string, boolean>>();
+	const auxiliaryByServerId = (
+		filePath: string,
+		serverId: string,
+	): boolean | undefined => {
+		let byId = roleByServerId.get(filePath);
+		if (byId === undefined) {
+			byId = new Map(
+				getServersForFileWithConfig(filePath).map((server) => [
+					server.id,
+					isAuxiliary(server),
+				]),
+			);
+			roleByServerId.set(filePath, byId);
+		}
+		return byId.get(serverId);
+	};
 	for (const result of results) {
 		for (const diagnostic of result.diagnostics ?? []) {
 			// #1488: role, not "is it the file's primary server" — a second
 			// language-role server (deno beside typescript) is primary even
 			// though it is not `primaryServerId(file)`.
-			if (isAuxiliaryRow(diagnostic)) auxiliary += 1;
+			const selected =
+				diagnostic.serverId !== undefined
+					? auxiliaryByServerId(result.filePath, diagnostic.serverId)
+					: undefined;
+			if (selected ?? isAuxiliaryRow(diagnostic)) auxiliary += 1;
 			else primary += 1;
 		}
 	}
