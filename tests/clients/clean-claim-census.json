@@ -271,7 +271,9 @@
    "\"no-diagnostics\"",
    "\"no server checks this file (the server reports no diagnostics)\"",
    "`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(\", \")}`",
-   "`${noDiagnosticsDroppedRows} finding(s) from answering scanners left out of this merge; run lsp_diagnostics on the file to see them`",
+   "`${result.filePath} (${result.diagnostics?.length})`",
+   "` and ${noDiagnosticsDropped.length - 5} more file(s)`",
+   "`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName(\"lens_diagnostics\", options.host ?? \"pi\") ?? \"diagnostics\"} source=lsp with the file as path`",
    "`\\n\\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join(\"; \")}` : \"\"}.`"
   ]
  },
