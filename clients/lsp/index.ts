@@ -3168,16 +3168,11 @@ export class LSPService {
 				true,
 				readStamp,
 			);
-			const saveSatisfied =
-				client.getSaveOptions?.() === undefined ||
-				notifySaveOutcome(result) === "sent" ||
-				notifySaveOutcome(result) === "satisfied";
 			const sent =
 				result === true ||
 				(typeof result === "object" &&
 					result !== null &&
-					notifyContentDelivered(result) &&
-					saveSatisfied);
+					notifyContentDelivered(result));
 			logLatency({
 				type: "phase",
 				phase: "lsp_aux_pair_recovery",

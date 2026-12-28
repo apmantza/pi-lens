@@ -40,12 +40,14 @@ import {
 	createLSPClient,
 	handleNotifyChange,
 	handleNotifyOpen,
+	handleNotifyOpenDelivery,
 	handleNotifySave,
 	sentContentFor,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
 
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import {
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceFileCreatedAtFor,
@@ -457,6 +459,45 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 		expect(sentContentFor(state, TEST_FILE)?.savedHash).not.toBe(
 			sentContentFor(state, TEST_FILE)?.hash,
 		);
+	});
+
+	it("reports a refused save on an already-held send", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		const content = "const x = 1;\n";
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			content,
+			"typescript",
+			false,
+			true,
+			false,
+		);
+		expect(sentMethods(state)).toEqual(["textDocument/didOpen"]);
+		vi.mocked(state.connection.sendNotification).mockImplementation((async (
+			method: string,
+		) => {
+			if (method === "textDocument/didSave")
+				throw Object.assign(new Error("stream write failed"), {
+					code: "ERR_STREAM_WRITE_AFTER_END",
+				});
+		}) as never);
+		const result = await handleNotifyOpenDelivery(
+			state,
+			TEST_FILE,
+			content,
+			"typescript",
+			false,
+			true,
+			true,
+			undefined,
+			hashDiagnosticContent(content),
+			() => true,
+		);
+		expect(result.content).toBe(true);
+		expect(result.save).toBe("refused");
+		expect(didSaveStamp(state, TEST_FILE)).toBe(0);
 	});
 
 	it("records no second save freshness for an already-satisfied save", async () => {
