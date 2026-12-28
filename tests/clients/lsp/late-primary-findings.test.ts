@@ -4660,9 +4660,9 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		});
 	}
 
-	function holderStamp(filePath: string): number {
+	function holderStamp(filePath: string, serverId?: string): number {
 		return workspaceFileCreatedAtFor(
-			() => false,
+			(id) => serverId === undefined || id === serverId,
 			(candidate) => normalizeMapKey(candidate) === normalizeMapKey(env.tmpDir),
 			(creation) =>
 				creation.path === normalizeMapKey(filePath) &&
@@ -7638,7 +7638,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		const editText = "export const a: number = 2;\n";
 		writeDisk(content);
 		expect(await service.getClientForFile(file)).toBeDefined();
-		await readOnlyOpen(content);
+		await service.openFile(file, content);
 		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
 		writeDisk(editText);
 		markPendingLatePrimaryCoverage(
@@ -7684,6 +7684,10 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 			),
 		).toBe(true);
 		expect(holderStamp(file)).toBeGreaterThan(0);
+		await client.pingLiveness?.(5_000);
+		// #6676 r5: the retry sends the refused save alone, never the same text
+		// again (a second didChange would clear the answer the server holds).
+		expect(cold.texts).toHaveLength(2);
 	}, 30_000);
 
 	it("a refused didSave on the save-alone branch leaves the pair unserved and records no freshness", async () => {
@@ -7840,6 +7844,225 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		).toBe(true);
 		expect(cold.didSaves).toHaveLength(1);
 		expect(holderStamp(file)).toBe(stamped);
+	}, 30_000);
+
+	it("a held save is not pushed again by the next reconcile before its publication", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "fsharp";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-HELD-RECONCILE-ERR",
+		});
+		register([cold.server]);
+		const oldText = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(oldText);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await service.openFile(file, oldText);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.texts.length === 2, 2_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(0);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await client.pingLiveness?.(5_000);
+		expect(cold.texts).toHaveLength(2);
+		expect(cold.didSaves).toHaveLength(0);
+		cold.publish(1);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.saveTexts).toEqual([editText]);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await client.pingLiveness?.(5_000);
+		expect(cold.texts).toHaveLength(2);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+	}, 30_000);
+
+	it("a held save released before the next reconcile serves without a resend", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "fsharp";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-HELD-BEFORE-ERR",
+		});
+		register([cold.server]);
+		const oldText = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(oldText);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await service.openFile(file, oldText);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.texts.length === 2, 2_000)).toBe(true);
+		cold.publish(1);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		await client.pingLiveness?.(5_000);
+		expect(cold.texts).toHaveLength(2);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+	}, 30_000);
+
+	it("a client closed while a save is held receives the text and save on reopen", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "fsharp";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			quietOpen: true,
+			message: "COLD-HELD-CLOSED-ERR",
+		});
+		register([cold.server]);
+		const oldText = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(oldText);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(oldText);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(cold.didSaves).toHaveLength(0);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		await client.closeDocument(file);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(2);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(
+			pendingPairServed(
+				peekPendingLatePrimaryCoverage().find(
+					(pair) => pair.serverId === serverId,
+				)!,
+			),
+		).toBe(true);
+	}, 30_000);
+
+	it("a save on one server at a root does not mark another server's answer stale", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const gateA = deferred<void>();
+		const gateB = deferred<void>();
+		gateA.resolve();
+		gateB.resolve();
+		const a = coldServer({
+			id: "cold-peer-save-a",
+			gate: gateA,
+			save: true,
+			message: "COLD-PEER-A-ERR",
+		});
+		const b = coldServer({
+			id: "cold-peer-save-b",
+			gate: gateB,
+			save: true,
+			message: "COLD-PEER-B-ERR",
+		});
+		register([a.server, b.server]);
+		const dependent = path.join(env.tmpDir, "dependent.ts");
+		const header = path.join(env.tmpDir, "header.ts");
+		const dependentText = "export const dep: number = 1;\n";
+		const headerText = "export const header: number = 1;\n";
+		fs.writeFileSync(dependent, dependentText);
+		fs.writeFileSync(header, headerText);
+		await service.touchFile(dependent, dependentText, {
+			diagnostics: "none",
+			saved: false,
+			clientScope: "all",
+			source: "lsp_navigation",
+			sessionId: "reader",
+		});
+		expect(
+			await until(() => a.didOpens.length > 0 && b.didOpens.length > 0, 2_000),
+		).toBe(true);
+		markPendingLatePrimaryCoverage(
+			header,
+			["cold-peer-save-a"],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(header, "cold-peer-save-a");
+		expect(await until(() => a.didSaves.length > 0, 5_000)).toBe(true);
+		const clients = [...(service as any).state.clients.entries()] as Array<
+			[string, any]
+		>;
+		const aClient = clients.find(([key]) =>
+			key.startsWith("cold-peer-save-a:"),
+		)?.[1];
+		const bClient = clients.find(([key]) =>
+			key.startsWith("cold-peer-save-b:"),
+		)?.[1];
+		expect(aClient).toBeDefined();
+		expect(bClient).toBeDefined();
+		expect(
+			(service as any).otherFileSavedAt(aClient, dependent),
+		).toBeGreaterThan(0);
+		expect((service as any).otherFileSavedAt(bClient, dependent)).toBe(0);
 	}, 30_000);
 
 	it("an already-satisfied save serves the pair without a new freshness stamp", async () => {

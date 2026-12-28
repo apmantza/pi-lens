@@ -138,7 +138,7 @@ afterEach(() => {
 
 function didSaveStamp(state: LSPClientState, filePath = FILE): number {
 	return workspaceFileCreatedAtFor(
-		() => false,
+		(id) => id === state.serverId,
 		(candidate) => normalizeMapKey(candidate) === normalizeMapKey(state.root),
 		(creation) =>
 			creation.path === normalizeMapKey(filePath) &&

@@ -51,7 +51,6 @@ import { recordLspChild, removeLspChild } from "../instance-registry.js";
 import {
 	noteWatchedEventSent,
 	noteWorkspaceFileCreated,
-	noteWorkspaceFilesChangedOnDisk,
 	workspaceDiagnosticsCacheSessionStart,
 } from "./workspace-diagnostics-session.js";
 import { logLatency } from "../latency-logger.js";
@@ -7254,10 +7253,12 @@ async function sendDidSave(
 		// or the record that happens to exist after its queue callback settles.
 		covered.savedHash = covered.hash;
 	}
-	// #6676 r4: one freshness stamp per didSave that really left the process,
-	// at the time it left. A held save stamps when its release sends it; a
-	// refused save, a satisfied duplicate or a dropped held save stamps none.
-	noteWorkspaceFilesChangedOnDisk(
+	// #6676 r4/r5: one freshness stamp per didSave that really left the process,
+	// at the time it left, attributed to the server that received it. A held save
+	// stamps when its release sends it; a refused save, a satisfied duplicate or
+	// a dropped held save stamps none.
+	noteWorkspaceFileCreated(
+		state.serverId,
 		state.root,
 		[normalizedPath],
 		Date.now(),

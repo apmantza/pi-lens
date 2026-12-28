@@ -2671,6 +2671,10 @@ export class LSPService {
 	 * received the text in its present lifetime and every owed save landed or
 	 * was already satisfied, so a refusal, rejection, timeout, held save or a
 	 * newer read superseding it leaves the pair owed for the next reconcile.
+	 * #6676 r5: once the text landed on the live client, a later reconcile takes
+	 * the save-only branch and never pushes the same text again for a held save;
+	 * the client holding it owns its release, and a refused save is retried
+	 * alone.
 	 */
 	private async deliverPendingPrimaryOpen(
 		client: LSPClientInfo,
@@ -2684,8 +2688,19 @@ export class LSPService {
 		const contentHash = this.hashContent(text);
 		const saveSatisfied = (outcome: string) =>
 			outcome === "sent" || outcome === "satisfied";
+		// #6676 r5: text landed and save owed are two facts. A save held for a
+		// version-matched publication is the client's to release; pushing the
+		// same text again moves the version and strands the held save.
+		const textHeld =
+			documentIsOpenOn(client, filePath) &&
+			client.getSentContent?.(filePath)?.hash === contentHash &&
+			client.hasNotifyInFlight?.(filePath) === false &&
+			client.owesRecheck?.(filePath) !== true;
 		let delivered: boolean;
-		if (this.shouldSkipNotify(filePath, contentHash, server.id, client)) {
+		if (
+			this.shouldSkipNotify(filePath, contentHash, server.id, client) ||
+			textHeld
+		) {
 			// The server already holds these bytes: no content push, only the
 			// save it registered (when owed) and the pull it supports.
 			delivered = !this.checkDestroyed() && client.isAlive();

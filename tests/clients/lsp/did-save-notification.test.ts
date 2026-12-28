@@ -48,6 +48,7 @@ import {
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import {
+	noteWorkspaceFilesChangedOnDisk,
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceFileCreatedAtFor,
 } from "../../../clients/lsp/workspace-diagnostics-session.js";
@@ -77,7 +78,7 @@ function sentParams(state: LSPClientState, method: string): unknown {
 
 function didSaveStamp(state: LSPClientState, filePath: string): number {
 	return workspaceFileCreatedAtFor(
-		() => false,
+		(id) => id === state.serverId,
 		(candidate) => normalizeMapKey(candidate) === normalizeMapKey(state.root),
 		(creation) =>
 			creation.path === normalizeMapKey(filePath) &&
@@ -409,6 +410,54 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 			"textDocument/didOpen",
 			"textDocument/didChange",
 		]);
+	});
+
+	it("attributes save freshness to the server that sent the save", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		const own = didSaveStamp(state, TEST_FILE);
+		expect(own).toBeGreaterThan(0);
+		expect(
+			workspaceFileCreatedAtFor(
+				(id) => id === "pyrefly",
+				(candidate) =>
+					normalizeMapKey(candidate) === normalizeMapKey(state.root),
+				(creation) =>
+					creation.path === normalizeMapKey(TEST_FILE) &&
+					creation.sentTo === "holders",
+			),
+		).toBe(0);
+	});
+
+	it("keeps a root-wide disk change counted for every server", () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const at = 1_700_000_000_000;
+		noteWorkspaceFilesChangedOnDisk(
+			normalizeMapKey(state.root),
+			[normalizeMapKey(TEST_FILE)],
+			at,
+			"holders",
+		);
+		for (const serverId of [state.serverId, "pyrefly"])
+			expect(
+				workspaceFileCreatedAtFor(
+					(id) => id === serverId,
+					(candidate) =>
+						normalizeMapKey(candidate) === normalizeMapKey(state.root),
+					(creation) =>
+						creation.path === normalizeMapKey(TEST_FILE) &&
+						creation.sentTo === "holders",
+				),
+			).toBe(at);
 	});
 
 	it("records save freshness once when didSave lands", async () => {
