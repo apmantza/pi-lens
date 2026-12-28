@@ -1224,6 +1224,64 @@ describe("M3c: late runner findings vs the cap (#3813)", () => {
 		}
 	});
 
+	it("keeps a collect-later blocker through a cap-held advisory replay at the commit gate and next turn end", async () => {
+		const rig = makeRig("pi-lens-3813-m3c-replay-blocker-");
+		try {
+			const fillerFile = fillerBlocker(rig, 1000);
+			const file = path.join(rig.cwd, "run-block.ts");
+			deferSettled(rig, "run-block.ts", {
+				status: "succeeded",
+				semantic: "blocking",
+				diagnostics: [
+					{
+						id: "rf-block",
+						message: "R13-COLLECT-BLOCK",
+						filePath: file,
+						line: 1,
+						column: 1,
+						severity: "error",
+						semantic: "blocking",
+						tool: "slow-runner",
+						rule: "r1",
+					},
+					{
+						...runnerDiagnostic(file, "R13-COLLECT-ADV"),
+						id: "rf-adv",
+						line: 2,
+					},
+				],
+			});
+			await endTurn(rig);
+			expect(pendingRunnerFindingsSize()).toBe(1);
+			expect(
+				rig.runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain("R13-COLLECT-BLOCK");
+			clearFiller(rig, fillerFile);
+			expect(
+				evaluateGitGuard(rig.runtime, rig.cacheManager, rig.cwd).block,
+			).toBe(true);
+			expect(
+				rig.runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain("R13-COLLECT-BLOCK");
+			nextTurn(rig, 2);
+			expect(await endTurn(rig)).toContain("R13-COLLECT-ADV");
+			expect(
+				rig.runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain("R13-COLLECT-BLOCK");
+			expect(
+				evaluateGitGuard(rig.runtime, rig.cacheManager, rig.cwd).block,
+			).toBe(true);
+		} finally {
+			rig.cleanup();
+		}
+	});
+
 	// Guard for the suppressed arm, not a regression: an identical message the
 	// agent already holds still settles what fit in it (that IS delivered
 	// text), so the result is not queued again to re-offer an identical

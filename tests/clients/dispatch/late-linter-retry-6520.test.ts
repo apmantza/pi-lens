@@ -48,8 +48,12 @@ const {
 	RunnerRegistry,
 } = await import("../../../clients/dispatch/dispatcher.js");
 const { FactStore } = await import("../../../clients/dispatch/fact-store.js");
-const { resetPendingRunnerFindings } =
-	await import("../../../clients/dispatch/pending-runner-findings.js");
+const {
+	deferRunnerFindings,
+	pendingRunnerFindingsSize,
+	resetPendingRunnerFindings,
+} = await import("../../../clients/dispatch/pending-runner-findings.js");
+const { evaluateGitGuard } = await import("../../../clients/git-guard.js");
 const { consumeTurnEndFindings } =
 	await import("../../../clients/runtime-context.js");
 const { RuntimeCoordinator } =
@@ -1623,8 +1627,11 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		await dispatch(registry, dir, b, true, RUNNER, { facts });
 		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
 		await spawned;
-		await dispatch(registry, dir, c, true, RUNNER, { facts });
+		// The three skipped writes run inline in dispatch order, as they did
+		// across roots before #6523 r12 refused a cross-root retarget.
+		resetObservedRunnerLatency();
 		await dispatch(registry, dir, b, true, RUNNER, { facts });
+		await dispatch(registry, dir, c, true, RUNNER, { facts });
 		fs.writeFileSync(b, "export const v = 2;\n");
 		stamp(b, -1_000);
 		await dispatch(registry, dir, b, true, RUNNER, { facts });
@@ -2634,6 +2641,103 @@ describe("a cap-held retry replay keeps what it said (#6523 r11)", () => {
 			expect(delivered).not.toContain("checked clean");
 		},
 	);
+
+	describe("a replay never decides a retry's blocker (#6523 r13)", () => {
+		const BLOCK = "R13-BLOCK";
+		const ADV = "R13-ADV";
+
+		async function retryWithHeldAdvisory() {
+			const dir = project();
+			const file = write(dir);
+			const { registry } = retryAnswers((ctx) => ({
+				status: "succeeded",
+				semantic: "blocking",
+				diagnostics: [
+					rowOf(ctx.filePath, BLOCK, "error", 1, "blocking"),
+					rowOf(ctx.filePath, ADV, "warning", 2),
+				],
+			}));
+			await dispatch(registry, dir, file);
+			await idle(dir);
+			const fillerFile = filler(dir, 300);
+			const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+			const saved = cap.maxChars;
+			cap.maxChars = 330;
+			try {
+				await handleTurnEndOnly(dir);
+				consumeTurnEndFindings(cacheManager, dir, runtime);
+			} finally {
+				cap.maxChars = saved;
+			}
+			return { dir, file, fillerFile, registry };
+		}
+
+		it("does not retire the retry's blocker when the commit gate peeks at a held advisory replay", async () => {
+			const { dir, file } = await retryWithHeldAdvisory();
+			expect(pendingRunnerFindingsSize()).toBe(1);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain(BLOCK);
+			const gate = evaluateGitGuard(runtime, cacheManager, dir);
+			expect(gate.block).toBe(true);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain(BLOCK);
+		});
+
+		it("does not retire the retry's blocker at the next turn end when only the held advisory replays", async () => {
+			const { dir, file, fillerFile } = await retryWithHeldAdvisory();
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			await turnEnd(dir);
+			expect(pendingRunnerFindingsSize()).toBe(0);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain(BLOCK);
+			expect(evaluateGitGuard(runtime, cacheManager, dir).block).toBe(true);
+		});
+
+		it("still retires the blocker when the next full run no longer reports it", async () => {
+			const { dir, file, fillerFile } = await retryWithHeldAdvisory();
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			await turnEnd(dir);
+			expect(
+				runtime.blockers
+					.getInlineBlockerDiagnostics(file)
+					?.map((d) => d.message),
+			).toContain(BLOCK);
+			deferRunnerFindings({
+				filePath: file,
+				cwd: dir,
+				projectRoot: dir,
+				runnerId: RUNNER,
+				markedAtMs: Date.now(),
+				promise: Promise.resolve({
+					status: "succeeded",
+					diagnostics: [],
+					semantic: "none",
+				}),
+			});
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			await turnEnd(dir);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(file),
+			).toBeUndefined();
+		});
+	});
 });
 
 describe("a reserved retry keeps the root that announced it (#6523 r12)", () => {

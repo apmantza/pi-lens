@@ -269,6 +269,7 @@ import {
 import {
 	drainPendingRunnerFindings,
 	dropStaleRunnerFindings,
+	decisionRunnerFindings,
 	pendingRunnerFindingsSize,
 	requeueRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
@@ -1869,9 +1870,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	): void => {
 		const result = pending.result;
 		if (!result || (verdict.stale.length > 0 && verdict.live === 0)) return;
-		// Thread 3: a cap-held delivery replay folds nothing — its complete
-		// answer already folded at the drain that requeued the subset.
-		if (pending.deliveryReplay === true) return;
 		// Thread 1/D-r6s/r6-F9: the verdict owner's freshness answer for the
 		// pending file alone; stale/missing folds nothing (B still delivers).
 		if (verdict.editedFileFreshness !== "live") return;
@@ -2095,9 +2093,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			});
 		},
 	});
+	const deciding = new Set(decisionRunnerFindings(pendingRunnerFindings));
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
+		const decides = deciding.has(pending);
 		// #3796: a runner whose findings fail its check reports `failed` with
 		// `blocking_diagnostics`; that goes through the freshness gate and
 		// delivery like a success. Any other failed result (a fault kind, or
@@ -2136,65 +2136,65 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				advisoryParts.push(failedNote);
 			}
 		}
-		// The survivors are what the agent READS, so they take the same policy
-		// stack the late-AUXILIARY drain below applies (#3248). The verdict runs
-		// the freshness gate first, then the policy against the file's CURRENT
-		// bytes; an unreadable file fails open inside it.
+		// The survivors take the same freshness-then-policy stack as the late
+		// auxiliary drain below (#3248); an unreadable file fails open inside it.
 		const verdict = judgeDeferredRunnerFindings(pending, cwd);
-		if (hasUsableResult(result) && result.inconclusive !== true)
-			noteLateAnswer(pending.filePath, pending.runnerId, result.diagnostics);
-		runnerFindingsStale += verdict.stale.length;
-		if (verdict.stale.length > 0) {
-			// The runner answered for bytes older than the latest edit. Do not
-			// re-arm this completed answer: only a new runner query can restore
-			// coverage for the refreshed bytes.
-			// Its new warnings are old or unplaced to that query, and nobody read
-			// them.
-			noteDroppedRun(pending.filePath, {
-				...result,
-				diagnostics: verdict.stale,
-			});
-			dropStaleRunnerFindings(pending);
-			runnerFindingsDropped += 1;
+		if (decides) {
+			// #6523 r13: only the first drain decides; a replay carries rows only.
+			if (hasUsableResult(result) && result.inconclusive !== true)
+				noteLateAnswer(pending.filePath, pending.runnerId, result.diagnostics);
+			runnerFindingsStale += verdict.stale.length;
+			if (verdict.stale.length > 0) {
+				// The runner answered for older bytes; only a new query restores
+				// coverage for the refreshed bytes. Its new warnings are old or
+				// unplaced to that query, and nobody read them.
+				noteDroppedRun(pending.filePath, {
+					...result,
+					diagnostics: verdict.stale,
+				});
+				dropStaleRunnerFindings(pending);
+				runnerFindingsDropped += 1;
+			}
+			// One shared observation; the gate retire and widget fold consume it.
+			const observation = settledRunnerObservation(
+				pending,
+				verdict,
+				runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			);
+			// #4484 r2: a settled run of a recorded blocker's own runner that no
+			// longer observes it retires it, before the replay below reads the map.
+			runnerBlockersRetired += retireSettledRunnerBlockers(
+				runtime,
+				pending,
+				verdict,
+				observation,
+			);
+			// D4r7x/r6-F9: stamp the runner only for a live edited file.
+			if (verdict.editedFileFreshness === "live")
+				recordRunner(
+					pending.filePath,
+					pending.runnerId,
+					result.status,
+					result.diagnostics.length,
+					Date.now() - pending.markedAtMs,
+					pending.writeIndex,
+				);
+			// #6146: the settled outcome folds into the file's widget record.
+			recordSettledWidgetOutcome(pending, verdict, observation);
+			if (verdict.live > 0 && verdict.kept.length > 0)
+				// #3814: blocking survivors enter the blocker map for the gate/replay.
+				runnerBlockersRecorded += recordDeferredRunnerBlockers(
+					runtime,
+					pending,
+					verdict.kept,
+					verdict.bytes,
+				);
 		}
-		// One shared derivation of what this settle observes; the gate
-		// retire below and the widget fold both consume it.
-		const observation = settledRunnerObservation(
-			pending,
-			verdict,
-			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
-		);
-		// #4484 r2: a settled run of a recorded blocker's own runner that no
-		// longer observes it retires it, before the replay below reads the map.
-		runnerBlockersRetired += retireSettledRunnerBlockers(
-			runtime,
-			pending,
-			verdict,
-			observation,
-		);
 		// The cause a settled skip states, in the coverage notice's vocabulary
 		// (#6105 F3 below): a stated skip reason, else the primary's
 		// unavailability cause, else the inconclusive touch reason.
 		const skipCause =
 			result.status === "skipped" ? skippedCause(result) : undefined;
-		// D4r7x/r6-F9: stamp the runner only for a live edited file, and
-		// never for a replay (it already folded at its first drain).
-		if (
-			pending.deliveryReplay !== true &&
-			verdict.editedFileFreshness === "live"
-		)
-			recordRunner(
-				pending.filePath,
-				pending.runnerId,
-				result.status,
-				result.diagnostics.length,
-				Date.now() - pending.markedAtMs,
-				pending.writeIndex,
-			);
-		// #6146: the settled outcome also folds into the file's widget
-		// record, whose deferred unchecked reason only a later write
-		// retired before this.
-		recordSettledWidgetOutcome(pending, verdict, observation);
 		// #6105 F3: a deferred runner that settled skipped used to say nothing
 		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
 		// <id>" and then silence. No false clean and no blocker lifted, but the
@@ -2354,15 +2354,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 		if (verdict.live > 0 && runnerKept.length > 0) {
 			runnerFindingsDelivered += runnerKept.length;
-			// #3814: the blocking survivors enter the blocker map (the commit gate's
-			// latch, the replay below, a later write to the file clears them). The
-			// commit gate may have recorded them already (a replay records 0).
-			runnerBlockersRecorded += recordDeferredRunnerBlockers(
-				runtime,
-				pending,
-				runnerKept,
-				verdict.bytes,
-			);
 			for (const finding of runnerKept) {
 				if (runnerFindingsDeliveredIds.length < 50) {
 					runnerFindingsDeliveredIds.push(finding.id);
