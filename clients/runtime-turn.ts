@@ -2051,12 +2051,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		result: RunnerResult,
 		diagnostics: readonly Diagnostic[],
 		retryNote?: string,
+		retryClosed?: boolean,
 	): void => {
 		const { retryNote: _prior, ...rest } = pending;
 		requeueRunnerFindings({
 			...rest,
 			result: { ...result, diagnostics },
 			...(retryNote !== undefined && { retryNote }),
+			...(retryClosed === true && { retryClosed: true as const }),
 			carriedFromTurnKey: deliveryTurnOrder,
 			deliveryReplay: true,
 		});
@@ -2303,10 +2305,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				failureMessage: _message,
 				...findingsOnly
 			} = result;
-			const requeue = (diagnostics: readonly Diagnostic[]): void => {
+			// #6523 r12: a conclusive retry whose outcome this message already
+			// delivered (a blocking row kept, or a row printed below) is closed by
+			// its rows; the requeued rows must not later compute a closing line. A
+			// part the cap cut before any row printed stays open, so the line it
+			// never said stays owed.
+			const retryClosed =
+				pending.retryClosed === true ||
+				runnerKept.some((finding) => finding.semantic === "blocking");
+			const requeue = (
+				diagnostics: readonly Diagnostic[],
+				showed: boolean,
+			): void => {
 				if (!hasEntries(diagnostics)) return;
 				if (result.timeoutRetry) {
-					requeueHeldEntry(pending, result, diagnostics);
+					requeueHeldEntry(
+						pending,
+						result,
+						diagnostics,
+						undefined,
+						retryClosed || showed,
+					);
 					return;
 				}
 				requeueRunnerFindings({
@@ -2322,11 +2341,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// nothing to advance past, so it is not offered again.
 				onDelivered: () => {
 					const cut = settleLateRows(pending.filePath, splitRows);
-					if (cut.length < said.length) requeue(cut);
+					// Reaching here with cut rows means some row was printed.
+					if (cut.length < said.length) requeue(cut, true);
 				},
 				onHeld: () => {
-					settleLateRows(pending.filePath, splitRows);
-					requeue(said);
+					const cut = settleLateRows(pending.filePath, splitRows);
+					// A part the cap cut part-way can still have printed a row; one
+					// cut before its first row printed nothing.
+					requeue(said, cut.length < said.length);
 				},
 			});
 		}
@@ -2366,11 +2388,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (result.timeoutRetry === true && rowsShown) return undefined;
 		const carried = pending.retryNote;
 		// A rows-only replay of a partial retry: its closing line was delivered or
-		// held on its own entry, so this entry carries rows only.
+		// held on its own entry, so this entry carries rows only. A conclusive
+		// retry whose rows were shown is closed by them (retryClosed): never
+		// compute a second closing line, while a replay whose rows the cap held
+		// whole still owes the line it never said.
 		if (
-			result.timeoutRetry !== true &&
 			pending.deliveryReplay === true &&
-			carried === undefined
+			carried === undefined &&
+			(result.timeoutRetry !== true || pending.retryClosed === true)
 		)
 			return undefined;
 		const computed = `Deferred runner ${pending.runnerId} retry, ${

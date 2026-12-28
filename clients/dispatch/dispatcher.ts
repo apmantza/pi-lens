@@ -1824,6 +1824,7 @@ async function runGroup(
 					runner.id,
 					(previous: unknown) =>
 						pinRetryTarget(
+							runner.id,
 							{
 								ctx: runnerCtx,
 								semantic,
@@ -3137,9 +3138,29 @@ interface LateRunTarget {
 
 /** Keep a file's first pre-skip pin across retargets of one pending retry. */
 function pinRetryTarget(
+	runnerId: string,
 	target: LateRunTarget,
 	previous?: LateRunTarget,
 ): LateRunTarget {
+	if (previous) {
+		const previousRoot = normalizeMapKey(
+			previous.ctx.projectRoot ?? previous.ctx.cwd,
+		);
+		const nextRoot = normalizeMapKey(target.ctx.projectRoot ?? target.ctx.cwd);
+		// #6523 r12: a reservation keeps the root it was announced for. Taking
+		// another root's target would run the retry on that root's file while it
+		// still waits on this root's queue, so two of the runner's children could
+		// run at once there; the other root's edit keeps its own dispatch.
+		if (previousRoot !== nextRoot) {
+			recordDegradationOnce({
+				kind: "runner-timeout-retry",
+				subject: `${runnerId}:kept-root`,
+				reason:
+					"a write in another project root did not take the reserved retry",
+			});
+			return previous;
+		}
+	}
 	const pins =
 		previous?.pins ?? new Map<string, (result: RunnerResult) => RunnerResult>();
 	const place = extendLateDeltaAnswer(
@@ -3357,7 +3378,7 @@ async function runRunner(
 				ctx.sessionId ?? "",
 				runner.id,
 				(previous: unknown) =>
-					pinRetryTarget(target, previous as LateRunTarget),
+					pinRetryTarget(runner.id, target, previous as LateRunTarget),
 			);
 		recordDegradationOnce({
 			kind: "runner-spawn-timeout-cooldown",
@@ -3391,7 +3412,7 @@ async function runRunner(
 			reserved ??= reserveSpawnTimeoutRetry(
 				ctx.sessionId ?? "",
 				runner.id,
-				pinRetryTarget(target),
+				pinRetryTarget(runner.id, target),
 			);
 		return true;
 	};

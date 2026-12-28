@@ -50,6 +50,12 @@ export interface PendingRunnerFindings {
 	 * One field for every closing outcome; absent on a rows-only replay.
 	 */
 	retryNote?: string | undefined;
+	/**
+	 * #6523 r12: the retry's outcome was already delivered by its rows (a row
+	 * printed, or a blocking row kept), so a conclusive replay never computes a
+	 * closing line. Unset when the cap held every row and nothing was said.
+	 */
+	retryClosed?: true | undefined;
 }
 
 interface PendingRunnerPromise extends Omit<PendingRunnerFindings, "result"> {
@@ -79,6 +85,7 @@ function settledSnapshot(entry: PendingRunnerPromise): PendingRunnerFindings {
 		carriedFromTurnKey: entry.carriedFromTurnKey,
 		deliveryReplay: entry.deliveryReplay,
 		retryNote: entry.retryNote,
+		retryClosed: entry.retryClosed,
 		result: entry.result,
 	};
 }

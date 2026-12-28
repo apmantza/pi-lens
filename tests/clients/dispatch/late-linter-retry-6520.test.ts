@@ -1611,9 +1611,8 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 	});
 
 	it("keeps b's pin when a skipped write to c intervenes", async () => {
-		const dirA = project();
 		const dir = project();
-		const a = write(dirA, "a.ts");
+		const a = write(dir, "a.ts");
 		const b = write(dir, "b.ts");
 		const c = write(dir, "c.ts");
 		const facts = new FactStore();
@@ -1622,10 +1621,10 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 			"B-NEW-WARN",
 		]);
 		await dispatch(registry, dir, b, true, RUNNER, { facts });
-		const edit = dispatch(registry, dirA, a, true, RUNNER, { facts });
+		const edit = dispatch(registry, dir, a, true, RUNNER, { facts });
 		await spawned;
-		await dispatch(registry, dir, b, true, RUNNER, { facts });
 		await dispatch(registry, dir, c, true, RUNNER, { facts });
+		await dispatch(registry, dir, b, true, RUNNER, { facts });
 		fs.writeFileSync(b, "export const v = 2;\n");
 		stamp(b, -1_000);
 		await dispatch(registry, dir, b, true, RUNNER, { facts });
@@ -2493,6 +2492,122 @@ describe("a cap-held retry replay keeps what it said (#6523 r11)", () => {
 		}
 	});
 
+	it("says no second closing line when a printed row already closed the retry", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				rowOf(ctx.filePath, "R12-ROW1", "warning", 1),
+				rowOf(ctx.filePath, "R12-ROW2", "warning", 2),
+			],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const fillerFile = filler(dir, 300);
+		const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+		const saved = cap.maxChars;
+		cap.maxChars = 430;
+		try {
+			await handleTurnEndOnly(dir);
+			const first =
+				consumeTurnEndFindings(cacheManager, dir, runtime)?.messages?.[0]
+					?.content ?? "";
+			expect(first).toContain("R12-ROW1");
+			expect(first).not.toContain("R12-ROW2");
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			cap.maxChars = saved;
+			stamp(file, 2_000);
+			const delivered = await turnEnd(dir);
+			expect(delivered).not.toContain("Deferred runner slow-lint retry");
+			expect(delivered).not.toContain("the file changed, so it is not checked");
+		} finally {
+			cap.maxChars = saved;
+		}
+	});
+
+	it("still says the owed closing line when the cap held every row", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [rowOf(ctx.filePath, "R12-HELD", "warning", 1)],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const fillerFile = filler(dir, 300);
+		const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+		const saved = cap.maxChars;
+		cap.maxChars = 330;
+		try {
+			await handleTurnEndOnly(dir);
+			const first =
+				consumeTurnEndFindings(cacheManager, dir, runtime)?.messages?.[0]
+					?.content ?? "";
+			expect(first).not.toContain("R12-HELD");
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			cap.maxChars = saved;
+			stamp(file, 2_000);
+			const delivered = await turnEnd(dir);
+			expect(delivered).toContain(
+				"a.ts: the file changed, so it is not checked",
+			);
+		} finally {
+			cap.maxChars = saved;
+		}
+	});
+
+	it("keeps the retry closed through another held replay", async () => {
+		const dir = project();
+		const file = write(dir);
+		const { registry } = retryAnswers((ctx) => ({
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				rowOf(ctx.filePath, "R12-KEEP1", "warning", 1),
+				rowOf(ctx.filePath, "R12-KEEP2", "warning", 2),
+			],
+		}));
+		await dispatch(registry, dir, file);
+		await idle(dir);
+		const fillerFile = filler(dir, 300);
+		const cap = RUNTIME_CONFIG.turnEnd as { maxChars: number };
+		const saved = cap.maxChars;
+		cap.maxChars = 430;
+		try {
+			await handleTurnEndOnly(dir);
+			const first =
+				consumeTurnEndFindings(cacheManager, dir, runtime)?.messages?.[0]
+					?.content ?? "";
+			expect(first).toContain("R12-KEEP1");
+			runtime.beginTurn();
+			cap.maxChars = 330;
+			await handleTurnEndOnly(dir);
+			runtime.beginTurn();
+			runtime.blockers.clearInlineBlockers(
+				fillerFile,
+				runtime.nextWriteIndex(),
+			);
+			cap.maxChars = saved;
+			stamp(file, 2_000);
+			const delivered = await turnEnd(dir);
+			expect(delivered).not.toContain("Deferred runner slow-lint retry");
+			expect(delivered).not.toContain("the file changed, so it is not checked");
+		} finally {
+			cap.maxChars = saved;
+		}
+	});
+
 	it.each([10, 90])(
 		"keeps a partial retry's findings when it settles %ims around the dispatcher deadline",
 		async (delayMs) => {
@@ -2519,4 +2634,64 @@ describe("a cap-held retry replay keeps what it said (#6523 r11)", () => {
 			expect(delivered).not.toContain("checked clean");
 		},
 	);
+});
+
+describe("a reserved retry keeps the root that announced it (#6523 r12)", () => {
+	it("runs no second child in the destination root while the retry waits on the first root's queue", async () => {
+		const dirA = project();
+		const dirB = project();
+		const a1 = write(dirA, "a1.ts");
+		const b1 = write(dirB, "b1.ts");
+		const b2 = write(dirB, "b2.ts");
+		const active = { b: 0, maxB: 0, runs: [] as string[] };
+		let b1Started!: () => void;
+		const b1Spawned = new Promise<void>((resolve) => (b1Started = resolve));
+		let a1TimedOut!: () => void;
+		const a1Timed = new Promise<void>((resolve) => (a1TimedOut = resolve));
+		let releaseA1!: () => void;
+		const a1Gate = new Promise<void>((resolve) => (releaseA1 = resolve));
+		const registry = new RunnerRegistry();
+		registry.register(
+			asRunner({
+				id: RUNNER,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async (ctx) => {
+					const base = path.basename(ctx.filePath);
+					active.runs.push(base);
+					const inB = path
+						.resolve(ctx.filePath)
+						.startsWith(path.resolve(dirB) + path.sep);
+					if (inB) {
+						active.b += 1;
+						active.maxB = Math.max(active.maxB, active.b);
+					}
+					const timeout = base === "b1.ts" ? 700 : 40;
+					if (base === "b1.ts") b1Started();
+					try {
+						await safeSpawnAsync(process.execPath, ["lint"], { timeout });
+					} finally {
+						if (inB) active.b -= 1;
+					}
+					if (base === "a1.ts") {
+						a1TimedOut();
+						await a1Gate;
+					}
+					return { status: "skipped", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		const pB1 = dispatch(registry, dirB, b1);
+		await b1Spawned;
+		const pA1 = dispatch(registry, dirA, a1);
+		await a1Timed;
+		await dispatch(registry, dirB, b2);
+		releaseA1();
+		await pA1;
+		await idle(dirA);
+		await pB1;
+		expect(active.maxB).toBe(1);
+		expect(active.runs.filter((name) => name === "a1.ts")).toHaveLength(2);
+		expect(retryRows()).toContain(`${RUNNER}:kept-root`);
+	}, 15_000);
 });
