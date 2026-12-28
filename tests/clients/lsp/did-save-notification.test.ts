@@ -46,6 +46,7 @@ import {
 } from "../../../clients/lsp/client.js";
 
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import {
 	resetWorkspaceDiagnosticsCacheSession,
 	workspaceFileCreatedAtFor,
@@ -764,7 +765,7 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 				true,
 				true,
 				undefined,
-				undefined,
+				hashDiagnosticContent("const x = 1;\n"),
 				() => true,
 			);
 			expect(opened).toMatchObject({ content: true, save: "sent" });
