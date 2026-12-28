@@ -233,7 +233,8 @@ const records = new BoundedFifoMap<string, RootRecord>(MAX_ROOTS);
  * runs the first caller's closure, so a joiner's walk demand rides
  * {@link owedWalks}, not the closure.
  */
-const looks = createSingleFlight<void>({ coalesceTrailing: true });
+type OutsideLookReport = Set<string>;
+const looks = createSingleFlight<OutsideLookReport>({ coalesceTrailing: true });
 
 /** #6637: one outside folder's process-wide look state, keyed by {@link outsideFolderKey}. */
 interface OutsideFolderRecord {
@@ -259,7 +260,7 @@ interface ScopeBudget {
 const outsideRecords = new BoundedFifoMap<string, OutsideFolderRecord>(
 	MAX_ROOTS,
 );
-const outsideLooks = createSingleFlight<void>({ coalesceTrailing: true });
+const outsideLooks = createSingleFlight<boolean>({ coalesceTrailing: true });
 
 /**
  * #4535: the last watched-files event a look forwarded for each path, and the
@@ -1379,11 +1380,13 @@ function outermostOutsideEntry(
 	return top;
 }
 
-function planWatcherOutside(watcher: ClosedFileWatcher): OutsideWatcherPlan {
+function planWatcherOutside(
+	watcher: ClosedFileWatcher,
+	boundsCache: { value?: OutsideFolderBounds } = {},
+): OutsideWatcherPlan {
 	const admitted: OutsidePlanEntry[] = [];
 	const blocked: OutsideBlockedEntry[] = [];
 	const seenKeys = new Set<string>();
-	const boundsCache: { value?: OutsideFolderBounds } = {};
 	for (const candidate of registeredOutsideRoots(watcher)) {
 		if (candidate.unreadable !== undefined) {
 			blocked.push({
@@ -1525,12 +1528,12 @@ export function lookForOutOfBandChanges(
 	trigger: "tool_call" | "tool_result",
 	runtime?: DiskChangeRuntime,
 	options: OutOfBandLookOptions = {},
-): Promise<void> {
+): Promise<OutsideLookReport> {
 	// #5005 F3: a caller that already abandoned its answer spends nothing at all.
 	// Before this guard the answer route's look ran its whole walk for a call
 	// whose signal was already aborted, and the batch it was for then answered
 	// no file.
-	if (options.signal?.aborted) return Promise.resolve();
+	if (options.signal?.aborted) return Promise.resolve(new Set());
 	// #4905: the home folder (or a folder above it) holds more directories than
 	// the declaration walk's cap on any real machine, so each look would spend
 	// its time and end capped. Same ceiling as the opaque prescan, `analysis-root`
@@ -1556,7 +1559,7 @@ export function lookForOutOfBandChanges(
 	const look = looks.run(key, () =>
 		lookOnce(root, key, trigger, runtime, options, homeRoot),
 	);
-	return untilAborted(look, options.signal);
+	return untilAborted(look, options.signal, new Set());
 }
 
 /** What {@link lookBeforeAnswer} learned. */
@@ -1619,7 +1622,7 @@ export async function lookBeforeAnswer(
 		// (rust-analyzer) would read as an install and be started again.
 		liveClients: () => service.livePrimaryClientRoots?.() ?? [],
 	};
-	await Promise.all([
+	const reports = await Promise.all([
 		lookForOutOfBandChanges(cwd, "tool_call", undefined, options),
 		...asked.slice(0, ANSWER_LOOK_MAX_ROOTS).map(({ root }) =>
 			lookForOutOfBandChanges(root, "tool_call", undefined, options).catch(
@@ -1630,10 +1633,14 @@ export async function lookBeforeAnswer(
 						subject: root,
 						reason: `the look at a live client root failed: ${cause instanceof Error ? cause.message : String(cause)}`,
 					});
+					return new Set<string>();
 				},
 			),
 		),
 	]);
+	const outsideIncompleteKeys = new Set(
+		reports.flatMap((report) => [...report]),
+	);
 	if (beyond > 0)
 		recordDegradationOnce({
 			kind: "lsp-source-look-capped",
@@ -1655,25 +1662,11 @@ export async function lookBeforeAnswer(
 			rootRecord.vendoredLook !== "complete"
 		);
 	});
-	const outsidePlans = new Map<ClosedFileWatcher, OutsideWatcherPlan>();
-	const allAdmitted: OutsidePlanEntry[] = [];
-	for (const watcher of watchers) {
-		if (!hasOutsideRegistration(watcher)) continue;
-		const plan = planWatcherOutside(watcher);
-		outsidePlans.set(watcher, plan);
-		allAdmitted.push(...plan.admitted);
-	}
-	const outsideIncomplete = watchers.filter((watcher) => {
-		if (unlooked.has(watcher.root)) return false;
-		const plan = outsidePlans.get(watcher);
-		if (plan === undefined) return false;
-		if (plan.blocked.some((entry) => entry.unconfirmed)) return true;
-		return plan.admitted.some((entry) => {
-			const top = outermostOutsideEntry(entry, allAdmitted);
-			const folderEntry = outsideRecords.get(top.key);
-			return folderEntry === undefined || folderEntry.look !== "complete";
-		});
-	});
+	const outsideIncomplete = watchers.filter(
+		(watcher) =>
+			!unlooked.has(watcher.root) &&
+			outsideIncompleteKeys.has(outsideWatcherKey(watcher)),
+	);
 	const overlapsStamp = ({ root }: { root: string }, stampRoot: string) =>
 		isUnderDir(root, stampRoot) || isUnderDir(stampRoot, root);
 	return {
@@ -1823,7 +1816,7 @@ async function lookOutsideFolder(
 	runtime: DiskChangeRuntime | undefined,
 	options: OutOfBandLookOptions,
 	started: number,
-): Promise<void> {
+): Promise<boolean> {
 	const service = peekOwnedLspService<LSPService>();
 	const watchers: ClosedFileWatcher[] = [];
 	const seenWatchers = new Set<string>();
@@ -1879,7 +1872,7 @@ async function lookOutsideFolder(
 				outsideRoot: homeRelativePath(realDir),
 			},
 		});
-		return;
+		return false;
 	}
 	const current = outsideFileMap(walk);
 	const changes: Array<{ filePath: string; type: number }> = [];
@@ -1927,6 +1920,7 @@ async function lookOutsideFolder(
 		service?.sendGoneDocuments?.(identityKey);
 		await service?.syncClosedFiles?.(identityKey, walk.sources, watchers);
 	}
+	return true;
 }
 
 async function walkOutsideFoldersForLook(
@@ -1936,14 +1930,23 @@ async function walkOutsideFoldersForLook(
 	runtime: DiskChangeRuntime | undefined,
 	options: OutOfBandLookOptions,
 	started: number,
-): Promise<void> {
-	if (!watchers.some(hasOutsideRegistration)) return;
+): Promise<OutsideLookReport> {
+	const report = new Set<string>();
+	if (!watchers.some(hasOutsideRegistration)) return report;
 	const service = peekOwnedLspService<LSPService>();
-	const currentPlans = watchers.map(planWatcherOutside);
+	let outsideBounds: OutsideFolderBounds | undefined;
+	const boundsForRoot = () => (outsideBounds ??= trustedOutsideBounds(root));
+	const rootBounds: { value?: OutsideFolderBounds } = {};
+	const currentPlans = watchers.map((watcher) => {
+		rootBounds.value = boundsForRoot();
+		return planWatcherOutside(watcher, rootBounds);
+	});
 	const allWatchers = service?.closedFileWatchers?.() ?? watchers;
-	const allPlans = allWatchers.map(planWatcherOutside);
+	const allPlans = allWatchers.map((watcher) => planWatcherOutside(watcher));
 	noteOutsideBlocked(currentPlans.flatMap((plan) => plan.blocked));
-	for (const plan of currentPlans)
+	for (const plan of currentPlans) {
+		if (plan.blocked.some((entry) => entry.unconfirmed))
+			report.add(outsideWatcherKey(plan.watcher));
 		for (const entry of plan.blocked) {
 			const prior = outsideRecords.get(entry.key);
 			if (prior === undefined || prior.look === "complete")
@@ -1954,11 +1957,13 @@ async function walkOutsideFoldersForLook(
 					everIncomplete: true,
 				});
 		}
+	}
 	const admittedAll = allPlans.flatMap((plan) =>
 		plan.admitted.map((entry) => ({ watcher: plan.watcher, entry })),
 	);
-	let outsideBounds: OutsideFolderBounds | undefined;
-	const boundsForRoot = () => (outsideBounds ??= trustedOutsideBounds(root));
+	const admitsRoot = (entry: OutsidePlanEntry) =>
+		judgeOutsideFolderPath(entry.realDir, boundsForRoot()).kind === "admit";
+	const rootAdmitted = admittedAll.map(({ entry }) => entry).filter(admitsRoot);
 	const groups = new Map<
 		string,
 		{
@@ -1968,17 +1973,7 @@ async function walkOutsideFoldersForLook(
 	>();
 	for (const plan of currentPlans)
 		for (const entry of plan.admitted) {
-			const promoted = outermostOutsideEntry(
-				entry,
-				admittedAll.map(({ entry: admitted }) => admitted),
-			);
-			let top = promoted;
-			if (
-				promoted.key !== entry.key &&
-				judgeOutsideFolderPath(promoted.realDir, boundsForRoot()).kind !==
-					"admit"
-			)
-				top = entry;
+			const top = outermostOutsideEntry(entry, rootAdmitted);
 			const group = groups.get(top.key) ?? {
 				realDir: top.realDir,
 				covering: [],
@@ -2003,7 +1998,7 @@ async function walkOutsideFoldersForLook(
 	for (const outsideKey of keys) {
 		const group = groups.get(outsideKey);
 		if (!group) continue;
-		await outsideLooks.run(outsideKey, () =>
+		const complete = await outsideLooks.run(outsideKey, () =>
 			lookOutsideFolder(
 				root,
 				outsideKey,
@@ -2016,7 +2011,11 @@ async function walkOutsideFoldersForLook(
 				started,
 			),
 		);
+		if (!complete)
+			for (const [watcher] of group.covering)
+				report.add(outsideWatcherKey(watcher));
 	}
+	return report;
 }
 
 async function lookOnce(
@@ -2027,7 +2026,7 @@ async function lookOnce(
 	options: OutOfBandLookOptions,
 	/** The root is the home folder or above it: no declaration walk (#4905). */
 	skipWalk: boolean,
-): Promise<void> {
+): Promise<OutsideLookReport> {
 	// #4532 gap 6: this pass serves every walk demand written before it
 	// started, its own caller's and any joiner's, and takes them before its
 	// first await (`owedWalks`). A pass with none walks under the interval rule,
@@ -2044,6 +2043,10 @@ async function lookOnce(
 	const watchers = (service?.closedFileWatchers?.() ?? []).filter((watcher) =>
 		rootsOverlap(watcher.root, key),
 	);
+	let outsideReport: OutsideLookReport = new Set();
+	for (const watcher of watchers)
+		if (hasOutsideRegistration(watcher))
+			outsideReport.add(outsideWatcherKey(watcher));
 	const installPromise = readInstallStamp(root);
 	let walked: DeclarationWalk | undefined;
 	if (walkDue) {
@@ -2052,7 +2055,7 @@ async function lookOnce(
 			// #6637: outside folders are walked before vendor/ so a large vendor
 			// tree cannot starve a sibling dependency folder.
 			if (watchers.some(hasOutsideRegistration))
-				await walkOutsideFoldersForLook(
+				outsideReport = await walkOutsideFoldersForLook(
 					root,
 					watchers,
 					ownWalk.budget,
@@ -2265,7 +2268,7 @@ async function lookOnce(
 			await service.syncClosedFiles(key, syncFiles, watchers);
 	};
 	if (prior === undefined && !installed && firstLookConfigs.length === 0)
-		return syncSources();
+		return syncSources().then(() => outsideReport);
 	// An incomplete walk (`incomplete`) leaves the record's own map in place, so
 	// there is nothing to diff this round; an over-budget or unreadable vendored
 	// look offers no vendored diff either.
@@ -2290,7 +2293,7 @@ async function lookOnce(
 	for (const change of walkChanges)
 		(isBelowRootConfig(change.filePath) ? configChanges : changes).push(change);
 	if (!installed && changes.length === 0 && configChanges.length === 0)
-		return syncSources();
+		return syncSources().then(() => outsideReport);
 	const at = Date.now();
 	// I1: the per-root record is committed above, before any consumer runs.
 	ensureDiskChangeSubscribers();
@@ -2358,4 +2361,5 @@ async function lookOnce(
 			),
 		},
 	});
+	return outsideReport;
 }

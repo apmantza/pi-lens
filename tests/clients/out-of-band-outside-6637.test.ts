@@ -1493,6 +1493,76 @@ describe("a dependency folder beside the project (#6637)", () => {
 			seen.some((change) => change.root === normalizeMapKey(monorepo)),
 		).toBe(false);
 	}, 30_000);
+
+	it("confirms a complete sibling look when another project's parent record is absent", async () => {
+		const monorepo = path.join(env.tmpDir, "monorepo");
+		const projectA = path.join(monorepo, "pkg-a");
+		const sibling = path.join(monorepo, "pkg-b");
+		const other = path.join(env.tmpDir, "other");
+		write(path.join(projectA, ".git", "HEAD"), "ref: refs/heads/main\n", true);
+		write(path.join(projectA, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(sibling, "src", "lib.ts"), "export const b = 1;\n", true);
+		fs.mkdirSync(other, { recursive: true });
+		watchers = [
+			watcherFor(projectA, [sibling], Date.now() - 60_000),
+			watcherFor(other, [monorepo], Date.now() - 60_000),
+		];
+		const main = path.join(projectA, "src", "main.ts");
+		const answer = await lookBeforeAnswer(projectA, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
+	}, 30_000);
+
+	it("confirms a complete sibling look when another project's parent record is incomplete", async () => {
+		const monorepo = path.join(env.tmpDir, "monorepo");
+		const projectA = path.join(monorepo, "pkg-a");
+		const sibling = path.join(monorepo, "pkg-b");
+		const other = path.join(env.tmpDir, "other");
+		write(path.join(projectA, ".git", "HEAD"), "ref: refs/heads/main\n", true);
+		write(path.join(projectA, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(sibling, "src", "lib.ts"), "export const b = 1;\n", true);
+		fs.mkdirSync(other, { recursive: true });
+		watchers = [
+			watcherFor(projectA, [sibling], Date.now() - 60_000),
+			watcherFor(other, [monorepo], Date.now() - 60_000),
+		];
+		denyListing(monorepo);
+		await lookForOutOfBandChanges(other, "tool_result");
+		const main = path.join(projectA, "src", "main.ts");
+		const answer = await lookBeforeAnswer(projectA, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(false);
+		expect(answer.diskStamp).toBeDefined();
+	}, 30_000);
+
+	it("marks the project unconfirmed when its own incomplete sibling scan has a complete parent record", async () => {
+		const monorepo = path.join(env.tmpDir, "monorepo");
+		const projectA = path.join(monorepo, "pkg-a");
+		const sibling = path.join(monorepo, "pkg-b");
+		const other = path.join(env.tmpDir, "other");
+		write(path.join(projectA, ".git", "HEAD"), "ref: refs/heads/main\n", true);
+		write(path.join(projectA, "src", "main.ts"), "export const a = 1;\n", true);
+		write(path.join(sibling, "src", "lib.ts"), "export const b = 1;\n", true);
+		fs.mkdirSync(other, { recursive: true });
+		watchers = [
+			watcherFor(projectA, [sibling], Date.now() - 60_000),
+			watcherFor(other, [monorepo], Date.now() - 60_000),
+		];
+		await lookForOutOfBandChanges(other, "tool_result");
+		denyListing(sibling);
+		const main = path.join(projectA, "src", "main.ts");
+		const answer = await lookBeforeAnswer(projectA, [main], {
+			closedFileWatchers: () => watchers,
+			livePrimaryClientRoots: () => [],
+		});
+		expect(answer.mayBeStale(main)).toBe(true);
+		expect(answer.diskStamp).toBeUndefined();
+	}, 30_000);
 });
 
 describe("outside folder admission by path shape (#6637)", () => {
@@ -1802,6 +1872,81 @@ describe("watcher registration outside roots (#6637)", () => {
 		expect(unreadable).toHaveLength(1);
 	});
 
+	it("records the folder of a relative pattern its matcher declines and keeps the match-all fallback", () => {
+		const unreadable: string[] = [];
+		const parsed = readWatchRegistration(
+			{
+				watchers: [
+					{
+						globPattern: {
+							baseUri: pathToFileURL(dep).href,
+							pattern: "[ab].toml",
+						},
+					},
+				],
+			},
+			project,
+			(detail) => unreadable.push(detail),
+		);
+		expect(parsed.roots.map((root) => root.registeredDir)).toEqual([
+			toPosix(dep),
+		]);
+		expect(parsed.matchers[0]?.("anything.txt")).toBe(true);
+		expect(parsed.matchers[0]?.acceptsCreate).toBe(true);
+		expect(unreadable).toHaveLength(1);
+	});
+
+	it("records an unconfirmed root for a malformed baseUri with a declined pattern", () => {
+		const parsed = readWatchRegistration(
+			{
+				watchers: [
+					{ globPattern: { baseUri: "file://%zz", pattern: "[ab].toml" } },
+				],
+			},
+			project,
+			() => {},
+		);
+		expect(parsed.roots).toHaveLength(1);
+		expect(parsed.roots[0]?.unreadable).toBeDefined();
+		expect(parsed.matchers[0]?.("anything.txt")).toBe(true);
+	});
+
+	it("walks the folder of a relative pattern its matcher declines", async () => {
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(dep, "src", "lib.ts"), "export const d = 1;\n", true);
+		const parsed = readWatchRegistration(
+			{
+				watchers: [
+					{
+						globPattern: {
+							baseUri: pathToFileURL(project).href,
+							pattern: "../dep/[ab].toml",
+						},
+					},
+				],
+			},
+			project,
+			() => {},
+		);
+		expect(parsed.roots).toHaveLength(1);
+		watchers = [
+			watcherFor(
+				project,
+				parsed.roots.map((root) => root.registeredDir),
+				Date.now() - 60_000,
+			),
+		];
+		await lookForOutOfBandChanges(project, "tool_result");
+		write(path.join(dep, "src", "lib.ts"), "export const d = 2;\n");
+		const seen = recordPublishes();
+		await lookForOutOfBandChanges(project, "tool_result");
+		const outside = seen.filter(
+			(change) => change.root === normalizeMapKey(dep),
+		);
+		expect(outside).toHaveLength(1);
+		expect(changeTypes(outside[0])).toEqual([["dep/src/lib.ts", "changed"]]);
+	}, 30_000);
+
 	it("does not resolve network or settings folders before refusing them", async () => {
 		const home = pinFixtureHome("6637-no-io");
 		cleanups.push(home.restore);
@@ -1882,6 +2027,40 @@ describe("watcher registration outside roots (#6637)", () => {
 });
 
 describe("folder lifecycle outside the project (#6637)", () => {
+	it("does not walk a nested client's folder the initiating project's own rule refuses", async () => {
+		const projectA = path.join(env.tmpDir, "monorepo", "pkg-a");
+		const nested = path.join(projectA, "sub");
+		const inside = path.join(projectA, ".git");
+		write(path.join(inside, "config"), "[core]\n", true);
+		write(path.join(nested, "lib.ts"), "export const n = 1;\n", true);
+		watchers = [
+			watcherFor(projectA, [], Date.now() - 60_000),
+			watcherFor(nested, [inside], Date.now() - 60_000),
+		];
+		const insideKey = normalizeMapKey(inside);
+		const realReaddir = fsp.readdir;
+		const walked: string[] = [];
+		fsp.readdir = (async (target: fs.PathLike, options?: unknown) => {
+			if (normalizeMapKey(String(target)).startsWith(insideKey))
+				walked.push(String(target));
+			// oxlint-disable-next-line typescript/no-explicit-any
+			return (realReaddir as any)(target, options);
+		}) as typeof fsp.readdir;
+		cleanups.push(() => {
+			fsp.readdir = realReaddir;
+		});
+		await lookForOutOfBandChanges(projectA, "tool_result");
+		expect(walked).toEqual([]);
+	}, 30_000);
+
+	it("returns an outside watcher as unconfirmed when the root's walk is skipped", async () => {
+		const home = pinFixtureHome("6637-outside-skipped-walk");
+		cleanups.push(home.restore);
+		watchers = [watcherFor(home.home, [dep], Date.now() - 60_000)];
+		const report = await lookForOutOfBandChanges(home.home, "tool_result");
+		expect(report.size).toBe(1);
+	}, 30_000);
+
 	it("marks unconfirmed when the folder is deleted and reports changes when it returns", async () => {
 		write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
 		write(path.join(dep, "src", "lib.rs"), "pub fn old() {}\n", true);

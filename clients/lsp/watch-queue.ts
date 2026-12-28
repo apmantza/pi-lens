@@ -251,11 +251,7 @@ function readWatcherRootText(
 	pattern: string,
 	baseUri: unknown,
 	baseRoot: string | undefined,
-): {
-	registeredDir?: string;
-	rootIssue?: string;
-	unreadableDir?: string;
-} {
+): ParsedWatcher {
 	const relativePattern = baseUri !== undefined;
 	const absolute = pattern.startsWith("/") || isAbsoluteFilePath(pattern);
 	if (!relativePattern && !hasGlobMeta(pattern)) return {};
@@ -267,7 +263,7 @@ function readWatcherRootText(
 		else if (pattern.startsWith("/")) rootText = "/";
 		else rootText = "";
 		if (/^[A-Za-z]:$/.test(rootText)) rootText = `${rootText}/`;
-		return rootText === "" ? {} : { registeredDir: rootText };
+		return rootText === "" ? {} : { registeredRoot: rootText };
 	}
 	const decoded = relativePattern
 		? decodeFileUri(baseUriString(baseUri) ?? "")
@@ -276,15 +272,17 @@ function readWatcherRootText(
 		const raw = String(baseUriString(baseUri) ?? baseUri);
 		return relativePattern
 			? {
-					unreadableDir: raw,
-					rootIssue: `RelativePattern baseUri could not be decoded: ${raw.slice(0, 120)}`,
+					unreadableRoot: {
+						registeredDir: raw,
+						detail: `RelativePattern baseUri could not be decoded: ${raw.slice(0, 120)}`,
+					},
 				}
 			: {};
 	}
 	const base = toPosix(decoded);
 	const registeredDir =
 		prefixText === "" ? base : joinPatternPrefix(base, prefixText);
-	return { registeredDir };
+	return { registeredRoot: registeredDir };
 }
 
 interface ParsedWatcher {
@@ -307,15 +305,19 @@ function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 	const pattern = isRelative
 		? (globPattern as { pattern?: unknown }).pattern
 		: globPattern;
+	if (typeof pattern !== "string") return {};
+	const root = readWatcherRootText(
+		pattern,
+		isRelative ? (globPattern as { baseUri?: unknown }).baseUri : undefined,
+		baseRoot,
+	);
 	if (
-		typeof pattern !== "string" ||
 		count(pattern, "{") !== count(pattern, "}") ||
 		count(pattern, "[") !== count(pattern, "]")
-	) {
-		return {};
-	}
+	)
+		return root;
 	const segment = pattern.slice(pattern.lastIndexOf("/") + 1);
-	if (segment === "" || !NAME_SEGMENT.test(segment)) return {};
+	if (segment === "" || !NAME_SEGMENT.test(segment)) return root;
 	try {
 		// `dot` and `nocase` only widen the match.
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
@@ -323,30 +325,15 @@ function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 			(fileName: string) => glob.match(fileName),
 			watcherAcceptsCreate(watcher),
 		);
-		const root = readWatcherRootText(
-			pattern,
-			isRelative ? (globPattern as { baseUri?: unknown }).baseUri : undefined,
-			baseRoot,
-		);
-		if (root.registeredDir !== undefined) {
+		if (root.registeredRoot !== undefined)
 			Object.defineProperty(matcher, "registeredRoot", {
-				value: root.registeredDir,
+				value: root.registeredRoot,
 				enumerable: false,
 			});
-			return { matcher, registeredRoot: root.registeredDir };
-		}
-		if (root.rootIssue !== undefined && root.unreadableDir !== undefined)
-			return {
-				matcher,
-				unreadableRoot: {
-					registeredDir: root.unreadableDir,
-					detail: root.rootIssue,
-				},
-			};
-		return { matcher };
+		return { matcher, ...root };
 	} catch {
 		// none: the caller records the unreadable watcher and sends everything.
-		return {};
+		return root;
 	}
 }
 
@@ -371,24 +358,25 @@ export function readWatchRegistration(
 	const roots: WatchedFileRoot[] = [];
 	for (const watcher of watchers) {
 		const parsed = parseWatcher(watcher, baseRoot);
-		if (!parsed.matcher) {
+		const matcher =
+			parsed.matcher ??
+			(watcherAcceptsCreate(watcher)
+				? matchAll
+				: matcherFor(() => true, false));
+		if (!parsed.matcher)
 			onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-			const acceptsCreate = watcherAcceptsCreate(watcher);
-			matchers.push(acceptsCreate ? matchAll : matcherFor(() => true, false));
-			continue;
-		}
-		matchers.push(parsed.matcher);
+		matchers.push(matcher);
 		if (parsed.unreadableRoot !== undefined) {
 			onUnreadable(parsed.unreadableRoot.detail);
 			roots.push({
 				registeredDir: parsed.unreadableRoot.registeredDir,
-				matcher: parsed.matcher,
+				matcher,
 				unreadable: parsed.unreadableRoot.detail,
 			});
 		} else if (parsed.registeredRoot !== undefined) {
 			roots.push({
 				registeredDir: parsed.registeredRoot,
-				matcher: parsed.matcher,
+				matcher,
 			});
 		}
 	}
