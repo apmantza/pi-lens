@@ -334,10 +334,11 @@ function stripWording<T extends Record<string, unknown>>(value: T): T {
 }
 
 function normalize<T>(value: T, root: string): T {
+	const roots = [...new Set([root, root.split("\\").join("/")])];
 	return JSON.parse(
 		JSON.stringify(value, (_key, item) =>
 			typeof item === "string"
-				? item.split(root).join("<root>")
+				? roots.reduce((text, one) => text.split(one).join("<root>"), item)
 				: item === undefined
 					? undefined
 					: item,
