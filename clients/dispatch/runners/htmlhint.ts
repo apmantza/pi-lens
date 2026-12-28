@@ -106,7 +106,10 @@ const htmlhintRunner: RunnerDefinition = {
 		const result = await safeSpawnAsync(
 			cmd,
 			["--rules", rulesArg, "--format", "unix", target],
-			viaStdin ? { cwd, input: await fs.readFile(absPath, "utf8") } : { cwd },
+			{
+				cwd,
+				...(viaStdin && { input: await fs.readFile(absPath, "utf8") }),
+			},
 		);
 
 		// #1948: htmlhint exits 1 when it finds errors and prints them in `unix`

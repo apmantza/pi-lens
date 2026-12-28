@@ -16,6 +16,8 @@
  * real home. Keep this list short; a test that can use `pinFixtureHome` does.
  */
 export const REAL_HOME_READERS: Readonly<Record<string, string>> = {
+	"tests/clients/dispatch/runners/glob-named-files.test.ts":
+		"read-only PATH probe for the maintainer's managed taplo and htmlhint (`~/.pi-lens/bin`, `~/.pi-lens/tools/node_modules/.bin`); the pinned home has no managed tools tree, so without the real home the suite skips on the one host that has them",
 	"tests/clients/formatter-template-preserve.test.ts":
 		"read-only path probe for the maintainer's managed prettier (`~/.pi-lens/tools/node_modules/prettier`); prettier is not a devDependency, so without the real home this suite skips on the one host that has it",
 	"tests/clients/knip-cache-consumer-staleness.test.ts":

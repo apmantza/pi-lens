@@ -1,3 +1,4 @@
+// real-home: read-only PATH probe for the maintainer's managed taplo and htmlhint (`~/.pi-lens/bin`, `~/.pi-lens/tools/node_modules/.bin`); the pinned home has no managed tools tree, so without the real home the suite skips on the one host that has them.
 /**
  * #6558: taplo and htmlhint read their file argument as a glob, so a bracketed
  * name matched nothing and read clean. Real binaries: PATH, or the developer's
@@ -7,7 +8,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import htmlhint from "../../../../clients/dispatch/runners/htmlhint.js";
 import taplo from "../../../../clients/dispatch/runners/taplo.js";
 import { formatFile, taploFormatter } from "../../../../clients/formatters.js";
@@ -16,11 +17,16 @@ import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
 const store = path.join(os.userInfo().homedir, ".pi-lens");
+const savedPath = process.env.PATH;
 process.env.PATH = [
-	process.env.PATH,
+	savedPath,
 	path.join(store, "bin"),
 	path.join(store, "tools", "node_modules", ".bin"),
 ].join(path.delimiter);
+afterAll(() => {
+	if (savedPath === undefined) delete process.env.PATH;
+	else process.env.PATH = savedPath;
+});
 
 // Named by the operator, so no project config is needed to agree on it.
 const named = { ...taploFormatter, named: true as const };
