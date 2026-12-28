@@ -8,6 +8,7 @@ import {
 	WATCH_BIRTH_MARGIN_MS,
 	WATCH_DEBOUNCE_MS,
 	readWatchMatchers,
+	readWatchRegistration,
 	watchesCreateFor,
 	WatchedFilesQueue,
 	watchedChangesFor,
@@ -298,6 +299,23 @@ describe("watched-files own-notice filtering (#5961)", () => {
 		expect(watchers).toHaveLength(1);
 		expect(watchers[0]?.("src/anything.ts")).toBe(true);
 		expect(watchesCreateFor([{ watchers }], "src/anything.ts")).toBe(false);
+	});
+
+	it("keeps a readable Change-only kind in the registration fallback, matching every name", () => {
+		const unreadable: string[] = [];
+		const { matchers, roots } = readWatchRegistration(
+			{ watchers: [{ globPattern: "**/[Cc]argo.toml", kind: 2 }] },
+			undefined,
+			(detail) => unreadable.push(detail),
+		);
+		expect(unreadable).toHaveLength(1);
+		expect(matchers).toHaveLength(1);
+		expect(matchers[0]?.("src/anything.ts")).toBe(true);
+		expect(matchers[0]?.("Cargo.toml")).toBe(true);
+		expect(watchesCreateFor([{ watchers: matchers }], "Cargo.toml")).toBe(
+			false,
+		);
+		expect(roots).toEqual([]);
 	});
 
 	it.each([

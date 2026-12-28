@@ -373,7 +373,8 @@ export function readWatchRegistration(
 		const parsed = parseWatcher(watcher, baseRoot);
 		if (!parsed.matcher) {
 			onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-			matchers.push(matchAll);
+			const acceptsCreate = watcherAcceptsCreate(watcher);
+			matchers.push(acceptsCreate ? matchAll : matcherFor(() => true, false));
 			continue;
 		}
 		matchers.push(parsed.matcher);
