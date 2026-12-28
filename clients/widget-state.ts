@@ -111,6 +111,8 @@ export interface WidgetDiagnostic {
 	col?: number;
 	rule?: string;
 	tool?: string;
+	/** The reporting server's own `source` spelling, preserved so a session row canonicalizes to the same rule identity as its raw LSP row (#6680). */
+	source?: string;
 	/** The runner's own word that it can fix this; `pilens:diagnostics` sends it. */
 	fixable?: boolean;
 	uri?: string;

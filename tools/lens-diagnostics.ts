@@ -180,6 +180,25 @@ import {
 	findAuxiliaryProfileForSource,
 	retagAuxiliaryDiagnostics,
 } from "../clients/dispatch/auxiliary-lsp.js";
+import {
+	applyAuxiliaryRuleFilter,
+	assembleAuxiliaryReport,
+	auxiliaryOmittedLine,
+	buildAuxiliarySummary,
+	buildAuxiliarySummaryBlock,
+	isAuxiliaryRow,
+	MAX_OUTPUT_CHARS,
+	parseAuxiliaryParams,
+	partitionAuxiliaryRows,
+	ruleFilteredOutLine,
+	type ParsedAuxiliaryParams,
+} from "../clients/dispatch/auxiliary-summary.js";
+
+function defaultAuxiliaryParams(): ParsedAuxiliaryParams {
+	const parsed = parseAuxiliaryParams({});
+	if (!parsed.ok) throw new Error("default auxiliary params must parse");
+	return parsed.params;
+}
 import { detectFileRolesBatch } from "../clients/file-role.js";
 import { STALE_LINE_MARKER } from "../clients/stale-marker.js";
 import { makeProgressReporter, scanningSummaryLine } from "./scan-progress.js";
@@ -218,6 +237,18 @@ const MAX_DIAGNOSTICS_PER_FILE = 50;
 // `formatFullMode`'s `analyzersPromise`). One shared function so it renders
 // identically everywhere it's used, naming the tool THIS host can call
 // (#2535 F1 — the shared const named the pi tool on MCP too).
+/** #6680: the summarized/filtered counts, in the words the render shows. */
+function auxSessionSuffix(
+	details:
+		| { auxiliaryOmittedCount?: number; ruleFilteredOutCount?: number }
+		| undefined,
+): string {
+	const omitted = details?.auxiliaryOmittedCount ?? 0;
+	const filtered = details?.ruleFilteredOutCount ?? 0;
+	if (omitted === 0 && filtered === 0) return "";
+	return ` · ${omitted} auxiliary omitted${filtered > 0 ? ` · ${filtered} rule-filtered` : ""}`;
+}
+
 function notRequestedReason(host: LensToolHost): string {
 	return (
 		"refreshRunners not requested this call (quick mode) — pass " +
@@ -473,6 +504,11 @@ export function createLensDiagnosticsTool(
 				| "unverified"
 				| "findings"
 				| "no-matching-findings";
+			auxiliaryMode?: string;
+			auxiliaryShownCount?: number;
+			auxiliaryOmittedCount?: number;
+			truncatedByChars?: boolean;
+			ruleFilteredOutCount?: number;
 		}>(({ details, args, isError, text }) => {
 			if (details?.source === "lsp") {
 				const count = details.totalDiagnostics ?? 0;
@@ -492,6 +528,13 @@ export function createLensDiagnosticsTool(
 						? ` ${path.basename(filePath)}`
 						: "";
 				const scope = files > 1 ? ` across ${files} files` : singleFile;
+				// #6680: summarized/filtered counts ride the one-line render too
+				// (MCP strips details, so the text is the only carrier).
+				const auxSuffix =
+					(details.auxiliaryOmittedCount ?? 0) > 0 ||
+					(details.ruleFilteredOutCount ?? 0) > 0
+						? ` · ${details.auxiliaryOmittedCount ?? 0} auxiliary omitted${(details.ruleFilteredOutCount ?? 0) > 0 ? ` · ${details.ruleFilteredOutCount} rule-filtered` : ""}`
+						: "";
 				if (isError)
 					return `lens_diagnostics lsp — ${text.split("\n")[0] ?? "error"}`;
 				if ((details.unconfirmedFiles ?? 0) > 0)
@@ -518,7 +561,7 @@ export function createLensDiagnosticsTool(
 							details.primaryUnavailable !== undefined
 							? `lens_diagnostics${scope} — unconfirmed (no primary language server answered)`
 							: `lens_diagnostics${scope} — unconfirmed (server cannot confirm clean)`;
-				return `lens_diagnostics${scope} — ${count} ${noun}`;
+				return `lens_diagnostics${scope} — ${count} ${noun}${auxSuffix}`;
 			}
 			// Streaming progress partials render the live bar (see scanningSummaryLine)
 			// instead of the details-driven summary, which would show "0 diagnostics"
@@ -549,9 +592,9 @@ export function createLensDiagnosticsTool(
 					const uncheckedDelta = details?.uncheckedFileCount ?? 0;
 					// #5258: a delta re-reads cached rows and checks no file, so it has
 					// no proof to call anything clean; it says what it read.
-					return `lens_diagnostics delta — no new findings${uncheckedDelta > 0 ? ` · ${uncheckedDelta} unchecked` : ""}${coldSuffix}${failedSuffix}`;
+					return `lens_diagnostics delta — no new findings${auxSessionSuffix(details)}${uncheckedDelta > 0 ? ` · ${uncheckedDelta} unchecked` : ""}${coldSuffix}${failedSuffix}`;
 				}
-				return `lens_diagnostics delta — ${aw} actionable · ${cq} quality · ${pd} project${coldSuffix}${failedSuffix}`;
+				return `lens_diagnostics delta — ${aw} actionable · ${cq} quality · ${pd} project${auxSessionSuffix(details)}${coldSuffix}${failedSuffix}`;
 			}
 			// #1799: `semantic === "blocking"` iff `severity === "error"` holds for
 			// RAW classification, but not for the rendered counts — a
@@ -598,13 +641,17 @@ export function createLensDiagnosticsTool(
 				// #5258: `clean` only where the report proved it (`details.clean`,
 				// from `cleanVerdict`), counted over the files it proved; anything
 				// else with no finding is unconfirmed, never clean by default.
-				const proven = details?.clean === true;
-				return `lens_diagnostics ${mode} — ${cacheVerdict ?? (proven ? "clean" : "unconfirmed")}${advisorySuffix}${uncheckedSuffix} (${proven ? (details?.provenFiles ?? files) : files} files)${coldSuffix}${failedSuffix}`;
+				// #6680: a clean word never rides over omitted/filtered findings.
+				const proven =
+					details?.clean === true &&
+					(details?.auxiliaryOmittedCount ?? 0) === 0 &&
+					(details?.ruleFilteredOutCount ?? 0) === 0;
+				return `lens_diagnostics ${mode} — ${cacheVerdict ?? (proven ? "clean" : "unconfirmed")}${advisorySuffix}${auxSessionSuffix(details)}${uncheckedSuffix} (${proven ? (details?.provenFiles ?? files) : files} files)${coldSuffix}${failedSuffix}`;
 			}
 			const parts = [`${b} blocking`];
 			if (b === 0 && e > 0) parts.push(`${e} errors`);
 			parts.push(`${w} warnings`);
-			return `lens_diagnostics ${mode} — ${parts.join(" · ")}${cacheVerdict === "inconclusive" || cacheVerdict === "unverified" ? ` · ${cacheVerdict}` : ""}${uncheckedSuffix} (${files} files)${coldSuffix}${failedSuffix}`;
+			return `lens_diagnostics ${mode} — ${parts.join(" · ")}${cacheVerdict === "inconclusive" || cacheVerdict === "unverified" ? ` · ${cacheVerdict}` : ""}${auxSessionSuffix(details)}${uncheckedSuffix} (${files} files)${coldSuffix}${failedSuffix}`;
 		}),
 		parameters: Type.Object({
 			source: Type.Optional(
@@ -698,6 +745,31 @@ export function createLensDiagnosticsTool(
 						"Filter by severity threshold (default: all): error shows errors; warning includes errors and warnings; information includes errors, warnings, and information; hint and all show every known tier.",
 				}),
 			),
+			auxiliary: Type.Optional(
+				Type.String({
+					enum: ["summary", "full", "none"],
+					description:
+						"Presentation of auxiliary findings (default summary): summary groups non-blocking auxiliary rows by rule, full renders them inline, none omits them with a counted disclosure. An explicit value always wins over includeRules auto-promotion.",
+				}),
+			),
+			includeRules: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Keep only findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); applies to primary and auxiliary rows. Non-empty without an explicit auxiliary mode renders auxiliaries inline.",
+				}),
+			),
+			excludeRules: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Omit findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); wins over includeRules.",
+				}),
+			),
+			ruleOffset: Type.Optional(
+				Type.Number({
+					description:
+						"Page offset into the auxiliary rule-type summary (integer >= 0, default 0); pair with the nextRuleOffset value the rendered text reports when the summary is char-capped.",
+				}),
+			),
 			paths: Type.Optional(
 				Type.Array(Type.String(), {
 					maxItems: MAX_PATHS_ENTRIES,
@@ -766,6 +838,16 @@ export function createLensDiagnosticsTool(
 					details: { mode: legacyMode ?? "delta", pathsError: true },
 				};
 			}
+			// #6680: fail closed on the auxiliary params before either route
+			// renders a finding (the lsp probe re-validates its own copy).
+			const auxParsed = parseAuxiliaryParams({
+				auxiliary: params.auxiliary,
+				includeRules: params.includeRules,
+				excludeRules: params.excludeRules,
+				ruleOffset: params.ruleOffset,
+			});
+			if (!auxParsed.ok) return auxParsed.refusal;
+			const auxiliaryParams = auxParsed.params;
 			// The `source=lsp` route below gets the READER's entries, not the caller's
 			// own list: #5371 put glob expansion in the reader, so a forwarded raw
 			// entry would still be a pattern there. The reader resolves each entry
@@ -829,6 +911,8 @@ export function createLensDiagnosticsTool(
 						cwd,
 						...(ctx.signal && { signal: ctx.signal }),
 						...(ctx.sessionManager && { sessionManager: ctx.sessionManager }),
+						// #6680: the delivery host, so inspect hints name this host's tool.
+						host: ctx.host ?? "pi",
 					},
 				)) as {
 					content: Array<{ type: "text"; text: string }>;
@@ -854,6 +938,20 @@ export function createLensDiagnosticsTool(
 						cleanFiles: result.details?.cleanFiles ?? 0,
 						unconfirmedFiles: result.details?.unconfirmedFiles ?? 0,
 						timedOutFiles: result.details?.timedOutFiles ?? 0,
+						// #6680: the presentation decision this call rendered.
+						auxiliaryMode:
+							(result.details?.auxiliaryMode as string | undefined) ??
+							auxiliaryParams.effectiveMode,
+						auxiliaryShownCount:
+							(result.details?.auxiliaryShownCount as number | undefined) ?? 0,
+						auxiliaryOmittedCount:
+							(result.details?.auxiliaryOmittedCount as number | undefined) ??
+							0,
+						truncatedByChars:
+							(result.details?.truncatedByChars as boolean | undefined) ??
+							false,
+						ruleFilteredOutCount:
+							(result.details?.ruleFilteredOutCount as number | undefined) ?? 0,
 					},
 				});
 				return {
@@ -967,6 +1065,7 @@ export function createLensDiagnosticsTool(
 						cwd,
 						sessionId: ctx.sessionManager?.getSessionId?.(),
 					}),
+					{ params: auxiliaryParams },
 				);
 			}
 			if (mode === "full") {
@@ -1008,9 +1107,17 @@ export function createLensDiagnosticsTool(
 								filePath,
 							),
 					}),
+					auxiliaryParams,
 				});
 			}
-			return formatDeltaMode(cacheManager, cwd, severity, pathsScope, ctx.host);
+			return formatDeltaMode(
+				cacheManager,
+				cwd,
+				severity,
+				pathsScope,
+				ctx.host,
+				auxiliaryParams,
+			);
 		},
 	};
 }
@@ -1453,6 +1560,11 @@ interface DeltaFileGroup {
 	readonly actionableLines: string[];
 	readonly qualityLines: string[];
 	readonly projectLines: string[];
+	/** #6680: the warning each actionable/quality line renders, parallel to
+	 * its lines array, so the final char-budget assembly can recount the
+	 * auxiliary rows that actually survived. */
+	readonly actionableOwners: unknown[];
+	readonly qualityOwners: unknown[];
 	staleRow?: { staleAsOf: string | undefined };
 	incomplete: boolean;
 }
@@ -1473,6 +1585,8 @@ function getDeltaFileGroup(
 			actionableLines: [],
 			qualityLines: [],
 			projectLines: [],
+			actionableOwners: [],
+			qualityOwners: [],
 			incomplete: false,
 		};
 		groups.set(key, group);
@@ -1487,6 +1601,8 @@ function formatDeltaMode(
 	severity: string,
 	pathsScope?: PathsScope,
 	host?: LensToolHost,
+	// #6680: the parsed auxiliary params, forwarded by the tool entry.
+	auxiliaryParams?: ParsedAuxiliaryParams,
 ): { content: [{ type: "text"; text: string }]; details: object } {
 	const actionableEntry = cacheManager.readCache<ActionableWarningsReport>(
 		"actionable-warnings",
@@ -1575,6 +1691,95 @@ function formatDeltaMode(
 		}))
 		.filter((file) => file.warnings.length > 0);
 
+	// #6680: the auxiliary plan over the post-severity actionable+quality
+	// population (the project-delta tier below is primary-runner evidence and
+	// keeps its own rendering). Counts `aw`/`cq` below stay PRE-plan, so a
+	// summarized or filtered row never reads as no finding.
+	const auxParams = auxiliaryParams ?? defaultAuxiliaryParams();
+	const deltaAdapted = [
+		...filteredActionableFiles.flatMap((file) =>
+			file.warnings.map((warning) => ({
+				warning,
+				file: file.filePath,
+				severity: warning.severity,
+				tool: (warning as { tool?: string }).tool,
+				source: (warning as { source?: string }).source,
+				rule: (warning as { rule?: string }).rule,
+				code: (warning as { code?: string }).code,
+				flagged: (warning as { flagged?: boolean }).flagged,
+				semantic: (warning as { semantic?: string }).semantic,
+				message: warning.message,
+			})),
+		),
+		...filteredQualityFiles.flatMap((file) =>
+			file.warnings.map((warning) => ({
+				warning,
+				file: file.filePath,
+				severity: warning.severity,
+				tool: (warning as { tool?: string }).tool,
+				source: (warning as { source?: string }).source,
+				rule: (warning as { rule?: string }).rule,
+				code: (warning as { code?: string }).code,
+				flagged: (warning as { flagged?: boolean }).flagged,
+				semantic: (warning as { semantic?: string }).semantic,
+				message: warning.message,
+			})),
+		),
+	];
+	const deltaRuleFiltered = applyAuxiliaryRuleFilter(deltaAdapted, auxParams);
+	const deltaPartition = partitionAuxiliaryRows(
+		deltaRuleFiltered.kept,
+		auxParams,
+		cwd,
+	);
+	const deltaKeptWarnings = new Set(
+		auxParams.effectiveMode === "full"
+			? deltaRuleFiltered.kept.map((entry) => entry.warning)
+			: [...deltaPartition.primary, ...deltaPartition.promoted].map(
+					(entry) => entry.warning,
+				),
+	);
+	const deltaSummaryRows =
+		auxParams.effectiveMode === "summary" ? deltaPartition.rest : [];
+	const deltaAuxiliarySummary = buildAuxiliarySummary(deltaSummaryRows);
+	const deltaSummaryBlock = buildAuxiliarySummaryBlock(
+		deltaSummaryRows,
+		deltaAuxiliarySummary,
+		auxParams,
+		resolveLensToolName("lens_diagnostics", host ?? "pi"),
+	);
+	const deltaAuxiliaryShownCount = deltaRuleFiltered.kept.filter(
+		(entry) => isAuxiliaryRow(entry) && deltaKeptWarnings.has(entry.warning),
+	).length;
+	const deltaAuxiliaryOmittedCount =
+		deltaRuleFiltered.kept.filter((entry) => isAuxiliaryRow(entry)).length -
+		deltaAuxiliaryShownCount;
+	const deltaAuxDetails = {
+		auxiliaryMode: auxParams.effectiveMode,
+		auxiliaryShownCount: deltaAuxiliaryShownCount,
+		auxiliaryOmittedCount: deltaAuxiliaryOmittedCount,
+		auxiliarySummary: deltaAuxiliarySummary,
+		...(deltaRuleFiltered.filteredOutCount > 0 && {
+			ruleFilteredOutCount: deltaRuleFiltered.filteredOutCount,
+		}),
+	};
+	const deltaKeptActionableFiles = filteredActionableFiles
+		.map((file) => ({
+			...file,
+			warnings: file.warnings.filter((warning) =>
+				deltaKeptWarnings.has(warning),
+			),
+		}))
+		.filter((file) => file.warnings.length > 0);
+	const deltaKeptQualityFiles = filteredQualityFiles
+		.map((file) => ({
+			...file,
+			warnings: file.warnings.filter((warning) =>
+				deltaKeptWarnings.has(warning),
+			),
+		}))
+		.filter((file) => file.warnings.length > 0);
+
 	// #3196: one grouping pass keyed by file — every tier below appends into
 	// the SAME per-file group (see `DeltaFileGroup`/`getDeltaFileGroup`), so a
 	// file present in more than one report always renders its rows under its
@@ -1591,13 +1796,14 @@ function formatDeltaMode(
 	// the raw actionable cache, independent of which tier's rows happen to
 	// render it), so it is recorded on the group the first time either tier
 	// touches that file and never predicted.
-	for (const file of filteredActionableFiles) {
+	for (const file of deltaKeptActionableFiles) {
 		const group = getDeltaFileGroup(groups, cwd, file.filePath);
 		for (const w of file.warnings) {
 			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
 			group.actionableLines.push(
 				`  ⚠ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
 			);
+			group.actionableOwners.push(w);
 		}
 		const key = normalizeMapKey(file.filePath);
 		if (reverifyIncompletePaths.has(key)) group.incomplete = true;
@@ -1608,13 +1814,14 @@ function formatDeltaMode(
 	}
 
 	// Quality issues
-	for (const file of filteredQualityFiles) {
+	for (const file of deltaKeptQualityFiles) {
 		const group = getDeltaFileGroup(groups, cwd, file.filePath);
 		for (const w of file.warnings) {
 			const where = w.stale ? STALE_LINE_MARKER : `L${w.line ?? "?"}`;
 			group.qualityLines.push(
 				`  ℹ ${where}  ${w.rule ?? w.code ?? w.tool}  ${w.message}`,
 			);
+			group.qualityOwners.push(w);
 		}
 		const key = normalizeMapKey(file.filePath);
 		if (reverifyIncompletePaths.has(key)) group.incomplete = true;
@@ -1633,16 +1840,49 @@ function formatDeltaMode(
 	);
 
 	const lines: string[] = [];
+	// #6680: parallel to `lines`, the adapted entry each line renders, so
+	// shown/omitted counts are recomputed from what survives the budget.
+	const deltaAdaptedByWarning = new Map(
+		deltaAdapted.map((entry) => [entry.warning, entry]),
+	);
+	const deltaLineEntries: Array<{
+		line: string;
+		aux?: (typeof deltaAdapted)[number];
+		error: boolean;
+	}> = [];
+	const pushDeltaLine = (line: string, warning?: unknown): void => {
+		lines.push(line);
+		const aux =
+			warning === undefined
+				? undefined
+				: deltaAdaptedByWarning.get(warning as never);
+		deltaLineEntries.push({
+			line,
+			aux,
+			error:
+				aux !== undefined &&
+				(aux.severity === "error" || aux.semantic === "blocking"),
+		});
+	};
 	for (const group of groups.values()) {
-		lines.push(group.rel);
-		lines.push(...group.actionableLines);
-		lines.push(...group.qualityLines);
-		lines.push(...group.projectLines);
+		pushDeltaLine(group.rel);
+		group.actionableLines.forEach((line, index) =>
+			pushDeltaLine(line, group.actionableOwners[index]),
+		);
+		group.qualityLines.forEach((line, index) =>
+			pushDeltaLine(line, group.qualityOwners[index]),
+		);
+		for (const line of group.projectLines) pushDeltaLine(line);
 		if (group.staleRow) {
-			lines.push(`  (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`);
+			pushDeltaLine(`  (${formatCacheAgeLabel(group.staleRow.staleAsOf)})`);
 		}
-		if (group.incomplete) lines.push("  (re-verify incomplete)");
+		if (group.incomplete) pushDeltaLine("  (re-verify incomplete)");
 	}
+	const deltaPlanOmittedErrors = deltaAdapted.filter(
+		(entry) =>
+			!deltaKeptWarnings.has(entry.warning) &&
+			(entry.severity === "error" || entry.semantic === "blocking"),
+	).length;
 
 	const selectedActionableFiles = filteredActionableFiles;
 	const selectedQualityFiles = filteredQualityFiles;
@@ -1686,12 +1926,62 @@ function formatDeltaMode(
 			host,
 		);
 		if (uncheckedDeltaLine) text += `\n${uncheckedDeltaLine}`;
-		text += pathsScopeCacheOnlyNote(pathsScope);
+		// #6680: an all-summarized/filtered delta still names its rows here,
+		// assembled inside the same char budget as the listing branch.
+		const emptyAfterLines: string[] = [];
+		if (deltaSummaryBlock.outOfRangeLine) {
+			emptyAfterLines.push(
+				deltaSummaryBlock.outOfRangeLine,
+				deltaSummaryBlock.inspectLine,
+			);
+		} else if (deltaSummaryBlock.rowLines.length > 0) {
+			emptyAfterLines.push(deltaSummaryBlock.inspectLine);
+		}
+		if (auxParams.effectiveMode === "none" && deltaPartition.rest.length > 0) {
+			emptyAfterLines.push(
+				auxiliaryOmittedLine(deltaPartition.rest.length, deltaPartition.rest),
+			);
+		}
+		if (
+			deltaRuleFiltered.kept.length === 0 &&
+			deltaRuleFiltered.filteredOutCount > 0
+		) {
+			emptyAfterLines.push(
+				ruleFilteredOutLine(deltaRuleFiltered.filteredOutCount),
+			);
+		}
+		const pathsNote = pathsScopeCacheOnlyNote(pathsScope);
+		if (pathsNote) emptyAfterLines.push(...pathsNote.split("\n"));
+		const emptyAssembled = assembleAuxiliaryReport({
+			before: text.split("\n"),
+			blocks: [
+				{
+					kind: "summary",
+					lines: deltaSummaryBlock.outOfRangeLine
+						? []
+						: [...deltaSummaryBlock.headerLines, ...deltaSummaryBlock.rowLines],
+					rows: deltaSummaryBlock.rowLines,
+					preambleCount: deltaSummaryBlock.headerLines.length,
+				},
+			],
+			after: emptyAfterLines,
+			ruleOffset: auxParams.ruleOffset,
+			summaryOutOfRange: deltaSummaryBlock.outOfRangeLine !== undefined,
+			priorOmittedErrors: deltaPlanOmittedErrors,
+		});
 		return {
-			content: [{ type: "text" as const, text }],
+			content: [{ type: "text" as const, text: emptyAssembled.text }],
 			details: {
 				mode: "delta",
 				warnings: 0,
+				...deltaAuxDetails,
+				truncatedByChars: emptyAssembled.truncatedByChars,
+				...(emptyAssembled.truncatedByChars
+					? { outputCharCap: MAX_OUTPUT_CHARS }
+					: {}),
+				...(emptyAssembled.nextRuleOffset !== undefined
+					? { nextRuleOffset: emptyAssembled.nextRuleOffset }
+					: {}),
 				carriedOverFiles: carried.length,
 				...(uncheckedSummaries.length > 0 && {
 					uncheckedFileCount: uncheckedSummaries.length,
@@ -1700,14 +1990,92 @@ function formatDeltaMode(
 		};
 	}
 
-	const summary = `\nSummary (turn delta): ${aw} actionable warning${aw === 1 ? "" : "s"} · ${cq} quality issue${cq === 1 ? "" : "s"} · ${projectDeltaCount} project diagnostic${projectDeltaCount === 1 ? "" : "s"}`;
+	const summary = `Summary (turn delta): ${aw} actionable warning${aw === 1 ? "" : "s"} · ${cq} quality issue${cq === 1 ? "" : "s"} · ${projectDeltaCount} project diagnostic${projectDeltaCount === 1 ? "" : "s"}`;
+	// #6680: group lines first, the auxiliary summary block next, then the
+	// summary line and disclosures — all inside the shared char budget.
+	const deltaAfterLines: string[] = [summary];
+	if (deltaSummaryBlock.outOfRangeLine) {
+		deltaAfterLines.push(
+			deltaSummaryBlock.outOfRangeLine,
+			deltaSummaryBlock.inspectLine,
+		);
+	} else if (deltaSummaryBlock.rowLines.length > 0) {
+		deltaAfterLines.push(deltaSummaryBlock.inspectLine);
+	}
+	if (auxParams.effectiveMode === "none" && deltaPartition.rest.length > 0) {
+		deltaAfterLines.push(
+			auxiliaryOmittedLine(deltaPartition.rest.length, deltaPartition.rest),
+		);
+	}
+	if (
+		deltaRuleFiltered.kept.length === 0 &&
+		deltaRuleFiltered.filteredOutCount > 0
+	) {
+		deltaAfterLines.push(
+			ruleFilteredOutLine(deltaRuleFiltered.filteredOutCount),
+		);
+	}
+	const deltaAssembled = assembleAuxiliaryReport({
+		before: [],
+		blocks: [
+			{
+				kind: "listing",
+				lines,
+				rows: deltaLineEntries,
+				isErrorRow: (entry) => entry.error,
+			},
+			{
+				kind: "summary",
+				lines: deltaSummaryBlock.outOfRangeLine
+					? []
+					: [
+							...(deltaSummaryBlock.rowLines.length > 0 ? [""] : []),
+							...deltaSummaryBlock.headerLines,
+							...deltaSummaryBlock.rowLines,
+						],
+				rows: deltaSummaryBlock.rowLines,
+				preambleCount:
+					(deltaSummaryBlock.rowLines.length > 0 ? 1 : 0) +
+					deltaSummaryBlock.headerLines.length,
+			},
+		],
+		after: deltaAfterLines,
+		ruleOffset: auxParams.ruleOffset,
+		summaryOutOfRange: deltaSummaryBlock.outOfRangeLine !== undefined,
+		priorOmittedErrors: deltaPlanOmittedErrors,
+	});
+	const deltaNextRuleOffset = deltaAssembled.nextRuleOffset;
+	// Final counts from the surviving lines, not the pre-cut plan.
+	const deltaShownFinal = deltaLineEntries
+		.slice(0, deltaAssembled.keptRowCounts[0])
+		.filter(
+			(entry) => entry.aux !== undefined && isAuxiliaryRow(entry.aux),
+		).length;
+	const deltaOmittedFinal =
+		deltaRuleFiltered.kept.filter((entry) => isAuxiliaryRow(entry)).length -
+		deltaShownFinal;
+	const deltaFinalOmittedErrors =
+		deltaPlanOmittedErrors + deltaAssembled.charOmittedErrors;
 	return {
-		content: [{ type: "text" as const, text: lines.join("\n") + summary }],
+		content: [{ type: "text" as const, text: deltaAssembled.text }],
 		details: {
 			mode: "delta",
 			actionableWarnings: aw,
 			qualityIssues: cq,
 			projectDiagnostics: projectDeltaCount,
+			...deltaAuxDetails,
+			auxiliaryShownCount: deltaShownFinal,
+			auxiliaryOmittedCount: deltaOmittedFinal,
+			...(deltaFinalOmittedErrors > 0
+				? { omittedErrors: deltaFinalOmittedErrors }
+				: {}),
+			truncatedByChars: deltaAssembled.truncatedByChars,
+			...(deltaAssembled.truncatedByChars
+				? { outputCharCap: MAX_OUTPUT_CHARS }
+				: {}),
+			...(deltaNextRuleOffset !== undefined
+				? { nextRuleOffset: deltaNextRuleOffset }
+				: {}),
 		},
 	};
 }
@@ -1982,6 +2350,15 @@ function lspDiagnosticToWidget(diagnostic: LSPDiagnostic): WidgetDiagnostic {
 		// mark recorded against the per-edit `ast-grep` finding never matched the
 		// `lsp`-labelled copy mode=full renders.
 		tool: findAuxiliaryProfileForSource(diagnostic.source)?.tool ?? "lsp",
+		// #6680: preserved so the session surface classifies through the #1488
+		// role predicate instead of guessing from the generic "lsp" tool tag.
+		...(diagnostic.serverId !== undefined && {
+			serverId: diagnostic.serverId,
+		}),
+		// #6680: preserved so rule identity canonicalizes exactly as the raw
+		// row does (`Semgrep:rule-x` -> `opengrep:rule-x`, `ts:2345` -> `ts:2345`)
+		// instead of seating on the generic `"lsp"` tool tag.
+		...(diagnostic.source !== undefined && { source: diagnostic.source }),
 	};
 }
 
@@ -2331,10 +2708,12 @@ function tallyLspPrimaryVsAuxiliary(results: WorkspaceLspDiagnosticResult[]): {
 	let primary = 0;
 	let auxiliary = 0;
 	for (const result of results) {
-		const primaryId = primaryServerId(result.filePath);
 		for (const diagnostic of result.diagnostics ?? []) {
-			if (diagnostic.serverId === primaryId) primary += 1;
-			else auxiliary += 1;
+			// #1488: role, not "is it the file's primary server" — a second
+			// language-role server (deno beside typescript) is primary even
+			// though it is not `primaryServerId(file)`.
+			if (isAuxiliaryRow(diagnostic)) auxiliary += 1;
+			else primary += 1;
 		}
 	}
 	return { primary, auxiliary };
@@ -2788,6 +3167,8 @@ async function formatFullMode(
 		host?: LensToolHost;
 		/** #5788 review N3: the calling session, whose blocker records it reads. */
 		sessionId?: string;
+		/** #6680: the parsed auxiliary params for the merged report. */
+		auxiliaryParams?: ParsedAuxiliaryParams;
 	} = {},
 ): Promise<{
 	content: [{ type: "text"; text: string }];
@@ -3331,88 +3712,6 @@ async function formatFullMode(
 			projectScanObservedAt,
 		);
 	}
-	const formatted = await formatAllMode(
-		cwd,
-		severity,
-		summaries,
-		{
-			mode: "full",
-			lspFilesChecked: rawLspResults.length,
-			partial: aborted,
-			projectDiagnostics:
-				projectSnapshot === undefined
-					? undefined
-					: {
-							tier: projectSnapshot.tier,
-							filesScanned: projectSnapshot.filesScanned,
-							diagnostics: projectSnapshot.diagnostics.length,
-							runners: projectSnapshot.runners,
-						},
-			projectDiagnosticsDelta:
-				projectDelta === undefined
-					? undefined
-					: {
-							diagnostics: projectDelta.diagnostics.length,
-							sources: projectDelta.sources,
-							turnIndex: projectDelta.turnIndex,
-						},
-		},
-		0,
-		pathsScope,
-		{
-			dropped: dispositionDropped,
-			// #1617: the #1616 suppressed-bucket rule applied to the analyzers —
-			// a finding marked false-positive/won't-fix drops out of
-			// `diagnostics` (fresh-fetch.ts's `record()`), and the drop stays
-			// visible as a count. Review-round F4 (#1625): per-lane attribution
-			// ("gitleaks 2, knip 1") says WHICH analyzer's marks are doing the
-			// suppressing. A lane that's 100% suppressed still won't appear in
-			// `runners`/`cold` as distinct from "ran clean" — #1623's territory.
-			analyzers: extracted.dispositionSuppressed ?? 0,
-			analyzersByLane: extracted.dispositionSuppressedByLane ?? {},
-		},
-		// #5788 review U09A: the unchecked note names the caller's settle tool,
-		// as mode=all does. Every stalePaths read sits behind `!isFullMode`, so
-		// only the host changes.
-		{ stalePaths: [], host },
-		// #5258: the sweep's part of the report's clean claim. A swept file is
-		// proven only by a fully covered row; any other row, and the whole sweep
-		// when the abort or the time budget cut it short, proves nothing.
-		{
-			proven: fullyCoveredLspResults.map((result) => result.filePath),
-			swept: lspResults.map((result) => result.filePath),
-			stopped: aborted,
-			incompleteLanes: [
-				...(extracted.failed ?? []).map((item) => item.id),
-				...(extracted.partial ?? []),
-				...Object.keys(projectSnapshot?.partialRunners ?? {}),
-				...(extracted.abortedIds ?? []),
-				...(extracted.aborted ? ["aborted"] : []),
-				// #6536: a capped project scan never looked at the rest.
-				...(projectSnapshot?.scanTruncated ? ["scan-truncated"] : []),
-			],
-		},
-		blockerRecordsFor(options.runtime?.blockers, {
-			host: options.host ?? "pi",
-			cwd,
-			sessionId: options.sessionId,
-		}),
-	);
-	// #4638 r3 (N2): every return below builds on `result`, so the disclosure of
-	// rows the declaration withheld is added once, here, to text and details.
-	const withheldText = withheldCompileNote(withheldCompile);
-	const result = withheldText
-		? {
-				...formatted,
-				content: [
-					{
-						type: "text" as const,
-						text: `${formatted.content[0].text}\n\n${withheldText}`,
-					},
-				] as [{ type: "text"; text: string }],
-				details: { ...formatted.details, withheldCompile },
-			}
-		: formatted;
 	const missingNote = pathsScopeMissingNote(pathsScope);
 	// #630: mirrors `tools/lsp-diagnostics.ts`'s `unconfirmedReasonClause`/
 	// `tallyConfirmation` semantic guarantee (never silently render
@@ -3792,6 +4091,124 @@ async function formatFullMode(
 	// analyzerTimingsMs surfaces the #585 fresh-fetch elapsed time per
 	// analyzer that actually ran this call (empty when refreshRunners opted
 	// out of runner state entirely).
+	// #6680: every trailing disclosure is computed BEFORE the body renders
+	// and rides inside formatAllMode's budget assembly as reserved lines —
+	// the old post-hoc fit shed body lines after the body had already
+	// budgeted (and counted) itself, silently.
+	const timedOut =
+		(signal as (AbortSignal & { reason?: { name?: string } }) | undefined)
+			?.reason?.name === "TimeoutError";
+	const abortedPrefix = aborted
+		? timedOut
+			? `\n\n⚠ Scan exceeded its ${Math.round((options.wallClockMs ?? 0) / 1000)}s time budget and was stopped — results are partial. ` +
+				"Narrow it with maxLspFiles, or raise PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS."
+			: "\n\n⚠ Scan cancelled before completion — results are partial. " +
+				"Re-run with a smaller maxLspFiles to finish within budget."
+		: "";
+	const trailingNotesText =
+		unconfirmedLspNote +
+		auxiliaryCoverageNote +
+		keptNote +
+		switchedOffNote +
+		lspPrimaryVsAuxiliaryNote +
+		partialNote +
+		coldNote +
+		testRunnerEditScopedNote +
+		failedNote +
+		walkUnsafeRootNote +
+		scanTruncatedNote +
+		generatedSkipNote +
+		abortedNote +
+		freshNote +
+		cachedAgeNote +
+		cheapScanStatusNote +
+		missingNote;
+	const withheldText = withheldCompileNote(withheldCompile);
+	const formatted = await formatAllMode(
+		cwd,
+		severity,
+		summaries,
+		{
+			mode: "full",
+			lspFilesChecked: rawLspResults.length,
+			partial: aborted,
+			projectDiagnostics:
+				projectSnapshot === undefined
+					? undefined
+					: {
+							tier: projectSnapshot.tier,
+							filesScanned: projectSnapshot.filesScanned,
+							diagnostics: projectSnapshot.diagnostics.length,
+							runners: projectSnapshot.runners,
+						},
+			projectDiagnosticsDelta:
+				projectDelta === undefined
+					? undefined
+					: {
+							diagnostics: projectDelta.diagnostics.length,
+							sources: projectDelta.sources,
+							turnIndex: projectDelta.turnIndex,
+						},
+		},
+		0,
+		pathsScope,
+		{
+			dropped: dispositionDropped,
+			// #1617: the #1616 suppressed-bucket rule applied to the analyzers —
+			// a finding marked false-positive/won't-fix drops out of
+			// `diagnostics` (fresh-fetch.ts's `record()`), and the drop stays
+			// visible as a count. Review-round F4 (#1625): per-lane attribution
+			// ("gitleaks 2, knip 1") says WHICH analyzer's marks are doing the
+			// suppressing. A lane that's 100% suppressed still won't appear in
+			// `runners`/`cold` as distinct from "ran clean" — #1623's territory.
+			analyzers: extracted.dispositionSuppressed ?? 0,
+			analyzersByLane: extracted.dispositionSuppressedByLane ?? {},
+		},
+		// #5788 review U09A: the unchecked note names the caller's settle tool,
+		// as mode=all does. Every stalePaths read sits behind `!isFullMode`, so
+		// only the host changes.
+		{ stalePaths: [], host },
+		// #5258: the sweep's part of the report's clean claim. A swept file is
+		// proven only by a fully covered row; any other row, and the whole sweep
+		// when the abort or the time budget cut it short, proves nothing.
+		{
+			proven: fullyCoveredLspResults.map((result) => result.filePath),
+			swept: lspResults.map((result) => result.filePath),
+			stopped: aborted,
+			incompleteLanes: [
+				...(extracted.failed ?? []).map((item) => item.id),
+				...(extracted.partial ?? []),
+				...Object.keys(projectSnapshot?.partialRunners ?? {}),
+				...(extracted.abortedIds ?? []),
+				...(extracted.aborted ? ["aborted"] : []),
+				// #6536: a capped project scan never looked at the rest.
+				...(projectSnapshot?.scanTruncated ? ["scan-truncated"] : []),
+			],
+		},
+		blockerRecordsFor(options.runtime?.blockers, {
+			host: options.host ?? "pi",
+			cwd,
+			sessionId: options.sessionId,
+		}),
+		{
+			params: options.auxiliaryParams ?? defaultAuxiliaryParams(),
+			// #6680: the trailing disclosures ride inside the body's own
+			// budget assembly (reserved lines), so the final counts are exact.
+			trailingText:
+				(withheldText ? `\n\n${withheldText}` : "") +
+				abortedPrefix +
+				trailingNotesText,
+		},
+	);
+	// #4638 r3 (N2): every return below builds on `result`, so the disclosure of
+	// rows the declaration withheld is added once, here, to details (its text
+	// rides in `trailingText` above, inside the budget assembly).
+	const result = withheldText
+		? {
+				...formatted,
+				details: { ...formatted.details, withheldCompile },
+			}
+		: formatted;
 	const resultWithCold = {
 		...result,
 		details: {
@@ -3877,88 +4294,14 @@ async function formatFullMode(
 	// (AbortSignal.timeout → TimeoutError), which guarantees the scan can't hang
 	// indefinitely — distinguish them so the agent knows whether to just re-run.
 	if (aborted) {
-		const timedOut =
-			(signal as (AbortSignal & { reason?: { name?: string } }) | undefined)
-				?.reason?.name === "TimeoutError";
-		const note = timedOut
-			? `\n\n⚠ Scan exceeded its ${Math.round((options.wallClockMs ?? 0) / 1000)}s time budget and was stopped — results are partial. ` +
-				"Narrow it with maxLspFiles, or raise PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS."
-			: "\n\n⚠ Scan cancelled before completion — results are partial. " +
-				"Re-run with a smaller maxLspFiles to finish within budget.";
 		return {
 			content: [
 				{
 					type: "text" as const,
-					text:
-						result.content[0].text +
-						note +
-						unconfirmedLspNote +
-						auxiliaryCoverageNote +
-						keptNote +
-						switchedOffNote +
-						lspPrimaryVsAuxiliaryNote +
-						partialNote +
-						coldNote +
-						testRunnerEditScopedNote +
-						failedNote +
-						walkUnsafeRootNote +
-						scanTruncatedNote +
-						generatedSkipNote +
-						abortedNote +
-						freshNote +
-						cachedAgeNote +
-						cheapScanStatusNote +
-						missingNote,
+					text: resultWithCold.content[0].text,
 				},
 			],
 			details: { ...resultWithCold.details, timedOut },
-		};
-	}
-	if (
-		missingNote ||
-		coldNote ||
-		partialNote ||
-		testRunnerEditScopedNote ||
-		failedNote ||
-		walkUnsafeRootNote ||
-		scanTruncatedNote ||
-		generatedSkipNote ||
-		abortedNote ||
-		freshNote ||
-		cachedAgeNote ||
-		cheapScanStatusNote ||
-		unconfirmedLspNote ||
-		auxiliaryCoverageNote ||
-		keptNote ||
-		switchedOffNote ||
-		lspPrimaryVsAuxiliaryNote
-	) {
-		return {
-			content: [
-				{
-					type: "text" as const,
-					text:
-						result.content[0].text +
-						unconfirmedLspNote +
-						auxiliaryCoverageNote +
-						keptNote +
-						switchedOffNote +
-						lspPrimaryVsAuxiliaryNote +
-						partialNote +
-						coldNote +
-						testRunnerEditScopedNote +
-						failedNote +
-						walkUnsafeRootNote +
-						scanTruncatedNote +
-						generatedSkipNote +
-						abortedNote +
-						freshNote +
-						cachedAgeNote +
-						cheapScanStatusNote +
-						missingNote,
-				},
-			],
-			details: resultWithCold.details,
 		};
 	}
 	return resultWithCold;
@@ -4098,6 +4441,16 @@ async function formatAllMode(
 		}[];
 		host: LensToolHost;
 	},
+	/**
+	 * #6680: the parsed auxiliary params and the body char budget (mode=full
+	 * reserves its trailing disclosures inside {@link MAX_OUTPUT_CHARS}).
+	 */
+	auxiliary?: {
+		params: ParsedAuxiliaryParams;
+		maxChars?: number;
+		/** Reserved trailing disclosures (mode=full): rendered inside the budget, never dropped, and counted by the final assembly. */
+		trailingText?: string;
+	},
 ): Promise<{ content: [{ type: "text"; text: string }]; details: object }> {
 	// mode=full already actively scanned exactly the requested paths, so a zero
 	// result there IS a legitimate clean read — the cache-only note only applies
@@ -4198,6 +4551,94 @@ async function formatAllMode(
 		(footerCapped > 0
 			? ` (${footerCapped} demoted finding${footerCapped === 1 ? "" : "s"} capped after ${DEPENDENCY_DRIFT_MAX_DELIVERIES} unconfirmed deliveries — no longer shown in the pi-lens footer, still listed here; re-run to confirm)`
 			: "");
+
+	// #6680: the auxiliary plan over the post-severity population. The
+	// tallies below (`s.blocking`/`errors`/`warnings`) stay PRE-plan, so
+	// `cleanVerdict` and the summary counts never read a summarized or
+	// filtered row as gone; only the per-row listing drops them.
+	const auxParams = auxiliary?.params ?? defaultAuxiliaryParams();
+	const auxMaxChars = auxiliary?.maxChars ?? MAX_OUTPUT_CHARS;
+	const auxAdapted = visibleSummaries.flatMap((s) =>
+		(s.diagnostics ?? [])
+			.filter((d) => matchesSeverity(d, severity))
+			.map((d) => ({
+				row: d,
+				file: s.filePath,
+				severity: d.severity,
+				tool: d.tool,
+				source: d.source,
+				serverId: d.serverId,
+				rule: d.rule,
+				flagged: d.flagged,
+				semantic: d.semantic,
+				message: d.message,
+			})),
+	);
+	const auxRuleFiltered = applyAuxiliaryRuleFilter(auxAdapted, auxParams);
+	const auxPartition = partitionAuxiliaryRows(
+		auxRuleFiltered.kept,
+		auxParams,
+		cwd,
+	);
+	const auxKeptRows = new Set(
+		auxParams.effectiveMode === "full"
+			? auxRuleFiltered.kept.map((entry) => entry.row)
+			: [...auxPartition.primary, ...auxPartition.promoted].map(
+					(entry) => entry.row,
+				),
+	);
+	const auxSummaryRows =
+		auxParams.effectiveMode === "summary" ? auxPartition.rest : [];
+	const auxSummary = buildAuxiliarySummary(auxSummaryRows);
+	const auxSummaryBlock = buildAuxiliarySummaryBlock(
+		auxSummaryRows,
+		auxSummary,
+		auxParams,
+		resolveLensToolName("lens_diagnostics", sessionEvidence?.host ?? "pi"),
+	);
+	const auxFilteredCount = auxRuleFiltered.kept.filter((entry) =>
+		isAuxiliaryRow(entry),
+	).length;
+	const auxInlineKeptCount = auxRuleFiltered.kept.filter(
+		(entry) => isAuxiliaryRow(entry) && auxKeptRows.has(entry.row),
+	).length;
+	const auxPlanOmittedErrors = auxAdapted.filter(
+		(entry) =>
+			!auxKeptRows.has(entry.row) &&
+			(entry.row.severity === "error" || entry.row.semantic === "blocking"),
+	).length;
+	const auxDetailsBase = {
+		auxiliaryMode: auxParams.effectiveMode,
+		auxiliarySummary: auxSummary,
+		...(auxRuleFiltered.filteredOutCount > 0 && {
+			ruleFilteredOutCount: auxRuleFiltered.filteredOutCount,
+		}),
+	};
+	const auxDisclosureLines: string[] = [];
+	if (auxSummaryBlock.outOfRangeLine) {
+		auxDisclosureLines.push(
+			auxSummaryBlock.outOfRangeLine,
+			auxSummaryBlock.inspectLine,
+		);
+	} else if (auxSummaryBlock.rowLines.length > 0) {
+		auxDisclosureLines.push(auxSummaryBlock.inspectLine);
+	}
+	if (auxParams.effectiveMode === "none" && auxPartition.rest.length > 0) {
+		auxDisclosureLines.push(
+			auxiliaryOmittedLine(auxPartition.rest.length, auxPartition.rest),
+		);
+	}
+	if (
+		auxRuleFiltered.kept.length === 0 &&
+		auxRuleFiltered.filteredOutCount > 0
+	) {
+		auxDisclosureLines.push(
+			ruleFilteredOutLine(auxRuleFiltered.filteredOutCount),
+		);
+	}
+	const auxBlockLines = auxSummaryBlock.outOfRangeLine
+		? []
+		: [...auxSummaryBlock.headerLines, ...auxSummaryBlock.rowLines];
 
 	// Filter to files with actual issues. A file whose only findings were
 	// demoted by the #1641 past-EOF gate, or left by a changed file (#6536), has
@@ -4369,6 +4810,12 @@ async function formatAllMode(
 				staleDropped,
 				unverifiedFileCount: unverified.length,
 				remainingRescanPathCount,
+				// #6680: the presentation decision this read rendered.
+				auxiliaryMode: auxParams.effectiveMode,
+				auxiliaryShownCount: auxInlineKeptCount,
+				auxiliaryOmittedCount: auxFilteredCount - auxInlineKeptCount,
+				truncatedByChars: false,
+				ruleFilteredOutCount: auxRuleFiltered.filteredOutCount,
 			},
 		});
 	}
@@ -4445,9 +4892,14 @@ async function formatAllMode(
 			(recordsHeld.clean ? "" : `${recordsHeld.line}\n`) +
 			(uncheckedLine ? `${uncheckedLine}\n` : "") +
 			validationNote +
+			(auxBlockLines.length > 0 ? `${auxBlockLines.join("\n")}\n` : "") +
+			(auxDisclosureLines.length > 0
+				? `${auxDisclosureLines.join("\n")}\n`
+				: "") +
 			staleNote +
 			suppressedNote +
-			pathsNote;
+			pathsNote +
+			(auxiliary?.trailingText ?? "");
 		return {
 			content: [{ type: "text" as const, text }],
 			details: {
@@ -4457,6 +4909,10 @@ async function formatAllMode(
 				staleDropped,
 				...suppressedDetails,
 				...uncheckedDetails,
+				...auxDetailsBase,
+				auxiliaryShownCount: 0,
+				auxiliaryOmittedCount: auxFilteredCount,
+				truncatedByChars: false,
 				clean,
 				...proofDetails,
 			},
@@ -4477,6 +4933,25 @@ async function formatAllMode(
 	);
 
 	const lines: string[] = [];
+	// #6680: every listing line carries the adapted entry it renders (when
+	// it renders one), so the final assembly recomputes the shown/omitted
+	// auxiliary counts from the lines that SURVIVED the char budget.
+	const auxAdaptedByRow = new Map(
+		auxAdapted.map((entry) => [entry.row, entry]),
+	);
+	const listingEntries: Array<{
+		line: string;
+		aux?: (typeof auxAdapted)[number];
+		error: boolean;
+	}> = [];
+	const pushLine = (
+		line: string,
+		aux?: (typeof auxAdapted)[number],
+		error = false,
+	): void => {
+		lines.push(line);
+		listingEntries.push({ line, aux, error });
+	};
 	let totalBlocking = 0;
 	let totalErrors = 0;
 	let totalWarnings = 0;
@@ -4505,7 +4980,7 @@ async function formatAllMode(
 		// omit the term rather than rendering the literal `cwd=undefined`.
 		if (s.resolvedCwd !== undefined)
 			parts.push(`cwd=${toDisplayPath(s.resolvedCwd)}`);
-		lines.push(`${rel}  ${parts.join("  ")}`);
+		pushLine(`${rel}  ${parts.join("  ")}`);
 
 		// List the actual diagnostics (not just counts) so the agent can act on
 		// them without re-running anything — same "L<line>: <message>" shape as the
@@ -4513,7 +4988,7 @@ async function formatAllMode(
 		// TUI's 12-cap); the tool applies its own generous per-file budget purely to
 		// avoid flooding context on a pathologically broken file.
 		const matching = (s.diagnostics ?? [])
-			.filter((d) => matchesSeverity(d, severity))
+			.filter((d) => matchesSeverity(d, severity) && auxKeptRows.has(d))
 			.sort(bySeverityThenLine);
 		const shown = matching.slice(0, MAX_DIAGNOSTICS_PER_FILE);
 		for (const d of shown) {
@@ -4537,10 +5012,16 @@ async function formatAllMode(
 			const pastEof = d.stale && (d.staleReason ?? "past-eof") === "past-eof";
 			const loc = pastEof ? PAST_EOF_STALE_MARKER : `L${d.line ?? "?"}`;
 			const staleTag = d.stale && !pastEof ? ` ${STALE_LINE_MARKER}` : "";
-			lines.push(`  ${marker}${loc}: ${msg}${tag}${flaggedTag}${staleTag}`);
+			const auxEntry = auxAdaptedByRow.get(d);
+			pushLine(
+				`  ${marker}${loc}: ${msg}${tag}${flaggedTag}${staleTag}`,
+				auxEntry,
+				auxEntry !== undefined &&
+					(d.severity === "error" || d.semantic === "blocking"),
+			);
 		}
 		if (matching.length > shown.length) {
-			lines.push(
+			pushLine(
 				`  … ${matching.length - shown.length} more in this file (showing ${shown.length} of ${matching.length})`,
 			);
 		}
@@ -4579,23 +5060,78 @@ async function formatAllMode(
 		.filter(Boolean)
 		.join("\n");
 
+	// #6680: assemble inside the char budget — per-file listing first, the
+	// auxiliary summary block next, reserved disclosures last (never cut).
+	// Splitting each existing piece and rejoining reproduces the previous
+	// concatenation byte-for-byte when nothing is cut.
+	const splitPiece = (piece: string): string[] =>
+		piece === "" ? [] : piece.split("\n");
+	const afterLines: string[] = [
+		...auxDisclosureLines,
+		...splitPiece(summary),
+		...splitPiece(recordsHeldNote),
+		...splitPiece(uncheckedNote),
+	];
+	if (staleNote && afterLines.length > 0) {
+		afterLines[afterLines.length - 1] += staleNote;
+	} else if (staleNote) {
+		afterLines.push(staleNote);
+	}
+	afterLines.push(...splitPiece(suppressedNote));
+	afterLines.push(...splitPiece(auxiliary?.trailingText ?? ""));
+	const assembled = assembleAuxiliaryReport(
+		{
+			before: splitPiece(validationNote),
+			blocks: [
+				{
+					kind: "listing",
+					lines,
+					rows: listingEntries,
+					isErrorRow: (entry) => entry.error,
+				},
+				{
+					kind: "summary",
+					lines: auxBlockLines,
+					rows: auxSummaryBlock.rowLines,
+					preambleCount: auxSummaryBlock.headerLines.length,
+				},
+			],
+			after: afterLines,
+			ruleOffset: auxParams.ruleOffset,
+			summaryOutOfRange: auxSummaryBlock.outOfRangeLine !== undefined,
+			priorOmittedErrors: auxPlanOmittedErrors,
+		},
+		auxMaxChars,
+	);
+	const auxNextRuleOffset = assembled.nextRuleOffset;
+	// Final counts from the lines that survived: shown is what rendered,
+	// omitted is every filtered auxiliary row that did not.
+	const auxShownFinal = listingEntries
+		.slice(0, assembled.keptRowCounts[0])
+		.filter(
+			(entry) => entry.aux !== undefined && isAuxiliaryRow(entry.aux),
+		).length;
+	const auxOmittedFinal = auxFilteredCount - auxShownFinal;
+	const finalOmittedErrors = auxPlanOmittedErrors + assembled.charOmittedErrors;
 	return {
 		content: [
 			{
 				type: "text" as const,
-				text:
-					validationNote +
-					lines.join("\n") +
-					summary +
-					recordsHeldNote +
-					uncheckedNote +
-					staleNote +
-					suppressedNote,
+				text: assembled.text,
 			},
 		],
 		details: {
 			...detailOverrides,
 			...evidenceDetails,
+			...auxDetailsBase,
+			auxiliaryShownCount: auxShownFinal,
+			auxiliaryOmittedCount: auxOmittedFinal,
+			...(finalOmittedErrors > 0 ? { omittedErrors: finalOmittedErrors } : {}),
+			truncatedByChars: assembled.truncatedByChars,
+			...(assembled.truncatedByChars ? { outputCharCap: auxMaxChars } : {}),
+			...(auxNextRuleOffset !== undefined
+				? { nextRuleOffset: auxNextRuleOffset }
+				: {}),
 			filesWithIssues: withIssues.length,
 			filesChecked: visibleSummaries.length,
 			totalBlocking,

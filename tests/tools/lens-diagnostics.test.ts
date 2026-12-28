@@ -2112,7 +2112,7 @@ describe("lens_diagnostics mode=full", () => {
 		});
 		const result = await run(
 			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
-			{ mode: "full", refreshRunners: "cached" },
+			{ mode: "full", auxiliary: "full", refreshRunners: "cached" },
 		);
 		const text = String(result.content[0].text);
 		expect(text).not.toContain("nested");
@@ -2166,7 +2166,7 @@ describe("lens_diagnostics mode=full", () => {
 		});
 		const result = await run(
 			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
-			{ mode: "full", refreshRunners: "cached" },
+			{ mode: "full", auxiliary: "full", refreshRunners: "cached" },
 		);
 		const text = String(result.content[0].text);
 		expect(text).not.toContain("inside-set");
@@ -2213,7 +2213,10 @@ describe("lens_diagnostics mode=full", () => {
 			]),
 		};
 
-		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const result = await run(makeTool({}, lspService), {
+			mode: "full",
+			auxiliary: "full",
+		});
 		const text = String(result.content[0].text);
 		expect(lspService.runWorkspaceDiagnostics).toHaveBeenCalledWith(
 			"/proj",
@@ -3056,6 +3059,7 @@ describe("lens_diagnostics mode=full", () => {
 
 		const result = await run(makeTool({}, lspService), {
 			mode: "full",
+			auxiliary: "full",
 			refreshRunners: "cheap",
 			maxProjectFiles: 2,
 		});
@@ -3114,6 +3118,7 @@ describe("lens_diagnostics mode=full", () => {
 
 		const result = await run(makeTool({}, lspService), {
 			mode: "full",
+			auxiliary: "full",
 			refreshRunners: "cheap",
 		});
 
@@ -3500,7 +3505,7 @@ describe("lens_diagnostics mode=full", () => {
 		});
 		const result = await run(
 			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
-			{ mode: "full", refreshRunners: "cached" },
+			{ mode: "full", auxiliary: "full", refreshRunners: "cached" },
 		);
 		const text = String(result.content[0].text);
 		expect(text).toContain("partial finding");
@@ -3526,6 +3531,7 @@ describe("lens_diagnostics mode=full", () => {
 
 		const result = await run(makeTool({}, lspService), {
 			mode: "full",
+			auxiliary: "full",
 			refreshRunners: "cached",
 		});
 		const text = String(result.content[0].text);
@@ -3574,7 +3580,7 @@ describe("lens_diagnostics mode=full", () => {
 					{},
 					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
 				),
-				{ mode: "full", refreshRunners: "cached" },
+				{ mode: "full", auxiliary: "full", refreshRunners: "cached" },
 			);
 			const text = String(result.content[0].text);
 			expect(text.includes("✓")).toBe(clean);
@@ -4285,7 +4291,7 @@ describe("lens_diagnostics mode=full", () => {
 					{},
 					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
 				),
-				{ mode: "full", refreshRunners: "cached" },
+				{ mode: "full", auxiliary: "full", refreshRunners: "cached" },
 			);
 			// The stored row, and the scan's message the stored lane lacks: its copy
 			// of the stored one is not a second row (#6085).
@@ -5424,7 +5430,12 @@ describe("lens_diagnostics paths", () => {
 			);
 			const result = await tool.execute(
 				"1",
-				{ mode: "full", refreshRunners: "cached", paths: [kept] },
+				{
+					mode: "full",
+					auxiliary: "full",
+					refreshRunners: "cached",
+					paths: [kept],
+				},
 				new AbortController().signal,
 				null,
 				{ cwd },
@@ -5499,7 +5510,7 @@ describe("lens_diagnostics paths", () => {
 			content: [{ type: "text"; text: string }];
 			isError?: boolean;
 		};
-		expect(result.isError).toBe(true);
+		expect((result as any).isError).toBe(true);
 		const text = String(result.content[0].text);
 		expect(text).toContain("100");
 	});
@@ -5667,7 +5678,7 @@ describe("lens_diagnostics disposition read-filter (#755)", () => {
 
 		const before = await tool.execute(
 			"1",
-			{ mode: "full", paths: [filePath] },
+			{ mode: "full", auxiliary: "full", paths: [filePath] },
 			new AbortController().signal,
 			null,
 			{ cwd: ddTmp },
@@ -5683,7 +5694,7 @@ describe("lens_diagnostics disposition read-filter (#755)", () => {
 		});
 		const after = await tool.execute(
 			"1",
-			{ mode: "full", paths: [filePath] },
+			{ mode: "full", auxiliary: "full", paths: [filePath] },
 			new AbortController().signal,
 			null,
 			{ cwd: ddTmp },
@@ -6178,7 +6189,10 @@ describe("lens_diagnostics counts hint-tier findings (#1777)", () => {
 
 		expect(fullText).not.toMatch(/No .*issues across/);
 		expect(fullText).toContain("hinted.ts");
-		expect(fullText).toContain("prefer a narrower type");
+		// #6680: the hint is summarized by rule, not rendered inline, and the
+		// file still does not read clean.
+		expect(fullText).toContain("ast-grep:no-any-type [hint] ×1");
+		expect(fullText).not.toContain("prefer a narrower type");
 
 		// mode=all reads widget-state's own tally. Build its summary from the REAL
 		// widget-state module (this suite mocks it) so the two modes are compared
@@ -6887,4 +6901,454 @@ describe("lens_diagnostics mode=full names a mixed trust refusal (#6098)", () =>
 			}
 		},
 	);
+});
+
+describe("lens_diagnostics auxiliary presentation (#6680)", () => {
+	it("mode=all summarizes auxiliary rows by rule without double-prefixing, and keeps primary rows inline", async () => {
+		mockSummaries.push(
+			sum(
+				"/proj/src/a.ts",
+				{ warnings: 2 },
+				{
+					diagnostics: [
+						{
+							severity: "warning",
+							message: "avoid console",
+							line: 3,
+							rule: "ast-grep:no-alert",
+							tool: "ast-grep",
+						},
+						{
+							severity: "warning",
+							message: "unused var",
+							line: 5,
+							rule: "no-unused-vars",
+							tool: "eslint",
+						},
+					],
+				},
+			),
+		);
+		_setRecentPhasesForTest([]);
+		const result = await run(makeTool(), { mode: "all" });
+		const text = String(result.content[0].text);
+		expect(text).toContain("unused var");
+		expect(text).not.toContain("avoid console");
+		expect(text).toContain("ast-grep:no-alert [warning] ×1");
+		expect(text).not.toContain("ast-grep:ast-grep:");
+		expect(result.details).toMatchObject({
+			auxiliaryMode: "summary",
+			auxiliaryShownCount: 0,
+			auxiliaryOmittedCount: 1,
+			clean: false,
+		});
+		const evidence = getRecentLoggedPhases().find(
+			(entry) => entry.phase === "lens_diagnostics_session_evidence",
+		);
+		expect(evidence?.metadata?.auxiliaryMode).toBe("summary");
+		expect(evidence?.metadata?.auxiliaryOmittedCount).toBe(1);
+		expect(evidence?.metadata?.ruleFilteredOutCount).toBe(0);
+	});
+
+	it("renderResult never renders clean over summarized hints", async () => {
+		mockSummaries.push(
+			sum(
+				"/proj/src/hinted.ts",
+				{ advisories: 1 },
+				{
+					diagnostics: [
+						{
+							severity: "hint",
+							semantic: "warning",
+							message: "prefer a narrower type",
+							line: 2,
+							rule: "ast-grep:no-any-type",
+							tool: "ast-grep",
+						},
+					],
+				},
+			),
+		);
+		const tool = makeTool();
+		const result = await run(tool, { mode: "all" });
+		// The internal verdict counts the pre-mode tally (hint-only: no
+		// blocking/error/warning), so details.clean is true...
+		expect(result.details).toMatchObject({
+			clean: true,
+			auxiliaryOmittedCount: 1,
+		});
+		const rendered = (
+			tool.renderResult!(result, { expanded: false }, {} as Theme, {
+				args: { mode: "all" },
+			}) as any
+		)
+			.render(220)
+			.join("\n");
+		// ...but the rendered line must not claim clean over the omitted hint.
+		expect(rendered).not.toContain("clean");
+		expect(rendered).toContain("unconfirmed");
+		expect(rendered).toContain("1 auxiliary omitted");
+	});
+
+	it("mode=all feeds pre-filter counts to cleanVerdict: excluding the only error is not clean", async () => {
+		mockSummaries.push(
+			sum(
+				"/proj/src/a.ts",
+				{ blocking: 1, errors: 1 },
+				{
+					diagnostics: [
+						{
+							severity: "error",
+							semantic: "blocking",
+							message: "type error",
+							line: 1,
+							rule: "eslint:e-rule",
+							tool: "eslint",
+						},
+					],
+				},
+			),
+		);
+		const result = await run(makeTool(), {
+			mode: "all",
+			excludeRules: ["eslint:e-rule"],
+		});
+		const text = String(result.content[0].text);
+		expect(result.details).toMatchObject({ clean: false });
+		expect(result.details).toMatchObject({ ruleFilteredOutCount: 1 });
+		expect(text).toContain(
+			"No diagnostics matched the active rule filters (1 finding excluded by includeRules/excludeRules)",
+		);
+	});
+
+	it("mode=delta summarizes auxiliary warnings and keeps pre-plan counts", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							{
+								line: 10,
+								rule: "runner-rule",
+								tool: "tree-sitter",
+								severity: "warning",
+								message: "tree sitter finding",
+							},
+							{
+								line: 12,
+								rule: "no-unused-vars",
+								tool: "eslint",
+								severity: "warning",
+								message: "x is unused",
+							},
+						],
+					},
+				],
+				summary: { warnings: 2 },
+			},
+		});
+		const result = await run(tool, { mode: "delta" });
+		const text = String(result.content[0].text);
+		expect(text).toContain("x is unused");
+		expect(text).not.toContain("tree sitter finding");
+		expect(text).toContain("tree-sitter:runner-rule [warning] ×1");
+		expect(result.details).toMatchObject({
+			mode: "delta",
+			actionableWarnings: 2,
+			auxiliaryMode: "summary",
+			auxiliaryOmittedCount: 1,
+		});
+	});
+
+	it("mode=full fits body plus trailing disclosures inside the shared char budget", async () => {
+		const pad = "y".repeat(160);
+		const files = Array.from({ length: 30 }, (_, fileIndex) => ({
+			filePath: `/proj/src/f${fileIndex}.ts`,
+			diagnostics: Array.from({ length: 10 }, (_, rowIndex) => ({
+				severity: 1,
+				message: `primary error ${fileIndex}-${rowIndex} ${pad}`,
+				range: {
+					start: { line: rowIndex, character: 0 },
+					end: { line: rowIndex, character: 1 },
+				},
+				source: "ts",
+				code: 2322,
+			})),
+		}));
+		const result = await run(
+			makeTool(
+				{},
+				{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue(files) },
+			),
+			{ mode: "full" },
+		);
+		const text = String(result.content[0].text);
+		expect(text.length).toBeLessThanOrEqual(16_000);
+		// The trailing quick-mode disclosure survives the body cut.
+		expect(text).toContain("not run this call (quick mode)");
+		expect(result.details).toMatchObject({ truncatedByChars: true });
+	});
+
+	it("source=lsp forwards the auxiliary params and host, and records the route telemetry", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-fwd-"));
+		const file = path.join(cwd, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		const service = {
+			announceCreatedFiles: vi.fn(),
+			sweepDocumentDrift: vi.fn(async () => undefined),
+			touchFile: vi.fn(async () => undefined),
+			getDiagnostics: vi.fn(async () => [
+				{
+					severity: 2,
+					message: "aux warning",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "ast-grep",
+					serverId: "ast-grep",
+					code: "w-rule",
+				},
+			]),
+			getCapabilitySnapshots: vi.fn(async () => []),
+			getDiagnosticsHealth: vi.fn().mockReturnValue(undefined),
+		};
+		try {
+			_setRecentPhasesForTest([]);
+			const result = await run(
+				makeTool({}, service),
+				{ source: "lsp", paths: [file], auxiliary: "none" },
+				cwd,
+			);
+			const text = String(result.content[0].text);
+			expect(text).toContain(
+				'Auxiliary findings omitted (auxiliary="none"): 1 finding',
+			);
+			expect(result.details).toMatchObject({
+				auxiliaryMode: "none",
+				auxiliaryOmittedCount: 1,
+			});
+			const route = getRecentLoggedPhases().find(
+				(entry) => entry.phase === "lens_diagnostics_lsp_route",
+			);
+			expect(route?.metadata?.auxiliaryMode).toBe("none");
+			expect(route?.metadata?.auxiliaryOmittedCount).toBe(1);
+			expect(route?.metadata?.truncatedByChars).toBe(false);
+		} finally {
+			removeTempDirSync(cwd);
+		}
+	});
+
+	it("refuses invalid auxiliary params fail-closed on the session route", async () => {
+		const result = await run(makeTool(), {
+			mode: "all",
+			auxiliary: "brief",
+		});
+		expect((result as any).isError).toBe(true);
+		expect(String(result.content[0].text)).toContain("summary, full, none");
+		const badOffset = await run(makeTool(), {
+			mode: "all",
+			ruleOffset: -2,
+		});
+		expect((badOffset as any).isError).toBe(true);
+	});
+
+	it("mode=full canonicalizes raw LSP rows to the session rule identity (opengrep:rule-x, ts:2345)", async () => {
+		// REAL raw diagnostics driven through the production merge
+		// (`lspDiagnosticToWidget` in mergeDiagnosticsWithWidgetSummaries)
+		// into formatAllMode's summary/filter — not a synthetic widget row.
+		const files = [
+			{
+				filePath: "/proj/src/a.ts",
+				diagnostics: [
+					{
+						severity: 2,
+						message: "opengrep finding",
+						range: {
+							start: { line: 0, character: 0 },
+							end: { line: 0, character: 1 },
+						},
+						source: "Semgrep",
+						serverId: "opengrep",
+						code: "rule-x",
+					},
+					{
+						severity: 1,
+						message: "type error 2345",
+						range: {
+							start: { line: 1, character: 0 },
+							end: { line: 1, character: 1 },
+						},
+						source: "ts",
+						serverId: "typescript",
+						code: 2345,
+					},
+				],
+			},
+		];
+		const service = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue(files),
+		};
+		const summarized = await run(makeTool({}, service), { mode: "full" });
+		const summaryText = String(summarized.content[0].text);
+		expect(summaryText).toContain("type error 2345");
+		expect(summaryText).toContain("opengrep:rule-x [warning] \u00d71");
+		expect(summaryText).not.toContain("opengrep:Semgrep:");
+		expect(summaryText).not.toContain("semgrep:rule-x");
+
+		const drilled = await run(makeTool({}, service), {
+			mode: "full",
+			includeRules: ["opengrep:rule-x"],
+		});
+		const drilledText = String(drilled.content[0].text);
+		expect(drilledText).toContain("opengrep finding");
+		expect(drilled.details).toMatchObject({ ruleFilteredOutCount: 1 });
+
+		const primaryOnly = await run(makeTool({}, service), {
+			mode: "full",
+			includeRules: ["ts:2345"],
+		});
+		const primaryText = String(primaryOnly.content[0].text);
+		expect(primaryText).toContain("type error 2345");
+		expect(primaryOnly.details).toMatchObject({
+			ruleFilteredOutCount: 1,
+		});
+	});
+
+	it("mode=full tallies a second language-role server (deno) as primary, not auxiliary (#1488)", async () => {
+		const diag = (message: string, serverId: string, source: string) => ({
+			severity: 2,
+			message,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+			source,
+			serverId,
+		});
+		const files = [
+			{
+				filePath: "/proj/src/a.ts",
+				diagnostics: [
+					diag("ts finding", "typescript", "ts"),
+					diag("deno finding", "deno", "deno"),
+					diag("ast-grep finding", "ast-grep", "ast-grep"),
+				],
+			},
+		];
+		const service = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue(files),
+		};
+		const result = await run(makeTool({}, service), { mode: "full" });
+		expect(result.details).toMatchObject({
+			lspPrimaryDiagnosticsCount: 2,
+			lspAuxiliaryDiagnosticsCount: 1,
+		});
+		expect(String(result.content[0].text)).toContain(
+			"2 primary (language server), 1 auxiliary",
+		);
+	});
+
+	it("mode=all over the char budget reports shown/omitted counts from the surviving lines", async () => {
+		const pad = "z".repeat(600);
+		const auxMessages = Array.from(
+			{ length: 120 },
+			(_, i) => `auxoverflow${i} ${pad}`,
+		);
+		const primaryMessages = Array.from(
+			{ length: 20 },
+			(_, i) => `primaryoverflow${i} ${pad}`,
+		);
+		mockSummaries.push(
+			sum(
+				"/proj/src/big.ts",
+				{ warnings: 140, errors: 20, blocking: 0 },
+				{
+					diagnostics: [
+						...primaryMessages.map((message, i) => ({
+							severity: "error" as const,
+							message,
+							line: i + 1,
+							rule: "eslint:e-rule",
+							tool: "eslint",
+						})),
+						...auxMessages.map((message, i) => ({
+							severity: "warning" as const,
+							message,
+							line: 100 + i,
+							rule: "ast-grep:a-rule",
+							tool: "ast-grep",
+						})),
+					],
+				},
+			),
+		);
+		const result = await run(makeTool(), {
+			mode: "all",
+			auxiliary: "full",
+		});
+		const text = String(result.content[0].text);
+		expect(text.length).toBeLessThanOrEqual(16_000);
+		expect(result.details).toMatchObject({ truncatedByChars: true });
+		const shownAux = auxMessages.filter((m) => text.includes(m)).length;
+		const shownPrimary = primaryMessages.filter((m) => text.includes(m)).length;
+		expect(result.details).toMatchObject({
+			auxiliaryShownCount: shownAux,
+			auxiliaryOmittedCount: 120 - shownAux,
+		});
+		// Errors are primary-only here and none were summarized, so the
+		// omitted-error total is exactly the primary errors the budget cut.
+		expect((result.details as any)?.omittedErrors ?? 0).toBe(20 - shownPrimary);
+		expect(text).toContain(`omittedErrors=${20 - shownPrimary}`);
+	});
+
+	it("mode=delta over the char budget reports shown/omitted counts from the surviving lines", async () => {
+		const pad = "q".repeat(160);
+		const auxMessages = Array.from(
+			{ length: 100 },
+			(_, i) => `deltaaux${i} ${pad}`,
+		);
+		const primaryMessages = Array.from(
+			{ length: 10 },
+			(_, i) => `deltaprimary${i} ${pad}`,
+		);
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							...primaryMessages.map((message, i) => ({
+								line: i + 1,
+								rule: "runner-rule",
+								tool: "eslint",
+								severity: "error",
+								message,
+							})),
+							...auxMessages.map((message, i) => ({
+								line: 100 + i,
+								rule: "runner-rule",
+								tool: "tree-sitter",
+								severity: "warning",
+								message,
+							})),
+						],
+					},
+				],
+				summary: { warnings: 110 },
+			},
+		});
+		const result = await run(tool, { mode: "delta", auxiliary: "full" });
+		const text = String(result.content[0].text);
+		expect(text.length).toBeLessThanOrEqual(16_000);
+		expect(result.details).toMatchObject({ truncatedByChars: true });
+		const shownAux = auxMessages.filter((m) => text.includes(m)).length;
+		const shownPrimary = primaryMessages.filter((m) => text.includes(m)).length;
+		expect(result.details).toMatchObject({
+			auxiliaryShownCount: shownAux,
+			auxiliaryOmittedCount: 100 - shownAux,
+		});
+		expect((result.details as any)?.omittedErrors ?? 0).toBe(10 - shownPrimary);
+	});
 });
