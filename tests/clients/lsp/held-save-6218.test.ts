@@ -236,6 +236,20 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		]);
 	});
 
+	it("holds caller text that matches the change when a save-only call re-holds it", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await handleNotifyOpen(s.state, FILE, REAL, "fsharp", false, true, false);
+		vi.mocked(s.state.connection.sendNotification).mockClear();
+		await expect(handleNotifySave(s.state, FILE, false, REAL)).resolves.toBe(
+			true,
+		);
+		expect(s.wire()).toEqual([]);
+		await s.publish(1);
+		expect(s.wire()).toEqual([["textDocument/didSave", null, REAL]]);
+	});
+
 	it("leaves a server without the deviation its save in the same breath", async () => {
 		const s = arm("typescript");
 		await s.touch(SNAPSHOT);

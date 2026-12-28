@@ -4502,6 +4502,7 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		onPull?: () => void;
 		save?: boolean;
 		saveOnly?: boolean;
+		includeText?: boolean;
 		didCreate?: boolean;
 		quietOpen?: boolean;
 		onInitialize?: () => void;
@@ -4561,7 +4562,11 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 					notifications.push({ method, params });
 				},
 				...(opts.save && {
-					textDocumentSync: { openClose: true, change: 1, save: true },
+					textDocumentSync: {
+						openClose: true,
+						change: 1,
+						save: opts.includeText ? { includeText: true } : true,
+					},
 				}),
 				...(opts.didCreate && {
 					extraCapabilities: {
@@ -6944,6 +6949,155 @@ describe("a primary that starts after the edit wait delivers its first answer (#
 		markEdit();
 		const text = await turnEnd();
 		expect(text).toContain("COLD-READONLY-PRE-SAVE-ERR");
+	}, 30_000);
+
+	it("a save-only late open on an includeText server carries the text the server holds", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-readonly-pre-save-text";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			includeText: true,
+			message: "COLD-READONLY-PRE-SAVE-TEXT-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		expect(cold.didSaves).toEqual([]);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didOpens).toHaveLength(1);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.didSaves[0]?.text).toBe(content);
+	}, 30_000);
+
+	it("a refused didSave on the open branch retries with the text on an includeText server", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-did-save-open-refused-text";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			includeText: true,
+			message: "COLD-DID-SAVE-OPEN-TEXT-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		const editText = "export const a: number = 2;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await service.openFile(file, content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		writeDisk(editText);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		const client = [...(service as any).state.clients.values()][0] as any;
+		const restore = failDidSave(client);
+		try {
+			await service.reconcilePendingPrimaryOpen(file, serverId);
+			expect(cold.didSaves).toHaveLength(0);
+		} finally {
+			restore();
+		}
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.didSaves[0]?.text).toBe(editText);
+		expect(cold.texts).toEqual([content, editText]);
+	}, 30_000);
+
+	it("a save-only late open on a server without includeText sends no text", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-readonly-pre-save-no-text";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			message: "COLD-READONLY-PRE-SAVE-NO-TEXT-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		expect(await service.getClientForFile(file)).toBeDefined();
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		markPendingLatePrimaryCoverage(
+			file,
+			[serverId],
+			Date.now(),
+			undefined,
+			"cold",
+			undefined,
+			undefined,
+			undefined,
+			{ saved: true, silent: false },
+		);
+		await service.reconcilePendingPrimaryOpen(file, serverId);
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.didSaves[0]?.text).toBeUndefined();
+	}, 30_000);
+
+	it("a debounced saved touch on an includeText server carries the text", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		const gate = deferred<void>();
+		gate.resolve();
+		const serverId = "cold-debounced-save-text";
+		const cold = coldServer({
+			id: serverId,
+			gate,
+			save: true,
+			includeText: true,
+			message: "COLD-DEBOUNCED-SAVE-TEXT-ERR",
+		});
+		register([cold.server]);
+		const content = "export const a: number = 1;\n";
+		writeDisk(content);
+		await readOnlyOpen(content);
+		expect(await until(() => cold.didOpens.length > 0, 2_000)).toBe(true);
+		expect(cold.didSaves).toEqual([]);
+		await touch(file, content, {
+			saved: true,
+			diagnostics: "none",
+			collectDiagnostics: false,
+		});
+		expect(await until(() => cold.didSaves.length > 0, 5_000)).toBe(true);
+		expect(cold.didSaves).toHaveLength(1);
+		expect(cold.didSaves[0]?.text).toBe(content);
 	}, 30_000);
 
 	it("another session opening read-only before the late open still gets its pull", async () => {

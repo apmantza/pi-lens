@@ -672,6 +672,11 @@ export interface LSPClientInfo {
 		save?(
 			filePath: string,
 			onlyIfOwed?: boolean,
+			/**
+			 * #6676 r6: text the caller just read, sent only when it matches the
+			 * document record's hash (the bytes the server holds).
+			 */
+			text?: string,
 		): Promise<boolean | void | NotifyDelivery>;
 		/**
 		 * #1668: queue a `workspace/didChangeWatchedFiles` entry for a disk
@@ -7176,12 +7181,24 @@ async function sendDidSave(
 	uri: string,
 	content?: string,
 	onlyIfOwed = false,
+	/**
+	 * #6676 r6: text the caller just read. Used only when it matches the
+	 * document record's hash, so a save-only retry can carry includeText
+	 * without ever sending bytes the server does not hold.
+	 */
+	callerText?: string,
 ): Promise<SaveDeliveryOutcome> {
 	const save = state.saveOptions;
 	if (!save) return "none";
 	if (!isClientAlive(state)) return "refused";
 	// A standalone caller can follow an unsuccessful open, which has no record.
 	const covered = state.documentContentHashes.get(normalizedPath);
+	const matchingCallerText =
+		callerText !== undefined &&
+		covered !== undefined &&
+		hashDiagnosticContent(callerText) === covered.hash
+			? callerText
+			: undefined;
 	// R7: a queued duplicate is satisfied only by an already landed save.
 	if (onlyIfOwed && covered && covered.savedHash === covered.hash)
 		return "satisfied";
@@ -7192,13 +7209,16 @@ async function sendDidSave(
 	if (covered?.changeUnanswered === true) {
 		// The queue's owed-save call carries no text; the record's version is
 		// unchanged, so the text already held is these bytes.
-		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
+		covered.heldSave = {
+			uri,
+			content: content ?? covered.heldSave?.content ?? matchingCallerText,
+		};
 		return "held";
 	}
 	// #6222 r5: any save that goes out for this record is the held one (a
 	// queued owed save can take the release's place), so it carries the held
 	// text and consumes it; a textless save makes fsautocomplete throw.
-	const text = content ?? covered?.heldSave?.content;
+	const text = content ?? covered?.heldSave?.content ?? matchingCallerText;
 	if (covered) covered.heldSave = undefined;
 	if (getStrategy(state.serverId, state.launchVariant).rescansOnSave)
 		expectSaveRescan(state, normalizedPath);
@@ -7318,13 +7338,14 @@ async function sendDidSaveForHeldDocument(
 	state: LSPClientState,
 	normalizedPath: string,
 	onlyIfOwed = false,
+	text?: string,
 ): Promise<SaveDeliveryOutcome> {
 	if (!state.saveOptions) return "none";
 	if (!isClientAlive(state)) return "refused";
 	if (!state.openDocuments.has(normalizedPath)) return "refused";
 	const uri = state.openDocumentUris?.get(normalizedPath);
 	if (uri === undefined) return "refused";
-	return sendDidSave(state, normalizedPath, uri, undefined, onlyIfOwed);
+	return sendDidSave(state, normalizedPath, uri, undefined, onlyIfOwed, text);
 }
 
 /**
@@ -7906,9 +7927,10 @@ function cancelDocumentNotifyQueues(state: LSPClientState): void {
 
 /**
  * #3405: `notify.save` — a didSave for the document this client holds, with no
- * content push (see the interface doc). Text never rides along: by the time
- * the entry runs, a push queued before it may have replaced the bytes the
- * caller read, and `text` is optional in `DidSaveTextDocumentParams`.
+ * content push (see the interface doc). A caller may pass text it just read;
+ * `sendDidSave` sends it only when it matches the document record's hash, since
+ * a push queued before this entry may have replaced the bytes the caller read.
+ * `text` is optional in `DidSaveTextDocumentParams`.
  */
 function saveAccepted(save: SaveDeliveryOutcome): boolean {
 	return save === "sent" || save === "satisfied" || save === "held";
@@ -7918,6 +7940,7 @@ function handleNotifySaveDelivery(
 	state: LSPClientState,
 	filePath: string,
 	onlyIfOwed = false,
+	text?: string,
 ): Promise<NotifyDelivery> {
 	const normalizedPath = normalizeMapKey(filePath);
 	return enqueueDocumentNotify(
@@ -7928,6 +7951,7 @@ function handleNotifySaveDelivery(
 				state,
 				normalizedPath,
 				debtOnly,
+				text,
 			);
 			return { content: saveAccepted(save), save };
 		},
@@ -7943,9 +7967,10 @@ export function handleNotifySave(
 	state: LSPClientState,
 	filePath: string,
 	onlyIfOwed = false,
+	text?: string,
 ): Promise<boolean> {
-	return handleNotifySaveDelivery(state, filePath, onlyIfOwed).then((result) =>
-		saveAccepted(result.save),
+	return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text).then(
+		(result) => saveAccepted(result.save),
 	);
 }
 
@@ -10027,8 +10052,8 @@ export async function createLSPClient(options: {
 			async change(filePath, content, contentHash) {
 				return handleNotifyChange(state, filePath, content, contentHash);
 			},
-			async save(filePath, onlyIfOwed) {
-				return handleNotifySaveDelivery(state, filePath, onlyIfOwed);
+			async save(filePath, onlyIfOwed, text) {
+				return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text);
 			},
 			watchedFileChange(filePath, type) {
 				handleNotifyExternalChange(state, filePath, type);

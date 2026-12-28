@@ -689,6 +689,29 @@ describe("a save with no content push (#3405 r1)", () => {
 		await expect(push).resolves.toBe(true);
 	});
 
+	it("carries caller text only when it matches what the server holds", async () => {
+		await openUnsaved("const x = 1;\n");
+		vi.mocked(state.connection.sendNotification).mockClear();
+		await expect(
+			handleNotifySave(state, TEST_FILE, false, "const x = 1;\n"),
+		).resolves.toBe(true);
+		expect(sentParams(state, "textDocument/didSave")).toEqual({
+			textDocument: { uri: TEST_URI },
+			text: "const x = 1;\n",
+		});
+	});
+
+	it("never sends caller text that differs from what the server holds", async () => {
+		await openUnsaved("const x = 1;\n");
+		vi.mocked(state.connection.sendNotification).mockClear();
+		await expect(
+			handleNotifySave(state, TEST_FILE, false, "const x = 2;\n"),
+		).resolves.toBe(true);
+		expect(sentParams(state, "textDocument/didSave")).toEqual({
+			textDocument: { uri: TEST_URI },
+		});
+	});
+
 	it("sends nothing to a server that declared no save", async () => {
 		state.saveOptions = undefined;
 		await openUnsaved();

@@ -1596,6 +1596,7 @@ export class LSPService {
 		saved: boolean,
 		sentContentHash: string,
 		retryOnFailure = true,
+		text?: string,
 	): string | undefined {
 		if (!saved) return undefined;
 		const previous = this.recentTouches.get(
@@ -1614,7 +1615,14 @@ export class LSPService {
 		if (!save) return undefined;
 		const recover = () => {
 			if (retryOnFailure) {
-				this.saveDebouncedPush(filePath, entry, true, sentContentHash, false);
+				this.saveDebouncedPush(
+					filePath,
+					entry,
+					true,
+					sentContentHash,
+					false,
+					text,
+				);
 				return;
 			}
 			// The bound is spent: no later attempt is made for these bytes, so the
@@ -1626,7 +1634,7 @@ export class LSPService {
 				metadata: { filePath },
 			});
 		};
-		void save.call(entry.client.notify, filePath, true).then((sent) => {
+		void save.call(entry.client.notify, filePath, true, text).then((sent) => {
 			if (notifySaveOutcome(sent) === "refused") recover();
 		}, recover);
 		return entry.info.id;
@@ -2709,9 +2717,10 @@ export class LSPService {
 				intent.saved &&
 				client.getSaveOptions?.() !== undefined
 			) {
-				const saved = await withDeadline(client.notify.save!(filePath, true), {
-					ms: notifyWriteBudgetMs(),
-				});
+				const saved = await withDeadline(
+					client.notify.save!(filePath, true, text),
+					{ ms: notifyWriteBudgetMs() },
+				);
 				if (!saveSatisfied(notifySaveOutcome(saved))) delivered = false;
 			}
 		} else {
@@ -4900,6 +4909,8 @@ export class LSPService {
 							entry,
 							options.saved === true,
 							contentHash,
+							true,
+							content,
 						) ?? [],
 				);
 				logLatency({
@@ -4984,6 +4995,8 @@ export class LSPService {
 							entry,
 							options.saved === true,
 							contentHash,
+							true,
+							content,
 						) ?? [])
 					: [],
 			);
