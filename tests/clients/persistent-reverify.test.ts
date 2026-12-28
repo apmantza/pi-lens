@@ -178,7 +178,9 @@ describe("persistent reverify (#3170)", () => {
 		resetProjectLensConfigCache();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// A queued history row recreates the directory if it lands after the sweep.
+		await flushAllNdjsonWriters();
 		if (previousDataDir === undefined) {
 			delete process.env.PILENS_DATA_DIR;
 		} else {
