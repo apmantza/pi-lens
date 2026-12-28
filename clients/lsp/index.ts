@@ -3064,15 +3064,22 @@ export class LSPService {
 	 * rows. Never spawns, never sends the document.
 	 */
 	/**
-	 * The URI a live client opened `filePath` under, whichever path spelling
-	 * the caller used. A tsserver request names this URI so its file matches
-	 * the open document on Windows 8.3 and long spellings alike (#6670).
+	 * The URI the client that receives a file's tsserver command opened it
+	 * under, whichever path spelling the caller used. Walks the file's primary
+	 * servers in routing order and reads the unique live holder's URI, so an
+	 * auxiliary or other live client spelling the file differently never
+	 * answers for the primary (#6670). Falls back to the caller's spelling when
+	 * no primary holds the document open.
 	 */
 	getDocumentUri(filePath: string): string | undefined {
-		for (const client of this.state.clients.values()) {
-			if (!client.isAlive()) continue;
-			const uri = client.getDocumentUri?.(filePath);
-			if (uri !== undefined) return uri;
+		for (const server of getServersForFileWithConfig(filePath)) {
+			if (isAuxiliary(server)) continue;
+			const live = [...this.state.clients.values()].some(
+				(client) => client.serverId === server.id && client.isAlive(),
+			);
+			if (!live) continue;
+			const held = this.clientHolding(filePath, server.id)?.[1];
+			return held?.getDocumentUri?.(filePath);
 		}
 		return undefined;
 	}

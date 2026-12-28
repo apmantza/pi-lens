@@ -1,5 +1,4 @@
 import { pathToFileURL } from "node:url";
-import { makeRenameClient } from "../../support/lsp-rename-client-double.js";
 import {
 	HELD_SEND,
 	makeLspServiceDouble,
@@ -92,40 +91,28 @@ describe("tsserver-sync file URI encoding (#5943)", () => {
 		);
 		const svc = makeLspServiceDouble({
 			getAdvertisedCommands: vi.fn(async () => [TSSERVER_REQUEST_COMMAND]),
-			getDocumentUri,
 			getHeldSend: HELD_SEND.getHeldSend,
-			executeCommand: vi.fn(async (_file, _cmd, args) => {
-				calls.push({ args });
-				return { executed: true, result: { success: true, body: [] } };
-			}),
-		}) as unknown as Parameters<typeof attemptTsserverSyncDiagnostics>[1];
+			executeCommand: vi.fn(
+				async (_file: string | undefined, _cmd: string, args?: unknown[]) => {
+					calls.push({ args });
+					return { executed: true, result: { success: true, body: [] } };
+				},
+			),
+		});
+		// A client-bound service (the touch channel) supplies this optional
+		// lookup; LSPService itself no longer does (#6670).
+		Object.assign(svc, { getDocumentUri });
 
-		expect(await attemptTsserverSyncDiagnostics(longPath, svc)).toEqual([]);
+		expect(
+			await attemptTsserverSyncDiagnostics(
+				longPath,
+				svc as unknown as Parameters<typeof attemptTsserverSyncDiagnostics>[1],
+			),
+		).toEqual([]);
 		expect(getDocumentUri).toHaveBeenCalledWith(longPath);
 		expect(
 			calls.map((c) => (c.args?.[1] as { file?: string } | undefined)?.file),
 		).toEqual([shortUri, shortUri, shortUri]);
-	});
-
-	it("LSPService.getDocumentUri reads a live client's open URI and skips a dead one (#6670)", async () => {
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const svc = new LSPService();
-		const clients = (
-			svc as unknown as { state: { clients: Map<string, unknown> } }
-		).state.clients;
-		const longPath = "C:\\Users\\runneradmin\\repo\\app.ts";
-		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/app.ts";
-		const dead = makeRenameClient("/repo", null);
-		dead.isAlive.mockReturnValue(false);
-		dead.getDocumentUri.mockReturnValue("file:///C:/never.ts");
-		const live = makeRenameClient("/repo", null);
-		live.getDocumentUri.mockImplementation((file: string) =>
-			file === longPath ? shortUri : undefined,
-		);
-		clients.set("dead:/repo", dead);
-		clients.set("typescript:/repo", live);
-		expect(svc.getDocumentUri(longPath)).toBe(shortUri);
-		expect(svc.getDocumentUri("C:\\other.ts")).toBeUndefined();
 	});
 
 	it("fetchTsserverProjectIdentity uses the open-document URI too (#6670)", async () => {
