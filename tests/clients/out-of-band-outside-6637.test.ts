@@ -1123,34 +1123,25 @@ describe("a dependency folder beside the project (#6637)", () => {
 		}
 	}, 30_000);
 
-	it("sends an outside change only to a client whose registration covers it", async () => {
-		const projectB = path.join(env.tmpDir, "app-b");
-		const projectC = path.join(env.tmpDir, "app-c");
-		fs.mkdirSync(projectB, { recursive: true });
-		fs.mkdirSync(projectC, { recursive: true });
+	it("sends an outside change found by another client's look to a client rooted at that folder", async () => {
+		const file = path.join(dep, "src", "x.ts");
 		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
-		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
-		write(path.join(projectC, "src", "main.ts"), "export const c = 1;\n", true);
-		const file = path.join(dep, "src", "lib.ts");
-		write(file, "export const a = 1;\n", true);
+		write(path.join(dep, "src", "main.ts"), "export const d = 1;\n", true);
+		write(file, "export const x = 1;\n", true);
 		resetLSPService();
 		const service = new LSPService(undefined, project);
 		installLspService(service);
 		getLSPService();
 		const notifyA = makeClientNotifyDouble();
 		const notifyB = makeClientNotifyDouble();
-		const notifyC = makeClientNotifyDouble();
 		const clientA = liveClient(project, "typescript", notifyA, [dep]);
-		// Registered for its own root only, not for the outside folder.
-		const clientB = liveClient(projectB, "typescript", notifyB, [projectB]);
-		// Registered for nothing.
-		const clientC = liveClient(projectC, "typescript", notifyC, undefined);
+		// B's own root is the dependency folder; it watches its own files.
+		const clientB = liveClient(dep, "typescript", notifyB, [dep]);
 		const state = (
 			service as unknown as { state: { clients: Map<string, unknown> } }
 		).state;
 		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
-		state.clients.set(`typescript:${normalizeMapKey(projectB)}`, clientB);
-		state.clients.set(`typescript:${normalizeMapKey(projectC)}`, clientC);
+		state.clients.set(`typescript:${normalizeMapKey(dep)}`, clientB);
 		cleanups.push(() => {
 			resetLSPService();
 			resetWorkspaceDiagnosticsCacheSession();
@@ -1159,24 +1150,14 @@ describe("a dependency folder beside the project (#6637)", () => {
 			await lookForOutOfBandChanges(project, "tool_result");
 			notifyA.watchedFileChange.mockClear();
 			notifyB.watchedFileChange.mockClear();
-			notifyC.watchedFileChange.mockClear();
-			write(file, "export const a = 2;\n");
+			write(file, "export const x = 2;\n");
 			await lookForOutOfBandChanges(project, "tool_result");
-			expect(
-				notifyA.watchedFileChange.mock.calls.some(
+			const told = (notify: ReturnType<typeof makeClientNotifyDouble>) =>
+				notify.watchedFileChange.mock.calls.some(
 					([target, type]) => target === file && type === 2,
-				),
-			).toBe(true);
-			expect(
-				notifyB.watchedFileChange.mock.calls.filter(
-					([target]) => target === file,
-				),
-			).toEqual([]);
-			expect(
-				notifyC.watchedFileChange.mock.calls.filter(
-					([target]) => target === file,
-				),
-			).toEqual([]);
+				);
+			expect(told(notifyA)).toBe(true);
+			expect(told(notifyB)).toBe(true);
 		} finally {
 			await service.shutdown().catch(() => {});
 		}
@@ -1262,6 +1243,273 @@ describe("a dependency folder beside the project (#6637)", () => {
 			await service.shutdown().catch(() => {});
 		}
 	}, 30_000);
+
+	it("sends a change under one of a client's two registered subfolders when another client scans the parent", async () => {
+		const projectB = path.join(env.tmpDir, "app-b");
+		fs.mkdirSync(projectB, { recursive: true });
+		const deps = path.join(env.tmpDir, "deps");
+		const aDir = path.join(deps, "a");
+		const bDir = path.join(deps, "b");
+		const aliasA = path.join(env.tmpDir, "alias-a");
+		const aliasB = path.join(env.tmpDir, "alias-b");
+		fs.mkdirSync(aDir, { recursive: true });
+		fs.mkdirSync(bDir, { recursive: true });
+		fs.symlinkSync(aDir, aliasA);
+		fs.symlinkSync(bDir, aliasB);
+		const file = path.join(bDir, "x.ts");
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(projectB, "src", "main.ts"), "export const b = 1;\n", true);
+		write(file, "export const x = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, projectB);
+		installLspService(service);
+		getLSPService();
+		const notifyA = makeClientNotifyDouble();
+		const notifyB = makeClientNotifyDouble();
+		const clientA = liveClient(project, "typescript", notifyA, [
+			aliasA,
+			aliasB,
+		]);
+		const clientB = liveClient(projectB, "typescript", notifyB, [deps]);
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
+		state.clients.set(`typescript:${normalizeMapKey(projectB)}`, clientB);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await lookForOutOfBandChanges(projectB, "tool_result");
+			notifyA.watchedFileChange.mockClear();
+			notifyB.watchedFileChange.mockClear();
+			write(file, "export const x = 2;\n");
+			await lookForOutOfBandChanges(projectB, "tool_result");
+			const aliasFile = path.join(aliasB, "x.ts");
+			expect(
+				notifyA.watchedFileChange.mock.calls.some(
+					([target, type]) => target === aliasFile && type === 2,
+				),
+			).toBe(true);
+			expect(
+				notifyB.watchedFileChange.mock.calls.some(
+					([target, type]) => target === file && type === 2,
+				),
+			).toBe(true);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
+
+	it("sends a deleted outside file and its return to every live client in its registered spelling", async () => {
+		const projectC = path.join(env.tmpDir, "app-c");
+		fs.mkdirSync(projectC, { recursive: true });
+		const alias = path.join(env.tmpDir, "dep-alias");
+		fs.symlinkSync(dep, alias);
+		const file = path.join(dep, "src", "lib.ts");
+		const aliasFile = path.join(alias, "src", "lib.ts");
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(path.join(dep, "src", "main.ts"), "export const d = 1;\n", true);
+		write(file, "export const a = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, project);
+		installLspService(service);
+		getLSPService();
+		const notifyA = makeClientNotifyDouble();
+		const notifyB = makeClientNotifyDouble();
+		const notifyC = makeClientNotifyDouble();
+		const clientA = liveClient(project, "typescript", notifyA, [alias]);
+		const clientB = liveClient(dep, "typescript", notifyB, [dep]);
+		const clientC = liveClient(projectC, "typescript", notifyC, undefined);
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
+		state.clients.set(`typescript:${normalizeMapKey(dep)}`, clientB);
+		state.clients.set(`typescript:${normalizeMapKey(projectC)}`, clientC);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await lookForOutOfBandChanges(project, "tool_result");
+			notifyA.watchedFileChange.mockClear();
+			notifyB.watchedFileChange.mockClear();
+			notifyC.watchedFileChange.mockClear();
+			fs.rmSync(file);
+			await lookForOutOfBandChanges(project, "tool_result");
+			const deleted = (
+				notify: ReturnType<typeof makeClientNotifyDouble>,
+				target: string,
+			) =>
+				notify.watchedFileChange.mock.calls.some(
+					([pathArg, type]) => pathArg === target && type === 3,
+				);
+			expect(deleted(notifyA, aliasFile)).toBe(true);
+			expect(deleted(notifyB, file)).toBe(true);
+			expect(deleted(notifyC, file)).toBe(true);
+			notifyA.announceReturned.mockClear();
+			notifyB.announceReturned.mockClear();
+			notifyC.announceReturned.mockClear();
+			write(file, "export const a = 2;\n");
+			await lookForOutOfBandChanges(project, "tool_result");
+			expect(notifyA.announceReturned).toHaveBeenCalledWith([aliasFile]);
+			expect(notifyB.announceReturned).toHaveBeenCalledWith([file]);
+			expect(notifyC.announceReturned).toHaveBeenCalledWith([file]);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
+
+	it("keeps a returned outside file owed when its return notification throws", async () => {
+		const file = path.join(dep, "src", "lib.ts");
+		write(path.join(project, "src", "main.ts"), "export const m = 1;\n", true);
+		write(file, "export const a = 1;\n", true);
+		resetLSPService();
+		const service = new LSPService(undefined, project);
+		installLspService(service);
+		getLSPService();
+		const notifyA = makeClientNotifyDouble();
+		const clientA = liveClient(project, "typescript", notifyA, [dep]);
+		const state = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		state.clients.set(`typescript:${normalizeMapKey(project)}`, clientA);
+		cleanups.push(() => {
+			resetLSPService();
+			resetWorkspaceDiagnosticsCacheSession();
+		});
+		try {
+			await lookForOutOfBandChanges(project, "tool_result");
+			fs.rmSync(file);
+			await lookForOutOfBandChanges(project, "tool_result");
+			notifyA.watchedFileChange.mockClear();
+			notifyA.announceReturned.mockImplementationOnce(() => {
+				throw new Error("return refused");
+			});
+			write(file, "export const a = 2;\n");
+			await lookForOutOfBandChanges(project, "tool_result");
+			expect(notifyA.announceReturned).toHaveBeenCalledTimes(1);
+			const failures = getDegradationSummary().filter(
+				(group) => group.kind === "disk-change-subscriber-failed",
+			);
+			expect(failures).toHaveLength(1);
+			expect(failures[0]?.count).toBe(1);
+			await lookForOutOfBandChanges(project, "tool_result");
+			expect(
+				notifyA.watchedFileChange.mock.calls.some(
+					([target, type]) => target === file && type === 1,
+				),
+			).toBe(true);
+		} finally {
+			await service.shutdown().catch(() => {});
+		}
+	}, 30_000);
+
+	it.each([
+		[
+			"created",
+			"typescript",
+			() => {
+				write(
+					path.join(project, "src", "main.ts"),
+					"export const m = 1;\n",
+					true,
+				);
+				write(path.join(dep, "src", "keep.ts"), "export const k = 1;\n", true);
+			},
+			() => {
+				write(path.join(dep, "src", "new.ts"), "export const n = 1;\n");
+			},
+		],
+		[
+			"changed",
+			"typescript",
+			() => {
+				write(
+					path.join(project, "src", "main.ts"),
+					"export const m = 1;\n",
+					true,
+				);
+				write(path.join(dep, "src", "lib.ts"), "export const a = 1;\n", true);
+			},
+			() => {
+				write(path.join(dep, "src", "lib.ts"), "export const a = 2;\n");
+			},
+		],
+		[
+			"deleted",
+			"typescript",
+			() => {
+				write(
+					path.join(project, "src", "main.ts"),
+					"export const m = 1;\n",
+					true,
+				);
+				write(path.join(dep, "src", "lib.ts"), "export const a = 1;\n", true);
+			},
+			() => {
+				fs.rmSync(path.join(dep, "src", "lib.ts"));
+			},
+		],
+		[
+			"config",
+			"rust",
+			() => {
+				write(path.join(project, "src", "main.rs"), "fn main() {}\n", true);
+				write(path.join(dep, "Cargo.toml"), '[package]\nname = "dep"\n', true);
+			},
+			() => {
+				write(
+					path.join(dep, "Cargo.toml"),
+					'[package]\nname = "dep"\nversion = "0.2.0"\n',
+				);
+			},
+		],
+	] as const)(
+		"leaves a %s outside change owed when the subscriber throws",
+		async (_name, serverId, setup, mutate) => {
+			setup();
+			resetLSPService();
+			const service = new LSPService(undefined, project);
+			installLspService(service);
+			getLSPService();
+			const notify = makeClientNotifyDouble();
+			const client = liveClient(project, serverId, notify, [dep]);
+			const state = (
+				service as unknown as { state: { clients: Map<string, unknown> } }
+			).state;
+			state.clients.set(`${serverId}:${normalizeMapKey(project)}`, client);
+			cleanups.push(() => {
+				resetLSPService();
+				resetWorkspaceDiagnosticsCacheSession();
+			});
+			const spy = vi
+				.spyOn(service, "notifyOutOfBandFileChanges")
+				.mockImplementation(() => {
+					throw new Error("subscriber refused");
+				});
+			try {
+				await lookForOutOfBandChanges(project, "tool_result");
+				expect(spy).not.toHaveBeenCalled();
+				mutate();
+				await lookForOutOfBandChanges(project, "tool_result");
+				expect(spy).toHaveBeenCalledTimes(1);
+				await lookForOutOfBandChanges(project, "tool_result");
+				expect(spy).toHaveBeenCalledTimes(2);
+				const failures = getDegradationSummary().filter(
+					(group) => group.kind === "disk-change-subscriber-failed",
+				);
+				expect(failures).toHaveLength(1);
+				expect(failures[0]?.count).toBe(1);
+			} finally {
+				spy.mockRestore();
+				await service.shutdown().catch(() => {});
+			}
+		},
+		30_000,
+	);
 });
 
 describe("outside folder admission by path shape (#6637)", () => {

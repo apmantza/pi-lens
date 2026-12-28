@@ -86,12 +86,6 @@ export interface DiskPathChange {
 	/** As the detector saw it: an LSP watched-files event is a URI. */
 	filePath: string;
 	type: "created" | "changed" | "deleted";
-	/**
-	 * The live clients this change is for, keyed `<serverId>:<normalized root>`,
-	 * when the detector knows its recipients (an outside-folder look). Absent
-	 * means every live client of the file's servers.
-	 */
-	clientKeys?: readonly string[];
 }
 
 export interface DiskChange {

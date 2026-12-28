@@ -1364,7 +1364,6 @@ export class LSPService {
 		type: number,
 		ownKey: string,
 		includeOwn: boolean,
-		recipients?: ReadonlySet<string>,
 	): boolean {
 		let notified = false;
 		const prefix = `${serverId}:`;
@@ -1376,7 +1375,6 @@ export class LSPService {
 			) {
 				continue;
 			}
-			if (recipients !== undefined && !recipients.has(key)) continue;
 			const spelled = outsideSpellingFor(client, filePath);
 			client.notify.watchedFileChange(spelled.filePath, type);
 			// A change under an outside folder can alter any project file the
@@ -3294,16 +3292,12 @@ export class LSPService {
 	 * such an event. Never spawns.
 	 */
 	notifyOutOfBandFileChanges(
-		changes: ReadonlyArray<{
-			filePath: string;
-			type: number;
-			clientKeys?: readonly string[];
-		}>,
+		changes: ReadonlyArray<{ filePath: string; type: number }>,
 	): void {
 		if (this.checkDestroyed() || changes.length === 0) return;
 		const at = Date.now();
 		const returned: string[] = [];
-		for (const { filePath, type, clientKeys } of changes) {
+		for (const { filePath, type } of changes) {
 			if (type !== FILE_DELETED) {
 				const outcome = this.takeReturned(filePath);
 				if (outcome === "returned") {
@@ -3319,17 +3313,8 @@ export class LSPService {
 				...(serverIdsForConfigFile(filePath) ?? []),
 				...getServersForFileWithConfig(filePath).map((server) => server.id),
 			]);
-			const recipients =
-				clientKeys === undefined ? undefined : new Set(clientKeys);
 			for (const serverId of serverIds)
-				this.notifyLiveClientsForServer(
-					serverId,
-					filePath,
-					type,
-					"",
-					true,
-					recipients,
-				);
+				this.notifyLiveClientsForServer(serverId, filePath, type, "", true);
 			this.noteUnheldSent(filePath);
 		}
 		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
@@ -3408,7 +3393,7 @@ export class LSPService {
 				roots.push(key);
 				byRoot.set(client.root, roots);
 				const list = byClient.get(client) ?? [];
-				list.push(filePath);
+				list.push(outsideSpellingFor(client, filePath).filePath);
 				byClient.set(client, list);
 			}
 		}
