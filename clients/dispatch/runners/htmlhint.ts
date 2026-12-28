@@ -1,4 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -24,13 +25,22 @@ const HTMLHINT_RULES = {
 	"id-unique": true,
 };
 
+/**
+ * htmlhint globs its target, so a name such as `{a,b}.html` or `[id].html` can
+ * match nothing, or another file, and still exit 0 (#6558). A backslash is a
+ * separator only on Windows; elsewhere htmlhint rewrites it.
+ */
+const GLOB_TARGET =
+	process.platform === "win32" ? /[*?[\]{}]|[@!+]\(/ : /[*?[\]{}\\]|[@!+]\(/;
+
 function parseHtmlhintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	reportedAs: string,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
+	const absTarget = path.resolve(cwd, reportedAs);
 	// unix format: "file:line:col: message [severity/rule]"
 	const lineRe = /^(.+?):(\d+):(\d+): (.+?) \[(error|warning)\/([^\]]+)\]/;
 
@@ -89,16 +99,14 @@ const htmlhintRunner: RunnerDefinition = {
 		const rulesArg = Object.entries(HTMLHINT_RULES)
 			.flatMap(([rule, enabled]) => (enabled === true ? [rule] : []))
 			.join(",");
+		const absPath = path.resolve(cwd, ctx.filePath);
+		// Stdin takes the text, so no name can match; the report then says "stdin".
+		const viaStdin = GLOB_TARGET.test(absPath);
+		const target = viaStdin ? "stdin" : absPath;
 		const result = await safeSpawnAsync(
 			cmd,
-			[
-				"--rules",
-				rulesArg,
-				"--format",
-				"unix",
-				path.resolve(cwd, ctx.filePath),
-			],
-			{ cwd },
+			["--rules", rulesArg, "--format", "unix", target],
+			viaStdin ? { cwd, input: await fs.readFile(absPath, "utf8") } : { cwd },
 		);
 
 		// #1948: htmlhint exits 1 when it finds errors and prints them in `unix`
@@ -112,7 +120,7 @@ const htmlhintRunner: RunnerDefinition = {
 				// EXIT TABLE (HTMLHint 1.1 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd)),
+			(out) => entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd, target)),
 			// `--format unix` prints nothing for a clean file (fixture htmlhint/real).
 			{ silentWhenClean: true },
 		);

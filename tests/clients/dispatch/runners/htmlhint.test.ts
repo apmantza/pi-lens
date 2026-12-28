@@ -95,6 +95,48 @@ describe("htmlhint runner", () => {
 		}
 	});
 
+	it.each<readonly [string, boolean]>([
+		["notes (1).html", false],
+		["{a,b}.html", true],
+		["[id].html", true],
+		["@(a).html", true],
+		// Windows refuses `*` and `?` in a name.
+		...(process.platform === "win32"
+			? []
+			: ([
+					["a*b.html", true],
+					["a?b.html", true],
+				] as const)),
+		// htmlhint rewrites a backslash to a separator; on Windows it is one.
+		["back\\slash.html", process.platform !== "win32"],
+	])("sends %s over stdin: %s (#6558)", async (name, viaStdin) => {
+		const env = setupTestEnvironment("pi-lens-htmlhint-glob-");
+		try {
+			const filePath = path.join(env.tmpDir, name);
+			fs.writeFileSync(filePath, "<div>\n");
+			safeSpawnAsync.mockResolvedValue({
+				error: null,
+				status: 0,
+				stdout: "",
+				stderr: "",
+			});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/htmlhint.js")
+			).default;
+			await runner.run(createCtx(filePath, env.tmpDir) as never);
+
+			const [, argv, options] = safeSpawnAsync.mock.calls.at(-1) as [
+				string,
+				string[],
+				{ input?: string },
+			];
+			expect(argv.at(-1)).toBe(viaStdin ? "stdin" : filePath);
+			expect(options.input).toBe(viaStdin ? "<div>\n" : undefined);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("parses real unix-format findings into blocking diagnostics", async () => {
 		const env = setupTestEnvironment("pi-lens-htmlhint-findings-");
 		try {

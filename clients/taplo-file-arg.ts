@@ -1,0 +1,21 @@
+/**
+ * taplo reads every file argument as a glob, so a name with brackets matches
+ * nothing and exits 0 (#6558). Both `taplo check` and `taplo fmt` go through here.
+ */
+
+/** A name with none of `* ? [ ]` comes back unchanged. */
+export function taploFileArg(filePath: string): string {
+	return filePath.replace(/[*?[\]]/g, "[$&]");
+}
+
+/**
+ * taplo globs its config's `include` under the project root too, which the
+ * argument escape cannot reach: a bracketed root can exclude every file. A path
+ * with glob characters therefore needs the count line to prove a read
+ * (`RUST_LOG=error` prints none); an ordinary name keeps its verdict.
+ */
+export function taploReadNoFile(filePath: string, output: string): boolean {
+	if (!/[*?[\]{}]/.test(filePath)) return false;
+	const found = /found files total=(\d+) excluded=(\d+)/.exec(output);
+	return found === null || found[1] === found[2];
+}
