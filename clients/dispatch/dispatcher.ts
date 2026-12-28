@@ -2914,8 +2914,8 @@ export async function dispatchForFile(
 		options?.dedupeCoverageNotice ?? true,
 	);
 
-	// Format output — only blocking issues shown inline
-	// Warnings tracked but not shown (noise) — surfaced via lens_diagnostics
+	// The write pipeline can summarize warnings when the dispatcher has no
+	// inline output. The full warnings remain available through lens_diagnostics.
 	const blockerOutput = formatDiagnostics(
 		inlineBlockers,
 		"blocking",
