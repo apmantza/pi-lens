@@ -32,6 +32,7 @@ import {
 	getScratchTreeFnmatchPatterns,
 } from "./scratch-tree-policy.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
+import { createSingleFlight } from "./single-flight.js";
 import { probeToolAsync } from "./tool-probe.js";
 import {
 	type ProbeEvidence,
@@ -214,7 +215,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	 */
 	private readonly availabilityLatch = createAvailabilityLatch();
 	private resolved: { cmd: string; prefix: string[] } | null = null;
-	private ensureInFlight: Promise<boolean> | null = null;
+	private readonly ensureFlight = createSingleFlight<boolean>();
 	private inFlight = new Map<string, Promise<DeadCodeResult>>();
 	/**
 	 * Per project root, the last run that died to a timeout or kill (#4117).
@@ -271,13 +272,7 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	async ensureAvailable(root?: string): Promise<boolean> {
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		if (this.ensureInFlight) return this.ensureInFlight;
-		this.ensureInFlight = this.doEnsureAvailable(root);
-		try {
-			return await this.ensureInFlight;
-		} finally {
-			this.ensureInFlight = null;
-		}
+		return this.ensureFlight.run("vulture", () => this.doEnsureAvailable(root));
 	}
 
 	/**

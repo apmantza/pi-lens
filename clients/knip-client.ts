@@ -43,6 +43,7 @@ import {
 	localBinPath,
 } from "./package-manager.js";
 import { logSessionStart } from "./sessionstart-logger.js";
+import { createSingleFlight } from "./single-flight.js";
 
 // --- Types ---
 
@@ -315,7 +316,7 @@ export class KnipClient {
 	 */
 	private readonly availabilityLatch = createAvailabilityLatch();
 	private knipCommand = "knip";
-	private ensureInFlight: Promise<boolean> | null = null;
+	private readonly ensureFlight = createSingleFlight<boolean>();
 	private log: (msg: string) => void;
 
 	/**
@@ -414,14 +415,7 @@ export class KnipClient {
 	async ensureAvailable(): Promise<boolean> {
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		if (this.ensureInFlight) return this.ensureInFlight;
-
-		this.ensureInFlight = this.doEnsureAvailable();
-		try {
-			return await this.ensureInFlight;
-		} finally {
-			this.ensureInFlight = null;
-		}
+		return this.ensureFlight.run("knip", () => this.doEnsureAvailable());
 	}
 
 	private async doEnsureAvailable(): Promise<boolean> {

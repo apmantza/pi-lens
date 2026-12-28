@@ -61,6 +61,15 @@ const missingResult = {
 	spawnFailure: { kind: "tool-not-found" },
 };
 
+const abortedResult = {
+	stdout: "",
+	stderr: "",
+	status: null,
+	error: new Error("Process aborted"),
+	failure: "aborted",
+	spawnFailure: { kind: "aborted" },
+};
+
 const versionOk = { stdout: "6.4.1", stderr: "", status: 0 };
 
 let tmpHome = "";
@@ -223,6 +232,58 @@ describe("madge availability (#1467)", () => {
 		spawn.mockResolvedValue(versionOk as never);
 		expect(await checker.ensureAvailable(process.cwd())).toBe(true);
 	});
+});
+
+describe("a probe shared by a tool call that is aborted (#5097)", () => {
+	const clients = {
+		knip: async () =>
+			new (await import("../../clients/knip-client.js")).KnipClient(false),
+		madge: async () =>
+			new (
+				await import("../../clients/dependency-checker.js")
+			).DependencyChecker(false),
+		vulture: async () =>
+			new (
+				await import("../../clients/dead-code-client.js")
+			).PythonDeadCodeClient(false),
+	};
+
+	it.each(Object.keys(clients) as Array<keyof typeof clients>)(
+		"%s still answers the caller that joined it",
+		async (tool) => {
+			const { spawnAbortScope } =
+				await import("../../clients/spawn-abort-scope.js");
+			const esc = new AbortController();
+			let release: () => void = () => {};
+			const started = new Promise<void>((resolveStarted) => {
+				const gate = new Promise<void>((resolveGate) => {
+					release = resolveGate;
+				});
+				void spawnMock().then((spawn) =>
+					spawn.mockImplementation(async () => {
+						const signal = spawnAbortScope.getStore();
+						resolveStarted();
+						await gate;
+						return (signal?.aborted ? abortedResult : versionOk) as never;
+					}),
+				);
+			});
+			const client = await clients[tool]();
+
+			const toolCall = spawnAbortScope.run(esc.signal, () =>
+				client.ensureAvailable(),
+			);
+			await started;
+			const sessionStart = client.ensureAvailable();
+			esc.abort();
+			release();
+
+			expect(await sessionStart).toBe(true);
+			expect(await toolCall).toBe(true);
+			// The aborted call must not leave the tool unavailable for the cooldown.
+			expect(await client.ensureAvailable()).toBe(true);
+		},
+	);
 });
 
 describe("govulncheck availability (#1467)", () => {

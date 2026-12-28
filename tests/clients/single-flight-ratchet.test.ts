@@ -24,11 +24,6 @@ const EXEMPTIONS: Record<string, string> = {
 	// Identical shape to the two converted sites (biome-client, sg-runner):
 	// a latch short-circuit, then at-most-one probe/auto-install. #1753 converts
 	// two as proof and burns the rest down opportunistically.
-	"dead-code-client.ts:ensureInFlight":
-		"backlog: ensureAvailable family, #1753",
-	"dependency-checker.ts:ensureInFlight":
-		"backlog: ensureAvailable family, #1753",
-	"knip-client.ts:ensureInFlight": "backlog: ensureAvailable family, #1753",
 	"installer/index.ts:ensureInFlight":
 		"backlog: ensureTool's per-tool install map, #1753",
 
