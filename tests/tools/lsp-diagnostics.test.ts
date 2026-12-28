@@ -3565,6 +3565,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 			)) as any;
 			const text = String(result.content[0]?.text);
 			expect(text).toContain("no server checks this file");
+			expect(text).toContain("1 file where no server checks this file:");
 			expect(text).toContain("opengrep answered");
 			expect(result.details?.outcomeCounts).toMatchObject({
 				inconclusive: 1,
@@ -3745,6 +3746,12 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		expect(single.details?.unconfirmed).toBe(true);
 		expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
 		expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).toContain(
+			"auxiliary server typos did not confirm clean",
+		);
+		expect(batch.text).toContain("opengrep answered");
+		expect(batch.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
 	});
 
 	// Recurrence: the getDiagnostics fallback (the touch resolved no client)
