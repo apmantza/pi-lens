@@ -232,6 +232,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	"tests/clients/abort-listener-release-sweep.test.ts",
 	"tests/clients/single-flight-ratchet.test.ts",
 	"tests/config/bounded-container-guard.test.ts",
+	// #6388: walks clients/ for a cooldown formula or install gate beside the
+	// availability policy.
+	"tests/config/cooldown-policy-census.test.ts",
 	// #4239: walks scripts/lib for static dist/ imports and checks each is in
 	// DIST_IMPORTS, so a new governance import of dist/ cannot dodge the rebuild.
 	"tests/scripts/dist-freshness.test.ts",

@@ -500,7 +500,11 @@ describe("runner-helpers availability checker", () => {
 		>("../../../../clients/installer/index.js");
 		const env = setupTestEnvironment("pi-lens-path-memo-reset-");
 		const savedPath = process.env.PATH;
-		const tool = path.join(env.tmpDir, "memo-reset-tool");
+		// Windows resolves a bare name only through an executable suffix (#6670).
+		const tool = path.join(
+			env.tmpDir,
+			process.platform === "win32" ? "memo-reset-tool.cmd" : "memo-reset-tool",
+		);
 		try {
 			fs.writeFileSync(tool, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 			process.env.PATH = env.tmpDir;

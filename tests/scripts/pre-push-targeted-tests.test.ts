@@ -1281,6 +1281,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/clients/abort-listener-release-sweep.test.ts",
 			"tests/clients/single-flight-ratchet.test.ts",
 			"tests/config/bounded-container-guard.test.ts",
+			// #6388: walks clients/ for cooldown formulas and install gates.
+			"tests/config/cooldown-policy-census.test.ts",
 			"tests/scripts/dist-freshness.test.ts",
 			// #277: reads the clients/lsp/servers/ definition modules.
 			"tests/scripts/lsp-idle-eviction-promote.test.ts",
