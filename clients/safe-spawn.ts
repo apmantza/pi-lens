@@ -1728,7 +1728,7 @@ function resolveWindowsCommand(
  */
 function isNpxCommand(command: string): boolean {
 	const base = command.split(/[\\/]/).pop() ?? command;
-	return /^npx(?:\.(?:cmd|exe|bat))?$/i.test(base);
+	return /^npx(?:\.(?:com|cmd|exe|bat))?$/i.test(base);
 }
 
 /**

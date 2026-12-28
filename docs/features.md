@@ -12,6 +12,8 @@ pi-lens includes **51 language server definitions** (including four cross-cuttin
 { "warmFiles": ["src/main.cpp", "src/lib.cpp"] }
 ```
 
+**Outside dependency folders:** when a live language server registers watchers for a dependency folder outside the project, pi-lens walks that folder (at most eight per client, within the shared 5,000-file and 1,024-directory budget) and tells the server about changes there. A folder pi-lens can check but could not (over budget, unreadable, malformed `baseUri`, or past the eight-folder cap) leaves the project's files unconfirmed with one record. A folder pi-lens never checks by rule (parent of the project, home or above, filesystem or drive root, network, a `node_modules` or toolchain folder name, a pi-lens data folder, or the temp folder itself) is recorded once per session and leaves the project's answers as they are; a change under it is not noticed. A user-settings folder is ignored without a record, a folder under the temp folder is walked, and files ignored by `.gitignore` and excluded directories are not announced.
+
 **Agent LSP tools:** `lens_diagnostics` with `source=lsp` can check one file, a directory, or explicit paths with bounded concurrency. `lsp_navigation` provides definitions, references, hover, workspace symbols, call hierarchy, rename edits, and `findSymbol` for filtered document-symbol lookup. Key operations:
 
 - **`rename`** — renames a symbol across all references; `apply: true` writes workspace edits to disk with per-file LSP re-sync.

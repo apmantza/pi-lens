@@ -52,11 +52,20 @@ const { safeSpawnAsync, spawnCalls } = vi.hoisted(() => {
 			spawnCalls.push({ cmd: String(cmd), args });
 			const fs = await import("node:fs");
 			const path = await import("node:path");
+			const exts =
+				process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+			const base = path.basename(cmd).replace(/\.(?:exe|cmd|bat)$/i, "");
 			const onDisk = path.isAbsolute(cmd)
 				? fs.existsSync(cmd)
 				: (process.env.PATH ?? "")
 						.split(path.delimiter)
-						.some((dir) => dir && fs.existsSync(path.join(dir, cmd)));
+						.some(
+							(dir) =>
+								dir &&
+								exts.some((ext) =>
+									fs.existsSync(path.join(dir, String(cmd) + ext)),
+								),
+						);
 			if (!onDisk) {
 				return {
 					error: new Error(`spawn ${cmd} ENOENT`),
@@ -68,10 +77,7 @@ const { safeSpawnAsync, spawnCalls } = vi.hoisted(() => {
 			}
 			// A project venv mypy whose interpreter is gone (exit 126, as a
 			// stale `.venv` shebang gives) beside a working PATH mypy.
-			if (
-				path.basename(cmd) === "mypy" &&
-				cmd.includes(`${path.sep}.venv${path.sep}`)
-			) {
+			if (base === "mypy" && cmd.includes(`${path.sep}.venv${path.sep}`)) {
 				if (process.env.PI_LENS_5410_VENV_TIMEOUT === "1") {
 					return {
 						error: new Error("timed out"),
@@ -90,7 +96,7 @@ const { safeSpawnAsync, spawnCalls } = vi.hoisted(() => {
 				};
 			}
 			// A yamllint whose interpreter is broken: present, rejects `--version`.
-			if (path.basename(cmd) === "yamllint") {
+			if (base === "yamllint") {
 				return { error: null, status: 1, stdout: "", stderr: "Traceback\n" };
 			}
 			if (args.includes("--version")) {
@@ -130,6 +136,11 @@ async function decisionRows(tool: string) {
 		);
 }
 
+const toolFilePath = (dir: string, name: string): string =>
+	path.join(dir, process.platform === "win32" ? `${name}.exe` : name);
+const toolBaseName = (cmd: string): string =>
+	path.basename(cmd).replace(/\.(?:exe|cmd|bat)$/i, "");
+
 describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 	let pathEnv: ReturnType<typeof setupTestEnvironment>;
 	let project: ReturnType<typeof setupTestEnvironment>;
@@ -157,7 +168,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		// The latency sink skips its file write in test mode; the row is read
 		// back from the real file.
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
-		const bin = path.join(pathEnv.tmpDir, "yamllint");
+		const bin = toolFilePath(pathEnv.tmpDir, "yamllint");
 		fs.writeFileSync(bin, "#!/bin/sh\nexit 1\n");
 		fs.chmodSync(bin, 0o755);
 		const file = path.join(project.tmpDir, "config.yaml");
@@ -176,7 +187,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		}
 		const probes = spawnCalls.filter(
 			(call) =>
-				path.basename(call.cmd) === "yamllint" &&
+				toolBaseName(call.cmd) === "yamllint" &&
 				call.args.includes("--version"),
 		);
 		expect(probes).toHaveLength(1);
@@ -260,10 +271,10 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		setProjectTrustState("trusted");
 		const venvBin = path.join(project.tmpDir, ".venv", "bin");
 		fs.mkdirSync(venvBin, { recursive: true });
-		const venvMypy = path.join(venvBin, "mypy");
+		const venvMypy = toolFilePath(venvBin, "mypy");
 		fs.writeFileSync(venvMypy, "#!/bin/sh\nexit 126\n");
 		fs.chmodSync(venvMypy, 0o755);
-		const pathMypy = path.join(pathEnv.tmpDir, "mypy");
+		const pathMypy = toolFilePath(pathEnv.tmpDir, "mypy");
 		fs.writeFileSync(pathMypy, "#!/bin/sh\n");
 		fs.chmodSync(pathMypy, 0o755);
 		fs.writeFileSync(path.join(project.tmpDir, "mypy.ini"), "[mypy]\n");
@@ -282,7 +293,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 			);
 		}
 		const mypyCalls = spawnCalls.filter(
-			(call) => path.basename(call.cmd) === "mypy",
+			(call) => toolBaseName(call.cmd) === "mypy",
 		);
 		// One probe per rung, once per session; the PATH mypy then runs twice.
 		expect(
@@ -309,10 +320,10 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		setProjectTrustState("trusted");
 		const venvBin = path.join(project.tmpDir, ".venv", "bin");
 		fs.mkdirSync(venvBin, { recursive: true });
-		const venvMypy = path.join(venvBin, "mypy");
+		const venvMypy = toolFilePath(venvBin, "mypy");
 		fs.writeFileSync(venvMypy, "#!/bin/sh\n");
 		fs.chmodSync(venvMypy, 0o755);
-		const pathMypy = path.join(pathEnv.tmpDir, "mypy");
+		const pathMypy = toolFilePath(pathEnv.tmpDir, "mypy");
 		fs.writeFileSync(pathMypy, "#!/bin/sh\n");
 		fs.chmodSync(pathMypy, 0o755);
 		fs.writeFileSync(path.join(project.tmpDir, "mypy.ini"), "[mypy]\n");
@@ -329,7 +340,7 @@ describe("#5410 one tool-binary resolver through the real dispatcher", () => {
 		);
 		expect(
 			spawnCalls
-				.filter((call) => path.basename(call.cmd) === "mypy")
+				.filter((call) => toolBaseName(call.cmd) === "mypy")
 				.map((call) => call.cmd),
 		).toEqual([venvMypy]);
 	});

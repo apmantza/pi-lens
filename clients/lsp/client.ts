@@ -135,7 +135,8 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
-	readWatchMatchers,
+	readWatchRegistration,
+	type WatchedFileRoot,
 	watchesCreateFor,
 	WatchedFilesQueue,
 	watchedChangesFor,
@@ -1048,6 +1049,12 @@ export interface LSPClientInfo {
 	 * that predates it watches none.
 	 */
 	watchedFileMatcher?(): ((fileName: string) => boolean) | undefined;
+	/**
+	 * #6637: outside folder candidates named by this client's live
+	 * `workspace/didChangeWatchedFiles` registrations, with their basename
+	 * matcher and registered spelling. Empty when the server registered none.
+	 */
+	watchedFileRoots?(): readonly WatchedFileRoot[];
 	/** Whether this client currently has an LSP request in flight. */
 	isBusy?(): boolean;
 	/** URI spelling used when this document was opened. */
@@ -1562,6 +1569,8 @@ export interface DynamicRegistration {
 	/** #5961: `registerOptions.watchers` of a `workspace/didChangeWatchedFiles`
 	 *  registration, compiled. Present on those registrations only. */
 	readonly watchers?: readonly WatchMatcher[];
+	/** #6637: folder candidates the registration's watchers root at. */
+	readonly watchedRoots?: readonly WatchedFileRoot[];
 }
 
 export interface LSPClientState {
@@ -3986,15 +3995,22 @@ export function setupIncomingHandlers(
 							: {}),
 						...(commands ? { commands } : {}),
 						...(reg.method === "workspace/didChangeWatchedFiles"
-							? {
-									watchers: readWatchMatchers(options, (detail) =>
-										recordDegradationOnce({
-											kind: "lsp-watch-pattern-unreadable",
-											subject: state.serverId,
-											reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
-										}),
-									),
-								}
+							? (() => {
+									const parsed = readWatchRegistration(
+										options,
+										state.root,
+										(detail) =>
+											recordDegradationOnce({
+												kind: "lsp-watch-pattern-unreadable",
+												subject: state.serverId,
+												reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
+											}),
+									);
+									return {
+										watchers: parsed.matchers,
+										watchedRoots: parsed.roots,
+									};
+								})()
 							: {}),
 					});
 				}
@@ -6195,14 +6211,12 @@ export async function clientWaitForDiagnostics(
 		// only a wait none of them ended lapsed. Every one of them was
 		// "deadline-expired", so a death while the server loaded was charged a
 		// timeout.
-		const unansweredPullOutcome = (): PushWaitOutcome =>
-			!isClientAlive(state)
-				? "client-died"
-				: callerSignal?.aborted
-					? "aborted"
-					: options.cancelSignal?.aborted
-						? "cancelled"
-						: "deadline-expired";
+		const unansweredPullOutcome = (): PushWaitOutcome => {
+			if (!isClientAlive(state)) return "client-died";
+			if (callerSignal?.aborted) return "aborted";
+			if (options.cancelSignal?.aborted) return "cancelled";
+			return "deadline-expired";
+		};
 		const firstPull = await pullDiagnosticsWhenReady(
 			state,
 			filePath,
@@ -6633,6 +6647,13 @@ function emptyPushRefusedAtBudget(reading: {
  * in-tree link still names the file where the project sees it; a file outside
  * the root either way keeps its spelling too.
  */
+function openDocumentUri(
+	state: LSPClientState,
+	filePath: string,
+): string | undefined {
+	return state.openDocumentUris?.get(normalizeMapKey(filePath));
+}
+
 function documentUri(
 	state: LSPClientState,
 	filePath: string,
@@ -6943,6 +6964,34 @@ function watchedFileMatcher(
 	);
 	if (watchers.length === 0) return undefined;
 	return (fileName) => watchers.some((covers) => covers(fileName));
+}
+
+/** #6637: the folder candidates the live watched-files registrations root. */
+function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
+	const byDir = new Map<
+		string,
+		{ matcher: WatchMatcher[]; unreadable?: string }
+	>();
+	for (const registration of state.dynamicRegistrations.values())
+		for (const root of registration.watchedRoots ?? []) {
+			const key = `${root.registeredDir}\0${root.unreadable ?? ""}`;
+			const entry = byDir.get(key) ?? {
+				matcher: [],
+				...(root.unreadable === undefined
+					? {}
+					: { unreadable: root.unreadable }),
+			};
+			entry.matcher.push(root.matcher);
+			byDir.set(key, entry);
+		}
+	return [...byDir].map(([key, { matcher, unreadable }]) => ({
+		registeredDir: key.slice(0, key.indexOf("\0")),
+		matcher: Object.assign(
+			(fileName: string) => matcher.some((candidate) => candidate(fileName)),
+			{ acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate) },
+		),
+		...(unreadable === undefined ? {} : { unreadable }),
+	}));
 }
 
 /** One `lsp_project_refresh` row per reload, naming the creations it answers. */
@@ -7747,6 +7796,7 @@ async function handleNotifyOpenOnce(
 		commandChannel: {
 			executeCommand: (command, args) =>
 				runReadOnlyServerCommand(state, command, args),
+			getDocumentUri: (file) => openDocumentUri(state, file),
 		},
 	});
 	return { content: openSent, save };
@@ -10405,6 +10455,10 @@ export async function createLSPClient(options: {
 			return watchedFileMatcher(state);
 		},
 
+		watchedFileRoots() {
+			return watchedFileRoots(state);
+		},
+
 		hasNotifyInFlight(filePath) {
 			return hasNotifyInFlightFor(state, filePath);
 		},
@@ -10414,7 +10468,7 @@ export async function createLSPClient(options: {
 		},
 
 		getDocumentUri(filePath) {
-			return state.openDocumentUris?.get(normalizeMapKey(filePath));
+			return openDocumentUri(state, filePath);
 		},
 
 		async workspaceSymbol(query) {
