@@ -90,6 +90,7 @@ import {
 	napiFallbackCoveredSince,
 	owedOpenIntent,
 	pendingPairGivenUpReason,
+	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
@@ -107,6 +108,10 @@ import type {
 	LSPOperationSupport,
 	LSPShutdownOptions,
 } from "./client.js";
+import {
+	notifyContentDelivered,
+	notifySaveOutcome,
+} from "./notify-delivery.js";
 import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
 import {
 	auxiliaryCoverageGap,
@@ -831,9 +836,9 @@ export interface LSPTouchFileOptions {
 	 * bytes whose fingerprint moved), with the disk-change resyncs of the
 	 * same kind of change (#4535 F2: the HEAD move's primary push and the
 	 * changed paths of the head-move, settled-sweep and recovered-drift
-	 * resyncs). A landed save of bytes a holding client had not saved notes a
-	 * `holders` record (`noteSavedChange`, #4535 F1), so the cache refuses
-	 * the file's dependents' entries. When a recent unsaved push of the
+	 * resyncs). A save that really leaves the client notes a `holders` record at
+	 * the client's one didSave send point (#4535 F1, #6676 r4), so the cache
+	 * refuses the file's dependents' entries. When a recent unsaved push of the
 	 * same bytes debounces a saved touch, the save goes alone
 	 * (`saveDebouncedPush`). Sweep warm-ups, cascade neighbour reads, the
 	 * importers a Git-change resync adds and the
@@ -1538,7 +1543,7 @@ export class LSPService {
 
 	/**
 	 * When a save of another file last landed on `client` (a `holders` record:
-	 * `noteSavedChange` or the drift heal), 0 when none did. Clangd and Pyrefly
+	 * the client's sent didSave or the drift heal), 0 when none did. Clangd and Pyrefly
 	 * re-check a saved file's dependents, so an older stored answer of
 	 * `filePath` may be about to change. Its own save is not one (#6299).
 	 */
@@ -1592,6 +1597,7 @@ export class LSPService {
 		saved: boolean,
 		sentContentHash: string,
 		retryOnFailure = true,
+		text?: string,
 	): string | undefined {
 		if (!saved) return undefined;
 		const previous = this.recentTouches.get(
@@ -1610,7 +1616,14 @@ export class LSPService {
 		if (!save) return undefined;
 		const recover = () => {
 			if (retryOnFailure) {
-				this.saveDebouncedPush(filePath, entry, true, sentContentHash, false);
+				this.saveDebouncedPush(
+					filePath,
+					entry,
+					true,
+					sentContentHash,
+					false,
+					text,
+				);
 				return;
 			}
 			// The bound is spent: no later attempt is made for these bytes, so the
@@ -1622,30 +1635,10 @@ export class LSPService {
 				metadata: { filePath },
 			});
 		};
-		void save.call(entry.client.notify, filePath, true).then((sent) => {
-			if (sent === false) recover();
-			else this.noteSavedChange(filePath, entry.client);
+		void save.call(entry.client.notify, filePath, true, text).then((sent) => {
+			if (notifySaveOutcome(sent) === "refused") recover();
 		}, recover);
 		return entry.info.id;
-	}
-
-	/**
-	 * #4535 F1: a save of `filePath` landed on `client`, riding a push or
-	 * alone for bytes it had not saved, and clangd and Pyrefly re-check the
-	 * file's dependents on it. A push of identical bytes notes one too; it
-	 * costs one refused entry, and the debounce makes it rare. Note it under the client's root so the cache
-	 * refuses the dependents' entries, which pi-lens never re-touched. It is a
-	 * `holders` record: the client was told, so the touch-skip clock does not
-	 * re-send a dependent's identical bytes, which would clear the answer the
-	 * server is about to publish.
-	 */
-	private noteSavedChange(filePath: string, client: LSPClientInfo): void {
-		noteWorkspaceFilesChangedOnDisk(
-			client.root,
-			[normalizeMapKey(filePath)],
-			Date.now(),
-			"holders",
-		);
 	}
 
 	private recentTouchKey(filePath: string, serverId: string): string {
@@ -2679,6 +2672,105 @@ export class LSPService {
 	}
 
 	/**
+	 * #6653/#6676: the one owner for a late primary open's delivery to its
+	 * leased client. The client's notify queue sends the text first and follows
+	 * it with the save only when the server registered `textDocumentSync.save`;
+	 * the pull is asked only when the server supports it and only after the text
+	 * and any owed save were delivered. Resolves true only when this client
+	 * received the text in its present lifetime and every owed save landed or
+	 * was already satisfied, so a refusal, rejection, timeout, held save or a
+	 * newer read superseding it leaves the pair owed for the next reconcile.
+	 * #6676 r5: once the text landed on the live client, a later reconcile takes
+	 * the save-only branch and never pushes the same text again for a held save;
+	 * the client holding it owns its release, and a refused save is retried
+	 * alone.
+	 */
+	private async deliverPendingPrimaryOpen(
+		client: LSPClientInfo,
+		server: LSPServerInfo,
+		filePath: string,
+		text: string,
+		readStartedAt: number,
+		readStamp: number,
+		intent: { saved: boolean; silent: boolean },
+	): Promise<boolean> {
+		const contentHash = this.hashContent(text);
+		const saveSatisfied = (outcome: string) =>
+			outcome === "sent" || outcome === "satisfied";
+		// #6676 r5: text landed and save owed are two facts. A save held for a
+		// version-matched publication is the client's to release; pushing the
+		// same text again moves the version and strands the held save.
+		const textHeld =
+			documentIsOpenOn(client, filePath) &&
+			client.getSentContent?.(filePath)?.hash === contentHash &&
+			client.hasNotifyInFlight?.(filePath) === false &&
+			client.owesRecheck?.(filePath) !== true;
+		let delivered: boolean;
+		if (
+			this.shouldSkipNotify(filePath, contentHash, server.id, client) ||
+			textHeld
+		) {
+			// The server already holds these bytes: no content push, only the
+			// save it registered (when owed) and the pull it supports.
+			delivered = !this.checkDestroyed() && client.isAlive();
+			if (
+				delivered &&
+				intent.saved &&
+				client.getSaveOptions?.() !== undefined
+			) {
+				const saved = await withDeadline(
+					client.notify.save!(filePath, true, text),
+					{ ms: notifyWriteBudgetMs() },
+				);
+				if (!saveSatisfied(notifySaveOutcome(saved))) delivered = false;
+			}
+		} else {
+			const sent = await withDeadline(
+				client.notify.open(
+					filePath,
+					text,
+					lspLanguageIdForFile(filePath),
+					undefined,
+					intent.silent,
+					intent.saved,
+					readStamp,
+				),
+				{ ms: notifyWriteBudgetMs() },
+			);
+			delivered =
+				notifyContentDelivered(sent) &&
+				!this.checkDestroyed() &&
+				client.isAlive();
+			if (
+				delivered &&
+				intent.saved &&
+				client.getSaveOptions?.() !== undefined
+			) {
+				if (!saveSatisfied(notifySaveOutcome(sent))) delivered = false;
+			}
+		}
+		this.recordFullyCoveredSync(
+			filePath,
+			text,
+			[{ client, info: server }],
+			delivered,
+			readStartedAt,
+		);
+		if (
+			delivered &&
+			client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
+			!this.checkDestroyed() &&
+			client.isAlive()
+		) {
+			await client.waitForDiagnostics(filePath, undefined, {
+				pullOnly: true,
+				abortSignal: this.shutdownController.signal,
+			});
+		}
+		return delivered;
+	}
+
+	/**
 	 * #6645 r3: the one idempotent reconcile: open an owed, unopened file on a
 	 * live primary, reading current disk bytes, checking the sync limits,
 	 * recording full coverage and pulling once for a pull server. With no
@@ -2695,7 +2787,16 @@ export class LSPService {
 			if (this.checkDestroyed() || !client.isAlive()) return;
 			const initialPairs = this.pendingPrimaryPairs(filePath, server.id);
 			if (initialPairs.length === 0) return;
-			if (documentIsOpenOn(client, filePath)) return;
+			// #6653: an open document another session opened read-only is an edit
+			// still owed its saved text, save notice and answer. A served pair
+			// means another touch already routed this open document, so this one
+			// leaves it to that send.
+			const openRoutedElsewhere = () =>
+				documentIsOpenOn(client, filePath) &&
+				this.pendingPrimaryPairs(filePath, server.id).some((pair) =>
+					pendingPairServed(pair),
+				);
+			if (openRoutedElsewhere()) return;
 			const root = await this.clientRegistry.resolveServerRoot(
 				server,
 				filePath,
@@ -2706,11 +2807,7 @@ export class LSPService {
 				normalizeMapKey(client.root) !== normalizeMapKey(root)
 			)
 				return;
-			if (
-				this.checkDestroyed() ||
-				!client.isAlive() ||
-				documentIsOpenOn(client, filePath)
-			)
+			if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 				return;
 			// #5957: the launch is known only now, so a server may turn out not to
 			// serve this document (plugin-less TypeScript and Vue).
@@ -2727,11 +2824,7 @@ export class LSPService {
 			);
 			if (!leaseKey) return;
 			try {
-				if (
-					this.checkDestroyed() ||
-					!client.isAlive() ||
-					documentIsOpenOn(client, filePath)
-				)
+				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
 				// Pairs owed when the read starts, kept for the give-up targets even
 				// if a drain empties the store before the read returns.
@@ -2739,11 +2832,7 @@ export class LSPService {
 				const readStartedAt = Date.now();
 				const readStamp = performance.now();
 				const read = await readBoundedFileAsync(filePath, { ownRecord: true });
-				if (
-					this.checkDestroyed() ||
-					!client.isAlive() ||
-					documentIsOpenOn(client, filePath)
-				)
+				if (this.checkDestroyed() || !client.isAlive() || openRoutedElsewhere())
 					return;
 				const giveUp = (reason: string) =>
 					this.endPrimaryPairsAsGap(
@@ -2779,33 +2868,17 @@ export class LSPService {
 				const owedNow = this.pendingPrimaryPairs(filePath, server.id);
 				if (owedNow.length === 0) return;
 				const { saved, silent } = owedOpenIntent(owedNow);
-				const sent = await client.notify.open(
+				const delivered = await this.deliverPendingPrimaryOpen(
+					client,
+					server,
 					filePath,
 					read.text,
-					lspLanguageIdForFile(filePath),
-					undefined,
-					silent,
-					saved,
-					readStamp,
-				);
-				if (sent !== false) markPendingLatePrimaryServed(owedNow);
-				this.recordFullyCoveredSync(
-					filePath,
-					read.text,
-					[{ client, info: server }],
-					sent !== false,
 					readStartedAt,
+					readStamp,
+					{ saved, silent },
 				);
-				if (
-					client.getWorkspaceDiagnosticsSupport().mode === "pull" &&
-					!this.checkDestroyed() &&
-					client.isAlive()
-				) {
-					await client.waitForDiagnostics(filePath, undefined, {
-						pullOnly: true,
-						abortSignal: this.shutdownController.signal,
-					});
-				}
+				if (delivered) markPendingLatePrimaryServed(owedNow);
+				return;
 			} finally {
 				this.clientRegistry.releaseClientLease(leaseKey, server);
 			}
@@ -3111,16 +3184,20 @@ export class LSPService {
 			const key = `${server.id}:${normalizeMapKey(root)}`;
 			const client = this.state.clients.get(key);
 			if (!client?.isAlive()) return false;
+			const result = await client.notify.open(
+				filePath,
+				content,
+				lspLanguageIdForFile(filePath),
+				false,
+				true,
+				true,
+				readStamp,
+			);
 			const sent =
-				(await client.notify.open(
-					filePath,
-					content,
-					lspLanguageIdForFile(filePath),
-					false,
-					true,
-					true,
-					readStamp,
-				)) === true;
+				result === true ||
+				(typeof result === "object" &&
+					result !== null &&
+					notifyContentDelivered(result));
 			logLatency({
 				type: "phase",
 				phase: "lsp_aux_pair_recovery",
@@ -4833,6 +4910,8 @@ export class LSPService {
 							entry,
 							options.saved === true,
 							contentHash,
+							true,
+							content,
 						) ?? [],
 				);
 				logLatency({
@@ -4917,6 +4996,8 @@ export class LSPService {
 							entry,
 							options.saved === true,
 							contentHash,
+							true,
+							content,
 						) ?? [])
 					: [],
 			);
@@ -5214,12 +5295,6 @@ export class LSPService {
 							// touch that looks fully delivered (which the silent-clean gates
 							// would then read as a confirmed clean).
 							this.markTouched(filePath, entry.info.id, entry.client);
-							// A save rode the push only where the server declared one.
-							if (
-								options.saved === true &&
-								entry.client.getSaveOptions?.() !== undefined
-							)
-								this.noteSavedChange(filePath, entry.client);
 						} else if (write.outcome === "superseded") {
 							// #3481: the server does not hold `content` (a later read, a
 							// closing/closed path, or a dead client, #3543), so no debounce
