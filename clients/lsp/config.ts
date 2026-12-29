@@ -1392,7 +1392,7 @@ export const OVERRIDE_COPY_TRAITS: {
 	},
 	createdFileNotice: {
 		keep: true,
-		why: "Restrictive: it only withholds a message. Kept on another binary it costs that message's edit, never a stale answer (#6712).",
+		why: "Restrictive: it only withholds a message (#6712).",
 	},
 	deviations: {
 		keep: false,

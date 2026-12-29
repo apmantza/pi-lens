@@ -5671,22 +5671,38 @@ export function classifyWillRenameEdit(rows, { capabilities } = {}) {
 	return { cell: "yes", raw };
 }
 
-/** #6315 F10: which file-operation probes the driver drives, and why not others. */
-export function fileOperationProbePlan(capabilities) {
+/**
+ * #6315 F10: which file-operation probes the driver drives, and why not others.
+ * `createdFileNotice` is the server's trait: the driver must not send a notice
+ * production withholds, or the row reads `yes` for a message nobody sends (#6712).
+ */
+export function fileOperationProbePlan(
+	capabilities,
+	{ createdFileNotice = "send" } = {},
+) {
+	const declaresCreate = fileOperationDeclared(capabilities, "didCreate");
+	const createWithheld = declaresCreate && createdFileNotice !== "send";
 	const sends = {
 		willRename: fileOperationDeclared(capabilities, "willRename"),
 		didRename: fileOperationDeclared(capabilities, "didRename"),
-		didCreate: fileOperationDeclared(capabilities, "didCreate"),
+		didCreate: declaresCreate && !createWithheld,
 	};
 	const didDelete = fileOperationDeclared(capabilities, "didDelete");
 	return {
 		sends,
-		notDriven: didDelete
-			? {
-					didDelete:
-						"pi-lens client declares no didDelete capability and FILE_OPERATION_NOTICES covers didRenameFiles and didCreateFiles",
-				}
-			: {},
+		notDriven: {
+			...(didDelete
+				? {
+						didDelete:
+							"pi-lens client declares no didDelete capability and FILE_OPERATION_NOTICES covers didRenameFiles and didCreateFiles",
+					}
+				: {}),
+			...(createWithheld
+				? {
+						didCreate: `pi-lens does not send didCreateFiles to this server (createdFileNotice: ${createdFileNotice})`,
+					}
+				: {}),
+		},
 	};
 }
 
