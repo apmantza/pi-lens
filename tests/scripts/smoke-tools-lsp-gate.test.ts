@@ -694,17 +694,17 @@ describe("smoke-tools created-module witness (#4320/#4346)", () => {
 		expect(output.join("\n")).toContain("LSP created-module witness");
 		expect(output.join("\n")).toContain("pyright createdModule");
 		// Every row after `appears` stays red: the scripted server reports a
-		// finding for every file and every import missing. 14 = the 7 grid
+		// finding for every file and every import missing. 13 = the 6 grid
 		// phases python runs (#5949: fixToClean, repeatWriteSilent,
 		// createdModule over both creation cases, recreatedModule,
-		// outsideDependency, secondProject, confirmedClean) + 3 born-after-start config rows
+		// secondProject, confirmedClean) + 3 born-after-start config rows
 		// (`runBornAfterStartConfigWitness`: config file, root marker, root
 		// marker with no ancestor marker, added by #4532's gap 14) + 1
 		// lockfile-less venv install row (`runVenvInstallWitness`, #4532 gap 3)
 		// + 3 stored-answer rows (`runStoredReplayWitness`, #6547).
 		expect(output.join("\n")).toContain("born after start (config file)");
 		expect(output.join("\n")).toContain("venv install (no lockfile)");
-		expect(failures).toBe(14);
+		expect(failures).toBe(13);
 	});
 
 	// Recurrence: the one-call witness red-flaked locally (2 of 5 pyright runs

@@ -866,18 +866,6 @@ const TS_OUTSIDE_DEPENDENCY = {
 	reportsChange: (text) => text.includes("is not assignable to type 'number'"),
 };
 
-const PY_OUTSIDE_DEPENDENCY = {
-	files: {
-		"app/pyrightconfig.json": '{ "extraPaths": ["../dep"] }\n',
-		"app/pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
-		"app/main.py": "from outside_lib import VALUE\n\ncount: int = VALUE\n",
-		"dep/outside_lib.py": "VALUE: int = 1\n",
-	},
-	main: "app/main.py",
-	changed: { file: "dep/outside_lib.py", text: 'VALUE: str = "one"\n' },
-	reportsChange: (text) => text.includes("is not assignable"),
-};
-
 const GO_OUTSIDE_DEPENDENCY = {
 	files: {
 		"app/go.mod":
@@ -1053,12 +1041,16 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: NOT_BUILT,
 			recreatedModule: RUN,
-			outsideDependency: RUN,
+			// pyright leaves `extraPaths` unwatched and re-reads it only by
+			// chance: 8 of 9 runs passed, so the cell is not a gate.
+			outsideDependency: {
+				exempt:
+					"pyright extraPaths answer flips between stale clean and the finding (measured 2026-12-29) #6637",
+			},
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
-			outsideDependency: PY_OUTSIDE_DEPENDENCY,
 			cleanText:
 				'"""Tool-smoke fixture, clean variant (#5949)."""\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nresult = add(1, 2)\n',
 			createdModule: PY_CREATED_MODULE,
