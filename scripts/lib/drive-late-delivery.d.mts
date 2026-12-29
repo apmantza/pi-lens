@@ -23,7 +23,9 @@ export interface LateVerdict {
 export interface LateOptions {
 	wanted: string;
 	file: string;
-	gateExpected?: boolean;
+	severity?: "error" | "warning" | "hint" | "info";
+	newFile?: boolean;
+	unknownLine?: (count: number, listsOthers: boolean) => string;
 }
 
 export interface LateWorkspace {
@@ -45,7 +47,8 @@ export function driveLateDelivery(options: {
 	dirtyText: string;
 	cleanText?: string;
 	wanted: string;
-	gateExpected?: boolean;
+	severity?: LateOptions["severity"];
+	flags?: string[];
 	freeze?: boolean;
 	workspace?: string;
 	file?: string;

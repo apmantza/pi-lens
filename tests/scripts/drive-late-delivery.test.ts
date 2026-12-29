@@ -35,7 +35,7 @@ const write: LateMessage = { role: "toolResult", tool: "write", text: "ok" };
 function judge(record: Partial<LateRecord> & { messages: LateMessage[] }) {
 	return judgeLateDelivery(
 		{ gate: GATE_BLOCK, turnEndWaited: true, ...record },
-		{ wanted: WANTED, file: "bad.py", gateExpected: true },
+		{ wanted: WANTED, file: "bad.py" },
 	);
 }
 
@@ -95,15 +95,97 @@ describe("judgeLateDelivery", () => {
 	});
 
 	// Recurrence: the gate was expected of a finding pi-lens never called a
-	// blocker, or not expected of one it did.
-	it("expects the commit gate only for a finding told as a blocker", () => {
-		const through = (message: LateMessage) =>
+	// blocker, or a demoted error (D3) was excused the gate.
+	it("holds the gate for an error, and for a warning only when told as a blocker", () => {
+		const through = (message: LateMessage, severity?: "warning") =>
 			judgeLateDelivery(
 				{ messages: [edit, write, message], gate: "[main 1a2b] wip" },
-				{ wanted: WANTED, file: "bad.py" },
+				{ wanted: WANTED, file: "bad.py", severity },
 			).state;
-		expect(through(finding)).toBe("pass");
-		expect(through({ ...finding, blocking: true })).toBe("fail");
+		expect(through(finding)).toBe("fail");
+		expect(through(finding, "warning")).toBe("pass");
+		expect(through({ ...finding, blocking: true }, "warning")).toBe("fail");
+	});
+
+	// The owner's sentence (`unknownNewnessLine`, fix/6636), in both forms.
+	const unknownLine = (n: number, listsOthers: boolean) =>
+		"pi-lens cannot tell whether " +
+		n +
+		(listsOthers ? " more" : "") +
+		(n === 1 ? " note is" : " notes are") +
+		" new; not listed.";
+	const count = (listsOthers: boolean, text = ""): LateMessage => ({
+		...finding,
+		text: "bad.py:\n" + text + unknownLine(2, listsOthers),
+	});
+	const warned = (message: LateMessage, newFile: boolean) =>
+		judgeLateDelivery(
+			{ messages: [edit, write, message], turnEndWaited: true },
+			{
+				wanted: WANTED,
+				file: "bad.py",
+				severity: "warning",
+				newFile,
+				unknownLine,
+			},
+		);
+
+	// Recurrence (#6475): a held-back warning announced by count read as lost.
+	it.each([true, false])(
+		"passes a warning counted on a file pi-lens cannot call new (more: %s)",
+		(listsOthers) => {
+			expect(warned(count(listsOthers), false).state).toBe("pass");
+		},
+	);
+
+	it("fails a count where the file is new, and one that says clean", () => {
+		expect(warned(count(false), true).faults.join()).toContain("new");
+		expect(
+			warned(count(false, "✓ Python clean · 9ms\n"), false).faults.join(),
+		).toContain("said clean");
+	});
+
+	it("does not count an error", () => {
+		expect(
+			judgeLateDelivery(
+				{ messages: [edit, write, count(false)] },
+				{ wanted: WANTED, file: "bad.py", newFile: false, unknownLine },
+			).faults.join(),
+		).toContain("lost");
+	});
+
+	// Recurrence (#6475, shell and typos): a hint is never sent inline by
+	// design, and the judge called every such row lost and falsely clean.
+	it("owes a hint nothing inline", () => {
+		expect(
+			judgeLateDelivery(
+				{ messages: [edit, { ...write, text: "✓ Shell clean · 9ms" }] },
+				{ wanted: WANTED, file: "bad.py", severity: "hint" },
+			).state,
+		).toBe("pass");
+	});
+
+	// Recurrence (#6475): the natural attempt wrote the dirty bytes first, so
+	// the agent's write changed nothing.
+	it("starts the natural attempt with no file, and passes the row's flags", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-test-"));
+		tmpDirs.push(dir);
+		const file = path.join(dir, "bad.py");
+		fs.writeFileSync(file, "seed");
+		const seen: unknown[] = [];
+		await driveLateDelivery({
+			repoRoot: ROOT,
+			dirtyText: "x",
+			wanted: WANTED,
+			flags: ["lens-fallow"],
+			freeze: false,
+			run: async (input) => {
+				seen.push([fs.existsSync(file), (input as { flags: string[] }).flags]);
+				return { messages: [edit, write, finding], gate: GATE_BLOCK };
+			},
+			prepare: () => ({ workspace: dir, file }),
+		});
+		expect(seen).toEqual([[false, ["lens-fallow"]]]);
 	});
 
 	it("skips, never passes, an inline answer it cannot freeze", async () => {

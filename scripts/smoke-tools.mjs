@@ -1357,6 +1357,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "shell",
 		finding: {
+			severity: "hint",
 			server: "bash",
 			line: 6,
 			message: "Double quote to prevent globbing and word splitting.",
@@ -1444,6 +1445,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "html",
 		finding: {
+			severity: "warning",
 			server: "html",
 			line: 9,
 			message: "Unknown property: 'colr'",
@@ -1503,6 +1505,8 @@ const LSP_FIXTURES = [
 		// binary is provisioned by the nightly workflow, not the installer registry.
 		lang: "dockerfile-official",
 		finding: {
+			told: "JSON arguments recommended for ENTRYPOINT/CMD",
+			severity: "warning",
 			server: "docker-official",
 			line: 2,
 			code: "JSONArgsRecommended",
@@ -1597,6 +1601,7 @@ const LSP_FIXTURES = [
 		// also exercises marksman's cross-file check, not just the handshake.
 		lang: "markdown",
 		finding: {
+			severity: "warning",
 			server: "marksman",
 			line: 7,
 			message: "Link to non-existent document './does-not-exist.md'",
@@ -1804,6 +1809,7 @@ const LSP_FIXTURES = [
 		// the nightly ubuntu image); installs the bundle via the archive strategy.
 		lang: "powershell",
 		finding: {
+			severity: "warning",
 			server: "powershell",
 			line: 3,
 			message: "The variable 'unused' is assigned but never used.",
@@ -1991,6 +1997,7 @@ const LSP_FIXTURES = [
 		// finding and a type mismatch is not.
 		lang: "groovy",
 		finding: {
+			severity: "warning",
 			server: "groovy",
 			line: 2,
 			message: "unable to resolve class MissingTemplate",
@@ -2270,6 +2277,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "lua",
 		finding: {
+			severity: "warning",
 			server: "lua",
 			line: 5,
 			message: "Undefined global `undefined_global_for_gate`.",
@@ -2861,6 +2869,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "typos",
 		finding: {
+			severity: "hint",
 			server: "typos",
 			line: 3,
 			message: "`recieve` should be `receive`", // spellchecker:disable-line
@@ -2885,6 +2894,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "fallow",
 		finding: {
+			severity: "warning",
 			server: "fallow",
 			line: 4,
 			message: "Export 'unusedExport' is unused",
@@ -2899,6 +2909,9 @@ const LSP_FIXTURES = [
 		tools: ["fallow-lsp"],
 		auxiliaryServerIds: ["fallow"],
 		auxiliarySourceMatch: "fallow",
+		// The late-delivery layer turns it on as a user does: the flag (the
+		// config key is global-scope, so a project file cannot set it).
+		lateFlags: ["lens-fallow"],
 		gitInit: true,
 	},
 	// ast-grep no-sgconfig BASELINE (#239 Phase 2). NO sgconfig in the fixture, so
@@ -2909,6 +2922,7 @@ const LSP_FIXTURES = [
 	{
 		lang: "ast-grep-baseline",
 		finding: {
+			severity: "warning",
 			server: "ast-grep",
 			line: 5,
 			message: ".sort()/.toSorted() without a compare function",
@@ -7004,7 +7018,8 @@ export async function runLspLateDelivery({
 			push("skip", "unavailable (handshake did not complete)");
 			return;
 		}
-		const wanted = fx.finding?.message ?? fx.finding?.code;
+		// `told`: the words production prints, where `message` is a rule code.
+		const wanted = fx.finding?.told ?? fx.finding?.message ?? fx.finding?.code;
 		if (fx.noDiagnostics || !wanted) {
 			push("no-diagnostics", "no seeded finding to deliver");
 			return;
@@ -7019,6 +7034,8 @@ export async function runLspLateDelivery({
 				),
 				cleanText: fx.kit?.cleanText,
 				wanted,
+				severity: fx.finding?.severity,
+				flags: fx.lateFlags,
 				prepare: async () => {
 					const made = await (
 						deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace

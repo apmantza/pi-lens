@@ -104,4 +104,36 @@ describe("runLspLateDelivery", () => {
 		for (const f of fixtures)
 			expect(fs.existsSync(path.join(f.dir, f.file))).toBe(true);
 	});
+
+	// Recurrence (#6475): a code-only finding could never match the inline
+	// line, a hint was judged as an error, and opt-in fallow never started.
+	it("hands the driver each row's printed words, severity and flags", async () => {
+		const population = productionBudgetPopulation().filter((f) =>
+			["dockerfile-official", "shell", "fallow"].includes(f.lang),
+		);
+		const seen = new Map<string, unknown>();
+		await runLspLateDelivery({
+			deps: {
+				population,
+				census: Object.fromEntries(
+					population.map((f) => [f.lang, { state: "pass" }]),
+				),
+				driveLateDelivery: async (o: {
+					wanted: string;
+					severity?: string;
+					flags?: string[];
+					cleanText?: string;
+				}) => {
+					seen.set(o.severity + ":" + o.wanted.slice(0, 14), o.flags);
+					return { state: "pass", detail: "ok", attempts: [] };
+				},
+			},
+		});
+		expect([...seen.keys()].sort()).toEqual([
+			"hint:Double quote t",
+			"warning:Export 'unused",
+			"warning:JSON arguments",
+		]);
+		expect(seen.get("warning:Export 'unused")).toEqual(["lens-fallow"]);
+	});
 });

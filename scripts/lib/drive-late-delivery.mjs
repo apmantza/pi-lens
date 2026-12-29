@@ -45,11 +45,34 @@ const textOf = (content) =>
 				.map((block) => (block?.type === "text" ? block.text : ""))
 				.join("\n");
 
+/** The most held-back notes a "cannot tell" line is looked for with. */
+const MAX_HELD_NOTES = 100;
+
 /**
- * Judge one attempt's record. `inline` is a named third state: the answer was
- * in the write's own result, so nothing about late delivery was observed.
+ * Whether `text` announces held-back notes, in either form of its owner,
+ * `unknownNewnessLine` (`clients/transcript-delivery.ts`). A build without the
+ * owner announces nothing, so the warning stays unaccounted for.
  */
-export function judgeLateDelivery(record, { wanted, file, gateExpected }) {
+function countsNotes(text, unknownLine) {
+	if (!unknownLine) return false;
+	for (let n = 1; n <= MAX_HELD_NOTES; n++)
+		for (const more of [true, false])
+			if (String(text).includes(unknownLine(n, more))) return true;
+	return false;
+}
+
+/**
+ * Judge one attempt's record by the finding's own severity. An error (the
+ * default) is named once and holds the commit gate. A warning is named once,
+ * or, where pi-lens cannot tell the file is new, counted in the announced
+ * "cannot tell" line. A hint or info owes nothing inline. `inline` is a named
+ * third state: the answer was in the write's own result, so nothing about late
+ * delivery was observed.
+ */
+export function judgeLateDelivery(
+	record,
+	{ wanted, file, severity = "error", newFile = true, unknownLine },
+) {
 	if (record.failure)
 		return { state: "fail", detail: record.failure, faults: [record.failure] };
 	const has = (text) =>
@@ -60,18 +83,38 @@ export function judgeLateDelivery(record, { wanted, file, gateExpected }) {
 	const faults = [];
 	if (carriers.some((m) => m.tool === "write"))
 		return { state: "inline", detail: "arrived inline", faults };
-	if (carriers.length === 0) faults.push("lost: no message holds the finding");
+	const owesNothing = severity === "hint" || severity === "info";
+	// A count stands in for the name only of a warning, and only where pi-lens
+	// cannot tell the file is new.
+	const counted =
+		severity === "warning" && carriers.length === 0
+			? record.messages.find(
+					(m) =>
+						m.role !== "assistant" &&
+						m.tool !== "bash" &&
+						m.text.includes(file) &&
+						countsNotes(m.text, unknownLine),
+				)
+			: undefined;
+	if (carriers.length === 0 && !owesNothing) {
+		if (!counted) faults.push("lost: no message holds the finding");
+		else if (newFile)
+			faults.push("counted as unknown, not named, although the file is new");
+	}
 	if (carriers.length > 1)
 		faults.push(
 			`told ${carriers.length} times, in ${carriers.map((m) => m.customType ?? m.tool).join(" + ")}`,
 		);
 	// Only from the edit on: a warm-up's clean line was true when it was said.
 	const from = record.messages.findLastIndex((m) => m.text === "edit");
-	const arrivedAt = carriers[0]
-		? record.messages.indexOf(carriers[0])
-		: undefined;
-	const before = record.messages.slice(from + 1, arrivedAt);
-	const clean = before
+	// Through the arrival: a count may sit beside a clean line.
+	const arrived = carriers[0] ?? counted;
+	const before = record.messages.slice(
+		from + 1,
+		arrived ? record.messages.indexOf(arrived) + 1 : undefined,
+	);
+	// A hint is owed nothing, so a clean line about it is no fault.
+	const clean = (owesNothing ? [] : before)
 		.map((m) => m.text)
 		.find((text) =>
 			String(text)
@@ -95,15 +138,24 @@ export function judgeLateDelivery(record, { wanted, file, gateExpected }) {
 		surface !== SETTLE_TYPE
 	)
 		faults.push(`delivered by an unknown surface ${surface}`);
-	// Unstated: pi-lens's own entry says whether what it told was a blocker.
-	const expectGate = gateExpected ?? carriers.some((m) => m.blocking);
+	// An error always holds the gate; a lesser finding only when pi-lens itself
+	// told it as a blocker.
+	const expectGate =
+		severity === "error" || carriers.some((m) => m.blocking === true);
 	if (carriers.length > 0 && expectGate && !record.gate?.includes(GATE_BLOCK))
 		faults.push(
 			"the commit gate let a commit through after the error was told",
 		);
 	return faults.length > 0
 		? { state: "fail", detail: faults.join("; "), faults }
-		: { state: "pass", detail: `delivered once by ${surface}`, faults };
+		: { state: "pass", detail: passDetail(surface, counted), faults };
+}
+
+function passDetail(surface, counted) {
+	if (surface !== undefined) return `delivered once by ${surface}`;
+	return counted
+		? "counted in the cannot-tell-newness line"
+		: "nothing owed inline for a hint";
 }
 
 /**
@@ -143,7 +195,8 @@ export async function driveLateDelivery({
 	dirtyText,
 	cleanText,
 	wanted,
-	gateExpected,
+	severity,
+	flags = [],
 	prepare,
 	run = runChild,
 	freeze = canFreeze(),
@@ -161,10 +214,10 @@ export async function driveLateDelivery({
 		const fresh = prepare ? await prepare() : { workspace, file };
 		try {
 			await lspRunnerOnly(repoRoot, fresh.workspace);
-			fs.writeFileSync(
-				fresh.file,
-				mode === "natural" ? dirtyText : (cleanText ?? ""),
-			);
+			// The agent's write creates the file, so pi-lens can tell that all of
+			// it is new. The frozen attempt first needs it to warm the server.
+			if (mode === "natural") fs.rmSync(fresh.file, { force: true });
+			else fs.writeFileSync(fresh.file, cleanText ?? "");
 			const record = await run({
 				repoRoot,
 				workspace: fresh.workspace,
@@ -172,11 +225,13 @@ export async function driveLateDelivery({
 				dirtyText,
 				mode,
 				wanted,
+				flags,
 			});
 			const judged = judgeLateDelivery(record, {
 				wanted,
 				file: path.basename(fresh.file),
-				gateExpected,
+				severity,
+				unknownLine: await unknownLineOf(repoRoot),
 			});
 			attempts.push({ mode, ...judged, record });
 			if (judged.state !== "inline") break;
@@ -190,6 +245,17 @@ export async function driveLateDelivery({
 		detail: attempts.map((a) => `${a.mode}: ${a.detail}`).join("; "),
 		attempts,
 	};
+}
+
+async function unknownLineOf(repoRoot) {
+	const built = path.join(
+		repoRoot,
+		"dist",
+		"clients",
+		"transcript-delivery.js",
+	);
+	if (!fs.existsSync(built)) return undefined;
+	return (await import(pathToFileURL(built).href)).unknownNewnessLine;
 }
 
 function runChild(input) {
@@ -277,7 +343,7 @@ async function turnEndWaited() {
 
 async function childMain() {
 	const input = JSON.parse(fs.readFileSync(0, "utf8"));
-	const { repoRoot, workspace, file, dirtyText, mode, wanted } = input;
+	const { repoRoot, workspace, file, dirtyText, mode, wanted, flags } = input;
 	const { createRequire } = await import("node:module");
 	const require = createRequire(path.join(repoRoot, "package.json"));
 	const entryOf = (name) => {
@@ -320,10 +386,9 @@ async function childMain() {
 		agentDir,
 		modelRuntime,
 		extensionFlagValues: new Map(
-			["lens-guard", "no-autofix", "no-autoformat", "no-tests"].map((flag) => [
-				flag,
-				true,
-			]),
+			["lens-guard", "no-autofix", "no-autoformat", "no-tests", ...flags].map(
+				(flag) => [flag, true],
+			),
 		),
 		resourceLoaderOptions: {
 			additionalExtensionPaths: [path.join(repoRoot, "dist", "index.js")],
@@ -382,6 +447,7 @@ async function childMain() {
 			await sleep(LATE_WAIT_MS);
 			frozen = descendants(process.pid);
 			signalAll(frozen, "SIGSTOP");
+			fs.rmSync(file, { force: true });
 		}
 		queue.push(edit(), async () => {
 			signalAll(frozen, "SIGCONT");
