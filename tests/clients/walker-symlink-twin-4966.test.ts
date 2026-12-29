@@ -649,6 +649,11 @@ const EXEMPT: Readonly<Record<string, { reason: string; pinnedBy: string }>> = {
 			"the checkout-ownership walks start at the file's `realTarget` and the `realCwd` through `findNearestMarkerRootDetailed` (registered)",
 		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
 	},
+	"clients/dispatch/runners/utils/read-only-check.ts": {
+		reason:
+			"module-install resolution beside the resolved tool command: the climb starts from the real identity of the command path and its symlinked bin layout is pinned by the locator unit test",
+		pinnedBy: "tests/clients/dispatch/runners/utils/read-only-check.test.ts",
+	},
 };
 
 /**

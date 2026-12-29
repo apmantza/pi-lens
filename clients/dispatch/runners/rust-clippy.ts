@@ -20,6 +20,7 @@ import { cleanResult, findingsResult, hasEntries } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
@@ -115,14 +116,16 @@ const rustClippyRunner: RunnerDefinition = {
 		}
 
 		// Run cargo clippy on the package
-		const result = await safeSpawnAsync(
-			cargoExe,
-			["clippy", "--message-format=json", "-q"],
-			{
-				timeout: 60000,
-				cwd: cargoDir,
-			},
-		);
+		const invocation = await readOnlyCheckInvocation({
+			tool: "rust-clippy",
+			command: cargoExe,
+			cwd: cargoDir,
+			args: ["clippy", "--message-format=json", "-q"],
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+			timeout: 60000,
+			cwd: cargoDir,
+		});
 
 		// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
 		// print its JSON stream on every run, a clean one included (`compiler-

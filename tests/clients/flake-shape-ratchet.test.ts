@@ -1137,6 +1137,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a real ast-grep child applies ignore rules through its own file matcher",
 	},
+	// #5310: each row runs a real linter through its production runner; the
+	// read-only property lives in the tool's own config loader and fixer, which
+	// no doubled spawn exercises, and the skip probe asks cargo clippy --version
+	// in the test environment.
+	"real-process-spawn:clients/dispatch/runners/read-only-check-real.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"real linters prove a diagnostics pass leaves bytes untouched and still finds issues under project fix config; a fake spawn cannot exercise each tool's config loader or the cargo clippy probe",
+	},
 	// 2026-11-15 (#5621): the cells run the real ruff and eslint on given bytes
 	// and ask the real biome and oxlint CLIs whether they lint stdin at all; a
 	// double encodes the premise the cells check.

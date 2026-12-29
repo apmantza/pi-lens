@@ -37,6 +37,7 @@ import {
 	type ShapedReport,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 
 /** Every `golangci-lint run` output format except json (2.14.0 `run --help`). */
 const OTHER_OUTPUT_FORMATS = [
@@ -194,21 +195,22 @@ const golangciRunner: RunnerDefinition = {
 		// `output.formats` merge with the flags, so a config that prints any other
 		// format to stdout puts that text beside the JSON; every other format is
 		// pointed at nowhere (`--output.<format>.path=`), probed against 2.14.0.
-		// `--fix=false` (#5119): a project config with `issues.fix: true` makes
-		// `run` rewrite the file; the flag outranks the config file. Documented
-		// bool flag in v1 and v2, not probed here (no Go toolchain on the lane).
-		const result = await safeSpawnAsync(
-			cmd,
-			[
+		const invocation = await readOnlyCheckInvocation({
+			tool: "golangci-lint",
+			command: cmd,
+			cwd,
+			args: [
 				"run",
-				"--fix=false",
 				"--output.json.path=stdout",
 				...OTHER_OUTPUT_FORMATS.map((format) => `--output.${format}.path=`),
 				"--show-stats=false",
 				ctx.filePath,
 			],
-			{ timeout: 60000, cwd },
-		);
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+			timeout: 60000,
+			cwd,
+		});
 
 		// Exit table: 0 is clean-or-findings; 1 means issues, 3 failure,
 		// 4 timeout, and 5 missing config. Every nonzero code is a ran outcome

@@ -75,8 +75,8 @@ const MEMBERS: Readonly<Record<string, string>> = {
 	"utils/candidate-probe.ts": "not config: tool binary candidate probe",
 	"utils/ignore-anchor.ts":
 		"not config: reads the config file the config seam already found, only to anchor its ignore globs at the project root, and writes and removes the generated copy in a scratch directory (#5594)",
-	"utils/markdownlint-api.ts":
-		"not config: resolves the markdownlint package from node_modules",
+	"utils/read-only-check.ts":
+		"not config: locates the tool's own package.json beside the command or in the managed tools tree (#5310)",
 	"utils/runner-helpers.ts": "not config: tool binary availability probe",
 	"yaml-rule-parser.ts": "not config: reads ast-grep rule files",
 };

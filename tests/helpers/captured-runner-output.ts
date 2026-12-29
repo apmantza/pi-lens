@@ -460,3 +460,22 @@ export function probeCommandNames(
 	}
 	return [...names].sort();
 }
+
+/**
+ * A presence stub for one command on a test PATH: the executable itself, plus
+ * an importable stand-in package beside it (`<dir>/node_modules/<name>`). The
+ * read-only check for a `child` row (`markdownlint`, `stylelint`) refuses to run
+ * the plain command when no package sits beside it; a replay that answers the
+ * spawn through `safeSpawnAsync` only needs the package to be located, never
+ * executed.
+ */
+export function writePresenceStub(dir: string, name: string): void {
+	fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n", { mode: 0o755 });
+	const pkg = path.join(dir, "node_modules", name);
+	fs.mkdirSync(pkg, { recursive: true });
+	fs.writeFileSync(
+		path.join(pkg, "package.json"),
+		JSON.stringify({ name, exports: { ".": "./entry.mjs" } }),
+	);
+	fs.writeFileSync(path.join(pkg, "entry.mjs"), "export {};\n");
+}

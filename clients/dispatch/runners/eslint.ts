@@ -14,6 +14,7 @@ import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { getAutofixCapability } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -173,9 +174,11 @@ const eslintRunner: RunnerDefinition = {
 
 		// #5621: given bytes arrive on stdin under the file's real path, so the
 		// config, the ignores and the reported `filePath` are the file's.
-		const result = await safeSpawnAsync(
-			cmd,
-			[
+		const invocation = await readOnlyCheckInvocation({
+			tool: "eslint",
+			command: cmd,
+			cwd,
+			args: [
 				"--format",
 				"json",
 				"--no-error-on-unmatched-pattern",
@@ -183,12 +186,12 @@ const eslintRunner: RunnerDefinition = {
 					? [ctx.filePath]
 					: ["--stdin", "--stdin-filename", ctx.filePath]),
 			],
-			{
-				timeout: 30000,
-				cwd,
-				...(ctx.givenContent !== undefined && { input: ctx.givenContent }),
-			},
-		);
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
+			timeout: 30000,
+			cwd,
+			...(ctx.givenContent !== undefined && { input: ctx.givenContent }),
+		});
 
 		// Exit table: 0 is clean-or-findings, and 1/2 are ran outcomes whose
 		// JSON parser decides whether findings or a parse/config error reached the

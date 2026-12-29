@@ -12,6 +12,7 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
 	EMPTY_REPORT,
@@ -204,7 +205,13 @@ const sqlfluffRunner: RunnerDefinition = {
 		}
 		args.push(ctx.filePath);
 
-		const result = await safeSpawnAsync(cmd, args, {
+		const invocation = await readOnlyCheckInvocation({
+			tool: "sqlfluff",
+			command: cmd,
+			cwd,
+			args,
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 20000,
 			cwd,
 		});
