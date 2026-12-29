@@ -1149,10 +1149,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :183, :219, :416, :435, :458, :487, :491 (8 -> 7, #6385: owner walk reports or rethrows read errors)
 	"clients/single-flight.ts": {
-		silent: 1,
-		sites: "323b6e99c61f2f5f",
-		reason: PRE_RULE,
-	}, // :218
+		silent: 2,
+		sites: "cc4da8b761706d1e",
+		reason:
+			"the flight settlement handler, and unlessReleased (#5097), which rethrows all but the caller's own release",
+	}, // :261, :294
 	"clients/slow-fs.ts": {
 		silent: 2,
 		sites: "3fc6ed346e525631",
