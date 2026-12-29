@@ -20,6 +20,7 @@ import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { findNodeToolBinary } from "./package-manager.js";
 import { isFullyQualified, isUnderDir, normalizeMapKey } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
+import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
 import {
@@ -353,7 +354,9 @@ export { mapWithConcurrency };
 export class DependencyChecker {
 	/** Transient-aware availability memo — see `ensureAvailable` (#1467). */
 	private readonly availabilityLatch = createAvailabilityLatch();
-	private ensureInFlight: Promise<boolean> | null = null;
+	private readonly ensureFlight = createSingleFlight<boolean>({
+		releaseAbortedCallers: true,
+	});
 	private checkInFlight = new Map<string, Promise<DepCheckResult>>();
 	private scanInFlight = new Map<
 		string,
@@ -547,14 +550,7 @@ export class DependencyChecker {
 	async ensureAvailable(cwd = process.cwd()): Promise<boolean> {
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		if (this.ensureInFlight) return this.ensureInFlight;
-
-		this.ensureInFlight = this.doEnsureAvailable(cwd);
-		try {
-			return await this.ensureInFlight;
-		} finally {
-			this.ensureInFlight = null;
-		}
+		return this.ensureFlight.run("madge", () => this.doEnsureAvailable(cwd));
 	}
 
 	private async doEnsureAvailable(cwd: string): Promise<boolean> {

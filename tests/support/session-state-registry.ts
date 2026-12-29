@@ -1495,7 +1495,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "runner-helpers:correctedAvailabilityByCwd",
 		module: "dispatch/runners/utils/runner-helpers.ts",
 		state:
-			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallInFlightByCwd",
+			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallFlight",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2731,7 +2731,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #5410: 7 -> 8, then 8 -> 7 when `uncorrectedEmissionsByCwd` went with the
 	// compensating-row branch it fed. `toolBinaryCheckers`, one resolver checker per registry
 	// tool id; its per-cwd latches clear at the same generation bump.
-	"dispatch/runners/utils/runner-helpers.ts": 7,
+	// #5097: 7 -> 6, the per-cwd install map became a createSingleFlight instance.
+	"dispatch/runners/utils/runner-helpers.ts": 6,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
 	"disposition-publish.ts": 0,
 	"env-utils.ts": 1,
@@ -2805,7 +2806,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// getProcessSingleton, so the scan sees no module-scope container; the
 	// getProcessSingleton SIGNAL flags the file.
 	"host-version.ts": 0,
-	"installer/index.ts": 13,
+	// #5097: 13 -> 12, the ensure map became a createSingleFlight instance.
+	"installer/index.ts": 12,
 	"instance-registry-lock.ts": 0,
 	"instance-registry-tail.ts": 0,
 	"instance-registry.ts": 0,
