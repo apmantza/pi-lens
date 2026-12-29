@@ -850,7 +850,8 @@ type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
 /** How a coverage message names a file: its kind, else its extension. */
 function coverageLabel(ctx: DispatchContext): string {
 	return (
-		ctx.kind ?? (path.extname(ctx.filePath) || path.basename(ctx.filePath))
+		ctx.kind ??
+		(path.extname(ctx.filePath).toLowerCase() || path.basename(ctx.filePath))
 	);
 }
 

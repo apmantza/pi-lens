@@ -25,6 +25,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
+import { assertNonEmptyScan } from "../../support/sweep-kit.js";
 import { createTempFile, setupTestEnvironment } from "../test-utils.js";
 
 const fakeServer = path.resolve(
@@ -153,11 +154,10 @@ describe("every built-in server's extensions are checked on write", () => {
 			})),
 	);
 
-	it("walks a non-empty population", () => {
-		expect(claimed.map((c) => c.file)).toContain("/w/a.typ");
-	});
-
 	it("plans the lsp runner for each", () => {
+		// 51 servers when written; `.typ` is the one with no kind.
+		assertNonEmptyScan("built-in server extensions", claimed.length, 100);
+		expect(claimed.map((c) => c.file)).toContain("/w/a.typ");
 		const unchecked = claimed.filter(
 			({ file }) =>
 				!primaryGroupFor(file, detectFileKind(file), true)?.runnerIds.includes(
