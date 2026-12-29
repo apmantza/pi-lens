@@ -30,6 +30,7 @@ import {
 	expect,
 	it,
 	onTestFinished,
+	vi,
 } from "vitest";
 import {
 	neighbourShowsFinding,
@@ -91,6 +92,8 @@ type Shape = {
 	rechecks?: boolean;
 	/** The declared trait value; default "rechecks". */
 	trait?: "rechecks" | "when-forced";
+	/** #6708: the importer whose first re-send is dropped, or every one. */
+	drop?: { once?: string; never?: string };
 	/** The exporter's new bytes; default: the breaking edit. */
 	edit?: string;
 };
@@ -124,6 +127,10 @@ async function runShape(shape: Shape) {
 							FAKE_LSP_JDTLS_EARLY: shape.early,
 							FAKE_LSP_JDTLS_REVALIDATE: shape.revalidate,
 							FAKE_LSP_TRACE_FILE: trace,
+							...(shape.drop && {
+								FAKE_LSP_JDTLS_DROP: shape.drop.once ?? "none",
+								FAKE_LSP_JDTLS_NEVER: shape.drop.never ?? "",
+							}),
 						},
 					},
 				},
@@ -356,6 +363,46 @@ describe("push-only dependent whose only answer predates the edit (#5675)", () =
 		expect(r.bChanges).toBeLessThanOrEqual(1);
 		expect(r.cChanges).toBeLessThanOrEqual(1);
 		expect(r.bChanges + r.cChanges).toBeGreaterThanOrEqual(1);
+	}, 90_000);
+
+	// #6708: jdtls 1.63.0 cancels its validation job on a later didChange and
+	// forgets the files it had taken off its queue, so the cascade's burst of
+	// re-sends left some importers without any publish (java row 4/10 red).
+	it("asks the unanswered importer once more and reads both", async () => {
+		// The fast clock runs the graph build past the settle window.
+		vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "600000");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const r = await runShape({
+			early: "",
+			revalidate: "1",
+			drop: { once: "b.ts" },
+		});
+		expect({
+			b: r.verdict("src/b.ts"),
+			c: r.verdict("src/c.ts"),
+		}).toEqual({ b: "findings", c: "findings" });
+		// c answered its first re-send; b only the second.
+		expect([r.bChanges, r.cChanges]).toEqual([2, 1]);
+	}, 90_000);
+
+	it("leaves an importer unanswered twice unconfirmed, never clean", async () => {
+		// The fast clock runs the graph build past the settle window.
+		vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "600000");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const r = await runShape({
+			early: "",
+			revalidate: "1",
+			drop: { never: "b.ts" },
+		});
+		expect({
+			b: r.verdict("src/b.ts"),
+			c: r.verdict("src/c.ts"),
+		}).toEqual({ b: "unconfirmed", c: "findings" });
+		expect([r.bChanges, r.cChanges]).toEqual([2, 1]);
 	}, 90_000);
 });
 

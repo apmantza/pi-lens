@@ -92,6 +92,7 @@ import * as nodePath from "node:path";
 import {
 	CASCADE_NEIGHBOUR_BUDGET,
 	type CascadeBudgetZone,
+	cascadeSettleWaitMs,
 	deriveCascadeNeighbourBudget,
 } from "../cascade-budget.js";
 import {
@@ -708,6 +709,46 @@ interface EditWindow {
 	/** #6708: `serverCanBeAskedAgain` for one neighbour. */
 	canAskAgain: (neighborPath: string) => Promise<string | undefined>;
 }
+
+/**
+ * #6708: the first round of one cascade's neighbour touches. `member` wraps a
+ * neighbour's work; the `endOfFirstRound` it receives settles once every member
+ * has finished or is itself waiting there.
+ */
+function neighbourRound(size: number) {
+	let pending = size;
+	let end!: () => void;
+	const ended = new Promise<void>((resolve) => {
+		end = resolve;
+	});
+	return {
+		member:
+			<T>(
+				work: (
+					neighborPath: string,
+					endOfFirstRound: () => Promise<void>,
+				) => Promise<T>,
+			) =>
+			async (neighborPath: string): Promise<T> => {
+				let left = false;
+				const leave = () => {
+					if (left) return;
+					left = true;
+					if (--pending === 0) end();
+				};
+				try {
+					return await work(neighborPath, () => {
+						leave();
+						return ended;
+					});
+				} finally {
+					leave();
+				}
+			},
+	};
+}
+
+const timesAsked = (asks: number): string => (asks > 1 ? "twice" : "once");
 
 /**
  * #4486: an answer is an observation of the state this compute is asked about
@@ -2179,6 +2220,10 @@ export async function computeCascadeForFile(
 		let deferredTouches = 0;
 		let silentWaitTouches = 0;
 		let commandPullTouches = 0;
+		// #6708: neighbours whose re-send was made a second time, and how many
+		// of those answered it.
+		let reasked = 0;
+		let reaskAnswered = 0;
 		let coldTouches = 0;
 		let coldLoadingTouches = 0;
 		let passiveSnapshotHits = 0;
@@ -2424,358 +2469,564 @@ export async function computeCascadeForFile(
 			// - non-jsts neighbors (always touched)
 			// - autoPropagate neighbors whose snapshot was missing/stale (coldSnapshotPaths)
 			//   use a tighter 1000ms budget since the server is expected to be warm already.
+			// #6708: a burst of re-sends can make a server drop checks it had
+			// pending (jdtls 1.63.0 forgets the files of a validation job that a
+			// later didChange cancels), so the ones left unanswered are asked
+			// once more, together, after every neighbour's first round.
+			const firstRound = neighbourRound(
+				activePaths.length + coldSnapshotPaths.length,
+			);
+			/** Servers that answered at least one first re-send. */
+			const resendAnswered = new Set<string>();
 			const touchResults = await Promise.allSettled(
-				[...activePaths, ...coldSnapshotPaths].map(async (neighborPath) => {
-					const isColdSnapshot = coldSnapshotPaths.includes(neighborPath);
-					const neighborStart = Date.now();
-					const cacheKey = normalizeMapKey(neighborPath);
+				[...activePaths, ...coldSnapshotPaths].map(
+					firstRound.member(async (neighborPath, endOfFirstRound) => {
+						const isColdSnapshot = coldSnapshotPaths.includes(neighborPath);
+						const neighborStart = Date.now();
+						const cacheKey = normalizeMapKey(neighborPath);
 
-					// #1899: the A5 same-write cache read stood here. See the removal note
-					// at the module's cache declarations — the gate could only pass inside
-					// a single write, which never runs two cascades.
+						// #1899: the A5 same-write cache read stood here. See the removal note
+						// at the module's cache declarations — the gate could only pass inside
+						// a single write, which never runs two cascades.
 
-					const configuredServerCount =
-						getServersForFileWithConfig(neighborPath).length;
-					if (configuredServerCount === 0) {
-						noLspConfigured++;
-						noLspCandidatePaths.add(cacheKey);
-						logCascade({
-							phase: "neighbor_fallback",
-							filePath,
-							neighborFile: neighborPath,
-							fallbackUsed: false,
-							error: "no_lsp_server_configured",
-						});
-						return undefined;
-					}
+						const configuredServerCount =
+							getServersForFileWithConfig(neighborPath).length;
+						if (configuredServerCount === 0) {
+							noLspConfigured++;
+							noLspCandidatePaths.add(cacheKey);
+							logCascade({
+								phase: "neighbor_fallback",
+								filePath,
+								neighborFile: neighborPath,
+								fallbackUsed: false,
+								error: "no_lsp_server_configured",
+							});
+							return undefined;
+						}
 
-					// A6: async read to avoid blocking event loop on network-mounted drives
-					// #3481: stamped before the read; the touches below run after awaits,
-					// and the stamp keeps them from landing over a newer write's touch.
-					const readStamp = performance.now();
-					// #3573: the wall-clock twin, the confirmed touch's widget row's
-					// `observedAt`: a dependency written while the touch waits on the
-					// server is then newer than the row.
-					const readAtMs = Date.now();
-					const content = await nodeFs.promises.readFile(neighborPath, "utf8");
+						// A6: async read to avoid blocking event loop on network-mounted drives
+						// #3481: stamped before the read; the touches below run after awaits,
+						// and the stamp keeps them from landing over a newer write's touch.
+						const readStamp = performance.now();
+						// #3573: the wall-clock twin, the confirmed touch's widget row's
+						// `observedAt`: a dependency written while the touch waits on the
+						// server is then newer than the row.
+						const readAtMs = Date.now();
+						const content = await nodeFs.promises.readFile(
+							neighborPath,
+							"utf8",
+						);
 
-					// #458/#1444/#4485: tier-aware cascade-lane wait (cascade-tier.ts).
-					// A `command-pull` server is silent on clean but can be asked: it
-					// takes the waiting touch below, whose #707 sync confirm gets
-					// tsserver's verdict. A silent server with nothing to ask
-					// (`tier3-silent`, `collect-later`) is touched without collecting
-					// and given SILENT_PUSH_WAIT_MS to publish; silence leaves the
-					// neighbour unconfirmed and recorded outstanding, never clean.
-					// Ambiguous/missing capability data always classifies as "waits"
-					// (today's behavior). The whole attempt is try/caught: any
-					// surprise (a service shape that doesn't expose
-					// getCapabilitySnapshots/getClientForFile, a thrown rejection)
-					// falls through to the existing full-wait path below rather than
-					// skip the wait on a failure.
-					if (isTierAwareCascadeEnabled()) {
-						try {
-							const snapshots =
-								await capabilityReads.getCapabilitySnapshots(neighborPath);
-							const tier = classifyCascadeWaitTier(
-								lspService,
-								neighborPath,
-								snapshots,
-							);
-							if (tier === "command-pull") commandPullTouches++;
-							if (
-								tier === "tier3-silent" ||
-								tier === "collect-later" ||
-								tier === "diagnostics-unsupported"
-							) {
-								const spawnedForTouch =
-									await lspService.getClientForFile(neighborPath);
-								if (spawnedForTouch) {
-									const touchedClient = spawnedForTouch.client;
-									// #4485: the client-wide counter, read BEFORE the notify.
-									// A publish for THIS file stores the counter's then
-									// value as the file's version, so a file version above
-									// it proves a publish for this file after the touch;
-									// a sibling neighbour's publish cannot (#1531).
-									const versionBefore = touchedClient.diagnosticsVersion;
-									// Sampled BEFORE the touchFile notify: a publish landing
-									// in the notify→record gap must read as post-touch at
-									// reconcile time, never be misclassified as pre-touch
-									// (the reconcile compares this against the client's
-									// PER-FILE publish timestamp — see cascade-tier.ts).
-									const touchedAt = Date.now();
-									await lspService.touchFile(neighborPath, content, {
-										diagnostics: "none",
-										collectDiagnostics: false,
-										silent: true,
-										source: "cascade",
-										clientScope: "primary",
-										readStamp,
-									});
-									if (tier === "diagnostics-unsupported") {
-										logCascade({
-											phase: "cascade_skip",
-											filePath,
-											neighborFile: neighborPath,
-											durationMs: Date.now() - neighborStart,
-											lspServerCount: configuredServerCount,
-											coldSnapshot: isColdSnapshot,
-											metadata: {
-												serverId: spawnedForTouch.client.serverId,
-												waitTier: tier,
-											},
+						// #458/#1444/#4485: tier-aware cascade-lane wait (cascade-tier.ts).
+						// A `command-pull` server is silent on clean but can be asked: it
+						// takes the waiting touch below, whose #707 sync confirm gets
+						// tsserver's verdict. A silent server with nothing to ask
+						// (`tier3-silent`, `collect-later`) is touched without collecting
+						// and given SILENT_PUSH_WAIT_MS to publish; silence leaves the
+						// neighbour unconfirmed and recorded outstanding, never clean.
+						// Ambiguous/missing capability data always classifies as "waits"
+						// (today's behavior). The whole attempt is try/caught: any
+						// surprise (a service shape that doesn't expose
+						// getCapabilitySnapshots/getClientForFile, a thrown rejection)
+						// falls through to the existing full-wait path below rather than
+						// skip the wait on a failure.
+						if (isTierAwareCascadeEnabled()) {
+							try {
+								const snapshots =
+									await capabilityReads.getCapabilitySnapshots(neighborPath);
+								const tier = classifyCascadeWaitTier(
+									lspService,
+									neighborPath,
+									snapshots,
+								);
+								if (tier === "command-pull") commandPullTouches++;
+								if (
+									tier === "tier3-silent" ||
+									tier === "collect-later" ||
+									tier === "diagnostics-unsupported"
+								) {
+									const spawnedForTouch =
+										await lspService.getClientForFile(neighborPath);
+									if (spawnedForTouch) {
+										const touchedClient = spawnedForTouch.client;
+										// #4485: the client-wide counter, read BEFORE the notify.
+										// A publish for THIS file stores the counter's then
+										// value as the file's version, so a file version above
+										// it proves a publish for this file after the touch;
+										// a sibling neighbour's publish cannot (#1531).
+										const versionBefore = touchedClient.diagnosticsVersion;
+										// Sampled BEFORE the touchFile notify: a publish landing
+										// in the notify→record gap must read as post-touch at
+										// reconcile time, never be misclassified as pre-touch
+										// (the reconcile compares this against the client's
+										// PER-FILE publish timestamp — see cascade-tier.ts).
+										const touchedAt = Date.now();
+										await lspService.touchFile(neighborPath, content, {
+											diagnostics: "none",
+											collectDiagnostics: false,
+											silent: true,
+											source: "cascade",
+											clientScope: "primary",
+											readStamp,
 										});
-										return undefined;
-									}
-									silentWaitTouches++;
-									await touchedClient.waitForDiagnostics(
-										neighborPath,
-										SILENT_PUSH_WAIT_MS,
-										{ minVersion: versionBefore },
-									);
-									// The client's own per-file read: what the publish
-									// after the touch left (an empty list is a clean answer).
-									const published =
-										touchedClient.getDiagnosticsVersionForPath(neighborPath) >
-										versionBefore
-											? touchedClient.getDiagnostics(neighborPath)
-											: undefined;
-									if (published) {
-										// A publish for this file after the touch: a confirmed
-										// observation, reconciled like the waiting path's.
-										const diags = cascadeDisplay(
-											published,
+										if (tier === "diagnostics-unsupported") {
+											logCascade({
+												phase: "cascade_skip",
+												filePath,
+												neighborFile: neighborPath,
+												durationMs: Date.now() - neighborStart,
+												lspServerCount: configuredServerCount,
+												coldSnapshot: isColdSnapshot,
+												metadata: {
+													serverId: spawnedForTouch.client.serverId,
+													waitTier: tier,
+												},
+											});
+											return undefined;
+										}
+										silentWaitTouches++;
+										await touchedClient.waitForDiagnostics(
 											neighborPath,
-											content,
+											SILENT_PUSH_WAIT_MS,
+											{ minVersion: versionBefore },
 										);
-										producedLspData = true;
-										observedPaths.push(neighborPath);
+										// The client's own per-file read: what the publish
+										// after the touch left (an empty list is a clean answer).
+										const published =
+											touchedClient.getDiagnosticsVersionForPath(neighborPath) >
+											versionBefore
+												? touchedClient.getDiagnostics(neighborPath)
+												: undefined;
+										if (published) {
+											// A publish for this file after the touch: a confirmed
+											// observation, reconciled like the waiting path's.
+											const diags = cascadeDisplay(
+												published,
+												neighborPath,
+												content,
+											);
+											producedLspData = true;
+											observedPaths.push(neighborPath);
+											const durationMs = Date.now() - neighborStart;
+											logCascade({
+												phase: "neighbor_touch",
+												filePath,
+												neighborFile: neighborPath,
+												diagnosticCount: diags.length,
+												durationMs,
+												lspTouched: true,
+												lspServerCount: configuredServerCount,
+												coldSnapshot: isColdSnapshot,
+												metadata: {
+													serverId: touchedClient.serverId,
+													waitTier: tier,
+													silentWait: "answered",
+												},
+											});
+											reconcileCascadeNeighborLspErrors(
+												neighborPath,
+												cascadeReconcilableLspErrors(published, neighborPath),
+												widgetOrder,
+												readAtMs,
+											);
+											return {
+												filePath: neighborPath,
+												reason: neighborReason(
+													importerSet,
+													callerSet,
+													neighborPath,
+												),
+												diagnostics: diags,
+												lspTouched: true as const,
+												checkedAt: readAtMs,
+												durationMs,
+											} satisfies CascadeResult["neighbors"][number];
+										}
+										// Silence through the wait: the neighbour is unconfirmed
+										// (the run says so) and stays outstanding for turn_end's
+										// peek and the quiet window.
+										const recordTouch = () =>
+											recordOutstandingCascadeTouch({
+												filePath: neighborPath,
+												serverId: touchedClient.serverId,
+												touchedAt,
+												client: new WeakRef(touchedClient),
+												...(sessionOwner
+													? {
+															owner: sessionOwner.scope,
+															ownerCell: sessionOwner.cell,
+														}
+													: {}),
+											});
+										recordTouch();
+										noteUnconfirmed(
+											touchedClient.serverId,
+											"no-answer",
+											SILENT_PUSH_WAIT_MS,
+											neighborPath,
+										);
 										const durationMs = Date.now() - neighborStart;
+										if (tier === "collect-later") collectLaterSkipped++;
+										deferredTouches++;
 										logCascade({
-											phase: "neighbor_touch",
+											phase: "cascade_tier3_skip",
 											filePath,
 											neighborFile: neighborPath,
-											diagnosticCount: diags.length,
 											durationMs,
-											lspTouched: true,
 											lspServerCount: configuredServerCount,
 											coldSnapshot: isColdSnapshot,
 											metadata: {
 												serverId: touchedClient.serverId,
 												waitTier: tier,
-												silentWait: "answered",
+												silentWait: "unconfirmed",
+												silentWaitMs: SILENT_PUSH_WAIT_MS,
 											},
 										});
-										reconcileCascadeNeighborLspErrors(
-											neighborPath,
-											cascadeReconcilableLspErrors(published, neighborPath),
-											widgetOrder,
-											readAtMs,
-										);
-										return {
-											filePath: neighborPath,
-											reason: neighborReason(
-												importerSet,
-												callerSet,
-												neighborPath,
-											),
-											diagnostics: diags,
-											lspTouched: true as const,
-											checkedAt: readAtMs,
-											durationMs,
-										} satisfies CascadeResult["neighbors"][number];
+										// Not an answer (#240 doctrine). Return undefined: the
+										// degraded-fallback path below still has a chance to
+										// surface a post-edit passive snapshot.
+										return undefined;
 									}
-									// Silence through the wait: the neighbour is unconfirmed
-									// (the run says so) and stays outstanding for turn_end's
-									// peek and the quiet window.
-									const recordTouch = () =>
-										recordOutstandingCascadeTouch({
-											filePath: neighborPath,
-											serverId: touchedClient.serverId,
-											touchedAt,
-											client: new WeakRef(touchedClient),
-											...(sessionOwner
-												? {
-														owner: sessionOwner.scope,
-														ownerCell: sessionOwner.cell,
-													}
-												: {}),
-										});
-									recordTouch();
-									noteUnconfirmed(
-										touchedClient.serverId,
-										"no-answer",
-										SILENT_PUSH_WAIT_MS,
-										neighborPath,
-									);
-									const durationMs = Date.now() - neighborStart;
-									if (tier === "collect-later") collectLaterSkipped++;
-									deferredTouches++;
-									logCascade({
-										phase: "cascade_tier3_skip",
-										filePath,
-										neighborFile: neighborPath,
-										durationMs,
-										lspServerCount: configuredServerCount,
-										coldSnapshot: isColdSnapshot,
-										metadata: {
-											serverId: touchedClient.serverId,
-											waitTier: tier,
-											silentWait: "unconfirmed",
-											silentWaitMs: SILENT_PUSH_WAIT_MS,
-										},
-									});
-									// Not an answer (#240 doctrine). Return undefined: the
-									// degraded-fallback path below still has a chance to
-									// surface a post-edit passive snapshot.
-									return undefined;
+								}
+							} catch (tierErr) {
+								dbg?.(
+									`cascade tier-aware skip attempt failed for ${neighborPath}, falling back to full wait: ${tierErr}`,
+								);
+							}
+						}
+
+						// Open with silent=true (suppresses didChangeWatchedFiles rechecks, C2)
+						// and collect diagnostics from the same touched clients.
+						// Cold-snapshot neighbors (autoPropagate LSP, server warm) use a tighter
+						// 1000ms budget — they should respond quickly; we'd rather return zero
+						// than block cascade for 2s on a slow open.
+						// F1: this is the ONE remaining outcome after the silent-push path
+						// has been ruled out — a genuine active LSP touch is being issued
+						// right now. Count it here (an attempt, whether it resolves, times
+						// out, or the promise rejects below in the allSettled catch) rather
+						// than from `coldSnapshotPaths`, which is finalized before any of the
+						// above checks run.
+						coldTouches++;
+						// #1720: language-server scope only, matching the tier-aware touch
+						// above (`clientScope: "primary"`, integration.ts:1826). A neighbor's
+						// content did not change — only its import target did — so an
+						// auxiliary scanner's (ast-grep/opengrep/typos) file-local verdict for
+						// it cannot have changed; only cross-file type semantics (the
+						// language server) can. `reconcileCascadeNeighborLspErrors` already
+						// merges errors-only and preserves the neighbor's existing aux
+						// findings by construction (see its doc comment and
+						// `cascadeReconcilableLspErrors` above), so an `"all"`-scope touch
+						// paid full aux notify traffic and aux confirmation-wait latency for
+						// a re-derivation nothing downstream ever reads. `"primary"` resolves
+						// per `neighborPath` (`getClientForFile` → `getServersForFileWithConfig`),
+						// so a multi-language neighbor still gets its OWN language server,
+						// not the primary edit's.
+						let touchedAt = Date.now();
+						const touchNeighbor = (resendUnchanged: boolean) => {
+							touchedAt = Date.now();
+							return lspService.touchFile(neighborPath, content, {
+								diagnostics: "document",
+								collectDiagnostics: true,
+								maxClientWaitMs: isColdSnapshot ? 1000 : 2000,
+								silent: true,
+								source: "cascade",
+								clientScope: "primary",
+								readStamp,
+								nameUnansweredPrimaries: true,
+								...(resendUnchanged && { resendUnchanged: true }),
+							});
+						};
+						const firstTouch = await touchNeighbor(false);
+						// #5675: the answer this touch reused predates the run, and a
+						// push-only server (jdtls) republishes a dependent when ITS model
+						// changes, never because it was asked: it republished one importer
+						// before this run started and left the other on its warm-up answer.
+						// The touch above sent nothing (same bytes, debounced), so nothing
+						// has asked since the exporter changed. Ask once, by sending the
+						// document again: a re-sent document is the one request such a
+						// server takes, but only a server declared to re-check unchanged
+						// bytes (`resendRecheck`, #4782; the touch result says so): one that
+						// publishes nothing for them would lose this very answer with none
+						// coming. Once per neighbour per run, and the answer decides
+						// as the first would have: a re-touch that still reads pre-edit,
+						// came back inconclusive or timed out leaves the neighbour
+						// unconfirmed through the branches below, and one that throws is
+						// the touch-error fallback's case, the same as a first touch that
+						// throws. Not for `primary-unavailable`: its reused answer belongs
+						// to an alternate, and re-sending to the missing primary asks no one.
+						const firstReused =
+							firstTouch !== undefined &&
+							firstTouch.inconclusiveReason !== "primary-unavailable" &&
+							(await isPreEditAnswer(firstTouch, neighborPath, editWindow))
+								? readReusedAnswer(firstTouch)
+								: undefined;
+						const retouchedAnswer = firstReused?.rechecks
+							? firstReused
+							: undefined;
+						const retouched = retouchedAnswer !== undefined;
+						let asks = 0;
+						let rawDiags = firstTouch;
+						if (retouchedAnswer !== undefined) {
+							asks = 1;
+							const budgetMs = isColdSnapshot ? 1000 : 2000;
+							const ranOut = async (answer: TouchFileResult) =>
+								(await isPreEditAnswer(answer, neighborPath, editWindow)) ||
+								(readInconclusive(answer) &&
+									(answer?.inconclusiveReason ?? "diagnostics-wait") ===
+										"diagnostics-wait");
+							let again = await touchNeighbor(true);
+							if (again && !(await ranOut(again))) {
+								resendAnswered.add(retouchedAnswer.serverId);
+							} else if (again) {
+								await endOfFirstRound();
+								// A server that answered no re-send at all is silent or
+								// hung, and another round would only spend the budget. The
+								// round must also end inside turn_end's settle window, and
+								// a replaced session or a newer exporter write owns its own
+								// cascade.
+								if (
+									resendAnswered.has(retouchedAnswer.serverId) &&
+									Date.now() - cascadeStart + budgetMs <=
+										cascadeSettleWaitMs() &&
+									!lspService.checkDestroyed() &&
+									sessionOwner?.scope.isLive() !== false &&
+									lspService.getTrackedContent?.(normalizedFile, cwd)?.hash ===
+										sent?.hash
+								) {
+									asks = 2;
+									reasked++;
+									again = await touchNeighbor(true);
+									if (again && !(await ranOut(again))) reaskAnswered++;
 								}
 							}
-						} catch (tierErr) {
-							dbg?.(
-								`cascade tier-aware skip attempt failed for ${neighborPath}, falling back to full wait: ${tierErr}`,
-							);
+							rawDiags = again ?? firstTouch;
 						}
-					}
-
-					// Open with silent=true (suppresses didChangeWatchedFiles rechecks, C2)
-					// and collect diagnostics from the same touched clients.
-					// Cold-snapshot neighbors (autoPropagate LSP, server warm) use a tighter
-					// 1000ms budget — they should respond quickly; we'd rather return zero
-					// than block cascade for 2s on a slow open.
-					// F1: this is the ONE remaining outcome after the silent-push path
-					// has been ruled out — a genuine active LSP touch is being issued
-					// right now. Count it here (an attempt, whether it resolves, times
-					// out, or the promise rejects below in the allSettled catch) rather
-					// than from `coldSnapshotPaths`, which is finalized before any of the
-					// above checks run.
-					coldTouches++;
-					// #1720: language-server scope only, matching the tier-aware touch
-					// above (`clientScope: "primary"`, integration.ts:1826). A neighbor's
-					// content did not change — only its import target did — so an
-					// auxiliary scanner's (ast-grep/opengrep/typos) file-local verdict for
-					// it cannot have changed; only cross-file type semantics (the
-					// language server) can. `reconcileCascadeNeighborLspErrors` already
-					// merges errors-only and preserves the neighbor's existing aux
-					// findings by construction (see its doc comment and
-					// `cascadeReconcilableLspErrors` above), so an `"all"`-scope touch
-					// paid full aux notify traffic and aux confirmation-wait latency for
-					// a re-derivation nothing downstream ever reads. `"primary"` resolves
-					// per `neighborPath` (`getClientForFile` → `getServersForFileWithConfig`),
-					// so a multi-language neighbor still gets its OWN language server,
-					// not the primary edit's.
-					let touchedAt = Date.now();
-					const touchNeighbor = (resendUnchanged: boolean) => {
-						touchedAt = Date.now();
-						return lspService.touchFile(neighborPath, content, {
-							diagnostics: "document",
-							collectDiagnostics: true,
-							maxClientWaitMs: isColdSnapshot ? 1000 : 2000,
-							silent: true,
-							source: "cascade",
-							clientScope: "primary",
-							readStamp,
-							nameUnansweredPrimaries: true,
-							...(resendUnchanged && { resendUnchanged: true }),
-						});
-					};
-					const firstTouch = await touchNeighbor(false);
-					// #5675: the answer this touch reused predates the run, and a
-					// push-only server (jdtls) republishes a dependent when ITS model
-					// changes, never because it was asked: it republished one importer
-					// before this run started and left the other on its warm-up answer.
-					// The touch above sent nothing (same bytes, debounced), so nothing
-					// has asked since the exporter changed. Ask once, by sending the
-					// document again: a re-sent document is the one request such a
-					// server takes, but only a server declared to re-check unchanged
-					// bytes (`resendRecheck`, #4782; the touch result says so): one that
-					// publishes nothing for them would lose this very answer with none
-					// coming. Once per neighbour per run, and the answer decides
-					// as the first would have: a re-touch that still reads pre-edit,
-					// came back inconclusive or timed out leaves the neighbour
-					// unconfirmed through the branches below, and one that throws is
-					// the touch-error fallback's case, the same as a first touch that
-					// throws. Not for `primary-unavailable`: its reused answer belongs
-					// to an alternate, and re-sending to the missing primary asks no one.
-					const firstReused =
-						firstTouch !== undefined &&
-						firstTouch.inconclusiveReason !== "primary-unavailable" &&
-						(await isPreEditAnswer(firstTouch, neighborPath, editWindow))
-							? readReusedAnswer(firstTouch)
-							: undefined;
-					const retouchedAnswer = firstReused?.rechecks
-						? firstReused
-						: undefined;
-					const retouched = retouchedAnswer !== undefined;
-					const rawDiags = retouched
-						? ((await touchNeighbor(true)) ?? firstTouch)
-						: firstTouch;
-					if (!rawDiags) {
-						// #3483: the idle reset can destroy the service this compute
-						// captured while neighbours are still being touched; both
-						// destroyed returns in touchFile (entry and client acquire)
-						// come back undefined. Keep the neighbour as unconfirmed, or
-						// the run silently loses it and can read "clean".
-						if (!lspService.checkDestroyed()) {
-							// #6708: an ask that came back with nothing, named under its server.
-							const asked = await editWindow.canAskAgain(neighborPath);
-							if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath);
+						if (!rawDiags) {
+							// #3483: the idle reset can destroy the service this compute
+							// captured while neighbours are still being touched; both
+							// destroyed returns in touchFile (entry and client acquire)
+							// come back undefined. Keep the neighbour as unconfirmed, or
+							// the run silently loses it and can read "clean".
+							if (!lspService.checkDestroyed()) {
+								// #6708: an ask that came back with nothing, named under its server.
+								const asked = await editWindow.canAskAgain(neighborPath);
+								if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath);
+								return undefined;
+							}
+							const durationMs = Date.now() - neighborStart;
+							logCascade({
+								phase: "neighbor_touch",
+								filePath,
+								neighborFile: neighborPath,
+								diagnosticCount: 0,
+								durationMs,
+								lspTouched: true,
+								lspServerCount: configuredServerCount,
+								coldSnapshot: isColdSnapshot,
+								metadata: {
+									inconclusive: true,
+									inconclusiveReason: "service-destroyed",
+								},
+							});
+							return {
+								filePath: neighborPath,
+								reason: neighborReason(importerSet, callerSet, neighborPath),
+								diagnostics: [],
+								lspTouched: true as const,
+								inconclusive: true as const,
+								durationMs,
+							} satisfies CascadeResult["neighbors"][number];
+						}
+						// #4403 round 4 (N2): no primary answered, and the touch says
+						// why. That is not an inconclusive re-check of this neighbour;
+						// it holds for every file the server serves, so the run names
+						// the server once (`splitCascadeUnansweredPrimaries`) instead of
+						// listing each neighbour.
+						// `resolveTouchVerdict` gives this reason only with the ids.
+						if (rawDiags.inconclusiveReason === "primary-unavailable") {
+							const serverIds = rawDiags.inconclusiveServerIds ?? [];
+							const cause = rawDiags.primaryUnavailableCause ?? "unstarted";
+							// #5014 r2 (F2): a `fallbackFor` alternate can answer while its
+							// owner is named here. Its findings are delivered beside the
+							// line; they never confirm the neighbour (no reconcile, no
+							// observation).
+							// #5034 r7: and only when they describe this run's bytes. An
+							// answer from before the edit (#5040, the rule the branch below
+							// applies) or one computed for other bytes than disk (#1095, the
+							// rule the runner applies to this touch shape, #5034 r3 F7) is
+							// withheld; the line stays, so the neighbour never reads clean.
+							const preEditAnswer = (await isPreEditAnswer(
+								rawDiags,
+								neighborPath,
+								editWindow,
+							))
+								? readReusedAnswer(rawDiags)
+								: undefined;
+							const bindingRejected =
+								readBoundToCurrentDisk(rawDiags) === false;
+							const diags =
+								preEditAnswer || bindingRejected
+									? []
+									: cascadeDisplay(rawDiags.diags, neighborPath, content);
+							const durationMs = Date.now() - neighborStart;
+							logCascade({
+								phase: "neighbor_touch",
+								filePath,
+								neighborFile: neighborPath,
+								diagnosticCount: diags.length,
+								durationMs,
+								lspTouched: true,
+								lspServerCount: configuredServerCount,
+								coldSnapshot: isColdSnapshot,
+								metadata: {
+									inconclusive: true,
+									...readInconclusiveAttribution(rawDiags),
+									primaryUnavailableCause: cause,
+									...(preEditAnswer && {
+										preEditAnswer: true,
+										answerServerId: preEditAnswer.serverId,
+										answerPublishedAt: preEditAnswer.publishedAt,
+										cascadeStart,
+										editSentAt,
+									}),
+									...(bindingRejected && {
+										bindingState: bindingStateLabel(false),
+									}),
+								},
+							});
+							return {
+								filePath: neighborPath,
+								reason: neighborReason(importerSet, callerSet, neighborPath),
+								diagnostics: diags,
+								lspTouched: true as const,
+								primaryUnavailable: { serverIds: [...serverIds], cause },
+								durationMs,
+							} satisfies CascadeResult["neighbors"][number];
+						}
+						// #5040: the answer exists, but it predates this run's edit. A
+						// push-only server (jdtls) publishes for a dependent when ITS model
+						// changes, not when we ask, so a notify-skipped touch of unchanged
+						// content reports whatever the server last published — possibly from
+						// before the exporter changed. That is not an observation of the
+						// post-edit state, so it is neither an answer to display nor a
+						// confirmed clean: the neighbour is named unconfirmed and the run
+						// never reads `clean` for it (the same refusal the passive snapshot
+						// and both fallbacks already make, #4486).
+						const reusedAnswer = readReusedAnswer(rawDiags);
+						if (
+							(await isPreEditAnswer(rawDiags, neighborPath, editWindow)) &&
+							reusedAnswer !== undefined
+						) {
+							const durationMs = Date.now() - neighborStart;
+							noteUnconfirmed(
+								reusedAnswer.serverId,
+								"pre-edit-answer",
+								0,
+								neighborPath,
+							);
+							// One counted record per server and path: the reason a run cannot
+							// answer for this neighbour is field evidence (is this server ever
+							// re-publishing its dependents?), so it is a count, not a
+							// once-per-session flag.
+							incrementDegradationCount({
+								kind: "cascade-pre-edit-answer",
+								subject: `${reusedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
+								reason: `no publication for this dependent since the edit, so the cached answer is ${Math.max(0, editSentAt - reusedAnswer.publishedAt)} ms older than the edit${asks > 0 ? ` (re-touched ${timesAsked(asks)}, and the server did not answer)` : ""}`,
+							});
+							logCascade({
+								phase: "neighbor_touch",
+								filePath,
+								neighborFile: neighborPath,
+								diagnosticCount: 0,
+								durationMs,
+								lspTouched: true,
+								lspServerCount: configuredServerCount,
+								coldSnapshot: isColdSnapshot,
+								metadata: {
+									preEditAnswer: true,
+									answerServerId: reusedAnswer.serverId,
+									answerPublishedAt: reusedAnswer.publishedAt,
+									cascadeStart,
+									editSentAt,
+									answerAgeMs: cascadeStart - reusedAnswer.publishedAt,
+									...(retouched && { retouched: true }),
+								},
+							});
+							// Not an answer (#240 doctrine): the degraded-fallback path below
+							// still has a chance to surface a post-edit passive snapshot.
 							return undefined;
 						}
-						const durationMs = Date.now() - neighborStart;
-						logCascade({
-							phase: "neighbor_touch",
-							filePath,
-							neighborFile: neighborPath,
-							diagnosticCount: 0,
-							durationMs,
-							lspTouched: true,
-							lspServerCount: configuredServerCount,
-							coldSnapshot: isColdSnapshot,
-							metadata: {
-								inconclusive: true,
-								inconclusiveReason: "service-destroyed",
-							},
-						});
-						return {
-							filePath: neighborPath,
-							reason: neighborReason(importerSet, callerSet, neighborPath),
-							diagnostics: [],
-							lspTouched: true as const,
-							inconclusive: true as const,
-							durationMs,
-						} satisfies CascadeResult["neighbors"][number];
-					}
-					// #4403 round 4 (N2): no primary answered, and the touch says
-					// why. That is not an inconclusive re-check of this neighbour;
-					// it holds for every file the server serves, so the run names
-					// the server once (`splitCascadeUnansweredPrimaries`) instead of
-					// listing each neighbour.
-					// `resolveTouchVerdict` gives this reason only with the ids.
-					if (rawDiags.inconclusiveReason === "primary-unavailable") {
-						const serverIds = rawDiags.inconclusiveServerIds ?? [];
-						const cause = rawDiags.primaryUnavailableCause ?? "unstarted";
-						// #5014 r2 (F2): a `fallbackFor` alternate can answer while its
-						// owner is named here. Its findings are delivered beside the
-						// line; they never confirm the neighbour (no reconcile, no
-						// observation).
-						// #5034 r7: and only when they describe this run's bytes. An
-						// answer from before the edit (#5040, the rule the branch below
-						// applies) or one computed for other bytes than disk (#1095, the
-						// rule the runner applies to this touch shape, #5034 r3 F7) is
-						// withheld; the line stays, so the neighbour never reads clean.
-						const preEditAnswer = (await isPreEditAnswer(
-							rawDiags,
-							neighborPath,
-							editWindow,
-						))
-							? readReusedAnswer(rawDiags)
-							: undefined;
+						// #1093/#571/#1095: a touch result is only a CONFIRMED observation of the
+						// neighbor's current on-disk state when it is neither `inconclusive` (the
+						// notify/diagnostics wait lapsed — e.g. the tight 1000ms cold-snapshot
+						// budget on a slow server) NOR bound-false (`binding.boundToCurrentDisk
+						// === false` — the diagnostics were computed against a different disk state
+						// than what's on disk now). Either disqualifier means a resolved `[]` is
+						// NOT a confirmed clean: treating it as one would WIPE a live footer finding
+						// (the #533 false-clean trap, worse than the stale-display bug). Both flags
+						// are folded into `isConfirmedTouch` so no gate below can miss one. A
+						// confirmed result reconciles and counts as this run's observation of
+						// the neighbour (#4487); an unconfirmed one does neither.
+						// #5040: the age axis is NOT folded in: it is refused above, in the
+						// branch that also records the ledger row, because it applies to the
+						// CLEAN claim and to the findings alike and returns before this read.
+						const confirmed = isConfirmedTouch(rawDiags);
 						const bindingRejected = readBoundToCurrentDisk(rawDiags) === false;
-						const diags =
-							preEditAnswer || bindingRejected
-								? []
-								: cascadeDisplay(rawDiags.diags, neighborPath, content);
+						const inconclusive = readInconclusive(rawDiags);
+						// #5675: the re-touch itself did not conclude (its notify write or its
+						// diagnostics wait lapsed). The neighbour is unconfirmed below, as any
+						// inconclusive touch is; this is the one counted record of why, in the
+						// pre-edit answer's own kind, because the reused answer that sent it
+						// here is no longer on the result.
+						if (inconclusive && retouchedAnswer !== undefined) {
+							incrementDegradationCount({
+								kind: "cascade-pre-edit-answer",
+								subject: `${retouchedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
+								reason: `re-touched ${timesAsked(asks)} and the re-touch did not conclude (its notify write or diagnostics wait lapsed)`,
+							});
+						}
+						// #1470/#1493: the third, independent reason a touch is unconfirmed — an
+						// auxiliary that never reported, cut off by our grace timer or silent
+						// with nothing published for this content. Logged alongside the other two
+						// so cascade.log alone still tells the three apart.
+						const unconfirmedServerIds = touchCoverageGap(rawDiags);
+						// #692: `source: "cascade"` no longer overrides `rule` (see the
+						// doc comment on the sibling call above) — dropped rather than
+						// migrated to `scanOrigin` since cascade output never touches
+						// persisted widget/dedup state.
+						// #1179: the severity filter inside `cascadeDisplay` operates on
+						// `rawDiags.diags`; the `inconclusive`/`binding` flags read above
+						// stay on the `rawDiags` wrapper and are unaffected (the shape-5 fix).
+						// #3157 site 2 of 4: the fresh in-lane touch. `content` is the copy
+						// this touch was computed against — no second read.
+						// #5051: bound-false answers are not displayed either. Rows computed
+						// for bytes the neighbour no longer holds are not this edit's
+						// cascade error; the runner withholds the same rows (#5017 L, one
+						// reader: `readBoundToCurrentDisk`), as the primary-unavailable
+						// branch above does (#5034 r7). The neighbour stays in the result,
+						// flagged `inconclusive` below, so the run owes it its line and
+						// never reads clean.
+						const diags = bindingRejected
+							? []
+							: cascadeDisplay(rawDiags.diags, neighborPath, content);
 						const durationMs = Date.now() - neighborStart;
+						const inconclusiveIds = rawDiags.inconclusiveServerIds?.length
+							? rawDiags.inconclusiveServerIds
+							: (rawDiags.coldSpawnServerIds ?? []);
+						const coldLoadingServerIds =
+							isTierAwareCascadeEnabled() &&
+							inconclusive &&
+							(rawDiags.inconclusiveReason ?? "diagnostics-wait") ===
+								"diagnostics-wait"
+								? inconclusiveIds.filter((id) =>
+										(rawDiags.coldSpawnServerIds ?? []).includes(id),
+									)
+								: [];
+
+						// #1899: the A5 same-write cache write stood here.
+						if (coldLoadingServerIds.length === 0) producedLspData = true;
+						if (confirmed) observedPaths.push(neighborPath);
+
 						logCascade({
 							phase: "neighbor_touch",
 							filePath,
@@ -2785,281 +3036,126 @@ export async function computeCascadeForFile(
 							lspTouched: true,
 							lspServerCount: configuredServerCount,
 							coldSnapshot: isColdSnapshot,
+							// #1104: an unconfirmed touch has two independent, otherwise
+							// indistinguishable causes — `inconclusive` (the notify/diagnostics
+							// wait lapsed its deadline) and bound-false (`bindingState`, #1095 —
+							// diagnostics computed against a diverged disk state). Surface
+							// `inconclusive` unconditionally so cascade.log alone (no
+							// cross-referencing latency.log) tells them apart; `bindingState`
+							// stays conditional since "bound" carries no extra signal.
 							metadata: {
-								inconclusive: true,
-								...readInconclusiveAttribution(rawDiags),
-								primaryUnavailableCause: cause,
-								...(preEditAnswer && {
-									preEditAnswer: true,
-									answerServerId: preEditAnswer.serverId,
-									answerPublishedAt: preEditAnswer.publishedAt,
-									cascadeStart,
-									editSentAt,
-								}),
+								inconclusive,
+								// #1549: WHICH primary and WHICH deadline, present only when the
+								// touch actually reported itself inconclusive.
+								...(inconclusive && readInconclusiveAttribution(rawDiags)),
 								...(bindingRejected && {
 									bindingState: bindingStateLabel(false),
 								}),
+								...(unconfirmedServerIds.length > 0 && {
+									unconfirmedServerIds: [...unconfirmedServerIds],
+								}),
+								// #5675: the one trace that a re-sent document is what
+								// concluded (or failed to conclude) this neighbour; the
+								// failure rows above carry the same flag.
+								...(retouched && { retouched: true }),
 							},
 						});
+
+						// #1093/#1095: a completed, CONFIRMED active touch is a confirmed
+						// observation of this neighbor's current LSP-error state (#571) —
+						// reconcile it into the footer widget, INCLUDING the confirmed-clean `[]`
+						// case, so a fix-edit to the primary that resolves a cross-file error in
+						// this neighbor clears the neighbor's now-stale footer entry (the #1092
+						// defect). MERGE (genuine LSP errors only — auxiliary findings excluded,
+						// see `cascadeReconcilableLspErrors`) so a live biome/ruff/aux finding or
+						// LSP warning survives this errors-only re-check. Keyed by the primary
+						// edit's `writeSeq` so a genuinely newer per-edit write still wins the
+						// WriteOrderingGuard. `observedAt` is the neighbor's read (#3573). The
+						// inconclusive touch, the BOUND-FALSE touch (#1095 — computed against a
+						// diverged disk state), the unanswered silent-push touch and the
+						// rejected-touch fallback are all deliberately NOT reconciled — none
+						// is a confirmed observation.
+						if (coldLoadingServerIds.length > 0) {
+							const serverId = coldLoadingServerIds[0]!;
+							const warm =
+								await lspService.getWarmClientForFile?.(neighborPath);
+							const recordTouch = () =>
+								recordOutstandingCascadeTouch({
+									filePath: neighborPath,
+									serverId,
+									touchedAt,
+									...(warm?.client && { client: new WeakRef(warm.client) }),
+									...(sessionOwner && {
+										owner: sessionOwner.scope,
+										ownerCell: sessionOwner.cell,
+									}),
+								});
+							recordTouch();
+							coldLoadingTouches++;
+							noteUnconfirmed(
+								serverId,
+								"server-loading",
+								isColdSnapshot ? 1000 : 2000,
+								neighborPath,
+							);
+							return undefined;
+						}
+						if (confirmed) {
+							reconcileCascadeNeighborLspErrors(
+								neighborPath,
+								cascadeReconcilableLspErrors(rawDiags.diags, neighborPath),
+								widgetOrder,
+								readAtMs,
+							);
+						}
+						if (
+							isTierAwareCascadeEnabled() &&
+							(inconclusive ||
+								bindingRejected ||
+								unconfirmedServerIds.length > 0)
+						) {
+							const reason = inconclusive
+								? (rawDiags.inconclusiveReason ?? "diagnostics-wait")
+								: bindingRejected
+									? "binding-rejected"
+									: "no-answer";
+							const ids = rawDiags.inconclusiveServerIds?.length
+								? rawDiags.inconclusiveServerIds
+								: !inconclusive && unconfirmedServerIds.length > 0
+									? unconfirmedServerIds
+									: ["lsp"];
+							for (const id of ids) {
+								noteUnconfirmed(
+									id,
+									reason,
+									isColdSnapshot ? 1000 : 2000,
+									neighborPath,
+								);
+							}
+						}
+
 						return {
 							filePath: neighborPath,
 							reason: neighborReason(importerSet, callerSet, neighborPath),
 							diagnostics: diags,
 							lspTouched: true as const,
-							primaryUnavailable: { serverIds: [...serverIds], cause },
-							durationMs,
-						} satisfies CascadeResult["neighbors"][number];
-					}
-					// #5040: the answer exists, but it predates this run's edit. A
-					// push-only server (jdtls) publishes for a dependent when ITS model
-					// changes, not when we ask, so a notify-skipped touch of unchanged
-					// content reports whatever the server last published — possibly from
-					// before the exporter changed. That is not an observation of the
-					// post-edit state, so it is neither an answer to display nor a
-					// confirmed clean: the neighbour is named unconfirmed and the run
-					// never reads `clean` for it (the same refusal the passive snapshot
-					// and both fallbacks already make, #4486).
-					const reusedAnswer = readReusedAnswer(rawDiags);
-					if (
-						(await isPreEditAnswer(rawDiags, neighborPath, editWindow)) &&
-						reusedAnswer !== undefined
-					) {
-						const durationMs = Date.now() - neighborStart;
-						noteUnconfirmed(
-							reusedAnswer.serverId,
-							"pre-edit-answer",
-							0,
-							neighborPath,
-						);
-						// One counted record per server and path: the reason a run cannot
-						// answer for this neighbour is field evidence (is this server ever
-						// re-publishing its dependents?), so it is a count, not a
-						// once-per-session flag.
-						incrementDegradationCount({
-							kind: "cascade-pre-edit-answer",
-							subject: `${reusedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
-							reason: `no publication for this dependent since the edit, so the cached answer is ${Math.max(0, editSentAt - reusedAnswer.publishedAt)} ms older than the edit${retouched ? " (re-touched once, and the server did not answer it)" : ""}`,
-						});
-						logCascade({
-							phase: "neighbor_touch",
-							filePath,
-							neighborFile: neighborPath,
-							diagnosticCount: 0,
-							durationMs,
-							lspTouched: true,
-							lspServerCount: configuredServerCount,
-							coldSnapshot: isColdSnapshot,
-							metadata: {
-								preEditAnswer: true,
-								answerServerId: reusedAnswer.serverId,
-								answerPublishedAt: reusedAnswer.publishedAt,
-								cascadeStart,
-								editSentAt,
-								answerAgeMs: cascadeStart - reusedAnswer.publishedAt,
-								...(retouched && { retouched: true }),
-							},
-						});
-						// Not an answer (#240 doctrine): the degraded-fallback path below
-						// still has a chance to surface a post-edit passive snapshot.
-						return undefined;
-					}
-					// #1093/#571/#1095: a touch result is only a CONFIRMED observation of the
-					// neighbor's current on-disk state when it is neither `inconclusive` (the
-					// notify/diagnostics wait lapsed — e.g. the tight 1000ms cold-snapshot
-					// budget on a slow server) NOR bound-false (`binding.boundToCurrentDisk
-					// === false` — the diagnostics were computed against a different disk state
-					// than what's on disk now). Either disqualifier means a resolved `[]` is
-					// NOT a confirmed clean: treating it as one would WIPE a live footer finding
-					// (the #533 false-clean trap, worse than the stale-display bug). Both flags
-					// are folded into `isConfirmedTouch` so no gate below can miss one. A
-					// confirmed result reconciles and counts as this run's observation of
-					// the neighbour (#4487); an unconfirmed one does neither.
-					// #5040: the age axis is NOT folded in: it is refused above, in the
-					// branch that also records the ledger row, because it applies to the
-					// CLEAN claim and to the findings alike and returns before this read.
-					const confirmed = isConfirmedTouch(rawDiags);
-					const bindingRejected = readBoundToCurrentDisk(rawDiags) === false;
-					const inconclusive = readInconclusive(rawDiags);
-					// #5675: the re-touch itself did not conclude (its notify write or its
-					// diagnostics wait lapsed). The neighbour is unconfirmed below, as any
-					// inconclusive touch is; this is the one counted record of why, in the
-					// pre-edit answer's own kind, because the reused answer that sent it
-					// here is no longer on the result.
-					if (inconclusive && retouchedAnswer !== undefined) {
-						incrementDegradationCount({
-							kind: "cascade-pre-edit-answer",
-							subject: `${retouchedAnswer.serverId}:${normalizeMapKey(neighborPath)}`,
-							reason:
-								"re-touched once and the re-touch did not conclude (its notify write or diagnostics wait lapsed)",
-						});
-					}
-					// #1470/#1493: the third, independent reason a touch is unconfirmed — an
-					// auxiliary that never reported, cut off by our grace timer or silent
-					// with nothing published for this content. Logged alongside the other two
-					// so cascade.log alone still tells the three apart.
-					const unconfirmedServerIds = touchCoverageGap(rawDiags);
-					// #692: `source: "cascade"` no longer overrides `rule` (see the
-					// doc comment on the sibling call above) — dropped rather than
-					// migrated to `scanOrigin` since cascade output never touches
-					// persisted widget/dedup state.
-					// #1179: the severity filter inside `cascadeDisplay` operates on
-					// `rawDiags.diags`; the `inconclusive`/`binding` flags read above
-					// stay on the `rawDiags` wrapper and are unaffected (the shape-5 fix).
-					// #3157 site 2 of 4: the fresh in-lane touch. `content` is the copy
-					// this touch was computed against — no second read.
-					// #5051: bound-false answers are not displayed either. Rows computed
-					// for bytes the neighbour no longer holds are not this edit's
-					// cascade error; the runner withholds the same rows (#5017 L, one
-					// reader: `readBoundToCurrentDisk`), as the primary-unavailable
-					// branch above does (#5034 r7). The neighbour stays in the result,
-					// flagged `inconclusive` below, so the run owes it its line and
-					// never reads clean.
-					const diags = bindingRejected
-						? []
-						: cascadeDisplay(rawDiags.diags, neighborPath, content);
-					const durationMs = Date.now() - neighborStart;
-					const inconclusiveIds = rawDiags.inconclusiveServerIds?.length
-						? rawDiags.inconclusiveServerIds
-						: (rawDiags.coldSpawnServerIds ?? []);
-					const coldLoadingServerIds =
-						isTierAwareCascadeEnabled() &&
-						inconclusive &&
-						(rawDiags.inconclusiveReason ?? "diagnostics-wait") ===
-							"diagnostics-wait"
-							? inconclusiveIds.filter((id) =>
-									(rawDiags.coldSpawnServerIds ?? []).includes(id),
-								)
-							: [];
-
-					// #1899: the A5 same-write cache write stood here.
-					if (coldLoadingServerIds.length === 0) producedLspData = true;
-					if (confirmed) observedPaths.push(neighborPath);
-
-					logCascade({
-						phase: "neighbor_touch",
-						filePath,
-						neighborFile: neighborPath,
-						diagnosticCount: diags.length,
-						durationMs,
-						lspTouched: true,
-						lspServerCount: configuredServerCount,
-						coldSnapshot: isColdSnapshot,
-						// #1104: an unconfirmed touch has two independent, otherwise
-						// indistinguishable causes — `inconclusive` (the notify/diagnostics
-						// wait lapsed its deadline) and bound-false (`bindingState`, #1095 —
-						// diagnostics computed against a diverged disk state). Surface
-						// `inconclusive` unconditionally so cascade.log alone (no
-						// cross-referencing latency.log) tells them apart; `bindingState`
-						// stays conditional since "bound" carries no extra signal.
-						metadata: {
-							inconclusive,
-							// #1549: WHICH primary and WHICH deadline, present only when the
-							// touch actually reported itself inconclusive.
-							...(inconclusive && readInconclusiveAttribution(rawDiags)),
-							...(bindingRejected && {
-								bindingState: bindingStateLabel(false),
+							checkedAt: readAtMs,
+							...((inconclusive || bindingRejected) && {
+								inconclusive: true as const,
 							}),
+							// #1459: carry the coverage gap to the agent-facing surface. A
+							// scanner whose breaker was open, whose resync the fan-out gate
+							// deferred, or whom the aux grace timer cut off never looked at this
+							// file — without this the neighbour reaches the agent as
+							// `{ diagnostics: [] }` with no marker, which is the false-clean the
+							// touch already refuses to claim for itself.
 							...(unconfirmedServerIds.length > 0 && {
 								unconfirmedServerIds: [...unconfirmedServerIds],
 							}),
-							// #5675: the one trace that a re-sent document is what
-							// concluded (or failed to conclude) this neighbour; the
-							// failure rows above carry the same flag.
-							...(retouched && { retouched: true }),
-						},
-					});
-
-					// #1093/#1095: a completed, CONFIRMED active touch is a confirmed
-					// observation of this neighbor's current LSP-error state (#571) —
-					// reconcile it into the footer widget, INCLUDING the confirmed-clean `[]`
-					// case, so a fix-edit to the primary that resolves a cross-file error in
-					// this neighbor clears the neighbor's now-stale footer entry (the #1092
-					// defect). MERGE (genuine LSP errors only — auxiliary findings excluded,
-					// see `cascadeReconcilableLspErrors`) so a live biome/ruff/aux finding or
-					// LSP warning survives this errors-only re-check. Keyed by the primary
-					// edit's `writeSeq` so a genuinely newer per-edit write still wins the
-					// WriteOrderingGuard. `observedAt` is the neighbor's read (#3573). The
-					// inconclusive touch, the BOUND-FALSE touch (#1095 — computed against a
-					// diverged disk state), the unanswered silent-push touch and the
-					// rejected-touch fallback are all deliberately NOT reconciled — none
-					// is a confirmed observation.
-					if (coldLoadingServerIds.length > 0) {
-						const serverId = coldLoadingServerIds[0]!;
-						const warm = await lspService.getWarmClientForFile?.(neighborPath);
-						const recordTouch = () =>
-							recordOutstandingCascadeTouch({
-								filePath: neighborPath,
-								serverId,
-								touchedAt,
-								...(warm?.client && { client: new WeakRef(warm.client) }),
-								...(sessionOwner && {
-									owner: sessionOwner.scope,
-									ownerCell: sessionOwner.cell,
-								}),
-							});
-						recordTouch();
-						coldLoadingTouches++;
-						noteUnconfirmed(
-							serverId,
-							"server-loading",
-							isColdSnapshot ? 1000 : 2000,
-							neighborPath,
-						);
-						return undefined;
-					}
-					if (confirmed) {
-						reconcileCascadeNeighborLspErrors(
-							neighborPath,
-							cascadeReconcilableLspErrors(rawDiags.diags, neighborPath),
-							widgetOrder,
-							readAtMs,
-						);
-					}
-					if (
-						isTierAwareCascadeEnabled() &&
-						(inconclusive || bindingRejected || unconfirmedServerIds.length > 0)
-					) {
-						const reason = inconclusive
-							? (rawDiags.inconclusiveReason ?? "diagnostics-wait")
-							: bindingRejected
-								? "binding-rejected"
-								: "no-answer";
-						const ids = rawDiags.inconclusiveServerIds?.length
-							? rawDiags.inconclusiveServerIds
-							: !inconclusive && unconfirmedServerIds.length > 0
-								? unconfirmedServerIds
-								: ["lsp"];
-						for (const id of ids) {
-							noteUnconfirmed(
-								id,
-								reason,
-								isColdSnapshot ? 1000 : 2000,
-								neighborPath,
-							);
-						}
-					}
-
-					return {
-						filePath: neighborPath,
-						reason: neighborReason(importerSet, callerSet, neighborPath),
-						diagnostics: diags,
-						lspTouched: true as const,
-						checkedAt: readAtMs,
-						...((inconclusive || bindingRejected) && {
-							inconclusive: true as const,
-						}),
-						// #1459: carry the coverage gap to the agent-facing surface. A
-						// scanner whose breaker was open, whose resync the fan-out gate
-						// deferred, or whom the aux grace timer cut off never looked at this
-						// file — without this the neighbour reaches the agent as
-						// `{ diagnostics: [] }` with no marker, which is the false-clean the
-						// touch already refuses to claim for itself.
-						...(unconfirmedServerIds.length > 0 && {
-							unconfirmedServerIds: [...unconfirmedServerIds],
-						}),
-						durationMs,
-					} satisfies CascadeResult["neighbors"][number];
-				}),
+							durationMs,
+						} satisfies CascadeResult["neighbors"][number];
+					}),
+				),
 			);
 
 			const allTouchPaths = [...activePaths, ...coldSnapshotPaths];
@@ -3291,6 +3387,7 @@ export async function computeCascadeForFile(
 				touchFailures,
 				// #1444: >0 means "answers are still outstanding", not "nothing found".
 				collectLaterSkipped,
+				...(reasked > 0 && { reasked, reaskAnswered }),
 				// Log when cascade ran but found nothing — distinguishes "clean" from "no signal"
 				noNeighbors: visibleNeighbors.length === 0,
 				noErrors: visibleNeighbors.length > 0 && filesWithErrors === 0,

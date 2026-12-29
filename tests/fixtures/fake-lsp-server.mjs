@@ -874,7 +874,13 @@ function checkEveryOpenDocument(changedUri, saved = false) {
 // (identical bytes included) republishes every open importer 50 ms later, like
 // jdtls revalidating on a didChange. `FAKE_LSP_JDTLS_REVALIDATE=0` turns that
 // second rule off: the server then never answers a re-ask.
+// #6708: jdtls drops documents from a validation batch that a later change
+// cancels. A change to a basename in `FAKE_LSP_JDTLS_DROP` publishes nothing
+// the first time and answers the next; one in `FAKE_LSP_JDTLS_NEVER` is never
+// answered. Both publish only the changed document, so no other change
+// answers for them.
 const JDTLS_LIKE = process.env.FAKE_LSP_JDTLS_LIKE === "1";
+const jdtlsDropped = new Set();
 function jdtlsPublish(uris) {
 	for (const uri of uris)
 		if (openDocuments.has(uri))
@@ -902,6 +908,16 @@ function jdtlsOnChange(uri) {
 		return;
 	}
 	if (process.env.FAKE_LSP_JDTLS_REVALIDATE === "0") return;
+	const drop = process.env.FAKE_LSP_JDTLS_DROP;
+	if (drop) {
+		if (base(uri) === process.env.FAKE_LSP_JDTLS_NEVER) return;
+		if (base(uri) === drop && !jdtlsDropped.has(uri)) {
+			jdtlsDropped.add(uri);
+			return;
+		}
+		setTimeout(() => jdtlsPublish([uri]), 50).unref?.();
+		return;
+	}
 	setTimeout(
 		() => jdtlsPublish([...openDocuments.keys()].filter((u) => base(u) !== exporter)),
 		50,

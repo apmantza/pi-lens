@@ -5655,6 +5655,106 @@ describe("computeCascadeForFile", () => {
 				expect(checkedAt).toBeLessThan(before + ANSWER_LATER_MS);
 			}));
 
+		// #6708 round 2: one more re-send for an importer whose first ran out,
+		// after every importer's first round. `lost.py` answers on the second.
+		async function reaskRun(
+			env: { tmpDir: string },
+			between: (service: Record<string, unknown>) => void = () => {},
+		) {
+			const sent = new Map<string, number>();
+			const service: Record<string, unknown> = makeLspServiceDouble({});
+			service.touchFile = vi.fn(
+				async (
+					file: string,
+					_content: string,
+					opts: { resendUnchanged?: boolean },
+				) => {
+					if (!opts.resendUnchanged) return reused([], true);
+					const name = path.basename(file);
+					sent.set(name, (sent.get(name) ?? 0) + 1);
+					if (name !== "lost.py" || sent.get(name) !== 1)
+						return { diags: [], confirmation: "confirmed" };
+					between(service);
+					return {
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["double"],
+					};
+				},
+			);
+			const { run } = await cascadeAfterSend(
+				env,
+				["lost.py", "kept.py"],
+				() => service,
+			);
+			const metadata = mocks.logCascade.mock.calls
+				.map((call) => call[0])
+				.find((row) => row.phase === "cascade_result")?.metadata;
+			return { run, sent, metadata };
+		}
+
+		it("re-sends an unanswered importer once more and says so", () =>
+			withEnv(async (env) => {
+				const { run, sent, metadata } = await reaskRun(env);
+
+				expect(Object.fromEntries(sent)).toEqual({
+					"lost.py": 2,
+					"kept.py": 1,
+				});
+				expect(run.unconfirmed).toBeUndefined();
+				expect(metadata).toMatchObject({ reasked: 1, reaskAnswered: 1 });
+			}));
+
+		// Recurrence: a second round that outlives its run would send after the
+		// service is gone, over a newer exporter write, or past turn_end's wait.
+		it.each([
+			[
+				"the service is destroyed",
+				(service: Record<string, unknown>) => {
+					service.checkDestroyed = () => true;
+				},
+			],
+			[
+				"a newer exporter write landed",
+				(service: Record<string, unknown>) => {
+					service.getTrackedContent = () => ({ hash: "newer" });
+				},
+			],
+			[
+				"the settle window is spent",
+				() => {
+					vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "0");
+				},
+			],
+		])("sends nothing more when %s between the rounds", (_, between) =>
+			withEnv(async (env) => {
+				onTestFinished(() => {
+					vi.unstubAllEnvs();
+				});
+				const { run, sent, metadata } = await reaskRun(env, between);
+
+				expect(sent.get("lost.py")).toBe(1);
+				expect(run.unconfirmed?.count).toBe(1);
+				expect(metadata).not.toHaveProperty("reasked");
+			}),
+		);
+
+		it("never re-sends to a server that is asked by pull", () =>
+			withEnv(async (env) => {
+				const touchFile = vi.fn().mockResolvedValue({
+					diags: [],
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["double"],
+				});
+				await cascadeAfterSend(env, ["dep.py"], () =>
+					makeLspServiceDouble({ touchFile }),
+				);
+
+				expect(touchFile).toHaveBeenCalledTimes(1);
+			}));
+
 		it("shows a fallback server's error beside an unavailable primary", () =>
 			withEnv(async (env) => {
 				const { run } = await cascadeAfterSend(env, ["dep.py"], () =>
