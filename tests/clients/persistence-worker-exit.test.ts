@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const CHILD_FIXTURE = fileURLToPath(
@@ -12,7 +13,7 @@ const CHILD_FIXTURE = fileURLToPath(
 );
 const CHILD_EXIT_TIMEOUT_MS = 5_000;
 
-type PersistenceKind = "project-snapshot" | "review-graph";
+type PersistenceKind = "project-snapshot" | "review-graph" | "warning-history";
 
 // A real OS child is load-bearing here: fake timers and an in-process test
 // cannot detect that a Worker's referenced MessagePort prevents natural exit.
@@ -97,6 +98,16 @@ async function runPersistenceChild(kind: PersistenceKind): Promise<string> {
 					return;
 				}
 			}
+			if (kind === "warning-history") {
+				const dataDir = path.join(tempRoot, "data");
+				const [project = ""] = fs.existsSync(dataDir)
+					? fs.readdirSync(dataDir)
+					: [];
+				const { rows } = readNdjsonRows(
+					path.join(dataDir, project, "actionable-warnings.jsonl"),
+				);
+				stdout += rows.map((row) => String(row.warningId)).join(",");
+			}
 			finish();
 		});
 	});
@@ -119,6 +130,16 @@ describe("persistence worker process lifecycle (#1148)", () => {
 		async () => {
 			await expect(runPersistenceChild("review-graph")).resolves.toContain(
 				"persisted:review-graph",
+			);
+		},
+	);
+
+	it(
+		"warning history rows reach disk when the process exits in the same tick (#6382)",
+		{ timeout: 10_000 },
+		async () => {
+			await expect(runPersistenceChild("warning-history")).resolves.toBe(
+				"aw:first,aw:last",
 			);
 		},
 	);

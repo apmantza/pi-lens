@@ -38,6 +38,7 @@ import {
 	displayProjectDataPath,
 	getProjectDataDir,
 } from "../../clients/file-utils.js";
+import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
 import { removeTempDirSync } from "./test-utils.js";
 
 /** The advised path, resolved the way an agent sitting in `cwd` would. */
@@ -140,7 +141,7 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 	// The reporter's exact scenario: a fresh project, no legacy directory, no
 	// PILENS_DATA_DIR. Pre-fix this said `.pi-lens/cache/...`, which does not
 	// exist under `cwd`.
-	it("a project with NO legacy .pi-lens directory: following the advisory reaches the report", () => {
+	it("a project with NO legacy .pi-lens directory: following the advisory reaches the report", async () => {
 		const cwd = makeProject("nolegacy", false);
 		try {
 			const published = publishActionableWarningsReport(
@@ -171,12 +172,14 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 				JSON.parse(fs.readFileSync(followed, "utf8")).summary.unsuppressed,
 			).toBe(1);
 		} finally {
+			// A queued history row recreates its directory if it lands after this.
+			await flushAllNdjsonWriters();
 			removeTempDirSync(cwd);
 		}
 	});
 
 	// A store inside the project still renders the short, cwd-relative spelling.
-	it("a PILENS_DATA_DIR inside the project keeps the relative spelling and still resolves", () => {
+	it("a PILENS_DATA_DIR inside the project keeps the relative spelling and still resolves", async () => {
 		const cwd = makeProject("inside", false);
 		try {
 			process.env.PILENS_DATA_DIR = path.join(cwd, "store");
@@ -196,11 +199,12 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 			);
 			expect(fs.existsSync(followAdvisedPath(cwd, advised))).toBe(true);
 		} finally {
+			await flushAllNdjsonWriters();
 			removeTempDirSync(cwd);
 		}
 	});
 
-	it("a custom PILENS_DATA_DIR: the advisory follows the override, not the legacy dir", () => {
+	it("a custom PILENS_DATA_DIR: the advisory follows the override, not the legacy dir", async () => {
 		const cwd = makeProject("datadir", true); // legacy dir present AND ignored
 		const dataDir = fs.realpathSync(
 			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-2521-store-")),
@@ -226,6 +230,7 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 			);
 			expect(fs.existsSync(followed)).toBe(true);
 		} finally {
+			await flushAllNdjsonWriters();
 			removeTempDirSync(cwd);
 			removeTempDirSync(dataDir);
 		}
