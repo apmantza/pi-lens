@@ -27,6 +27,7 @@ export const LSP_PHASES = Object.freeze([
 	"createdModule",
 	"deletedModule",
 	"recreatedModule",
+	"outsideDependency",
 	"secondProject",
 	"confirmedClean",
 ]);

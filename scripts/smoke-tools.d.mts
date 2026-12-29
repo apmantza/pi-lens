@@ -38,6 +38,13 @@ export function formatGateCensus(
 	langs?: string[],
 ): string;
 
+export interface OutsideDependencyKit {
+	files: Record<string, string>;
+	main: string;
+	changed: { file: string; text: string };
+	reportsChange: (text: string) => boolean;
+}
+
 export interface LspFixture {
 	lang: string;
 	dir: string;
@@ -88,6 +95,8 @@ export interface LspFixture {
 		deletedModule?: DeletedModuleKit;
 		/** #6665: a row whose recreated-module pair is not its deleted one. */
 		recreatedModule?: DeletedModuleKit;
+		/** #6671: a project with a dependency folder beside it. */
+		outsideDependency?: OutsideDependencyKit;
 		watchedControlText?: string;
 		conformanceCleanText?: string;
 		rangedChanges?: boolean;

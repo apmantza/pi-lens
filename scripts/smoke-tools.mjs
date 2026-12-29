@@ -817,6 +817,74 @@ const PY_CREATED_MODULE = {
 };
 
 /**
+ * #6671 (#6637): a project (`app`) whose dependency (`dep`) is a folder beside
+ * it. `changed` alters the dependency so `main` has a type error.
+ */
+const RUST_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/Cargo.toml":
+			'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+		"app/src/main.rs":
+			'fn main() {\n    let value: u32 = dep::value();\n    println!("{value}");\n}\n',
+		"dep/Cargo.toml":
+			'[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n',
+		"dep/src/lib.rs": "pub fn value() -> u32 {\n    1\n}\n",
+	},
+	main: "app/src/main.rs",
+	changed: {
+		file: "dep/src/lib.rs",
+		text: "pub fn value() -> bool {\n    true\n}\n",
+	},
+	reportsChange: (text) => /mismatched|expected .*u32/i.test(text),
+};
+
+const TS_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/tsconfig.json":
+			'{ "compilerOptions": { "strict": true, "noEmit": true }, "include": ["src", "../dep"] }\n',
+		"app/package.json": "{}\n",
+		"app/src/main.ts":
+			'import { value } from "../../dep/lib";\n\nexport const count: number = value;\n',
+		"dep/lib.ts": "export const value: number = 1;\n",
+	},
+	main: "app/src/main.ts",
+	changed: {
+		file: "dep/lib.ts",
+		text: 'export const value: string = "one";\n',
+	},
+	reportsChange: (text) => text.includes("is not assignable to type 'number'"),
+};
+
+const PY_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/pyrightconfig.json": '{ "extraPaths": ["../dep"] }\n',
+		"app/pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
+		"app/main.py": "from outside_lib import VALUE\n\ncount: int = VALUE\n",
+		"dep/outside_lib.py": "VALUE: int = 1\n",
+	},
+	main: "app/main.py",
+	changed: { file: "dep/outside_lib.py", text: 'VALUE: str = "one"\n' },
+	reportsChange: (text) => text.includes("is not assignable"),
+};
+
+const GO_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/go.mod":
+			"module app\n\ngo 1.21\n\nrequire dep v0.0.0\n\nreplace dep => ../dep\n",
+		"app/main.go":
+			'package main\n\nimport "dep"\n\nfunc main() {\n\tvar count int = dep.Value\n\tprintln(count)\n}\n',
+		"dep/go.mod": "module dep\n\ngo 1.21\n",
+		"dep/lib.go": "package dep\n\nvar Value int = 1\n",
+	},
+	main: "app/main.go",
+	changed: {
+		file: "dep/lib.go",
+		text: 'package dep\n\nvar Value string = "one"\n',
+	},
+	reportsChange: (text) => text.includes("cannot use"),
+};
+
+/**
  * #6665: python has no deleted-module phase; its recreated-module pair.
  */
 const PY_RECREATED_MODULE = {
@@ -888,10 +956,12 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: RUN,
 			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: TS_OUTSIDE_DEPENDENCY,
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
@@ -927,6 +997,7 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: RUN,
 			recreatedModule: RUN,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -971,10 +1042,12 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: NOT_BUILT,
 			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: PY_OUTSIDE_DEPENDENCY,
 			cleanText:
 				'"""Tool-smoke fixture, clean variant (#5949)."""\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nresult = add(1, 2)\n',
 			createdModule: PY_CREATED_MODULE,
@@ -1055,6 +1128,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: RUN,
 		},
@@ -1149,10 +1223,12 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: RUN,
 			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: TS_OUTSIDE_DEPENDENCY,
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
@@ -1199,10 +1275,12 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: RUN,
 			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: TS_OUTSIDE_DEPENDENCY,
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
@@ -1231,6 +1309,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1257,6 +1336,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1283,6 +1363,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1309,6 +1390,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1341,6 +1423,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1367,6 +1450,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1394,6 +1478,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1424,6 +1509,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1453,6 +1539,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1479,6 +1566,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1518,6 +1606,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1551,6 +1640,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1580,6 +1670,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: PRISMA_NESTED,
 			confirmedClean: PRISMA_NESTED,
 		},
@@ -1607,6 +1698,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1646,10 +1738,12 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: RUN,
 			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: RUST_OUTSIDE_DEPENDENCY,
 			cleanText:
 				'fn main() {\n    let v: Vec<i32> = Vec::new();\n    println!("{}", v.len());\n}\n',
 			deletedModule: RUST_DELETED_MODULE,
@@ -1682,6 +1776,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1718,6 +1813,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -1763,10 +1859,15 @@ const LSP_FIXTURES = [
 				knownRed:
 					"gopls keeps reporting a module missing after the same path comes back (measured 2026-12-29) #6475",
 			},
+			outsideDependency: {
+				knownRed:
+					"gopls replace ../dep stays unwatched: the importer keeps reading clean (measured 2026-12-29) #6637",
+			},
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: GO_OUTSIDE_DEPENDENCY,
 			cleanText: "package main\n\nfunc main() {}\n",
 			deletedModule: GO_DELETED_MODULE,
 		},
@@ -1790,6 +1891,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
@@ -1821,6 +1923,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1855,6 +1958,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1890,6 +1994,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1920,6 +2025,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
@@ -1962,6 +2068,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1990,6 +2097,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2033,6 +2141,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2077,6 +2186,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2103,6 +2213,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: RUN,
 			recreatedModule: RUN,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2131,6 +2242,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2160,6 +2272,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2186,6 +2299,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2223,6 +2337,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2249,6 +2364,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2275,6 +2391,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2310,6 +2427,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2360,6 +2478,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2393,6 +2512,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2424,6 +2544,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2470,6 +2591,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2496,6 +2618,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2522,6 +2645,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2551,6 +2675,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2579,6 +2704,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2605,6 +2731,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2634,6 +2761,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2806,6 +2934,7 @@ const LSP_FIXTURES = [
 			createdModule: RUN,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2837,6 +2966,7 @@ const LSP_FIXTURES = [
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
 			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -5082,6 +5212,36 @@ const GRID_PHASE_RUNNERS = {
 				detail: `after the module came back, ${back.detail}`,
 			};
 		});
+	},
+	// #6671 (#6637): another program changes a dependency folder beside the
+	// project, and the next answer about the importer must follow it.
+	async outsideDependency(fx, ctx) {
+		const kit = fx.kit.outsideDependency;
+		const base = path.join(ctx.workspace, "outside-dependency");
+		for (const [relative, text] of Object.entries(kit.files)) {
+			const target = path.join(base, relative);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, text);
+		}
+		ctx.initRepo(path.join(base, "app"));
+		const main = path.join(base, kit.main);
+		await ctx.edit(main, kit.files[kit.main]);
+		const before = await ctx.untilClean(main);
+		if (!before.ok)
+			return {
+				ok: false,
+				detail: `precondition: the importer before the change: ${before.detail}`,
+			};
+		fs.writeFileSync(path.join(base, kit.changed.file), kit.changed.text);
+		let last;
+		const told = await pollUntil(async () => {
+			last = phaseAnswer(await ctx.check(main));
+			return !last.isError && kit.reportsChange(last.text);
+		}, ctx.poll);
+		return {
+			ok: told.ok,
+			detail: `after the dependency changed the importer ${told.ok ? "reports it" : `never did (${last?.summary})`}, call ${told.polls} (${told.elapsedMs} ms)`,
+		};
 	},
 	// #5937: a second project in the same session gets a client of its own,
 	// its seeded finding appears on first touch, and its fix confirms clean.
