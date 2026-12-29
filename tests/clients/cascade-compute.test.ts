@@ -1,4 +1,5 @@
 // flake-shape: service-double — #4485: the silent-push wait reads a language-server client's per-file publish version and waits on it; a real server cannot be made to publish, or stay silent, inside the wait on demand
+import type { LSPServerInfo } from "../../clients/lsp/server.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -5753,6 +5754,12 @@ describe("computeCascadeForFile", () => {
 			capabilityRead?: () => Promise<never>;
 			/** Keep typescript's declared `resendRecheck`. */
 			declared?: boolean;
+			/** The configured list, built from the registry's typescript entry. */
+			configured?: (typescript: LSPServerInfo) => LSPServerInfo[];
+			/** The servers holding a live client; typescript by default. */
+			live?: string[];
+			/** The importer's published diagnostics; the old error by default. */
+			passive?: unknown[];
 			touch: () => Promise<unknown>;
 		}) {
 			const env = setupTestEnvironment("cascade-6708-");
@@ -5766,39 +5773,51 @@ describe("computeCascadeForFile", () => {
 				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
 				const editSentAt = Date.now() - 1_000;
 				const touchFile = vi.fn(options.touch);
+				const capabilityRead =
+					options.capabilityRead ??
+					vi.fn().mockResolvedValue(
+						(options.live ?? ["typescript"]).map((serverId) => ({
+							serverId,
+							root: env.tmpDir,
+							operationSupport: {},
+							workspaceDiagnosticsSupport: {
+								mode: options.mode ?? "push-only",
+							},
+							advertisedCommands: options.commands,
+							rawCapabilityKeys: [],
+						})),
+					);
 				installLspService({
 					...makeLspServiceDouble(),
-					getAllDiagnostics: vi
-						.fn()
-						.mockResolvedValue(
-							new Map([
-								[
-									neighbor.split(path.sep).join("/"),
-									{ diags: [lspError(OLD)], ts: editSentAt + 1 },
-								],
-							]),
-						),
+					getAllDiagnostics: vi.fn().mockResolvedValue(
+						new Map([
+							[
+								neighbor.split(path.sep).join("/"),
+								{
+									diags: options.passive ?? [lspError(OLD)],
+									ts: editSentAt + 1,
+								},
+							],
+						]),
+					),
 					getTrackedContent: vi.fn().mockReturnValue({
 						hash: hashDiagnosticContent(content),
 						changedAtMs: editSentAt,
 					}),
-					getCapabilitySnapshots:
-						options.capabilityRead ??
-						vi.fn().mockResolvedValue([
-							{
-								serverId: "typescript",
-								root: env.tmpDir,
-								operationSupport: {},
-								workspaceDiagnosticsSupport: {
-									mode: options.mode ?? "push-only",
-								},
-								advertisedCommands: options.commands,
-								rawCapabilityKeys: [],
-							},
-						]),
+					getCapabilitySnapshots: capabilityRead,
 					touchFile,
 				});
-				if (!options.declared) onTestFinished(await undeclaredResendTraits());
+				if (options.configured) {
+					const config = await import("../../clients/lsp/config.js");
+					const typescript = config
+						.getServersForFileWithConfig(neighbor)
+						.find((server) => server.id === "typescript")!;
+					const list = options.configured(typescript);
+					config._setServersForFileForTests(() => list);
+					onTestFinished(() => config._setServersForFileForTests(undefined));
+				} else if (!options.declared) {
+					onTestFinished(await undeclaredResendTraits());
+				}
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
 				const result = await computeCascadeForFile(primary, env.tmpDir, {
@@ -5806,7 +5825,7 @@ describe("computeCascadeForFile", () => {
 					writeSeq: 1,
 					fileContent: content,
 				});
-				return { result, neighbor, touchFile };
+				return { result, neighbor, touchFile, capabilityRead };
 			} finally {
 				env.cleanup();
 			}
@@ -5819,6 +5838,8 @@ describe("computeCascadeForFile", () => {
 				touch: async () => ({ diags: [], confirmation: "confirmed" }),
 			});
 			expect(r.touchFile).toHaveBeenCalledTimes(1);
+			// One read serves the gate and the wait tier.
+			expect(r.capabilityRead).toHaveBeenCalledTimes(1);
 			expect(r.result?.observedNeighborPaths).toEqual([r.neighbor]);
 			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
 			expect(r.result?.unconfirmed).toBeUndefined();
@@ -5858,6 +5879,69 @@ describe("computeCascadeForFile", () => {
 			const r = await run({ commands: [], touch: async () => ({ diags: [] }) });
 			expect(r.touchFile).not.toHaveBeenCalled();
 			expect(r.result?.result?.formatted).toContain(OLD);
+		});
+
+		// Recurrence (#6709 review): the first CONFIGURED server was read for the
+		// SERVING one.
+		const custom = (from: LSPServerInfo): LSPServerInfo => ({
+			...from,
+			id: "my-lsp",
+			resendRecheck: undefined,
+		});
+
+		it("judges the serving server, not a configured one that cannot start", async () => {
+			const r = await run({
+				commands: [],
+				configured: (typescript) => [typescript, custom(typescript)],
+				live: ["my-lsp"],
+				touch: async () => ({ diags: [] }),
+			});
+			expect(r.touchFile).not.toHaveBeenCalled();
+			expect(r.result?.result?.formatted).toContain(OLD);
+		});
+
+		it.each([
+			["a live", ["my-lsp"], ASK],
+			["no live", [], []],
+		])(
+			"never names an auxiliary as unanswered, with %s server",
+			async (_has, live, commands) => {
+				const r = await run({
+					commands,
+					live,
+					configured: (typescript) => [
+						{ ...typescript, id: "ast-grep", role: "auxiliary" },
+						{
+							...custom(typescript),
+							resendRecheck: live.length ? undefined : "rechecks",
+						},
+					],
+					touch: async () => undefined,
+				});
+				expect(r.result?.unconfirmed?.servers.map((s) => s.serverId)).toEqual([
+					"my-lsp",
+				]);
+			},
+		);
+
+		// Recurrence: an empty read kept from before the touch started the
+		// server would judge it as one that cannot be asked.
+		it("reads again once the touch has started the server", async () => {
+			const capabilityRead = vi.fn().mockResolvedValueOnce([]);
+			capabilityRead.mockResolvedValue([
+				{
+					serverId: "typescript",
+					workspaceDiagnosticsSupport: { mode: "pull" },
+					advertisedCommands: [],
+				},
+			]);
+			const r = await run({
+				commands: [],
+				passive: [],
+				capabilityRead,
+				touch: async () => undefined,
+			});
+			expect(r.result?.unconfirmed?.servers[0]?.serverId).toBe("typescript");
 		});
 
 		it.each([

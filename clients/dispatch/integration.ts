@@ -132,6 +132,7 @@ import {
 	touchPrimaryAnswered,
 	touchCoverageGap,
 } from "../lsp/diagnostic-binding.js";
+import { resolvePrimaryServerForWaitPolicy } from "../lsp/wait-policy/classification.js";
 import { getServersForFileWithConfig } from "../lsp/config.js";
 import { demoteEnvironmentGapDiagnostics } from "../lsp/environment-gap.js";
 import {
@@ -705,7 +706,7 @@ interface EditWindow {
 	editSentAt: number;
 	cascadeStart: number;
 	/** #6708: `serverCanBeAskedAgain` for one neighbour. */
-	canAskAgain: (neighborPath: string) => Promise<boolean>;
+	canAskAgain: (neighborPath: string) => Promise<string | undefined>;
 }
 
 /**
@@ -2117,11 +2118,31 @@ export async function computeCascadeForFile(
 			sent?.hash === hashDiagnosticContent(fileContent)
 				? (sent.changedAtMs ?? cascadeStart)
 				: cascadeStart;
+		// #6708: the gate and the wait tier share a neighbour's capability read.
+		// Kept only when it names a live language server: before that, the
+		// touch may still start one.
+		const servingReads = new Map<
+			string,
+			Awaited<ReturnType<typeof lspService.getCapabilitySnapshots>>
+		>();
+		const capabilityReads = {
+			getCapabilitySnapshots: async (neighborPath: string) => {
+				const kept = servingReads.get(neighborPath);
+				if (kept) return kept;
+				const snapshots =
+					(await lspService.getCapabilitySnapshots(neighborPath)) ?? [];
+				if (
+					resolvePrimaryServerForWaitPolicy(neighborPath, snapshots)?.snapshot
+				)
+					servingReads.set(neighborPath, snapshots);
+				return snapshots;
+			},
+		};
 		const editWindow: EditWindow = {
 			editSentAt,
 			cascadeStart,
 			canAskAgain: (neighborPath) =>
-				serverCanBeAskedAgain(lspService, neighborPath),
+				serverCanBeAskedAgain(capabilityReads, neighborPath),
 		};
 
 		const neighbors: CascadeResult["neighbors"] = [];
@@ -2212,14 +2233,6 @@ export async function computeCascadeForFile(
 			group.paths.push(neighborPath);
 			unconfirmedByServer.set(key, group);
 		};
-		/** #6708: an ask that came back with nothing, named under its server. */
-		const noteUnanswered = (neighborPath: string): void =>
-			noteUnconfirmed(
-				getServersForFileWithConfig(neighborPath)[0]?.id ?? "lsp",
-				"no-answer",
-				0,
-				neighborPath,
-			);
 		const policyCounts = {
 			suppressed: 0,
 			auxSuppressed: 0,
@@ -2462,7 +2475,7 @@ export async function computeCascadeForFile(
 					if (isTierAwareCascadeEnabled()) {
 						try {
 							const snapshots =
-								(await lspService.getCapabilitySnapshots?.(neighborPath)) ?? [];
+								await capabilityReads.getCapabilitySnapshots(neighborPath);
 							const tier = classifyCascadeWaitTier(
 								lspService,
 								neighborPath,
@@ -2703,8 +2716,9 @@ export async function computeCascadeForFile(
 						// come back undefined. Keep the neighbour as unconfirmed, or
 						// the run silently loses it and can read "clean".
 						if (!lspService.checkDestroyed()) {
-							if (await editWindow.canAskAgain(neighborPath))
-								noteUnanswered(neighborPath);
+							// #6708: an ask that came back with nothing, named under its server.
+							const asked = await editWindow.canAskAgain(neighborPath);
+							if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath);
 							return undefined;
 						}
 						const durationMs = Date.now() - neighborStart;
@@ -3073,8 +3087,10 @@ export async function computeCascadeForFile(
 						));
 					// #6708: asking a server that can be asked failed, and no answer
 					// since the check started covers this importer: name it.
-					if (!postEdit && (await editWindow.canAskAgain(neighborPath!)))
-						noteUnanswered(neighborPath!);
+					const asked = postEdit
+						? undefined
+						: await editWindow.canAskAgain(neighborPath!);
+					if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath!);
 					// #1104: consult binding before trusting a post-edit fallback snapshot —
 					// MATCH #1100/#1095 semantics (false → skip, "unknown" → use, true →
 					// use). Without this, a failed active touch could still re-display a

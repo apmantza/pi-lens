@@ -70,10 +70,8 @@ import {
 	type StoredDiagnosticBinding,
 } from "./diagnostic-binding.js";
 import type { LSPService } from "./index.js";
-import { getServersForFileWithConfig } from "./config.js";
 import {
 	answersUnchangedResend,
-	isAuxiliary,
 	isTsgoLaunchVariant,
 	serverTraits,
 } from "./server-traits.js";
@@ -114,8 +112,8 @@ export type CascadeWaitTier =
  * `command-pull`, #4485) and never re-implements the classification itself.
  *
  * #1444 coverage tradeoff: the silent-push touch these tiers select is
- * `clientScope: "primary"`, and the tier itself is decided from the PRIMARY
- * (non-auxiliary) server alone, so an auxiliary server configured for those
+ * `clientScope: "primary"`, and the tier itself is decided from the serving
+ * language server alone, so an auxiliary server configured for those
  * files is not touched in-lane for them (its findings arrive via the next
  * per-edit dispatch). `command-pull` takes the waiting touch, which is
  * `clientScope: "primary"` as well (#1720).
@@ -146,37 +144,36 @@ export function classifyCascadeWaitTier(
 }
 
 /**
- * #6708: can `filePath`'s language server be asked again about it? By its
- * declared `resendRecheck` (the same bytes sent again get an answer), a
- * diagnostic pull, or the tsserver command pull. Never by server name. A
- * capability read that fails reads as "cannot", which keeps the #6500 rule,
- * and is counted.
+ * #6708: can the language server serving `filePath` be asked again about it?
+ * Its id when it can, by its declared `resendRecheck` (the same bytes sent
+ * again get an answer), a diagnostic pull, or the tsserver command pull. Never
+ * by server name. A capability read that fails reads as "cannot", which keeps
+ * the #6500 rule, and is counted.
  */
 export async function serverCanBeAskedAgain(
 	lspService: Pick<LSPService, "getCapabilitySnapshots">,
 	filePath: string,
-): Promise<boolean> {
-	const primary = getServersForFileWithConfig(filePath).find(
-		(server) => !isAuxiliary(server),
-	);
-	if (!primary) return false;
-	if (answersUnchangedResend(serverTraits(primary).resendRecheck)) return true;
+): Promise<string | undefined> {
 	try {
 		const snapshots = await lspService.getCapabilitySnapshots(filePath);
-		const facts = snapshots.find((s) => s.serverId === primary.id);
+		const serving = resolvePrimaryServerForWaitPolicy(filePath, snapshots);
+		if (!serving) return undefined;
+		const facts = serving.snapshot;
 		const mode = facts?.workspaceDiagnosticsSupport?.mode;
-		return (
+		return answersUnchangedResend(serverTraits(serving.server).resendRecheck) ||
 			mode === "pull" ||
 			(mode === "push-only" &&
 				canAskTsserver(facts?.advertisedCommands, facts?.launchVariant))
-		);
+			? serving.serverId
+			: undefined;
 	} catch (err) {
+		const first = resolvePrimaryServerForWaitPolicy(filePath, []);
 		incrementDegradationCount({
 			kind: "cascade-pre-edit-answer",
-			subject: `${primary.id}:capability-read`,
+			subject: `${first?.serverId}:capability-read`,
 			reason: `capability read failed, so the server was taken as one that cannot be asked again: ${err}`,
 		});
-		return false;
+		return undefined;
 	}
 }
 

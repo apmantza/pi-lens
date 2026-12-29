@@ -7264,8 +7264,8 @@ export class LSPService {
 								filePath,
 								snapshots,
 							);
-							// `classifyCascadeLaneTier` answers about THE file's primary
-							// (`getServersForFileWithConfig`'s first non-auxiliary entry), so the
+							// `classifyCascadeLaneTier` answers about the server serving
+							// the file (`resolvePrimaryServerForWaitPolicy`, #6709), so the
 							// verdict describes that one server. This path was measured to spawn
 							// exactly one non-auxiliary server per file, so the id check below is
 							// defensive rather than load-bearing — but a second outstanding server
@@ -9353,7 +9353,13 @@ export class LSPService {
 				const client = this.state.clients.get(
 					`${server.id}:${normalizeMapKey(root)}`,
 				);
-				if (!client?.isAlive()) continue;
+				// #6709: a live client that declines this document does not serve it,
+				// as in `getWarmClientForFile` (#5957).
+				if (
+					!client?.isAlive() ||
+					!this.clientRegistry.servesDocument(server, filePath, client)
+				)
+					continue;
 				snapshots.push({
 					serverId: server.id,
 					root,

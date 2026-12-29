@@ -51,7 +51,10 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../clients/project-trust.js";
-import { FAKE_LSP_SERVER_PATH } from "../support/fake-lsp-server.js";
+import {
+	FAKE_LSP_SERVER_PATH,
+	spawnFakeLspServer,
+} from "../support/fake-lsp-server.js";
 import { withEnv } from "../support/with-env.js";
 import { waitFor } from "./interleaving-kit.js";
 import { pinFixtureHome, setupTestEnvironment } from "./test-utils.js";
@@ -353,5 +356,116 @@ describe("push-only dependent whose only answer predates the edit (#5675)", () =
 		expect(r.bChanges).toBeLessThanOrEqual(1);
 		expect(r.cChanges).toBeLessThanOrEqual(1);
 		expect(r.bChanges + r.cChanges).toBeGreaterThanOrEqual(1);
+	}, 90_000);
+});
+
+// #6709: the first configured server cannot start, or declines a document, and
+// a later one serves it. The capability snapshot must name the serving server,
+// and its silence must not clear an error it still holds (#6055).
+describe("a live alternate behind the first configured server (#6709)", () => {
+	let tmp: ReturnType<typeof setupTestEnvironment>;
+	beforeEach(async () => {
+		tmp = setupTestEnvironment("pi-lens-alternate-6709-");
+		// The cases above leave their project config loaded.
+		await initLSPConfig(tmp.tmpDir);
+		setProjectTrustState("trusted");
+		resetDegradationLedger();
+	});
+	afterEach(async () => {
+		await getLSPService().shutdown({ fast: true, reason: "test" });
+		resetLSPService();
+		resetProjectTrust();
+		_setServersForFileForTests(undefined);
+		tmp.cleanup();
+	});
+
+	function server(id: string, spawns: boolean, declines = "") {
+		return {
+			id,
+			name: id,
+			extensions: [".ts"],
+			idleEviction: "resident" as const,
+			root: async () => tmp.tmpDir,
+			...(declines && {
+				servesDocument: (file: string) => !file.endsWith(declines),
+			}),
+			role: "language" as const,
+			spawn: async () =>
+				spawns
+					? {
+							process: await spawnFakeLspServer({
+								cwd: tmp.tmpDir,
+								env: {
+									...process.env,
+									FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+									FAKE_LSP_PUBLISH_ON_CHANGE: "changes",
+								},
+							}),
+							source: "direct" as const,
+						}
+					: undefined,
+		};
+	}
+
+	it("never reads the silent alternate's importer clean while its error stands", async () => {
+		const servers = [server("typescript", false), server("marksman", true)];
+		_setServersForFileForTests(() => servers);
+		const a = path.join(tmp.tmpDir, "a.ts");
+		const b = path.join(tmp.tmpDir, "b.ts");
+		fs.writeFileSync(path.join(tmp.tmpDir, "package.json"), "{}\n");
+		fs.writeFileSync(a, EXPORTER);
+		fs.writeFileSync(b, IMPORTER("b") + "// ERROR\n");
+		const service = getLSPService();
+		const touch = (file: string, content: string) =>
+			service.touchFile(file, content, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+			});
+		await touch(a, EXPORTER);
+		await touch(b, fs.readFileSync(b, "utf8"));
+		const client = (await service.getClientForFile(b))?.client;
+		await waitFor(
+			() => client?.getDiagnostics(b).length ?? 0,
+			(count) => count > 0,
+		);
+
+		fs.writeFileSync(a, EXPORTER_EDITED);
+		await touch(a, EXPORTER_EDITED);
+		const run = await computeCascadeForFile(a, tmp.tmpDir, {
+			turnSeq: 1,
+			writeSeq: 1,
+			projectRoot: tmp.tmpDir,
+		});
+		expect(neighbourVerdict(run, tmp.tmpDir, "b.ts")).not.toBe("clean");
+		expect(run.observedNeighborPaths).toBeUndefined();
+
+		// The collecting path, where the silent-clean confirm lives.
+		await touch(b, IMPORTER("b") + "// ERROR again\n");
+		expect(
+			getDegradationSummary()
+				.find((group) => group.kind === "lsp-silence-refused")
+				?.latestReasons.map((entry) => entry.subject),
+		).toContain("marksman:unwithdrawn");
+	}, 90_000);
+
+	it("leaves a live server that declines the document out of its snapshot", async () => {
+		const servers = [
+			server("typescript", true, "b.ts"),
+			server("marksman", true),
+		];
+		_setServersForFileForTests(() => servers);
+		const a = path.join(tmp.tmpDir, "a.ts");
+		const b = path.join(tmp.tmpDir, "b.ts");
+		fs.writeFileSync(a, EXPORTER);
+		fs.writeFileSync(b, IMPORTER("b"));
+		const service = getLSPService();
+		await service.getClientForFile(a);
+		await service.getClientForFile(b);
+
+		const snapshots = await service.getCapabilitySnapshots(b);
+		expect(snapshots.map((snapshot) => snapshot.serverId)).toEqual([
+			"marksman",
+		]);
 	}, 90_000);
 });
