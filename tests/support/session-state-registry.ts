@@ -2942,6 +2942,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #4732: 6 -> 7, `PI_BUILTIN_TOOL_WRITES`, the frozen table of what each of
 	// pi's built-in tools can write — an import-time constant with no session
 	// identity, so it needs no reset (SWEEP_HEURISTIC_LIMITS item 5).
+	// #6721 moved that table to `tool-config.ts` as a plain object.
 	// #4905: 7 -> 8, `overCapRootMemo`, in the entry above and cleared by
 	// `resetOpaqueMutationState`.
 	"opaque-mutation-scan.ts": 6,
