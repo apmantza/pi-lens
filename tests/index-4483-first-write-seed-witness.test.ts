@@ -1360,6 +1360,9 @@ function slowShellcheck(): void {
 
 const cannotTell = (n: number) =>
 	`pi-lens cannot tell whether ${n} more note${n === 1 ? " is" : "s are"} new; not listed.`;
+/** #6636: with no finding listed above it, the count has no "more". */
+const cannotTellAlone = (n: number) =>
+	`pi-lens cannot tell whether ${n} note${n === 1 ? " is" : "s are"} new; not listed.`;
 
 /**
  * #6625: the rows of a run that answers at turn end obey delta. Recurrence it
@@ -1411,7 +1414,7 @@ describe("#6625 late linter rows obey delta", () => {
 		const out = await s.turnEnd();
 		expect(out).not.toContain("[SC2086]");
 		expect(out).not.toContain("[SC2016]");
-		expect(out).toContain(cannotTell(2));
+		expect(out).toContain(cannotTellAlone(2));
 		await s.end();
 	});
 
@@ -1840,7 +1843,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.edit("echo c", "echo d");
 		late(s.target);
 		const out = await s.turnEnd();
-		expect(out).toContain(cannotTell(1));
+		expect(out).toContain(cannotTellAlone(1));
 		expect(out).not.toContain("see docs");
 		await s.end();
 	});
@@ -2083,7 +2086,10 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 			await s.edit("#!/bin/sh", `#!/bin/sh\necho m${n}`);
 		}
 		expect(told).toEqual(Array.from({ length: 12 }, (_, i) => i + 18));
-		expect(all).toContain(cannotTell(42));
+		// The first turn lists four rows, so its count is "more"; the last lists
+		// none, so its count has no "more" (#6636).
+		expect(all).toContain(cannotTell(38));
+		expect(all).toContain(cannotTellAlone(42));
 		await s.end();
 	});
 
@@ -2226,7 +2232,7 @@ describe("#6625 a scanner's error is told whatever its age", () => {
 		await s.edit("echo a", "echo c");
 		late(s.target);
 		expect(await s.idle()).toBe("");
-		expect(await s.turnEnd()).toContain(cannotTell(1));
+		expect(await s.turnEnd()).toContain(cannotTellAlone(1));
 		await s.end();
 	});
 
@@ -2857,6 +2863,8 @@ describe("#6636 a file's old warnings are not told as new", () => {
  */
 describe("#6636: a held warning of unknown newness is named on the write", () => {
 	const line = "pi-lens cannot tell whether 1 more note is new; not listed.";
+	// Nothing else is listed above it, so there is no "more" to count against.
+	const lineAlone = "pi-lens cannot tell whether 1 note is new; not listed.";
 
 	async function firstWrite(name: string, before: string, after: string) {
 		boundary.lsp.enabled = true;
@@ -2874,7 +2882,8 @@ describe("#6636: a held warning of unknown newness is named on the write", () =>
 		);
 		expect(out).not.toContain("clean");
 		expect(out).toContain("Shell: no blockers");
-		expect(out).toContain(line);
+		expect(out).toContain(lineAlone);
+		expect(out).not.toContain("more note");
 	});
 
 	// A row the write's place calls old is dropped as old, not as unknown.

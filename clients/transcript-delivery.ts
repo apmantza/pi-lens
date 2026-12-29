@@ -1066,7 +1066,8 @@ export function splitLateRows(
 			? `The same ${same.length} error${single ? "" : "s"} as before ${single ? "is" : "are"} still in ${named}${formatBlockerPlaces(same, first.filePath)}${asks ? `; fix ${single ? "it" : "them"} too` : ""}.`
 			: "",
 		unknown,
-		unknownLine: unknownNewnessLine(more),
+		// The printed rows are the listed and the repeated ones (`rowOf`).
+		unknownLine: unknownNewnessLine(more, rowOf.size > 0),
 		old,
 		alreadyTold,
 		rowOf,
@@ -1074,10 +1075,17 @@ export function splitLateRows(
 	};
 }
 
-/** What a text says of `count` notes nobody can call new; "" for none. */
-export function unknownNewnessLine(count: number): string {
+/**
+ * What a text says of `count` notes nobody can call new; "" for none.
+ * `listsOthers`: the text already names findings above the line, so the count
+ * is "more" than them. Without them there is nothing to be more than (#6636).
+ */
+export function unknownNewnessLine(
+	count: number,
+	listsOthers: boolean,
+): string {
 	return count
-		? `pi-lens cannot tell whether ${count} more note${count === 1 ? " is" : "s are"} new; not listed.`
+		? `pi-lens cannot tell whether ${count}${listsOthers ? " more" : ""} note${count === 1 ? " is" : "s are"} new; not listed.`
 		: "";
 }
 

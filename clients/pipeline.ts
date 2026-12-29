@@ -1967,7 +1967,11 @@ function buildAllClearOutput(
 	if (!verdict.checked && verdict.repeat) return "";
 	const [first] = warnings;
 	// #6636: a held warning nobody can call new or old is not a clean file.
-	const unknown = unknownNewnessLine(dispatchResult.unknownWarnings ?? 0);
+	// "more" needs a listed warning above it; the all-clear line has none.
+	const unknown = unknownNewnessLine(
+		dispatchResult.unknownWarnings ?? 0,
+		warnings.length > 0,
+	);
 	if (verdict.checked && first) {
 		const count = warnings.length;
 		const label = crossFileRowLabel(first, filePath);

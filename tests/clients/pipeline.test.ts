@@ -2355,9 +2355,29 @@ describe("Pipeline", () => {
 				createMockDeps(),
 			);
 			expect(result.output).toMatch(
-				/^⚠ JavaScript\/TypeScript: no blockers · \d+ms\n  pi-lens cannot tell whether 2 more notes are new; not listed\.$/,
+				/^⚠ JavaScript\/TypeScript: no blockers · \d+ms\n  pi-lens cannot tell whether 2 notes are new; not listed\.$/,
 			);
 			expect(result.told?.allClear).toBe(false);
+		});
+
+		// #6636: "more" names the findings the line sits beside. With a warning
+		// listed above it, the held line keeps its word.
+		it("keeps 'more' in the held line when a new warning is listed above it", async () => {
+			const filePath = createTempFile(tmpDir, "held-listed.ts", "const x = 1;");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue({
+				...cleanDispatch({
+					...answered,
+					warnings: [{ ...warning, filePath }],
+				}),
+				unknownWarnings: 2,
+			});
+			const result = await runPipeline(
+				createMockContext(filePath),
+				createMockDeps(),
+			);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: 1 new warning, no blockers · \d+ms\n  L1: Type 'string' is not assignable to type 'number'\.\n  pi-lens cannot tell whether 2 more notes are new; not listed\.$/,
+			);
 		});
 
 		it("keeps the unconfirmed reason when an unchecked run returns a warning", async () => {
