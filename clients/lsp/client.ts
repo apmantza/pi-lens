@@ -121,6 +121,7 @@ import {
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
+	type LspCreatedFileNotice,
 	type LspResendRecheck,
 	type LspServerRole,
 } from "./server-traits.js";
@@ -791,6 +792,16 @@ export interface LSPClientInfo {
 	/** #6094: has the server published, answered a pull or reported progress
 	 *  since it started? Until then nothing says it will ever answer. */
 	hasSpoken?(): boolean;
+	/**
+	 * #6162: send this document's `textDocument/diagnostic` once, through the
+	 * ordinary pull path, so its answer is stored like any other. `false` when
+	 * nothing went out. Optional: a double without it is never asked.
+	 */
+	requestDocumentPull?(
+		filePath: string,
+		budgetMs: number,
+		abortSignal?: AbortSignal,
+	): Promise<boolean>;
 	/**
 	 * #6094 r3: when a send last CHANGED this document's bytes on this
 	 * client (a re-send of the same bytes keeps the stamp), through the
@@ -4783,7 +4794,7 @@ async function pullDiagnosticSource(
 	// #5911: the request owner supplies its captured signal. Background refresh
 	// callers capture their own scope in clientRequestPullDiagnostics. An abort
 	// before the send claims and sends nothing.
-	if (abortSignal?.aborted) return { status: "unavailable" };
+	if (abortSignal?.aborted) return { status: "unavailable", unsent: true };
 	const normalizedPath = normalizeMapKey(filePath);
 	notePullRequested(state, normalizedPath);
 	// #1773: a budget at or below the usable floor cannot complete a real
@@ -9492,6 +9503,8 @@ export async function createLSPClient(options: {
 	deviations?: ServerDeviations;
 	/** #6574: `LSPServerInfo.resendRecheck`. */
 	resendRecheck?: LspResendRecheck;
+	/** #6712: `LSPServerInfo.createdFileNotice`. */
+	createdFileNotice?: LspCreatedFileNotice;
 	onDiagnosticsPublished?: (serverId: string) => void;
 	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
 	openDocumentCap?: number;
@@ -9993,7 +10006,11 @@ export async function createLSPClient(options: {
 		malformedFileOperationRegistrations;
 	if (isCapabilityRecord(fileOperations)) {
 		state.fileOperationFilters = {
-			didCreate: parseFileOperationFilters(fileOperations.didCreate),
+			// #6712: no filter, so none of the three senders names a path.
+			didCreate:
+				options.createdFileNotice === "leaves-stale"
+					? undefined
+					: parseFileOperationFilters(fileOperations.didCreate),
 			willRename: parseFileOperationFilters(fileOperations.willRename),
 			didRename: parseFileOperationFilters(fileOperations.didRename),
 		};
@@ -10337,6 +10354,16 @@ export async function createLSPClient(options: {
 
 		get diagnosticsVersion() {
 			return state.evidence.diagnosticsVersion;
+		},
+
+		async requestDocumentPull(filePath, budgetMs, abortSignal) {
+			const outcome = await clientRequestPullDiagnostics(
+				state,
+				filePath,
+				budgetMs,
+				abortSignal,
+			);
+			return !(outcome.status === "unavailable" && outcome.unsent);
 		},
 
 		async waitForDiagnostics(

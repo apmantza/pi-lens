@@ -4,7 +4,7 @@
  * `guardedWrite`'s whole justification is that a dropped write stays
  * identifiable — "which shim", "which tool in which cwd" — rather than
  * collapsing into one anonymous counter. That claim was proven only at the
- * workspace-cache site. These pin it at the two dispatch-availability sites.
+ * workspace-cache site. These pin it at the managed-verification site.
  *
  * Kept in its own file so `runner-helpers.test.ts`, whose #1674 straddle
  * regression is the behavior proof for this migration, stays untouched.
@@ -28,7 +28,6 @@ import {
 	resetDegradationLedger,
 } from "../../../../clients/degradation-ledger.js";
 import { truncateForLedger } from "../../../../clients/ledger-bounds.js";
-import { normalizeEphemeralMapKey } from "../../../../clients/path-utils.js";
 import {
 	resetDispatchAvailabilityState,
 	resolveAvailableOrInstall,
@@ -69,44 +68,36 @@ afterEach(() => {
 });
 
 describe("dispatch-availability stale-write subjects (#1754 review F6)", () => {
-	it("names the (tool, cwd) pair when a resolve/install transaction straddles a reset", async () => {
-		const env = setupTestEnvironment("pi-lens-genguard-resolve-");
+	// The #1674 rule at this seam: a transaction started before a session
+	// boundary answers for the old session and is not joined after it.
+	it("starts a new resolve/install transaction after a reset", async () => {
+		const env = setupTestEnvironment("pi-lens-genguard-reset-");
 		try {
 			let release: (() => void) | undefined;
 			const gate = new Promise<void>((resolve) => {
 				release = resolve;
 			});
+			let probes = 0;
 			const checker = {
 				isAvailableAsync: async (): Promise<boolean> => {
+					probes++;
 					await gate;
 					return true;
 				},
 				getCommand: (): string | null => "toolbin",
 			};
 
-			const pending = resolveAvailableOrInstall(
+			const before = resolveAvailableOrInstall(
 				checker,
-				"ledgersubjecttool",
+				"resettool",
 				env.tmpDir,
 			);
-			// The session boundary falls inside the transaction, so its eviction
-			// guard must drop rather than delete a fresh session's entry.
 			resetDispatchAvailabilityState();
+			const after = resolveAvailableOrInstall(checker, "resettool", env.tmpDir);
 			release?.();
-			await pending;
+			await Promise.all([before, after]);
 
-			const writes = staleWrites();
-			expect(writes).toHaveLength(1);
-			// The discriminating identity: which tool, in which cwd. Compare the row
-			// against the guarded write's full subject through the display bound
-			// (`dispatch-availability:${tool}@${cwdKey}`), so the cwd is pinned as
-			// far as the ledger retains it on any host: a subject that dropped the
-			// cwd, or spelled it with anything but the pair's normalized key, misses
-			// under a short and a long TMPDIR alike (#5575).
-			const expectedSubject = `dispatch-availability:ledgersubjecttool@${normalizeEphemeralMapKey(env.tmpDir)}`;
-			expect(writes[0]?.subject).toBe(truncateForLedger(expectedSubject));
-			// One dropped write for this pair, counted once.
-			expect(writes[0]?.reason).toContain("(count: 1)");
+			expect(probes).toBe(2);
 		} finally {
 			env.cleanup();
 		}

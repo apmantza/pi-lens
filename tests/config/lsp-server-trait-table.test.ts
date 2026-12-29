@@ -46,6 +46,7 @@ const SERVER_DEFINITION_TRAITS = [
 	"notifyInflightLimit",
 	"replyOrdering",
 	"resendRecheck",
+	"createdFileNotice",
 ] as const;
 
 /**
@@ -249,6 +250,27 @@ describe("#1756 stage 1 — declared server trait table", () => {
 			"A re-checking row is single-task-ordered, so the phase drains it; " +
 				"model the drain (Drain = TRUE) in the DependencyResend configs first.",
 		).toEqual([]);
+	});
+
+	// #6712: a withheld message is a departure from the spec, so only a measured
+	// row declares it; flipping the default would starve opengrep (#4787), and
+	// dropping go's row brings back the false "undefined".
+	it("withholds didCreateFiles from exactly the measured rows", () => {
+		expect(serverTraits({ role: "language" }).createdFileNotice).toBe("send");
+		expect(
+			serverTraits({ role: "language", notifyInflightLimit: 4 })
+				.createdFileNotice,
+		).toBe("send");
+		assertNonEmptyScan(
+			"registry rows projected for createdFileNotice",
+			LSP_SERVERS.length,
+			30,
+		);
+		expect(
+			LSP_SERVERS.filter(
+				(server) => serverTraits(server).createdFileNotice === "leaves-stale",
+			).map((server) => server.id),
+		).toEqual(["go"]);
 	});
 
 	it("orders the notify-inflight trait declaration, then environment, then default", () => {

@@ -124,7 +124,10 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
-import { projectCodeAdmission } from "./project-code-admission.js";
+import {
+	projectCodeAdmission,
+	runInFileProject,
+} from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
@@ -180,7 +183,7 @@ import {
 	snapshotAdvisoryProvenance,
 } from "./advisory-provenance.js";
 import { detectFileKind } from "./file-kinds.js";
-import { getPrimaryDispatchGroup } from "./language-policy.js";
+import { primaryGroupFor } from "./dispatch/primary-group.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
@@ -204,6 +207,7 @@ import {
 	absorbLatePrimaryBlockers,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
+	startLateReads,
 	deliveredLateAnswer,
 	judgeLateAnswer,
 	untoldLateFindings,
@@ -1887,9 +1891,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const incomplete = settledUsable && incompleteIds.length > 0;
 		const inPrimaryGroup = ((): boolean => {
 			if (owed !== "in-flight") return false;
-			const kind = detectFileKind(pending.filePath);
-			if (kind === undefined) return false;
-			const group = getPrimaryDispatchGroup(kind, !deps.getFlag("no-lsp"));
+			const group = primaryGroupFor(
+				pending.filePath,
+				detectFileKind(pending.filePath),
+				!deps.getFlag("no-lsp"),
+			);
 			return group?.runnerIds.includes(pending.runnerId) ?? false;
 		})();
 		// F13: the settling runner owns the owed coverage — the same
@@ -2535,6 +2541,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `[stale — re-run to confirm]` advisory instead of re-asserting them at full
 	// authority (#1419 demote-not-drop).
 	const blockerFreshnessStart = Date.now();
+	// #6162: the late absorb and drain below send one request between them.
+	const lateRequested = new Set<string>();
 	// #1790: widen the sweep's population with widget-store rows a cache-served
 	// replay populated without ever touching RuntimeCoordinator's inline-blocker
 	// map — see blocker-freshness.ts's `WidgetSweepBlockerEntry` doc for why this
@@ -2569,11 +2577,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: reconcile late primaries AFTER the sweep, BEFORE the snapshot
-	// (before the sweep the sweep demotes them stale; after the snapshot
-	// they miss the replay and the persisted record). AbsorbSignal aliased
-	// so this bounded() keys apart from the scanner read's registered site.
-	const latePrimaryAbsorb = absorbLatePrimaryBlockers(runtime, cwd, sessionId);
+	// CR J3: absorb late primaries AFTER the sweep (which would demote them), BEFORE
+	// the snapshot. AbsorbSignal keys this bounded() apart from the scanner's.
+	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
+		runtime,
+		cwd,
+		sessionId,
+		lateRequested,
+	);
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
 		ms: HOOK_WALL_BUDGET_MS.turn_end,
@@ -2583,9 +2594,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	});
 
 	/**
-	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and
-	 * the late-primary drain when it changes a file's record after that snapshot
-	 * (#6094 r13 E8).
+	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and the
+	 * late-primary drain when it changes a record after that snapshot (#6094 r13 E8).
 	 */
 	const pushLiveReplayPart = (
 		blocker: InlineBlockerRecord,
@@ -5460,22 +5470,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// abort signal the rest of the spawn layer already honours.
 				signal: getAmbientAbortSignal(),
 				run: (t, batchSignal) =>
-					testRunnerClient.runTestFileAsync(t.testFile, t.testRoot, {
-						runner: t.runner,
-						config: t.config,
-						turnIndex: firedAtTurn,
-						// #2522 R2 F1: the BATCH's signal, so spending the 20s wall
-						// budget kills this spawn rather than letting it run out its
-						// own 60s timeout behind a batch that has already returned.
-						signal: batchSignal,
-						// #3871 r2: a failure in a linked worktree reads relative to the
-						// session checkout (`.worktrees/x/tests/a.test.ts:12`), which
-						// may hold a file at the worktree-relative path.
-						displayRoot: cwd,
-						// A worktree root without its own runner install is skipped, not
-						// run through `npx` (a network fetch) or a bare interpreter.
-						requireOwnInstall: t.testRoot !== cwd,
-					}),
+					runInFileProject(t.testFile, cwd, () =>
+						testRunnerClient.runTestFileAsync(t.testFile, t.testRoot, {
+							runner: t.runner,
+							config: t.config,
+							turnIndex: firedAtTurn,
+							// #2522 R2 F1: the BATCH's signal, so spending the 20s wall
+							// budget kills this spawn rather than letting it run out its
+							// own 60s timeout behind a batch that has already returned.
+							signal: batchSignal,
+							// #3871 r2: a failure in a linked worktree reads relative to the
+							// session checkout (`.worktrees/x/tests/a.test.ts:12`), which
+							// may hold a file at the worktree-relative path.
+							displayRoot: cwd,
+							// A worktree root without its own runner install is skipped, not
+							// run through `npx` (a network fetch) or a bare interpreter.
+							requireOwnInstall: t.testRoot !== cwd,
+						}),
+					),
 			})
 				.then(({ results: batchResults, deferred, stopReason }) => {
 					const settledResults = batchResults as Array<
@@ -6736,18 +6748,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 		try {
 			const service = getLSPService();
+			const reads = startLateReads(byFile, (filePath, filePairs) =>
+				readLateAnswers({
+					service,
+					runtime,
+					filePath,
+					pairs: filePairs,
+					sessionId: drainSessionId,
+					confirmBy: lateConfirmBy,
+					signal: deps.signal,
+					requested: lateRequested,
+				}),
+			);
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
 				try {
-					cached = await readLateAnswers({
-						service,
-						runtime,
-						filePath: lateAuxPath,
-						pairs,
-						sessionId: drainSessionId,
-						confirmBy: lateConfirmBy,
-						signal: deps.signal,
-					});
+					cached = await (reads.get(lateAuxPath) as Promise<typeof cached>);
 				} catch {
 					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
 					// tells us nothing about the pair's content, so treat it like the

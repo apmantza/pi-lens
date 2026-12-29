@@ -914,14 +914,16 @@ jobs:
       # below as the #1549 budget input; the first measured table is committed
       # as tests/fixtures/lsp-cascade/measurements.json. The step reads the handshake census above
       # (same PI_LENS_HOME), so a server that never handshook is a warning, not
-      # a red. One unavailable server (`skip`, a warning) is allowed;
-      # `--min-pass=3` (of four) reds the night when fewer than three rows are a
-      # pass or a known defect, and keeps an all-unavailable night from reading
-      # green. A fixture may declare a known defect (`known-defect`, its own state,
-      # counted as work done; none does today, java's went with #5040): a server
-      # that answers and shows exactly the declared skip is that row, and any
-      # other outcome, or a cascade that concludes, is a red row. A jdtls that is
-      # not provisioned (empty JDTLS_PATH) is a `skip`.
+      # a red. Up to two unavailable servers (`skip`, a warning) are allowed:
+      # `--min-pass=5` (of seven rows: typescript7, rust, go, python, java,
+      # csharp, svelte) reds the night when fewer than five are a pass or a
+      # known defect. A fixture may declare a known defect (`known-defect`,
+      # its own state, counted as work done; csharp and svelte do, #6706), so
+      # the floor is above those two rows and still asks three of the five
+      # working servers. A server that answers and shows exactly the declared
+      # skip is that row, and any other outcome, or a cascade that concludes,
+      # is a red row. A jdtls that is not provisioned (empty JDTLS_PATH) is a
+      # `skip`.
       - name: LSP cascade layer (edit an exporter, importers conclude)
         id: lsp_cascade
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
@@ -931,7 +933,7 @@ jobs:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
         run: |
           set -o pipefail
-          node scripts/smoke-tools.mjs --lsp-cascade --install --verbose --min-pass=3 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"
+          node scripts/smoke-tools.mjs --lsp-cascade --install --verbose --min-pass=5 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade.log"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

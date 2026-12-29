@@ -35,9 +35,12 @@ import {
 	isStoredPendingAuxiliaryPair,
 	isAuxBacklogPublished,
 	keepSettledPrimaryPair,
+	lateRequestKey,
+	lateRequestsSent,
 	owesAnswer,
 	pendingPairGivenUpReason,
 	releaseClaimedSettledPairs,
+	setLateRequestsSent,
 	withPendingPairClaimsAtSettle,
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
@@ -92,6 +95,9 @@ export interface LateAnswerEntry {
 	aboutHash?: string | undefined;
 	/** #6417: the server can be asked for that proof. */
 	confirmable?: boolean;
+	/** #6162: the server can be requested for its answer, about the bytes it
+	 *  holds with this hash. */
+	requestableHash?: string | undefined;
 	/** #6417: it was asked and gave none, so its answer concludes nothing. */
 	unconfirmed?: boolean;
 	sentAtMs?: number | undefined;
@@ -702,12 +708,17 @@ interface LateAnswerService {
 		serverId: string,
 		deadlineAt: number,
 		abortSignal?: AbortSignal,
-	): Promise<{ diags: LSPDiagnostic[]; aboutHash: string } | undefined>;
+	): Promise<
+		{ diags: LSPDiagnostic[]; aboutHash: string } | "requested" | undefined
+	>;
 }
 
 /** What one reader's pass may spend asking servers for a proof. The commit
  *  gate gives its whole absorb 1 s, so the ask ends inside it. */
 export const LATE_CONFIRM_BUDGET_MS = 750;
+/** #6162: the requests with no answer a server gets about the same held bytes:
+ *  one for a turn's or a commit's read, one for the longer settle read. */
+const MAX_UNANSWERED_LATE_REQUESTS = 2;
 
 /**
  * The one read of a file's late answers. #6417: a new answer that proves
@@ -715,6 +726,9 @@ export const LATE_CONFIRM_BUDGET_MS = 750;
  * the reply takes its place. One left unconfirmed keeps the row, and the next
  * reader asks again: an empty one reads as no answer yet, and one with findings
  * tells them as a partial answer, which moves no delivered mark.
+ *
+ * #6162: a primary that answers only on request has nothing to push, so a pair
+ * still owed an answer is requested here first ({@link requestOwedAnswers}).
  */
 export async function readLateAnswers(args: {
 	service: LateAnswerService;
@@ -724,11 +738,17 @@ export async function readLateAnswers(args: {
 	sessionId: string | undefined;
 	confirmBy: number;
 	signal?: AbortSignal | undefined;
+	/** #6162: a reader that reads a file more than once shares this across its
+	 *  reads, so it sends each file and server one request. */
+	requested?: Set<string>;
+	/** #6094: settle adds no wait for a server that never said anything. */
+	spokenOnly?: boolean;
 }): Promise<Map<string, LateAnswerEntry>> {
 	const { service, filePath, pairs } = args;
 	const read = (serverIds: string[]) =>
 		service.readCachedDiagnosticsForServers(filePath, new Set(serverIds));
 	const answers = await read(pairs.map((pair) => pair.serverId));
+	await requestOwedAnswers(args, answers);
 	for (const pair of pairs) {
 		const entry = answers.get(pair.serverId);
 		if (
@@ -743,7 +763,7 @@ export async function readLateAnswers(args: {
 			args.confirmBy,
 			args.signal,
 		);
-		if (!confirmed) {
+		if (!confirmed || confirmed === "requested") {
 			// #6597: the reply may have shown that there is nothing to ask this
 			// server for. Its publication then decides, as in every later read.
 			const reread = (await read([pair.serverId])).get(pair.serverId);
@@ -758,7 +778,8 @@ export async function readLateAnswers(args: {
 					"the server gave no proof in time for the text it holds, so the recorded error stays",
 			});
 		}
-		if (confirmed) answers.set(pair.serverId, { ...entry, ...confirmed });
+		if (confirmed && confirmed !== "requested")
+			answers.set(pair.serverId, { ...entry, ...confirmed });
 		else
 			answers.set(pair.serverId, {
 				...entry,
@@ -767,6 +788,81 @@ export async function readLateAnswers(args: {
 			});
 	}
 	return answers;
+}
+
+/**
+ * #6162: request the answer of every file and server that owes a primary pair
+ * one, all inside the reader's one deadline. One request serves every session's
+ * pair: a second would make the first reply stale. The reply lands in the
+ * client's cache, which is read again. A server that gave no answer to
+ * {@link MAX_UNANSWERED_LATE_REQUESTS} requests about the same bytes is not
+ * asked again until they change; the pair stays owed. Nothing is asked about
+ * other bytes than the disk's: an empty reply would read as clean.
+ */
+async function requestOwedAnswers(
+	args: Parameters<typeof readLateAnswers>[0],
+	answers: Map<string, LateAnswerEntry>,
+): Promise<void> {
+	const { service, filePath } = args;
+	const owed = new Map(
+		args.pairs
+			.filter(
+				(pair) =>
+					pair.role === "primary" &&
+					owesAnswer(pair) &&
+					!hasNewerLatePublication(
+						pair,
+						answers.get(pair.serverId)?.publishedAt,
+					),
+			)
+			.map((pair) => [pair.serverId, pair]),
+	);
+	await Promise.all(
+		[...owed].map(async ([serverId, pair]) => {
+			const entry = answers.get(serverId);
+			const hash = entry?.requestableHash;
+			const key = lateRequestKey(filePath, serverId);
+			if (
+				hash === undefined ||
+				args.requested?.has(key) ||
+				(args.spokenOnly && entry?.hasSpoken === false) ||
+				lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS
+			)
+				return;
+			const bytes = readBytes(filePath);
+			if (!bytes || hashContentBytes(bytes) !== hash) return;
+			// Counted before the send, so a concurrent reader sees it.
+			setLateRequestsSent(key, hash, lateRequestsSent(key, hash) + 1);
+			const sent = await service.confirmCachedAnswer(
+				filePath,
+				serverId,
+				args.confirmBy,
+				args.signal,
+			);
+			if (sent !== "requested") {
+				setLateRequestsSent(key, hash, lateRequestsSent(key, hash) - 1);
+				return;
+			}
+			args.requested?.add(key);
+			const reread = (
+				await service.readCachedDiagnosticsForServers(
+					filePath,
+					new Set([serverId]),
+				)
+			).get(serverId);
+			if (reread) answers.set(serverId, reread);
+			if (
+				lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS &&
+				!hasNewerLatePublication(pair, reread?.publishedAt)
+			)
+				recordDegradationOnce({
+					kind: "late-answer-unconfirmed",
+					subject: `${serverId}:${normalizeMapKey(filePath)}`,
+					reason:
+						"the server answered none of the requests for its late answer, so the file stays unanswered until it changes",
+				});
+		}),
+	);
 }
 
 /**
@@ -788,6 +884,8 @@ export async function absorbLatePrimaryBlockers(
 	cwd: string,
 	/** The absorbing session; a pair's producing session wins per pair. */
 	sessionId?: string,
+	/** #6162: a turn end shares this with its drain. */
+	requested?: Set<string>,
 ): Promise<
 	Pick<DeferredBlockerRecording, "recorded" | "retired"> & {
 		retiredFiles: string[];
@@ -815,17 +913,22 @@ export async function absorbLatePrimaryBlockers(
 		if (list) list.push(pair);
 		else byFile.set(pair.filePath, [pair]);
 	}
+	// #6162: every file's read starts now, so their requests share the deadline.
+	const reads = startLateReads(byFile, (filePath, filePairs) =>
+		readLateAnswers({
+			service,
+			runtime,
+			filePath,
+			pairs: filePairs,
+			sessionId,
+			confirmBy,
+			requested,
+		}),
+	);
 	for (const [filePath, filePairs] of byFile) {
 		let cached: Map<string, LateAnswerEntry>;
 		try {
-			cached = await readLateAnswers({
-				service,
-				runtime,
-				filePath,
-				pairs: filePairs,
-				sessionId,
-				confirmBy,
-			});
+			cached = await (reads.get(filePath) as Promise<typeof cached>);
 		} catch (failure) {
 			// #6174 r14 (R14-F4): the pair stays pending (this probe answered
 			// nothing), and the failure is recorded once per file and session,
@@ -895,6 +998,22 @@ export async function absorbLatePrimaryBlockers(
 		}
 	}
 	return { recorded, retired, retiredFiles };
+}
+
+/** Start one read per file at once; the caller awaits each, in its own order,
+ *  and handles that file's failure there. */
+export function startLateReads<P>(
+	byFile: ReadonlyMap<string, P>,
+	read: (filePath: string, pairs: P) => Promise<Map<string, LateAnswerEntry>>,
+): Map<string, Promise<Map<string, LateAnswerEntry>>> {
+	const reads = new Map<string, Promise<Map<string, LateAnswerEntry>>>();
+	for (const [filePath, pairs] of byFile) {
+		const started = read(filePath, pairs);
+		// An early rejection is not unhandled while an earlier file is awaited.
+		void Promise.allSettled([started]);
+		reads.set(filePath, started);
+	}
+	return reads;
 }
 
 function readBytes(filePath: string): Buffer | undefined {
@@ -1075,6 +1194,8 @@ export async function collectSettledLateAnswers(args: {
 			return undefined;
 		};
 		const service = getLSPService();
+		// #6162: one request per file and server, however often settle polls.
+		const requested = new Set<string>();
 		while (waiting.length > 0) {
 			if (!deliveryEnabled())
 				return stoppedForDelivery([
@@ -1118,6 +1239,8 @@ export async function collectSettledLateAnswers(args: {
 								deadlineAfter(LATE_CONFIRM_BUDGET_MS),
 							),
 							signal: args.signal,
+							requested,
+							spokenOnly: true,
 						}),
 						{
 							ms: readsAtWall

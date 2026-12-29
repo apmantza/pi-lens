@@ -32,7 +32,7 @@ import {
 } from "../generated-artifacts.js";
 import { createGitAttributeWalkMemo } from "../git-check-attr.js";
 import { isTestFile } from "../file-utils.js";
-import { getPrimaryDispatchGroup } from "../language-policy.js";
+import { primaryGroupFor } from "./primary-group.js";
 import { resolveLanguageRootForFile } from "../language-profile.js";
 import { logLatency, phaseFinished, phaseStarted } from "../latency-logger.js";
 import { isSpawnableCommand } from "../installer/index.js";
@@ -45,6 +45,7 @@ import {
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
+import { isCallerRelease } from "../single-flight.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import {
 	type SpawnCooldownIdentity,
@@ -234,10 +235,11 @@ function runnerAppliesToKind(
 	runner: RunnerDefinition,
 	kind: FileKind | undefined,
 ): boolean {
-	return (
-		runner.appliesTo.length === 0 ||
-		(kind !== undefined && runner.appliesTo.includes(kind))
-	);
+	// #6711: a file with no kind reaches a group only through `primaryGroupFor`,
+	// which plans the `lsp` runner alone.
+	if (kind === undefined)
+		return runner.appliesTo.length === 0 || runner.id === "lsp";
+	return runner.appliesTo.length === 0 || runner.appliesTo.includes(kind);
 }
 
 // --- Tool Availability Cache ---
@@ -846,6 +848,26 @@ type CoverageNotice = Pick<DispatchResult, "verdict" | "coverage"> & {
 	scanners?: UnansweredScanners;
 };
 
+/** How a coverage message names a file: its kind, else its extension. */
+function coverageLabel(ctx: DispatchContext): string {
+	return (
+		ctx.kind ??
+		(path.extname(ctx.filePath).toLowerCase() || path.basename(ctx.filePath))
+	);
+}
+
+/**
+ * What a coverage once-only key identifies a file by (#6711 F2). The label
+ * alone can equal a kind id: a kindless file named `json` (a user server
+ * claims that basename) is labelled `json`, as `a.json`'s kind is. A kindless
+ * file's identity therefore carries a `file:` prefix no kind id has. Every
+ * once-only key of a coverage notice goes through this helper; the label stays
+ * the display text.
+ */
+function coverageIdentity(ctx: DispatchContext): string {
+	return ctx.kind ?? `file:${coverageLabel(ctx)}`;
+}
+
 /**
  * Build the synthetic coverage notice for this dispatch, or `undefined` when
  * the runners covered the file. #4403: with it, the verdict, `unchecked`
@@ -868,15 +890,15 @@ function primaryCoverageNotice(
 	dedupe: boolean,
 	refusedKey: string,
 ): CoverageNotice {
-	if (!ctx.kind)
+	const lspEnabled = !ctx.pi.getFlag("no-lsp");
+	const primary = primaryGroupFor(ctx.filePath, ctx.kind, lspEnabled);
+	if (!ctx.kind && !primary)
 		return { verdict: unchecked(NO_ANALYZER_REASON, { inapplicable: true }) };
 	// #6368 round 2 (C1): coverage dedupe is per dispatch session. A stable
 	// session id keeps a concurrent secondary's first explanation its own, while
 	// a dispatch without one keeps the process bucket it always had.
 	// A refused check is part of the cause, so a new set of them is told once.
 	const sessionKey = `${ctx.sessionId ?? ""}\0${refusedKey}`;
-	const lspEnabled = !ctx.pi.getFlag("no-lsp");
-	const primary = getPrimaryDispatchGroup(ctx.kind, lspEnabled);
 	if (!primary || primary.runnerIds.length === 0)
 		return {
 			verdict: unchecked(noPrimaryCheckerReason(lspEnabled)),
@@ -995,7 +1017,7 @@ function primaryCoverageNotice(
 		const inconclusiveKey = [...new Set(inconclusiveDetails)]
 			.sort((a, b) => Number(a > b) - Number(a < b))
 			.join("; ");
-		const onceKey = `${sessionKey}${ctx.kind}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
+		const onceKey = `${sessionKey}${coverageIdentity(ctx)}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
 		// #5008 review r2 (F1): the latch suppresses the NOTICE, never the CLAIM.
 		// This block is one of the rule's "found no full coverage" answers, so it
 		// carries the unchecked verdict on BOTH returns exactly as the no-coverage
@@ -1040,7 +1062,7 @@ function primaryCoverageNotice(
 		}
 		return {
 			notice: {
-				id: `coverage-partial:${ctx.kind}:${path.basename(ctx.filePath)}`,
+				id: `coverage-partial:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
 				message: coverageParts.join("\n"),
 				filePath: ctx.filePath,
 				severity: "warning",
@@ -1076,7 +1098,7 @@ function primaryCoverageNotice(
 		// #5258 r2: a slow primary reads the same on every write until its answer
 		// lands, so the line prints once per file per session (push surface only).
 		// The key is never deleted: a file that is slow again later stays quiet.
-		const inFlightKey = `${sessionKey}in-flight:${ctx.kind}:${ctx.filePath}`;
+		const inFlightKey = `${sessionKey}in-flight:${coverageIdentity(ctx)}:${ctx.filePath}`;
 		const repeat = dedupe && coverageNoticeSeen.has(inFlightKey);
 		if (dedupe) coverageNoticeSeen.add(inFlightKey);
 		return {
@@ -1085,7 +1107,7 @@ function primaryCoverageNotice(
 		};
 	}
 
-	const plan = getToolPlan(ctx.kind);
+	const plan = ctx.kind ? getToolPlan(ctx.kind) : undefined;
 	const fallbackRunnerIds = new Set(
 		(plan?.groups ?? [])
 			.filter(
@@ -1259,15 +1281,15 @@ function primaryCoverageNotice(
 		}
 		return {
 			notice: {
-				id: `coverage-disabled:${ctx.kind}:${[...disabledIds, ...deniedRunnerIds].join(",")}`,
+				id: `coverage-disabled:${coverageLabel(ctx)}:${[...disabledIds, ...deniedRunnerIds].join(",")}`,
 				message:
 					disabledIds.length === 0
-						? `Pi-lens ${ctx.kind} analysis unconfirmed — Runner (${deniedRunnerIds.join(", ")}) is disabled in config by dispatch.disabledRunners, so no runner checks these files this session (not a clean result).`
+						? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Runner (${deniedRunnerIds.join(", ")}) is disabled in config by dispatch.disabledRunners, so no runner checks these files this session (not a clean result).`
 						: deniedRunnerIds.length > 0
-							? `Pi-lens ${ctx.kind} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and runner (${deniedRunnerIds.join(", ")}) by dispatch.disabledRunners, so nothing checks these files this session (not a clean result).`
+							? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and runner (${deniedRunnerIds.join(", ")}) by dispatch.disabledRunners, so nothing checks these files this session (not a clean result).`
 							: cause === "disabled"
-								? `Pi-lens ${ctx.kind} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers, so no language server checks these files this session (not a clean result).`
-								: `Pi-lens ${ctx.kind} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and its fallback did not answer, so no language server checked these files (not a clean result).`,
+								? `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers, so no language server checks these files this session (not a clean result).`
+								: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — Primary LSP (${disabledIds.join(", ")}) is disabled in config by lsp.disabledServers and its fallback did not answer, so no language server checked these files (not a clean result).`,
 				filePath: ctx.filePath,
 				severity: "warning",
 				semantic: "warning",
@@ -1299,7 +1321,7 @@ function primaryCoverageNotice(
 			(a, b) => Number(a > b) - Number(a < b),
 		),
 	].join("|");
-	const onceKey = `${sessionKey}${ctx.kind}:unavailable:${causeKey}`;
+	const onceKey = `${sessionKey}${coverageIdentity(ctx)}:unavailable:${causeKey}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return { verdict };
 		coverageNoticeSeen.add(onceKey);
@@ -1307,11 +1329,11 @@ function primaryCoverageNotice(
 
 	return {
 		notice: {
-			id: `coverage-unavailable:${ctx.kind}:${path.basename(ctx.filePath)}`,
+			id: `coverage-unavailable:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
 			message:
 				everyRowStated && deniedRunnerIds.length === 0
-					? `Pi-lens ${ctx.kind} analysis unavailable — ${statedCauses.join("; ")}, so this file was not checked (not a clean result).`
-					: `Pi-lens ${ctx.kind} analysis unavailable — a language tool is missing, timed out, or failed to run, or the LSP server isn't ready yet, so this file was not fully checked (not a clean result).${unexplainedCauses.length > 0 ? ` Stated: ${unexplainedCauses.join("; ")}.` : ""}${inconclusiveDetails.length > 0 ? ` Stated: ${inconclusiveDetails.join("; ")}.` : ""}${deniedRunnerIds.length > 0 ? ` Runner (${deniedRunnerIds.join(", ")}) is also disabled in config by dispatch.disabledRunners.` : ""}`,
+					? `Pi-lens ${coverageLabel(ctx)} analysis unavailable — ${statedCauses.join("; ")}, so this file was not checked (not a clean result).`
+					: `Pi-lens ${coverageLabel(ctx)} analysis unavailable — a language tool is missing, timed out, or failed to run, or the LSP server isn't ready yet, so this file was not fully checked (not a clean result).${unexplainedCauses.length > 0 ? ` Stated: ${unexplainedCauses.join("; ")}.` : ""}${inconclusiveDetails.length > 0 ? ` Stated: ${inconclusiveDetails.join("; ")}.` : ""}${deniedRunnerIds.length > 0 ? ` Runner (${deniedRunnerIds.join(", ")}) is also disabled in config by dispatch.disabledRunners.` : ""}`,
 			filePath: ctx.filePath,
 			severity: "warning",
 			semantic: "warning",
@@ -1334,10 +1356,9 @@ function buildCoverageNotice(
 	const refused = runnerLatencies.filter(
 		(r) => r.skipReason === "trust-refused",
 	);
-	const primaryIds = ctx.kind
-		? (getPrimaryDispatchGroup(ctx.kind, !ctx.pi.getFlag("no-lsp"))
-				?.runnerIds ?? [])
-		: [];
+	const primaryIds =
+		primaryGroupFor(ctx.filePath, ctx.kind, !ctx.pi.getFlag("no-lsp"))
+			?.runnerIds ?? [];
 	const namesOf = (rows: RunnerLatency[]) =>
 		[...new Set(rows.map((r) => r.runnerId))]
 			.map((id) => `${id}: ${SKIP_REASON_PHRASE["trust-refused"]}`)
@@ -1379,7 +1400,7 @@ function buildCoverageNotice(
 	const partial = verdict.checked
 		? { ...result, verdict: unchecked(lineFor(refused)) }
 		: result;
-	const onceKey = `${ctx.sessionId ?? ""}\0${ctx.kind}:refused:${names}`;
+	const onceKey = `${ctx.sessionId ?? ""}\0${coverageIdentity(ctx)}:refused:${names}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return partial;
 		coverageNoticeSeen.add(onceKey);
@@ -1387,8 +1408,8 @@ function buildCoverageNotice(
 	return {
 		...partial,
 		notice: {
-			id: `coverage-refused:${ctx.kind}:${path.basename(ctx.filePath)}`,
-			message: `Pi-lens ${ctx.kind} analysis unconfirmed — ${names}, so this file was not fully checked (not a clean result).`,
+			id: `coverage-refused:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
+			message: `Pi-lens ${coverageLabel(ctx)} analysis unconfirmed — ${names}, so this file was not fully checked (not a clean result).`,
 			filePath: ctx.filePath,
 			severity: "warning",
 			semantic: "warning",
@@ -2661,6 +2682,8 @@ export async function dispatchForFile(
 	const noteKey = (d: Diagnostic): string | undefined =>
 		isNote(d) ? movedKey(stamped.get(d) ?? d) : undefined;
 	let heldBackNotes: Diagnostic[] = [];
+	/** #6636: the held notes nobody can call new or old, unlike the old ones. */
+	let unknownNotes: Diagnostic[] = [];
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
 	// enters the record alone. An edit-range gate decides delivery only, so the
@@ -2716,7 +2739,9 @@ export async function dispatchForFile(
 				written: (d) => writtenLine(d, ctx),
 			},
 		);
-		const fresh = withoutUnknownNotes(filtered.new, isNote, place, look);
+		const split = withoutUnknownNotes(filtered.new, isNote, place, look);
+		const fresh = split.kept;
+		unknownNotes = split.unknown;
 		const isNew = new Set(fresh);
 		heldBackNotes = visibleDiagnostics.filter(
 			(d) => d.semantic !== "blocking" && !isNew.has(d),
@@ -2756,16 +2781,16 @@ export async function dispatchForFile(
 			// #6636: the file's first dispatch. The linters' run before the edit
 			// stands for the snapshot, by line text only: a note at an old one's
 			// place on other text is on a line the edit wrote.
-			const isNew = new Set(
-				withoutUnknownNotes(
-					notInLook(visibleDiagnostics, look, noteKey, (d) =>
-						writtenLine(d, ctx),
-					),
-					isNote,
-					place,
-					look,
+			const split = withoutUnknownNotes(
+				notInLook(visibleDiagnostics, look, noteKey, (d) =>
+					writtenLine(d, ctx),
 				),
+				isNote,
+				place,
+				look,
 			);
+			unknownNotes = split.unknown;
+			const isNew = new Set(split.kept);
 			heldBackNotes = visibleDiagnostics.filter((d) => !isNew.has(d));
 			visibleDiagnostics = visibleDiagnostics.filter((d) => isNew.has(d));
 		}
@@ -3056,6 +3081,8 @@ export async function dispatchForFile(
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
 		...(heldBackNotes.length > 0 && { heldBackNotes }),
+		// Hints and info rows are never sent inline, so only a warning counts.
+		unknownWarnings: unknownNotes.filter(isPromotableWarning).length,
 		...(preExisting.length > 0 && { preExisting }),
 		...(openErrors.length > 0 && { openErrors }),
 		...(stillObserved.length > 0 && { stillObserved }),
@@ -3576,13 +3603,25 @@ async function runRunner(
 			normalizeRunnerResult(ctx, outcome.value, defaultSemantic),
 		);
 	} catch (error) {
-		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		const message = error instanceof Error ? error.message : String(error);
+		const failureKind = message.includes("timed out") ? "timeout" : "exception";
+		// #5097: a caller's abort (Esc) releases the runner from a shared probe by
+		// rejecting. The runner was cancelled, not broken: a skip that reached no
+		// verdict. Any other error, a timeout included, stays a failure.
+		if (isCallerRelease(error)) {
+			return noteTimeout({
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+				inconclusive: true,
+			});
+		}
+		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		return noteTimeout({
 			status: "failed",
 			diagnostics: [],
 			semantic: defaultSemantic,
-			failureKind: message.includes("timed out") ? "timeout" : "exception",
+			failureKind,
 			failureMessage: message.slice(0, 200),
 		});
 	} finally {

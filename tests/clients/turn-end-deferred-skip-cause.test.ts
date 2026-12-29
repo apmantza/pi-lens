@@ -483,7 +483,7 @@ describe("#6625 a deferred run's old rows", () => {
 		// The count names its tool, which this row's helper calls by the rule.
 		const text = await lateText(false, true);
 		expect(text).not.toContain("old-warn message");
-		expect(text).toContain("cannot tell whether 1 more note is new");
+		expect(text).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("leaves out a warning the pre-edit seed holds, and lists another file's row as unplaced", async () => {
@@ -563,7 +563,7 @@ describe("#6625 a deferred run's old rows", () => {
 		const text = turnEndText(cacheManager, cwd, runtime);
 		expect(text).not.toContain("seeded-warn");
 		expect(text).not.toContain("other-warn");
-		expect(text).toContain("cannot tell whether 1 more note is new");
+		expect(text).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("lists every row under --no-delta", async () => {
