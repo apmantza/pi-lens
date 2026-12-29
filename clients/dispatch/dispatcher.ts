@@ -3583,7 +3583,6 @@ async function runRunner(
 		// rejecting. The runner was cancelled, not broken: a bare skip, which
 		// reads as no verdict. A timeout stays a timeout.
 		if (failureKind === "exception" && spawnAbortScope.getStore()?.aborted) {
-			ctx.log(`Runner ${runner.id} cancelled: its caller aborted`);
 			return noteTimeout({
 				status: "skipped",
 				diagnostics: [],

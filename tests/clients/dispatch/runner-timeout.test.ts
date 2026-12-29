@@ -8,7 +8,6 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { observeTimerRelease } from "../../support/timer-release.js";
 import {
 	clearCoverageNoticeState,
 	clearLatencyReports,
@@ -31,6 +30,7 @@ import {
 import { createSingleFlight } from "../../../clients/single-flight.js";
 import { spawnAbortScope } from "../../../clients/spawn-abort-scope.js";
 import { asRunner } from "../../support/runner-double.js";
+import { observeTimerRelease } from "../../support/timer-release.js";
 
 describe("runRunner timeout behavior", () => {
 	let registry: RunnerRegistry;
@@ -132,6 +132,7 @@ describe("runRunner timeout behavior", () => {
 	});
 
 	it("keeps a runner's own timeout a timeout when its caller has aborted", async () => {
+		let finish: (result: RunnerResult) => void = () => {};
 		registry.register(
 			asRunner({
 				id: "slow-tool",
@@ -139,7 +140,9 @@ describe("runRunner timeout behavior", () => {
 				priority: 10,
 				timeoutMs: 30,
 				async run(): Promise<RunnerResult> {
-					return new Promise(() => {});
+					return new Promise((resolve) => {
+						finish = resolve;
+					});
 				},
 			}),
 		);
@@ -152,6 +155,7 @@ describe("runRunner timeout behavior", () => {
 		);
 		const [row] = getLatencyReports().at(-1)?.runners ?? [];
 		expect(row).toMatchObject({ status: "failed", failureKind: "timeout" });
+		finish({ status: "succeeded", diagnostics: [], semantic: "none" });
 	});
 
 	it("does not cut off a runner that finishes before its timeoutMs", async () => {
