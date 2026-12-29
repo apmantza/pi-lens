@@ -52,6 +52,7 @@ const RUNNERS_ROOT = path.join(REPO_ROOT, "clients/dispatch/runners");
  * for a future runner that cannot move at once.
  */
 const MEMBERS: Readonly<Record<string, string>> = {
+	"htmlhint.ts": "not config: reads the edited file's content",
 	"javac.ts":
 		"not config: creates and removes the compile output folder under the scanner temp root (#6584); its descriptor question stays on the seam",
 	"lsp.ts":
