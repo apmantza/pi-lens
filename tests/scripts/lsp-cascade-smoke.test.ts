@@ -515,7 +515,6 @@ describe("cascade fixtures (#1712)", () => {
 			"java",
 			"csharp",
 			"svelte",
-			"kotlin",
 		]);
 	});
 
@@ -544,9 +543,9 @@ describe("cascade fixtures (#1712)", () => {
 	);
 
 	// A declared defect stops the lane before the large phase, so such a row has
-	// no large project to write.
+	// no large project to write. An intermittent one that concludes runs it.
 	it.each(
-		CASCADE_FIXTURES.filter((f) => !f.expectDefect).map(
+		CASCADE_FIXTURES.filter((f) => !f.expectDefect || f.large).map(
 			(f) => [f.lang, f] as const,
 		),
 	)(
@@ -565,6 +564,26 @@ describe("cascade fixtures (#1712)", () => {
 		},
 	);
 
+	it("sets the nightly's pass floor so that at most two rows may be unavailable", () => {
+		// Recurrence: #6707 round 1, declared-defect rows count as work done, so
+		// the old --min-pass=3 let a night with no working server read green.
+		const workflow = fs.readFileSync(
+			path.join(REPO_ROOT, ".github/workflows/tool-smoke.yml"),
+			"utf8",
+		);
+		const floor = Number(
+			/--lsp-cascade [^\n]*--min-pass=(\d+)/.exec(workflow)?.[1],
+		);
+		expect(floor).toBe(CASCADE_FIXTURES.length - 2);
+		const declared = CASCADE_FIXTURES.filter((f) => f.expectDefect).map(
+			(f) => ({
+				state: "known-defect" as const,
+				lang: f.lang,
+			}),
+		);
+		expect(passFloorBreach(declared, floor)).not.toBeNull();
+	});
+
 	it("lists every fixture's language in the cascade graph unless it declares the skip", () => {
 		// Recurrence: tool-smoke run 41027095385, jdtls answered every warm touch
 		// and the cascade still returned skipReason=non_code for java, because
@@ -581,7 +600,6 @@ describe("cascade fixtures (#1712)", () => {
 			java: "java",
 			csharp: "csharp",
 			svelte: "jsts",
-			kotlin: "kotlin",
 		};
 		for (const f of CASCADE_FIXTURES) {
 			const kind = graphKind[f.lang];

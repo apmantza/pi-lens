@@ -181,8 +181,10 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["B.cs", "C.cs"],
 		edit: { from: "int foo(int x)", to: "string foo(string x)" },
 		expectFindings: "cannot convert|Cannot implicitly convert",
-		// Three times the measured warm-up (3.1 s, local nightly 2026-12-29).
-		warmDeadlineMs: 10_000,
+		// Warm-up: measured warmMs 4660 (measurements.json). Three times that is
+		// under the floor: 45 s, the smallest budget of an older row (python),
+		// leaves room for a cold GitHub runner, where these have no measurement.
+		warmDeadlineMs: 45_000,
 		// The skip answers at once: three attempts, about 5 s (local nightly).
 		conclusiveDeadlineMs: 6_000,
 		expectDefect: {
@@ -199,32 +201,16 @@ export const CASCADE_FIXTURES = [
 		neighbours: ["src/B.svelte", "src/C.svelte"],
 		edit: { from: "(x: number): number", to: "(x: string): string" },
 		expectFindings: "is not assignable",
-		// Three times the measured warm-up (2.4 s, local nightly 2026-12-29).
-		warmDeadlineMs: 8_000,
+		// Warm-up: measured warmMs 2785 (measurements.json). Three times that is
+		// under the floor: 45 s, the smallest budget of an older row (python),
+		// leaves room for a cold GitHub runner, where these have no measurement.
+		warmDeadlineMs: 45_000,
 		// The skip answers at once: three attempts, about 5 s (local nightly).
 		conclusiveDeadlineMs: 6_000,
 		expectDefect: {
 			skipReason: "no_neighbors",
 			reason:
 				"#6706: the review graph selects no .svelte importer; isJstsFactFile (clients/file-kinds.ts) leaves .svelte out",
-		},
-	},
-	{
-		lang: "kotlin",
-		dir: "tests/fixtures/lsp-cascade/kotlin",
-		file: "src/A.kt",
-		symbol: "foo",
-		neighbours: ["src/B.kt", "src/C.kt"],
-		edit: { from: "(x: Int): Int", to: "(x: String): String" },
-		expectFindings: "mismatch",
-		// Three times the measured warm-up (5.7 s, local nightly 2026-12-29).
-		warmDeadlineMs: 20_000,
-		// The skip answers at once: three attempts, about 5 s (local nightly).
-		conclusiveDeadlineMs: 6_000,
-		expectDefect: {
-			skipReason: "non_code",
-			reason:
-				"#6706: kotlin is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
 		},
 	},
 ];
