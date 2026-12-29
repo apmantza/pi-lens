@@ -89,6 +89,7 @@ import {
 	type PrimaryUnavailableCause,
 	type TouchFileResult,
 } from "../clients/lsp/diagnostic-binding.js";
+import { refusedLspRootReason } from "../clients/lsp/launch.js";
 import { classifyCascadeWaitTier } from "../clients/lsp/wait-policy/index.js";
 import {
 	attemptTsserverSyncDiagnostics,
@@ -1365,6 +1366,7 @@ async function collectDiagnosticsForFile(
 	const primaryUnavailable = describePrimaryUnavailable(
 		touched,
 		fallbackHealth,
+		absPath,
 	);
 	const noClientAnswered =
 		fallbackHealth !== undefined &&
@@ -1448,6 +1450,7 @@ function describeUnavailableReason(
 export function describePrimaryUnavailable(
 	touched: TouchFileResult | undefined,
 	fallbackHealth: LspHealthLike | undefined,
+	filePath?: string,
 ): { text: string; cause: PrimaryUnavailableCause } | undefined {
 	let serverIds: readonly string[];
 	let disabledServerIds: readonly string[];
@@ -1468,12 +1471,17 @@ export function describePrimaryUnavailable(
 	// without one (an older shape or a test double) is classified from its ids.
 	const cause =
 		carriedCause ?? primaryUnavailableCause(serverIds, disabledServerIds);
+	const refused =
+		filePath && (cause === "trustRefused" || cause === "eitherTrust")
+			? refusedLspRootReason(filePath)
+			: undefined;
 	return {
 		text:
 			`Primary LSP (${serverIds.join(", ")}): not available — no primary ` +
 			`language server answered for this file (${PRIMARY_UNAVAILABLE_CAUSE[cause]}). ` +
 			"NOT the same as 0 diagnostics; auxiliary scanners do not check the " +
-			"language itself.",
+			"language itself." +
+			(refused ? ` ${refused}.` : ""),
 		cause,
 	};
 }

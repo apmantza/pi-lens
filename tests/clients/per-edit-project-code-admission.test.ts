@@ -53,6 +53,7 @@ import {
 	runInFileProject,
 } from "../../clients/project-code-admission.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import { captureWriterSeeds } from "../../clients/pre-edit-capture.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
@@ -1830,6 +1831,125 @@ describePosix(
 				});
 			},
 		);
+
+		// The package's own saved answer must hold for its files, whichever
+		// language root the file's kind finds first.
+		it.each(["package.json", "Cargo.toml", "go.mod"])(
+			"asks a %s package inside the session for .sql, .py and .ts files",
+			async (marker) => {
+				const sessionRoot = sessionProject();
+				fs.writeFileSync(path.join(sessionRoot, "pyproject.toml"), "");
+				const packageRoot = path.join(sessionRoot, "packages", "p");
+				const plain = path.join(sessionRoot, "plain");
+				for (const directory of [packageRoot, plain])
+					fs.mkdirSync(directory, { recursive: true });
+				fs.writeFileSync(path.join(packageRoot, marker), "{}\n");
+				setProjectTrustState("trusted");
+				for (const name of ["a.sql", "a.py", "a.ts"]) {
+					const file = path.join(plain, name);
+					fs.writeFileSync(file, "x\n");
+					expect(await fileProjectTrust(file, sessionRoot), name).toBe(
+						"trusted",
+					);
+				}
+				expect(trustLoaderCalls, "a plain subfolder reads no store").toBe(0);
+				saveTrust({ [packageRoot]: false });
+				for (const name of ["a.sql", "a.py", "a.ts"]) {
+					const file = path.join(packageRoot, name);
+					fs.writeFileSync(file, "x\n");
+					expect(await fileProjectTrust(file, sessionRoot), name).toBe(
+						"untrusted",
+					);
+				}
+			},
+		);
+
+		// The seed lints a file before the write: it takes the file's own answer.
+		it.each(["nested package", "linked checkout"])(
+			"seeds nothing in a refused %s before a write",
+			async (layout) => {
+				const sessionRoot = sessionProject();
+				let second: string;
+				if (layout === "linked checkout") second = linkedCheckout(sessionRoot);
+				else {
+					second = path.join(sessionRoot, "packages", "p");
+					fs.cpSync(path.join(FIXTURES, "sql"), second, { recursive: true });
+					fs.writeFileSync(path.join(second, "package.json"), "{}\n");
+				}
+				const seed = async (trusted: boolean) => {
+					saveTrust({ [second]: trusted });
+					resetDispatchBaselines();
+					fs.rmSync(log, { force: true });
+					await captureWriterSeeds(
+						[path.join(second, "bad.sql")],
+						{
+							projectRoot: sessionRoot,
+							session: { isCurrent: () => true },
+							getFlag: (name) => name === "no-lsp",
+							signal: undefined,
+							hook: "tool_call",
+						},
+						false,
+						"disk",
+					);
+					return starts(second);
+				};
+				setProjectTrustState("trusted");
+				expect(await seed(false)).toEqual([]);
+				expect((await seed(true)).join("\n")).toContain("|sqlfluff|lint ");
+			},
+		);
+
+		// A server rooted above the session loads that folder's code, so pi's
+		// answer for that folder decides it, not the session's.
+		it("asks the repository around the session before its server starts", async () => {
+			const repository = sessionProject("repository", "rust");
+			fs.rmSync(path.join(repository, ".sqlfluff"));
+			fs.writeFileSync(
+				path.join(repository, "Cargo.toml"),
+				'[workspace]\nmembers = ["packages/app"]\n',
+			);
+			withPiResources(repository);
+			const sessionRoot = path.join(repository, "packages", "app");
+			fs.cpSync(path.join(FIXTURES, "rust"), sessionRoot, { recursive: true });
+			const file = path.join(sessionRoot, "src", "main.rs");
+			addRustAnalyzer();
+			setProjectTrustState("trusted");
+			for (const [answer, expected] of [
+				[{}, false],
+				[{ [repository]: false }, false],
+				[{ [repository]: true }, true],
+			] as const) {
+				resetLSPService();
+				resetDegradationLedger();
+				saveTrust(answer);
+				fs.rmSync(log, { force: true });
+				const result = await runNavigation(sessionRoot, {
+					operation: "documentSymbol",
+					path: file,
+					view: "json",
+				});
+				const label = JSON.stringify(answer);
+				expect(rustStarted(repository).length > 0, label).toBe(expected);
+				if (expected) continue;
+				const record = getDegradationSummary()
+					.find((group) => group.kind === "lsp-registry-decision")
+					?.latestReasons.at(-1)?.reason;
+				const root = fs.realpathSync(repository);
+				expect(record, label).toContain("start pi in " + root + " once");
+				expect(JSON.stringify(result), label).toContain(
+					"start pi in " + root + " once",
+				);
+				const diagnostics = await runDiagnostics(sessionRoot, {
+					paths: [file],
+					severity: "all",
+					waitMs: 50,
+				});
+				expect(JSON.stringify(diagnostics), label).toContain(
+					"start pi in " + root + " once",
+				);
+			}
+		});
 
 		it("does not use a second project's venv for a root not admitted for code", async () => {
 			const root = project("venv-project");

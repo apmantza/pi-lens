@@ -12,6 +12,7 @@ import { loadDispatchIntegration } from "./dispatch/lazy.js";
 import type { PreEditBytes } from "./dispatch/pre-edit-seed.js";
 import { logLatency } from "./latency-logger.js";
 import { readFileAtRef } from "./metrics/complexity-baseline.js";
+import { runInFileProject } from "./project-code-admission.js";
 
 /** What a seed capture reads from the hook that runs it. */
 export interface WriterSeedDeps {
@@ -168,14 +169,18 @@ function capturePreEditSeed(
 	const pi = { getFlag: (flag: string) => deps.getFlag(flag, filePath) };
 	return loadDispatchIntegration()
 		.then(({ capturePreEditLinterFindings }) =>
-			capturePreEditLinterFindings(
-				filePath,
-				workspaceRoot,
-				pi,
-				deps.session,
-				signal,
-				spanless,
-				before,
+			// The seed's linters start under the file's own trust answer, as
+			// the write's dispatch does.
+			runInFileProject(filePath, workspaceRoot, () =>
+				capturePreEditLinterFindings(
+					filePath,
+					workspaceRoot,
+					pi,
+					deps.session,
+					signal,
+					spanless,
+					before,
+				),
 			),
 		)
 		.catch((cause: unknown): PreEditCaptureResult => {

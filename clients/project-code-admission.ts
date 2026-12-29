@@ -88,11 +88,13 @@ function targetDirectory(resolved: string): string {
 }
 
 /**
- * The project folder a target belongs to. A target under the session root stays
- * bounded by it: its project is the session's own unless a package inside
- * names itself. A target outside is bounded by pi's home ceiling.
+ * The project folders a target belongs to: its language's root and the root
+ * any project marker names. Both, because either can be a package with its own
+ * saved answer below the other. A target under the session root stays bounded
+ * by it: its project is the session's own unless a package inside names itself.
+ * A target outside is bounded by pi's home ceiling.
  */
-function fileProjectRoot(target: string, sessionRoot: string): string {
+function fileProjectRoots(target: string, sessionRoot: string): string[] {
 	const resolved = realpathOrResolve(target);
 	const directory = targetDirectory(resolved);
 	const session = realpathOrResolve(sessionRoot);
@@ -101,20 +103,21 @@ function fileProjectRoot(target: string, sessionRoot: string): string {
 		? { cwd: session, fromDir: true }
 		: { fromDir: true };
 	const kind = directory === resolved ? undefined : detectFileKind(resolved);
-	const named =
-		(kind
+	const named = [
+		kind
 			? resolveProjectRoot(directory, `language:${kind}`, options)?.root
-			: undefined) ??
+			: undefined,
 		resolveProjectRoot(directory, "language:jsts", {
 			...options,
 			rootMarkers: PROJECT_ROOT_MARKERS,
-		})?.root;
-	if (named) return realpathOrResolve(named);
-	return underSession ? session : directory;
+		})?.root,
+	].filter((root) => root !== undefined);
+	if (named.length > 0) return named.map((root) => realpathOrResolve(root));
+	return [underSession ? session : directory];
 }
 
 /**
- * Every root that decides a target's answer: nearest root, git checkout, and a
+ * Every root that decides a target's answer: nearest roots, git checkout, and a
  * directory target itself. pi's saved answers hold for a folder and all below
  * it, so asking the directory covers a project whose only marker belongs to one
  * language (`App.csproj`), which a directory's markers do not name.
@@ -126,7 +129,7 @@ function trustRootsForTargets(
 	const session = realpathOrResolve(sessionRoot);
 	const roots: string[] = [];
 	for (const target of targets) {
-		const projectRoot = fileProjectRoot(target, session);
+		const projectRoots = fileProjectRoots(target, session);
 		const resolved = realpathOrResolve(target);
 		const directory = targetDirectory(resolved);
 		const checkoutRoot = resolveGitCheckout(directory)?.root;
@@ -144,7 +147,7 @@ function trustRootsForTargets(
 				? directory
 				: undefined;
 		for (const root of [
-			projectRoot,
+			...projectRoots,
 			ownRoot,
 			aroundSession ? undefined : checkoutRoot,
 		]) {

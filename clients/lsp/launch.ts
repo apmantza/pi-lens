@@ -35,7 +35,9 @@ import {
 } from "../session-repository.js";
 import {
 	getDegradationLedgerGeneration,
+	getDegradationSummary,
 	recordDegradationOnce,
+	truncateForLedger,
 } from "../degradation-ledger.js";
 import { getProjectTrustState } from "../project-trust.js";
 import { logExtension } from "../extension-log.js";
@@ -693,9 +695,12 @@ function recordUntrustedLspExecution(
 	recordDegradationOnce({
 		kind: "lsp-registry-decision",
 		subject,
+		// The root leads: the ledger cuts a long reason from its end.
 		reason:
-			(request.kind === "project-local-binary" ? request.reason : undefined) ??
-			`LSP execution refused: ${request.kind} and project trust is ${trust}`,
+			request.kind === "project-code-server"
+				? `start pi in ${request.root} once to answer for it (/trust changes a saved answer); LSP refused, project trust is ${trust}`
+				: (request.reason ??
+					`LSP execution refused: ${request.kind} and project trust is ${trust}`),
 		metadata,
 	});
 	if (unknownProjectLocalNoticeGeneration !== generation) {
@@ -710,6 +715,26 @@ function recordUntrustedLspExecution(
 			message: `${label} refused: mark the project trusted in pi or upgrade pi`,
 			metadata: { field: request.kind },
 		});
+	}
+}
+
+/**
+ * What this session's refusal record says about a server rooted at or above
+ * `filePath`, for the answer that reports no server.
+ */
+export function refusedLspRootReason(filePath: string): string | undefined {
+	const prefix = `project-code-server:g${getDegradationLedgerGeneration()}:`;
+	const entries = getDegradationSummary()
+		.filter((group) => group.kind === "lsp-registry-decision")
+		.flatMap((group) => group.latestReasons)
+		.filter((entry) => entry.subject.startsWith(prefix));
+	for (let dir = path.dirname(filePath); ; dir = path.dirname(dir)) {
+		const hit = entries.find((entry) => {
+			const serverId = entry.subject.slice(prefix.length).split(":")[0];
+			return entry.subject === truncateForLedger(`${prefix}${serverId}:${dir}`);
+		});
+		if (hit) return hit.reason;
+		if (dir === path.dirname(dir)) return undefined;
 	}
 }
 
