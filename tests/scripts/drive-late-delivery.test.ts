@@ -46,6 +46,12 @@ describe("judgeLateDelivery", () => {
 		expect(judge({ messages: [edit, write, finding] }).state).toBe("pass");
 	});
 
+	// Recurrence (#6475): the frozen attempt edits with the `edit` tool.
+	it("names an answer in the edit result as inline", () => {
+		const answered = { ...finding, role: "toolResult", tool: "edit" };
+		expect(judge({ messages: [edit, answered] }).state).toBe("inline");
+	});
+
 	it("names an answer in the write result as inline, not a pass", () => {
 		expect(
 			judge({

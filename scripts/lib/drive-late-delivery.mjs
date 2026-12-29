@@ -81,7 +81,7 @@ export function judgeLateDelivery(
 		(m) => m.role !== "assistant" && m.tool !== "bash" && has(m.text),
 	);
 	const faults = [];
-	if (carriers.some((m) => m.tool === "write"))
+	if (carriers.some((m) => m.tool === "write" || m.tool === "edit"))
 		return { state: "inline", detail: "arrived inline", faults };
 	const owesNothing = severity === "hint" || severity === "info";
 	// A count stands in for the name only of a warning, and only where pi-lens
@@ -215,7 +215,7 @@ export async function driveLateDelivery({
 		try {
 			await lspRunnerOnly(repoRoot, fresh.workspace);
 			// The agent's write creates the file, so pi-lens can tell that all of
-			// it is new. The frozen attempt first needs it to warm the server.
+			// it is new. The frozen attempt needs it to warm the server.
 			if (mode === "natural") fs.rmSync(fresh.file, { force: true });
 			else fs.writeFileSync(fresh.file, cleanText ?? "");
 			const record = await run({
@@ -434,20 +434,24 @@ async function childMain() {
 		process.exit(1);
 	}, LATE_ATTEMPT_TIMEOUT_MS - 5_000).unref();
 	try {
-		const edit = () => call("write", { path: file, content: dirtyText });
+		// The frozen attempt replaces the warmed text with the `edit` tool, so
+		// pi-lens knows which lines the agent introduced.
+		let warmed;
+		const edit = () =>
+			mode === "frozen"
+				? call("edit", {
+						path: file,
+						edits: [{ oldText: warmed, newText: dirtyText }],
+					})
+				: call("write", { path: file, content: dirtyText });
 		if (mode === "frozen") {
 			// Warm the real server on the clean file, then stop it for the write.
-			queue.push(
-				call("write", {
-					path: file,
-					content: fs.readFileSync(file, "utf8") + "\n",
-				}),
-			);
+			warmed = fs.readFileSync(file, "utf8") + "\n";
+			queue.push(call("write", { path: file, content: warmed }));
 			await session.prompt("warm");
 			await sleep(LATE_WAIT_MS);
 			frozen = descendants(process.pid);
 			signalAll(frozen, "SIGSTOP");
-			fs.rmSync(file, { force: true });
 		}
 		queue.push(edit(), async () => {
 			signalAll(frozen, "SIGCONT");
