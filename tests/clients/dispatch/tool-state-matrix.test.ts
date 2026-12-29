@@ -74,6 +74,7 @@ import {
 	probeAnswer,
 	probeCommandNames,
 	WORKSPACE_TOKEN,
+	writePresenceStub,
 } from "../../helpers/captured-runner-output.js";
 import { STATUS_VERDICT_RUNNERS } from "../../helpers/status-verdict-runners.js";
 import { setupTestEnvironment } from "../test-utils.js";
@@ -579,9 +580,7 @@ describe("tool-state matrix (#4522)", () => {
 
 	beforeAll(() => {
 		for (const name of PRESENCE_STUBS) {
-			fs.writeFileSync(path.join(stubHost.tmpDir, name), "#!/bin/sh\n", {
-				mode: 0o755,
-			});
+			writePresenceStub(stubHost.tmpDir, name);
 		}
 		process.env.PATH = `${stubHost.tmpDir}${path.delimiter}${originalPath ?? ""}`;
 	});

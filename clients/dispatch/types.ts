@@ -605,8 +605,11 @@ export interface RunnerDefinition {
  * missing), `probe-rejected` (a binary it runs, the tool or a runtime it needs,
  * was found and rejected its version probe),
  * `trust-refused` (it is the project's own binary, or it can run the
- * project's code, and pi has not trusted the project)
- * and `runtime-missing` (a runtime it needs, such as Java, is absent).
+ * project's code, and pi has not trusted the project),
+ * `runtime-missing` (a runtime it needs, such as Java, is absent)
+ * and `read-only-check-unavailable` (#5310: a `child`-row check's package is
+ * not beside the command or in the managed tools tree, so the runner skips
+ * instead of running the plain command that could write).
  * `outside-project-root` (#6105) is the language server's: the touch declined a
  * file outside every registered session root and asked no server
  * (`TouchFileResult.skipReason`). None of them is a verdict on the file
@@ -620,6 +623,7 @@ export const RUNNER_SKIP_REASONS = [
 	"not-enabled",
 	"not-installed",
 	"install-disabled",
+	"read-only-check-unavailable",
 	"not-configured",
 	"not-preferred",
 	"not-configured-for-language",
@@ -670,6 +674,7 @@ export const VERDICT_SKIP_REASONS: readonly RunnerSkipReason[] = [
 export const TOOL_UNUSABLE_SKIP_REASONS: readonly RunnerSkipReason[] = [
 	"not-installed",
 	"install-disabled",
+	"read-only-check-unavailable",
 	"probe-incomplete",
 	"probe-rejected",
 	"trust-refused",
@@ -691,6 +696,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"not-installed": "not installed",
 	"install-disabled":
 		"not installed, and the managed install is off (PI_LENS_DISABLE_TOOL_INSTALL=1)",
+	"read-only-check-unavailable":
+		"its read-only check package is missing beside the command and in the managed tools tree",
 	"not-configured": "not configured",
 	"not-preferred": "the project's lint policy prefers another tool",
 	"not-configured-for-language":

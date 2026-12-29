@@ -28,6 +28,7 @@ import type {
 import { faultResult, faultSkip, hasEntries, skipped } from "../types.js";
 
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
 import {
 	EMPTY_REPORT,
@@ -327,15 +328,21 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 		const configArg = biomeConfigArgs(cwd);
 
 		// Run biome lint (diagnostics only - format is handled separately)
-		const checkResult = await safeSpawnAsync(
-			cmd,
-			[
+		const invocation = await readOnlyCheckInvocation({
+			tool: "biome",
+			command: cmd,
+			cwd,
+			args: [
 				"lint",
 				"--reporter=json",
 				"--no-errors-on-unmatched",
 				...configArg,
 				ctx.filePath,
 			],
+		});
+		const checkResult = await safeSpawnAsync(
+			invocation.command,
+			invocation.args,
 			{ timeout: 30000, cwd },
 		);
 

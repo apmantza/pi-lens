@@ -162,10 +162,6 @@ export const EXEMPT_RAW_WRITE_FILES: Readonly<Record<string, string>> = {
 		"append-only sessionstart.log via fs.appendFileSync; same tolerated-tail shape as ndjson-logger.ts",
 	"project-changes.ts":
 		"append-only change-log.jsonl; parseChangeLine (this file) already try/catches each line and drops an unparseable one rather than throwing or half-trusting it (verified directly, not just by pattern)",
-	"code-quality-warnings.ts":
-		"append-only NDJSON history file (appendCodeQualityWarningsHistory) that pi-lens never reads back itself — write-only observability for external tooling, so a torn trailing line has no functional read path to mislead",
-	"actionable-warnings.ts":
-		"append-only NDJSON history file (getActionableWarningsHistoryPath's writer), same write-only shape as code-quality-warnings.ts — no reader in this codebase to mislead",
 
 	// --- Per-invocation scratch files: written and consumed synchronously
 	// within the SAME command/spawn, never re-read across a session boundary,

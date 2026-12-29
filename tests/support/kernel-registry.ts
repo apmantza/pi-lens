@@ -848,6 +848,11 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["939136d9", "helmRenderRunner:aeec8334"],
 			reason: HELM_CHART_ROOT,
 		},
+		"clients/dispatch/runners/utils/read-only-check.ts#root-climb": {
+			sites: ["f8dc371e", "packageDirsBeside:74e594fd"],
+			reason:
+				"locating a tool's own npm package root beside the resolved command (or in the managed tools tree) is module-install resolution, not a project-root decision (#5310)",
+		},
 		"clients/dispatch/suppress-writer.ts#marker-list": {
 			sites: ["d2daba77"],
 			reason: NAME_FILTER,

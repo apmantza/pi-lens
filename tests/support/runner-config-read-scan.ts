@@ -171,6 +171,8 @@ const ADMITTED_CLIENT_MODULES: Readonly<
 	"spawn-output-cap": "*",
 	"spawn-timeout-cooldown": "*",
 	"string-utils": "*",
+	// Pure string helpers with zero imports (#6558).
+	"taplo-file-arg": "*",
 	"tool-cwd": "*",
 	"tool-probe": "*",
 	"tree-sitter-client": "*",
