@@ -103,6 +103,69 @@ describe("deferred cascade settle (#450)", () => {
 			}
 		},
 	);
+	// #6387: the pins the fold onto `withDeadline` has to keep.
+	it("waits past the timer ceiling for a cascade that settles at 100 ms", async () => {
+		vi.useFakeTimers();
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.appendCascadePromise(
+				new Promise<CascadeRun>((resolve) =>
+					setTimeout(() => resolve(run("a.ts")), 100),
+				),
+				runtime.captureSessionGeneration(),
+				"edit.ts",
+			);
+			const settling = runtime.settleCascadeRuns(3_000_000_000);
+			await vi.advanceTimersByTimeAsync(100);
+			await expect(settling).resolves.toEqual({ settled: 1, timedOut: 0 });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("counts finished cascades as settled at a wait of 0 and re-parks a pending one", async () => {
+		const runtime = new RuntimeCoordinator();
+		let chained = Promise.resolve(run("chained.ts"));
+		for (let hop = 0; hop < 20; hop++) chained = chained.then((r) => r);
+		let release!: (r: CascadeRun) => void;
+		const pending = new Promise<CascadeRun>((resolve) => {
+			release = resolve;
+		});
+		for (const cascade of [Promise.resolve(run("done.ts")), chained, pending])
+			runtime.appendCascadePromise(
+				cascade,
+				runtime.captureSessionGeneration(),
+				"edit.ts",
+			);
+		await expect(runtime.settleCascadeRuns(0)).resolves.toEqual({
+			settled: 2,
+			timedOut: 1,
+		});
+		release(run("late.ts"));
+		await expect(runtime.settleCascadeRuns(1000)).resolves.toEqual({
+			settled: 1,
+			timedOut: 0,
+		});
+	});
+	it("does not hold the event loop open while it waits", async () => {
+		// `getActiveResourcesInfo` leaves out unref'd timers.
+		const timers = () =>
+			process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+		const runtime = new RuntimeCoordinator();
+		let release!: (r: CascadeRun) => void;
+		runtime.appendCascadePromise(
+			new Promise<CascadeRun>((resolve) => {
+				release = resolve;
+			}),
+			runtime.captureSessionGeneration(),
+			"edit.ts",
+		);
+		const before = timers();
+		const settling = runtime.settleCascadeRuns(1000);
+		const during = timers();
+		release(run("a.ts"));
+		await settling;
+		expect(during).toBe(before);
+	});
 	it("appends fulfilled runs and reports settled count", async () => {
 		const runtime = new RuntimeCoordinator();
 		runtime.appendCascadePromise(

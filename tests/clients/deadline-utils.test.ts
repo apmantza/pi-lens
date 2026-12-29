@@ -11,6 +11,7 @@
 import { getEventListeners } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	bounded,
 	combineAbortSignals,
 	deadlineAfter,
 	sleep,
@@ -18,6 +19,10 @@ import {
 	withBudget,
 	withDeadline,
 } from "../../clients/deadline-utils.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 
 const slow = <T>(value: T, ms: number): Promise<T> =>
 	new Promise((resolve) => setTimeout(() => resolve(value), ms));
@@ -178,6 +183,94 @@ describe("late-rejection suppression (#366 bug fix)", () => {
 			).toBe(false);
 		},
 	);
+});
+
+// Recurrence (#6387): Node arms a delay above 2^31-1 ms as 1 ms, so a large
+// budget timed out work that settled in time.
+describe("a budget above the timer ceiling", () => {
+	const HUGE_MS = 3_000_000_000;
+	const signal = new AbortController().signal;
+	it.each([
+		[
+			"withDeadline",
+			() => withDeadline(slow("ok", 100), { ms: HUGE_MS }),
+			"ok",
+		],
+		[
+			"withDeadline with deadlineAt",
+			() => withDeadline(slow("ok", 100), { deadlineAt: Date.now() + HUGE_MS }),
+			"ok",
+		],
+		["withBudget", () => withBudget(slow("ok", 100), HUGE_MS), "ok"],
+		[
+			"bounded",
+			() =>
+				bounded(slow("ok", 100), {
+					ms: HUGE_MS,
+					signal,
+					hook: "turn_end",
+					label: "huge-budget",
+				}),
+			"ok",
+		],
+		[
+			"sleep",
+			() =>
+				Promise.race([sleep(HUGE_MS, undefined), slow("still asleep", 100)]),
+			"still asleep",
+		],
+	] as const)(
+		"%s waits for work that settles at 100 ms",
+		async (_name, start, expected) => {
+			vi.useFakeTimers();
+			resetDegradationLedger();
+			try {
+				const settled = start().then(
+					(value) => ({ value }),
+					(error: unknown) => ({ error }),
+				);
+				await vi.advanceTimersByTimeAsync(100);
+				expect(await settled).toEqual({ value: expected });
+				expect(getDegradationSummary()).toEqual([]);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it("names the caller's budget, not the ceiling, when the capped timer fires", async () => {
+		vi.useFakeTimers();
+		try {
+			const rejection = expect(
+				withDeadline(new Promise<never>(() => {}), { ms: HUGE_MS }),
+			).rejects.toThrow("Timeout after 3000000000ms");
+			await vi.advanceTimersByTimeAsync(2_147_483_647);
+			await rejection;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("whether the deadline timer holds the event loop open", () => {
+	// `getActiveResourcesInfo` leaves out unref'd timers.
+	const timers = () =>
+		process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+	it.each([
+		["holds it by default", {}, 1],
+		["releases it with unref", { unref: true }, 0],
+	] as const)("%s", async (_name, options, held) => {
+		let finish!: () => void;
+		const work = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const before = timers();
+		const raced = withDeadline(work, { ms: 1000, ...options });
+		const during = timers();
+		finish();
+		await raced;
+		expect(during - before).toBe(held);
+	});
 });
 
 describe("the named adapter preserves its exact semantics", () => {
