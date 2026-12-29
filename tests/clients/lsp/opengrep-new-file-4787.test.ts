@@ -392,7 +392,9 @@ describe("opengrep hears a file created after spawn (#4787)", () => {
 				() => wire(files),
 				(lines) =>
 					lines.includes("didOpen last.go") &&
-					lines.includes("watched returned.go 1") &&
+					files.every((file) =>
+						lines.includes("watched " + path.basename(file) + " 1"),
+					) &&
 					(declared || lines.includes("didCreateFiles returned.go")),
 				{ timeoutMs: 5_000 },
 			);
