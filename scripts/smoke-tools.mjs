@@ -5202,6 +5202,8 @@ const GRID_PHASE_RUNNERS = {
 	// #6665 (#6660): the same path comes back with its good content, written by
 	// another program, and the importer must read clean again. Nothing tells
 	// the server but what pi-lens sees on disk.
+	// On Linux this guards the general behaviour only: #6665 is about Windows
+	// file times, and its unit test is what proves that fix.
 	async recreatedModule(fx, ctx) {
 		const kit = fx.kit.recreatedModule ?? fx.kit.deletedModule;
 		return withDeletedModule(fx, ctx, kit, async (module, importer) => {
