@@ -12,9 +12,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	dispatchLintWithResult,
 	getAvailableRunners,
+	recheckRecordedRunners,
 } from "../../../clients/dispatch/integration.js";
 import { primaryGroupFor } from "../../../clients/dispatch/primary-group.js";
 import { detectFileKind } from "../../../clients/file-kinds.js";
+import { createGenerationSource } from "../../../clients/generation-guard.js";
 import {
 	initLSPConfig,
 	resetLSPConfigStateForTests,
@@ -214,5 +216,50 @@ describe("a kindless file named like a kind id (#6711)", () => {
 		expect((await write("a.json")).output).toContain(
 			"Pi-lens json analysis unavailable",
 		);
+	});
+});
+
+// Recurrence (#6711 review F1(b)): recheckRecordedRunners returned before it
+// reached the server list for a kindless file, so an import change never ran
+// the server that had recorded the blocker again.
+describe("an import re-check of a kindless file (#6711)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+
+	beforeAll(async () => {
+		setProjectTrustState("trusted");
+		env = setupTestEnvironment("pi-lens-kindless-recheck-");
+		fs.mkdirSync(path.join(env.tmpDir, ".pi-lens"), { recursive: true });
+		fs.writeFileSync(
+			path.join(env.tmpDir, ".pi-lens", "lsp.json"),
+			JSON.stringify({
+				disabledServers: ["tinymist"],
+				servers: { "fake-typst": fake(".typ") },
+			}),
+		);
+		await initLSPConfig(env.tmpDir);
+	});
+
+	afterAll(async () => {
+		resetProjectTrust();
+		await getLSPService().shutdown();
+		resetLSPService({ fast: true });
+		resetLSPConfigStateForTests();
+		env?.cleanup();
+	});
+
+	it("starts the lsp runner again over a kindless file", async () => {
+		const file = createTempFile(env.tmpDir, "broken.typ", "greet();\n");
+
+		const started = await recheckRecordedRunners(file, env.tmpDir, pi(), {
+			runnerIds: new Set(["lsp"]),
+			ranges: undefined,
+			analysisRootMode: "session",
+			sessionGeneration: createGenerationSource(
+				"kindless-recheck-6711",
+			).capture(),
+			sessionId: "kindless-recheck-6711",
+		});
+
+		expect(started).toEqual(["lsp"]);
 	});
 });
