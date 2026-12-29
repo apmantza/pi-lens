@@ -43,7 +43,7 @@ import {
 	localBinPath,
 } from "./package-manager.js";
 import { logSessionStart } from "./sessionstart-logger.js";
-import { createSingleFlight } from "./single-flight.js";
+import { createSingleFlight, unlessReleased } from "./single-flight.js";
 
 // --- Types ---
 
@@ -547,11 +547,12 @@ export class KnipClient {
 		// managed probe — the shim is already on disk, and gating on
 		// `ensureAvailable()` would tell such a project to "npm install -D knip"
 		// whenever the MANAGED copy is missing (#1721).
-		if (
-			resolveProjectKnipBinary(targetDir) === null &&
-			!(await this.ensureAvailable())
-		) {
-			return this.unavailableResult();
+		if (resolveProjectKnipBinary(targetDir) === null) {
+			const available = await unlessReleased(this.ensureAvailable());
+			if (available === undefined) {
+				return { ...EMPTY_RESULT, summary: "Knip scan cancelled" };
+			}
+			if (!available) return this.unavailableResult();
 		}
 
 		const existing = this.inFlight.get(key);

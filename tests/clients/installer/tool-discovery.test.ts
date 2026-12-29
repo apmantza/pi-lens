@@ -894,6 +894,12 @@ describe("ensureTool shared with an aborted tool call (#5097)", () => {
 
 			expect(await joined).toBeDefined();
 			expect(await toolCall).toBe(await joined);
+			// One probe served both callers. A real aborted spawn also returns
+			// `failure: "aborted"` and an error; the fixture's bare null status is
+			// enough for the probe to fail, which is all this case needs.
+			expect(
+				spawnCalls.filter((call) => call.cmd.includes("rust-analyzer")),
+			).toHaveLength(1);
 		} finally {
 			restorePath();
 			realFs.rmSync(dir, { recursive: true, force: true });

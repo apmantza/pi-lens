@@ -48,6 +48,7 @@ import { withBudget } from "../deadline-utils.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import {
 	type SpawnCooldownIdentity,
+	spawnAbortScope,
 	spawnCooldownScope,
 } from "../spawn-abort-scope.js";
 import { freshnessFromMtime } from "../freshness.js";
@@ -3576,13 +3577,25 @@ async function runRunner(
 			normalizeRunnerResult(ctx, outcome.value, defaultSemantic),
 		);
 	} catch (error) {
-		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		const message = error instanceof Error ? error.message : String(error);
+		const failureKind = message.includes("timed out") ? "timeout" : "exception";
+		// #5097: a caller's abort (Esc) releases the runner from a shared probe by
+		// rejecting. The runner was cancelled, not broken: a bare skip, which
+		// reads as no verdict. A timeout stays a timeout.
+		if (failureKind === "exception" && spawnAbortScope.getStore()?.aborted) {
+			ctx.log(`Runner ${runner.id} cancelled: its caller aborted`);
+			return noteTimeout({
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+			});
+		}
+		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		return noteTimeout({
 			status: "failed",
 			diagnostics: [],
 			semantic: defaultSemantic,
-			failureKind: message.includes("timed out") ? "timeout" : "exception",
+			failureKind,
 			failureMessage: message.slice(0, 200),
 		});
 	} finally {

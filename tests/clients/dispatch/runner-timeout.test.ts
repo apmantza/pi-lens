@@ -28,6 +28,8 @@ import {
 	type PhaseWindowAttribution,
 	resetCurrentPhaseForSession,
 } from "../../../clients/latency-logger.js";
+import { createSingleFlight } from "../../../clients/single-flight.js";
+import { spawnAbortScope } from "../../../clients/spawn-abort-scope.js";
 import { asRunner } from "../../support/runner-double.js";
 
 describe("runRunner timeout behavior", () => {
@@ -77,6 +79,80 @@ describe("runRunner timeout behavior", () => {
 		expect(result.diagnostics).toHaveLength(0);
 		expect(result.hasBlockers).toBe(false);
 	}, 500);
+
+	// #5097 round 3: a shared probe releases a cancelled caller by rejecting.
+	// The catch logged that as a broken runner.
+	it("reports a runner released by its caller's abort as skipped, not failed", async () => {
+		const flight = createSingleFlight<string>({ releaseAbortedCallers: true });
+		let answer: (value: string) => void = () => {};
+		let entered: () => void = () => {};
+		const started = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const answers: string[] = [];
+		registry.register(
+			asRunner({
+				id: "probing",
+				appliesTo: ["jsts"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					answers.push(
+						await flight.run("tool", () => {
+							entered();
+							return new Promise<string>((resolve) => {
+								answer = resolve;
+							});
+						}),
+					);
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		const groups: RunnerGroup[] = [{ mode: "all", runnerIds: ["probing"] }];
+		const lines: string[] = [];
+		const cancelledCtx = createMockContext("test.ts");
+		cancelledCtx.log = (line: string) => lines.push(line);
+		const esc = new AbortController();
+
+		const cancelled = spawnAbortScope.run(esc.signal, () =>
+			dispatchForFile(cancelledCtx, groups),
+		);
+		await started;
+		const joined = dispatchForFile(createMockContext("other.ts"), groups);
+		esc.abort();
+		await cancelled;
+		const [row] = getLatencyReports().at(-1)?.runners ?? [];
+		expect(row).toMatchObject({ runnerId: "probing", status: "skipped" });
+		expect(row?.failureKind).toBeUndefined();
+		expect(lines.join("\n")).not.toContain("failed");
+
+		answer("/opt/tool");
+		await joined;
+		expect(answers).toEqual(["/opt/tool"]);
+	});
+
+	it("keeps a runner's own timeout a timeout when its caller has aborted", async () => {
+		registry.register(
+			asRunner({
+				id: "slow-tool",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 30,
+				async run(): Promise<RunnerResult> {
+					return new Promise(() => {});
+				},
+			}),
+		);
+		const esc = new AbortController();
+		esc.abort();
+		await spawnAbortScope.run(esc.signal, () =>
+			dispatchForFile(createMockContext("test.ts"), [
+				{ mode: "all", runnerIds: ["slow-tool"] },
+			]),
+		);
+		const [row] = getLatencyReports().at(-1)?.runners ?? [];
+		expect(row).toMatchObject({ status: "failed", failureKind: "timeout" });
+	});
 
 	it("does not cut off a runner that finishes before its timeoutMs", async () => {
 		registry.register(

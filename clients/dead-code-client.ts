@@ -32,7 +32,7 @@ import {
 	getScratchTreeFnmatchPatterns,
 } from "./scratch-tree-policy.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
-import { createSingleFlight } from "./single-flight.js";
+import { createSingleFlight, unlessReleased } from "./single-flight.js";
 import { probeToolAsync } from "./tool-probe.js";
 import {
 	type ProbeEvidence,
@@ -429,7 +429,14 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 				summary: "No Python project root found; vulture skipped",
 			};
 		}
-		if (!(await this.ensureAvailable(root))) {
+		const available = await unlessReleased(this.ensureAvailable(root));
+		if (available === undefined) {
+			return {
+				...emptyResult(this.language),
+				summary: "vulture scan cancelled",
+			};
+		}
+		if (!available) {
 			return {
 				...emptyResult(this.language),
 				success: true,

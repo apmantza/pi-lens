@@ -279,3 +279,20 @@ export function createSingleFlight<T>(
 		clear: () => flights.clear(),
 	};
 }
+
+/**
+ * For a caller that promises not to throw: `undefined` when the rejection is
+ * this caller's own release (`releaseAbortedCallers`), so it can answer
+ * "cancelled". Every other rejection still propagates.
+ */
+export async function unlessReleased<T>(
+	wait: Promise<T>,
+): Promise<T | undefined> {
+	const signal = spawnAbortScope.getStore();
+	try {
+		return await wait;
+	} catch (error) {
+		if (signal?.aborted && error === signal.reason) return undefined;
+		throw error;
+	}
+}

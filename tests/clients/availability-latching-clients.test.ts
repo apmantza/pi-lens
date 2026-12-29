@@ -356,6 +356,91 @@ describe("a first install shared with an aborted tool call (#5097)", () => {
 	);
 });
 
+// #5097 round 3: `analyze()` and `scan()` promise results, not rejections. The
+// released probe wait must come back as a cancelled failure, never "not
+// installed" and never a clean scan.
+describe("a scan whose tool call is aborted during the availability probe (#5097)", () => {
+	const scans = {
+		knip: async () => {
+			const client = new (
+				await import("../../clients/knip-client.js")
+			).KnipClient(false);
+			return (dir: string) => client.analyze(dir);
+		},
+		jscpd: async () => {
+			const client = new (
+				await import("../../clients/jscpd-client.js")
+			).JscpdClient(false);
+			return (dir: string) => client.scan(dir);
+		},
+		vulture: async () => {
+			const client = new (
+				await import("../../clients/dead-code-client.js")
+			).PythonDeadCodeClient(false);
+			return (dir: string) => client.analyze(dir);
+		},
+	};
+
+	it.each(Object.keys(scans) as Array<keyof typeof scans>)(
+		"%s answers cancelled, and the joined scan still gets its answer",
+		async (tool) => {
+			const { spawnAbortScope } =
+				await import("../../clients/spawn-abort-scope.js");
+			const installer = await import("../../clients/installer/index.js");
+			vi.mocked(installer.ensureTool).mockReset();
+			vi.mocked(installer.ensureTool).mockResolvedValue(undefined);
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5097-"));
+			fs.writeFileSync(path.join(dir, "package.json"), '{"name":"d"}');
+			fs.writeFileSync(path.join(dir, "pyproject.toml"), "");
+			fs.writeFileSync(path.join(dir, "a.js"), "export const a = 1;\n");
+			let release: () => void = () => {};
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let entered: () => void = () => {};
+			const started = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			(await spawnMock()).mockImplementation(async () => {
+				entered();
+				await gate;
+				return missingResult as never;
+			});
+			try {
+				const scan = await scans[tool]();
+				const esc = new AbortController();
+				const toolCall = spawnAbortScope.run(esc.signal, () => scan(dir));
+				await started;
+				const joined = scan(dir);
+				esc.abort();
+
+				const cancelled = await toolCall;
+				expect(cancelled.success).toBe(false);
+				expect(cancelled.summary).toContain("cancelled");
+				expect("failureKind" in cancelled).toBe(false);
+				release();
+				expect((await joined).summary ?? "").not.toContain("cancelled");
+			} finally {
+				release();
+				removeTempDirSync(dir);
+			}
+		},
+	);
+
+	it("lets a rejection that is not this caller's release through", async () => {
+		const { spawnAbortScope } =
+			await import("../../clients/spawn-abort-scope.js");
+		const { unlessReleased } = await import("../../clients/single-flight.js");
+		const esc = new AbortController();
+		esc.abort();
+		await expect(
+			spawnAbortScope.run(esc.signal, () =>
+				unlessReleased(Promise.reject(new Error("broke"))),
+			),
+		).rejects.toThrow("broke");
+	});
+});
+
 describe("govulncheck availability (#1467)", () => {
 	it("does not latch — and does not `go install` — on a timed-out probe", async () => {
 		const spawn = await spawnMock();
