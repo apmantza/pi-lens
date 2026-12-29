@@ -6,6 +6,7 @@
  */
 
 import { getDiagnosticLogger, type LogContext } from "../diagnostic-logger.js";
+import { withDeadline } from "../deadline-utils.js";
 import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import type { FileKind } from "../file-kinds.js";
 import { detectFileKind } from "../file-kinds.js";
@@ -1785,25 +1786,16 @@ export async function computeCascadeForFile(
 						node?.metadata?.nameColumn ?? node?.metadata?.column ?? 0,
 					);
 					if (line <= 0) continue;
-					// #1109: store the timer and clear it once the race settles. Without
-					// this, when `references()` wins (the common case), the losing
-					// `setTimeout` stays a REF'D pending timer for the remaining 750ms —
-					// harmless in a long-lived session, but a keep-alive tail in a
-					// one-shot `pi --print` process (same uncleared-race-timeout class
-					// fixed for the LSP client-wait leak in clients/lsp/index.ts, #1097).
-					let refsTimer: ReturnType<typeof setTimeout> | undefined;
 					try {
-						const refs = await Promise.race([
+						const refs = await withDeadline(
 							lspService.references(
 								normalizedFile,
 								line - 1,
 								column - 1,
 								false,
 							),
-							new Promise<never>((_, reject) => {
-								refsTimer = setTimeout(() => reject(new Error("timeout")), 750);
-							}),
-						]);
+							{ ms: 750 },
+						);
 						for (const ref of refs) {
 							// A URI that is not a decodable file URI stays as spelled and
 							// fails the existence check below.
@@ -1817,8 +1809,6 @@ export async function computeCascadeForFile(
 						}
 					} catch {
 						// Timeout or LSP error — fall back to import-graph neighbors
-					} finally {
-						if (refsTimer !== undefined) clearTimeout(refsTimer);
 					}
 					if (Date.now() - refsStart > 1200) break; // Hard ceiling
 				}

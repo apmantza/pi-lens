@@ -597,6 +597,65 @@ describe("computeCascadeForFile", () => {
 		}
 	});
 
+	it("gives up on references() after 750 ms and finishes the cascade (#6387)", async () => {
+		vi.useFakeTimers();
+		const env = setupTestEnvironment("cascade-lsp-refs-timeout-");
+		try {
+			const primary = path.join(env.tmpDir, "src", "primary.ts");
+			fs.mkdirSync(path.dirname(primary), { recursive: true });
+			fs.writeFileSync(primary, "export function changed() { return 1; }\n");
+			const graph = emptyGraph();
+			const normalizedPrimary = primary.split(path.sep).join("/");
+			const symbolId = `${normalizedPrimary}:changed`;
+			graph.symbolNodesByFile.set(normalizedPrimary, [symbolId]);
+			graph.nodes.set(symbolId, {
+				id: symbolId,
+				kind: "symbol",
+				language: "jsts",
+				filePath: normalizedPrimary,
+				symbolName: "changed",
+				symbolKind: "function",
+				metadata: { line: 1, column: 17 },
+			});
+			mocks.buildOrUpdateGraph.mockResolvedValue(graph);
+			mocks.computeImpactCascade.mockReturnValue({
+				...impact(primary, []),
+				changedSymbols: ["changed"],
+			});
+			let askedAt = 0;
+			const references = vi.fn(() => {
+				askedAt = Date.now();
+				return new Promise<never>(() => {});
+			});
+			installLspService({
+				...makeLspServiceDouble(),
+				getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+				touchFile: vi.fn(),
+				getDiagnostics: vi.fn(),
+				references,
+			});
+
+			const { computeCascadeForFile } =
+				await import("../../clients/dispatch/integration.js");
+			let finishedAt: number | undefined;
+			const run = computeCascadeForFile(primary, env.tmpDir, {
+				turnSeq: 1,
+				writeSeq: 1,
+			}).then((result) => {
+				finishedAt = Date.now();
+				return result;
+			});
+			await vi.advanceTimersByTimeAsync(2_000);
+
+			expect(references).toHaveBeenCalledTimes(1);
+			expect(finishedAt).toBe(askedAt + 750);
+			expect((await run)?.result?.impact.neighborFiles ?? []).toEqual([]);
+		} finally {
+			env.cleanup();
+			vi.useRealTimers();
+		}
+	});
+
 	// #5174: the references leg asks the server for up to 3 changed symbols one
 	// at a time, and the loop stays serial on purpose (tsserver answers one
 	// request at a time). Recurrence guarded: the overlap tried in #5284 r1

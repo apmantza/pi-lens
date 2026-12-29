@@ -165,6 +165,8 @@ export const CI_ONLY_PRE_PUSH_TESTS = {
 	"tests/real-harness/scenario-1.test.ts": REAL_HARNESS_CI_ONLY,
 	"tests/real-harness/scenario-2.test.ts": REAL_HARNESS_CI_ONLY,
 	"tests/real-harness/scenario-3.test.ts": REAL_HARNESS_CI_ONLY,
+	"tests/real-harness/startup-idle-manager-probes-6358.test.ts":
+		"holds real pi children idle for 11.5 s each in the real-harness lane (its own phase), and a change to a module it imports, such as clients/bash-file-access.ts, arms it: about 12 s of CI time on 2026-12-28 (the 64.4 s row in scripts/test-shard-weights.json predates 83da65bd3). Runs in the gating Unit tests job (the default vitest collection) and, with --include-ci-only, in a local run.",
 	"tests/real-harness/tools-enabled.test.ts": REAL_HARNESS_CI_ONLY,
 };
 
