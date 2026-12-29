@@ -4403,6 +4403,13 @@ export async function pollUntil(probe, { deadlineMs, intervalMs }) {
 	}
 }
 
+/** A kit's module text, built from the module's name when it needs it. */
+function moduleTextOf(witness, name) {
+	return typeof witness.moduleText === "function"
+		? witness.moduleText(name)
+		: witness.moduleText;
+}
+
 /**
  * Born-after-start phase for a module (recurrence: #4320, where a module
  * created after the language server started stayed unresolved in its importer
@@ -4470,12 +4477,7 @@ export async function runCreatedModuleWitness(
 				});
 				continue;
 			}
-			await created.create(
-				modulePath,
-				typeof witness.moduleText === "function"
-					? witness.moduleText(name)
-					: witness.moduleText,
-			);
+			await created.create(modulePath, moduleTextOf(witness, name));
 			const cleared = await pollUntil(
 				async () => {
 					const answer = await diagnose(importer);
@@ -4566,7 +4568,7 @@ export async function runBornAfterStartConfigWitness(
 		fs.mkdirSync(path.join(dir, witness.moduleDir), { recursive: true });
 		fs.writeFileSync(
 			path.join(dir, witness.moduleDir, `${name}${witness.ext}`),
-			witness.moduleText,
+			moduleTextOf(witness, name),
 		);
 	};
 	const bornConfig = (dir) =>
@@ -5093,6 +5095,32 @@ async function answeringClient(lsp, file) {
 }
 
 /**
+ * Ask `file` after a change on disk until the answer reports it. A confirmed
+ * clean answer in between is the stale answer the phase exists for, so a later
+ * right one does not pass it; an unconfirmed or inconclusive one keeps polling.
+ */
+async function pollForFinding(ctx, file, reports) {
+	const startedAt = Date.now();
+	let calls = 0;
+	let falseClean = 0;
+	let first = "";
+	let last;
+	const told = await pollUntil(async () => {
+		calls += 1;
+		last = phaseAnswer(await ctx.check(file));
+		if (last.confirmedClean && falseClean++ === 0)
+			first = `, first on call ${calls} (${Date.now() - startedAt} ms)`;
+		return !last.isError && reports(last.text);
+	}, ctx.poll);
+	return {
+		told,
+		last,
+		ok: told.ok && falseClean === 0,
+		cleanNote: `${falseClean} answer(s) read confirmed clean${first}`,
+	};
+}
+
+/**
  * The delete half that the deleted-module and recreated-module phases share: a
  * module and its clean importer, the module deleted as the agent deletes it,
  * the importer asked until it says so. `then` runs once it has.
@@ -5115,16 +5143,14 @@ async function withDeletedModule(fx, ctx, kit, then) {
 				detail: `precondition: the importer with its module there: ${before.detail}`,
 			};
 		await ctx.remove(module);
-		let last;
-		let falseClean = 0;
-		const told = await pollUntil(async () => {
-			last = phaseAnswer(await ctx.check(importer));
-			if (last.confirmedClean) falseClean += 1;
-			return !last.isError && kit.reportsMissing(last.text);
-		}, ctx.poll);
+		const { told, last, ok, cleanNote } = await pollForFinding(
+			ctx,
+			importer,
+			kit.reportsMissing,
+		);
 		const gone = {
-			ok: told.ok && falseClean === 0,
-			detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${falseClean} answer(s) read confirmed clean`,
+			ok,
+			detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
 		};
 		if (!then) return gone;
 		// The recreated half judges the return, not the delete's own answers,
@@ -5249,14 +5275,14 @@ const GRID_PHASE_RUNNERS = {
 				detail: `precondition: the importer before the change: ${before.detail}`,
 			};
 		fs.writeFileSync(path.join(base, kit.changed.file), kit.changed.text);
-		let last;
-		const told = await pollUntil(async () => {
-			last = phaseAnswer(await ctx.check(main));
-			return !last.isError && kit.reportsChange(last.text);
-		}, ctx.poll);
+		const { told, last, ok, cleanNote } = await pollForFinding(
+			ctx,
+			main,
+			kit.reportsChange,
+		);
 		return {
-			ok: told.ok,
-			detail: `after the dependency changed the importer ${told.ok ? "reports it" : `never did (${last?.summary})`}, call ${told.polls} (${told.elapsedMs} ms)`,
+			ok,
+			detail: `after the dependency changed the importer ${told.ok ? "reports it" : `never did (${last?.summary})`}, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
 		};
 	},
 	// #5937: a second project in the same session gets a client of its own,

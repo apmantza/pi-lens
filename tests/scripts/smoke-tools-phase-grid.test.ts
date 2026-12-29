@@ -34,6 +34,7 @@ type Fault =
 	| "importerBroken"
 	| "recreatedStale"
 	| "outsideStale"
+	| "outsideStaleOnce"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -80,6 +81,7 @@ function scriptedTool(
 ) {
 	let cleanAnswers = 0;
 	let afterDelete = 0;
+	let afterChange = 0;
 	// The deletes seen: the second is the recreated-module phase's own.
 	let deletes = 0;
 	let gone = false;
@@ -146,7 +148,8 @@ function scriptedTool(
 						path.join(path.dirname(file), "../../dep/lib.ts"),
 						"utf8",
 					)
-					.includes(": string");
+					.includes(": string") &&
+				!(faults.has("outsideStaleOnce") && afterChange++ === 0);
 			// #5784's shape: a carried finding re-announced in the answer while the
 			// record was already retired, so only the render shows it.
 			let renderOnly = false;
@@ -654,6 +657,17 @@ describe("LSP phase grid phases (#5949)", () => {
 	it("reds outsideDependency when the importer stays clean", async () => {
 		const { state } = await runRow(["outsideStale"]);
 		expect(state("outsideDependency")).toBe("✗");
+		expect(state("secondProject")).toBe("✓");
+	});
+
+	// #6637: one confirmed clean after the change is the defect, also when a
+	// later answer reports it.
+	it("reds outsideDependency on a clean answer ahead of the finding", async () => {
+		const { state, text } = await runRow(["outsideStaleOnce"]);
+		expect(state("outsideDependency")).toBe("✗");
+		expect(text).toMatch(
+			/importer reports it, call 2 \(\d+ ms\); 1 answer\(s\) read confirmed clean, first on call 1 \(\d+ ms\)/,
+		);
 		expect(state("secondProject")).toBe("✓");
 	});
 
