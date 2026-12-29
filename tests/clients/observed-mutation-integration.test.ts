@@ -3759,25 +3759,35 @@ describe("#5885 — a capture bound the file pins also lifts the per-turn budget
 		try {
 			const filePath = path.join(env.tmpDir, "stalled-default.ts");
 			fs.writeFileSync(filePath, SOURCE);
-			vi.spyOn(fs.promises, "stat").mockImplementationOnce(((
-				...args: Parameters<typeof realStat>
-			) =>
-				new Promise((resolve) => setTimeout(resolve, 600)).then(() =>
-					realStat(...args),
-				)) as typeof fs.promises.stat);
+			const stat = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(((...args: Parameters<typeof realStat>) =>
+					new Promise((resolve) => setTimeout(resolve, 600)).then(() =>
+						realStat(...args),
+					)) as typeof fs.promises.stat);
 
-			const arming = armObservedMutation({
-				toolCallId: "call-5885-default-arm",
-				toolName: "patch_file",
-				targetPath: filePath,
-				cwd: env.tmpDir,
-				sessionGeneration: 1,
-				turnIndex: 1,
+			const arm = (call: number) =>
+				armObservedMutation({
+					toolCallId: `call-5885-default-arm-${call}`,
+					toolName: "patch_file",
+					targetPath: filePath,
+					cwd: env.tmpDir,
+					sessionGeneration: 1,
+					turnIndex: 1,
+				});
+			// Three refusals at 200 ms each spend the 600 ms turn budget.
+			for (const call of [1, 2, 3]) {
+				const arming = arm(call);
+				await vi.advanceTimersByTimeAsync(600);
+				expect(await arming).toEqual({ armed: false, reason: "timeout" });
+			}
+			stat.mockRestore();
+			// `{}` must also restore the turn budget: a lift left over from a
+			// pinned case would arm here.
+			expect(await arm(4)).toMatchObject({
+				armed: false,
+				reason: "budget-exhausted",
 			});
-			await vi.advanceTimersByTimeAsync(600);
-			const armed = await arming;
-
-			expect(armed).toEqual({ armed: false, reason: "timeout" });
 		} finally {
 			vi.useRealTimers();
 			vi.restoreAllMocks();
