@@ -3,6 +3,7 @@ export interface LateMessage {
 	tool?: string;
 	customType?: string;
 	text: string;
+	blocking?: boolean;
 }
 
 export interface LateRecord {
@@ -22,7 +23,13 @@ export interface LateVerdict {
 export interface LateOptions {
 	wanted: string;
 	file: string;
-	gateExpected: boolean;
+	gateExpected?: boolean;
+}
+
+export interface LateWorkspace {
+	workspace: string;
+	file: string;
+	cleanup?: () => unknown;
 }
 
 export const GATE_BLOCK: string;
@@ -32,16 +39,20 @@ export function judgeLateDelivery(
 	record: LateRecord,
 	options: LateOptions,
 ): LateVerdict;
+export function canFreeze(): boolean;
 export function driveLateDelivery(options: {
 	repoRoot: string;
 	dirtyText: string;
-	cleanText: string;
+	cleanText?: string;
 	wanted: string;
-	gateExpected: boolean;
-	prepare: () => { workspace: string; file: string };
+	gateExpected?: boolean;
+	freeze?: boolean;
+	workspace?: string;
+	file?: string;
+	prepare?: () => LateWorkspace | Promise<LateWorkspace>;
 	run?: (input: unknown) => Promise<LateRecord>;
 }): Promise<{
-	state: LateVerdict["state"];
+	state: LateVerdict["state"] | "skip";
 	detail: string;
 	attempts: (LateVerdict & { mode: string; record: LateRecord })[];
 }>;

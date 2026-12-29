@@ -95,7 +95,9 @@ export function judgeLateDelivery(record, { wanted, file, gateExpected }) {
 		surface !== SETTLE_TYPE
 	)
 		faults.push(`delivered by an unknown surface ${surface}`);
-	if (carriers.length > 0 && gateExpected && !record.gate?.includes(GATE_BLOCK))
+	// Unstated: pi-lens's own entry says whether what it told was a blocker.
+	const expectGate = gateExpected ?? carriers.some((m) => m.blocking);
+	if (carriers.length > 0 && expectGate && !record.gate?.includes(GATE_BLOCK))
 		faults.push(
 			"the commit gate let a commit through after the error was told",
 		);
@@ -125,6 +127,10 @@ async function lspRunnerOnly(repoRoot, workspace) {
 	fs.writeFileSync(configPath, JSON.stringify(config));
 }
 
+/** Freezing a server needs SIGSTOP and the process tree under /proc. */
+export const canFreeze = () =>
+	process.platform === "linux" && fs.existsSync("/proc/self/task");
+
 /**
  * Run the attempts for one server: the natural one (a cold server in a fresh
  * session), then, only when that answer came inline, one whose server is frozen
@@ -140,14 +146,25 @@ export async function driveLateDelivery({
 	gateExpected,
 	prepare,
 	run = runChild,
+	freeze = canFreeze(),
 }) {
 	const attempts = [];
 	for (const mode of ["natural", "frozen"]) {
-		if (mode === "frozen" && cleanText === undefined) break;
+		if (mode === "frozen" && !freeze) {
+			return {
+				state: "skip",
+				detail:
+					"natural: arrived inline; frozen: needs SIGSTOP and /proc on this platform",
+				attempts,
+			};
+		}
 		const fresh = prepare ? await prepare() : { workspace, file };
 		try {
 			await lspRunnerOnly(repoRoot, fresh.workspace);
-			fs.writeFileSync(fresh.file, mode === "natural" ? dirtyText : cleanText);
+			fs.writeFileSync(
+				fresh.file,
+				mode === "natural" ? dirtyText : (cleanText ?? ""),
+			);
 			const record = await run({
 				repoRoot,
 				workspace: fresh.workspace,
@@ -334,6 +351,7 @@ async function childMain() {
 			role: m.role,
 			tool: m.role === "toolResult" ? m.toolName : undefined,
 			customType: m.customType,
+			blocking: (m.details?.blockers?.length ?? 0) > 0 || undefined,
 			text: textOf(m.content),
 		}));
 	const told = () =>
@@ -345,6 +363,11 @@ async function childMain() {
 		);
 
 	let frozen = [];
+	// Before the parent's kill: a stopped server would outlive this process.
+	setTimeout(() => {
+		signalAll(descendants(process.pid), "SIGKILL");
+		process.exit(1);
+	}, LATE_ATTEMPT_TIMEOUT_MS - 5_000).unref();
 	try {
 		const edit = () => call("write", { path: file, content: dirtyText });
 		if (mode === "frozen") {

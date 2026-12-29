@@ -443,6 +443,16 @@ export function runLspBudgets(options?: {
 	verbose?: boolean;
 	deps?: unknown;
 }): Promise<number>;
+/** Run the late-delivery layer (#6475), optionally with test seams. */
+export function runLspLateDelivery(options?: {
+	langs?: string[];
+	install?: boolean;
+	verbose?: boolean;
+	minPass?: number | null;
+	parallel?: number;
+	timesOut?: string | null;
+	deps?: unknown;
+}): Promise<number>;
 /** Run the nightly `lens_diagnostics mode=full` row, optionally with test seams. */
 export function runLensFull(options?: {
 	langs?: string[];
@@ -458,6 +468,7 @@ export interface SmokeRow {
 		| "pass"
 		| "fail"
 		| "skip"
+		| "inline"
 		| "known-defect"
 		| "setup-failed"
 		| "no-diagnostics"
