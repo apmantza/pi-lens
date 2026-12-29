@@ -1540,7 +1540,7 @@ describe("managed shim resolution verifies the binary (#1657)", () => {
 
 	/**
 	 * #1674 review F2 — four concurrent first touches ran four verifiers. The
-	 * in-flight share mirrors `resolveInstallInFlightByCwd`: one probe, four
+	 * in-flight share mirrors `resolveInstallFlight`: one probe, four
 	 * awaiters.
 	 */
 	/**

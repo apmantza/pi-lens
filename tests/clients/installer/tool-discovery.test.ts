@@ -190,21 +190,32 @@ const spawnVerdict = vi.hoisted(() => ({
 	// happen inside one `await`, with no tick back to the test in between).
 	// Undefined by default: every other test in this file is unaffected.
 	onCall: undefined as ((command: string, args: string[]) => void) | undefined,
+	// #5097: holds every probe open until it resolves.
+	gate: undefined as Promise<void> | undefined,
 }));
 vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
-	...(await importOriginal()),
+	...(await importOriginal<object>()),
 	safeSpawn: vi.fn(() => ({ stdout: "", stderr: "", status: 0 })),
 	safeSpawnAsync: async (
 		command: string,
 		args: string[],
-		options?: { timeout?: number },
+		options?: { timeout?: number; ignoreAmbientSignal?: boolean },
 	) => {
+		const scope = options?.ignoreAmbientSignal
+			? undefined
+			: (
+					await importOriginal<
+						typeof import("../../../clients/safe-spawn.js")
+					>()
+				).spawnAbortScope.getStore();
 		spawnCalls.push({
 			cmd: String(command),
 			args: args ?? [],
 			timeout: options?.timeout,
 		});
 		spawnVerdict.onCall?.(String(command), args ?? []);
+		await spawnVerdict.gate;
+		if (scope?.aborted) return { stdout: "", stderr: "", status: null };
 		return {
 			stdout: spawnVerdict.stdout,
 			stderr: spawnVerdict.stderr,
@@ -265,7 +276,6 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import {
-	_peekEnsureInFlightForTesting,
 	checkProbeCache,
 	ensureTool,
 	getToolPath,
@@ -362,6 +372,7 @@ beforeEach(() => {
 	spawnVerdict.stderr = "";
 	spawnVerdict.signal = undefined;
 	spawnVerdict.onCall = undefined;
+	spawnVerdict.gate = undefined;
 	mockFsReadFile.mockRejectedValue(new Error("ENOENT"));
 	fakeAccess(/* nothing */);
 	resetDegradationLedger();
@@ -855,77 +866,38 @@ describe("ensureTool allowInstall policy", () => {
 	});
 });
 
-/**
- * In-flight ABA release (#1968, kit-driven white-box probe — sibling of
- * dead-code-client's/knip-client's bare-`.finally` release, same shape).
- *
- * `ensureTool`'s `ensureInFlight` map cleared with a bare delete-by-key. The
- * race needs a SECOND WRITER replacing the map entry mid-flight — the public
- * API alone cannot produce it today (single set site per key; microtask FIFO
- * orders every observer after A's cleanup) — so this test simulates that
- * writer directly, exactly the mechanism the #1838 reachability probe
- * established for the original two sites. Red on the pre-fix bare `.finally`
- * delete: A's cleanup evicted B and the next caller started a duplicate
- * ensure/install.
- */
-describe("ensureTool in-flight ABA release (#1968)", () => {
-	it("a late-settling ensure does not evict its mid-flight successor", async () => {
-		await withEmptyPath(async () => {
-			httpsBlocker.enabled = true;
-			try {
-				const buildA = ensureTool("rust-analyzer");
-				// Let A get past its early fs/probe-cache awaits and register its
-				// entry in ensureInFlight, then start (and block on) the network
-				// install — confirmed by an actual https.get call.
-				await new Promise((resolve) => setImmediate(resolve));
-				expect(httpsGetCalls.length).toBeGreaterThan(0);
-
-				const inFlight = _peekEnsureInFlightForTesting();
-				expect(inFlight.size).toBe(1);
-				const key = [...inFlight.keys()][0]!;
-
-				// B replaces the entry under the same key while A is still in flight.
-				let resolveSuccessor: (value: string | undefined) => void;
-				const successor = new Promise<string | undefined>((resolve) => {
-					resolveSuccessor = resolve;
-				});
-				inFlight.set(key, successor);
-
-				// A settles (network error, per the disabled blocker below).
-				httpsBlocker.enabled = false;
-				httpsBlocker.errorHandler?.(new Error("network disabled in test"));
-				expect(await buildA).toBeUndefined();
-
-				// B's entry survived A's cleanup.
-				expect(inFlight.get(key)).toBe(successor);
-
-				resolveSuccessor!("/managed/rust-analyzer");
-				await expect(successor).resolves.toBe("/managed/rust-analyzer");
-			} finally {
-				httpsBlocker.enabled = false;
-				httpsBlocker.errorHandler = undefined;
-			}
-		});
-	});
-
-	// Mutation-proof companion: pins that a normal, uncontested settlement
-	// still empties the slot, so a mutant that makes the identity guard
-	// permanently `false` (never releases) reds here. `allowInstall: false`
-	// still reaches the `ensureInFlight` registration (cache misses under
-	// `withEmptyPath`) but resolves without a network call, so this exercises
-	// the exact same map without needing the httpsBlocker gate.
-	it("a normally-settling ensure still cleans up its own entry", async () => {
-		await withEmptyPath(async () => {
-			const inFlight = _peekEnsureInFlightForTesting();
-			expect(inFlight.size).toBe(0);
-
-			const result = await ensureTool("rust-analyzer", {
-				allowInstall: false,
+// #5097: the shared ensure ran under its first caller's abort scope, so that
+// caller's Esc killed the probe and every joined caller was told "not found".
+describe("ensureTool shared with an aborted tool call (#5097)", () => {
+	it("still answers the caller that joined it", async () => {
+		const { spawnAbortScope } =
+			await import("../../../clients/spawn-abort-scope.js");
+		const dir = pathDirWith("rust-analyzer");
+		const savedPath = process.env.PATH;
+		process.env.PATH = dir;
+		try {
+			const esc = new AbortController();
+			let release: () => void = () => {};
+			spawnVerdict.gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const probed = new Promise<void>((resolve) => {
+				spawnVerdict.onCall = () => resolve();
 			});
 
-			expect(result).toBeUndefined();
-			expect(inFlight.size).toBe(0);
-		});
+			const toolCall = spawnAbortScope.run(esc.signal, () =>
+				ensureTool("rust-analyzer", { allowInstall: false }),
+			);
+			await probed;
+			const joined = ensureTool("rust-analyzer", { allowInstall: false });
+			esc.abort();
+			release();
+
+			expect(await joined).toBeDefined();
+			expect(await toolCall).toBe(await joined);
+		} finally {
+			process.env.PATH = savedPath;
+		}
 	});
 });
 

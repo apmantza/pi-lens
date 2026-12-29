@@ -316,7 +316,9 @@ export class KnipClient {
 	 */
 	private readonly availabilityLatch = createAvailabilityLatch();
 	private knipCommand = "knip";
-	private readonly ensureFlight = createSingleFlight<boolean>();
+	private readonly ensureFlight = createSingleFlight<boolean>({
+		releaseAbortedCallers: true,
+	});
 	private log: (msg: string) => void;
 
 	/**

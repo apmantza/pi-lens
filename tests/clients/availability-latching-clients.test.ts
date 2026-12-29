@@ -36,6 +36,9 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	resetPathWalkMemo: vi.fn(),
 	// Read by the registry ladder when it names where a managed binary came from.
 	getToolInstallStrategy: vi.fn(() => undefined),
+	// Read after an install, which the first-install cases below drive.
+	getInstallAttempt: vi.fn(() => undefined),
+	getLastEnsureResolutionSource: vi.fn(() => undefined),
 	getToolEnvironment: vi.fn(async () => ({ ...process.env })),
 }));
 
@@ -103,6 +106,17 @@ afterEach(() => {
 	else process.env.PI_LENS_HOME = previousHome;
 	removeTempDirSync(tmpHome);
 });
+
+/** How `call` ended without another turn of the event loop. */
+function endedAtOnce(call: Promise<unknown>): Promise<unknown> {
+	return Promise.race([
+		call.then(
+			() => "answered",
+			(error: Error) => error.name,
+		),
+		new Promise((resolve) => setImmediate(() => resolve("still waiting"))),
+	]);
+}
 
 function advancePastCooldown(): void {
 	vi.setSystemTime(new Date(Date.now() + TRANSIENT_BASE_COOLDOWN_MS + 1));
@@ -276,12 +290,68 @@ describe("a probe shared by a tool call that is aborted (#5097)", () => {
 			await started;
 			const sessionStart = client.ensureAvailable();
 			esc.abort();
+			// The cancelled call ends now, with the probe still running.
+			expect(await endedAtOnce(toolCall)).toBe("AbortError");
 			release();
 
 			expect(await sessionStart).toBe(true);
-			expect(await toolCall).toBe(true);
 			// The aborted call must not leave the tool unavailable for the cooldown.
 			expect(await client.ensureAvailable()).toBe(true);
+		},
+	);
+});
+
+// #5097: an Esc during a tool's FIRST install killed the installer's discovery
+// and verify spawns, so every caller that had joined was told the tool was
+// missing for the rest of the session.
+describe("a first install shared with an aborted tool call (#5097)", () => {
+	const clients = {
+		knip: async () =>
+			new (await import("../../clients/knip-client.js")).KnipClient(false),
+		madge: async () =>
+			new (
+				await import("../../clients/dependency-checker.js")
+			).DependencyChecker(false),
+		jscpd: async () =>
+			new (await import("../../clients/jscpd-client.js")).JscpdClient(false),
+	};
+
+	it.each(Object.keys(clients) as Array<keyof typeof clients>)(
+		"%s installs for the joined caller and lets the cancelled one go at once",
+		async (tool) => {
+			const { spawnAbortScope } =
+				await import("../../clients/spawn-abort-scope.js");
+			const installer = await import("../../clients/installer/index.js");
+			(await spawnMock()).mockResolvedValue(missingResult as never);
+			const esc = new AbortController();
+			let release: () => void = () => {};
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let entered: () => void = () => {};
+			const started = new Promise<string>((resolve) => {
+				entered = () => resolve("install");
+			});
+			vi.mocked(installer.ensureTool).mockReset();
+			vi.mocked(installer.ensureTool).mockImplementation(async () => {
+				const signal = spawnAbortScope.getStore();
+				entered();
+				await gate;
+				return signal?.aborted ? undefined : "/opt/tool";
+			});
+			const client = await clients[tool]();
+
+			const toolCall = spawnAbortScope.run(esc.signal, () =>
+				client.ensureAvailable(),
+			);
+			expect(await Promise.race([started, toolCall])).toBe("install");
+			const sessionStart = client.ensureAvailable();
+			esc.abort();
+			expect(await endedAtOnce(toolCall)).toBe("AbortError");
+			release();
+
+			expect(await sessionStart).toBe(true);
+			expect(installer.ensureTool).toHaveBeenCalledTimes(1);
 		},
 	);
 });

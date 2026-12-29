@@ -215,7 +215,9 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	 */
 	private readonly availabilityLatch = createAvailabilityLatch();
 	private resolved: { cmd: string; prefix: string[] } | null = null;
-	private readonly ensureFlight = createSingleFlight<boolean>();
+	private readonly ensureFlight = createSingleFlight<boolean>({
+		releaseAbortedCallers: true,
+	});
 	private inFlight = new Map<string, Promise<DeadCodeResult>>();
 	/**
 	 * Per project root, the last run that died to a timeout or kill (#4117).

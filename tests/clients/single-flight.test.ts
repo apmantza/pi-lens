@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createSingleFlight } from "../../clients/single-flight.js";
+import { spawnAbortScope } from "../../clients/spawn-abort-scope.js";
 
 /**
  * A promise you settle by hand, so a test can hold a flight open and observe
@@ -470,5 +471,70 @@ describe("singleFlight — reentrancy", () => {
 		expect(outer).toBe(1);
 		expect(inner).not.toBeNull();
 		expect(await inner!).toBe(1);
+	});
+});
+
+// #5097: an Esc ends the cancelled tool call at once and leaves the shared
+// work running for everyone else.
+describe("singleFlight — releaseAbortedCallers", () => {
+	const gated = () => {
+		let release!: (value: number) => void;
+		let fail!: (error: Error) => void;
+		const work = new Promise<number>((resolve, reject) => {
+			release = resolve;
+			fail = reject;
+		});
+		return { work, release, fail };
+	};
+
+	it.each(["starter", "joiner"] as const)(
+		"rejects the aborted %s and answers the other caller",
+		async (aborted) => {
+			const flight = createSingleFlight<number>({
+				releaseAbortedCallers: true,
+			});
+			const { work, release } = gated();
+			const esc = new AbortController();
+			const call = (who: "starter" | "joiner") =>
+				who === aborted
+					? spawnAbortScope.run(esc.signal, () => flight.run("k", () => work))
+					: flight.run("k", () => work);
+			const starter = call("starter");
+			const joiner = call("joiner");
+			const [cancelled, other] =
+				aborted === "starter" ? [starter, joiner] : [joiner, starter];
+
+			esc.abort();
+			await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+			expect(flight.has("k")).toBe(true);
+			release(1);
+			expect(await other).toBe(1);
+		},
+	);
+
+	it("leaves no unhandled rejection when the work fails after the caller left", async () => {
+		const flight = createSingleFlight<number>({ releaseAbortedCallers: true });
+		const { work, fail } = gated();
+		const esc = new AbortController();
+		esc.abort();
+		const cancelled = spawnAbortScope.run(esc.signal, () =>
+			flight.run("k", () => work),
+		);
+		await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+		fail(new Error("late"));
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(flight.has("k")).toBe(false);
+	});
+
+	it("keeps an aborted caller waiting when the option is off", async () => {
+		const flight = createSingleFlight<number>();
+		const { work, release } = gated();
+		const esc = new AbortController();
+		const call = spawnAbortScope.run(esc.signal, () =>
+			flight.run("k", () => work),
+		);
+		esc.abort();
+		release(1);
+		expect(await call).toBe(1);
 	});
 });

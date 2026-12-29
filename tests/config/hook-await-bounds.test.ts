@@ -3087,7 +3087,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"absorb is abandoned, so an expiry here loses no answer.",
 	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:e5344cbe~67c7ff0d": {
-		work: "outlives:DependencyChecker.ensureInFlight (a shared single flight whose install must run to completion; off by default, #766)",
+		work: "outlives:DependencyChecker.ensureFlight (a shared single flight whose install must run to completion; off by default, #766)",
 		signal:
 			"`madgeAvailabilitySignal` is the live turn_end abort signal from " +
 			"`TurnEndDeps.signal`; it may be absent only in direct harnesses, while " +

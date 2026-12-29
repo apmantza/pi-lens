@@ -1495,7 +1495,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "runner-helpers:correctedAvailabilityByCwd",
 		module: "dispatch/runners/utils/runner-helpers.ts",
 		state:
-			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallInFlightByCwd",
+			"correctedAvailabilityByCwd, installAttemptsByCwd, resolveInstallFlight",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:

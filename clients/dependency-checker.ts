@@ -354,7 +354,9 @@ export { mapWithConcurrency };
 export class DependencyChecker {
 	/** Transient-aware availability memo — see `ensureAvailable` (#1467). */
 	private readonly availabilityLatch = createAvailabilityLatch();
-	private readonly ensureFlight = createSingleFlight<boolean>();
+	private readonly ensureFlight = createSingleFlight<boolean>({
+		releaseAbortedCallers: true,
+	});
 	private checkInFlight = new Map<string, Promise<DepCheckResult>>();
 	private scanInFlight = new Map<
 		string,
