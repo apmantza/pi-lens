@@ -389,6 +389,7 @@
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `"
   ],
   "neutral": [
+   "` ${refused}.`",
    "\"information\"",
    "\"hint\"",
    "\"all\"",

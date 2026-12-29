@@ -23,6 +23,7 @@ import {
 	isFullyQualified,
 	pathsEqual,
 	realpathOrResolve,
+	walkUpDirs,
 } from "../path-utils.js";
 import { findGlobalBinary, isProjectLocalBinPath } from "../package-manager.js";
 import {
@@ -728,14 +729,14 @@ export function refusedLspRootReason(filePath: string): string | undefined {
 		.filter((group) => group.kind === "lsp-registry-decision")
 		.flatMap((group) => group.latestReasons)
 		.filter((entry) => entry.subject.startsWith(prefix));
-	for (let dir = path.dirname(filePath); ; dir = path.dirname(dir)) {
+	for (const dir of walkUpDirs(path.dirname(filePath), { spelling: true })) {
 		const hit = entries.find((entry) => {
 			const serverId = entry.subject.slice(prefix.length).split(":")[0];
 			return entry.subject === truncateForLedger(`${prefix}${serverId}:${dir}`);
 		});
 		if (hit) return hit.reason;
-		if (dir === path.dirname(dir)) return undefined;
 	}
+	return undefined;
 }
 
 /** Refuse project-code servers and project-local binaries through one trust seam. */
