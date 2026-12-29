@@ -6,6 +6,7 @@ export type LspPhase =
 	| "repeatWriteSilent"
 	| "createdModule"
 	| "deletedModule"
+	| "recreatedModule"
 	| "secondProject"
 	| "confirmedClean";
 /** One grid cell: runs, runs as a declared known red, or does not run. */

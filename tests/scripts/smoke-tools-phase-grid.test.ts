@@ -442,6 +442,7 @@ const PHASES = [
 	"repeatWriteSilent",
 	"createdModule",
 	"deletedModule",
+	"recreatedModule",
 	"secondProject",
 	"confirmedClean",
 ] as const;
@@ -449,10 +450,10 @@ const PHASES = [
 describe("LSP phase grid phases (#5949)", () => {
 	it("passes every phase of the typescript row against a server that answers each correctly", async () => {
 		const { failures, state, text } = await runRow();
-		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓", "✓"]);
+		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓", "✓", "✓"]);
 		expect(failures).toBe(0);
-		expect(text).toContain("LSP phase grid: 1 rows, cells run 7");
-		expect(text).toContain("phases reached 6 of 6");
+		expect(text).toContain("LSP phase grid: 1 rows, cells run 8");
+		expect(text).toContain("phases reached 7 of 7");
 		expect(text).toContain("from its own client at second-project");
 	});
 
@@ -560,7 +561,7 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { text } = await runRow([], typescript.phases, {
 			handshake: "fail",
 		});
-		expect(text).toContain("phases reached 0 of 6");
+		expect(text).toContain("phases reached 0 of 7");
 	});
 
 	// #5932: a fixed file that keeps its finding never retires.
@@ -739,7 +740,7 @@ describe("LSP phase grid phases (#5949)", () => {
 
 	it("reports every later phase as not reached when appears fails, and counts only appears", async () => {
 		const { state, failures } = await runRow(["noFinding"]);
-		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
 		expect(failures).toBe(1);
 	});
 
@@ -777,7 +778,15 @@ describe("LSP phase grid phases (#5949)", () => {
 			...known,
 		});
 		expect(failing.text).toContain("(known: the server never publishes");
-		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(failing.state)).toEqual([
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+		]);
 		expect(failing.failures).toBe(0);
 		const passing = await runRow([], { ...typescript.phases, ...known });
 		expect(passing.text).toContain("the knownRed cell is stale");

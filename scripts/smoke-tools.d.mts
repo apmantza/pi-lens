@@ -86,6 +86,8 @@ export interface LspFixture {
 		cleanText: string;
 		createdModule?: CreatedModuleWitness;
 		deletedModule?: DeletedModuleKit;
+		/** #6665: a row whose recreated-module pair is not its deleted one. */
+		recreatedModule?: DeletedModuleKit;
 		watchedControlText?: string;
 		conformanceCleanText?: string;
 		rangedChanges?: boolean;
