@@ -7,11 +7,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createNdjsonLogger } from "../../clients/ndjson-logger.js";
+
 const specifier = "../../scripts/lib/drive-edit.mjs";
 const { createEditDriver, latencyRows } = (await import(specifier)) as {
 	latencyRows: (latency: unknown) => {
-		mark(): Promise<number>;
-		since(mark: number, file: string): Promise<unknown[]>;
+		mark(): Promise<unknown>;
+		since(mark: unknown, file?: string): Promise<any[]>;
 	};
 	createEditDriver: (seams: unknown) => ((
 		file: string,
@@ -228,27 +230,90 @@ describe("an auxiliary's own answer time (#6475)", () => {
 });
 
 // Recurrence: #6475. The latency log is shared and rotates: a row another
-// process wrote, or a mark past a rotated file, would time the wrong edit.
+// process wrote, or one from before the mark, would time the wrong edit, and
+// runs 51946435544 and 51941340934 lost the rows written before a rollover.
 describe("the rows an edit reads (#6475)", () => {
-	it("takes this process's rows for the file, and reads a rotated log whole", async () => {
+	// The real writer, rotating at 1000 bytes to `latency.log.1`.
+	function sink() {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-rows-"));
 		dirs.push(dir);
 		const log = path.join(dir, "latency.log");
-		const row = (pid: number, filePath: string) =>
-			`${JSON.stringify({ pid, filePath })}\n`;
+		const logger = createNdjsonLogger({ filePath: log, maxBytes: 1000 });
 		const rows = latencyRows({
-			flushLatencyLog: async () => {},
+			flushLatencyLog: () => logger.flush(),
 			getLatencyLogPath: () => log,
 			normalizeLoggedPath: (file: string) => file,
 		});
-		fs.writeFileSync(log, row(process.pid, "old").repeat(5));
+		const write = async (name: string, over: Record<string, unknown> = {}) => {
+			logger.log({
+				pid: process.pid,
+				filePath: "a",
+				name,
+				pad: "x".repeat(300),
+				...over,
+			});
+			await logger.flush();
+		};
+		const names = async (mark: unknown) =>
+			(await rows.since(mark, "a")).map((row) => row.name);
+		return { log, rows, write, names };
+	}
+
+	it("takes this process's rows for the file, and none from before the mark", async () => {
+		const { rows, write, names } = sink();
+		await write("old");
 		const mark = await rows.mark();
-		fs.writeFileSync(
-			log,
-			row(process.pid, "a") + row(process.pid + 1, "a") + row(process.pid, "b"),
-		);
-		expect(await rows.since(mark, "a")).toEqual([
-			{ pid: process.pid, filePath: "a" },
+		await write("mine");
+		await write("other process", { pid: process.pid + 1 });
+		await write("other file", { filePath: "b" });
+		expect(await names(mark)).toEqual(["mine"]);
+	});
+
+	it("keeps the rows written just before a rollover", async () => {
+		const { log, rows, write, names } = sink();
+		await write("old 1");
+		await write("old 2");
+		const mark = await rows.mark();
+		await write("before the rollover");
+		await write("after the rollover");
+		expect(fs.existsSync(`${log}.1`)).toBe(true);
+		expect(await names(mark)).toEqual([
+			"before the rollover",
+			"after the rollover",
 		]);
+	});
+
+	it("cannot tell after two rollovers, and does not answer with no rows", async () => {
+		const { rows, write } = sink();
+		await write("old");
+		const mark = await rows.mark();
+		for (let i = 0; i < 6; i++) await write(`new ${i}`);
+		await expect(rows.since(mark, "a")).rejects.toThrow("cannot tell");
+	});
+
+	it("cannot tell when the marked log was emptied", async () => {
+		const { log, rows, write } = sink();
+		await write("old");
+		const mark = await rows.mark();
+		fs.writeFileSync(log, "");
+		await expect(rows.since(mark, "a")).rejects.toThrow("cannot tell");
+	});
+
+	it("keeps the rows of a rollover after a mark on a missing log", async () => {
+		const { rows, write, names } = sink();
+		const mark = await rows.mark();
+		for (const name of ["one", "two", "three"]) await write(name);
+		expect(await names(mark)).toEqual(["one", "two", "three"]);
+	});
+
+	it("leaves an older backup out of a mark on a missing log", async () => {
+		const { log, rows, write, names } = sink();
+		fs.writeFileSync(
+			`${log}.1`,
+			`${JSON.stringify({ pid: process.pid, filePath: "a", name: "stale" })}\n`,
+		);
+		const mark = await rows.mark();
+		await write("mine");
+		expect(await names(mark)).toEqual(["mine"]);
 	});
 });

@@ -173,6 +173,46 @@ export const CASCADE_FIXTURES = [
 		warmDeadlineMs: 180_000,
 		provisionedBy: "JDTLS_PATH",
 	},
+	{
+		lang: "csharp",
+		dir: "tests/fixtures/lsp-cascade/csharp",
+		file: "Lib.cs",
+		symbol: "foo",
+		neighbours: ["B.cs", "C.cs"],
+		edit: { from: "int foo(int x)", to: "string foo(string x)" },
+		expectFindings: "cannot convert|Cannot implicitly convert",
+		// Warm-up: measured warmMs 4660 (measurements.json). Three times that is
+		// under the floor: 45 s, the smallest budget of an older row (python),
+		// leaves room for a cold GitHub runner, where these have no measurement.
+		warmDeadlineMs: 45_000,
+		// The skip answers at once: three attempts, about 5 s (local nightly).
+		conclusiveDeadlineMs: 6_000,
+		expectDefect: {
+			skipReason: "non_code",
+			reason:
+				"#6706: csharp is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
+		},
+	},
+	{
+		lang: "svelte",
+		dir: "tests/fixtures/lsp-cascade/svelte",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/B.svelte", "src/C.svelte"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		// Warm-up: measured warmMs 2785 (measurements.json). Three times that is
+		// under the floor: 45 s, the smallest budget of an older row (python),
+		// leaves room for a cold GitHub runner, where these have no measurement.
+		warmDeadlineMs: 45_000,
+		// The skip answers at once: three attempts, about 5 s (local nightly).
+		conclusiveDeadlineMs: 6_000,
+		expectDefect: {
+			skipReason: "no_neighbors",
+			reason:
+				"#6706: the review graph selects no .svelte importer; isJstsFactFile (clients/file-kinds.ts) leaves .svelte out",
+		},
+	},
 ];
 
 const posix = (p) => p.split(path.sep).join("/");

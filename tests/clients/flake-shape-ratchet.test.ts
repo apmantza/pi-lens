@@ -1583,7 +1583,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"real-process-spawn:clients/per-edit-project-code-admission.test.ts": {
 		detector: "real-process-spawn",
 		reason:
-			"the claim is that no tool starts in an untrusted project; only a real child that records its own start shows what the spawn gate let through",
+			"the claim is that no tool starts in an untrusted or refused second project; only a real child that records its own start shows what the spawn gate let through",
 	},
 	"real-process-spawn:clients/project-data-dir-slug.test.ts": {
 		detector: "real-process-spawn",
@@ -2572,6 +2572,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the sweep must outlast the 10 s heartbeat gate and the drift resync must land, neither of which a real server can be told to do on demand",
 		},
+	// 2026-12-29 (#6550): a trust read that outlives the client it was asked for.
+	"service-double:clients/lsp/adopted-root-trust-5469.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand",
+	},
 	"service-double:clients/lsp/cascade-tier-backlog.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:

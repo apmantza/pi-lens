@@ -389,6 +389,7 @@
    "`${NO_ANSWER_REASON}. NOT the same as 0 diagnostics; re-check after `"
   ],
   "neutral": [
+   "` ${refused}.`",
    "\"information\"",
    "\"hint\"",
    "\"all\"",
@@ -1067,7 +1068,9 @@
    "`Fix ${one ? \"it\" : \"them\"} too; ${does}`",
    "`ℹ ${listedBefore.length} error${one ? \" was\" : \"s were\"} already in ${about.file} before this session's first edit. ${request} not block.\\n${errorRows(listedBefore, owner)}`",
    "`ℹ ${listedOpen.length} error${one ? \"\" : \"s\"} in ${about.file} ${one ? \"does\" : \"do\"} not block:\\n${errorRows(rows, owner)}`",
-   "`ℹ ${split.repeatedLine}`"
+   "`ℹ ${split.repeatedLine}`",
+   "\"trust-refusal\"",
+   "`${toolName}:${realpathOrResolve(root)}`"
   ],
   "neutral": [
    "\"phase\"",

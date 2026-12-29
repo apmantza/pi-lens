@@ -111,8 +111,8 @@ import {
 	describeReadiness,
 	loadDeleteDriver,
 	loadEditDriver,
+	latencyRows,
 } from "./lib/drive-edit.mjs";
-import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
 import {
 	classifyDirtyTailRow,
 	classifyTouchTraceRow,
@@ -7181,8 +7181,10 @@ export async function runLspBudgets({
 				let wireTruncated = false;
 				const fileUris = documentUris(file);
 				let collectionFailed = false;
+				const rows = latency && latencyRows(latency);
+				let mark;
 				try {
-					await latency?.flushLatencyLog();
+					mark = await rows?.mark();
 				} catch {
 					collectionFailed = true;
 				}
@@ -7227,18 +7229,10 @@ export async function runLspBudgets({
 					const collectionStarted = Date.now();
 					let own = [];
 					try {
-						await latency?.flushLatencyLog();
-						const logPath = latency?.getLatencyLogPath();
-						own = parseNdjsonEntries(
-							logPath && fs.existsSync(logPath)
-								? fs.readFileSync(logPath, "utf8")
-								: "",
-						).filter(
+						own = (mark ? await rows.since(mark, file) : []).filter(
 							(entry) =>
 								entry.type === "phase" &&
 								entry.phase === "lsp_touch_file" &&
-								entry.pid === subject.pid &&
-								entry.filePath === subject.filePath &&
 								entry.metadata?.source === subject.source,
 						);
 					} catch {

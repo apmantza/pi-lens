@@ -186,7 +186,7 @@
   writer's written set wider than its named one (a rename's importers, a replace
   over a folder, a rename_file's new path) is not seeded. Proven by
   `tests/index-5553-writer-baselines.test.ts`.
-- `clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts` is the population
+- `tests/clients/dispatch/runners/runner-spawn-cwd-sweep.test.ts` is the population
   guard for child cwd derivation. Add a reasoned migration row instead of a
   pin-only update.
 - Each real-bytes fixture under `tests/fixtures/runner-output/` records the

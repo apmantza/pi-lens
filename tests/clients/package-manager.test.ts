@@ -31,7 +31,10 @@ import {
 	resolveWindowsCommandAdmitted as resolveWindowsCommandAdmittedImport,
 	safeSpawnAsync,
 } from "../../clients/safe-spawn.js";
-import { unadmittedSpawnRoot } from "../../clients/session-repository.js";
+import {
+	unadmittedSpawnRoot,
+	withUnadmittedRootSpawns,
+} from "../../clients/session-repository.js";
 import {
 	_resetPackageManagerCache,
 	allAvailableGlobalBinDirs,
@@ -532,6 +535,26 @@ describe("allAvailableGlobalBinDirs", () => {
 });
 
 describe("findGlobalBinary", () => {
+	it("refuses a global candidate in any unadmitted root", async () => {
+		setPlatform("linux");
+		onlyAvailable("npm");
+		const first = tmpDir();
+		const second = tmpDir();
+		const bin = path.join(second, "bin");
+		fs.mkdirSync(bin, { recursive: true });
+		const candidate = path.join(bin, "two-root-tool");
+		fs.writeFileSync(candidate, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		setQueryResponder(async () => ({
+			stdout: `${second}\n`,
+			stderr: "",
+			status: 0,
+		}));
+		const found = await withUnadmittedRootSpawns([first, second], () =>
+			findGlobalBinary("two-root-tool", ".cmd", first),
+		);
+		expect(found).toBeUndefined();
+	});
+
 	/**
 	 * Point npm's global prefix at a temp dir. npm's bin dir is `<prefix>/bin` on
 	 * Unix but the prefix itself on Windows — mirror `globalBinDirsFor` so the

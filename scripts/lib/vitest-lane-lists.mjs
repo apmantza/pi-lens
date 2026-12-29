@@ -176,6 +176,9 @@ export const lspSpawnHeavyInclude = [
 	// #4765: `OpengrepServer.spawn` cases launch a real PATH stub that only stays
 	// alive; no launchLSP/getServerById marker, so membership is by hand.
 	"tests/clients/opengrep-rule-pack-4765.test.ts",
+	// #6550: two navigation cases start a real fake-LSP child and wait on its
+	// handshake (flake-shape admission).
+	"tests/clients/per-edit-project-code-admission.test.ts",
 	// #3961: the `--lsp` cold-path witness spawns the real bin, which spawns
 	// real LSP children (deno `lsp`, opengrep `lsp`, typos-lsp, ast-grep `lsp`)
 	// for the file. The indirect spawn is invisible to this lane's marker census

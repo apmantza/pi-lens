@@ -36,6 +36,9 @@ vi.mock("../../clients/installer/index.js", async (importOriginal) => ({
 	resetPathWalkMemo: vi.fn(),
 	// Read by the registry ladder when it names where a managed binary came from.
 	getToolInstallStrategy: vi.fn(() => undefined),
+	// Read after an install, which the first-install cases below drive.
+	getInstallAttempt: vi.fn(() => undefined),
+	getLastEnsureResolutionSource: vi.fn(() => undefined),
 	getToolEnvironment: vi.fn(async () => ({ ...process.env })),
 }));
 
@@ -59,6 +62,15 @@ const missingResult = {
 	error: Object.assign(new Error("spawn missing ENOENT"), { code: "ENOENT" }),
 	failure: "spawn",
 	spawnFailure: { kind: "tool-not-found" },
+};
+
+const abortedResult = {
+	stdout: "",
+	stderr: "",
+	status: null,
+	error: new Error("Process aborted"),
+	failure: "aborted",
+	spawnFailure: { kind: "aborted" },
 };
 
 const versionOk = { stdout: "6.4.1", stderr: "", status: 0 };
@@ -94,6 +106,17 @@ afterEach(() => {
 	else process.env.PI_LENS_HOME = previousHome;
 	removeTempDirSync(tmpHome);
 });
+
+/** How `call` ended without another turn of the event loop. */
+function endedAtOnce(call: Promise<unknown>): Promise<unknown> {
+	return Promise.race([
+		call.then(
+			() => "answered",
+			(error: Error) => error.name,
+		),
+		new Promise((resolve) => setImmediate(() => resolve("still waiting"))),
+	]);
+}
 
 function advancePastCooldown(): void {
 	vi.setSystemTime(new Date(Date.now() + TRANSIENT_BASE_COOLDOWN_MS + 1));
@@ -222,6 +245,199 @@ describe("madge availability (#1467)", () => {
 		advancePastCooldown();
 		spawn.mockResolvedValue(versionOk as never);
 		expect(await checker.ensureAvailable(process.cwd())).toBe(true);
+	});
+});
+
+describe("a probe shared by a tool call that is aborted (#5097)", () => {
+	const clients = {
+		knip: async () =>
+			new (await import("../../clients/knip-client.js")).KnipClient(false),
+		madge: async () =>
+			new (
+				await import("../../clients/dependency-checker.js")
+			).DependencyChecker(false),
+		vulture: async () =>
+			new (
+				await import("../../clients/dead-code-client.js")
+			).PythonDeadCodeClient(false),
+	};
+
+	it.each(Object.keys(clients) as Array<keyof typeof clients>)(
+		"%s still answers the caller that joined it",
+		async (tool) => {
+			const { spawnAbortScope } =
+				await import("../../clients/spawn-abort-scope.js");
+			const esc = new AbortController();
+			let release: () => void = () => {};
+			const started = new Promise<void>((resolveStarted) => {
+				const gate = new Promise<void>((resolveGate) => {
+					release = resolveGate;
+				});
+				void spawnMock().then((spawn) =>
+					spawn.mockImplementation(async () => {
+						const signal = spawnAbortScope.getStore();
+						resolveStarted();
+						await gate;
+						return (signal?.aborted ? abortedResult : versionOk) as never;
+					}),
+				);
+			});
+			const client = await clients[tool]();
+
+			const toolCall = spawnAbortScope.run(esc.signal, () =>
+				client.ensureAvailable(),
+			);
+			await started;
+			const sessionStart = client.ensureAvailable();
+			esc.abort();
+			// The cancelled call ends now, with the probe still running.
+			expect(await endedAtOnce(toolCall)).toBe("AbortError");
+			release();
+
+			expect(await sessionStart).toBe(true);
+			// The aborted call must not leave the tool unavailable for the cooldown.
+			expect(await client.ensureAvailable()).toBe(true);
+		},
+	);
+});
+
+// #5097: an Esc during a tool's FIRST install killed the installer's discovery
+// and verify spawns, so every caller that had joined was told the tool was
+// missing for the rest of the session.
+describe("a first install shared with an aborted tool call (#5097)", () => {
+	const clients = {
+		knip: async () =>
+			new (await import("../../clients/knip-client.js")).KnipClient(false),
+		madge: async () =>
+			new (
+				await import("../../clients/dependency-checker.js")
+			).DependencyChecker(false),
+		jscpd: async () =>
+			new (await import("../../clients/jscpd-client.js")).JscpdClient(false),
+	};
+
+	it.each(Object.keys(clients) as Array<keyof typeof clients>)(
+		"%s installs for the joined caller and lets the cancelled one go at once",
+		async (tool) => {
+			const { spawnAbortScope } =
+				await import("../../clients/spawn-abort-scope.js");
+			const installer = await import("../../clients/installer/index.js");
+			(await spawnMock()).mockResolvedValue(missingResult as never);
+			const esc = new AbortController();
+			let release: () => void = () => {};
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let entered: () => void = () => {};
+			const started = new Promise<string>((resolve) => {
+				entered = () => resolve("install");
+			});
+			vi.mocked(installer.ensureTool).mockReset();
+			vi.mocked(installer.ensureTool).mockImplementation(async () => {
+				const signal = spawnAbortScope.getStore();
+				entered();
+				await gate;
+				return signal?.aborted ? undefined : "/opt/tool";
+			});
+			const client = await clients[tool]();
+
+			const toolCall = spawnAbortScope.run(esc.signal, () =>
+				client.ensureAvailable(),
+			);
+			expect(await Promise.race([started, toolCall])).toBe("install");
+			const sessionStart = client.ensureAvailable();
+			esc.abort();
+			expect(await endedAtOnce(toolCall)).toBe("AbortError");
+			release();
+
+			expect(await sessionStart).toBe(true);
+			expect(installer.ensureTool).toHaveBeenCalledTimes(1);
+		},
+	);
+});
+
+// #5097 round 3: `analyze()` and `scan()` promise results, not rejections. The
+// released probe wait must come back as a cancelled failure, never "not
+// installed" and never a clean scan.
+describe("a scan whose tool call is aborted during the availability probe (#5097)", () => {
+	const scans = {
+		knip: async () => {
+			const client = new (
+				await import("../../clients/knip-client.js")
+			).KnipClient(false);
+			return (dir: string) => client.analyze(dir);
+		},
+		jscpd: async () => {
+			const client = new (
+				await import("../../clients/jscpd-client.js")
+			).JscpdClient(false);
+			return (dir: string) => client.scan(dir);
+		},
+		vulture: async () => {
+			const client = new (
+				await import("../../clients/dead-code-client.js")
+			).PythonDeadCodeClient(false);
+			return (dir: string) => client.analyze(dir);
+		},
+	};
+
+	it.each(Object.keys(scans) as Array<keyof typeof scans>)(
+		"%s answers cancelled, and the joined scan still gets its answer",
+		async (tool) => {
+			const { spawnAbortScope } =
+				await import("../../clients/spawn-abort-scope.js");
+			const installer = await import("../../clients/installer/index.js");
+			vi.mocked(installer.ensureTool).mockReset();
+			vi.mocked(installer.ensureTool).mockResolvedValue(undefined);
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-5097-"));
+			fs.writeFileSync(path.join(dir, "package.json"), '{"name":"d"}');
+			fs.writeFileSync(path.join(dir, "pyproject.toml"), "");
+			fs.writeFileSync(path.join(dir, "a.js"), "export const a = 1;\n");
+			let release: () => void = () => {};
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let entered: () => void = () => {};
+			const started = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			(await spawnMock()).mockImplementation(async () => {
+				entered();
+				await gate;
+				return missingResult as never;
+			});
+			try {
+				const scan = await scans[tool]();
+				const esc = new AbortController();
+				const toolCall = spawnAbortScope.run(esc.signal, () => scan(dir));
+				await started;
+				const joined = scan(dir);
+				esc.abort();
+
+				const cancelled = await toolCall;
+				expect(cancelled.success).toBe(false);
+				expect(cancelled.summary).toContain("cancelled");
+				expect("failureKind" in cancelled).toBe(false);
+				release();
+				expect((await joined).summary ?? "").not.toContain("cancelled");
+			} finally {
+				release();
+				removeTempDirSync(dir);
+			}
+		},
+	);
+
+	it("lets a rejection that is not this caller's release through", async () => {
+		const { spawnAbortScope } =
+			await import("../../clients/spawn-abort-scope.js");
+		const { unlessReleased } = await import("../../clients/single-flight.js");
+		const esc = new AbortController();
+		esc.abort();
+		await expect(
+			spawnAbortScope.run(esc.signal, () =>
+				unlessReleased(Promise.reject(new Error("broke"))),
+			),
+		).rejects.toThrow("broke");
 	});
 });
 
