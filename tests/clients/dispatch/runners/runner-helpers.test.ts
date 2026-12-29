@@ -499,7 +499,9 @@ describe("runner-helpers availability checker", () => {
 		>("../../../../clients/installer/index.js");
 		const env = setupTestEnvironment("pi-lens-path-memo-reset-");
 		const savedPath = process.env.PATH;
-		const tool = path.join(env.tmpDir, "memo-reset-tool");
+		// Windows starts no file without an extension it knows.
+		const exe = process.platform === "win32" ? ".exe" : "";
+		const tool = path.join(env.tmpDir, `memo-reset-tool${exe}`);
 		try {
 			fs.writeFileSync(tool, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 			process.env.PATH = env.tmpDir;

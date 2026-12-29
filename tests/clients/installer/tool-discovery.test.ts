@@ -872,7 +872,7 @@ describe("ensureTool shared with an aborted tool call (#5097)", () => {
 	it("still answers the caller that joined it", async () => {
 		const { spawnAbortScope } =
 			await import("../../../clients/spawn-abort-scope.js");
-		const dir = pathDirWith("rust-analyzer");
+		const dir = pathDirWith(`rust-analyzer${EXE}`);
 		const restorePath = withEnv({ PATH: dir });
 		try {
 			const esc = new AbortController();
