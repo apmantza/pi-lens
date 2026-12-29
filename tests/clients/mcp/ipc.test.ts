@@ -1595,7 +1595,11 @@ function legacyWorkspaceId(cwd: string): string {
 }
 
 describe("upgrade transition after the case-fold narrowing (#3255)", () => {
-	it.skipIf(WORKSPACE_NAME_SHARED)(
+	// lane: Unit tests (ubuntu). Windows and macOS always fold the name, so the
+	// old and the new id are equal there and no legacy endpoint exists.
+	it.skipIf(
+		WORKSPACE_NAME_SHARED || ["win32", "darwin"].includes(process.platform),
+	)(
 		"does not reach a pre-upgrade server still listening on the legacy endpoint",
 		async () => {
 			const cwd = fs.mkdtempSync(

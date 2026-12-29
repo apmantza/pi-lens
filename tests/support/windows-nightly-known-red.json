@@ -282,10 +282,6 @@
 			"reason": "new with #5976 (landed between the seed runs): the Windows host answers C:/repo/a.ts where the cells expect c:/repo/a.ts, and the POSIX-host cell sees D:\\c\\repo; the subset Windows leg never ran this file"
 		},
 		{
-			"file": "tests/clients/mcp/ipc.test.ts",
-			"reason": "1 test times out on every probe run (does not reach a pre-upgrade server still listening on the legacy endpoint, the 5 s budget), and vitest catches an unhandled `listen EACCES` on the file's pi-lens-mcp socket on every run (and once a `write EPIPE`); the error reaches only the shard log"
-		},
-		{
 			"file": "tests/index-4689-path-identity-witness.test.ts",
 			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
