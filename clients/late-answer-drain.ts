@@ -35,9 +35,12 @@ import {
 	isStoredPendingAuxiliaryPair,
 	isAuxBacklogPublished,
 	keepSettledPrimaryPair,
+	lateRequestKey,
+	lateRequestsSent,
 	owesAnswer,
 	pendingPairGivenUpReason,
 	releaseClaimedSettledPairs,
+	setLateRequestsSent,
 	withPendingPairClaimsAtSettle,
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
@@ -713,6 +716,9 @@ interface LateAnswerService {
 /** What one reader's pass may spend asking servers for a proof. The commit
  *  gate gives its whole absorb 1 s, so the ask ends inside it. */
 export const LATE_CONFIRM_BUDGET_MS = 750;
+/** #6162: the requests with no answer a server gets about the same held bytes:
+ *  one for a turn's or a commit's read, one for the longer settle read. */
+const MAX_UNANSWERED_LATE_REQUESTS = 2;
 
 /**
  * The one read of a file's late answers. #6417: a new answer that proves
@@ -732,9 +738,11 @@ export async function readLateAnswers(args: {
 	sessionId: string | undefined;
 	confirmBy: number;
 	signal?: AbortSignal | undefined;
-	/** #6162: a reader that reads a pair more than once shares this across its
-	 *  reads, so it sends each pair one request. */
-	requested?: Set<PendingAuxCoverageEntry>;
+	/** #6162: a reader that reads a file more than once shares this across its
+	 *  reads, so it sends each file and server one request. */
+	requested?: Set<string>;
+	/** #6094: settle adds no wait for a server that never said anything. */
+	spokenOnly?: boolean;
 }): Promise<Map<string, LateAnswerEntry>> {
 	const { service, filePath, pairs } = args;
 	const read = (serverIds: string[]) =>
@@ -783,45 +791,76 @@ export async function readLateAnswers(args: {
 }
 
 /**
- * #6162: request, once, the answer of every primary pair that nothing newer
- * than its mark answers, all inside the reader's one deadline. The reply lands
- * in the client's cache, which is read again; a pair whose request brought
- * nothing is asked again by the next reader. Nothing is asked about other bytes
- * than the disk's: an empty reply would read as clean.
+ * #6162: request the answer of every file and server that owes a primary pair
+ * one, all inside the reader's one deadline. One request serves every session's
+ * pair: a second would make the first reply stale. The reply lands in the
+ * client's cache, which is read again. A server that gave no answer to
+ * {@link MAX_UNANSWERED_LATE_REQUESTS} requests about the same bytes is not
+ * asked again until they change; the pair stays owed. Nothing is asked about
+ * other bytes than the disk's: an empty reply would read as clean.
  */
 async function requestOwedAnswers(
 	args: Parameters<typeof readLateAnswers>[0],
 	answers: Map<string, LateAnswerEntry>,
 ): Promise<void> {
 	const { service, filePath } = args;
+	const owed = new Map(
+		args.pairs
+			.filter(
+				(pair) =>
+					pair.role === "primary" &&
+					owesAnswer(pair) &&
+					!hasNewerLatePublication(
+						pair,
+						answers.get(pair.serverId)?.publishedAt,
+					),
+			)
+			.map((pair) => [pair.serverId, pair]),
+	);
 	await Promise.all(
-		args.pairs.map(async (pair) => {
-			const entry = answers.get(pair.serverId);
+		[...owed].map(async ([serverId, pair]) => {
+			const entry = answers.get(serverId);
+			const hash = entry?.requestableHash;
+			const key = lateRequestKey(filePath, serverId);
 			if (
-				entry?.requestableHash === undefined ||
-				pair.role !== "primary" ||
-				!owesAnswer(pair) ||
-				hasNewerLatePublication(pair, entry.publishedAt) ||
-				args.requested?.has(pair)
+				hash === undefined ||
+				args.requested?.has(key) ||
+				(args.spokenOnly && entry?.hasSpoken === false) ||
+				lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS
 			)
 				return;
 			const bytes = readBytes(filePath);
-			if (!bytes || hashContentBytes(bytes) !== entry.requestableHash) return;
+			if (!bytes || hashContentBytes(bytes) !== hash) return;
+			// Counted before the send, so a concurrent reader sees it.
+			setLateRequestsSent(key, hash, lateRequestsSent(key, hash) + 1);
 			const sent = await service.confirmCachedAnswer(
 				filePath,
-				pair.serverId,
+				serverId,
 				args.confirmBy,
 				args.signal,
 			);
-			if (sent !== "requested") return;
-			args.requested?.add(pair);
+			if (sent !== "requested") {
+				setLateRequestsSent(key, hash, lateRequestsSent(key, hash) - 1);
+				return;
+			}
+			args.requested?.add(key);
 			const reread = (
 				await service.readCachedDiagnosticsForServers(
 					filePath,
-					new Set([pair.serverId]),
+					new Set([serverId]),
 				)
-			).get(pair.serverId);
-			if (reread) answers.set(pair.serverId, reread);
+			).get(serverId);
+			if (reread) answers.set(serverId, reread);
+			if (
+				lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS &&
+				!hasNewerLatePublication(pair, reread?.publishedAt)
+			)
+				recordDegradationOnce({
+					kind: "late-answer-unconfirmed",
+					subject: `${serverId}:${normalizeMapKey(filePath)}`,
+					reason:
+						"the server answered none of the requests for its late answer, so the file stays unanswered until it changes",
+				});
 		}),
 	);
 }
@@ -845,6 +884,8 @@ export async function absorbLatePrimaryBlockers(
 	cwd: string,
 	/** The absorbing session; a pair's producing session wins per pair. */
 	sessionId?: string,
+	/** #6162: a turn end shares this with its drain. */
+	requested?: Set<string>,
 ): Promise<
 	Pick<DeferredBlockerRecording, "recorded" | "retired"> & {
 		retiredFiles: string[];
@@ -881,6 +922,7 @@ export async function absorbLatePrimaryBlockers(
 			pairs: filePairs,
 			sessionId,
 			confirmBy,
+			requested,
 		}),
 	);
 	for (const [filePath, filePairs] of byFile) {
@@ -1152,8 +1194,8 @@ export async function collectSettledLateAnswers(args: {
 			return undefined;
 		};
 		const service = getLSPService();
-		// #6162: one request per pair for this settle, however often it polls.
-		const requested = new Set<PendingAuxCoverageEntry>();
+		// #6162: one request per file and server, however often settle polls.
+		const requested = new Set<string>();
 		while (waiting.length > 0) {
 			if (!deliveryEnabled())
 				return stoppedForDelivery([
@@ -1198,6 +1240,7 @@ export async function collectSettledLateAnswers(args: {
 							),
 							signal: args.signal,
 							requested,
+							spokenOnly: true,
 						}),
 						{
 							ms: readsAtWall

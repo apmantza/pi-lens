@@ -1079,8 +1079,10 @@ export type DegradationKind =
 	| "kill-ownership-unverifiable"
 	/**
 	 * `late-answer-unconfirmed`: #6417: tsserver did not confirm a late answer
-	 * (timeout, refusal, or a newer send), so a recorded error stays. Once per
-	 * file per session; subject is `<serverId>:<normalized path>`.
+	 * (timeout, refusal, or a newer send), so a recorded error stays. #6162: or a
+	 * server answered none of the requests for a late answer, so the file stays
+	 * unanswered until it changes. Once per file and server per session; subject
+	 * is `<serverId>:<normalized path>`.
 	 */
 	| "late-answer-unconfirmed"
 	/**

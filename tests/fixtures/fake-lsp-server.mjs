@@ -247,6 +247,10 @@ const PULL_PUSH_VERSION = Number.parseInt(
 	10,
 );
 const PULL_RESPONSE = process.env.FAKE_LSP_RESPOND_PULL_WITH;
+// #6162: `FAKE_LSP_HONOUR_PULL_CANCEL=1` answers a `$/cancelRequest` for an
+// open document pull with RequestCancelled, as a server that reads it does.
+const HONOUR_PULL_CANCEL = process.env.FAKE_LSP_HONOUR_PULL_CANCEL === "1";
+const openPulls = new Set();
 const PULL_COMPLETION_SIGNAL = process.env.FAKE_LSP_PULL_COMPLETION === "1";
 const PULL_DIAGNOSTIC_MESSAGE =
 	process.env.FAKE_LSP_DIAGNOSTIC_MESSAGE ??
@@ -1771,6 +1775,15 @@ function handle(raw) {
 		}
 	}
 
+	if (data.method === "$/cancelRequest" && openPulls.delete(data.params?.id)) {
+		send({
+			jsonrpc: "2.0",
+			id: data.params.id,
+			error: { code: -32800, message: "cancelled" },
+		});
+		return;
+	}
+
 	if (
 		process.env.FAKE_LSP_HANG_PROJECT_INFO === "cancel" &&
 		data.method === "$/cancelRequest" &&
@@ -2807,8 +2820,11 @@ function handle(raw) {
 		if (process.env.FAKE_LSP_LOADING_REPEAT_STATUS === "1" && !isLoading()) {
 			announceStatus(true);
 		}
+		if (HONOUR_PULL_CANCEL) openPulls.add(data.id);
 		const sendPullResponse = () => {
 			if (PULL_RESPONSE === "timeout") return;
+			// #6162: a cancelled pull was already answered RequestCancelled.
+			if (HONOUR_PULL_CANCEL && !openPulls.delete(data.id)) return;
 			if (PULL_RESPONSE === "-32601") {
 				send({
 					jsonrpc: "2.0",
@@ -2869,6 +2885,13 @@ function handle(raw) {
 			loadAfterPull(uri);
 		};
 		pullCount += 1;
+		// #6162: the document pulls numbered FROM to TO are never answered.
+		if (
+			pullCount >= Number(process.env.FAKE_LSP_SILENT_PULL_FROM ?? Infinity) &&
+			pullCount <= Number(process.env.FAKE_LSP_SILENT_PULL_TO ?? Infinity)
+		) {
+			return;
+		}
 		// #6162: a server that is late once: only one document pull waits, the
 		// first, or the one numbered by `FAKE_LSP_DELAY_ONLY_PULL_NUMBER`.
 		const firstPullDelayMs = Number(process.env.FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS ?? 0);

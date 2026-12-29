@@ -16,6 +16,10 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
 } from "../../../clients/late-answer-drain.js";
@@ -25,6 +29,7 @@ import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	peekPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
@@ -58,6 +63,7 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	beforeEach(() => {
 		resetLateDelta();
 		resetPendingAuxiliaryCoverage();
+		resetDegradationLedger();
 		_setServersForFileForTests(getServersForFileWithConfig);
 		tmp = fs.realpathSync(
 			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-pull-")),
@@ -137,6 +143,14 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	const rows = () => runtime.blockers.getInlineBlockerDiagnostics(file) ?? [];
 
 	async function turnEnd() {
+		// A turn end with no edit of its own returns before it reads late answers.
+		cacheManager.addModifiedRange(
+			path.join(tmp, "notes.txt"),
+			{ start: 1, end: 1 },
+			false,
+			tmp,
+			"s6162",
+		);
 		await handleTurnEnd({
 			ctxCwd: tmp,
 			getFlag: () => false,
@@ -216,14 +230,8 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(absorbed.recorded).toBe(2);
 	}, 30_000);
 
-	it("settle sends one request however often it polls", async () => {
-		register({
-			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
-			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "10000",
-		});
-		await write(BROKEN);
-		await sleep(900);
-		await collectSettledLateAnswers({
+	const settle = () =>
+		collectSettledLateAnswers({
 			cwd: tmp,
 			sessionId: "s6162",
 			signal: undefined,
@@ -232,7 +240,164 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 			cacheManager,
 			lensGuardEnabled: false,
 		});
+	const unconfirmed = () =>
+		getDegradationSummary().find(
+			(group) => group.kind === "late-answer-unconfirmed",
+		)?.count ?? 0;
+	async function turns(count: number) {
+		for (let i = 0; i < count; i++) {
+			runtime.beginTurn();
+			await turnEnd();
+		}
+	}
+	/** Answers no pull from the given one on, and reads `$/cancelRequest`. */
+	const silentFrom = (from: number, to?: number) => ({
+		FAKE_LSP_HONOUR_PULL_CANCEL: "1",
+		FAKE_LSP_SILENT_PULL_FROM: String(from),
+		...(to !== undefined && { FAKE_LSP_SILENT_PULL_TO: String(to) }),
+	});
+
+	// #6162 r2: settle paid 750 ms per file, up to its 3 s wall, for a server
+	// that had never said anything (#6094: settle adds no wait for it).
+	it("settle reads a server that never spoke once and sends it no request", async () => {
+		register(silentFrom(1));
+		await write(BROKEN);
+		await settle();
+		expect(requests()).toBe(1);
+	}, 30_000);
+
+	// The poll loop asked again on every pass while the server stayed silent.
+	it("settle sends a server that has spoken one request over all its polls", async () => {
+		register(silentFrom(2));
+		await write(CLEAN);
+		await write(BROKEN);
+		await settle();
+		expect(requests()).toBe(3);
+	}, 30_000);
+
+	// The turn end's absorb and its drain each asked, so a turn end cost twice.
+	// The error reply closes the request, so nothing else holds the second back.
+	it("a turn end sends one request across its absorb and its drain", async () => {
+		register({
+			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
+			FAKE_LSP_ERROR_PULLS_AFTER_FIRST: "1",
+		});
+		await write(BROKEN);
+		await sleep(900);
+		await turnEnd();
 		expect(requests()).toBe(2);
+	}, 30_000);
+
+	// Every reader asked on every turn, with no end. A server that ignores the
+	// cancel holds its pull open, so only the first of the two goes out.
+	it.each([
+		["reads the cancel", "1", 3],
+		["ignores the cancel", "0", 2],
+	])(
+		"asking ends after two unanswered requests until the bytes change: a server that %s",
+		async (_name, honour, sent) => {
+			register({
+				...silentFrom(1),
+				FAKE_LSP_HONOUR_PULL_CANCEL: honour,
+			});
+			await write(BROKEN);
+			await turns(4);
+			await absorbLatePrimaryBlockers(runtime, tmp);
+			expect(requests()).toBe(sent);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			expect(rows()).toHaveLength(0);
+			expect(unconfirmed()).toBe(honour === "1" ? 1 : 0);
+			// A new write of the same bytes changes nothing about the question.
+			await write(BROKEN);
+			const afterSame = requests();
+			await turns(1);
+			expect(requests()).toBe(afterSame);
+			// New bytes are a new question.
+			await write(BROKEN + "let b = 2;\n");
+			const afterNew = requests();
+			await turns(1);
+			expect(requests()).toBe(afterNew + (honour === "1" ? 1 : 0));
+		},
+		30_000,
+	);
+
+	it("a request that was never sent does not count", async () => {
+		register({
+			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
+			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "2500",
+		});
+		await write(BROKEN);
+		await sleep(900);
+		// The first ask stays open on a server that ignores the cancel, so the
+		// two after it go nowhere.
+		for (let i = 0; i < 3; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(2);
+		await sleep(2500);
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(3);
+	}, 30_000);
+
+	it("a request cancelled before its send reports none", async () => {
+		register(silentFrom(1));
+		await write(BROKEN);
+		const sent = await service.confirmCachedAnswer(
+			main,
+			"request-only",
+			Date.now() + 750,
+			AbortSignal.abort(),
+		);
+		expect(sent).toBeUndefined();
+		expect(requests()).toBe(1);
+	}, 30_000);
+
+	it("a server that answers the second request is delivered once", async () => {
+		register(silentFrom(1, 2));
+		await write(BROKEN);
+		const first = await turnEnd();
+		runtime.beginTurn();
+		const second = await turnEnd();
+		runtime.beginTurn();
+		await turnEnd();
+		expect(first).not.toContain("actual diagnostic");
+		expect(second.split("actual diagnostic").length - 1).toBe(1);
+		expect(requests()).toBe(3);
+		expect(unconfirmed()).toBe(0);
+	}, 30_000);
+
+	it("an answer that arrives by itself after the limit is delivered", async () => {
+		register({
+			...silentFrom(1),
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:0",
+			FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: "4000",
+		});
+		await write(BROKEN);
+		await turns(2);
+		expect(requests()).toBe(3);
+		expect(unconfirmed()).toBe(1);
+		await sleep(3000);
+		runtime.beginTurn();
+		expect(await turnEnd()).toContain("finding after a multibyte glyph");
+		expect(requests()).toBe(3);
+	}, 30_000);
+
+	// Each request makes the reply to the one before it stale, so two sessions
+	// that wait on one file must not each send one.
+	it("two sessions waiting on one file share one request", async () => {
+		register(silentFrom(1));
+		await write(BROKEN);
+		resetPendingAuxiliaryCoverage();
+		const at = Date.now();
+		for (const session of ["one", "two"])
+			markPendingLatePrimaryCoverage(
+				main,
+				["request-only"],
+				at,
+				undefined,
+				session,
+			);
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(2);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
 	}, 30_000);
 
 	it("nothing is requested about other bytes than the disk's", async () => {

@@ -4793,7 +4793,7 @@ async function pullDiagnosticSource(
 	// #5911: the request owner supplies its captured signal. Background refresh
 	// callers capture their own scope in clientRequestPullDiagnostics. An abort
 	// before the send claims and sends nothing.
-	if (abortSignal?.aborted) return { status: "unavailable" };
+	if (abortSignal?.aborted) return { status: "unavailable", unsent: true };
 	const normalizedPath = normalizeMapKey(filePath);
 	notePullRequested(state, normalizedPath);
 	// #1773: a budget at or below the usable floor cannot complete a real

@@ -427,6 +427,35 @@ const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
 );
 
 /**
+ * #6162: how many late requests a file's server was sent about the held bytes
+ * with this hash. Kept per file and server, not on a pair: every session's pair
+ * asks the same question. `requestOwedAnswers` (late-answer-drain.ts) is the
+ * one writer. Other bytes start at none, and so does a session reset.
+ */
+const lateRequests = new BoundedFifoMap<
+	string,
+	{ readonly hash: string; readonly count: number }
+>(MAX_PENDING_AUX_ENTRIES);
+
+/** The identity of a late request: the file and server, whichever session waits. */
+export function lateRequestKey(filePath: string, serverId: string): string {
+	return pairKey(filePath, serverId);
+}
+
+export function lateRequestsSent(key: string, hash: string): number {
+	const sent = lateRequests.get(key);
+	return sent?.hash === hash ? sent.count : 0;
+}
+
+export function setLateRequestsSent(
+	key: string,
+	hash: string,
+	count: number,
+): void {
+	lateRequests.set(key, { hash, count });
+}
+
+/**
  * #6430: primary and auxiliary pairs a settle drain claimed and is still
  * probing. The pair stays in `pending` (every reader, including the git-guard
  * absorb, still sees it); only a second claim or a turn-end drain skips it.
@@ -1281,4 +1310,5 @@ export function resetPendingAuxiliaryCoverage(): void {
 	pairHeld = new WeakMap();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
+	lateRequests.clear();
 }

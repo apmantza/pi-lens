@@ -2577,7 +2577,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// (before the sweep the sweep demotes them stale; after the snapshot
 	// they miss the replay and the persisted record). AbsorbSignal aliased
 	// so this bounded() keys apart from the scanner read's registered site.
-	const latePrimaryAbsorb = absorbLatePrimaryBlockers(runtime, cwd, sessionId);
+	// #6162: the absorb and the drain below send one late request between them.
+	const lateRequested = new Set<string>();
+	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
+		runtime,
+		cwd,
+		sessionId,
+		lateRequested,
+	);
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
 		ms: HOOK_WALL_BUDGET_MS.turn_end,
@@ -6751,6 +6758,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					sessionId: drainSessionId,
 					confirmBy: lateConfirmBy,
 					signal: deps.signal,
+					requested: lateRequested,
 				}),
 			);
 			for (const [lateAuxPath, pairs] of byFile) {
