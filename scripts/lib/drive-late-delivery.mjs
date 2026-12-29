@@ -7,6 +7,7 @@
 //
 // One child process per attempt: the extension owns process-wide singletons
 // (LSP service, latency log) that the harness's own copy already holds.
+import { isMainModule } from "./is-main-module.mjs";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -49,6 +50,8 @@ const textOf = (content) =>
  * in the write's own result, so nothing about late delivery was observed.
  */
 export function judgeLateDelivery(record, { wanted, file, gateExpected }) {
+	if (record.failure)
+		return { state: "fail", detail: record.failure, faults: [record.failure] };
 	const has = (text) =>
 		oneLine(text).includes(oneLine(wanted)) && String(text).includes(file);
 	const carriers = record.messages.filter(
@@ -191,16 +194,14 @@ function runChild(input) {
 					.split("\n")
 					.find((row) => row.startsWith(RESULT_PREFIX));
 				if (line) return resolve(JSON.parse(line.slice(RESULT_PREFIX.length)));
-				throw_(error, stderr);
+				const why = error?.signal ?? error?.code ?? "exit 0";
+				resolve({
+					messages: [],
+					failure: "no result line (" + why + ") " + String(stderr).slice(-400),
+				});
 			},
 		);
 		child.stdin.end(JSON.stringify(input));
-		function throw_(error, stderr) {
-			resolve({
-				messages: [],
-				failure: `${error?.message ?? "no result"} ${String(stderr).slice(-400)}`,
-			});
-		}
 	});
 }
 
@@ -391,6 +392,7 @@ async function childMain() {
 	process.exit(0);
 }
 
-if (process.argv[1] === SELF && process.argv.includes("--child")) {
+const invokedDirectly = isMainModule(import.meta.url);
+if (invokedDirectly && process.argv.includes("--child")) {
 	await childMain();
 }
