@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AstGrepClient } from "../../clients/ast-grep-client.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
@@ -21,6 +21,7 @@ import { countFileLines } from "../../clients/read-guard-tool-lines.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { complexityBaselineKey } from "../../clients/metrics/complexity-baseline.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
+import { _resetSubagentModeForTests } from "../../clients/subagent-mode.js";
 import type { TreeSitterClient } from "../../clients/tree-sitter-client.js";
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
@@ -1812,6 +1813,104 @@ describe("LSP auto-touch skip path folding (#1193)", () => {
 		// `case.json` is only an internal artifact under a `/cases/` directory;
 		// elsewhere `case.*` is an ordinary project file.
 		expect(await touchedFor("cases/case.ts")).toBe(true);
+	});
+});
+
+describe("LSP auto-touch in subagent light mode", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		_resetSubagentModeForTests();
+	});
+
+	async function autoTouch(
+		toolName: string,
+		env: Record<string, string>,
+		fileName = "src/a.ts",
+	): Promise<{ sources: unknown[]; skips: string[] }> {
+		for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+		_resetSubagentModeForTests();
+		touchFileMock.mockClear();
+		const fixture = setupTestEnvironment("pi-lens-light-touch-");
+		const debugLines: string[] = [];
+		try {
+			const filePath = createTempFile(
+				fixture.tmpDir,
+				fileName,
+				"export const n = 1;\n",
+			);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = fixture.tmpDir;
+			const inputs: Record<string, Record<string, unknown>> = {
+				read: { path: filePath },
+				edit: {
+					path: filePath,
+					edits: [{ oldText: "n = 1", newText: "n = 2" }],
+				},
+				write: { path: filePath, content: "export const n = 2;\n" },
+				lsp_navigation: { operation: "references", path: filePath, line: 1 },
+			};
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(
+					baseDeps({
+						runtime,
+						event: {
+							toolName,
+							toolCallId: `call-light-${toolName}`,
+							input: inputs[toolName],
+						},
+						ctx: { cwd: fixture.tmpDir },
+						dbg: (line: string) => debugLines.push(line),
+					}),
+				),
+			);
+			return {
+				sources: touchFileMock.mock.calls.map((call) => call[2]?.source),
+				skips: debugLines.filter((line) =>
+					line.startsWith("lsp read warm skipped"),
+				),
+			};
+		} finally {
+			fixture.cleanup();
+		}
+	}
+
+	it("does not touch the language server for a read, and says why", async () => {
+		expect(await autoTouch("read", { PI_SUBAGENT_CHILD: "1" })).toEqual({
+			sources: [],
+			skips: ["lsp read warm skipped: a.ts (subagent light mode)"],
+		});
+	});
+
+	it("still names an ineligible file as ineligible, not as light mode", async () => {
+		expect(
+			await autoTouch("read", { PI_SUBAGENT_CHILD: "1" }, "notes.txt"),
+		).toEqual({
+			sources: [],
+			skips: [
+				"lsp read warm skipped: notes.txt (file not eligible for LSP warm)",
+			],
+		});
+	});
+
+	it.each(["edit", "write", "lsp_navigation"])(
+		"still touches the language server for %s",
+		async (toolName) => {
+			const { sources } = await autoTouch(toolName, { PI_SUBAGENT_CHILD: "1" });
+			expect(sources).toEqual([`tool_call:${toolName}`]);
+		},
+	);
+
+	it.each([
+		["a main session", { PI_SUBAGENT_CHILD: "" }],
+		[
+			"a subagent with PI_LENS_SUBAGENT_FULL=1",
+			{ PI_SUBAGENT_CHILD: "1", PI_LENS_SUBAGENT_FULL: "1" },
+		],
+	])("still warms the language server on a read in %s", async (_name, env) => {
+		expect(await autoTouch("read", env)).toEqual({
+			sources: ["tool_call:read"],
+			skips: [],
+		});
 	});
 });
 
