@@ -753,6 +753,16 @@ const TS_DELETED_MODULE = {
 // start, so the Go pair is a module of its own (`gate/go.mod` in the fixture)
 // whose client starts at this phase. Its files are not in the fixture: any other
 // Go file there moves a 6.5 s gopls wait into `repeatWriteSilent`.
+// The importer calls from `init`, because an unused function keeps a finding of
+// its own. It lives in `gate/`, the module the deleted-module pair uses.
+const GO_CREATED_MODULE = {
+	ext: ".go",
+	dir: "gate",
+	importerText: (name) =>
+		`package gate\n\nfunc init() { println(${name}()) }\n`,
+	moduleText: (name) => `package gate\n\nfunc ${name}() int { return 1 }\n`,
+	reportsMissing: (text, name) => text.includes(`undefined: ${name}`),
+};
 const GO_DELETED_MODULE = {
 	module: {
 		file: "gate/gone.go",
@@ -1853,11 +1863,14 @@ const LSP_FIXTURES = [
 			appears: RUN,
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
-			createdModule: NOT_BUILT,
+			createdModule: {
+				knownRed:
+					"gopls stays stale after didCreateFiles: the importer keeps the undefined name (measured 2026-12-29) #6712",
+			},
 			deletedModule: RUN,
 			recreatedModule: {
 				knownRed:
-					"gopls keeps reporting a module missing after the same path comes back (measured 2026-12-29) #6475",
+					"gopls stays stale after didCreateFiles when the same path comes back (measured 2026-12-29) #6712",
 			},
 			outsideDependency: {
 				knownRed:
@@ -1869,6 +1882,7 @@ const LSP_FIXTURES = [
 		kit: {
 			outsideDependency: GO_OUTSIDE_DEPENDENCY,
 			cleanText: "package main\n\nfunc main() {}\n",
+			createdModule: GO_CREATED_MODULE,
 			deletedModule: GO_DELETED_MODULE,
 		},
 		lspGateMarker: 'var gateSeed int = "not a number"',
@@ -4428,13 +4442,13 @@ export async function runCreatedModuleWitness(
 	const cases = [
 		{
 			label: "pi write",
-			create: (modulePath) => edit(modulePath, witness.moduleText),
+			create: (modulePath, moduleText) => edit(modulePath, moduleText),
 		},
 		{
 			label: "outside pi-lens",
-			create: async (modulePath) => {
+			create: async (modulePath, moduleText) => {
 				const staged = `${modulePath}.staged`;
-				fs.writeFileSync(staged, witness.moduleText);
+				fs.writeFileSync(staged, moduleText);
 				fs.copyFileSync(staged, modulePath);
 				fs.rmSync(staged, { force: true });
 			},
@@ -4463,7 +4477,12 @@ export async function runCreatedModuleWitness(
 				});
 				continue;
 			}
-			await created.create(modulePath);
+			await created.create(
+				modulePath,
+				typeof witness.moduleText === "function"
+					? witness.moduleText(name)
+					: witness.moduleText,
+			);
 			const cleared = await pollUntil(
 				async () => {
 					const answer = await diagnose(importer);
@@ -5183,7 +5202,9 @@ const GRID_PHASE_RUNNERS = {
 			workspace: ctx.workspace,
 			execute: ctx.execute,
 			edit: ctx.edit,
-			dir: path.dirname(ctx.absFile),
+			dir: fx.kit.createdModule.dir
+				? path.join(ctx.workspace, fx.kit.createdModule.dir)
+				: path.dirname(ctx.absFile),
 			...ctx.poll,
 		});
 		return {

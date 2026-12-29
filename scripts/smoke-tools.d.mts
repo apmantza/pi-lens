@@ -278,7 +278,9 @@ export function classifyOfficialDockerGateResult(
 export interface CreatedModuleWitness {
 	ext: string;
 	importerText: (name: string) => string;
-	moduleText: string;
+	moduleText: string | ((name: string) => string);
+	/** The workspace folder for the pair, when not the row file's own. */
+	dir?: string;
 	reportsMissing: (text: string, name: string) => boolean;
 }
 /** #6541: a module the agent deletes and the file that uses it. */
