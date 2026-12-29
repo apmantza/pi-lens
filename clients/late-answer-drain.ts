@@ -851,10 +851,9 @@ async function requestOwedAnswers(
 				)
 			).get(serverId);
 			if (reread) answers.set(serverId, reread);
-			if (
-				lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS &&
-				!hasNewerLatePublication(pair, reread?.publishedAt)
-			)
+			if (hasNewerLatePublication(pair, reread?.publishedAt))
+				setLateRequestsSent(key, hash, 0);
+			else if (lateRequestsSent(key, hash) >= MAX_UNANSWERED_LATE_REQUESTS)
 				recordDegradationOnce({
 					kind: "late-answer-unconfirmed",
 					subject: `${serverId}:${normalizeMapKey(filePath)}`,

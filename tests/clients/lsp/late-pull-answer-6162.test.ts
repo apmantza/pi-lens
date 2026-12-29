@@ -364,6 +364,19 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(unconfirmed()).toBe(0);
 	}, 30_000);
 
+	// Recurrence (#6717 verify): answered requests spent the limit too, so an
+	// error written back a third time was never asked for.
+	it("an answered request does not count toward the limit", async () => {
+		register(silentFrom(1, 2));
+		await write(BROKEN);
+		await turns(2);
+		expect(requests()).toBe(3);
+		markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(4);
+		expect(rows()).toHaveLength(1);
+	}, 30_000);
+
 	it("an answer that arrives by itself after the limit is delivered", async () => {
 		register({
 			...silentFrom(1),
