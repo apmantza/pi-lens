@@ -46,6 +46,7 @@ import { queueAgentAdvisory } from "./agent-nudge.js";
 import { holdFileMutationQueue } from "./file-mutation-queue.js";
 import { renderFixRunLoss } from "./fix-run-restore.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
+import { runInFileProject } from "./project-code-admission.js";
 import { recordPiLensWrite } from "./mutation-bridge.js";
 import { noteCascadeWrite } from "./cascade-format.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
@@ -670,18 +671,30 @@ async function drainAgentEnd(
 		// runAutofix enters only once the fixer is resolved.
 		const fixHold = holdFileMutationQueue(filePath);
 		let restoring: Awaited<ReturnType<typeof runAutofix>>["restoring"];
+		let replacedDuringTrust = false;
 		try {
-			const result = await runAutofix(
-				filePath,
-				record.cwd,
-				getFlag,
-				dbg,
-				{ biomeClient, ruffClient, fixedThisTurn },
-				getFlagSource,
-				fixHold,
-				ctxCwd ?? runtime.projectRoot,
-				ownWrite,
-			);
+			const result = await runInFileProject<
+				Awaited<ReturnType<typeof runAutofix>> | undefined
+			>(filePath, ctxCwd ?? runtime.projectRoot, () => {
+				if (session.guardedWrite(filePath, () => true) === undefined) {
+					replacedDuringTrust = true;
+					skipReplaced(filePath);
+					fixHold?.release();
+					return Promise.resolve(undefined);
+				}
+				return runAutofix(
+					filePath,
+					record.cwd,
+					getFlag,
+					dbg,
+					{ biomeClient, ruffClient, fixedThisTurn },
+					getFlagSource,
+					fixHold,
+					ctxCwd ?? runtime.projectRoot,
+					ownWrite,
+				);
+			});
+			if (replacedDuringTrust || result === undefined) continue;
 			restoring = result.restoring;
 			const tools = result.autofixTools.map((label) => label.split(":")[0]);
 			for (const changed of result.changedFiles) {
@@ -910,28 +923,41 @@ async function drainAgentEnd(
 				// not this bound, and an abandoned formatter keeps it until its
 				// child settles.
 				const formatHold = holdFileMutationQueue(filePath);
+				let replacedDuringTrust = false;
 				try {
-					const phase = runFormatPhase(
-						filePath,
-						getFormatService,
-						dbg,
-						ambientSignal,
-						DEFERRED_FORMAT_BUDGET_MS,
-						"agent_settled",
-						formatHold,
-						ctxCwd ?? runtime.projectRoot,
-						ownWrite,
-					).finally(() => formatHold?.release());
+					const phase = runInFileProject<
+						Awaited<ReturnType<typeof runFormatPhase>> | undefined
+					>(filePath, ctxCwd ?? runtime.projectRoot, () => {
+						if (session.guardedWrite(filePath, () => true) === undefined) {
+							replacedDuringTrust = true;
+							skipReplaced(filePath);
+							formatHold?.release();
+							return Promise.resolve(undefined);
+						}
+						return runFormatPhase(
+							filePath,
+							getFormatService,
+							dbg,
+							ambientSignal,
+							DEFERRED_FORMAT_BUDGET_MS,
+							"agent_settled",
+							formatHold,
+							ctxCwd ?? runtime.projectRoot,
+							ownWrite,
+						);
+					}).finally(() => formatHold?.release());
+					const phaseResult = await bounded(phase, {
+						ms: HOOK_WALL_BUDGET_MS.agent_settled,
+						signal: ambientSignal,
+						hook: "agent_settled",
+						label: "deferred-format",
+					});
+					if (replacedDuringTrust) continue;
 					work[index] = {
 						record,
 						filePath,
 						fileStart,
-						result: await bounded(phase, {
-							ms: HOOK_WALL_BUDGET_MS.agent_settled,
-							signal: ambientSignal,
-							hook: "agent_settled",
-							label: "deferred-format",
-						}),
+						result: phaseResult,
 					};
 					const abandoned = work[index]?.result?.abandoned;
 					if (abandoned) {
@@ -963,7 +989,7 @@ async function drainAgentEnd(
 								// wait that expires is a degradation, recorded once by
 								// `bounded()` as `off_hook:deferred-format-post-exit-resync`.
 								const formatterSettling = phase
-									.then((summary) => summary.abandoned)
+									.then((phaseSummary) => phaseSummary?.abandoned)
 									.then(() => true as const);
 								const formatterSettled = await bounded(formatterSettling, {
 									ms: DEFERRED_FORMAT_BUDGET_MS,

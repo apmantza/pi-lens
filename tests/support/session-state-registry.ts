@@ -2222,6 +2222,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the resolved JVM location is a fact about this machine",
 		reason: "resolved JVM location; a session boundary cannot move it",
 	},
+	"lsp/launch.ts": {
+		ownerKey:
+			"process-wide: keyed by project root and tagged with the degradation ledger generation",
+		reason:
+			"refusedRoots: the refusal sentences of the ledger generation; a new generation reads none and replaces the map on its first refusal, bounded like the ledger entries",
+	},
 	"lsp/opengrep-private-root.ts": {
 		ownerKey:
 			"process-wide: the private folders this OS process still has to remove at exit",
@@ -2868,6 +2874,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// `resetPendingAuxiliaryCoverage`. #6430 added `claimedPairs`, the weak
 	// settle-claim set (2 → 3), cleared by the same reset. #6645 r4 added
 	// `pairHeld`, the held pair status map (3 → 4; served and give-up reason in one record, #6645 r9), replaced by the same reset.
+	"lsp/launch.ts": 1,
 	"lsp/opengrep-private-root.ts": 1,
 	"lsp/pending-aux-coverage.ts": 4,
 	"lsp/ruby-drive-dirs.ts": 1,

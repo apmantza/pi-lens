@@ -18,6 +18,9 @@ import {
 	isLspRequestTimeoutError,
 	type LspRequestTimeoutError,
 } from "../clients/lsp/request-timeout-error.js";
+import { getServersForFileWithConfig } from "../clients/lsp/config.js";
+import { refusedLspRootReason } from "../clients/lsp/launch.js";
+import { isAuxiliary } from "../clients/lsp/server-traits.js";
 import {
 	decodeFileUri,
 	pathToUri,
@@ -219,7 +222,13 @@ function noServerAnsweredText(filePath: string): string {
 		disabledServerIds.length > 0
 			? `Primary LSP (${disabledServerIds.join(", ")}) did not answer`
 			: "no language server answered";
-	return `No LSP server available for ${path.basename(filePath)}: ${who} (${PRIMARY_UNAVAILABLE_CAUSE[cause]}).`;
+	const refused = refusedLspRootReason(
+		filePath,
+		getServersForFileWithConfig(filePath)
+			.filter((server) => !isAuxiliary(server))
+			.map((server) => server.id),
+	);
+	return `No LSP server available for ${path.basename(filePath)}: ${who} (${PRIMARY_UNAVAILABLE_CAUSE[cause]}).${refused ? ` ${refused}.` : ""}`;
 }
 
 function emptyReasonForOperation(operation: LspNavigationOperation): string {

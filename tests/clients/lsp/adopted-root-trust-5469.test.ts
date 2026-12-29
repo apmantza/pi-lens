@@ -1,4 +1,5 @@
 /** #5469: only the external spawn boundary is substituted; trust/store/roots are real. */
+// flake-shape: service-double — a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand
 import fs from "node:fs";
 import path from "node:path";
 import * as sdk from "@earendil-works/pi-coding-agent";
@@ -25,6 +26,7 @@ import {
 	setHostProjectTrustLoader,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import {
 	beginTurnContext,
 	runWithTurnContext,
@@ -47,6 +49,8 @@ beforeEach(() => {
 	}
 	fs.writeFileSync(path.join(B, "main.rs"), "fn main() {}\n");
 	vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+	// The session runs in A: B must not count as files of the process's own folder.
+	vi.spyOn(process, "cwd").mockReturnValue(A);
 	resetSessionRootsForTests();
 	registerSessionRoot(A);
 	resetDegradationLedger();
@@ -85,6 +89,28 @@ function setup(projectCode = true) {
 		spawn,
 		touch: () => service.getClientForFile(path.join(B, "main.rs")),
 	};
+}
+/** A host SDK load that is held until released and says when each call starts. */
+function heldLoader(heldCalls: number) {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const starts: (() => void)[] = [];
+	const [first, second] = [0, 1].map(
+		(call) =>
+			new Promise<void>((resolve) => {
+				starts[call] = resolve;
+			}),
+	);
+	let calls = 0;
+	const load = async () => {
+		const call = calls++;
+		starts[call]?.();
+		if (call < heldCalls) await held;
+		return sdk;
+	};
+	return { load, release, first, second };
 }
 const cases: {
 	name: string;
@@ -168,6 +194,12 @@ describe("adopted root start decision (#5469)", () => {
 								? 1
 								: 0,
 						);
+						// #4299: B's own tool copies stay out, also when pi trusts B.
+						for (const [, options] of spawn.mock.calls as unknown as [
+							string,
+							{ projectCodeAllowed: boolean },
+						][])
+							expect(options.projectCodeAllowed).toBe(false);
 						if (!projectCode || host === "MCP")
 							expect(load).not.toHaveBeenCalled();
 						if (host === "pi" && projectCode && !c.expected)
@@ -253,6 +285,84 @@ describe("adopted root start decision (#5469)", () => {
 			expect(read).toHaveBeenCalledTimes(2);
 			expect(spawn).toHaveBeenCalledTimes(1);
 		});
+	});
+	it("asks again before a cold start when the last answer was yes", async () => {
+		// Recurrence (#6550): the turn kept a "trusted" answer, so a server that
+		// was gone started once more after the user saved a no.
+		resources();
+		saved(B, true);
+		setProjectTrustState("trusted");
+		setHostProjectTrustLoader(async () => sdk);
+		const { service, touch, spawn } = setup();
+		const { broken } = (
+			service as unknown as { state: { broken: Map<string, unknown> } }
+		).state;
+		await runWithTurnContext("6550-cold", async () => {
+			beginTurnContext("6550-cold");
+			await touch();
+			const started = spawn.mock.calls.length;
+			expect(started).toBeGreaterThan(0);
+			saved(B, false);
+			// The empty spawn above cooled the server down; a real one would not.
+			broken.clear();
+			await touch();
+			expect(spawn).toHaveBeenCalledTimes(started);
+		});
+	});
+	it("retries a joined start on the fresh answer, not on the refusal it saw lifted", async () => {
+		// Recurrence (#6550): the fresh yes left the turn's kept no in place, and
+		// the retry read that no again.
+		resources();
+		saved(B, true);
+		setProjectTrustState("trusted");
+		const held = heldLoader(1);
+		setHostProjectTrustLoader(held.load);
+		const { touch, spawn } = setup();
+		await runWithTurnContext("6550-joined", async () => {
+			beginTurnContext("6550-joined");
+			const first = touch();
+			await held.first;
+			const joined = touch();
+			await held.second;
+			await new Promise((resolve) => setImmediate(resolve));
+			// Only the held start reads the no; every later read sees the yes.
+			vi.spyOn(sdk.ProjectTrustStore.prototype, "get").mockReturnValueOnce(
+				false,
+			);
+			held.release();
+			await Promise.all([first, joined]);
+			expect(spawn).toHaveBeenCalledTimes(1);
+		});
+	});
+	it("leaves a replacement client registered when the trust read outlives the old one", async () => {
+		// Recurrence (#6550): the resumed call retired by key and orphaned the
+		// live replacement.
+		resources();
+		saved(B, true);
+		setProjectTrustState("trusted");
+		const held = heldLoader(1);
+		setHostProjectTrustLoader(held.load);
+		const { service, touch, spawn } = setup();
+		const client = (alive: boolean) => ({
+			root: B,
+			isAlive: () => alive,
+			shutdown: vi.fn(async () => {}),
+			wasShutdownIntentional: () => true,
+			getExitedAt: () => undefined,
+		});
+		const { clients } = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state;
+		const key = `${RustServer.id}:${normalizeMapKey(B)}`;
+		clients.set(key, client(false));
+		const pending = touch();
+		await held.first;
+		const replacement = client(true);
+		clients.set(key, replacement);
+		held.release();
+		expect((await pending)?.client).toBe(replacement);
+		expect(clients.get(key)).toBe(replacement);
+		expect(spawn).not.toHaveBeenCalled();
 	});
 	it("bounds a held SDK load and retries on the next owning turn", async () => {
 		// Recurrence F1: a pending host import retained the root's in-flight start.

@@ -430,14 +430,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"after 45011ms`.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#drainAgentEnd:aeec4a09~51275360": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:b286e9d9~d7dca7aa": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
-			"`runAutofix` on the deferred drain: per-runner spawn timeouts " +
-			"exist at the leaf, nothing bounds the phase above them. #3506 " +
-			"hands it a hold on pi's per-file mutation queue, which each " +
-			"fixer branch enters after its resolver (same await, same key).",
+			"`runAutofix` through `runInFileProject` on the deferred drain: " +
+			"per-runner spawn timeouts exist at the leaf, nothing bounds the " +
+			"phase above them. #3506 hands it a hold on pi's per-file mutation " +
+			"queue, which each fixer branch enters after its resolver (same " +
+			"await, same key).",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-agent-end.ts#drainAgentEnd:b8100bef~7c97ebe3": {
