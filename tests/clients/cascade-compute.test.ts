@@ -5536,6 +5536,7 @@ describe("computeCascadeForFile", () => {
 			env: { tmpDir: string },
 			neighborNames: string[],
 			service: (neighbors: string[]) => Record<string, unknown>,
+			options: Record<string, unknown> = {},
 		) {
 			const primary = path.join(env.tmpDir, "main.ts");
 			fs.writeFileSync(primary, EDITED);
@@ -5562,6 +5563,7 @@ describe("computeCascadeForFile", () => {
 				turnSeq: 1,
 				writeSeq: 1,
 				fileContent: EDITED,
+				...options,
 			});
 			return { run, neighbors, changedAtMs };
 		}
@@ -5660,6 +5662,8 @@ describe("computeCascadeForFile", () => {
 		async function reaskRun(
 			env: { tmpDir: string },
 			between: (service: Record<string, unknown>) => void = () => {},
+			options: Record<string, unknown> = {},
+			lost: string[] = ["lost.py"],
 		) {
 			const sent = new Map<string, number>();
 			const service: Record<string, unknown> = makeLspServiceDouble({});
@@ -5672,7 +5676,7 @@ describe("computeCascadeForFile", () => {
 					if (!opts.resendUnchanged) return reused([], true);
 					const name = path.basename(file);
 					sent.set(name, (sent.get(name) ?? 0) + 1);
-					if (name !== "lost.py" || sent.get(name) !== 1)
+					if (!lost.includes(name) || sent.get(name) !== 1)
 						return { diags: [], confirmation: "confirmed" };
 					between(service);
 					return {
@@ -5687,6 +5691,7 @@ describe("computeCascadeForFile", () => {
 				env,
 				["lost.py", "kept.py"],
 				() => service,
+				options,
 			);
 			const metadata = mocks.logCascade.mock.calls
 				.map((call) => call[0])
@@ -5739,6 +5744,32 @@ describe("computeCascadeForFile", () => {
 				expect(metadata).not.toHaveProperty("reasked");
 			}),
 		);
+
+		it("sends nothing more when the session was replaced", () =>
+			withEnv(async (env) => {
+				const { sent } = await reaskRun(env, () => {}, {
+					sessionOwner: {
+						scope: { isLive: () => false },
+						cell: { blockedExporters: new Map() },
+					},
+				});
+
+				expect(sent.get("lost.py")).toBe(1);
+			}));
+
+		// Recurrence: a silent or hung server would cost a second whole budget.
+		it("sends nothing more to a server that answered no re-send", () =>
+			withEnv(async (env) => {
+				const { sent } = await reaskRun(env, () => {}, {}, [
+					"lost.py",
+					"kept.py",
+				]);
+
+				expect(Object.fromEntries(sent)).toEqual({
+					"lost.py": 1,
+					"kept.py": 1,
+				});
+			}));
 
 		it("never re-sends to a server that is asked by pull", () =>
 			withEnv(async (env) => {
