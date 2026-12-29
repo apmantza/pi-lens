@@ -29,6 +29,7 @@ import {
 	_exitFlushersForTest,
 	flushAllNdjsonWriters,
 	createNdjsonLogger,
+	getSinkOptionConflicts,
 	getSinkRotations,
 	getSinkWriteFailures,
 	resetSinkRotations,
@@ -511,6 +512,9 @@ describe("createNdjsonLogger", () => {
 		expect(readLines(fileOf(1))).toEqual(["first-1", "second-1"]);
 		for (let n = 2; n < 40; n += 1)
 			expect(readLines(fileOf(n))).toEqual([`first-${n}`]);
+		// Eviction forgets the path's options too: another logger can reopen it.
+		createNdjsonLogger({ filePath: fileOf(2), maxBytes: 2048 });
+		expect(getSinkOptionConflicts()).toEqual([]);
 	});
 
 	it("keeps an idle writer past the cap while it counts lost rows (#6382)", async () => {
@@ -528,6 +532,28 @@ describe("createNdjsonLogger", () => {
 			await logger.flush();
 		}
 		expect(getSinkWriteFailures()).toEqual(lost);
+	});
+
+	it("keeps an idle writer past the cap while it counts a failed rotation (#6382)", async () => {
+		const stuck = path.join(tmpDir, "stuck");
+		fs.mkdirSync(path.join(`${stuck}.1`, "in-the-way"), { recursive: true });
+		let current = stuck;
+		const logger = createNdjsonLogger({ filePath: () => current, maxBytes: 8 });
+		logger.append("first row");
+		await logger.flush();
+		logger.append("second row");
+		await logger.flush();
+		const failures = () =>
+			getSinkRotations().filter((row) => row.failureCount > 0);
+		const failed = failures();
+		expect(failed).toHaveLength(1);
+
+		for (let n = 0; n < 20; n += 1) {
+			current = path.join(tmpDir, `p${n}`);
+			logger.append("kept");
+			await logger.flush();
+		}
+		expect(failures()).toEqual(failed);
 	});
 
 	it("dropping an old writer keeps the path's reopened one (#6382)", async () => {
