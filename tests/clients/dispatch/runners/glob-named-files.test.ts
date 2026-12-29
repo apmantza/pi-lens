@@ -22,8 +22,11 @@ import { setupTestEnvironment } from "../../test-utils.js";
 
 const store = path.join(os.userInfo().homedir, ".pi-lens");
 const savedPath = process.env.PATH;
+// npx puts this repository's own npm taplo on PATH. It fails the product's
+// version check, so it is not the real binary these cases need.
+const ownBin = path.resolve("node_modules/.bin");
 process.env.PATH = [
-	savedPath,
+	...(savedPath ?? "").split(path.delimiter).filter((dir) => dir !== ownBin),
 	path.join(store, "bin"),
 	path.join(store, "tools", "node_modules", ".bin"),
 ].join(path.delimiter);
