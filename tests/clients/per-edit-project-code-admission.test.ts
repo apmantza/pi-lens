@@ -48,7 +48,10 @@ import {
 	launchLSP,
 	withLspProjectCodePermission,
 } from "../../clients/lsp/launch.js";
-import { runInFileProject } from "../../clients/project-code-admission.js";
+import {
+	fileProjectTrust,
+	runInFileProject,
+} from "../../clients/project-code-admission.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
@@ -1649,6 +1652,58 @@ describePosix(
 			},
 		);
 
+		it("gives a folder and a file in it one answer when only its language marks it", async () => {
+			// Recurrence: a folder with only App.csproj resolved to the trusted
+			// session, so a server rooted there skipped the package's saved no.
+			const sessionRoot = sessionProject();
+			const packageRoot = path.join(sessionRoot, "packages", "dotnet");
+			fs.mkdirSync(packageRoot, { recursive: true });
+			fs.writeFileSync(path.join(packageRoot, "App.csproj"), "<Project />\n");
+			const file = path.join(packageRoot, "Program.cs");
+			fs.writeFileSync(file, "class Program {}\n");
+			setProjectTrustState("trusted");
+			for (const trusted of [true, false]) {
+				saveTrust({ [packageRoot]: trusted });
+				const answer = trusted ? "trusted" : "untrusted";
+				expect(await fileProjectTrust(file, sessionRoot)).toBe(answer);
+				expect(await fileProjectTrust(packageRoot, sessionRoot)).toBe(answer);
+			}
+		});
+
+		it("previews in a refused project with an ast-grep found outside it", async () => {
+			// Recurrence: a refused path answered "CLI not found, install it" while
+			// a working CLI outside the project was already in use.
+			const sessionRoot = sessionProject();
+			const packageRoot = path.join(sessionRoot, "packages", "denied");
+			fs.mkdirSync(packageRoot, { recursive: true });
+			fs.writeFileSync(path.join(packageRoot, "package.json"), "{}\n");
+			const file = path.join(packageRoot, "a.js");
+			fs.writeFileSync(file, "var a = 1;\n");
+			addAstGrepStub();
+			vi.spyOn(process, "cwd").mockReturnValue(sessionRoot);
+			vi.stubEnv("HOME", env.tmpDir);
+			saveTrust({ [packageRoot]: false });
+			setProjectTrustState("trusted");
+			const client = new AstGrepClient();
+			expect(await client.ensureAvailable()).toBe(true);
+			const result = await createAstGrepReplaceTool(client).execute(
+				"ast-outside",
+				{
+					pattern: "var $X = $Y",
+					rewrite: "let $X = $Y",
+					lang: "javascript",
+					paths: [file],
+					apply: false,
+				},
+				new AbortController().signal,
+				undefined,
+				{ cwd: sessionRoot } as never,
+			);
+			// The project's own trust answer gets its own search, which finds the
+			// CLI pi-lens ships rather than the one on PATH.
+			expect(JSON.stringify(result)).toContain("1 replacement(s)");
+		});
+
 		it("does not latch ast-grep missing from a refused discovery", async () => {
 			const sessionRoot = sessionProject();
 			const packageRoot = path.join(sessionRoot, "packages", "denied");
@@ -1702,47 +1757,6 @@ describePosix(
 				{ cwd: sessionRoot } as never,
 			);
 			expect(starts().some((line) => line.includes("|ast-grep|"))).toBe(true);
-		});
-
-		it("does not latch ast-grep missing from an unadmitted root scope", async () => {
-			const sessionRoot = sessionProject();
-			const elsewhere = path.join(
-				sessionRoot,
-				"a",
-				"b",
-				"c",
-				"d",
-				"e",
-				"f",
-				"g",
-				"project",
-			);
-			const packageRoot = path.join(elsewhere, "pkg");
-			const bin = path.join(packageRoot, "bin");
-			fs.mkdirSync(bin, { recursive: true });
-			fs.writeFileSync(
-				path.join(bin, "ast-grep"),
-				[
-					"#!/bin/sh",
-					`printf '%s|%s|%s\n' "$PWD" "\${0##*/}" "$*" >> '${log}'`,
-					'case "$*" in *ersion*) echo "ast-grep 0.45.3" ;; *) echo "[]" ;; esac',
-					"exit 0",
-					"",
-				].join("\n"),
-				{ mode: 0o755 },
-			);
-			vi.stubEnv("PATH", bin);
-			vi.spyOn(process, "cwd").mockReturnValue(elsewhere);
-			vi.stubEnv("HOME", env.tmpDir);
-			vi.spyOn(process, "arch", "get").mockReturnValue("ia32");
-			setProjectTrustState("trusted");
-			const runner = new SgRunner();
-			expect(
-				await withUnadmittedRootSpawns(packageRoot, () =>
-					runner.ensureAvailable(),
-				),
-			).toBe(false);
-			expect(await runner.ensureAvailable()).toBe(true);
 		});
 
 		it.each(["format", "autofix"] as const)(

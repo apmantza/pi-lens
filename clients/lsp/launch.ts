@@ -1106,11 +1106,7 @@ export async function launchLSP(
 	// entry that reaches the root (relative entries resolve against it).
 	const reachesRoot = isLspProjectCodeAdmitted()
 		? undefined
-		: (() => {
-				const roots = [...new Set([...unadmittedSpawnRoots(), cwd])];
-				return (entry: string) =>
-					roots.some((root) => projectSearchJudge(root)(entry));
-			})();
+		: projectSearchJudge([...unadmittedSpawnRoots(), cwd]);
 	const env: NodeJS.ProcessEnv = trustScopedEnvironment(
 		{
 			...mergedEnv,

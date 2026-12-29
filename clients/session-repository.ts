@@ -246,14 +246,20 @@ function pathForm(real: string): string {
  * is relative (it follows each spawn's cwd), empty on POSIX (the cwd), or lies
  * at or under the root or a project-local bin dir of the root or an ancestor,
  * by spelling or, on POSIX, by identity (`isUnderDir`'s two axes). An answer
- * is judged by its real directory. The bin dirs are walked once per judge, so
+ * is judged by its real directory. Several roots make one judge that holds when
+ * the entry reaches any of them. The bin dirs are walked once per judge, so
  * a caller judging every entry of a search path pays once (#5678 verify V2);
  * like {@link sessionRepositoryJudge}, a judge is for one decision and is
  * never cached across calls.
  */
-export function projectSearchJudge(root: string): (entry: string) => boolean {
-	const binDirs = [...projectLocalBinDirs(root)];
-	const spellings = [root, ...binDirs].map(normalizePathSpelling);
+export function projectSearchJudge(
+	root: string | readonly string[],
+): (entry: string) => boolean {
+	const roots = typeof root === "string" ? [root] : [...new Set(root)];
+	const binDirs = [
+		...new Set(roots.flatMap((each) => [...projectLocalBinDirs(each)])),
+	];
+	const spellings = [...roots, ...binDirs].map(normalizePathSpelling);
 	// Only an existing directory can hold an existing path's identity, and a
 	// missing one would cost a failed `realpath` per missing segment.
 	let identities: string[] | undefined;
@@ -264,7 +270,7 @@ export function projectSearchJudge(root: string): (entry: string) => boolean {
 		if (spellings.some((dir) => isWithinForm(spelled, dir))) return true;
 		if (process.platform === "win32") return false;
 		identities ??= [
-			root,
+			...roots,
 			...binDirs.flatMap((dir) => (fs.existsSync(dir) ? [dir] : [])),
 		].map(normalizeFilePath);
 		const real = normalizeFilePath(entry);

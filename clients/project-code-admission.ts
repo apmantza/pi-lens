@@ -113,7 +113,12 @@ function fileProjectRoot(target: string, sessionRoot: string): string {
 	return underSession ? session : directory;
 }
 
-/** Every root that decides a target's answer, nearest root and git checkout. */
+/**
+ * Every root that decides a target's answer: nearest root, git checkout, and a
+ * directory target itself. pi's saved answers hold for a folder and all below
+ * it, so asking the directory covers a project whose only marker belongs to one
+ * language (`App.csproj`), which a directory's markers do not name.
+ */
 function trustRootsForTargets(
 	targets: readonly string[],
 	sessionRoot: string,
@@ -131,8 +136,16 @@ function trustRootsForTargets(
 			checkoutRoot !== undefined &&
 			isWithinIdentity(directory, session) &&
 			isWithinIdentity(session, realpathOrResolve(checkoutRoot));
+		// The session's own answer decides its plain folders until it is trusted.
+		const ownRoot =
+			directory === resolved &&
+			(getProjectTrustState() === "trusted" ||
+				!isWithinIdentity(directory, session))
+				? directory
+				: undefined;
 		for (const root of [
 			projectRoot,
+			ownRoot,
 			aroundSession ? undefined : checkoutRoot,
 		]) {
 			if (root !== undefined && !roots.some((known) => pathsEqual(known, root)))

@@ -320,6 +320,8 @@ export class SgRunner {
 	 * instance owns one question, so the key is a constant.
 	 */
 	private readonly ensureFlight = createSingleFlight<boolean>();
+	/** The sweep in flight runs under a refused root; see `ensureAvailable`. */
+	private refusedSweepRunning = false;
 	/**
 	 * Whether a DIRECT candidate — one that would have been ast-grep itself —
 	 * failed for a transient reason in the current sweep. Only these block the
@@ -374,30 +376,28 @@ export class SgRunner {
 	 * per-sweep state, not concurrency state.
 	 */
 	async ensureAvailable(): Promise<boolean> {
-		// A discovery under a refused root has no fair verdict about the tool: the
-		// spawn gate refuses every candidate inside that root. Leave the latch
-		// empty so the next caller outside the refused scope probes again instead
-		// of inheriting "missing" from a scope it never ran in (#6550).
-		if (unadmittedSpawnRoot() !== undefined) {
-			this.availabilityLatch.reset();
-			logAvailabilityDecision({
-				tool: "ast-grep",
-				verdict: "unavailable",
-				outcome: "transient",
-				cause: "policy-denied",
-				elapsedMs: 0,
-				latched: false,
-				hostStallMs: 0,
-				budgetMs: PROBE_TIMEOUT_MS,
-				classifiedBy: "caller",
-			});
-			return false;
-		}
 		// Fast path: already decided. `read()` returns null when the last verdict
 		// was transient and its cooldown expired, which re-enters the sweep.
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		return this.ensureFlight.run("ast-grep", () => this.doEnsureAvailable());
+		// A sweep under a refused root may find a CLI outside it, and that verdict
+		// holds for everyone. "Missing" does not: the spawn gate refused every
+		// candidate inside the root. Such a miss is never latched, and a caller
+		// outside the scope that joined the sweep runs its own (#6550).
+		const refused = unadmittedSpawnRoot() !== undefined;
+		const joinedRefused = this.refusedSweepRunning;
+		const available = await this.ensureFlight.run("ast-grep", async () => {
+			this.refusedSweepRunning = refused;
+			try {
+				const found = await this.doEnsureAvailable();
+				if (!found && refused) this.availabilityLatch.reset();
+				return found;
+			} finally {
+				this.refusedSweepRunning = false;
+			}
+		});
+		if (!available && joinedRefused && !refused) return this.ensureAvailable();
+		return available;
 	}
 
 	private async doEnsureAvailable(): Promise<boolean> {

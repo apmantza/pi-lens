@@ -557,10 +557,7 @@ export async function allAvailableGlobalBinDirs(
 		);
 	}
 	const rootEntry =
-		refusedRoots.length === 0
-			? undefined
-			: (entry: string) =>
-					refusedRoots.some((refused) => projectSearchJudge(refused)(entry));
+		refusedRoots.length === 0 ? undefined : projectSearchJudge(refusedRoots);
 	const scopedEnv = trustScopedEnvironment(
 		process.env,
 		process.cwd(),
@@ -629,10 +626,7 @@ export async function findGlobalBinary(
 		: [command];
 	const refusedRoots = refusedRootsFor(root);
 	const inRefusedRoot =
-		refusedRoots.length === 0
-			? undefined
-			: (entry: string) =>
-					refusedRoots.some((refused) => projectSearchJudge(refused)(entry));
+		refusedRoots.length === 0 ? undefined : projectSearchJudge(refusedRoots);
 	try {
 		for (const binDir of await allAvailableGlobalBinDirs(undefined, root)) {
 			for (const name of candidates) {

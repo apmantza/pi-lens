@@ -1220,6 +1220,18 @@ export class ClientRegistry {
 		const existing = this.clients.get(key);
 		if (existing) {
 			if (await this.refusedNow(server, root, key, onOutcome)) return undefined;
+			// The trust read awaited: a restart may have retired this client or put
+			// another in its place. Retiring by key would then orphan the new one.
+			if (this.clients.get(key) !== existing) {
+				return this.acquireClientForServer(
+					filePath,
+					server,
+					resolvedRoots,
+					onSpawnInFlight,
+					onOutcome,
+					rootMemo,
+				);
+			}
 			if (existing.isAlive() && existing.recycleDue?.() === true) {
 				// #6506: a planned replacement, never a death: no breaker count.
 				logRecycle(server.id, root);
@@ -1591,17 +1603,24 @@ export class ClientRegistry {
 			fileProjectTrust(root, sessionRoot, {
 				signal: this.trustShutdown.signal,
 			});
-		// A warm client asks the store again: a saved answer can change without
-		// changing the session's own trust generation.
-		if (options.fresh === true || turn === "turn:0") return read();
+		if (turn === "turn:0") return read();
 		if (this.rootTrustTurn !== turn) {
 			this.rootTrust.clear();
 			this.rootTrustTurn = turn;
 		}
 		const key = `${getProjectTrustGeneration()}:${normalizeMapKey(sessionRoot)}:${normalizeMapKey(root)}`;
+		// A warm client asks the store again: a saved answer can change without
+		// changing the session's own trust generation. Its answer replaces the
+		// kept one, so a retry never reads the refusal it just saw lifted.
 		const prior = this.rootTrust.get(key);
-		if (prior) return prior;
-		const pending = read();
+		if (prior && options.fresh !== true) return prior;
+		// Only a refusal is kept for the turn. A kept "trusted" could start
+		// project code after the user saved a no.
+		const pending: Promise<ProjectTrustState> = read().then((trust) => {
+			if (trust === "trusted" && this.rootTrust.get(key) === pending)
+				this.rootTrust.delete(key);
+			return trust;
+		});
 		this.rootTrust.set(key, pending);
 		return pending;
 	}

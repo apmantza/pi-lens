@@ -2563,6 +2563,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the sweep must outlast the 10 s heartbeat gate and the drift resync must land, neither of which a real server can be told to do on demand",
 		},
+	// 2026-12-29 (#6550): a trust read that outlives the client it was asked for.
+	"service-double:clients/lsp/adopted-root-trust-5469.test.ts::LSPClientInfo": {
+		detector: "service-double",
+		reason:
+			"a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand",
+	},
 	"service-double:clients/lsp/cascade-tier-backlog.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:
