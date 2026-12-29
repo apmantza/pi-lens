@@ -2856,6 +2856,7 @@ describe("per-flag evidence (#6279)", () => {
 			notifyInflightLimit: true,
 			replyOrdering: true,
 			resendRecheck: true,
+			createdFileNotice: true,
 		};
 		const infoFlags = [
 			"echoesOwnNotice",

@@ -7619,6 +7619,12 @@ export const FLAG_RULES = [
 		rules: [],
 		why: "no rule yet: `diagnosticProvider.interFileDependencies` is unread",
 	},
+	{
+		flag: "createdFileNotice",
+		rules: ["FILE_OPERATION_NOTICES"],
+		unprobed:
+			"no probe reads whether a server's answers follow a new file after didCreateFiles; measured by hand on gopls 0.25.0 (#6712)",
+	},
 	{ flag: "role", rules: [], why: "pi-lens policy" },
 	{ flag: "notifyInflightLimit", rules: [], why: "pi-lens pacing policy" },
 	{
