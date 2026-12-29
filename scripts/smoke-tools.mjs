@@ -5238,7 +5238,11 @@ const GRID_PHASE_RUNNERS = {
 		});
 		return {
 			ok: rows.length === 2 && rows.every((row) => row.state === "pass"),
-			precondition: rows.some((row) => row.precondition),
+			// One case that reached its step and failed there is that step failing:
+			// a server left stale by it then fails the next case's setup (gopls).
+			precondition: rows
+				.filter((row) => row.state !== "pass")
+				.every((row) => row.precondition),
 			detail: rows
 				.map((row) => `${row.runner.split("created ")[1]}: ${row.detail}`)
 				.join("; "),

@@ -41,6 +41,7 @@ type Fault =
 	| "recreatedStaleOnce"
 	| "createdUnreported"
 	| "createdThrows"
+	| "createdSecondUnreported"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -137,7 +138,11 @@ function scriptedTool(
 						faults.has("recreatedStale") &&
 						deletes > 1) ||
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`))) &&
-				!(imported !== "gate_gone" && faults.has("createdUnreported"));
+				!(imported !== "gate_gone" && faults.has("createdUnreported")) &&
+				!(
+					file.includes("witness_user_1") &&
+					faults.has("createdSecondUnreported")
+				);
 			// #6541: the server that goes on answering from the deleted text.
 			const falseClean =
 				missing &&
@@ -766,6 +771,19 @@ describe("LSP phase grid phases (#5949)", () => {
 			);
 		},
 	);
+
+	// gopls (#6712): the first creation case fails in the marked step and
+	// leaves the server stale, so the second case fails its setup.
+	it("keeps a knownRed createdModule known when one case fails its step", async () => {
+		const { state } = await runRow(
+			["createdStale", "createdSecondUnreported"],
+			{
+				...typescript.phases,
+				createdModule: { knownRed: "stays stale after a creation #6712" },
+			},
+		);
+		expect(state("createdModule")).toBe("≈");
+	});
 
 	// #6660/#6665: a module deleted and written again stayed missing for its
 	// importer. The delete half still passes, so only this cell reds.
