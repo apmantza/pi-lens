@@ -1,3 +1,5 @@
+// flake-shape: real-process-spawn — the late reply to a cancelled request comes from a real server over stdio; a stub cannot send that sequence
+// flake-shape: raw-timer-wait — the sleeps wait out the child's own reply delay, which no fake clock can drive
 /**
  * #6162: a primary that answers only on request (`textDocument/diagnostic`) and
  * answers after the write's budget was never asked again, so a blocking error

@@ -969,7 +969,7 @@ export function startLateReads<P>(
 	for (const [filePath, pairs] of byFile) {
 		const started = read(filePath, pairs);
 		// An early rejection is not unhandled while an earlier file is awaited.
-		started.catch(() => {});
+		void Promise.allSettled([started]);
 		reads.set(filePath, started);
 	}
 	return reads;
