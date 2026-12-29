@@ -109,6 +109,7 @@ import {
 } from "./read-guard-tool-lines.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import { resyncHeadMove, resyncHeadMovesAt } from "./runtime-tool-result.js";
+import { isSubagentSession } from "./subagent-mode.js";
 import {
 	resolveReadEvidenceCorrelationId,
 	resolveToolCallCorrelationId,
@@ -1172,9 +1173,11 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		runtime.projectRoot,
 	);
 	const lspAutoTouchEligible = lspCapableFile && !lspAutoTouchSkipped;
+	const inLightMode = isSubagentSession();
 	const shouldWarmReadLsp =
 		toolName === "read" &&
 		lspAutoTouchEligible &&
+		!inLightMode &&
 		runtime.shouldWarmLspOnRead(filePath);
 	const shouldAutoTouch =
 		(mutation !== undefined ||
@@ -1194,7 +1197,9 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	if (toolName === "read" && !getFlag("no-lsp") && !shouldWarmReadLsp) {
 		const readSkipReason = !lspAutoTouchEligible
 			? "file not eligible for LSP warm"
-			: "already warming or warmed recently";
+			: inLightMode
+				? "subagent light mode"
+				: "already warming or warmed recently";
 		dbg(
 			`lsp read warm skipped: ${path.basename(filePath)} (${readSkipReason})`,
 		);
