@@ -13,6 +13,10 @@ import htmlhint from "../../../../clients/dispatch/runners/htmlhint.js";
 import taplo from "../../../../clients/dispatch/runners/taplo.js";
 import { formatFile, taploFormatter } from "../../../../clients/formatters.js";
 import { getToolPath } from "../../../../clients/installer/index.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../../clients/project-trust.js";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
@@ -32,6 +36,7 @@ afterAll(() => {
 const named = { ...taploFormatter, named: true as const };
 const TAPLO = await getToolPath("taplo");
 const HTMLHINT = await getToolPath("htmlhint");
+const NPM_TAPLO = path.resolve("node_modules/@taplo/cli/dist/cli.js");
 const NAMES = ["plain", "notes (1)", "app/(m)/x", "{a,b}", "[id]"];
 
 let env: ReturnType<typeof setupTestEnvironment>;
@@ -80,6 +85,46 @@ describe.skipIf(!TAPLO)("real taplo and glob-like names", () => {
 		expect(fs.readFileSync(filePath, "utf8")).toBe("a=1\na=2\n");
 	});
 });
+
+// The project's own taplo wins over the managed one. npm `@taplo/cli` 0.7.0 (a
+// devDependency, so present on every host) also globs `( )` and `{ }`, which
+// the managed 0.10.0 reads as plain characters.
+// lane: Unit tests (Linux, macOS); the project binary planted here is a shell shim.
+describe.skipIf(process.platform === "win32")(
+	"npm taplo 0.7.0 and glob-like names",
+	() => {
+		beforeEach(() => {
+			setProjectTrustState("trusted");
+			plant("package.json", "{}\n");
+			const shim = plant(
+				"node_modules/.bin/taplo",
+				`#!/bin/sh\nexec '${process.execPath}' '${NPM_TAPLO}' "$@"\n`,
+			);
+			fs.chmodSync(shim, 0o755);
+		});
+		afterEach(() => resetProjectTrust());
+
+		it.each(["notes (1)", "app/(m)/x", "{a,b}", "[id]", "@(a)"])(
+			"check reads %s.toml, not the siblings it matches as a glob",
+			async (name) => {
+				for (const sibling of ["a", "b", "i"])
+					plant(`${sibling}.toml`, "z = 1\n");
+				const filePath = plant(`${name}.toml`, "a = 1\na = 2\n");
+				const result = await taplo.run(makeRunnerCtx(filePath, env.tmpDir));
+				expect(result.diagnostics.map((d) => [d.message, d.line])).toEqual([
+					["conflicting keys", 2],
+				]);
+			},
+		);
+
+		// It turns a backslash into a separator under any escape.
+		it("says it read nothing for a name with a backslash", async () => {
+			const filePath = plant("back\\slash.toml", "a = 1\na = 2\n");
+			const result = await taplo.run(makeRunnerCtx(filePath, env.tmpDir));
+			expect(result.skipReason).toBe("no-files-matched");
+		});
+	},
+);
 
 describe.skipIf(!HTMLHINT)("real htmlhint and glob-like names", () => {
 	it.each([...NAMES, "@(a)"])(

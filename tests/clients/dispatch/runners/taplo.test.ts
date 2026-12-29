@@ -260,8 +260,9 @@ describe("taplo runner", () => {
 	});
 
 	it.each<readonly [string, string]>([
-		["notes (1).toml", "notes (1).toml"],
-		["{a,b}.toml", "{a,b}.toml"],
+		["plain-1.toml", "plain-1.toml"],
+		["notes (1).toml", "notes [(]1[)].toml"],
+		["{a,b}.toml", "[{]a,b[}].toml"],
 		["[id].toml", "[[]id[]].toml"],
 		// Windows refuses `*` and `?` in a name.
 		...(process.platform === "win32"
@@ -292,6 +293,7 @@ describe("taplo runner", () => {
 		["{a,b}.toml", "total=1 excluded=1", "skipped"],
 		["{a,b}.toml", "total=0 excluded=0", "skipped"],
 		["{a,b}.toml", "total=1 excluded=0", "succeeded"],
+		["notes (1).toml", "total=0 excluded=0", "skipped"],
 		["plain.toml", "total=1 excluded=1", "succeeded"],
 		// No count line (`RUST_LOG=error`): nothing proves a read.
 		["{a,b}.toml", "", "skipped"],
