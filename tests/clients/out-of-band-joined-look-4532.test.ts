@@ -121,7 +121,7 @@ describe("#4532 gap 6: a joined look gets the walk it demands", () => {
 		fs.writeFileSync(path.join(root, "package-lock.json"), "{}\n");
 		const generated = path.join(root, "gen", "api.d.ts");
 		const starter = lookForOutOfBandChanges(root, "tool_call");
-		let joiner: Promise<void> | undefined;
+		let joiner: ReturnType<typeof lookForOutOfBandChanges> | undefined;
 		try {
 			await hold.reached;
 			// The bash command's codegen write, then its result's look, which

@@ -465,6 +465,12 @@ export interface WarmDiagnosticsResponse {
 	 */
 	skipReason?: "outside-project-root";
 	/**
+	 * #6175: every primary server declares it reports no diagnostics
+	 * (`TouchFileResult.primaryNoDiagnostics`). Wording-only extra field; the
+	 * outcome is master's timed-out primary outcome.
+	 */
+	primaryNoDiagnostics?: true;
+	/**
 	 * #4645: the incumbent's own tsserver answer to "which project owns this
 	 * file", asked only when a row could be demoted by it. `diagnostics` stay the
 	 * server's raw rows: the reader runs the one demotion pipeline itself with

@@ -45,6 +45,7 @@ import {
 	probeAnswer,
 	probeCommandNames,
 	WORKSPACE_TOKEN,
+	writePresenceStub,
 } from "../../../helpers/captured-runner-output.js";
 import { RUNNER_DESCRIPTORS } from "../../../helpers/runner-descriptors.js";
 import { setupTestEnvironment } from "../../test-utils.js";
@@ -421,9 +422,7 @@ describe("captured real-binary output", () => {
 
 	beforeAll(() => {
 		for (const name of probeCommandNames(FIXTURES)) {
-			fs.writeFileSync(path.join(presenceStub.tmpDir, name), "#!/bin/sh\n", {
-				mode: 0o755,
-			});
+			writePresenceStub(presenceStub.tmpDir, name);
 		}
 		process.env.PATH = `${presenceStub.tmpDir}${path.delimiter}${originalPath ?? ""}`;
 	});

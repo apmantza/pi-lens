@@ -46,6 +46,12 @@ import {
 } from "../../../clients/lsp/client.js";
 
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
+import {
+	noteWorkspaceFilesChangedOnDisk,
+	resetWorkspaceDiagnosticsCacheSession,
+	workspaceFileCreatedAtFor,
+} from "../../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	negotiateSaveOptions,
 	TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL,
@@ -68,6 +74,16 @@ function sentParams(state: LSPClientState, method: string): unknown {
 		.mocked(state.connection.sendNotification)
 		.mock.calls.find((entry) => String(entry[0]) === method);
 	return call?.[1];
+}
+
+function didSaveStamp(state: LSPClientState, filePath: string): number {
+	return workspaceFileCreatedAtFor(
+		(id) => id === state.serverId,
+		(candidate) => normalizeMapKey(candidate) === normalizeMapKey(state.root),
+		(creation) =>
+			creation.path === normalizeMapKey(filePath) &&
+			creation.sentTo === "holders",
+	);
 }
 
 describe("negotiateSaveOptions — the `save` half of textDocumentSync (#3405)", () => {
@@ -396,6 +412,132 @@ describe("textDocument/didSave on a declared save (#3405)", () => {
 		]);
 	});
 
+	it("attributes save freshness to the server that sent the save", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		const own = didSaveStamp(state, TEST_FILE);
+		expect(own).toBeGreaterThan(0);
+		expect(
+			workspaceFileCreatedAtFor(
+				(id) => id === "pyrefly",
+				(candidate) =>
+					normalizeMapKey(candidate) === normalizeMapKey(state.root),
+				(creation) =>
+					creation.path === normalizeMapKey(TEST_FILE) &&
+					creation.sentTo === "holders",
+			),
+		).toBe(0);
+	});
+
+	it("keeps a root-wide disk change counted for every server", () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		const at = 1_700_000_000_000;
+		noteWorkspaceFilesChangedOnDisk(
+			normalizeMapKey(state.root),
+			[normalizeMapKey(TEST_FILE)],
+			at,
+			"holders",
+		);
+		for (const serverId of [state.serverId, "pyrefly"])
+			expect(
+				workspaceFileCreatedAtFor(
+					(id) => id === serverId,
+					(candidate) =>
+						normalizeMapKey(candidate) === normalizeMapKey(state.root),
+					(creation) =>
+						creation.path === normalizeMapKey(TEST_FILE) &&
+						creation.sentTo === "holders",
+				),
+			).toBe(at);
+	});
+
+	it("records save freshness once when didSave lands", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		expect(sentMethods(state)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didSave",
+		]);
+		expect(didSaveStamp(state, TEST_FILE)).toBeGreaterThan(0);
+	});
+
+	it("records no save freshness when didSave is refused", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		vi.mocked(state.connection.sendNotification).mockImplementation((async (
+			method: string,
+		) => {
+			if (method === "textDocument/didSave")
+				throw Object.assign(new Error("stream write failed"), {
+					code: "ERR_STREAM_WRITE_AFTER_END",
+				});
+		}) as never);
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		expect(sentMethods(state)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didSave",
+		]);
+		expect(didSaveStamp(state, TEST_FILE)).toBe(0);
+		expect(sentContentFor(state, TEST_FILE)?.savedHash).not.toBe(
+			sentContentFor(state, TEST_FILE)?.hash,
+		);
+	});
+
+	it("records no second save freshness for an already-satisfied save", async () => {
+		resetWorkspaceDiagnosticsCacheSession();
+		state.saveOptions = { includeText: false };
+		await handleNotifyOpen(
+			state,
+			TEST_FILE,
+			"const x = 1;\n",
+			"typescript",
+			false,
+			true,
+			true,
+		);
+		const firstStamp = didSaveStamp(state, TEST_FILE);
+		expect(firstStamp).toBeGreaterThan(0);
+		vi.useFakeTimers({ toFake: ["Date"], now: firstStamp + 1000 });
+		try {
+			await expect(handleNotifySave(state, TEST_FILE, true)).resolves.toBe(
+				true,
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(didSaveStamp(state, TEST_FILE)).toBe(firstStamp);
+		expect(sentMethods(state)).toEqual([
+			"textDocument/didOpen",
+			"textDocument/didSave",
+		]);
+	});
+
 	it("sends no didSave when the client dies between the two notifications", async () => {
 		// The one window the caller's own entry guard cannot cover: the client is
 		// alive when the notify starts and destroyed by the time the content
@@ -547,6 +689,29 @@ describe("a save with no content push (#3405 r1)", () => {
 		await expect(push).resolves.toBe(true);
 	});
 
+	it("carries caller text only when it matches what the server holds", async () => {
+		await openUnsaved("const x = 1;\n");
+		vi.mocked(state.connection.sendNotification).mockClear();
+		await expect(
+			handleNotifySave(state, TEST_FILE, false, "const x = 1;\n"),
+		).resolves.toBe(true);
+		expect(sentParams(state, "textDocument/didSave")).toEqual({
+			textDocument: { uri: TEST_URI },
+			text: "const x = 1;\n",
+		});
+	});
+
+	it("never sends caller text that differs from what the server holds", async () => {
+		await openUnsaved("const x = 1;\n");
+		vi.mocked(state.connection.sendNotification).mockClear();
+		await expect(
+			handleNotifySave(state, TEST_FILE, false, "const x = 2;\n"),
+		).resolves.toBe(true);
+		expect(sentParams(state, "textDocument/didSave")).toEqual({
+			textDocument: { uri: TEST_URI },
+		});
+	});
+
 	it("sends nothing to a server that declared no save", async () => {
 		state.saveOptions = undefined;
 		await openUnsaved();
@@ -604,14 +769,14 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			},
 		});
 		const client = await createLSPClient({
-			serverId: "fake-save",
+			serverId: "opengrep",
 			process: proc,
 			root: process.cwd(),
 		});
 		try {
 			const recorder = notifyRecorder(client);
 			const filePath = path.join(os.tmpdir(), "pi-lens-did-save-real.ts");
-			await client.notify.open(
+			const opened = await client.notify.open(
 				filePath,
 				"const x = 1;\n",
 				"typescript",
@@ -619,6 +784,7 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 				true,
 				true,
 			);
+			expect(opened).toMatchObject({ content: true, save: "sent" });
 			await recorder.untilSave();
 			// #3407: the inventory reads the same negotiated value.
 			expect(client.getSaveOptions?.()).toEqual({ includeText: false });
@@ -630,6 +796,43 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			expect(recorder.methods.indexOf("textDocument/didSave")).toBeGreaterThan(
 				recorder.methods.indexOf("textDocument/didOpen"),
 			);
+
+			const reopened = await client.notify.open(
+				filePath,
+				"const x = 2;\n",
+				"typescript",
+				undefined,
+				true,
+				true,
+			);
+			expect(reopened).toMatchObject({ content: true, save: "sent" });
+			await client.pingLiveness?.(5000);
+			expect(recorder.saves).toHaveLength(2);
+
+			const heldPath = path.join(os.tmpdir(), "pi-lens-held-save-real.ts");
+			await client.notify.open(
+				heldPath,
+				"const x = 3;\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await client.pingLiveness?.(5000);
+			const held = await client.notify.open(
+				heldPath,
+				"const x = 3;\n",
+				"typescript",
+				undefined,
+				true,
+				true,
+				undefined,
+				hashDiagnosticContent("const x = 3;\n"),
+				() => true,
+			);
+			expect(held).toMatchObject({ content: true, save: "sent" });
+			await client.pingLiveness?.(5000);
+			expect(recorder.saves).toHaveLength(3);
 		} finally {
 			await client.shutdown().catch(() => {});
 			await killProcessTree(proc.process, proc.pid).catch(() => {});

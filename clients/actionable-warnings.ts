@@ -52,6 +52,7 @@ import {
 import { hashContentBytes } from "./content-stamp.js";
 import { establishToolAgreement } from "./tool-agreement.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
+import { appendWarningHistory } from "./warning-history-log.js";
 
 export interface ActionableWarningsAdvisoryFilterResult {
 	files: ActionableWarningsReportFile[];
@@ -2077,17 +2078,7 @@ export function appendActionableWarningsHistory(
 		}
 	}
 	if (entries.length === 0) return;
-	const historyPath = getActionableWarningsHistoryPath(cwd);
-	try {
-		fs.mkdirSync(path.dirname(historyPath), { recursive: true });
-		fs.appendFileSync(
-			historyPath,
-			`${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-			"utf8",
-		);
-	} catch {
-		// Non-fatal — history write failure must never surface to the agent.
-	}
+	appendWarningHistory(getActionableWarningsHistoryPath(cwd), entries);
 }
 
 export interface ActionableWarningsAutofixSummary {

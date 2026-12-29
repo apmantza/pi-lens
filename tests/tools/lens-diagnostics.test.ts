@@ -2632,6 +2632,151 @@ describe("lens_diagnostics mode=full", () => {
 		});
 	});
 
+	it("says no server checks a declared no-diagnostics file and does not advise a rerun (#6175)", async () => {
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					filePath: "/proj/src/CMakeLists.txt",
+					diagnostics: [],
+					count: 0,
+					timedOut: true,
+					unconfirmedReason: "inconclusive",
+					primaryNoDiagnostics: true,
+				},
+			]),
+		};
+		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const text = String(result.content[0].text);
+
+		expect(text).toContain("no server checks this file");
+		expect(text).not.toContain("re-run mode=full");
+		expect(result.details).toMatchObject({
+			lspFilesConfirmed: 0,
+			lspFilesUnconfirmed: 1,
+			clean: false,
+		});
+	});
+
+	it("names an answering scanner beside a no-diagnostics file and keeps it unconfirmed (#6175)", async () => {
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					filePath: "/proj/src/CMakeLists.txt",
+					diagnostics: [],
+					count: 0,
+					timedOut: true,
+					unconfirmedReason: "inconclusive",
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			]),
+		};
+		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const text = String(result.content[0].text);
+
+		expect(text).toContain("no server checks this file");
+		expect(text).toContain("opengrep answered");
+		expect(result.details).toMatchObject({
+			lspFilesConfirmed: 0,
+			lspFilesUnconfirmed: 1,
+			clean: false,
+		});
+	});
+
+	it("says how many answering-scanner rows full mode left out and how to see them (#6175)", async () => {
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					filePath: "/proj/src/CMakeLists.txt",
+					diagnostics: [
+						{
+							severity: 2,
+							message: "aux finding",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 1 },
+							},
+							source: "opengrep",
+							serverId: "opengrep",
+						},
+					],
+					count: 1,
+					timedOut: true,
+					unconfirmedReason: "inconclusive",
+					primaryNoDiagnostics: true,
+					answeredServerIds: ["opengrep"],
+				},
+			]),
+		};
+		const result = await run(makeTool({}, lspService), { mode: "full" });
+		const text = String(result.content[0].text);
+
+		expect(text).toContain("no server checks this file");
+		expect(text).toContain("opengrep answered");
+		expect(text).toContain(
+			"1 finding(s) from answering scanners left out of this merge, in /proj/src/CMakeLists.txt (1); to see them, run lens_diagnostics source=lsp with the file as path",
+		);
+		expect(result.details).toMatchObject({
+			lspFilesConfirmed: 0,
+			lspFilesUnconfirmed: 1,
+			clean: false,
+		});
+	});
+
+	// Recurrence: the first wording named `lsp_diagnostics`, which no host
+	// registers, and gave no file, so the omitted findings could not be found.
+	it("names the files with left-out rows and the tool this host can call (#6175)", async () => {
+		const row = {
+			severity: 2,
+			message: "aux finding",
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+			source: "opengrep",
+			serverId: "opengrep",
+		};
+		const noServer = {
+			timedOut: true,
+			unconfirmedReason: "inconclusive",
+			primaryNoDiagnostics: true,
+			answeredServerIds: ["opengrep"],
+		};
+		const lspService = {
+			runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
+				{
+					...noServer,
+					filePath: "/proj/quiet/CMakeLists.txt",
+					diagnostics: [],
+					count: 0,
+				},
+				...[1, 2, 3, 4, 5, 6].map((n) => ({
+					...noServer,
+					filePath: `/proj/p${n}/CMakeLists.txt`,
+					diagnostics: [row, row],
+					count: 2,
+				})),
+			]),
+		};
+		const result = await makeTool({}, lspService).execute(
+			"1",
+			{ mode: "full" },
+			new AbortController().signal,
+			null,
+			{ cwd: "/proj", host: "mcp" },
+		);
+		const text = String(result.content[0].text);
+
+		expect(text).toContain(
+			"12 finding(s) from answering scanners left out of this merge, in /proj/p1/CMakeLists.txt (2), ",
+		);
+		expect(text).toContain(
+			"/proj/p5/CMakeLists.txt (2) and 1 more file(s); to see them, run pilens_diagnostics source=lsp",
+		);
+		expect(text).not.toContain("/proj/quiet/CMakeLists.txt (0)");
+		expect(text).not.toContain("run lsp_diagnostics");
+	});
+
 	// #1618 review round 2: `findFullScanBindingMismatches` discovers a stale
 	// binding (`boundToCurrentDisk: false`) AFTER the sweep already returned
 	// the result as confirmed — no `.timedOut`, no `.error`, no

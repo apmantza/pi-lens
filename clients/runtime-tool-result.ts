@@ -309,7 +309,7 @@ export function isGitIntegrationCommand(command: string): boolean {
 		const executable = path.win32
 			.basename(tokens[0] ?? "")
 			.toLowerCase()
-			.replace(/\.(?:cmd|exe)$/, "");
+			.replace(/\.(?:cmd|exe|bat|com)$/, "");
 		if (executable !== "git") return false;
 		for (let index = 1; index < tokens.length; index += 1) {
 			const token = tokens[index] ?? "";
@@ -5175,7 +5175,7 @@ export async function handleToolResult(
 	// row per (mode, root) per session, and state it when the primary checked
 	// the file and found nothing. Any delivery is its own statement. The
 	// pipeline answers that (`checkedClean`, required); `output` cannot, because
-	// the all-clear line also ends a run with only warnings or one no language
+	// the all-clear line can follow info or hint findings or a run no language
 	// server answered, and an empty one is a format-only change (#4734 F1).
 	// #3596: after the pipeline await, so a replaced session's handler records
 	// nothing; its once-key would otherwise latch in the live session's ledger.

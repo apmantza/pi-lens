@@ -85,8 +85,7 @@ import {
 	projectTrustDenialReason,
 } from "../project-trust.js";
 import {
-	inUnadmittedSpawnRoot,
-	isUntrustedProjectPath,
+	isRefusedCommandPath,
 	recordProjectCommandRefusal,
 } from "../session-repository.js";
 
@@ -3288,10 +3287,19 @@ export async function verifyToolBinary(
 	const hasKnownWindowsExt = hasExecutableExtension(binPath);
 
 	// On Windows, resolve the best executable path:
-	// - extensionless → prefer .cmd (cmd.exe-safe)
+	// - a bare extensionless command (a PATH name): resolve what PATH actually
+	//   names, so `helm` reaches `helm.exe` instead of a nonexistent `helm.cmd`
+	//   whose ENOENT reads as only a transient stall (#6670)
+	// - other extensionless paths → prefer .cmd (cmd.exe-safe)
 	// - .ps1 → prefer .cmd sibling to avoid PowerShell execution-policy hangs
 	// - .cmd / .bat / .exe → use as-is
-	let execPath = isWindows && !hasKnownWindowsExt ? `${binPath}.cmd` : binPath;
+	let execPath = binPath;
+	if (isWindows && !hasKnownWindowsExt) {
+		const bare = !/[\\/]/.test(binPath);
+		execPath =
+			(bare ? (findCommandOnPath(binPath, true) ?? undefined) : undefined) ??
+			`${binPath}.cmd`;
+	}
 
 	if (isWindows && /\.ps1$/i.test(execPath)) {
 		const cmdSibling = `${execPath.slice(0, -4)}.cmd`;
@@ -4010,7 +4018,7 @@ export async function findManagedToolBinary(
 }
 
 /** Every suffix pi-lens gives a launcher it writes or runs on Windows. */
-const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|bat|cmd|ps1)$/i;
+const WINDOWS_LAUNCHER_SUFFIX = /\.(exe|com|bat|cmd|ps1)$/i;
 
 function hasExecutableExtension(name: string): boolean {
 	return WINDOWS_LAUNCHER_SUFFIX.test(name);
@@ -4073,10 +4081,7 @@ async function firstVerifiedBinary(
 			await fs.access(candidate);
 			// #5782 R5: an absolute path skips the spawn seam's lookup judgment,
 			// so a link into launch's unadmitted root is judged here too.
-			if (
-				isUntrustedProjectPath(candidate) ||
-				inUnadmittedSpawnRoot(candidate)
-			) {
+			if (isRefusedCommandPath(candidate)) {
 				recordProjectCommandRefusal(candidate);
 				continue;
 			}

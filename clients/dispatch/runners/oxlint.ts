@@ -31,6 +31,7 @@ import type {
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -172,7 +173,13 @@ const oxlintRunner: RunnerDefinition = {
 		}
 
 		// Run oxlint (or Vite+'s vp lint wrapper) on the file.
-		const result = await safeSpawnAsync(cmd, args, {
+		const invocation = await readOnlyCheckInvocation({
+			tool: "oxlint",
+			command: cmd,
+			cwd,
+			args,
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			cwd,
 			timeout: 30000,
 			maxOutputBytes: MAX_OXLINT_OUTPUT_BYTES,

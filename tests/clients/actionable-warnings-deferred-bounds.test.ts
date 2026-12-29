@@ -222,6 +222,10 @@ afterEach(async () => {
 	const { abortDeferredLspWork } =
 		await import("../../clients/deferred-lsp-work.js");
 	abortDeferredLspWork("test-teardown");
+	// A queued history row recreates its directory if it lands after the cleanup.
+	const { flushAllNdjsonWriters } =
+		await import("../../clients/ndjson-logger.js");
+	await flushAllNdjsonWriters();
 	env.cleanup();
 	resetDegradationLedger();
 });

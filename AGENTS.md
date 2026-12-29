@@ -502,6 +502,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 | Config presence (which config file and directory a tool reads) | `clients/tool-config-presence.ts` (`findToolConfig`, `hasToolConfig`) | A per-tool walk of config tiers or presence beside this seam. |
 | Ast-grep rule sources | `clients/sgconfig.ts` (`getAstGrepRuleSources`, `resolveBaselineSgconfig`) | A runner-private rule-directory list beside this seam. |
 | Numeric `PI_LENS_*` settings and the agent-nudge switch | `clients/env-utils.ts` (`nonNegativeIntEnv`, `positiveIntEnv`, `isAgentNudgeEnabled`) | A `Number(...)`, `parseInt(...)`, `parseFloat(...)` or `toPositiveFinite(...)` of environment text outside the owner, a second text rule beside it, or a second memo of `PI_LENS_AGENT_NUDGE`. |
+| Read-only diagnostics check | `clients/dispatch/runners/utils/read-only-check.ts` (`READ_ONLY_CHECK_ROWS`, `readOnlyCheckInvocation`) | A per-runner fix-off flag, child package lookup, or "no project setting fixes" claim; every `AutofixToolName` has one row. |
 
 ### Sessions, identity and trust
 

@@ -50,7 +50,10 @@ vi.mock("../../clients/widget-state.js", async (importOriginal) => ({
 	retireWidgetCitedRows: () => 0,
 }));
 
-import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import {
+	checkFile,
+	createLspDiagnosticsTool,
+} from "../../tools/lsp-diagnostics.js";
 import {
 	normalizeMapKey,
 	toDisplayPath,
@@ -3428,6 +3431,316 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		}
 	}
 
+	it("a declared no-diagnostics primary is unconfirmed and says no server checks the file (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryAnswered: false,
+			primaryNoDiagnostics: true,
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).not.toContain("confirmed clean");
+		expect(single.text).not.toContain("check timed out");
+		expect(single.details?.unconfirmed).toBe(true);
+		expect(single.details?.timedOut).toBe(true);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			inconclusive: 1,
+			unsupported: 0,
+			clean: 0,
+		});
+		expect(batch.details?.unconfirmedFiles).toBe(1);
+		expect(batch.text).toContain("no server checks this file");
+	});
+
+	it("a directory scan names a declared no-diagnostics file as unconfirmed (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryAnswered: false,
+			primaryNoDiagnostics: true,
+		});
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6175-"));
+		fs.writeFileSync(
+			path.join(tmpDir, "probe.ts"),
+			"export const value = 1;\n",
+		);
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-6175-dir",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			expect(String(result.content[0]?.text)).toContain(
+				"no server checks this file",
+			);
+			expect(result.details?.outcomeCounts).toMatchObject({
+				inconclusive: 1,
+				unsupported: 0,
+				clean: 0,
+			});
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("keeps an auxiliary clean answer beside a no-diagnostics primary unconfirmed (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary answered: opengrep.");
+		expect(single.text).not.toContain("answered clean");
+		expect(single.text).not.toContain(
+			"a custom server with no pull provider has not published diagnostics yet",
+		);
+		expect(single.details?.unconfirmed).toBe(true);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).not.toContain("silent-on-clean");
+		expect(batch.text).toContain("no server checks this file");
+		expect(batch.text).toContain("opengrep answered");
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			inconclusive: 1,
+			clean: 0,
+		});
+		expect(batch.details?.unconfirmedFiles).toBe(1);
+	});
+
+	it("a directory scan names an answered auxiliary beside a no-diagnostics file (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6175-dir-"));
+		fs.writeFileSync(
+			path.join(tmpDir, "probe.ts"),
+			"export const value = 1;\n",
+		);
+		try {
+			const result = (await createLspDiagnosticsTool().execute(
+				"diag-6175-dir-aux",
+				{ path: tmpDir, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			)) as any;
+			const text = String(result.content[0]?.text);
+			expect(text).toContain("no server checks this file");
+			expect(text).toContain("1 file where no server checks this file:");
+			expect(text).toContain("opengrep answered");
+			expect(result.details?.outcomeCounts).toMatchObject({
+				inconclusive: 1,
+				clean: 0,
+			});
+			expect(result.details?.unconfirmedFiles).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("delivers auxiliary findings beside a no-diagnostics primary without confirming it (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				{
+					severity: 1,
+					message: "aux finding",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary findings (1)");
+		expect(single.text).toContain("Auxiliary answered: opengrep.");
+		expect(single.text).not.toContain("answered clean");
+		expect(single.text).not.toContain(
+			"a custom server with no pull provider has not published diagnostics yet",
+		);
+		expect(single.details?.unconfirmed).toBe(true);
+		expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
+		expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).not.toContain("silent-on-clean");
+		expect(batch.details?.outcomeCounts).toMatchObject({
+			inconclusive: 1,
+			findings: 0,
+		});
+		expect(batch.details?.unconfirmedFiles).toBe(1);
+	});
+
+	it("does not replace stored findings or claim lsp coverage from an answered auxiliary (#6175)", async () => {
+		const onConfirmedNoBlockers = vi.fn();
+		// The real store returns false for an incomplete reconcile, so the
+		// callback below only fires when the read claimed a complete answer.
+		reconcileScanDiagnosticsMock.mockImplementation(
+			(
+				_file: unknown,
+				_diags: unknown,
+				_confirmed: unknown,
+				_writeIndex: unknown,
+				_observedAt: unknown,
+				incomplete: unknown,
+			) => incomplete !== true,
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				{
+					severity: 2,
+					message: "aux warning",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6175-store-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			await createLspDiagnosticsTool(() => 1, onConfirmedNoBlockers).execute(
+				"diag-6175-store",
+				{ path: file, severity: "all" },
+				new AbortController().signal,
+				null,
+				{ cwd: tmpDir },
+			);
+			expect(onConfirmedNoBlockers).not.toHaveBeenCalled();
+			expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
+			expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("carries the primary fact and auxiliary answer from a warm incumbent (#6175)", async () => {
+		mocked.warmAttached = true;
+		mocked.attachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: {
+				contentHash: "",
+				diagnostics: [],
+				binding: { boundToCurrentDisk: true },
+				primaryNoDiagnostics: true,
+				primaryAnswered: false,
+				answeredServerIds: ["typos"],
+				unconfirmedServerIds: ["opengrep"],
+			},
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("no server checks this file");
+		expect(single.text).toContain("Auxiliary answered: typos.");
+		expect(single.text).not.toContain("answered clean");
+		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — opengrep");
+		expect(single.details?.unconfirmed).toBe(true);
+	});
+
+	it("keeps an auxiliary clean answer beside a no-diagnostics primary unconfirmed, not proven (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+		});
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6175-check-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		try {
+			const check = await checkFile(file, mocked.service as any, {
+				cwd: tmpDir,
+				severity: "all",
+				source: "lsp_diagnostics",
+				sessionId: undefined,
+			});
+			expect(check.verdict.confirmation).toBe("unconfirmed");
+			expect(check.verdict.unanswered).toBe(false);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("keeps an unconfirmed auxiliary gap beside an answered auxiliary's findings (#6175)", async () => {
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				{
+					severity: 1,
+					message: "aux finding",
+					range: {
+						start: { line: 0, character: 0 },
+						end: { line: 0, character: 1 },
+					},
+					source: "opengrep",
+					serverId: "opengrep",
+				},
+			],
+			inconclusive: true,
+			inconclusiveServerIds: ["cmake"],
+			inconclusiveReason: "diagnostics-wait",
+			primaryNoDiagnostics: true,
+			primaryAnswered: false,
+			answeredServerIds: ["opengrep"],
+			unconfirmedServerIds: ["typos"],
+			deferredServerIds: ["typos"],
+		});
+		const single = await check({ severity: "all" });
+		expect(single.text).toContain("Auxiliary findings (1)");
+		expect(single.text).toContain("Auxiliary coverage INCOMPLETE — typos");
+		expect(single.text).toContain("Auxiliary answered: opengrep.");
+		expect(single.details?.unconfirmed).toBe(true);
+		expect(reconcileScanDiagnosticsMock).toHaveBeenCalled();
+		expect(reconcileScanDiagnosticsMock.mock.calls.at(-1)?.[5]).toBe(true);
+		const batch = await check({ paths: true, severity: "all" });
+		expect(batch.text).toContain("no server checks this file");
+		expect(batch.text).toContain("opengrep answered");
+		expect(batch.details?.outcomeCounts).toMatchObject({ inconclusive: 1 });
+	});
+
 	// Recurrence: the getDiagnostics fallback (the touch resolved no client)
 	// returned the last known answer and the empty-result classifier read the
 	// file clean, though no server answered this content.
@@ -3744,7 +4057,7 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		syncAnswers([tsError]);
 		const result = await check({ severity: "all" });
 		expect(result.text).toContain(
-			"Found 201 diagnostics (showing first 200; auxiliary rows dropped first)",
+			"Found 201 diagnostics (showing 200; auxiliary rows dropped first)",
 		);
 		expect(result.text).not.toContain("confirmed clean");
 		expect(result.text).toContain("Primary LSP (typescript): 1 diagnostic.");
@@ -3765,6 +4078,335 @@ describe("lsp_diagnostics clean needs a server answer (#5258)", () => {
 		const result = await check({ severity: "all" });
 		expect(result.text).toContain("Primary LSP (typescript): 201 diagnostics.");
 		expect(result.details?.primaryDiagnosticsCount).toBe(201);
+	});
+});
+
+describe("lsp_diagnostics cap ordering (#6680)", () => {
+	beforeEach(resetServiceDouble);
+
+	type DiagRow = {
+		severity: number;
+		message: string;
+		range: {
+			start: { line: number; character: number };
+			end: { line: number; character: number };
+		};
+		source: string;
+		serverId: string;
+	};
+
+	function diag(severity: number, message: string, serverId: string): DiagRow {
+		return {
+			severity,
+			message,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 1 },
+			},
+			source: serverId,
+			serverId,
+		};
+	}
+
+	const primaryError = (message = "primary error in later file") =>
+		diag(1, message, "typescript");
+
+	function runTool(params: Record<string, unknown>, cwd: string) {
+		return createLspDiagnosticsTool().execute(
+			"diag-6680",
+			{ severity: "all", ...params },
+			new AbortController().signal,
+			null,
+			{ cwd },
+		) as Promise<any>;
+	}
+
+	function seedPair(firstRows: DiagRow[], secondRows: DiagRow[]): string[] {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-"));
+		const first = path.join(tmpDir, "a.ts");
+		const second = path.join(tmpDir, "b.ts");
+		fs.writeFileSync(first, "export const a = 1;\n");
+		fs.writeFileSync(second, "export const b = 2;\n");
+		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
+			const key = normalizeMapKey(filePath);
+			if (key === normalizeMapKey(first))
+				return { diags: firstRows, confirmation: "confirmed" };
+			if (key === normalizeMapKey(second))
+				return { diags: secondRows, confirmation: "confirmed" };
+			return { diags: [], confirmation: "confirmed" };
+		});
+		return [tmpDir, first, second];
+	}
+
+	it("a paths batch keeps a primary error behind 200 auxiliary rows in an earlier file", async () => {
+		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
+			diag(2, `aux hint ${index}`, "ast-grep"),
+		);
+		const [tmpDir, first, second] = seedPair(auxWarnings, [primaryError()]);
+		try {
+			const result = await runTool({ paths: [first, second] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("Primary findings (1):");
+			expect(text).toContain("primary error in later file");
+			expect(text).toContain("Auxiliary findings (199):");
+			expect(text).toContain("... (1 more diagnostics not shown)");
+			expect(result.details?.truncated).toBe(true);
+			expect(result.details?.totalDiagnostics).toBe(201);
+			expect(result.details?.primaryDiagnosticsCount).toBe(1);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(199);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("a directory scan keeps a primary error behind 200 auxiliary rows in the earlier file", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-dir-"));
+		const firstFile = path.join(tmpDir, "a.ts");
+		const secondFile = path.join(tmpDir, "b.ts");
+		fs.writeFileSync(firstFile, "export const a = 1;\n");
+		fs.writeFileSync(secondFile, "export const b = 2;\n");
+		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
+			diag(2, `aux hint ${index}`, "ast-grep"),
+		);
+		const seen: string[] = [];
+		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
+			const key = normalizeMapKey(filePath);
+			if (!seen.includes(key)) seen.push(key);
+			if (seen[0] === key)
+				return { diags: auxWarnings, confirmation: "confirmed" };
+			if (seen[1] === key)
+				return { diags: [primaryError()], confirmation: "confirmed" };
+			return { diags: [], confirmation: "confirmed" };
+		});
+		try {
+			const result = await runTool({ path: tmpDir }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(seen).toHaveLength(2);
+			expect(text).toContain("Primary findings (1):");
+			expect(text).toContain("primary error in later file");
+			expect(text).toContain("Auxiliary findings (199):");
+			expect(text).toContain("Files with errors: 2");
+			expect(result.details?.truncated).toBe(true);
+			expect(result.details?.totalDiagnostics).toBe(201);
+			expect(result.details?.primaryDiagnosticsCount).toBe(1);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(199);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("a single-file check keeps a primary error over earlier primary warnings", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6680-single-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const warnings = Array.from({ length: 200 }, (_, index) =>
+			diag(2, `primary warning ${index}`, "typescript"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [...warnings, diag(1, "primary error last", "typescript")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text).not.toContain("primary warning 199");
+			expect(text).toContain("Found 201 diagnostics (showing 200;");
+			expect(text).toContain("1 non-error primary row not shown");
+			expect(text).not.toContain("auxiliary rows dropped first");
+			expect(result.details?.truncated).toBe(true);
+			expect(result.details?.totalDiagnostics).toBe(201);
+			expect(result.details?.primaryDiagnosticsCount).toBe(201);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("a single-file check with exactly 200 rows is not cut", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6680-boundary-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: Array.from({ length: 200 }, (_, index) =>
+				diag(1, `primary error ${index}`, "typescript"),
+			),
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			expect(result.details?.truncated).toBe(false);
+			expect(result.details?.diagnostics).toHaveLength(200);
+			expect(String(result.content?.[0]?.text ?? "")).not.toContain("showing");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("a single-file check names the hidden errors when errors alone exceed the cap", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6680-errors-"),
+		);
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const errors = Array.from({ length: 201 }, (_, index) =>
+			diag(1, `primary error ${index}`, "typescript"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [...errors, diag(2, "primary warning", "typescript")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain(
+				"Found 202 diagnostics (showing 200; 1 error not shown; 1 non-error primary row not shown):",
+			);
+			expect(result.details?.truncated).toBe(true);
+			expect(result.details?.omittedErrors).toBe(1);
+			expect(result.details?.totalDiagnostics).toBe(202);
+			expect(result.details?.primaryDiagnosticsCount).toBe(202);
+			expect(result.details?.diagnostics).toHaveLength(200);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("a paths batch names hidden errors and never reads a fully cut file as clean", async () => {
+		const firstRows = Array.from({ length: 200 }, (_, index) =>
+			primaryError(`first error ${index}`),
+		);
+		const secondRows = Array.from({ length: 5 }, (_, index) =>
+			primaryError(`second error ${index}`),
+		);
+		const [tmpDir, first, second] = seedPair(firstRows, secondRows);
+		try {
+			const result = await runTool({ paths: [first, second] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain(
+				"... (5 more diagnostics not shown, including 5 errors)",
+			);
+			expect(text).toMatch(/Outcomes: .*clean=0.*findings=2/);
+			expect(result.details?.truncated).toBe(true);
+			expect(result.details?.totalDiagnostics).toBe(205);
+			expect(result.details?.omittedErrors).toBe(5);
+			expect(result.details?.primaryDiagnosticsCount).toBe(200);
+			expect(result.details?.outcomeCounts).toMatchObject({
+				findings: 2,
+				clean: 0,
+			});
+			expect(
+				result.details?.outcomes?.every(
+					(entry: any) => entry.outcome === "findings",
+				),
+			).toBe(true);
+			expect(result.details?.diagnostics).toHaveLength(200);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("a directory scan names hidden errors and counts a fully cut file as having findings", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6680-dir-errors-"),
+		);
+		const firstFile = path.join(tmpDir, "a.ts");
+		const secondFile = path.join(tmpDir, "b.ts");
+		fs.writeFileSync(firstFile, "export const a = 1;\n");
+		fs.writeFileSync(secondFile, "export const b = 2;\n");
+		const firstRows = Array.from({ length: 200 }, (_, index) =>
+			primaryError(`first error ${index}`),
+		);
+		const secondRows = Array.from({ length: 5 }, (_, index) =>
+			primaryError(`second error ${index}`),
+		);
+		const seen: string[] = [];
+		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
+			const key = normalizeMapKey(filePath);
+			if (!seen.includes(key)) seen.push(key);
+			if (seen[0] === key)
+				return { diags: firstRows, confirmation: "confirmed" };
+			if (seen[1] === key)
+				return { diags: secondRows, confirmation: "confirmed" };
+			return { diags: [], confirmation: "confirmed" };
+		});
+		try {
+			const result = await runTool({ path: tmpDir }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(seen).toHaveLength(2);
+			expect(text).toContain("Files with errors: 2");
+			expect(text).toContain(
+				"... (5 more diagnostics not shown, including 5 errors)",
+			);
+			expect(text).not.toContain("No diagnostics found.");
+			expect(result.details?.truncated).toBe(true);
+			expect(result.details?.totalDiagnostics).toBe(205);
+			expect(result.details?.omittedErrors).toBe(5);
+			expect(result.details?.primaryDiagnosticsCount).toBe(200);
+			expect(result.details?.outcomeCounts).toMatchObject({
+				findings: 2,
+				clean: 0,
+			});
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("ranks primary errors, other primary rows, auxiliary errors, then other auxiliary rows in original order", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6680-order-"),
+		);
+		const tsFile = path.join(tmpDir, "a.ts");
+		const mdFile = path.join(tmpDir, "b.md");
+		fs.writeFileSync(tsFile, "export const a = 1;\n");
+		fs.writeFileSync(mdFile, "# Title\n");
+		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
+			diag(2, `aux warning ${index}`, "ast-grep"),
+		);
+		const mdRows = [
+			diag(1, "marksman primary error", "marksman"),
+			diag(2, "marksman primary warning", "marksman"),
+			diag(1, "ast-grep aux error", "ast-grep"),
+		];
+		(mocked.service as any).touchFile = vi.fn(async (filePath: string) => {
+			const key = normalizeMapKey(filePath);
+			if (key === normalizeMapKey(tsFile))
+				return { diags: auxWarnings, confirmation: "confirmed" };
+			if (key === normalizeMapKey(mdFile))
+				return { diags: mdRows, confirmation: "confirmed" };
+			return { diags: [], confirmation: "confirmed" };
+		});
+		try {
+			const result = await runTool({ paths: [tsFile, mdFile] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("Primary findings (2):");
+			expect(text).toContain("marksman primary error");
+			expect(text).toContain("marksman primary warning");
+			expect(text).toContain("Auxiliary findings (198):");
+			expect(text).toContain("ast-grep aux error");
+			expect(text).toContain("... (3 more diagnostics not shown)");
+			expect(text).not.toContain(", including");
+			expect(result.details?.primaryDiagnosticsCount).toBe(2);
+			expect(result.details?.auxiliaryDiagnosticsCount).toBe(198);
+			expect(result.details?.diagnostics).toHaveLength(200);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages.slice(0, 197)).toEqual(
+				Array.from({ length: 197 }, (_, index) => `aux warning ${index}`),
+			);
+			expect(messages.slice(197)).toEqual([
+				"marksman primary error",
+				"marksman primary warning",
+				"ast-grep aux error",
+			]);
+			expect(messages).not.toContain("aux warning 197");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
 	});
 });
 
@@ -4145,6 +4787,19 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 			);
 			expect(result.text).not.toContain("unconfirmed:");
 		}
+	});
+
+	it("a primary that answered stays proven when only an auxiliary is in diagnosticsUnsupportedServerIds", async () => {
+		const result = await run({
+			diags: [primaryRow],
+			confirmation: "confirmed",
+			primaryAnswered: true,
+			diagnosticsUnsupportedServerIds: ["ast-grep"],
+		});
+		expect(result.text).toContain("primary finding");
+		expect(result.text).not.toContain("has not published diagnostics yet");
+		expect(result.text).not.toContain("unconfirmed");
+		expect(result.details?.unconfirmed).toBe(false);
 	});
 
 	it("a primary-tagged row on a read whose primary is unavailable writes no footer row", async () => {

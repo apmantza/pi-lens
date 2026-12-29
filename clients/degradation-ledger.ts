@@ -1477,6 +1477,25 @@ export type DegradationKind =
 	/** `lsp-open-document-cap-close-failed`: #5737: a cap eviction's `didClose` failed, leaving the document open. */
 	| "lsp-open-document-cap-close-failed"
 	/**
+	 * `lsp-outside-root-look-capped`: #6637: the outside-folder walk passed the
+	 * shared vendored/outside 5,000-file or 1,024-directory budget. Project
+	 * files its server serves read unconfirmed, not clean. Subject is the
+	 * folder's identity; once per folder per session.
+	 */
+	| "lsp-outside-root-look-capped"
+	/**
+	 * `lsp-outside-root-look-skipped`: #6637: an outside dependency folder a
+	 * live server's watcher registration named was never checked by rule
+	 * (parent of project, home or above, root, temp/data folder, network path,
+	 * node_modules or toolchain folder name, untrusted project, or unresolvable) or
+	 * could not be checked (malformed baseUri, past the per-client cap, or an
+	 * incomplete read). A folder that could not be checked leaves the project
+	 * files its server serves unconfirmed, not clean; a never-checked folder
+	 * leaves the project's answers as they are and a change under it is not
+	 * noticed. Subject is the folder's identity; once per folder per session.
+	 */
+	| "lsp-outside-root-look-skipped"
+	/**
 	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
 	 * no sent-content snapshot for the answered version (or a related/hover
 	 * document), so the result keeps the raw server offsets instead of
@@ -1795,13 +1814,6 @@ export type DegradationKind =
 	 * version is the newest the tool's declared range permits.
 	 */
 	| "managed-tool-refresh"
-	/**
-	 * `markdownlint-api-unavailable`: #5119: the markdownlint runner could not lint through markdownlint-cli2's
-	 * exported `main` (module not found beside the command, or it did not load),
-	 * so it spawned the CLI, where a project `"fix": true` can still rewrite the
-	 * file. Subject is the resolved command; once per session.
-	 */
-	| "markdownlint-api-unavailable"
 	/** `mcp-complete-result-budget-exceeded`: A complete MCP result exceeded the hard input budget (#2848). */
 	| "mcp-complete-result-budget-exceeded"
 	/**
@@ -2452,6 +2464,12 @@ export type DegradationKind =
 	 * coverage gap once instead of once per edit.
 	 */
 	| "runner-spawn-timeout-cooldown"
+	/**
+	 * `runner-timeout-retry`: #6520: the one background retry of a runner whose
+	 * child timed out. Subject is `<runnerId>:<reserved|started|recovered|
+	 * exhausted>`, once per runner, stage and session.
+	 */
+	| "runner-timeout-retry"
 	/** `safe-spawn-owned-child-registry-failed`: A safeSpawnAsync child was created, but its best-effort registry update failed. */
 	| "safe-spawn-owned-child-registry-failed"
 	/** `safe-spawn-owner-tag-unavailable`: #5703: a POSIX safe-spawn child started with no `PI_LENS_OWNER` because this process's start was not read (failed, or past the spawn's bounded wait). */

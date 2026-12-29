@@ -124,6 +124,44 @@ function plantShim(
 	].join("\n");
 	const file = path.join(shimDir, name);
 	fs.writeFileSync(file, script, { mode: 0o755 });
+	// `markdownlint-cli2` and `stylelint` are `child` rows of the shared
+	// read-only check (#5310): the runner requires a package beside the command
+	// and spawns that package's API through the child, never the plain shim.
+	// Give the stand-in package the matching API and bytes.
+	const packageName =
+		name === "markdownlint-cli2"
+			? "markdownlint-cli2"
+			: name === "stylelint"
+				? "stylelint"
+				: null;
+	if (!packageName) return;
+	const pkg = path.join(shimDir, "node_modules", packageName);
+	fs.mkdirSync(pkg, { recursive: true });
+	fs.writeFileSync(
+		path.join(pkg, "package.json"),
+		JSON.stringify({ name: packageName, exports: { ".": "./entry.mjs" } }),
+	);
+	const entry =
+		packageName === "markdownlint-cli2"
+			? `const BODY = ${JSON.stringify(body)};
+const STDERR = ${JSON.stringify(options.stderr ?? "")};
+const ONLY_FOR = ${JSON.stringify(options.onlyFor ?? null)};
+const EXIT = ${JSON.stringify(options.exit ?? 0)};
+export async function main({ argv }) {
+	if (ONLY_FOR && !argv.join(" ").includes(ONLY_FOR)) return 0;
+	process.stdout.write(BODY);
+	process.stderr.write(STDERR);
+	return EXIT;
+}
+`
+			: `const BODY = ${JSON.stringify(body)};
+const EXIT = ${JSON.stringify(options.exit ?? 0)};
+export default {
+	async resolveConfig() { return {}; },
+	async lint() { return { errored: EXIT !== 0, report: BODY }; },
+};
+`;
+	fs.writeFileSync(path.join(pkg, "entry.mjs"), entry);
 }
 
 beforeEach(() => {

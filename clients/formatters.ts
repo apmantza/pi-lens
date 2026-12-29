@@ -25,6 +25,7 @@ import {
 } from "./path-utils.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 import { findToolConfig, hasToolConfig } from "./tool-config-presence.js";
+import { taploFileArg, taploReadNoFile } from "./taplo-file-arg.js";
 import { resolveCargoPackageEdition } from "./cargo-manifest.js";
 import { resolveKtfmtGradleStyle } from "./gradle-ktfmt-style.js";
 import { resolvePhpCsFixerConfig } from "./php-cs-fixer-config.js";
@@ -188,6 +189,8 @@ export interface FormatterInfo {
 		filePath: string,
 		cwd: string,
 	): Promise<ResolvedFormatterCommand>;
+	/** True when an exit-0 run's stderr says it read no file (#6558). */
+	readNoFile?(filePath: string, stderr: string): boolean;
 	/** Environment variables the command reads its inputs from. */
 	spawnEnv?(filePath: string, cwd: string): NodeJS.ProcessEnv;
 	/**
@@ -1669,8 +1672,14 @@ export const taploFormatter: FormatterInfo = {
 	command: ["taplo", "fmt", "$FILE"],
 	extensions: [".toml"],
 	async resolveCommand(filePath, _cwd) {
-		return resolveManagedSmartDefaultCommand("taplo", filePath, ["fmt"]);
+		const cmd = await resolveManagedSmartDefaultCommand("taplo", filePath, [
+			"fmt",
+		]);
+		return Array.isArray(cmd)
+			? [...cmd.slice(0, -1), taploFileArg(filePath)]
+			: cmd;
 	},
+	readNoFile: taploReadNoFile,
 	detect: managedToolDetect(
 		"taplo",
 		undefined,
@@ -2746,6 +2755,20 @@ export async function formatFile(
 			};
 		}
 		if (readBackError !== undefined) throw readBackError;
+		if (!changed && formatter.readNoFile?.(absolutePath, result.stderr)) {
+			// The pipeline drops a skipped result's `error`: the ledger says why.
+			recordDegradationOnce({
+				kind: "formatter-skip",
+				subject: `formatter:${formatter.name}`,
+				reason: "read no file",
+			});
+			return {
+				success: true,
+				changed: false,
+				outcome: "skipped",
+				error: `${formatter.name}: read no file`,
+			};
+		}
 
 		return {
 			success: true,

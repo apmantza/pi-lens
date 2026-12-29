@@ -256,6 +256,10 @@ type WorkspaceLspDiagnosticResult = {
 	timedOut?: boolean;
 	// #1618: WHY `timedOut` is true — see LSPWorkspaceUnconfirmedReason.
 	unconfirmedReason?: LSPWorkspaceUnconfirmedReason;
+	// #6175: every primary declares it reports no diagnostics (primary fact only).
+	primaryNoDiagnostics?: true;
+	// #6175: auxiliary servers whose answer stands beside a no-diagnostics primary.
+	answeredServerIds?: string[];
 	// Auxiliary lanes that did not answer. Other servers' diagnostics remain
 	// usable, but this result must not replace fully-covered cached/widget state.
 	unconfirmedServerIds?: string[];
@@ -2128,10 +2132,11 @@ function summarizeDiagnostics(
 // #1618: sentence form used when exactly one reason accounts for every
 // unconfirmed file — mirrors the pre-#1618 two-case ternary's phrasing so
 // existing single-reason callers see unchanged text.
-const UNCONFIRMED_REASON_SENTENCE: Record<
-	LSPWorkspaceUnconfirmedReason,
-	string
-> = {
+type UnconfirmedDisplayReason =
+	| LSPWorkspaceUnconfirmedReason
+	| "no-diagnostics";
+
+const UNCONFIRMED_REASON_SENTENCE: Record<UnconfirmedDisplayReason, string> = {
 	budget: "check didn't complete within budget",
 	inconclusive:
 		"check was inconclusive (notify-write or diagnostics wait timed out)",
@@ -2160,30 +2165,33 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 	// published yet. Not a timeout, and not a clean result.
 	primary_no_diagnostics:
 		"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)",
+	// #6175: the server declares it reports no diagnostics. Permanent for this
+	// file, so the note must not advise a rerun.
+	"no-diagnostics":
+		"no server checks this file (the server reports no diagnostics)",
 };
 
 // Short per-reason label used only when MORE than one reason is present, so
 // the note can still say "N timed out, M errored" instead of collapsing to
 // one sentence that can't carry two counts.
-const UNCONFIRMED_REASON_COUNT_LABEL: Record<
-	LSPWorkspaceUnconfirmedReason,
-	string
-> = {
-	budget: "timed out",
-	inconclusive: "inconclusive",
-	coverage_gap: "coverage gap",
-	service_destroyed: "service reset mid-sweep",
-	error: "errored",
-	binding_mismatch: "stale binding",
-	stale_risk: "incomplete look for another program's changes",
-	outside_project_root: "outside project root",
-	primary_unavailable: "no primary started",
-	primary_trust_refused: "primary refused, project not trusted",
-	primary_trust_mixed: "primary refused (project not trusted) or not started",
-	primary_disabled: "primary disabled in config",
-	primary_disabled_fallback: "primary disabled, fallback did not answer",
-	primary_no_diagnostics: "primary published no diagnostics",
-};
+const UNCONFIRMED_REASON_COUNT_LABEL: Record<UnconfirmedDisplayReason, string> =
+	{
+		budget: "timed out",
+		inconclusive: "inconclusive",
+		coverage_gap: "coverage gap",
+		service_destroyed: "service reset mid-sweep",
+		error: "errored",
+		binding_mismatch: "stale binding",
+		stale_risk: "incomplete look for another program's changes",
+		outside_project_root: "outside project root",
+		primary_unavailable: "no primary started",
+		primary_trust_refused: "primary refused, project not trusted",
+		primary_trust_mixed: "primary refused (project not trusted) or not started",
+		primary_disabled: "primary disabled in config",
+		primary_disabled_fallback: "primary disabled, fallback did not answer",
+		primary_no_diagnostics: "primary published no diagnostics",
+		"no-diagnostics": "no server checks the file",
+	};
 
 /**
  * #1618: a result predating the `unconfirmedReason` field (a legacy/test
@@ -2206,8 +2214,9 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 function classifyUnconfirmedReason(
 	result: WorkspaceLspDiagnosticResult,
 	mismatched: WeakSet<WorkspaceLspDiagnosticResult>,
-): LSPWorkspaceUnconfirmedReason {
+): UnconfirmedDisplayReason {
 	if (mismatched.has(result)) return "binding_mismatch";
+	if (result.primaryNoDiagnostics === true) return "no-diagnostics";
 	return result.unconfirmedReason ?? (result.error ? "error" : "budget");
 }
 
@@ -2222,8 +2231,8 @@ function classifyUnconfirmedReason(
 function tallyUnconfirmedReasons(
 	results: readonly WorkspaceLspDiagnosticResult[],
 	mismatched: WeakSet<WorkspaceLspDiagnosticResult>,
-): Map<LSPWorkspaceUnconfirmedReason, number> {
-	const tally = new Map<LSPWorkspaceUnconfirmedReason, number>();
+): Map<UnconfirmedDisplayReason, number> {
+	const tally = new Map<UnconfirmedDisplayReason, number>();
 	for (const result of results) {
 		const reason = classifyUnconfirmedReason(result, mismatched);
 		tally.set(reason, (tally.get(reason) ?? 0) + 1);
@@ -2235,7 +2244,7 @@ function tallyUnconfirmedReasons(
  *  "unconfirmed (...)" note — a single sentence when one reason accounts for
  *  everything, else a comma-joined "N label" breakdown. */
 function formatUnconfirmedReasonClause(
-	tally: Map<LSPWorkspaceUnconfirmedReason, number>,
+	tally: Map<UnconfirmedDisplayReason, number>,
 ): string {
 	const entries = [...tally.entries()].filter(([, count]) => count > 0);
 	if (entries.length === 0) return "";
@@ -3437,12 +3446,61 @@ async function formatFullMode(
 	// #4403 round 4 (N3): a retry cannot change a denial, so a sweep whose
 	// every unconfirmed file is a disabled primary does not suggest one.
 	// #6098: nor can it change a project-trust refusal.
-	const retryClause = [...unconfirmedByReason.keys()].every(
-		(reason) =>
-			reason === "primary_disabled" || reason === "primary_trust_refused",
-	)
-		? ""
-		: "; re-run mode=full to retry them";
+	// #6175: an unconfirmed auxiliary beside a no-diagnostics primary can still
+	// answer on a retry, so its gap keeps the rerun advice.
+	const needsAuxiliaryRerun = unconfirmedLspResults.some(
+		(result) =>
+			result.primaryNoDiagnostics === true &&
+			(result.unconfirmedServerIds?.length ?? 0) > 0,
+	);
+	const retryClause =
+		!needsAuxiliaryRerun &&
+		[...unconfirmedByReason.keys()].every(
+			(reason) =>
+				reason === "primary_disabled" ||
+				reason === "primary_trust_refused" ||
+				reason === "no-diagnostics",
+		)
+			? ""
+			: "; re-run mode=full to retry them";
+	const noDiagnosticsResults = unconfirmedLspResults.filter(
+		(result) => result.primaryNoDiagnostics === true,
+	);
+	const noDiagnosticsAnsweredServerIds = [
+		...new Set(
+			noDiagnosticsResults.flatMap((result) => result.answeredServerIds ?? []),
+		),
+	].sort((a, b) => Number(a > b) - Number(a < b));
+	const noDiagnosticsDropped = noDiagnosticsResults.filter(
+		(result) => (result.diagnostics?.length ?? 0) > 0,
+	);
+	const noDiagnosticsParts: string[] = [];
+	if (noDiagnosticsAnsweredServerIds.length > 0) {
+		noDiagnosticsParts.push(
+			`${noDiagnosticsAnsweredServerIds.map((id) => `${id} answered`).join(", ")}`,
+		);
+	}
+	if (noDiagnosticsDropped.length > 0) {
+		const rows = noDiagnosticsDropped.reduce(
+			(total, result) => total + (result.diagnostics?.length ?? 0),
+			0,
+		);
+		const files = noDiagnosticsDropped
+			.slice(0, 5)
+			.map((result) => `${result.filePath} (${result.diagnostics?.length})`)
+			.join(", ");
+		const more =
+			noDiagnosticsDropped.length > 5
+				? ` and ${noDiagnosticsDropped.length - 5} more file(s)`
+				: "";
+		noDiagnosticsParts.push(
+			`${rows} finding(s) from answering scanners left out of this merge, in ${files}${more}; to see them, run ${resolveLensToolName("lens_diagnostics", options.host ?? "pi") ?? "diagnostics"} source=lsp with the file as path`,
+		);
+	}
+	const noDiagnosticsAnsweredNote =
+		noDiagnosticsResults.length > 0
+			? `\n\n⚠ No server checks this file (the server reports no diagnostics)${noDiagnosticsParts.length > 0 ? `; ${noDiagnosticsParts.join("; ")}` : ""}.`
+			: "";
 	const unconfirmedLspNote =
 		unconfirmedLspResults.length > 0
 			? `\n\n⚠ LSP sweep: ${confirmedLspResults.length} file(s) confirmed via LSP, ` +
@@ -3453,7 +3511,7 @@ async function formatFullMode(
 					.map((result) => result.filePath)
 					.join(
 						", ",
-					)}${unconfirmedLspResults.length > 20 ? ", …" : ""}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).`
+					)}${unconfirmedLspResults.length > 20 ? ", …" : ""}. These files' LSP contribution is excluded from this result${retryClause} (they may still show findings above from cached/project-runner state).${noDiagnosticsAnsweredNote}`
 			: "";
 	// Code-unit comparator (#1883): this list ships as the
 	// `unconfirmedLspServerIds` structured field and as the lane names in the

@@ -106,6 +106,10 @@ import {
 } from "./sync-kind.js";
 import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
+	type NotifyDelivery,
+	type SaveDeliveryOutcome,
+} from "./notify-delivery.js";
+import {
 	probeTsserverProjectIdentity,
 	TSSERVER_REQUEST_COMMAND,
 } from "./tsserver-sync.js";
@@ -131,7 +135,8 @@ import {
 	FILE_CHANGED,
 	FILE_CREATED,
 	FILE_DELETED,
-	readWatchMatchers,
+	readWatchRegistration,
+	type WatchedFileRoot,
 	watchesCreateFor,
 	WatchedFilesQueue,
 	watchedChangesFor,
@@ -647,7 +652,7 @@ export interface LSPClientInfo {
 			heldSendStands?: (sentAtMs: number) => boolean,
 			/** #6660: this open carries a path the service saw return; announce it directly. */
 			returned?: boolean,
-		): Promise<boolean | void>;
+		): Promise<boolean | void | NotifyDelivery>;
 		change(
 			filePath: string,
 			content: string,
@@ -665,7 +670,15 @@ export interface LSPClientInfo {
 		 * implement it.
 		 */
 		/** The touch gate sets onlyIfOwed to reuse landed save evidence. */
-		save?(filePath: string, onlyIfOwed?: boolean): Promise<boolean>;
+		save?(
+			filePath: string,
+			onlyIfOwed?: boolean,
+			/**
+			 * #6676 r6: text the caller just read, sent only when it matches the
+			 * document record's hash (the bytes the server holds).
+			 */
+			text?: string,
+		): Promise<boolean | void | NotifyDelivery>;
 		/**
 		 * #1668: queue a `workspace/didChangeWatchedFiles` entry for a disk
 		 * change this client did not learn about through didOpen/didChange —
@@ -1036,6 +1049,12 @@ export interface LSPClientInfo {
 	 * that predates it watches none.
 	 */
 	watchedFileMatcher?(): ((fileName: string) => boolean) | undefined;
+	/**
+	 * #6637: outside folder candidates named by this client's live
+	 * `workspace/didChangeWatchedFiles` registrations, with their basename
+	 * matcher and registered spelling. Empty when the server registered none.
+	 */
+	watchedFileRoots?(): readonly WatchedFileRoot[];
 	/** Whether this client currently has an LSP request in flight. */
 	isBusy?(): boolean;
 	/** URI spelling used when this document was opened. */
@@ -1121,13 +1140,13 @@ interface PendingDocumentNotify {
 		coalescedCount: number,
 		saved: boolean,
 		onlyIfOwed?: boolean,
-	) => Promise<boolean | void>;
+	) => Promise<NotifyDelivery | boolean | void>;
 	waiters: Array<{
 		/**
-		 * `false`: this caller's content was not sent, because a later read
-		 * superseded it (#3481) or the path was closed first (#3477).
+		 * `content: false`: this caller's content was not sent, because a later
+		 * read superseded it (#3481) or the path was closed first (#3477).
 		 */
-		resolve: (sent: boolean) => void;
+		resolve: (delivery: NotifyDelivery) => void;
 		reject: (error: unknown) => void;
 		/** #3481: kept out by a pending entry that was read later. */
 		stale?: boolean;
@@ -1550,6 +1569,8 @@ export interface DynamicRegistration {
 	/** #5961: `registerOptions.watchers` of a `workspace/didChangeWatchedFiles`
 	 *  registration, compiled. Present on those registrations only. */
 	readonly watchers?: readonly WatchMatcher[];
+	/** #6637: folder candidates the registration's watchers root at. */
+	readonly watchedRoots?: readonly WatchedFileRoot[];
 }
 
 export interface LSPClientState {
@@ -2944,7 +2965,10 @@ function recordSentContent(
 	state.documentContentHashes.set(normalizedPath, {
 		version,
 		hash,
-		savedHash: previous?.savedHash,
+		// #6676 r7: a save receipt belongs to the bytes as installed now. An
+		// unsaved round trip away and back must not inherit the earlier save's
+		// evidence, or an owed save for the restored bytes reads satisfied.
+		savedHash: previous?.hash === hash ? previous.savedHash : undefined,
 		// #6222 r6 (N7): a re-send of the same bytes still owes their held save.
 		heldSave: previous?.hash === hash ? previous.heldSave : undefined,
 		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),
@@ -3971,15 +3995,22 @@ export function setupIncomingHandlers(
 							: {}),
 						...(commands ? { commands } : {}),
 						...(reg.method === "workspace/didChangeWatchedFiles"
-							? {
-									watchers: readWatchMatchers(options, (detail) =>
-										recordDegradationOnce({
-											kind: "lsp-watch-pattern-unreadable",
-											subject: state.serverId,
-											reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
-										}),
-									),
-								}
+							? (() => {
+									const parsed = readWatchRegistration(
+										options,
+										state.root,
+										(detail) =>
+											recordDegradationOnce({
+												kind: "lsp-watch-pattern-unreadable",
+												subject: state.serverId,
+												reason: `a registered file watcher could not be read, so it counts as covering every file: ${detail}`,
+											}),
+									);
+									return {
+										watchers: parsed.matchers,
+										watchedRoots: parsed.roots,
+									};
+								})()
 							: {}),
 					});
 				}
@@ -6180,14 +6211,12 @@ export async function clientWaitForDiagnostics(
 		// only a wait none of them ended lapsed. Every one of them was
 		// "deadline-expired", so a death while the server loaded was charged a
 		// timeout.
-		const unansweredPullOutcome = (): PushWaitOutcome =>
-			!isClientAlive(state)
-				? "client-died"
-				: callerSignal?.aborted
-					? "aborted"
-					: options.cancelSignal?.aborted
-						? "cancelled"
-						: "deadline-expired";
+		const unansweredPullOutcome = (): PushWaitOutcome => {
+			if (!isClientAlive(state)) return "client-died";
+			if (callerSignal?.aborted) return "aborted";
+			if (options.cancelSignal?.aborted) return "cancelled";
+			return "deadline-expired";
+		};
 		const firstPull = await pullDiagnosticsWhenReady(
 			state,
 			filePath,
@@ -6618,6 +6647,13 @@ function emptyPushRefusedAtBudget(reading: {
  * in-tree link still names the file where the project sees it; a file outside
  * the root either way keeps its spelling too.
  */
+function openDocumentUri(
+	state: LSPClientState,
+	filePath: string,
+): string | undefined {
+	return state.openDocumentUris?.get(normalizeMapKey(filePath));
+}
+
 function documentUri(
 	state: LSPClientState,
 	filePath: string,
@@ -6930,6 +6966,34 @@ function watchedFileMatcher(
 	return (fileName) => watchers.some((covers) => covers(fileName));
 }
 
+/** #6637: the folder candidates the live watched-files registrations root. */
+function watchedFileRoots(state: LSPClientState): readonly WatchedFileRoot[] {
+	const byDir = new Map<
+		string,
+		{ matcher: WatchMatcher[]; unreadable?: string }
+	>();
+	for (const registration of state.dynamicRegistrations.values())
+		for (const root of registration.watchedRoots ?? []) {
+			const key = `${root.registeredDir}\0${root.unreadable ?? ""}`;
+			const entry = byDir.get(key) ?? {
+				matcher: [],
+				...(root.unreadable === undefined
+					? {}
+					: { unreadable: root.unreadable }),
+			};
+			entry.matcher.push(root.matcher);
+			byDir.set(key, entry);
+		}
+	return [...byDir].map(([key, { matcher, unreadable }]) => ({
+		registeredDir: key.slice(0, key.indexOf("\0")),
+		matcher: Object.assign(
+			(fileName: string) => matcher.some((candidate) => candidate(fileName)),
+			{ acceptsCreate: matcher.some((candidate) => candidate.acceptsCreate) },
+		),
+		...(unreadable === undefined ? {} : { unreadable }),
+	}));
+}
+
 /** One `lsp_project_refresh` row per reload, naming the creations it answers. */
 async function sendProjectRefresh(
 	state: LSPClientState,
@@ -7169,13 +7233,27 @@ async function sendDidSave(
 	uri: string,
 	content?: string,
 	onlyIfOwed = false,
-): Promise<boolean> {
+	/**
+	 * #6676 r6: text the caller just read. Used only when it matches the
+	 * document record's hash, so a save-only retry can carry includeText
+	 * without ever sending bytes the server does not hold.
+	 */
+	callerText?: string,
+): Promise<SaveDeliveryOutcome> {
 	const save = state.saveOptions;
-	if (!save || !isClientAlive(state)) return false;
+	if (!save) return "none";
+	if (!isClientAlive(state)) return "refused";
 	// A standalone caller can follow an unsuccessful open, which has no record.
 	const covered = state.documentContentHashes.get(normalizedPath);
+	const matchingCallerText =
+		callerText !== undefined &&
+		covered !== undefined &&
+		hashDiagnosticContent(callerText) === covered.hash
+			? callerText
+			: undefined;
 	// R7: a queued duplicate is satisfied only by an already landed save.
-	if (onlyIfOwed && covered && covered.savedHash === covered.hash) return true;
+	if (onlyIfOwed && covered && covered.savedHash === covered.hash)
+		return "satisfied";
 	// #6218: a server that handles a save ahead of the change sent before it
 	// gets the save once it has answered that change, never in the same breath:
 	// `releaseHeldSave` sends it on the first publish stamped with the record's
@@ -7183,13 +7261,16 @@ async function sendDidSave(
 	if (covered?.changeUnanswered === true) {
 		// The queue's owed-save call carries no text; the record's version is
 		// unchanged, so the text already held is these bytes.
-		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
-		return true;
+		covered.heldSave = {
+			uri,
+			content: content ?? covered.heldSave?.content ?? matchingCallerText,
+		};
+		return "held";
 	}
 	// #6222 r5: any save that goes out for this record is the held one (a
 	// queued owed save can take the release's place), so it carries the held
 	// text and consumes it; a textless save makes fsautocomplete throw.
-	const text = content ?? covered?.heldSave?.content;
+	const text = content ?? covered?.heldSave?.content ?? matchingCallerText;
 	if (covered) covered.heldSave = undefined;
 	if (getStrategy(state.serverId, state.launchVariant).rescansOnSave)
 		expectSaveRescan(state, normalizedPath);
@@ -7237,12 +7318,25 @@ async function sendDidSave(
 	if (!sent) {
 		giveBackSaveRescan(state, normalizedPath);
 		recordDidSaveSendFailed(state, normalizedPath);
-	} else if (covered) {
+		return "refused";
+	}
+	if (covered) {
 		// The sole evidence writer: this save's document, never a waiter's input
 		// or the record that happens to exist after its queue callback settles.
 		covered.savedHash = covered.hash;
 	}
-	return sent;
+	// #6676 r4/r5: one freshness stamp per didSave that really left the process,
+	// at the time it left, attributed to the server that received it. A held save
+	// stamps when its release sends it; a refused save, a satisfied duplicate or
+	// a dropped held save stamps none.
+	noteWorkspaceFileCreated(
+		state.serverId,
+		state.root,
+		[normalizedPath],
+		Date.now(),
+		"holders",
+	);
+	return "sent";
 }
 
 /**
@@ -7272,11 +7366,13 @@ function releaseHeldSave(
 		normalizedPath,
 		async () => {
 			const now = state.documentContentHashes.get(normalizedPath);
-			if (now?.heldSave === undefined) return false;
+			if (now?.heldSave === undefined)
+				return { content: false, save: "none" as const };
 			// sendDidSave sends and consumes the held text, records its own
 			// failed send (`recordDidSaveSendFailed`) and then leaves no save
 			// evidence, so the next saved touch owes the save again.
-			return sendDidSave(state, normalizedPath, now.heldSave.uri);
+			const save = await sendDidSave(state, normalizedPath, now.heldSave.uri);
+			return { content: save === "sent", save };
 		},
 		false,
 		undefined,
@@ -7294,12 +7390,14 @@ async function sendDidSaveForHeldDocument(
 	state: LSPClientState,
 	normalizedPath: string,
 	onlyIfOwed = false,
-): Promise<boolean> {
-	if (!state.saveOptions || !isClientAlive(state)) return false;
-	if (!state.openDocuments.has(normalizedPath)) return false;
+	text?: string,
+): Promise<SaveDeliveryOutcome> {
+	if (!state.saveOptions) return "none";
+	if (!isClientAlive(state)) return "refused";
+	if (!state.openDocuments.has(normalizedPath)) return "refused";
 	const uri = state.openDocumentUris?.get(normalizedPath);
-	if (uri === undefined) return false;
-	return sendDidSave(state, normalizedPath, uri, undefined, onlyIfOwed);
+	if (uri === undefined) return "refused";
+	return sendDidSave(state, normalizedPath, uri, undefined, onlyIfOwed, text);
 }
 
 /**
@@ -7343,13 +7441,17 @@ async function sendSaveAfterContent(
 	uri: string,
 	content: string,
 	saved: boolean,
-): Promise<void> {
+): Promise<SaveDeliveryOutcome> {
+	const owed = saved && state.saveOptions !== undefined;
 	if (
 		saved ||
 		(pushedFindingMissing(state, normalizedPath) &&
 			(await readBoundedFileAsync(uriToPath(uri))).text === content)
-	)
-		await sendDidSave(state, normalizedPath, uri, content);
+	) {
+		const save = await sendDidSave(state, normalizedPath, uri, content);
+		return owed ? save : "none";
+	}
+	return "none";
 }
 
 /**
@@ -7369,7 +7471,7 @@ async function sendDocumentChange(
 	coalescedCount: number,
 	saved: boolean,
 	contentHash?: string,
-): Promise<boolean> {
+): Promise<NotifyDelivery> {
 	// #6574: clangd 22.1.0 answers the same bytes only with both fields. Without
 	// `wantDiagnostics` the didSave that follows replaces the rebuild.
 	const forced =
@@ -7417,9 +7519,10 @@ async function sendDocumentChange(
 	// change also fired for sweep, cascade and warm-up touches, which the
 	// #3405 invariant forbids: never a sweep warm-up, cascade or sweep touch.
 	// `sendSaveAfterContent` adds the one exception (#6592).
-	if (changeSent)
-		await sendSaveAfterContent(state, normalizedPath, uri, content, saved);
-	return changeSent;
+	const save = changeSent
+		? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
+		: "none";
+	return { content: changeSent, save };
 }
 
 /**
@@ -7439,8 +7542,8 @@ async function handleNotifyOpenOnce(
 	contentHash?: string,
 	heldSendStands?: (sentAtMs: number) => boolean,
 	returned = false,
-): Promise<boolean> {
-	if (!isClientAlive(state)) return false;
+): Promise<NotifyDelivery> {
+	if (!isClientAlive(state)) return { content: false, save: "none" };
 	const normalizedPath = normalizeMapKey(filePath);
 	const uri = documentUri(state, filePath, normalizedPath);
 
@@ -7452,8 +7555,10 @@ async function handleNotifyOpenOnce(
 		held.hash === contentHash &&
 		heldSendStands?.(held.sentAtMs)
 	) {
-		if (saved) await sendDidSave(state, normalizedPath, uri, content, true);
-		return true;
+		const save = saved
+			? await sendDidSave(state, normalizedPath, uri, content, true)
+			: "none";
+		return { content: true, save };
 	}
 
 	if (
@@ -7517,7 +7622,7 @@ async function handleNotifyOpenOnce(
 			state.documentVersions.set(normalizedPath, version);
 			state.documentOpenedAt.set(normalizedPath, Date.now());
 			state.diagnosticPublicationCounts.set(normalizedPath, 0);
-			if (!isClientAlive(state)) return false;
+			if (!isClientAlive(state)) return { content: false, save: "none" };
 			const reopenSent = await safeSendNotification(
 				state.connection,
 				"textDocument/didOpen",
@@ -7538,9 +7643,11 @@ async function handleNotifyOpenOnce(
 				);
 			state.openDocuments.add(normalizedPath);
 			state.openDocumentUris?.set(normalizedPath, uri);
-			if (saved && reopenSent)
-				await sendDidSave(state, normalizedPath, uri, content);
-			return reopenSent;
+			const save =
+				saved && reopenSent
+					? await sendDidSave(state, normalizedPath, uri, content)
+					: "none";
+			return { content: reopenSent, save };
 		}
 		return sendDocumentChange(
 			state,
@@ -7554,7 +7661,8 @@ async function handleNotifyOpenOnce(
 		);
 	}
 
-	if (await closedAndGone(state, filePath, normalizedPath)) return false;
+	if (await closedAndGone(state, filePath, normalizedPath))
+		return { content: false, save: "none" };
 	state.pendingOpens.add(normalizedPath);
 	state.documentVersions.set(normalizedPath, 0);
 	state.documentOpenedAt.set(normalizedPath, Date.now());
@@ -7638,7 +7746,7 @@ async function handleNotifyOpenOnce(
 			noteOwnNoticeQueued(state, normalizedPath, uri, 0);
 	}
 
-	if (!isClientAlive(state)) return false;
+	if (!isClientAlive(state)) return { content: false, save: "none" };
 
 	// Live state, after the stat: a creation announced during it counts.
 	if (info && mayRefreshForFirstOpen(state)) {
@@ -7667,8 +7775,9 @@ async function handleNotifyOpenOnce(
 	state.closedDocuments?.delete(normalizedPath);
 	state.openDocumentUris?.set(normalizedPath, uri);
 	enforceOpenDocumentCap(state);
-	if (openSent)
-		await sendSaveAfterContent(state, normalizedPath, uri, content, saved);
+	const save = openSent
+		? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
+		: "none";
 	// Telemetry is deliberately detached after didOpen succeeds.
 	// #1412 H1: routed through runReadOnlyServerCommand, NOT runServerCommand —
 	// the probe must never open the serverEditsAllowed/activeMutationContext
@@ -7687,9 +7796,10 @@ async function handleNotifyOpenOnce(
 		commandChannel: {
 			executeCommand: (command, args) =>
 				runReadOnlyServerCommand(state, command, args),
+			getDocumentUri: (file) => openDocumentUri(state, file),
 		},
 	});
-	return openSent;
+	return { content: openSent, save };
 }
 
 /**
@@ -7707,7 +7817,7 @@ function enqueueDocumentNotify(
 		coalescedCount: number,
 		saved: boolean,
 		onlyIfOwed?: boolean,
-	) => Promise<boolean | void>,
+	) => Promise<NotifyDelivery | boolean | void>,
 	saved = false,
 	readStamp?: number,
 	close = false,
@@ -7724,17 +7834,17 @@ function enqueueDocumentNotify(
 	 * a replacing entry carries it, as it carries `saved`.
 	 */
 	closeFirst?: () => Promise<void>,
-): Promise<boolean> {
+): Promise<NotifyDelivery> {
 	let queue = state.notifyChangeQueues.get(normalizedPath);
 	if (!queue) {
 		queue = { running: false, active: undefined };
 		state.notifyChangeQueues.set(normalizedPath, queue);
 	}
-	return new Promise<boolean>((resolve, reject) => {
+	return new Promise<NotifyDelivery>((resolve, reject) => {
 		// #3477: sending this touch after the queued close would re-open the
 		// path, or reach the server as a didChange for a closed document.
 		if (queue!.closing && !close) {
-			resolve(false);
+			resolve({ content: false, save: "none" });
 			return;
 		}
 		const previous = queue?.pending;
@@ -7815,7 +7925,8 @@ function enqueueDocumentNotify(
 						// so the save goes out for the document it holds.
 						if (next.saved)
 							await sendDidSaveForHeldDocument(state, normalizedPath);
-						for (const waiter of next.waiters) waiter.resolve(false);
+						for (const waiter of next.waiters)
+							waiter.resolve({ content: false, save: "none" });
 						continue;
 					}
 					// An unstamped send (a warm-up, an explicit query) cannot say how
@@ -7823,13 +7934,21 @@ function enqueueDocumentNotify(
 					if (next.readStamp !== undefined)
 						state.sentReadStamps.set(normalizedPath, next.readStamp);
 					try {
-						const sent = await next.run(
+						const raw = await next.run(
 							next.coalescedCount,
 							next.saved,
 							next.onlyIfOwed,
 						);
+						const delivery: NotifyDelivery =
+							typeof raw === "boolean"
+								? { content: raw, save: "none" }
+								: raw === undefined
+									? { content: true, save: "none" }
+									: raw;
 						for (const waiter of next.waiters)
-							waiter.resolve(sent !== false && !waiter.stale);
+							waiter.resolve(
+								waiter.stale ? { content: false, save: "none" } : delivery,
+							);
 					} catch (error) {
 						for (const waiter of next.waiters) waiter.reject(error);
 					}
@@ -7852,7 +7971,8 @@ function enqueueDocumentNotify(
 function cancelDocumentNotifyQueues(state: LSPClientState): void {
 	for (const queue of state.notifyChangeQueues.values()) {
 		// Never sent: not a landed write, so `touchFile` records nothing for it.
-		for (const waiter of queue.pending?.waiters ?? []) waiter.resolve(false);
+		for (const waiter of queue.pending?.waiters ?? [])
+			waiter.resolve({ content: false, save: "none" });
 		queue.pending = undefined;
 	}
 	state.notifyChangeQueues.clear();
@@ -7860,26 +7980,50 @@ function cancelDocumentNotifyQueues(state: LSPClientState): void {
 
 /**
  * #3405: `notify.save` — a didSave for the document this client holds, with no
- * content push (see the interface doc). Text never rides along: by the time
- * the entry runs, a push queued before it may have replaced the bytes the
- * caller read, and `text` is optional in `DidSaveTextDocumentParams`.
+ * content push (see the interface doc). A caller may pass text it just read;
+ * `sendDidSave` sends it only when it matches the document record's hash, since
+ * a push queued before this entry may have replaced the bytes the caller read.
+ * `text` is optional in `DidSaveTextDocumentParams`.
  */
-export function handleNotifySave(
+function saveAccepted(save: SaveDeliveryOutcome): boolean {
+	return save === "sent" || save === "satisfied" || save === "held";
+}
+
+function handleNotifySaveDelivery(
 	state: LSPClientState,
 	filePath: string,
 	onlyIfOwed = false,
-): Promise<boolean> {
+	text?: string,
+): Promise<NotifyDelivery> {
 	const normalizedPath = normalizeMapKey(filePath);
 	return enqueueDocumentNotify(
 		state,
 		normalizedPath,
-		(_count, _saved, debtOnly) =>
-			sendDidSaveForHeldDocument(state, normalizedPath, debtOnly),
+		async (_count, _saved, debtOnly) => {
+			const save = await sendDidSaveForHeldDocument(
+				state,
+				normalizedPath,
+				debtOnly,
+				text,
+			);
+			return { content: saveAccepted(save), save };
+		},
 		true,
 		undefined,
 		false,
 		true,
 		onlyIfOwed,
+	);
+}
+
+export function handleNotifySave(
+	state: LSPClientState,
+	filePath: string,
+	onlyIfOwed = false,
+	text?: string,
+): Promise<boolean> {
+	return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text).then(
+		(result) => saveAccepted(result.save),
 	);
 }
 
@@ -7916,7 +8060,7 @@ function toWireDocument(
 	};
 }
 
-export function handleNotifyOpen(
+function handleNotifyOpenDelivery(
 	state: LSPClientState,
 	filePath: string,
 	content: string,
@@ -7931,7 +8075,7 @@ export function handleNotifyOpen(
 	heldSendStands?: (sentAtMs: number) => boolean,
 	/** #6660: the path was seen absent and is present again. */
 	returned = false,
-): Promise<boolean> {
+): Promise<NotifyDelivery> {
 	// #3543: no dead-client check here. The queued run makes it and resolves
 	// false; an early return only duplicated that answer.
 	const normalizedPath = normalizeMapKey(filePath);
@@ -7958,6 +8102,37 @@ export function handleNotifyOpen(
 	);
 }
 
+export function handleNotifyOpen(
+	state: LSPClientState,
+	filePath: string,
+	content: string,
+	languageId: string,
+	preserveDiagnostics = false,
+	silent = false,
+	saved = false,
+	readStamp?: number,
+	/** #2066: the caller's #1095 fingerprint of these same bytes, if it has one. */
+	contentHash?: string,
+	/** See `notify.open`. */
+	heldSendStands?: (sentAtMs: number) => boolean,
+	/** #6660: the path was seen absent and is present again. */
+	returned = false,
+): Promise<boolean> {
+	return handleNotifyOpenDelivery(
+		state,
+		filePath,
+		content,
+		languageId,
+		preserveDiagnostics,
+		silent,
+		saved,
+		readStamp,
+		contentHash,
+		heldSendStands,
+		returned,
+	).then((result) => result.content);
+}
+
 /**
  * #3543: resolves `true` only when the content went on the wire.
  *
@@ -7973,12 +8148,13 @@ async function handleNotifyChangeOnce(
 	coalescedCount = 0,
 	saved = false,
 	contentHash?: string,
-): Promise<boolean> {
-	if (!isClientAlive(state)) return false;
+): Promise<NotifyDelivery> {
+	if (!isClientAlive(state)) return { content: false, save: "none" };
 	const uri = documentUri(state, filePath, normalizedPath);
 
 	if (!state.openDocuments.has(normalizedPath)) {
-		if (await closedAndGone(state, filePath, normalizedPath)) return false;
+		if (await closedAndGone(state, filePath, normalizedPath))
+			return { content: false, save: "none" };
 		// Safety fallback: keep protocol ordering valid even if caller sends
 		// didChange before first didOpen for this document.
 		const fallbackOpenSent = await sendFenced(
@@ -8013,9 +8189,10 @@ async function handleNotifyChangeOnce(
 		state.closedDocuments?.delete(normalizedPath);
 		state.openDocumentUris?.set(normalizedPath, uri);
 		enforceOpenDocumentCap(state);
-		if (fallbackOpenSent)
-			await sendSaveAfterContent(state, normalizedPath, uri, content, saved);
-		return fallbackOpenSent;
+		const save = fallbackOpenSent
+			? await sendSaveAfterContent(state, normalizedPath, uri, content, saved)
+			: "none";
+		return { content: fallbackOpenSent, save };
 	}
 
 	const version = (state.documentVersions.get(normalizedPath) ?? 0) + 1;
@@ -8041,13 +8218,13 @@ async function handleNotifyChangeOnce(
  * content-change payload must be built against the content recorded by the
  * preceding send for this path; unrelated paths retain parallel sends.
  */
-export function handleNotifyChange(
+function handleNotifyChangeDelivery(
 	state: LSPClientState,
 	filePath: string,
 	content: string,
 	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
 	contentHash?: string,
-): Promise<boolean> {
+): Promise<NotifyDelivery> {
 	// #3543: the queued run makes the dead-client check and resolves false.
 	const normalizedPath = normalizeMapKey(filePath);
 	const wire = toWireDocument(state, content, contentHash);
@@ -8067,6 +8244,18 @@ export function handleNotifyChange(
 				queuedSaved,
 				wire.contentHash,
 			),
+	);
+}
+
+export function handleNotifyChange(
+	state: LSPClientState,
+	filePath: string,
+	content: string,
+	/** #2066: as `handleNotifyOpen` — the caller's fingerprint of these bytes. */
+	contentHash?: string,
+): Promise<boolean> {
+	return handleNotifyChangeDelivery(state, filePath, content, contentHash).then(
+		(result) => result.content,
 	);
 }
 
@@ -9897,7 +10086,7 @@ export async function createLSPClient(options: {
 				heldSendStands,
 				returned,
 			) {
-				return handleNotifyOpen(
+				const delivery = await handleNotifyOpenDelivery(
 					state,
 					filePath,
 					content,
@@ -9910,12 +10099,14 @@ export async function createLSPClient(options: {
 					heldSendStands,
 					returned,
 				);
+				if (!saved) return delivery.content;
+				return delivery.content ? delivery : false;
 			},
 			async change(filePath, content, contentHash) {
 				return handleNotifyChange(state, filePath, content, contentHash);
 			},
-			save(filePath, onlyIfOwed) {
-				return handleNotifySave(state, filePath, onlyIfOwed);
+			async save(filePath, onlyIfOwed, text) {
+				return handleNotifySaveDelivery(state, filePath, onlyIfOwed, text);
 			},
 			watchedFileChange(filePath, type) {
 				handleNotifyExternalChange(state, filePath, type);
@@ -10264,6 +10455,10 @@ export async function createLSPClient(options: {
 			return watchedFileMatcher(state);
 		},
 
+		watchedFileRoots() {
+			return watchedFileRoots(state);
+		},
+
 		hasNotifyInFlight(filePath) {
 			return hasNotifyInFlightFor(state, filePath);
 		},
@@ -10273,7 +10468,7 @@ export async function createLSPClient(options: {
 		},
 
 		getDocumentUri(filePath) {
-			return state.openDocumentUris?.get(normalizeMapKey(filePath));
+			return openDocumentUri(state, filePath);
 		},
 
 		async workspaceSymbol(query) {

@@ -554,6 +554,54 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		},
 	// 2026-10-23 (#4763): the per-touch published counts and the held-publish
 	// counter are written through logLatency rows the five-phase ring excludes.
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table reads what the lens_diagnostics full-mode merge stores through the in-process bootstrap seam; no host or child process carries it",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/latency-logger":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table reads the touch row's wait-time metadata from the in-process latency logger; no host or child process carries it",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the production touch seam is driven with in-process fake clients so the skipped and timed-out waits can be compared directly",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/project-diagnostics/cache":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table isolates the lens_diagnostics full-mode merge from project-diagnostic cache state so only the LSP sweep result is read",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/project-diagnostics/fresh-fetch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table isolates the lens_diagnostics full-mode merge from fresh analyzer scans so only the LSP sweep result is read",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/project-diagnostics/scanner":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table isolates the lens_diagnostics full-mode merge from the project scanner so only the LSP sweep result is read",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/warm-attach":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table reads what the warm-attach DTO and its consumers store; the incumbent is an in-process service seam, not a child",
+		},
+	"in-process-mock:clients/lsp/no-diagnostics-reader-parity.test.ts::clients/widget-state":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the parity table records the arguments the shared widget owner receives from each reader to prove the stored state matches",
+		},
 	"in-process-mock:clients/lsp/opengrep-pre-rules-publish-4763.test.ts::clients/latency-logger":
 		{
 			detector: "in-process-mock",
@@ -842,6 +890,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces. The #6417 cells add the simulated server's two answer delays, which run on the faked clock except for the first, in-time publish.",
 	},
+	"raw-timer-wait:clients/lsp/no-diagnostics-reader-parity.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the production touch seam's fake client waits on setTimeout; fake timers drive every wait, and assertions compare stored state, never elapsed time",
+	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -1083,6 +1136,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"a real ast-grep child applies ignore rules through its own file matcher",
+	},
+	// #5310: each row runs a real linter through its production runner; the
+	// read-only property lives in the tool's own config loader and fixer, which
+	// no doubled spawn exercises, and the skip probe asks cargo clippy --version
+	// in the test environment.
+	"real-process-spawn:clients/dispatch/runners/read-only-check-real.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"real linters prove a diagnostics pass leaves bytes untouched and still finds issues under project fix config; a fake spawn cannot exercise each tool's config loader or the cargo clippy probe",
 	},
 	// 2026-11-15 (#5621): the cells run the real ruff and eslint on given bytes
 	// and ask the real biome and oxlint CLIs whether they lint stdin at all; a
@@ -2535,6 +2597,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the external opengrep process publishes scripted out-of-order receipts; the notification handler, evidence store, service reader, and turn-end drain are real",
 	},
+	"service-double:clients/lsp/no-diagnostics-reader-parity.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"the fake LSP client is the subject of the skipped-versus-timed-out wait, so it cannot be a process-boundary double",
+		},
 	"service-double:clients/lsp/opt-in-auxiliary-4929.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:

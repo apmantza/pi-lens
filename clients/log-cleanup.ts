@@ -26,6 +26,8 @@
  *   - <project-data>/worklog.jsonl                - Agent fixable diagnostics
  *   - <project-data>/code-quality-warnings.jsonl  - Non-fixable warning history
  *   - <project-data>/actionable-warnings.jsonl    - Actionable warning history
+ *     (both rotate to one `.1` at PI_LENS_MAX_LOG_SIZE_MB when written, and
+ *     go with the project directory when its root is gone)
  *   - <project-data>/metrics-history.json         - Complexity trends (capped internally)
  *   - <project-data>/reviews/*                    - Code review snapshots
  *   - <project-data>/turn-state.json              - Turn tracking
