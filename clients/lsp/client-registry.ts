@@ -1657,7 +1657,14 @@ export class ClientRegistry {
 		}
 		if (server.executesProjectCode !== true) return false;
 		const trust = await this.rootTrustNow(root, { fresh: true });
-		if (trust === "trusted") return false;
+		if (trust === "trusted") {
+			// A warm or joined admission drops the pair's kept refusal sentence.
+			refuseUntrustedLspExecution(
+				{ kind: "project-code-server", serverId: server.id, root },
+				trust,
+			);
+			return false;
+		}
 		this.noteProjectCodeRefused(server, root, key, trust);
 		onOutcome?.(trust === "untrusted" ? "trust-refused" : "spawn-failure");
 		return true;

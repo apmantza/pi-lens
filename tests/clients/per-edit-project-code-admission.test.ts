@@ -43,6 +43,10 @@ import { FormatService } from "../../clients/format-service.js";
 import { goClient } from "../../clients/go-client.js";
 import { runFormatPhase, runPipeline } from "../../clients/pipeline.js";
 import { analyzeFile } from "../../clients/mcp/analyze.js";
+import {
+	initLSPConfig,
+	resetLSPConfigStateForTests,
+} from "../../clients/lsp/config.js";
 import { resetLSPService } from "../../clients/lsp/index.js";
 import {
 	launchLSP,
@@ -57,6 +61,7 @@ import {
 import { CacheManager } from "../../clients/cache-manager.js";
 import { captureWriterSeeds } from "../../clients/pre-edit-capture.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { FactStore } from "../../clients/dispatch/fact-store.js";
 import { handleAgentEnd } from "../../clients/runtime-agent-end.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import {
@@ -1478,6 +1483,11 @@ describePosix(
 			const refused = await navigate();
 			expect(JSON.stringify(refused)).not.toContain("greet");
 			expect(rustStarted(packageRoot).length).toBe(1);
+			expect(refusedLspRootReason(file, ["rust"])).toBeDefined();
+			// Recurrence: a warm client taken again after a yes kept the old no.
+			saveTrust({ [packageRoot]: true });
+			expect(JSON.stringify(await navigate())).toContain("greet");
+			expect(refusedLspRootReason(file, ["rust"])).toBeUndefined();
 		});
 
 		it("asks the saved answer for a joined in-flight spawn", async () => {
@@ -2127,20 +2137,165 @@ describePosix(
 			]) {
 				resetDegradationLedger();
 				roots.forEach(refuse);
-				expect(refusedLspRootReason(file)).toContain(
+				expect(refusedLspRootReason(file, ["rust"])).toContain(
 					"start pi in " + inner + " ",
 				);
 				expect(
-					refusedLspRootReason(path.join(env.tmpDir, "elsewhere.rs")),
+					refusedLspRootReason(path.join(env.tmpDir, "elsewhere.rs"), ["rust"]),
 				).toBeUndefined();
 			}
 			resetDegradationLedger();
-			expect(refusedLspRootReason(file)).toBeUndefined();
+			expect(refusedLspRootReason(file, ["rust"])).toBeUndefined();
 			refuse(outer);
-			expect(refusedLspRootReason(file)).toContain(
+			expect(refusedLspRootReason(file, ["rust"])).toContain(
 				"start pi in " + outer + " ",
 			);
 		});
+
+		// Recurrence: a server that failed for another reason got the refusal
+		// sentence of a different server in the same root.
+		it("names a refusal only for the server it refused", async () => {
+			resetLSPService();
+			const sessionRoot = sessionProject();
+			const packageRoot = rustPackage(sessionRoot);
+			const file = path.join(packageRoot, "src", "main.rs");
+			// The server is turned off: a failure that is not a refusal.
+			fs.mkdirSync(path.join(sessionRoot, ".pi-lens"), { recursive: true });
+			fs.writeFileSync(
+				path.join(sessionRoot, ".pi-lens", "lsp.json"),
+				JSON.stringify({ disabledServers: ["rust"] }),
+			);
+			resetLSPConfigStateForTests();
+			await initLSPConfig(sessionRoot);
+			setProjectTrustState("trusted");
+			saveTrust({ [packageRoot]: true });
+			expect(() =>
+				refuseUntrustedLspExecution(
+					{
+						kind: "project-code-server",
+						serverId: "other",
+						root: packageRoot,
+					},
+					"untrusted",
+				),
+			).toThrow();
+			expect(refusedLspRootReason(file, ["rust"])).toBeUndefined();
+			expect(refusedLspRootReason(file, ["rust", "other"])).toContain(
+				"start pi in " + packageRoot + " once",
+			);
+			const navigation = await runNavigation(sessionRoot, {
+				operation: "documentSymbol",
+				path: file,
+				view: "json",
+			});
+			expect(JSON.stringify(navigation)).toContain("No LSP server available");
+			expect(JSON.stringify(navigation)).not.toContain("start pi in ");
+			const diagnostics = await runDiagnostics(sessionRoot, {
+				paths: [file],
+				severity: "all",
+				waitMs: 50,
+			});
+			expect(JSON.stringify(diagnostics)).toContain("Primary LSP (rust)");
+			expect(JSON.stringify(diagnostics)).not.toContain("start pi in ");
+			resetLSPConfigStateForTests();
+		});
+
+		// Recurrence: a later yes left the earlier refusal sentence behind,
+		// also when the two starts spelled the root differently.
+		it.each([false, true])(
+			"drops the refusal sentence on a later admission (linked: %s)",
+			(linked) => {
+				const root = rustPackage(sessionProject(), "readmit");
+				const file = path.join(root, "src", "main.rs");
+				let admittedRoot = root;
+				if (linked) {
+					admittedRoot = path.join(env.tmpDir, "readmit-link");
+					fs.symlinkSync(root, admittedRoot, "dir");
+				}
+				const decide = (
+					serverId: string,
+					at: string,
+					trust: "trusted" | "untrusted",
+				) => {
+					const run = () =>
+						refuseUntrustedLspExecution(
+							{ kind: "project-code-server", serverId, root: at },
+							trust,
+						);
+					if (trust === "trusted") run();
+					else expect(run).toThrow();
+				};
+				decide("rust", root, "untrusted");
+				decide("other", root, "untrusted");
+				decide("rust", admittedRoot, "trusted");
+				expect(refusedLspRootReason(file, ["rust"])).toBeUndefined();
+				expect(refusedLspRootReason(file, ["other"])).toBeDefined();
+			},
+		);
+
+		// Recurrence: the seed wrote session facts, and started linters, for a
+		// session replaced while the trust answer was awaited.
+		it.each([
+			["a new file", "new.sql", true],
+			["a new file", "new.sql", false],
+			["an existing file", "bad.sql", false],
+		] as const)(
+			"seeds %s (%s) only for a live session: %s",
+			async (_label, name, live) => {
+				const sessionRoot = sessionProject();
+				const packageRoot = path.join(sessionRoot, "packages", "p");
+				fs.cpSync(path.join(FIXTURES, "sql"), packageRoot, {
+					recursive: true,
+				});
+				fs.writeFileSync(path.join(packageRoot, "package.json"), "{}\n");
+				saveTrust({ [packageRoot]: true });
+				setProjectTrustState("trusted");
+				let notifyStarted!: () => void;
+				const loaderStarted = new Promise<void>((resolve) => {
+					notifyStarted = resolve;
+				});
+				let releaseLoader!: (value: unknown) => void;
+				const held = new Promise((resolve) => {
+					releaseLoader = resolve;
+				});
+				setHostProjectTrustLoader(async () => {
+					notifyStarted();
+					return (await held) as never;
+				});
+				resetDispatchBaselines();
+				fs.rmSync(log, { force: true });
+				const writes = vi.spyOn(FactStore.prototype, "setBoundedSessionFact");
+				let current = true;
+				const seeding = captureWriterSeeds(
+					[path.join(packageRoot, name)],
+					{
+						projectRoot: sessionRoot,
+						session: { isCurrent: () => current },
+						getFlag: (flag) => flag === "no-lsp",
+						signal: undefined,
+						hook: "tool_call",
+					},
+					false,
+					"disk",
+				);
+				await loaderStarted;
+				current = live;
+				const sdk = await import("@earendil-works/pi-coding-agent");
+				releaseLoader({
+					...sdk,
+					hasTrustRequiringProjectResources: (root: string) =>
+						fs.existsSync(path.join(root, ".pi")),
+				});
+				await seeding;
+				expect(
+					writes.mock.calls.some(([key]) =>
+						key.startsWith("session.preEditAbsent."),
+					),
+				).toBe(live);
+				expect(starts(packageRoot)).toEqual([]);
+				writes.mockRestore();
+			},
+		);
 
 		it("does not use a second project's venv for a root not admitted for code", async () => {
 			const root = project("venv-project");

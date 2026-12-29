@@ -672,13 +672,17 @@ type LspExecutionTrustRequest =
 	  };
 
 /**
- * The roots refused in this ledger generation, each with its whole sentence.
- * The ledger cuts a long reason and a long subject, so the answer that names a
- * root reads this instead. Bounded like the ledger's own entries.
+ * The servers and roots refused in this ledger generation, each with its whole
+ * sentence; a later admission of the pair drops it. The ledger cuts a long
+ * reason and a long subject, so the answer that names a root reads this
+ * instead. Bounded like the ledger's own entries.
  */
 let refusedRoots = {
 	generation: -1,
-	reasons: new BoundedFifoMap<string, string>(DEGRADATION_ENTRIES_PER_KIND),
+	reasons: new BoundedFifoMap<
+		string,
+		{ serverId: string; root: string; reason: string }
+	>(DEGRADATION_ENTRIES_PER_KIND),
 };
 
 /** Record one bounded trust refusal through the shared lsp-registry seam. */
@@ -716,7 +720,11 @@ function recordUntrustedLspExecution(
 				reasons: new BoundedFifoMap(DEGRADATION_ENTRIES_PER_KIND),
 			};
 		}
-		refusedRoots.reasons.set(request.root, reason);
+		refusedRoots.reasons.set(`${request.serverId}\0${request.root}`, {
+			serverId: request.serverId,
+			root: request.root,
+			reason,
+		});
 	}
 	recordDegradationOnce({
 		kind: "lsp-registry-decision",
@@ -740,22 +748,38 @@ function recordUntrustedLspExecution(
 }
 
 /**
- * The refusal sentence of the nearest refused root holding `filePath`, for the
- * answer that reports no server. Both sides are compared by path identity, so
- * a file opened through a link finds its root.
+ * The refusal sentence of the nearest root holding `filePath` that refused one
+ * of `serverIds`, the servers that did not answer. Both sides are compared by
+ * path identity, so a file opened through a link finds its root.
  */
-export function refusedLspRootReason(filePath: string): string | undefined {
+export function refusedLspRootReason(
+	filePath: string,
+	serverIds: readonly string[],
+): string | undefined {
 	if (refusedRoots.generation !== getDegradationLedgerGeneration())
 		return undefined;
-	let nearest: [root: string, reason: string] | undefined;
-	for (const [root, reason] of refusedRoots.reasons) {
+	let nearest: { root: string; reason: string } | undefined;
+	for (const [, refusal] of refusedRoots.reasons) {
 		if (
-			isWithinIdentity(filePath, root) &&
-			(!nearest || isWithinIdentity(root, nearest[0]))
+			serverIds.includes(refusal.serverId) &&
+			isWithinIdentity(filePath, refusal.root) &&
+			(!nearest || isWithinIdentity(refusal.root, nearest.root))
 		)
-			nearest = [root, reason];
+			nearest = refusal;
 	}
-	return nearest?.[1];
+	return nearest?.reason;
+}
+
+/** An admitted server and root no longer has a refusal to name. */
+function forgetLspRefusal(serverId: string, root: string): void {
+	for (const [key, refusal] of refusedRoots.reasons) {
+		if (
+			refusal.serverId === serverId &&
+			isWithinIdentity(root, refusal.root) &&
+			isWithinIdentity(refusal.root, root)
+		)
+			refusedRoots.reasons.delete(key);
+	}
 }
 
 /** Refuse project-code servers and project-local binaries through one trust seam. */
@@ -771,7 +795,11 @@ export function refuseUntrustedLspExecution(
 					request.cwd,
 					true,
 				);
-	if (!needsTrust) return;
+	if (!needsTrust) {
+		if (request.kind === "project-code-server")
+			forgetLspRefusal(request.serverId, request.root);
+		return;
+	}
 
 	if (request.kind === "project-code-server")
 		recordUntrustedLspExecution(request, trust);

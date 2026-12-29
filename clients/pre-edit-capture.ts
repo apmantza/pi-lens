@@ -171,16 +171,25 @@ function capturePreEditSeed(
 		.then(({ capturePreEditLinterFindings }) =>
 			// The seed's linters start under the file's own trust answer, as
 			// the write's dispatch does.
-			runInFileProject(filePath, workspaceRoot, () =>
-				capturePreEditLinterFindings(
-					filePath,
-					workspaceRoot,
-					pi,
-					deps.session,
-					signal,
-					spanless,
-					before,
-				),
+			runInFileProject(
+				filePath,
+				workspaceRoot,
+				async (): Promise<PreEditCaptureResult> => {
+					// The wait for the trust answer can outlast the session. A
+					// lapsed budget does not stop here: the capture still marks an
+					// absent file.
+					if (!deps.session.isCurrent())
+						return { outcome: "discarded", reason: "session-replaced" };
+					return capturePreEditLinterFindings(
+						filePath,
+						workspaceRoot,
+						pi,
+						deps.session,
+						signal,
+						spanless,
+						before,
+					);
+				},
 			),
 		)
 		.catch((cause: unknown): PreEditCaptureResult => {

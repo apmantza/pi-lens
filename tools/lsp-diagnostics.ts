@@ -1472,7 +1472,9 @@ export function describePrimaryUnavailable(
 	// without one (an older shape or a test double) is classified from its ids.
 	const cause =
 		carriedCause ?? primaryUnavailableCause(serverIds, disabledServerIds);
-	const refused = filePath ? refusedLspRootReason(filePath) : undefined;
+	const refused = filePath
+		? refusedLspRootReason(filePath, serverIds)
+		: undefined;
 	return {
 		text:
 			`Primary LSP (${serverIds.join(", ")}): not available — no primary ` +

@@ -319,9 +319,11 @@ export class SgRunner {
 	 * At-most-one sweep in flight, via the shared primitive (#1753). One
 	 * instance owns one question, so the key is a constant.
 	 */
-	private readonly ensureFlight = createSingleFlight<boolean>();
-	/** The sweep in flight runs under a refused root; see `ensureAvailable`. */
-	private refusedSweepRunning = false;
+	private readonly ensureFlight = createSingleFlight<{
+		found: boolean;
+		/** The sweep ran under a refused root; see `ensureAvailable`. */
+		refused: boolean;
+	}>();
 	/**
 	 * Whether a DIRECT candidate — one that would have been ast-grep itself —
 	 * failed for a transient reason in the current sweep. Only these block the
@@ -385,19 +387,14 @@ export class SgRunner {
 		// candidate inside the root. Such a miss is never latched, and a caller
 		// outside the scope that joined the sweep runs its own (#6550).
 		const refused = unadmittedSpawnRoot() !== undefined;
-		const joinedRefused = this.refusedSweepRunning;
-		const available = await this.ensureFlight.run("ast-grep", async () => {
-			this.refusedSweepRunning = refused;
-			try {
-				const found = await this.doEnsureAvailable();
-				if (!found && refused) this.availabilityLatch.reset();
-				return found;
-			} finally {
-				this.refusedSweepRunning = false;
-			}
+		const sweep = await this.ensureFlight.run("ast-grep", async () => {
+			const found = await this.doEnsureAvailable();
+			if (!found && refused) this.availabilityLatch.reset();
+			return { found, refused };
 		});
-		if (!available && joinedRefused && !refused) return this.ensureAvailable();
-		return available;
+		if (!sweep.found && sweep.refused && !refused)
+			return this.ensureAvailable();
+		return sweep.found;
 	}
 
 	private async doEnsureAvailable(): Promise<boolean> {
