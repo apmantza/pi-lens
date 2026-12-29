@@ -4472,6 +4472,7 @@ export async function runCreatedModuleWitness(
 					lang: fx.lang,
 					runner,
 					state: "fail",
+					precondition: true,
 					detail: `precondition: the missing import of ${name} was not reported in ${ready.polls} calls over ${ready.elapsedMs} ms before it was created`,
 					diags: 0,
 				});
@@ -4508,6 +4509,8 @@ export async function runCreatedModuleWitness(
 				lang: fx.lang,
 				runner,
 				state: "fail",
+				// A thrown case never reached the step a knownRed mark names.
+				precondition: true,
 				detail: `witness error: ${err?.message ?? err}`,
 				diags: 0,
 			});
@@ -5140,6 +5143,7 @@ async function withDeletedModule(fx, ctx, kit, then) {
 		if (!before.ok)
 			return {
 				ok: false,
+				precondition: true,
 				detail: `precondition: the importer with its module there: ${before.detail}`,
 			};
 		await ctx.remove(module);
@@ -5153,9 +5157,14 @@ async function withDeletedModule(fx, ctx, kit, then) {
 			detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
 		};
 		if (!then) return gone;
-		// The recreated half judges the return, not the delete's own answers,
-		// but it needs the server to have said the module was gone.
-		if (!told.ok) return { ok: false, detail: `precondition: ${gone.detail}` };
+		// The recreated half starts only from a delete the server answered
+		// rightly: a module read as still there was never seen to go.
+		if (!ok)
+			return {
+				ok: false,
+				precondition: true,
+				detail: `precondition: ${gone.detail}`,
+			};
 		return await then(module, importer);
 	} finally {
 		// The rest of the row reads the project whole again.
@@ -5182,6 +5191,7 @@ const GRID_PHASE_RUNNERS = {
 		if (before === 0)
 			return {
 				ok: false,
+				precondition: true,
 				detail:
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
@@ -5228,6 +5238,7 @@ const GRID_PHASE_RUNNERS = {
 		});
 		return {
 			ok: rows.length === 2 && rows.every((row) => row.state === "pass"),
+			precondition: rows.some((row) => row.precondition),
 			detail: rows
 				.map((row) => `${row.runner.split("created ")[1]}: ${row.detail}`)
 				.join("; "),
@@ -5272,6 +5283,7 @@ const GRID_PHASE_RUNNERS = {
 		if (!before.ok)
 			return {
 				ok: false,
+				precondition: true,
 				detail: `precondition: the importer before the change: ${before.detail}`,
 			};
 		fs.writeFileSync(path.join(base, kit.changed.file), kit.changed.text);
@@ -5428,7 +5440,7 @@ export async function runGridPhases(
 		let verdict =
 			phase === "confirmedClean" && fx.noCleanAnswer
 				? await noCleanAnswerVerdict(fx, result, ctx)
-				: cellVerdict(cell, result.ok, result.detail);
+				: cellVerdict(cell, result.ok, result.detail, result.precondition);
 		let timing;
 		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
 			const budgetMs = await ctx.budgetMs?.(ctx.absFile);
@@ -5474,9 +5486,11 @@ async function noCleanAnswerVerdict(fx, result, ctx) {
  * A phase result read through its cell (#5949): a `run` cell passes or fails
  * with the phase; a `knownRed` cell prints a failure as a known defect and
  * reds a pass as stale, so a fixed issue's cell cannot stay red-with-issue.
+ * A failed precondition is a plain fail in either kind: the phase never
+ * reached the step the knownRed mark names.
  */
-function cellVerdict(cell, ok, detail) {
-	if (cellKind(cell) !== "knownRed")
+function cellVerdict(cell, ok, detail, precondition) {
+	if (cellKind(cell) !== "knownRed" || precondition)
 		return { state: ok ? "pass" : "fail", detail };
 	return ok
 		? {
