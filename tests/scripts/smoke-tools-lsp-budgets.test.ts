@@ -906,6 +906,8 @@ interface StubOpts {
 	isOptInAuxiliaryServerId?: (serverId: string) => boolean;
 	logReadFails?: boolean;
 	flushFails?: boolean;
+	/** Roll the log over as each touch's row lands, as ndjson-logger does. */
+	rollOver?: boolean;
 	symlinkDocument?: boolean;
 	wireSpelling?: boolean;
 	dirtyTails?: boolean;
@@ -1118,6 +1120,11 @@ async function runStubbedBudgets(opts: StubOpts) {
 								});
 								sink.log(row);
 								if (opts.trace?.mode === "duplicate") sink.log(row);
+							}
+							if (opts.rollOver) {
+								await sink.flush();
+								fs.renameSync(logPath, `${logPath}.1`);
+								fs.writeFileSync(logPath, `{"n":${touchTexts.length}}\n`);
 							}
 							touchTexts.push(text);
 							return scripted ?? opts.touches[touchIndex++];
@@ -2422,6 +2429,26 @@ describe("warm-clean touch traces (#6175)", () => {
 			}
 		},
 	);
+
+	// Recurrence (#6475): a rollover between a touch and the read of its row
+	// left the trace with no row for it.
+	it("keeps a touch's row when the log rolls over after it", async () => {
+		const { text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, lang: "vue", serverHint: "probe" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				{ diags: [], confirmation: "unconfirmed" },
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			rollOver: true,
+		});
+		const judged = parseTouchMeasurementRows(text).traces.filter(
+			(row) => row.cell === "warm-clean",
+		);
+		expect(judged.map((row) => row.evidence)).toEqual(["observed", "observed"]);
+	});
 });
 
 describe("budget baseline gating through runLspBudgets", () => {

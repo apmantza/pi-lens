@@ -175,6 +175,7 @@ export const HOT_PATH_PATHS = [
 	"scripts/hot-path-sample.mjs",
 	"scripts/check-hot-path-latency.mjs",
 	"scripts/lib/latency-stats.mjs",
+	"scripts/lib/drive-edit.mjs",
 	"scripts/lib/process-scan.mjs",
 	"scripts/lib/process-scan.d.mts",
 	"scripts/ci-changed-files.mjs",

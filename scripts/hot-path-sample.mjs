@@ -68,6 +68,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { latencyRows } from "./lib/drive-edit.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 
@@ -353,9 +354,8 @@ async function timeEditRoundTrip(imp, handlers, project) {
 	const before = fs.readFileSync(file, "utf8");
 	const ctx = makeCtx(project);
 	const latency = await imp("clients/latency-logger.js");
-	await latency.flushLatencyLog();
-	const logPath = latency.getLatencyLogPath();
-	const logStart = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
+	const log = latencyRows(latency);
+	const mark = await log.mark();
 
 	const tool_call_first_touch = await timed(() =>
 		toolCall(
@@ -401,15 +401,9 @@ async function timeEditRoundTrip(imp, handlers, project) {
 			ctx,
 		),
 	);
-	await latency.flushLatencyLog();
-	const rows = fs
-		.readFileSync(logPath, "utf8")
-		.slice(logStart)
-		.split("\n")
-		.filter(
-			(line) =>
-				line.includes('"type":"tool_result"') && line.includes("edited.ts"),
-		).length;
+	const rows = (await log.since(mark)).filter(
+		(row) => row.type === "tool_result" && row.filePath?.endsWith("edited.ts"),
+	).length;
 	if (rows === 0) {
 		throw new Error(
 			"tool_result_edit: no tool_result latency row for the edit",
@@ -440,9 +434,8 @@ async function timeToolCallsAtOvercapHome(imp, handlers, scratch) {
 		);
 	}
 	const latency = await imp("clients/latency-logger.js");
-	await latency.flushLatencyLog();
-	const logPath = latency.getLatencyLogPath();
-	const before = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
+	const log = latencyRows(latency);
+	const mark = await log.mark();
 	const pinned = ["HOME", "USERPROFILE", "GIT_CEILING_DIRECTORIES"].map(
 		(name) => [name, process.env[name]],
 	);
@@ -470,12 +463,9 @@ async function timeToolCallsAtOvercapHome(imp, handlers, scratch) {
 			else process.env[name] = value;
 		}
 	}
-	await latency.flushLatencyLog();
-	const rows = fs
-		.readFileSync(logPath, "utf8")
-		.slice(before)
-		.split("\n")
-		.filter((line) => line.includes('"opaque_mutation_prescan"')).length;
+	const rows = (await log.since(mark)).filter(
+		(row) => row.phase === "opaque_mutation_prescan",
+	).length;
 	if (rows !== TOOL_CALLS) {
 		throw new Error(
 			`tool_call_bash_home_overcap: ${rows} opaque_mutation_prescan rows for ${TOOL_CALLS} calls`,

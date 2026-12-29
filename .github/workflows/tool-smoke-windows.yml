@@ -22,7 +22,7 @@ name: Tool smoke Windows subset (weekly)
 # stays in the list: that red is the signal this workflow exists to raise.
 #
 # Separate from `tool-smoke.yml` on purpose: a second cron in that file would
-# start every job there (the Sonar gate, the refresh PRs, the notifiers) at the
+# start every job there (the refresh PRs, the notifiers) at the
 # weekly time, and each job's `if:` would need a schedule discriminator.
 #
 # Write scopes (#4077): the smoke job holds read scopes only and runs on a
