@@ -207,6 +207,7 @@ import {
 	absorbLatePrimaryBlockers,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
+	startLateReads,
 	deliveredLateAnswer,
 	judgeLateAnswer,
 	untoldLateFindings,
@@ -6741,18 +6742,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 		try {
 			const service = getLSPService();
+			const reads = startLateReads(byFile, (filePath, filePairs) =>
+				readLateAnswers({
+					service,
+					runtime,
+					filePath,
+					pairs: filePairs,
+					sessionId: drainSessionId,
+					confirmBy: lateConfirmBy,
+					signal: deps.signal,
+				}),
+			);
 			for (const [lateAuxPath, pairs] of byFile) {
 				let cached: Map<string, LateAnswerEntry>;
 				try {
-					cached = await readLateAnswers({
-						service,
-						runtime,
-						filePath: lateAuxPath,
-						pairs,
-						sessionId: drainSessionId,
-						confirmBy: lateConfirmBy,
-						signal: deps.signal,
-					});
+					cached = await (reads.get(lateAuxPath) as Promise<typeof cached>);
 				} catch {
 					// #2027 round-1 P3-2 / #2167 R2-2: a transient probe rejection
 					// tells us nothing about the pair's content, so treat it like the

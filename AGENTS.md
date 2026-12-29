@@ -466,7 +466,7 @@ owner to call and extend even where its concern also appears under
 | Finding policy | `clients/dispatch/finding-policy.ts` (`applyPushedFindingPolicy`, `applyFindingPolicy`, `applyLspFindingPolicy`) | An inline-ignore, disposition, or policy filter re-derived at a consumer. |
 | Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
 | Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
-| Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale. |
+| Late language-server answer | `clients/late-answer-drain.ts` (`judgeLateAnswer`; `readLateAnswers`, which asks the holding client through `LSPService.confirmCachedAnswer`, #6162) | A turn-end, settle or commit-gate reader deciding for itself whether a late answer is in, gone or stale, or sending its own diagnostic request. |
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
 | Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun` for CLI runs, `finishLaneRun` for the in-process lanes: the language server, tree-sitter, fact rules, ast-grep-napi, each saying clean only from `checkCompleted`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
@@ -602,7 +602,10 @@ The four primary host hooks are:
   touch leaves one pair per primary and session, kept after its answer because
   the server may replace it; a touch with no session makes no second one. An
   edit moves findings nobody was told onto the pair (`carryUntoldFindings`);
-  they are told once, as a warning, unless the server publishes anything newer.
+  they are told once, as a warning, unless the server publishes anything newer. A
+  primary with document pull that is still owed an answer is sent one
+  `textDocument/diagnostic` per reader, about bytes the disk still holds, since
+  it may publish nothing (#6162).
 - Only the write/edit `tool_result` path may block the host; `session_start`, `turn_end`, `agent_before_settle`, `agent_end`, `agent_settled`, and read-only `tool_result` are bounded by the outer wall; new hook awaits register in `tests/config/hook-await-bounds.test.ts`.
 
 `RuntimeCoordinator.recordProjectMutation` is the one mutation bookkeeping seam.

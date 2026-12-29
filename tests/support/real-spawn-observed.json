@@ -408,6 +408,10 @@
       "spawn:which via tests/clients/lsp/groovy-launch-5123.test.ts:109"
     ]
   },
+  "clients/lsp/late-pull-answer-6162.test.ts": {
+    "reason": "#6162: the defect is the order on the wire (a late reply to a cancelled request, then a second request), which only a real child over stdio produces; a stub client would answer what the test told it",
+    "routes": ["spawn:node via tests/support/fake-lsp-server.ts:69"]
+  },
   "clients/lsp/launch.test.ts": {
     "reason": "starts real `getconf` child process(es) (exec, execFile), called from the file itself (tests/clients/lsp/launch.test.ts:71), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

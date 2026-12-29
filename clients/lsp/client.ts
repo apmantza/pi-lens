@@ -792,6 +792,16 @@ export interface LSPClientInfo {
 	 *  since it started? Until then nothing says it will ever answer. */
 	hasSpoken?(): boolean;
 	/**
+	 * #6162: send this document's `textDocument/diagnostic` once, through the
+	 * ordinary pull path, so its answer is stored like any other. `false` when
+	 * nothing went out. Optional: a double without it is never asked.
+	 */
+	requestDocumentPull?(
+		filePath: string,
+		budgetMs: number,
+		abortSignal?: AbortSignal,
+	): Promise<boolean>;
+	/**
 	 * #6094 r3: when a send last CHANGED this document's bytes on this
 	 * client (a re-send of the same bytes keeps the stamp), through the
 	 * sent-content record. Optional beside `getSentContent`.
@@ -10337,6 +10347,16 @@ export async function createLSPClient(options: {
 
 		get diagnosticsVersion() {
 			return state.evidence.diagnosticsVersion;
+		},
+
+		async requestDocumentPull(filePath, budgetMs, abortSignal) {
+			const outcome = await clientRequestPullDiagnostics(
+				state,
+				filePath,
+				budgetMs,
+				abortSignal,
+			);
+			return !(outcome.status === "unavailable" && outcome.unsent);
 		},
 
 		async waitForDiagnostics(

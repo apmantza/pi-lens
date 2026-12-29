@@ -267,6 +267,7 @@ const DELAY_AFTER_FIRST_PULL_MS = Number.parseInt(
 // a -32603 error (not a refusal) and every later one normally: a server that
 // fails one pull and then answers.
 let errorFirstPullSpent = false;
+let delayedOnePull = false;
 // `FAKE_LSP_DELAY_FIRST_PULL=1` counts the first pull as already served, so
 // `FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS` delays it too (#4322: a server that is
 // slow from its very first answer, with no earlier case priming it).
@@ -2770,6 +2771,15 @@ function handle(raw) {
 			});
 			return;
 		}
+		// #6162: every document pull after the first is answered with an error.
+		if (process.env.FAKE_LSP_ERROR_PULLS_AFTER_FIRST === "1" && delayedOnePull) {
+			send({
+				jsonrpc: "2.0",
+				id: data.id,
+				error: { code: -32603, message: "fake pull failed" },
+			});
+			return;
+		}
 		const text = openDocuments.get(data.params?.textDocument?.uri) ?? "";
 		const uri = data.params?.textDocument?.uri;
 		if (answerScriptedPull(data.id, uri)) return;
@@ -2859,6 +2869,15 @@ function handle(raw) {
 			loadAfterPull(uri);
 		};
 		pullCount += 1;
+		// #6162: a server that is late once: only one document pull waits, the
+		// first, or the one numbered by `FAKE_LSP_DELAY_ONLY_PULL_NUMBER`.
+		const firstPullDelayMs = Number(process.env.FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS ?? 0);
+		const delayedPull = Number(process.env.FAKE_LSP_DELAY_ONLY_PULL_NUMBER ?? 1);
+		if (firstPullDelayMs > 0 && pullCount === delayedPull) {
+			delayedOnePull = true;
+			setTimeout(sendPullResponse, firstPullDelayMs).unref?.();
+			return;
+		}
 		if (pullCount > 1 && DELAY_AFTER_FIRST_PULL_MS > 0) {
 			setTimeout(sendPullResponse, DELAY_AFTER_FIRST_PULL_MS).unref?.();
 			return;

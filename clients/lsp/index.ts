@@ -3027,6 +3027,9 @@ export class LSPService {
 				aboutHash?: string | undefined;
 				/** #6417: {@link confirmCachedAnswer} can prove it. */
 				confirmable?: boolean;
+				/** #6162: {@link confirmCachedAnswer} can request the answer,
+				 *  about the held bytes with this hash. */
+				requestableHash?: string | undefined;
 				/** #6369: when the content the server holds was sent; absent while
 				 *  a send is queued or running, or with no record. */
 				sentAtMs?: number | undefined;
@@ -3052,6 +3055,7 @@ export class LSPService {
 				unattributed?: boolean;
 				aboutHash?: string | undefined;
 				confirmable?: boolean;
+				requestableHash?: string | undefined;
 				sentAtMs?: number | undefined;
 				hasSpoken?: boolean;
 				notifyStallDemoted?: boolean;
@@ -3153,6 +3157,12 @@ export class LSPService {
 				answerRecoveryOwed: backlog?.recoveryOwed === true,
 				unattributed,
 				...(confirmable && { confirmable }),
+				// #6162: by negotiated capability, never by server id.
+				...(!confirmable &&
+					!isAuxiliary(server) &&
+					client.getWorkspaceDiagnosticsSupport?.().mode === "pull" && {
+						requestableHash: sent?.hash,
+					}),
 				aboutHash:
 					backlog?.currentAnswer !== true || confirmable
 						? undefined
@@ -3189,12 +3199,19 @@ export class LSPService {
 	}
 
 	/**
-	 * #6417: ask tsserver for its whole verdict on the bytes it was last sent,
-	 * where its publication names neither the bytes nor what was checked.
-	 * `undefined` when it did not answer, or when the text it holds may have
-	 * changed around the ask. The caller compares `aboutHash` with
-	 * the disk after this returns, so a file that changed meanwhile keeps its
-	 * rows. Never spawns, never sends the document.
+	 * Ask the client that holds the document for its server's verdict on the
+	 * bytes it holds. Never spawns, never sends the document, and asks nothing
+	 * while a send is queued or running.
+	 *
+	 * #6162: a server with document pull gets one `textDocument/diagnostic`.
+	 * The answer is stored by the client's own pull path, so the caller reads it
+	 * from the cache; `"requested"` says a request went out.
+	 *
+	 * #6417: otherwise tsserver is asked, where its publication names neither the
+	 * bytes nor what was checked, and its findings are returned. `undefined`
+	 * when it did not answer, or when the text it holds may have changed around
+	 * the ask. The caller compares `aboutHash` with the disk after this returns,
+	 * so a file that changed meanwhile keeps its rows.
 	 */
 	async confirmCachedAnswer(
 		filePath: string,
@@ -3206,12 +3223,21 @@ export class LSPService {
 				diags: import("./client.js").LSPDiagnostic[];
 				aboutHash: string;
 		  }
+		| "requested"
 		| undefined
 	> {
 		if (this.checkDestroyed()) return undefined;
 		const client = this.clientHolding(filePath, serverId)?.[1];
 		const aboutHash = heldSendOn(client, filePath)?.hash;
 		if (!client || aboutHash === undefined) return undefined;
+		if (client.getWorkspaceDiagnosticsSupport?.().mode === "pull") {
+			const sent = await client.requestDocumentPull?.(
+				filePath,
+				deadlineAt - Date.now(),
+				abortSignal,
+			);
+			return sent ? "requested" : undefined;
+		}
 		const diags = await attemptTsserverSyncDiagnostics(
 			filePath,
 			tsserverSyncChannel(client, deadlineAt, abortSignal),
