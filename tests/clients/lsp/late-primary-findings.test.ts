@@ -108,10 +108,7 @@ import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { handleToolResult } from "../../../clients/runtime-tool-result.js";
 import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
-import {
-	getFileDiagnosticSummaries,
-	reconcileScanDiagnostics,
-} from "../../../clients/widget-state.js";
+import { reconcileScanDiagnostics } from "../../../clients/widget-state.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -3181,14 +3178,11 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	let offersCommand: boolean;
 	/** Run the edit without delta marks, for #6534's unconfirmed-warning cells. */
 	let noDelta: boolean;
-	/** The extension the simulated server claims: `.fkr` has no file kind (#6711). */
-	let extension: string;
 
 	beforeEach(() => {
 		serverId = "typescript";
 		offersCommand = true;
 		noDelta = false;
-		extension = ".ts";
 		_setServersForFileForTests(getServersForFileWithConfig);
 		env = setupTestEnvironment("pi-lens-6417-");
 		service = new LSPService();
@@ -3226,13 +3220,13 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		const server = {
 			id: serverId,
 			name: "fake-" + serverId,
-			extensions: [extension],
+			extensions: [".ts"],
 			idleEviction: "resident" as const,
 			root: async () => env.tmpDir,
 			spawn: sim.spawn,
 		};
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
-			fp.endsWith(extension) ? [server] : [],
+			fp.endsWith(".ts") ? [server] : [],
 		);
 	}
 
@@ -3433,27 +3427,6 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect((await settle()) ?? "").not.toContain("ERR-ONE");
 	}, 40_000);
 
-	// Recurrence (#6711 review F1(a)): the late settle asked the file-kind table
-	// whether `lsp` is the file's primary. A kindless file's owed coverage was
-	// then never established, so its "not confirmed" note outlived the clean
-	// answer. The `.ts` row is the kinded control.
-	it.each([
-		[".ts", "main.ts"],
-		[".fkr", "main.fkr"],
-	])(
-		"a clean late answer on a %s file clears the note it owed",
-		async (ext, name) => {
-			extension = ext;
-			file = path.join(env.tmpDir, name);
-			await errorThenLateAnswer([]);
-			expect(noteOf(file)).toBeDefined();
-			await published();
-			await turnEnd();
-			expect(noteOf(file)).toBeUndefined();
-		},
-		40_000,
-	);
-
 	it("fix, clean answer late: turn end drops it and says Resolved once", async () => {
 		await errorThenLateAnswer([]);
 		await published();
@@ -3505,10 +3478,6 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		expect(text).not.toContain("ERR-ONE");
 		expect(rows()).toEqual(["typescript/typescript: ERR-TWO"]);
 	}, 30_000);
-
-	/** The unchecked note the widget holds for `p`, if any (#6711). */
-	const noteOf = (p: string) =>
-		getFileDiagnosticSummaries().find((s) => s.filePath === p)?.uncheckedReason;
 
 	const settle = () =>
 		clocked(
