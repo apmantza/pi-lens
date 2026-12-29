@@ -3,4 +3,4 @@ section: Added
 audience: internal
 ---
 
-- A driver runs a real pi session against a real language server and judges what the agent reads when a diagnostic arrives late; the nightly does not call it yet. (refs #6475)
+- The tool-smoke nightly has a new gating step, `--lsp-late-delivery`: a real pi session edits a seeded file on each language server, and the row judges what the agent reads when the diagnostic arrives late. The local nightly runs it too. (refs #6475)
