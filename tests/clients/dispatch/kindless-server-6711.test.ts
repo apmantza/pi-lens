@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
 	dispatchLintWithResult,
 	getAvailableRunners,
@@ -47,10 +47,14 @@ const pi = (noLsp = false) => ({
 describe("a language server with no file kind (#6711)", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 
-	beforeAll(async () => {
+	beforeAll(() => {
 		setProjectTrustState("trusted");
 		env = setupTestEnvironment("pi-lens-kindless-");
 		fs.mkdirSync(path.join(env.tmpDir, ".pi-lens"), { recursive: true });
+	});
+
+	// Per test: one of them replaces the config file.
+	beforeEach(async () => {
 		fs.writeFileSync(
 			path.join(env.tmpDir, ".pi-lens", "lsp.json"),
 			JSON.stringify({
@@ -61,6 +65,7 @@ describe("a language server with no file kind (#6711)", () => {
 				},
 			}),
 		);
+		resetLSPConfigStateForTests();
 		await initLSPConfig(env.tmpDir);
 	});
 
