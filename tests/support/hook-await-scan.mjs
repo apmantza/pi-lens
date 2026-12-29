@@ -21,6 +21,7 @@ import { lineContentHash } from "../../clients/read-guard.js";
 import {
 	listSourceFiles,
 	matchingCloseIndex,
+	nextNonSpace,
 	readWalkedFile,
 	relativePosix,
 	stableOccurrenceKey,
@@ -30,45 +31,26 @@ import {
 export const DEFINITION_FILE = "clients/deadline-utils.ts";
 /** An `await` token that is a KEYWORD, not a property name or an identifier tail. */
 const AWAIT_TOKEN = /(?<![.\w$])await(?![\w$])/g;
+/** Every mention of the `Promise` global, value or type. */
+const PROMISE_TOKEN = /(?<![\w$])Promise(?![\w$])/g;
 /**
- * A `Promise.race(` or `Promise.any(` call head, with or without type
- * arguments (`Promise.race<T>(`). `Promise.any([work, delay])` is the same
- * shape as a `Promise.race` with a timer arm — first settlement wins either
- * way — so a hand-rolled bound spelled with `any` instead of `race` must not
- * slip past this scan (#2530 round 3 F3). A generic call used to read as no
- * call at all (the `<` sat between `race` and `(`), which hid the 3-way
- * client-wait race in `clients/lsp/index.ts`.
+ * What may follow a `Promise` mention that is neither a race nor a timer: type
+ * arguments, or a static that settles on its own inputs. `race` and `any` are
+ * absent on purpose, and so is `withResolvers`, whose settle functions leave
+ * the call.
  */
-const RACE_TOKEN = /\bPromise\s*\.\s*(?:race|any)\s*(?:<[^()]*>\s*)?\(/g;
+const HARMLESS_AFTER_PROMISE =
+	/^\s*(?:<|\.\s*(?:all|allSettled|resolve|reject)(?![\w$]))/;
+/** Anything that arms a timer, a renamed or injected `setTimeout` included. */
+const TIMER_ARM = /setTimeout|setInterval|\bAbortSignal\s*\.\s*timeout/;
 /**
- * Every OTHER way to reach `Promise.race`/`Promise.any`: a bare property read
- * (`Promise.race.bind(Promise)`, `const r = Promise.race`), a computed access
- * (`Promise["race"]`; string contents are blanked before the scan, so the
- * bracket itself is the evidence) and a destructure (`const { race } =
- * Promise`). The arms of a race reached this way are not in the call's own
- * parentheses, so the scan cannot see a timer there; it refuses the form
- * instead of guessing (a gate admits the known-good call form and refuses
- * every other, #3134's lesson and AGENTS.md shape 69).
+ * `setTimeout` read as a value (`const arm = setTimeout`, `import { setTimeout
+ * as delay }`): the timer is then armed under a name the scan does not know.
  */
-const RACE_REFERENCE =
-	/\bPromise\s*\.\s*(?:race|any)\b(?!\s*(?:<[^()]*>\s*)?\()|\bPromise\s*\[|\{[^{}]*\b(?:race|any)\b[^{}]*\}\s*=\s*Promise\b/g;
-/** A timer arm: the shape that makes a race a hand-rolled bound. */
-const TIMER_ARM = /\bsetTimeout\s*\(|\bAbortSignal\s*\.\s*timeout\s*\(/;
-/**
- * How far ABOVE a `Promise.race(`/`Promise.any(` to look for the timer that
- * feeds it.
- *
- * The inline arm (`new Promise((r) => setTimeout(r, ms))` written straight
- * into the race) is the minority spelling. The dominant one hoists the arm
- * into a named local a few lines up — `clients/format-service.ts`'s
- * `timeoutPromise`, `clients/runtime-session.ts`'s
- * `readSequenceWithBudget` — and an inline-only detector called both of them
- * clean, which for a guard is the failure direction that hides. The window is
- * a line count rather than a scope walk for the same reason the rest of this
- * file is: a partial scope walk produces false negatives, a window produces
- * false positives, and a false positive is a table entry a reviewer reads.
- */
-const RACE_TIMER_WINDOW = 25;
+const TIMER_REFERENCE =
+	/(?<!typeof\s+)(?<![\w$])setTimeout(?![\w$])(?!\s*(?:\?\.\s*)?\()/g;
+/** An executor's parameter list: plain names only. */
+const EXECUTOR_PARAMS = /^\(\s*(?:\(([\w$\s,]*)\)|([\w$]+))\s*=>/;
 /** The only call shape that carries a real bound. See {@link SWEEP_HEURISTIC_LIMITS}. */
 const BOUNDED_CALL = /^\s*bounded\s*\(/;
 /**
@@ -132,27 +114,75 @@ export function findUnboundedAwaitLines(stripped) {
 	}
 	return [...hits].sort((a, b) => a - b);
 }
+/** The index just past a `<...>` list starting at `open`; `=>` closes nothing. */
+function afterTypeArguments(stripped, open) {
+	let depth = 0;
+	for (let i = open; i < stripped.length; i++) {
+		if (stripped[i] === "<") depth++;
+		else if (stripped[i] === ">" && stripped[i - 1] !== "=" && --depth === 0) {
+			return i + 1;
+		}
+	}
+	return stripped.length;
+}
 /**
- * Every hand-rolled timeout race LINE in one already-stripped source,
- * 1-based: a `Promise.race(`/`Promise.any(` whose own arguments, or the 25
- * lines above it, spell a timer; and every reference to either that is not a
- * direct call ({@link RACE_REFERENCE}), whose arms cannot be read.
+ * Is this `new Promise(...)` argument text free of a timer race? True when it
+ * arms no timer, or when it is a plain delay: one `setTimeout` whose own
+ * parentheses hold every use of the executor's settle parameters, so nothing
+ * but the timer can settle it.
+ */
+function isTimerFreeOrDelay(executor) {
+	const arm = TIMER_ARM.exec(executor);
+	if (!arm) return true;
+	const call = /^setTimeout\s*\(/.exec(executor.slice(arm.index));
+	const params = EXECUTOR_PARAMS.exec(executor);
+	if (!call || !params) return false;
+	const open = arm.index + call[0].length - 1;
+	const close = matchingCloseIndex(executor, open, "(", ")");
+	const outside =
+		executor.slice(params[0].length, open) + executor.slice(close + 1);
+	const names = (params[1] ?? params[2]).split(",").map((name) => name.trim());
+	const used = new Set(outside.match(/[\w$]+/g));
+	return !names.some((name) => used.has(name));
+}
+/**
+ * Every line in one already-stripped source, 1-based, that spells a hand-rolled
+ * timeout race or a form this scan cannot read as something else (#6387).
+ *
+ * It classifies each `Promise` mention and admits only type uses, `instanceof`,
+ * the statics in {@link HARMLESS_AFTER_PROMISE}, and a `new Promise` that
+ * {@link isTimerFreeOrDelay} accepts. Every `race` and `any` is a hit whether
+ * or not a timer is in view: the timer arm may be built in a helper, and a
+ * line window missed the one `clients/lsp/client.ts` arms 50 lines up.
  */
 export function findHandRolledRaceLines(stripped) {
-	const hits = new Set();
-	const lines = stripped.split("\n");
-	for (const match of stripped.matchAll(RACE_REFERENCE)) {
-		hits.add(lineOf(stripped, match.index));
+	const offsets = [...stripped.matchAll(TIMER_REFERENCE)].map((m) => m.index);
+	for (const { index } of stripped.matchAll(PROMISE_TOKEN)) {
+		const end = index + "Promise".length;
+		const before = stripped.slice(Math.max(0, index - 60), index);
+		if (/\bnew\s+(?:globalThis\s*\.\s*)?$/.test(before)) {
+			let open = nextNonSpace(stripped, end);
+			if (stripped[open] === "<") {
+				open = nextNonSpace(stripped, afterTypeArguments(stripped, open));
+			}
+			const close =
+				stripped[open] === "("
+					? matchingCloseIndex(stripped, open, "(", ")")
+					: -1;
+			if (close !== -1 && isTimerFreeOrDelay(stripped.slice(open, close + 1))) {
+				continue;
+			}
+		} else if (
+			/\binstanceof\s+$/.test(before) ||
+			HARMLESS_AFTER_PROMISE.test(stripped.slice(end, end + 60))
+		) {
+			continue;
+		}
+		offsets.push(index);
 	}
-	for (const match of stripped.matchAll(RACE_TOKEN)) {
-		const line = lineOf(stripped, match.index);
-		const args = callArguments(stripped, match.index + match[0].length - 1);
-		const above = lines
-			.slice(Math.max(0, line - 1 - RACE_TIMER_WINDOW), line - 1)
-			.join("\n");
-		if (TIMER_ARM.test(args) || TIMER_ARM.test(above)) hits.add(line);
-	}
-	return [...hits].sort((a, b) => a - b);
+	return [...new Set(offsets.map((offset) => lineOf(stripped, offset)))].sort(
+		(a, b) => a - b,
+	);
 }
 /**
  * A CALL to {@link DEFINITION_FILE}'s `bounded()`, as opposed to any of the

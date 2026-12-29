@@ -23,6 +23,7 @@ import { writeFileAtomic } from "../atomic-write.js";
 import { acquireQuarantinePidFileLock } from "../bounded-pid-file-lock.js";
 import { hashContentBytes } from "../content-stamp.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
+import { timerDelay } from "../env-utils.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "../spawn-output-cap.js";
 import type { LSPCodeAction, LSPDiagnostic } from "../lsp/client.js";
 import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
@@ -597,7 +598,7 @@ function requestOverWarmIpc<TResponse, TRequest extends object = object>(
 		socket.setEncoding("utf8");
 		const timer = setTimeout(
 			() => finish({ available: false, reason: "timeout" }),
-			timeoutMs,
+			timerDelay(timeoutMs),
 		);
 		timer.unref();
 		socket.on("connect", () => {

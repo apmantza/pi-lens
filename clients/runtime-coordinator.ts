@@ -41,7 +41,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { writeOrderToken } from "./write-ordering-guard.js";
 import { retireWidgetCitedRows } from "./widget-state.js";
 import { getProcessSingleton } from "./process-singletons.js";
-import { timerDelay } from "./env-utils.js";
+import { withDeadline } from "./deadline-utils.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import {
 	canWriteAnalysisRoot,
@@ -1794,10 +1794,6 @@ export class RuntimeCoordinator {
 			this._turnEndCascadeSettleStarts.set(settleToken, Date.now());
 		}
 
-		// The losing timer is cleared on every exit: when the cascades settle
-		// first it would otherwise stay pending for the whole wait, up to 24.8
-		// days with the ceiling (#4907).
-		let settleTimer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			// Track per-promise settlement so promises still in flight at the cap can be
 			// carried over. A settled entry records its run; an unsettled one is re-parked.
@@ -1815,16 +1811,13 @@ export class RuntimeCoordinator {
 				return entry;
 			});
 
-			// Capped at the timer ceiling: both callers pass an env-read wait, and
-			// Node arms a longer delay as 1 ms (#4907).
-			const timeout = new Promise<void>((resolve) => {
-				settleTimer = setTimeout(resolve, timerDelay(maxWaitMs));
-				settleTimer.unref?.();
+			// At least 1 ms: `withDeadline` does not wait at all for a budget of 0,
+			// and a wait of 0 still has to count cascades that already finished.
+			await withDeadline(Promise.allSettled(tracked.map((t) => t.promise)), {
+				ms: Math.max(1, maxWaitMs),
+				onTimeout: "undefined",
+				unref: true,
 			});
-			await Promise.race([
-				Promise.allSettled(tracked.map((t) => t.promise)),
-				timeout,
-			]);
 
 			let settled = 0;
 			let timedOut = 0;
@@ -1846,7 +1839,6 @@ export class RuntimeCoordinator {
 			}
 			return { settled, timedOut };
 		} finally {
-			clearTimeout(settleTimer);
 			if (settleToken !== undefined) {
 				this._turnEndCascadeSettleStarts.delete(settleToken);
 			}
