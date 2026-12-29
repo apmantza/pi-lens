@@ -3713,8 +3713,7 @@ describe("#5885 — a capture bound the file pins also lifts the per-turn budget
 	it("arms an observation whose stat stalls 700 ms under the file's pins", async () => {
 		// RECURRENCE GUARDED: #5885. The pins widen the capture bound to 30 s,
 		// yet the arm also took the 600 ms per-turn budget as its timeout, so one
-		// stalled stat refused the observation. The real 700 ms stall is the
-		// point: the arm's bound is a wall-clock timeout.
+		// stalled stat refused the observation.
 		const env = setupTestEnvironment("pi-lens-5885-turn-budget-");
 		const realStat = fs.promises.stat.bind(fs.promises);
 		vi.useFakeTimers();
