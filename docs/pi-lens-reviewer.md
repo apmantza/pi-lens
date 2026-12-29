@@ -45,7 +45,10 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   "Seam owners" table, or confirm by grep that the table has no owner
   for it. A branch that re-derives an owner's rule is a shape-83
   finding, severity by the drift it allows (#6149 r3, maintainer
-  decision 2026-12-14).
+  decision 2026-12-14). An exported function, constant or table that
+  the diff adds to decide something another module would otherwise re-derive
+  (the list above), with no table row in the same PR, is a finding too, even
+  with one caller today. A type or a helper that decides nothing needs no row.
 - **Wait-deadline screen.** A hand-rolled wait deadline or sleep in a new change is a finding when the deadline seam (`clients/deadline-utils.ts`) covers it.
 - **Test-time mark.** When `Test growth (advisory)` marks the PR, accept or
   refuse the reason its body states; a missing or refused reason is a finding.
@@ -398,10 +401,8 @@ instead of rebuilding the probe.
   count). A regression the body does not name and justify is a finding (#4344
   r1: replay went from 6 ms to 321 ms; #4368 r1: import extraction took 190 ms
   at 1.6k lines and 9.2 s at 12k). Read the `Hot-path latency` job
-  summary on the head (#4363) first; it covers `session_start`, dispatch and
-  replay, and a red there is a finding unless the body justifies it. Green
-  means no regression of 1.25x and 5 ms; a "slower, below threshold" row is
-  still a number to read.
+  summary on the head first (`docs/pi-lens-subagent.md` "Evidence and
+  reporting"); a red there is a finding unless the body justifies it.
 - **Shutdown-path parity.** When the diff moves or rewraps code that stops a
   child (a server, a client, a spawned tool), compare the stop path before and
   after: does the child still get its graceful signal (stdin end, shutdown
@@ -488,9 +489,6 @@ From the second verify round on, only a regression in the lines the last round
 changed, a CI red, or an unfixed earlier finding blocks. The reviewer files a
 new finding on untouched code, or records it as a hypothesis.
 
-- **Verdict checks rest on structured input.** A check that decides a verdict
-  follows `docs/engineering-principles.md` §1 "A verdict never rests on a regex
-  over open input" (#6405 B14, #6399, #6402).
 - **New census and ratchet findings.** A new fail-closed census or ratchet
   needs fire data or a named recurrence before it is written. Once a NEW
   census has not caught a real regression, a new spelling that escapes it is an
