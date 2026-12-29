@@ -346,6 +346,31 @@ describe("assembleBudgetedText (#6680)", () => {
 		expect(disclosureCalls).toBeLessThanOrEqual(50);
 	});
 
+	// #6691 r2 FAIL: a block's protected prefix is never popped, even by
+	// the deficit pops the disclosure itself forces after the initial fit;
+	// higher-priority poppable lines shed instead.
+	it("never pops a protected prefix when the disclosure forces deficit pops", () => {
+		const result = assembleBudgetedText(
+			{
+				before: [],
+				blocks: [
+					["primary-1 " + "x".repeat(110), "primary-2 " + "x".repeat(110)],
+					["", "File errors:", "missing-row " + "y".repeat(110)],
+				],
+				protectedPrefixCounts: [0, 2],
+			},
+			() => ["d".repeat(120)],
+			300,
+		);
+		expect(result.text).toContain("File errors:");
+		expect(result.text.indexOf("File errors:")).toBeLessThan(
+			result.text.indexOf("d".repeat(10)),
+		);
+		expect(result.text).not.toContain("missing-row");
+		expect(result.text).not.toContain("primary-2");
+		expect(result.text.length).toBeLessThanOrEqual(300);
+	});
+
 	it("returns the text untouched when it fits", () => {
 		const result = assembleBudgetedText(
 			{ before: ["h"], blocks: [["a", "b"]] },
@@ -629,8 +654,42 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 			220,
 		);
 		expect(result.text).not.toContain("primary finding(s) not shown");
+		// #6691 r2 FAIL: only header/trailer lines were dropped and no summary
+		// block exists, so the disclosure must name the non-row lines actually
+		// omitted, never summary rows.
+		expect(result.text).toContain("non-row line(s) not shown");
+		expect(result.text).not.toContain("summary rows not shown");
 		expect(result.keptRowCounts[1]).toBe(0);
 		expect(result.omittedRowsByBlock[1]).toEqual([]);
+	});
+
+	// #6691 r2 FAIL companion: when summary rows really are the only lines
+	// dropped, the fallback still names them.
+	it("keeps the summary-rows disclosure when only summary rows are dropped, header-only drops aside", () => {
+		const rows = Array.from(
+			{ length: 10 },
+			(_, i) => `  - a:rule-${i} [hint] \u00d71 ${"x".repeat(30)}`,
+		);
+		const result = assembleAuxiliaryReport(
+			{
+				before: [],
+				blocks: [
+					{
+						kind: "summary",
+						lines: ["Auxiliary summary header", ...rows],
+						rows,
+						preambleCount: 1,
+					},
+				],
+				ruleOffset: 0,
+			},
+			400,
+		);
+		expect(result.truncatedByChars).toBe(true);
+		expect(result.keptRowCounts[0]).toBeGreaterThan(0);
+		expect(result.keptRowCounts[0]).toBeLessThan(10);
+		expect(result.text).toContain("summary rows not shown");
+		expect(result.text).not.toContain("non-row line(s) not shown");
 	});
 
 	it("preserves `source` from a raw LSP row through convertLspDiagnostics and the widget store, so both surfaces share ts:2345 (#6691 r1 finding 4)", () => {

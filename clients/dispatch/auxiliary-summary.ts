@@ -712,12 +712,16 @@ export interface BudgetedText {
  * the lowest-priority non-empty block, one at a time, rebuilding the
  * disclosure from the exact omitted counts until the text fits. Reserved
  * lines are never dropped; if they alone exceed the budget the text is
- * returned over budget rather than truncated mid-disclosure.
+ * returned over budget rather than truncated mid-disclosure. A block's
+ * protected prefix (`protectedPrefixCounts`, clamped to the block length)
+ * is reserved the same way: pops never take it, so a heading inside its
+ * own block stays above its rows and renders even when every row is popped.
  */
 export function assembleBudgetedText(
 	parts: {
 		before: readonly string[];
 		blocks: string[][];
+		protectedPrefixCounts?: readonly number[];
 		after?: readonly string[];
 	},
 	disclosureFor: (
@@ -762,18 +766,25 @@ export function assembleBudgetedText(
 		}
 		return count === 0 ? 0 : sum + count - 1;
 	};
+	const protectedCounts = parts.blocks.map((block, index) =>
+		Math.max(
+			0,
+			Math.min(parts.protectedPrefixCounts?.[index] ?? 0, block.length),
+		),
+	);
 	const keptCountsForPops = (pops: number): number[] => {
 		const counts = parts.blocks.map((block) => block.length);
 		let remaining = pops;
 		for (let index = counts.length - 1; index >= 0 && remaining > 0; index--) {
-			const take = Math.min(remaining, counts[index]!);
+			const capacity = counts[index]! - protectedCounts[index]!;
+			const take = Math.min(remaining, capacity);
 			counts[index]! -= take;
 			remaining -= take;
 		}
 		return counts;
 	};
 	const totalBlockLines = parts.blocks.reduce(
-		(total, block) => total + block.length,
+		(total, block, index) => total + block.length - protectedCounts[index]!,
 		0,
 	);
 	let low = 0;
@@ -804,7 +815,7 @@ export function assembleBudgetedText(
 			break;
 		let popped = false;
 		for (let index = keptBlocks.length - 1; index >= 0; index--) {
-			if (keptBlocks[index]!.length > 0) {
+			if (keptBlocks[index]!.length > protectedCounts[index]!) {
 				keptBlocks[index]!.pop();
 				popped = true;
 				break;
@@ -911,6 +922,8 @@ export interface AuxiliaryReportBlockSpec<T = unknown> {
 	rows: readonly T[];
 	/** Leading non-row lines (a heading, a blank separator, the summary header). */
 	preambleCount?: number;
+	/** Leading lines the budget never pops (a heading reserved above its rows). */
+	protectedPrefixCount?: number;
 	isErrorRow?: (row: T) => boolean;
 }
 
@@ -1106,6 +1119,9 @@ export function assembleAuxiliaryReport(
 		{
 			before: parts.before,
 			blocks: parts.blocks.map((block) => [...block.lines]),
+			protectedPrefixCounts: parts.blocks.map(
+				(block) => block.protectedPrefixCount ?? 0,
+			),
 			after: parts.after ?? [],
 		},
 		(omitted, kept) => {
@@ -1133,17 +1149,39 @@ export function assembleAuxiliaryReport(
 				clauses.push(
 					`${charErrors} error${charErrors === 1 ? "" : "s"} not shown`,
 				);
+			// #6691 r2 FAIL: the empty-clause fallback names what was actually
+			// dropped -- summary rows only when summary rows were dropped, a
+			// header/trailer-only drop (a stale-age label, say) as non-row
+			// lines, never summary rows for lines that were never summary rows.
+			const droppedSummaryRows =
+				summaryIndex >= 0 && !parts.summaryOutOfRange
+					? realRowCountOf(parts.blocks[summaryIndex]!) -
+						(keptRowCounts[summaryIndex] ?? 0)
+					: 0;
+			let nonRowDropped = 0;
+			parts.blocks.forEach((block, index) => {
+				if (index === summaryIndex && droppedSummaryRows > 0) return;
+				const rowsDropped = realRowCountOf(block) - (keptRowCounts[index] ?? 0);
+				nonRowDropped += Math.max(0, (omitted[index] ?? 0) - rowsDropped);
+			});
+			const fallbackClauses: string[] = [];
+			if (droppedSummaryRows > 0)
+				fallbackClauses.push("summary rows not shown");
+			if (nonRowDropped > 0) fallbackClauses.push("non-row line(s) not shown");
+			const disclosedClauses =
+				clauses.length > 0
+					? clauses
+					: fallbackClauses.length > 0
+						? fallbackClauses
+						: ["line(s) not shown"];
 			const outLines = [
-				`Truncated by the ${maxChars}-char budget (truncatedByChars=true, outputCharCap=${maxChars}, omittedErrors=${(parts.priorOmittedErrors ?? 0) + charErrors}): ${clauses.length > 0 ? clauses.join("; ") : "summary rows not shown"}.`,
+				`Truncated by the ${maxChars}-char budget (truncatedByChars=true, outputCharCap=${maxChars}, omittedErrors=${(parts.priorOmittedErrors ?? 0) + charErrors}): ${disclosedClauses.join("; ")}.`,
 			];
 			if (
 				summaryIndex >= 0 &&
 				!parts.summaryOutOfRange &&
 				(omitted[summaryIndex] ?? 0) > 0
 			) {
-				const summaryBlock = parts.blocks[summaryIndex]!;
-				const droppedSummaryRows =
-					realRowCountOf(summaryBlock) - (keptRowCounts[summaryIndex] ?? 0);
 				const next =
 					(parts.ruleOffset ?? 0) + (keptRowCounts[summaryIndex] ?? 0);
 				if (droppedSummaryRows > 0) {

@@ -4712,6 +4712,36 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
+	// #6691 r2 FAIL (heading order): with surviving file-error rows the
+	// "File errors:" heading must sit immediately before its rows, not after
+	// every block as a reserved after-line.
+	it("#6691 r2 FAIL: the File errors heading renders before its surviving rows", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6691-ferr-order-"),
+		);
+		try {
+			const good = path.join(tmpDir, "good.ts");
+			fs.writeFileSync(good, "export const good = 1;\n");
+			(mocked.service as any).touchFile = vi.fn(async () => ({
+				diags: [diag(1, "primary error", "typescript", 2345)],
+				confirmation: "confirmed",
+			}));
+			const missing = Array.from({ length: 2 }, (_, i) =>
+				path.join(tmpDir, `missing-heading-${i}.ts`),
+			);
+			const result = await runTool({ paths: [good, ...missing] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error");
+			const headingIndex = text.indexOf("File errors:");
+			const firstRowIndex = text.indexOf("missing-heading-");
+			expect(headingIndex).toBeGreaterThanOrEqual(0);
+			expect(firstRowIndex).toBeGreaterThanOrEqual(0);
+			expect(headingIndex).toBeLessThan(firstRowIndex);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("#6680 ruleOffset pages the summary and an out-of-range offset says so with no nextRuleOffset", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-page-"));
 		const file = path.join(tmpDir, "a.ts");

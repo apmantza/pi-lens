@@ -3931,10 +3931,6 @@ async function runBatchFileDiagnostics(
 	}
 	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
 	if (suppressedLine) afterLines.push("", suppressedLine);
-	// #6691 r2 finding 10 (reserved heading): "File errors:" rides the
-	// reserved after lines, so it renders even when the budget pops every
-	// file-error row below; only the rows are budgeted.
-	if (fileErrors.length > 0) afterLines.push("", "File errors:");
 	const assembled = assembleAuxiliaryReport({
 		before: lines,
 		blocks: [
@@ -3967,12 +3963,15 @@ async function runBatchFileDiagnostics(
 			},
 			{
 				// #6691 r1 finding 10: budgeted (lowest priority) with the
-				// assembler's counted omission clause when cut. The heading
-				// is reserved in `afterLines` (r2 finding 10); only rows ride
-				// this block.
+				// assembler's counted omission clause when cut. #6691 r2 FAIL:
+				// the heading is this block's protected prefix (never popped,
+				// counted first), so it renders immediately before its rows
+				// and still renders when every row is popped.
 				kind: "fileErrors",
-				lines: [...fileErrors],
+				lines: fileErrors.length > 0 ? ["", "File errors:", ...fileErrors] : [],
 				rows: fileErrors,
+				preambleCount: fileErrors.length > 0 ? 2 : 0,
+				protectedPrefixCount: fileErrors.length > 0 ? 2 : 0,
 			},
 		],
 		after: afterLines,
