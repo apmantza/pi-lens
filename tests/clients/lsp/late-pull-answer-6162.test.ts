@@ -81,9 +81,9 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		removeTempDirSync(tmp);
 	});
 
-	function register(env: Record<string, string>) {
+	function register(env: Record<string, string>, id = "request-only") {
 		const server = {
-			id: "request-only",
+			id,
 			name: "fake-request-only",
 			extensions: [".fkr"],
 			idleEviction: "resident" as const,
@@ -291,6 +291,16 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		});
 		expect(requests()).toBe(3);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+	}, 30_000);
+
+	// Nightly row typescript7: that id is also the one a tsserver check asks by.
+	it("a document-pull server under the typescript id is requested too", async () => {
+		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" }, "typescript");
+		await write(BROKEN);
+		await sleep(1200);
+		const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(absorbed.recorded).toBe(1);
+		expect(requests()).toBe(2);
 	}, 30_000);
 
 	it("a server without document pull is sent no request", async () => {

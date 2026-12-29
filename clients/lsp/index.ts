@@ -3158,10 +3158,9 @@ export class LSPService {
 				unattributed,
 				...(confirmable && { confirmable }),
 				// #6162: by negotiated capability, never by server id.
-				...(!confirmable &&
-					client.getWorkspaceDiagnosticsSupport?.().mode === "pull" && {
-						requestableHash: sent?.hash,
-					}),
+				...(client.getWorkspaceDiagnosticsSupport?.().mode === "pull" && {
+					requestableHash: sent?.hash,
+				}),
 				aboutHash:
 					backlog?.currentAnswer !== true || confirmable
 						? undefined
