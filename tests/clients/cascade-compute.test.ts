@@ -5749,6 +5749,9 @@ describe("computeCascadeForFile", () => {
 		const OLD = "stale importer error";
 		async function run(options: {
 			commands: string[];
+			mode?: "pull" | "push-only";
+			/** Keep typescript's declared `resendRecheck`. */
+			declared?: boolean;
 			touch: () => Promise<unknown>;
 		}) {
 			const env = setupTestEnvironment("cascade-6708-");
@@ -5783,14 +5786,16 @@ describe("computeCascadeForFile", () => {
 							serverId: "typescript",
 							root: env.tmpDir,
 							operationSupport: {},
-							workspaceDiagnosticsSupport: { mode: "push-only" },
+							workspaceDiagnosticsSupport: {
+								mode: options.mode ?? "push-only",
+							},
 							advertisedCommands: options.commands,
 							rawCapabilityKeys: [],
 						},
 					]),
 					touchFile,
 				});
-				onTestFinished(await undeclaredResendTraits());
+				if (!options.declared) onTestFinished(await undeclaredResendTraits());
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
 				const result = await computeCascadeForFile(primary, env.tmpDir, {
@@ -5814,6 +5819,18 @@ describe("computeCascadeForFile", () => {
 			expect(r.result?.observedNeighborPaths).toEqual([r.neighbor]);
 			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
 			expect(r.result?.unconfirmed).toBeUndefined();
+		});
+
+		it.each([
+			["a diagnostic pull", { commands: [], mode: "pull" as const }],
+			["a declared re-send", { commands: [], declared: true }],
+		])("asks a server that can be asked by %s", async (_how, options) => {
+			const r = await run({
+				...options,
+				touch: async () => ({ diags: [], confirmation: "confirmed" }),
+			});
+			expect(r.touchFile).toHaveBeenCalledTimes(1);
+			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
 		});
 
 		it("still shows the error of a server that cannot be asked (#6500)", async () => {
