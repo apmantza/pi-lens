@@ -1173,12 +1173,12 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		runtime.projectRoot,
 	);
 	const lspAutoTouchEligible = lspCapableFile && !lspAutoTouchSkipped;
-	// A document a live server holds is still synced: that starts nothing, and
-	// the server would otherwise keep text another program has replaced.
+	// A file a live primary server has open is still synced: that starts
+	// nothing, and the server would otherwise keep text another program replaced.
 	const lightModeSkipsWarm =
 		toolName === "read" &&
 		isSubagentSession() &&
-		!peekLSPService()?.hasLiveClientHoldingDocument(filePath);
+		peekLSPService()?.getDocumentUri(filePath) === undefined;
 	const shouldWarmReadLsp =
 		toolName === "read" &&
 		lspAutoTouchEligible &&

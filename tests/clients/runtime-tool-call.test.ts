@@ -35,10 +35,12 @@ import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 // touchFile that resolves immediately is enough to observe its call args.
 const touchFileMock = vi.fn().mockResolvedValue(undefined);
 const getWarmClientForFileMock = vi.fn().mockResolvedValue(undefined);
-const hasLiveClientHoldingDocumentMock = vi.fn((_filePath: string) => false);
+const getDocumentUriMock = vi.fn(
+	(_filePath: string): string | undefined => undefined,
+);
 beforeEach(async () => {
 	await installLspServiceDouble({
-		hasLiveClientHoldingDocument: hasLiveClientHoldingDocumentMock,
+		getDocumentUri: getDocumentUriMock,
 		touchFile: touchFileMock,
 		getWarmClientForFile: getWarmClientForFileMock,
 	});
@@ -1832,7 +1834,7 @@ describe("LSP auto-touch in subagent light mode", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 		_resetSubagentModeForTests();
-		hasLiveClientHoldingDocumentMock.mockReset().mockReturnValue(false);
+		getDocumentUriMock.mockReset().mockReturnValue(undefined);
 	});
 
 	async function autoTouch(
@@ -1900,12 +1902,12 @@ describe("LSP auto-touch in subagent light mode", () => {
 		// The server would otherwise keep the old text of a file another program
 		// changed, and check the next edited file against it.
 		await installLspServiceDouble({
-			hasLiveClientHoldingDocument: hasLiveClientHoldingDocumentMock,
+			getDocumentUri: getDocumentUriMock,
 			touchFile: touchFileMock,
 		});
 		getLSPService();
-		hasLiveClientHoldingDocumentMock.mockImplementation(
-			(filePath) => path.basename(filePath) === "a.ts",
+		getDocumentUriMock.mockImplementation((filePath) =>
+			path.basename(filePath) === "a.ts" ? "file:///a.ts" : undefined,
 		);
 		expect(await autoTouch("read", { PI_SUBAGENT_CHILD: "1" })).toEqual({
 			sources: ["tool_call:read"],

@@ -58,7 +58,6 @@ export function makeLspServiceDouble(
 		getDiagnosticsHealth: vi.fn(() => undefined),
 		getWarmClientForFile: vi.fn(async () => undefined),
 		getOpenDocumentPaths: vi.fn(() => []),
-		hasLiveClientHoldingDocument: vi.fn(() => false),
 		getAliveClientCount: vi.fn(() => 0),
 		getAliveServerIds: vi.fn(() => []),
 		getStatus: vi.fn(() => []),
