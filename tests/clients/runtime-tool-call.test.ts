@@ -18,7 +18,6 @@ import {
 	registerMutationBridge,
 } from "../../clients/mutation-bridge.js";
 import { countFileLines } from "../../clients/read-guard-tool-lines.js";
-import { getLSPService } from "../../clients/lsp/capabilities.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { complexityBaselineKey } from "../../clients/metrics/complexity-baseline.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -35,12 +34,8 @@ import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 // touchFile that resolves immediately is enough to observe its call args.
 const touchFileMock = vi.fn().mockResolvedValue(undefined);
 const getWarmClientForFileMock = vi.fn().mockResolvedValue(undefined);
-const getDocumentUriMock = vi.fn(
-	(_filePath: string): string | undefined => undefined,
-);
 beforeEach(async () => {
 	await installLspServiceDouble({
-		getDocumentUri: getDocumentUriMock,
 		touchFile: touchFileMock,
 		getWarmClientForFile: getWarmClientForFileMock,
 	});
@@ -1834,7 +1829,6 @@ describe("LSP auto-touch in subagent light mode", () => {
 	afterEach(() => {
 		vi.unstubAllEnvs();
 		_resetSubagentModeForTests();
-		getDocumentUriMock.mockReset().mockReturnValue(undefined);
 	});
 
 	async function autoTouch(
@@ -1892,26 +1886,7 @@ describe("LSP auto-touch in subagent light mode", () => {
 	it("does not touch the language server for a read, and says why", async () => {
 		expect(await autoTouch("read", { PI_SUBAGENT_CHILD: "1" })).toEqual({
 			sources: [],
-			skips: [
-				"lsp read warm skipped: a.ts (subagent light mode, not open in a server)",
-			],
-		});
-	});
-
-	it("still sends a read of a file a running server has open", async () => {
-		// The server would otherwise keep the old text of a file another program
-		// changed, and check the next edited file against it.
-		await installLspServiceDouble({
-			getDocumentUri: getDocumentUriMock,
-			touchFile: touchFileMock,
-		});
-		getLSPService();
-		getDocumentUriMock.mockImplementation((filePath) =>
-			path.basename(filePath) === "a.ts" ? "file:///a.ts" : undefined,
-		);
-		expect(await autoTouch("read", { PI_SUBAGENT_CHILD: "1" })).toEqual({
-			sources: ["tool_call:read"],
-			skips: [],
+			skips: ["lsp read warm skipped: a.ts (subagent light mode)"],
 		});
 	});
 
