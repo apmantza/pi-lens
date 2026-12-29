@@ -244,7 +244,7 @@ describe("the rows an edit reads (#6475)", () => {
 			getLatencyLogPath: () => log,
 			normalizeLoggedPath: (file: string) => file,
 		});
-		const write = async (name: string, over: object = {}) => {
+		const write = async (name: string, over: Record<string, unknown> = {}) => {
 			logger.log({
 				pid: process.pid,
 				filePath: "a",
