@@ -132,6 +132,7 @@ import {
 	touchCoverageGap,
 } from "../lsp/diagnostic-binding.js";
 import { getServersForFileWithConfig } from "../lsp/config.js";
+import { primaryGroupFor } from "./primary-group.js";
 import { demoteEnvironmentGapDiagnostics } from "../lsp/environment-gap.js";
 import {
 	classifyJsTsGlobalScope,
@@ -3543,6 +3544,18 @@ function cascadeSectionLayout(
 	};
 }
 
+/** The groups a write of this file runs: its kind's, else the server's. */
+function dispatchGroupsFor(
+	ctx: DispatchContext,
+	pi: PiAgentAPI,
+): RunnerGroup[] {
+	const { kind } = ctx;
+	if (kind)
+		return withSpotbugsGroup(kind, getDispatchGroupsForKind(kind, pi), ctx);
+	const group = primaryGroupFor(ctx.filePath, kind, !pi.getFlag("no-lsp"));
+	return group ? [group] : [];
+}
+
 /**
  * Run linting for a file using the declarative dispatch system
  *
@@ -3574,14 +3587,7 @@ export async function dispatchLint(
 	// #2243 item 2: release the pin when the dispatch settles, so the pin set
 	// tracks in-flight dispatches rather than the last N files touched.
 	try {
-		const kind = ctx.kind;
-		if (!kind) return "";
-
-		const groups = withSpotbugsGroup(
-			kind,
-			getDispatchGroupsForKind(kind, pi),
-			ctx,
-		);
+		const groups = dispatchGroupsFor(ctx, pi);
 		if (groups.length === 0) return "";
 
 		await runProviders(ctx);
@@ -3660,18 +3666,13 @@ export async function dispatchLintWithResult(
 	// #2243 item 2: release the pin when the dispatch settles.
 	try {
 		const kind = ctx.kind;
-		if (!kind) {
-			return emptyDispatchResult(
-				unchecked(NO_ANALYZER_REASON, { inapplicable: true }),
-			);
-		}
-
-		const groups = withSpotbugsGroup(
-			kind,
-			getDispatchGroupsForKind(kind, pi),
-			ctx,
-		);
+		const groups = dispatchGroupsFor(ctx, pi);
 		if (groups.length === 0) {
+			if (!kind) {
+				return emptyDispatchResult(
+					unchecked(NO_ANALYZER_REASON, { inapplicable: true }),
+				);
+			}
 			// #5258: no runner exists for this kind in this mode (`--no-lsp` leaves
 			// the eleven language-server-only kinds with none), so nothing checked
 			// the file. The empty result used to read as clean.
@@ -3751,13 +3752,14 @@ export async function recheckRecordedRunners(
 		recordedRunnerIds: options.runnerIds,
 		importRecheck: true as const,
 	};
-	if (!ctx.kind) return [];
+	const groups = dispatchGroupsFor(ctx, pi);
+	if (groups.length === 0) return [];
 	sessionFacts.clearFileFactsFor(ctx.filePath);
 	try {
 		await runProviders(ctx);
 		return await recheckRunners(
 			ctx,
-			withSpotbugsGroup(ctx.kind, getDispatchGroupsForKind(ctx.kind, pi), ctx),
+			groups,
 			options.runnerIds,
 			sessionRunnerRegistry,
 		);
@@ -4334,14 +4336,7 @@ export async function dispatchLintDetailed(
 	sessionFacts.clearFileFactsFor(ctx.filePath);
 	// #2243 item 2: release the pin when the dispatch settles.
 	try {
-		const kind = ctx.kind;
-		if (!kind) return { result: empty, runners: [] };
-
-		const groups = withSpotbugsGroup(
-			kind,
-			getDispatchGroupsForKind(kind, pi),
-			ctx,
-		);
+		const groups = dispatchGroupsFor(ctx, pi);
 		if (groups.length === 0) return { result: empty, runners: [] };
 
 		const runners: RunnerOutcome[] = [];
@@ -4375,7 +4370,9 @@ export async function getAvailableRunners(
 	options: { configCwd?: (runnerId: string) => string } = {},
 ): Promise<string[]> {
 	const kind = detectFileKind(filePath);
-	if (!kind) return [];
+	// No pi flags here: the listing answers for a session with LSP on.
+	if (!kind)
+		return primaryGroupFor(filePath, kind, true)?.runnerIds.slice() ?? [];
 
 	const normalizedPath = toPosix(filePath);
 	const pathForFilter = normalizedPath.startsWith("/")

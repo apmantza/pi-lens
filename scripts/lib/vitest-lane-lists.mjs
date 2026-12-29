@@ -25,6 +25,8 @@ export const lspSpawnHeavyInclude = [
 	// overrides, one of them held 8 s before it answers; same contention
 	// class as tests/tools/diagnostics-route-switch-matrix.test.ts.
 	"tests/clients/cascade-unanswered-primary-4403.test.ts",
+	// #6711: dispatchLintWithResult against a real stdio fake server.
+	"tests/clients/dispatch/kindless-server-6711.test.ts",
 	"tests/clients/dispatch/runners/lsp-real-runner.test.ts",
 	// #3968: the builtin shuck row's smoke — a real `shuck server` child driven
 	// through the production LSP runner (real initialize handshake, real

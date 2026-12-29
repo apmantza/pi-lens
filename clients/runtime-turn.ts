@@ -183,7 +183,7 @@ import {
 	snapshotAdvisoryProvenance,
 } from "./advisory-provenance.js";
 import { detectFileKind } from "./file-kinds.js";
-import { getPrimaryDispatchGroup } from "./language-policy.js";
+import { primaryGroupFor } from "./dispatch/primary-group.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
@@ -1891,9 +1891,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const incomplete = settledUsable && incompleteIds.length > 0;
 		const inPrimaryGroup = ((): boolean => {
 			if (owed !== "in-flight") return false;
-			const kind = detectFileKind(pending.filePath);
-			if (kind === undefined) return false;
-			const group = getPrimaryDispatchGroup(kind, !deps.getFlag("no-lsp"));
+			const group = primaryGroupFor(
+				pending.filePath,
+				detectFileKind(pending.filePath),
+				!deps.getFlag("no-lsp"),
+			);
 			return group?.runnerIds.includes(pending.runnerId) ?? false;
 		})();
 		// F13: the settling runner owns the owed coverage — the same
