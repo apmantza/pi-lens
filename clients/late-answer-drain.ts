@@ -801,7 +801,6 @@ async function requestOwedAnswers(
 				entry?.requestableHash === undefined ||
 				pair.role !== "primary" ||
 				!owesAnswer(pair) ||
-				pendingPairGivenUpReason(pair) !== undefined ||
 				hasNewerLatePublication(pair, entry.publishedAt) ||
 				args.requested?.has(pair)
 			)

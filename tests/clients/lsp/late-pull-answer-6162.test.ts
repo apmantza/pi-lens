@@ -24,6 +24,7 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
+	markPendingAuxiliaryCoverage,
 	peekPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
@@ -248,6 +249,27 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(pair?.toldKeys).toBeUndefined();
 	}, 30_000);
 
+	it("settle requests once the write's own request has closed", async () => {
+		register({
+			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "1200",
+			FAKE_LSP_DELAY_ONLY_PULL_NUMBER: "2",
+		});
+		// Settle polls only a server that has answered before.
+		await write(CLEAN);
+		await write(BROKEN);
+		await collectSettledLateAnswers({
+			cwd: tmp,
+			sessionId: "s6162",
+			signal: undefined,
+			isCurrent: () => true,
+			runtime,
+			cacheManager,
+			lensGuardEnabled: false,
+		});
+		expect(requests()).toBe(3);
+		expect(rows()).toHaveLength(1);
+	}, 30_000);
+
 	it("settle does not request again after a request that failed", async () => {
 		register({
 			FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "600",
@@ -278,6 +300,17 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		await turnEnd();
 		expect(requests()).toBe(0);
+	}, 30_000);
+
+	it("an auxiliary still owed an answer is sent no request", async () => {
+		register({ FAKE_LSP_DELAY_ONLY_FIRST_PULL_MS: "900" });
+		await write(BROKEN);
+		await sleep(1200);
+		// The same pair, registered as a scanner's instead of the primary's.
+		resetPendingAuxiliaryCoverage();
+		markPendingAuxiliaryCoverage(file, ["request-only"], Date.now());
+		await turnEnd();
+		expect(requests()).toBe(1);
 	}, 30_000);
 
 	it("an answered write is followed by no request", async () => {
