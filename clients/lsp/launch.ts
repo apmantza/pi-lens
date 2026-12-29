@@ -16,17 +16,24 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { BoundedFifoMap } from "../bounded-cache.js";
+import { DEGRADATION_ENTRIES_PER_KIND } from "../ledger-bounds.js";
 import { isTestMode } from "../env-utils.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { getGlobalPiLensLogDir } from "../probe-home-state.js";
-import { isFullyQualified, realpathOrResolve } from "../path-utils.js";
+import {
+	isFullyQualified,
+	pathsEqual,
+	realpathOrResolve,
+	isWithinIdentity,
+} from "../path-utils.js";
 import { findGlobalBinary, isProjectLocalBinPath } from "../package-manager.js";
 import {
 	isSessionRepositoryPath,
 	isUntrustedProjectPath,
 	projectSearchJudge,
 	withUnadmittedRootSpawns,
-	unadmittedSpawnRoot,
+	unadmittedSpawnRoots,
 	recordProjectCommandRefusal,
 } from "../session-repository.js";
 import {
@@ -664,6 +671,20 @@ type LspExecutionTrustRequest =
 			reason?: string;
 	  };
 
+/**
+ * The servers and roots refused in this ledger generation, each with its whole
+ * sentence; a later admission of the pair drops it. The ledger cuts a long
+ * reason and a long subject, so the answer that names a root reads this
+ * instead. Bounded like the ledger's own entries.
+ */
+let refusedRoots = {
+	generation: -1,
+	reasons: new BoundedFifoMap<
+		string,
+		{ serverId: string; root: string; reason: string }
+	>(DEGRADATION_ENTRIES_PER_KIND),
+};
+
 /** Record one bounded trust refusal through the shared lsp-registry seam. */
 function recordUntrustedLspExecution(
 	request: LspExecutionTrustRequest,
@@ -686,12 +707,29 @@ function recordUntrustedLspExecution(
 					field: request.kind,
 					trust,
 				};
+	// The root leads: the ledger cuts a long reason from its end.
+	const reason =
+		request.kind === "project-code-server"
+			? `start pi in ${request.root} once to answer for it (/trust changes a saved answer); LSP refused, project trust is ${trust}`
+			: (request.reason ??
+				`LSP execution refused: ${request.kind} and project trust is ${trust}`);
+	if (request.kind === "project-code-server") {
+		if (refusedRoots.generation !== generation) {
+			refusedRoots = {
+				generation,
+				reasons: new BoundedFifoMap(DEGRADATION_ENTRIES_PER_KIND),
+			};
+		}
+		refusedRoots.reasons.set(`${request.serverId}\0${request.root}`, {
+			serverId: request.serverId,
+			root: request.root,
+			reason,
+		});
+	}
 	recordDegradationOnce({
 		kind: "lsp-registry-decision",
 		subject,
-		reason:
-			(request.kind === "project-local-binary" ? request.reason : undefined) ??
-			`LSP execution refused: ${request.kind} and project trust is ${trust}`,
+		reason,
 		metadata,
 	});
 	if (unknownProjectLocalNoticeGeneration !== generation) {
@@ -709,6 +747,41 @@ function recordUntrustedLspExecution(
 	}
 }
 
+/**
+ * The refusal sentence of the nearest root holding `filePath` that refused one
+ * of `serverIds`, the servers that did not answer. Both sides are compared by
+ * path identity, so a file opened through a link finds its root.
+ */
+export function refusedLspRootReason(
+	filePath: string,
+	serverIds: readonly string[],
+): string | undefined {
+	if (refusedRoots.generation !== getDegradationLedgerGeneration())
+		return undefined;
+	let nearest: { root: string; reason: string } | undefined;
+	for (const [, refusal] of refusedRoots.reasons) {
+		if (
+			serverIds.includes(refusal.serverId) &&
+			isWithinIdentity(filePath, refusal.root) &&
+			(!nearest || isWithinIdentity(refusal.root, nearest.root))
+		)
+			nearest = refusal;
+	}
+	return nearest?.reason;
+}
+
+/** An admitted server and root no longer has a refusal to name. */
+function forgetLspRefusal(serverId: string, root: string): void {
+	for (const [key, refusal] of refusedRoots.reasons) {
+		if (
+			refusal.serverId === serverId &&
+			isWithinIdentity(root, refusal.root) &&
+			isWithinIdentity(refusal.root, root)
+		)
+			refusedRoots.reasons.delete(key);
+	}
+}
+
 /** Refuse project-code servers and project-local binaries through one trust seam. */
 export function refuseUntrustedLspExecution(
 	request: LspExecutionTrustRequest,
@@ -722,7 +795,11 @@ export function refuseUntrustedLspExecution(
 					request.cwd,
 					true,
 				);
-	if (!needsTrust) return;
+	if (!needsTrust) {
+		if (request.kind === "project-code-server")
+			forgetLspRefusal(request.serverId, request.root);
+		return;
+	}
 
 	if (request.kind === "project-code-server")
 		recordUntrustedLspExecution(request, trust);
@@ -1080,7 +1157,10 @@ export async function launchLSP(
 	} = {},
 ): Promise<LSPProcess> {
 	const cwd = String(options.cwd ?? process.cwd());
-	if (!isLspProjectCodeAdmitted() && unadmittedSpawnRoot() === undefined) {
+	if (
+		!isLspProjectCodeAdmitted() &&
+		!unadmittedSpawnRoots().some((root) => pathsEqual(root, cwd))
+	) {
 		return withUnadmittedRootSpawns(cwd, () =>
 			launchLSP(command, args, options),
 		);
@@ -1099,7 +1179,7 @@ export async function launchLSP(
 	// entry that reaches the root (relative entries resolve against it).
 	const reachesRoot = isLspProjectCodeAdmitted()
 		? undefined
-		: projectSearchJudge(cwd);
+		: projectSearchJudge([...unadmittedSpawnRoots(), cwd]);
 	const env: NodeJS.ProcessEnv = trustScopedEnvironment(
 		{
 			...mergedEnv,

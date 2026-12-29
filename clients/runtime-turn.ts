@@ -124,7 +124,10 @@ import {
 } from "./project-diagnostics/cache.js";
 import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
 import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
-import { projectCodeAdmission } from "./project-code-admission.js";
+import {
+	projectCodeAdmission,
+	runInFileProject,
+} from "./project-code-admission.js";
 import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { hasAmbientPythonEnvironment } from "./python-ambient-environment.js";
@@ -5460,22 +5463,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// abort signal the rest of the spawn layer already honours.
 				signal: getAmbientAbortSignal(),
 				run: (t, batchSignal) =>
-					testRunnerClient.runTestFileAsync(t.testFile, t.testRoot, {
-						runner: t.runner,
-						config: t.config,
-						turnIndex: firedAtTurn,
-						// #2522 R2 F1: the BATCH's signal, so spending the 20s wall
-						// budget kills this spawn rather than letting it run out its
-						// own 60s timeout behind a batch that has already returned.
-						signal: batchSignal,
-						// #3871 r2: a failure in a linked worktree reads relative to the
-						// session checkout (`.worktrees/x/tests/a.test.ts:12`), which
-						// may hold a file at the worktree-relative path.
-						displayRoot: cwd,
-						// A worktree root without its own runner install is skipped, not
-						// run through `npx` (a network fetch) or a bare interpreter.
-						requireOwnInstall: t.testRoot !== cwd,
-					}),
+					runInFileProject(t.testFile, cwd, () =>
+						testRunnerClient.runTestFileAsync(t.testFile, t.testRoot, {
+							runner: t.runner,
+							config: t.config,
+							turnIndex: firedAtTurn,
+							// #2522 R2 F1: the BATCH's signal, so spending the 20s wall
+							// budget kills this spawn rather than letting it run out its
+							// own 60s timeout behind a batch that has already returned.
+							signal: batchSignal,
+							// #3871 r2: a failure in a linked worktree reads relative to the
+							// session checkout (`.worktrees/x/tests/a.test.ts:12`), which
+							// may hold a file at the worktree-relative path.
+							displayRoot: cwd,
+							// A worktree root without its own runner install is skipped, not
+							// run through `npx` (a network fetch) or a bare interpreter.
+							requireOwnInstall: t.testRoot !== cwd,
+						}),
+					),
 			})
 				.then(({ results: batchResults, deferred, stopReason }) => {
 					const settledResults = batchResults as Array<

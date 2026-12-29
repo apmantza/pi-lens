@@ -45,6 +45,7 @@ import {
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
+import { isCallerRelease } from "../single-flight.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import {
 	type SpawnCooldownIdentity,
@@ -2661,6 +2662,8 @@ export async function dispatchForFile(
 	const noteKey = (d: Diagnostic): string | undefined =>
 		isNote(d) ? movedKey(stamped.get(d) ?? d) : undefined;
 	let heldBackNotes: Diagnostic[] = [];
+	/** #6636: the held notes nobody can call new or old, unlike the old ones. */
+	let unknownNotes: Diagnostic[] = [];
 	let resolvedCount = 0;
 	// #4484 r2: what this observation still holds that neither delivers nor
 	// enters the record alone. An edit-range gate decides delivery only, so the
@@ -2716,7 +2719,9 @@ export async function dispatchForFile(
 				written: (d) => writtenLine(d, ctx),
 			},
 		);
-		const fresh = withoutUnknownNotes(filtered.new, isNote, place, look);
+		const split = withoutUnknownNotes(filtered.new, isNote, place, look);
+		const fresh = split.kept;
+		unknownNotes = split.unknown;
 		const isNew = new Set(fresh);
 		heldBackNotes = visibleDiagnostics.filter(
 			(d) => d.semantic !== "blocking" && !isNew.has(d),
@@ -2756,16 +2761,16 @@ export async function dispatchForFile(
 			// #6636: the file's first dispatch. The linters' run before the edit
 			// stands for the snapshot, by line text only: a note at an old one's
 			// place on other text is on a line the edit wrote.
-			const isNew = new Set(
-				withoutUnknownNotes(
-					notInLook(visibleDiagnostics, look, noteKey, (d) =>
-						writtenLine(d, ctx),
-					),
-					isNote,
-					place,
-					look,
+			const split = withoutUnknownNotes(
+				notInLook(visibleDiagnostics, look, noteKey, (d) =>
+					writtenLine(d, ctx),
 				),
+				isNote,
+				place,
+				look,
 			);
+			unknownNotes = split.unknown;
+			const isNew = new Set(split.kept);
 			heldBackNotes = visibleDiagnostics.filter((d) => !isNew.has(d));
 			visibleDiagnostics = visibleDiagnostics.filter((d) => isNew.has(d));
 		}
@@ -3056,6 +3061,8 @@ export async function dispatchForFile(
 		hasBlockers: blockers.length > 0,
 		...(heldBackBlockers.length > 0 && { heldBackBlockers }),
 		...(heldBackNotes.length > 0 && { heldBackNotes }),
+		// Hints and info rows are never sent inline, so only a warning counts.
+		unknownWarnings: unknownNotes.filter(isPromotableWarning).length,
 		...(preExisting.length > 0 && { preExisting }),
 		...(openErrors.length > 0 && { openErrors }),
 		...(stillObserved.length > 0 && { stillObserved }),
@@ -3576,13 +3583,25 @@ async function runRunner(
 			normalizeRunnerResult(ctx, outcome.value, defaultSemantic),
 		);
 	} catch (error) {
-		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		const message = error instanceof Error ? error.message : String(error);
+		const failureKind = message.includes("timed out") ? "timeout" : "exception";
+		// #5097: a caller's abort (Esc) releases the runner from a shared probe by
+		// rejecting. The runner was cancelled, not broken: a skip that reached no
+		// verdict. Any other error, a timeout included, stays a failure.
+		if (isCallerRelease(error)) {
+			return noteTimeout({
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+				inconclusive: true,
+			});
+		}
+		ctx.log(`Runner ${runner.id} failed: ${error}`);
 		return noteTimeout({
 			status: "failed",
 			diagnostics: [],
 			semantic: defaultSemantic,
-			failureKind: message.includes("timed out") ? "timeout" : "exception",
+			failureKind,
 			failureMessage: message.slice(0, 200),
 		});
 	} finally {

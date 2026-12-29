@@ -1823,7 +1823,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		const delivered = await turnEnd(dir);
 		expect(delivered).not.toContain("DUP-RULE");
 		expect(delivered).not.toContain("no new findings");
-		expect(delivered).toContain("cannot tell whether 1 more note is new");
+		expect(delivered).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("lists a second same-rule row on a changed line when the old occurrence is still reported", async () => {
@@ -1930,7 +1930,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		const delivered = await turnEnd(dir);
 		expect(delivered).not.toContain("b.ts:3");
 		expect(delivered).not.toContain("b.ts:7");
-		expect(delivered).toContain("cannot tell whether 1 more note is new");
+		expect(delivered).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("follows a first skipped write's line through a later move and keeps a moved old row old", async () => {
@@ -2032,7 +2032,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		const delivered = await turnEnd(dir);
 		expect(delivered).not.toContain("B-OLD-WARN");
 		expect(delivered).not.toContain("B-UNSEEN-WARN");
-		expect(delivered).toContain("cannot tell whether 1 more note is new");
+		expect(delivered).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("drops a carried changed line when the later write is too large to align", async () => {
@@ -2127,7 +2127,7 @@ describe("a retry keeps the first baseline pinned per file (#6523 F8)", () => {
 		const delivered = await turnEnd(dir);
 		expect(delivered).not.toContain("B-UNTOUCHED-WARN");
 		expect(delivered).not.toContain("no new findings");
-		expect(delivered).toContain("cannot tell whether 1 more note is new");
+		expect(delivered).toContain("cannot tell whether 1 note is new");
 	});
 
 	it("keeps a file created by the first skipped write new across a later write", async () => {

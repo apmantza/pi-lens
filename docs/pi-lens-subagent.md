@@ -277,16 +277,10 @@ of fixture tests, and a real red hidden among them reaches CI (#4308).
 
 ## Follow-ups
 
-Fold a review follow-up into the same PR when it shares the seam or files, is
-about one commit, and needs no maintainer decision (verify-class and description-class: merge-policy step 3).
-Description-class folds are trailing commits that land on green with no
-verify. Small code folds carry a red-first test, and every verify-class fold
-gets one verify by the same reviewer. A MEDIUM or LOW that
-does not fold is an accepted residual: list it under `### Accepted residuals`,
-named `p3` with its severity and live population, and file nothing. File only p2 or
-higher work that cannot ride the PR (a HIGH outside its scope, or a MEDIUM
-with a live population), as one consolidated issue per PR. The merge bar is in
-`docs/pi-lens-merge-policy.md` "Filing issues".
+Before you fold, record or file a review follow-up, read
+`docs/pi-lens-merge-policy.md` "Filing issues" and apply it: it says which
+follow-ups fold into the same PR, which stay as accepted residuals and which
+are filed.
 
 ## Evidence and reporting
 
@@ -297,6 +291,13 @@ importOriginal()), override }))`, with dynamic imports annotated as
 enforces it. A class sweep covers `clients/`, `tools/`, `mcp/`, `scripts/`,
 `scripts/lib/`, `tests/support/`, and `index.ts`, and greps the expression and
 the literal value, not only the symbol name (#2550, #2643).
+
+A check that decides a verdict follows `docs/engineering-principles.md` §1
+"A verdict never rests on a regex over open input" (#6405 B14, #6399, #6402).
+The `Hot-path latency` lane (#4363) times `session_start`, `dispatchLint` and
+the diagnostics-cache replay on the head and its first parent (`HEAD^1`).
+Green means no regression of 1.25x and 5 ms; a "slower, below threshold" row is
+still a number to read.
 
 Quote every red and every CI line verbatim from your own runs, CI lines with
 their job id. A code change carries one `.changelog/` fragment; never edit

@@ -123,7 +123,7 @@ const ROOT = path.join(REPO, "clients", "dispatch");
 
 /**
  * The named remainder of #5258, by `stableOccurrenceKey` (`~n` is the nth
- * occurrence of an identical line under one symbol). 41 keys: 34 bare
+ * occurrence of an identical line under one symbol). 42 keys: 35 bare
  * `RunnerResult` skip returns (the remainder), 4 tree-sitter log rows
  * (`TS_LOG`), the 2 constructors (`CTOR`) and the verdict copy (`COPY`), which
  * are not skips. Each group stays bare for
@@ -137,6 +137,8 @@ const DROPPED =
 	"collect-later run dropped by a session reset: no tool was missing; its reason is a session-lifecycle decision";
 const COOLDOWN =
 	"spawn-timeout cooldown skip: the runner-spawn-timeout-cooldown record states the cause once; a reason is a failure-kind decision";
+const CANCELLED =
+	"the caller aborted (#5097): no reason in RUNNER_SKIP_REASONS says cancelled, and a new one is a closed-vocabulary decision; the skip reads no verdict";
 const ASTGREP =
 	"ast-grep napi guards (unhandled language, addon not loaded, missing file, no grammar, size cap, edit-scope gates): an engine or cap reason that is a verdict decision";
 const DOTNET =
@@ -162,6 +164,7 @@ const CTOR =
 const EXEMPT: Record<string, string> = {
 	"clients/dispatch/collect-later-tier.ts#flights:af64528f": DROPPED,
 	"clients/dispatch/dispatcher.ts#runRunner:564bfb9e": COOLDOWN,
+	"clients/dispatch/dispatcher.ts#runRunner:e2f59bbf": CANCELLED,
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e":
 		ASTGREP,
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:9a01c98c":

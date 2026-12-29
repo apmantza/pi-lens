@@ -2083,10 +2083,12 @@ function judgeSpawn(
 		};
 	}
 	const identity = options?.cooldown || spawnCooldownScope.getStore();
+	const tool =
+		identity?.tool ?? options?.resourceLabel ?? basenameForShape(command);
+	const root = unadmittedSpawnRoot();
 	recordDegradationOnce({
 		kind: "trust-refusal",
-		subject:
-			identity?.tool ?? options?.resourceLabel ?? basenameForShape(command),
+		subject: root === undefined ? tool : `${tool}:${realpathOrResolve(root)}`,
 		reason: PROJECT_CODE_REFUSED,
 	});
 	return {
