@@ -1174,7 +1174,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	);
 	const lspAutoTouchEligible = lspCapableFile && !lspAutoTouchSkipped;
 	// No exception for a file a server already has open: a touch picks its server
-	// again and can start another. The next edit's drift sweep heals stale text.
+	// again and can start another. A later touch's drift sweep resyncs old text.
 	const inLightMode = isSubagentSession();
 	const shouldWarmReadLsp =
 		toolName === "read" &&
