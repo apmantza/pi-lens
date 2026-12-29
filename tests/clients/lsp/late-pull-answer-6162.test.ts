@@ -380,6 +380,20 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(requests()).toBe(3);
 	}, 30_000);
 
+	it("a new session asks again about the same bytes", async () => {
+		register(silentFrom(1));
+		await write(BROKEN);
+		for (let i = 0; i < 3; i++) {
+			await absorbLatePrimaryBlockers(runtime, tmp);
+			await sleep(100);
+		}
+		expect(requests()).toBe(3);
+		resetPendingAuxiliaryCoverage();
+		markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(4);
+	}, 30_000);
+
 	// Each request makes the reply to the one before it stale, so two sessions
 	// that wait on one file must not each send one.
 	it("two sessions waiting on one file share one request", async () => {

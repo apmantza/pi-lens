@@ -427,6 +427,24 @@ const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
 );
 
 /**
+ * #6430: primary and auxiliary pairs a settle drain claimed and is still
+ * probing. The pair stays in `pending` (every reader, including the git-guard
+ * absorb, still sees it); only a second claim or a turn-end drain skips it.
+ * Weak membership has no independent cap and retains no evicted or replaced
+ * objects. The call owns its bounded snapshot; every exit clears its claims.
+ */
+let claimedPairs = new WeakSet<PendingAuxCoverageEntry>();
+
+/**
+ * #2168: pairs evicted at the cap have no other retirement record — the
+ * drain-time reconciliation in `runtime-turn.ts` never sees them because
+ * they are gone before a drain can observe them. Counted here so the
+ * consumer can fold them into its per-turn `pairCreated`/retirement sum
+ * instead of the pair vanishing uncounted.
+ */
+let capEvictedCount = 0;
+
+/**
  * #6162: how many late requests a file's server was sent about the held bytes
  * with this hash. Kept per file and server, not on a pair: every session's pair
  * asks the same question. `requestOwedAnswers` (late-answer-drain.ts) is the
@@ -454,24 +472,6 @@ export function setLateRequestsSent(
 ): void {
 	lateRequests.set(key, { hash, count });
 }
-
-/**
- * #6430: primary and auxiliary pairs a settle drain claimed and is still
- * probing. The pair stays in `pending` (every reader, including the git-guard
- * absorb, still sees it); only a second claim or a turn-end drain skips it.
- * Weak membership has no independent cap and retains no evicted or replaced
- * objects. The call owns its bounded snapshot; every exit clears its claims.
- */
-let claimedPairs = new WeakSet<PendingAuxCoverageEntry>();
-
-/**
- * #2168: pairs evicted at the cap have no other retirement record — the
- * drain-time reconciliation in `runtime-turn.ts` never sees them because
- * they are gone before a drain can observe them. Counted here so the
- * consumer can fold them into its per-turn `pairCreated`/retirement sum
- * instead of the pair vanishing uncounted.
- */
-let capEvictedCount = 0;
 
 /**
  * #6206: the one place an entry enters the map. Frozen, so a caller holding
