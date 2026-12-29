@@ -2539,6 +2539,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `[stale — re-run to confirm]` advisory instead of re-asserting them at full
 	// authority (#1419 demote-not-drop).
 	const blockerFreshnessStart = Date.now();
+	// #6162: the late absorb and drain below send one request between them.
+	const lateRequested = new Set<string>();
 	// #1790: widen the sweep's population with widget-store rows a cache-served
 	// replay populated without ever touching RuntimeCoordinator's inline-blocker
 	// map — see blocker-freshness.ts's `WidgetSweepBlockerEntry` doc for why this
@@ -2573,12 +2575,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: reconcile late primaries AFTER the sweep, BEFORE the snapshot
-	// (before the sweep the sweep demotes them stale; after the snapshot
-	// they miss the replay and the persisted record). AbsorbSignal aliased
-	// so this bounded() keys apart from the scanner read's registered site.
-	// #6162: the absorb and the drain below send one late request between them.
-	const lateRequested = new Set<string>();
+	// CR J3: absorb late primaries AFTER the sweep (which would demote them), BEFORE
+	// the snapshot. AbsorbSignal keys this bounded() apart from the scanner's.
 	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
 		runtime,
 		cwd,
@@ -2594,9 +2592,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	});
 
 	/**
-	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and
-	 * the late-primary drain when it changes a file's record after that snapshot
-	 * (#6094 r13 E8).
+	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and the
+	 * late-primary drain when it changes a record after that snapshot (#6094 r13 E8).
 	 */
 	const pushLiveReplayPart = (
 		blocker: InlineBlockerRecord,
