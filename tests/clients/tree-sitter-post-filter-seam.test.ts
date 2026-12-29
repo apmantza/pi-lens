@@ -129,20 +129,20 @@ describe("post-filter reporters wired through the client (#277)", () => {
 			const client = new TreeSitterClient();
 			const file = pythonFile();
 			const rule = ruleWith(name);
+			// The reason tells this reporter from the fail-open one.
+			const missing = {
+				postFilter: name,
+				reason: expect.stringContaining("is not implemented"),
+			};
 
 			expect(await client.runQueryOnFile(rule, file, "python")).toEqual([]);
 			expect(await client.runQueryOnFile(rule, file, "python")).toEqual([]);
-			expect((await diagnosedFilters()).map((row) => row.postFilter)).toEqual([
-				name,
-			]);
+			expect(await diagnosedFilters()).toEqual([missing]);
 
 			// The latch belongs to the client instance, not to the module.
 			const other = new TreeSitterClient();
 			expect(await other.runQueryOnFile(rule, file, "python")).toEqual([]);
-			expect((await diagnosedFilters()).map((row) => row.postFilter)).toEqual([
-				name,
-				name,
-			]);
+			expect(await diagnosedFilters()).toEqual([missing, missing]);
 		},
 	);
 
