@@ -3,7 +3,15 @@ import type { LSPServerInfo } from "../../clients/lsp/server.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import type {
 	ImpactCascadeResult,
 	ReviewGraph,
@@ -5527,6 +5535,10 @@ describe("computeCascadeForFile", () => {
 	// edit before this one (review H1). One case per reader, so a reader that
 	// goes back to the cascade's start reds on its own.
 	describe("answers published between the send and the cascade (#6500)", () => {
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
+
 		const EDITED = "export const x = 2;\n";
 		const SENT = () => Date.now() - 60_000;
 		const BETWEEN = () => Date.now() - 30_000;
@@ -5734,9 +5746,6 @@ describe("computeCascadeForFile", () => {
 			],
 		])("sends nothing more when %s between the rounds", (_, between) =>
 			withEnv(async (env) => {
-				onTestFinished(() => {
-					vi.unstubAllEnvs();
-				});
 				const { run, sent, metadata } = await reaskRun(env, between);
 
 				expect(sent.get("lost.py")).toBe(1);

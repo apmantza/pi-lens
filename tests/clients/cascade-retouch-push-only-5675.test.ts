@@ -218,6 +218,10 @@ async function runShape(shape: Shape) {
 }
 
 describe("push-only dependent whose only answer predates the edit (#5675)", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
 	beforeAll(() => {
 		env = setupTestEnvironment("pi-lens-retouch-5675-");
 		restoreEnv = withEnv({
@@ -371,9 +375,6 @@ describe("push-only dependent whose only answer predates the edit (#5675)", () =
 	it("asks the unanswered importer once more and reads both", async () => {
 		// The fast clock runs the graph build past the settle window.
 		vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "600000");
-		onTestFinished(() => {
-			vi.unstubAllEnvs();
-		});
 		const r = await runShape({
 			early: "",
 			revalidate: "1",
@@ -390,9 +391,6 @@ describe("push-only dependent whose only answer predates the edit (#5675)", () =
 	it("leaves an importer unanswered twice unconfirmed, never clean", async () => {
 		// The fast clock runs the graph build past the settle window.
 		vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "600000");
-		onTestFinished(() => {
-			vi.unstubAllEnvs();
-		});
 		const r = await runShape({
 			early: "",
 			revalidate: "1",
