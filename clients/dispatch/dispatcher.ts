@@ -45,10 +45,10 @@ import {
 } from "../path-utils.js";
 import { loadPiLensProjectConfig } from "../project-lens-config.js";
 import { withBudget } from "../deadline-utils.js";
+import { isCallerRelease } from "../single-flight.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import {
 	type SpawnCooldownIdentity,
-	spawnAbortScope,
 	spawnCooldownScope,
 } from "../spawn-abort-scope.js";
 import { freshnessFromMtime } from "../freshness.js";
@@ -3580,13 +3580,14 @@ async function runRunner(
 		const message = error instanceof Error ? error.message : String(error);
 		const failureKind = message.includes("timed out") ? "timeout" : "exception";
 		// #5097: a caller's abort (Esc) releases the runner from a shared probe by
-		// rejecting. The runner was cancelled, not broken: a bare skip, which
-		// reads as no verdict. A timeout stays a timeout.
-		if (failureKind === "exception" && spawnAbortScope.getStore()?.aborted) {
+		// rejecting. The runner was cancelled, not broken: a skip that reached no
+		// verdict. Any other error, a timeout included, stays a failure.
+		if (isCallerRelease(error)) {
 			return noteTimeout({
 				status: "skipped",
 				diagnostics: [],
 				semantic: "none",
+				inconclusive: true,
 			});
 		}
 		ctx.log(`Runner ${runner.id} failed: ${error}`);

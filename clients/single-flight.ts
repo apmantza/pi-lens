@@ -281,18 +281,27 @@ export function createSingleFlight<T>(
 }
 
 /**
+ * Whether `error` is the current caller's own release
+ * (`releaseAbortedCallers`): its scope aborted and `error` is that signal's
+ * reason. Any other error thrown after the abort is not.
+ */
+export function isCallerRelease(error: unknown): boolean {
+	const signal = spawnAbortScope.getStore();
+	return signal?.aborted === true && error === signal.reason;
+}
+
+/**
  * For a caller that promises not to throw: `undefined` when the rejection is
- * this caller's own release (`releaseAbortedCallers`), so it can answer
+ * this caller's own release ({@link isCallerRelease}), so it can answer
  * "cancelled". Every other rejection still propagates.
  */
 export async function unlessReleased<T>(
 	wait: Promise<T>,
 ): Promise<T | undefined> {
-	const signal = spawnAbortScope.getStore();
 	try {
 		return await wait;
 	} catch (error) {
-		if (signal?.aborted && error === signal.reason) return undefined;
+		if (isCallerRelease(error)) return undefined;
 		throw error;
 	}
 }
