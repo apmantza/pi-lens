@@ -277,9 +277,10 @@ of fixture tests, and a real red hidden among them reaches CI (#4308).
 
 ## Follow-ups
 
-Fold each review follow-up into the same PR, or record it as an accepted
-residual, as `docs/pi-lens-merge-policy.md` "Filing issues" says. File only p2
-or higher work that cannot ride the PR.
+Before you fold, record or file a review follow-up, read
+`docs/pi-lens-merge-policy.md` "Filing issues" and apply it: it says which
+follow-ups fold into the same PR, which stay as accepted residuals and which
+are filed.
 
 ## Evidence and reporting
 

@@ -45,8 +45,10 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   "Seam owners" table, or confirm by grep that the table has no owner
   for it. A branch that re-derives an owner's rule is a shape-83
   finding, severity by the drift it allows (#6149 r3, maintainer
-  decision 2026-12-14). A new exported decision that other callers must
-  use, with no table row in the same PR, is a finding too.
+  decision 2026-12-14). An exported function, constant or table that
+  the diff adds to decide something another module would otherwise re-derive
+  (the list above), with no table row in the same PR, is a finding too, even
+  with one caller today. A type or a helper that decides nothing needs no row.
 - **Wait-deadline screen.** A hand-rolled wait deadline or sleep in a new change is a finding when the deadline seam (`clients/deadline-utils.ts`) covers it.
 - **Test-time mark.** When `Test growth (advisory)` marks the PR, accept or
   refuse the reason its body states; a missing or refused reason is a finding.
