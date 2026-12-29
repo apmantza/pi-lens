@@ -1220,7 +1220,7 @@ describe("CI-only pre-push tier (#3426 H3432-1)", () => {
 		}
 	});
 
-	// Recurrence (#4724): the idle-startup witness (64 s) was added after the other
+	// Recurrence (#4724): the idle-startup witness was added after the other
 	// real-harness suites were deferred and stayed on the hook. A suite joins this
 	// check when scripts/test-shard-weights.json next records its time.
 	it("defers every real-harness suite that records 10 s or more of CI time", () => {
