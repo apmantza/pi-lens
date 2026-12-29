@@ -162,11 +162,18 @@ const OBSERVED_SETTLE_DEADLINE_MS = 50;
 /**
  * Test-only overrides of the wall-clock bounds an observation passes through:
  * the capture budget (the arm's timeout, and the settled sweep's pass
- * deadline, #5813) and the settle's per-entry deadline. A test that asserts on WHAT an observation saw — not on how fast
- * the machine is — widens them, and restores them with `{}` when it finishes.
+ * deadline, #5813), the per-turn budget the arm charges against, and the
+ * settle's per-entry deadline. A test that asserts on WHAT an observation saw,
+ * not on how fast the machine is, widens them, and restores them with `{}`
+ * when it finishes.
+ *
+ * A capture bound also replaces the per-turn budget (#5885). The arm times out
+ * at the smaller of the two, so a widened capture bound under the production
+ * turn budget still refuses a stall the test meant to allow.
  */
 let captureBudgetOverrideMs: number | undefined;
 let settleDeadlineOverrideMs: number | undefined;
+let turnBudgetOverrideMs: number | undefined;
 
 /**
  * Entries taken from a DIRECTORY-shaped target path, non-recursively.
@@ -394,6 +401,7 @@ export function _setObservedTimeBoundsForTests(bounds: {
 }): void {
 	captureBudgetOverrideMs = bounds.captureMs;
 	settleDeadlineOverrideMs = bounds.settleMs;
+	turnBudgetOverrideMs = bounds.captureMs;
 }
 
 /** Test seam: the net's live state, as plain data. */
@@ -524,7 +532,8 @@ function remainingTurnBudgetMs(
 ): number {
 	return Math.max(
 		0,
-		OBSERVED_TURN_BUDGET_MS - budgetFor(turnIndex, isLiveTurn).turnSpentMs,
+		(turnBudgetOverrideMs ?? OBSERVED_TURN_BUDGET_MS) -
+			budgetFor(turnIndex, isLiveTurn).turnSpentMs,
 	);
 }
 

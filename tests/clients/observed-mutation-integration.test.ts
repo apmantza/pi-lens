@@ -148,6 +148,13 @@ function joinedDuplicates(): {
 }
 
 /**
+ * Every gate `gatePipeline` has opened and not yet released. A case that fails
+ * while its gate is held never reaches its `finally`, so `afterEach` releases
+ * these instead (#5885).
+ */
+const openGates: Array<() => void> = [];
+
+/**
  * A `runPipeline` double whose every call parks on its own gate until the case
  * releases it. Production-faithful on the axis these cases test: a real
  * pipeline is in flight for a while, and it is exactly that window in which
@@ -168,6 +175,7 @@ function gatePipeline(runPipelineMock: {
 		contexts.push(ctx as Record<string, unknown>);
 		await new Promise<void>((resolve) => {
 			gates.push(resolve);
+			openGates.push(resolve);
 		});
 		return PIPELINE_RESULT;
 	}) as never);
@@ -226,7 +234,13 @@ beforeEach(async () => {
 	resetDegradationLedger();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// RECURRENCE GUARDED: #5885. A case that failed while its gate was held
+	// never reached its `finally`, so the next two cases parked on that gate.
+	// Release every open gate and ungate the mock where every case ends.
+	for (const release of openGates.splice(0)) release();
+	const { runPipeline } = await import("../../clients/pipeline.js");
+	ungatePipeline(vi.mocked(runPipeline));
 	_setObservedTimeBoundsForTests({});
 });
 
@@ -3693,4 +3707,91 @@ describe("#5551 r2: the classified chain marks its write handled once, before it
 			env.cleanup();
 		}
 	}, 30_000);
+});
+
+describe("#5885 — a capture bound the file pins also lifts the per-turn budget", () => {
+	it("arms an observation whose stat stalls 700 ms under the file's pins", async () => {
+		// RECURRENCE GUARDED: #5885. The pins widen the capture bound to 30 s,
+		// yet the arm also took the 600 ms per-turn budget as its timeout, so one
+		// stalled stat refused the observation.
+		const env = setupTestEnvironment("pi-lens-5885-turn-budget-");
+		const realStat = fs.promises.stat.bind(fs.promises);
+		vi.useFakeTimers();
+		try {
+			const filePath = path.join(env.tmpDir, "stalled.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			vi.spyOn(fs.promises, "stat").mockImplementationOnce(((
+				...args: Parameters<typeof realStat>
+			) =>
+				new Promise((resolve) => setTimeout(resolve, 700)).then(() =>
+					realStat(...args),
+				)) as typeof fs.promises.stat);
+
+			const arming = armObservedMutation({
+				toolCallId: "call-5885-stalled-arm",
+				toolName: "patch_file",
+				targetPath: filePath,
+				cwd: env.tmpDir,
+				sessionGeneration: 1,
+				turnIndex: 1,
+			});
+			// The stall runs on the fake clock. The old 600 ms turn budget times
+			// the arm out before the stall lands; the 30 s pinned bound is still
+			// open when it does.
+			await vi.advanceTimersByTimeAsync(700);
+			const armed = await arming;
+
+			expect(armed).toMatchObject({ armed: true });
+		} finally {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+			env.cleanup();
+		}
+	});
+
+	it("still refuses a 600 ms stall on the production defaults", async () => {
+		// The production bounds stay in force without a pin: the 200 ms capture
+		// bound refuses the same stall the pinned case above allows.
+		_setObservedTimeBoundsForTests({});
+		const env = setupTestEnvironment("pi-lens-5885-defaults-");
+		const realStat = fs.promises.stat.bind(fs.promises);
+		vi.useFakeTimers();
+		try {
+			const filePath = path.join(env.tmpDir, "stalled-default.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const stat = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(((...args: Parameters<typeof realStat>) =>
+					new Promise((resolve) => setTimeout(resolve, 600)).then(() =>
+						realStat(...args),
+					)) as typeof fs.promises.stat);
+
+			const arm = (call: number) =>
+				armObservedMutation({
+					toolCallId: `call-5885-default-arm-${call}`,
+					toolName: "patch_file",
+					targetPath: filePath,
+					cwd: env.tmpDir,
+					sessionGeneration: 1,
+					turnIndex: 1,
+				});
+			// Three refusals at 200 ms each spend the 600 ms turn budget.
+			for (const call of [1, 2, 3]) {
+				const arming = arm(call);
+				await vi.advanceTimersByTimeAsync(600);
+				expect(await arming).toEqual({ armed: false, reason: "timeout" });
+			}
+			stat.mockRestore();
+			// `{}` must also restore the turn budget: a lift left over from a
+			// pinned case would arm here.
+			expect(await arm(4)).toMatchObject({
+				armed: false,
+				reason: "budget-exhausted",
+			});
+		} finally {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+			env.cleanup();
+		}
+	});
 });
