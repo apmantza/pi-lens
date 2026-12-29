@@ -72,6 +72,7 @@ import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import {
 	openFindings,
 	splitLateRows,
+	unknownNewnessLine,
 	splitTold,
 	type toldBlocker,
 	toldBlockerRows,
@@ -1965,14 +1966,18 @@ function buildAllClearOutput(
 	// #5258 r2: a slow primary's line already printed for this file; stay quiet.
 	if (!verdict.checked && verdict.repeat) return "";
 	const [first] = warnings;
+	// #6636: a held warning nobody can call new or old is not a clean file.
+	const unknown = unknownNewnessLine(dispatchResult.unknownWarnings ?? 0);
 	if (verdict.checked && first) {
 		const count = warnings.length;
 		const label = crossFileRowLabel(first, filePath);
 		const line = first.line ? `L${first.line}: ` : "";
 		const message = truncateForLedger(foldSpace(first.message));
 		const more = count > 1 ? ` (+${count - 1} more)` : "";
-		return `\u26a0 ${langLabel}: ${count} new warning${count === 1 ? "" : "s"}, no blockers · ${elapsed}ms\n  ${label}${line}${message}${more}`;
+		return `\u26a0 ${langLabel}: ${count} new warning${count === 1 ? "" : "s"}, no blockers · ${elapsed}ms\n  ${label}${line}${message}${more}${unknown && `\n  ${unknown}`}`;
 	}
+	if (verdict.checked && unknown)
+		return `\u26a0 ${langLabel}: no blockers · ${elapsed}ms\n  ${unknown}`;
 	return verdict.checked
 		? `\u2713 ${langLabel} clean · ${elapsed}ms`
 		: tellOnce(
@@ -3348,6 +3353,7 @@ async function analysePipeline(
 		allClear =
 			dispatchResult.verdict.checked &&
 			warnings.length === 0 &&
+			!dispatchResult.unknownWarnings &&
 			formattersRefused.length === 0;
 		// #4734 r3: the all-clear line is not the verdict. A language server
 		// answered, and the run recorded nothing for the file: no delta finding

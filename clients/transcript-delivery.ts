@@ -1066,14 +1066,19 @@ export function splitLateRows(
 			? `The same ${same.length} error${single ? "" : "s"} as before ${single ? "is" : "are"} still in ${named}${formatBlockerPlaces(same, first.filePath)}${asks ? `; fix ${single ? "it" : "them"} too` : ""}.`
 			: "",
 		unknown,
-		unknownLine: more
-			? `pi-lens cannot tell whether ${more} more note${more === 1 ? " is" : "s are"} new; not listed.`
-			: "",
+		unknownLine: unknownNewnessLine(more),
 		old,
 		alreadyTold,
 		rowOf,
 		toldBefore,
 	};
+}
+
+/** What a text says of `count` notes nobody can call new; "" for none. */
+export function unknownNewnessLine(count: number): string {
+	return count
+		? `pi-lens cannot tell whether ${count} more note${count === 1 ? " is" : "s are"} new; not listed.`
+		: "";
 }
 
 /** What became of the warnings `split` lists: `printed`, or cut. */

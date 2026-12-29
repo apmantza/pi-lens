@@ -2342,6 +2342,24 @@ describe("Pipeline", () => {
 			expect(result.isError).toBe(false);
 		});
 
+		// #6636: a held warning of unknown newness is news to show, so the line
+		// that names it is not dropped as the clean line is.
+		it("does not mark the line naming a held unknown warning as all clear", async () => {
+			const filePath = createTempFile(tmpDir, "held.ts", "const x = 1;");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue({
+				...cleanDispatch(answered),
+				unknownWarnings: 2,
+			});
+			const result = await runPipeline(
+				createMockContext(filePath),
+				createMockDeps(),
+			);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: no blockers · \d+ms\n  pi-lens cannot tell whether 2 more notes are new; not listed\.$/,
+			);
+			expect(result.told?.allClear).toBe(false);
+		});
+
 		it("keeps the unconfirmed reason when an unchecked run returns a warning", async () => {
 			const filePath = createTempFile(tmpDir, "warn.ts", "const x = 1;");
 			vi.mocked(dispatchLintWithResult).mockResolvedValue(
