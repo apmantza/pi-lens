@@ -30,9 +30,10 @@
  * unrelated tool must not trigger light mode.
  *
  * This module only classifies the session; it does not change any behavior
- * itself. Callers (`runtime-session.ts`) gate the LSP pre-warm and the seven
- * heavyweight external-CLI startup scans on `isSubagentSession()`. Per-edit
- * LSP dispatch is untouched — light mode must not disable diagnostics.
+ * itself. Callers gate the LSP pre-warm and the seven heavyweight external-CLI
+ * startup scans (`runtime-session.ts`) and the LSP start on a file `read`
+ * (`runtime-tool-call.ts`) on `isSubagentSession()`. Per-edit LSP dispatch is
+ * untouched — light mode must not disable diagnostics.
  *
  * Escape hatch: `PI_LENS_SUBAGENT_FULL=1` forces full (non-light) behavior
  * even inside a detected subagent session, for either vocabulary.
