@@ -1,0 +1,396 @@
+// #6475 (#6171 R4): what the agent finally reads when a language-server answer
+// arrives late. pi's own AgentSession runs the built extension (dist/index.js)
+// with a scripted model, so the hooks, their order and the transcript are
+// production's; only the model is scripted and the language server is real. A
+// recording host lost: it would restate pi's hook order and its entry handling,
+// which is the wiring under test.
+//
+// One child process per attempt: the extension owns process-wide singletons
+// (LSP service, latency log) that the harness's own copy already holds.
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const SELF = fileURLToPath(import.meta.url);
+const RESULT_PREFIX = "LATE_DELIVERY_RESULT ";
+const HOST = "@earendil-works/pi-coding-agent";
+
+/** The `CLEAN` line of `clients/pipeline.ts` `buildAllClearOutput`. */
+const CLEAN_MARK = "✓ ";
+/** The commit gate's own prefix (`clients/git-guard.ts`). */
+export const GATE_BLOCK = "COMMIT BLOCKED (--lens-guard)";
+/** `findingMessage` / `lateFindingsMessage` custom types. */
+const TURN_END_TYPE = "pilens:finding";
+const SETTLE_TYPE = "late-auxiliary-findings";
+
+/** The budget of one attempt's child, over its two waits. */
+export const LATE_ATTEMPT_TIMEOUT_MS = 90_000;
+/** How long the scripted model "thinks" while a late answer arrives. */
+export const LATE_WAIT_MS = 3_000;
+/** Turns after the first one that may still deliver a late answer. */
+const LATE_EXTRA_TURNS = 3;
+
+const oneLine = (text) =>
+	String(text ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+
+const textOf = (content) =>
+	typeof content === "string"
+		? content
+		: (content ?? [])
+				.map((block) => (block?.type === "text" ? block.text : ""))
+				.join("\n");
+
+/**
+ * Judge one attempt's record. `inline` is a named third state: the answer was
+ * in the write's own result, so nothing about late delivery was observed.
+ */
+export function judgeLateDelivery(record, { wanted, file, gateExpected }) {
+	const has = (text) =>
+		oneLine(text).includes(oneLine(wanted)) && String(text).includes(file);
+	const carriers = record.messages.filter(
+		(m) => m.role !== "assistant" && m.tool !== "bash" && has(m.text),
+	);
+	const faults = [];
+	if (carriers.some((m) => m.tool === "write"))
+		return { state: "inline", detail: "arrived inline", faults };
+	if (carriers.length === 0) faults.push("lost: no message holds the finding");
+	if (carriers.length > 1)
+		faults.push(
+			`told ${carriers.length} times, in ${carriers.map((m) => m.customType ?? m.tool).join(" + ")}`,
+		);
+	// Only from the edit on: a warm-up's clean line was true when it was said.
+	const from = record.messages.findLastIndex((m) => m.text === "edit");
+	const arrivedAt = carriers[0]
+		? record.messages.indexOf(carriers[0])
+		: undefined;
+	const before = record.messages.slice(from + 1, arrivedAt);
+	const clean = before
+		.map((m) => m.text)
+		.find((text) =>
+			String(text)
+				.split("\n")
+				.some((row) => row.startsWith(CLEAN_MARK) && row.includes(" clean ")),
+		);
+	if (clean)
+		faults.push(
+			`said clean before it arrived: ${oneLine(clean).slice(0, 120)}`,
+		);
+	const surface = carriers[0]?.customType;
+	// The settle is turn end's backstop: legitimate only when turn end ran and
+	// kept waiting for this answer.
+	if (surface === SETTLE_TYPE && !record.turnEndWaited)
+		faults.push(
+			"delivered by the settle: turn end did not read the late answer",
+		);
+	if (
+		surface !== undefined &&
+		surface !== TURN_END_TYPE &&
+		surface !== SETTLE_TYPE
+	)
+		faults.push(`delivered by an unknown surface ${surface}`);
+	if (carriers.length > 0 && gateExpected && !record.gate?.includes(GATE_BLOCK))
+		faults.push(
+			"the commit gate let a commit through after the error was told",
+		);
+	return faults.length > 0
+		? { state: "fail", detail: faults.join("; "), faults }
+		: { state: "pass", detail: `delivered once by ${surface}`, faults };
+}
+
+/**
+ * Deny every dispatch runner but `lsp`, so the only source of a finding is the
+ * language server: a linter or CLI twin answers inline and would hide the
+ * server's late answer.
+ */
+async function lspRunnerOnly(repoRoot, workspace) {
+	const { registerDefaultRunners } = await import(
+		pathToFileURL(
+			path.join(repoRoot, "dist", "clients", "dispatch", "runners", "index.js"),
+		).href
+	);
+	const ids = [];
+	registerDefaultRunners({ register: (runner) => ids.push(runner.id) });
+	const configPath = path.join(workspace, ".pi-lens.json");
+	const config = fs.existsSync(configPath)
+		? JSON.parse(fs.readFileSync(configPath, "utf8"))
+		: {};
+	config.dispatch = { disabledRunners: ids.filter((id) => id !== "lsp") };
+	fs.writeFileSync(configPath, JSON.stringify(config));
+}
+
+/**
+ * Run the attempts for one server: the natural one (a cold server in a fresh
+ * session), then, only when that answer came inline, one whose server is frozen
+ * (SIGSTOP on the real process) while the write is answered.
+ */
+export async function driveLateDelivery({
+	repoRoot,
+	workspace,
+	file,
+	dirtyText,
+	cleanText,
+	wanted,
+	gateExpected,
+	prepare,
+	run = runChild,
+}) {
+	const attempts = [];
+	for (const mode of ["natural", "frozen"]) {
+		if (mode === "frozen" && cleanText === undefined) break;
+		const fresh = prepare ? await prepare() : { workspace, file };
+		try {
+			await lspRunnerOnly(repoRoot, fresh.workspace);
+			fs.writeFileSync(fresh.file, mode === "natural" ? dirtyText : cleanText);
+			const record = await run({
+				repoRoot,
+				workspace: fresh.workspace,
+				file: fresh.file,
+				dirtyText,
+				mode,
+				wanted,
+			});
+			const judged = judgeLateDelivery(record, {
+				wanted,
+				file: path.basename(fresh.file),
+				gateExpected,
+			});
+			attempts.push({ mode, ...judged, record });
+			if (judged.state !== "inline") break;
+		} finally {
+			await fresh.cleanup?.();
+		}
+	}
+	const last = attempts.at(-1);
+	return {
+		state: last.state,
+		detail: attempts.map((a) => `${a.mode}: ${a.detail}`).join("; "),
+		attempts,
+	};
+}
+
+function runChild(input) {
+	return new Promise((resolve) => {
+		const child = execFile(
+			process.execPath,
+			[SELF, "--child"],
+			{
+				maxBuffer: 16 * 1024 * 1024,
+				timeout: LATE_ATTEMPT_TIMEOUT_MS,
+				env: {
+					...process.env,
+					PI_LENS_STARTUP_MODE: "quick",
+					PI_LENS_COLD_START_QUICK: "0",
+				},
+			},
+			(error, stdout, stderr) => {
+				const line = String(stdout)
+					.split("\n")
+					.find((row) => row.startsWith(RESULT_PREFIX));
+				if (line) return resolve(JSON.parse(line.slice(RESULT_PREFIX.length)));
+				throw_(error, stderr);
+			},
+		);
+		child.stdin.end(JSON.stringify(input));
+		function throw_(error, stderr) {
+			resolve({
+				messages: [],
+				failure: `${error?.message ?? "no result"} ${String(stderr).slice(-400)}`,
+			});
+		}
+	});
+}
+
+// --- the child ---
+
+function descendants(pid) {
+	const found = [];
+	for (const task of fs.readdirSync(`/proc/${pid}/task`)) {
+		let children = "";
+		try {
+			children = fs.readFileSync(`/proc/${pid}/task/${task}/children`, "utf8");
+		} catch {
+			continue;
+		}
+		for (const id of children.split(" ").filter(Boolean)) {
+			found.push(Number(id), ...descendants(Number(id)));
+		}
+	}
+	return found;
+}
+
+function signalAll(pids, signal) {
+	for (const pid of pids) {
+		try {
+			process.kill(pid, signal);
+		} catch {
+			// none: the process ended on its own
+		}
+	}
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Whether turn end's own late-answer read kept a pair waiting. */
+async function turnEndWaited() {
+	const home = process.env.PI_LENS_HOME ?? path.join(os.homedir(), ".pi-lens");
+	await sleep(500);
+	const rows = ["latency.log.1", "latency.log"].flatMap((name) => {
+		const log = path.join(home, name);
+		return fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
+	});
+	return rows.some((line) => {
+		if (!line.includes("late_auxiliary_findings")) return false;
+		try {
+			const row = JSON.parse(line);
+			const meta = row.metadata ?? {};
+			return (
+				row.pid === process.pid &&
+				(meta.rearmed > 0 || meta.kept > 0 || meta.backlogPending > 0)
+			);
+		} catch {
+			return false;
+		}
+	});
+}
+
+async function childMain() {
+	const input = JSON.parse(fs.readFileSync(0, "utf8"));
+	const { repoRoot, workspace, file, dirtyText, mode, wanted } = input;
+	const { createRequire } = await import("node:module");
+	const require = createRequire(path.join(repoRoot, "package.json"));
+	const entryOf = (name) => {
+		const dir = path.join(repoRoot, "node_modules", name);
+		const manifest = require(path.join(dir, "package.json"));
+		return pathToFileURL(
+			path.join(dir, manifest.exports?.["."]?.import ?? manifest.main),
+		).href;
+	};
+	const pi = await import(entryOf(HOST));
+	const ai = await import(entryOf("@earendil-works/pi-ai"));
+
+	const faux = ai.fauxProvider({
+		models: [
+			{ id: "faux-1", name: "Faux", contextWindow: 200_000, maxTokens: 4_096 },
+		],
+	});
+	const queue = [];
+	const reply = async () => {
+		const next = queue.shift();
+		if (typeof next === "function") await next();
+		else if (next) return next;
+		return ai.fauxAssistantMessage(ai.fauxText("done"));
+	};
+	faux.setResponses(Array.from({ length: 64 }, () => reply));
+	const call = (name, args) =>
+		ai.fauxAssistantMessage([ai.fauxToolCall(name, args)]);
+
+	const agentDir = fs.mkdtempSync(
+		path.join(os.tmpdir(), "pi-lens-late-agent-"),
+	);
+	const modelRuntime = await pi.ModelRuntime.create({
+		modelsPath: null,
+		refreshOnCreate: false,
+		authPath: path.join(agentDir, "auth.json"),
+	});
+	modelRuntime.registerNativeProvider(faux.provider);
+	const services = await pi.createAgentSessionServices({
+		cwd: workspace,
+		agentDir,
+		modelRuntime,
+		extensionFlagValues: new Map(
+			["lens-guard", "no-autofix", "no-autoformat", "no-tests"].map((flag) => [
+				flag,
+				true,
+			]),
+		),
+		resourceLoaderOptions: {
+			additionalExtensionPaths: [path.join(repoRoot, "dist", "index.js")],
+			noSkills: true,
+		},
+	});
+	const loadErrors = services.resourceLoader.getExtensions().errors;
+	if (loadErrors.length > 0)
+		throw new Error(`extension load: ${loadErrors.map((e) => e.error)}`);
+	const { session } = await pi.createAgentSessionFromServices({
+		services,
+		sessionManager: pi.SessionManager.inMemory(workspace),
+		model: {
+			...modelRuntime.getModel("faux", "faux-1"),
+			baseUrl: "https://faux.invalid/v1",
+		},
+	});
+	const errors = [];
+	await session.bindExtensions({
+		onError: (error) => errors.push(String(error)),
+	});
+
+	const messages = () =>
+		session.messages.map((m) => ({
+			role: m.role,
+			tool: m.role === "toolResult" ? m.toolName : undefined,
+			customType: m.customType,
+			text: textOf(m.content),
+		}));
+	const told = () =>
+		messages().some(
+			(m) =>
+				m.role !== "assistant" &&
+				oneLine(m.text).includes(oneLine(wanted)) &&
+				m.text.includes(path.basename(file)),
+		);
+
+	let frozen = [];
+	try {
+		const edit = () => call("write", { path: file, content: dirtyText });
+		if (mode === "frozen") {
+			// Warm the real server on the clean file, then stop it for the write.
+			queue.push(
+				call("write", {
+					path: file,
+					content: fs.readFileSync(file, "utf8") + "\n",
+				}),
+			);
+			await session.prompt("warm");
+			await sleep(LATE_WAIT_MS);
+			frozen = descendants(process.pid);
+			signalAll(frozen, "SIGSTOP");
+		}
+		queue.push(edit(), async () => {
+			signalAll(frozen, "SIGCONT");
+			if (!told()) await sleep(LATE_WAIT_MS);
+		});
+		await session.prompt("edit");
+		for (let n = 0; n < LATE_EXTRA_TURNS && !told(); n++) {
+			queue.push(async () => sleep(LATE_WAIT_MS));
+			await session.prompt("continue");
+		}
+		queue.push(call("bash", { command: "git commit --dry-run -m wip" }));
+		await session.prompt("commit");
+		await session.prompt("again");
+	} finally {
+		signalAll(frozen, "SIGCONT");
+	}
+	const seen = messages();
+	const record = {
+		messages: seen,
+		gate: seen.filter((m) => m.tool === "bash").at(-1)?.text ?? "",
+		turnEndWaited: await turnEndWaited(),
+		errors,
+	};
+	process.stdout.write(`${RESULT_PREFIX}${JSON.stringify(record)}\n`);
+	await session.extensionRunner.emit({
+		type: "session_shutdown",
+		reason: "quit",
+	});
+	session.dispose();
+	signalAll(descendants(process.pid), "SIGKILL");
+	process.exit(0);
+}
+
+if (process.argv[1] === SELF && process.argv.includes("--child")) {
+	await childMain();
+}
