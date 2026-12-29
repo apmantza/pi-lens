@@ -294,7 +294,7 @@ describe("taplo runner", () => {
 		["{a,b}.toml", "total=0 excluded=0", "skipped"],
 		["{a,b}.toml", "total=1 excluded=0", "succeeded"],
 		["notes (1).toml", "total=0 excluded=0", "skipped"],
-		["plain.toml", "total=1 excluded=1", "succeeded"],
+		["plain.toml", "total=1 excluded=1", "skipped"],
 		// No count line (`RUST_LOG=error`): nothing proves a read.
 		["{a,b}.toml", "", "skipped"],
 		["plain.toml", "", "succeeded"],

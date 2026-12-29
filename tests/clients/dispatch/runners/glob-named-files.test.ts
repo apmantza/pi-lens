@@ -87,8 +87,8 @@ describe.skipIf(!TAPLO)("real taplo and glob-like names", () => {
 });
 
 // The project's own taplo wins over the managed one. npm `@taplo/cli` 0.7.0 (a
-// devDependency, so present on every host) also globs `( )` and `{ }`, which
-// the managed 0.10.0 reads as plain characters.
+// devDependency, so present on every host) also globs `( )`, `{ }` and `|`,
+// which the managed 0.10.0 reads as plain characters.
 // lane: Unit tests (Linux, macOS); the project binary planted here is a shell shim.
 describe.skipIf(process.platform === "win32")(
 	"npm taplo 0.7.0 and glob-like names",
@@ -104,7 +104,7 @@ describe.skipIf(process.platform === "win32")(
 		});
 		afterEach(() => resetProjectTrust());
 
-		it.each(["notes (1)", "app/(m)/x", "{a,b}", "[id]", "@(a)"])(
+		it.each(["notes (1)", "app/(m)/x", "{a,b}", "[id]", "@(a)", "a|b"])(
 			"check reads %s.toml, not the siblings it matches as a glob",
 			async (name) => {
 				for (const sibling of ["a", "b", "i"])

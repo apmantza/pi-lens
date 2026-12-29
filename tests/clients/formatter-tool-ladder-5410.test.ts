@@ -1041,7 +1041,8 @@ describe("taplo fmt and glob-like names (#6558)", () => {
 		["[id].toml", "found files total=1 excluded=1", "skipped"],
 		["[id].toml", "", "skipped"],
 		["[id].toml", "found files total=1 excluded=0", "unchanged"],
-		["plain.toml", "found files total=1 excluded=1", "unchanged"],
+		["plain.toml", "found files total=1 excluded=1", "skipped"],
+		["plain.toml", "", "unchanged"],
 	])("reads %s with '%s' as %s", async (name, stderr, outcome) => {
 		const { result, summary } = await run(name, { stderr });
 		expect(result.outcome).toBe(outcome);
