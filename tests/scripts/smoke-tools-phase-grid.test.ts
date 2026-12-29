@@ -32,6 +32,8 @@ type Fault =
 	| "deletedStale"
 	| "deletedStaleOnce"
 	| "importerBroken"
+	| "recreatedStale"
+	| "outsideStale"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -78,6 +80,9 @@ function scriptedTool(
 ) {
 	let cleanAnswers = 0;
 	let afterDelete = 0;
+	// The deletes seen: the second is the recreated-module phase's own.
+	let deletes = 0;
+	let gone = false;
 	return (
 		_nextWriteIndex: unknown,
 		onConfirmedNoBlockers?: (info: { filePath: string }) => void,
@@ -105,10 +110,20 @@ function scriptedTool(
 			)
 				throw new Error("HARNESS BUG: the scripted tool exploded");
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
+			if (imported === "gate_gone") {
+				const absent = !fs.existsSync(
+					path.join(path.dirname(file), "gate_gone.ts"),
+				);
+				if (absent && !gone) deletes += 1;
+				gone = absent;
+			}
 			const missing =
 				imported !== undefined &&
 				((imported !== "gate_gone" && faults.has("createdStale")) ||
 					(imported === "gate_gone" && faults.has("importerBroken")) ||
+					(imported === "gate_gone" &&
+						faults.has("recreatedStale") &&
+						deletes > 1) ||
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
 			// #6541: the server that goes on answering from the deleted text.
 			const falseClean =
@@ -123,10 +138,21 @@ function scriptedTool(
 			const nested = (name: string) => file.includes(`/${name}/`);
 			const isMain = file === normalizeMapKey(absFile());
 			let message: string | undefined;
+			const outsideBroken =
+				content.includes('"../../dep/lib"') &&
+				!faults.has("outsideStale") &&
+				fs
+					.readFileSync(
+						path.join(path.dirname(file), "../../dep/lib.ts"),
+						"utf8",
+					)
+					.includes(": string");
 			// #5784's shape: a carried finding re-announced in the answer while the
 			// record was already retired, so only the render shows it.
 			let renderOnly = false;
-			if (content.includes(SEED) && !faults.has("noFinding")) {
+			if (outsideBroken) {
+				message = "Type 'string' is not assignable to type 'number'.";
+			} else if (content.includes(SEED) && !faults.has("noFinding")) {
 				if (!(faults.has("secondSilent") && nested("second-project")))
 					message = "Type 'string' is not assignable to type 'number'.";
 			} else if (missing && !falseClean) {
@@ -442,6 +468,8 @@ const PHASES = [
 	"repeatWriteSilent",
 	"createdModule",
 	"deletedModule",
+	"recreatedModule",
+	"outsideDependency",
 	"secondProject",
 	"confirmedClean",
 ] as const;
@@ -449,10 +477,10 @@ const PHASES = [
 describe("LSP phase grid phases (#5949)", () => {
 	it("passes every phase of the typescript row against a server that answers each correctly", async () => {
 		const { failures, state, text } = await runRow();
-		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓", "✓"]);
+		expect(PHASES.map(state)).toEqual(["✓", "✓", "✓", "✓", "✓", "✓", "✓", "✓"]);
 		expect(failures).toBe(0);
-		expect(text).toContain("LSP phase grid: 1 rows, cells run 7");
-		expect(text).toContain("phases reached 6 of 6");
+		expect(text).toContain("LSP phase grid: 1 rows, cells run 9");
+		expect(text).toContain("phases reached 8 of 8");
 		expect(text).toContain("from its own client at second-project");
 	});
 
@@ -560,7 +588,7 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { text } = await runRow([], typescript.phases, {
 			handshake: "fail",
 		});
-		expect(text).toContain("phases reached 0 of 6");
+		expect(text).toContain("phases reached 0 of 8");
 	});
 
 	// #5932: a fixed file that keeps its finding never retires.
@@ -618,6 +646,24 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { state, text } = await runRow([fault]);
 		expect(state("deletedModule")).toBe("✗");
 		expect(text).toContain(detail);
+		expect(state("secondProject")).toBe("✓");
+	});
+
+	// #6637/#6671: a change in a dependency folder beside the project never
+	// reached the server, so the importer kept its clean answer.
+	it("reds outsideDependency when the importer stays clean", async () => {
+		const { state } = await runRow(["outsideStale"]);
+		expect(state("outsideDependency")).toBe("✗");
+		expect(state("secondProject")).toBe("✓");
+	});
+
+	// #6660/#6665: a module deleted and written again stayed missing for its
+	// importer. The delete half still passes, so only this cell reds.
+	it("reds recreatedModule when the importer keeps the error of the gone module", async () => {
+		const { state, text } = await runRow(["recreatedStale"]);
+		expect(state("deletedModule")).toBe("✓");
+		expect(state("recreatedModule")).toBe("✗");
+		expect(text).toContain("after the module came back, never confirmed clean");
 		expect(state("secondProject")).toBe("✓");
 	});
 
@@ -739,7 +785,7 @@ describe("LSP phase grid phases (#5949)", () => {
 
 	it("reports every later phase as not reached when appears fails, and counts only appears", async () => {
 		const { state, failures } = await runRow(["noFinding"]);
-		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
 		expect(failures).toBe(1);
 	});
 
@@ -777,7 +823,16 @@ describe("LSP phase grid phases (#5949)", () => {
 			...known,
 		});
 		expect(failing.text).toContain("(known: the server never publishes");
-		expect(PHASES.map(failing.state)).toEqual(["⚠", "⚠", "⚠", "⚠", "⚠", "⚠"]);
+		expect(PHASES.map(failing.state)).toEqual([
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+			"⚠",
+		]);
 		expect(failing.failures).toBe(0);
 		const passing = await runRow([], { ...typescript.phases, ...known });
 		expect(passing.text).toContain("the knownRed cell is stale");
