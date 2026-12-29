@@ -1864,15 +1864,9 @@ const LSP_FIXTURES = [
 			appears: RUN,
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
-			createdModule: {
-				knownRed:
-					"gopls stays stale after didCreateFiles: the importer keeps the undefined name (measured 2026-12-29) #6712",
-			},
+			createdModule: RUN,
 			deletedModule: RUN,
-			recreatedModule: {
-				knownRed:
-					"gopls stays stale after didCreateFiles when the same path comes back (measured 2026-12-29) #6712",
-			},
+			recreatedModule: RUN,
 			outsideDependency: {
 				knownRed:
 					"gopls replace ../dep stays unwatched: the importer keeps reading clean (measured 2026-12-29) #6637",
@@ -4431,6 +4425,13 @@ export async function pollUntil(probe, { deadlineMs, intervalMs }) {
 	}
 }
 
+/** A kit's module text, built from the module's name when it needs it. */
+function moduleTextOf(witness, name) {
+	return typeof witness.moduleText === "function"
+		? witness.moduleText(name)
+		: witness.moduleText;
+}
+
 /**
  * Born-after-start phase for a module (recurrence: #4320, where a module
  * created after the language server started stayed unresolved in its importer
@@ -4493,17 +4494,13 @@ export async function runCreatedModuleWitness(
 					lang: fx.lang,
 					runner,
 					state: "fail",
+					precondition: true,
 					detail: `precondition: the missing import of ${name} was not reported in ${ready.polls} calls over ${ready.elapsedMs} ms before it was created`,
 					diags: 0,
 				});
 				continue;
 			}
-			await created.create(
-				modulePath,
-				typeof witness.moduleText === "function"
-					? witness.moduleText(name)
-					: witness.moduleText,
-			);
+			await created.create(modulePath, moduleTextOf(witness, name));
 			const cleared = await pollUntil(
 				async () => {
 					const answer = await diagnose(importer);
@@ -4534,6 +4531,8 @@ export async function runCreatedModuleWitness(
 				lang: fx.lang,
 				runner,
 				state: "fail",
+				// A thrown case never reached the step a knownRed mark names.
+				precondition: true,
 				detail: `witness error: ${err?.message ?? err}`,
 				diags: 0,
 			});
@@ -4594,7 +4593,7 @@ export async function runBornAfterStartConfigWitness(
 		fs.mkdirSync(path.join(dir, witness.moduleDir), { recursive: true });
 		fs.writeFileSync(
 			path.join(dir, witness.moduleDir, `${name}${witness.ext}`),
-			witness.moduleText,
+			moduleTextOf(witness, name),
 		);
 	};
 	const bornConfig = (dir) =>
@@ -5121,6 +5120,32 @@ async function answeringClient(lsp, file) {
 }
 
 /**
+ * Ask `file` after a change on disk until the answer reports it. A confirmed
+ * clean answer in between is the stale answer the phase exists for, so a later
+ * right one does not pass it; an unconfirmed or inconclusive one keeps polling.
+ */
+async function pollForFinding(ctx, file, reports) {
+	const startedAt = Date.now();
+	let calls = 0;
+	let falseClean = 0;
+	let first = "";
+	let last;
+	const told = await pollUntil(async () => {
+		calls += 1;
+		last = phaseAnswer(await ctx.check(file));
+		if (last.confirmedClean && falseClean++ === 0)
+			first = `, first on call ${calls} (${Date.now() - startedAt} ms)`;
+		return !last.isError && reports(last.text);
+	}, ctx.poll);
+	return {
+		told,
+		last,
+		ok: told.ok && falseClean === 0,
+		cleanNote: `${falseClean} answer(s) read confirmed clean${first}`,
+	};
+}
+
+/**
  * The delete half that the deleted-module and recreated-module phases share: a
  * module and its clean importer, the module deleted as the agent deletes it,
  * the importer asked until it says so. `then` runs once it has.
@@ -5140,24 +5165,28 @@ async function withDeletedModule(fx, ctx, kit, then) {
 		if (!before.ok)
 			return {
 				ok: false,
+				precondition: true,
 				detail: `precondition: the importer with its module there: ${before.detail}`,
 			};
 		await ctx.remove(module);
-		let last;
-		let falseClean = 0;
-		const told = await pollUntil(async () => {
-			last = phaseAnswer(await ctx.check(importer));
-			if (last.confirmedClean) falseClean += 1;
-			return !last.isError && kit.reportsMissing(last.text);
-		}, ctx.poll);
+		const { told, last, ok, cleanNote } = await pollForFinding(
+			ctx,
+			importer,
+			kit.reportsMissing,
+		);
 		const gone = {
-			ok: told.ok && falseClean === 0,
-			detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${falseClean} answer(s) read confirmed clean`,
+			ok,
+			detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
 		};
 		if (!then) return gone;
-		// The recreated half judges the return, not the delete's own answers,
-		// but it needs the server to have said the module was gone.
-		if (!told.ok) return { ok: false, detail: `precondition: ${gone.detail}` };
+		// The recreated half starts only from a delete the server answered
+		// rightly: a module read as still there was never seen to go.
+		if (!ok)
+			return {
+				ok: false,
+				precondition: true,
+				detail: `precondition: ${gone.detail}`,
+			};
 		return await then(module, importer);
 	} finally {
 		// The rest of the row reads the project whole again.
@@ -5184,6 +5213,7 @@ const GRID_PHASE_RUNNERS = {
 		if (before === 0)
 			return {
 				ok: false,
+				precondition: true,
 				detail:
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
@@ -5230,6 +5260,11 @@ const GRID_PHASE_RUNNERS = {
 		});
 		return {
 			ok: rows.length === 2 && rows.every((row) => row.state === "pass"),
+			// One case that reached its step and failed there is that step failing:
+			// a server left stale by it then fails the next case's setup (gopls).
+			precondition: rows
+				.filter((row) => row.state !== "pass")
+				.every((row) => row.precondition),
 			detail: rows
 				.map((row) => `${row.runner.split("created ")[1]}: ${row.detail}`)
 				.join("; "),
@@ -5274,17 +5309,18 @@ const GRID_PHASE_RUNNERS = {
 		if (!before.ok)
 			return {
 				ok: false,
+				precondition: true,
 				detail: `precondition: the importer before the change: ${before.detail}`,
 			};
 		fs.writeFileSync(path.join(base, kit.changed.file), kit.changed.text);
-		let last;
-		const told = await pollUntil(async () => {
-			last = phaseAnswer(await ctx.check(main));
-			return !last.isError && kit.reportsChange(last.text);
-		}, ctx.poll);
+		const { told, last, ok, cleanNote } = await pollForFinding(
+			ctx,
+			main,
+			kit.reportsChange,
+		);
 		return {
-			ok: told.ok,
-			detail: `after the dependency changed the importer ${told.ok ? "reports it" : `never did (${last?.summary})`}, call ${told.polls} (${told.elapsedMs} ms)`,
+			ok,
+			detail: `after the dependency changed the importer ${told.ok ? "reports it" : `never did (${last?.summary})`}, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
 		};
 	},
 	// #5937: a second project in the same session gets a client of its own,
@@ -5430,7 +5466,7 @@ export async function runGridPhases(
 		let verdict =
 			phase === "confirmedClean" && fx.noCleanAnswer
 				? await noCleanAnswerVerdict(fx, result, ctx)
-				: cellVerdict(cell, result.ok, result.detail);
+				: cellVerdict(cell, result.ok, result.detail, result.precondition);
 		let timing;
 		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
 			const budgetMs = await ctx.budgetMs?.(ctx.absFile);
@@ -5476,9 +5512,11 @@ async function noCleanAnswerVerdict(fx, result, ctx) {
  * A phase result read through its cell (#5949): a `run` cell passes or fails
  * with the phase; a `knownRed` cell prints a failure as a known defect and
  * reds a pass as stale, so a fixed issue's cell cannot stay red-with-issue.
+ * A failed precondition is a plain fail in either kind: the phase never
+ * reached the step the knownRed mark names.
  */
-function cellVerdict(cell, ok, detail) {
-	if (cellKind(cell) !== "knownRed")
+function cellVerdict(cell, ok, detail, precondition) {
+	if (cellKind(cell) !== "knownRed" || (precondition && !ok))
 		return { state: ok ? "pass" : "fail", detail };
 	return ok
 		? {

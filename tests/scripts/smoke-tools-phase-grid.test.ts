@@ -34,6 +34,14 @@ type Fault =
 	| "importerBroken"
 	| "recreatedStale"
 	| "outsideStale"
+	| "outsideStaleOnce"
+	| "outsideSilent"
+	| "outsideError"
+	| "outsideBrokenBefore"
+	| "recreatedStaleOnce"
+	| "createdUnreported"
+	| "createdThrows"
+	| "createdSecondUnreported"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -51,6 +59,7 @@ type Fault =
 
 const typescript = LSP_FIXTURES.find((f) => f.lang === "typescript")!;
 const SEED = '"not a number"';
+const typescriptMain = typescript.kit!.outsideDependency!.main;
 const temps: string[] = [];
 const originalHome = process.env.PI_LENS_HOME;
 
@@ -80,8 +89,10 @@ function scriptedTool(
 ) {
 	let cleanAnswers = 0;
 	let afterDelete = 0;
+	let afterChange = 0;
 	// The deletes seen: the second is the recreated-module phase's own.
 	let deletes = 0;
+	let afterSecondDelete = 0;
 	let gone = false;
 	return (
 		_nextWriteIndex: unknown,
@@ -109,6 +120,8 @@ function scriptedTool(
 				!content.includes(SEED)
 			)
 				throw new Error("HARNESS BUG: the scripted tool exploded");
+			if (faults.has("createdThrows") && file.includes("witness_user"))
+				throw new Error("the scripted tool exploded on the witness");
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
 			if (imported === "gate_gone") {
 				const absent = !fs.existsSync(
@@ -124,12 +137,20 @@ function scriptedTool(
 					(imported === "gate_gone" &&
 						faults.has("recreatedStale") &&
 						deletes > 1) ||
-					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
+					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`))) &&
+				!(imported !== "gate_gone" && faults.has("createdUnreported")) &&
+				!(
+					file.includes("witness_user_1") &&
+					faults.has("createdSecondUnreported")
+				);
 			// #6541: the server that goes on answering from the deleted text.
 			const falseClean =
 				missing &&
 				imported === "gate_gone" &&
 				(faults.has("deletedStale") ||
+					(faults.has("recreatedStaleOnce") &&
+						deletes > 1 &&
+						afterSecondDelete++ === 0) ||
 					(faults.has("deletedStaleOnce") && afterDelete++ === 0));
 			// `normalizeMapKey` answers forward slashes on every platform
 			// (clients/path-utils.ts win32 arm: `replace(/\\/g, "/")`), so the
@@ -138,15 +159,33 @@ function scriptedTool(
 			const nested = (name: string) => file.includes(`/${name}/`);
 			const isMain = file === normalizeMapKey(absFile());
 			let message: string | undefined;
-			const outsideBroken =
-				content.includes('"../../dep/lib"') &&
-				!faults.has("outsideStale") &&
+			const outside = content.includes('"../../dep/lib"');
+			const outsideChanged =
+				outside &&
 				fs
 					.readFileSync(
 						path.join(path.dirname(file), "../../dep/lib.ts"),
 						"utf8",
 					)
 					.includes(": string");
+			// The tool's two non-answers after the change: neither says clean.
+			if (outsideChanged && faults.has("outsideSilent"))
+				return {
+					content: [{ text: "Primary LSP (typescript): unconfirmed." }],
+					details: { primaryDiagnosticsCount: 0, timedOut: true },
+				};
+			if (outsideChanged && faults.has("outsideError"))
+				return {
+					isError: true,
+					content: [
+						{ text: "Type 'string' is not assignable to type 'number'." },
+					],
+				};
+			const outsideBroken =
+				(outsideChanged &&
+					!faults.has("outsideStale") &&
+					!(faults.has("outsideStaleOnce") && afterChange++ === 0)) ||
+				(outside && faults.has("outsideBrokenBefore"));
 			// #5784's shape: a carried finding re-announced in the answer while the
 			// record was already retired, so only the render shows it.
 			let renderOnly = false;
@@ -338,10 +377,12 @@ async function runRow(
 	};
 	const roots = new Set<string>();
 	const calls: string[] = [];
+	const edits: string[] = [];
 	const advance = lagMs || editLagMs ? fakeClock() : () => {};
 	const edit = editDriverDouble(() => makeLspServiceDouble());
 	const driveEdit = Object.assign(
 		async (...args: unknown[]) => {
+			edits.push(String(args[0]));
 			advance(editLagMs);
 			return edit(...args);
 		},
@@ -408,7 +449,7 @@ async function runRow(
 			.find((l) => l.includes(`typescript-language-server ${phase} `));
 		return line?.slice(0, 1);
 	};
-	return { failures, text, state, calls, workspace };
+	return { failures, text, state, calls, edits, workspace };
 }
 
 const TIMED = ["fixToClean", "repeatWriteSilent", "secondProject"] as const;
@@ -655,6 +696,104 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { state } = await runRow(["outsideStale"]);
 		expect(state("outsideDependency")).toBe("✗");
 		expect(state("secondProject")).toBe("✓");
+	});
+
+	// #6637: one confirmed clean after the change is the defect, also when a
+	// later answer reports it.
+	it("reds outsideDependency on a clean answer ahead of the finding", async () => {
+		const { state, text } = await runRow(["outsideStaleOnce"]);
+		expect(state("outsideDependency")).toBe("✗");
+		expect(text).toMatch(
+			/importer reports it, call 2 \(\d+ ms\); 1 answer\(s\) read confirmed clean, first on call 1 \(\d+ ms\)/,
+		);
+		expect(state("secondProject")).toBe("✓");
+	});
+
+	// #6637: a server that only ever answers with no verdict, or with an error
+	// that names the change, never reported it. Either read as a pass would
+	// make the nightly cell vacuous.
+	it.each(["outsideSilent", "outsideError"] as const)(
+		"reds outsideDependency on %s after the change",
+		async (fault) => {
+			const { state, text } = await runRow([fault]);
+			expect(state("outsideDependency")).toBe("✗");
+			expect(text).toContain("after the dependency changed the importer never");
+		},
+	);
+
+	// Recurrence: a change can only be seen from a clean start, so an importer
+	// already broken would pass the cell without the server following anything.
+	it("reds outsideDependency on an importer broken before the change", async () => {
+		const { state, text } = await runRow(["outsideBrokenBefore"]);
+		expect(state("outsideDependency")).toBe("✗");
+		expect(text).toContain("precondition: the importer before the change");
+	});
+
+	// #6637: the app is a project of its own that the server has been given,
+	// else the dependency folder is inside its project and proves nothing.
+	it("opens the outside-dependency app as its own project before asking", async () => {
+		const { edits, workspace } = await runRow();
+		const app = path.join(workspace, "outside-dependency", "app");
+		expect(fs.existsSync(path.join(app, ".git"))).toBe(true);
+		expect(edits).toContain(
+			path.join(workspace, "outside-dependency", typescriptMain),
+		);
+	});
+
+	// #6660: the delete's own stale answer is the defect too, and a module the
+	// server never saw go cannot show that it saw it come back.
+	it("reds recreatedModule on a clean answer after its delete", async () => {
+		const { state, text } = await runRow(["recreatedStaleOnce"]);
+		expect(state("deletedModule")).toBe("✓");
+		expect(state("recreatedModule")).toBe("✗");
+		expect(text).toContain("precondition: after the delete");
+	});
+
+	// Recurrence (#6714 review): a knownRed cell whose setup failed printed as
+	// the known defect, so a different breakage stayed green every night.
+	it.each([
+		["fixToClean", "noRecord"],
+		["createdModule", "createdUnreported"],
+		["createdModule", "createdThrows"],
+		["deletedModule", "importerBroken"],
+		["recreatedModule", "recreatedStaleOnce"],
+		["outsideDependency", "outsideBrokenBefore"],
+	] as const)(
+		"reds a knownRed %s cell whose precondition fails",
+		async (phase, fault) => {
+			const { state, text } = await runRow([fault], {
+				...typescript.phases,
+				[phase]: { knownRed: "a described later step stays broken #5932" },
+			});
+			expect(state(phase)).toBe("✗");
+			expect(text).toContain(
+				fault === "createdThrows" ? "witness error:" : "precondition:",
+			);
+		},
+	);
+
+	// gopls (#6712): the first creation case fails in the marked step and
+	// leaves the server stale, so the second case fails its setup.
+	it("keeps a knownRed createdModule known when one case fails its step", async () => {
+		const { state } = await runRow(
+			["createdStale", "createdSecondUnreported"],
+			{
+				...typescript.phases,
+				createdModule: { knownRed: "stays stale after a creation #6712" },
+			},
+		);
+		expect(state("createdModule")).toBe("≈");
+	});
+
+	// Recurrence (#6716): a fixed server passes both creation cases. No failing
+	// case is left to read a precondition from, so the mark must red as stale.
+	it("reds a knownRed createdModule as stale once both cases pass", async () => {
+		const { state, text } = await runRow([], {
+			...typescript.phases,
+			createdModule: { knownRed: "stays stale after a creation #6712" },
+		});
+		expect(state("createdModule")).toBe("✗");
+		expect(text).toContain("the knownRed cell is stale");
 	});
 
 	// #6660/#6665: a module deleted and written again stayed missing for its
