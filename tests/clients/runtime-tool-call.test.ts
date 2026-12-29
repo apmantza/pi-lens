@@ -18,6 +18,7 @@ import {
 	registerMutationBridge,
 } from "../../clients/mutation-bridge.js";
 import { countFileLines } from "../../clients/read-guard-tool-lines.js";
+import { getLSPService } from "../../clients/lsp/capabilities.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { complexityBaselineKey } from "../../clients/metrics/complexity-baseline.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -34,8 +35,10 @@ import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 // touchFile that resolves immediately is enough to observe its call args.
 const touchFileMock = vi.fn().mockResolvedValue(undefined);
 const getWarmClientForFileMock = vi.fn().mockResolvedValue(undefined);
+const hasLiveClientHoldingDocumentMock = vi.fn((_filePath: string) => false);
 beforeEach(async () => {
 	await installLspServiceDouble({
+		hasLiveClientHoldingDocument: hasLiveClientHoldingDocumentMock,
 		touchFile: touchFileMock,
 		getWarmClientForFile: getWarmClientForFileMock,
 	});
@@ -1817,9 +1820,19 @@ describe("LSP auto-touch skip path folding (#1193)", () => {
 });
 
 describe("LSP auto-touch in subagent light mode", () => {
+	beforeEach(() => {
+		for (const name of [
+			"PI_SUBAGENT_CHILD",
+			"PI_SUBAGENT_CHILD_AGENT",
+			"PI_SUBAGENT_PARENT_PID",
+			"PI_LENS_SUBAGENT_FULL",
+		])
+			vi.stubEnv(name, "");
+	});
 	afterEach(() => {
 		vi.unstubAllEnvs();
 		_resetSubagentModeForTests();
+		hasLiveClientHoldingDocumentMock.mockReset().mockReturnValue(false);
 	});
 
 	async function autoTouch(
@@ -1877,7 +1890,26 @@ describe("LSP auto-touch in subagent light mode", () => {
 	it("does not touch the language server for a read, and says why", async () => {
 		expect(await autoTouch("read", { PI_SUBAGENT_CHILD: "1" })).toEqual({
 			sources: [],
-			skips: ["lsp read warm skipped: a.ts (subagent light mode)"],
+			skips: [
+				"lsp read warm skipped: a.ts (subagent light mode, not open in a server)",
+			],
+		});
+	});
+
+	it("still sends a read of a file a running server has open", async () => {
+		// The server would otherwise keep the old text of a file another program
+		// changed, and check the next edited file against it.
+		await installLspServiceDouble({
+			hasLiveClientHoldingDocument: hasLiveClientHoldingDocumentMock,
+			touchFile: touchFileMock,
+		});
+		getLSPService();
+		hasLiveClientHoldingDocumentMock.mockImplementation(
+			(filePath) => path.basename(filePath) === "a.ts",
+		);
+		expect(await autoTouch("read", { PI_SUBAGENT_CHILD: "1" })).toEqual({
+			sources: ["tool_call:read"],
+			skips: [],
 		});
 	});
 
@@ -1901,7 +1933,7 @@ describe("LSP auto-touch in subagent light mode", () => {
 	);
 
 	it.each([
-		["a main session", { PI_SUBAGENT_CHILD: "" }],
+		["a main session", {}],
 		[
 			"a subagent with PI_LENS_SUBAGENT_FULL=1",
 			{ PI_SUBAGENT_CHILD: "1", PI_LENS_SUBAGENT_FULL: "1" },

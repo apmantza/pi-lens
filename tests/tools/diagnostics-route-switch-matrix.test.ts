@@ -121,6 +121,7 @@ const NON_ENTRY_MEMBERS: Record<string, string> = {
 		"stops the primary servers under a root after a dependency install; the next touch spawns fresh ones, and it returns a count, never diagnostics",
 	checkDestroyed: STATUS,
 	getOpenDocumentPaths: STATUS,
+	hasLiveClientHoldingDocument: STATUS,
 	getTrackedContent: STATUS,
 	getHeldSend: STATUS,
 	getDocumentUri:

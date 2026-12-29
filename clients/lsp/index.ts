@@ -4505,7 +4505,7 @@ export class LSPService {
 	 * a document no server holds is dropped rather than resynced, so the drift
 	 * backstop can never spawn a server just to correct a view nobody has.
 	 */
-	private hasLiveClientHoldingDocument(filePath: string): boolean {
+	hasLiveClientHoldingDocument(filePath: string): boolean {
 		return this.liveHolders(filePath).length > 0;
 	}
 

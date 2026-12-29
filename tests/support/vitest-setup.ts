@@ -117,14 +117,6 @@ delete process.env.PI_LENS_STARTUP_MODE;
 // it themselves (tests/support/pi-session.ts arms it per session start).
 delete process.env.PI_LENS_DISABLE_ORPHAN_BACKSTOP;
 
-// Same class: a suite started from inside a pi subagent inherits the markers
-// `clients/subagent-mode.ts` reads, which puts every case in light mode and
-// reds the ones that expect a main session. Tests of light mode set their own.
-delete process.env.PI_SUBAGENT_CHILD;
-delete process.env.PI_SUBAGENT_CHILD_AGENT;
-delete process.env.PI_SUBAGENT_PARENT_PID;
-delete process.env.PI_LENS_SUBAGENT_FULL;
-
 // Hermeticity (#525, same class as #515 above): never let a test write into
 // the developer's REAL machine-global ~/.pi-lens (instances.json, logs,
 // probe-cache.json, managed tool/bin dirs, ...). Dogfooded live 2026-07-11: a

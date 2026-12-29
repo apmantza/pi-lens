@@ -73,7 +73,7 @@ import {
 } from "./mutation-attribution.js";
 import { armObservedMutation } from "./observed-mutation.js";
 import { extractWrittenPathsFromCommand } from "./bash-file-access.js";
-import { getLSPService } from "./lsp/capabilities.js";
+import { getLSPService, peekLSPService } from "./lsp/capabilities.js";
 import {
 	findDocumentSymbolAtLine,
 	getOpenDocumentSymbols,
@@ -1173,11 +1173,16 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		runtime.projectRoot,
 	);
 	const lspAutoTouchEligible = lspCapableFile && !lspAutoTouchSkipped;
-	const inLightMode = isSubagentSession();
+	// A document a live server holds is still synced: that starts nothing, and
+	// the server would otherwise keep text another program has replaced.
+	const lightModeSkipsWarm =
+		toolName === "read" &&
+		isSubagentSession() &&
+		!peekLSPService()?.hasLiveClientHoldingDocument(filePath);
 	const shouldWarmReadLsp =
 		toolName === "read" &&
 		lspAutoTouchEligible &&
-		!inLightMode &&
+		!lightModeSkipsWarm &&
 		runtime.shouldWarmLspOnRead(filePath);
 	const shouldAutoTouch =
 		(mutation !== undefined ||
@@ -1197,8 +1202,8 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	if (toolName === "read" && !getFlag("no-lsp") && !shouldWarmReadLsp) {
 		const readSkipReason = !lspAutoTouchEligible
 			? "file not eligible for LSP warm"
-			: inLightMode
-				? "subagent light mode"
+			: lightModeSkipsWarm
+				? "subagent light mode, not open in a server"
 				: "already warming or warmed recently";
 		dbg(
 			`lsp read warm skipped: ${path.basename(filePath)} (${readSkipReason})`,

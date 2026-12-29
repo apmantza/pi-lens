@@ -31,7 +31,7 @@
  *
  * This module only classifies the session; it does not change any behavior
  * itself. Callers gate the LSP pre-warm and the seven heavyweight external-CLI
- * startup scans (`runtime-session.ts`) and the LSP warm-up on a file `read`
+ * startup scans (`runtime-session.ts`) and the LSP start on a file `read`
  * (`runtime-tool-call.ts`) on `isSubagentSession()`. Per-edit LSP dispatch is
  * untouched — light mode must not disable diagnostics.
  *
