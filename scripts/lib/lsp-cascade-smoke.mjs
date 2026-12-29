@@ -188,7 +188,7 @@ export const CASCADE_FIXTURES = [
 		expectDefect: {
 			skipReason: "non_code",
 			reason:
-				"csharp is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
+				"#6706: csharp is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
 		},
 	},
 	{
@@ -206,7 +206,7 @@ export const CASCADE_FIXTURES = [
 		expectDefect: {
 			skipReason: "no_neighbors",
 			reason:
-				"the review graph reads no facts from .svelte files (clients/file-kinds.ts, isJstsFactFile), so a .svelte importer is never a neighbour",
+				"#6706: the review graph selects no .svelte importer; isJstsFactFile (clients/file-kinds.ts) leaves .svelte out",
 		},
 	},
 	{
@@ -224,7 +224,7 @@ export const CASCADE_FIXTURES = [
 		expectDefect: {
 			skipReason: "non_code",
 			reason:
-				"kotlin is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
+				"#6706: kotlin is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
 		},
 	},
 ];
