@@ -9,7 +9,8 @@ name: SonarCloud coverage scan (nightly, advisory)
 # shards). ci.yml stays exactly what it was on every event.
 #
 # Schedule and manual only, so no pull request check exists and nothing gates on
-# it: a red run notifies nobody and blocks nothing. A pull request scan, and
+# it: a red run blocks nothing (install-smoke-notify files a tracker for a
+# scheduled one). A pull request scan, and
 # with it a pull request coverage figure, does not exist; the coverage condition
 # runs on the nightly master analysis.
 #
@@ -212,3 +213,39 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: node scripts/sonar-processing-verdict.mjs
+
+  # #5944 split the SonarCloud master quality gate out of the `tool-smoke` job;
+  # #6475 moved it here, so tool-smoke.yml's conclusion reports tool and server
+  # results only (runs 52108885251 and 52325086869 had no other failed job). It
+  # runs after `report`, so it reads the gate with tonight's analysis. An ERROR
+  # reds this run, which install-smoke-notify files a tracker for; nothing gates
+  # on it. #3319: PR analyses cover only their diff, so a master-only quality
+  # regression otherwise stays invisible to the merge train; the script
+  # classifies SonarCloud transport outages as visible fail-open warnings.
+  # Reads MASTER's gate, so it runs only on the schedule and on master itself
+  # (#3346/#3352). One unauthenticated fetch, no install: the script needs only
+  # Node, so the job skips `npm ci`.
+  sonar-master-gate:
+    name: SonarCloud master quality gate
+    needs: report
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. Measured on
+    # the 2026-12-08 scheduled run: job setup 6 s, checkout 9 s, setup-node
+    # 10 s, the gate under 1 s (0.4 s locally), about 30 s in all; the script
+    # also aborts its own fetch at 20 s. Sized at the 10-minute floor the
+    # sibling small jobs use.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: SonarCloud master quality gate
+        id: sonar_master_gate
+        run: node scripts/sonar-master-gate.mjs

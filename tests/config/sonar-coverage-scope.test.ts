@@ -479,3 +479,24 @@ describe("sonar-project.properties (#6266)", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 });
+
+// Recurrence (#6475): the gate ran as a job of tool-smoke.yml, so a Sonar ERROR
+// reddened the language server nightly (runs 52108885251 and 52325086869 had no
+// other failed job).
+describe("the SonarCloud master gate (#3319, #6475)", () => {
+	// Reads MASTER's gate: a branch dispatch must not go red on it (2026-09-24,
+	// PR #3350), and it reads the gate after tonight's analysis.
+	it("is its own read-only job here, after the scan, on the schedule or master", () => {
+		const job = workflow.jobs["sonar-master-gate"] as any;
+		expect(job.needs).toBe("report");
+		expect(job.if).toBe(
+			"${{ !cancelled() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}",
+		);
+		expect(job.permissions).toEqual({ contents: "read" });
+		expect(typeof job["timeout-minutes"]).toBe("number");
+		expect(job["continue-on-error"]).not.toBe(true);
+		const step = stepNamed(job, "SonarCloud master quality gate") as any;
+		expect(step.run).toBe("node scripts/sonar-master-gate.mjs");
+		expect(step["continue-on-error"]).not.toBe(true);
+	});
+});
