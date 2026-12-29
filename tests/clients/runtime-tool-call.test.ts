@@ -18,6 +18,12 @@ import {
 	registerMutationBridge,
 } from "../../clients/mutation-bridge.js";
 import { countFileLines } from "../../clients/read-guard-tool-lines.js";
+import {
+	getLSPService,
+	peekLSPService,
+} from "../../clients/lsp/capabilities.js";
+import { _setServersForFileForTests } from "../../clients/lsp/config.js";
+import { LSPService } from "../../clients/lsp/index.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { complexityBaselineKey } from "../../clients/metrics/complexity-baseline.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
@@ -25,7 +31,12 @@ import { _resetSubagentModeForTests } from "../../clients/subagent-mode.js";
 import type { TreeSitterClient } from "../../clients/tree-sitter-client.js";
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
-import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import {
+	installLspService,
+	installLspServiceDouble,
+} from "../support/lsp-service-seam.js";
+import { simSpawn } from "../support/sim-lsp-server.js";
+import { waitFor } from "./interleaving-kit.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 
 // handleToolCall calls getLSPService() directly (not via DI, matching the
@@ -1888,6 +1899,109 @@ describe("LSP auto-touch in subagent light mode", () => {
 			sources: [],
 			skips: ["lsp read warm skipped: a.ts (subagent light mode)"],
 		});
+	});
+
+	/**
+	 * The fallback holds `a.ts` because the preferred server failed to start.
+	 * Past the failure's cooldown, any touch of the file starts the preferred
+	 * server again, so a read must not touch it even though a server has it open.
+	 */
+	it("starts no server for a read beside a running fallback, and the next edit heals the text it left stale", async () => {
+		vi.stubEnv("PI_SUBAGENT_CHILD", "1");
+		_resetSubagentModeForTests();
+		const fixture = setupTestEnvironment("pi-lens-light-fallback-");
+		const file = createTempFile(
+			fixture.tmpDir,
+			"a.ts",
+			"export const a = 1;\n",
+		);
+		const other = createTempFile(
+			fixture.tmpDir,
+			"b.ts",
+			"export const b = 1;\n",
+		);
+		const received: string[] = [];
+		const sim = simSpawn((_peer, _uri, text) => received.push(text));
+		const starts = { preferred: 0, fallback: 0 };
+		const server = (id: "preferred" | "fallback") => ({
+			id,
+			name: id,
+			role: "language" as const,
+			extensions: [".ts"],
+			idleEviction: "resident" as const,
+			root: async () => fixture.tmpDir,
+			spawn: async () => {
+				starts[id] += 1;
+				if (id === "preferred" && starts.preferred === 1)
+					throw new Error("failed to start");
+				return sim.spawn();
+			},
+		});
+		const service = installLspService(new LSPService());
+		const touch = vi.spyOn(service, "touchFile");
+		const clock = vi.spyOn(Date, "now");
+		try {
+			_setServersForFileForTests(() => [
+				server("preferred"),
+				server("fallback"),
+			]);
+			// The install is lazy: build it, so the read meets a running service.
+			getLSPService();
+			expect(peekLSPService()).toBeDefined();
+			await service.touchFile(file, "export const a = 1;\n", {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "fixture",
+			});
+			await waitFor(
+				() => received.length,
+				(count) => count === 1,
+			);
+			expect(starts).toEqual({ preferred: 1, fallback: 1 });
+
+			// Past the failed server's cooldown and the drift check interval.
+			const later = Date.now() + 60_000;
+			clock.mockImplementation(() => later);
+			fs.writeFileSync(file, "export const changedElsewhere = 1;\n");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = fixture.tmpDir;
+			const call = async (toolName: string, input: Record<string, unknown>) => {
+				await runHandlerExpectingNoThrow(() =>
+					handleToolCall(
+						baseDeps({
+							runtime,
+							event: { toolName, toolCallId: `fallback-${toolName}`, input },
+							ctx: { cwd: fixture.tmpDir },
+							// No linter child for the edit's pre-edit seed.
+							getFlag: (name) => name === "no-delta",
+						}),
+					),
+				);
+				await Promise.all(touch.mock.results.map((result) => result.value));
+			};
+
+			await call("read", { path: file });
+			await call("read", { path: other });
+			expect(starts).toEqual({ preferred: 1, fallback: 1 });
+			expect(received).toEqual(["export const a = 1;\n"]);
+
+			await call("edit", {
+				path: other,
+				edits: [{ oldText: "b = 1", newText: "b = 2" }],
+			});
+			expect(starts).toEqual({ preferred: 2, fallback: 1 });
+			clock.mockRestore();
+			await waitFor(
+				() => received,
+				(texts) => texts.includes("export const changedElsewhere = 1;\n"),
+			);
+		} finally {
+			clock.mockRestore();
+			await service.shutdown();
+			sim.dispose();
+			_setServersForFileForTests(undefined);
+			fixture.cleanup();
+		}
 	});
 
 	it("still names an ineligible file as ineligible, not as light mode", async () => {

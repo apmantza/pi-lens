@@ -19,7 +19,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
-import { installLspService } from "../../support/lsp-service-seam.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -510,96 +509,6 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		} finally {
 			if (previous === undefined) delete process.env.PI_LENS_LSP_DRIFT_CHECK_MS;
 			else process.env.PI_LENS_LSP_DRIFT_CHECK_MS = previous;
-		}
-	});
-
-	/**
-	 * A light-mode read must start no server while one is running. The fallback
-	 * holds `stdio.ts` because the preferred server failed; once the failure's
-	 * cooldown passes, any touch of the file starts the preferred server again.
-	 */
-	it("starts no server for a light-mode read beside a running fallback, and the next edit heals the text it left stale", async () => {
-		vi.stubEnv("PI_SUBAGENT_CHILD", "1");
-		vi.stubEnv("PI_LENS_SUBAGENT_FULL", "");
-		const { LSPService } = await import("../../../clients/lsp/index.js");
-		const { handleToolCall } =
-			await import("../../../clients/runtime-tool-call.js");
-		const { RuntimeCoordinator } =
-			await import("../../../clients/runtime-coordinator.js");
-		const { CacheManager } = await import("../../../clients/cache-manager.js");
-		const { peekLSPService, getLSPService } =
-			await import("../../../clients/lsp/capabilities.js");
-		const service = installLspService(new LSPService());
-		const touch = vi.spyOn(service, "touchFile");
-		// The install is lazy: build it, so the read meets a running service.
-		getLSPService();
-		expect(peekLSPService()).toBeDefined();
-		try {
-			const preferred = makeServer(dir, "preferred");
-			preferred.spawn.mockRejectedValueOnce(new Error("failed to start"));
-			const fallback = makeServer(dir, "fallback");
-			getServersForFileWithConfig.mockReturnValue([preferred, fallback]);
-			const client = Object.assign(
-				makeClient(new Set(), { root: dir }, "fallback"),
-				{ getDocumentUri: () => "file:///stdio.ts" },
-			);
-			createLSPClient.mockResolvedValue(client);
-			await service.touchFile(file, ORIGINAL, {
-				diagnostics: "none",
-				clientScope: "primary",
-				source: "lsp_sync",
-			});
-			expect(client.received).toEqual([ORIGINAL]);
-			const starts = () => [
-				preferred.spawn.mock.calls.length,
-				fallback.spawn.mock.calls.length,
-			];
-			expect(starts()).toEqual([1, 1]);
-
-			// Past the failed server's cooldown and the drift check interval.
-			const later = Date.now() + 60_000;
-			vi.spyOn(Date, "now").mockImplementation(() => later);
-			await fs.writeFile(file, BULK_EDITED, "utf-8");
-			const other = path.join(dir, "other.ts");
-			await fs.writeFile(other, "export const x = 1;\n", "utf-8");
-			const debugLines: string[] = [];
-			const runtime = new RuntimeCoordinator();
-			runtime.projectRoot = dir;
-			const call = async (toolName: string, input: Record<string, unknown>) => {
-				await handleToolCall({
-					event: { toolName, toolCallId: `call-${toolName}`, input },
-					ctx: { cwd: dir },
-					lensEnabled: true,
-					// No linter child for the edit's pre-edit seed.
-					getFlag: (name: string) => name === "no-delta",
-					dbg: (line: string) => debugLines.push(line),
-					runtime,
-					cacheManager: new CacheManager(false),
-					ensureLSPConfigInitialized: async () => {},
-					updateLspStatus: () => {},
-				} as unknown as Parameters<typeof handleToolCall>[0]);
-				await Promise.all(touch.mock.results.map((result) => result.value));
-			};
-
-			await call("read", { path: file });
-			await call("read", { path: other });
-			expect(starts()).toEqual([1, 1]);
-			expect(client.received).toEqual([ORIGINAL]);
-			expect(
-				debugLines.filter((line) => line.startsWith("lsp read warm")),
-			).toEqual([
-				"lsp read warm skipped: stdio.ts (subagent light mode)",
-				"lsp read warm skipped: other.ts (subagent light mode)",
-			]);
-
-			await call("edit", {
-				path: other,
-				edits: [{ oldText: "x = 1", newText: "x = 2" }],
-			});
-			expect(starts()).toEqual([2, 1]);
-			await vi.waitFor(() => expect(client.received).toContain(BULK_EDITED));
-		} finally {
-			vi.unstubAllEnvs();
 		}
 	});
 
