@@ -785,6 +785,17 @@ describe("LSP phase grid phases (#5949)", () => {
 		expect(state("createdModule")).toBe("≈");
 	});
 
+	// Recurrence (#6716): a fixed server passes both creation cases. No failing
+	// case is left to read a precondition from, so the mark must red as stale.
+	it("reds a knownRed createdModule as stale once both cases pass", async () => {
+		const { state, text } = await runRow([], {
+			...typescript.phases,
+			createdModule: { knownRed: "stays stale after a creation #6712" },
+		});
+		expect(state("createdModule")).toBe("✗");
+		expect(text).toContain("the knownRed cell is stale");
+	});
+
 	// #6660/#6665: a module deleted and written again stayed missing for its
 	// importer. The delete half still passes, so only this cell reds.
 	it("reds recreatedModule when the importer keeps the error of the gone module", async () => {

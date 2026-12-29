@@ -1856,15 +1856,9 @@ const LSP_FIXTURES = [
 			appears: RUN,
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
-			createdModule: {
-				knownRed:
-					"gopls stays stale after didCreateFiles: the importer keeps the undefined name (measured 2026-12-29) #6712",
-			},
+			createdModule: RUN,
 			deletedModule: RUN,
-			recreatedModule: {
-				knownRed:
-					"gopls stays stale after didCreateFiles when the same path comes back (measured 2026-12-29) #6712",
-			},
+			recreatedModule: RUN,
 			outsideDependency: {
 				knownRed:
 					"gopls replace ../dep stays unwatched: the importer keeps reading clean (measured 2026-12-29) #6637",
@@ -5494,7 +5488,7 @@ async function noCleanAnswerVerdict(fx, result, ctx) {
  * reached the step the knownRed mark names.
  */
 function cellVerdict(cell, ok, detail, precondition) {
-	if (cellKind(cell) !== "knownRed" || precondition)
+	if (cellKind(cell) !== "knownRed" || (precondition && !ok))
 		return { state: ok ? "pass" : "fail", detail };
 	return ok
 		? {
