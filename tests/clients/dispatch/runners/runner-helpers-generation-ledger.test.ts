@@ -68,6 +68,41 @@ afterEach(() => {
 });
 
 describe("dispatch-availability stale-write subjects (#1754 review F6)", () => {
+	// The #1674 rule at this seam: a transaction started before a session
+	// boundary answers for the old session and is not joined after it.
+	it("starts a new resolve/install transaction after a reset", async () => {
+		const env = setupTestEnvironment("pi-lens-genguard-reset-");
+		try {
+			let release: (() => void) | undefined;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let probes = 0;
+			const checker = {
+				isAvailableAsync: async (): Promise<boolean> => {
+					probes++;
+					await gate;
+					return true;
+				},
+				getCommand: (): string | null => "toolbin",
+			};
+
+			const before = resolveAvailableOrInstall(
+				checker,
+				"resettool",
+				env.tmpDir,
+			);
+			resetDispatchAvailabilityState();
+			const after = resolveAvailableOrInstall(checker, "resettool", env.tmpDir);
+			release?.();
+			await Promise.all([before, after]);
+
+			expect(probes).toBe(2);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("names the shim stamp when a managed verification straddles a reset", async () => {
 		const installerMod = await import("../../../../clients/installer/index.js");
 		const env = setupTestEnvironment("pi-lens-genguard-managed-");
