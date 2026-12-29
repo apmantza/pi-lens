@@ -513,6 +513,9 @@ describe("cascade fixtures (#1712)", () => {
 			"go",
 			"python",
 			"java",
+			"csharp",
+			"svelte",
+			"kotlin",
 		]);
 	});
 
@@ -540,7 +543,13 @@ describe("cascade fixtures (#1712)", () => {
 		},
 	);
 
-	it.each(CASCADE_FIXTURES.map((f) => [f.lang, f] as const))(
+	// A declared defect stops the lane before the large phase, so such a row has
+	// no large project to write.
+	it.each(
+		CASCADE_FIXTURES.filter((f) => !f.expectDefect).map(
+			(f) => [f.lang, f] as const,
+		),
+	)(
 		"%s: writes a large project whose importers all use the exporter",
 		(_lang, f) => {
 			// Recurrence: #6627, two short importers check so fast that a request
@@ -570,6 +579,9 @@ describe("cascade fixtures (#1712)", () => {
 			go: "go",
 			python: "python",
 			java: "java",
+			csharp: "csharp",
+			svelte: "jsts",
+			kotlin: "kotlin",
 		};
 		for (const f of CASCADE_FIXTURES) {
 			const kind = graphKind[f.lang];

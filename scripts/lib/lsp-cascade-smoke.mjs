@@ -173,6 +173,60 @@ export const CASCADE_FIXTURES = [
 		warmDeadlineMs: 180_000,
 		provisionedBy: "JDTLS_PATH",
 	},
+	{
+		lang: "csharp",
+		dir: "tests/fixtures/lsp-cascade/csharp",
+		file: "Lib.cs",
+		symbol: "foo",
+		neighbours: ["B.cs", "C.cs"],
+		edit: { from: "int foo(int x)", to: "string foo(string x)" },
+		expectFindings: "cannot convert|Cannot implicitly convert",
+		// Three times the measured warm-up (3.1 s, local nightly 2026-12-29).
+		warmDeadlineMs: 10_000,
+		// The skip answers at once: three attempts, about 5 s (local nightly).
+		conclusiveDeadlineMs: 6_000,
+		expectDefect: {
+			skipReason: "non_code",
+			reason:
+				"csharp is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
+		},
+	},
+	{
+		lang: "svelte",
+		dir: "tests/fixtures/lsp-cascade/svelte",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/B.svelte", "src/C.svelte"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		// Three times the measured warm-up (2.4 s, local nightly 2026-12-29).
+		warmDeadlineMs: 8_000,
+		// The skip answers at once: three attempts, about 5 s (local nightly).
+		conclusiveDeadlineMs: 6_000,
+		expectDefect: {
+			skipReason: "no_neighbors",
+			reason:
+				"the review graph reads no facts from .svelte files (clients/file-kinds.ts, isJstsFactFile), so a .svelte importer is never a neighbour",
+		},
+	},
+	{
+		lang: "kotlin",
+		dir: "tests/fixtures/lsp-cascade/kotlin",
+		file: "src/A.kt",
+		symbol: "foo",
+		neighbours: ["src/B.kt", "src/C.kt"],
+		edit: { from: "(x: Int): Int", to: "(x: String): String" },
+		expectFindings: "mismatch",
+		// Three times the measured warm-up (5.7 s, local nightly 2026-12-29).
+		warmDeadlineMs: 20_000,
+		// The skip answers at once: three attempts, about 5 s (local nightly).
+		conclusiveDeadlineMs: 6_000,
+		expectDefect: {
+			skipReason: "non_code",
+			reason:
+				"kotlin is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
+		},
+	},
 ];
 
 const posix = (p) => p.split(path.sep).join("/");
