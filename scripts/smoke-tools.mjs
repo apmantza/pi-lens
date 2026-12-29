@@ -754,13 +754,14 @@ const TS_DELETED_MODULE = {
 // whose client starts at this phase. Its files are not in the fixture: any other
 // Go file there moves a 6.5 s gopls wait into `repeatWriteSilent`.
 // The importer calls from `init`, because an unused function keeps a finding of
-// its own. It lives in `gate/`, the module the deleted-module pair uses.
+// its own. It lives in `born/`, a module of its own: a gopls left stale here
+// (#6712) must not fail the deleted-module pair in `gate/`.
 const GO_CREATED_MODULE = {
 	ext: ".go",
-	dir: "gate",
+	dir: "born",
 	importerText: (name) =>
-		`package gate\n\nfunc init() { println(${name}()) }\n`,
-	moduleText: (name) => `package gate\n\nfunc ${name}() int { return 1 }\n`,
+		`package born\n\nfunc init() { println(${name}()) }\n`,
+	moduleText: (name) => `package born\n\nfunc ${name}() int { return 1 }\n`,
 	reportsMissing: (text, name) => text.includes(`undefined: ${name}`),
 };
 const GO_DELETED_MODULE = {
