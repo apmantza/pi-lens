@@ -6646,7 +6646,7 @@ function classifyBudgetUnavailability({
 }
 
 /** Servers driven at once; attempts of one server stay in order. */
-export const LATE_DELIVERY_PARALLEL = 2;
+const LATE_DELIVERY_PARALLEL = 2;
 
 /**
  * Late-delivery layer (#6475, #6171 R4): for each server, a real pi session
