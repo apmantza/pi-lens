@@ -70,7 +70,13 @@ import {
 	type StoredDiagnosticBinding,
 } from "./diagnostic-binding.js";
 import type { LSPService } from "./index.js";
-import { isTsgoLaunchVariant } from "./server-traits.js";
+import { getServersForFileWithConfig } from "./config.js";
+import {
+	answersUnchangedResend,
+	isAuxiliary,
+	isTsgoLaunchVariant,
+	serverTraits,
+} from "./server-traits.js";
 import { canAskTsserver } from "./tsserver-sync.js";
 
 import {
@@ -137,6 +143,35 @@ export function classifyCascadeWaitTier(
 		return "command-pull";
 	}
 	return shared;
+}
+
+/**
+ * #6708: can `filePath`'s language server be asked again about it? By its
+ * declared `resendRecheck` (the same bytes sent again get an answer), a
+ * diagnostic pull, or the tsserver command pull. Never by server name. A
+ * capability read that fails reads as "cannot", which keeps the #6500 rule.
+ */
+export async function serverCanBeAskedAgain(
+	lspService: Pick<LSPService, "getCapabilitySnapshots">,
+	filePath: string,
+): Promise<boolean> {
+	const primary = getServersForFileWithConfig(filePath).find(
+		(server) => !isAuxiliary(server),
+	);
+	if (!primary) return false;
+	if (answersUnchangedResend(serverTraits(primary).resendRecheck)) return true;
+	try {
+		const snapshots = await lspService.getCapabilitySnapshots(filePath);
+		const facts = snapshots.find((s) => s.serverId === primary.id);
+		const mode = facts?.workspaceDiagnosticsSupport?.mode;
+		return (
+			mode === "pull" ||
+			(mode === "push-only" &&
+				canAskTsserver(facts?.advertisedCommands, facts?.launchVariant))
+		);
+	} catch {
+		return false;
+	}
 }
 
 // --- Kill switch (lazy, memoized — house style per clients/runtime-config.ts /

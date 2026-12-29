@@ -86,6 +86,10 @@ type Shape = {
 	 * server the cascade's re-send is for.
 	 */
 	rechecks?: boolean;
+	/** The declared trait value; default "rechecks". */
+	trait?: "rechecks" | "when-forced";
+	/** The exporter's new bytes; default: the breaking edit. */
+	edit?: string;
 };
 
 /**
@@ -144,7 +148,7 @@ async function runShape(shape: Shape) {
 				.filter((entry) => entry.selected)
 				.map((entry) => ({
 					...entry.server,
-					resendRecheck: "rechecks" as const,
+					resendRecheck: shape.trait ?? ("rechecks" as const),
 				})),
 		);
 	const service = getLSPService();
@@ -159,8 +163,9 @@ async function runShape(shape: Shape) {
 	const pid = spawned?.client.getProcessPid?.();
 	if (pid) pids.add(pid);
 
-	fs.writeFileSync(a, EXPORTER_EDITED);
-	await service.touchFile(a, EXPORTER_EDITED, {
+	const edited = shape.edit ?? EXPORTER_EDITED;
+	fs.writeFileSync(a, edited);
+	await service.touchFile(a, edited, {
 		diagnostics: "document",
 		collectDiagnostics: true,
 	});
@@ -330,5 +335,23 @@ describe("push-only dependent whose only answer predates the edit (#5675)", () =
 			.join("\n");
 		expect(reasons).toContain("no publication for this dependent");
 		expect(reasons).not.toContain("re-touched");
+	}, 90_000);
+	// #6708: clangd (`when-forced`) publishes a repaired dependent clean before
+	// the check starts, and the cascade never asked it again, so every such
+	// repair read indeterminate.
+	it("sends one forced re-send to a when-forced server and reads it clean", async () => {
+		const r = await runShape({
+			early: "",
+			revalidate: "1",
+			trait: "when-forced",
+			edit: EXPORTER + "// repaired\n",
+		});
+		expect({
+			b: r.verdict("src/b.ts"),
+			c: r.verdict("src/c.ts"),
+		}).toEqual({ b: "clean", c: "clean" });
+		expect(r.bChanges).toBeLessThanOrEqual(1);
+		expect(r.cChanges).toBeLessThanOrEqual(1);
+		expect(r.bChanges + r.cChanges).toBeGreaterThanOrEqual(1);
 	}, 90_000);
 });

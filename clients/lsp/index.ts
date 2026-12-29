@@ -211,6 +211,7 @@ import {
 	resetLspLaunchAvailabilityGeneration,
 } from "./server.js";
 import {
+	answersUnchangedResend,
 	isAuxiliary,
 	type LspLaunchVariant,
 	serverTraits,
@@ -798,7 +799,7 @@ export interface LSPTouchFileOptions {
 	 * answer predates the edit: such a server republishes a dependent when its
 	 * own model changes, not when asked, and a re-sent document is the only
 	 * request it takes. Honoured per server, and only for a server declared
-	 * `resendRecheck: "rechecks"` (#4782): one that publishes nothing for
+	 * `resendRecheck` `rechecks` or `when-forced` (#4782, #6708): another may publish nothing for
 	 * unchanged bytes would lose its cached answer with none coming. Honoured by a
 	 * touch that waits for diagnostics only; the whole-call skip of a
 	 * `diagnostics: "none"` touch does not read it.
@@ -5068,7 +5069,7 @@ export class LSPService {
 			const sendDecidedAt = Date.now();
 			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
 				options.resendUnchanged === true &&
-				serverTraits(entry.info).resendRecheck === "rechecks";
+				answersUnchangedResend(serverTraits(entry.info).resendRecheck);
 			const sendsUnderWay = new Set(
 				spawned
 					.map((entry) => entry.client)
@@ -8255,7 +8256,9 @@ export class LSPService {
 						reusedAnswer = {
 							serverId: entry.info.id,
 							publishedAt,
-							...(serverTraits(entry.info).resendRecheck === "rechecks" && {
+							...(answersUnchangedResend(
+								serverTraits(entry.info).resendRecheck,
+							) && {
 								rechecks: true as const,
 							}),
 						};

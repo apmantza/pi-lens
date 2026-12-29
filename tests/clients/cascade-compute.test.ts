@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
 	ImpactCascadeResult,
 	ReviewGraph,
@@ -146,6 +146,22 @@ function impact(filePath: string, neighbors: string[]): ImpactCascadeResult {
 		neighborFiles: neighbors,
 		riskFlags: [],
 	};
+}
+
+/**
+ * #6708: the real registry with no declared `resendRecheck`, so a server can be
+ * asked only through the capabilities a case's double advertises (typescript
+ * declares `rechecks`). Returns the restore. Call after `vi.resetModules()`.
+ */
+async function undeclaredResendTraits(): Promise<() => void> {
+	const config = await import("../../clients/lsp/config.js");
+	config._setServersForFileForTests((filePath) =>
+		config
+			.explainServersForFile(filePath)
+			.filter((entry) => entry.selected)
+			.map((entry) => ({ ...entry.server, resendRecheck: undefined })),
+	);
+	return () => config._setServersForFileForTests(undefined);
 }
 
 describe("computeCascadeForFile", () => {
@@ -5537,6 +5553,8 @@ describe("computeCascadeForFile", () => {
 					}),
 				}),
 			);
+			const restore = await undeclaredResendTraits();
+			onTestFinished(restore);
 			const { computeCascadeForFile } =
 				await import("../../clients/dispatch/integration.js");
 			const run = await computeCascadeForFile(primary, env.tmpDir, {
@@ -5723,5 +5741,111 @@ describe("computeCascadeForFile", () => {
 				// between the read and the answer (#6521 review F1).
 				expect(checkedAt).toBeLessThan(before + ANSWER_LATER_MS);
 			}));
+	});
+	// #6708. Recurrence: tsserver published the PREVIOUS exporter's error for an
+	// importer 3 ms after the repair was sent; `isPostEditObservation` (#6500)
+	// took it as this edit's answer and the cascade reported a repaired error.
+	describe("an answer from before the check, on a server that can be asked (#6708)", () => {
+		const OLD = "stale importer error";
+		async function run(options: {
+			commands: string[];
+			touch: () => Promise<unknown>;
+		}) {
+			const env = setupTestEnvironment("cascade-6708-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.ts");
+				const neighbor = path.join(env.tmpDir, "src", "neighbor.ts");
+				const content = "export const x = 1;\n";
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, content);
+				fs.writeFileSync(neighbor, "import { x } from './primary';\n");
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				const editSentAt = Date.now() - 1_000;
+				const touchFile = vi.fn(options.touch);
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi
+						.fn()
+						.mockResolvedValue(
+							new Map([
+								[
+									neighbor.split(path.sep).join("/"),
+									{ diags: [lspError(OLD)], ts: editSentAt + 1 },
+								],
+							]),
+						),
+					getTrackedContent: vi.fn().mockReturnValue({
+						hash: hashDiagnosticContent(content),
+						changedAtMs: editSentAt,
+					}),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([
+						{
+							serverId: "typescript",
+							root: env.tmpDir,
+							operationSupport: {},
+							workspaceDiagnosticsSupport: { mode: "push-only" },
+							advertisedCommands: options.commands,
+							rawCapabilityKeys: [],
+						},
+					]),
+					touchFile,
+				});
+				onTestFinished(await undeclaredResendTraits());
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const result = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+					fileContent: content,
+				});
+				return { result, neighbor, touchFile };
+			} finally {
+				env.cleanup();
+			}
+		}
+		const ASK = ["typescript.tsserverRequest"];
+
+		it("asks, and reports the importer clean without the old error", async () => {
+			const r = await run({
+				commands: ASK,
+				touch: async () => ({ diags: [], confirmation: "confirmed" }),
+			});
+			expect(r.touchFile).toHaveBeenCalledTimes(1);
+			expect(r.result?.observedNeighborPaths).toEqual([r.neighbor]);
+			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
+			expect(r.result?.unconfirmed).toBeUndefined();
+		});
+
+		it("still shows the error of a server that cannot be asked (#6500)", async () => {
+			const r = await run({ commands: [], touch: async () => ({ diags: [] }) });
+			expect(r.touchFile).not.toHaveBeenCalled();
+			expect(r.result?.result?.formatted).toContain(OLD);
+		});
+
+		it.each([
+			[
+				"times out",
+				async () => ({
+					diags: [lspError(OLD)],
+					inconclusive: true,
+					inconclusiveServerIds: ["typescript"],
+					inconclusiveReason: "diagnostics-wait",
+					reusedAnswer: { serverId: "typescript", publishedAt: 1 },
+				}),
+			],
+			[
+				"throws",
+				async () => {
+					throw new Error("ask failed");
+				},
+			],
+			["answers nothing", async () => undefined],
+		])("names the importer unconfirmed when asking %s", async (_how, touch) => {
+			const r = await run({ commands: ASK, touch });
+			expect(r.result?.unconfirmed?.servers[0]?.paths).toEqual([r.neighbor]);
+			expect(r.result?.observedNeighborPaths).toBeUndefined();
+			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
+			expect(r.result?.skipReason).not.toBe("clean");
+		});
 	});
 });
