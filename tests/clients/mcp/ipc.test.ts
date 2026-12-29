@@ -555,6 +555,22 @@ describe("requestWarmDiagnostics", () => {
 			removeTempDirSync(cwd);
 		},
 	);
+
+	// A model-supplied lsp_diagnostics `waitMs` reaches this timer unchanged, and
+	// Node arms a delay over its ceiling as 1 ms (#6387).
+	it("arms a wait over the timer ceiling at the ceiling (#6387)", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-ipc-ceiling-"));
+		const armed = vi.spyOn(globalThis, "setTimeout");
+		try {
+			await requestWarmDiagnostics(cwd, 99012, "/x/app.ts", "x", 3_000_000_000);
+			const delays = armed.mock.calls.map(([, delay]) => delay);
+			expect(delays).toContain(2_147_483_647);
+			expect(delays).not.toContain(3_000_000_000);
+		} finally {
+			armed.mockRestore();
+			removeTempDirSync(cwd);
+		}
+	});
 });
 
 describe("requestWarmCodeActions", () => {
