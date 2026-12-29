@@ -2894,7 +2894,8 @@ const LSP_FIXTURES = [
 	{
 		lang: "fallow",
 		finding: {
-			severity: "warning",
+			// fallow publishes unused code as an LSP hint.
+			severity: "hint",
 			server: "fallow",
 			line: 4,
 			message: "Export 'unusedExport' is unused",

@@ -131,9 +131,9 @@ describe("runLspLateDelivery", () => {
 		});
 		expect([...seen.keys()].sort()).toEqual([
 			"hint:Double quote t",
-			"warning:Export 'unused",
+			"hint:Export 'unused",
 			"warning:JSON arguments",
 		]);
-		expect(seen.get("warning:Export 'unused")).toEqual(["lens-fallow"]);
+		expect(seen.get("hint:Export 'unused")).toEqual(["lens-fallow"]);
 	});
 });
