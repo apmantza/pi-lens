@@ -46,6 +46,8 @@ import { analyzeFile } from "../../clients/mcp/analyze.js";
 import { resetLSPService } from "../../clients/lsp/index.js";
 import {
 	launchLSP,
+	refusedLspRootReason,
+	refuseUntrustedLspExecution,
 	withLspProjectCodePermission,
 } from "../../clients/lsp/launch.js";
 import {
@@ -2065,6 +2067,79 @@ describePosix(
 					"start pi in " + root + " once",
 				);
 			}
+		});
+
+		// Recurrence (#4966 shape): the answer walked the file's folders as
+		// spelled, so a file opened through a link, or a root too long for the
+		// record key, got no sentence naming the refused root.
+		it.each([
+			["spelled directly", "plain", false],
+			["through a linked folder", "linked", true],
+			["under a root longer than a record field", "l".repeat(200), false],
+		] as const)(
+			"names the refused root for a file %s",
+			async (_label, name, linked) => {
+				resetLSPService();
+				const sessionRoot = sessionProject();
+				const packageRoot = rustPackage(sessionRoot, name);
+				let folder = packageRoot;
+				if (linked) {
+					folder = path.join(sessionRoot, "twin");
+					fs.symlinkSync(packageRoot, folder, "dir");
+				}
+				const file = path.join(folder, "src", "main.rs");
+				addRustAnalyzer();
+				saveTrust({ [packageRoot]: false });
+				setProjectTrustState("trusted");
+				const sentence =
+					"start pi in " + fs.realpathSync(packageRoot) + " once";
+				const navigation = await runNavigation(sessionRoot, {
+					operation: "documentSymbol",
+					path: file,
+					view: "json",
+				});
+				expect(JSON.stringify(navigation), "navigation").toContain(sentence);
+				const diagnostics = await runDiagnostics(sessionRoot, {
+					paths: [file],
+					severity: "all",
+					waitMs: 50,
+				});
+				expect(JSON.stringify(diagnostics), "diagnostics").toContain(sentence);
+			},
+		);
+
+		// Recurrence: one refusal answered for another project, the outer root
+		// hid the nearer one, or a new session kept the old answer.
+		it("answers with the nearest refused root, for this session only", () => {
+			const outer = sessionProject("outer");
+			const inner = rustPackage(outer, "inner");
+			const refuse = (root: string) =>
+				expect(() =>
+					refuseUntrustedLspExecution(
+						{ kind: "project-code-server", serverId: "rust", root },
+						"untrusted",
+					),
+				).toThrow();
+			const file = path.join(inner, "src", "main.rs");
+			for (const roots of [
+				[outer, inner],
+				[inner, outer],
+			]) {
+				resetDegradationLedger();
+				roots.forEach(refuse);
+				expect(refusedLspRootReason(file)).toContain(
+					"start pi in " + inner + " ",
+				);
+				expect(
+					refusedLspRootReason(path.join(env.tmpDir, "elsewhere.rs")),
+				).toBeUndefined();
+			}
+			resetDegradationLedger();
+			expect(refusedLspRootReason(file)).toBeUndefined();
+			refuse(outer);
+			expect(refusedLspRootReason(file)).toContain(
+				"start pi in " + outer + " ",
+			);
 		});
 
 		it("does not use a second project's venv for a root not admitted for code", async () => {

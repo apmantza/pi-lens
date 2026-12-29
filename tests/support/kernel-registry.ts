@@ -989,11 +989,6 @@ const PROJECT_ROOT: Kernel = {
 			],
 			reason: BINARY_LOOKUP,
 		},
-		"clients/lsp/launch.ts#root-climb": {
-			sites: ["03f954f3", "refusedLspRootReason:e7869a8d"],
-			reason:
-				"a refusal-record lookup: it matches the roots already recorded above a file and picks no project root",
-		},
 		"clients/lsp/lombok.ts#marker-list": {
 			sites: ["LOMBOK_ENV_KEYS:3b77b4ca"],
 			reason: CONFIG_LOOKUP,
