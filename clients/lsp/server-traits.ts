@@ -230,6 +230,17 @@ export function answersUnchangedResend(trait: LspResendRecheck): boolean {
 /** The fail-safe default: an answer older than a change is not kept. */
 export const DEFAULT_RESEND_RECHECK: LspResendRecheck = "unmeasured";
 
+/**
+ * #6712: what a server's handling of `workspace/didCreateFiles` does.
+ * `"leaves-stale"` = measured: after the message its answers for other files do
+ * not follow the new file, so pi-lens does not send it. The watched-files
+ * Created event still goes.
+ */
+export type LspCreatedFileNotice = "send" | "leaves-stale";
+
+/** The spec's behaviour: a server that asked for the message gets it. */
+export const DEFAULT_CREATED_FILE_NOTICE: LspCreatedFileNotice = "send";
+
 /** The trait fields a server definition may declare. */
 export interface LspServerTraitDeclaration {
 	/** #1488 lifecycle class. Required: `LSPServerInfo.role` is non-optional. */
@@ -244,6 +255,8 @@ export interface LspServerTraitDeclaration {
 	readonly replyOrdering?: LspReplyOrdering | undefined;
 	/** #4782 unchanged-bytes re-check. Omit for {@link DEFAULT_RESEND_RECHECK}. */
 	readonly resendRecheck?: LspResendRecheck | undefined;
+	/** #6712. Omit for {@link DEFAULT_CREATED_FILE_NOTICE}. */
+	readonly createdFileNotice?: LspCreatedFileNotice | undefined;
 }
 
 /** The total trait record every consumer reads: no field is optional. */
@@ -252,6 +265,7 @@ export interface LspServerTraits {
 	readonly notifyInflightLimit: number;
 	readonly replyOrdering: LspReplyOrdering;
 	readonly resendRecheck: LspResendRecheck;
+	readonly createdFileNotice: LspCreatedFileNotice;
 }
 
 /**
@@ -291,8 +305,8 @@ export const DEFAULT_REPLY_ORDERING: LspReplyOrdering = "unmeasured";
  * (`scripts/probe-clean-signal.mjs`), `emptyFirstPublish` by
  * `tests/config/lsp-first-publish-census.test.ts`. Copying a value into a
  * second table would give it a second source of truth with no second
- * measurement behind it. `role`, `notifyInflightLimit`, `replyOrdering` and
- * `resendRecheck` are declared here instead because they are policy the maintainer states, not
+ * measurement behind it. `role`, `notifyInflightLimit`, `replyOrdering`,
+ * `resendRecheck` and `createdFileNotice` are declared here instead because they are policy the maintainer states, not
  * behaviour a probe re-measures.
  */
 export const STRATEGY_TABLE_TRAITS = [
@@ -334,6 +348,8 @@ export function serverTraits(
 			notifyInflightLimit: Math.floor(declaredLimit),
 			replyOrdering: declaration.replyOrdering ?? DEFAULT_REPLY_ORDERING,
 			resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
+			createdFileNotice:
+				declaration.createdFileNotice ?? DEFAULT_CREATED_FILE_NOTICE,
 		};
 	}
 	return {
@@ -344,6 +360,8 @@ export function serverTraits(
 		),
 		replyOrdering: declaration.replyOrdering ?? DEFAULT_REPLY_ORDERING,
 		resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
+		createdFileNotice:
+			declaration.createdFileNotice ?? DEFAULT_CREATED_FILE_NOTICE,
 	};
 }
 

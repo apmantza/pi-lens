@@ -295,6 +295,11 @@ export interface DispatchResult {
 	 */
 	heldBackNotes?: Diagnostic[];
 	/**
+	 * #6636: how many held warnings the delta could not call new or old. The
+	 * write's status line is not "clean" over them.
+	 */
+	unknownWarnings?: number;
+	/**
 	 * #4483: blocking linter findings the file already held before its first
 	 * edit this session (the pre-edit seed, clients/dispatch/pre-edit-seed.ts).
 	 * They are in neither `blockers` nor `heldBackBlockers`: they never STOP,
