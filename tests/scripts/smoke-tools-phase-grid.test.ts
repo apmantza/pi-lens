@@ -32,6 +32,7 @@ type Fault =
 	| "deletedStale"
 	| "deletedStaleOnce"
 	| "importerBroken"
+	| "recreatedStale"
 	| "secondSilent"
 	| "secondOther"
 	| "neverConfirm"
@@ -78,6 +79,9 @@ function scriptedTool(
 ) {
 	let cleanAnswers = 0;
 	let afterDelete = 0;
+	// The deletes seen: the second is the recreated-module phase's own.
+	let deletes = 0;
+	let gone = false;
 	return (
 		_nextWriteIndex: unknown,
 		onConfirmedNoBlockers?: (info: { filePath: string }) => void,
@@ -105,10 +109,20 @@ function scriptedTool(
 			)
 				throw new Error("HARNESS BUG: the scripted tool exploded");
 			const imported = /from "\.\/(\w+)"/.exec(content)?.[1];
+			if (imported === "gate_gone") {
+				const absent = !fs.existsSync(
+					path.join(path.dirname(file), "gate_gone.ts"),
+				);
+				if (absent && !gone) deletes += 1;
+				gone = absent;
+			}
 			const missing =
 				imported !== undefined &&
 				((imported !== "gate_gone" && faults.has("createdStale")) ||
 					(imported === "gate_gone" && faults.has("importerBroken")) ||
+					(imported === "gate_gone" &&
+						faults.has("recreatedStale") &&
+						deletes > 1) ||
 					!fs.existsSync(path.join(path.dirname(file), `${imported}.ts`)));
 			// #6541: the server that goes on answering from the deleted text.
 			const falseClean =
@@ -619,6 +633,16 @@ describe("LSP phase grid phases (#5949)", () => {
 		const { state, text } = await runRow([fault]);
 		expect(state("deletedModule")).toBe("✗");
 		expect(text).toContain(detail);
+		expect(state("secondProject")).toBe("✓");
+	});
+
+	// #6660/#6665: a module deleted and written again stayed missing for its
+	// importer. The delete half still passes, so only this cell reds.
+	it("reds recreatedModule when the importer keeps the error of the gone module", async () => {
+		const { state, text } = await runRow(["recreatedStale"]);
+		expect(state("deletedModule")).toBe("✓");
+		expect(state("recreatedModule")).toBe("✗");
+		expect(text).toContain("after the module came back, never confirmed clean");
 		expect(state("secondProject")).toBe("✓");
 	});
 

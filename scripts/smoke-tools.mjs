@@ -1759,7 +1759,10 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: RUN,
-			recreatedModule: RUN,
+			recreatedModule: {
+				knownRed:
+					"gopls keeps reporting a module missing after the same path comes back (measured 2026-12-29) #6475",
+			},
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
