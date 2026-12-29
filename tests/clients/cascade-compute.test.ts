@@ -5723,6 +5723,39 @@ describe("computeCascadeForFile", () => {
 				expect(metadata).toMatchObject({ reasked: 1, reaskAnswered: 1 });
 			}));
 
+		// Recurrence (#6709): two warm waits take about 3.1 s of the default 5 s
+		// settle window, and a second ask that wanted a whole 2 s never fired.
+		it.each([
+			[3100, 2],
+			[4100, 1],
+		])(
+			"gives the second ask what is left of the default window (%i ms spent: %i sends)",
+			(spentMs, sends) =>
+				withEnv(async (env) => {
+					let touches: ReturnType<typeof vi.fn> | undefined;
+					const now = Date.now.bind(Date);
+					try {
+						const { sent } = await reaskRun(env, (service) => {
+							touches = service.touchFile as ReturnType<typeof vi.fn>;
+							vi.spyOn(Date, "now").mockImplementation(() => now() + spentMs);
+						});
+						expect(sent.get("lost.py")).toBe(sends);
+					} finally {
+						vi.mocked(Date.now).mockRestore();
+					}
+					const waits = touches?.mock.calls
+						.filter(
+							([file, , opts]) =>
+								path.basename(file) === "lost.py" && opts.resendUnchanged,
+						)
+						.map(([, , opts]) => opts.maxClientWaitMs);
+					expect(waits).toHaveLength(sends);
+					if (sends === 1) return;
+					expect(waits?.[1]).toBeLessThanOrEqual(5000 - spentMs);
+					expect(waits?.[1]).toBeGreaterThanOrEqual(1000);
+				}),
+		);
+
 		// Recurrence: a second round that outlives its run would send after the
 		// service is gone, over a newer exporter write, or past turn_end's wait.
 		it.each([

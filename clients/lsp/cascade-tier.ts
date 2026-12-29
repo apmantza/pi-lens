@@ -170,7 +170,7 @@ export async function serverCanBeAskedAgain(
 		const first = resolvePrimaryServerForWaitPolicy(filePath, []);
 		incrementDegradationCount({
 			kind: "cascade-pre-edit-answer",
-			subject: `${first?.serverId}:capability-read`,
+			subject: `${first?.serverId ?? "no-language-server"}:capability-read`,
 			reason: `capability read failed, so the server was taken as one that cannot be asked again: ${err}`,
 		});
 		return undefined;

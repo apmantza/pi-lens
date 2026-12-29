@@ -786,6 +786,9 @@ async function isPostEditObservation(
  */
 const SILENT_PUSH_WAIT_MS = 1000;
 
+/** The shortest wait a second ask is worth sending for: the cold budget. */
+const SECOND_ASK_FLOOR_MS = 1000;
+
 const MAX_PER_FILE = RUNTIME_CONFIG.pipeline.cascadeMaxDiagnosticsPerFile;
 const MAX_FILES = RUNTIME_CONFIG.pipeline.cascadeMaxFiles;
 /**
@@ -2723,12 +2726,16 @@ export async function computeCascadeForFile(
 						// so a multi-language neighbor still gets its OWN language server,
 						// not the primary edit's.
 						let touchedAt = Date.now();
-						const touchNeighbor = (resendUnchanged: boolean) => {
+						const budgetMs = isColdSnapshot ? 1000 : 2000;
+						const touchNeighbor = (
+							resendUnchanged: boolean,
+							waitMs = budgetMs,
+						) => {
 							touchedAt = Date.now();
 							return lspService.touchFile(neighborPath, content, {
 								diagnostics: "document",
 								collectDiagnostics: true,
-								maxClientWaitMs: isColdSnapshot ? 1000 : 2000,
+								maxClientWaitMs: waitMs,
 								silent: true,
 								source: "cascade",
 								clientScope: "primary",
@@ -2769,7 +2776,6 @@ export async function computeCascadeForFile(
 						let rawDiags = firstTouch;
 						if (retouchedAnswer !== undefined) {
 							asks = 1;
-							const budgetMs = isColdSnapshot ? 1000 : 2000;
 							const ranOut = async (answer: TouchFileResult) =>
 								(await isPreEditAnswer(answer, neighborPath, editWindow)) ||
 								(readInconclusive(answer) &&
@@ -2782,13 +2788,14 @@ export async function computeCascadeForFile(
 								await endOfFirstRound();
 								// A server that answered no re-send at all is silent or
 								// hung, and another round would only spend the budget. The
-								// round must also end inside turn_end's settle window, and
-								// a replaced session or a newer exporter write owns its own
-								// cascade.
+								// round gets what is left of turn_end's settle window: after
+								// two warm waits a whole budget no longer fits. A replaced
+								// session or a newer exporter write owns its own cascade.
+								const leftMs =
+									cascadeSettleWaitMs() - (Date.now() - cascadeStart);
 								if (
 									resendAnswered.has(retouchedAnswer.serverId) &&
-									Date.now() - cascadeStart + budgetMs <=
-										cascadeSettleWaitMs() &&
+									leftMs >= SECOND_ASK_FLOOR_MS &&
 									!lspService.checkDestroyed() &&
 									sessionOwner?.scope.isLive() !== false &&
 									lspService.getTrackedContent?.(normalizedFile, cwd)?.hash ===
@@ -2796,7 +2803,7 @@ export async function computeCascadeForFile(
 								) {
 									asks = 2;
 									reasked++;
-									again = await touchNeighbor(true);
+									again = await touchNeighbor(true, Math.min(budgetMs, leftMs));
 									if (again && !(await ranOut(again))) reaskAnswered++;
 								}
 							}
