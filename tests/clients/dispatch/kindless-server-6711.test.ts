@@ -167,3 +167,52 @@ describe("every built-in server's extensions are checked on write", () => {
 		expect(unchecked).toEqual([]);
 	});
 });
+
+// Recurrence (#6711 review F2): a kindless file named `json` (a user server
+// claims that basename) shared the once-per-session unavailable key with
+// `a.json`, whose kind id is also `json`, so a.json's first notice was lost.
+describe("a kindless file named like a kind id (#6711)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+
+	beforeAll(async () => {
+		setProjectTrustState("trusted");
+		env = setupTestEnvironment("pi-lens-kindless-json-");
+		fs.mkdirSync(path.join(env.tmpDir, ".pi-lens"), { recursive: true });
+		fs.writeFileSync(
+			path.join(env.tmpDir, ".pi-lens", "lsp.json"),
+			JSON.stringify({
+				servers: {
+					"fake-json-dead": {
+						...fake("json"),
+						args: ["-e", "process.exit(1)"],
+					},
+				},
+			}),
+		);
+		await initLSPConfig(env.tmpDir);
+	});
+
+	afterAll(async () => {
+		resetProjectTrust();
+		await getLSPService().shutdown();
+		resetLSPService({ fast: true });
+		resetLSPConfigStateForTests();
+		env?.cleanup();
+	});
+
+	it("prints a.json's own notice after a kindless json file's", async () => {
+		const write = (name: string) =>
+			dispatchLintWithResult(
+				createTempFile(env.tmpDir, name, ""),
+				env.tmpDir,
+				pi(),
+			);
+
+		expect((await write("json")).output).toContain(
+			"Pi-lens json analysis unavailable",
+		);
+		expect((await write("a.json")).output).toContain(
+			"Pi-lens json analysis unavailable",
+		);
+	});
+});

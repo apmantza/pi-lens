@@ -856,6 +856,18 @@ function coverageLabel(ctx: DispatchContext): string {
 }
 
 /**
+ * What a coverage once-only key identifies a file by (#6711 F2). The label
+ * alone can equal a kind id: a kindless file named `json` (a user server
+ * claims that basename) is labelled `json`, as `a.json`'s kind is. A kindless
+ * file's identity therefore carries a `file:` prefix no kind id has. Every
+ * once-only key of a coverage notice goes through this helper; the label stays
+ * the display text.
+ */
+function coverageIdentity(ctx: DispatchContext): string {
+	return ctx.kind ?? `file:${coverageLabel(ctx)}`;
+}
+
+/**
  * Build the synthetic coverage notice for this dispatch, or `undefined` when
  * the runners covered the file. #4403: with it, the verdict, `unchecked`
  * whenever the primary group gave no usable result for the file even when the
@@ -1004,7 +1016,7 @@ function primaryCoverageNotice(
 		const inconclusiveKey = [...new Set(inconclusiveDetails)]
 			.sort((a, b) => Number(a > b) - Number(a < b))
 			.join("; ");
-		const onceKey = `${sessionKey}${coverageLabel(ctx)}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
+		const onceKey = `${sessionKey}${coverageIdentity(ctx)}:partial:${dedupeSet(silentServerIds)}|${dedupeSet(deferredServerIds)}|${inconclusiveKey}`;
 		// #5008 review r2 (F1): the latch suppresses the NOTICE, never the CLAIM.
 		// This block is one of the rule's "found no full coverage" answers, so it
 		// carries the unchecked verdict on BOTH returns exactly as the no-coverage
@@ -1085,7 +1097,7 @@ function primaryCoverageNotice(
 		// #5258 r2: a slow primary reads the same on every write until its answer
 		// lands, so the line prints once per file per session (push surface only).
 		// The key is never deleted: a file that is slow again later stays quiet.
-		const inFlightKey = `${sessionKey}in-flight:${coverageLabel(ctx)}:${ctx.filePath}`;
+		const inFlightKey = `${sessionKey}in-flight:${coverageIdentity(ctx)}:${ctx.filePath}`;
 		const repeat = dedupe && coverageNoticeSeen.has(inFlightKey);
 		if (dedupe) coverageNoticeSeen.add(inFlightKey);
 		return {
@@ -1308,7 +1320,7 @@ function primaryCoverageNotice(
 			(a, b) => Number(a > b) - Number(a < b),
 		),
 	].join("|");
-	const onceKey = `${sessionKey}${coverageLabel(ctx)}:unavailable:${causeKey}`;
+	const onceKey = `${sessionKey}${coverageIdentity(ctx)}:unavailable:${causeKey}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return { verdict };
 		coverageNoticeSeen.add(onceKey);
@@ -1387,7 +1399,7 @@ function buildCoverageNotice(
 	const partial = verdict.checked
 		? { ...result, verdict: unchecked(lineFor(refused)) }
 		: result;
-	const onceKey = `${ctx.sessionId ?? ""}\0${coverageLabel(ctx)}:refused:${names}`;
+	const onceKey = `${ctx.sessionId ?? ""}\0${coverageIdentity(ctx)}:refused:${names}`;
 	if (dedupe) {
 		if (coverageNoticeSeen.has(onceKey)) return partial;
 		coverageNoticeSeen.add(onceKey);
