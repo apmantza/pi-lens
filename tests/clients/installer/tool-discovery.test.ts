@@ -873,8 +873,7 @@ describe("ensureTool shared with an aborted tool call (#5097)", () => {
 		const { spawnAbortScope } =
 			await import("../../../clients/spawn-abort-scope.js");
 		const dir = pathDirWith("rust-analyzer");
-		const savedPath = process.env.PATH;
-		process.env.PATH = dir;
+		const restorePath = withEnv({ PATH: dir });
 		try {
 			const esc = new AbortController();
 			let release: () => void = () => {};
@@ -896,7 +895,8 @@ describe("ensureTool shared with an aborted tool call (#5097)", () => {
 			expect(await joined).toBeDefined();
 			expect(await toolCall).toBe(await joined);
 		} finally {
-			process.env.PATH = savedPath;
+			restorePath();
+			realFs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });
