@@ -45,6 +45,9 @@ const textOf = (content) =>
 				.map((block) => (block?.type === "text" ? block.text : ""))
 				.join("\n");
 
+/** How the turn end's summary opens its list of rules. */
+const TOP_RULES = "Top rules: ";
+
 /** The most held-back notes a "cannot tell" line is looked for with. */
 const MAX_HELD_NOTES = 100;
 
@@ -62,16 +65,33 @@ function countsNotes(text, unknownLine) {
 }
 
 /**
+ * Whether `text` is the turn end's code-quality summary and counts this rule
+ * (`formatCodeQualityWarningsAdvisory`, `clients/code-quality-warnings.ts`):
+ * a `Top rules:` row of `<tool>:<rule>×<count>` entries.
+ */
+function summarizesRule(text, code) {
+	if (!code) return false;
+	return String(text)
+		.split("\n")
+		.filter((row) => row.startsWith(TOP_RULES))
+		.flatMap((row) => row.slice(TOP_RULES.length).split(", "))
+		.some((entry) => {
+			const rule = entry.slice(0, entry.lastIndexOf("×"));
+			return rule === code || rule.endsWith(`:${code}`);
+		});
+}
+
+/**
  * Judge one attempt's record by the finding's own severity. An error (the
- * default) is named once and holds the commit gate. A warning is named once,
- * or, where pi-lens cannot tell the file is new, counted in the announced
- * "cannot tell" line. A hint or info owes nothing inline. `inline` is a named
+ * default) is named once and holds the commit gate. A warning is named once, or
+ * counted under its rule in the turn end's summary, or, where pi-lens cannot
+ * tell the file is new, counted in the announced "cannot tell" line. A hint or info owes nothing inline. `inline` is a named
  * third state: the answer was in the write's own result, so nothing about late
  * delivery was observed.
  */
 export function judgeLateDelivery(
 	record,
-	{ wanted, file, severity = "error", newFile = true, unknownLine },
+	{ wanted, file, severity = "error", code, newFile = true, unknownLine },
 ) {
 	if (record.failure)
 		return { state: "fail", detail: record.failure, faults: [record.failure] };
@@ -86,8 +106,14 @@ export function judgeLateDelivery(
 	const owesNothing = severity === "hint" || severity === "info";
 	// A count stands in for the name only of a warning, and only where pi-lens
 	// cannot tell the file is new.
+	const lesser = severity === "warning" && carriers.length === 0;
+	const summarized = lesser
+		? record.messages.find(
+				(m) => m.customType === TURN_END_TYPE && summarizesRule(m.text, code),
+			)
+		: undefined;
 	const counted =
-		severity === "warning" && carriers.length === 0
+		lesser && !summarized
 			? record.messages.find(
 					(m) =>
 						m.role !== "assistant" &&
@@ -96,7 +122,7 @@ export function judgeLateDelivery(
 						countsNotes(m.text, unknownLine),
 				)
 			: undefined;
-	if (carriers.length === 0 && !owesNothing) {
+	if (carriers.length === 0 && !owesNothing && !summarized) {
 		if (!counted) faults.push("lost: no message holds the finding");
 		else if (newFile)
 			faults.push("counted as unknown, not named, although the file is new");
@@ -108,7 +134,7 @@ export function judgeLateDelivery(
 	// Only from the edit on: a warm-up's clean line was true when it was said.
 	const from = record.messages.findLastIndex((m) => m.text === "edit");
 	// Through the arrival: a count may sit beside a clean line.
-	const arrived = carriers[0] ?? counted;
+	const arrived = carriers[0] ?? summarized ?? counted;
 	const before = record.messages.slice(
 		from + 1,
 		arrived ? record.messages.indexOf(arrived) + 1 : undefined,
@@ -148,11 +174,16 @@ export function judgeLateDelivery(
 		);
 	return faults.length > 0
 		? { state: "fail", detail: faults.join("; "), faults }
-		: { state: "pass", detail: passDetail(surface, counted), faults };
+		: {
+				state: "pass",
+				detail: passDetail(surface, summarized, counted),
+				faults,
+			};
 }
 
-function passDetail(surface, counted) {
+function passDetail(surface, summarized, counted) {
 	if (surface !== undefined) return `delivered once by ${surface}`;
+	if (summarized) return "counted under its rule in the turn-end summary";
 	return counted
 		? "counted in the cannot-tell-newness line"
 		: "nothing owed inline for a hint";
@@ -196,6 +227,7 @@ export async function driveLateDelivery({
 	cleanText,
 	wanted,
 	severity,
+	code,
 	flags = [],
 	prepare,
 	run = runChild,
@@ -231,6 +263,7 @@ export async function driveLateDelivery({
 				wanted,
 				file: path.basename(fresh.file),
 				severity,
+				code,
 				unknownLine: await unknownLineOf(repoRoot),
 			});
 			attempts.push({ mode, ...judged, record });

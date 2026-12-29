@@ -3,6 +3,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	type CodeQualityWarningsReport,
+	formatCodeQualityWarningsAdvisory,
+} from "../../clients/code-quality-warnings.js";
+import {
 	EXIT,
 	exitCodeOf,
 	LAYERS,
@@ -150,6 +154,44 @@ describe("judgeLateDelivery", () => {
 			warned(count(false, "✓ Python clean · 9ms\n"), false).faults.join(),
 		).toContain("said clean");
 	});
+
+	const summary = (rule: string) => {
+		const report: CodeQualityWarningsReport = {
+			generatedAt: "",
+			scope: "turn_delta",
+			sessionId: "s",
+			turnIndex: 1,
+			deltaOnly: true,
+			files: [],
+			summary: {
+				warnings: 1,
+				files: 1,
+				topRules: [{ rule: `Lua Diagnostics.:${rule}`, count: 1 }],
+			},
+		};
+		return formatCodeQualityWarningsAdvisory(report, ROOT) ?? "";
+	};
+	// Recurrence (#6475, lua): the write named the syntax error beside it, the
+	// turn end counted the warning under its rule, and the judge called it lost.
+	it.each([
+		["the rule", "undefined-global", "warning", "pass"],
+		["another rule", "global", "warning", "fail"],
+		["an error's rule", "undefined-global", "error", "fail"],
+	] as const)(
+		"reads a turn-end summary that counts %s",
+		(_n, code, severity, state) => {
+			const message: LateMessage = {
+				...finding,
+				text: summary("undefined-global"),
+			};
+			expect(
+				judgeLateDelivery(
+					{ messages: [edit, write, message], turnEndWaited: true },
+					{ wanted: WANTED, file: "bad.py", severity, code, unknownLine },
+				).state,
+			).toBe(state);
+		},
+	);
 
 	it("does not count an error", () => {
 		expect(

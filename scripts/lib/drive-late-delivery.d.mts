@@ -24,6 +24,8 @@ export interface LateOptions {
 	wanted: string;
 	file: string;
 	severity?: "error" | "warning" | "hint" | "info";
+	/** The rule code a turn-end summary counts a warning under. */
+	code?: string;
 	newFile?: boolean;
 	unknownLine?: (count: number, listsOthers: boolean) => string;
 }
@@ -48,6 +50,7 @@ export function driveLateDelivery(options: {
 	cleanText?: string;
 	wanted: string;
 	severity?: LateOptions["severity"];
+	code?: string;
 	flags?: string[];
 	freeze?: boolean;
 	workspace?: string;

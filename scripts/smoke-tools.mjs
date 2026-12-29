@@ -2274,6 +2274,7 @@ const LSP_FIXTURES = [
 			severity: "warning",
 			server: "lua",
 			line: 5,
+			code: "undefined-global",
 			message: "Undefined global `undefined_global_for_gate`.",
 		},
 		phases: {
@@ -7074,6 +7075,7 @@ export async function runLspLateDelivery({
 				cleanText: fx.kit?.cleanText,
 				wanted,
 				severity: fx.finding?.severity,
+				code: fx.finding?.code,
 				flags: fx.lateFlags,
 				prepare: async () => {
 					const made = await (
