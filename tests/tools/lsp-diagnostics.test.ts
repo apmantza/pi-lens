@@ -4632,6 +4632,51 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
+	it("#6691 r1 finding 9: a partial rule exclusion is disclosed beside the survivors on the single-file surface", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6691-part-"));
+		const file = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [
+				diag(1, "primary error", "typescript", 2345),
+				diag(2, "aux warning", "ast-grep", "w-rule"),
+			],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool(
+				{ path: file, excludeRules: ["ast-grep:*"] },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error");
+			expect(text).toContain("1 finding excluded by the active rule filters");
+			expect(text).not.toContain(
+				"No diagnostics matched the active rule filters",
+			);
+			expect(result.details?.ruleFilteredOutCount).toBe(1);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("#6691 r1 finding 10: per-file error rows ride inside the char budget with a counted omission", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6691-ferr-"));
+		try {
+			const paths = Array.from({ length: 100 }, (_, i) =>
+				path.join(tmpDir, `missing-${"x".repeat(160)}-${i}.ts`),
+			);
+			const result = await runTool({ paths }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("File errors:");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+			expect(text).toMatch(/file error\(s\) not shown/);
+			expect(result.details?.truncatedByChars).toBe(true);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("#6680 ruleOffset pages the summary and an out-of-range offset says so with no nextRuleOffset", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-page-"));
 		const file = path.join(tmpDir, "a.ts");

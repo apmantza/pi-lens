@@ -39,6 +39,28 @@ describe("convertLspDiagnostics — scan-provenance identity (#692)", () => {
 		expect(scanned[0].rule).toBe(perEdit[0].rule);
 	});
 
+	it("carries the diagnostic's own `source` onto the converted row (#6691 r1 finding 4)", () => {
+		const converted = convertLspDiagnostics(
+			[
+				astGrepDiag({
+					source: "ts",
+					code: 2345,
+					serverId: "typescript",
+				} as Partial<LSPDiagnostic>),
+			],
+			"/repo/a.ts",
+		);
+		expect(converted[0]?.source).toBe("ts");
+		expect(converted[0]?.rule).toBe("ts:2345");
+		// No own source: the field stays absent rather than seating the
+		// generic `lsp` tool fallback as a source identity.
+		const sourceless = convertLspDiagnostics(
+			[astGrepDiag({ source: undefined } as Partial<LSPDiagnostic>)],
+			"/repo/a.ts",
+		);
+		expect(sourceless[0]?.source).toBeUndefined();
+	});
+
 	it("populates `scanOrigin` on a scan conversion and leaves it absent per-edit", () => {
 		const diag = astGrepDiag();
 		const perEdit = convertLspDiagnostics([diag], "/repo/a.ts");

@@ -141,7 +141,8 @@
    "\"Omit findings matching a tool:rule, bare rule, or tool:* entry (case-insensitive); wins over includeRules.\"",
    "\"Page offset into the auxiliary rule-type summary (integer >= 0, default 0); pair with the nextRuleOffset value the rendered text reports when the summary is char-capped.\"",
    "`${auxBlockLines.join(\"\\n\")}\\n`",
-   "`${auxDisclosureLines.join(\"\\n\")}\\n`"
+   "`${auxDisclosureLines.join(\"\\n\")}\\n`",
+   "`Current turn delta: ${deltaPopulation} finding${deltaPopulation === 1 ? \"\" : \"s\"} summarized or filtered out \\u2014 see below.`"
   ],
   "neutral": [
    "\"listing\"",
@@ -406,6 +407,7 @@
    "\"promoted\"",
    "\"summary\"",
    "\"rest\"",
+   "\"fileErrors\"",
    "\"all\"",
    "`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${toDisplayPath(group.declared.file)}`",
    "`${declared.file}\\0${declared.source}\\0${declared.major}.${declared.minor}`",

@@ -161,6 +161,15 @@ export interface Diagnostic {
 	 */
 	serverId?: string;
 	/**
+	 * #6691 r1 finding 4: the publishing server's own `source` spelling
+	 * (`convertLspDiagnostics` stamps the diagnostic's own source), preserved
+	 * by the widget store's normalization so a stored session row canonicalizes
+	 * to the same rule identity as its raw LSP row (`ts` + code 2345 ->
+	 * `ts:2345` on both surfaces). The row's `rule` already derives from this
+	 * value; the field itself participates in no dedup identity.
+	 */
+	source?: string;
+	/**
 	 * #4484 round 5: the content hash (`lineContentHash`, as a number) of this
 	 * finding's own line in the bytes it was observed in, stamped when it
 	 * enters the inline-blocker record (`stampLineHashes`). A write with no

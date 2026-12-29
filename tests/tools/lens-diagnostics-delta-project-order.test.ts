@@ -150,6 +150,66 @@ describe("mode=delta project-diagnostics row order (#3196 round 2, L1)", () => {
 	});
 });
 
+describe("mode=delta project-diagnostics rule filters (#6691 r1 finding 5)", () => {
+	it("applies includeRules/excludeRules to project-delta findings and counts the excluded, keeping the unfiltered population for the verdict", async () => {
+		const filePath = path.join(tmp, "src", "b.ts");
+		fs.mkdirSync(path.dirname(filePath), { recursive: true });
+		fs.writeFileSync(filePath, "const b = 1;\n");
+		writeProjectDiagnosticsDeltaReport(tmp, {
+			version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
+			cwd: tmp,
+			generatedAt: new Date().toISOString(),
+			sessionId: "session-1",
+			turnIndex: 1,
+			diagnostics: [
+				{
+					filePath,
+					line: 12,
+					severity: "error",
+					semantic: "blocking",
+					tool: "knip",
+					runner: "knip",
+					rule: "knip:unlisted",
+					message: "Unlisted dependency lodash",
+					source: "project-scan",
+				},
+				{
+					filePath,
+					line: 13,
+					severity: "warning",
+					tool: "other-tool",
+					runner: "other-tool",
+					rule: "other-tool:thing",
+					message: "Other project finding",
+					source: "project-scan",
+				},
+			],
+			sources: ["knip", "other-tool"],
+		});
+		const tool = createLensDiagnosticsTool(
+			makeCacheManager({}) as any,
+			() => tmp,
+		);
+		const result = (await tool.execute(
+			"1",
+			{ mode: "delta", excludeRules: ["knip:*"] },
+			undefined,
+			null,
+			{ cwd: tmp },
+		)) as {
+			content: Array<{ type: "text"; text: string }>;
+			details: Record<string, unknown>;
+		};
+		const text = result.content.map((p) => p.text).join("\n");
+		expect(text).not.toContain("Unlisted dependency lodash");
+		expect(text).toContain("Other project finding");
+		// The exclusion is counted (partial-filter disclosure population) and
+		// the shown project count is the post-filter rendered population.
+		expect(result.details.ruleFilteredOutCount).toBe(1);
+		expect(result.details.projectDiagnostics).toBe(1);
+	});
+});
+
 describe("mode=delta groups one file once under a session root spelled through a link (#4689)", () => {
 	// RECURRENCE GUARDED: #4689 review r2 B. Delta rows reach
 	// `getDeltaFileGroup` from producers on either axis: actionable warnings

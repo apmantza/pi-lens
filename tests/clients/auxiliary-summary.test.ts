@@ -13,6 +13,7 @@ import {
 	assembleBudgetedText,
 	auxiliaryRuleIdentity,
 	auxiliarySeverityName,
+	auxiliarySummaryCounts,
 	auxiliarySummaryRowLine,
 	buildAuxiliarySummary,
 	buildAuxiliarySummaryBlock,
@@ -22,6 +23,13 @@ import {
 	MAX_OUTPUT_CHARS,
 	type AuxiliaryRow,
 } from "../../clients/dispatch/auxiliary-summary.js";
+import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
+import type { LSPDiagnostic } from "../../clients/lsp/client.js";
+import {
+	clearWidgetState,
+	getFileDiagnosticSummaries,
+	recordDiagnostics,
+} from "../../clients/widget-state.js";
 
 const row = (overrides: Partial<AuxiliaryRow>): AuxiliaryRow => ({
 	severity: 2,
@@ -260,6 +268,24 @@ describe("buildAuxiliarySummary (#6680)", () => {
 		expect(summary[2]).toMatchObject({ key: "ast-grep:big", count: 2 });
 	});
 
+	it("severity totals count individual rows, not the group's max severity times its count (#6691 r1 finding 2)", () => {
+		// 1 warning + 2 hints of markdownlint:MD032: the group's max severity is
+		// warning, so group-count arithmetic rendered "3 warnings".
+		const rows = [
+			row({ tool: "markdownlint", code: "MD032", severity: 2, file: "a.md" }),
+			row({ tool: "markdownlint", code: "MD032", severity: 4, file: "b.md" }),
+			row({ tool: "markdownlint", code: "MD032", severity: 4, file: "b.md" }),
+		];
+		const summary = buildAuxiliarySummary(rows);
+		const counts = auxiliarySummaryCounts(rows, summary);
+		expect(counts.warnings).toBe(1);
+		expect(counts.hints).toBe(2);
+		expect(counts.errors).toBe(0);
+		const block = buildAuxiliarySummaryBlock(rows, summary, parsed({}), "t");
+		expect(block.headerLines[0]).toContain("1 warning, 2 hints");
+		expect(block.headerLines[0]).not.toContain("3 warnings");
+	});
+
 	it("breaks severity/count ties by code-unit key order", () => {
 		const summary = buildAuxiliarySummary([
 			row({ tool: "typos", code: "z-rule", severity: 4, file: "a" }),
@@ -293,6 +319,29 @@ describe("assembleBudgetedText (#6680)", () => {
 		expect(result.text).toContain("primary");
 		expect(result.text).not.toContain("summary-2");
 		expect(result.truncatedByChars).toBe(true);
+	});
+
+	it("selects the retained prefix without rebuilding the text per dropped line (#6691 r1 finding 1)", () => {
+		// Structural form of the O(N^2) regression: the disclosure callback is
+		// the per-pop rebuild seam — the pre-fix loop called it (and re-joined
+		// every line) once per dropped line, ~7900 calls here. Selecting the
+		// retained prefix from precomputed cumulative lengths calls it only
+		// for the final disclosure and the few deficit pops it causes.
+		let disclosureCalls = 0;
+		const lines = Array.from(
+			{ length: 8000 },
+			(_, i) => `  - ast-grep:rule-${i} [hint] \u00d71`,
+		);
+		const result = assembleBudgetedText(
+			{ before: [], blocks: [lines] },
+			(omitted) => {
+				disclosureCalls += 1;
+				return [`omitted: ${omitted.join(",")}`];
+			},
+		);
+		expect(result.text.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
+		expect(result.truncatedByChars).toBe(true);
+		expect(disclosureCalls).toBeLessThanOrEqual(50);
 	});
 
 	it("returns the text untouched when it fits", () => {
@@ -477,14 +526,94 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 			400,
 		);
 		// Exact pins for this fixture (probed on the built seam): the
-		// disclosure itself eats budget, so 2 of 10 primary rows survive,
-		// no summary row survives, and the other 8 errors are char-omitted.
+		// disclosure itself eats budget, so 1 of 10 primary rows survives,
+		// no summary row survives, and the other 9 errors are char-omitted.
+		// (The #6691 zero-rows disclosure line is longer than the old
+		// nextRuleOffset=0 line it replaces.)
 		expect(result.truncatedByChars).toBe(true);
 		expect(result.text.length).toBeLessThanOrEqual(400);
-		expect(result.keptRowCounts).toEqual([2, 0]);
-		expect(result.charOmittedErrors).toBe(8);
-		expect(result.nextRuleOffset).toBe(0);
-		expect(result.text).toContain("omittedErrors=8");
-		expect(result.text).toContain("(nextRuleOffset=0)");
+		expect(result.keptRowCounts).toEqual([1, 0]);
+		expect(result.charOmittedErrors).toBe(9);
+		// #6691 r1 finding 3: zero summary rows shown, so the requested offset
+		// (0) must never be handed back as an advancing cursor.
+		expect(result.nextRuleOffset).toBeUndefined();
+		expect(result.text).toContain("omittedErrors=9");
+		expect(result.text).not.toContain("nextRuleOffset=");
+		expect(result.text).toContain("no summary rows shown");
+	});
+
+	it("truncates a 4000-row summary through the single-pass seam, kept counts exact (#6691 r1 finding 1)", () => {
+		// Linear-time guard is the structural disclosure-call count in the
+		// assembleBudgetedText case above (this seam routes through it); here
+		// the exact kept/next counts at 4000 rows pin the retained prefix.
+		const summaryLines = [
+			"Auxiliary summary header",
+			...Array.from(
+				{ length: 4000 },
+				(_, i) => `  - ast-grep:rule-${i} [hint] \u00d71`,
+			),
+		];
+		const rows = summaryLines.slice(1);
+		const result = assembleAuxiliaryReport({
+			before: ["Primary findings (1):", "primary line"],
+			blocks: [
+				{ kind: "primary", lines: ["primary line"], rows: [1] },
+				{
+					kind: "summary",
+					lines: summaryLines,
+					rows,
+					preambleCount: 1,
+				},
+			],
+			ruleOffset: 0,
+		});
+		expect(result.text.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
+		expect(result.keptRowCounts[1]).toBeGreaterThan(0);
+		expect(result.nextRuleOffset).toBe(result.keptRowCounts[1]);
+	});
+
+	it("preserves `source` from a raw LSP row through convertLspDiagnostics and the widget store, so both surfaces share ts:2345 (#6691 r1 finding 4)", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-src-"));
+		const file = path.join(dir, "a.ts");
+		fs.writeFileSync(file, "export const a = 1;\n");
+		try {
+			clearWidgetState();
+			const raw = {
+				severity: 1,
+				message: "type error",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+				source: "ts",
+				code: 2345,
+				serverId: "typescript",
+			} as unknown as LSPDiagnostic;
+			const converted = convertLspDiagnostics([raw], file);
+			expect(converted[0]?.source).toBe("ts");
+			recordDiagnostics(file, converted);
+			const stored = getFileDiagnosticSummaries().find(
+				(s) => s.filePath === file,
+			)?.diagnostics?.[0];
+			expect(stored?.source).toBe("ts");
+			const rawKey = auxiliaryRuleIdentity({
+				severity: 1,
+				source: "ts",
+				code: 2345,
+				serverId: "typescript",
+			}).key;
+			const storedKey = auxiliaryRuleIdentity({
+				severity: stored?.severity,
+				tool: stored?.tool,
+				source: stored?.source,
+				rule: stored?.rule,
+				serverId: stored?.serverId,
+			}).key;
+			expect(rawKey).toBe("ts:2345");
+			expect(storedKey).toBe(rawKey);
+		} finally {
+			clearWidgetState();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

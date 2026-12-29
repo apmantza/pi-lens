@@ -46,6 +46,7 @@ import {
 	isAuxiliaryRow,
 	MAX_OUTPUT_CHARS,
 	parseAuxiliaryParams,
+	partialRuleFilteredOutLine,
 	partitionAuxiliaryRows,
 	ruleFilteredOutLine,
 	type ParsedAuxiliaryParams,
@@ -2826,6 +2827,16 @@ async function runFileDiagnostics(
 	}
 	if (ruleFiltered.kept.length === 0 && ruleFiltered.filteredOutCount > 0) {
 		auxDisclosures.push("", ruleFilteredOutLine(ruleFiltered.filteredOutCount));
+	} else if (ruleFiltered.filteredOutCount > 0) {
+		// #6691 r1 finding 9: a partial exclusion is counted beside the
+		// survivors, not hidden until every row is filtered out.
+		auxDisclosures.push(
+			"",
+			partialRuleFilteredOutLine(
+				ruleFiltered.filteredOutCount,
+				ruleFiltered.kept.length,
+			),
+		);
 	}
 	const primaryBlockRows = primaryDiags;
 	const promotedBlockRows = promotedDiags;
@@ -3807,7 +3818,9 @@ async function runBatchFileDiagnostics(
 	}
 	const noDiagnosticsLine = noDiagnosticsFilesLine(results);
 	if (noDiagnosticsLine) lines.push("", noDiagnosticsLine);
-	if (fileErrors.length > 0) lines.push("", "File errors:", ...fileErrors);
+	// #6691 r1 finding 10: individual file-error rows are NOT reserved here;
+	// they ride in a budgeted block below (headings/counts stay reserved), so
+	// a 100-path batch of missing paths cannot blow the char budget.
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
 		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
@@ -3903,6 +3916,12 @@ async function runBatchFileDiagnostics(
 	}
 	if (filteredTotal === 0 && ruleFilteredOutCount > 0) {
 		afterLines.push("", ruleFilteredOutLine(ruleFilteredOutCount));
+	} else if (ruleFilteredOutCount > 0) {
+		// #6691 r1 finding 9: partial exclusions counted beside survivors.
+		afterLines.push(
+			"",
+			partialRuleFilteredOutLine(ruleFilteredOutCount, filteredTotal),
+		);
 	}
 	if (truncated) {
 		afterLines.push(
@@ -3942,6 +3961,14 @@ async function runBatchFileDiagnostics(
 				preambleCount: restBlockLines.length - restKept.length,
 				isErrorRow: (d) => d.severity === 1,
 			},
+			{
+				// #6691 r1 finding 10: budgeted (lowest priority) with the
+				// assembler's counted omission clause when cut.
+				kind: "fileErrors",
+				lines: fileErrors.length > 0 ? ["", "File errors:", ...fileErrors] : [],
+				rows: fileErrors,
+				preambleCount: fileErrors.length > 0 ? 2 : 0,
+			},
 		],
 		after: afterLines,
 		ruleOffset: auxParams.ruleOffset,
@@ -3972,6 +3999,11 @@ async function runBatchFileDiagnostics(
 					withheld
 						? `No diagnostics found. ${withheld}`
 						: "No diagnostics found.",
+					// #6691 r1 finding 9: the all-filtered disclosure belongs to this
+					// path too — it bypasses the assembled text entirely.
+					...(filteredTotal === 0 && ruleFilteredOutCount > 0
+						? ["", ruleFilteredOutLine(ruleFilteredOutCount)]
+						: []),
 					...(suppressedLine ? ["", suppressedLine] : []),
 				].join("\n")
 			: assembled.text;
@@ -4346,6 +4378,12 @@ async function runDirectoryDiagnostics(
 		}
 		if (filteredTotal === 0 && ruleFilteredOutCount > 0) {
 			afterLines.push("", ruleFilteredOutLine(ruleFilteredOutCount));
+		} else if (ruleFilteredOutCount > 0) {
+			// #6691 r1 finding 9: partial exclusions counted beside survivors.
+			afterLines.push(
+				"",
+				partialRuleFilteredOutLine(ruleFilteredOutCount, filteredTotal),
+			);
 		}
 		if (truncated) {
 			afterLines.push(
