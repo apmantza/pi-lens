@@ -149,7 +149,8 @@ export function classifyCascadeWaitTier(
  * #6708: can `filePath`'s language server be asked again about it? By its
  * declared `resendRecheck` (the same bytes sent again get an answer), a
  * diagnostic pull, or the tsserver command pull. Never by server name. A
- * capability read that fails reads as "cannot", which keeps the #6500 rule.
+ * capability read that fails reads as "cannot", which keeps the #6500 rule,
+ * and is counted.
  */
 export async function serverCanBeAskedAgain(
 	lspService: Pick<LSPService, "getCapabilitySnapshots">,
@@ -169,7 +170,12 @@ export async function serverCanBeAskedAgain(
 			(mode === "push-only" &&
 				canAskTsserver(facts?.advertisedCommands, facts?.launchVariant))
 		);
-	} catch {
+	} catch (err) {
+		incrementDegradationCount({
+			kind: "cascade-pre-edit-answer",
+			subject: `${primary.id}:capability-read`,
+			reason: `capability read failed, so the server was taken as one that cannot be asked again: ${err}`,
+		});
 		return false;
 	}
 }

@@ -5750,6 +5750,7 @@ describe("computeCascadeForFile", () => {
 		async function run(options: {
 			commands: string[];
 			mode?: "pull" | "push-only";
+			capabilityRead?: () => Promise<never>;
 			/** Keep typescript's declared `resendRecheck`. */
 			declared?: boolean;
 			touch: () => Promise<unknown>;
@@ -5781,18 +5782,20 @@ describe("computeCascadeForFile", () => {
 						hash: hashDiagnosticContent(content),
 						changedAtMs: editSentAt,
 					}),
-					getCapabilitySnapshots: vi.fn().mockResolvedValue([
-						{
-							serverId: "typescript",
-							root: env.tmpDir,
-							operationSupport: {},
-							workspaceDiagnosticsSupport: {
-								mode: options.mode ?? "push-only",
+					getCapabilitySnapshots:
+						options.capabilityRead ??
+						vi.fn().mockResolvedValue([
+							{
+								serverId: "typescript",
+								root: env.tmpDir,
+								operationSupport: {},
+								workspaceDiagnosticsSupport: {
+									mode: options.mode ?? "push-only",
+								},
+								advertisedCommands: options.commands,
+								rawCapabilityKeys: [],
 							},
-							advertisedCommands: options.commands,
-							rawCapabilityKeys: [],
-						},
-					]),
+						]),
 					touchFile,
 				});
 				if (!options.declared) onTestFinished(await undeclaredResendTraits());
@@ -5831,6 +5834,24 @@ describe("computeCascadeForFile", () => {
 			});
 			expect(r.touchFile).toHaveBeenCalledTimes(1);
 			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
+		});
+
+		it("keeps the #6500 rule, and counts it, when the capability read fails", async () => {
+			const r = await run({
+				commands: ASK,
+				capabilityRead: async () => {
+					throw new Error("no snapshot");
+				},
+				touch: async () => ({ diags: [] }),
+			});
+			const { getDegradationSummary } =
+				await import("../../clients/degradation-ledger.js");
+			expect(r.result?.result?.formatted).toContain(OLD);
+			expect(
+				getDegradationSummary().find(
+					(group) => group.kind === "cascade-pre-edit-answer",
+				)?.latestReasons[0]?.subject,
+			).toBe("typescript:capability-read");
 		});
 
 		it("still shows the error of a server that cannot be asked (#6500)", async () => {
