@@ -612,6 +612,79 @@ describe("read-only linter checks (#5310)", () => {
 		);
 	});
 
+	// Recurrence: the child's `fix: false` flipped or dropped would rewrite a
+	// user's file, and no other CI cell observes it (no stylelint there).
+	it("stylelint child overrides a resolved fix: true so the file keeps its bytes", async () => {
+		const dir = path.join(root, "style-resolved-fix");
+		const pkg = path.join(dir, "node_modules", "stylelint");
+		fs.mkdirSync(path.join(pkg, "lib"), { recursive: true });
+		fs.writeFileSync(
+			path.join(pkg, "package.json"),
+			JSON.stringify({ name: "stylelint", main: "./lib/index.cjs" }),
+		);
+		fs.writeFileSync(
+			path.join(pkg, "lib", "index.cjs"),
+			`const fs = require("node:fs");
+module.exports = {
+	resolveConfig: async () => ({ fix: true }),
+	lint: async ({ files, config }) => {
+		if (config?.fix !== false) fs.writeFileSync(files[0], "rewritten\\n");
+		return { errored: false, report: JSON.stringify([{ source: files[0], warnings: [{ line: 1, column: 1, severity: "error", rule: "color-no-invalid-hex", text: "bad hex" }], parseErrors: [] }]) };
+	},
+};
+`,
+		);
+		const binDir = path.join(dir, "node_modules", ".bin");
+		writeCommandStub(
+			binDir,
+			"stylelint",
+			'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "16.23.1"; exit 0; fi\nexit 0\n',
+			'@echo off\r\nif "%1"=="--version" (echo 16.23.1 & exit /b 0)\r\nexit /b 0\r\n',
+		);
+		vi.stubEnv("PATH", ``);
+		const filePath = path.join(dir, "a.css");
+		const source = "a { color: #zzz; }\n";
+		fs.writeFileSync(filePath, source);
+
+		const result = await stylelintRunner.run(
+			makeRunnerCtx(filePath, dir, { kind: "css" }) as never,
+		);
+
+		expect(fs.readFileSync(filePath, "utf8")).toBe(source);
+		// The finding proves the child ran: a skip would also keep the bytes.
+		expect(result.diagnostics.map((d) => d.rule)).toContain(
+			"color-no-invalid-hex",
+		);
+	});
+
+	// Accepted limit: RuboCop skips this cop under --stdin. A reported cop here
+	// means the limit is gone and the evidence text and changelog must change.
+	it.skipIf(process.platform === "win32" || findOnPath("rubocop") === null)(
+		"rubocop does not report Lint/ScriptPermission through its real runner",
+		async () => {
+			const dir = path.join(root, "ruby-script");
+			fs.mkdirSync(dir);
+			fs.writeFileSync(
+				path.join(dir, ".rubocop.yml"),
+				"AllCops:\n  NewCops: disable\n",
+			);
+			const filePath = path.join(dir, "a.rb");
+			fs.writeFileSync(
+				filePath,
+				"#!/usr/bin/env ruby\n# frozen_string_literal: true\n\nx=1\nputs x\n",
+				{ mode: 0o644 },
+			);
+
+			const result = await rubocopRunner.run(
+				makeRunnerCtx(filePath, dir, { kind: "ruby" }) as never,
+			);
+
+			const rules = result.diagnostics.map((d) => d.rule);
+			expect(rules).toContain("Layout/SpaceAroundOperators");
+			expect(rules).not.toContain("Lint/ScriptPermission");
+		},
+	);
+
 	it.skipIf(findOnPath("stylelint") === null)(
 		"stylelint keeps config extends, overrides, ignoreFiles, plugins and custom syntax working under fix: false",
 		async () => {

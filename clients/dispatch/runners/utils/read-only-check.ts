@@ -107,7 +107,7 @@ export const READ_ONLY_CHECK_ROWS = {
 	rubocop: {
 		mode: "stdin",
 		evidence:
-			"RuboCop 1.70.0 and 1.93.0 probes: --stdin <path> with the bytes on stdin keeps the file unchanged and reports findings under .rubocop -A; 1.70.0 rejects --diff, so stdin replaces it",
+			"RuboCop 1.70.0 and 1.93.0 probes: --stdin <path> with the bytes on stdin keeps the file unchanged and reports findings under .rubocop -A; 1.70.0 rejects --diff, so stdin replaces it. Lint/ScriptPermission is not checked by the diagnostics pass (RuboCop skips it under --stdin)",
 	},
 	ktlint: {
 		mode: "cannot",
