@@ -1891,6 +1891,7 @@ export class ClientRegistry {
 					// #6230: the measured departures the evidence reading applies.
 					deviations: server.deviations,
 					resendRecheck: server.resendRecheck,
+					createdFileNotice: server.createdFileNotice,
 					onDiagnosticsPublished: (serverId) => {
 						this.hooks.noteDiagnosticsPublished(serverId);
 					},

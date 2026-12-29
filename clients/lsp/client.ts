@@ -121,6 +121,7 @@ import {
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
+	type LspCreatedFileNotice,
 	type LspResendRecheck,
 	type LspServerRole,
 } from "./server-traits.js";
@@ -9492,6 +9493,8 @@ export async function createLSPClient(options: {
 	deviations?: ServerDeviations;
 	/** #6574: `LSPServerInfo.resendRecheck`. */
 	resendRecheck?: LspResendRecheck;
+	/** #6712: `LSPServerInfo.createdFileNotice`. */
+	createdFileNotice?: LspCreatedFileNotice;
 	onDiagnosticsPublished?: (serverId: string) => void;
 	/** #5700: `LSPClientState.openDocumentCap`, from the registry. */
 	openDocumentCap?: number;
@@ -9993,7 +9996,11 @@ export async function createLSPClient(options: {
 		malformedFileOperationRegistrations;
 	if (isCapabilityRecord(fileOperations)) {
 		state.fileOperationFilters = {
-			didCreate: parseFileOperationFilters(fileOperations.didCreate),
+			// #6712: no filter, so none of the three senders names a path.
+			didCreate:
+				options.createdFileNotice === "leaves-stale"
+					? undefined
+					: parseFileOperationFilters(fileOperations.didCreate),
 			willRename: parseFileOperationFilters(fileOperations.willRename),
 			didRename: parseFileOperationFilters(fileOperations.didRename),
 		};
