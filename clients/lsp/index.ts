@@ -800,8 +800,8 @@ export interface LSPTouchFileOptions {
 	 * own model changes, not when asked, and a re-sent document is the only
 	 * request it takes. Honoured per server, and only for a server declared
 	 * `resendRecheck` `rechecks` or `when-forced` (#4782, #6708): another may publish nothing for
-	 * unchanged bytes would lose its cached answer with none coming. Honoured by a
-	 * touch that waits for diagnostics only; the whole-call skip of a
+	 * unchanged bytes, and would lose its cached answer with none coming.
+	 * Honoured by a touch that waits for diagnostics only; the whole-call skip of a
 	 * `diagnostics: "none"` touch does not read it.
 	 */
 	resendUnchanged?: boolean;
