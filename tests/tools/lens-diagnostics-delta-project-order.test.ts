@@ -203,10 +203,13 @@ describe("mode=delta project-diagnostics rule filters (#6691 r1 finding 5)", () 
 		const text = result.content.map((p) => p.text).join("\n");
 		expect(text).not.toContain("Unlisted dependency lodash");
 		expect(text).toContain("Other project finding");
-		// The exclusion is counted (partial-filter disclosure population) and
-		// the shown project count is the post-filter rendered population.
+		// #6691 r2 finding 3: totals/report population is the unfiltered gated
+		// count (2, like the pre-plan aw/cq totals); only rendered rows are
+		// filtered, and the exclusion rides ruleFilteredOutCount.
 		expect(result.details.ruleFilteredOutCount).toBe(1);
-		expect(result.details.projectDiagnostics).toBe(1);
+		expect(result.details.projectDiagnostics).toBe(2);
+		expect(text).toContain("2 project diagnostics");
+		expect(text).toContain("1 finding excluded by the active rule filters");
 	});
 });
 

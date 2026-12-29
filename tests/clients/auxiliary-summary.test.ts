@@ -17,6 +17,8 @@ import {
 	auxiliarySummaryRowLine,
 	buildAuxiliarySummary,
 	buildAuxiliarySummaryBlock,
+	buildTieredListingBlocks,
+	AUXILIARY_TIER_BLOCK_KINDS,
 	isAuxiliaryRow,
 	isPromotedAuxiliaryRow,
 	parseAuxiliaryParams,
@@ -570,6 +572,65 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 		expect(result.text.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
 		expect(result.keptRowCounts[1]).toBeGreaterThan(0);
 		expect(result.nextRuleOffset).toBe(result.keptRowCounts[1]);
+	});
+
+	// #6691 r2 finding 1: tiered blocks carry header/trailer lines as
+	// `undefined` placeholders in `lineEntries`; dropped-row clauses must
+	// count only real rows, never those placeholders.
+	it("counts only the real row when a whole tier block is dropped at a 220-char budget", () => {
+		const tierBlocks = buildTieredListingBlocks([
+			{
+				header: "src/a.ts",
+				entries: [
+					{
+						line: "  primary row " + "x".repeat(80),
+						tier: 0,
+						entry: "row-1",
+					},
+				],
+			},
+		]);
+		const result = assembleAuxiliaryReport(
+			{
+				before: ["b".repeat(250)],
+				blocks: tierBlocks.map((block, tierIndex) => ({
+					kind: AUXILIARY_TIER_BLOCK_KINDS[tierIndex]!,
+					lines: block.lines,
+					rows: block.lineEntries,
+					isErrorRow: (entry: string | undefined) => entry !== undefined,
+				})),
+			},
+			220,
+		);
+		expect(result.text).toContain("1 primary finding(s) not shown");
+		expect(result.text).not.toContain("2 primary finding(s) not shown");
+		expect(result.keptRowCounts[0]).toBe(0);
+		expect(result.omittedRowsByBlock[0]).toEqual(["row-1"]);
+	});
+
+	it("reports no findings for a header-only stale group dropped at a 220-char budget", () => {
+		const tierBlocks = buildTieredListingBlocks([
+			{
+				header: "src/stale.ts",
+				trailerLines: ["  (scanned 5m ago)"],
+				entries: [],
+			},
+		]);
+		const result = assembleAuxiliaryReport(
+			{
+				before: ["b".repeat(250)],
+				blocks: tierBlocks.map((block, tierIndex) => ({
+					kind: AUXILIARY_TIER_BLOCK_KINDS[tierIndex]!,
+					lines: block.lines,
+					rows: block.lineEntries,
+					isErrorRow: (entry: string | undefined) => entry !== undefined,
+				})),
+			},
+			220,
+		);
+		expect(result.text).not.toContain("primary finding(s) not shown");
+		expect(result.keptRowCounts[1]).toBe(0);
+		expect(result.omittedRowsByBlock[1]).toEqual([]);
 	});
 
 	it("preserves `source` from a raw LSP row through convertLspDiagnostics and the widget store, so both surfaces share ts:2345 (#6691 r1 finding 4)", () => {

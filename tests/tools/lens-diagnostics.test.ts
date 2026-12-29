@@ -7088,6 +7088,52 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		expect(result.details).toMatchObject({ actionableWarnings: 1 });
 	});
 
+	// #6691 r2 finding 2: the summarized/empty delta branch disclosed only
+	// the all-filtered case; a partial exclusion beside a summarized row
+	// vanished from the text while details carried the count.
+	it("mode=delta summarized branch discloses a partial rule exclusion beside the summarized row", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							{
+								line: 10,
+								rule: "runner-rule",
+								tool: "tree-sitter",
+								severity: "warning",
+								message: "tree sitter finding",
+							},
+							{
+								line: 12,
+								rule: "excluded-rule",
+								tool: "ast-grep",
+								severity: "warning",
+								message: "excluded finding",
+							},
+						],
+					},
+				],
+				summary: { warnings: 2 },
+			},
+		});
+		const result = await run(tool, {
+			mode: "delta",
+			excludeRules: ["ast-grep:excluded-rule"],
+		});
+		const text = String(result.content[0].text);
+		expect(text).toContain("tree-sitter:runner-rule [warning]");
+		expect(text).not.toContain("excluded finding");
+		expect(text).toContain(
+			"1 finding excluded by the active rule filters (includeRules/excludeRules); 1 matched and are shown.",
+		);
+		expect(text).not.toContain(
+			"No diagnostics matched the active rule filters",
+		);
+		expect(result.details).toMatchObject({ ruleFilteredOutCount: 1 });
+	});
+
 	it("mode=delta keeps the file header and scanned-age label for a stale file whose warnings are all summarized (#6691 r1 finding 6)", async () => {
 		const cwd = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6691-delta-stale-"),

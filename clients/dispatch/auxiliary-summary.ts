@@ -1056,7 +1056,12 @@ export function assembleAuxiliaryReport(
 	},
 	maxChars: number = MAX_OUTPUT_CHARS,
 ): AuxiliaryReportResult {
-	const keptRowCountOf = (
+	// #6691 r2 finding 1: tiered blocks carry header/trailer lines as
+	// `undefined` placeholders in `rows` (line-aligned via
+	// `buildTieredListingBlocks`). The line-aligned prefix count indexes
+	// `rows`; the kept-row count ignores placeholders, so dropped-row
+	// clauses and omitted-row lists count only real rows.
+	const lineKeptCountOf = (
 		block: AuxiliaryReportBlockSpec<any>,
 		keptLines: readonly string[],
 	): number => {
@@ -1065,6 +1070,18 @@ export function assembleAuxiliaryReport(
 		if (available <= 0) return 0;
 		return Math.min(available, block.rows.length);
 	};
+	const keptRowCountOf = (
+		block: AuxiliaryReportBlockSpec<any>,
+		keptLines: readonly string[],
+	): number => {
+		let count = 0;
+		for (const row of block.rows.slice(0, lineKeptCountOf(block, keptLines))) {
+			if (row !== undefined) count += 1;
+		}
+		return count;
+	};
+	const realRowCountOf = (block: AuxiliaryReportBlockSpec<any>): number =>
+		block.rows.reduce((count, row) => count + (row === undefined ? 0 : 1), 0);
 	const summaryIndex = parts.blocks.findIndex(
 		(block) => block.kind === "summary",
 	);
@@ -1076,7 +1093,11 @@ export function assembleAuxiliaryReport(
 		for (const row of block.rows) {
 			prefix.push(
 				prefix[prefix.length - 1]! +
-					(block.isErrorRow !== undefined && block.isErrorRow(row) ? 1 : 0),
+					(block.isErrorRow !== undefined &&
+					row !== undefined &&
+					block.isErrorRow(row)
+						? 1
+						: 0),
 			);
 		}
 		return prefix;
@@ -1091,17 +1112,20 @@ export function assembleAuxiliaryReport(
 			const keptRowCounts = parts.blocks.map((block, index) =>
 				keptRowCountOf(block, kept[index] ?? []),
 			);
+			const lineKeptCounts = parts.blocks.map((block, index) =>
+				lineKeptCountOf(block, kept[index] ?? []),
+			);
 			let charErrors = 0;
 			parts.blocks.forEach((block, index) => {
 				if (block.kind === "summary" || block.isErrorRow === undefined) return;
 				const prefix = errorPrefixByBlock[index]!;
 				charErrors +=
-					prefix[prefix.length - 1]! - prefix[keptRowCounts[index] ?? 0]!;
+					prefix[prefix.length - 1]! - prefix[lineKeptCounts[index] ?? 0]!;
 			});
 			const clauses: string[] = [];
 			parts.blocks.forEach((block, index) => {
 				if (block.kind === "summary") return;
-				const dropped = block.rows.length - (keptRowCounts[index] ?? 0);
+				const dropped = realRowCountOf(block) - (keptRowCounts[index] ?? 0);
 				if (dropped > 0)
 					clauses.push(`${dropped} ${REPORT_OMISSION_LABEL[block.kind]}`);
 			});
@@ -1119,7 +1143,7 @@ export function assembleAuxiliaryReport(
 			) {
 				const summaryBlock = parts.blocks[summaryIndex]!;
 				const droppedSummaryRows =
-					summaryBlock.rows.length - (keptRowCounts[summaryIndex] ?? 0);
+					realRowCountOf(summaryBlock) - (keptRowCounts[summaryIndex] ?? 0);
 				const next =
 					(parts.ruleOffset ?? 0) + (keptRowCounts[summaryIndex] ?? 0);
 				if (droppedSummaryRows > 0) {
@@ -1145,7 +1169,9 @@ export function assembleAuxiliaryReport(
 		keptRowCountOf(block, assembled.keptBlocks[index] ?? []),
 	);
 	const omittedRowsByBlock = parts.blocks.map((block, index) =>
-		block.rows.slice(keptRowCounts[index]),
+		block.rows
+			.slice(lineKeptCountOf(block, assembled.keptBlocks[index] ?? []))
+			.filter((row) => row !== undefined),
 	);
 	let charOmittedErrors = 0;
 	parts.blocks.forEach((block, index) => {
@@ -1156,7 +1182,7 @@ export function assembleAuxiliaryReport(
 	});
 	const summaryDropped =
 		summaryIndex >= 0
-			? parts.blocks[summaryIndex]!.rows.length -
+			? realRowCountOf(parts.blocks[summaryIndex]!) -
 					(keptRowCounts[summaryIndex] ?? 0) >
 				0
 			: false;

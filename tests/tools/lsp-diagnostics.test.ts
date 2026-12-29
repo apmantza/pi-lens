@@ -4677,6 +4677,41 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
+	// #6691 r2 finding 10: the "File errors:" heading is reserved, so it
+	// renders even when the char budget pops every file-error row (the
+	// primary block alone overflows here, emptying the lowest block).
+	it("#6691 r2 finding 10: the File errors heading renders when every file-error row is char-omitted", async () => {
+		const tmpDir = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-6691-ferr2-"),
+		);
+		try {
+			const longMessage = "primary blowup " + "m".repeat(800);
+			const primaryPaths = Array.from({ length: 25 }, (_, i) => {
+				const file = path.join(tmpDir, `p${i}.ts`);
+				fs.writeFileSync(file, `export const p${i} = ${i};\n`);
+				return file;
+			});
+			(mocked.service as any).touchFile = vi.fn(async () => ({
+				diags: [diag(1, longMessage, "typescript", 2345)],
+				confirmation: "confirmed",
+			}));
+			const missingPaths = Array.from({ length: 5 }, (_, i) =>
+				path.join(tmpDir, `missing-err-${i}.ts`),
+			);
+			const result = await runTool(
+				{ paths: [...primaryPaths, ...missingPaths] },
+				tmpDir,
+			);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).not.toContain("missing-err-");
+			expect(text).toContain("file error(s) not shown");
+			expect(text).toContain("File errors:");
+			expect(text.length).toBeLessThanOrEqual(16_000);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("#6680 ruleOffset pages the summary and an out-of-range offset says so with no nextRuleOffset", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-page-"));
 		const file = path.join(tmpDir, "a.ts");

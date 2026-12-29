@@ -1876,7 +1876,9 @@ function formatDeltaMode(
 	}
 
 	const {
-		shownCount: projectDeltaCount,
+		// #6691 r2 finding 3: `shownCount` is the post-rule-filter rendered
+		// population; totals (`projectGatedCount`) stay pre-filter.
+		shownCount: projectDeltaShownCount,
 		filteredOutCount: projectFilteredOutCount,
 		gatedCount: projectGatedCount,
 	} = appendProjectDiagnosticsDeltaLines(
@@ -1891,7 +1893,7 @@ function formatDeltaMode(
 		deltaRuleFiltered.filteredOutCount + projectFilteredOutCount;
 	const deltaAllRuleFiltered =
 		deltaRuleFiltered.kept.length === 0 &&
-		projectDeltaCount === 0 &&
+		projectDeltaShownCount === 0 &&
 		deltaCombinedFilteredOutCount > 0;
 	const deltaPartialRuleFiltered =
 		deltaCombinedFilteredOutCount > 0 && !deltaAllRuleFiltered;
@@ -2016,6 +2018,15 @@ function formatDeltaMode(
 		}
 		if (deltaAllRuleFiltered) {
 			emptyAfterLines.push(ruleFilteredOutLine(deltaCombinedFilteredOutCount));
+		} else if (deltaPartialRuleFiltered) {
+			// #6691 r2 finding 2: a partial exclusion beside summarized rows
+			// is disclosed here too, not only in the listing branch.
+			emptyAfterLines.push(
+				partialRuleFilteredOutLine(
+					deltaCombinedFilteredOutCount,
+					deltaRuleFiltered.kept.length + projectDeltaShownCount,
+				),
+			);
 		}
 		const pathsNote = pathsScopeCacheOnlyNote(pathsScope);
 		if (pathsNote) emptyAfterLines.push(...pathsNote.split("\n"));
@@ -2063,7 +2074,7 @@ function formatDeltaMode(
 		};
 	}
 
-	const summary = `Summary (turn delta): ${aw} actionable warning${aw === 1 ? "" : "s"} · ${cq} quality issue${cq === 1 ? "" : "s"} · ${projectDeltaCount} project diagnostic${projectDeltaCount === 1 ? "" : "s"}`;
+	const summary = `Summary (turn delta): ${aw} actionable warning${aw === 1 ? "" : "s"} · ${cq} quality issue${cq === 1 ? "" : "s"} · ${projectGatedCount} project diagnostic${projectGatedCount === 1 ? "" : "s"}`;
 	// #6680: group lines first, the auxiliary summary block next, then the
 	// summary line and disclosures — all inside the shared char budget.
 	const deltaAfterLines: string[] = [summary];
@@ -2088,7 +2099,7 @@ function formatDeltaMode(
 		deltaAfterLines.push(
 			partialRuleFilteredOutLine(
 				deltaCombinedFilteredOutCount,
-				deltaRuleFiltered.kept.length + projectDeltaCount,
+				deltaRuleFiltered.kept.length + projectDeltaShownCount,
 			),
 		);
 	}
@@ -2202,7 +2213,12 @@ function formatDeltaMode(
 	const deltaSurvivingEntries: Array<DeltaLineEntry | undefined> =
 		useDeltaPriorityBlocks
 			? deltaTierBlocks.flatMap((block, tierIndex) =>
-					block.lineEntries.slice(0, deltaAssembled.keptRowCounts[tierIndex]),
+					// #6691 r2 finding 1: `keptRowCounts` counts real rows only;
+					// `lineEntries` is line-aligned, so slice by surviving lines.
+					block.lineEntries.slice(
+						0,
+						deltaAssembled.keptBlocks[tierIndex]?.length ?? 0,
+					),
 				)
 			: deltaLineEntries.slice(0, deltaAssembled.keptRowCounts[0]);
 	const deltaShownFinal = deltaSurvivingEntries.filter(
@@ -2222,7 +2238,7 @@ function formatDeltaMode(
 			mode: "delta",
 			actionableWarnings: aw,
 			qualityIssues: cq,
-			projectDiagnostics: projectDeltaCount,
+			projectDiagnostics: projectGatedCount,
 			...deltaAuxDetails,
 			auxiliaryShownCount: deltaShownFinal,
 			auxiliaryOmittedCount: deltaOmittedFinal,
@@ -5376,7 +5392,12 @@ async function formatAllMode(
 	// omitted is every filtered auxiliary row that did not.
 	const survivingEntries: Array<ListingEntry | undefined> = usePriorityBlocks
 		? tierBlocks.flatMap((block, tierIndex) =>
-				block.lineEntries.slice(0, assembled.keptRowCounts[tierIndex]),
+				// #6691 r2 finding 1: slice line-aligned entries by surviving
+				// lines; `keptRowCounts` counts real rows only.
+				block.lineEntries.slice(
+					0,
+					assembled.keptBlocks[tierIndex]?.length ?? 0,
+				),
 			)
 		: listingEntries.slice(0, assembled.keptRowCounts[0]);
 	const auxShownFinal = survivingEntries.filter(
