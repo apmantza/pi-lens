@@ -2856,6 +2856,7 @@ describe("per-flag evidence (#6279)", () => {
 			notifyInflightLimit: true,
 			replyOrdering: true,
 			resendRecheck: true,
+			createdFileNotice: true,
 		};
 		const infoFlags = [
 			"echoesOwnNotice",
@@ -6767,6 +6768,14 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 			didCreate: true,
 		});
 		expect(createPlan.notDriven?.didDelete).toContain("didCreateFiles");
+		// #6712: gopls declared didCreate and production withholds the notice; the
+		// probe sent it anyway, so the nightly read "conforms" for it.
+		const withheld = fileOperationProbePlan(
+			createCaps,
+			LSP_SERVERS.find((server) => server.id === "go"),
+		);
+		expect(withheld.sends.didCreate).toBe(false);
+		expect(withheld.notDriven.didCreate).toContain("leaves-stale");
 		const driven: string[] = [];
 		await driveFileOperationProbes(
 			createPlan,
