@@ -993,12 +993,14 @@ export function createNdjsonLogger(options: NdjsonLoggerOptions): NdjsonLogger {
 
 	/**
 	 * Drop the oldest writers past the cap. A drain runs until the queue is
-	 * empty, so a writer without one owes nothing; the others stay.
+	 * empty, so a writer without one owes no rows. One that counts a failure
+	 * stays too: the ledger reads that count here until the session reset.
 	 */
 	function evictIdleWriters(current: NdjsonWriterState): void {
 		for (const state of states) {
 			if (states.size <= MAX_LAZY_WRITERS) return;
 			if (state === current || state.drainPromise !== null) continue;
+			if (state.writeFailures > 0 || state.rotationFailures > 0) continue;
 			states.delete(state);
 			exitFlushers.delete(state.exitFlusher);
 			const { writers } = requireCurrentGlobalState();

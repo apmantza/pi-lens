@@ -513,6 +513,23 @@ describe("createNdjsonLogger", () => {
 			expect(readLines(fileOf(n))).toEqual([`first-${n}`]);
 	});
 
+	it("keeps an idle writer past the cap while it counts lost rows (#6382)", async () => {
+		let current = path.join(tmpDir, "broken");
+		fs.mkdirSync(current); // an append to a directory fails for good
+		const logger = createNdjsonLogger({ filePath: () => current });
+		logger.append("lost");
+		await logger.flush();
+		const lost = getSinkWriteFailures();
+		expect(lost).toHaveLength(1);
+
+		for (let n = 0; n < 20; n += 1) {
+			current = path.join(tmpDir, `p${n}`);
+			logger.append("kept");
+			await logger.flush();
+		}
+		expect(getSinkWriteFailures()).toEqual(lost);
+	});
+
 	it("dropping an old writer keeps the path's reopened one (#6382)", async () => {
 		const lazy = () => {
 			let current = "";
