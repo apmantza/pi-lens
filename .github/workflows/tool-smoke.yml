@@ -489,14 +489,22 @@ jobs:
       # status is the worse of the two.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
-        # #6475: 216 s was the slowest of 15 runs.
-        timeout-minutes: 8
+        # #6475: 216 s was the slowest of 15 runs without the linter events
+        # and autofix below. Those took about 35 s and 8 s in the local
+        # nightly container with the tools already installed; the bound
+        # leaves room for a cold install.
+        timeout-minutes: 14
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           status=0
           node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
+          # The autofix row for eslint needs a binary on PATH.
+          npm install --global --prefix "$RUNNER_TEMP/eslint" eslint@9 --no-audit --no-fund || status=1
+          export PATH="$RUNNER_TEMP/eslint/bin:$PATH"
+          node scripts/smoke-tools.mjs --linters --install --verbose --min-pass=80 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
+          node scripts/smoke-tools.mjs --autofix --install --verbose --min-pass=12 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"
 
       # #5951: the committed runner fixtures hold the bytes a tool printed the
