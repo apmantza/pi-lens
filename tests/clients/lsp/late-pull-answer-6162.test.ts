@@ -474,6 +474,8 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 	// request it never sent, which spent one of the two.
 	it("a request cancelled while a refresh is owed reports none", async () => {
 		register({ FAKE_LSP_REFRESH_GATE_MS: "never" }, "swift");
+		// Only a package root owes the refresh.
+		fs.writeFileSync(path.join(tmp, "Package.swift"), "");
 		await write(CLEAN);
 		const before = requests();
 		const sent = await service.confirmCachedAnswer(
