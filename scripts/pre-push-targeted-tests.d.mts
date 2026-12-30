@@ -116,12 +116,17 @@ export interface PrePushRecord {
 		| "build-only"
 		| "build-failed"
 		| "self-scan-failed"
+		| "knip-failed"
 		| "tests-complete"
 		| "tests-failed"
 		| "tests-lock-timeout"
 		| "tests-runner-failed";
 	/** Set only when the tests ran in a clean checkout of exactly this head. */
 	treeBound?: true;
+	/** The diff the selection came from; absent on records before #5182. */
+	range?: string;
+	/** On a follow-up only: the fully tested ancestor it stands on. */
+	fullHead?: string;
 }
 
 export function readPrePushRecord(
@@ -142,7 +147,17 @@ export function writePrePushRecord(input: {
 	wallTimeMs: number;
 	outcome?: PrePushRecord["outcome"];
 	treeBound?: boolean;
+	range?: string;
+	fullHead?: string;
 }): PrePushRecord;
+
+export function resolveFollowUpRanges(
+	input: string,
+	base: string,
+	commonDir: string,
+):
+	| { links: Map<string, { range: string; fullHead: string }>; reason?: never }
+	| { links?: never; reason: string };
 
 export function parseVitestCounts(output: string): {
 	passed: number;

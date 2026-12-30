@@ -239,7 +239,9 @@ edits before or after the run); other heads keep their previous record
 (`tests-not-started` after a pass, the run's own outcome after a failure). A re-push of a head
 whose `treeBound` record passed the same selection skips the build and tests,
 keeps the record and appends one `pre-push-skip` row to `pre-push.log` (#4724);
-any other re-push overwrites it. Writes prune records
+any other re-push overwrites it. A push whose remote tip has
+such a record, on an unmoved merge base, selects from `<tip>..<sha>` instead
+(`range`; `fullHead` names the full run it stands on, #5182). Writes prune records
 older than fourteen days. The provisional record is written before build and
 self-scan work with outcome `tests-not-started`; preparation failures update it
 to `build-failed` or `self-scan-failed`. The write uses a same-directory
