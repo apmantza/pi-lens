@@ -454,6 +454,7 @@ owner to call and extend even where its concern also appears under
 | --- | --- | --- |
 | Durable read/modify/write | `clients/durable-store.ts` (`readDurableStore`, `commitDurableStore`, `commitDurableStoreAsync`, `jsonObjectStore`) | An unlocked read-modify-write of a shared record. |
 | Degradation records | `clients/degradation-ledger.ts` (`recordDegradation`, `recordDegradationOnce`, `incrementDegradationCount`) | A free-form log or warning where a bounded ledger record belongs. |
+| Which files depend on this file through imports, re-exports and includes followed? | `clients/review-graph/query.ts` (`importDependentFiles`, `computeImpactCascade`, `computeTransitiveImpact`) | A walk over `imports` edges beside `importDependents`, which misses the importers behind a re-export. |
 | Project and own-store JSON read | `clients/json-cache-read.ts` (`readProjectJson`, `readProjectJsonAsync`, `readOwnJson`) | A private try/parse/catch that reads a broken own store as absent. |
 | NDJSON logging | `clients/ndjson-logger.ts` (`createNdjsonLogger`) | A bespoke synchronous append logger on a hot path. |
 | Bounded in-memory caches | `clients/bounded-cache.ts` (`BoundedFifoMap`, `BoundedLruCache`, `BoundedSet`) | An unbounded module-level Map or Set beside a bounded container. |
