@@ -515,6 +515,7 @@ describe("cascade fixtures (#1712)", () => {
 			"java",
 			"csharp",
 			"svelte",
+			"vue",
 		]);
 	});
 
@@ -600,6 +601,7 @@ describe("cascade fixtures (#1712)", () => {
 			java: "java",
 			csharp: "csharp",
 			svelte: "jsts",
+			vue: "jsts",
 		};
 		for (const f of CASCADE_FIXTURES) {
 			const kind = graphKind[f.lang];

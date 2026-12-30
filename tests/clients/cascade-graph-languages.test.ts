@@ -1,0 +1,300 @@
+// flake-shape: service-double — #6706: a language server cannot be spawned in this lane (the nightly cascade rows run them live); the review graph, the script reader, the import resolver, the cascade compute and the neighbour selection are real, and only the server's answer is a double
+/**
+ * #6706: an edit checks the files that import it.
+ *
+ * The recurrence: `csharp` and `dart` were missing from the hand list
+ * `CASCADE_GRAPH_KINDS`, and a `.vue` importer gave the graph no
+ * import at all, so the edit was never checked against the files that use it
+ * and nothing said so.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CASCADE_GRAPH_KINDS } from "../../clients/dispatch/integration.js";
+import { FactStore } from "../../clients/dispatch/fact-store.js";
+import { buildOrUpdateGraph } from "../../clients/review-graph/builder.js";
+import { computeImpactCascade } from "../../clients/review-graph/query.js";
+import { readSfcScript } from "../../clients/sfc-script.js";
+import { installLspServiceDouble } from "../support/lsp-service-seam.js";
+import { setupTestEnvironment } from "./test-utils.js";
+
+// The process boundary: every git question answers "not a repository".
+vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
+	...(await importOriginal()),
+	safeSpawnAsync: async () => ({ status: 128, stdout: "", stderr: "" }),
+}));
+
+interface Pair {
+	files: Record<string, string>;
+	exporter: string;
+	importers: string[];
+}
+
+const TS_EXPORTER = "export function foo(x: number): number { return x; }\n";
+const script = (tag: string) =>
+	[tag, 'import { foo } from "./a";', "foo(1);", "</script>", ""].join("\n");
+
+// One pair per member; a member without a pair fails below.
+const PAIRS: Record<string, Pair> = {
+	jsts: {
+		files: {
+			"a.ts": TS_EXPORTER,
+			"b.ts": 'import { foo } from "./a";\nfoo(1);\n',
+		},
+		exporter: "a.ts",
+		importers: ["b.ts"],
+	},
+	python: {
+		files: {
+			"a.py": "def foo(x):\n    return x\n",
+			"b.py": "from a import foo\nfoo(1)\n",
+		},
+		exporter: "a.py",
+		importers: ["b.py"],
+	},
+	go: {
+		files: {
+			"go.mod": "module example.com/m\n\ngo 1.22\n",
+			"lib/a.go": "package lib\n\nfunc Foo() int { return 1 }\n",
+			"app/b.go":
+				'package app\n\nimport "example.com/m/lib"\n\nvar V = lib.Foo()\n',
+		},
+		exporter: "lib/a.go",
+		importers: ["app/b.go"],
+	},
+	rust: {
+		files: {
+			"src/a.rs": "pub fn foo() -> i32 { 1 }\n",
+			"src/b.rs": "use crate::a::foo;\npub fn bar() -> i32 { foo() }\n",
+		},
+		exporter: "src/a.rs",
+		importers: ["src/b.rs"],
+	},
+	ruby: {
+		files: {
+			"a.rb": "def foo\n  1\nend\n",
+			"b.rb": "require_relative 'a'\nfoo\n",
+		},
+		exporter: "a.rb",
+		importers: ["b.rb"],
+	},
+	cxx: {
+		files: {
+			"a.h": "int foo(int x);\n",
+			"b.cpp": '#include "a.h"\nint v = foo(1);\n',
+		},
+		exporter: "a.h",
+		importers: ["b.cpp"],
+	},
+	java: {
+		files: {
+			"src/lib/Lib.java":
+				"package lib;\npublic class Lib { public static int foo() { return 1; } }\n",
+			"src/app/B.java":
+				"package app;\nimport lib.Lib;\npublic class B { int v = Lib.foo(); }\n",
+		},
+		exporter: "src/lib/Lib.java",
+		importers: ["src/app/B.java"],
+	},
+	// No `using` names a file: a same-namespace caller needs none at all.
+	csharp: {
+		files: {
+			"Lib.cs":
+				"namespace App { public static class Lib { public static int foo(int x) { return x; } } }\n",
+			"B.cs": "namespace App { public class B { int v = Lib.foo(1); } }\n",
+			"C.cs":
+				"using App;\nnamespace Other { public class C { int v = Lib.foo(2); } }\n",
+		},
+		exporter: "Lib.cs",
+		importers: ["B.cs", "C.cs"],
+	},
+	dart: {
+		files: {
+			"pubspec.yaml": "name: app\n",
+			"lib/a.dart": "int foo(int x) => x;\n",
+			"lib/b.dart": "import 'a.dart';\n",
+			"bin/c.dart": "import 'package:app/a.dart';\n",
+		},
+		exporter: "lib/a.dart",
+		importers: ["bin/c.dart", "lib/b.dart"],
+	},
+};
+
+const SFC_PAIRS: Record<string, Pair> = {
+	vue: {
+		files: {
+			"a.ts": TS_EXPORTER,
+			"B.vue":
+				"<template>\n  <p>{{ 1 < 2 }}</p>\n</template>\n" +
+				script('<script setup lang="ts">'),
+			"C.vue":
+				'<script lang="ts">\nexport default {}\n</script>\n' +
+				script("<script setup>"),
+		},
+		exporter: "a.ts",
+		importers: ["B.vue", "C.vue"],
+	},
+};
+
+function write(dir: string, files: Record<string, string>): void {
+	for (const [name, text] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+		fs.writeFileSync(path.join(dir, name), text);
+	}
+}
+
+const names = (dir: string, files: string[]) =>
+	files.map((f) => path.relative(dir, f).split(path.sep).join("/")).sort();
+
+async function neighbours(pair: Pair): Promise<string[]> {
+	const env = setupTestEnvironment("cascade-languages-");
+	try {
+		const dir = fs.realpathSync(env.tmpDir);
+		write(dir, pair.files);
+		const exporter = path.join(dir, pair.exporter);
+		const graph = await buildOrUpdateGraph(dir, [exporter], new FactStore("t"));
+		return names(dir, computeImpactCascade(graph, exporter).neighborFiles);
+	} finally {
+		env.cleanup();
+	}
+}
+
+describe("the importer check covers every language the graph serves (#6706)", () => {
+	it.each([...CASCADE_GRAPH_KINDS])(
+		"%s: the graph ties the importers to the file",
+		async (kind) => {
+			const pair = PAIRS[kind];
+			expect(pair, `a two-file fixture for ${kind}`).toBeTruthy();
+			expect(await neighbours(pair)).toEqual(pair.importers);
+		},
+	);
+
+	it.each(Object.keys(SFC_PAIRS))(
+		"%s: a script block gives the importer its edge",
+		async (kind) => {
+			expect(await neighbours(SFC_PAIRS[kind])).toEqual(
+				SFC_PAIRS[kind].importers,
+			);
+		},
+	);
+
+	// Recurrence: the script text stands in for `file.content` while the
+	// providers run; without the restore the graph reads an empty file.
+	it("counts the lines of the whole .vue file, not of its script", async () => {
+		const env = setupTestEnvironment("cascade-languages-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			const vue = SFC_PAIRS.vue.files["B.vue"];
+			write(dir, SFC_PAIRS.vue.files);
+			const graph = await buildOrUpdateGraph(
+				dir,
+				[path.join(dir, "a.ts")],
+				new FactStore("t"),
+			);
+			const node = [...graph.nodes.values()].find(
+				(n) => n.kind === "file" && n.filePath?.endsWith("B.vue"),
+			);
+			expect(node?.metadata?.lineCount).toBe(vue.split("\n").length);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence: a selected .svelte importer was answered "clean" by a server
+	// that was never told the .ts file changed (local nightly, 2026-12-30).
+	it("selects no .svelte importer while its server is not told of the edit", async () => {
+		expect(
+			await neighbours({
+				files: {
+					"a.ts": TS_EXPORTER,
+					"B.svelte": script('<script lang="ts">'),
+				},
+				exporter: "a.ts",
+				importers: [],
+			}),
+		).toEqual([]);
+	});
+
+	it("leaves an import of another package external", async () => {
+		const pair = PAIRS.dart;
+		expect(
+			await neighbours({
+				...pair,
+				files: {
+					...pair.files,
+					"bin/c.dart": "import 'package:other/a.dart';\n",
+				},
+			}),
+		).toEqual(["lib/b.dart"]);
+	});
+});
+
+describe("readSfcScript (#6706)", () => {
+	it("keeps every script at its line and column and blanks the rest", async () => {
+		const source =
+			'<p>é 🎉</p>\r\n<!-- <script>import no from "./no"</script> -->\r\n<script>let a = 1</script><script lang="ts">let b = 2</script>\r\n';
+		const read = await readSfcScript("x.vue", source);
+		const lines = source.split("\n");
+		expect(read?.text.split("\n")).toEqual([
+			" ".repeat(lines[0].length),
+			" ".repeat(lines[1].length),
+			" ".repeat(8) +
+				"let a = 1;" +
+				" ".repeat(7) +
+				" ".repeat(19) +
+				"let b = 2;" +
+				" ".repeat(9),
+			"",
+		]);
+		expect(read?.parsePath).toBe("x.vue.ts");
+	});
+
+	it("names the tsx grammar for a tsx script", async () => {
+		const read = await readSfcScript(
+			"x.vue",
+			'<script setup lang="tsx">const a = <p/></script>',
+		);
+		expect(read?.parsePath).toBe("x.vue.tsx");
+	});
+});
+
+describe("computeCascadeForFile asks the importers (#6706)", () => {
+	beforeEach(async () => {
+		vi.resetModules();
+		const { resetDispatchBaselines } =
+			await import("../../clients/dispatch/integration.js");
+		resetDispatchBaselines();
+	}, 30_000);
+
+	it.each([
+		["csharp", PAIRS.csharp],
+		["dart", PAIRS.dart],
+		["vue", SFC_PAIRS.vue],
+	] as const)("%s", async (_name, pair) => {
+		const env = setupTestEnvironment("cascade-languages-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, pair.files);
+			const touched: string[] = [];
+			await installLspServiceDouble({
+				shutdown: vi.fn(async () => {}),
+				touchFile: vi.fn(async (file: string) => {
+					touched.push(file);
+					return { confirmation: "confirmed", diags: [] };
+				}),
+			});
+			const { computeCascadeForFile } =
+				await import("../../clients/dispatch/integration.js");
+			const run = await computeCascadeForFile(
+				path.join(dir, pair.exporter),
+				dir,
+				{ turnSeq: 1, writeSeq: 1, projectRoot: dir },
+			);
+			// "clean": the importers were asked and answered nothing.
+			expect(run.skipReason).toBe("clean");
+			expect(names(dir, touched)).toEqual(pair.importers);
+		} finally {
+			env.cleanup();
+		}
+	});
+});

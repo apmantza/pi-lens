@@ -93,6 +93,7 @@ import {
 	symbolExtractionGrammar,
 	TreeSitterSymbolExtractor,
 } from "../tree-sitter-symbol-extractor.js";
+import { isSfcFile, readSfcScript } from "../sfc-script.js";
 import { withTreeSitterRoot } from "../tree-sitter-shared.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import {
@@ -169,7 +170,9 @@ import {
 // upgrade would keep the reported missing dependent until a full rebuild.
 // v11 (#6617): an incremental update hashed one read of a file and parsed a
 // second, so a stored v10 graph can lack a file's imports under its real hash.
-export const REVIEW_GRAPH_VERSION = "v11";
+// v12 (#6706): .vue script blocks and Dart own-package imports now give
+// edges; a v11 snapshot would keep the missing importers for unchanged files.
+export const REVIEW_GRAPH_VERSION = "v12";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -3944,8 +3947,20 @@ async function ensureReviewGraphFacts(
 	facts: FactStore,
 	contentOverride: string | null,
 ): Promise<void> {
-	const ctx = makeCtx(filePath, cwd, facts);
-	facts.setFileFact(filePath, "file.content", contentOverride);
+	// #6706: a .vue file is read as its script blocks, by the same
+	// providers as a .ts file. An unparsed one stays "unavailable".
+	const sfc = isSfcFile(filePath);
+	const script =
+		sfc && contentOverride !== null
+			? await readSfcScript(filePath, contentOverride)
+			: undefined;
+	const parsePath = script?.parsePath ?? filePath;
+	const ctx = makeCtx(parsePath, cwd, facts);
+	facts.setFileFact(
+		parsePath,
+		"file.content",
+		sfc ? (script?.text ?? null) : contentOverride,
+	);
 	// The import/function fact providers parse via the shared tree-sitter client
 	// (#419/#402 — no `typescript` compiler). Loaded on demand + run here so
 	// file.imports / file.reexports / file.functionSummaries are populated before
@@ -3962,6 +3977,14 @@ async function ensureReviewGraphFacts(
 		// populated before the graph reads them.
 		await importFactProvider.run(ctx, facts);
 		await functionFactProvider.run(ctx, facts);
+		if (parsePath !== filePath) {
+			for (const key of [
+				...importFactProvider.provides,
+				...functionFactProvider.provides,
+			]) {
+				facts.setFileFact(filePath, key, facts.getFileFact(parsePath, key));
+			}
+		}
 		// pi-lens-ignore: missing-error-propagation
 	} catch (err) {
 		logReviewGraph({
@@ -3971,6 +3994,8 @@ async function ensureReviewGraphFacts(
 			error: (err as Error)?.message ?? String(err),
 		});
 	}
+	// The graph's own readers (line count, export test) want the file's bytes.
+	facts.setFileFact(filePath, "file.content", contentOverride);
 }
 
 function addJsTsFile(

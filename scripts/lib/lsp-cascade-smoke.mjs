@@ -185,12 +185,13 @@ export const CASCADE_FIXTURES = [
 		// under the floor: 45 s, the smallest budget of an older row (python),
 		// leaves room for a cold GitHub runner, where these have no measurement.
 		warmDeadlineMs: 45_000,
-		// The skip answers at once: three attempts, about 5 s (local nightly).
-		conclusiveDeadlineMs: 6_000,
-		expectDefect: {
-			skipReason: "non_code",
-			reason:
-				"#6706: csharp is not in CASCADE_GRAPH_KINDS (clients/dispatch/integration.ts), so no importer is asked",
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "pull",
+			importer: (n) => `Large${n}.cs`,
+			line: (i) => `    static int F${i}(int x) { return x + ${i}; }`,
+			source: (n, body) =>
+				`public static class Large${n}\n{\n${body}\n    public static int Used = Lib.foo(${n});\n}\n`,
 		},
 	},
 	{
@@ -210,7 +211,25 @@ export const CASCADE_FIXTURES = [
 		expectDefect: {
 			skipReason: "no_neighbors",
 			reason:
-				"#6706: the review graph selects no .svelte importer; isJstsFactFile (clients/file-kinds.ts) leaves .svelte out",
+				"#6706: the review graph reads no .svelte script (isSfcFile, clients/sfc-script.ts): the server is not told a .ts file changed and would answer a broken importer as clean",
+		},
+	},
+	{
+		lang: "vue",
+		dir: "tests/fixtures/lsp-cascade/vue",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/B.vue", "src/C.vue"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/Large${n}.vue`,
+			line: (i) => `function f${i}(x: number): number { return x + ${i}; }`,
+			source: (n, body) =>
+				`<script setup lang="ts">\nimport { foo } from "./a";\n\n${body}\nconst used: number = foo(${n});\n</script>\n\n<template><div>{{ used }}</div></template>\n`,
 		},
 	},
 ];

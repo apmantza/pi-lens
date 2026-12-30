@@ -1195,6 +1195,7 @@ const PROJECT_ROOT: Kernel = {
 				"findPackageImportsScope:493d4ab5",
 				"javaSourceRoots:999fbd88",
 				"pythonRoots:873c1627",
+				"resolveDartPackage:9effd9d3",
 			],
 			reason: MODULE_RESOLUTION,
 		},
