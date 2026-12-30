@@ -385,6 +385,13 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await write(BROKEN);
 		const before = requests();
 		for (let i = 0; i < 3; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		// Recurrence (#6717 review F7): the request waited for the load to end, so
+		// every commit gate paid its whole budget. With time to spare for the
+		// load, a wait would come back with a request sent.
+		const roomy = Date.now() + 30_000;
+		expect(
+			await service.confirmCachedAnswer(main, "request-only", roomy),
+		).not.toBe("requested");
 		expect(requests()).toBe(before);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 		await sleep(5000);
