@@ -2722,6 +2722,8 @@ export type DegradationKind =
 	| "spawn-usage-unsampled"
 	/** `staged-delta-degraded`: #5553: the commit gate could not read the staged delta (a command it cannot replay, a git read that failed or was cut, an unreadable file, a lane that gave no answer, a throw or the bound) and refused the commit. Subject is the reason; once per reason per session. */
 	| "staged-delta-degraded"
+	/** `staged-delta-gap-accepted`: #6759: a commit passed a staged file that a linter did not check, after the gate had refused the same bytes once for it. Subject is the file, then the linter, its skip reason and the blob; once per subject per session. */
+	| "staged-delta-gap-accepted"
 	/** `startup-analyzer-disabled`: A configured analyzer was deliberately skipped for this session. */
 	| "startup-analyzer-disabled"
 	/** `startup-warm-skipped`: A project-size bound skipped the session-start warm pipeline (#4126). */

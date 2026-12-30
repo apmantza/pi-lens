@@ -66,6 +66,7 @@ import {
 	emptyDispatchResult,
 	NO_ANALYZER_REASON,
 	noPrimaryCheckerReason,
+	unansweredAtCommit,
 	unchecked,
 } from "./types.js";
 import type {
@@ -77,6 +78,7 @@ import type {
 	PolicySkipReason,
 	RunnerGroup,
 	RunnerResult,
+	UnansweredLinter,
 } from "./types.js";
 
 export type { DispatchLatencyReport, RunnerLatency };
@@ -4401,10 +4403,9 @@ async function dispatchSeedLanes(
  * carries, whoever wrote it. Read-only: it installs no seed and takes no delta
  * baseline, and runs on a fact store of its own so a capture of the same file
  * never shares its facts. Every seeded runner runs, a collect-later one
- * included, inside the gate's bound. `unanswered` names the runners that ran
- * and reached no verdict (failed, deferred or inconclusive); a runner skipped
- * for a stated cause (a missing tool, no config, not preferred) read nothing
- * and is not one. Findings are the lanes' raw blockers; the caller places them
+ * included, inside the gate's bound. `unanswered` names the runners that
+ * reached no verdict, less those whose skip holds nothing
+ * (`unansweredAtCommit`). Findings are the lanes' raw blockers; the caller places them
  * on the lines the commit adds and applies the finding policy.
  */
 export async function collectStagedLaneBlockers(
@@ -4413,7 +4414,11 @@ export async function collectStagedLaneBlockers(
 	pi: PiAgentAPI,
 	stagedContent?: string,
 ): Promise<
-	| { outcome: "ran"; blockers: Diagnostic[]; unanswered: string[] }
+	| {
+			outcome: "ran";
+			blockers: Diagnostic[];
+			unanswered: UnansweredLinter[];
+	  }
 	| { outcome: "skipped"; reason: PreEditCaptureSkip }
 > {
 	const analysisRootMode = resolveAnalysisRoot(filePath, workspaceRoot);
@@ -4448,14 +4453,8 @@ export async function collectStagedLaneBlockers(
 	const rows = new Map(
 		(result.latencyReport?.runners ?? []).map((row) => [row.runnerId, row]),
 	);
-	// Each named with how it ended, so the refusal says what to fix.
 	const unanswered = (result.inconclusiveSources?.runnerIds ?? []).flatMap(
-		(id) => {
-			const row = rows.get(id);
-			if (row?.status === "skipped" && row.skipReason !== undefined) return [];
-			const how = [row?.status, row?.failureKind].filter(Boolean).join(": ");
-			return [how ? `${id} (${how})` : id];
-		},
+		(id) => unansweredAtCommit(id, rows.get(id)) ?? [],
 	);
 	return { outcome: "ran", blockers: result.blockers, unanswered };
 }
