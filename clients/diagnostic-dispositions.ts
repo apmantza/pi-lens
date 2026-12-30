@@ -355,13 +355,7 @@ export function weakAnchorForDiagnostic(
 	filePath: string,
 	diagnostic: DispositionCandidate,
 ): string {
-	return computeWeakAnchor({
-		cwd,
-		filePath,
-		tool: diagnostic.tool,
-		rule: diagnostic.rule,
-		message: diagnostic.message,
-	});
+	return computeWeakAnchor({ ...diagnostic, cwd, filePath });
 }
 
 /** Both anchors a stored/filtered diagnostic would compute — the one shared
