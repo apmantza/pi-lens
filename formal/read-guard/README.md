@@ -406,7 +406,7 @@ the `#3522` block of the same file.
 - Not modelled, and covered by replays in
   `tests/clients/read-guard-conversation-evidence.test.ts` only: R4 (the
   own-edit stamp decided by `fileTimeMoved` at the check; see above), the
-  own-edit read's `stampFileTime: false`, the debounce carrying that
+  own-edit read's `stampFileTime: false`, a synthetic dispatch carrying its
   decision (`_ownWriteStamp`) and the settled sweep. A partial apply is an
   ordinary oldText edit since #5120: pi's edit writes the matched subset. Bash writes, LSP rename and code-action
   applies on the direct branch (the no-context bridge fallback still stamps

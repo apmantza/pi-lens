@@ -478,8 +478,8 @@ export function noteMutationHandled(filePath: string): void {
  * SYNCHRONOUS, and the first thing the `tool_result` seam asks (#2449 review
  * round 2, F1). The previous cut awaited the settle unconditionally, so every
  * tool_result — including the overwhelming majority that miss this map —
- * yielded a microtask before `handleToolResult` reached its debounce and
- * in-flight registration, breaking the #1086 ordering contract.
+ * yielded a microtask before `handleToolResult` reached its in-flight
+ * registration, breaking the #1086 ordering contract.
  */
 export function hasPendingObservation(toolCallId: string | undefined): boolean {
 	return toolCallId !== undefined && state().pending.has(toolCallId);

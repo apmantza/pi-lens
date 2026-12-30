@@ -75,7 +75,6 @@ const CONVERSATION_MODULE_STATE: Readonly<Record<string, readonly string[]>> = {
 	"clients/runtime-tool-result.ts": [
 		"GIT_GLOBAL_OPTIONS_WITH_VALUE",
 		"GIT_INTEGRATION_SUBCOMMANDS",
-		"debouncedPipelines",
 		"inFlightPipelines",
 		"lastAnalyzedStateByFile",
 	],

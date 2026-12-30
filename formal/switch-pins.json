@@ -578,7 +578,7 @@
 				},
 				"InFlightDedupe": {
 					"value": "TRUE",
-					"test": "tests/clients/runtime-tool-result-debounce.test.ts",
+					"test": "tests/clients/runtime-tool-result-pipeline-run.test.ts",
 					"title": "inFlightPipelines dedupes concurrent same-state calls for divergently-spelled paths into one pipeline run",
 					"also": [
 						{

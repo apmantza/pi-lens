@@ -143,7 +143,6 @@ describe("an auxiliary denied through lsp.disabledServers (#6418 slice 2)", () =
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			() => undefined,
 		);
 		const result = (await tool.execute(

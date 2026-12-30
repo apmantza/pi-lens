@@ -1169,7 +1169,7 @@ export class RuntimeCoordinator {
 	}
 
 	/**
-	 * Atomically records write/edit ordering before debounce can coalesce it.
+	 * Atomically records write/edit ordering when the tool result arrives.
 	 *
 	 * Takes the classified {@link MutationKind}, not a raw tool name (#2423):
 	 * an edit-shaped tool pi-lens does not name still demotes this file to the
