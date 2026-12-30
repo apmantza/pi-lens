@@ -129,6 +129,13 @@
       "spawn:git via tests/clients/dispatch/integration.test.ts:248"
     ]
   },
+  "clients/dispatch/linter-config-rejected.test.ts": {
+    "reason": "drives the real dispatcher and runners against shebang stubs of the linters on PATH; the outcome under test is how a runner reads a real child's exit and streams, which a mocked spawn would supply itself.",
+    "routes": [
+      "spawn:cargo via tests/clients/dispatch/linter-config-rejected.test.ts:103",
+      "spawn:pwsh via tests/clients/dispatch/linter-config-rejected.test.ts:103"
+    ]
+  },
   "clients/dispatch/linter-not-checked.test.ts": {
     "reason": "drives the real dispatcher and runners against shebang stubs of the linters and cargo on PATH; the outcome under test is how a runner reads a real child's exit and output, which a mocked spawn would supply itself.",
     "routes": [

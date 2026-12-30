@@ -297,7 +297,8 @@ describe("taplo runner", () => {
 		["plain.toml", "total=1 excluded=1", "skipped"],
 		// No count line (`RUST_LOG=error`): nothing proves a read.
 		["{a,b}.toml", "", "skipped"],
-		["plain.toml", "", "succeeded"],
+		// #6735: an ordinary name too.
+		["plain.toml", "", "skipped"],
 	])("judges %s with %s as %s (#6558)", async (name, counts, status) => {
 		const env = setupTestEnvironment("pi-lens-taplo-");
 		try {
@@ -340,6 +341,37 @@ describe("taplo runner", () => {
 				createTomlCtx(filePath, env.tmpDir) as never,
 			);
 
+			expect(result.diagnostics.map((d) => d.message)).toEqual([
+				"conflicting keys",
+			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6735 round 3): the second look was judged by stdout, which
+	// taplo leaves empty, so the error it had just found was thrown away.
+	it("keeps the error the second look found on stderr (#6735)", async () => {
+		const env = setupTestEnvironment("pi-lens-taplo-");
+		try {
+			const filePath = path.join(env.tmpDir, "config.toml");
+			fs.writeFileSync(filePath, "a = 1\na = 2\n");
+			const answer = { error: null, stdout: "" };
+			safeSpawn
+				.mockReturnValueOnce({ ...answer, status: 0, stderr: "" })
+				.mockReturnValueOnce({
+					...answer,
+					status: 1,
+					stderr: `error: conflicting keys\n  ┌─ ${filePath}:2:1`,
+				});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/taplo.js")
+			).default;
+			const result = await runner.run(
+				createTomlCtx(filePath, env.tmpDir) as never,
+			);
+
+			expect(result.status).toBe("failed");
 			expect(result.diagnostics.map((d) => d.message)).toEqual([
 				"conflicting keys",
 			]);

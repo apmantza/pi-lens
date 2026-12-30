@@ -1560,8 +1560,16 @@ export type DegradationKind =
 	 * `withDeadline` abandoned the request, and the request later settled anyway
 	 * (#1713). The answer arrived too late to serve the caller that timed out,
 	 * so it is discarded — this kind is the only trace that it ever landed.
+	 * #6162: a document pull left open stores its reply; this kind then counts
+	 * only one that is outdated, not yet believable, or cancelled by trait.
 	 */
 	| "lsp-pull-late-answer"
+	/**
+	 * `lsp-pull-late-answer-stored`: a `textDocument/diagnostic` reply passed its
+	 * time limit and was stored (#6162); subject is the server id and pull source
+	 * key.
+	 */
+	| "lsp-pull-late-answer-stored"
 	/**
 	 * `lsp-pull-late-rejection`: The abandoned request behind an `lsp-pull-late-answer` timeout REJECTED
 	 * instead of answering (#1774) — e.g. a permanent server error such as

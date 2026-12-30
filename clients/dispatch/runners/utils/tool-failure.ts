@@ -2,6 +2,9 @@
  * One wording for a tool that produced no usable result, and the runner gate
  * that emits it to the degradation ledger (#1816).
  */
+import { createHash } from "node:crypto";
+import * as path from "node:path";
+import { readBoundedFile } from "../../../bounded-file-read.js";
 import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { truncateForLedger } from "../../../ledger-bounds.js";
 import type { SpawnResult } from "../../../safe-spawn.js";
@@ -13,6 +16,7 @@ import {
 	faultSkip,
 	findingsResult,
 	hasEntries,
+	type RejectedConfig,
 	type RunnerResult,
 	type RunnerVerdict,
 	skipped,
@@ -144,6 +148,25 @@ export function skipUnlessToolRan(
 		reason: formatRunOutcomeFailure(tool, outcome, fields),
 	});
 	return faultSkip(kind);
+}
+
+/**
+ * The answer to a second question put to a tool that already ran: did it read
+ * this file, or its config (#6735)? `undefined` when it did not answer; the
+ * caller then skips as `read-unconfirmed`. The caller spawns the question with
+ * `cooldown: false`, so a slow answer never pauses the tool itself.
+ */
+export function secondAnswer(
+	tool: string,
+	answer: SpawnResult,
+	/** Answers a failing exit status may still give. */
+	accept?: (answer: SpawnResult) => boolean,
+): SpawnResult | undefined {
+	if (!processCutShort(answer) && accept?.(answer)) return answer;
+	if (skipUnlessToolRan(tool, { result: answer })) return undefined;
+	return classifyRunOutcome({ result: answer }).status === 0
+		? answer
+		: undefined;
 }
 
 /**
@@ -802,6 +825,37 @@ interface FinishParsedRunFields {
 	 * skip, never a checked and clean file (#6733). Absent: the tool analysed it.
 	 */
 	analysed?: boolean | undefined;
+	/**
+	 * The tool rejected its config (#6735). The run is then never a clean file:
+	 * no findings is a stated skip, and findings (a run on default settings)
+	 * are delivered beside the dispatcher's notice.
+	 */
+	rejectedConfig?: ConfigRejection | undefined;
+}
+
+/** What a runner saw: the config file, if the tool named it, and its own words. */
+export interface ConfigRejection {
+	file?: string | undefined;
+	detail: string;
+}
+
+function rejectedConfigFacts(
+	tool: string,
+	cwd: string,
+	{ file, detail }: ConfigRejection,
+): RejectedConfig {
+	const line = firstOutputLine(detail, 200) || "no detail";
+	// A file we cannot read, or a huge one: the tool's own words identify it.
+	const content =
+		(file ? readBoundedFile(path.resolve(cwd, file)).text : undefined) ??
+		`${tool}\0${line}`;
+	const key = createHash("sha1").update(content).digest("hex");
+	incrementDegradationCount({
+		kind: "runner-empty-result",
+		subject: tool,
+		reason: `${tool} rejected ${file ?? "its config"}: ${line}`,
+	});
+	return { ...(file && { file }), detail: line, key };
 }
 
 /**
@@ -818,6 +872,16 @@ export type FinishParsedRunInput = FinishParsedRunFields &
 export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 	const raw = `${input.result.stdout ?? ""}${input.result.stderr ?? ""}`;
 	const status = input.result.status ?? null;
+
+	const rejectedConfig =
+		input.rejectedConfig &&
+		rejectedConfigFacts(
+			input.tool,
+			path.dirname(input.ctx.filePath),
+			input.rejectedConfig,
+		);
+	if (rejectedConfig && !hasEntries(input.diagnostics))
+		return { ...skipped("config-rejected"), rejectedConfig };
 
 	if (!hasEntries(input.diagnostics)) {
 		// #6205: no reading is no report. A status-verdict runner's blank output
@@ -858,15 +922,20 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 		return cleanResult();
 	}
 
+	const fields = rejectedConfig ? { rejectedConfig } : {};
 	const mapped = input.classify?.(input.diagnostics);
 	if (mapped) {
-		return findingsResult(input.diagnostics, mapped);
+		return findingsResult(input.diagnostics, mapped, fields);
 	}
 	const hasBlocking = input.diagnostics.some((d) => d.semantic === "blocking");
-	return findingsResult(input.diagnostics, {
-		status: hasBlocking ? "failed" : "succeeded",
-		semantic: hasBlocking ? "blocking" : "warning",
-	});
+	return findingsResult(
+		input.diagnostics,
+		{
+			status: hasBlocking ? "failed" : "succeeded",
+			semantic: hasBlocking ? "blocking" : "warning",
+		},
+		fields,
+	);
 }
 
 /** Type-only brand of a completed {@link LaneCheck}: an ES private name, so a literal cannot state one. */

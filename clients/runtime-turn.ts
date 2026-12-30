@@ -206,6 +206,7 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	hasStoredLateAnswer,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
 	startLateReads,
@@ -1528,6 +1529,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in
 	// the bounded handoff store for the next eligible turn.
+	// #6162: set when only a stored late answer keeps a quiet turn going; that
+	// turn reads it and sends no request of its own.
+	let storedLateOnly = false;
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -1562,8 +1566,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
-		)
-			return;
+		) {
+			const storedPeekSignal = deps.signal;
+			const stored = await bounded(hasStoredLateAnswer(), {
+				ms: HOOK_WALL_BUDGET_MS.turn_end,
+				signal: storedPeekSignal,
+				hook: "turn_end",
+				label: "stored-late-answer-peek",
+			});
+			if (stored !== true) return;
+			storedLateOnly = true;
+		}
 	}
 
 	// #5700 (B3): an edit turn restarts the idle window instead of cancelling
@@ -1984,20 +1997,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6560: a blocker of an unchanged file whose import changed is checked
 	// again first, so the drain below settles the answer in this turn.
 	const recheckSignal = deps.signal;
-	await bounded(
-		recheckBlockersOfChangedImports(runtime, cwd, {
-			pi: { getFlag },
-			sessionId,
-			deliverySessionId,
-			sessionGeneration: holdScope,
-		}),
-		{
-			ms: IMPORT_RECHECK_WAIT_MS,
-			signal: recheckSignal,
-			hook: "turn_end",
-			label: "recheckBlockersOfChangedImports",
-		},
-	);
+	// #6162: a stored-only turn starts no tool and sends no server request.
+	if (!storedLateOnly)
+		await bounded(
+			recheckBlockersOfChangedImports(runtime, cwd, {
+				pi: { getFlag },
+				sessionId,
+				deliverySessionId,
+				sessionGeneration: holdScope,
+			}),
+			{
+				ms: IMPORT_RECHECK_WAIT_MS,
+				signal: recheckSignal,
+				hook: "turn_end",
+				label: "recheckBlockersOfChangedImports",
+			},
+		);
 	// Turn-end delivery is deliberately non-blocking. Collect already-settled
 	// results and requeue the rest; the edit path already paid the deferral
 	// decision, so another 2s wait would charge every turn while a runner is
@@ -2034,6 +2049,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const runnerFindingsDeliveredIds: string[] = [];
 	/** #6105 F3 / #6145: one skip line per runner and cause per turn at compose; the session mark commits at ack (#6368 T6). */
 	const skipNoticedThisTurn = new Set<string>();
+	const skipNoticed = (key: string): boolean =>
+		skipNoticedThisTurn.has(key) || hasDeferredSkipNoticed(turnScope, key);
 	const skipKeyByPart = new Map<string, string>();
 	// #6368 T3/T5: one hold predicate for both fileless notes. A held note is
 	// replayed only when a later turn can deliver it: this activation's scope is
@@ -2197,49 +2214,45 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					verdict.bytes,
 				);
 		}
-		// The cause a settled skip states, in the coverage notice's vocabulary
-		// (#6105 F3 below): a stated skip reason, else the primary's
-		// unavailability cause, else the inconclusive touch reason.
+		// The note names no file, so no file stamp can vouch for it (#4617
+		// population B), same as the failure note above.
+		// The key goes with the staged message and counts once it is read (#6368 T6).
+		const sayNote = (note: string, key: string): void => {
+			skipKeyByPart.set(note, key);
+			if ((pending.carriedFromTurnKey ?? deliveryTurnOrder) < deliveryTurnOrder)
+				markCarriedPart(note);
+			else markFilelessPart(note);
+			// @delivery-surface: runtime-turn:late-runner-findings
+			advisoryParts.push(note);
+		};
+		// #6735: a deferred run tells a refused config as an inline one does.
+		const refused = result.rejectedNotice;
+		if (refused && !refused.said() && !skipNoticed(refused.key)) {
+			skipNoticedThisTurn.add(refused.key);
+			const kept = { ...result, diagnostics: [] };
+			const cause = result.skipReason ?? "";
+			deliveryHolds.push(
+				cutNoteHold(pending, kept, cause, "skipped", refused.line),
+			);
+			sayNote(refused.line, refused.key);
+		}
+		// #6105 F3: a deferred runner that settled skipped names itself and its
+		// cause, once per runner per turn; the edit had promised a report at turn
+		// end. A skip that states no cause still renders. This sits after the retire
+		// above because a skipped result reaches no verdict.
 		const skipCause =
 			result.status === "skipped" ? skippedCause(result) : undefined;
-		// #6105 F3: a deferred runner that settled skipped used to say nothing
-		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
-		// <id>" and then silence. No false clean and no blocker lifted, but the
-		// agent never learned the run reached no verdict, let alone why. Name the
-		// runner and the cause its result already states, once per runner per
-		// turn. The cause vocabulary is the one the coverage notice already reads:
-		// the runner's stated skip reason, else the primary's unavailability
-		// cause (the server-never-started skip states none of the former), else
-		// the inconclusive touch reason (a wait-budget timeout states none of the
-		// two). A skip that states none still renders, naming the runner. The
-		// branch sits after the retire above because a skipped result reaches no
-		// verdict: its findings half is empty and the live check below continues.
 		const skipKey = `${pending.runnerId}\0${skipCause ?? ""}`;
-		if (
-			result.status === "skipped" &&
-			!skipNoticedThisTurn.has(skipKey) &&
-			!hasDeferredSkipNoticed(turnScope, skipKey)
-		) {
+		if (result.status === "skipped" && !skipNoticed(skipKey)) {
 			skipNoticedThisTurn.add(skipKey);
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
-			skipKeyByPart.set(skipNote, skipKey);
-			// #3813: the drain above removed this settled entry for good. If the
-			// cap cuts the note, hand it back for the next turn end. #4617 / #6368
-			// T4: the requeue names the monotone boundary that held it, so a later
-			// turn stamps the re-rendered note carried rather than current. #6368
-			// T6: the session cause mark rides the staged record to acknowledgement.
+			// #3813: a note the cap cuts goes back for the next turn end, which
+			// stamps it carried (#4617, #6368 T4). #6368 T6: the session cause mark
+			// rides the staged record to acknowledgement.
 			deliveryHolds.push(
 				cutNoteHold(pending, result, skipCause ?? "", "skipped", skipNote),
 			);
-			// The note names no file, so no file stamp can vouch for it (#4617
-			// population B), same as the failure note above.
-			const carriedSkip =
-				pending.carriedFromTurnKey !== undefined &&
-				pending.carriedFromTurnKey < deliveryTurnOrder;
-			if (carriedSkip) markCarriedPart(skipNote);
-			else markFilelessPart(skipNote);
-			// @delivery-surface: runtime-turn:late-runner-findings
-			advisoryParts.push(skipNote);
+			sayNote(skipNote, skipKey);
 		}
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;
@@ -2578,13 +2591,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: absorb late primaries AFTER the sweep (which would demote them), BEFORE
-	// the snapshot. AbsorbSignal keys this bounded() apart from the scanner's.
+	// CR J3: absorb AFTER the sweep (it would demote), BEFORE the snapshot.
 	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
 		runtime,
 		cwd,
 		sessionId,
 		lateRequested,
+		storedLateOnly,
 	);
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
@@ -4149,7 +4162,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			durationMs: Date.now() - startedAt,
 			metadata,
 		});
-	if (runtime.isStartupScanInFlight("knip")) {
+	if (storedLateOnly) {
+		dbg("turn_end: skipping knip (stored late answers only)");
+	} else if (runtime.isStartupScanInFlight("knip")) {
 		dbg("turn_end: skipping knip (startup scan still in flight)");
 		logKnipRow(cwd, Date.now(), { skipped: true });
 	} else {
@@ -4441,7 +4456,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		try {
 			// #4168 F1: the entry scope, never one read after the knip await.
 			const lateScans = lateDeadCodeScansOf(turnScope);
-			for (const client of deadCodeClients) {
+			for (const client of storedLateOnly ? [] : deadCodeClients) {
 				if (!client.detect(cwd)) {
 					reasons.push(`${client.id}:not_detected`);
 					continue;
@@ -4960,6 +4975,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `lens_diagnostics` extractor. Enabled with `--lens-turn-end-madge` /
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
+		!storedLateOnly &&
 		getFlag("lens-turn-end-madge") &&
 		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
@@ -6249,7 +6265,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	}
 	let reverify: PersistentReverifyResult | undefined;
-	if (getFlag("lens-actionable-warnings")) {
+	if (!storedLateOnly && getFlag("lens-actionable-warnings")) {
 		// #3170: re-verify carried deferred findings before the advisory
 		// assembles — a finding whose file is unchanged re-serves from the
 		// persisted report without ever being re-observed; root-cause-fixed-
@@ -6759,6 +6775,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					confirmBy: lateConfirmBy,
 					signal: deps.signal,
 					requested: lateRequested,
+					storedOnly: storedLateOnly,
 				}),
 			);
 			for (const [lateAuxPath, pairs] of byFile) {
@@ -6889,6 +6906,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						const recoveryContent = readLateAuxContent();
 						const recoveryReadStamp = lateAuxContentReadStamp;
 						if (
+							!storedLateOnly &&
 							recoveryContent !== undefined &&
 							recoveryReadStamp !== undefined
 						) {
@@ -6935,7 +6953,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// empty probe: the scanner is demonstrably alive, just slow.
 						const settled = settleLateAux(pair);
 						countLateAuxSettlement(settled);
-						if (isPrimaryPair && (settled === "rearmed" || settled === "kept"))
+						if (
+							!storedLateOnly &&
+							isPrimaryPair &&
+							(settled === "rearmed" || settled === "kept")
+						)
 							void service.reconcilePendingPrimaryOpen(
 								lateAuxPath,
 								pair.serverId,
@@ -7645,7 +7667,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// copies those, and a reminder brings them back after a compaction).
 		const told =
 			transcript === undefined
-				? sameAsLast
+				? // #6162: a quiet turn has no file set to set two messages apart;
+					// a late row it prints is news, as below.
+					sameAsLast && !(storedLateOnly && printedRows.length > 0)
 				: // #6623: a late row it prints is news, though the words are the same:
 					// its file was written since they were told.
 					printedRows.length === 0 &&

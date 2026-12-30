@@ -47,6 +47,7 @@ const SERVER_DEFINITION_TRAITS = [
 	"replyOrdering",
 	"resendRecheck",
 	"createdFileNotice",
+	"timedOutPull",
 ] as const;
 
 /**
@@ -271,6 +272,17 @@ describe("#1756 stage 1 — declared server trait table", () => {
 				(server) => serverTraits(server).createdFileNotice === "leaves-stale",
 			).map((server) => server.id),
 		).toEqual(["go"]);
+	});
+
+	// #6162: cancelling is a departure from the default, so only a measured row
+	// declares it; dropping ruby's brings back the error lost until the next edit.
+	it("cancels a timed-out pull on exactly the measured rows", () => {
+		expect(serverTraits({ role: "language" }).timedOutPull).toBe("leave-open");
+		expect(
+			LSP_SERVERS.filter(
+				(server) => serverTraits(server).timedOutPull === "cancel",
+			).map((server) => server.id),
+		).toEqual(["ruby"]);
 	});
 
 	it("orders the notify-inflight trait declaration, then environment, then default", () => {

@@ -262,6 +262,11 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 			exempt:
 				"#6094, #6369, #6417: the one read-only cache probe of the commit gate, turn end and the final settle, for the servers an edit's touch already named; it creates no client, starts no switched-off server, and gives no verdict itself. Pinned by tests/clients/late-answer-drain.test.ts",
 		},
+	"clients/late-answer-drain.ts#hasStoredLateAnswer:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6162: the same read-only cache probe as readLateAnswers', asked only for a pair still owed an answer; it creates no client and says only that a newer answer is stored. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
+		},
 	"clients/late-answer-drain.ts#readLateAnswers:confirmCachedAnswer": {
 		exempt:
 			"#6417: asks only a running client that already holds the file open, and only after that probe found its answer; it starts no server. Pinned by tests/clients/lsp/late-primary-findings.test.ts",

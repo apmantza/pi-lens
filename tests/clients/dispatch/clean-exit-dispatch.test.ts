@@ -286,7 +286,10 @@ describe.skipIf(POSIX_ONLY)(
 		// whatever it printed. Pins that the producer rule admits the form instead of
 		// refusing every exit-0 run that printed something.
 		it("keeps a statusIsVerdict runner clean at exit 0 whatever it printed", async () => {
-			plantShim("taplo", "INFO taplo: a banner no report grammar reads");
+			plantShim(
+				"taplo",
+				"INFO taplo: a banner no report grammar reads: found files total=1 excluded=0",
+			);
 			const { outcome } = await dispatchRunner(
 				"taplo",
 				"a.toml",
@@ -1307,7 +1310,8 @@ describe.skipIf(POSIX_ONLY)(
 					spans: [{ file_name: file, line_start: 1, column_start: 1 }],
 				},
 			});
-		const FINISHED = json({ reason: "build-finished", success: true });
+		// A successful build names what it compiled (#6735).
+		const FINISHED = `${json({ reason: "compiler-artifact" })}\n${json({ reason: "build-finished", success: true })}`;
 		async function clippy(lines: string[]) {
 			fs.mkdirSync(path.join(env.tmpDir, "crate/src"), { recursive: true });
 			fs.writeFileSync(path.join(env.tmpDir, "crate/src/b.rs"), "fn b() {}\n");
