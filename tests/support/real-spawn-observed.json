@@ -552,10 +552,6 @@
       "spawn:which via tests/clients/lsp/tsserver-project-trust.test.ts:664"
     ]
   },
-  "clients/lsp/watched-owed-6706.test.ts": {
-    "reason": "#6706: which client is told of a changed file is read off the wire. The real LSPService spawns two fake servers over stdio and the fake traces each watched-files notice; a mocked client would skip the registration, the queue and the send order under test.",
-    "routes": ["spawn:node via tests/clients/lsp/watched-owed-6706.test.ts:78"]
-  },
   "clients/lsp/workspace-diagnostics-cache-expiry.test.ts": {
     "reason": "starts real `git`, `getconf` child process(es) (spawn, exec, execFile), called from the file itself (tests/clients/lsp/workspace-diagnostics-cache-expiry.test.ts:616), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [
