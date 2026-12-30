@@ -230,11 +230,12 @@ describe("LSPService.notifyExternalFileChange (#1668)", () => {
 		state.clients.set("typescript:c:/repo", owningClient);
 		state.clients.set("typescript:c:/repo/packages/a", siblingClient);
 
-		const announce = (
-			service as unknown as {
+		const { fileChanges } = service as unknown as {
+			fileChanges: {
 				announceToSiblings(path: string, content: string): Promise<void>;
-			}
-		).announceToSiblings.bind(service);
+			};
+		};
+		const announce = fileChanges.announceToSiblings.bind(fileChanges);
 		await announce(FILE, "old");
 		state.clients.delete("typescript:c:/repo/packages/a");
 		await announce(FILE, "new");
@@ -309,11 +310,12 @@ describe("LSPService.notifyExternalFileChange (#1668)", () => {
 		).state;
 		state.clients.set("typescript:c:/repo", makeClient());
 		state.clients.set("typescript:c:/repo/packages/a", siblingClient);
-		const announce = (
-			service as unknown as {
+		const { fileChanges } = service as unknown as {
+			fileChanges: {
 				announceToSiblings(path: string, content: string): Promise<void>;
-			}
-		).announceToSiblings.bind(service);
+			};
+		};
+		const announce = fileChanges.announceToSiblings.bind(fileChanges);
 
 		await announce("C:/repo/packages/a.ts", "same");
 		await announce("C:/repo/packages/a.ts", "same");

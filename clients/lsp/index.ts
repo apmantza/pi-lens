@@ -32,7 +32,6 @@ import {
 export type { OutsideWatchRoot };
 import {
 	noteWorkspaceFileCreated,
-	noteWorkspaceFilesChangedOnDisk,
 	watchedEventSentAt,
 	workspaceFileCreatedAtFor,
 	type FileCreation,
@@ -150,7 +149,6 @@ import {
 // #2052: deliberately NOT taken from `config.js`. This module's import surface
 // from `config.js` is mirrored by explicit `vi.mock` factories in ~58 test
 // files, so every new symbol taken from there breaks all of them.
-import { isFileKind } from "../file-kinds.js";
 import {
 	disabledPrimaries,
 	getSessionRootsForTelemetry,
@@ -1220,7 +1218,7 @@ export class LSPService {
 			serverIdsNotHoldingDocument: (filePath) =>
 				this.serverIdsNotHoldingDocument(filePath),
 			announceCreatedFiles: (filePaths, extraFiles) =>
-				this.announceCreatedFiles(filePaths, extraFiles),
+				this.fileChanges.announceCreatedFiles(filePaths, extraFiles),
 			ensureWarmForSweep: (representativeFile, options) =>
 				this.ensureWarmForSweep(representativeFile, options),
 		});
@@ -1250,70 +1248,6 @@ export class LSPService {
 	 *  caller holding this generation can tell a reset from "no client" (#3483). */
 	checkDestroyed(): boolean {
 		return this.clientRegistry.checkDestroyed();
-	}
-
-	/**
-	 * Keep live same-server clients in sibling package roots current. A
-	 * didOpen/didChange only updates the client that owns the touched root, but
-	 * TypeScript importers in another package can retain the old module graph.
-	 * The notification uses each client's existing #271 watch queue.
-	 */
-	private announceToSiblings(
-		filePath: string,
-		content: string,
-		contentHash = this.hashContent(content),
-		saved = false,
-	): Promise<void> {
-		const normalizedPath = normalizeMapKey(filePath);
-		// #6706: the servers that only watch the file hear of a write (a save),
-		// before this call's first await, so the next document send follows it.
-		// Asked apart from the siblings below: a silent touch of the same bytes
-		// announced to them and told no watcher.
-		if (
-			saved &&
-			this.fileChanges.watchedAnnouncementHashes.get(normalizedPath) !==
-				contentHash
-		) {
-			this.announceCreatedFiles([filePath]);
-			if (this.fileChanges.tellWatchers(filePath, FILE_CHANGED)) {
-				this.fileChanges.watchedAnnouncementHashes.set(
-					normalizedPath,
-					contentHash,
-				);
-				this.fileChanges.noteUnheldSent(filePath);
-			}
-		}
-		if (
-			this.fileChanges.siblingAnnouncementHashes.get(normalizedPath) ===
-			contentHash
-		) {
-			return Promise.resolve();
-		}
-		// #4320: a file new to a sibling's server must reach it as Created, as
-		// it does its owner; Pyrefly keeps a failed lookup through Changed.
-		this.announceCreatedFiles([filePath]);
-		return Promise.all(
-			this.serversWithLiveReaderRoots(filePath).map((server) =>
-				this.clientRegistry.resolveServerRoot(server, filePath).then((root) => {
-					if (!root) return false;
-					const ownKey = `${server.id}:${normalizeMapKey(root)}`;
-					return this.fileChanges.notifyLiveClientsForServer(
-						server.id,
-						filePath,
-						2,
-						ownKey,
-						false,
-					);
-				}),
-			),
-		).then(() => {
-			// Record attempted content even when every sibling is absent. A respawned
-			// client must receive a later A→B→A edit (#4156 M1).
-			this.fileChanges.siblingAnnouncementHashes.set(
-				normalizedPath,
-				contentHash,
-			);
-		});
 	}
 
 	/**
@@ -1367,6 +1301,14 @@ export class LSPService {
 		changes: ReadonlyArray<{ filePath: string; type: number }>,
 	): void {
 		this.fileChanges.notifyOutOfBandFileChanges(changes);
+	}
+
+	/** Owner: {@link FileChanges.announceCreatedFiles}. */
+	announceCreatedFiles(
+		filePaths: readonly string[],
+		importTargets: readonly string[] = [],
+	): void {
+		this.fileChanges.announceCreatedFiles(filePaths, importTargets);
 	}
 
 	private async withClientForFileUse<T>(
@@ -3260,44 +3202,6 @@ export class LSPService {
 	}
 
 	/**
-	 * #6541: the primaries of `spawned` whose empty answer for a Rust file
-	 * leaves out what follows from a deleted module (`missing-modules.ts`).
-	 */
-	private async primariesSilentOnMissingModule(
-		filePath: string,
-		spawned: readonly SpawnedServer[],
-	): Promise<{ ids: string[]; path?: string }> {
-		if (
-			this.fileChanges.goneRustModules.size === 0 ||
-			!isFileKind(filePath, "rust")
-		)
-			return { ids: [] };
-		// Loaded when a Rust file is judged: it brings the tree-sitter runtime.
-		const { findMissingRustModule, goneUnder } =
-			await import("./missing-modules.js");
-		const silent: { ids: string[]; path?: string } = { ids: [] };
-		for (const { client, info } of spawned) {
-			if (isAuxiliary(info)) continue;
-			if ((client.getDiagnostics?.(filePath)?.length ?? 0) > 0) continue;
-			const root = normalizeMapKey(client.root);
-			const forgotten = this.fileChanges.forgottenRustModules;
-			// A module this service no longer remembers may still be declared.
-			const missing =
-				(await findMissingRustModule(
-					goneUnder(this.fileChanges.goneRustModules.keys(), client.root),
-				)) ??
-				(forgotten !== undefined &&
-				(forgotten === "" || rootsOverlap(forgotten, root))
-					? forgotten
-					: undefined);
-			if (missing === undefined) continue;
-			silent.ids.push(info.id);
-			silent.path = path.relative(root, missing) || ".";
-		}
-		return silent;
-	}
-
-	/**
 	 * #4476: restart the live primary clients whose root overlaps `root` after
 	 * a dependency install there (see `ClientRegistry.restartPrimaryClientsUnder`).
 	 * Answers how many.
@@ -3325,205 +3229,6 @@ export class LSPService {
 		return [...this.state.clients.values()].filter((client) =>
 			client.isAlive(),
 		);
-	}
-
-	/**
-	 * #4320: before a batch serves any cached answer, tell every live client the
-	 * batch's files that are new to its server and not yet announced to it, and
-	 * send each client's waiting Created now (`notify.announceCreated`). Without
-	 * this, an importer listed before its new module, or any file of a
-	 * workspace sweep (which looks every file up before it touches any), is
-	 * answered from cache, or by a server that has not heard of the module yet.
-	 * Each client decides which entries are new to it (`watchedTypeForExisting`).
-	 *
-	 * #4532 gap 13: `importTargets`, the files the caller's targets import
-	 * directly (`importTargetsToAnnounce`), are announced too, and first each
-	 * one whose bytes moved since its servers last saw them goes out as Changed
-	 * (`sendUnheldChanges`), so a module changed outside pi is re-read before
-	 * the importer's answer. Only import targets are checked: a sweep's own
-	 * file list (up to 5000) would churn the check's record (#4926 review F2).
-	 */
-	announceCreatedFiles(
-		filePaths: readonly string[],
-		importTargets: readonly string[] = [],
-	): void {
-		if (this.checkDestroyed()) return;
-		const at = Date.now();
-		const returned = new Map<string, string>();
-		this.sendUnheldChanges(importTargets, returned);
-		const present: Array<{
-			filePath: string;
-			stat: nodeFs.Stats;
-			serving: ReadonlySet<string>;
-		}> = [];
-		for (const filePath of [...filePaths, ...importTargets]) {
-			let stat: nodeFs.Stats;
-			try {
-				stat = nodeFs.statSync(filePath);
-			} catch {
-				continue; // absent: its open announces Created
-			}
-			const key = normalizeMapKey(filePath);
-			if (this.fileChanges.unheldStamps.get(key) === GONE_STAMP) {
-				this.fileChanges.noteUnheldPresent(key, {
-					size: stat.size,
-					mtimeMs: stat.mtimeMs,
-				});
-				returned.set(key, filePath);
-				continue;
-			}
-			present.push({
-				filePath,
-				stat,
-				serving: new Set(
-					getServersForFileWithConfig(filePath).map((server) => server.id),
-				),
-			});
-		}
-		if (returned.size > 0)
-			this.fileChanges.deliverReturnedPaths([...returned.values()], at);
-		for (const [key, client] of this.state.clients) {
-			if (!client.isAlive()) continue;
-			const entries = present.flatMap((entry) => {
-				const { filePath, serving } = entry;
-				if (
-					!this.fileChanges.clientIsToldOfAppeared(
-						key,
-						client,
-						filePath,
-						serving,
-					)
-				)
-					return [];
-				// A watcher that takes no Created hears of a born file as Changed.
-				return this.fileChanges.clientIsTold(
-					key,
-					client,
-					filePath,
-					serving,
-					FILE_CREATED,
-				)
-					? [entry]
-					: [{ ...entry, bornAs: FILE_CHANGED }];
-			});
-			// Called with no entries too: the client still sends a waiting Created.
-			client.notify.announceCreated(entries);
-		}
-	}
-
-	/**
-	 * #4532 gap 13: send Changed, now, for each of `filePaths` that no live
-	 * client holds open and whose bytes moved since its live servers last saw
-	 * them ({@link unheldBytesMoved}), before the caller's read. Each such path
-	 * is also noted as changed on disk under the root of every live client of
-	 * its servers, the record #4476 writes for a change seen on disk: a cached
-	 * answer whose dependency scope holds the path is refused, and a touch
-	 * debounced before the change pushes again, except on a client whose last
-	 * push of the path carried a save (#4535, see `shouldSkipNotify`).
-	 */
-	private sendUnheldChanges(
-		filePaths: readonly string[],
-		returned: Map<string, string>,
-	): void {
-		const changed: Array<{ filePath: string; type: number }> = [];
-		const at = Date.now();
-		for (const filePath of filePaths) {
-			let stat: nodeFs.Stats;
-			try {
-				stat = nodeFs.statSync(filePath);
-			} catch {
-				// none: an absent path has no bytes to compare, and a module
-				// deleted outside pi is an accepted residual of #4532 gap 13.
-				continue;
-			}
-			const servers = getServersForFileWithConfig(filePath);
-			const outcome = this.unheldBytesMoved(filePath, stat, servers);
-			if (outcome === "none") continue;
-			const key = normalizeMapKey(filePath);
-			if (outcome === "returned") {
-				returned.set(key, filePath);
-				continue;
-			}
-			changed.push({ filePath, type: FILE_CHANGED });
-			for (const client of this.fileChanges.liveClientsOf(servers, filePath))
-				noteWorkspaceFilesChangedOnDisk(client.root, [key], at);
-		}
-		if (changed.length === 0) return;
-		this.fileChanges.notifyOutOfBandFileChanges(changed);
-		logLatency({
-			type: "phase",
-			phase: "lsp_unheld_dependency_changed",
-			filePath: changed[0]?.filePath ?? "",
-			durationMs: Date.now() - at,
-			result: `changed:${changed.length}`,
-			metadata: {
-				changed: changed.length,
-				paths: changed.slice(0, 5).map((change) => change.filePath),
-			},
-		});
-	}
-
-	/**
-	 * #4532 gap 13: whether `filePath`, which no live client holds open, has
-	 * bytes a live server of its may not have read. A server keeps the bytes of
-	 * a closed module it read for an importer and re-reads them only when a
-	 * watched-files event names the file (pyright 1.1.414, measured), so a
-	 * module changed outside pi left its importer's answer stale for the
-	 * server's life, on the first call and every call after it.
-	 *
-	 * The record ({@link unheldStamps}) is the content stamp the path had when
-	 * this service last brought its live servers' view up to date. An equal
-	 * stat is unchanged; a moved stat is read and compared by its bytes, so a
-	 * rewrite of the same bytes sends nothing. A path seen for the first time
-	 * has no record to compare, so its bytes take the client-start rule a
-	 * birth takes ({@link watchedTypeForOpen}, #4320): bytes written at or
-	 * after a live server of the path started (less the margin) may be newer
-	 * than the bytes that server read, and older ones are what it read. A path every
-	 * live client holds is skipped: the open-document sync keeps those views
-	 * current. One that some client reads closed is compared and sent, and a
-	 * holder's copy of the event is redundant, since its open document wins.
-	 */
-	private unheldBytesMoved(
-		filePath: string,
-		stat: nodeFs.Stats,
-		servers: ReadonlyArray<{ id: string }>,
-	): "none" | "changed" | "returned" {
-		// #4926 review F3: held-ness is per client. Skip only when every live
-		// client of the path holds it (or none is live: nothing to tell); one
-		// that reads it closed needs the event.
-		const live = this.fileChanges.liveClientsOf(servers, filePath);
-		if (live.every((client) => client.holds)) return "none";
-		const key = normalizeMapKey(filePath);
-		const seen = this.fileChanges.unheldStamps.get(key);
-		if (seen?.size === stat.size && seen.mtimeMs === stat.mtimeMs)
-			return "none";
-		let stamp: ContentStamp = { size: stat.size, mtimeMs: stat.mtimeMs };
-		if (stat.size <= CONTENT_HASH_MAX_BYTES) {
-			try {
-				stamp = stampContentBytes(nodeFs.readFileSync(filePath), stat.mtimeMs);
-			} catch (cause) {
-				// The stat alone is compared: a read that failed is no proof the
-				// bytes are unchanged, so a moved stat sends the event.
-				recordDegradationOnce({
-					kind: "lsp-unheld-dependency-unreadable",
-					subject: key,
-					reason: `could not read a closed module to compare its bytes; a change of its stat is sent as a change: ${cause instanceof Error ? cause.message : String(cause)}`,
-				});
-			}
-		}
-		const reappeared = this.fileChanges.noteUnheldPresent(key, stamp);
-		if (reappeared) return "returned";
-		// A first sighting has nothing to compare: the client-start rule (#4320).
-		if (seen === undefined)
-			return live.some(
-				(client) =>
-					watchedTypeForOpen(stat.mtimeMs, client.launchedAt) === FILE_CREATED,
-			)
-				? "changed"
-				: "none";
-		return seen.sha256 === undefined || seen.sha256 !== stamp.sha256
-			? "changed"
-			: "none";
 	}
 
 	/**
@@ -4461,29 +4166,12 @@ export class LSPService {
 		}
 		const contentHash = this.hashContent(content);
 		const normalizedPath = normalizeMapKey(filePath);
-		let returnedClients: ReadonlySet<LSPClientInfo> | undefined;
-		if (this.fileChanges.takeReturned(filePath) === "returned") {
-			returnedClients = this.fileChanges.deliverReturnedPaths([filePath]);
-		}
-		if (typeof content === "string" && !returnedClients) {
-			void this.announceToSiblings(
-				filePath,
-				content,
-				contentHash,
-				options.saved === true && options.silent !== true,
-			).catch((cause: unknown) => {
-				incrementDegradationCount({
-					kind: "lsp-sibling-announcement",
-					subject: normalizeMapKey(filePath),
-					reason: `sibling notification failed: ${String(cause)}`,
-				});
-			});
-		} else if (returnedClients) {
-			this.fileChanges.siblingAnnouncementHashes.set(
-				normalizedPath,
-				contentHash,
-			);
-		}
+		const returnedClients = this.fileChanges.touched(
+			filePath,
+			content,
+			contentHash,
+			options.saved === true && options.silent !== true,
+		);
 		const startedAt = Date.now();
 		// #5895 r12 (CodeRabbit AMXYW): the caller's abort as this touch received
 		// it, read once. The tool_result hook clears the ambient slot in its
@@ -7202,7 +6890,10 @@ export class LSPService {
 			// cutting both ways.
 			const silentOnMissingModule =
 				options.collectDiagnostics === true
-					? await this.primariesSilentOnMissingModule(filePath, spawned)
+					? await this.fileChanges.primariesSilentOnMissingModule(
+							filePath,
+							spawned,
+						)
 					: { ids: [] };
 			// #6094: a primary whose strategy declares `workDoneProgress` and
 			// whose client still holds an active progress token has answered
