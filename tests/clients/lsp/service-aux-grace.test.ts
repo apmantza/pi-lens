@@ -695,6 +695,142 @@ describe("R8 — aux grace: touchFile with-auxiliary path", () => {
 		}
 	}, 20000);
 
+	it("delivers a cut-off auxiliary's late finding beside a declared no-diagnostics primary (#6175)", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { installLspService } =
+			await import("../../support/lsp-service-seam.js");
+		const { setupTestEnvironment } = await import("../test-utils.js");
+		const { RuntimeCoordinator } =
+			await import("../../../clients/runtime-coordinator.js");
+		const { CacheManager } = await import("../../../clients/cache-manager.js");
+		const { handleTurnEnd } = await import("../../../clients/runtime-turn.js");
+		const { normalizeMapKey } = await import("../../../clients/path-utils.js");
+		const { pendingAuxiliaryCoverageSize } =
+			await import("../../../clients/lsp/pending-aux-coverage.js");
+		const env = setupTestEnvironment("pi-lens-6175-late-aux-");
+		const service = new LSPService();
+		try {
+			const file = path.join(env.tmpDir, "main.ts");
+			const content = "export const value = 1;\n";
+			fs.writeFileSync(file, content);
+			fs.utimesSync(
+				file,
+				new Date(Date.now() - 1000),
+				new Date(Date.now() - 1000),
+			);
+			let publishedAt: number | undefined;
+			const finding = makeDiagnostic("late opengrep finding");
+			const auxiliaryClient = Object.assign(
+				makeClient(5000, [], { serverId: "opengrep" }),
+				{
+					getAllDiagnostics: () =>
+						new Map([
+							[
+								normalizeMapKey(file),
+								{ diags: publishedAt ? [finding] : [], ts: publishedAt },
+							],
+						]),
+					getDiagnosticBinding: () =>
+						publishedAt
+							? { contentHash: hashDiagnosticContent(content) }
+							: undefined,
+				},
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				{
+					...makePrimaryServer("cmake"),
+					deviations: {
+						noDiagnostics: {
+							rule: "REPUBLISH_ON_CHANGE" as const,
+							observed: "test fixture",
+							measuredIn: {
+								probe: "republish-on-change" as const,
+								server: "cmake-language-server 0.1.11",
+								asOf: "2026-12-20",
+								evidence: "test fixture",
+							},
+						},
+					},
+				},
+				makeAuxServer("opengrep"),
+			]);
+			createLSPClient
+				.mockResolvedValueOnce(
+					Object.assign(makeClient(0, [], { serverId: "cmake" }), {
+						getAllDiagnostics: () => new Map(),
+					}),
+				)
+				.mockResolvedValueOnce(auxiliaryClient);
+			process.env.PI_LENS_AUX_GRACE_MS = "500";
+			await service.getClientsForFile(file);
+			const touch = service.touchFile(file, content, {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["opengrep"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+			});
+			await vi.advanceTimersByTimeAsync(1500);
+			const result = await touch;
+			expect(result?.inconclusive).toBe(true);
+			expect(result?.inconclusiveReason).toBe("diagnostics-wait");
+			expect(result?.inconclusiveServerIds).toEqual(["cmake"]);
+			expect(result?.primaryNoDiagnostics).toBe(true);
+			expect(result?.skipReason).toBeUndefined();
+			// Master's timed-out primary marks its own late pair beside the cut-off
+			// auxiliary pair.
+			expect(pendingAuxiliaryCoverageSize()).toBe(2);
+			publishedAt = Date.now();
+			vi.useRealTimers();
+			installLspService(service);
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "6175-late-aux" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"6175-late-aux",
+			);
+			await handleTurnEnd({
+				ctxCwd: env.tmpDir,
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						unlistedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as any);
+			expect(
+				cacheManager.readCache<{ content: string }>(
+					"turn-end-findings",
+					env.tmpDir,
+				)?.data?.content,
+			).toContain("late opengrep finding");
+			// The primary's own late pair stays waiting (master's timed-out shape).
+			expect(pendingAuxiliaryCoverageSize()).toBe(1);
+		} finally {
+			await service.shutdown();
+			env.cleanup();
+		}
+	}, 20000);
+
 	it("never promises late delivery for a resync-deferred auxiliary", async () => {
 		// #2810 round-4 F1, the other direction: a #1459-deferred scanner never
 		// received these bytes, is never marked collect-later, and nothing will

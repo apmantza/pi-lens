@@ -619,7 +619,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lens-engine.ts": 12,
 		// 2 -> 3 (#4485): the command-pull tier reads the primary's capability
 		// `snapshot` for the tsserver request command.
-		"clients/lsp/cascade-tier.ts": 3,
+		// 3 -> 4 (#6709): the askability gate reads the serving server's
+		// `snapshot`, the field `resolvePrimaryServerForWaitPolicy` returns.
+		"clients/lsp/cascade-tier.ts": 4,
+		// #6709: the run keeps a capability read once that `snapshot` is live.
+		"clients/dispatch/integration.ts": 1,
 		"clients/lsp/index.ts": 6,
 		"clients/lsp/wait-policy/classification.ts": 11,
 		"clients/mcp/analyze.ts": 2,
@@ -710,6 +714,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/client.ts": 53,
 		// #6506: the LSP document `version` each private copy is made for.
 		"clients/lsp/opengrep-private-root.ts": 10,
+		// #6722: an analysis notice's `textDocument.version`, the wire field, read
+		// in one place (moved from client.ts) and returned as `documentVersion`.
+		"clients/lsp/wait-policy/strategies.ts": 2,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).
@@ -788,6 +795,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/actionable-warnings.ts": 69,
 		"clients/ast-grep-client.ts": 4,
 		"clients/code-quality-warnings.ts": 32,
+		// #6680: the severity-rank table's `warning` key — the literal LSP
+		// severity tier name (AuxiliarySeverityName), unavoidable as a Record
+		// key over that tier union; the string-literal tier uses are blanked
+		// and uncounted.
+		"clients/dispatch/auxiliary-summary.ts": 1,
 		"clients/dispatch/runners/rubocop.ts": 1,
 		"clients/dispatch/runners/shellcheck.ts": 1,
 		"clients/dispatch/runners/swiftlint.ts": 1,

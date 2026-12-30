@@ -40,12 +40,16 @@ import {
 import { installLspServiceDouble } from "../../../support/lsp-service-seam.js";
 import { plantGateConfig } from "../../../support/gate-config-fixtures.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { plantChildRowCommand } from "../../../support/read-only-check-fixtures.js";
 
-const { safeSpawnAsync, lspTouch, logLatency } = vi.hoisted(() => ({
-	safeSpawnAsync: vi.fn(),
-	lspTouch: vi.fn(),
-	logLatency: vi.fn(),
-}));
+const { safeSpawnAsync, lspTouch, logLatency, commandOverrides } = vi.hoisted(
+	() => ({
+		safeSpawnAsync: vi.fn(),
+		lspTouch: vi.fn(),
+		logLatency: vi.fn(),
+		commandOverrides: { current: new Map<string, string>() },
+	}),
+);
 
 // The latency.log runner row is what scripts/analyze-pi-lens-logs.mjs reads
 // `metadata.failureKind` from.
@@ -93,7 +97,7 @@ vi.mock(
 		resolveToolCommandWithInstallFallback: async (
 			_cwd: string,
 			toolId: string,
-		) => toolId,
+		) => commandOverrides.current.get(toolId) ?? toolId,
 		createCwdCachedProbe: () =>
 			Object.assign(async () => true, {
 				getVerdict: () => ({ outcome: "ok" as const }),
@@ -1063,6 +1067,9 @@ async function drive(runnerId: string, driver: Driver): Promise<Observed> {
 		fs.writeFileSync(absFile, driver.content);
 		plantGateConfig(runnerId, root);
 		driver.prepare?.(root);
+		commandOverrides.current = new Map();
+		const childCommand = plantChildRowCommand(root, runnerId);
+		if (childCommand) commandOverrides.current.set(runnerId, childCommand);
 
 		const registry = new RunnerRegistry();
 		registerDefaultRunners(registry);

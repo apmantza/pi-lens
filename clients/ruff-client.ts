@@ -17,6 +17,7 @@ import { pathsEqual } from "./path-utils.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
 import { resolveToolCwd } from "./tool-cwd.js";
 import { ruffConfigArgs } from "./tool-policy.js";
+import { readOnlyCheckInvocation } from "./dispatch/runners/utils/read-only-check.js";
 
 // --- Types ---
 
@@ -148,15 +149,12 @@ export class RuffClient {
 			// core.toml fallback applies.
 			const configArgs = ruffConfigArgs(ruffCwd);
 
-			const pre = await safeSpawnAsync(
-				resolvedRuffCommand,
-				[
+			const preInvocation = await readOnlyCheckInvocation({
+				tool: "ruff",
+				command: resolvedRuffCommand,
+				cwd: ruffCwd,
+				args: [
 					"check",
-					// `--no-fix --no-fix-only` (#5119): the count below must see the
-					// findings; a project `fix = true` / `fix-only = true` made this
-					// pass fix them first.
-					"--no-fix",
-					"--no-fix-only",
 					"--output-format",
 					"json",
 					// No target-version override here (#4638): one made the pre-check
@@ -168,6 +166,10 @@ export class RuffClient {
 					...configArgs,
 					absolutePath,
 				],
+			});
+			const pre = await safeSpawnAsync(
+				preInvocation.command,
+				preInvocation.args,
 				{ timeout: 10000, cwd: ruffCwd },
 			);
 			const beforeDiags = pre.stdout?.trim()

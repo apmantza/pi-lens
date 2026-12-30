@@ -22,7 +22,10 @@ import {
 	waitForProjectSnapshotPersistsForTests,
 } from "../../clients/project-snapshot.js";
 import type { ProjectSnapshot } from "../../clients/project-snapshot.js";
-import { registerBackgroundWriteDrain } from "../../clients/background-write-drains.js";
+import {
+	registerBackgroundWriteDrain,
+	registeredBackgroundWriteDrainsForTests,
+} from "../../clients/background-write-drains.js";
 import { drainRegisteredBackgroundWritesForTests } from "../support/background-write-drains.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -318,5 +321,34 @@ describe("background write drains across module copies (#4937)", () => {
 		} finally {
 			stuck = false;
 		}
+	});
+});
+
+/**
+ * Recurrence this prevents (#6749): only tests read the registry, but every
+ * host filled it, so the process kept each copy of pi-lens a `/reload`
+ * replaced. A reader that forgot to open it must fail, not see "no writers".
+ */
+describe("the drain registry outside a test harness (#6749)", () => {
+	const key = Symbol.for("pi-lens.background-write-drains.v3");
+	const slot = globalThis as typeof globalThis & { [k: symbol]: unknown };
+	const opened = slot[key];
+
+	afterEach(() => {
+		slot[key] = opened;
+	});
+
+	it("holds no drain until a reader opens it, and refuses to be read", () => {
+		delete slot[key];
+		const pending = () => false;
+		registerBackgroundWriteDrain(async () => undefined, pending);
+		expect(slot[key]).toBeUndefined();
+		expect(() => registeredBackgroundWriteDrainsForTests()).toThrow(
+			"were read before a reader opened the registry",
+		);
+
+		slot[key] = new Map();
+		registerBackgroundWriteDrain(async () => undefined, pending);
+		expect(registeredBackgroundWriteDrainsForTests()).toHaveLength(1);
 	});
 });

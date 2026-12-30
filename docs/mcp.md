@@ -115,7 +115,7 @@ New files:
 | `pilens_analyze` | `analyzeFile` (warm) / worker (fresh) | run the per-edit pipeline on a file; returns diagnostics + timing. `mode: warm\|fresh`. **Correctness + mechanism probe.** Each `latency.runners[]` row carries `failureKind` when the runner set one: `failed` + `blocking_diagnostics` is a run whose findings failed the check; `failed` with any other kind, or none, is a runner that produced no usable result. |
 | `pilens_ast_grep_search` | `ast_grep_search` | AST-aware structural search. |
 | `pilens_ast_grep_replace` | `ast_grep_replace` | AST-aware structural replace. |
-| `pilens_diagnostics` | `lens_diagnostics` | session or LSP diagnostics, selected by `source`, `scope`, and `severity`. |
+| `pilens_diagnostics` | `lens_diagnostics` | session or LSP diagnostics, selected by `source`, `scope`, and `severity`. `auxiliary` (`summary` default, `full`, `none`) groups, inlines, or omits auxiliary scanner findings; `includeRules`/`excludeRules` filter by `tool:rule`, bare rule, or `tool:*` (exclude wins); `ruleOffset` pages the auxiliary summary within the 16,000-character output budget. Omitted/filtered counts and any `nextRuleOffset` appear in the rendered text, since MCP strips `details`. |
 | `pilens_effective_config` | `effective_config` | resolved configuration and provenance, plus a digest of every config path inspected. Adding, removing or editing a readable config file resets the MCP session on the next call; edits to a file that stays unreadable (including one over 1 MiB) do not. |
 | `pilens_project_scan` | `scanProjectDiagnostics` | project-wide cheap scan. |
 | `pilens_latency` | `getLatencyReports` | latency records (latency.log schema). **Review-loop measurement.** |

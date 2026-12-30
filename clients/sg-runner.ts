@@ -14,7 +14,10 @@ import { findGlobalBinary } from "./package-manager.js";
 import { findNearestContaining, walkUpDirs } from "./path-utils.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
-import { isSessionRepositoryPath } from "./session-repository.js";
+import {
+	isSessionRepositoryPath,
+	unadmittedSpawnRoot,
+} from "./session-repository.js";
 import { findLocalSgconfig, getBundledSgconfig } from "./sgconfig.js";
 import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
 import { getIsolatedNpxSpawnOptions, probeToolAsync } from "./tool-probe.js";
@@ -316,7 +319,11 @@ export class SgRunner {
 	 * At-most-one sweep in flight, via the shared primitive (#1753). One
 	 * instance owns one question, so the key is a constant.
 	 */
-	private readonly ensureFlight = createSingleFlight<boolean>();
+	private readonly ensureFlight = createSingleFlight<{
+		found: boolean;
+		/** The sweep ran under a refused root; see `ensureAvailable`. */
+		refused: boolean;
+	}>();
 	/**
 	 * Whether a DIRECT candidate — one that would have been ast-grep itself —
 	 * failed for a transient reason in the current sweep. Only these block the
@@ -375,7 +382,19 @@ export class SgRunner {
 		// was transient and its cooldown expired, which re-enters the sweep.
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		return this.ensureFlight.run("ast-grep", () => this.doEnsureAvailable());
+		// A sweep under a refused root may find a CLI outside it, and that verdict
+		// holds for everyone. "Missing" does not: the spawn gate refused every
+		// candidate inside the root. Such a miss is never latched, and a caller
+		// outside the scope that joined the sweep runs its own (#6550).
+		const refused = unadmittedSpawnRoot() !== undefined;
+		const sweep = await this.ensureFlight.run("ast-grep", async () => {
+			const found = await this.doEnsureAvailable();
+			if (!found && refused) this.availabilityLatch.reset();
+			return { found, refused };
+		});
+		if (!sweep.found && sweep.refused && !refused)
+			return this.ensureAvailable();
+		return sweep.found;
 	}
 
 	private async doEnsureAvailable(): Promise<boolean> {

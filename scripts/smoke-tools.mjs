@@ -48,7 +48,7 @@
  *   node scripts/smoke-tools.mjs --lsp [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
- *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
+ *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--cascade-step=N] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
  *   node scripts/smoke-tools.mjs --lens-full [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --format [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --resolution [--verbose]
@@ -60,44 +60,12 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import https from "node:https";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertEvaluated } from "./lib/assert-evaluated.mjs";
-import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
-import {
-	githubHeaders,
-	parseOwnerRepoFromGitRemote,
-} from "./lib/github-rest.mjs";
-import {
-	adoptFixtureProjectTrust,
-	bootstrapFixtureWorkspace,
-	heldWorkspaces,
-	unexpectedServerExits,
-	FIXTURE_COPY,
-	launchVariantMismatch,
-	withScratchHome,
-} from "./lib/lsp-fixture-workspace.mjs";
-import {
-	claimScratchDir,
-	SCRATCH_DIR_ROOT,
-	sweepScratchDirs,
-} from "./lib/scratch-dir.mjs";
-import { safeRm } from "./lib/safe-rm.mjs";
-import {
-	CASCADE_CONCLUSIVE_DEADLINE_MS,
-	CASCADE_FIXTURES,
-	CASCADE_RETRY_INTERVAL_MS,
-	CASCADE_WARM_DEADLINE_MS,
-	cascadeRow,
-	discardedAfterEdit,
-	cascadeTimesRecord,
-	classifyCascadeRun,
-	classifyRenameImporter,
-	describeLastTouch,
-} from "./lib/lsp-cascade-smoke.mjs";
 import {
 	judgeLargeEdits,
 	LARGE_EDITS,
@@ -106,52 +74,39 @@ import {
 	requestsBehindWaits,
 	writeLargeProject,
 } from "./lib/cascade-large-project.mjs";
-import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import {
 	describeReadiness,
+	latencyRows,
 	loadDeleteDriver,
 	loadEditDriver,
 } from "./lib/drive-edit.mjs";
-import { parseNdjsonEntries } from "./lib/latency-log-phases.mjs";
+import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import {
-	classifyDirtyTailRow,
-	classifyTouchTraceRow,
-	DIRTY_TAIL_LANGS,
-	DIRTY_TAIL_LOAD_MODE,
-	DIRTY_TAIL_SAMPLES,
-	TOUCH_TRACE_LANGS,
-	EDIT_TIMING_PREFIX,
-	TOUCH_TRACE_SAMPLE_CONFIG,
-	dirtyTailSampleConfig,
-} from "./lib/lsp-touch-measurements.mjs";
-import {
-	applyBudgetBaseline,
-	budgetBaselineCitedIssues,
-	budgetBaselineIssueProblems,
-	classifyAuxiliaryPublish,
-	classifyLandingUnconfirmed,
-	primaryConfirmed,
-	unconfirmedHelpers,
-	classifyRecheck,
-	classifySeededPath,
-	isValidTiming,
-	classifyServerCeiling,
-	classifyTurnEndCell,
-	classifyWarmClean,
-	describeFindings,
-	describeLeftover,
-	LSP_BUDGET_KNOWN_RED,
-	productionBudgetMs,
-	seededDiagnosticFound,
-	sweepTextHasFinding,
-	VERDICTS_NAMING_LEFTOVER,
-} from "./lib/lsp-production-budgets.mjs";
-import {
-	evaluateTestRunnerRow,
-	TEST_RUNNER_ROWS,
-} from "./lib/test-runner-smoke.mjs";
+	githubHeaders,
+	parseOwnerRepoFromGitRemote,
+} from "./lib/github-rest.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
-import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
+import {
+	CASCADE_CONCLUSIVE_DEADLINE_MS,
+	CASCADE_FIXTURES,
+	CASCADE_RETRY_INTERVAL_MS,
+	CASCADE_WARM_DEADLINE_MS,
+	cascadeRow,
+	cascadeTimesRecord,
+	classifyCascadeRun,
+	classifyRenameImporter,
+	describeLastTouch,
+	discardedAfterEdit,
+} from "./lib/lsp-cascade-smoke.mjs";
+import {
+	adoptFixtureProjectTrust,
+	bootstrapFixtureWorkspace,
+	FIXTURE_COPY,
+	heldWorkspaces,
+	launchVariantMismatch,
+	unexpectedServerExits,
+	withScratchHome,
+} from "./lib/lsp-fixture-workspace.mjs";
 import {
 	cellKind,
 	gridCitedIssues,
@@ -159,11 +114,65 @@ import {
 	gridProblems,
 	LSP_PHASES,
 	PRISMA_NESTED,
-	readIssueSnapshot,
 	RUN,
+	readIssueSnapshot,
 	rowRuns,
 	writeIssueSnapshot,
 } from "./lib/lsp-phase-grid.mjs";
+import {
+	applyBudgetBaseline,
+	budgetBaselineCitedIssues,
+	budgetBaselineIssueProblems,
+	classifyAuxiliaryPublish,
+	classifyLandingUnconfirmed,
+	classifyRecheck,
+	classifySeededPath,
+	classifyServerCeiling,
+	classifyTurnEndCell,
+	classifyWarmClean,
+	describeFindings,
+	describeLeftover,
+	isValidTiming,
+	LSP_BUDGET_KNOWN_RED,
+	primaryConfirmed,
+	productionBudgetMs,
+	seededDiagnosticFound,
+	sweepTextHasFinding,
+	unconfirmedHelpers,
+	VERDICTS_NAMING_LEFTOVER,
+} from "./lib/lsp-production-budgets.mjs";
+import {
+	classifyDirtyTailRow,
+	classifyTouchTraceRow,
+	DIRTY_TAIL_LANGS,
+	DIRTY_TAIL_LOAD_MODE,
+	DIRTY_TAIL_SAMPLES,
+	dirtyTailSampleConfig,
+	EDIT_TIMING_PREFIX,
+	TOUCH_TRACE_LANGS,
+	TOUCH_TRACE_SAMPLE_CONFIG,
+} from "./lib/lsp-touch-measurements.mjs";
+import { safeRm } from "./lib/safe-rm.mjs";
+import {
+	claimScratchDir,
+	SCRATCH_DIR_ROOT,
+	sweepScratchDirs,
+} from "./lib/scratch-dir.mjs";
+import { runUntilSettled, tracked, usageExit } from "./lib/settle-guard.mjs";
+import {
+	DECLARED_SKIPS,
+	declare,
+	judgeAutofix,
+	judgeEvent,
+	LINTER_EVENTS,
+	linterNames,
+	readsClean,
+} from "./lib/smoke-linter-events.mjs";
+import {
+	evaluateTestRunnerRow,
+	TEST_RUNNER_ROWS,
+} from "./lib/test-runner-smoke.mjs";
+import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -712,6 +721,166 @@ const FIXTURES = [
 		tools: [],
 		expectDiagnostic: true,
 	},
+	{
+		lang: "actionlint",
+		dir: "tests/fixtures/tool-smoke/actionlint",
+		file: ".github/workflows/ci.yml",
+		targets: ["actionlint"],
+		tools: ["actionlint"],
+		expectDiagnostic: true,
+		// actionlint reads .github/actionlint.yaml only inside a git repository.
+		setup: "git init -q",
+	},
+	{
+		lang: "biome-check",
+		dir: "tests/fixtures/tool-smoke/biome-check",
+		file: "bad.js",
+		targets: ["biome-check-json"],
+		tools: ["biome"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "cpp-check",
+		dir: "tests/fixtures/tool-smoke/cpp",
+		file: "main.cpp",
+		targets: ["cpp-check"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "credo",
+		dir: "tests/fixtures/tool-smoke/credo",
+		file: "lib/bad.ex",
+		targets: ["credo"],
+		tools: [],
+		expectDiagnostic: true,
+		setup: "mix deps.get",
+	},
+	{
+		lang: "detekt",
+		dir: "tests/fixtures/tool-smoke/detekt",
+		file: "Bad.kt",
+		targets: ["detekt"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "eslint",
+		dir: "tests/fixtures/tool-smoke/eslint",
+		file: "bad.js",
+		targets: ["eslint"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "fish-indent",
+		dir: "tests/fixtures/tool-smoke/fish-indent",
+		file: "unformatted.fish",
+		targets: ["fish-indent"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "golangci-lint",
+		dir: "tests/fixtures/tool-smoke/golangci-lint",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "helm-render",
+		dir: "tests/fixtures/tool-smoke/helm-render",
+		file: "templates/bad.yaml",
+		targets: ["helm-render"],
+		tools: ["helm"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "mypy",
+		dir: "tests/fixtures/tool-smoke/python-types",
+		file: "bad.py",
+		targets: ["mypy"],
+		tools: ["mypy"],
+		expectDiagnostic: true,
+	},
+	// Its .pi-lens.json lists phpstan beside php-lint; without it phpstan never
+	// runs (#6742). Drop that file when #6742 is fixed.
+	{
+		lang: "phpstan",
+		dir: "tests/fixtures/tool-smoke/phpstan",
+		file: "bad.php",
+		targets: ["phpstan"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "prisma-validate",
+		dir: "tests/fixtures/tool-smoke/prisma",
+		file: "schema.prisma",
+		targets: ["prisma-validate"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "pyright",
+		dir: "tests/fixtures/tool-smoke/python-types",
+		file: "bad.py",
+		targets: ["pyright"],
+		tools: ["pyright"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "spellcheck",
+		dir: "tests/fixtures/tool-smoke/typos-aux",
+		file: "notes.md",
+		targets: ["spellcheck"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "spotbugs",
+		dir: "tests/fixtures/tool-smoke/spotbugs",
+		file: "Bad.java",
+		targets: ["spotbugs"],
+		tools: ["spotbugs"],
+		expectDiagnostic: true,
+		// The runner reads classes, not source: build them from the row's file.
+		setup: "javac -d target/classes Bad.java",
+		flags: ["lens-spotbugs"],
+	},
+	{
+		lang: "swiftlint",
+		dir: "tests/fixtures/tool-smoke/swiftlint",
+		file: "bad.swift",
+		targets: ["swiftlint"],
+		tools: ["swiftlint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "terragrunt",
+		dir: "tests/fixtures/tool-smoke/terragrunt",
+		file: "terragrunt.hcl",
+		targets: ["terragrunt"],
+		tools: ["terragrunt"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "trivy-config",
+		dir: "tests/fixtures/tool-smoke/trivy-config",
+		file: "bad.yaml",
+		targets: ["trivy-config"],
+		tools: ["trivy"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "vale",
+		dir: "tests/fixtures/tool-smoke/vale",
+		file: "bad.md",
+		targets: ["vale"],
+		tools: ["vale"],
+		expectDiagnostic: true,
+	},
 ];
 
 /**
@@ -753,6 +922,17 @@ const TS_DELETED_MODULE = {
 // start, so the Go pair is a module of its own (`gate/go.mod` in the fixture)
 // whose client starts at this phase. Its files are not in the fixture: any other
 // Go file there moves a 6.5 s gopls wait into `repeatWriteSilent`.
+// The importer calls from `init`, because an unused function keeps a finding of
+// its own. It lives in `born/`, a module of its own: a gopls left stale here
+// (#6712) must not fail the deleted-module pair in `gate/`.
+const GO_CREATED_MODULE = {
+	ext: ".go",
+	dir: "born",
+	importerText: (name) =>
+		`package born\n\nfunc init() { println(${name}()) }\n`,
+	moduleText: (name) => `package born\n\nfunc ${name}() int { return 1 }\n`,
+	reportsMissing: (text, name) => text.includes(`undefined: ${name}`),
+};
 const GO_DELETED_MODULE = {
 	module: {
 		file: "gate/gone.go",
@@ -817,6 +997,74 @@ const PY_CREATED_MODULE = {
 };
 
 /**
+ * #6671 (#6637): a project (`app`) whose dependency (`dep`) is a folder beside
+ * it. `changed` alters the dependency so `main` has a type error.
+ */
+const RUST_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/Cargo.toml":
+			'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+		"app/src/main.rs":
+			'fn main() {\n    let value: u32 = dep::value();\n    println!("{value}");\n}\n',
+		"dep/Cargo.toml":
+			'[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n',
+		"dep/src/lib.rs": "pub fn value() -> u32 {\n    1\n}\n",
+	},
+	main: "app/src/main.rs",
+	changed: {
+		file: "dep/src/lib.rs",
+		text: "pub fn value() -> bool {\n    true\n}\n",
+	},
+	reportsChange: (text) => /mismatched|expected .*u32/i.test(text),
+};
+
+const TS_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/tsconfig.json":
+			'{ "compilerOptions": { "strict": true, "noEmit": true }, "include": ["src", "../dep"] }\n',
+		"app/package.json": "{}\n",
+		"app/src/main.ts":
+			'import { value } from "../../dep/lib";\n\nexport const count: number = value;\n',
+		"dep/lib.ts": "export const value: number = 1;\n",
+	},
+	main: "app/src/main.ts",
+	changed: {
+		file: "dep/lib.ts",
+		text: 'export const value: string = "one";\n',
+	},
+	reportsChange: (text) => text.includes("is not assignable to type 'number'"),
+};
+
+const GO_OUTSIDE_DEPENDENCY = {
+	files: {
+		"app/go.mod":
+			"module app\n\ngo 1.21\n\nrequire dep v0.0.0\n\nreplace dep => ../dep\n",
+		"app/main.go":
+			'package main\n\nimport "dep"\n\nfunc main() {\n\tvar count int = dep.Value\n\tprintln(count)\n}\n',
+		"dep/go.mod": "module dep\n\ngo 1.21\n",
+		"dep/lib.go": "package dep\n\nvar Value int = 1\n",
+	},
+	main: "app/main.go",
+	changed: {
+		file: "dep/lib.go",
+		text: 'package dep\n\nvar Value string = "one"\n',
+	},
+	reportsChange: (text) => text.includes("cannot use"),
+};
+
+/**
+ * #6665: python has no deleted-module phase; its recreated-module pair.
+ */
+const PY_RECREATED_MODULE = {
+	module: { file: "gate_gone.py", text: PY_CREATED_MODULE.moduleText },
+	importer: {
+		file: "gate_user.py",
+		text: PY_CREATED_MODULE.importerText("gate_gone"),
+	},
+	reportsMissing: (text) => PY_CREATED_MODULE.reportsMissing(text, "gate_gone"),
+};
+
+/**
  * #6547: an importer that reads `VALUE` through a file that re-exports it, for
  * `runStoredReplayWitness`. `reportsBroken` reads the server's error on the
  * importer once the module is gone or no longer has the name.
@@ -875,10 +1123,13 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: TS_OUTSIDE_DEPENDENCY,
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
@@ -913,6 +1164,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -956,6 +1209,13 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
 			deletedModule: NOT_BUILT,
+			recreatedModule: RUN,
+			// pyright leaves `extraPaths` unwatched and re-reads it only by
+			// chance: 8 of 9 runs passed, so the cell is not a gate.
+			outsideDependency: {
+				exempt:
+					"pyright extraPaths answer flips between stale clean and the finding (measured 2026-12-29) #6637",
+			},
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -963,6 +1223,7 @@ const LSP_FIXTURES = [
 			cleanText:
 				'"""Tool-smoke fixture, clean variant (#5949)."""\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nresult = add(1, 2)\n',
 			createdModule: PY_CREATED_MODULE,
+			recreatedModule: PY_RECREATED_MODULE,
 		},
 		serverId: "python",
 		lspGateMarker: 'gate_seed: int = "not a number"',
@@ -1038,6 +1299,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: RUN,
 		},
@@ -1131,10 +1394,13 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: TS_OUTSIDE_DEPENDENCY,
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
@@ -1180,10 +1446,13 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: TS_OUTSIDE_DEPENDENCY,
 			cleanText:
 				"export const count: number = 1;\n\nexport function double(n: number): number {\n\treturn n * 2;\n}\n",
 			createdModule: TS_CREATED_MODULE,
@@ -1211,6 +1480,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1236,6 +1507,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1261,6 +1534,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1286,6 +1561,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1317,6 +1594,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1342,6 +1621,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1368,6 +1649,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1397,6 +1680,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1425,6 +1710,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1450,6 +1737,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1488,6 +1777,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1520,6 +1811,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -1548,6 +1841,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: PRISMA_NESTED,
 			confirmedClean: PRISMA_NESTED,
 		},
@@ -1574,6 +1869,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1612,10 +1909,13 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: RUN,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: RUST_OUTSIDE_DEPENDENCY,
 			cleanText:
 				'fn main() {\n    let v: Vec<i32> = Vec::new();\n    println!("{}", v.len());\n}\n',
 			deletedModule: RUST_DELETED_MODULE,
@@ -1647,6 +1947,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1682,6 +1984,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -1721,13 +2025,20 @@ const LSP_FIXTURES = [
 			appears: RUN,
 			fixToClean: RUN,
 			repeatWriteSilent: RUN,
-			createdModule: NOT_BUILT,
+			createdModule: RUN,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: {
+				knownRed:
+					"gopls replace ../dep stays unwatched: the importer keeps reading clean (measured 2026-12-29) #6637",
+			},
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
 		kit: {
+			outsideDependency: GO_OUTSIDE_DEPENDENCY,
 			cleanText: "package main\n\nfunc main() {}\n",
+			createdModule: GO_CREATED_MODULE,
 			deletedModule: GO_DELETED_MODULE,
 		},
 		lspGateMarker: 'var gateSeed int = "not a number"',
@@ -1749,6 +2060,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"intermittent: the nested fix kept 5 findings for 20 s on run 48269691860, confirmed clean on the two before #5964",
@@ -1779,6 +2092,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1812,6 +2127,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1846,6 +2163,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1875,6 +2194,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: {
 				exempt:
 					"a nested copy skips the row's dotnet restore, so fsautocomplete loads no project for it #5956",
@@ -1916,6 +2237,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1943,6 +2266,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -1985,6 +2310,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2028,6 +2355,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2053,6 +2382,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: RUN,
+			recreatedModule: RUN,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2080,6 +2411,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2108,6 +2441,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2133,6 +2468,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2169,6 +2506,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2194,6 +2533,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2219,6 +2560,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2253,6 +2596,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2302,6 +2647,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2334,6 +2681,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2364,6 +2713,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: {
 				knownRed:
@@ -2409,6 +2760,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2434,6 +2787,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2459,6 +2814,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2487,6 +2844,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: NOT_BUILT,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: NOT_BUILT,
 			confirmedClean: NOT_BUILT,
 		},
@@ -2514,6 +2873,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2539,6 +2900,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2567,6 +2930,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2738,6 +3103,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: RUN,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -2768,6 +3135,8 @@ const LSP_FIXTURES = [
 			repeatWriteSilent: RUN,
 			createdModule: NOT_BUILT,
 			deletedModule: NOT_BUILT,
+			recreatedModule: NOT_BUILT,
+			outsideDependency: NOT_BUILT,
 			secondProject: RUN,
 			confirmedClean: RUN,
 		},
@@ -3125,6 +3494,7 @@ const AUTOFIX_FIXTURES = [
 		// ruff is a smart-default autofix for Python; F401 (unused import) is a
 		// safe fix.
 		lang: "python",
+		expected: '\nprint("hello")\n',
 		dir: "tests/fixtures/autofix-smoke/python",
 		file: "messy.py",
 		tool: "ruff",
@@ -3133,6 +3503,7 @@ const AUTOFIX_FIXTURES = [
 	{
 		// biome is the smart-default JS/TS autofix (eslint only with .eslintrc).
 		lang: "javascript",
+		expected: "const x = 1;\nconsole.log(x);\n",
 		dir: "tests/fixtures/autofix-smoke/javascript",
 		file: "messy.js",
 		tool: "biome",
@@ -3140,6 +3511,7 @@ const AUTOFIX_FIXTURES = [
 	},
 	{
 		lang: "ruby",
+		expected: "# frozen_string_literal: true\n\nx = 1\nputs x\n",
 		dir: "tests/fixtures/autofix-smoke/ruby",
 		file: "messy.rb",
 		tool: "rubocop",
@@ -3149,6 +3521,7 @@ const AUTOFIX_FIXTURES = [
 		// sqlfluff is smart-default for .sql, but the tool needs a dialect to run,
 		// so the fixture ships a minimal .sqlfluff.
 		lang: "sql",
+		expected: "select a from mytable\n",
 		dir: "tests/fixtures/autofix-smoke/sql",
 		file: "messy.sql",
 		tool: "sqlfluff",
@@ -3158,6 +3531,9 @@ const AUTOFIX_FIXTURES = [
 		// rust-clippy is smart-default for .rs; needless_return is a
 		// MachineApplicable fix `cargo clippy --fix` rewrites. Needs a cargo project.
 		lang: "rust",
+		expected:
+			'fn f() -> i32 {\n    1\n}\n\nfn main() {\n    println!("{}", f());\n}\n',
+		packageWide: true,
 		dir: "tests/fixtures/autofix-smoke/rust",
 		file: "src/main.rs",
 		tool: "rust-clippy",
@@ -3167,6 +3543,8 @@ const AUTOFIX_FIXTURES = [
 		// dart-analyze is smart-default for .dart; `dart fix --apply` applies the
 		// prefer_const_declarations fix enabled in analysis_options.yaml.
 		lang: "dart",
+		expected: "void main() {\n  const x = 1;\n  print(x);\n}\n",
+		packageWide: true,
 		dir: "tests/fixtures/autofix-smoke/dart",
 		file: "lib/messy.dart",
 		tool: "dart-analyze",
@@ -3176,6 +3554,7 @@ const AUTOFIX_FIXTURES = [
 		// stylelint is smart-default for .css but needs a config to run; the
 		// fixture ships .stylelintrc.json (color-hex-length:short fixes #ffffff).
 		lang: "css",
+		expected: "a {\n  color: #fff;\n}\n",
 		dir: "tests/fixtures/autofix-smoke/css",
 		file: "messy.css",
 		tool: "stylelint",
@@ -3186,6 +3565,7 @@ const AUTOFIX_FIXTURES = [
 		// (eslint.config.js here). semi fixes the missing semicolons. eslint is
 		// not auto-installed, so it must be on PATH.
 		lang: "javascript-eslint",
+		expected: "const x = 1;\nconsole.log(x);\n",
 		dir: "tests/fixtures/autofix-smoke/javascript-eslint",
 		file: "messy.js",
 		tool: "eslint",
@@ -3194,22 +3574,25 @@ const AUTOFIX_FIXTURES = [
 	{
 		// golangci-lint is config-first (.golangci.yml); the gofmt fixer reformats.
 		lang: "go",
+		expected: "package main\n\nfunc main() {\n\tx := 1\n\t_ = x\n}\n",
 		dir: "tests/fixtures/autofix-smoke/go",
 		file: "main.go",
 		tool: "golangci-lint",
-		tools: [],
+		tools: ["golangci-lint"],
 	},
 	{
 		// markdownlint is smart-default; --fix strips trailing whitespace (MD009).
 		lang: "markdown",
+		expected: "# Title\n\nHello world\n",
 		dir: "tests/fixtures/autofix-smoke/markdown",
 		file: "messy.md",
 		tool: "markdownlint",
 		tools: ["markdownlint"],
 	},
 	{
-		// oxlint is config-first (.oxlintrc.json); no-var --fix rewrites var->let.
+		// oxlint is config-first (.oxlintrc.json); --fix rewrites eqeqeq (no-var has no safe fix).
 		lang: "js-oxlint",
+		expected: 'console.log(typeof 1 === "number");\n',
 		dir: "tests/fixtures/autofix-smoke/js-oxlint",
 		file: "messy.js",
 		tool: "oxlint",
@@ -3218,6 +3601,14 @@ const AUTOFIX_FIXTURES = [
 	{
 		// ktfmt is config-first (.ktfmt opt-in marker); it reformats the collapsed
 		// body in place. Auto-installs via the maven-JAR strategy (#129).
+		lang: "kotlin-ktlint",
+		expected: "fun main() {\n    val x = 1\n    println(x)\n}\n",
+		dir: "tests/fixtures/autofix-smoke/kotlin-ktlint",
+		file: "messy.kt",
+		tool: "ktlint",
+		tools: ["ktlint"],
+	},
+	{
 		lang: "kotlin-ktfmt",
 		dir: "tests/fixtures/autofix-smoke/kotlin-ktfmt",
 		file: "messy.kt",
@@ -3295,12 +3686,14 @@ function parseArgs(argv) {
 	let lspGate = false;
 	let opengrepEdits = false;
 	let lspCascade = false;
+	let cascadeStep = null;
 	let timesOut = null;
 	let lensFull = false;
 	let format = false;
 	let resolution = false;
 	let testRunners = false;
 	let autofix = false;
+	let linters = false;
 	let tier1 = false;
 	let minPass = null;
 	let installRegistry = false;
@@ -3317,6 +3710,8 @@ function parseArgs(argv) {
 		else if (arg === "--lsp-gate") lspGate = true;
 		else if (arg === "--opengrep-edits") opengrepEdits = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
+		else if (arg.startsWith("--cascade-step="))
+			cascadeStep = Number(arg.slice("--cascade-step=".length));
 		else if (arg.startsWith("--times-out="))
 			timesOut = arg.slice("--times-out=".length);
 		else if (arg === "--lens-full") lensFull = true;
@@ -3330,6 +3725,7 @@ function parseArgs(argv) {
 		else if (arg.startsWith("--min-pass="))
 			minPass = Number.parseInt(arg.slice("--min-pass=".length), 10);
 		else if (arg === "--autofix") autofix = true;
+		else if (arg === "--linters") linters = true;
 		else if (arg.startsWith("--grid-issues="))
 			gridIssues = arg.slice("--grid-issues=".length);
 		else if (arg.startsWith("--budget-issues="))
@@ -3346,12 +3742,14 @@ function parseArgs(argv) {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		cascadeStep,
 		timesOut,
 		lensFull,
 		format,
 		resolution,
 		testRunners,
 		autofix,
+		linters,
 		tier1,
 		minPass,
 		installRegistry,
@@ -4197,6 +4595,13 @@ export async function pollUntil(probe, { deadlineMs, intervalMs }) {
 	}
 }
 
+/** A kit's module text, built from the module's name when it needs it. */
+function moduleTextOf(witness, name) {
+	return typeof witness.moduleText === "function"
+		? witness.moduleText(name)
+		: witness.moduleText;
+}
+
 /**
  * Born-after-start phase for a module (recurrence: #4320, where a module
  * created after the language server started stayed unresolved in its importer
@@ -4229,13 +4634,13 @@ export async function runCreatedModuleWitness(
 	const cases = [
 		{
 			label: "pi write",
-			create: (modulePath) => edit(modulePath, witness.moduleText),
+			create: (modulePath, moduleText) => edit(modulePath, moduleText),
 		},
 		{
 			label: "outside pi-lens",
-			create: async (modulePath) => {
+			create: async (modulePath, moduleText) => {
 				const staged = `${modulePath}.staged`;
-				fs.writeFileSync(staged, witness.moduleText);
+				fs.writeFileSync(staged, moduleText);
 				fs.copyFileSync(staged, modulePath);
 				fs.rmSync(staged, { force: true });
 			},
@@ -4259,12 +4664,13 @@ export async function runCreatedModuleWitness(
 					lang: fx.lang,
 					runner,
 					state: "fail",
+					precondition: true,
 					detail: `precondition: the missing import of ${name} was not reported in ${ready.polls} calls over ${ready.elapsedMs} ms before it was created`,
 					diags: 0,
 				});
 				continue;
 			}
-			await created.create(modulePath);
+			await created.create(modulePath, moduleTextOf(witness, name));
 			const cleared = await pollUntil(
 				async () => {
 					const answer = await diagnose(importer);
@@ -4295,6 +4701,8 @@ export async function runCreatedModuleWitness(
 				lang: fx.lang,
 				runner,
 				state: "fail",
+				// A thrown case never reached the step a knownRed mark names.
+				precondition: true,
 				detail: `witness error: ${err?.message ?? err}`,
 				diags: 0,
 			});
@@ -4355,7 +4763,7 @@ export async function runBornAfterStartConfigWitness(
 		fs.mkdirSync(path.join(dir, witness.moduleDir), { recursive: true });
 		fs.writeFileSync(
 			path.join(dir, witness.moduleDir, `${name}${witness.ext}`),
-			witness.moduleText,
+			moduleTextOf(witness, name),
 		);
 	};
 	const bornConfig = (dir) =>
@@ -4882,6 +5290,83 @@ async function answeringClient(lsp, file) {
 }
 
 /**
+ * Ask `file` after a change on disk until the answer reports it. A confirmed
+ * clean answer in between is the stale answer the phase exists for, so a later
+ * right one does not pass it; an unconfirmed or inconclusive one keeps polling.
+ */
+async function pollForFinding(ctx, file, reports) {
+	const startedAt = Date.now();
+	let calls = 0;
+	let falseClean = 0;
+	let first = "";
+	let last;
+	const told = await pollUntil(async () => {
+		calls += 1;
+		last = phaseAnswer(await ctx.check(file));
+		if (last.confirmedClean && falseClean++ === 0)
+			first = `, first on call ${calls} (${Date.now() - startedAt} ms)`;
+		return !last.isError && reports(last.text);
+	}, ctx.poll);
+	return {
+		told,
+		last,
+		ok: told.ok && falseClean === 0,
+		cleanNote: `${falseClean} answer(s) read confirmed clean${first}`,
+	};
+}
+
+/**
+ * The delete half that the deleted-module and recreated-module phases share: a
+ * module and its clean importer, the module deleted as the agent deletes it,
+ * the importer asked until it says so. `then` runs once it has.
+ */
+async function withDeletedModule(fx, ctx, kit, then) {
+	const dir = path.dirname(ctx.absFile);
+	const module = path.join(dir, kit.module.file);
+	const importer = path.join(dir, kit.importer.file);
+	try {
+		// Both are on disk before the first edit starts a server for them.
+		fs.writeFileSync(module, kit.module.text);
+		fs.writeFileSync(importer, kit.importer.text);
+		await ctx.edit(module, kit.module.text);
+		await ctx.edit(importer, kit.importer.text);
+		if (kit.declaredBy) await ctx.edit(ctx.absFile, kit.declaredBy);
+		const before = await ctx.untilClean(importer);
+		if (!before.ok)
+			return {
+				ok: false,
+				precondition: true,
+				detail: `precondition: the importer with its module there: ${before.detail}`,
+			};
+		await ctx.remove(module);
+		const { told, last, ok, cleanNote } = await pollForFinding(
+			ctx,
+			importer,
+			kit.reportsMissing,
+		);
+		const gone = {
+			ok,
+			detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
+		};
+		if (!then) return gone;
+		// The recreated half starts only from a delete the server answered
+		// rightly: a module read as still there was never seen to go.
+		if (!ok)
+			return {
+				ok: false,
+				precondition: true,
+				detail: `precondition: ${gone.detail}`,
+			};
+		return await then(module, importer);
+	} finally {
+		// The rest of the row reads the project whole again.
+		for (const left of [importer, module])
+			if (fs.existsSync(left)) fs.unlinkSync(left);
+		await ctx.edit(ctx.absFile, fx.kit.cleanText);
+	}
+}
+
+/**
  * The grid phases after `appears` (#5949), each a real `lsp_diagnostics`
  * answer in the server lifetime the `appears` call started. Each returns
  * `{ ok, detail }`; `runGridPhases` turns that into a row by the cell's kind.
@@ -4898,6 +5383,7 @@ const GRID_PHASE_RUNNERS = {
 		if (before === 0)
 			return {
 				ok: false,
+				precondition: true,
 				detail:
 					"precondition: the finding left no record, so its retirement proves nothing",
 			};
@@ -4937,11 +5423,18 @@ const GRID_PHASE_RUNNERS = {
 			workspace: ctx.workspace,
 			execute: ctx.execute,
 			edit: ctx.edit,
-			dir: path.dirname(ctx.absFile),
+			dir: fx.kit.createdModule.dir
+				? path.join(ctx.workspace, fx.kit.createdModule.dir)
+				: path.dirname(ctx.absFile),
 			...ctx.poll,
 		});
 		return {
 			ok: rows.length === 2 && rows.every((row) => row.state === "pass"),
+			// One case that reached its step and failed there is that step failing:
+			// a server left stale by it then fails the next case's setup (gopls).
+			precondition: rows
+				.filter((row) => row.state !== "pass")
+				.every((row) => row.precondition),
 			detail: rows
 				.map((row) => `${row.runner.split("created ")[1]}: ${row.detail}`)
 				.join("; "),
@@ -4951,41 +5444,54 @@ const GRID_PHASE_RUNNERS = {
 	// until then, is asked again. No answer after the delete may read confirmed
 	// clean, and one must say the module is missing.
 	async deletedModule(fx, ctx) {
-		const kit = fx.kit.deletedModule;
-		const dir = path.dirname(ctx.absFile);
-		const module = path.join(dir, kit.module.file);
-		const importer = path.join(dir, kit.importer.file);
-		try {
-			// Both are on disk before the first edit starts a server for them.
+		return withDeletedModule(fx, ctx, fx.kit.deletedModule);
+	},
+	// #6665 (#6660): the same path comes back with its good content, written by
+	// another program, and the importer must read clean again. Nothing tells
+	// the server but what pi-lens sees on disk.
+	// On Linux this guards the general behaviour only: #6665 is about Windows
+	// file times, and its unit test is what proves that fix.
+	async recreatedModule(fx, ctx) {
+		const kit = fx.kit.recreatedModule ?? fx.kit.deletedModule;
+		return withDeletedModule(fx, ctx, kit, async (module, importer) => {
 			fs.writeFileSync(module, kit.module.text);
-			fs.writeFileSync(importer, kit.importer.text);
-			await ctx.edit(module, kit.module.text);
-			await ctx.edit(importer, kit.importer.text);
-			if (kit.declaredBy) await ctx.edit(ctx.absFile, kit.declaredBy);
-			const before = await ctx.untilClean(importer);
-			if (!before.ok)
-				return {
-					ok: false,
-					detail: `precondition: the importer with its module there: ${before.detail}`,
-				};
-			await ctx.remove(module);
-			let last;
-			let falseClean = 0;
-			const told = await pollUntil(async () => {
-				last = phaseAnswer(await ctx.check(importer));
-				if (last.confirmedClean) falseClean += 1;
-				return !last.isError && kit.reportsMissing(last.text);
-			}, ctx.poll);
+			const back = await ctx.untilClean(importer);
 			return {
-				ok: told.ok && falseClean === 0,
-				detail: `after the delete the importer ${told.ok ? "reads" : `never read (${last?.summary})`} as missing its module, call ${told.polls} (${told.elapsedMs} ms); ${falseClean} answer(s) read confirmed clean`,
+				ok: back.ok,
+				detail: `after the module came back, ${back.detail}`,
 			};
-		} finally {
-			// The rest of the row reads the project whole again.
-			for (const left of [importer, module])
-				if (fs.existsSync(left)) fs.unlinkSync(left);
-			await ctx.edit(ctx.absFile, fx.kit.cleanText);
+		});
+	},
+	// #6671 (#6637): another program changes a dependency folder beside the
+	// project, and the next answer about the importer must follow it.
+	async outsideDependency(fx, ctx) {
+		const kit = fx.kit.outsideDependency;
+		const base = path.join(ctx.workspace, "outside-dependency");
+		for (const [relative, text] of Object.entries(kit.files)) {
+			const target = path.join(base, relative);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, text);
 		}
+		ctx.initRepo(path.join(base, "app"));
+		const main = path.join(base, kit.main);
+		await ctx.edit(main, kit.files[kit.main]);
+		const before = await ctx.untilClean(main);
+		if (!before.ok)
+			return {
+				ok: false,
+				precondition: true,
+				detail: `precondition: the importer before the change: ${before.detail}`,
+			};
+		fs.writeFileSync(path.join(base, kit.changed.file), kit.changed.text);
+		const { told, last, ok, cleanNote } = await pollForFinding(
+			ctx,
+			main,
+			kit.reportsChange,
+		);
+		return {
+			ok,
+			detail: `after the dependency changed the importer ${told.ok ? "reports it" : `never did (${last?.summary})`}, call ${told.polls} (${told.elapsedMs} ms); ${cleanNote}`,
+		};
 	},
 	// #5937: a second project in the same session gets a client of its own,
 	// its seeded finding appears on first touch, and its fix confirms clean.
@@ -5130,7 +5636,7 @@ export async function runGridPhases(
 		let verdict =
 			phase === "confirmedClean" && fx.noCleanAnswer
 				? await noCleanAnswerVerdict(fx, result, ctx)
-				: cellVerdict(cell, result.ok, result.detail);
+				: cellVerdict(cell, result.ok, result.detail, result.precondition);
 		let timing;
 		if (verdict.state === "pass" && TIMED_GRID_PHASES.has(phase)) {
 			const budgetMs = await ctx.budgetMs?.(ctx.absFile);
@@ -5176,9 +5682,11 @@ async function noCleanAnswerVerdict(fx, result, ctx) {
  * A phase result read through its cell (#5949): a `run` cell passes or fails
  * with the phase; a `knownRed` cell prints a failure as a known defect and
  * reds a pass as stale, so a fixed issue's cell cannot stay red-with-issue.
+ * A failed precondition is a plain fail in either kind: the phase never
+ * reached the step the knownRed mark names.
  */
-function cellVerdict(cell, ok, detail) {
-	if (cellKind(cell) !== "knownRed")
+function cellVerdict(cell, ok, detail, precondition) {
+	if (cellKind(cell) !== "knownRed" || (precondition && !ok))
 		return { state: ok ? "pass" : "fail", detail };
 	return ok
 		? {
@@ -5989,6 +6497,7 @@ export async function runLspCascade({
 	langs = [],
 	install,
 	verbose,
+	cascadeStep = null,
 	timesOut = null,
 	minPass = null,
 	deps,
@@ -6046,7 +6555,9 @@ export async function runLspCascade({
 		adopt: deps?.adoptProjectTrustFromContext,
 	});
 	const selected = (deps?.fixtures ?? CASCADE_FIXTURES).filter(
-		(f) => !langs.length || langs.includes(f.lang),
+		(f) =>
+			(!langs.length || langs.includes(f.lang)) &&
+			(cascadeStep === null || (f.step ?? 1) === cascadeStep),
 	);
 	if (selected.length === 0) {
 		console.error(`No cascade fixtures matched: ${langs.join(", ")}`);
@@ -7181,8 +7692,10 @@ export async function runLspBudgets({
 				let wireTruncated = false;
 				const fileUris = documentUris(file);
 				let collectionFailed = false;
+				const rows = latency && latencyRows(latency);
+				let mark;
 				try {
-					await latency?.flushLatencyLog();
+					mark = await rows?.mark();
 				} catch {
 					collectionFailed = true;
 				}
@@ -7227,18 +7740,10 @@ export async function runLspBudgets({
 					const collectionStarted = Date.now();
 					let own = [];
 					try {
-						await latency?.flushLatencyLog();
-						const logPath = latency?.getLatencyLogPath();
-						own = parseNdjsonEntries(
-							logPath && fs.existsSync(logPath)
-								? fs.readFileSync(logPath, "utf8")
-								: "",
-						).filter(
+						own = (mark ? await rows.since(mark, file) : []).filter(
 							(entry) =>
 								entry.type === "phase" &&
 								entry.phase === "lsp_touch_file" &&
-								entry.pid === subject.pid &&
-								entry.filePath === subject.filePath &&
 								entry.metadata?.source === subject.source,
 						);
 					} catch {
@@ -8977,6 +9482,300 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
 }
 
 /**
+ * One row's real dispatch: a copy of the fixture, `files` written over it (a
+ * linter event's overlay), then `inspect` while the copy exists.
+ */
+async function dispatchRow(
+	dispatchLintDetailed,
+	fixture,
+	files,
+	inspect,
+	{ lsp = true } = {},
+) {
+	const workspace = copyDirToTemp(fixture.dir);
+	const previousProcessCwd = process.cwd();
+	try {
+		for (const [rel, content] of Object.entries(files)) {
+			const target = path.join(workspace, rel);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, content);
+		}
+		const absFile = path.join(workspace, fixture.file);
+		if (fixture.lang === "yaml-cwd") {
+			// #2691 recurrence: the host cwd is a decoy. The runner must use
+			// the dispatch cwd when yamllint discovers its configuration.
+			const decoy = path.join(workspace, "host-cwd-decoy");
+			fs.mkdirSync(decoy);
+			fs.writeFileSync(
+				path.join(decoy, ".yamllint"),
+				"rules:\n  key-ordering: disable\n",
+			);
+			process.chdir(decoy);
+		}
+		// A row whose tool reads built output (classes, fetched deps) builds it
+		// after the overlay. Without its build the row says nothing of the linter.
+		if (fixture.setup) {
+			const built = runFixtureSetup(fixture.setup, workspace, false);
+			if (!built.ok) throw new Error(built.detail);
+		}
+		// Disable delta filtering so every applicable runner reports its full output.
+		const flags = [
+			"no-delta",
+			...(lsp ? [] : ["no-lsp"]),
+			...(fixture.flags ?? []),
+		];
+		const pi = { getFlag: (flag) => (flags.includes(flag) ? true : undefined) };
+		const ran = await dispatchLintDetailed(
+			absFile,
+			fixtureDispatchCwd(fixture, workspace),
+			pi,
+			{ blockingOnly: false },
+		);
+		return await inspect(ran, workspace);
+	} finally {
+		process.chdir(previousProcessCwd);
+		safeRm(workspace);
+	}
+}
+
+function logRunners(label, runners) {
+	const desc = runners
+		.map((r) => {
+			const { status, failureKind, failureMessage } = r.result;
+			const skipWhy =
+				status === "skipped"
+					? [
+							r.result.skipReason,
+							r.result.skipFault,
+							r.result.primaryUnavailableCause,
+						]
+							.filter(Boolean)
+							.join("/")
+					: "";
+			const why =
+				status === "failed" && failureKind
+					? `(${failureKind}: ${(failureMessage ?? "").slice(0, 100)})`
+					: skipWhy
+						? `(${skipWhy})`
+						: "";
+			return `${r.runnerId}:${status}${why}`;
+		})
+		.join(", ");
+	console.error(`[${label}] executed runners: ${desc || "(none)"}`);
+}
+
+/** Prefetch a row's managed tools, as `--install` asks. */
+async function installTools(ensureTool, label, tools, verbose) {
+	for (const toolId of tools ?? []) {
+		const resolved = await ensureTool(toolId);
+		if (verbose) {
+			console.error(
+				`[${label}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
+			);
+		}
+	}
+}
+
+const distClient = (...parts) =>
+	import(pathToFileURL(path.join(repoRoot, "dist", "clients", ...parts)).href);
+
+const loadEnsureTool = async () =>
+	(await distClient("installer", "index.js")).ensureTool;
+
+async function loadAutofix() {
+	const [{ runAutofix }, { BiomeClient }, { RuffClient }] = await Promise.all([
+		distClient("pipeline.js"),
+		distClient("biome-client.js"),
+		distClient("ruff-client.js"),
+	]);
+	return { runAutofix, BiomeClient, RuffClient };
+}
+
+/** Run production's safe autofix over a copy of one autofix row. */
+async function autofixRow(
+	{ runAutofix, BiomeClient, RuffClient },
+	fx,
+	verbose,
+) {
+	const workspace = copyDirToTemp(fx.dir);
+	try {
+		// Some autofixers refuse to run outside a VCS (cargo clippy --fix errors
+		// "no VCS found"). In production the file lives in the user's repo, so
+		// git-init the workspace to mirror that faithfully.
+		try {
+			gitExecFileSync(["init", "-q"], { cwd: workspace, stdio: "ignore" });
+		} catch {
+			// git unavailable — VCS-gated autofixers will just skip
+		}
+		const absFile = path.join(workspace, fx.file);
+		const before = fs.readFileSync(absFile, "utf8");
+		const deps = {
+			biomeClient: new BiomeClient(),
+			ruffClient: new RuffClient(),
+			fixedThisTurn: new Set(),
+		};
+		const dbg = verbose ? (m) => console.error(`  ${m}`) : () => {};
+		// A package-wide fixer runs only when the project opted in.
+		const getFlag = (flag) =>
+			flag === "lens-package-wide-autofix" ? fx.packageWide : undefined;
+		const result = await runAutofix(absFile, workspace, getFlag, dbg, deps);
+		const after = fs.readFileSync(absFile, "utf8");
+		if (verbose) {
+			console.error(
+				`[${fx.lang}] attempted=[${result.attemptedTools.join(",")}] applied=[${result.autofixTools.join(",")}] fixedCount=${result.fixedCount}${result.skipReason ? ` skip=${result.skipReason}` : ""}`,
+			);
+		}
+		return { before, after, result };
+	} finally {
+		safeRm(workspace);
+	}
+}
+
+/**
+ * The linter layer (#6475): every linter with a row through the shared events
+ * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
+ */
+async function runLinterSmoke({ langs, install, verbose, minPass }) {
+	const selected = langs.length ? langs : linterNames();
+	const unknown = selected.filter((name) => !LINTER_EVENTS[name]);
+	if (unknown.length > 0) {
+		console.error(
+			`no linter is named ${unknown.join(", ")}; there are ${linterNames().join(", ")}`,
+		);
+		return 2;
+	}
+	const { dispatchLintDetailed } = await distClient(
+		"dispatch",
+		"integration.js",
+	);
+	// The fixtures are a trusted project, as pi would have told pi-lens;
+	// without it autofix and `elixirc` refuse to run project config.
+	await adoptFixtureProjectTrust({ repoRoot });
+	const autofix = await loadAutofix();
+	const ledger = await distClient("degradation-ledger.js");
+	const ensureTool = install ? await loadEnsureTool() : undefined;
+
+	const rows = liveRows();
+	const expected = [];
+	for (const linter of tracked(selected, String)) {
+		const spec = LINTER_EVENTS[linter];
+		const fixtures = FIXTURES.filter((f) => f.targets.includes(linter));
+		const main = fixtures.find((f) => f.lang === spec.row);
+		if (ensureTool) {
+			for (const fx of fixtures) {
+				await installTools(ensureTool, fx.lang, fx.tools, verbose);
+			}
+		}
+		const push = (event, judged) =>
+			rows.push({
+				lang: linter,
+				runner: event,
+				diags: 0,
+				...declare(linter, event, judged, {
+					skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
+				}),
+			});
+		const see = async (fixture, event, files, context) => {
+			expected.push({ lang: linter, runner: event });
+			ledger.resetDegradationLedger();
+			try {
+				return await dispatchRow(
+					dispatchLintDetailed,
+					fixture,
+					files,
+					({ runners }) => {
+						if (verbose) logRunners(`${linter} ${event}`, runners);
+						const seen = runners.find((r) => r.runnerId === linter)?.result;
+						const notRun = ledger
+							.getDegradationSummary()
+							.find((g) => g.kind === "runner-empty-result")
+							?.latestReasons.map((r) => r.reason)
+							.join("\n");
+						const name = event.split(":")[0];
+						push(event, judgeEvent(name, seen, { ...context, notRun }));
+						return seen;
+					},
+					// #6475: the linter layer starts no language server.
+					{ lsp: false },
+				);
+			} catch (err) {
+				push(event, {
+					kind: "threw",
+					detail: `dispatch threw: ${err?.message ?? err}`,
+				});
+			}
+		};
+
+		for (const fx of fixtures) {
+			await see(
+				fx,
+				fx.lang === spec.row ? "planted" : `planted:${fx.lang}`,
+				{},
+				{ rule: fx.expectRule ?? (fx === main ? spec.rule : undefined) },
+			);
+		}
+		for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
+			await see(
+				{ ...main, file: extra.file },
+				`planted:${label}`,
+				extra.files,
+				{ rule: spec.rule },
+			);
+		}
+		let proven = false;
+		if (spec.fixed.files) {
+			proven = readsClean(await see(main, "fixed", spec.fixed.files));
+		}
+		for (const event of ["ignored", "broken"]) {
+			if (spec[event].files) {
+				await see(main, event, spec[event].files, {
+					proven,
+					rule: spec.rule,
+					didNotRun: spec[event].didNotRun,
+					sameRule: spec[event].sameRule,
+				});
+			}
+		}
+		if (spec.autofix.row) {
+			expected.push({ lang: linter, runner: "autofix" });
+			const fx = AUTOFIX_FIXTURES.find((f) => f.lang === spec.autofix.row);
+			try {
+				if (ensureTool) {
+					await installTools(ensureTool, fx.lang, fx.tools, verbose);
+				}
+				const { after, result } = await autofixRow(autofix, fx, verbose);
+				push(
+					"autofix",
+					judgeAutofix({
+						attempted: result.attemptedTools.includes(fx.tool),
+						after,
+						expected: fx.expected,
+						skipReason: result.skipReason,
+					}),
+				);
+			} catch (err) {
+				push("autofix", {
+					kind: "threw",
+					detail: `autofix threw: ${err?.message ?? err}`,
+				});
+			}
+		}
+	}
+
+	const failures = report(rows, "Linter events", {
+		expected: [
+			...expected,
+			...selected
+				.filter((lang) => !expected.some((e) => e.lang === lang))
+				.map((lang) => ({ lang })),
+		],
+	});
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return failures > 0 || floorBreach ? 1 : 0;
+}
+
+/**
  * Autofix layer — drives the pipeline's safe-autofix phase (`runAutofix`, what
  * `runPipeline` calls), which applies fixable linters in fix mode (ruff --fix,
  * biome --write, eslint --fix, stylelint/sqlfluff/rubocop/ktlint/rust-clippy)
@@ -8985,7 +9784,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
  * tool was policy-selected and fixed the fixture (`fixedCount > 0`). Returns the
  * failure count.
  */
-async function runAutofixSmoke({ langs, install, verbose }) {
+async function runAutofixSmoke({ langs, install, verbose, minPass }) {
 	const pipelineEntry = path.join(repoRoot, "dist", "clients", "pipeline.js");
 	const biomeEntry = path.join(repoRoot, "dist", "clients", "biome-client.js");
 	const ruffEntry = path.join(repoRoot, "dist", "clients", "ruff-client.js");
@@ -8997,21 +9796,9 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 			usageExit();
 		}
 	}
-	const { runAutofix } = await import(pathToFileURL(pipelineEntry).href);
-	const { BiomeClient } = await import(pathToFileURL(biomeEntry).href);
-	const { RuffClient } = await import(pathToFileURL(ruffEntry).href);
-
-	let ensureTool;
-	if (install) {
-		const installerEntry = path.join(
-			repoRoot,
-			"dist",
-			"clients",
-			"installer",
-			"index.js",
-		);
-		({ ensureTool } = await import(pathToFileURL(installerEntry).href));
-	}
+	await adoptFixtureProjectTrust({ repoRoot });
+	const autofix = await loadAutofix();
+	const ensureTool = install ? await loadEnsureTool() : undefined;
 
 	const selected = langs.length
 		? AUTOFIX_FIXTURES.filter((f) => langs.includes(f.lang))
@@ -9021,55 +9808,25 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 		usageExit();
 	}
 
-	const getFlag = () => undefined;
-	const dbg = verbose ? (m) => console.error(`  ${m}`) : () => {};
 	const rows = liveRows();
 	for (const fx of tracked(selected)) {
-		if (install && ensureTool) {
-			for (const toolId of fx.tools ?? []) {
-				const resolved = await ensureTool(toolId);
-				if (verbose) {
-					console.error(
-						`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
-					);
-				}
-			}
-		}
-		const workspace = copyDirToTemp(fx.dir);
-		// Some autofixers refuse to run outside a VCS (cargo clippy --fix errors
-		// "no VCS found"). In production the file lives in the user's repo, so
-		// git-init the workspace to mirror that faithfully.
-		try {
-			gitExecFileSync(["init", "-q"], { cwd: workspace, stdio: "ignore" });
-		} catch {
-			// git unavailable — VCS-gated autofixers will just skip
-		}
-		const absFile = path.join(workspace, fx.file);
+		if (ensureTool) await installTools(ensureTool, fx.lang, fx.tools, verbose);
 		const push = (state, detail) =>
 			rows.push({ lang: fx.lang, runner: fx.tool, state, detail, diags: 0 });
 		try {
-			const before = fs.readFileSync(absFile, "utf8");
-			const deps = {
-				biomeClient: new BiomeClient(),
-				ruffClient: new RuffClient(),
-				fixedThisTurn: new Set(),
-			};
-			const result = await runAutofix(absFile, workspace, getFlag, dbg, deps);
-			const after = fs.readFileSync(absFile, "utf8");
-			if (verbose) {
-				console.error(
-					`[${fx.lang}] attempted=[${result.attemptedTools.join(",")}] applied=[${result.autofixTools.join(",")}] fixedCount=${result.fixedCount}${result.skipReason ? ` skip=${result.skipReason}` : ""}`,
-				);
-			}
-			const attempted = result.attemptedTools.includes(fx.tool);
-			if (!attempted) {
+			const { before, after, result } = await autofixRow(autofix, fx, verbose);
+			if (!result.attemptedTools.includes(fx.tool)) {
 				push(
 					"skip",
 					result.attemptedTools.length
 						? `expected '${fx.tool}' not policy-selected (attempted: ${result.attemptedTools.join(",")})`
 						: `no safe-autofix tool selected${result.skipReason ? ` (${result.skipReason})` : ""}`,
 				);
-			} else if (result.fixedCount > 0 && before !== after) {
+			} else if (
+				result.fixedCount > 0 &&
+				before !== after &&
+				(fx.expected === undefined || after === fx.expected)
+			) {
 				push(
 					"pass",
 					`${fx.tool} applied a safe fix (${result.autofixTools.join(",")})`,
@@ -9077,19 +9834,20 @@ async function runAutofixSmoke({ langs, install, verbose }) {
 			} else {
 				push(
 					"fail",
-					`${fx.tool} attempted but applied no fix / file unchanged`,
+					`${fx.tool} attempted but applied no fix, or not the expected one`,
 				);
 			}
 		} catch (err) {
 			push("fail", `error: ${err?.message ?? err}`);
-		} finally {
-			safeRm(workspace);
 		}
 	}
 
-	return report(rows, "Autofix (policy-select → safe --fix)", {
+	const failures = report(rows, "Autofix (policy-select → safe --fix)", {
 		expected: asked(langs, selected, AUTOFIX_FIXTURES),
 	});
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return floorBreach ? failures + 1 : failures;
 }
 
 /**
@@ -9250,12 +10008,14 @@ async function main() {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		cascadeStep,
 		timesOut,
 		lensFull,
 		format,
 		resolution,
 		testRunners,
 		autofix,
+		linters,
 		tier1,
 		minPass,
 		installRegistry,
@@ -9307,6 +10067,7 @@ async function main() {
 			langs,
 			install,
 			verbose,
+			cascadeStep,
 			timesOut,
 			minPass,
 		})) > 0
@@ -9330,8 +10091,14 @@ async function main() {
 		return (await runTestRunnerSmoke({ verbose })) > 0 ? 1 : 0;
 	}
 
+	if (linters) {
+		return runLinterSmoke({ langs, install, verbose, minPass });
+	}
+
 	if (autofix) {
-		return (await runAutofixSmoke({ langs, install, verbose })) > 0 ? 1 : 0;
+		return (await runAutofixSmoke({ langs, install, verbose, minPass })) > 0
+			? 1
+			: 0;
 	}
 
 	const distEntry = path.join(
@@ -9375,9 +10142,6 @@ async function main() {
 		return 2;
 	}
 
-	// Disable delta filtering so every applicable runner reports its full output.
-	const pi = { getFlag: (flag) => (flag === "no-delta" ? true : undefined) };
-
 	const rows = liveRows();
 	for (const fixture of tracked(selected)) {
 		if (install && ensureTool) {
@@ -9390,95 +10154,63 @@ async function main() {
 				}
 			}
 		}
-		const workspace = copyDirToTemp(fixture.dir);
-		const absFile = path.join(workspace, fixture.file);
-		const previousProcessCwd = process.cwd();
 		try {
-			const dispatchCwd = fixtureDispatchCwd(fixture, workspace);
-			if (fixture.lang === "yaml-cwd") {
-				// #2691 recurrence: the host cwd is a decoy. The runner must use
-				// the dispatch cwd when yamllint discovers its configuration.
-				const decoy = path.join(workspace, "host-cwd-decoy");
-				fs.mkdirSync(decoy);
-				fs.writeFileSync(
-					path.join(decoy, ".yamllint"),
-					"rules:\n  key-ordering: disable\n",
-				);
-				process.chdir(decoy);
-			}
-			const { runners } = await dispatchLintDetailed(absFile, dispatchCwd, pi, {
-				blockingOnly: false,
-			});
-			if (verbose) {
-				const desc = runners
-					.map((r) => {
-						const { status, failureKind, failureMessage } = r.result;
-						const skipWhy =
-							status === "skipped"
-								? [
-										r.result.skipReason,
-										r.result.skipFault,
-										r.result.primaryUnavailableCause,
-									]
-										.filter(Boolean)
-										.join("/")
-								: "";
-						const why =
-							status === "failed" && failureKind
-								? `(${failureKind}: ${(failureMessage ?? "").slice(0, 100)})`
-								: skipWhy
-									? `(${skipWhy})`
-									: "";
-						return `${r.runnerId}:${status}${why}`;
-					})
-					.join(", ");
-				console.error(
-					`[${fixture.lang}] executed runners: ${desc || "(none)"}`,
-				);
-			}
-			for (const target of fixture.targets) {
-				const outcome = runners.find((r) => r.runnerId === target);
-				const verdict = classify(outcome);
-				if (fixture.expectedCwd && verdict.state !== "skip") {
-					try {
-						await assertCwdResolutionLog(fixture, workspace, "runner", target);
-					} catch (err) {
-						verdict.state = "fail";
-						verdict.detail = err?.message ?? String(err);
+			await dispatchRow(
+				dispatchLintDetailed,
+				fixture,
+				{},
+				async ({ runners }, workspace) => {
+					if (verbose) logRunners(fixture.lang, runners);
+					for (const target of fixture.targets) {
+						const outcome = runners.find((r) => r.runnerId === target);
+						const verdict = classify(outcome);
+						if (fixture.expectedCwd && verdict.state !== "skip") {
+							try {
+								await assertCwdResolutionLog(
+									fixture,
+									workspace,
+									"runner",
+									target,
+								);
+							} catch (err) {
+								verdict.state = "fail";
+								verdict.detail = err?.message ?? String(err);
+							}
+						}
+						// Step 2: a tool that ran clean but found nothing on a known defect fails.
+						if (
+							step2 &&
+							verdict.state === "pass" &&
+							fixture.expectDiagnostic &&
+							verdict.diags === 0
+						) {
+							verdict.state = "fail";
+							verdict.detail =
+								"ran clean but produced no diagnostic on known defect";
+						}
+						if (
+							step2 &&
+							verdict.state === "pass" &&
+							fixture.expectRule &&
+							!outcome?.result.diagnostics.some(
+								(diagnostic) => diagnostic.rule === fixture.expectRule,
+							)
+						) {
+							verdict.state = "fail";
+							verdict.detail = `did not produce expected ${fixture.expectRule} diagnostic`;
+						}
+						if (
+							verdict.state === "pass" &&
+							fixture.expectDiagnosticCount !== undefined &&
+							verdict.diags !== fixture.expectDiagnosticCount
+						) {
+							verdict.state = "fail";
+							verdict.detail = `expected exactly ${fixture.expectDiagnosticCount} diagnostic(s), got ${verdict.diags}`;
+						}
+						rows.push({ lang: fixture.lang, runner: target, ...verdict });
 					}
-				}
-				// Step 2: a tool that ran clean but found nothing on a known defect fails.
-				if (
-					step2 &&
-					verdict.state === "pass" &&
-					fixture.expectDiagnostic &&
-					verdict.diags === 0
-				) {
-					verdict.state = "fail";
-					verdict.detail =
-						"ran clean but produced no diagnostic on known defect";
-				}
-				if (
-					step2 &&
-					verdict.state === "pass" &&
-					fixture.expectRule &&
-					!outcome?.result.diagnostics.some(
-						(diagnostic) => diagnostic.rule === fixture.expectRule,
-					)
-				) {
-					verdict.state = "fail";
-					verdict.detail = `did not produce expected ${fixture.expectRule} diagnostic`;
-				}
-				if (
-					verdict.state === "pass" &&
-					fixture.expectDiagnosticCount !== undefined &&
-					verdict.diags !== fixture.expectDiagnosticCount
-				) {
-					verdict.state = "fail";
-					verdict.detail = `expected exactly ${fixture.expectDiagnosticCount} diagnostic(s), got ${verdict.diags}`;
-				}
-				rows.push({ lang: fixture.lang, runner: target, ...verdict });
-			}
+				},
+			);
 		} catch (err) {
 			for (const target of fixture.targets) {
 				rows.push({
@@ -9489,9 +10221,6 @@ async function main() {
 					diags: 0,
 				});
 			}
-		} finally {
-			process.chdir(previousProcessCwd);
-			safeRm(workspace);
 		}
 	}
 

@@ -42,6 +42,7 @@
  * it rather than absorbing it.
  */
 
+import { untilAborted } from "./deadline-utils.js";
 import { spawnAbortScope, spawnCooldownScope } from "./spawn-abort-scope.js";
 
 /** Options for one {@link SingleFlight} instance. */
@@ -74,6 +75,13 @@ export interface SingleFlightOptions {
 	 * An arbitrarily large burst still costs at most two passes (#1687).
 	 */
 	coalesceTrailing?: boolean;
+	/**
+	 * Let a caller whose own abort scope (a tool call's Esc, #5097) fires stop
+	 * waiting at once: its `run` rejects with the signal's reason. The flight
+	 * runs on for every other caller. Leave it off where the caller is itself
+	 * inside a shared flight, whose other callers the rejection would reach.
+	 */
+	releaseAbortedCallers?: boolean;
 }
 
 /** A keyed at-most-one-in-flight registry. */
@@ -128,7 +136,11 @@ interface Flight<T> {
 export function createSingleFlight<T>(
 	options: SingleFlightOptions = {},
 ): SingleFlight<T> {
-	const { generation: readGeneration, coalesceTrailing = false } = options;
+	const {
+		generation: readGeneration,
+		coalesceTrailing = false,
+		releaseAbortedCallers = false,
+	} = options;
 	const flights = new Map<string, Flight<T>>();
 
 	const currentGeneration = (): number => readGeneration?.() ?? 0;
@@ -152,6 +164,20 @@ export function createSingleFlight<T>(
 		flights.delete(key);
 	};
 
+	// One caller's wait on a shared flight. Read at call time, so it is that
+	// caller's scope and never the starter's.
+	const left = Symbol("left");
+	const wait = (promise: Promise<T>): Promise<T> => {
+		const signal = releaseAbortedCallers
+			? spawnAbortScope.getStore()
+			: undefined;
+		if (!signal) return promise;
+		return untilAborted(promise, signal, left).then((value) => {
+			if (value === left) throw signal.reason;
+			return value as T;
+		});
+	};
+
 	const run = (key: string, fn: () => Promise<T>): Promise<T> => {
 		const existing = flights.get(key);
 		// Sharing requires BOTH a running flight and a matching generation. A
@@ -168,7 +194,7 @@ export function createSingleFlight<T>(
 			// without it, it shares the running pass. Either way it never starts a
 			// second flight.
 			if (coalesceTrailing) existing.rerunRequested = true;
-			return existing.promise;
+			return wait(existing.promise);
 		}
 
 		// The shared handle is built BEFORE `fn` runs and BEFORE the map entry is
@@ -242,7 +268,7 @@ export function createSingleFlight<T>(
 				fail(error);
 			},
 		);
-		return flight.promise;
+		return wait(flight.promise);
 	};
 
 	return {
@@ -252,4 +278,30 @@ export function createSingleFlight<T>(
 		size: () => flights.size,
 		clear: () => flights.clear(),
 	};
+}
+
+/**
+ * Whether `error` is the current caller's own release
+ * (`releaseAbortedCallers`): its scope aborted and `error` is that signal's
+ * reason. Any other error thrown after the abort is not.
+ */
+export function isCallerRelease(error: unknown): boolean {
+	const signal = spawnAbortScope.getStore();
+	return signal?.aborted === true && error === signal.reason;
+}
+
+/**
+ * For a caller that promises not to throw: `undefined` when the rejection is
+ * this caller's own release ({@link isCallerRelease}), so it can answer
+ * "cancelled". Every other rejection still propagates.
+ */
+export async function unlessReleased<T>(
+	wait: Promise<T>,
+): Promise<T | undefined> {
+	try {
+		return await wait;
+	} catch (error) {
+		if (isCallerRelease(error)) return undefined;
+		throw error;
+	}
 }

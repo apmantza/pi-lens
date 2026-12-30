@@ -43,6 +43,8 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 
 	// #4483: files whose pre-edit linter capture is still running. Each capture
 	// adds its own file before its linters run and deletes it in `finally`.
+	"clients/dispatch/late-delta.ts#deltaSession:fb762f62":
+		"`running`: one entry per file with a post-write dispatch in flight; dispatchForFile releases it in finally, and resetLateDelta clears it",
 	"clients/dispatch/integration.ts#preEditCaptureFacts:3fc075f7":
 		"one key per pre-edit capture still running; the capture deletes its own key in finally once its linters settle (each runner has its own spawn timeout)",
 	// #4403 round 5 (V1): the primaries whose cascade "no language server
@@ -467,14 +469,12 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/dispatch/runners/helm-render.ts#37e3b6ea",
 		"clients/dispatch/runners/tree-sitter.ts#41fffd47",
 		"clients/dispatch/runners/utils/runner-helpers.ts#discoverManagedTool:15947de8",
-		"clients/dispatch/runners/utils/runner-helpers.ts#installAttemptsByCwd:bbf98ee1",
-		"clients/dispatch/runners/utils/runner-helpers.ts#resolveInstallInFlightByCwd:4905867e",
+		"clients/dispatch/runners/utils/runner-helpers.ts#resolveInstallFlight:4905867e",
 		"clients/dispatch/runners/utils/runner-helpers.ts#correctedAvailabilityByCwd:a46e032f",
 		"clients/file-utils.ts#createProjectIgnoreMatcher:32d2341a",
 		"clients/file-utils.ts#isRecordableProjectPath:f343d35d",
 		"clients/file-kinds.ts#TERRAGRUNT_FILENAMES:1c874cb6",
 		"clients/installer/index.ts#INSTALL_LOCK_GENERATIONS:9a7bea23",
-		"clients/installer/index.ts#ensureInFlight:365bfb43",
 		"clients/installer/index.ts#getInstallFailureReason:d74e98d9",
 		"clients/installer/index.ts#getInstallAttempt:c20998b0",
 		"clients/installer/index.ts#_probeCacheChangeGeneration:1040840d",
@@ -485,6 +485,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		// that call settles and cleared by the test reset. The Set is empty when idle.
 		"clients/installer/index.ts#_probeCacheChangeVersions:119f05be",
 		"clients/installer/index.ts#_probeCacheChanges:509e90ff",
+		"clients/installer/index.ts#resetProbeCacheStateForTesting:79f5f4d2",
 		"clients/installer/index.ts#parsePinnedVersion:e8cefebf",
 		"clients/installer/index.ts#resolvePlatformPackageBinary:0c6ca0e4",
 		"clients/installer/index.ts#lastResolveTransient:9af2cc3b",
@@ -543,8 +544,6 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/dispatch/runners/rust-clippy.ts#makeClippyProbe:e3811ba4",
 		"clients/dispatch/runners/utils/runner-helpers.ts#managedNodeToolCandidates:ee842ef8",
 		"clients/dispatch/runners/utils/runner-helpers.ts#managedBinaryVerdicts:85753e76",
-		"clients/extension-log.ts#consoleGuardInstalled:388c75ce",
-		"clients/extension-log.ts#originalConsoleMethods:a8a25bd1",
 		"clients/file-utils.ts#pendingDataDirMigrations:08bb01e0",
 		"clients/formatters.ts#WHICH_BUDGET_MS:5a871b6c",
 		"clients/formatters.ts#whichLatchByCommand:29c61033",
@@ -553,8 +552,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/git-tracked-ignore.ts#CACHE_TTL_MS:09e66f4f",
 		"clients/git-tracked-ignore.ts#fetchTrackedFiles:0fc016d7",
 		"clients/git-tracked-ignore.ts#_trackedCache:644b24a0",
-		"clients/installer/index.ts#getToolVerificationTimeout:98a16a39",
-		"clients/installer/index.ts#_peekEnsureInFlightForTesting:79f5f4d2",
+		"clients/installer/index.ts#ensureFlight:365bfb43",
 		"clients/latency-logger.ts#_setRecentPhasesForTest:b45c37e8",
 		"clients/latency-logger.ts#resetCurrentPhaseForSession:9d04beac",
 		// #6508: WeakMap keyed by the live connection, one number each.
@@ -586,7 +584,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/review-graph/builder.ts#graphPersistMaxElements:3fa83153",
 		"clients/review-graph/builder.ts#_pendingPersist:d3cd46a3",
 		"clients/review-graph/builder.ts#_persistTimers:20f4929d",
-		"clients/review-graph/builder.ts#ensurePersistExitHook:4266a6c4",
+		"clients/review-graph/builder.ts#flushReviewGraphPersistsForExitForTests:4266a6c4",
 		"clients/review-graph/builder.ts#dedupeResolvedEdges:8f3325e5",
 		"clients/sgconfig.ts#parseRuleDocuments:c3278646",
 		"clients/smells-rollup.ts#shouldCheckSmellsThisTurn:a818f473",

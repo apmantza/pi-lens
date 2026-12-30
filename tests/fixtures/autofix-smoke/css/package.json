@@ -1,0 +1,7 @@
+{
+  "name": "autofix-smoke",
+  "version": "1.0.0",
+  "devDependencies": {
+    "stylelint": "16.0.0"
+  }
+}

@@ -24,6 +24,19 @@ import type { RuleId } from "./spec-contract.js";
 interface AbandonedPull {
 	readonly told: number;
 	readonly request: Promise<unknown>;
+	/** #6162: set for a pull left open for its late reply, until its ceiling. */
+	open?: OpenPull;
+}
+
+/** #6162: a timed-out pull that is not cancelled yet. Its `request` settles
+ *  with what the reply stored, so a repeat ask can wait on it. */
+export interface OpenPull {
+	/** The pull generation at the send: a later one discards the reply. */
+	readonly generation: number;
+	/** Sends `$/cancelRequest`. */
+	readonly cancel: () => void;
+	/** After this long it is cancelled and no longer holds a new ask back. */
+	readonly ceilingMs: number;
 }
 
 /** #1889: with this many abandoned pulls open, a source sends no more. A pull
@@ -54,6 +67,8 @@ interface EvidenceState {
 	pullResultIds: Map<string, string>;
 	pullGenerations?: Map<string, number>;
 	pullRequestSequences?: Map<string, number>;
+	/** #6162: when each source last answered for a path, by source key. */
+	pullAnswerSerials?: Map<string, number>;
 	lastPullRequestSequence?: number;
 	abandonedPullRequests?: Map<string, AbandonedPull[]>;
 	toldRevision?: number;
@@ -145,6 +160,7 @@ export interface DiagnosticEvidence {
 	readonly pullResultIds: ReadonlyMap<string, string>;
 	readonly pullGenerations: ReadonlyMap<string, number> | undefined;
 	readonly pullRequestSequences: ReadonlyMap<string, number> | undefined;
+	readonly pullAnswerSerials: ReadonlyMap<string, number> | undefined;
 	readonly lastPullRequestSequence: number | undefined;
 	readonly abandonedPullRequests:
 		| ReadonlyMap<string, readonly AbandonedPull[]>
@@ -203,6 +219,7 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		documentPullDiagnosticsBySource: new Map(),
 		pullGenerations: new Map(),
 		pullRequestSequences: new Map(),
+		pullAnswerSerials: new Map(),
 		workspacePullResultCache: new Map(),
 	};
 	const view: DiagnosticEvidence = {
@@ -253,6 +270,9 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 		get pullRequestSequences() {
 			return data.pullRequestSequences;
+		},
+		get pullAnswerSerials() {
+			return data.pullAnswerSerials;
 		},
 		get lastPullRequestSequence() {
 			return data.lastPullRequestSequence;
@@ -479,16 +499,39 @@ export function pullGenerationFor(
 	return dataOf(state).pullGenerations?.get(normalizedPath) ?? 0;
 }
 
+/** #6162: a place in the one order of sends, answers and resyncs. */
+export function takeAnswerSerial(): number {
+	return ++answerSerials.last;
+}
+
+/** #6162: whether a report sent at `sentSerial` is too old for a path it did
+ *  not ask about: the path was resynced or closed since. A `late` report, one
+ *  past our limit, also yields to an answer the same source gave after the send;
+ *  in time, the last answer wins. A push or another source never counts: their
+ *  findings are stored beside this source's, not over them. */
+export function movedSinceSerial(
+	state: LSPClientState,
+	normalizedPath: string,
+	identifier: string | undefined,
+	sentSerial: number,
+	late: boolean,
+): boolean {
+	const answered = dataOf(state).pullAnswerSerials?.get(
+		pullSourceKey(normalizedPath, identifier),
+	);
+	return (
+		pullGenerationFor(state, normalizedPath) > sentSerial ||
+		(late && (answered ?? 0) > sentSerial)
+	);
+}
+
 function bumpPullGeneration(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
 	const evidence = dataOf(state);
 	if (!evidence.pullGenerations) evidence.pullGenerations = new Map();
-	evidence.pullGenerations.set(
-		normalizedPath,
-		(evidence.pullGenerations.get(normalizedPath) ?? 0) + 1,
-	);
+	evidence.pullGenerations.set(normalizedPath, takeAnswerSerial());
 }
 
 /** #1667: claim the newest-request slot for a source and return the claim.
@@ -504,6 +547,21 @@ export function claimPullRequestSequence(
 	evidence.lastPullRequestSequence = next;
 	evidence.pullRequestSequences.set(sourceKey, next);
 	return next;
+}
+
+/** #6162: did a pull for this path go out after the claim `since`? Read from the
+ *  claims, because the outcome of a round that asked twice names only the last. */
+export function pullSentSince(
+	state: LSPClientState,
+	normalizedPath: string,
+	since: number,
+): boolean {
+	const prefix = `${normalizedPath}${PULL_SOURCE_KEY_SEPARATOR}`;
+	return [...(dataOf(state).pullRequestSequences?.keys() ?? [])].some(
+		(key) =>
+			(key === normalizedPath || key.startsWith(prefix)) &&
+			(dataOf(state).pullRequestSequences?.get(key) ?? 0) > since,
+	);
 }
 
 export function isNewestPullRequest(
@@ -535,6 +593,7 @@ export function retirePullSource(
 	for (const source of [
 		dataOf(state).pullResultIds,
 		dataOf(state).pullRequestSequences,
+		dataOf(state).pullAnswerSerials,
 	]) {
 		if (!source) continue;
 		for (const key of source.keys()) {
@@ -572,6 +631,21 @@ export function bumpDiagnosticsVersion(
 	);
 }
 
+/** #6162: one serial per answer in this process, so a restarted server's first
+ *  answer is newer than its predecessor's last, whichever module copy took it. */
+const answerSerials = getProcessSingleton<{ last: number }>(
+	"lsp-diagnostic-answer-serial",
+	1,
+	() => ({ last: 0 }),
+);
+
+/** #6162: the server answered for the path: a publication, or any accepted pull
+ *  report, `unchanged` included. A retired source is no answer. */
+function noteAnswerSerial(state: LSPClientState, normalizedPath: string): void {
+	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
+	if (ledger) ledger.answerSerial = ++answerSerials.last;
+}
+
 /** #6230 L2: the per-path send ledger. The send ordinal is the sole identity
  *  of a version-less publication; arrivals pair to owed sends in order. */
 export interface StoredAnswerStamp {
@@ -605,6 +679,8 @@ export interface PathSendLedger {
 	owedSince?: number;
 	/** When the latest publication arrived. */
 	lastPublishedAt?: number;
+	/** #6162: which answer was this path's latest. A send keeps it. */
+	answerSerial?: number;
 	/** #6524: a publication arrived since the latest send. */
 	publishedSinceSend?: boolean;
 	/** #6524: a clear no send of this file explains arrived since the latest
@@ -1370,18 +1446,63 @@ export function trackAbandonedPullRequest(
 	sourceKey: string,
 	request: Promise<unknown>,
 	told: number,
+	kept?: OpenPull,
 ): void {
 	const evidence = dataOf(state);
 	evidence.abandonedPullRequests ??= new Map();
 	const open = evidence.abandonedPullRequests;
-	const pull: AbandonedPull = { told, request };
+	const pull: AbandonedPull = { told, request, ...(kept && { open: kept }) };
 	open.set(sourceKey, [...(open.get(sourceKey) ?? []), pull]);
 	const release = () => {
 		const left = (open.get(sourceKey) ?? []).filter((one) => one !== pull);
 		if (left.length > 0) open.set(sourceKey, left);
 		else open.delete(sourceKey);
 	};
-	request.then(release, release);
+	// The ceiling only asks. A server that ends the request frees the slot; one
+	// that never does stays counted, and nothing waits on it any more.
+	const ceiling =
+		kept &&
+		setTimeout(() => {
+			kept.cancel();
+			delete pull.open;
+		}, kept.ceilingMs);
+	ceiling?.unref?.();
+	const settled = () => {
+		if (ceiling) clearTimeout(ceiling);
+		release();
+	};
+	request.then(settled, settled);
+}
+
+/** #6162: the open pull a repeat of the same question may wait on. */
+export function openPullToJoin(
+	state: LSPClientState,
+	sourceKey: string,
+	normalizedPath: string,
+): Promise<unknown> | undefined {
+	const told = toldRevisionOf(state);
+	const generation = pullGenerationFor(state, normalizedPath);
+	return dataOf(state)
+		.abandonedPullRequests?.get(sourceKey)
+		?.find((pull) => pull.told === told && pull.open?.generation === generation)
+		?.request;
+}
+
+/** #6162: cancel the pulls left open for one document (its server was told
+ *  newer content, or it closed), or all of them (shutdown). */
+export function cancelOpenPulls(
+	state: LSPClientState,
+	normalizedPath?: string,
+): void {
+	for (const [sourceKey, pulls] of dataOf(state).abandonedPullRequests ?? []) {
+		if (
+			normalizedPath !== undefined &&
+			sourceKey !== normalizedPath &&
+			!sourceKey.startsWith(`${normalizedPath}${PULL_SOURCE_KEY_SEPARATOR}`)
+		)
+			continue;
+		for (const pull of pulls) pull.open?.cancel();
+	}
 }
 
 /**
@@ -1634,6 +1755,7 @@ export function storePushAnswer(
 		});
 	}
 	bumpDiagnosticsVersion(state, normalizedPath);
+	noteAnswerSerial(state, normalizedPath);
 	const ledger = dataOf(state).sendLedgers?.get(normalizedPath);
 	if (ledger) {
 		if (docVersion === undefined) {
@@ -1782,6 +1904,13 @@ export function datePullAnswer(
 	dataOf(state).documentPullDiagnosticTimestamps.set(
 		normalizedPath,
 		answeredAt,
+	);
+	noteAnswerSerial(state, normalizedPath);
+	const evidence = dataOf(state);
+	evidence.pullAnswerSerials ??= new Map();
+	evidence.pullAnswerSerials.set(
+		pullSourceKey(normalizedPath, identifier),
+		takeAnswerSerial(),
 	);
 	const answer = pulledAnswer(state, normalizedPath, identifier);
 	noteAnsweredUnder(state, answer, revision);

@@ -62,6 +62,7 @@ export function makeLspServiceDouble(
 		getAliveServerIds: vi.fn(() => []),
 		getStatus: vi.fn(() => []),
 		getAdvertisedCommands: vi.fn(async () => []),
+		getDocumentUri: vi.fn(() => undefined),
 		getHeldSend: vi.fn(HELD_SEND.getHeldSend),
 		getCapabilitySnapshots: vi.fn(async () => []),
 		getClientForFile: vi.fn(async () => undefined),
@@ -71,6 +72,7 @@ export function makeLspServiceDouble(
 		getOperationSupport: vi.fn(() => undefined),
 		isDocumentOpen: vi.fn(() => false),
 		notifyExternalFileChange: vi.fn(async () => undefined),
+		notifyOutOfBandFileChanges: vi.fn(() => undefined),
 		sendDeletedFiles: vi.fn(() => undefined),
 		announceCreatedFiles: vi.fn(() => undefined),
 		// #4532 gap 13: `lsp_diagnostics` forces a drift sweep before it answers.

@@ -48,6 +48,10 @@ import {
 	pullDiagnosticSources,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
+import {
+	movedSinceSerial,
+	takeAnswerSerial,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
@@ -920,6 +924,20 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 		const { answer } = await lateReport([diagnostic(2, "fixed")], []);
 
 		expect(await answer()).toEqual([]);
+	});
+
+	// #6162: two sources of one server keep separate slices, so an answer of one
+	// says nothing about a late report of the other.
+	it("a late report yields only to a newer answer of its own source", async () => {
+		const { state, pull } = await emptySources(new Set(["bare", "syntax"]));
+		const sent = takeAnswerSerial();
+		await pull();
+		const moved = (identifier: string, late: boolean) =>
+			movedSinceSerial(state, TEST_KEY, identifier, sent, late);
+
+		expect(moved("semantic", true)).toBe(true);
+		expect(moved("syntax", true)).toBe(false);
+		expect(moved("semantic", false)).toBe(false);
 	});
 
 	it("a retired source leaves no date behind", async () => {

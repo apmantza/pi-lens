@@ -8,7 +8,7 @@
  * languages where an import maps cleanly to a file:
  *
  *   - relative file paths   : ruby (require_relative), zig (@import), bash
- *                             (source/.), dart (relative `import`)
+ *                             (source/.), dart (relative and own-package `import`)
  *   - package/module roots  : python (dotted → package file), java (package →
  *                             source-root file), go (import path → package DIR's
  *                             .go files)
@@ -25,6 +25,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readBoundedFile } from "../bounded-file-read.js";
+import { recordDegradationOnce } from "../degradation-ledger.js";
+import { load as loadYaml } from "../deps/js-yaml.js";
 import { readProjectJson } from "../json-cache-read.js";
 import { isUnderDir, normalizeMapKey, walkUpDirs } from "../path-utils.js";
 import {
@@ -108,9 +110,57 @@ function resolveRelative(
 	return firstExistingFile(cwd, [base, ...exts.map((e) => base + e)]);
 }
 
+/** The `name` of a pubspec.yaml, or undefined when it cannot be read. */
+function pubspecName(manifestPath: string): string | undefined {
+	try {
+		const read = readBoundedFile(manifestPath);
+		if (read.kind !== "ok") throw new Error(read.kind);
+		return (loadYaml(read.text) as { name?: string } | null)?.name;
+	} catch (err) {
+		recordDegradationOnce({
+			kind: "review-graph-manifest-unreadable",
+			subject: manifestPath,
+			reason: err instanceof Error ? err.message : String(err),
+		});
+		return undefined;
+	}
+}
+
+/** #6706: `package:<own name>/x` is `lib/x` of the nearest pubspec.yaml. */
+function resolveDartPackage(
+	cwd: string,
+	filePath: string,
+	source: string,
+): string[] {
+	const [name, ...rest] = source.slice("package:".length).split("/");
+	for (const dir of walkUpDirs(path.dirname(filePath))) {
+		const manifest = path.join(dir, "pubspec.yaml");
+		if (!isFile(manifest)) {
+			// Only an absent manifest lets the walk go on (#6706); what is there
+			// but is no file fails the read below, on the record.
+			try {
+				if (!fs.statSync(manifest, { throwIfNoEntry: false })) continue;
+			} catch (err) {
+				recordDegradationOnce({
+					kind: "review-graph-manifest-unreadable",
+					subject: manifest,
+					reason: err instanceof Error ? err.message : String(err),
+				});
+				return [];
+			}
+		}
+		return pubspecName(manifest) === name
+			? firstExistingFile(cwd, [path.join(dir, "lib", ...rest)])
+			: [];
+	}
+	return [];
+}
+
 function resolveDart(cwd: string, filePath: string, source: string): string[] {
-	// package: / dart: imports are SDK/pub deps, not project files.
-	if (source.startsWith("package:") || source.startsWith("dart:")) return [];
+	// dart: is the SDK; another package: is a pub dependency.
+	if (source.startsWith("dart:")) return [];
+	if (source.startsWith("package:"))
+		return resolveDartPackage(cwd, filePath, source);
 	return resolveRelative(cwd, filePath, source, [".dart"]);
 }
 

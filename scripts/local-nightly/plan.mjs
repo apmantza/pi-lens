@@ -38,19 +38,28 @@ function serversOf(fx) {
 	return primary ? [primary.id] : [];
 }
 
-const LAYERS = {
-	lsp: harness.LSP_FIXTURES,
-	"lsp-gate": harness.lspGatePopulation().gated,
-	"lens-full": harness.lensFullPopulation(),
-	"lsp-cascade": CASCADE_FIXTURES,
-	"lsp-budgets": harness.productionBudgetPopulation(),
-};
+// #6475: the linter layer is alone, so its names pick no server to provision.
+const linterPopulation = async () => ({
+	linters: (await load("scripts/lib/smoke-linter-events.mjs"))
+		.linterNames()
+		.map((lang) => ({ lang })),
+});
+const LAYERS =
+	layerList === "linters"
+		? await linterPopulation()
+		: {
+				lsp: harness.LSP_FIXTURES,
+				"lsp-gate": harness.lspGatePopulation().gated,
+				"lens-full": harness.lensFullPopulation(),
+				"lsp-cascade": CASCADE_FIXTURES,
+				"lsp-budgets": harness.productionBudgetPopulation(),
+			};
 
 const { layers, servers, unknown } = select(
 	LAYERS,
 	layerList.split(","),
 	names,
-	serversOf,
+	layerList === "linters" ? () => [] : serversOf,
 );
 if (unknown.length > 0) {
 	console.error(`no fixture and no server is named: ${unknown.join(", ")}`);

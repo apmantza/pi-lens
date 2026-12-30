@@ -19,7 +19,9 @@ import * as path from "node:path";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { findNodeToolBinary } from "./package-manager.js";
 import { isFullyQualified, isUnderDir, normalizeMapKey } from "./path-utils.js";
-import { safeSpawnAsync } from "./safe-spawn.js";
+import { safeSpawnAsync, type SpawnResult } from "./safe-spawn.js";
+import { skipUnlessToolRan } from "./dispatch/runners/utils/tool-failure.js";
+import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
 import { getIsolatedNpxSpawnOptions } from "./tool-probe.js";
 import {
@@ -79,6 +81,20 @@ export function buildMadgeArgs(target: string, projectRoot: string): string[] {
 	// writes.
 	args.push("--json", target);
 	return args;
+}
+
+/**
+ * #6733: whether a madge run reached no answer, recorded once. madge exits 1
+ * both for a graph with cycles (JSON on stdout) and for an error (stderr, no
+ * stdout).
+ */
+function madgeRunFailed(result: SpawnResult): boolean {
+	return (
+		skipUnlessToolRan("madge", {
+			result,
+			exitCodes: { ran: [1] },
+		}) !== null
+	);
 }
 
 /**
@@ -353,7 +369,9 @@ export { mapWithConcurrency };
 export class DependencyChecker {
 	/** Transient-aware availability memo — see `ensureAvailable` (#1467). */
 	private readonly availabilityLatch = createAvailabilityLatch();
-	private ensureInFlight: Promise<boolean> | null = null;
+	private readonly ensureFlight = createSingleFlight<boolean>({
+		releaseAbortedCallers: true,
+	});
 	private checkInFlight = new Map<string, Promise<DepCheckResult>>();
 	private scanInFlight = new Map<
 		string,
@@ -547,14 +565,7 @@ export class DependencyChecker {
 	async ensureAvailable(cwd = process.cwd()): Promise<boolean> {
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		if (this.ensureInFlight) return this.ensureInFlight;
-
-		this.ensureInFlight = this.doEnsureAvailable(cwd);
-		try {
-			return await this.ensureInFlight;
-		} finally {
-			this.ensureInFlight = null;
-		}
+		return this.ensureFlight.run("madge", () => this.doEnsureAvailable(cwd));
 	}
 
 	private async doEnsureAvailable(cwd: string): Promise<boolean> {
@@ -829,10 +840,7 @@ export class DependencyChecker {
 				},
 			);
 
-			if (result.error) {
-				this.log(`Check error: ${result.error.message}`);
-				return { ok: false };
-			}
+			if (madgeRunFailed(result)) return { ok: false };
 
 			// madge resolves its printed members against the TARGET, which this
 			// lane points at a single FILE, so they come back relative to that
@@ -1179,10 +1187,7 @@ export class DependencyChecker {
 				},
 			);
 
-			if (result.error) {
-				this.log(`Scan error: ${result.error.message}`);
-				return { circular: [], count: 0 };
-			}
+			if (madgeRunFailed(result)) return { circular: [], count: 0 };
 
 			// The scan's target IS `projectRoot`, so that is the base madge's
 			// relative members resolve against (#3428: this site used to read the

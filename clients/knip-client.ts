@@ -43,6 +43,7 @@ import {
 	localBinPath,
 } from "./package-manager.js";
 import { logSessionStart } from "./sessionstart-logger.js";
+import { createSingleFlight, unlessReleased } from "./single-flight.js";
 
 // --- Types ---
 
@@ -315,7 +316,9 @@ export class KnipClient {
 	 */
 	private readonly availabilityLatch = createAvailabilityLatch();
 	private knipCommand = "knip";
-	private ensureInFlight: Promise<boolean> | null = null;
+	private readonly ensureFlight = createSingleFlight<boolean>({
+		releaseAbortedCallers: true,
+	});
 	private log: (msg: string) => void;
 
 	/**
@@ -414,14 +417,7 @@ export class KnipClient {
 	async ensureAvailable(): Promise<boolean> {
 		const memo = this.availabilityLatch.read();
 		if (memo !== null) return memo;
-		if (this.ensureInFlight) return this.ensureInFlight;
-
-		this.ensureInFlight = this.doEnsureAvailable();
-		try {
-			return await this.ensureInFlight;
-		} finally {
-			this.ensureInFlight = null;
-		}
+		return this.ensureFlight.run("knip", () => this.doEnsureAvailable());
 	}
 
 	private async doEnsureAvailable(): Promise<boolean> {
@@ -551,11 +547,12 @@ export class KnipClient {
 		// managed probe — the shim is already on disk, and gating on
 		// `ensureAvailable()` would tell such a project to "npm install -D knip"
 		// whenever the MANAGED copy is missing (#1721).
-		if (
-			resolveProjectKnipBinary(targetDir) === null &&
-			!(await this.ensureAvailable())
-		) {
-			return this.unavailableResult();
+		if (resolveProjectKnipBinary(targetDir) === null) {
+			const available = await unlessReleased(this.ensureAvailable());
+			if (available === undefined) {
+				return { ...EMPTY_RESULT, summary: "Knip scan cancelled" };
+			}
+			if (!available) return this.unavailableResult();
 		}
 
 		const existing = this.inFlight.get(key);

@@ -50,35 +50,47 @@ import { getDispatchCascadeCacheStats } from "./dispatch/integration.js";
 import { getLspDocumentTextRetentionSnapshot } from "./lsp/client.js";
 import type { PersistWorkerHeapStatistics } from "./persist-worker-stats.js";
 import { getLspIdleEvictMs } from "./lsp/client-registry.js";
+import { getProcessSingleton } from "./process-singletons.js";
 import { sessionCell } from "./session-scope.js";
 
 /** Every N turns, emit one `memory_sample` latency.log line (#1123 item 2). */
 export const MEMORY_SAMPLE_TURN_INTERVAL = 10;
 
 const MAJOR_GC_KIND = constants.NODE_PERFORMANCE_GC_MAJOR;
-let settledHeapUsedBytes: number | null = null;
-let majorGcCount = 0;
-function recordMajorGc(): void {
-	settledHeapUsedBytes = process.memoryUsage().heapUsed;
-	majorGcCount += 1;
+
+interface SettledHeap {
+	usedBytes: number | null;
+	majorGcCount: number;
 }
-try {
-	const gcObserver = new PerformanceObserver((list) => {
-		for (const entry of list.getEntries()) {
-			const detail = (
-				entry as PerformanceEntry & {
-					detail?: { kind?: number };
+
+/**
+ * The heap right after the process's last major GC, and how many there were.
+ * One observer per process (#6749): an observer keeps its module copy alive, so
+ * one per evaluation kept every copy a `/reload` replaced. Later copies read
+ * the figures the first copy's observer records.
+ */
+const settledHeap = getProcessSingleton(
+	"memory-sampler-settled-heap",
+	1,
+	(): SettledHeap => {
+		const heap: SettledHeap = { usedBytes: null, majorGcCount: 0 };
+		try {
+			new PerformanceObserver((list) => {
+				for (const entry of list.getEntries()) {
+					const detail = (
+						entry as PerformanceEntry & { detail?: { kind?: number } }
+					).detail;
+					if (detail?.kind !== MAJOR_GC_KIND) continue;
+					heap.usedBytes = process.memoryUsage().heapUsed;
+					heap.majorGcCount += 1;
 				}
-			).detail;
-			if (detail?.kind === MAJOR_GC_KIND) {
-				recordMajorGc();
-			}
+			}).observe({ entryTypes: ["gc"] });
+		} catch {
+			// Embedded hosts may not expose GC performance entries.
 		}
-	});
-	gcObserver.observe({ entryTypes: ["gc"] });
-} catch {
-	// Embedded hosts may not expose GC performance entries.
-}
+		return heap;
+	},
+);
 
 /** True on turn 10, 20, 30, ... — never on turn 0 (nothing meaningful is
  *  resident yet at session start). Pure so the cadence is unit-testable
@@ -234,8 +246,8 @@ export function toMemoryProcessUsage(
 		heapTotalBytes: mem.heapTotal,
 		externalBytes: mem.external,
 		arrayBuffersBytes: mem.arrayBuffers,
-		heapSettledBytes: settledHeapUsedBytes,
-		heapSettledMajorGcCount: majorGcCount,
+		heapSettledBytes: settledHeap.usedBytes,
+		heapSettledMajorGcCount: settledHeap.majorGcCount,
 		externalNonBufferBytes: Math.max(0, mem.external - mem.arrayBuffers),
 		peakWorkingSetBytes:
 			typeof maxKb === "number" && Number.isFinite(maxKb) && maxKb > 0

@@ -23,6 +23,7 @@ import { writeFileAtomic } from "../atomic-write.js";
 import { acquireQuarantinePidFileLock } from "../bounded-pid-file-lock.js";
 import { hashContentBytes } from "../content-stamp.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
+import { timerDelay } from "../env-utils.js";
 import { DEFAULT_MAX_OUTPUT_BYTES } from "../spawn-output-cap.js";
 import type { LSPCodeAction, LSPDiagnostic } from "../lsp/client.js";
 import type { DiagnosticBinding } from "../lsp/diagnostic-binding.js";
@@ -465,6 +466,12 @@ export interface WarmDiagnosticsResponse {
 	 */
 	skipReason?: "outside-project-root";
 	/**
+	 * #6175: every primary server declares it reports no diagnostics
+	 * (`TouchFileResult.primaryNoDiagnostics`). Wording-only extra field; the
+	 * outcome is master's timed-out primary outcome.
+	 */
+	primaryNoDiagnostics?: true;
+	/**
 	 * #4645: the incumbent's own tsserver answer to "which project owns this
 	 * file", asked only when a row could be demoted by it. `diagnostics` stay the
 	 * server's raw rows: the reader runs the one demotion pipeline itself with
@@ -591,7 +598,7 @@ function requestOverWarmIpc<TResponse, TRequest extends object = object>(
 		socket.setEncoding("utf8");
 		const timer = setTimeout(
 			() => finish({ available: false, reason: "timeout" }),
-			timeoutMs,
+			timerDelay(timeoutMs),
 		);
 		timer.unref();
 		socket.on("connect", () => {

@@ -473,7 +473,7 @@ export interface SafeSpawnOptions {
 	/** Match output chunks before output-cap truncation can discard them. */
 	matchWhileStreaming?: RegExp;
 	/** Optional stdin payload. Supplying it always writes and closes stdin. */
-	input?: string;
+	input?: string | Buffer;
 	/**
 	 * Who pays when this spawn times out (#5413). A timeout of the spawn's own
 	 * budget arms the spawn-timeout cooldown for this identity. Omitted, the
@@ -1728,7 +1728,7 @@ function resolveWindowsCommand(
  */
 function isNpxCommand(command: string): boolean {
 	const base = command.split(/[\\/]/).pop() ?? command;
-	return /^npx(?:\.(?:cmd|exe|bat))?$/i.test(base);
+	return /^npx(?:\.(?:com|cmd|exe|bat))?$/i.test(base);
 }
 
 /**
@@ -2083,10 +2083,12 @@ function judgeSpawn(
 		};
 	}
 	const identity = options?.cooldown || spawnCooldownScope.getStore();
+	const tool =
+		identity?.tool ?? options?.resourceLabel ?? basenameForShape(command);
+	const root = unadmittedSpawnRoot();
 	recordDegradationOnce({
 		kind: "trust-refusal",
-		subject:
-			identity?.tool ?? options?.resourceLabel ?? basenameForShape(command),
+		subject: root === undefined ? tool : `${tool}:${realpathOrResolve(root)}`,
 		reason: PROJECT_CODE_REFUSED,
 	});
 	return {
@@ -3611,12 +3613,19 @@ export async function safeSpawnAsync(
 	// #5413: a child that used up its OWN budget is negative evidence about the
 	// tool, so the next edit does not hand it another one. A budget a deadline
 	// cut short, or one gone before the child started, says nothing about it.
-	if (cooldown && result.failure === "timeout" && ownBudget && timeout > 0) {
+	if (
+		cooldown &&
+		result.failure === "timeout" &&
+		ownBudget &&
+		timeout > 0 &&
+		cooldown.onTimeout?.() !== false
+	) {
 		noteSpawnTimeout({
 			tool: cooldown.tool,
 			command,
 			subject: cooldown.subject,
 			phase: cooldown.phase,
+			by: cooldown,
 			durationMs: timeout,
 			...(result.timeoutTeardown && { teardown: result.timeoutTeardown }),
 		});

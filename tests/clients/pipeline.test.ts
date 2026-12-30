@@ -23,6 +23,7 @@ import {
 import type { BiomeClient } from "../../clients/biome-client.js";
 import {
 	NO_ANALYZER_REASON,
+	faultResult,
 	noPrimaryCheckerReason,
 	type Diagnostic,
 } from "../../clients/dispatch/types.js";
@@ -37,6 +38,7 @@ import {
 } from "../../clients/pipeline.js";
 import {
 	readTranscript,
+	toldRow,
 	withToldTexts,
 } from "../../clients/transcript-delivery.js";
 import { renderPostAutofixNotice } from "../../clients/post-autofix-notice.js";
@@ -657,6 +659,45 @@ describe("Pipeline", () => {
 		expect(result.output).toContain("🔴 STOP — 1 issue(s) must be fixed");
 		expect(result.output).toContain(
 			"new in this edit → blocks in delta mode; pre-existing unused declarations only advise.",
+		);
+	});
+
+	it("records a blocker the STOP block tells as a told row (#6520)", async () => {
+		const filePath = createTempFile(
+			tmpDir,
+			"told-blocker.ts",
+			"const x = 1;\n",
+		);
+		const blocker: Diagnostic = {
+			id: "told-blocker",
+			rule: "told-rule",
+			message: "TOLD-BLOCKER-MARK",
+			filePath,
+			line: 1,
+			column: 1,
+			severity: "error",
+			semantic: "blocking",
+			tool: "lsp",
+		};
+		vi.mocked(dispatchLintWithResult).mockResolvedValue({
+			diagnostics: [blocker],
+			blockers: [blocker],
+			warnings: [],
+			baselineWarningCount: 0,
+			fixed: [],
+			resolvedCount: 0,
+			output: "",
+			blockerOutput: "",
+			verdict: CHECKED_BY_FIXTURE,
+			hasBlockers: true,
+		});
+		const result = await runPipeline(
+			createMockContext(filePath),
+			createMockDeps(),
+		);
+		expect(result.output).toContain("TOLD-BLOCKER-MARK");
+		expect(result.told?.rows.map((row) => row.id)).toContain(
+			toldRow(blocker, "told-blocker.ts", filePath).id,
 		);
 	});
 
@@ -2037,9 +2078,9 @@ describe("Pipeline", () => {
 		// `tool_result` read "found nothing" off `output` being empty, but a clean
 		// run's output is the all-clear line, and an empty output is a format-only
 		// change whose primary may never have answered. #4734 r3: the all-clear
-		// line is not the verdict either; it also ends a run with only warnings,
-		// one no language server answered, and one without authorship holding a
-		// blocker. Each cell below is a row of the round-3 state table.
+		// line is not the verdict either: a non-LSP runner can check a file, and
+		// a hint can leave the clean line standing. Each cell below is a row of
+		// the round-3 state table.
 		const cleanDispatch = (
 			shape: {
 				unconfirmedStatus?: string;
@@ -2269,27 +2310,135 @@ describe("Pipeline", () => {
 			});
 		});
 
-		it("reports no checked clean verdict for a run with only a warning behind the clean line", async () => {
-			// Row 6 (verify r2 F1): the dispatcher renders no text for a warning, so
-			// the run ends with the clean line while it recorded a finding.
+		// #6681: row 6 has a finding even though the dispatcher renders no text.
+		const writeWarnings = async (warnings: readonly Diagnostic[]) => {
 			const filePath = createTempFile(tmpDir, "warn.ts", "const x = 1;");
-			const warning: Diagnostic = {
-				id: "lsp-unused",
-				message: "'x' is declared but never read",
-				filePath,
-				line: 1,
-				severity: "warning",
-				semantic: "warning",
-				tool: "lsp",
-			};
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				cleanDispatch({
+					...answered,
+					warnings: warnings.map((d) => ({ ...d, filePath })),
+				}),
+			);
+			return runPipeline(createMockContext(filePath), createMockDeps());
+		};
+		const warning: Diagnostic = {
+			id: "ts-2322",
+			message: "Type 'string' is not assignable to type 'number'.",
+			filePath: "warn.ts",
+			line: 1,
+			severity: "warning",
+			semantic: "warning",
+			tool: "lsp",
+		};
 
-			expect(
-				await verdictOf(
-					filePath,
-					cleanDispatch({ ...answered, warnings: [warning] }),
-				),
-			).toEqual(["✓ JavaScript/TypeScript clean", false]);
+		it("shows a new warning instead of clean without blocking the write", async () => {
+			const result = await writeWarnings([warning]);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: 1 new warning, no blockers · \d+ms\n  L1: Type 'string' is not assignable to type 'number'\.$/,
+			);
+			expect(result.checkedClean).toBe(false);
+			expect(result.told?.allClear).toBe(false);
+			expect(result.hasBlockers).toBe(false);
+			expect(result.isError).toBe(false);
 		});
+
+		// #6636: a held warning of unknown newness is news to show, so the line
+		// that names it is not dropped as the clean line is.
+		it("does not mark the line naming a held unknown warning as all clear", async () => {
+			const filePath = createTempFile(tmpDir, "held.ts", "const x = 1;");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue({
+				...cleanDispatch(answered),
+				unknownWarnings: 2,
+			});
+			const result = await runPipeline(
+				createMockContext(filePath),
+				createMockDeps(),
+			);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: no blockers · \d+ms\n  pi-lens cannot tell whether 2 notes are new; not listed\.$/,
+			);
+			expect(result.told?.allClear).toBe(false);
+		});
+
+		// #6636: "more" names the findings the line sits beside. With a warning
+		// listed above it, the held line keeps its word.
+		it("keeps 'more' in the held line when a new warning is listed above it", async () => {
+			const filePath = createTempFile(tmpDir, "held-listed.ts", "const x = 1;");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue({
+				...cleanDispatch({
+					...answered,
+					warnings: [{ ...warning, filePath }],
+				}),
+				unknownWarnings: 2,
+			});
+			const result = await runPipeline(
+				createMockContext(filePath),
+				createMockDeps(),
+			);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: 1 new warning, no blockers · \d+ms\n  L1: Type 'string' is not assignable to type 'number'\.\n  pi-lens cannot tell whether 2 more notes are new; not listed\.$/,
+			);
+		});
+
+		it("keeps the unconfirmed reason when an unchecked run returns a warning", async () => {
+			const filePath = createTempFile(tmpDir, "warn.ts", "const x = 1;");
+			vi.mocked(dispatchLintWithResult).mockResolvedValue(
+				cleanDispatch({
+					unconfirmedStatus: "no primary runner ran for this file",
+					warnings: [{ ...warning, filePath }],
+				}),
+			);
+			const result = await runPipeline(
+				createMockContext(filePath),
+				createMockDeps(),
+			);
+			expect(result.output).toBe(
+				"⚠ JavaScript/TypeScript unconfirmed — no primary runner ran for this file",
+			);
+			expect(result.checkedClean).toBe(false);
+			expect(result.told?.allClear).toBe(false);
+		});
+
+		it("counts only warnings and bounds the first message to one line", async () => {
+			const result = await writeWarnings([
+				{ ...warning, severity: "hint" },
+				{ ...warning, line: 2, message: `first\n${"x".repeat(500)}` },
+				{ ...warning, id: "second", message: "second" },
+			]);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: 2 new warnings, no blockers · \d+ms\n  L2: first x+… \(\+1 more\)$/,
+			);
+			expect(result.output.length).toBeLessThan(320);
+		});
+
+		it("shows a failed runner's warning even when another runner checked the file", async () => {
+			const fault = faultResult(
+				{ kind: "parser_error", failureMessage: "Invalid output" },
+				{
+					id: "fault",
+					filePath: "warn.ts",
+					tool: "lint",
+					message: "Lint output unreadable",
+				},
+			);
+			const result = await writeWarnings(fault.diagnostics);
+			expect(result.output).toMatch(
+				/^⚠ JavaScript\/TypeScript: 1 new warning, no blockers · \d+ms\n  Lint output unreadable$/,
+			);
+			expect(result.hasBlockers).toBe(false);
+		});
+
+		it.each(["info", "hint"] as const)(
+			"keeps the clean line for a lone %s",
+			async (severity) => {
+				const result = await writeWarnings([{ ...warning, severity }]);
+				expect(result.output).toMatch(
+					/^✓ JavaScript\/TypeScript clean · \d+ms$/,
+				);
+				expect(result.told?.allClear).toBe(true);
+				expect(result.checkedClean).toBe(false);
+			},
+		);
 
 		it("reports no checked clean verdict for a clean line no language server answered", async () => {
 			// Rows 8 and 10-13 (verify r2 F4): `--no-lsp`, a CLI primary, a fallback

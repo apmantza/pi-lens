@@ -1313,6 +1313,8 @@ describe("git integration command family", () => {
 		["git pull --no-rebase origin main", true],
 		["git revert --no-edit HEAD", true],
 		["git am --3way patch.mbox", true],
+		["git.com merge incoming", true],
+		["git.bat merge incoming", true],
 		// #5896: the no-commit forms leave the result staged and HEAD unmoved,
 		// the exact state the recovery would otherwise credit.
 		["git merge --no-commit origin/main", true],

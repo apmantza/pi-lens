@@ -21,6 +21,10 @@ import * as path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	buildProjectSnapshotFromRuntime,
 	getProjectSnapshotPath,
 	saveProjectSnapshot,
@@ -31,7 +35,11 @@ import {
 	getStartupScanMaxEntries,
 } from "../../clients/startup-scan.js";
 import { getStartupScanMaxSourceFilesDerived } from "../../clients/project-scale.js";
-import { createTempFile, setupTestEnvironment } from "./test-utils.js";
+import {
+	cleanupTestEnvironmentsDrained,
+	createTempFile,
+	setupTestEnvironment,
+} from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
 const resolveStartupScanContextSpy = vi.hoisted(() => vi.fn());
@@ -60,7 +68,10 @@ vi.mock("../../clients/startup-scan.js", async (importOriginal) => {
 	};
 });
 
-import { handleSessionStart } from "../../clients/runtime-session.js";
+import {
+	handleSessionStart,
+	STARTUP_TASK_DEFER_MS,
+} from "../../clients/runtime-session.js";
 import { resetLSPConfigStateForTests } from "../../clients/lsp/config.js";
 import { pinFixtureHome } from "./test-utils.js";
 
@@ -73,7 +84,11 @@ function setStartupMode(mode: "full" | "quick"): () => void {
 	};
 }
 
-function makeDeps(ctxCwd: string, dbg: (msg: string) => void = () => {}) {
+function makeDeps(
+	ctxCwd: string,
+	dbg: (msg: string) => void = () => {},
+	overrides: Record<string, unknown> = {},
+) {
 	return withResidentBootstrap({
 		ctxCwd,
 		getFlag: () => false,
@@ -118,6 +133,7 @@ function makeDeps(ctxCwd: string, dbg: (msg: string) => void = () => {}) {
 		cleanStaleTsBuildInfo: () => [],
 		resetDispatchBaselines: () => {},
 		resetLSPService: () => {},
+		...overrides,
 	}) as any;
 }
 
@@ -369,6 +385,83 @@ describe("startup-scan verdict cache in session_start (#699)", () => {
 			expect(resolveStartupScanContextSpy).toHaveBeenCalledTimes(1);
 		} finally {
 			env.cleanup();
+		}
+	});
+});
+
+// #6733: a failed madge run was cached, so every later session read "no
+// cycles" from a scan that never ran.
+describe("session_start caches only a madge scan that ran (#6733)", () => {
+	let restoreStartupMode: () => void;
+	let previousDataDir: string | undefined;
+	const deferMs = { ...STARTUP_TASK_DEFER_MS };
+
+	beforeEach(async () => {
+		pinFixtureHome("runtime-session-madge-cache");
+		setProjectTrustState("trusted");
+		await installLspServiceDouble();
+		restoreStartupMode = setStartupMode("full");
+		previousDataDir = process.env.PILENS_DATA_DIR;
+		// Each cell waits for every task; none is about their deferral.
+		for (const task of Object.keys(deferMs))
+			STARTUP_TASK_DEFER_MS[task as keyof typeof deferMs] = 0;
+	});
+
+	afterEach(() => {
+		Object.assign(STARTUP_TASK_DEFER_MS, deferMs);
+		resetProjectTrust();
+		resetLSPConfigStateForTests();
+		restoreStartupMode();
+		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+		else process.env.PILENS_DATA_DIR = previousDataDir;
+	});
+
+	it.each([
+		["a failed scan", { circular: [], count: 0 }, 0],
+		["a completed scan", { circular: [], count: 0, analyzed: true }, 1],
+	])("%s is written %s times", async (_name, scan, writes) => {
+		const env = setupTestEnvironment("pi-lens-madge-cache-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = path.join(env.tmpDir, "project");
+			fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+			createTempFile(env.tmpDir, "project/index.ts", "export const x = 1;\n");
+			createTempFile(env.tmpDir, "project/package.json", "{}\n");
+			createTempFile(env.tmpDir, "project/tsconfig.json", "{}\n");
+			const writeCache = vi.fn();
+			const scanProject = vi.fn(async () => scan);
+			// Every startup task, not only madge: the others write the project
+			// data dir too, and recreated the fixture after its removal.
+			const running = new Set<string>();
+			let madgeEnded = false;
+			let settle!: () => void;
+			const settled = new Promise<void>((resolve) => {
+				settle = resolve;
+			});
+			const dbg = vi.fn((message: string) => {
+				const task = message.match(/^session_start task (\S+): (\w+)/);
+				if (task?.[2] === "scheduled") running.add(task[1]!);
+				if (task?.[2] !== "end") return;
+				running.delete(task[1]!);
+				madgeEnded ||= task[1] === "madge";
+				if (madgeEnded && running.size === 0) settle();
+			});
+			const deps = makeDeps(cwd, dbg, {
+				cacheManager: { writeCache, readCache: () => null },
+				depChecker: {
+					isAvailable: () => true,
+					ensureAvailable: async () => true,
+					scanProject,
+				},
+			});
+			await handleSessionStart(deps);
+			await settled;
+			expect(scanProject).toHaveBeenCalled();
+			expect(
+				writeCache.mock.calls.filter(([key]) => key === "madge"),
+			).toHaveLength(writes);
+		} finally {
+			await cleanupTestEnvironmentsDrained("pi-lens-madge-cache-");
 		}
 	});
 });

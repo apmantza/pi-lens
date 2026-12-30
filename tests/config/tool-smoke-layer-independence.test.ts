@@ -31,6 +31,7 @@ const TRACKED_LAYERS = [
 	"lsp_handshake",
 	"lsp_gate",
 	"lsp_cascade",
+	"lsp_cascade_second",
 	"live_suites",
 	"lens_full",
 	"format_layer",

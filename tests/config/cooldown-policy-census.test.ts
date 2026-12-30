@@ -281,6 +281,8 @@ const LADDERS: Record<string, string> = {
 		"language-server restart back-off, owned by the registry",
 	"growth clients/lsp/client-registry.ts#spawnClient@2":
 		"language-server restart back-off, owned by the registry",
+	"growth clients/lsp/client.ts#watchedFileOwes@1":
+		"converts an LSP file change type to its WatchKind bit",
 	"growth clients/resource-sampler.ts#nextDelayMs@1":
 		"sampling interval of a running child, no retry",
 	"growth clients/word-index.ts#searchWordIndex@3":
@@ -303,6 +305,8 @@ const LADDERS: Record<string, string> = {
 		"absolute deadline of one run's own budget, not a retry wait",
 	"window clients/dispatch/runners/psscriptanalyzer.ts#run: Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit":
 		"absolute deadline of one run's own budget, not a retry wait",
+	"window clients/dispatch/runners/rust-clippy.ts#run: left < CLIPPY_WIDEN_MIN_MS":
+		"checks the remaining budget for the same run's --all-targets pass",
 	"window clients/dispatch/runners/tree-sitter.ts#run: Date.now() - lastBlast < BLAST_COOLDOWN_MS":
 		"5 s pause between impact reports of one file, no tool",
 	"window clients/dispatch/runners/utils/availability-policy.ts#noteProvisionallyAvailable: Date.now() + delay":

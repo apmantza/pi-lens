@@ -44,6 +44,8 @@ const write = (proj: string, name: string, content: string): PiFauxReply[] => [
 ];
 
 describe("#6623: a scanner answer too long for one message loses no row", () => {
+	// The server is one whose errors are advisories with no project config: a
+	// late blocker is told by the blocker replay, not by this part (#3897).
 	// RECURRENCE GUARDED: #6623. The answer led the message, so the message
 	// counted as told whole, and the rows that the size limit cut were lost.
 	const ROWS = 12;
@@ -58,7 +60,7 @@ describe("#6623: a scanner answer too long for one message loses no row", () => 
 			},
 			severity: ERRORS.has(row) ? 1 : 2,
 			code: "scan-rule",
-			source: "ast-grep",
+			source: "opengrep",
 			message: `row ${row} ${"q".repeat(100)}`,
 		}));
 	const all = Array.from({ length: ROWS }, (_, index) => index + 1);
@@ -86,13 +88,13 @@ describe("#6623: a scanner answer too long for one message loses no row", () => 
 			readCachedDiagnosticsForServers: async (asked: string) =>
 				new Map(
 					path.basename(asked) === FILE
-						? [["ast-grep", { diags: answer(now.rows), publishedAt }]]
+						? [["opengrep", { diags: answer(now.rows), publishedAt }]]
 						: [],
 				),
 		});
 		markPendingAuxiliaryCoverage(
 			file,
-			["ast-grep"],
+			["opengrep"],
 			publishedAt - 2_000,
 			undefined,
 			undefined,

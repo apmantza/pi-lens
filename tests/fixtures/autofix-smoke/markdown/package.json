@@ -1,0 +1,7 @@
+{
+  "name": "autofix-smoke",
+  "version": "1.0.0",
+  "devDependencies": {
+    "markdownlint-cli2": "0.17.0"
+  }
+}

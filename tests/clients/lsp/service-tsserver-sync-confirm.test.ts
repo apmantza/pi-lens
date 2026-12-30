@@ -46,7 +46,7 @@ import {
 } from "vitest";
 import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
 import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
 import { startFastClock } from "../../support/fast-clock.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { heldSendDouble } from "../../support/lsp-client-notify-double.js";
@@ -421,6 +421,36 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		expect(result?.diags).toEqual([]);
 		// The sync confirm should have cleared the inconclusive flag
 		expect(result?.inconclusive).toBeFalsy();
+	});
+
+	it("names the open-document URI when the caller spells the file another way (#6670)", async () => {
+		const longPath = "C:/Users/runneradmin/repo/main.ts";
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/main.ts";
+		const executeReadOnlyCommand = makeSyncResponse({});
+		const client = makeClient({
+			getDocumentUri: vi.fn((file: string) =>
+				file === longPath ? shortUri : undefined,
+			),
+			executeReadOnlyCommand,
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.touchFile(longPath, "const x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: 1,
+			source: "test-6670-uri",
+		});
+
+		expect(executeReadOnlyCommand).toHaveBeenCalled();
+		const firstArgs = executeReadOnlyCommand.mock.calls[0]?.[1] as
+			| [string, { file?: string }]
+			| undefined;
+		expect(firstArgs?.[1]?.file).toBe(shortUri);
 	});
 
 	it("dirty TS file: sync returns diagnostics → confirmed with findings, inconclusive=false", async () => {
@@ -975,6 +1005,89 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		// A file no client serves has no settings to apply.
 		getServersForFileWithConfig.mockReturnValue([]);
 		expect(await service.getSentSettings("C:/repo/other.md")).toBeUndefined();
+	});
+
+	it("lsp_diagnostics confirmation names the receiving client's spelling, not another live client's URI (#6670)", async () => {
+		const longPath = "C:/Users/runneradmin/repo/main.ts";
+		const longUri = pathToUri(longPath);
+		const shortUri = "file:///C:/Users/RUNNER%7E1/repo/main.ts";
+		const executeCommand = vi.fn(async (_command: string, args: unknown[]) => {
+			const file = (args[1] as { file?: string } | undefined)?.file;
+			return {
+				executed: true,
+				result:
+					file === longUri ? { success: true, body: [] } : { success: false },
+			};
+		});
+		const client = makeClient({ executeCommand });
+		Object.assign(client, {
+			isDocumentOpen: vi.fn((file: string) => file === longPath),
+			getDocumentUri: vi.fn((file: string) =>
+				file === longPath ? longUri : undefined,
+			),
+		});
+		createLSPClient.mockResolvedValue(client);
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { attemptTsserverSyncDiagnostics } =
+			await import("../../../clients/lsp/tsserver-sync.js");
+		const service = new LSPService();
+		const clients = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients;
+		// A second live client (an auxiliary scanner) holds the file under the
+		// short spelling and comes first in state.clients.
+		clients.set("aux:C:/Users/runneradmin/repo", {
+			isAlive: () => true,
+			getDocumentUri: (file: string) =>
+				file === longPath ? shortUri : undefined,
+		});
+
+		expect(await attemptTsserverSyncDiagnostics(longPath, service)).toEqual([]);
+		expect(service.getDocumentUri(longPath)).toBe(longUri);
+		expect(
+			executeCommand.mock.calls.map(
+				(call) => (call[1][1] as { file?: string } | undefined)?.file,
+			),
+		).toEqual([longUri, longUri, longUri]);
+	});
+
+	it("getDocumentUri skips a live primary that does not hold the file and reads a later holder (#6670)", async () => {
+		const longPath = "C:/Users/runneradmin/repo/main.ts";
+		const longUri = pathToUri(longPath);
+		const first = makeClient();
+		first.serverId = "eslint";
+		Object.assign(first, {
+			isDocumentOpen: vi.fn(() => false),
+			getDocumentUri: vi.fn(() => "file:///C:/wrong.ts"),
+		});
+		const holder = makeClient();
+		holder.serverId = "typescript";
+		Object.assign(holder, {
+			isDocumentOpen: vi.fn((file: string) => file === longPath),
+			getDocumentUri: vi.fn((file: string) =>
+				file === longPath ? longUri : undefined,
+			),
+		});
+		getServersForFileWithConfig.mockReturnValue([
+			makeServer("eslint"),
+			makeServer("typescript"),
+		]);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const clients = (
+			service as unknown as { state: { clients: Map<string, unknown> } }
+		).state.clients;
+		clients.set("eslint:C:/repo", first);
+		clients.set("typescript:C:/repo", holder);
+
+		expect(service.getDocumentUri(longPath)).toBe(longUri);
+
+		// No primary holds the document: keep the caller's spelling (undefined).
+		clients.delete("typescript:C:/repo");
+		expect(service.getDocumentUri(longPath)).toBeUndefined();
 	});
 
 	// Recurrence: #6175. A classic typescript-language-server edit waited a

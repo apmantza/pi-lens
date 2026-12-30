@@ -35,6 +35,7 @@
 
 import { setProjectTrustState } from "../clients/project-trust.js";
 import { declareNoPiHost } from "../clients/host-version.js";
+import { capFindings } from "../clients/findings-cap.js";
 import { withBudget } from "../clients/deadline-utils.js";
 import * as path from "node:path";
 import { flushExtensionLog, logExtension } from "../clients/extension-log.js";
@@ -78,13 +79,23 @@ function formatReport(result: McpAnalyzeResult, cwd: string): string {
 			? []
 			: [`  ⚠ not checked: ${notChecked} (no findings is not a clean result)`]),
 	];
-	for (const d of result.diagnostics.slice(0, 30)) {
+	// Blocking rows first: the cut must not hide what the header counts.
+	const rank = (d: (typeof result.diagnostics)[number]) =>
+		d.semantic === "blocking" ? 0 : 1;
+	const capped = capFindings(result.diagnostics, 30, rank);
+	const ranked = [...capped.kept].sort((a, b) => rank(a) - rank(b));
+	for (const d of ranked) {
 		const marker = d.semantic === "blocking" ? "🔴" : "⚠";
 		const label = d.rule ?? d.tool;
 		lines.push(`  ${marker} L${d.line ?? "?"} ${label}: ${d.message}`);
 	}
-	if (result.diagnostics.length > 30) {
-		lines.push(`  … ${result.diagnostics.length - 30} more`);
+	if (capped.hidden.length > 0) {
+		const hiddenBlocking = capped.hidden.filter(
+			(d) => d.semantic === "blocking",
+		).length;
+		const blockingClause =
+			hiddenBlocking > 0 ? `, including ${hiddenBlocking} blocking` : "";
+		lines.push(`  … ${capped.hidden.length} more${blockingClause}`);
 	}
 	if (
 		result.lsp &&

@@ -70,7 +70,7 @@ const UNHELD_BY_LSP_CONSUMER =
 const OWN_FILE_PULL =
 	"the session read and the commit gate retire a record whose own file's mtime moved past its read and whose bytes changed (#5932)";
 const IMPORTERS_MARKED =
-	"the delete's publisher marks every importer of what is gone, before it returns (`markImportersOfGone`, #6541)";
+	"the `moved-records` subscriber marks every importer of what is gone, before the delete publish returns (`markImportersOfGone`, #6541, #6746)";
 const DELETE_SEQUENCE =
 	"the delete's publish allocates the sequence for each path the agent named (#6541)";
 const INSTALL_ALLOCATES_NOTHING =
@@ -89,6 +89,23 @@ function contentKeyed(why: string): DiskChangeConsumer["cells"] {
 }
 
 export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
+	{
+		id: "moved-records",
+		anchor: {
+			file: "clients/disk-change-subscribers.ts",
+			symbol: "movedRecordsSubscriber",
+		},
+		kind: "marker",
+		subscriberId: "moved-records",
+		cells: {
+			"out-of-band": subscriber,
+			"bash-recovery": subscriber,
+			"head-move": subscriber,
+			"settled-sweep": subscriber,
+			"drift-heartbeat": subscriber,
+			"agent-delete": subscriber,
+		},
+	},
 	{
 		id: "lsp-documents",
 		anchor: {
