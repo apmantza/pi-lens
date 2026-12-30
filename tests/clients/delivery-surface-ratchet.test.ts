@@ -339,6 +339,7 @@ const CENSUS_FILES = [
 	"mcp/analyze-cli.ts",
 	"clients/pipeline.ts",
 	"clients/runtime-turn.ts",
+	"clients/turn-end/test-runs.ts",
 	"clients/runtime-tool-result.ts",
 ];
 // 34: #6520's retry outcome line decides "checked clean" from the runner's own

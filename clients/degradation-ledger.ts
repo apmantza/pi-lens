@@ -2740,7 +2740,7 @@ export type DegradationKind =
 	/**
 	 * `test-runner-batch-capped`: #3071: a deferred turn-end test target hit `TEST_RUNNER_MAX_DEFERRALS`
 	 * and was retired from turn-end selection for the rest of the session —
-	 * `runtime-turn.ts`, subject `<cwd>:deferral-exhausted`. Counted, not
+	 * `turn-end/test-runs.ts`, subject `<cwd>:deferral-exhausted`. Counted, not
 	 * once-only, so the durable tally is the exact number of suites cut this
 	 * way; run the retired target explicitly.
 	 */

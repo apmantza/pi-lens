@@ -330,7 +330,7 @@ const ADMITTED_SITES: Readonly<
 		reason:
 			"cancels the request's CancellationToken on abort, not a race; released in the request's finally",
 	},
-	"clients/runtime-turn.ts#runTestTargetsBounded addEventListener": {
+	"clients/turn-end/test-runs.ts#runTestTargetsBounded addEventListener": {
 		release: "paired",
 		reason:
 			"the batch's own finish() path: kills the pool, clears the timer and removes the listener",

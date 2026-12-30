@@ -1739,11 +1739,11 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 	// #3274: the composer's OWN trivy read, for the CVE/license tiers and the
 	// age label. It awaits the same memo the secrets lane does — one read, one
 	// TTL boundary, one budget for the store both tiers report on.
-	"clients/runtime-turn.ts#composeTurnEnd:d7f21afb~ba7eb18b": {
+	"clients/runtime-turn.ts#composeTurnEnd:c9ccb15a~f016e664": {
 		family: "hook-await",
 		site: "turn_end",
 		reason:
-			"The test lane's ask for an edited file's target; same inner bound as the knip lane's.",
+			"The start of the turn's tests. It awaits only the project-code admission of each target, same inner bound as the knip lane's; the batch it launches is never awaited and has its own wall budget (TEST_RUNNER_BATCH_BUDGET_MS) and abort signal.",
 		owner: "#2523 slice 2",
 	},
 	"clients/runtime-turn.ts#composeTurnEnd:d868b137~fdfe12c9": {
@@ -1774,13 +1774,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"their spawns.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-turn.ts#composeTurnEnd:fd19ba91~432fd3b0": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"The test lane's ask for a carried target; same inner bound as the knip lane's.",
-		owner: "#2523 slice 2",
-	},
 	"clients/runtime-turn.ts#composeTurnEnd:fde4167d~c3e1d7c1": {
 		family: "hook-await",
 		site: "turn_end",
@@ -1799,25 +1792,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`settleTurn`, which runs `composeTurnEnd` and returns. The waits " +
 			"inside the body are registered one by one.",
 		owner: "#2523 slice 2",
-	},
-	"clients/runtime-turn.ts#runTestTargetsBounded:7307dda7~99843961": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`runTestTargetsBounded`'s per-target loop. Its batch budget " +
-			"(TEST_RUNNER_BATCH_BUDGET_MS, 90000ms) is 30x turn_end's " +
-			"total; test-runner delivery already has an off-hook channel " +
-			"(#2366) and #2522 owns selection.",
-		owner: "#2523 slice 2",
-	},
-	"clients/runtime-turn.ts#runTestTargetsBounded:a0d413d5~f6c4b650": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`await stamp` settles with the run it stamps; the batch's own " +
-			"wall budget and batchAbort bound it; wrapping it in bounded() " +
-			"would add a second timer per target.",
-		owner: "#2523 slice 3",
 	},
 	"index.ts#activateExtension:1946ceb9~8beff560": {
 		family: "hook-await",
@@ -2534,16 +2508,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 				"the settle call sits in the named `fire` callback.",
 			owner: "#6387",
 		},
-	"race:clients/runtime-turn.ts#runTestTargetsBounded:7307dda7~99843961": {
-		family: "hand-rolled-race",
-		site: "turn_end",
-		reason:
-			"Test-batch bound: the timer, the abort and the pool each " +
-			"record their own `stopReason` and kill the batch before " +
-			"settling. `bounded()` would lose `stopReason`, and the budget " +
-			"is 30 times the turn-end wall.",
-		owner: "#6387",
-	},
 	"race:clients/safe-spawn.ts#safeSpawnAsync:0159901c~bc267f6e": {
 		family: "hand-rolled-race",
 		site: "off-hook",
@@ -2562,6 +2526,17 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"before they settle (#6621).",
 		owner: "#6387",
 	},
+	"race:clients/turn-end/test-runs.ts#runTestTargetsBounded:7307dda7~99843961":
+		{
+			family: "hand-rolled-race",
+			site: "turn_end",
+			reason:
+				"Test-batch bound: the timer, the abort and the pool each " +
+				"record their own `stopReason` and kill the batch before " +
+				"settling. `bounded()` would lose `stopReason`, and the budget " +
+				"is 30 times the turn-end wall.",
+			owner: "#6387",
+		},
 };
 
 /**
@@ -2645,7 +2620,6 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/lsp/config.ts",
 	"clients/lsp/server-launch.ts",
 	"clients/lsp/server-roots.ts",
-	"clients/map-with-concurrency.ts",
 	"clients/metrics/complexity-baseline.ts",
 	"clients/ndjson-logger.ts",
 	"clients/observed-mutation.ts",
@@ -2671,13 +2645,13 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/source-filter.ts",
 	"clients/staged-delta.ts",
 	"clients/startup-scan.ts",
-	"clients/test-runner-client.ts",
 	"clients/tool-definition.ts",
 	"clients/tree-sitter-shared.ts",
 	"clients/trivy-client.ts",
 	"clients/turn-end/lanes/govulncheck.ts",
 	"clients/turn-end/lanes/secrets.ts",
 	"clients/turn-end/settle.ts",
+	"clients/turn-end/test-runs.ts",
 	"clients/turn-finding-entries.ts",
 	"clients/warm-attach.ts",
 	"clients/widget-state.ts",
@@ -3442,6 +3416,9 @@ function measureSyncHookReads(): Record<string, number> {
  * 6 to 5) and the eligible mark (`clients/test-runner-delivery.ts` 4 to 3) are
  * now the one read inside `commitTestRunRecord` (`clients/test-run-record.ts`,
  * 1), which reads the live record in the same synchronous step as its write.
+ * #6165 moved the turn end's two `test-runner-findings` reads to
+ * `clients/turn-end/test-runs.ts` and folded them onto one: runtime-turn 5 to
+ * 3, 1 there.
  *
  * One of `runtime-agent-end.ts`'s two is `typeof cacheManager.readCache ===
  * "function"` — a capability probe, not a read. It is counted on purpose:
@@ -3454,9 +3431,10 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
 	"clients/runtime-agent-end.ts": 2,
 	"clients/runtime-context.ts": 5,
 	"clients/runtime-session.ts": 8,
-	"clients/runtime-turn.ts": 5,
+	"clients/runtime-turn.ts": 3,
 	"clients/test-run-record.ts": 1,
 	"clients/test-runner-delivery.ts": 3,
+	"clients/turn-end/test-runs.ts": 1,
 	"tools/lens-diagnostics.ts": 2,
 };
 
@@ -3465,7 +3443,7 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
  * `origin/master` before this slice. #3300 lowers it per migrated population;
  * nothing raises it.
  */
-const SYNC_HOOK_READ_CEILING = 28;
+const SYNC_HOOK_READ_CEILING = 27;
 
 /** `auditRegistry` takes flat strings; the structure is folded in here. */
 function exemptionReasons(): Record<string, string> {
