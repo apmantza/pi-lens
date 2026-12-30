@@ -107,6 +107,32 @@ describe("getClientForFile — wait-timer cleanup (#1097)", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	// A model-supplied lsp_diagnostics `waitMs` reaches this wait unchanged, and
+	// Node arms a delay over its ceiling as 1 ms.
+	it("still waits for a starting server when the budget is over the timer ceiling (#6387)", async () => {
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const parked: Array<(value: unknown) => void> = [];
+		getServersForFileWithConfig.mockReturnValue([
+			{
+				...makeServer("ts"),
+				spawn: vi.fn(() => new Promise((resolve) => parked.push(resolve))),
+			},
+		]);
+		let settled = false;
+		const wait = new LSPService()
+			.getClientForFile(FILE, 3_000_000_000)
+			.then(() => {
+				settled = true;
+			});
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(parked).toHaveLength(1);
+		expect(settled).toBe(false);
+
+		parked[0]?.(undefined);
+		await vi.advanceTimersByTimeAsync(0);
+		await wait;
+	});
+
 	// #5419 F1: PI_LENS_LSP_NAV_CLIENT_WAIT_MS=0 reached getClientForFile as
 	// maxWaitMs 0, the no-timeout branch, so a server that never initializes
 	// blocked a navigation call without a bound. Zero is the default (1500) in

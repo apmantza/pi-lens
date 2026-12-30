@@ -761,6 +761,13 @@ export type DegradationKind =
 	 */
 	| "global-dir-probe-redirect"
 	/**
+	 * `gone-blocker-unplaced`: #6746: a blocked file left the disk and git could not say
+	 * whether it was moved (`publishGoneBlockedFiles`). The commit gate says so
+	 * once, except outside a git checkout, where nothing can be committed.
+	 * Subject: the file.
+	 */
+	| "gone-blocker-unplaced"
+	/**
 	 * `gone-importers-incomplete`: #6541: the importers of a deleted path were not all read within
 	 * the bound (`clients/gone-importers.ts`). Each one not read shows as not
 	 * checked, and a blocker in one stays. Subject: the root.

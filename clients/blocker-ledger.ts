@@ -147,9 +147,11 @@ function bytesSince(
 	filePath: string,
 	read: { size?: number | undefined; sha256?: string | undefined },
 ): "same" | "changed" | "unknown" {
-	if (read.sha256 === undefined || read.size === undefined) return "changed";
+	if (read.sha256 === undefined) return "changed";
 	try {
-		if (fs.statSync(filePath).size !== read.size) return "changed";
+		// A record taken from the stored one has the hash alone (#6746).
+		if (read.size !== undefined && fs.statSync(filePath).size !== read.size)
+			return "changed";
 		return hashFileBytes(filePath) === read.sha256 ? "same" : "changed";
 	} catch {
 		recordBlockerFreshnessUnknown(filePath);
@@ -363,7 +365,7 @@ export interface InlineBlockerRecord {
 	 * since (`retireInlineBlockersChangedOnDisk`). The next gate that finds it
 	 * still changed retires the record. A re-arm or a new verdict drops it.
 	 */
-	outsideChangeRefused?: true;
+	outsideChangeRefused?: true | undefined;
 	/**
 	 * #6541: the absolute path of the deleted file this record's file imports
 	 * ({@link BlockerLedger.markImportGone}). While that path is missing, the
@@ -379,6 +381,13 @@ export interface InlineBlockerRecord {
 	 * about a moved file has not found it clean.
 	 */
 	moved?: true;
+	/**
+	 * #6746: this record's own file is missing, and what is known of that. A
+	 * missing file never ends the record; this only decides what the commit gate
+	 * says. Absent on a missing file: nobody asked yet. The first read that finds
+	 * the file back clears it, with the refusal spent on the absence.
+	 */
+	fileGone?: FileGone | undefined;
 	/**
 	 * #5998: when pi-lens's own write last moved `recordedHash`
 	 * (`followOwnWrite`). A run marked before it read the bytes that write
@@ -452,6 +461,28 @@ export interface InlineBlockerRecord {
 }
 
 /**
+ * #6746: a blocked file left the disk and no file is known to hold its bytes.
+ * `unasked`: the gate refused before anyone answered. `deleted`: nothing it
+ * could have become is left, so it holds no commit. `unknown`: git could not
+ * answer. Else the new files nothing has checked, one of which may be the file
+ * moved and edited.
+ */
+export type FileGone =
+	| "unasked"
+	| "deleted"
+	| "unknown"
+	| { unchecked: readonly string[] };
+
+/** One record the commit gate refuses for once, and why. */
+export interface RefusedBlocker {
+	filePath: string;
+	/** The deleted file it imports, when that is why. */
+	goneImport?: string | undefined;
+	/** Its own file is missing, when that is why. */
+	fileGone?: FileGone | undefined;
+}
+
+/**
  * #3218 criterion 2: the render cap for the turn-end "Resolved this turn"
  * lines. One line per retired FILE (never per finding); a session that
  * retires more than this in one turn says "… and N more".
@@ -519,16 +550,21 @@ export interface BlockerLedgerOwner {
 	retireWidgetCitedRows(filePath: string, rows: readonly Diagnostic[]): void;
 }
 
-/** Whether every runner that raised a finding of `blocked` is in `answered`. */
+/**
+ * Whether a run spoke for every runner that raised a finding of `blocked`. A
+ * record that holds text only names no runner, so only a run that checked the
+ * whole file speaks for it.
+ */
 function raisersAnswered(
 	blocked: InlineBlockerRecord,
-	answered: readonly string[] | undefined,
+	run: { answered?: readonly string[] | undefined; wholeFile?: boolean },
 ): boolean {
 	const rows = blocked.diagnostics ?? [];
-	return (
-		rows.length > 0 &&
-		rows.every((row) => answered?.includes(row.runnerId ?? row.tool) === true)
-	);
+	return rows.length === 0
+		? run.wholeFile === true
+		: rows.every(
+				(row) => run.answered?.includes(row.runnerId ?? row.tool) === true,
+			);
 }
 
 /** The one finding a record holds, whichever tool's copy it is. */
@@ -647,6 +683,8 @@ export class BlockerLedger {
 		let changed = 0;
 		for (const [key, entry] of this._pendingInlineBlockers.entries()) {
 			if (of && !this.ownedBy(entry, of.sessionId)) continue;
+			// The pass judged what the snapshot showed it, never a missing file's.
+			if (statFindingPath(entry.filePath).state === "missing") continue;
 			const policySuppressed = suppressed.has(path.resolve(entry.filePath));
 			if ((entry.policySuppressed ?? false) === policySuppressed) continue;
 			this._pendingInlineBlockers.set(key, { ...entry, policySuppressed });
@@ -1103,6 +1141,8 @@ export class BlockerLedger {
 			size?: number | undefined;
 			/** #6541: the runners that reached a verdict (`verdictRunnerIds`). */
 			answered?: readonly string[] | undefined;
+			/** #6746: the run checked the whole file and found nothing. */
+			wholeFile?: boolean;
 			blocking?: number;
 			/** #5932: when the clearing run read the file (`analysisReadAtMs`). */
 			readAtMs?: number | undefined;
@@ -1141,7 +1181,7 @@ export class BlockerLedger {
 			existing &&
 			analysis &&
 			(!analysis.authored ||
-				(existing.moved && !raisersAnswered(existing, analysis.answered))) &&
+				(existing.moved && !raisersAnswered(existing, analysis))) &&
 			analysis.sha256 !== undefined &&
 			existing.recordedHash === analysis.sha256
 		) {
@@ -1221,18 +1261,26 @@ export class BlockerLedger {
 
 	/**
 	 * #6541: a renamed file keeps its finding. `movedTo` names the files that now
-	 * hold the bytes the record is about, asked once per record whose own file
-	 * is gone; without a name the record drops as a deleted file's does. A
-	 * destination that has a record keeps its findings too. The
-	 * next check of the new path settles the record as it settles any other.
+	 * hold the bytes of a record whose own file is gone, or answers `undefined`
+	 * for a file this change did not take. A destination that has a record keeps
+	 * its findings too. The next check of the new path settles the record as it
+	 * settles any other.
+	 *
+	 * #6746: a carried record leaves its old path here, and a stored copy of it
+	 * is older from now on (`adoptMissingBlocker`). One with no destination stays
+	 * where it is, with what the change knows of the file (`uncarried`).
 	 */
 	carryMovedBlockers(
-		movedTo: (blocked: InlineBlockerRecord) => readonly string[],
+		movedTo: (blocked: InlineBlockerRecord) => readonly string[] | undefined,
+		uncarried?: (blocked: InlineBlockerRecord) => FileGone,
 	): void {
+		const settled = new Map<string, InlineBlockerRecord | undefined>();
 		for (const [from, blocked] of this._pendingInlineBlockers.entries()) {
 			if (statFindingPath(from).state !== "missing") continue;
+			const places = movedTo(blocked);
+			if (places === undefined) continue;
 			const fromKey = normalizeMapKey(from);
-			for (const to of movedTo(blocked)) {
+			for (const to of places) {
 				const held = this._pendingInlineBlockers.get(to);
 				this._pendingInlineBlockers.set(to, {
 					...blocked,
@@ -1248,6 +1296,73 @@ export class BlockerLedger {
 				});
 				if (held) this.keepHeldFindings(to, held);
 			}
+			if (places.length > 0) {
+				settled.set(from, undefined);
+				this._inlineBlockerWriteOrder.nextToken(fromKey);
+			} else if (uncarried)
+				settled.set(from, { ...blocked, fileGone: uncarried(blocked) });
+		}
+		this.rebuildInlineBlockers((from, blocker) =>
+			settled.has(from) ? settled.get(from) : blocker,
+		);
+	}
+
+	/** #6746: records whose own file is missing and git has not answered for. */
+	unaskedMissingBlockers(): InlineBlockerRecord[] {
+		// A file that is back ends its absence here, at the latest: the next time
+		// it is gone is a new question.
+		this.getInlineBlockersSnapshot();
+		return this.peekInlineBlockers().filter(
+			(blocker) =>
+				(blocker.fileGone ?? "unasked") === "unasked" &&
+				statFindingPath(blocker.filePath).state === "missing",
+		);
+	}
+
+	/**
+	 * #6746: a blocker only the stored gate record knows, whose file is missing.
+	 * It takes the same steps as a record of this process, and enters once: any
+	 * verdict or move of the path in this process is newer than the stored copy.
+	 */
+	adoptMissingBlocker(
+		blocker: Omit<InlineBlockerRecord, "session">,
+		sessionId: string | undefined,
+	): void {
+		// Both keys read now: on Windows the map's own key is of the live file.
+		const key = normalizeMapKey(blocker.filePath);
+		if (
+			this.peekInlineBlockers().some(
+				({ filePath }) => normalizeMapKey(filePath) === key,
+			) ||
+			!this._inlineBlockerWriteOrder.shouldWrite(key, 0)
+		)
+			return;
+		this._pendingInlineBlockers.set(blocker.filePath, {
+			...blocker,
+			...this.ctx.recordSession(sessionId),
+		});
+	}
+
+	/**
+	 * Replace each record by what `next` answers, `undefined` to drop it.
+	 *
+	 * Rebuild, never delete-in-place: `normalizeMapKey` realpaths a live file but
+	 * lowercases the tail of a deleted one, so on Windows a mixed-case name gets
+	 * a DIFFERENT key once its file is gone, and a delete or a set by path would
+	 * miss the entry or add a second (#1245, verified live: `MyCase.ts` survived
+	 * reconcile). Live entries are set again to identical keys.
+	 */
+	private rebuildInlineBlockers(
+		next: (
+			displayPath: string,
+			blocker: InlineBlockerRecord,
+		) => InlineBlockerRecord | undefined,
+	): void {
+		const entries = [...this._pendingInlineBlockers.entries()];
+		this._pendingInlineBlockers.clear();
+		for (const [displayPath, blocker] of entries) {
+			const kept = next(displayPath, blocker);
+			if (kept) this._pendingInlineBlockers.set(displayPath, kept);
 		}
 	}
 
@@ -1770,6 +1885,11 @@ export class BlockerLedger {
 	 * verdict is about this project again. The session read leaves it: it shows
 	 * as stale there.
 	 *
+	 * #6746: at the gate, a record in the committed tree whose own file is
+	 * missing is refused for once, whichever session owns it: the tree is what is
+	 * committed, and no owner's turn end will show the record. It is never retired
+	 * here.
+	 *
 	 * @returns the retired records, with their owners, so the caller can bring
 	 * the persisted record back in line, and the files refused this time.
 	 */
@@ -1779,13 +1899,10 @@ export class BlockerLedger {
 		gate?: { inScope: ((filePath: string) => boolean) | undefined };
 	}): {
 		retired: Array<{ filePath: string; owner: string | undefined }>;
-		refused: Array<{ filePath: string; goneImport?: string | undefined }>;
+		refused: RefusedBlocker[];
 	} {
 		const retired: Array<{ filePath: string; owner: string | undefined }> = [];
-		const refused: Array<{
-			filePath: string;
-			goneImport?: string | undefined;
-		}> = [];
+		const refused = of.gate ? this.refuseMissingFiles(of.gate.inScope) : [];
 		for (const existing of this.getInlineBlockersSnapshot(of)) {
 			if (this._ownWritesRunning.has(existing.filePath)) continue;
 			const inScope = of.gate?.inScope;
@@ -1826,6 +1943,36 @@ export class BlockerLedger {
 			});
 		}
 		return { retired, refused };
+	}
+
+	/**
+	 * #6746: the gate's step for records whose own file is missing. A deleted file
+	 * holds no commit (#5950 B1). Any other is refused for once, with what is
+	 * known; the record stays for the answer or the file to come back.
+	 */
+	private refuseMissingFiles(
+		inScope: ((filePath: string) => boolean) | undefined,
+	): RefusedBlocker[] {
+		const refused: RefusedBlocker[] = [];
+		this.rebuildInlineBlockers((filePath, blocker) => {
+			if (statFindingPath(filePath).state !== "missing") return blocker;
+			if (blocker.fileGone === "deleted" || blocker.policySuppressed)
+				return blocker;
+			if (inScope && !inScope(filePath)) return blocker;
+			if (blocker.outsideChangeRefused) {
+				recordDegradationOnce({
+					kind: "inline-blocker-file-changed",
+					subject: normalizeMapKey(filePath),
+					reason:
+						"the file is gone from disk and was not found anywhere else, so its recorded blocker does not hold the commit gate while it is gone (#6746)",
+				});
+				return blocker;
+			}
+			const fileGone = blocker.fileGone ?? "unasked";
+			refused.push({ filePath, fileGone });
+			return { ...blocker, fileGone, outsideChangeRefused: true };
+		});
+		return refused;
 	}
 
 	/**
@@ -1921,7 +2068,7 @@ export class BlockerLedger {
 			if (of && !this.ownedBy(entry, of.sessionId)) held.push(entry);
 			else (holdBack(entry) ? held : files).push(entry);
 		}
-		// Rebuild, never delete-in-place (see `reconcileInlineBlockers`).
+		// Rebuild, never delete-in-place (see `rebuildInlineBlockers`).
 		this._resolvedBlockerFilesThisTurn.clear();
 		for (const entry of held) {
 			this._resolvedBlockerFilesThisTurn.set(entry.filePath, entry);
@@ -1932,48 +2079,24 @@ export class BlockerLedger {
 		return { files, dropped };
 	}
 
-	reconcileInlineBlockers(): void {
-		// Rebuild, never delete-in-place: `PathKeyedMap.delete()` re-normalizes
-		// the key, and `normalizeMapKey` realpaths a live file but lowercases
-		// the tail of a deleted one — so on Windows a mixed-case filename gets
-		// a DIFFERENT delete-time key than its set-time key and the delete
-		// misses (#1245, verified live: `MyCase.ts` survived reconcile).
-		// Existence-checking the display path and rebuilding survivors avoids
-		// the key-mismatch entirely; live survivors re-set to identical keys
-		// (both realpath), so only the stale entries are dropped.
-		// #5932: only a path that is gone drops. A stat that fails otherwise
-		// (EACCES) cannot tell gone from present, so the record stays a blocker
-		// and says so; `existsSync` read such a failure as a deletion.
-		const survivors: Array<[string, InlineBlockerRecord]> = [];
-		for (const [displayPath, value] of this._pendingInlineBlockers.entries()) {
-			const facts = statFindingPath(displayPath);
-			if (facts.state === "missing") continue;
-			if (facts.state === "unknown") recordBlockerFreshnessUnknown(displayPath);
-			survivors.push([displayPath, value]);
-		}
-		if (survivors.length !== this._pendingInlineBlockers.size) {
-			this._pendingInlineBlockers.clear();
-			for (const [displayPath, value] of survivors) {
-				this._pendingInlineBlockers.set(displayPath, value);
-			}
-			// #5950 B1: a deleted file unblocks (maintainer, 2026-12-09). The
-			// commit gate reads the store when it asks, so the dropped record
-			// leaves it here; the persisted record needs no write: the gate
-			// resolves a section whose file is gone (`affected_files_resolved`).
-		}
-	}
-
 	/**
-	 * Stale-entry reconcile (#1245): a blocker recorded for a file that has
-	 * since been deleted can never be cleared — `clearInlineBlockers` fires
-	 * only on a LATER dispatch of the same path, which a deleted file never
-	 * gets. Every read of the blocker map (turn_end injection, git-guard
-	 * size/summary, `syncGitGuardRecord`) therefore drops entries whose file no
-	 * longer exists on disk: a blocker for a deleted file is stale by
-	 * definition (the agent cannot fix it), so it must not re-surface every
-	 * turn or gate a commit. The map is tiny (per-turn blockers) and reads are
-	 * bounded (once per turn_end / tool_result), so the probe cost is
-	 * negligible.
+	 * The inline blockers a reader may show or count: every one but a missing
+	 * file's. `clearInlineBlockers` fires only on a later dispatch of the same
+	 * path, which a deleted file never gets, so its blocker would re-surface
+	 * every turn (#1245), and a deleted file unblocks the commit (#5950 B1,
+	 * maintainer, 2026-12-09).
+	 *
+	 * #6746: such a record is left out, not dropped. A read cannot know whether
+	 * the file was moved, so the record waits for the disk change that asks
+	 * (`publishGoneBlockedFiles`), and blocks again when its file comes back. One
+	 * per path that held a blocker, until `session_start`.
+	 *
+	 * #5932: only a path that is gone is left out. A stat that fails otherwise
+	 * (EACCES) cannot tell gone from present, so the record stays a blocker and
+	 * says so; `existsSync` read such a failure as a deletion.
+	 *
+	 * The map is tiny and reads are bounded (once per turn_end / tool_result), so
+	 * the probe cost is negligible.
 	 *
 	 * #4921: `of` names a turn session, and the snapshot holds only that
 	 * session's records: what its turn end may deliver, sweep or re-judge.
@@ -1983,11 +2106,22 @@ export class BlockerLedger {
 	getInlineBlockersSnapshot(of?: {
 		sessionId: string | undefined;
 	}): InlineBlockerRecord[] {
-		this.reconcileInlineBlockers();
-		const records = [...this._pendingInlineBlockers.values()];
+		const present: InlineBlockerRecord[] = [];
+		this.rebuildInlineBlockers((filePath, blocker) => {
+			const { state } = statFindingPath(filePath);
+			if (state === "missing") return blocker;
+			if (state === "unknown") recordBlockerFreshnessUnknown(filePath);
+			// The file is back: its absence is over, and so is the refusal for it.
+			const live =
+				blocker.fileGone && state === "present"
+					? { ...blocker, fileGone: undefined, outsideChangeRefused: undefined }
+					: blocker;
+			present.push(live);
+			return live;
+		});
 		return of
-			? records.filter((entry) => this.ownedBy(entry, of.sessionId))
-			: records;
+			? present.filter((entry) => this.ownedBy(entry, of.sessionId))
+			: present;
 	}
 
 	/**
@@ -1999,9 +2133,12 @@ export class BlockerLedger {
 		return [...this._pendingInlineBlockers.values()];
 	}
 
+	/** Take what the snapshot shows; a missing file's record stays (#6746). */
 	consumeInlineBlockers(): InlineBlockerRecord[] {
 		const entries = this.getInlineBlockersSnapshot();
-		this._pendingInlineBlockers.clear();
+		this.rebuildInlineBlockers((_filePath, blocker) =>
+			entries.includes(blocker) ? undefined : blocker,
+		);
 		return entries;
 	}
 }
