@@ -18,6 +18,7 @@ import {
 	buildAuxiliarySummary,
 	buildAuxiliarySummaryBlock,
 	buildTieredListingBlocks,
+	partialRuleFilteredOutLine,
 	AUXILIARY_TIER_BLOCK_KINDS,
 	isAuxiliaryRow,
 	isPromotedAuxiliaryRow,
@@ -208,6 +209,21 @@ describe("applyAuxiliaryRuleFilter (#6680)", () => {
 		).toHaveLength(2);
 	});
 
+	it("matches a bare rule name containing ':' when the tool:rule reading finds nothing", () => {
+		const colonRows = [
+			row({ tool: "custom", rule: "foo:bar", code: undefined }),
+			row({ tool: "custom", rule: "other", code: undefined }),
+		];
+		expect(
+			applyAuxiliaryRuleFilter(colonRows, parsed({ includeRules: ["foo:bar"] }))
+				.kept,
+		).toHaveLength(1);
+		expect(
+			applyAuxiliaryRuleFilter(colonRows, parsed({ excludeRules: ["foo:bar"] }))
+				.kept,
+		).toHaveLength(1);
+	});
+
 	it("excludeRules wins over includeRules", () => {
 		const result = applyAuxiliaryRuleFilter(
 			rows,
@@ -244,6 +260,17 @@ describe("applyAuxiliaryRuleFilter (#6680)", () => {
 	});
 });
 
+describe("partialRuleFilteredOutLine (#6680)", () => {
+	it("states only that matched rows matched, never that they are all shown", () => {
+		expect(partialRuleFilteredOutLine(2, 3)).toBe(
+			"2 findings excluded by the active rule filters (includeRules/excludeRules); 3 matched.",
+		);
+		expect(partialRuleFilteredOutLine(1, 1)).toBe(
+			"1 finding excluded by the active rule filters (includeRules/excludeRules); 1 matched.",
+		);
+	});
+});
+
 describe("buildAuxiliarySummary (#6680)", () => {
 	it("groups by key, keeps the highest severity, counts distinct files, and sorts deterministically", () => {
 		const summary = buildAuxiliarySummary([
@@ -270,7 +297,7 @@ describe("buildAuxiliarySummary (#6680)", () => {
 		expect(summary[2]).toMatchObject({ key: "ast-grep:big", count: 2 });
 	});
 
-	it("severity totals count individual rows, not the group's max severity times its count (#6691 r1 finding 2)", () => {
+	it("severity totals count individual rows, not the group's max severity times its count", () => {
 		// 1 warning + 2 hints of markdownlint:MD032: the group's max severity is
 		// warning, so group-count arithmetic rendered "3 warnings".
 		const rows = [
@@ -323,7 +350,7 @@ describe("assembleBudgetedText (#6680)", () => {
 		expect(result.truncatedByChars).toBe(true);
 	});
 
-	it("selects the retained prefix without rebuilding the text per dropped line (#6691 r1 finding 1)", () => {
+	it("selects the retained prefix without rebuilding the text per dropped line", () => {
 		// Structural form of the O(N^2) regression: the disclosure callback is
 		// the per-pop rebuild seam — the pre-fix loop called it (and re-joined
 		// every line) once per dropped line, ~7900 calls here. Selecting the
@@ -346,7 +373,7 @@ describe("assembleBudgetedText (#6680)", () => {
 		expect(disclosureCalls).toBeLessThanOrEqual(50);
 	});
 
-	// #6691 r2 FAIL: a block's protected prefix is never popped, even by
+	// A block's protected prefix is never popped, even by
 	// the deficit pops the disclosure itself forces after the initial fit;
 	// higher-priority poppable lines shed instead.
 	it("never pops a protected prefix when the disclosure forces deficit pops", () => {
@@ -553,23 +580,22 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 			400,
 		);
 		// Exact pins for this fixture (probed on the built seam): the
-		// disclosure itself eats budget, so 1 of 10 primary rows survives,
-		// no summary row survives, and the other 9 errors are char-omitted.
-		// (The #6691 zero-rows disclosure line is longer than the old
-		// nextRuleOffset=0 line it replaces.)
+		// disclosure itself eats budget, so 1 of 10 primary rows survives
+		// and the other 9 errors are char-omitted. The summary block's
+		// protected prefix (header + first rule row) always survives, so
+		// one summary row shows and the page cursor advances to 1.
 		expect(result.truncatedByChars).toBe(true);
 		expect(result.text.length).toBeLessThanOrEqual(400);
-		expect(result.keptRowCounts).toEqual([1, 0]);
+		expect(result.keptRowCounts).toEqual([1, 1]);
 		expect(result.charOmittedErrors).toBe(9);
-		// #6691 r1 finding 3: zero summary rows shown, so the requested offset
-		// (0) must never be handed back as an advancing cursor.
-		expect(result.nextRuleOffset).toBeUndefined();
+		expect(result.nextRuleOffset).toBe(1);
 		expect(result.text).toContain("omittedErrors=9");
-		expect(result.text).not.toContain("nextRuleOffset=");
-		expect(result.text).toContain("no summary rows shown");
+		expect(result.text).toContain("nextRuleOffset=1");
+		expect(result.text).toContain("a:x [hint]");
+		expect(result.text).not.toContain("no summary rows shown");
 	});
 
-	it("truncates a 4000-row summary through the single-pass seam, kept counts exact (#6691 r1 finding 1)", () => {
+	it("truncates a 4000-row summary through the single-pass seam, kept counts exact", () => {
 		// Linear-time guard is the structural disclosure-call count in the
 		// assembleBudgetedText case above (this seam routes through it); here
 		// the exact kept/next counts at 4000 rows pin the retained prefix.
@@ -599,7 +625,7 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 		expect(result.nextRuleOffset).toBe(result.keptRowCounts[1]);
 	});
 
-	// #6691 r2 finding 1: tiered blocks carry header/trailer lines as
+	// Tiered blocks carry header/trailer lines as
 	// `undefined` placeholders in `lineEntries`; dropped-row clauses must
 	// count only real rows, never those placeholders.
 	it("counts only the real row when a whole tier block is dropped at a 220-char budget", () => {
@@ -654,7 +680,7 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 			220,
 		);
 		expect(result.text).not.toContain("primary finding(s) not shown");
-		// #6691 r2 FAIL: only header/trailer lines were dropped and no summary
+		// Only header/trailer lines were dropped and no summary
 		// block exists, so the disclosure must name the non-row lines actually
 		// omitted, never summary rows.
 		expect(result.text).toContain("non-row line(s) not shown");
@@ -663,7 +689,7 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 		expect(result.omittedRowsByBlock[1]).toEqual([]);
 	});
 
-	// #6691 r2 FAIL companion: when summary rows really are the only lines
+	// When summary rows really are the only lines
 	// dropped, the fallback still names them.
 	it("keeps the summary-rows disclosure when only summary rows are dropped, header-only drops aside", () => {
 		const rows = Array.from(
@@ -692,7 +718,122 @@ describe("assembleAuxiliaryReport (#6680 final counts)", () => {
 		expect(result.text).not.toContain("non-row line(s) not shown");
 	});
 
-	it("preserves `source` from a raw LSP row through convertLspDiagnostics and the widget store, so both surfaces share ts:2345 (#6691 r1 finding 4)", () => {
+	// Maintainer review (error invariant): the assembler itself ranks errors
+	// first inside the primary and promoted blocks, so no caller can forget
+	// it — an error placed last behind 150 long warnings must survive a cut
+	// that drops most of those warnings.
+	it("ranks a primary error placed last ahead of 150 long warnings under the char cut", () => {
+		const warningLine = (index: number) =>
+			`warning-${index} ` + "w".repeat(120);
+		const warnings = Array.from({ length: 150 }, (_, i) => ({
+			severity: 2,
+			message: `warning-${i}`,
+		}));
+		const errorRow = { severity: 1, message: "primary error last" };
+		{
+			const result = assembleAuxiliaryReport({
+				before: [],
+				blocks: [
+					{
+						kind: "primary",
+						lines: [
+							"Primary findings (151):",
+							...warnings.map((_, i) => warningLine(i)),
+							"error: primary error last",
+						],
+						rows: [...warnings, errorRow],
+						preambleCount: 1,
+						isErrorRow: (r: { severity: number }) => r.severity === 1,
+					},
+				],
+			});
+			expect(result.text).toContain("primary error last");
+			// Errors go first: the error line precedes every surviving warning.
+			expect(result.text.indexOf("primary error last")).toBeLessThan(
+				result.text.indexOf("warning-0"),
+			);
+		}
+	});
+
+	it("ranks a promoted auxiliary error placed last ahead of promoted warnings", () => {
+		const warnings = Array.from({ length: 150 }, (_, i) => ({
+			severity: 2,
+			message: `promoted warning-${i}`,
+		}));
+		const errorRow = { severity: 1, message: "promoted error last" };
+		const result = assembleAuxiliaryReport({
+			before: [],
+			blocks: [
+				{
+					kind: "promoted",
+					lines: [
+						"Auxiliary findings (151):",
+						...warnings.map(
+							(_, i) => `promoted warning-${i} ` + "w".repeat(120),
+						),
+						"promoted error: promoted error last",
+					],
+					rows: [...warnings, errorRow],
+					preambleCount: 1,
+					isErrorRow: (r: { severity: number }) => r.severity === 1,
+				},
+			],
+		});
+		expect(result.text).toContain("promoted error last");
+		expect(result.text.indexOf("promoted error last")).toBeLessThan(
+			result.text.indexOf("promoted warning-0"),
+		);
+	});
+
+	// Maintainer review (error invariant): when primary rows fill the budget,
+	// the summary block's protected prefix (header + one rule row) still
+	// renders, so an auxiliary error is counted in the header and one rule
+	// is named with an advancing nextRuleOffset even at 1,200 rule types.
+	it("protects the summary header and first rule row when primary rows fill the budget (1,200 rule types)", () => {
+		const ruleLines = [
+			"  - typos:err-rule [error] \u00d71",
+			...Array.from(
+				{ length: 1199 },
+				(_, i) => `  - ast-grep:rule-${i} [hint] \u00d71`,
+			),
+		];
+		const primaryLines = Array.from(
+			{ length: 300 },
+			(_, i) => `primary warning-${i} ` + "p".repeat(120),
+		);
+		const result = assembleAuxiliaryReport({
+			before: [],
+			blocks: [
+				{
+					kind: "primary",
+					lines: ["Primary findings (300):", ...primaryLines],
+					rows: primaryLines.map((message) => ({ severity: 2, message })),
+					preambleCount: 1,
+					isErrorRow: (r: { severity: number }) => r.severity === 1,
+				},
+				{
+					kind: "summary",
+					lines: [
+						"Auxiliary summary (1 remaining \u2014 1 error across 1 file):",
+						"  Tools: typos=1",
+						"  Rule types (1200 active \u2014 all named; top 8 show file counts):",
+						...ruleLines,
+					],
+					rows: ruleLines,
+					preambleCount: 3,
+				},
+			],
+			ruleOffset: 0,
+		});
+		expect(result.text).toContain("Auxiliary summary (1 remaining");
+		expect(result.text).toContain("1 error");
+		expect(result.text).toContain("typos:err-rule [error]");
+		expect(result.nextRuleOffset).toBe(1);
+		expect(result.text).toContain("nextRuleOffset=1");
+		expect(result.keptRowCounts[1]).toBeGreaterThanOrEqual(1);
+	});
+
+	it("preserves `source` from a raw LSP row through convertLspDiagnostics and the widget store, so both surfaces share ts:2345", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-src-"));
 		const file = path.join(dir, "a.ts");
 		fs.writeFileSync(file, "export const a = 1;\n");

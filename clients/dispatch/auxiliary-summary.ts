@@ -26,9 +26,9 @@ import {
 export const MAX_OUTPUT_CHARS = 16_000;
 
 /** #6680: rows at the head of a first-page summary carry their file count. */
-export const TOP_SUMMARY_ROWS = 8;
+const TOP_SUMMARY_ROWS = 8;
 
-export type AuxiliaryMode = "summary" | "full" | "none";
+type AuxiliaryMode = "summary" | "full" | "none";
 
 export interface ParsedAuxiliaryParams {
 	/** The mode the caller named, when they named one. */
@@ -40,7 +40,7 @@ export interface ParsedAuxiliaryParams {
 	ruleOffset: number;
 }
 
-export type AuxiliaryParamsResult =
+type AuxiliaryParamsResult =
 	| { ok: true; params: ParsedAuxiliaryParams }
 	| {
 			ok: false;
@@ -114,7 +114,7 @@ export function auxiliarySeverityName(
 	return "hint";
 }
 
-export function auxiliarySeverityRank(severity: AuxiliarySeverityName): number {
+function auxiliarySeverityRank(severity: AuxiliarySeverityName): number {
 	return SEVERITY_RANK[severity];
 }
 
@@ -124,7 +124,7 @@ export function auxiliarySeverityRank(severity: AuxiliarySeverityName): number {
  * runners. Compilers, type-checkers, project linters, and heavyweight
  * analyzers are deliberately absent, so they stay primary.
  */
-export const AUXILIARY_TOOL_IDS: ReadonlySet<string> = new Set([
+const AUXILIARY_TOOL_IDS: ReadonlySet<string> = new Set([
 	...AUXILIARY_LSP_PROFILES.map((profile) => profile.tool.toLowerCase()),
 	"ast-grep-napi",
 	"tree-sitter",
@@ -249,7 +249,7 @@ function profileToolOf(row: AuxiliaryRow): string | undefined {
  * (`tool: "lsp"`, `source: "ts"`, `rule: "ts:2345"`) and the raw row
  * (`source: "ts"`, `code: 2345`) share the key `ts:2345`.
  */
-export function auxiliaryToolOf(row: AuxiliaryRow): string {
+function auxiliaryToolOf(row: AuxiliaryRow): string {
 	const profileTool = profileToolOf(row);
 	if (profileTool !== undefined && profileTool.length > 0) return profileTool;
 	const tool = (row.tool ?? "").trim().toLowerCase();
@@ -261,7 +261,7 @@ export function auxiliaryToolOf(row: AuxiliaryRow): string {
 	return tool.length > 0 ? tool : "(unknown)";
 }
 
-export interface AuxiliaryRuleIdentity {
+interface AuxiliaryRuleIdentity {
 	tool: string;
 	rule: string;
 	key: string;
@@ -308,7 +308,7 @@ export function auxiliaryRuleIdentity(
 }
 
 /** Case-insensitive rule-pattern match: `tool:*`, `tool:rule`, or a bare rule. */
-export function auxiliaryRuleMatches(
+function auxiliaryRuleMatches(
 	identity: AuxiliaryRuleIdentity,
 	pattern: string,
 ): boolean {
@@ -317,7 +317,10 @@ export function auxiliaryRuleMatches(
 		return identity.tool === wanted.slice(0, -2);
 	}
 	if (wanted.includes(":")) {
-		return identity.key.toLowerCase() === wanted;
+		return (
+			identity.key.toLowerCase() === wanted ||
+			identity.rule.toLowerCase() === wanted
+		);
 	}
 	return identity.rule.toLowerCase() === wanted;
 }
@@ -483,7 +486,7 @@ export function partitionAuxiliaryRows<T extends AuxiliaryRow>(
 	return { primary, promoted, rest };
 }
 
-export interface AuxiliaryRuleSummary {
+interface AuxiliaryRuleSummary {
 	key: string;
 	tool: string;
 	rule: string;
@@ -562,7 +565,7 @@ export function auxiliarySummaryRowLine(
 	return `  - ${row.key} [${row.severity}] \u00d7${row.count}${head}`;
 }
 
-export interface AuxiliarySummaryCounts {
+interface AuxiliarySummaryCounts {
 	errors: number;
 	warnings: number;
 	information: number;
@@ -584,7 +587,7 @@ export function auxiliarySummaryCounts(
 		tools: [],
 	};
 	const fileSet = new Set<string>();
-	// #6691 r1 finding 2: severity totals count INDIVIDUAL rows. A group's
+	// Severity totals count INDIVIDUAL rows. A group's
 	// severity is only its highest row's tier (kept for sorting and the
 	// rule-summary label), so adding the whole group count at that tier
 	// overstated it (1 warning + 2 hints rendered as "3 warnings").
@@ -627,7 +630,7 @@ function severityClause(counts: AuxiliarySummaryCounts): string {
  * auxiliary rows the summary stands for (the promoted rows render inline
  * above it, so they are not counted again here).
  */
-export function auxiliarySummaryHeaderLines(
+function auxiliarySummaryHeaderLines(
 	summary: readonly AuxiliaryRuleSummary[],
 	counts: AuxiliarySummaryCounts,
 	remainingCount: number,
@@ -647,7 +650,7 @@ export function auxiliarySummaryHeaderLines(
 }
 
 /** The inspect hint that names the way to drill into the summarized rows. */
-export function auxiliaryInspectLine(toolName: string | undefined): string {
+function auxiliaryInspectLine(toolName: string | undefined): string {
 	const tool = toolName ?? "the diagnostics tool";
 	return `  Inspect: run ${tool} with auxiliary="full" or includeRules=["tool:rule"] (narrow with paths if truncated).`;
 }
@@ -678,7 +681,7 @@ export function ruleFilteredOutLine(filteredOutCount: number): string {
 }
 
 /**
- * The partial-filter disclosure (#6691 r1 finding 9): some rows matched and
+ * The partial-filter disclosure: some rows matched and
  * are shown, so the exclusion is counted beside them instead of hidden.
  * Reserved for the not-all-filtered case; {@link ruleFilteredOutLine} owns
  * the all-filtered wording.
@@ -687,18 +690,18 @@ export function partialRuleFilteredOutLine(
 	filteredOutCount: number,
 	shownCount: number,
 ): string {
-	return `${filteredOutCount} finding${filteredOutCount === 1 ? "" : "s"} excluded by the active rule filters (includeRules/excludeRules); ${shownCount} matched and are shown.`;
+	return `${filteredOutCount} finding${filteredOutCount === 1 ? "" : "s"} excluded by the active rule filters (includeRules/excludeRules); ${shownCount} matched.`;
 }
 
 /** The out-of-range page note; it carries no `nextRuleOffset`. */
-export function ruleOffsetOutOfRangeLine(
+function ruleOffsetOutOfRangeLine(
 	ruleOffset: number,
 	summaryLength: number,
 ): string {
 	return `Auxiliary summary: ruleOffset=${ruleOffset} exceeds ${summaryLength} auxiliary rule types (no rows shown).`;
 }
 
-export interface BudgetedText {
+interface BudgetedText {
 	text: string;
 	keptBlocks: string[][];
 	omittedByBlock: number[];
@@ -730,7 +733,7 @@ export function assembleBudgetedText(
 	) => string[],
 	maxChars: number = MAX_OUTPUT_CHARS,
 ): BudgetedText {
-	// #6691 r1 finding 1: select the retained prefixes ONCE from precomputed
+	// Select the retained prefixes ONCE from precomputed
 	// cumulative line lengths, then render the final text once. The pre-fix
 	// loop re-joined every surviving line (and re-derived the disclosure)
 	// after each single pop — O(N^2) in the surviving text (1,854ms at 4,000
@@ -840,7 +843,7 @@ export function assembleBudgetedText(
 	};
 }
 
-export interface AuxiliarySummaryBlock {
+interface AuxiliarySummaryBlock {
 	headerLines: string[];
 	rowLines: string[];
 	outOfRangeLine: string | undefined;
@@ -900,7 +903,7 @@ export function buildAuxiliarySummaryBlock(
 }
 
 /** The priority kind of one report block, named in its omission clause. */
-export type AuxiliaryReportBlockKind =
+type AuxiliaryReportBlockKind =
 	| "primary"
 	| "promoted"
 	| "summary"
@@ -915,7 +918,7 @@ export type AuxiliaryReportBlockKind =
  * omitted counts from the final kept lines instead of each surface
  * re-deriving them from its own kept-line arithmetic.
  */
-export interface AuxiliaryReportBlockSpec<T = unknown> {
+interface AuxiliaryReportBlockSpec<T = unknown> {
 	kind: AuxiliaryReportBlockKind;
 	lines: readonly string[];
 	/** Rows `lines` renders, in order. Summary blocks pass their row lines. */
@@ -927,7 +930,7 @@ export interface AuxiliaryReportBlockSpec<T = unknown> {
 	isErrorRow?: (row: T) => boolean;
 }
 
-export interface AuxiliaryReportResult {
+interface AuxiliaryReportResult {
 	text: string;
 	truncatedByChars: boolean;
 	keptBlocks: string[][];
@@ -937,6 +940,8 @@ export interface AuxiliaryReportResult {
 	keptRowCounts: number[];
 	/** Rows dropped per block, in block order. */
 	omittedRowsByBlock: unknown[][];
+	/** Rows surviving per block, after any error-first ranking, in block order. */
+	keptRowsByBlock: unknown[][];
 	/** Error rows the char budget dropped (excludes `priorOmittedErrors`). */
 	charOmittedErrors: number;
 	nextRuleOffset: number | undefined;
@@ -953,7 +958,7 @@ const REPORT_OMISSION_LABEL: Record<
 	fileErrors: "file error(s) not shown",
 };
 
-/** Priority tier of one listing entry (#6691 r1 finding 8). */
+/** Priority tier of one listing entry. */
 export type AuxiliaryListingTier = 0 | 1 | 2 | 3;
 
 /**
@@ -968,14 +973,14 @@ export const AUXILIARY_TIER_BLOCK_KINDS = [
 	"rest",
 ] as const;
 
-export interface TieredListingEntry<E> {
+interface TieredListingEntry<E> {
 	line: string;
 	/** 0 primary error, 1 other primary, 2 promoted auxiliary, 3 other auxiliary. */
 	tier: AuxiliaryListingTier;
 	entry: E;
 }
 
-export interface TieredListingGroup<E> {
+interface TieredListingGroup<E> {
 	header: string;
 	/** Non-row lines trailing the group's first (highest-priority) tier. */
 	trailerLines?: readonly string[];
@@ -983,8 +988,7 @@ export interface TieredListingGroup<E> {
 }
 
 /**
- * Regroup a file-ordered listing into priority-tier blocks (#6691 r1
- * finding 8): within a tier, groups keep their original order and each
+ * Regroup a file-ordered listing into priority-tier blocks (* finding 8): within a tier, groups keep their original order and each
  * group repeats its header once per tier it appears in; trailer lines ride
  * the group's first tier. A group with no entries (e.g. a stale-age label
  * whose rows were all summarized) keeps its header and trailer in the
@@ -1050,7 +1054,14 @@ export function buildTieredListingBlocks<E>(
  * omitted-error total all computed from the FINAL kept lines by the single
  * kept-row formula here — preamble lines never count as rows, and a trailing
  * separator (any lines past preamble+rows) counts only when every row
- * survived. `priorOmittedErrors` is the caller's pre-budget omission total
+ * survived. Inside the primary and promoted blocks, error rows rank
+ * first (stable), so a char cut sheds warnings before the error a caller
+ * placed last; tiered line-aligned blocks already carry that ranking and
+ * pass through untouched. The summary block's protected prefix is its
+ * preamble (header lines) plus its first rule row, so an auxiliary error
+ * is always named by the header count or shown, and a cut summary always
+ * offers an advancing `nextRuleOffset`. `priorOmittedErrors` is the
+ * caller's pre-budget omission total
  * (the row cap), folded into the one `omittedErrors=` figure the text and
  * the details both state.
  */
@@ -1069,7 +1080,37 @@ export function assembleAuxiliaryReport(
 	},
 	maxChars: number = MAX_OUTPUT_CHARS,
 ): AuxiliaryReportResult {
-	// #6691 r2 finding 1: tiered blocks carry header/trailer lines as
+	const blocks = parts.blocks.map((block) => {
+		if (
+			(block.kind !== "primary" && block.kind !== "promoted") ||
+			block.isErrorRow === undefined ||
+			block.rows.some((row) => row === undefined)
+		)
+			return block;
+		const preambleCount = block.preambleCount ?? 0;
+		if (block.lines.length - preambleCount < block.rows.length) return block;
+		const pairs = block.rows.map((row, index) => ({
+			row,
+			line: block.lines[preambleCount + index]!,
+			error: block.isErrorRow!(row),
+		}));
+		const ordered = [
+			...pairs.filter((pair) => pair.error),
+			...pairs.filter((pair) => !pair.error),
+		];
+		if (ordered.every((pair, index) => pair.row === block.rows[index]))
+			return block;
+		return {
+			...block,
+			rows: ordered.map((pair) => pair.row),
+			lines: [
+				...block.lines.slice(0, preambleCount),
+				...ordered.map((pair) => pair.line),
+				...block.lines.slice(preambleCount + block.rows.length),
+			],
+		};
+	});
+	// Tiered blocks carry header/trailer lines as
 	// `undefined` placeholders in `rows` (line-aligned via
 	// `buildTieredListingBlocks`). The line-aligned prefix count indexes
 	// `rows`; the kept-row count ignores placeholders, so dropped-row
@@ -1095,13 +1136,11 @@ export function assembleAuxiliaryReport(
 	};
 	const realRowCountOf = (block: AuxiliaryReportBlockSpec<any>): number =>
 		block.rows.reduce((count, row) => count + (row === undefined ? 0 : 1), 0);
-	const summaryIndex = parts.blocks.findIndex(
-		(block) => block.kind === "summary",
-	);
-	// #6691 r1 finding 1 (assembler side): cumulative error counts per block,
+	const summaryIndex = blocks.findIndex((block) => block.kind === "summary");
+	// (assembler side): cumulative error counts per block,
 	// so the disclosure re-derived on each deficit pop reads O(1) per block
 	// instead of re-scanning every omitted row.
-	const errorPrefixByBlock: number[][] = parts.blocks.map((block) => {
+	const errorPrefixByBlock: number[][] = blocks.map((block) => {
 		const prefix = [0];
 		for (const row of block.rows) {
 			prefix.push(
@@ -1118,28 +1157,35 @@ export function assembleAuxiliaryReport(
 	const assembled = assembleBudgetedText(
 		{
 			before: parts.before,
-			blocks: parts.blocks.map((block) => [...block.lines]),
-			protectedPrefixCounts: parts.blocks.map(
-				(block) => block.protectedPrefixCount ?? 0,
-			),
+			blocks: blocks.map((block) => [...block.lines]),
+			protectedPrefixCounts: blocks.map((block) => {
+				let count = block.protectedPrefixCount ?? 0;
+				if (
+					block.kind === "summary" &&
+					!parts.summaryOutOfRange &&
+					block.rows.some((row) => row !== undefined)
+				)
+					count = Math.max(count, (block.preambleCount ?? 0) + 1);
+				return count;
+			}),
 			after: parts.after ?? [],
 		},
 		(omitted, kept) => {
-			const keptRowCounts = parts.blocks.map((block, index) =>
+			const keptRowCounts = blocks.map((block, index) =>
 				keptRowCountOf(block, kept[index] ?? []),
 			);
-			const lineKeptCounts = parts.blocks.map((block, index) =>
+			const lineKeptCounts = blocks.map((block, index) =>
 				lineKeptCountOf(block, kept[index] ?? []),
 			);
 			let charErrors = 0;
-			parts.blocks.forEach((block, index) => {
+			blocks.forEach((block, index) => {
 				if (block.kind === "summary" || block.isErrorRow === undefined) return;
 				const prefix = errorPrefixByBlock[index]!;
 				charErrors +=
 					prefix[prefix.length - 1]! - prefix[lineKeptCounts[index] ?? 0]!;
 			});
 			const clauses: string[] = [];
-			parts.blocks.forEach((block, index) => {
+			blocks.forEach((block, index) => {
 				if (block.kind === "summary") return;
 				const dropped = realRowCountOf(block) - (keptRowCounts[index] ?? 0);
 				if (dropped > 0)
@@ -1149,17 +1195,17 @@ export function assembleAuxiliaryReport(
 				clauses.push(
 					`${charErrors} error${charErrors === 1 ? "" : "s"} not shown`,
 				);
-			// #6691 r2 FAIL: the empty-clause fallback names what was actually
+			// The empty-clause fallback names what was actually
 			// dropped -- summary rows only when summary rows were dropped, a
 			// header/trailer-only drop (a stale-age label, say) as non-row
 			// lines, never summary rows for lines that were never summary rows.
 			const droppedSummaryRows =
 				summaryIndex >= 0 && !parts.summaryOutOfRange
-					? realRowCountOf(parts.blocks[summaryIndex]!) -
+					? realRowCountOf(blocks[summaryIndex]!) -
 						(keptRowCounts[summaryIndex] ?? 0)
 					: 0;
 			let nonRowDropped = 0;
-			parts.blocks.forEach((block, index) => {
+			blocks.forEach((block, index) => {
 				if (index === summaryIndex && droppedSummaryRows > 0) return;
 				const rowsDropped = realRowCountOf(block) - (keptRowCounts[index] ?? 0);
 				nonRowDropped += Math.max(0, (omitted[index] ?? 0) - rowsDropped);
@@ -1186,7 +1232,7 @@ export function assembleAuxiliaryReport(
 					(parts.ruleOffset ?? 0) + (keptRowCounts[summaryIndex] ?? 0);
 				if (droppedSummaryRows > 0) {
 					if ((keptRowCounts[summaryIndex] ?? 0) === 0) {
-						// #6691 r1 finding 3: repeating the requested offset would
+						// Repeating the requested offset would
 						// loop forever, so no cursor is handed back; the caller is
 						// told to narrow the query instead.
 						outLines.push(
@@ -1203,16 +1249,21 @@ export function assembleAuxiliaryReport(
 		},
 		maxChars,
 	);
-	const keptRowCounts = parts.blocks.map((block, index) =>
+	const keptRowCounts = blocks.map((block, index) =>
 		keptRowCountOf(block, assembled.keptBlocks[index] ?? []),
 	);
-	const omittedRowsByBlock = parts.blocks.map((block, index) =>
+	const omittedRowsByBlock = blocks.map((block, index) =>
 		block.rows
 			.slice(lineKeptCountOf(block, assembled.keptBlocks[index] ?? []))
 			.filter((row) => row !== undefined),
 	);
+	const keptRowsByBlock = blocks.map((block, index) =>
+		block.rows
+			.slice(0, lineKeptCountOf(block, assembled.keptBlocks[index] ?? []))
+			.filter((row) => row !== undefined),
+	);
 	let charOmittedErrors = 0;
-	parts.blocks.forEach((block, index) => {
+	blocks.forEach((block, index) => {
 		if (block.kind === "summary" || block.isErrorRow === undefined) return;
 		for (const row of omittedRowsByBlock[index] ?? []) {
 			if (block.isErrorRow(row)) charOmittedErrors += 1;
@@ -1220,7 +1271,7 @@ export function assembleAuxiliaryReport(
 	});
 	const summaryDropped =
 		summaryIndex >= 0
-			? realRowCountOf(parts.blocks[summaryIndex]!) -
+			? realRowCountOf(blocks[summaryIndex]!) -
 					(keptRowCounts[summaryIndex] ?? 0) >
 				0
 			: false;
@@ -1231,8 +1282,9 @@ export function assembleAuxiliaryReport(
 		omittedByBlock: assembled.omittedByBlock,
 		keptRowCounts,
 		omittedRowsByBlock,
+		keptRowsByBlock,
 		charOmittedErrors,
-		// #6691 r1 finding 3: never return the caller's own offset unchanged —
+		// Never return the caller's own offset unchanged —
 		// with zero summary rows shown it equals the requested ruleOffset and
 		// pagination cannot advance.
 		nextRuleOffset:

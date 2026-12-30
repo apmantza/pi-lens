@@ -69,7 +69,6 @@
    "` (+${scope.missing.length - shown.length} more)`",
    "`\\n\\n⚠ Skipped ${scope.missing.length} path(s) not found on disk: ${shown.join(\", \")}${more}`",
    "\"error\"",
-   "\"warning\"",
    "\"check was inconclusive (notify-write or diagnostics wait timed out)\"",
    "\"check errored\"",
    "`no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.unstarted})`",

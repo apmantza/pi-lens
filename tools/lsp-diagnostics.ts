@@ -2835,7 +2835,7 @@ async function runFileDiagnostics(
 	if (ruleFiltered.kept.length === 0 && ruleFiltered.filteredOutCount > 0) {
 		auxDisclosures.push("", ruleFilteredOutLine(ruleFiltered.filteredOutCount));
 	} else if (ruleFiltered.filteredOutCount > 0) {
-		// #6691 r1 finding 9: a partial exclusion is counted beside the
+		// A partial exclusion is counted beside the
 		// survivors, not hidden until every row is filtered out.
 		auxDisclosures.push(
 			"",
@@ -2958,9 +2958,9 @@ async function runFileDiagnostics(
 		nextRuleOffset = assembled.nextRuleOffset;
 		charOmittedErrors = assembled.charOmittedErrors;
 		const shownSet = new Set([
-			...primaryBlockRows.slice(0, assembled.keptRowCounts[0]),
-			...promotedBlockRows.slice(0, assembled.keptRowCounts[1]),
-			...restBlockRows.slice(0, assembled.keptRowCounts[3]),
+			...(assembled.keptRowsByBlock[0] ?? []),
+			...(assembled.keptRowsByBlock[1] ?? []),
+			...(assembled.keptRowsByBlock[3] ?? []),
 		]);
 		shownRows = limited.filter((d) => shownSet.has(d));
 	}
@@ -3825,7 +3825,7 @@ async function runBatchFileDiagnostics(
 	}
 	const noDiagnosticsLine = noDiagnosticsFilesLine(results);
 	if (noDiagnosticsLine) lines.push("", noDiagnosticsLine);
-	// #6691 r1 finding 10: individual file-error rows are NOT reserved here;
+	// Individual file-error rows are NOT reserved here;
 	// they ride in a budgeted block below (headings/counts stay reserved), so
 	// a 100-path batch of missing paths cannot blow the char budget.
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
@@ -3924,7 +3924,7 @@ async function runBatchFileDiagnostics(
 	if (filteredTotal === 0 && ruleFilteredOutCount > 0) {
 		afterLines.push("", ruleFilteredOutLine(ruleFilteredOutCount));
 	} else if (ruleFilteredOutCount > 0) {
-		// #6691 r1 finding 9: partial exclusions counted beside survivors.
+		// Partial exclusions counted beside survivors.
 		afterLines.push(
 			"",
 			partialRuleFilteredOutLine(ruleFilteredOutCount, filteredTotal),
@@ -3969,8 +3969,8 @@ async function runBatchFileDiagnostics(
 				isErrorRow: (d) => d.severity === 1,
 			},
 			{
-				// #6691 r1 finding 10: budgeted (lowest priority) with the
-				// assembler's counted omission clause when cut. #6691 r2 FAIL:
+				// Budgeted (lowest priority) with the
+				// assembler's counted omission clause when cut. :
 				// the heading is this block's protected prefix (never popped,
 				// counted first), so it renders immediately before its rows
 				// and still renders when every row is popped.
@@ -3987,9 +3987,9 @@ async function runBatchFileDiagnostics(
 		priorOmittedErrors: omittedErrors,
 	});
 	const shownSet = new Set([
-		...primaryDisplay.slice(0, assembled.keptRowCounts[0]),
-		...promotedKept.slice(0, assembled.keptRowCounts[1]),
-		...restKept.slice(0, assembled.keptRowCounts[3]),
+		...(assembled.keptRowsByBlock[0] ?? []),
+		...(assembled.keptRowsByBlock[1] ?? []),
+		...(assembled.keptRowsByBlock[3] ?? []),
 	]);
 	const shownDisplay = display.filter((d) => shownSet.has(d));
 	const charOmittedErrors = assembled.charOmittedErrors;
@@ -4010,7 +4010,7 @@ async function runBatchFileDiagnostics(
 					withheld
 						? `No diagnostics found. ${withheld}`
 						: "No diagnostics found.",
-					// #6691 r1 finding 9: the all-filtered disclosure belongs to this
+					// The all-filtered disclosure belongs to this
 					// path too — it bypasses the assembled text entirely.
 					...(filteredTotal === 0 && ruleFilteredOutCount > 0
 						? ["", ruleFilteredOutLine(ruleFilteredOutCount)]
@@ -4390,7 +4390,7 @@ async function runDirectoryDiagnostics(
 		if (filteredTotal === 0 && ruleFilteredOutCount > 0) {
 			afterLines.push("", ruleFilteredOutLine(ruleFilteredOutCount));
 		} else if (ruleFilteredOutCount > 0) {
-			// #6691 r1 finding 9: partial exclusions counted beside survivors.
+			// Partial exclusions counted beside survivors.
 			afterLines.push(
 				"",
 				partialRuleFilteredOutLine(ruleFilteredOutCount, filteredTotal),
@@ -4449,9 +4449,9 @@ async function runDirectoryDiagnostics(
 			priorOmittedErrors: omittedErrors,
 		});
 		const shownSet = new Set([
-			...primaryDisplay.slice(0, assembled.keptRowCounts[0]),
-			...promotedKept.slice(0, assembled.keptRowCounts[1]),
-			...restKept.slice(0, assembled.keptRowCounts[3]),
+			...(assembled.keptRowsByBlock[0] ?? []),
+			...(assembled.keptRowsByBlock[1] ?? []),
+			...(assembled.keptRowsByBlock[3] ?? []),
 		]);
 		shownDisplay = display.filter((d) => shownSet.has(d));
 		dirCharOmittedErrors = assembled.charOmittedErrors;
@@ -4523,8 +4523,6 @@ async function runDirectoryDiagnostics(
  * auxiliary errors); this caller counts the hidden rows by kind. A slice before
  * ranking let auxiliary hints in an early file decide which later primary
  * errors survived.
- * and counts the hidden rows by kind. A slice before ranking let auxiliary
- * hints in an early file decide which later primary errors survived.
  */
 type CappedDiagnostics<T> = {
 	kept: T[];

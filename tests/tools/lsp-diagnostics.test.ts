@@ -4245,6 +4245,86 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
+	// Error invariant: in every LSP report shape, a primary error placed last
+	// behind ~150 long warnings must survive the char cut (errors first).
+	it("single-file: a primary error last behind 150 long warnings is shown first", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-ef1-"));
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const warnings = Array.from({ length: 150 }, (_, index) =>
+			diag(2, `primary warning ${index}`.padEnd(120, "-"), "typescript"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [...warnings, diag(1, "primary error last", "typescript")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: file }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text.indexOf("primary error last")).toBeLessThan(
+				text.indexOf("primary warning 0"),
+			);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages).toContain("primary error last");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("batch: a primary error last behind 150 long warnings is shown first", async () => {
+		const warnings = Array.from({ length: 150 }, (_, index) =>
+			diag(2, `primary warning ${index}`.padEnd(120, "-"), "typescript"),
+		);
+		const [tmpDir, first] = seedPair(
+			[...warnings, diag(1, "primary error last", "typescript")],
+			[],
+		);
+		try {
+			const result = await runTool({ paths: [first] }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text.indexOf("primary error last")).toBeLessThan(
+				text.indexOf("primary warning 0"),
+			);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages).toContain("primary error last");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	it("directory: a primary error last behind 150 long warnings is shown first", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6680-ef3-"));
+		const file = path.join(tmpDir, "probe.ts");
+		fs.writeFileSync(file, "export const value = 1;\n");
+		const warnings = Array.from({ length: 150 }, (_, index) =>
+			diag(2, `primary warning ${index}`.padEnd(120, "-"), "typescript"),
+		);
+		(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
+			diags: [...warnings, diag(1, "primary error last", "typescript")],
+			confirmation: "confirmed",
+		});
+		try {
+			const result = await runTool({ path: tmpDir }, tmpDir);
+			const text = String(result.content?.[0]?.text ?? "");
+			expect(text).toContain("primary error last");
+			expect(text.indexOf("primary error last")).toBeLessThan(
+				text.indexOf("primary warning 0"),
+			);
+			const messages = result.details?.diagnostics.map(
+				(row: any) => row.message,
+			);
+			expect(messages).toContain("primary error last");
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("a single-file check with exactly 200 rows is not cut", async () => {
 		const tmpDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6680-boundary-"),
@@ -4447,16 +4527,25 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			const auxShown = messages.filter((m: string) =>
 				m.startsWith("aux warning"),
 			);
-			// Exact expected list, derived from the FIXTURE (the 200 aux
-			// warnings in order), never from the result under test: the shown
-			// aux warnings are precisely the leading fixture prefix whose
-			// messages survive in the rendered text, and the details rows are
-			// that same prefix plus the three pinned tail rows.
+			// Explicit expected rows, written out from the fixture alone: the
+			// shown aux warnings are exactly the leading fixture rows
+			// ("aux warning 0" padded to 60 chars, then 1, 2, ... in order),
+			// followed by the three pinned tail rows. The count stops where
+			// the 16,000-char budget cuts, which varies with the host tmpdir
+			// path length the batch lines carry, so the expectation is the
+			// fixture prefix itself plus literal first/last rows — never a
+			// list filtered from the rendered text under test.
 			const expectedAuxShown = auxWarnings
-				.map((row: any) => row.message)
-				.filter((message: string) => text.includes(message));
+				.slice(0, auxShown.length)
+				.map((row: any) => row.message);
 			expect(auxShown).toEqual(expectedAuxShown);
+			expect(auxShown.length).toBeGreaterThan(0);
+			expect(auxShown.length).toBeLessThan(197);
 			expect(auxShown[0]).toBe("aux warning 0".padEnd(60, "-"));
+			expect(auxShown[1]).toBe("aux warning 1".padEnd(60, "-"));
+			expect(auxShown.at(-1)).toBe(
+				`aux warning ${auxShown.length - 1}`.padEnd(60, "-"),
+			);
 			expect(result.details?.diagnostics.length).toBe(
 				expectedAuxShown.length + 3,
 			);
@@ -4642,7 +4731,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
-	it("#6691 r1 finding 9: a partial rule exclusion is disclosed beside the survivors on the single-file surface", async () => {
+	it("A partial rule exclusion is disclosed beside the survivors on the single-file surface", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6691-part-"));
 		const file = path.join(tmpDir, "a.ts");
 		fs.writeFileSync(file, "export const a = 1;\n");
@@ -4670,7 +4759,7 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
-	it("#6691 r1 finding 10: per-file error rows ride inside the char budget with a counted omission", async () => {
+	it("Per-file error rows ride inside the char budget with a counted omission", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6691-ferr-"));
 		try {
 			const paths = Array.from({ length: 100 }, (_, i) =>
@@ -4687,10 +4776,10 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
-	// #6691 r2 finding 10: the "File errors:" heading is reserved, so it
+	// The "File errors:" heading is reserved, so it
 	// renders even when the char budget pops every file-error row (the
 	// primary block alone overflows here, emptying the lowest block).
-	it("#6691 r2 finding 10: the File errors heading renders when every file-error row is char-omitted", async () => {
+	it("The File errors heading renders when every file-error row is char-omitted", async () => {
 		const tmpDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6691-ferr2-"),
 		);
@@ -4722,10 +4811,10 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
-	// #6691 r2 FAIL (heading order): with surviving file-error rows the
+	// (heading order): with surviving file-error rows the
 	// "File errors:" heading must sit immediately before its rows, not after
 	// every block as a reserved after-line.
-	it("#6691 r2 FAIL: the File errors heading renders before its surviving rows", async () => {
+	it("The File errors heading renders before its surviving rows", async () => {
 		const tmpDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6691-ferr-order-"),
 		);
