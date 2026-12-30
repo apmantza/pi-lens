@@ -1636,9 +1636,6 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 			move("src/bad.ts", "src/moved.ts");
 			const bin = setupTestEnvironment("pi-lens-6746-git-");
 			const answer = path.join(bin.tmpDir, "answer");
-			const real = execFileSync("sh", ["-c", "command -v git"])
-				.toString()
-				.trim();
 			fs.writeFileSync(
 				path.join(bin.tmpDir, "git"),
 				[
@@ -1647,7 +1644,7 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 					// The look's own read is the first; the write baseline reads too.
 					`	mkdir "${answer}.asked" 2>/dev/null && while [ ! -e "${answer}" ]; do sleep 0.05; done ;;`,
 					"esac",
-					`exec "${real}" "$@"`,
+					`PATH="${process.env.PATH}" exec git "$@"`,
 					"",
 				].join("\n"),
 				{ mode: 0o755 },
@@ -1713,16 +1710,10 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 			blocked("src/bad.ts", "bad();\n");
 			const twin = write("twin.ts");
 			gitInit();
-			const settle = () => new Promise((done) => setTimeout(done, 80));
-			if (unchecked) {
-				move("src/bad.ts", "twin.ts");
-				await settle();
-			}
-			recordDiagnostics(twin, [], undefined, undefined, unchecked);
-			if (!unchecked) {
-				await settle();
-				move("src/bad.ts", "twin.ts");
-			}
+			// Observed well before, or after, the move that replaces the bytes.
+			const observedAt = Date.now() + (unchecked ? 1_000 : -1_000);
+			move("src/bad.ts", "twin.ts");
+			recordDiagnostics(twin, [], undefined, observedAt, unchecked);
 			expect((await attempt()).reason).toContain("bad call");
 		},
 	);
