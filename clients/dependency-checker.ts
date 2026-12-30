@@ -11,11 +11,11 @@
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { isDeclarationFile } from "./generated-artifacts.js";
 import { importSpecifiers } from "./import-specifiers.js";
 import { createSubsystemLogger } from "./extension-log.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { collectSourceFilesWithBudget } from "./source-filter.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { findNodeToolBinary } from "./package-manager.js";
 import { isFullyQualified, isUnderDir, normalizeMapKey } from "./path-utils.js";
@@ -44,7 +44,7 @@ export interface CircularDep {
 
 /**
  * The extensions madge 8 is told to read. The one list feeding both
- * `buildMadgeArgs`'s `--extensions` and the `scanProject` root gate, so the
+ * `buildMadgeArgs`'s `--extensions` and the `scanProject` source gate, so the
  * gate admits exactly what madge reads: a root madge cannot read must come
  * back un-analysed, never `analyzed: true` with an empty cycle list (#5446).
  * `.mts`/`.cts` stay out: madge 8.0.0 finds no cycle in them even when
@@ -1113,7 +1113,7 @@ export class DependencyChecker {
 			circular: CircularDep[];
 			count: number;
 			scannedAt?: string;
-			/** No top-level source file madge reads: nothing to run here. */
+			/** No source file madge reads in the project: nothing to run here. */
 			notApplicable?: true;
 		} & AnalysedRootSignal
 	> {
@@ -1123,16 +1123,16 @@ export class DependencyChecker {
 		if (!fs.existsSync(projectRoot)) {
 			return { circular: [], count: 0, notApplicable: true };
 		}
-		const entries = fs.readdirSync(projectRoot);
 		// #5446: admit exactly the extensions madge reads (`MADGE_EXTENSIONS`);
-		// declarations stay out.
-		const hasSourceFiles = entries.some(
-			(e) =>
-				(MADGE_EXTENSIONS as readonly string[]).includes(
-					path.extname(e).slice(1),
-				) && !isDeclarationFile(e),
-		);
-		if (!hasSourceFiles) {
+		// declarations stay out. #6772: the question is put to the project's
+		// file list (ignore rules applied), not to the top folder. The walk
+		// stops at the first file; one that ran out of budget proves no absence.
+		const sources = collectSourceFilesWithBudget(projectRoot, {
+			extensions: MADGE_EXTENSIONS.map((ext) => `.${ext}`),
+			includeGenerated: true,
+			maxFiles: 1,
+		});
+		if (sources.files.length === 0 && !sources.entryBudgetExceeded) {
 			return { circular: [], count: 0, notApplicable: true };
 		}
 
@@ -1201,7 +1201,7 @@ export class DependencyChecker {
 			this.publishState(gen, circular, circularFiles);
 
 			// #2154: the one madge site that parsed madge's output for this root.
-			// Every other return here (missing root, no top-level source file,
+			// Every other return here (missing root, no source file,
 			// madge unavailable, spawn error, parse throw) is the SAME empty shape
 			// and must not be read as "no cycles in this project".
 			return { circular, count: circular.length, analyzed: true, scannedAt };

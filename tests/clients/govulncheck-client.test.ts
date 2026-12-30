@@ -5,13 +5,18 @@ import {
 	GovulncheckClient,
 	parseGovulncheckJson,
 } from "../../clients/govulncheck-client.js";
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
+import { govulncheckFindingToProjectDiagnostic } from "../../clients/project-diagnostics/runner-adapters/govulncheck.js";
 import * as safeSpawn from "../../clients/safe-spawn.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
+const CONFIG = JSON.stringify({ config: {} });
+
 describe("parseGovulncheckJson (#132)", () => {
-	it("returns an empty list for empty / whitespace input", () => {
-		expect(parseGovulncheckJson("")).toEqual([]);
-		expect(parseGovulncheckJson("   \n\n\t ")).toEqual([]);
+	it("reads empty / whitespace input as no report", () => {
+		// #6772: no record at all is no answer, never a clean scan.
+		expect(parseGovulncheckJson("")).toBeNull();
+		expect(parseGovulncheckJson("   \n\n\t ")).toBeNull();
 	});
 
 	it("returns an empty list when the stream contains only progress / config records", () => {
@@ -62,7 +67,7 @@ describe("parseGovulncheckJson (#132)", () => {
 
 		const findings = parseGovulncheckJson(stream);
 		expect(findings).toHaveLength(1);
-		const f = findings[0];
+		const f = findings![0];
 		expect(f.osv).toBe("GO-2024-1234");
 		expect(f.module).toBe("archive/tar");
 		expect(f.fixedVersion).toBe("1.21.5");
@@ -80,6 +85,7 @@ describe("parseGovulncheckJson (#132)", () => {
 
 	it("deduplicates findings by OSV id when govulncheck reports the same CVE from multiple call sites", () => {
 		const stream = [
+			CONFIG,
 			JSON.stringify({
 				osv: {
 					id: "GO-2024-9999",
@@ -124,7 +130,7 @@ describe("parseGovulncheckJson (#132)", () => {
 		// One finding, even though two call sites reached the CVE. The first
 		// trace wins (call-site attribution preserved).
 		expect(findings).toHaveLength(1);
-		expect(findings[0].trace[0].filename).toBe("/proj/a.go");
+		expect(findings![0].trace[0].filename).toBe("/proj/a.go");
 	});
 
 	it("tolerates records concatenated without newlines (govulncheck doesn't strictly NDJSON)", () => {
@@ -154,55 +160,115 @@ describe("parseGovulncheckJson (#132)", () => {
 
 		const findings = parseGovulncheckJson(stream);
 		expect(findings).toHaveLength(1);
-		expect(findings[0].osv).toBe("GO-2024-5555");
+		expect(findings![0].osv).toBe("GO-2024-5555");
 	});
 
 	it("tolerates findings without matching OSV metadata (still surfaces the OSV id + trace)", () => {
 		// govulncheck always emits the OSV record before its finding, but if
 		// the stream is truncated mid-scan we should still surface what we have.
-		const stream = JSON.stringify({
-			finding: {
-				osv: "GO-2024-7777",
-				trace: [
-					{
-						position: { filename: "/proj/y.go", line: 99 },
-					},
-				],
-			},
-		});
-
-		const findings = parseGovulncheckJson(stream);
-		expect(findings).toHaveLength(1);
-		expect(findings[0].osv).toBe("GO-2024-7777");
-		expect(findings[0].fixedVersion).toBeUndefined();
-		expect(findings[0].summary).toBeUndefined();
-	});
-
-	it("ignores malformed JSON objects in the stream rather than failing the whole scan", () => {
-		const stream = [
-			"{not valid json",
+		const stream =
+			CONFIG +
 			JSON.stringify({
-				osv: {
-					id: "GO-2024-1111",
-					affected: [
+				finding: {
+					osv: "GO-2024-7777",
+					trace: [
 						{
-							package: { name: "io" },
-							ranges: [{ events: [{ fixed: "1.21.0" }] }],
+							position: { filename: "/proj/y.go", line: 99 },
 						},
 					],
 				},
-			}),
-			JSON.stringify({
-				finding: {
-					osv: "GO-2024-1111",
-					trace: [{ position: { filename: "/proj/z.go", line: 1 } }],
-				},
-			}),
-		].join("\n");
+			});
 
 		const findings = parseGovulncheckJson(stream);
 		expect(findings).toHaveLength(1);
-		expect(findings[0].osv).toBe("GO-2024-1111");
+		expect(findings![0].osv).toBe("GO-2024-7777");
+		expect(findings![0].fixedVersion).toBeUndefined();
+		expect(findings![0].summary).toBeUndefined();
+	});
+
+	it("reads a stream holding a malformed value as no report (#6772)", () => {
+		expect(parseGovulncheckJson(`${CONFIG}{not valid json`)).toBeNull();
+	});
+});
+
+// Captured from govulncheck v1.11.0, `-mode=source -format=json ./...`: a
+// project calling x/text v0.3.7 `ParseAcceptLanguage` (call), and one that only
+// imports the package (imp). Indented, one value over many lines.
+const captured = (name: string): string =>
+	fs.readFileSync(
+		path.join(
+			__dirname,
+			"..",
+			"fixtures",
+			"govulncheck",
+			`v1.11.0-${name}.out`,
+		),
+		"utf8",
+	);
+
+// Recurrence #6772: the parser read one object per line, so the real multi-line
+// output gave no findings and the scan read clean.
+describe("real govulncheck output (#6772)", () => {
+	it("gives one finding per OSV, the called one first", () => {
+		const findings = parseGovulncheckJson(captured("call")) ?? [];
+		expect(findings.map((f) => f.osv)).toEqual([
+			"GO-2022-1059",
+			"GO-2026-5970",
+			"GO-2026-6629",
+		]);
+		expect(findings[0].trace[0].functionName).toBe("ParseAcceptLanguage");
+	});
+
+	it("anchors a called vulnerability on the project's frame", () => {
+		const [finding] = parseGovulncheckJson(captured("call")) ?? [];
+		const diagnostic = govulncheckFindingToProjectDiagnostic("/proj", finding);
+		expect(diagnostic.filePath).toBe(path.resolve("/proj", "main.go"));
+		expect(diagnostic.line).toBe(10);
+	});
+
+	it("anchors an imported-only vulnerability at go.mod and says it is not called", () => {
+		const [finding] = parseGovulncheckJson(captured("imp")) ?? [];
+		const diagnostic = govulncheckFindingToProjectDiagnostic("/proj", finding);
+		expect(diagnostic.filePath).toBe(path.resolve("/proj", "go.mod"));
+		expect(diagnostic.line).toBeUndefined();
+		expect(diagnostic.message).toContain("not called");
+	});
+
+	it("reads a truncated last value as no report", () => {
+		expect(parseGovulncheckJson(captured("call").slice(0, -20))).toBeNull();
+	});
+
+	it.each([
+		["a truncated stream", captured("call").slice(0, -20)],
+		["no output", ""],
+		["no config record", '{"progress":{}}'],
+	])("reports %s on a normal exit as unanswered", async (_name, stdout) => {
+		const env = setupTestEnvironment("pi-lens-govulncheck-unread-");
+		try {
+			fs.writeFileSync(path.join(env.tmpDir, "go.mod"), "module demo\n");
+			const client = new GovulncheckClient(false);
+			vi.spyOn(client, "ensureAvailable").mockResolvedValue(true);
+			const spawn = vi.spyOn(safeSpawn, "safeSpawnAsync").mockResolvedValue({
+				status: 0,
+				stdout,
+				stderr: "",
+			});
+			try {
+				const result = await client.analyze(env.tmpDir);
+				expect(result.success).toBe(false);
+				expect(result.analyzed).toBeUndefined();
+				const row = getDegradationSummary().find(
+					(group) => group.kind === "security-scan-report-failed",
+				);
+				expect(row?.latestReasons.map((r) => r.subject)).toContain(
+					"govulncheck",
+				);
+			} finally {
+				spawn.mockRestore();
+			}
+		} finally {
+			env.cleanup();
+		}
 	});
 });
 

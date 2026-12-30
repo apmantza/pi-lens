@@ -283,32 +283,7 @@ export const nightlyNames = () => [...linterNames(), ...scannerNames()];
  * Rows that cannot be judged, keyed `<tool>/<event>`: each is blocked by a
  * defect below, which turns stale and fails when it is fixed.
  */
-export const SCANNER_SKIPS = {
-	"govulncheck/turn-once":
-		"the lane has no finding to repeat while the parser reads none",
-};
-
-/**
- * govulncheck prints indented JSON; its parser reads one object per line. Behind
- * that: the adapter anchors at the first trace frame, a path inside the
- * dependency (`language/parse.go`), not the project's `main.go`.
- */
-const UNREAD = { issue: 6772, got: "clean" };
-/** The secret and dependency scan's `--skip-dirs` drops build and vendor. */
-const SKIPPED_DIRS = { issue: 6772, got: "clean" };
+export const SCANNER_SKIPS = {};
 
 /** Wrong answers known, in `KNOWN_DEFECTS`'s form (`<tool>/<event>`). */
-export const SCANNER_DEFECTS = {
-	// madge runs only when a source file sits in the project root; a `src/`
-	// layout is skipped and the report says madge was fetched fresh.
-	"madge/planted:src": { issue: 6772, got: "clean" },
-	// vulture's relative paths are resolved against pi-lens's own working
-	// directory, so a run from any other directory loses the finding.
-	"dead-code/planted:elsewhere": { issue: 6772, got: "clean" },
-	"govulncheck/planted": UNREAD,
-	"govulncheck/awkward": UNREAD,
-	"govulncheck/turn-told": UNREAD,
-	"trivy/planted:dist": SKIPPED_DIRS,
-	"trivy/planted:build": SKIPPED_DIRS,
-	"trivy/planted:vendor": SKIPPED_DIRS,
-};
+export const SCANNER_DEFECTS = {};

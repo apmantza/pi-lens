@@ -36,9 +36,10 @@
 
 import { filterFindingsByDisposition } from "../../dispatch/finding-policy.js";
 import { toRunnerDisplayPath } from "../../dispatch/runner-context.js";
-import type {
-	GovulncheckFinding,
-	GovulncheckResult,
+import {
+	type GovulncheckFinding,
+	govulncheckProjectFrame,
+	type GovulncheckResult,
 } from "../../govulncheck-client.js";
 import { govulncheckFindingToProjectDiagnostic } from "../../project-diagnostics/runner-adapters/govulncheck.js";
 import { STALE_LINE_MARKER } from "../../stale-marker.js";
@@ -93,7 +94,7 @@ async function collect(
 			findings: data?.findings ?? [],
 			scannedAt: data?.scannedAt,
 			citedPath: (finding: GovulncheckFinding) =>
-				finding.trace.find((frame) => frame.filename)?.filename,
+				govulncheckProjectFrame(finding)?.filename,
 			onMissing: "demote",
 		},
 	};
@@ -135,14 +136,17 @@ function render(
 	// cache length — the header must not print with zero rows beneath it.
 	if (kept.findings.length) {
 		const findings = kept.findings.slice(0, 5);
-		let report =
-			"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\n";
+		// Only a section whose every row is called may say "reachable".
+		const scope = findings.every((f) => govulncheckProjectFrame(f))
+			? "reachable from this code"
+			: "in this module";
+		let report = `🛡️ Go CVEs ${scope} (govulncheck) — upgrade where possible:\n`;
 		for (const f of findings) {
-			const callSite = f.trace.find((t) => t.filename);
+			const callSite = govulncheckProjectFrame(f);
 			const stale = kept.stale.has(f);
 			const where = callSite?.filename
 				? `${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : ""}${stale ? ` ${STALE_LINE_MARKER}` : ""}`
-				: (f.module ?? f.packageName ?? "(module)");
+				: `${f.module ?? f.packageName ?? "(module)"}, not called`;
 			const fix = f.fixedVersion
 				? ` — upgrade to ${f.fixedVersion} or later`
 				: " — no fix yet, track upstream";
@@ -160,7 +164,7 @@ function render(
 		// cite nothing and the composer fails closed (the evidence is gone, so
 		// the label is historical).
 		const callSites = kept.findings.flatMap((f) => {
-			const callSite = f.trace.find((t) => t.filename)?.filename;
+			const callSite = govulncheckProjectFrame(f)?.filename;
 			return callSite === undefined ? [] : [callSite];
 		});
 		advisorySections.push({

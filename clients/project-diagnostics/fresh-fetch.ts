@@ -628,11 +628,15 @@ export async function fetchFreshProjectDiagnostics(
 			const result = await clients.depChecker.scanProject(analysisRoot);
 			// #5097: a killed madge (Esc now reaches it) returns the same empty
 			// shape as "no cycles"; only a parsed scan may replace the saved row.
+			if (result.notApplicable) {
+				markCold("madge", "no JavaScript or TypeScript source in the project");
+				return;
+			}
 			if (result.analyzed === true) {
 				cacheManager.writeCache("madge", result, analysisRoot, {
 					scanDurationMs: Date.now() - startMs,
 				});
-			} else if (!result.notApplicable) {
+			} else {
 				markCold("madge", "madge did not analyse this root");
 			}
 			record(

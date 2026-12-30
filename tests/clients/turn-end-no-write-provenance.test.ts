@@ -663,7 +663,7 @@ describe.each([false, true])(
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("Unresolved from this turn");
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -689,7 +689,7 @@ describe.each([false, true])(
 					h.runtime.appendCascadeRun(indeterminateRun(primary));
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("Cascade could not compute");
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -717,7 +717,7 @@ describe.each([false, true])(
 					).toBe(true);
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("confirmed clean");
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -738,7 +738,7 @@ describe.each([false, true])(
 					h.edit("src/app.ts", "export const app = 1;\n");
 					seedModuleOnlyGoCve(h);
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1798,8 +1798,8 @@ describe.each([false, true])(
 					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Go CVEs reachable from this code");
-					expect(view.text).toContain("(example.com/module)");
+					expect(view.text).toContain("Go CVEs in this module");
+					expect(view.text).toContain("(example.com/module, not called)");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1825,7 +1825,7 @@ describe.each([false, true])(
 							);
 						},
 					});
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1892,7 +1892,7 @@ describe.each([false, true])(
 							fs.writeFileSync(packageJson, '{"name":"x"}\n');
 						},
 					});
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1915,7 +1915,7 @@ describe.each([false, true])(
 					h.runtime.appendCascadeRun(silentRun(h.pathOf("src/clean.ts")));
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).toContain(UNKNOWN_STAMP);
 				},
@@ -1945,7 +1945,7 @@ describe.each([false, true])(
 							fs.writeFileSync(goSum, "example.com/module v1.2.0 h1:def=\n");
 						},
 					});
-					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("Go CVEs in this module");
 					expect(view.text).toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},

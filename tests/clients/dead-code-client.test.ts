@@ -91,6 +91,20 @@ describe("parseVultureOutput", () => {
 	});
 });
 
+// Recurrence #6772: vulture prints paths relative to the folder it ran in; they
+// were resolved against this process's cwd, so the finding was lost from any
+// other directory.
+describe("parseVultureOutput resolves against the run folder (#6772)", () => {
+	it("keeps a relative path relative to the root when cwd is elsewhere", () => {
+		const root = path.resolve("/not/the/cwd");
+		const [issue] = parseVultureOutput(
+			"lib.py:5: unused function 'dead' (60% confidence)\n",
+			root,
+		);
+		expect(issue.file).toBe("lib.py");
+	});
+});
+
 describe("PythonDeadCodeClient.detect", () => {
 	const client = new PythonDeadCodeClient();
 

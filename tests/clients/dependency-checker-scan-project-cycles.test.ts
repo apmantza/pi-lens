@@ -579,4 +579,18 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 		// No scan spawn: a gated root must not even pay the probe.
 		expect(scanSpawns()).toHaveLength(0);
 	});
+
+	// Recurrence #6772: only the top folder was asked for a source file, so a
+	// `src/` layout was skipped and read as fetched and clean.
+	it("analyses a project whose sources are all below the root (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		fs.mkdirSync(path.join(tmp, "src"));
+		fs.writeFileSync(path.join(tmp, "src", "a.js"), "export const a = 1;\n");
+
+		const result = await new DependencyChecker().scanProject(tmp);
+
+		expect(result.analyzed).toBe(true);
+		expect(scanSpawns()).toHaveLength(1);
+	});
 });

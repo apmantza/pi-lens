@@ -171,12 +171,8 @@ export function parseVultureOutput(
 		const [, file, line, kind, name, confidence] = m;
 		// All map to the "export" bucket (a defined symbol used nowhere); the
 		// `kind` preserves function/class/import/etc. for display.
-		let rel = file;
-		try {
-			rel = path.relative(root, file) || file;
-		} catch {
-			rel = file;
-		}
+		// vulture ran in `root`, so that is what its relative paths start from.
+		const rel = path.relative(root, path.resolve(root, file)) || file;
 		issues.push({
 			category: "export",
 			kind: kind.trim(),
