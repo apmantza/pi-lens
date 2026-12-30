@@ -212,6 +212,8 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	dependentKey,
+	dependentsAnsweredSince,
 	hasStoredLateAnswer,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
@@ -257,7 +259,6 @@ import {
 	recordDeliveredCascadeNeighbor,
 	renderCascadeResult,
 } from "./cascade-format.js";
-import { peekOutstandingCascadeTouches } from "./lsp/cascade-tier.js";
 import {
 	applyPushedFindingPolicyByFile,
 	filterFindingsByDisposition,
@@ -2791,12 +2792,6 @@ async function composeTurnEnd(
 		durationMs: Date.now() - cascadeSettleStart,
 		metadata: { settled, timedOut },
 	});
-	// #4485: one read of the silent-push touches the computes left unanswered,
-	// now that they have settled. An answer that landed meanwhile appends its
-	// run through the reconcile wiring in time for the consume below; silence
-	// stays for the quiet window. Synchronous, and only reads clients the
-	// touches already hold.
-	peekOutstandingCascadeTouches(turnScopeFence);
 
 	// Merge accumulated cascade results from all pipeline runs this turn.
 	// Two-pass dedup:
@@ -2816,12 +2811,12 @@ async function composeTurnEnd(
 		//
 		// #1443: `turnSeq` alone is NOT a supersede signal, and it used to be an
 		// unconditional reject. Every LATE run — one whose compute missed the
-		// settle cap and was re-parked by `settleCascadeRuns`, and one the
-		// quiet-window reconcile appended after this turn's predecessor already
+		// settle cap and was re-parked by `settleCascadeRuns`, or was appended
+		// after this turn's predecessor already
 		// consumed (carried across turn_start by `beginTurn`) — is BY DEFINITION
 		// from an earlier turn, so `originTurn === runtime.turnIndex` was always
-		// false for exactly the runs the carry-over was built to preserve. Both
-		// producers' contracts were dead code: the measured cases were the two
+		// false for exactly the runs the carry-over was built to preserve. That
+		// contract was dead code: the measured cases were the two
 		// highest-fan-out cascades of the day (38 and 40 neighbours).
 		//
 		// R2 (#1443 follow-up): `projectSeq` alone is NOT a per-file supersede
@@ -2898,7 +2893,7 @@ async function composeTurnEnd(
 		if (r.result && (r.carriedTurns ?? 0) > 0 && r.carriedTurns !== undefined) {
 			carriedMetaByResult.set(r.result, {
 				carriedTurns: r.carriedTurns,
-				observedAt: r.observedAt,
+				observedAt: r.checkedAt,
 			});
 		}
 	}
@@ -3416,7 +3411,7 @@ async function composeTurnEnd(
 	// a file that was not carried.
 	const withCarryLabel = (
 		advisory: string | undefined,
-		runs: ReadonlyArray<{ carriedTurns?: number; observedAt?: number }>,
+		runs: ReadonlyArray<{ carriedTurns?: number; checkedAt?: number }>,
 	): string | undefined => {
 		if (advisory === undefined) return undefined;
 		const carried = runs.filter((r) => (r.carriedTurns ?? 0) > 0);
@@ -3429,7 +3424,7 @@ async function composeTurnEnd(
 		// and stated a confident age for a bucket that contains an unaged
 		// one; one missing stamp collapses the age half to the helper's
 		// neutral "scan age unknown" wording instead.
-		const stamps = carried.map((r) => r.observedAt);
+		const stamps = carried.map((r) => r.checkedAt);
 		const observedAt = stamps.every((s): s is number => s !== undefined)
 			? Math.min(...stamps)
 			: undefined;
@@ -3706,10 +3701,26 @@ async function composeTurnEnd(
 	// runs: a neighbour a later run observed drops out, and so does one the
 	// turn edited (its own dispatch answers for it). Advisory tier, the
 	// #1023 doctrine: an unanswered neighbour is a coverage gap, not a
-	// finding. Not repeated next turn: a late answer renders through the peek
-	// or the quiet window, silence expires with its own log row.
+	// finding. Not repeated next turn: the drain below tells a late answer, and
+	// one that came before this line (#6745) is not a gap any more.
 	const unconfirmedRuns = cascadeRuns.filter((r) => r.unconfirmed);
 	if (unconfirmedRuns.length > 0) {
+		// Aliased so this `bounded()` site keys apart from the scanner read's.
+		const answeredSignal = deps.signal;
+		const answeredLate =
+			(await bounded(
+				dependentsAnsweredSince(
+					unconfirmedRuns,
+					cwd,
+					sessionId ?? runtime.telemetrySessionId,
+				),
+				{
+					ms: HOOK_WALL_BUDGET_MS.turn_end,
+					signal: answeredSignal,
+					hook: "turn_end",
+					label: "dependents-answered",
+				},
+			)) ?? new Set<string>();
 		const runOrder = new Map(cascadeRuns.map((r, i) => [r, i]));
 		// #5040: keyed by server AND reason, because one server can leave one
 		// neighbour unanswered and another holding a pre-edit answer in the same
@@ -3732,6 +3743,8 @@ async function composeTurnEnd(
 				for (const neighborPath of group.paths) {
 					const nk = normalizeMapKey(neighborPath);
 					if (editedKeys.has(nk)) continue;
+					if (answeredLate.has(dependentKey(group.serverId, neighborPath)))
+						continue;
 					const observer = lastObserver.get(nk)?.run;
 					if (
 						observer &&
@@ -6988,7 +7001,7 @@ async function composeTurnEnd(
 							const outcome = reconcileLateAnswer(
 								runtime,
 								pair,
-								{ kept: [], partial: false, aboutHash: lateVerdict.aboutHash },
+								{ kept: [], partial: false, ...lateVerdict },
 								drainSessionId,
 							);
 							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
@@ -7002,6 +7015,7 @@ async function composeTurnEnd(
 								settleLateAux(pair, {
 									publishedAtMs: cachedEntry.publishedAt,
 									keys: [],
+									clean: lateVerdict.kind === "clean",
 								}),
 							);
 						continue;

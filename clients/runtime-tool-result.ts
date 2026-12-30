@@ -1803,8 +1803,8 @@ async function dispatchPipelineAnalysis(args: {
 	withheldEvidence?: WithheldEvidence;
 	/**
 	 * #3512: the session this dispatch belongs to, captured by the caller
-	 * at handler entry (#3568), before its first await. The deferred cascade's tier-3
-	 * touch and the caller's later admission of that cascade both drop
+	 * at handler entry (#3568), before its first await. The deferred cascade's
+	 * owed answers and the caller's later admission of that cascade both drop
 	 * through it once the session is replaced.
 	 */
 	sessionGeneration: LineageHandle;
@@ -4467,7 +4467,7 @@ export async function handleToolResult(
 							// per-path dispatch.
 							allowAutonomousWriters: true,
 							// #3512: this path admits no cascade, so the capture
-							// only guards the cascade's tier-3 touch. #3568: the
+							// only guards the cascade's owed answers. #3568: the
 							// handler's, not one taken after path 1's await.
 							sessionGeneration: writeSession,
 							cascadeOwner,

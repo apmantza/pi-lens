@@ -38,12 +38,16 @@ import {
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 	isForeignDrainedPair,
+	keepSettledPrimaryPair,
+	oweDependentAnswer,
 	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
+
+import { getRecentLoggedPhases } from "../../../clients/latency-logger.js";
 
 beforeEach(() => {
 	resetPendingAuxiliaryCoverage();
@@ -900,5 +904,44 @@ describe("the pair cap with a mark for every primary (#6094)", () => {
 		fill(100, 101);
 		expect(held().some((f) => f.endsWith("untold.md"))).toBe(false);
 		expect(owed()).toBe(1);
+	});
+});
+
+describe("the answer a dependent's server owes (#6745)", () => {
+	const DEPENDENT = "/p/user.go";
+	const pairs = () => peekLatePrimaryPairsToSettle();
+
+	it("keeps the first question's mark, and starts its time limit again", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 900, "s1", 50);
+		expect(pairs()).toMatchObject([
+			{ markedAtMs: 100, lastRearmedAtMs: 900, rearmCount: 0 },
+		]);
+	});
+
+	it("asks anew once the dependent's own text changed", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100_000, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 900_000, "s1", 500_000);
+		expect(pairs()).toMatchObject([{ markedAtMs: 900_000, noAnswerDue: true }]);
+	});
+
+	it("takes over the pair the cascade's own touch left with no session", () => {
+		markPendingLatePrimaryCoverage(DEPENDENT, ["gopls"], 100);
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		expect(pairs().map((pair) => pair.sessionId)).toEqual(["s1"]);
+		// A question that names no session makes no second pair.
+		oweDependentAnswer(DEPENDENT, "gopls", 200, undefined, 50);
+		expect(pairs().map((pair) => pair.sessionId)).toEqual(["s1"]);
+	});
+
+	it("records at a session reset how many answers were still owed", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		oweDependentAnswer("/p/told.go", "gopls", 100, "s1", 50);
+		const told = pairs().find((pair) => pair.filePath.endsWith("told.go"));
+		keepSettledPrimaryPair(told!, { publishedAtMs: 200, keys: ["k"] });
+		resetPendingAuxiliaryCoverage();
+		expect(getRecentLoggedPhases(1)).toMatchObject([
+			{ phase: "late_primary_pairs_dropped", metadata: { count: 1 } },
+		]);
 	});
 });

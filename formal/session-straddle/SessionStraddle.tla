@@ -26,24 +26,24 @@
 (*    tasks in sequence: "cascade_carry_over_settle" (quiet-window.ts      *)
 (*    runQuietWindow) runs settleCascadeRuns, which takes the pending list,*)
 (*    awaits up to 15 s, then appends the settled runs and re-parks the    *)
-(*    rest (runtime-coordinator.ts settleCascadeRuns); then the            *)
-(*    cascade-tier reconcile (clients/lsp/cascade-tier.ts                  *)
-(*    reconcileOutstandingCascadeTouches), whose onResolvedFound appends a *)
-(*    run after its own await (index.ts onResolvedFound). The reconcile    *)
-(*    drains the tier-3 touch registry, which the reset clears in the same *)
-(*    tick as the generation bump (runtime-session.ts resetForSession).    *)
+(*    rest (runtime-coordinator.ts settleCascadeRuns). Until #6745 a       *)
+(*    cascade-tier reconcile followed: it drained a touch registry, which  *)
+(*    the reset clears in the same tick as the generation bump, and        *)
+(*    appended a run after its own await. The touches are owed pairs now   *)
+(*    (pending-aux-coverage.ts oweDependentAnswer; "ownedPairs"), cleared  *)
+(*    by the same reset; only the owning session's turn_end, settle or     *)
+(*    commit gate reads them;                                              *)
 (*  - session 2's cascade lane: a dispatch (runtime-tool-result.ts         *)
 (*    handleToolResult captures the generation) whose compute records its  *)
 (*    own tier-3 touch, and, under Overflow, a compute session 2 admits    *)
-(*    past the cap; session 2's own quiet window reconciles the touch;     *)
+(*    past the cap; session 2's own reader takes the touch;                *)
 (*  - optionally (Strays, #3512), the still-running session-1 compute,     *)
 (*    which records a touch after the reset (integration.ts                *)
-(*    recordOutstandingCascadeTouch).                                      *)
+(*    noteUnconfirmed).                                                    *)
 (* FixParts selects the guards. The shipped code is                        *)
-(* {"settle","reconcile","reconcileTaskCapture","admission","stray"};      *)
+(* {"settle","ownedPairs","admission","stray"};                            *)
 (* {} is the code before #3499. The model has no clock: it cannot see a    *)
-(* touch that waits for a later window, nor the 15-minute expiry           *)
-(* (OUTSTANDING_TOUCH_MAX_AGE_MS).                                         *)
+(* touch that waits for a later window, nor its time limit.                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -64,10 +64,13 @@ CONSTANTS
                    \* dispatches in any phase, including after the reset (#3568)
     FixParts       \* the guards, a subset of
                    \*   "settle"                settleCascadeRuns drops on a stale generation
+                   \*   "ownedPairs"            the quiet window runs no reconcile and
+                   \*                           never takes a touch (#6745). The three
+                   \*                           reconcile parts are the code before it
                    \*   "reconcile"             the reconcile's append drops on a stale
                    \*                           generation
                    \*   "reconcileTaskCapture"  the reconcile captures when its task
-                   \*                           starts (shipped); without it, when the
+                   \*                           starts; without it, when the
                    \*                           window starts (rounds 0-1)
                    \*   "reconcileStart"        the reconcile stands down before its
                    \*                           drain on a stale generation (round 1)
@@ -318,14 +321,16 @@ SettleFinish ==
                    delivered>>
     /\ UNCHANGED Rest3512
 
-\* The quiet window runs its tasks in sequence: the reconcile task starts
-\* only after the settle task returns. It drains the registry synchronously
-\* (reconcileOutstandingCascadeTouches), with no await before the drain.
+\* The quiet window runs its tasks in sequence. Before #6745 a reconcile task
+\* started after the settle task returned and drained the registry
+\* synchronously, with no await before the drain. Under "ownedPairs" there is
+\* none, and the touches stay for their own session's readers.
 ReconStart ==
     /\ settle = "done" /\ recon = "queued"
     /\ LET g == IF "reconcileTaskCapture" \in FixParts THEN gen ELSE reconGen
        IN /\ reconGen' = g
-          /\ IF "reconcileStart" \in FixParts /\ Stale(g)
+          /\ IF \/ "ownedPairs" \in FixParts
+                \/ "reconcileStart" \in FixParts /\ Stale(g)
                THEN /\ recon' = "done"
                     /\ UNCHANGED <<touches, drained>>
                ELSE /\ recon' = "waiting"
@@ -336,7 +341,7 @@ ReconStart ==
     /\ UNCHANGED Rest3512
     /\ UNCHANGED late
 
-\* After the per-entry awaits: onResolvedFound -> runtime.appendCascadeRun.
+\* After the per-entry awaits the reconcile appended a run (before #6745).
 ReconFinish ==
     /\ recon = "waiting"
     /\ recon' = "done"
@@ -371,7 +376,7 @@ StartBegin ==
     /\ UNCHANGED Rest3512
     /\ UNCHANGED late
 
-\* resetCascadeTierSessionState() and runtime.resetForSession(), in one tick
+\* resetPendingAuxiliaryCoverage() and runtime.resetForSession(), in one tick
 \* (runtime-session.ts handleSessionStart).
 ResetForSession ==
     /\ gen' = gen + 1
@@ -402,10 +407,10 @@ DupStart ==
     /\ UNCHANGED Rest3512
     /\ UNCHANGED late
 
-\* The tier-3 record site (clients/dispatch/integration.ts recordOutstandingCascadeTouch). Under "stray" it drops a
+\* The tier-3 record site (clients/dispatch/integration.ts noteUnconfirmed). Under "stray" it drops a
 \* touch whose dispatch-captured generation g is no longer current.
 RecordTouch(o, g) ==
-    IF "stray" \in FixParts /\ g # gen
+    IF "stray" \in FixParts /\ Stale(g)
       THEN /\ dropped' = dropped \cup {o}
            /\ UNCHANGED touches
       ELSE /\ touches' = touches \cup {o}
@@ -446,8 +451,10 @@ Stray ==
     /\ UNCHANGED Rest3512
     /\ UNCHANGED late
 
-\* Session 2's own quiet window reconciles, current generation. It cannot
-\* start while session 1's window is still in progress (`_inProgress`).
+\* Session 2's own reader takes the touches (its turn_end or settle; before
+\* #6745 its quiet window, which could not start while session 1's was still in
+\* progress). It takes every origin: that a pair names its session is not
+\* modelled, so "stray" is judged on its own.
 Window2 ==
     /\ phase = "s2" /\ recon \in {"idle", "done"} /\ touches # {}
     /\ runs' = runs \cup touches

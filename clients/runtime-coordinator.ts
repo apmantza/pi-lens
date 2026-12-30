@@ -932,8 +932,8 @@ export class RuntimeCoordinator {
 		const turnSession = this.turnSession(sessionId);
 		const isOwnTurn = turnSession === this._telemetrySessionId;
 		// #1443: runs sitting here at turn_start were appended AFTER the last
-		// turn_end drained them (consumeCascadeRuns) — the quiet-window reconcile's
-		// late re-injection (`onResolvedFound`, clients/lsp/cascade-tier.ts) lands
+		// turn_end drained them (consumeCascadeRuns) — the quiet window's
+		// settle of a deferred compute (`settleCascadeRuns`) lands
 		// in exactly that window. Wiping them dead-ended that delivery path: the
 		// finding was computed, formatted, appended, and then deleted before any
 		// turn_end could render it. Carry them into THIS turn instead, exactly

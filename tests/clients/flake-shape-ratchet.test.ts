@@ -2593,11 +2593,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a language-server client is a spawned process; the case swaps a dead client for a live one while a trust read is held, which no real server does on demand",
 	},
-	"service-double:clients/lsp/cascade-tier-backlog.test.ts::LSPClientInfo": {
-		detector: "service-double",
-		reason:
-			"a language-server client is a spawned process; the expiry and peek reads are driven by what the client an outstanding touch holds has published",
-	},
 	// 2026-10-15 (#4449): the registry's capacity, lease and idle paths read a
 	// client's liveness and busy answers; a real language server cannot be made
 	// to give them on demand.

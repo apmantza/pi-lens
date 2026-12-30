@@ -7344,9 +7344,7 @@ export class LSPService {
 				// that file's entry as part of the didOpen/didChange this touch just
 				// sent, so a present entry can only be a FRESH answer (found or a real
 				// confirmed-empty push/pull), never a stale one bleeding through from
-				// an earlier touch. This is the same "did anything publish for this
-				// file since we asked" signal `cascade-tier.ts`'s Tier-3 reconcile
-				// already trusts (#240 doctrine) — reused here, not reinvented.
+				// an earlier touch. (#240 doctrine.)
 				//
 				// The touch stays inconclusive unless EVERY still-outstanding server
 				// is classified `tier3-silent` (push-only + `silentOnClean`, the same

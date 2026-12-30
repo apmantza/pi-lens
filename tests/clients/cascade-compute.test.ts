@@ -1158,8 +1158,8 @@ describe("computeCascadeForFile", () => {
 
 			const { computeCascadeForFile } =
 				await import("../../clients/dispatch/integration.js");
-			const { _getOutstandingCascadeTouchesForTests } =
-				await import("../../clients/lsp/cascade-tier.js");
+			const { peekLatePrimaryPairsToSettle } =
+				await import("../../clients/lsp/pending-aux-coverage.js");
 
 			const result = await computeCascadeForFile(primary, env.tmpDir, {
 				turnSeq: 1,
@@ -1179,15 +1179,18 @@ describe("computeCascadeForFile", () => {
 					readStamp: expect.any(Number),
 				}),
 			);
-			// Recorded outstanding for the quiet-window reconcile — not silently
-			// dropped, not silently treated as clean.
-			const outstanding = _getOutstandingCascadeTouchesForTests();
+			// Its answer stays owed (#6745) — not silently dropped, not silently
+			// treated as clean.
+			const outstanding = peekLatePrimaryPairsToSettle();
 			expect(outstanding).toHaveLength(1);
-			expect(outstanding[0]).toMatchObject({ serverId: "typescript" });
+			expect(outstanding[0]).toMatchObject({
+				serverId: "typescript",
+				noAnswerDue: true,
+			});
 			// touchedAt is sampled BEFORE the notify (pre-touchFile), so a publish
-			// racing the record can never be misread as pre-touch at reconcile.
-			expect(outstanding[0].touchedAt).toBeGreaterThanOrEqual(beforeTouch);
-			expect(outstanding[0].touchedAt).toBeLessThanOrEqual(Date.now());
+			// racing the record can never be misread as an old answer.
+			expect(outstanding[0].markedAtMs).toBeGreaterThanOrEqual(beforeTouch);
+			expect(outstanding[0].markedAtMs).toBeLessThanOrEqual(Date.now());
 			// No answer came, so the run is not clean: it names the neighbour as
 			// unconfirmed for turn_end's pending line.
 			expect(result?.result?.neighbors[0]?.diagnostics ?? []).toEqual([]);
@@ -1286,10 +1289,8 @@ describe("computeCascadeForFile", () => {
 
 			const { computeCascadeForFile } =
 				await import("../../clients/dispatch/integration.js");
-			const {
-				_getOutstandingCascadeTouchesForTests,
-				reconcileOutstandingCascadeTouches,
-			} = await import("../../clients/lsp/cascade-tier.js");
+			const { peekLatePrimaryPairsToSettle } =
+				await import("../../clients/lsp/pending-aux-coverage.js");
 			await computeCascadeForFile(primary, env.tmpDir, {
 				turnSeq: 1,
 				writeSeq: 1,
@@ -1304,7 +1305,7 @@ describe("computeCascadeForFile", () => {
 					clientScope: "primary",
 				}),
 			);
-			expect(_getOutstandingCascadeTouchesForTests()).toEqual([
+			expect(peekLatePrimaryPairsToSettle()).toEqual([
 				expect.objectContaining({ filePath: neighbor, serverId: "typescript" }),
 			]);
 			expect(mocks.logCascade).toHaveBeenCalledWith(
@@ -1322,33 +1323,6 @@ describe("computeCascadeForFile", () => {
 					metadata: expect.objectContaining({ collectLaterSkipped: 1 }),
 				}),
 			);
-			const settled = await reconcileOutstandingCascadeTouches({
-				getWarmClientForFile: vi.fn().mockResolvedValue({
-					client: {
-						serverId: "typescript",
-						getAllDiagnostics: vi.fn().mockReturnValue(
-							new Map([
-								[
-									normalizeMapKey(neighbor),
-									{
-										diags: [lspError("late native TS7 error")],
-										ts: Date.now() + 1,
-									},
-								],
-							]),
-						),
-					},
-				}),
-			} as any);
-			expect(settled).toEqual([
-				expect.objectContaining({
-					outcome: "resolved-found",
-					diagnosticCount: 1,
-					diagnostics: [
-						expect.objectContaining({ message: "late native TS7 error" }),
-					],
-				}),
-			]);
 		} finally {
 			env.cleanup();
 		}
@@ -4503,7 +4477,7 @@ describe("computeCascadeForFile", () => {
 		// Recurrence (#4485): 77% of real neighbour outcomes were classic
 		// tsserver neighbours deferred to the quiet window, which mostly never
 		// came; the #707 sync confirm in the in-lane touch was never reached.
-		it("a tier-3 neighbour whose server advertises typescript.tsserverRequest is answered in-lane and records no outstanding touch", async () => {
+		it("a tier-3 neighbour whose server advertises typescript.tsserverRequest is answered in-lane and is owed nothing", async () => {
 			const { env, primary, neighbor } = project("cascade-4485-cmdpull-");
 			try {
 				const touchFile = vi.fn(
@@ -4530,8 +4504,8 @@ describe("computeCascadeForFile", () => {
 
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
-				const { _getOutstandingCascadeTouchesForTests } =
-					await import("../../clients/lsp/cascade-tier.js");
+				const { peekLatePrimaryPairsToSettle } =
+					await import("../../clients/lsp/pending-aux-coverage.js");
 				const run = await computeCascadeForFile(primary, env.tmpDir, {
 					turnSeq: 1,
 					writeSeq: 1,
@@ -4546,7 +4520,7 @@ describe("computeCascadeForFile", () => {
 						maxClientWaitMs: 1000,
 					}),
 				);
-				expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+				expect(peekLatePrimaryPairsToSettle()).toEqual([]);
 				expect(run.result?.formatted).toContain(
 					"Type 'string' is not assignable",
 				);
@@ -4641,8 +4615,8 @@ describe("computeCascadeForFile", () => {
 
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
-				const { _getOutstandingCascadeTouchesForTests } =
-					await import("../../clients/lsp/cascade-tier.js");
+				const { peekLatePrimaryPairsToSettle } =
+					await import("../../clients/lsp/pending-aux-coverage.js");
 				const run = await computeCascadeForFile(primary, env.tmpDir, {
 					turnSeq: 1,
 					writeSeq: 1,
@@ -4650,7 +4624,7 @@ describe("computeCascadeForFile", () => {
 
 				expect(run.unconfirmed).toBeUndefined();
 				expect(run.result?.formatted).toContain("published inside the wait");
-				expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+				expect(peekLatePrimaryPairsToSettle()).toEqual([]);
 			} finally {
 				env.cleanup();
 			}
@@ -5036,7 +5010,7 @@ describe("computeCascadeForFile", () => {
 	});
 
 	describe("cascade cold-spawn second-root deferral and delivery records", () => {
-		it("records a cold-spawned second-root neighbour outstanding as server-loading and the reconcile delivers its late error", async () => {
+		it("records a cold-spawned second-root neighbour as server-loading and keeps its answer owed", async () => {
 			const env = setupTestEnvironment("cascade-cold-second-root-");
 			try {
 				const primary = path.join(env.tmpDir, "root-a", "primary.py");
@@ -5084,10 +5058,8 @@ describe("computeCascadeForFile", () => {
 
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
-				const {
-					_getOutstandingCascadeTouchesForTests,
-					reconcileOutstandingCascadeTouches,
-				} = await import("../../clients/lsp/cascade-tier.js");
+				const { peekLatePrimaryPairsToSettle } =
+					await import("../../clients/lsp/pending-aux-coverage.js");
 				const result = await computeCascadeForFile(primary, env.tmpDir, {
 					turnSeq: 1,
 					writeSeq: 1,
@@ -5101,11 +5073,11 @@ describe("computeCascadeForFile", () => {
 						clientScope: "primary",
 					}),
 				);
-				expect(_getOutstandingCascadeTouchesForTests()).toEqual([
+				expect(peekLatePrimaryPairsToSettle()).toEqual([
 					expect.objectContaining({
 						filePath: neighbor,
 						serverId: "python",
-						client: expect.any(WeakRef),
+						noAnswerDue: true,
 					}),
 				]);
 				expect(result.skipReason).toBe("indeterminate");
@@ -5120,27 +5092,6 @@ describe("computeCascadeForFile", () => {
 						},
 					],
 				});
-
-				const settled = await reconcileOutstandingCascadeTouches({
-					getWarmClientForFile: vi
-						.fn()
-						.mockResolvedValue({ client: warmClient }),
-				} as never);
-				expect(settled).toEqual([
-					expect.objectContaining({
-						filePath: neighbor,
-						outcome: "resolved-found",
-						diagnostics: [expect.objectContaining({ message: late.message })],
-					}),
-				]);
-				const { buildResolvedFoundCascadeRun } =
-					await import("../../clients/cascade-format.js");
-				const outcome = settled[0]!;
-				const delivered = buildResolvedFoundCascadeRun(env.tmpDir, {
-					...outcome,
-					diagnostics: outcome.diagnostics ?? [],
-				});
-				expect(delivered?.result?.formatted).toContain(late.message);
 			} finally {
 				env.cleanup();
 			}
@@ -5230,14 +5181,16 @@ describe("computeCascadeForFile", () => {
 
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
-				const { _getOutstandingCascadeTouchesForTests } =
-					await import("../../clients/lsp/cascade-tier.js");
+				const { peekLatePrimaryPairsToSettle } =
+					await import("../../clients/lsp/pending-aux-coverage.js");
 				const run = await computeCascadeForFile(primary, env.tmpDir, {
 					turnSeq: 1,
 					writeSeq: 1,
 				});
 
-				expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+				expect(peekLatePrimaryPairsToSettle()).toEqual([
+					expect.objectContaining({ filePath: neighbor, serverId: "python" }),
+				]);
 				expect(run.unconfirmed).toEqual({
 					count: 1,
 					servers: [
@@ -5283,10 +5236,10 @@ describe("computeCascadeForFile", () => {
 				});
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
-				const {
-					_resetTierAwareCascadeEnabledForTests,
-					_getOutstandingCascadeTouchesForTests,
-				} = await import("../../clients/lsp/cascade-tier.js");
+				const { _resetTierAwareCascadeEnabledForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				const { peekLatePrimaryPairsToSettle } =
+					await import("../../clients/lsp/pending-aux-coverage.js");
 				_resetTierAwareCascadeEnabledForTests();
 
 				const run = await computeCascadeForFile(primary, env.tmpDir, {
@@ -5294,7 +5247,7 @@ describe("computeCascadeForFile", () => {
 					writeSeq: 1,
 				});
 
-				expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+				expect(peekLatePrimaryPairsToSettle()).toEqual([]);
 				expect(run.skipReason).toBeUndefined();
 				expect(run.result?.neighbors.map((n) => n.filePath)).toEqual([
 					neighbor,
@@ -5417,9 +5370,6 @@ describe("computeCascadeForFile", () => {
 				});
 				const { computeCascadeForFile } =
 					await import("../../clients/dispatch/integration.js");
-				const { _resetOutstandingCascadeTouchesForTests } =
-					await import("../../clients/lsp/cascade-tier.js");
-				_resetOutstandingCascadeTouchesForTests();
 				mocks.logCascade.mockClear();
 
 				await computeCascadeForFile(primary, env.tmpDir, {
@@ -5442,9 +5392,6 @@ describe("computeCascadeForFile", () => {
 					selectedOutcomeGap: 0,
 				});
 			} finally {
-				const { _resetOutstandingCascadeTouchesForTests } =
-					await import("../../clients/lsp/cascade-tier.js");
-				_resetOutstandingCascadeTouchesForTests();
 				env.cleanup();
 			}
 		});

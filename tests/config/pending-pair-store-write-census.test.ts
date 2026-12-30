@@ -70,6 +70,10 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: "clients/lsp/index.ts",
 		why: "the touch's primary producer mark (#6094)",
 	},
+	oweDependentAnswer: {
+		file: "clients/dispatch/integration.ts",
+		why: "the cascade's mark for a neighbour no current answer confirmed (#6745), synchronous after its re-read",
+	},
 	clearPendingAuxiliaryCoverage: {
 		file: "clients/dispatch/runners/ast-grep-napi.ts",
 		why: "napi's fresh evaluation supersedes a leftover ast-grep pair, synchronously",

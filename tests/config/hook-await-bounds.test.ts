@@ -2642,7 +2642,6 @@ const HELPER_UNBOUNDED_MODULES: readonly string[] = [
 	"clients/log-cleanup.ts",
 	"clients/lsp-budget.ts",
 	"clients/lsp-document-symbols.ts",
-	"clients/lsp/cascade-tier.ts",
 	"clients/lsp/config.ts",
 	"clients/lsp/server-launch.ts",
 	"clients/lsp/server-roots.ts",
@@ -3251,6 +3250,14 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"unit harnesses, where the turn_end wall budget still bounds the " +
 			"#6094 late-primary absorb. The lane re-probes at drain if the " +
 			"absorb is abandoned, so an expiry here loses no answer.",
+	},
+	"call:clients/runtime-turn.ts#composeTurnEnd:d1943a12~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`answeredSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart; optional " +
+			"only in direct unit harnesses, where the turn_end wall budget still " +
+			"bounds the #6745 read of which dependents answered.",
 	},
 	"call:clients/runtime-turn.ts#composeTurnEnd:e5344cbe~67c7ff0d": {
 		work: "outlives:DependencyChecker.ensureFlight (a shared single flight whose install must run to completion; off by default, #766)",

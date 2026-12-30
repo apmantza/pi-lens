@@ -198,7 +198,6 @@
       "cascade-delivery"
     ],
     "clients/lsp/cascade-tier.ts": [
-      "session-straddle",
       "cascade-delivery"
     ],
     "clients/cascade-format.ts": [
@@ -326,7 +325,9 @@
       "store-freshness"
     ],
     "clients/lsp/pending-aux-coverage.ts": [
-      "late-aux-drain"
+      "late-aux-drain",
+      "session-straddle",
+      "cascade-delivery"
     ],
     "clients/lsp/diagnostic-evidence.ts": [
       "lsp-document-lifecycle",
@@ -521,6 +522,7 @@
     "clients/startup-scan.ts": "unmodelled",
     "clients/late-answer-drain.ts": [
       "late-aux-drain",
+      "cascade-delivery",
       "blocker-pending"
     ]
   },
@@ -569,7 +571,7 @@
     "tools/ast-grep-replace.ts": "`ast_grep_replace` captures the coordinator's session at `execute` entry and hands it to the apply, which sends it as the bridge entry's lineage (#3763 item 4, #3824). Modelled as session-lifecycle's `bridge` writer (`BridgeLineage`).",
     "clients/turn-summary.ts": "The run's turn summary collector: a session-scoped store `resetForSession` clears, written by `handleToolResult` and the deferred-format drain behind the handle each captured at entry (#3759 row 14). Modelled as the `summary` kind of session-lifecycle's `stateW` and `debounce` writers (`StateWLate`, `Pre3759StateWUncaptured`); the collector's content is not.",
     "clients/dispatch/integration.ts": "The in-lane cascade (`computeCascadeForFile`: the passive snapshot's post-edit gate, the tier branch, the bounded silent-push wait, the fallbacks, the unconfirmed marker) is modelled by cascade-delivery's `Compute`.",
-    "clients/runtime-turn.ts": "`handleTurnEnd`'s drains and the park of a cut advisory: modelled by session-lifecycle's `TurnEnd` (a turn_end drains only its own scope's work: `SecondaryTurnEnd` is master's open half of #3613 and #3758, `SecondaryTurnEndScoped` the proposed shape) and `park`/`ParkTake` (`ParkMerged`, `Pre4112ParkNoSessionKey`, `Mut4112ParkNoResetClear`, `MutParkNoFence`; the key and fence are also turn-end-delivery-holds'). Its cascade sections (the registry peek, the pending and unresolved lines, the pending record) are cascade-delivery's `TurnEnd`; The edited-file settle (`settleCascadePendingAfterWrite`: an answered pi write forgets the record, an unanswered one keeps it and stamps it, and the record the same turn_end builds for it, at the settle, #5804, #5812 verify F4) is cascade-delivery's `PiWrite` with `WriteSettle` and `CheckStamp = \"settle\"`; the model's worklist (`pq`) is kept or cleared after a blocker, as the repeat, duplicate and max-cycles clears do. The forced max-cycles turn_end is not a model action; its settle is pinned by a cascade-turn-merge test.",
+    "clients/runtime-turn.ts": "`handleTurnEnd`'s drains and the park of a cut advisory: modelled by session-lifecycle's `TurnEnd` (a turn_end drains only its own scope's work: `SecondaryTurnEnd` is master's open half of #3613 and #3758, `SecondaryTurnEndScoped` the proposed shape) and `park`/`ParkTake` (`ParkMerged`, `Pre4112ParkNoSessionKey`, `Mut4112ParkNoResetClear`, `MutParkNoFence`; the key and fence are also turn-end-delivery-holds'). Its cascade sections (the late answers, the pending and unresolved lines, the pending record) are cascade-delivery's `TurnEnd`; The edited-file settle (`settleCascadePendingAfterWrite`: an answered pi write forgets the record, an unanswered one keeps it and stamps it, and the record the same turn_end builds for it, at the settle, #5804, #5812 verify F4) is cascade-delivery's `PiWrite` with `WriteSettle` and `CheckStamp = \"settle\"`; the model's worklist (`pq`) is kept or cleared after a blocker, as the repeat, duplicate and max-cycles clears do. The forced max-cycles turn_end is not a model action; its settle is pinned by a cascade-turn-merge test.",
     "clients/cascade-format.ts": "The pending neighbour-error record and its write notes: `recordDeliveredCascadeNeighbor`, `forgetCascadePendingNeighbor` and, for a file pi itself wrote, `noteCascadeWrite` and `settleCascadePendingAfterWrite` (#5804) are modelled by cascade-delivery (`TurnEnd`'s record update, `PiWrite`; `NoForgetAfterUnansweredWrite`). Not modelled: the record cap and its eviction, and the write notes' own cap.",
     "index.ts": "File-level policy; hook anchors retired by maintainer decision 2026-12-10 (#3878).",
     "clients/dispatch/runners/utils/availability-policy.ts": "The latch (`createAvailabilityLatch`): verdict, cooldowns, install attempts and the exhausted verdict, the trust stamp (#4530, #4776) and the install-generation sync, written by a probe's settle and read by a caller. Modelled as availability-latch's `Call`, `Settle`, `SessionStart`, `TrustAdopt` and `ExpireCooldown`. The transient cooldown ladder's lengths, the host-stall shortcut, the probe classification and the message split are not modelled.",

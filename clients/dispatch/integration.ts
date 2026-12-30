@@ -121,8 +121,9 @@ import {
 	classifyCascadeWaitTier,
 	serverCanBeAskedAgain,
 	isTierAwareCascadeEnabled,
-	recordOutstandingCascadeTouch,
 } from "../lsp/cascade-tier.js";
+import { oweDependentAnswer } from "../lsp/pending-aux-coverage.js";
+import { statFindingPath } from "../freshness.js";
 import type { CascadeCapture } from "../runtime-coordinator.js";
 import {
 	type BoundToCurrentDisk,
@@ -1393,10 +1394,11 @@ export async function computeCascadeForFile(
 		onWordIndexUpdated?: (index: WordIndex) => void;
 		/**
 		 * #6296 r5: the owner scope and cascade cell object captured at dispatch.
-		 * A touch recorded after the cell was replaced or its scope retired is
-		 * dropped by cell identity rather than reconciled for another session.
+		 * Once its scope is retired, the run owes that session no late answer.
 		 */
 		sessionOwner?: CascadeCapture;
+		/** #6745: the session a dependent's late answer is owed to. */
+		sessionId?: string | undefined;
 	} = {},
 ): Promise<CascadeRun> {
 	const reverseDepsTimersToRelease = new Set<string>();
@@ -2227,11 +2229,11 @@ export async function computeCascadeForFile(
 		// `coldTouches` includes every genuine active touch attempt, while
 		// `touchFailures` is its separate bounded failure subtype.
 		// #4485: `silentWaitTouches` counts the silent-push touches (answered or
-		// not) and `deferredTouches` the subset left unanswered and recorded
-		// outstanding. `commandPullTouches` is the subset of `coldTouches` sent
+		// not) and `deferredTouches` the subset left unanswered, whose answer
+		// stays owed. `commandPullTouches` is the subset of `coldTouches` sent
 		// to a silent server through the #707 sync confirm; `coldLoadingTouches`
-		// is the subset of `coldTouches` whose inconclusive diagnostics wait was
-		// deferred to the quiet-window reconcile for a cold-spawning server.
+		// is the subset of `coldTouches` whose diagnostics wait ended while
+		// the server was still starting.
 		let deferredTouches = 0;
 		let silentWaitTouches = 0;
 		let commandPullTouches = 0;
@@ -2278,7 +2280,22 @@ export async function computeCascadeForFile(
 			reason: CascadeUnconfirmedReason,
 			waitMs: number,
 			neighborPath: string,
+			/** When the server was last asked about it; no server, no answer owed. */
+			askedAt: number | undefined,
 		): void => {
+			// #6745: the one place a dependent goes unconfirmed is the one place it
+			// is owed a late answer, whatever the reason. A replaced session's run
+			// owes the new one nothing.
+			if (askedAt !== undefined && sessionOwner?.scope.isLive() !== false) {
+				const facts = statFindingPath(neighborPath);
+				oweDependentAnswer(
+					neighborPath,
+					serverId,
+					askedAt,
+					options.sessionId,
+					facts.state === "present" ? facts.mtimeMs : undefined,
+				);
+			}
 			// The key carries the reason: one server can hold BOTH shapes for
 			// different neighbours in one run, and merging them would attribute one
 			// cause's paths to the other's sentence (#5040, defect shape 24).
@@ -2571,10 +2588,8 @@ export async function computeCascadeForFile(
 										// a sibling neighbour's publish cannot (#1531).
 										const versionBefore = touchedClient.diagnosticsVersion;
 										// Sampled BEFORE the touchFile notify: a publish landing
-										// in the notify→record gap must read as post-touch at
-										// reconcile time, never be misclassified as pre-touch
-										// (the reconcile compares this against the client's
-										// PER-FILE publish timestamp — see cascade-tier.ts).
+										// in the notify→record gap must read as an answer to
+										// this touch (`oweDependentAnswer`).
 										const touchedAt = Date.now();
 										await lspService.touchFile(neighborPath, content, {
 											diagnostics: "none",
@@ -2658,27 +2673,13 @@ export async function computeCascadeForFile(
 											} satisfies CascadeResult["neighbors"][number];
 										}
 										// Silence through the wait: the neighbour is unconfirmed
-										// (the run says so) and stays outstanding for turn_end's
-										// peek and the quiet window.
-										const recordTouch = () =>
-											recordOutstandingCascadeTouch({
-												filePath: neighborPath,
-												serverId: touchedClient.serverId,
-												touchedAt,
-												client: new WeakRef(touchedClient),
-												...(sessionOwner
-													? {
-															owner: sessionOwner.scope,
-															ownerCell: sessionOwner.cell,
-														}
-													: {}),
-											});
-										recordTouch();
+										// (the run says so) and its answer stays owed.
 										noteUnconfirmed(
 											touchedClient.serverId,
 											"no-answer",
 											SILENT_PUSH_WAIT_MS,
 											neighborPath,
+											touchedAt,
 										);
 										const durationMs = Date.now() - neighborStart;
 										if (tier === "collect-later") collectLaterSkipped++;
@@ -2832,7 +2833,14 @@ export async function computeCascadeForFile(
 							if (!lspService.checkDestroyed()) {
 								// #6708: an ask that came back with nothing, named under its server.
 								const asked = await editWindow.canAskAgain(neighborPath);
-								if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath);
+								if (asked)
+									noteUnconfirmed(
+										asked,
+										"no-answer",
+										0,
+										neighborPath,
+										touchedAt,
+									);
 								return undefined;
 							}
 							const durationMs = Date.now() - neighborStart;
@@ -2945,6 +2953,7 @@ export async function computeCascadeForFile(
 								"pre-edit-answer",
 								0,
 								neighborPath,
+								touchedAt,
 							);
 							// One counted record per server and path: the reason a run cannot
 							// answer for this neighbour is field evidence (is this server ever
@@ -3099,26 +3108,13 @@ export async function computeCascadeForFile(
 						// is a confirmed observation.
 						if (coldLoadingServerIds.length > 0) {
 							const serverId = coldLoadingServerIds[0]!;
-							const warm =
-								await lspService.getWarmClientForFile?.(neighborPath);
-							const recordTouch = () =>
-								recordOutstandingCascadeTouch({
-									filePath: neighborPath,
-									serverId,
-									touchedAt,
-									...(warm?.client && { client: new WeakRef(warm.client) }),
-									...(sessionOwner && {
-										owner: sessionOwner.scope,
-										ownerCell: sessionOwner.cell,
-									}),
-								});
-							recordTouch();
 							coldLoadingTouches++;
 							noteUnconfirmed(
 								serverId,
 								"server-loading",
 								isColdSnapshot ? 1000 : 2000,
 								neighborPath,
+								touchedAt,
 							);
 							return undefined;
 						}
@@ -3141,17 +3137,18 @@ export async function computeCascadeForFile(
 								: bindingRejected
 									? "binding-rejected"
 									: "no-answer";
-							const ids = rawDiags.inconclusiveServerIds?.length
+							const named = rawDiags.inconclusiveServerIds?.length
 								? rawDiags.inconclusiveServerIds
 								: !inconclusive && unconfirmedServerIds.length > 0
 									? unconfirmedServerIds
-									: ["lsp"];
-							for (const id of ids) {
+									: [];
+							for (const id of named.length > 0 ? named : ["lsp"]) {
 								noteUnconfirmed(
 									id,
 									reason,
 									isColdSnapshot ? 1000 : 2000,
 									neighborPath,
+									named.length > 0 ? touchedAt : undefined,
 								);
 							}
 						}
@@ -3208,7 +3205,8 @@ export async function computeCascadeForFile(
 					const asked = postEdit
 						? undefined
 						: await editWindow.canAskAgain(neighborPath!);
-					if (asked) noteUnconfirmed(asked, "no-answer", 0, neighborPath!);
+					if (asked)
+						noteUnconfirmed(asked, "no-answer", 0, neighborPath!, editSentAt);
 					// #1104: consult binding before trusting a post-edit fallback snapshot —
 					// MATCH #1100/#1095 semantics (false → skip, "unknown" → use, true →
 					// use). Without this, a failed active touch could still re-display a

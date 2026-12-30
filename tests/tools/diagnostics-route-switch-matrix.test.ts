@@ -262,10 +262,15 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 			exempt:
 				"#6094, #6369, #6417: the one read-only cache probe of the commit gate, turn end and the final settle, for the servers an edit's touch already named; it creates no client, starts no switched-off server, and gives no verdict itself. Pinned by tests/clients/late-answer-drain.test.ts",
 		},
+	"clients/late-answer-drain.ts#dependentsAnsweredSince:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6745: the same read-only cache probe, for the dependents a cascade already asked about; it creates no client and only takes an answered one off the 'not covered' line. Pinned by tests/clients/cascade-answer-before-cascade-6500.test.ts",
+		},
 	"clients/late-answer-drain.ts#hasStoredLateAnswer:readCachedDiagnosticsForServers":
 		{
 			exempt:
-				"#6162: the same read-only cache probe as readLateAnswers', asked only for a pair still owed an answer; it creates no client and says only that a newer answer is stored. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
+				"#6162: the same read-only cache probe as readLateAnswers', asked for the pairs held; it creates no client and says only that a newer answer is stored. Pinned by tests/clients/lsp/late-pull-answer-6162.test.ts",
 		},
 	"clients/late-answer-drain.ts#readLateAnswers:confirmCachedAnswer": {
 		exempt:
@@ -321,17 +326,6 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	'clients/lsp/capabilities.ts#adaptLspService:"runWorkspaceDiagnostics"': {
 		exempt: CAPABILITY_FACADE_BINDING,
 	},
-	// #4485: the expiry read of an outstanding touch's own client, held by a
-	// WeakRef, so a dead client is never revived.
-	"clients/lsp/cascade-tier.ts#readTouchedClient:getAllDiagnostics": {
-		exempt:
-			"an LSPClient's own getAllDiagnostics on the client the touch was sent to, read through a WeakRef at expiry: it starts nothing",
-	},
-	"clients/lsp/cascade-tier.ts#reconcileOutstandingCascadeTouches:getAllDiagnostics":
-		{
-			exempt:
-				"an LSPClient's own getAllDiagnostics on a warm client (spawned.client), not the service: it starts nothing",
-		},
 	// #6236: moved out of clients/lsp/index.ts with WorkspaceSweep; exercised
 	// through the existing lens_diagnostics mode=full and lsp_diagnostics routes.
 	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "primary", diagnostics: "document"}':

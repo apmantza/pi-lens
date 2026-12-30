@@ -194,8 +194,6 @@ export const UNBOUNDED_FAILURE_PHASE_REASONS: Record<string, string> = {
 		"One record per autofix resync the caller bailed on, so at most one per edit.",
 	path_attribution_missing:
 		"One record per `tool_result` with no recorded resolution basis, bounded by the turn's tool calls.",
-	cascade_tier3_reconcile_error:
-		"One record per tier-3 reconcile pass, and the cascade budget already caps those per turn.",
 	cross_process_lsp_budget_degraded:
 		"One record per cross-process budget evaluation, which runs on the LSP spawn path rather than per file.",
 	finding_path_stat_budget_exhausted:

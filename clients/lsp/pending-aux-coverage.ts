@@ -32,8 +32,9 @@
  * Bounds: at most MAX_PENDING_ENTRIES (file, server) pairs (shape 9 discipline —
  * the axis that grows is the pair count, so that is the axis that is capped).
  * The cap is shared by auxiliaries and by every primary that missed a wait
- * (#6094 slice 3), and by every primary whose answer an edit's touch received:
- * the server may still replace it. Past it the oldest pair that owes nothing
+ * (#6094 slice 3), by every primary whose answer an edit's touch received
+ * (the server may still replace it), and by every dependent file a cascade could
+ * not confirm (#6745, {@link oweDependentAnswer}). Past it the oldest pair that owes nothing
  * and told nothing leaves first; then the oldest pair. An evicted primary that
  * still owed an answer, or held one nobody was told, is counted as `late-primary-pair-evicted`.
  * Keys fold through `normalizeEphemeralMapKey`: this is a hot single-process
@@ -60,6 +61,8 @@
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import { nonNegativeIntEnv } from "../env-utils.js";
+import { freshnessFromMtime } from "../freshness.js";
+import { logLatency } from "../latency-logger.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 import {
 	convertLspDiagnostics,
@@ -209,6 +212,9 @@ export interface DeliveredLateAnswer {
 	/** Undefined while the check that published it still runs. */
 	readonly publishedAtMs: number | undefined;
 	readonly keys: readonly string[];
+	/** #6745: the server took back what it had said, so the same finding in a
+	 * later answer is news again. */
+	readonly clean?: boolean;
 }
 
 /**
@@ -309,7 +315,10 @@ function withDelivered(
 		...(answer.publishedAtMs !== undefined && {
 			deliveredAnswerAtMs: answer.publishedAtMs,
 		}),
-		toldKeys: new Set([...(pair.toldKeys ?? []), ...answer.keys]),
+		toldKeys: new Set([
+			...(answer.clean ? [] : (pair.toldKeys ?? [])),
+			...answer.keys,
+		]),
 	}));
 }
 
@@ -829,6 +838,59 @@ export function markPendingLatePrimaryCoverage(
 }
 
 /**
+ * #6745: another file's edit asked this server about `filePath`, and the
+ * cascade ended without an answer that is newer than the edit. The bytes of
+ * `filePath` did not change, so the question is the one a pair already there
+ * waits on: that pair keeps its baseline, or an error published between the
+ * two questions, and told to nobody, would be lost. Only its time limit starts
+ * again. `textChangedAtMs` past its mark means the pair is about other bytes,
+ * and a new one replaces it.
+ *
+ * No answer is due: the run said "not covered", and a dependent the edit did
+ * not affect is often never published again.
+ */
+export function oweDependentAnswer(
+	filePath: string,
+	serverId: string,
+	askedAtMs: number,
+	sessionId: string | undefined,
+	textChangedAtMs?: number,
+): void {
+	// A session's own pair already stands for a question that names none.
+	if (!sessionId && heldBySessions(filePath, serverId).length > 0) return;
+	const key = pairKey(filePath, serverId, sessionId);
+	const unowned = pairKey(filePath, serverId);
+	const existing = pending.get(key) ?? pending.get(unowned);
+	pending.delete(unowned);
+	if (
+		existing === undefined ||
+		freshnessFromMtime({
+			mtimeMs: textChangedAtMs,
+			referenceMs: existing.markedAtMs,
+		}).verdict === "stale"
+	) {
+		storeEntry(key, {
+			filePath,
+			serverId,
+			role: "primary",
+			markedAtMs: askedAtMs,
+			...(sessionId && { sessionId }),
+			noAnswerDue: true,
+		});
+		return;
+	}
+	storeEntry(
+		key,
+		clonePendingPair(existing, () => ({
+			...existing,
+			...(sessionId && { sessionId }),
+			lastRearmedAtMs: askedAtMs,
+			rearmCount: 0,
+		})),
+	);
+}
+
+/**
  * #6094: the client is about to clear its answer for this file, because new
  * text goes out. Keep what it published and nobody was told on the pair: a
  * server that does not publish an unchanged set again never repeats it. Every
@@ -1321,8 +1383,26 @@ export function resetNapiFallbackCoverageForTests(): void {
 /**
  * Session-boundary clear (#1635): pending baselines are unreachable after
  * reset (the generation-stamped keys no longer match any active session).
+ * #6745: a resumed session is not told what these pairs waited for, so the
+ * reset says how many primaries had answered nothing, or nothing told.
  */
 export function resetPendingAuxiliaryCoverage(): void {
+	const unanswered = [...pending.values()].filter(
+		(pair) =>
+			pair.role === "primary" &&
+			(pair.carried !== undefined ||
+				(pair.toldKeys === undefined &&
+					pair.deliveredAnswerAtMs === undefined)),
+	).length;
+	if (unanswered > 0)
+		logLatency({
+			type: "phase",
+			toolName: "session_start",
+			phase: "late_primary_pairs_dropped",
+			filePath: "",
+			durationMs: 0,
+			metadata: { count: unanswered },
+		});
 	pending.clear();
 	claimedPairs = new WeakSet();
 	pairHeld = new WeakMap();
