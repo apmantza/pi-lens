@@ -1236,6 +1236,36 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		}
 	});
 
+	// Recurrence (#6745): the empty set a server sends before its check ended an
+	// error when the grace counted from the first of two questions.
+	it.each([
+		{ askedAgainAgoMs: 100, keeps: true },
+		{ askedAgainAgoMs: 4_000, keeps: false },
+	])(
+		"the begin grace counts from the last question, asked $askedAgainAgoMs ms ago (#6745)",
+		async ({ askedAgainAgoMs, keeps }) => {
+			const { env, runtime, file } = setupGateEnv("pi-lens-late-grace-");
+			try {
+				const now = Date.now();
+				let diags = lateError();
+				readCachedDiagnosticsForServers.mockImplementation(
+					async () => new Map([["rust", { diags, publishedAt: Date.now() }]]),
+				);
+				oweDependentAnswer(file, "rust", now - 5_000, "grace");
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir, "grace");
+				const held = () =>
+					runtime.blockers.getInlineBlockerDiagnostics(file)?.length ?? 0;
+				expect(held()).toBe(1);
+				oweDependentAnswer(file, "rust", now - askedAgainAgoMs, "grace");
+				diags = [];
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir, "grace");
+				expect(held()).toBe(keeps ? 1 : 0);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("a primary pair keeps its producing session across drains (#6094 CR)", async () => {
 		const { env, runtime, cacheManager, file } = setupGateEnv(
 			"pi-lens-late-primary-session-",
