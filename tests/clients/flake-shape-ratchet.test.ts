@@ -1518,6 +1518,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"Real child transport and lifecycle are the subject; a process stub cannot exercise the wire and teardown behavior.",
 	},
+	"real-process-spawn:clients/lsp/watched-owed-6706.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6706: which live client is sent a watched-files notice is the subject; a client double would copy LSPClientInfo",
+	},
 	"real-process-spawn:clients/lsp/windows-server-containment-5694.test.ts": {
 		detector: "real-process-spawn",
 		reason:

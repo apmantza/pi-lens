@@ -155,6 +155,16 @@ const SFC_PAIRS: Record<string, Pair> = {
 		exporter: "a.ts",
 		importers: ["B.vue", "C.vue"],
 	},
+	// Its server registers for .ts files, so it is told of the edit
+	// (tests/clients/lsp/watched-owed-6706.test.ts).
+	svelte: {
+		files: {
+			"a.ts": TS_EXPORTER,
+			"B.svelte": script('<script lang="ts">'),
+		},
+		exporter: "a.ts",
+		importers: ["B.svelte"],
+	},
 };
 
 function write(dir: string, files: Record<string, string>): void {
@@ -304,21 +314,6 @@ describe("the importer check covers every language the graph serves (#6706)", ()
 			spy.mockRestore();
 			env.cleanup();
 		}
-	});
-
-	// Recurrence: a selected .svelte importer was answered "clean" by a server
-	// that was never told the .ts file changed (local nightly, 2026-12-30).
-	it("selects no .svelte importer while its server is not told of the edit", async () => {
-		expect(
-			await neighbours({
-				files: {
-					"a.ts": TS_EXPORTER,
-					"B.svelte": script('<script lang="ts">'),
-				},
-				exporter: "a.ts",
-				importers: [],
-			}),
-		).toEqual([]);
 	});
 
 	it("leaves an import of another package external", async () => {

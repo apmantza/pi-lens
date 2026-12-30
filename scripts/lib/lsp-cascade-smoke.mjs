@@ -232,12 +232,13 @@ export const CASCADE_FIXTURES = [
 		// under the floor: 45 s, the smallest budget of an older row (python),
 		// leaves room for a cold GitHub runner, where these have no measurement.
 		warmDeadlineMs: 45_000,
-		// The skip answers at once: three attempts, about 5 s (local nightly).
-		conclusiveDeadlineMs: 6_000,
-		expectDefect: {
-			skipReason: "no_neighbors",
-			reason:
-				"#6706: the review graph reads no .svelte script (isSfcFile, clients/sfc-script.ts): the server is not told a .ts file changed and would answer a broken importer as clean",
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/Large${n}.svelte`,
+			line: (i) => `  function f${i}(x: number): number { return x + ${i}; }`,
+			source: (n, body) =>
+				`<script lang="ts">\n  import { foo } from "./a";\n\n${body}\n  const used: number = foo(${n});\n</script>\n\n<div>{used}</div>\n`,
 		},
 	},
 	{

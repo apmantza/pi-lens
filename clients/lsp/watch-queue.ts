@@ -112,6 +112,14 @@ export interface WatchMatcher {
 	readonly registeredRoot?: string;
 	/** #6660: whether its LSP `WatchKind` accepts Create (bit 1; omitted = 7). */
 	readonly acceptsCreate: boolean;
+	/** #6706: its LSP `WatchKind` bits (1 create, 2 change, 4 delete). */
+	readonly kinds: number;
+	/**
+	 * #6706: whether it covers a name of any type (`**`, `*`, `**\/*.*`, and
+	 * any pattern or base this client cannot read). Such a watcher tells a
+	 * server nothing beyond its own file types.
+	 */
+	readonly catchAll: boolean;
 }
 
 /** #6637: one outside-folder candidate a registration names. */
@@ -184,17 +192,23 @@ export function registeredOutsideRoots(holder: {
 const NAME_SEGMENT =
 	/^(?:[\w .~-]|\*|\?)*(?:\{[\w .~*?-]+(?:,[\w .~*?-]+)+\}(?:[\w .~-]|\*|\?)*)?$/;
 
-/** A watcher this client cannot read covers everything: send, never drop. */
-const matchAll: WatchMatcher = Object.assign(() => true, {
-	acceptsCreate: true,
-});
-
 function matcherFor(
 	match: (fileName: string) => boolean,
-	acceptsCreate: boolean,
+	kinds: number,
+	catchAll: boolean,
 ): WatchMatcher {
-	return Object.assign(match, { acceptsCreate });
+	return Object.assign(match, {
+		kinds,
+		catchAll,
+		acceptsCreate: (kinds & 1) !== 0,
+	});
 }
+
+/** A watcher this client cannot read covers everything: send, never drop. */
+const matchAll: WatchMatcher = matcherFor(() => true, 7, true);
+
+/** A name of an unused type: only a catch-all pattern matches it. */
+const CATCH_ALL_PROBE = "pi-lens-any.qzx7";
 
 const count = (text: string, char: string): number =>
 	text.split(char).length - 1;
@@ -297,11 +311,11 @@ interface ParsedWatcher {
 	unreadableRoot?: { registeredDir: string; detail: string };
 }
 
-function watcherAcceptsCreate(watcher: unknown): boolean {
+function watcherKinds(watcher: unknown): number {
 	const kind = (watcher as { kind?: unknown } | null | undefined)?.kind;
 	// LSP WatchKind: 1 Create, 2 Change, 4 Delete; omitted is 7. An unreadable
-	// value conservatively accepts Create.
-	return typeof kind !== "number" || !Number.isFinite(kind) || (kind & 1) !== 0;
+	// value conservatively accepts all three.
+	return typeof kind === "number" && Number.isFinite(kind) ? kind : 7;
 }
 
 function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
@@ -329,7 +343,8 @@ function parseWatcher(watcher: unknown, baseRoot?: string): ParsedWatcher {
 		const glob = new Minimatch(segment, { dot: true, nocase: true });
 		const matcher = matcherFor(
 			(fileName: string) => glob.match(fileName),
-			watcherAcceptsCreate(watcher),
+			watcherKinds(watcher),
+			root.unreadableRoot !== undefined || glob.match(CATCH_ALL_PROBE),
 		);
 		if (root.registeredRoot !== undefined)
 			Object.defineProperty(matcher, "registeredRoot", {
@@ -365,10 +380,7 @@ export function readWatchRegistration(
 	for (const watcher of watchers) {
 		const parsed = parseWatcher(watcher, baseRoot);
 		const matcher =
-			parsed.matcher ??
-			(watcherAcceptsCreate(watcher)
-				? matchAll
-				: matcherFor(() => true, false));
+			parsed.matcher ?? matcherFor(() => true, watcherKinds(watcher), true);
 		if (!parsed.matcher)
 			onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
 		matchers.push(matcher);
@@ -426,9 +438,8 @@ export function readWatchMatchers(
 	return watchers.map((watcher) => {
 		const parsed = parseWatcher(watcher, baseRoot);
 		if (parsed.matcher) return parsed.matcher;
-		const acceptsCreate = watcherAcceptsCreate(watcher);
 		onUnreadable(String(JSON.stringify(watcher)).slice(0, 200));
-		return acceptsCreate ? matchAll : matcherFor(() => true, false);
+		return matcherFor(() => true, watcherKinds(watcher), true);
 	});
 }
 
@@ -475,7 +486,7 @@ export class WatchedFilesQueue {
 	// one window — #4320) while preserving first-seen insertion order.
 	private readonly pending = new Map<
 		string,
-		{ type: number; origin: Origin }
+		{ type: number; origin: Origin; owed: boolean }
 	>();
 	private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -493,7 +504,7 @@ export class WatchedFilesQueue {
 	) {}
 
 	/** Queue a change; arms the debounce timer if not already pending. */
-	enqueue(uri: string, type: number, own = false): void {
+	enqueue(uri: string, type: number, own = false, owed = false): void {
 		// #4320: Created then Changed for one URI inside the window is still a
 		// creation for a server that never saw the file. Last-wins would send the
 		// Changed alone and the server would keep its stale missing-module cache.
@@ -505,11 +516,25 @@ export class WatchedFilesQueue {
 					: type,
 			// #5961: once any other event is in the entry, the entry is sent.
 			origin: own && queued?.origin !== "other" ? "unsent" : "other",
+			owed: owed || queued?.owed === true,
 		});
 		if (this.timer) return;
 		this.timer = setTimeout(() => this.flush(), this.debounceMs);
 		// Never hold the event loop open for a pending watched-files flush.
 		this.timer.unref?.();
+	}
+
+	/**
+	 * #6706: send now when a notice about a file the server only watches is
+	 * waiting, so the document sent next is answered with that file re-read.
+	 */
+	flushIfOwed(): void {
+		for (const { owed } of this.pending.values()) {
+			if (owed) {
+				this.flush();
+				return;
+			}
+		}
 	}
 
 	/** #5961: the document this client's own notice is about reached the server. */
