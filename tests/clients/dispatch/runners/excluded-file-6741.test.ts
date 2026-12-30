@@ -323,6 +323,157 @@ describe("golangci-lint (#6741)", () => {
 	});
 });
 
+// Recurrence (#6775): given one file of a package, golangci-lint 2.16.0 said
+// only `undefined: <sibling symbol>` and hid the file's real findings. The
+// reports below were captured from that version; only the spawn is doubled.
+describe("golangci-lint judges the package (#6775)", () => {
+	const project = { ".golangci.yml": 'version: "2"\n' };
+	const issue = (
+		filename: string,
+		line: number,
+		column: number,
+		text: string,
+		linter = "errcheck",
+	) => ({
+		FromLinter: linter,
+		Text: text,
+		Pos: { Filename: filename, Line: line, Column: column },
+	});
+	const report = (issues: object[], stderr = "") => ({
+		status: issues.length > 0 ? 1 : 0,
+		stdout: JSON.stringify({ Issues: issues }),
+		stderr,
+	});
+	const unchecked = "Error return value of `os.Remove` is not checked";
+	const brokenSibling = report([
+		issue(
+			"pkg/lib.go",
+			1,
+			0,
+			": # example.com/m/pkg\npkg/other.go:3:23: undefined: nope",
+			"typecheck",
+		),
+	]);
+	const dropped = (io: string) =>
+		`level=info msg="[runner] Processors filtering stat (in/out): exclusion_paths: ${io}"\n`;
+
+	/** The package run answers `pkg`, a run of one file answers `alone`. */
+	function golangci(pkg: Answer, alone: Answer = pkg, ignored = "{}") {
+		safeSpawnAsync.mockImplementation(
+			async (_cmd: string, args: string[] = []) => {
+				if (args[0] === "list") return answer({ status: 0, stdout: ignored });
+				if (args[0] !== "run") return answer({ status: 0 });
+				return answer(args.at(-1)?.endsWith(".go") ? alone : pkg);
+			},
+		);
+	}
+	const linted = () =>
+		workArgs()
+			.filter((args) => args[0] === "run")
+			.map((args) => args.at(-1));
+	const lint = (file = "pkg/lib.go", files: Record<string, string> = {}) =>
+		run("golangci-lint", file, "go", { ...project, ...files });
+
+	it("hands the file's package over and keeps only this file's findings", async () => {
+		golangci(
+			report([
+				issue("pkg/lib.go", 6, 11, unchecked),
+				issue("pkg/other.go", 6, 11, unchecked),
+			]),
+		);
+		const verdict = await lint();
+		expect(linted()).toEqual(["./pkg"]);
+		expect(verdict.diagnostics).toEqual([
+			expect.objectContaining({ line: 6, rule: "errcheck" }),
+		]);
+	});
+
+	it("reads a file whose only findings are a sibling's as clean", async () => {
+		golangci(report([issue("pkg/other.go", 6, 11, unchecked)]));
+		expect(
+			await lint("pkg/lib.go", { "pkg/other.go": "package pkg\n" }),
+		).toMatchObject(clean);
+	});
+
+	it("never reads a file of a package that does not build as clean", async () => {
+		golangci(brokenSibling);
+		expect(await lint()).toMatchObject({
+			status: "skipped",
+			skipReason: "build-failed",
+		});
+	});
+
+	it("puts a compile error on the file and line the compiler names", async () => {
+		golangci(brokenSibling);
+		const verdict = await lint("pkg/other.go", {
+			"pkg/lib.go": "package pkg\n",
+		});
+		expect(verdict.diagnostics).toEqual([
+			expect.objectContaining({
+				line: 3,
+				column: 23,
+				message: "typecheck: undefined: nope",
+			}),
+		]);
+	});
+
+	it("reads a clean file beside an excluded sibling as checked", async () => {
+		golangci(report([], dropped("2/0")), report([]));
+		expect(await lint()).toMatchObject(clean);
+		expect(linted()).toEqual(["./pkg", expect.stringMatching(/lib\.go$/)]);
+	});
+
+	it("reads an excluded file beside clean siblings as not checked", async () => {
+		golangci(report([], dropped("2/0")), report([], dropped("1/0")));
+		expect(await lint()).toMatchObject(excluded);
+	});
+
+	it("does not say clean when the file alone cannot say", async () => {
+		golangci(
+			report([], dropped("2/0")),
+			report([issue("pkg/lib.go", 6, 12, "undefined: h", "typecheck")]),
+		);
+		expect(await lint()).toMatchObject(unconfirmed);
+	});
+
+	it("hands over the file itself when the build leaves it out", async () => {
+		golangci(report([]), report([]), '{"IgnoredGoFiles":["x_windows.go"]}');
+		await lint("pkg/x_windows.go");
+		expect(linted()).toEqual([expect.stringMatching(/x_windows\.go$/)]);
+	});
+
+	it("does not ask go about a file that no build rule can leave out", async () => {
+		golangci(report([]));
+		await lint();
+		expect(workArgs().filter((args) => args[0] === "list")).toEqual([]);
+	});
+
+	// A copy beside the file is a second declaration to a package run
+	// ("F redeclared"), and the disk does not hold the staged bytes.
+	it("says it did not judge staged bytes, and writes no copy", async () => {
+		golangci(report([]));
+		const file = path.join(env.tmpDir, "lib.go");
+		fs.writeFileSync(file, "package main\n");
+		fs.writeFileSync(path.join(env.tmpDir, ".golangci.yml"), 'version: "2"\n');
+		const { collectStagedLaneBlockers } =
+			await import("../../../../clients/dispatch/integration.js");
+		const result = await collectStagedLaneBlockers(
+			file,
+			env.tmpDir,
+			{ getFlag: () => undefined } as never,
+			"package main\n\nfunc main() {}\n",
+		);
+		expect(result).toMatchObject({
+			outcome: "ran",
+			unanswered: [{ runnerId: "golangci-lint", accepts: "not-on-disk" }],
+		});
+		expect(linted()).toEqual([]);
+		expect(
+			fs.readdirSync(env.tmpDir).filter((n) => n.startsWith("pi-lens-seed")),
+		).toEqual([]);
+	});
+});
+
 describe("prisma-validate (#6744)", () => {
 	it("skips as not-installed and spawns nothing when no prisma is found", async () => {
 		// Nothing answers: no copy on PATH, none managed, installs off.
