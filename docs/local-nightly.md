@@ -35,7 +35,7 @@ node scripts/local-nightly.mjs --linters=ruff-lint,yamllint
 node scripts/local-nightly.mjs --linters=all
 ```
 
-This runs the linter events (`scripts/lib/smoke-linter-events.mjs`) and starts no language server. Each linter is asked whether it reports the planted rule, reads the corrected file clean, reads an excluded file or a broken config as something other than clean, and, where pi-lens autofixes with it, leaves the expected bytes. An unknown name lists the valid ones. `--ref`, `--against`, `--repeat`, `--cpus`, `--slow` and `--out` work as for servers. A declared skip (`DECLARED_SKIPS`) counts as a row that did not run.
+This runs the linter events (`scripts/lib/smoke-linter-events.mjs`) and starts no language server. Each linter is asked whether it reports the planted rule, reads the corrected file clean, reads an excluded file or a broken config as something other than clean, and, where pi-lens autofixes with it, leaves the expected bytes. An unknown name lists the valid ones. `--ref`, `--against`, `--repeat`, `--cpus`, `--slow` and `--out` work as for servers. A declared skip (`DECLARED_SKIPS`) counts as a row that did not run. Every registered dispatch runner has events or a reason in `NOT_LINTERS`. The linters pi-lens does not install (detekt, typos, phpstan, eslint, prisma) come from `scripts/provision-linters.sh`, which the image build and the GitHub job both run.
 
 ## Read the result
 

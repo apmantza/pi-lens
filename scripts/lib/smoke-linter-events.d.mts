@@ -1,7 +1,7 @@
 export type Event = "planted" | "fixed" | "ignored" | "broken" | "autofix";
 export type EventSpec =
 	| { none: string }
-	| { files: Record<string, string>; didNotRun?: true; sameRule?: true };
+	| { files: Record<string, string>; didNotRun?: string; sameRule?: true };
 export interface LinterSpec {
 	row: string;
 	rule?: string;
@@ -15,6 +15,7 @@ export const LINTER_EVENTS: Record<string, LinterSpec>;
 export const DECLARED_SKIPS: Record<string, string>;
 export const KNOWN_DEFECTS: Record<string, string | number>;
 export function linterNames(): string[];
+export const NOT_LINTERS: Record<string, string>;
 export interface Observation {
 	status: string;
 	failureKind?: string;
@@ -35,7 +36,8 @@ export function judgeEvent(
 	context?: {
 		rule?: string;
 		proven?: boolean;
-		didNotRun?: boolean;
+		didNotRun?: string;
+		notRun?: string;
 		sameRule?: boolean;
 	},
 ): Judgement;

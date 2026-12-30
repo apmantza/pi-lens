@@ -534,6 +534,8 @@ async function lookAtHead(args: HeadLook): Promise<void> {
 			// as unenumerable: the consumer then considers every held document,
 			// because the stale views are the harm (shape 48, review r1 F6).
 			paths: population,
+			// #6746: a moved blocker follows its file in this session's ledger.
+			records: { ledger: args.runtime?.blockers },
 		},
 		// No runtime: a HEAD move's delta records no mutation (#4493). The
 		// publisher's sequence is the consumer path's, and the delta read by

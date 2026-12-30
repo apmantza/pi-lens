@@ -4,15 +4,18 @@
  * found the error, so an excluded or unconfigured file read checked and clean.
  */
 import { describe, expect, it } from "vitest";
+import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
+import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
 import { parseOptions, UsageError } from "../../scripts/lib/local-nightly.mjs";
 import {
-	declare,
 	DECLARED_SKIPS,
+	declare,
 	judgeAutofix,
 	judgeEvent,
 	KNOWN_DEFECTS,
 	LINTER_EVENTS,
 	linterNames,
+	NOT_LINTERS,
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
 import { AUTOFIX_FIXTURES, FIXTURES } from "../../scripts/smoke-tools.mjs";
@@ -94,6 +97,19 @@ describe("the rows", () => {
 		expect([...targets].sort()).toEqual(linterNames().sort());
 	});
 
+	// #6475: a new runner must not arrive without events, or its clean verdict
+	// is never asked for. Events for a name no runner has would never run.
+	it("has events or a stated reason for every registered runner", () => {
+		const registry = new RunnerRegistry();
+		registerDefaultRunners(registry);
+		const registered = registry.list().map((runner) => runner.id);
+		const covered = [...linterNames(), ...Object.keys(NOT_LINTERS)];
+		expect([...covered].sort()).toEqual([...registered].sort());
+		for (const reason of Object.values(NOT_LINTERS)) {
+			expect(reason).not.toBe("");
+		}
+	});
+
 	it("names a fixture row and an autofix row that exist", () => {
 		for (const [name, spec] of Object.entries(LINTER_EVENTS)) {
 			const main = FIXTURES.find(
@@ -164,8 +180,14 @@ describe("judging an event", () => {
 		expect(judgeEvent(event, seen, { rule }).kind).toBe(kind);
 	});
 
-	it("takes a silent end only where the row declares it", () => {
-		expect(judgeEvent("broken", stopped, { didNotRun: true }).kind).toBe("ok");
+	// PR #6747 review: a killed tool reads `did-not-run` too, and passed the row.
+	it.each([
+		["ruff exited 2: no such plugin", "ok"],
+		["ruff was killed by SIGTERM", "skip"],
+		[undefined, "skip"],
+	])("takes a stop only with the declared words (%s: %s)", (notRun, kind) => {
+		const context = { didNotRun: "no such plugin", notRun };
+		expect(judgeEvent("broken", stopped, context).kind).toBe(kind);
 	});
 
 	// helm reports a broken chart and a broken template under one id.

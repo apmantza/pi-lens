@@ -61,6 +61,18 @@ const EXEMPT: Record<string, string> = {
 	"yamllint.ts":
 		"skipUnlessToolRan judges only the second `--list-files` spawn, which " +
 		"has no findings to parse; the lint run goes through parseToolRun (#6733)",
+	"dart-analyze.ts":
+		"classifyRunOutcome gates only the second question about analysis_options.yaml; " +
+		"the file's run goes through parseToolRun (#6735)",
+	"elixir-check.ts":
+		"skipUnlessToolRan judges only the second `mix eval` spawn, which has " +
+		"no findings to parse; the compile goes through parseToolRun (#6735)",
+	"ktlint.ts":
+		"skipUnlessToolRan judges only the second `--log-level=debug` spawn, " +
+		"which is read for one literal; the lint run goes through parseToolRun (#6735)",
+	"taplo.ts":
+		"classifyRunOutcome gates only asking once more for a lost count line and " +
+		"the unconfirmed skip; the run goes through parseToolRun (#6735)",
 	"go-vet.ts":
 		"go vet exits nonzero for a SIBLING file's problem, then this runner " +
 		"filters the output down to the edited file. Zero parsed diagnostics " +
@@ -179,6 +191,16 @@ describe("parsed-nothing sweep (#1948)", () => {
 		// tests trivially true.
 		expect(legacy.length).toBeGreaterThanOrEqual(Object.keys(EXEMPT).length);
 	});
+
+	// Recurrence (#6735): an exemption for a second spawn must not let the
+	// runner drop the #1948 gate on its first one.
+	it.each(["dart-analyze.ts", "elixir-check.ts", "ktlint.ts", "taplo.ts"])(
+		"%s is exempt for its second spawn and still calls parseToolRun",
+		(name) => {
+			// ktlint passes a type argument.
+			expect(read(name)).toMatch(/^[^/*\n]*\bparseToolRun(<[^>\n]*>)?\(/m);
+		},
+	);
 
 	it("every runner on the old gate declares why the parsed-nothing gate is wrong for it", () => {
 		const undeclared = legacy.filter((name) => !(name in EXEMPT));
