@@ -425,6 +425,7 @@ export function runLspCascade(options?: {
 	langs?: string[];
 	install?: boolean;
 	verbose?: boolean;
+	cascadeStep?: number | null;
 	timesOut?: string | null;
 	minPass?: number | null;
 	deps?: unknown;
