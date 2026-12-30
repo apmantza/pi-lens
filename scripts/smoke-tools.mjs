@@ -848,7 +848,8 @@ const RUST_OUTSIDE_DEPENDENCY = {
 		file: "dep/src/lib.rs",
 		text: "pub fn value() -> bool {\n    true\n}\n",
 	},
-	reportsChange: (text) => /mismatched|expected .*u32/i.test(text),
+	reportsChange: (text) =>
+		text.includes("mismatched types") || text.includes("expected u32"),
 };
 
 const TS_OUTSIDE_DEPENDENCY = {
