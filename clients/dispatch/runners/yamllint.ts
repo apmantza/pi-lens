@@ -3,6 +3,7 @@ import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual, relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -18,7 +19,7 @@ import {
 	type ReportAnswer,
 	REPORT_LINE,
 } from "./utils/tool-failure.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
+import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /**
@@ -134,12 +135,33 @@ const yamllintRunner: RunnerDefinition = {
 		if (run.skipped) return run.skipped;
 
 		const diagnostics = run.diagnostics;
+		// #6733: an `ignore:` in the project's config prints nothing at exit 0,
+		// like a clean file. `--list-files` names the file only when yamllint
+		// would lint it. It also filters by `yaml-files`, so it is asked only for
+		// a name the default pattern lists.
+		let analysed: boolean | undefined;
+		if (
+			hasConfig &&
+			diagnostics.length === 0 &&
+			classifyRunOutcome({ result: result }).kind === "ran" &&
+			/\.ya?ml$/.test(ctx.filePath)
+		) {
+			const listing = await safeSpawnAsync(
+				cmd,
+				["--list-files", "--", targetRel],
+				{ cwd, timeout: 15000 },
+			);
+			const unread = skipUnlessToolRan("yamllint", { result: listing });
+			if (unread) return unread;
+			analysed = listing.stdout.trim() !== "";
+		}
 		return finishParsedRun({
 			tool: "yamllint",
 			ctx,
 			result,
 			diagnostics,
 			report: run.report,
+			analysed,
 		});
 	},
 };

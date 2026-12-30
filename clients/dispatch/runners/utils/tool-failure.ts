@@ -15,6 +15,7 @@ import {
 	hasEntries,
 	type RunnerResult,
 	type RunnerVerdict,
+	skipped,
 	type UncheckedVerdict,
 	type VerdictFields,
 } from "../../types.js";
@@ -795,6 +796,12 @@ interface FinishParsedRunFields {
 	classify?: (
 		diagnostics: Diagnostic[],
 	) => Pick<RunnerResult, "status" | "semantic">;
+	/**
+	 * `false`: the run never analysed this file (the tool's own ignore setting
+	 * excluded it, or it matched no file). A clean reading is then a stated
+	 * skip, never a checked and clean file (#6733). Absent: the tool analysed it.
+	 */
+	analysed?: boolean;
 }
 
 /**
@@ -847,6 +854,7 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 			});
 			return faultSkip("report-unreadable");
 		}
+		if (input.analysed === false) return skipped("no-files-matched");
 		return cleanResult();
 	}
 

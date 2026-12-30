@@ -262,6 +262,29 @@ describe("DependencyChecker.scanProject reads madge's cycle array (#3428)", () =
 		expect(result.analyzed).toBe(true);
 	});
 
+	// #6733: madge exits 1 with nothing on stdout when it cannot run (a bad
+	// `.madgerc`, a missing target); that read as a cycle-free project.
+	it("leaves a failed run unanalysed on both scan paths", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		writeCapturedWorkspace();
+		replay({
+			provenance: { argv: [] },
+			exitCode: 1,
+			stdout: "",
+			stderr: "Error: cannot resolve config\n",
+		});
+
+		const checker = new DependencyChecker();
+		const scan = await checker.scanProject(tmp);
+		expect(scan.analyzed).toBeUndefined();
+		const edited = await checker.checkFilesBatch(
+			[path.join(tmp, "src", "a.ts")],
+			tmp,
+		);
+		expect(JSON.stringify(edited)).not.toContain('"analyzed":true');
+	});
+
 	it("leaves a malformed-JSON scan unanalysed rather than calling it cycle-free", async () => {
 		const { DependencyChecker } =
 			await import("../../clients/dependency-checker.js");

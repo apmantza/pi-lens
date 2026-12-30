@@ -302,6 +302,24 @@ function biomePolicySkip(
 		: undefined;
 }
 
+/**
+ * Biome's report counts the files it read (`summary.changed` and `unchanged`);
+ * both zero is a file its own `files.includes` excluded (#6733). Anything else,
+ * an unreadable report included, is left to the report reading.
+ */
+function biomeProcessedNothing(stdout: string): boolean {
+	try {
+		const summary = (
+			JSON.parse(stdout) as {
+				summary?: { changed?: unknown; unchanged?: unknown };
+			} | null
+		)?.summary;
+		return summary?.changed === 0 && summary.unchanged === 0;
+	} catch {
+		return false;
+	}
+}
+
 const biomeCheckJsonRunner: RunnerDefinition = {
 	id: "biome-check-json",
 	appliesTo: ["jsts"],
@@ -429,6 +447,7 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			tool: "biome",
 			ctx,
 			result: checkResult,
+			analysed: !biomeProcessedNothing(checkResult.stdout),
 			diagnostics: read.diagnostics,
 			// A report that failed to parse returned above, so the reading is the
 			// owner's verdict on what biome printed (#5258, #6205): an empty

@@ -646,6 +646,7 @@ export const RUNNER_SKIP_REASONS = [
 	"trust-refused",
 	"runtime-missing",
 	"outside-project-root",
+	"paused-after-timeout",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -725,6 +726,8 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"runtime-missing": "a runtime it needs is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
+	"paused-after-timeout":
+		"its spawn timed out earlier this session, so it is paused",
 };
 
 /**

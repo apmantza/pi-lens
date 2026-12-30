@@ -1177,6 +1177,19 @@ function primaryCoverageNotice(
 		};
 	}
 
+	// #6733: the user's own ignore settings excluded the file from every primary
+	// that ran; the status line says so and there is no message to send.
+	if (
+		relevant.every(
+			(r) => r.runnerId !== "lsp" && r.skipReason === "no-files-matched",
+		)
+	)
+		return {
+			verdict: unchecked(
+				`not checked (${[...new Set(relevant.map((r) => `${r.runnerId}: ${SKIP_REASON_PHRASE["no-files-matched"]}`))].join("; ")})`,
+			),
+		};
+
 	// #4403: no primary checked this file. When the runner knows why, the
 	// status line says it; otherwise it says what the notice says.
 	const cause = combinePrimaryUnavailableCauses(
@@ -1344,11 +1357,57 @@ function primaryCoverageNotice(
 }
 
 /**
+ * #6733: a linter paused after its spawn timed out did not run, whichever other
+ * checker answered. The agent hears it once per session and linter; the verdict
+ * stays `checkedVerdict`'s.
+ */
+function buildCoverageNotice(
+	ctx: DispatchContext,
+	runnerLatencies: RunnerLatency[],
+	dedupe: boolean,
+): CoverageNotice {
+	const result = buildRefusedCoverageNotice(ctx, runnerLatencies, dedupe);
+	const paused = [
+		...new Set(
+			runnerLatencies
+				.filter((r) => r.skipReason === "paused-after-timeout")
+				.map((r) => r.runnerId),
+		),
+	];
+	const unheard = paused.filter((id) => {
+		const key = `${ctx.sessionId ?? ""}\0paused:${id}`;
+		if (dedupe && coverageNoticeSeen.has(key)) return false;
+		if (dedupe) coverageNoticeSeen.add(key);
+		return true;
+	});
+	const unnamed = unheard.filter(
+		(id) => !result.notice?.message.includes(`${id}: `),
+	);
+	if (unnamed.length === 0) return result;
+	const line = `${unnamed
+		.map((id) => `${id}: ${SKIP_REASON_PHRASE["paused-after-timeout"]}`)
+		.join("; ")}. It did not run (not a clean result).`;
+	return {
+		...result,
+		notice: result.notice
+			? { ...result.notice, message: `${result.notice.message} ${line}` }
+			: {
+					id: `coverage-paused:${coverageLabel(ctx)}:${unnamed.join(",")}`,
+					message: `Pi-lens ${coverageLabel(ctx)} analysis — ${line}`,
+					filePath: ctx.filePath,
+					severity: "warning",
+					semantic: "warning",
+					tool: "pi-lens",
+				},
+	};
+}
+
+/**
  * A check pi-lens did not start because the project is not trusted leaves the
  * file unconfirmed, whichever other checker answered it, and the notice names
  * that check. A tool that is only missing is not one.
  */
-function buildCoverageNotice(
+function buildRefusedCoverageNotice(
 	ctx: DispatchContext,
 	runnerLatencies: RunnerLatency[],
 	dedupe: boolean,
@@ -3472,7 +3531,7 @@ async function runRunner(
 			subject: runner.id,
 			reason: "skipped: its spawn timed out earlier this session",
 		});
-		return { status: "skipped", diagnostics: [], semantic: "none" };
+		return skipped("paused-after-timeout");
 	}
 	const timeoutMs = Math.max(
 		runner.timeoutMs ?? RUNNER_TIMEOUT_MS,

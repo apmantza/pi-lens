@@ -5,7 +5,8 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { isAbsolute, resolve } from "node:path";
+import * as fs from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -16,7 +17,7 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { cleanResult, findingsResult, hasEntries } from "../types.js";
+import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
@@ -120,7 +121,9 @@ const rustClippyRunner: RunnerDefinition = {
 			tool: "rust-clippy",
 			command: cargoExe,
 			cwd: cargoDir,
-			args: ["clippy", "--message-format=json", "-q"],
+			// #6733: `--all-targets` reaches `tests/`, `benches/`, `examples/` and
+			// `#[cfg(test)]` code, which the default targets never compile.
+			args: ["clippy", "--all-targets", "--message-format=json", "-q"],
 		});
 		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			timeout: 60000,
@@ -151,9 +154,18 @@ const rustClippyRunner: RunnerDefinition = {
 		// `span.file` against `cargoDir`); what it lacked was the on-disk
 		// identity predicate.
 		const absEdited = resolve(ctx.filePath);
-		const diagnostics = allDiagnostics.filter((d) =>
-			pathsEqual(resolve(cargoDir, d.filePath), absEdited),
-		);
+		// `--all-targets` compiles a library twice (plain and test), and both
+		// report the same finding.
+		const diagnostics = [
+			...new Map(
+				allDiagnostics
+					.filter((d) => pathsEqual(resolve(cargoDir, d.filePath), absEdited))
+					.map((d) => [
+						`${d.severity}:${d.id}:${d.line}:${d.column}:${d.message}`,
+						d,
+					]),
+			).values(),
+		];
 		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 		const semantic = hasBlocking
 			? "blocking"
@@ -197,10 +209,61 @@ const rustClippyRunner: RunnerDefinition = {
 		// diagnostics, after faultIfCutShort returns failed/did-not-run. No finding
 		// for the edited file is clean: cargo printed its message stream above (or
 		// findings for crate-mates only).
-		if (!hasEntries(diagnostics)) return cleanResult();
+		if (!hasEntries(diagnostics)) {
+			// #6733: a file no compiled target read (no `mod` names it, or its
+			// target failed to build) was not analysed.
+			return compiledFile(result.stdout, absEdited, outcome.status === 0)
+				? cleanResult()
+				: skipped("no-files-matched");
+		}
 		return findingsResult(diagnostics, { status: "succeeded", semantic });
 	},
 };
+
+/**
+ * Whether rustc read `file` in this run, from the dep-info (`<name>-<hash>.d`)
+ * it writes beside each artifact cargo names, a cached unit's included. Source
+ * paths there are relative to the workspace root, so the match is by suffix.
+ * With no readable dep-info, a successful run is taken at its word and a failed
+ * one is not.
+ */
+function compiledFile(
+	stdout: string,
+	file: string,
+	succeeded: boolean,
+): boolean {
+	const target = file.replaceAll("\\", "/");
+	let read = false;
+	for (const line of stdout.split("\n")) {
+		if (!line.includes('"compiler-artifact"')) continue;
+		let filenames: unknown;
+		try {
+			filenames = JSON.parse(line).filenames;
+		} catch {
+			continue;
+		}
+		if (!Array.isArray(filenames)) continue;
+		for (const artifact of filenames as string[]) {
+			const name = basename(artifact)
+				.replace(/^lib/, "")
+				.replace(/\.[^.]+$/, "");
+			let depInfo: string;
+			try {
+				depInfo = fs.readFileSync(join(dirname(artifact), `${name}.d`), "utf8");
+			} catch {
+				continue;
+			}
+			read = true;
+			// Each source also stands alone as `path:`, spaces unescaped.
+			for (const source of depInfo.split("\n")) {
+				if (!source.endsWith(":")) continue;
+				const path = source.slice(0, -1).replaceAll("\\", "/");
+				if (target === path || target.endsWith(`/${path}`)) return true;
+			}
+		}
+	}
+	return !read && succeeded;
+}
 
 /**
  * A JSON object line of the run's output. cargo names each one's `reason`;

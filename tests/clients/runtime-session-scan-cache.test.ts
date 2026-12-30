@@ -21,6 +21,10 @@ import * as path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../clients/project-trust.js";
+import {
 	buildProjectSnapshotFromRuntime,
 	getProjectSnapshotPath,
 	saveProjectSnapshot,
@@ -73,7 +77,11 @@ function setStartupMode(mode: "full" | "quick"): () => void {
 	};
 }
 
-function makeDeps(ctxCwd: string, dbg: (msg: string) => void = () => {}) {
+function makeDeps(
+	ctxCwd: string,
+	dbg: (msg: string) => void = () => {},
+	overrides: Record<string, unknown> = {},
+) {
 	return withResidentBootstrap({
 		ctxCwd,
 		getFlag: () => false,
@@ -118,6 +126,7 @@ function makeDeps(ctxCwd: string, dbg: (msg: string) => void = () => {}) {
 		cleanStaleTsBuildInfo: () => [],
 		resetDispatchBaselines: () => {},
 		resetLSPService: () => {},
+		...overrides,
 	}) as any;
 }
 
@@ -367,6 +376,70 @@ describe("startup-scan verdict cache in session_start (#699)", () => {
 
 			await expect(handleSessionStart(makeDeps(cwd))).resolves.not.toThrow();
 			expect(resolveStartupScanContextSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
+// #6733: a failed madge run was cached, so every later session read "no
+// cycles" from a scan that never ran.
+describe("session_start caches only a madge scan that ran (#6733)", () => {
+	let restoreStartupMode: () => void;
+	let previousDataDir: string | undefined;
+
+	beforeEach(async () => {
+		pinFixtureHome("runtime-session-madge-cache");
+		setProjectTrustState("trusted");
+		await installLspServiceDouble();
+		restoreStartupMode = setStartupMode("full");
+		previousDataDir = process.env.PILENS_DATA_DIR;
+	});
+
+	afterEach(() => {
+		resetProjectTrust();
+		resetLSPConfigStateForTests();
+		restoreStartupMode();
+		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+		else process.env.PILENS_DATA_DIR = previousDataDir;
+	});
+
+	it.each([
+		["a failed scan", { circular: [], count: 0 }, 0],
+		["a completed scan", { circular: [], count: 0, analyzed: true }, 1],
+	])("%s is written %s times", async (_name, scan, writes) => {
+		const env = setupTestEnvironment("pi-lens-madge-cache-");
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		try {
+			const cwd = path.join(env.tmpDir, "project");
+			fs.mkdirSync(path.join(cwd, ".git"), { recursive: true });
+			createTempFile(env.tmpDir, "project/index.ts", "export const x = 1;\n");
+			createTempFile(env.tmpDir, "project/package.json", "{}\n");
+			createTempFile(env.tmpDir, "project/tsconfig.json", "{}\n");
+			const writeCache = vi.fn();
+			const scanProject = vi.fn(async () => scan);
+			const dbg = vi.fn();
+			const deps = makeDeps(cwd, dbg, {
+				cacheManager: { writeCache, readCache: () => null },
+				depChecker: {
+					isAvailable: () => true,
+					ensureAvailable: async () => true,
+					scanProject,
+				},
+			});
+			await handleSessionStart(deps);
+			await vi.waitFor(() => expect(scanProject).toHaveBeenCalled(), {
+				timeout: 4_000,
+			});
+			await vi.waitFor(() =>
+				expect(
+					writeCache.mock.calls.some(([key]) => key === "madge") ||
+						dbg.mock.calls.some(([m]) => String(m).includes("not cached")),
+				).toBe(true),
+			);
+			expect(
+				writeCache.mock.calls.filter(([key]) => key === "madge"),
+			).toHaveLength(writes);
 		} finally {
 			env.cleanup();
 		}
