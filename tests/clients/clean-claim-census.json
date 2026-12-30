@@ -2004,7 +2004,9 @@
  "clients/turn-end/lanes/govulncheck.ts": {
   "claim": {},
   "finding": [
-   "\"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\\n\"",
+   "\"reachable from this code\"",
+   "\"in this module\"",
+   "`🛡️ Go CVEs ${scope} (govulncheck) — upgrade where possible:\\n`",
    "`${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
    "` — upgrade to ${f.fixedVersion} or later`",
    "\" — no fix yet, track upstream\"",
@@ -2014,7 +2016,7 @@
   "neutral": [
    "\"govulncheck\"",
    "\"demote\"",
-   "\"(module)\""
+   "`${f.module ?? f.packageName ?? \"(module)\"}, not called`"
   ]
  },
  "clients/turn-end/lanes/madge.ts": {

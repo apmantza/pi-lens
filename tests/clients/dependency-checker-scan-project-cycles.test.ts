@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — #6772: a source walk cut short at 200k entries is no fixture; every other case drives the real walk.
 /**
  * #3428: the whole-project scan read madge's `--circular --json` cycle ARRAY as
  * a dependency GRAPH.

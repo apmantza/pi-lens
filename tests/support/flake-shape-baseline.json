@@ -640,6 +640,7 @@
     "clients/dependency-checker-madge-warning-inert.test.ts::clients/package-manager": 1,
     "clients/dependency-checker-scan-project-cycles.test.ts::clients/installer/index": 1,
     "clients/dependency-checker-scan-project-cycles.test.ts::clients/package-manager": 1,
+    "clients/dependency-checker-scan-project-cycles.test.ts::clients/source-filter": 1,
     "clients/dependency-checker-single-file-cycle-base.test.ts::clients/installer/index": 1,
     "clients/dependency-checker-single-file-cycle-base.test.ts::clients/package-manager": 1,
     "clients/dependency-checker-state-generation.test.ts::clients/installer/index": 1,
