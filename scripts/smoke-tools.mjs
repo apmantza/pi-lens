@@ -168,6 +168,7 @@ import {
 	linterNames,
 	readsClean,
 } from "./lib/smoke-linter-events.mjs";
+import { absentEnv } from "./lib/smoke-absent.mjs";
 import {
 	evaluateTestRunnerRow,
 	TEST_RUNNER_ROWS,
@@ -9485,7 +9486,7 @@ async function runTestRunnerSmoke({ verbose, rows = TEST_RUNNER_ROWS } = {}) {
  * One row's real dispatch: a copy of the fixture, `files` written over it (a
  * linter event's overlay), then `inspect` while the copy exists.
  */
-async function dispatchRow(
+export async function dispatchRow(
 	dispatchLintDetailed,
 	fixture,
 	files,
@@ -9631,6 +9632,26 @@ async function autofixRow(
 	}
 }
 
+/** One linter's `absent` event: its row in a process that cannot find it. */
+function observeAbsent(linter, hidden) {
+	const root = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	try {
+		const out = path.join(root, "seen.json");
+		execFileSync(
+			process.execPath,
+			[path.join(repoRoot, "scripts", "smoke-absent-child.mjs"), linter, out],
+			{
+				env: absentEnv(process.env, hidden, root),
+				stdio: ["ignore", "ignore", "pipe"],
+				timeout: 120_000,
+			},
+		);
+		return JSON.parse(fs.readFileSync(out, "utf8"));
+	} finally {
+		safeRm(root);
+	}
+}
+
 /**
  * The linter layer (#6475): every linter with a row through the shared events
  * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
@@ -9733,6 +9754,20 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 					rule: spec.rule,
 					didNotRun: spec[event].didNotRun,
 					sameRule: spec[event].sameRule,
+				});
+			}
+		}
+		if (spec.absent.hide) {
+			expected.push({ lang: linter, runner: "absent" });
+			try {
+				const seen = observeAbsent(linter, spec.absent.hide);
+				if (verbose)
+					console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
+				push("absent", judgeEvent("absent", seen));
+			} catch (err) {
+				push("absent", {
+					kind: "threw",
+					detail: `absent run threw: ${err?.message ?? err}`,
 				});
 			}
 		}
