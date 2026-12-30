@@ -8,6 +8,7 @@ import { type ContentStamp } from "../content-stamp.js";
 import {
 	FILE_CHANGED,
 	FILE_CREATED,
+	FILE_DELETED,
 	registeredOutsideRoots,
 } from "./watch-queue.js";
 import {
@@ -15,7 +16,12 @@ import {
 	noteWorkspaceFilesChangedOnDisk,
 } from "./workspace-diagnostics-session.js";
 import { logLatency } from "../latency-logger.js";
-import { isUnderDir, normalizeMapKey, outsideWirePath } from "../path-utils.js";
+import {
+	isGone,
+	isUnderDir,
+	normalizeMapKey,
+	outsideWirePath,
+} from "../path-utils.js";
 import {
 	admitOutsideFolder,
 	type OutsideFolderBounds,
@@ -451,5 +457,125 @@ export class FileChanges {
 			});
 		}
 		return live;
+	}
+
+	/**
+	 * #1668: deliver a `workspace/didChangeWatchedFiles` event for a disk
+	 * change the client did not author through open-document sync — a bash
+	 * write/delete, or any other external change. `type` is the LSP
+	 * `FileChangeType` (1 Created, 2 Changed, 3 Deleted).
+	 *
+	 * Only reaches ALREADY-ACTIVE clients for this file's servers — a server
+	 * that hasn't been spawned yet has no stale cache to correct, so this
+	 * never spawns one just to deliver the notification. Each affected
+	 * client enqueues into its own #271 debounced queue, so a burst of
+	 * external changes still coalesces into one notification per server.
+	 */
+	async notifyExternalFileChange(
+		filePath: string,
+		type: number,
+	): Promise<void> {
+		if (this.host.checkDestroyed()) return;
+		if (type !== FILE_DELETED && this.takeReturned(filePath) === "returned") {
+			this.deliverReturnedPaths([filePath]);
+			return;
+		}
+		for (const server of this.host.serversWithLiveReaderRoots(filePath)) {
+			const root = await this.host.resolveServerRoot(server, filePath);
+			if (!root) continue;
+			this.notifyLiveClientsForServer(
+				server.id,
+				filePath,
+				type,
+				`${server.id}:${normalizeMapKey(root)}`,
+				true,
+			);
+		}
+		this.tellWatchers(filePath, type);
+		// #4535: this event is the one its servers get, so the next look has
+		// nothing left to send.
+		if (type === FILE_DELETED) {
+			this.refuseAnswersOver([filePath], Date.now());
+			this.noteUnheldSent(filePath);
+		}
+	}
+
+	/**
+	 * Tell the live servers that `filePaths` are gone, now: each open document
+	 * is closed there (#6538) and the stored answers that may have read one are
+	 * refused. One notification per client for a folder of any size, and no root
+	 * walk per file: that walk made a folder of 5,000 files cost 63 s (#6541).
+	 */
+	sendDeletedFiles(filePaths: readonly string[]): void {
+		if (this.host.checkDestroyed() || filePaths.length === 0) return;
+		this.refuseAnswersOver(filePaths, Date.now());
+		this.notifyOutOfBandFileChanges(
+			filePaths.map((filePath) => ({ filePath, type: FILE_DELETED })),
+		);
+	}
+
+	/**
+	 * #4535: tell the live servers of each open document under `root` whose file
+	 * is gone from disk, which closes it there (#6538). An open document wins
+	 * over the disk, so a server that watches the disk itself needs this too. A
+	 * document with a send or a close still on its way waits for the next look.
+	 */
+	sendGoneDocuments(root: string): void {
+		const at = Date.now();
+		const gone = new Set<string>();
+		for (const { client } of this.host.activeClientsForCwd(root))
+			for (const filePath of client.openDocumentPaths?.() ?? [])
+				if (!client.hasNotifyInFlight?.(filePath) && isGone(filePath))
+					gone.add(filePath);
+		if (gone.size === 0) return;
+		this.sendDeletedFiles([...gone]);
+		logLatency({
+			type: "phase",
+			phase: "lsp_unheld_dependency_changed",
+			filePath: root,
+			durationMs: Date.now() - at,
+			result: `changed:${gone.size}`,
+			metadata: {
+				root,
+				changed: gone.size,
+				deleted: gone.size,
+				open: true,
+				paths: [...gone].slice(0, 5),
+			},
+		});
+	}
+
+	/**
+	 * #4476: deliver changes pi-lens found on disk by looking (a declaration
+	 * file created, edited or deleted outside it) to every live client of the
+	 * files' servers, as exact-URI watched-files events, and send them now
+	 * rather than after the debounce window: the look runs right before the
+	 * next check. A server that registered client watchers (TypeScript 7's
+	 * native server registers `<root>/**\/*`) re-reads a closed file only on
+	 * such an event. Never spawns.
+	 */
+	notifyOutOfBandFileChanges(
+		changes: ReadonlyArray<{ filePath: string; type: number }>,
+	): void {
+		if (this.host.checkDestroyed() || changes.length === 0) return;
+		const at = Date.now();
+		const returned: string[] = [];
+		for (const { filePath, type } of changes) {
+			if (type !== FILE_DELETED) {
+				const outcome = this.takeReturned(filePath);
+				if (outcome === "returned") {
+					returned.push(filePath);
+					continue;
+				}
+				if (outcome === "unreadable") continue;
+			}
+			for (const serverId of this.servingServerIds(filePath))
+				this.notifyLiveClientsForServer(serverId, filePath, type, "", true);
+			this.tellWatchers(filePath, type);
+			this.noteUnheldSent(filePath);
+		}
+		if (returned.length > 0) this.deliverReturnedPaths(returned, at);
+		for (const client of this.host.clients().values())
+			if (client.isAlive()) client.notify.flushWatched?.();
 	}
 }

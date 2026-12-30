@@ -1347,6 +1347,28 @@ export class LSPService {
 		return this.fileChanges.getStampedPaths();
 	}
 
+	/** Owner: {@link FileChanges.notifyExternalFileChange}. */
+	notifyExternalFileChange(filePath: string, type: number): Promise<void> {
+		return this.fileChanges.notifyExternalFileChange(filePath, type);
+	}
+
+	/** Owner: {@link FileChanges.sendDeletedFiles}. */
+	sendDeletedFiles(filePaths: readonly string[]): void {
+		this.fileChanges.sendDeletedFiles(filePaths);
+	}
+
+	/** Owner: {@link FileChanges.sendGoneDocuments}. */
+	sendGoneDocuments(root: string): void {
+		this.fileChanges.sendGoneDocuments(root);
+	}
+
+	/** Owner: {@link FileChanges.notifyOutOfBandFileChanges}. */
+	notifyOutOfBandFileChanges(
+		changes: ReadonlyArray<{ filePath: string; type: number }>,
+	): void {
+		this.fileChanges.notifyOutOfBandFileChanges(changes);
+	}
+
 	private async withClientForFileUse<T>(
 		filePath: string,
 		maxWaitMs: number | undefined,
@@ -3238,139 +3260,6 @@ export class LSPService {
 	}
 
 	/**
-	 * #1668: deliver a `workspace/didChangeWatchedFiles` event for a disk
-	 * change the client did not author through open-document sync — a bash
-	 * write/delete, or any other external change. `type` is the LSP
-	 * `FileChangeType` (1 Created, 2 Changed, 3 Deleted).
-	 *
-	 * Only reaches ALREADY-ACTIVE clients for this file's servers — a server
-	 * that hasn't been spawned yet has no stale cache to correct, so this
-	 * never spawns one just to deliver the notification. Each affected
-	 * client enqueues into its own #271 debounced queue, so a burst of
-	 * external changes still coalesces into one notification per server.
-	 */
-	async notifyExternalFileChange(
-		filePath: string,
-		type: number,
-	): Promise<void> {
-		if (this.checkDestroyed()) return;
-		if (
-			type !== FILE_DELETED &&
-			this.fileChanges.takeReturned(filePath) === "returned"
-		) {
-			this.fileChanges.deliverReturnedPaths([filePath]);
-			return;
-		}
-		for (const server of this.serversWithLiveReaderRoots(filePath)) {
-			const root = await this.clientRegistry.resolveServerRoot(
-				server,
-				filePath,
-			);
-			if (!root) continue;
-			this.fileChanges.notifyLiveClientsForServer(
-				server.id,
-				filePath,
-				type,
-				`${server.id}:${normalizeMapKey(root)}`,
-				true,
-			);
-		}
-		this.fileChanges.tellWatchers(filePath, type);
-		// #4535: this event is the one its servers get, so the next look has
-		// nothing left to send.
-		if (type === FILE_DELETED) {
-			this.fileChanges.refuseAnswersOver([filePath], Date.now());
-			this.fileChanges.noteUnheldSent(filePath);
-		}
-	}
-
-	/**
-	 * Tell the live servers that `filePaths` are gone, now: each open document
-	 * is closed there (#6538) and the stored answers that may have read one are
-	 * refused. One notification per client for a folder of any size, and no root
-	 * walk per file: that walk made a folder of 5,000 files cost 63 s (#6541).
-	 */
-	sendDeletedFiles(filePaths: readonly string[]): void {
-		if (this.checkDestroyed() || filePaths.length === 0) return;
-		this.fileChanges.refuseAnswersOver(filePaths, Date.now());
-		this.notifyOutOfBandFileChanges(
-			filePaths.map((filePath) => ({ filePath, type: FILE_DELETED })),
-		);
-	}
-
-	/**
-	 * #4535: tell the live servers of each open document under `root` whose file
-	 * is gone from disk, which closes it there (#6538). An open document wins
-	 * over the disk, so a server that watches the disk itself needs this too. A
-	 * document with a send or a close still on its way waits for the next look.
-	 */
-	sendGoneDocuments(root: string): void {
-		const at = Date.now();
-		const gone = new Set<string>();
-		for (const { client } of this.activeClientsForCwd(root))
-			for (const filePath of client.openDocumentPaths?.() ?? [])
-				if (!client.hasNotifyInFlight?.(filePath) && isGone(filePath))
-					gone.add(filePath);
-		if (gone.size === 0) return;
-		this.sendDeletedFiles([...gone]);
-		logLatency({
-			type: "phase",
-			phase: "lsp_unheld_dependency_changed",
-			filePath: root,
-			durationMs: Date.now() - at,
-			result: `changed:${gone.size}`,
-			metadata: {
-				root,
-				changed: gone.size,
-				deleted: gone.size,
-				open: true,
-				paths: [...gone].slice(0, 5),
-			},
-		});
-	}
-
-	/**
-	 * #4476: deliver changes pi-lens found on disk by looking (a declaration
-	 * file created, edited or deleted outside it) to every live client of the
-	 * files' servers, as exact-URI watched-files events, and send them now
-	 * rather than after the debounce window: the look runs right before the
-	 * next check. A server that registered client watchers (TypeScript 7's
-	 * native server registers `<root>/**\/*`) re-reads a closed file only on
-	 * such an event. Never spawns.
-	 */
-	notifyOutOfBandFileChanges(
-		changes: ReadonlyArray<{ filePath: string; type: number }>,
-	): void {
-		if (this.checkDestroyed() || changes.length === 0) return;
-		const at = Date.now();
-		const returned: string[] = [];
-		for (const { filePath, type } of changes) {
-			if (type !== FILE_DELETED) {
-				const outcome = this.fileChanges.takeReturned(filePath);
-				if (outcome === "returned") {
-					returned.push(filePath);
-					continue;
-				}
-				if (outcome === "unreadable") continue;
-			}
-			for (const serverId of this.fileChanges.servingServerIds(filePath))
-				this.fileChanges.notifyLiveClientsForServer(
-					serverId,
-					filePath,
-					type,
-					"",
-					true,
-				);
-			this.fileChanges.tellWatchers(filePath, type);
-			this.fileChanges.noteUnheldSent(filePath);
-		}
-		if (returned.length > 0)
-			this.fileChanges.deliverReturnedPaths(returned, at);
-		for (const client of this.state.clients.values())
-			if (client.isAlive()) client.notify.flushWatched?.();
-	}
-
-	/**
 	 * #6541: the primaries of `spawned` whose empty answer for a Rust file
 	 * leaves out what follows from a deleted module (`missing-modules.ts`).
 	 */
@@ -3560,7 +3449,7 @@ export class LSPService {
 				noteWorkspaceFilesChangedOnDisk(client.root, [key], at);
 		}
 		if (changed.length === 0) return;
-		this.notifyOutOfBandFileChanges(changed);
+		this.fileChanges.notifyOutOfBandFileChanges(changed);
 		logLatency({
 			type: "phase",
 			phase: "lsp_unheld_dependency_changed",
