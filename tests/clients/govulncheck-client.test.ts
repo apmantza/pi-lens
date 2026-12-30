@@ -363,3 +363,22 @@ describe("GovulncheckClient de-dupe guard (#585 prerequisite)", () => {
 		}
 	});
 });
+
+// Recurrence #6772: a dependency's source position is not a place in the
+// project, and text between values means the output is not the report.
+describe("govulncheck frames and junk (#6772)", () => {
+	it("anchors at go.mod when only dependency frames carry a position", () => {
+		const diagnostic = govulncheckFindingToProjectDiagnostic("/proj", {
+			osv: "GO-2024-0001",
+			trace: [
+				{ module: "dep", version: "v1.0.0", filename: "a/b.go", line: 3 },
+			],
+		});
+
+		expect(diagnostic.filePath).toBe(path.resolve("/proj", "go.mod"));
+	});
+
+	it("reads a stream with text between values as no report", () => {
+		expect(parseGovulncheckJson(`${CONFIG}\ngovulncheck: panic\n`)).toBeNull();
+	});
+});

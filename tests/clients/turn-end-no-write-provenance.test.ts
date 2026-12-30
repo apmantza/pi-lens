@@ -1729,7 +1729,11 @@ describe.each([false, true])(
 							{
 								osv: "GO-2024-1111",
 								module: "example.com/module",
-								trace: [{ filename: callSite, line: 3 }],
+								trace: [
+									// #6772: the dependency's own frame comes first.
+									{ version: "v1.0.0", filename: "dep/parse.go", line: 9 },
+									{ filename: callSite, line: 3 },
+								],
 							},
 						],
 					});
@@ -1737,6 +1741,8 @@ describe.each([false, true])(
 					h.runtime.beginTurn();
 					const view = await h.turnEnd({ flags });
 					expect(view.text).toContain("Go CVEs reachable from this code");
+					expect(view.text).toContain("main.go:3");
+					expect(view.text).not.toContain("parse.go");
 					expect(view.text).not.toContain(HISTORICAL);
 					expect(view.text).not.toContain(UNKNOWN_STAMP);
 				},
@@ -1758,7 +1764,10 @@ describe.each([false, true])(
 							{
 								osv: "GO-2024-1111",
 								module: "example.com/module",
-								trace: [{ filename: callSite, line: 3 }],
+								trace: [
+									{ version: "v1.0.0", filename: "dep/parse.go", line: 9 },
+									{ filename: callSite, line: 3 },
+								],
 							},
 						],
 					});

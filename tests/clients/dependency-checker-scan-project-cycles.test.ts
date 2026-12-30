@@ -34,6 +34,21 @@ const safeSpawnAsync = vi.fn();
 const findNodeToolBinary = vi.fn();
 const ensureTool = vi.fn();
 
+// Only the #6772 budget case sets this: a 200k-entry tree is no fixture.
+const walk = vi.hoisted(() => ({ cutShort: false }));
+vi.mock("../../clients/source-filter.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../../clients/source-filter.js")>();
+	return {
+		...actual,
+		collectSourceFilesWithBudget: (
+			...args: Parameters<typeof actual.collectSourceFilesWithBudget>
+		) =>
+			walk.cutShort
+				? { files: [], entryBudgetExceeded: true }
+				: actual.collectSourceFilesWithBudget(...args),
+	};
+});
 vi.mock("../../clients/safe-spawn.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../clients/safe-spawn.js")>()),
 	safeSpawnAsync,
@@ -592,5 +607,36 @@ describe("DependencyChecker.scanProject root gate admits exactly what madge read
 
 		expect(result.analyzed).toBe(true);
 		expect(scanSpawns()).toHaveLength(1);
+	});
+
+	// Recurrence #6772: a walk that stopped early proves no absence, so it must
+	// not answer "no source".
+	it("runs madge when the source walk ran out of budget (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		walk.cutShort = true;
+		try {
+			const result = await new DependencyChecker().scanProject(tmp);
+			expect(result.notApplicable).toBeUndefined();
+			expect(scanSpawns()).toHaveLength(1);
+		} finally {
+			walk.cutShort = false;
+		}
+	});
+
+	// Recurrence #6772: madge reads generated sources, so a project that holds
+	// only those is not one with no source.
+	it("analyses a project whose only source is generated (#6772)", async () => {
+		const { DependencyChecker } =
+			await import("../../clients/dependency-checker.js");
+		fs.mkdirSync(path.join(tmp, "generated"));
+		fs.writeFileSync(
+			path.join(tmp, "generated", "a.ts"),
+			"export const a = 1;\n",
+		);
+
+		const result = await new DependencyChecker().scanProject(tmp);
+
+		expect(result.analyzed).toBe(true);
 	});
 });
