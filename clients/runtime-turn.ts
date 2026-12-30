@@ -2197,23 +2197,33 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					verdict.bytes,
 				);
 		}
-		// The cause a settled skip states, in the coverage notice's vocabulary
-		// (#6105 F3 below): a stated skip reason, else the primary's
-		// unavailability cause, else the inconclusive touch reason.
+		// The note names no file, so no file stamp can vouch for it (#4617
+		// population B), same as the failure note above.
+		const sayNote = (note: string): void => {
+			if ((pending.carriedFromTurnKey ?? deliveryTurnOrder) < deliveryTurnOrder)
+				markCarriedPart(note);
+			else markFilelessPart(note);
+			// @delivery-surface: runtime-turn:late-runner-findings
+			advisoryParts.push(note);
+		};
+		// #6735: a deferred run tells a refused config as an inline one does.
+		const refused = result.rejectedNotice;
+		if (refused && !refused.said() && !skipNoticedThisTurn.has(refused.key)) {
+			skipNoticedThisTurn.add(refused.key);
+			const kept = { ...result, diagnostics: [] };
+			const cause = result.skipReason ?? "";
+			deliveryHolds.push({
+				...cutNoteHold(pending, kept, cause, "skipped", refused.line),
+				onDelivered: refused.markSaid,
+			});
+			sayNote(refused.line);
+		}
+		// #6105 F3: a deferred runner that settled skipped names itself and its
+		// cause, once per runner per turn; the edit had promised a report at turn
+		// end. A skip that states no cause still renders. This sits after the retire
+		// above because a skipped result reaches no verdict.
 		const skipCause =
 			result.status === "skipped" ? skippedCause(result) : undefined;
-		// #6105 F3: a deferred runner that settled skipped used to say nothing
-		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
-		// <id>" and then silence. No false clean and no blocker lifted, but the
-		// agent never learned the run reached no verdict, let alone why. Name the
-		// runner and the cause its result already states, once per runner per
-		// turn. The cause vocabulary is the one the coverage notice already reads:
-		// the runner's stated skip reason, else the primary's unavailability
-		// cause (the server-never-started skip states none of the former), else
-		// the inconclusive touch reason (a wait-budget timeout states none of the
-		// two). A skip that states none still renders, naming the runner. The
-		// branch sits after the retire above because a skipped result reaches no
-		// verdict: its findings half is empty and the live check below continues.
 		const skipKey = `${pending.runnerId}\0${skipCause ?? ""}`;
 		if (
 			result.status === "skipped" &&
@@ -2223,42 +2233,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			skipNoticedThisTurn.add(skipKey);
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
 			skipKeyByPart.set(skipNote, skipKey);
-			// #3813: the drain above removed this settled entry for good. If the
-			// cap cuts the note, hand it back for the next turn end. #4617 / #6368
-			// T4: the requeue names the monotone boundary that held it, so a later
-			// turn stamps the re-rendered note carried rather than current. #6368
-			// T6: the session cause mark rides the staged record to acknowledgement.
+			// #3813: a note the cap cuts goes back for the next turn end, which
+			// stamps it carried (#4617, #6368 T4). #6368 T6: the session cause mark
+			// rides the staged record to acknowledgement.
 			deliveryHolds.push(
 				cutNoteHold(pending, result, skipCause ?? "", "skipped", skipNote),
 			);
-			// The note names no file, so no file stamp can vouch for it (#4617
-			// population B), same as the failure note above.
-			const carriedSkip =
-				pending.carriedFromTurnKey !== undefined &&
-				pending.carriedFromTurnKey < deliveryTurnOrder;
-			if (carriedSkip) markCarriedPart(skipNote);
-			else markFilelessPart(skipNote);
-			// @delivery-surface: runtime-turn:late-runner-findings
-			advisoryParts.push(skipNote);
-		}
-		// #6735: a deferred run tells a refused config as an inline one does.
-		const refused = result.rejectedNotice;
-		if (refused && !refused.said() && !skipNoticedThisTurn.has(refused.key)) {
-			skipNoticedThisTurn.add(refused.key);
-			const refusedPart = refused.line;
-			deliveryHolds.push({
-				...cutNoteHold(
-					pending,
-					{ ...result, diagnostics: [] },
-					"config",
-					"skipped",
-					refusedPart,
-				),
-				onDelivered: refused.markSaid,
-			});
-			markFilelessPart(refusedPart);
-			// @delivery-surface: runtime-turn:late-runner-findings
-			advisoryParts.push(refusedPart);
+			sayNote(skipNote);
 		}
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;
