@@ -172,6 +172,7 @@ export const lspSpawnHeavyInclude = [
 	"tests/clients/lsp/vue-primary-5957.test.ts",
 	"tests/clients/lsp/watched-clear-5131.test.ts",
 	"tests/clients/lsp/watched-files-created-4320.test.ts",
+	"tests/clients/lsp/watched-owed-6706.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-language-neutral.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
 	"tests/clients/memory-sampler-root-discriminator.test.ts",

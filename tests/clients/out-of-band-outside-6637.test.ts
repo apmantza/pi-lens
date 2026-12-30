@@ -116,7 +116,11 @@ function liveClient(
 		client.watchedFileRoots = () =>
 			outsideRoots.map((registeredDir) => ({
 				registeredDir,
-				matcher: Object.assign(() => true, { acceptsCreate: true }),
+				matcher: Object.assign(() => true, {
+					acceptsCreate: true,
+					kinds: 7,
+					catchAll: true,
+				}),
 			}));
 	}
 	client.notify = notify;
@@ -1099,7 +1103,11 @@ describe("a dependency folder beside the project (#6637)", () => {
 		client.watchedFileRoots = () => [
 			{
 				registeredDir: depDir,
-				matcher: Object.assign(() => true, { acceptsCreate: true }),
+				matcher: Object.assign(() => true, {
+					acceptsCreate: true,
+					kinds: 7,
+					catchAll: true,
+				}),
 			},
 		];
 		client.notify = notify;
