@@ -3460,12 +3460,6 @@ function exemptionReasons(): Record<string, string> {
 	return out;
 }
 
-// The detector, the key derivation and this file-listing/scan driver are all
-// imported from `tests/support/hook-await-scan.ts` — the ONE home shared
-// with `scripts/rekey-hook-await-exemptions.mjs` (see that file's header,
-// and the usage note above `EXEMPT_SITES`). A vitest test file cannot be
-// `import()`ed by a plain Node script, so a second, hand-copied detector in
-// the script would be the single-source-of-truth violation AGENTS.md flags.
 /**
  * Unbounded awaits per turn-end module (#6758). The helper registry accepts a
  * whole module and misses `project-scan.ts`, two hops from any handler, so the
@@ -3481,6 +3475,13 @@ const TURN_END_UNBOUNDED_AWAITS: Readonly<Record<string, number>> = {
 	"clients/turn-end/settle.ts": 1,
 	"clients/turn-end/test-runs.ts": 7,
 };
+
+// The detector, the key derivation and this file-listing/scan driver are all
+// imported from `tests/support/hook-await-scan.ts` — the ONE home shared
+// with `scripts/rekey-hook-await-exemptions.mjs` (see that file's header,
+// and the usage note above `EXEMPT_SITES`). A vitest test file cannot be
+// `import()`ed by a plain Node script, so a second, hand-copied detector in
+// the script would be the single-source-of-truth violation AGENTS.md flags.
 const awaits = scanFiles(
 	REPO_ROOT,
 	hookPathFiles(REPO_ROOT),
