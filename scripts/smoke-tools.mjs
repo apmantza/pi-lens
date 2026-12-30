@@ -10224,6 +10224,15 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			for (const fx of rows) {
 				await installTools(ensureTool, fx.lang, fx.tools, verbose);
 			}
+			// One at a time here: two shards installing at once lose a package.
+			for (const name of selected.filter((n) => SCANNER_EVENTS[n])) {
+				await installTools(
+					ensureTool,
+					name,
+					SCANNER_EVENTS[name].tools,
+					verbose,
+				);
+			}
 		}
 		const shards = await Promise.all(
 			Array.from({ length: LINTER_SHARDS }, (_, shard) =>
@@ -10259,7 +10268,6 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			await runScannerEvents(linter, {
 				rows,
 				expected,
-				ensureTool,
 				snapshotTree,
 				verbose,
 			});

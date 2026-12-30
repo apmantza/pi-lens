@@ -179,8 +179,16 @@ async function turnSession(root) {
 	const cacheManager = new CacheManager(false);
 	return {
 		async turn(files) {
+			runtime.beginTurn();
 			write(root, files);
 			for (const rel of Object.keys(files)) {
+				// As pi's edit tool: the sequence moves, so no scan is a memo hit.
+				runtime.recordProjectMutation({
+					filePath: path.join(root, rel),
+					source: "agent-edit",
+					cwd: root,
+					sessionId,
+				});
 				cacheManager.addModifiedRange(
 					path.join(root, rel),
 					{ start: 1, end: 1 },
@@ -254,10 +262,9 @@ function crashed(tool, root) {
  */
 export async function runScannerEvents(
 	tool,
-	{ rows, expected, ensureTool, snapshotTree, verbose },
+	{ rows, expected, snapshotTree, verbose },
 ) {
 	const spec = SCANNER_EVENTS[tool];
-	if (ensureTool) for (const id of spec.tools) await ensureTool(id);
 	const changes = new Set();
 	let compared = 0;
 	const push = (event, judged) => {
@@ -341,7 +348,6 @@ export async function runScannerEvents(
 			`planted:${at.split("/")[0]}`,
 			{
 				...base,
-				".gitignore": `${at.split("/")[0]}/\n`,
 				[at]: spec.project[file] ?? spec.also.secret.files["config.js"],
 			},
 			{ file: at },
@@ -373,6 +379,15 @@ export async function runScannerEvents(
 	push("folder", judgeFolder([...changes], compared));
 }
 
+/** A silence proves nothing until the lane has told the finding once. */
+const silent = (proven, seen) =>
+	proven
+		? judgeEvent("fixed", seen)
+		: {
+				kind: "skip",
+				detail: "the lane told nothing, so its silence proves nothing",
+			};
+
 /** The turn-end rows: an old problem is not new, a told one is told once. */
 async function turnRows(spec, { push, threw, tool }) {
 	let made;
@@ -384,8 +399,9 @@ async function turnRows(spec, { push, threw, tool }) {
 			const first = await session.turn({ "note.txt": "one\n" });
 			const second = await session.turn({ "note.txt": "two\n" });
 			const name = spec.turn.cached;
-			push("turn-told", judgeEvent("planted", toldOf(first, name)));
-			push("turn-once", judgeEvent("fixed", toldOf(second, name)));
+			const told = judgeEvent("planted", toldOf(first, name));
+			push("turn-told", told);
+			push("turn-once", silent(told.kind === "ok", toldOf(second, name)));
 			return;
 		}
 		const { start, edit, add } = spec.turn;
@@ -394,12 +410,11 @@ async function turnRows(spec, { push, threw, tool }) {
 		const before = await session.turn(edit);
 		const added = await session.turn(add);
 		const later = await session.turn({ "note.txt": "later\n" });
-		push(
-			"turn-old",
-			judgeEvent("fixed", toldOf(before + added, spec.turn.old)),
-		);
-		push("turn-new", judgeEvent("planted", toldOf(added, spec.turn.new)));
-		push("turn-once", judgeEvent("fixed", toldOf(later, spec.turn.new)));
+		const fresh = judgeEvent("planted", toldOf(added, spec.turn.new));
+		const proven = fresh.kind === "ok";
+		push("turn-new", fresh);
+		push("turn-old", silent(proven, toldOf(before + added, spec.turn.old)));
+		push("turn-once", silent(proven, toldOf(later, spec.turn.new)));
 	} catch (err) {
 		threw("turn", err);
 	} finally {
