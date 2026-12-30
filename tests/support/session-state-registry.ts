@@ -429,8 +429,9 @@ export const SESSION_CELL_KEYS: Readonly<Record<string, readonly string[]>> = {
 		"turn-warnings",
 		"turn-warnings",
 	],
-	"clients/runtime-turn.ts": ["dead-code-late-scans", "knip-carried-files"],
 	"clients/tool-set-policy.ts": ["lazy-tool-memory"],
+	"clients/turn-end/lanes/dead-code.ts": ["dead-code-late-scans"],
+	"clients/turn-end/lanes/knip.ts": ["knip-carried-files"],
 	"index.ts": ["ident:BLOCKER_LEDGER_CELL", "ident:READ_GUARD_CELL"],
 };
 

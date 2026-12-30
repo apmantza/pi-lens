@@ -121,6 +121,10 @@ const EXEMPT: Record<string, string> = {
 	// exemption cannot silently cover a future unrelated `secrets.ts`.
 	"turn-end/lanes/secrets.ts":
 		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
+	"turn-end/lanes/knip.ts":
+		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
+	"turn-end/lanes/trivy.ts":
+		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
 };
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
@@ -339,6 +343,9 @@ const CENSUS_FILES = [
 	"mcp/analyze-cli.ts",
 	"clients/pipeline.ts",
 	"clients/runtime-turn.ts",
+	"clients/turn-end/lanes/dead-code.ts",
+	"clients/turn-end/lanes/knip.ts",
+	"clients/turn-end/lanes/trivy.ts",
 	"clients/turn-end/test-runs.ts",
 	"clients/runtime-tool-result.ts",
 ];
