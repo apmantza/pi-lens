@@ -250,7 +250,11 @@ export const SCANNER_EVENTS = {
 		setup: ["go", "mod", "tidy"],
 		project: goProject("v0.3.7", GO_MAIN),
 		planted: { file: "main.go", rule: "govulncheck:GO-2022-1059" },
-		fixed: goProject("v0.14.0", GO_MAIN),
+		// No dependency at all: every `x/text` version gains advisories in time.
+		fixed: {
+			"go.mod": "module scan-fixture\n\ngo 1.22\n",
+			"main.go": 'package main\n\nfunc main() {\n\tprintln("ok")\n}\n',
+		},
 		ignored: { none: "govulncheck has no ignore setting" },
 		broken: { "go.mod": "modul scan-fixture\n" },
 		crash: "govulncheck",
@@ -284,7 +288,11 @@ export const SCANNER_SKIPS = {
 		"the lane has no finding to repeat while the parser reads none",
 };
 
-/** govulncheck prints indented JSON; its parser reads one object per line. */
+/**
+ * govulncheck prints indented JSON; its parser reads one object per line. Behind
+ * that: the adapter anchors at the first trace frame, a path inside the
+ * dependency (`language/parse.go`), not the project's `main.go`.
+ */
 const UNREAD = { issue: 6475, got: "clean" };
 /** The secret and dependency scan's `--skip-dirs` drops build and vendor. */
 const SKIPPED_DIRS = { issue: 6475, got: "clean" };

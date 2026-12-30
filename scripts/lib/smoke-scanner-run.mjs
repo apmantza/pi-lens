@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isMainModule } from "./is-main-module.mjs";
 import { adoptFixtureProjectTrust } from "./lsp-fixture-workspace.mjs";
 import { safeRm } from "./safe-rm.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./scratch-dir.mjs";
@@ -228,7 +229,8 @@ const toldOf = (message, name) => ({
 });
 
 /** The `crash` event: the tool hidden, a binary of its name that dies. */
-function crashed(tool, root) {
+async function crashed(tool, root) {
+	const { mergeWindowsEnvironment } = await dist("clients", "safe-spawn.js");
 	const spec = SCANNER_EVENTS[tool];
 	const scratch = claimScratchDir(SCRATCH_DIR_ROOT, "pi-lens-smoke-scan-");
 	try {
@@ -239,11 +241,15 @@ function crashed(tool, root) {
 			'#!/bin/sh\ncase "$1" in --version|-version|version|-v) echo 99.0.0; exit 0;; esac\necho "crashed on purpose" >&2\nexit 139\n',
 			{ mode: 0o755 },
 		);
-		const env = absentEnv(process.env, [spec.crash], scratch, (base, over) => ({
-			...base,
-			...over,
-		}));
-		env.PATH = `${shim}${path.delimiter}${env.PATH}`;
+		const hidden = absentEnv(
+			process.env,
+			[spec.crash],
+			scratch,
+			mergeWindowsEnvironment,
+		);
+		const env = mergeWindowsEnvironment(hidden, {
+			PATH: [shim, hidden.PATH].join(path.delimiter),
+		});
 		const out = path.join(scratch, "seen.json");
 		execFileSync(process.execPath, [self, tool, root, out], {
 			cwd: root,
@@ -300,7 +306,7 @@ export async function runScannerEvents(
 			const before = snapshotTree(made.scratch);
 			const scan =
 				event === "crash"
-					? crashed(tool, made.root)
+					? await crashed(tool, made.root)
 					: await fullScan(tool, made.root);
 			compared += 1;
 			for (const change of changedPaths(
@@ -441,7 +447,7 @@ async function turnRows(spec, { push, threw, tool }) {
 	}
 }
 
-if (process.argv[1] === self) {
+if (isMainModule(import.meta.url)) {
 	const [tool, root, out] = process.argv.slice(2);
 	await adoptFixtureProjectTrust({ repoRoot });
 	fs.writeFileSync(out, JSON.stringify(await fullScan(tool, root)));
