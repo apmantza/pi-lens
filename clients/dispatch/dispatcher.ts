@@ -137,6 +137,7 @@ import {
 	lateDeltaAnswer,
 	rememberLateDelta,
 } from "./late-delta.js";
+import { hasPendingAuxiliaryCoverage } from "../lsp/pending-aux-coverage.js";
 import { classifyPreExisting, preEditSeedFactKey } from "./pre-edit-seed.js";
 import {
 	checkedVerdict,
@@ -2391,7 +2392,12 @@ export async function dispatchForFile(
 	// #6625: a post-write dispatch. Before any run, so the baseline read is the
 	// one the write found.
 	const place = lateDeltaAnswer(ctx, "lsp", deltaBaselineFactKey(ctx.filePath));
-	if (ctx.writeIndex !== undefined) rememberLateDelta(ctx, place);
+	if (ctx.writeIndex !== undefined)
+		rememberLateDelta(
+			ctx,
+			place,
+			hasPendingAuxiliaryCoverage(ctx.filePath, "ast-grep"),
+		);
 	// `languages.<id>.lint.mode: "fallback"` (#195): the listed linters run
 	// in one sequential group, in the listed order. A no-op otherwise.
 	groups = orderLintFallback(groups, ctx.configuredLint);

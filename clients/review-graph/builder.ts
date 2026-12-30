@@ -172,7 +172,10 @@ import {
 // second, so a stored v10 graph can lack a file's imports under its real hash.
 // v12 (#6706): .vue script blocks and Dart own-package imports now give
 // edges; a v11 snapshot would keep the missing importers for unchanged files.
-export const REVIEW_GRAPH_VERSION = "v12";
+// v13 (#3811): JS/TS re-exports give `imports` edges, and import edges carry the
+// names they ask for; a v12 snapshot has neither for unchanged files. Dart
+// export/part, C/C++ include, Ruby require and shell source edges carry them too.
+export const REVIEW_GRAPH_VERSION = "v13";
 const MAIN_KINDS = new Set([
 	"jsts",
 	"python",
@@ -4052,7 +4055,22 @@ function addJsTsFile(
 			"file.functionSummaries",
 		) ?? [];
 
-	for (const entry of imports) {
+	const reexports =
+		facts.getFileFact<ReExportEntry[]>(normalized, "file.reexports") ?? [];
+	// #3811: a re-export is an import edge too. The names each side states let
+	// `importDependents` (query.ts) follow it to the importers that can see it.
+	const moduleUses = [
+		...imports.map(({ source, importedNames }) => ({
+			source,
+			metadata: { importedNames },
+		})),
+		...reexports.map(({ source, bindings }) => ({
+			source,
+			metadata: { reexported: bindings ?? "*" },
+		})),
+	];
+	for (const entry of moduleUses) {
+		const { metadata } = entry;
 		const localFile = localImportToFile(
 			cwd,
 			normalized,
@@ -4069,7 +4087,12 @@ function addJsTsFile(
 					filePath: localFile,
 				});
 			}
-			addEdge(graph, { from: fileNodeId, to: targetId, kind: "imports" });
+			addEdge(graph, {
+				from: fileNodeId,
+				to: targetId,
+				kind: "imports",
+				metadata,
+			});
 		} else {
 			const targetId = `${entry.source.startsWith(".") ? "module" : "external"}:${entry.source}`;
 			if (!graph.nodes.has(targetId)) {
@@ -4080,7 +4103,12 @@ function addJsTsFile(
 					metadata: { source: entry.source },
 				});
 			}
-			addEdge(graph, { from: fileNodeId, to: targetId, kind: "imports" });
+			addEdge(graph, {
+				from: fileNodeId,
+				to: targetId,
+				kind: "imports",
+				metadata,
+			});
 		}
 	}
 
@@ -4599,7 +4627,11 @@ function addTreeSitterFile(
 					from: fileNodeId,
 					to: toNode,
 					kind: "imports",
-					metadata: { line: imp.line, source: imp.source },
+					metadata: {
+						line: imp.line,
+						source: imp.source,
+						...(imp.carried && { reexported: "*" }),
+					},
 				});
 			}
 			continue;
@@ -4792,7 +4824,8 @@ function addCxxIncludeEdges(
 			from: fromNode,
 			to: toNode,
 			kind: "imports",
-			metadata: { source },
+			// #3811: an include passes the header's names on.
+			metadata: { source, reexported: "*" },
 		});
 	}
 }
@@ -4896,6 +4929,7 @@ async function addFileToGraph(
 		if (sharedIr?.kind === "jsts") {
 			run.setFileFact(file, "file.content", contentOverride ?? "");
 			run.setFileFact(file, "file.imports", sharedIr.imports);
+			run.setFileFact(file, "file.reexports", sharedIr.reexports);
 			run.setFileFact(
 				file,
 				"file.functionSummaries",

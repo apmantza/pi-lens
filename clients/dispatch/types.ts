@@ -58,6 +58,29 @@ export function spanOverlapsModifiedRanges(
 	return ranges.some((r) => startLine <= r.end && endLine >= r.start);
 }
 
+/**
+ * #4481, #3897: the one edit-scope rule of a blocking `ast-grep` finding, for
+ * the on-time runner and the late answer: it blocks only when its span overlaps
+ * the lines the write changed. No known lines means the whole file.
+ */
+export function isOutsideEditScope(
+	d: Pick<Diagnostic, "tool" | "semantic">,
+	/** The match's LSP range (0-based lines). */
+	range: { start: { line: number }; end?: { line: number } } | undefined,
+	changedLines: ReadonlyArray<ModifiedRange> | undefined,
+): boolean {
+	return (
+		d.tool === "ast-grep" &&
+		d.semantic === "blocking" &&
+		range !== undefined &&
+		!spanOverlapsModifiedRanges(
+			range.start.line + 1,
+			(range.end?.line ?? range.start.line) + 1,
+			changedLines,
+		)
+	);
+}
+
 // --- API Interface ---
 
 export interface PiAgentAPI {

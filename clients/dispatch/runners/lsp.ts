@@ -50,7 +50,7 @@ import {
 	faultResult,
 	faultSkip,
 	skipped,
-	spanOverlapsModifiedRanges,
+	isOutsideEditScope,
 	withVerdictFields,
 } from "../types.js";
 import {
@@ -1006,18 +1006,10 @@ const lspRunner: RunnerDefinition = {
 		const keptDiagnostics: Diagnostic[] = [];
 		const outOfEditScope: Diagnostic[] = [];
 		for (const d of retaggedDiagnostics) {
-			const range =
-				ctx.blockingOnly && d.tool === "ast-grep" && d.semantic === "blocking"
-					? rawRangeByDiagnostic.get(d)
-					: undefined;
-			const inScope =
-				range === undefined ||
-				spanOverlapsModifiedRanges(
-					range.start.line + 1,
-					(range.end?.line ?? range.start.line) + 1,
-					ctx.modifiedRanges,
-				);
-			(inScope ? keptDiagnostics : outOfEditScope).push(d);
+			const outside =
+				ctx.blockingOnly === true &&
+				isOutsideEditScope(d, rawRangeByDiagnostic.get(d), ctx.modifiedRanges);
+			(outside ? outOfEditScope : keptDiagnostics).push(d);
 		}
 
 		const hasErrors = keptDiagnostics.some((d) => d.semantic === "blocking");

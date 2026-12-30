@@ -25,7 +25,7 @@ import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
 	LATE_AUX_SETTLE_BOUND_MS,
-	recordLatePrimaryBlockers,
+	recordLateAnswerBlockers,
 } from "../../clients/late-answer-drain.js";
 import {
 	flushLatencyLog,
@@ -254,7 +254,7 @@ describe("the three readers judge one cache entry alike (#6471)", () => {
 		async (_row, reader, spec) => {
 			const args = fixture();
 			const mark = Date.now() - 2000;
-			recordLatePrimaryBlockers(
+			recordLateAnswerBlockers(
 				args.runtime,
 				args.file,
 				SERVER,
@@ -792,7 +792,7 @@ describe("an answer a reader cannot act on writes nothing (#6471)", () => {
 		"keeps the recorded blocker when no finding carries a line, read by %s (check running: %s)",
 		async (reader, progressActive) => {
 			const args = fixture();
-			recordLatePrimaryBlockers(
+			recordLateAnswerBlockers(
 				args.runtime,
 				args.file,
 				SERVER,

@@ -1681,8 +1681,17 @@ describe("SubagentStop hook, end to end (#2486)", () => {
 			// field-for-field the `manual` policy (review round 2, T1), so this
 			// is the e2e half of that: `--only` still reaches removal, with a
 			// working listing and no degradation on the record.
+			// The listing must finish here, so a loaded Windows runner gets more
+			// than the shipped 4 s bound (#4909).
 			runCli(
-				["--hook", "subagent-stop", "--only", worktree],
+				[
+					"--hook",
+					"subagent-stop",
+					"--only",
+					worktree,
+					"--scan-timeout-ms",
+					"30s",
+				],
 				subagentStopPayload(AGENT_ID),
 			);
 
@@ -2577,7 +2586,16 @@ describe("SubagentStop hook, end to end (#2486)", () => {
 				// `--dry-run --json`, per #2501's proposed shape: nothing is
 				// ever killed, and the plan's `orphans` array is inspectable.
 				const out = runCli(
-					[...registeredArgv(), "--dry-run", "--json"],
+					[
+						...registeredArgv(),
+						"--dry-run",
+						"--json",
+						// As above: the listing must finish (#4909).
+						"--scan-timeout-ms",
+						"30s",
+						"--budget-ms",
+						"60s",
+					],
 					subagentStopPayload(AGENT_ID),
 				);
 				const plan = JSON.parse(out) as {
