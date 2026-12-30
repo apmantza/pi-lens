@@ -99,10 +99,11 @@
   predates #4941).
 - A staged file its linter did not check does not commit silently (#6759).
   `unansweredAtCommit` (`clients/dispatch/types.ts`) admits a closed list of
-  skip reasons that hold nothing; every other skip, one without a reason or
-  with a reason added later included, refuses once per session for the same
-  file, bytes, linter and reason, and the next commit passes with one
-  `staged-delta-gap-accepted` record. A run that failed refuses every time. A
+  skip reasons that hold nothing; every other stated reason, one added later
+  included, refuses once per session for the same file, bytes, linter and
+  reason, and the next commit passes with one `staged-delta-gap-accepted`
+  record. A run that failed, and a skip that states no reason (what a linter
+  that broke returns), refuse every time. A
   linter that timed out refuses for the timeout, and the pause it starts does
   not refuse those bytes again.
 - The shared-checkout guard refuses unsafe worktree mutation when another live

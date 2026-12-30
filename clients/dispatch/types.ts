@@ -741,14 +741,16 @@ export interface UnansweredLinter {
 	 * timed out it is the pause the timeout starts, so the next commit does not
 	 * refuse for it again. Absent for a run that failed or is still pending.
 	 */
-	accepts?: RunnerSkipReason | "no-reason";
-	/** The linter only skipped, so the gate refuses once, not every time. */
+	accepts?: RunnerSkipReason;
+	/** The linter skipped for a stated reason: the gate refuses once, not every time. */
 	refuseOnce: boolean;
 }
 
 /**
  * What the commit gate makes of a linter whose run {@link reachedNoVerdict},
- * from its latency row; `undefined` when its skip holds nothing.
+ * from its latency row; `undefined` when its skip holds nothing. A skip that
+ * states no reason refuses every time: a linter that started and broke
+ * (`faultSkip`) leaves exactly that row.
  */
 export function unansweredAtCommit(
 	runnerId: string,
@@ -772,9 +774,7 @@ export function unansweredAtCommit(
 	if (skipReason === undefined) {
 		const how = [row?.status, row?.failureKind].filter(Boolean).join(": ");
 		const text = how ? `${runnerId} (${how})` : runnerId;
-		return row?.status === "skipped"
-			? { runnerId, text, accepts: "no-reason", refuseOnce: true }
-			: { runnerId, text, refuseOnce: false };
+		return { runnerId, text, refuseOnce: false };
 	}
 	if (COMMIT_ALLOWED_SKIP_REASONS.includes(skipReason)) return undefined;
 	return {

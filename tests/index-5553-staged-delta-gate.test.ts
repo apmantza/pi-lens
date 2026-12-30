@@ -40,12 +40,13 @@ import {
 	observeRunnerLatency,
 	resetObservedRunnerLatency,
 } from "../clients/dispatch/collect-later-tier.js";
+import astGrepRunner from "../clients/dispatch/runners/ast-grep-napi.js";
 import biomeRunner from "../clients/dispatch/runners/biome-check.js";
 import shellcheckRunner from "../clients/dispatch/runners/shellcheck.js";
 import {
 	faultResult,
-	faultSkip,
 	RUNNER_SKIP_REASONS,
+	type RunnerSkipReason,
 	SKIP_REASON_PHRASE,
 	skipped,
 } from "../clients/dispatch/types.js";
@@ -1543,24 +1544,83 @@ describe("#6759 a staged file its linter did not check", () => {
 		},
 	);
 
-	// `faultSkip` leaves no reason on the row, as a bare skip does.
-	it(
-		"refuses once for a skip that states no reason",
-		{ timeout: 120_000 },
-		async () => {
-			vi.spyOn(shellcheckRunner, "run").mockImplementation(async () =>
-				faultSkip("did-not-run"),
-			);
-			const proj = stagedScripts("no-reason", "a.sh");
-			const first = await decide(proj, COMMIT_CMD);
-			expectOutcome(first, "unknown lane_incomplete");
-			expect(first.reason).toContain(
+	/** Three commits of the same bytes, each refused with nothing accepted. */
+	const refusesThrice = async (proj: string) => {
+		for (let i = 0; i < 3; i++) {
+			const decision = await decide(proj, COMMIT_CMD);
+			expectOutcome(decision, "unknown lane_incomplete");
+			expect(decision.reason).toContain(
 				"a.sh: shellcheck (skipped) gave no answer",
 			);
+			expect(decision.reason).not.toContain("Committing the same bytes");
+		}
+		expect(acceptedRecords()).toEqual([]);
+	};
+
+	it(
+		"refuses every time for a skip that states no reason",
+		{ timeout: 120_000 },
+		async () => {
+			vi.spyOn(shellcheckRunner, "run").mockImplementation(async () => ({
+				status: "skipped",
+				diagnostics: [],
+				semantic: "none",
+			}));
+			await refusesThrice(stagedScripts("no-reason", "a.sh"));
+		},
+	);
+
+	// The real runner: a linter that starts and breaks returns a skip with no
+	// reason (`faultSkip`), and must never be accepted.
+	// Off on win32 for the same stand-in reason as the timeout cell.
+	it(
+		"refuses every time for a shellcheck that exits 3 without output",
+		{ timeout: 120_000, skip: process.platform === "win32" },
+		async () => {
+			const bin = path.join(fixture.root, "broken-bin");
+			writeStandIn(
+				bin,
+				"shellcheck",
+				'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\nexit 3',
+			);
+			vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+			await refusesThrice(stagedScripts("broken-linter", "a.sh"));
+		},
+	);
+
+	// The linter and the reason are both part of what was told.
+	it(
+		"asks again for another reason, and for another linter, on the same bytes",
+		{ timeout: 120_000 },
+		async () => {
+			const answered = {
+				status: "succeeded",
+				diagnostics: [],
+				semantic: "none",
+			} as const;
+			const biome = vi
+				.spyOn(biomeRunner, "run")
+				.mockImplementation(async () => skipped("paused-after-timeout"));
+			const astGrep = vi
+				.spyOn(astGrepRunner, "run")
+				.mockImplementation(async () => answered as never);
+			const proj = seedProject("gap-key", { [A]: CLEAN });
+			write(proj, A, `${CLEAN}export const more = 2;\n`);
+			git(proj, "add", A);
+			const ask = async (linter: string, reason: RunnerSkipReason) => {
+				const decision = await decide(proj, COMMIT_CMD);
+				expectOutcome(decision, "unknown lane_incomplete");
+				expect(decision.reason).toContain(
+					`${linter} (${SKIP_REASON_PHRASE[reason]})`,
+				);
+			};
+			await ask("biome-check-json", "paused-after-timeout");
+			biome.mockImplementation(async () => skipped("probe-incomplete"));
+			await ask("biome-check-json", "probe-incomplete");
+			biome.mockImplementation(async () => answered as never);
+			astGrep.mockImplementation(async () => skipped("probe-incomplete"));
+			await ask("ast-grep-napi", "probe-incomplete");
 			expectOutcome(await decide(proj, COMMIT_CMD), "commits");
-			expect(acceptedRecords().map((r) => r.reason)).toEqual([
-				"committed unchecked by shellcheck (skipped)",
-			]);
 		},
 	);
 
@@ -1644,14 +1704,17 @@ describe("#6759 a staged file its linter did not check", () => {
 	);
 
 	it("names five files and counts the rest", { timeout: 120_000 }, async () => {
-		vi.spyOn(shellcheckRunner, "run").mockImplementation(async () =>
-			skipped("not-tried"),
+		vi.spyOn(shellcheckRunner, "run").mockImplementation(async (ctx) =>
+			skipped(ctx.filePath.includes("s7") ? "config-rejected" : "not-tried"),
 		);
 		const files = [1, 2, 3, 4, 5, 6, 7].map((n) => `s${n}.sh`);
 		const proj = stagedScripts("many", ...files);
 		const first = await decide(proj, COMMIT_CMD);
 		expect(first.reason).toContain("s5.sh: shellcheck");
-		expect(first.reason).toContain("and 2 more staged files");
+		// Both unnamed files' endings are told, so both may be accepted.
+		expect(first.reason).toContain(
+			`and 2 more staged files: shellcheck (${SKIP_REASON_PHRASE["not-tried"]}), shellcheck (${SKIP_REASON_PHRASE["config-rejected"]}) gave no answer`,
+		);
 		expect(first.reason).not.toContain("s6.sh");
 		expectOutcome(await decide(proj, COMMIT_CMD), "commits");
 	});

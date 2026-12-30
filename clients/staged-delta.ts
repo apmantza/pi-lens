@@ -21,10 +21,11 @@
  * runs no lane. A blocking finding of the seeded lanes
  * (`collectStagedLaneBlockers`) on an added line refuses.
  *
- * A linter that only skipped without an answer (paused, a probe that did not
- * finish) refuses once for the same staged bytes, linter and reason; the next
+ * A linter that skipped for a stated reason without an answer (paused, a probe
+ * that did not finish) refuses once for the same staged bytes, linter and reason; the next
  * commit of them passes and leaves one `staged-delta-gap-accepted` record
- * (#6759).
+ * (#6759). A skip with no stated reason refuses every time, as a failed run
+ * does.
  *
  * Fail closed. A command pi-lens cannot replay, a git read that fails or is
  * cut, a file it cannot read, a lane that gives no answer, a throw, and the
@@ -101,8 +102,17 @@ function describeGaps(gaps: readonly Gap[]): string {
 		const linters = gaps.flatMap((gap) => (gap.file === file ? gap.text : []));
 		return `${file}: ${linters.join(", ")} gave no answer`;
 	});
-	if (files.length > named.length)
-		named.push(`and ${files.length - named.length} more staged files`);
+	// Past the cap a file goes unnamed, its linters do not: a second commit
+	// accepts only what this text states.
+	if (files.length > named.length) {
+		const rest = new Set(files.slice(named.length));
+		const linters = new Set(
+			gaps.flatMap((gap) => (rest.has(gap.file) ? gap.text : [])),
+		);
+		named.push(
+			`and ${rest.size} more staged files: ${[...linters].join(", ")} gave no answer`,
+		);
+	}
 	const accepted = new Set(
 		gaps.flatMap((gap) => (gap.accepts === undefined ? [] : gap.runnerId)),
 	);
