@@ -710,6 +710,13 @@ describe("who is told, by client (#6706)", () => {
 			Math.max(stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs),
 		);
 		await service.syncClosedFiles(root, [atLaunch], [equal]);
+		// Written 5 ms before this launch: no grain makes that an event (gleam).
+		const justBefore = file("just-before.conf");
+		const at = fs.statSync(justBefore.filePath);
+		const after = await watcher(
+			Math.max(at.mtimeMs, at.ctimeMs, at.birthtimeMs) + 5,
+		);
+		await service.syncClosedFiles(root, [justBefore], [after]);
 		const unread = await watcher(Date.now() + 60_000);
 		await service.syncClosedFiles(root, [file("unread.conf", false)], [unread]);
 
@@ -717,6 +724,7 @@ describe("who is told, by client (#6706)", () => {
 		expect(late.sent).not.toHaveBeenCalled();
 		expect(handles.sent).not.toHaveBeenCalled();
 		expect(equal.sent).toHaveBeenCalledTimes(1);
+		expect(after.sent).not.toHaveBeenCalled();
 		expect(unread.sent).toHaveBeenCalledTimes(1);
 	}, 30_000);
 });
