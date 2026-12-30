@@ -69,7 +69,7 @@
  * than "not applicable").
  *
  * One analyzer does NOT follow the trigger-or-join shape above: `test-runner`
- * (#1004). Its "scan" is the per-edit turn_end test fire (`runtime-turn.ts`),
+ * (#1004). Its "scan" is the per-edit turn_end test fire (`turn-end/test-runs.ts`),
  * which only ever runs the targeted/cascade-aware test files touched by a
  * turn's edits — there is no whole-project run to trigger here, and forcing
  * one on every mode=full call would be exactly the double-spawn-a-heavy-
