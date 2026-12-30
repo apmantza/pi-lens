@@ -614,6 +614,8 @@ export const LINTER_EVENTS = {
 					'"""Clean."""\n\n\ndef greet(name: str) -> str:\n    return "hello " + name\n\n\ngreet("x")\n',
 				"mypy.ini": "[mypy]\nplugins = no_such_plugin\n",
 			},
+			// mypy stops before checking: the runner says it did not run.
+			didNotRun: true,
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
