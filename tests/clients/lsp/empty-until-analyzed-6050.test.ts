@@ -544,8 +544,7 @@ describe("#6722 an empty Lean publish counts once nothing is processing", () => 
 					checked = event.processing.length === 0;
 					progress(harness, event.processing, event.version);
 				} else harness.publish(event.publish ?? 0);
-				if (!checked)
-					expect(answer(harness.state) || undefined).toBeUndefined();
+				if (!checked) expect(answer(harness.state)).not.toBe(0);
 			}
 			await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
 			expect(answer(harness.state)).toBe(expected);
