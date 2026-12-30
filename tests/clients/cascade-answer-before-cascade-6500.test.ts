@@ -524,7 +524,7 @@ async function lateDependent(session = "session-6745") {
 	const files = await setup();
 	const { exporter, importer, control, client } = files;
 	const script = JSON.parse(fs.readFileSync(control, "utf8"));
-	const setScript = (next: object) =>
+	const setScript = (next: Record<string, unknown>) =>
 		fs.writeFileSync(control, JSON.stringify({ ...script, ...next }));
 	setScript({ importers: [] });
 	const runtime = new RuntimeCoordinator();
