@@ -1251,6 +1251,88 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		expect((await attempt()).block).not.toBe(true);
 	});
 
+	it("names three unchecked files and counts the rest", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", taken);
+		gitInit();
+		fs.rmSync(at("src/bad.ts"));
+		for (const name of ["a", "b", "c", "d", "e"]) write(name + ".ts");
+		expect((await attempt()).reason).toContain("a.ts, b.ts, c.ts and 2 more. ");
+	});
+
+	it("rm beside an edit of a tracked file holds no commit", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", taken);
+		write("other.ts");
+		gitInit();
+		fs.rmSync(at("src/bad.ts"));
+		write("other.ts", "export const y = 2;\n");
+		expect((await attempt()).block).not.toBe(true);
+	});
+
+	it("is published once, with both ends of the move", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		blocked("src/late.ts", "late();\n", "lsp", taken);
+		gitInit();
+		move("src/bad.ts", "src/moved.ts");
+		fs.rmSync(at("src/late.ts"));
+		write("new.ts");
+		const seen: DiskChange[] = [];
+		const stop = subscribeDiskChange("agent-delete-6541-gone", (change) => {
+			if (change.sources?.includes("blocked-file-gone")) seen.push(change);
+		});
+		try {
+			await attempt("ls");
+			await attempt("ls");
+		} finally {
+			stop();
+		}
+		expect(seen.map(({ paths }) => keys(paths as string[]).sort())).toEqual([
+			keys(["src/bad.ts", "src/late.ts", "src/moved.ts"].map(at)).sort(),
+		]);
+	});
+
+	// The agent's own delete knows of its files only.
+	it("an agent's delete of another file leaves the record for the look", async () => {
+		blocked("src/bad.ts", "bad();\n");
+		write("gone.ts");
+		gitInit();
+		move("src/bad.ts", "src/moved.ts");
+		fs.rmSync(at("gone.ts"));
+		await publishAgentDeletes({
+			root,
+			gone: [at("gone.ts")],
+			source: "workspace-edit",
+			runtime,
+		});
+		expect((await attempt()).reason).toContain("bad call");
+	});
+
+	// A file of another repository, edited from this session.
+	it("a blocked file gone from another checkout marks its importers there, and holds no commit here", async () => {
+		const away = setupTestEnvironment("pi-lens-6746-away-");
+		try {
+			const inAway = (name: string) =>
+				path.relative(root, path.join(away.tmpDir, name));
+			blocked(inAway("bad.ts"), "bad();\n", "lsp", taken);
+			const app = clean(inAway("app.ts"), 'import "./bad";\n');
+			write("here.ts");
+			gitInit();
+			execFileSync("git", ["init", "-q"], { cwd: away.tmpDir });
+			fs.rmSync(path.join(away.tmpDir, "bad.ts"));
+			write(inAway("new.ts"));
+			const before = runtime.projectSeq;
+
+			expect((await attempt()).block).not.toBe(true);
+			expect(reads(app)).toBe("not checked");
+			expect(runtime.projectSeq).toBe(before);
+			// Unchecked there: a commit in that repository is told so.
+			expect(
+				(await attempt("git -C '" + away.tmpDir + "' commit -m x")).reason,
+			).toContain("disappeared");
+		} finally {
+			away.cleanup();
+		}
+	});
+
 	// #5950 B1: an old scratch file is no moved file.
 	it("rm beside an untracked file older than the finding holds no commit", async () => {
 		blocked("src/bad.ts", "bad();\n");
@@ -1318,7 +1400,7 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 	// Decided cell: the look has not answered. The gate does not open on it, and
 	// the look still carries the record when it ends.
 	it("a commit the look has not answered is refused, then held at the new path", async () => {
-		blocked("src/bad.ts", "bad();\n");
+		blocked("src/bad.ts", "bad();\n", "lsp", taken);
 		gitInit();
 		move("src/bad.ts", "src/moved.ts");
 
@@ -1327,6 +1409,11 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		expect(cut.reason).toContain("git has not said whether it was moved");
 		expect((await attempt()).reason).toContain("bad call");
 		expect(blockedFiles()).toEqual([path.join("src", "moved.ts")]);
+		// The carried record has its own one refusal left.
+		write("src/moved.ts", "bad(1);\n");
+		expect((await attempt()).reason).toContain(
+			"src/moved.ts changed outside pi-lens",
+		);
 	});
 
 	it("a read before the look keeps the record for it, and shows nothing", async () => {
@@ -1384,33 +1471,64 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		expect(own("two")).toEqual([]);
 	});
 
+	/** The stored record of a session that holds what `blocked` recorded. */
+	const store = (sessionId: string) =>
+		syncGitGuardRecord(
+			runtime,
+			new CacheManager(false),
+			root,
+			undefined,
+			undefined,
+			undefined,
+			sessionId,
+		);
+
 	// Decided cell: a process that ended without a hand-off left the stored record
 	// alone, and a missing file in it read as resolved.
 	it.each([
-		["mv", () => move("src/bad.ts", "src/moved.ts"), true],
-		["rm", () => fs.rmSync(at("src/bad.ts")), false],
+		["mv", () => move("src/bad.ts", "src/moved.ts"), [true, true, true]],
+		["rm", () => fs.rmSync(at("src/bad.ts")), [false, false, false]],
+		[
+			"mv, then an edit,",
+			() => {
+				move("src/bad.ts", "src/moved.ts");
+				write("src/moved.ts", "bad(1);\n");
+			},
+			[true, false, false],
+		],
 	] as const)(
 		"%s while pi was not running: the stored record alone answers",
 		async (_name, change, held) => {
 			const sessionId = "s-6746";
 			blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
-			syncGitGuardRecord(
-				runtime,
-				new CacheManager(false),
-				root,
-				undefined,
-				undefined,
-				undefined,
-				sessionId,
-			);
+			store(sessionId);
 			gitInit();
+			// File times come from a coarser clock than the record's.
+			const stored = Date.now();
+			while (fs.statSync(write("tick.md")).ctimeMs <= stored);
 			change();
 			const run = new RuntimeCoordinator();
 			run.projectRoot = root;
-			for (let i = 0; i < 2; i += 1)
-				expect(
+			const answers: boolean[] = [];
+			for (let i = 0; i < 3; i += 1)
+				answers.push(
 					(await attempt("git commit -m x", { run, sessionId })).block === true,
-				).toBe(held);
+				);
+			expect(answers).toEqual(held);
 		},
 	);
+
+	it("a stored record does not replace the finding the session still holds", async () => {
+		const sessionId = "s-6746";
+		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
+		store(sessionId);
+		gitInit();
+		move("src/bad.ts", "src/moved.ts");
+		expect((await attempt("git commit -m x", { sessionId })).reason).toContain(
+			"bad call",
+		);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
+			{ diagnostics: [{ message: "bad call" }] },
+		]);
+	});
 });

@@ -2513,7 +2513,9 @@ export function publishGoneBlockedFiles(
 		async () => {
 			const byCheckout = new Map<string | undefined, InlineBlockerRecord[]>();
 			for (const record of runtime.blockers?.unaskedMissingBlockers() ?? []) {
-				const checkout = checkoutOfMissing(record.filePath);
+				const checkout = resolveGitCheckout(
+					dirname(record.filePath),
+				)?.spelledRoot;
 				const group = byCheckout.get(checkout);
 				if (group) group.push(record);
 				else byCheckout.set(checkout, [record]);
@@ -2525,13 +2527,6 @@ export function publishGoneBlockedFiles(
 			);
 		},
 	);
-}
-
-/** The checkout a missing file was in, asked of its nearest folder on disk. */
-function checkoutOfMissing(filePath: string): string | undefined {
-	let dir = dirname(filePath);
-	while (isGone(dir) && dirname(dir) !== dir) dir = dirname(dir);
-	return resolveGitCheckout(dir)?.spelledRoot;
 }
 
 async function publishGoneFrom(

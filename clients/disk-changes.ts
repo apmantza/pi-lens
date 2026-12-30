@@ -102,8 +102,9 @@ export interface DiskRecordEvidence {
 	/** Files and folders this change created or wrote. */
 	arrived?: readonly string[];
 	/**
-	 * For a gone file whose bytes are at no arrived path, what the commit gate
-	 * has to say about it. Read only beside `gone`; omitted, nothing.
+	 * For a gone file whose bytes are at no arrived path: what the commit gate
+	 * has to say about it, `undefined` for nothing. Omitted by a publisher that
+	 * does not know, whose records wait for `publishGoneBlockedFiles`.
 	 */
 	uncarried?: (blocked: InlineBlockerRecord) => FileGone | undefined;
 }

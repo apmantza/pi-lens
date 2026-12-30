@@ -3281,8 +3281,8 @@ function outsideChangeText(
 }
 
 /**
- * #6746: the stored record's own blockers whose file is missing, for a session
- * whose ledger does not hold them (a resume). They enter the ledger, so the
+ * #6746: the stored record's blockers whose file is missing, for a process
+ * whose ledger does not hold them (a resume without a hand-off). They enter the ledger, so the
  * look that follows asks git about them as about any other, and the gate reads
  * the answer there. Only while the record is about the present project state:
  * the look's publish moves the sequence, so each is adopted once.
@@ -3291,15 +3291,9 @@ export function adoptMissingRecordBlockers(
 	runtime: RuntimeCoordinator,
 	cacheManager: CacheManager,
 	cwd: string,
-	sessionId?: string,
 ): void {
 	const record = cacheRecord(cacheManager, cwd);
-	if (
-		!record ||
-		record.sessionId !== (sessionId ?? runtime.telemetrySessionId) ||
-		record.projectSeqEnd !== runtime.projectSeq
-	)
-		return;
+	if (!record || record.projectSeqEnd !== runtime.projectSeq) return;
 	for (const file of record.blockingFiles ?? []) {
 		const filePath = resolveGuardPath(file, cwd);
 		if (currentFileFingerprint(filePath) !== "missing") continue;
@@ -3309,7 +3303,7 @@ export function adoptMissingRecordBlockers(
 			recordedHash: record.fileContentHashes[guardPathKey(filePath, cwd)],
 			recordedAtMs: record.blockerWrittenAt,
 		};
-		runtime.blockers.adoptMissingBlocker(adopted, sessionId);
+		runtime.blockers.adoptMissingBlocker(adopted, record.sessionId);
 	}
 }
 

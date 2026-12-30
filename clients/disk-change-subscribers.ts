@@ -514,15 +514,12 @@ async function movedRecordsSubscriber(
 	const arrived =
 		change.records?.arrived ??
 		listed.filter((filePath) => nodeFs.existsSync(filePath));
-	// A publisher that names its gone files knows what became of them. One that
-	// only lists a population does not: the records it cannot carry wait for
-	// `publishGoneBlockedFiles` to ask git.
 	ledger?.carryMovedBlockers(
 		movedToAmong(
 			arrived,
 			gone.map(({ filePath }) => filePath),
 		),
-		change.records?.gone && (change.records.uncarried ?? (() => undefined)),
+		change.records?.uncarried,
 	);
 	return markImportersOfGone(change.root, gone, ledger);
 }

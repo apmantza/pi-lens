@@ -710,7 +710,6 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 			runtime,
 			cacheManager,
 			ctx.cwd ?? runtime.projectRoot,
-			deps.sessionId,
 		);
 	if (headRoot)
 		await bounded(publishGoneBlockedFiles(headRoot, runtime), {

@@ -56,8 +56,8 @@
   (`publishGoneBlockedFiles`) and publishes the answer as a disk change, whose
   `moved-records` subscriber carries the record or drops it. A plain deletion
   holds no commit (#5950 B1). Unchecked new files, or no answer from git, make
-  the gate refuse once. A stored record this session alone owns enters the
-  ledger for the same question (`adoptMissingRecordBlockers`).
+  the gate refuse once. A stored record the ledger does not hold enters
+  it for the same question (`adoptMissingRecordBlockers`).
 - A write by pi-lens itself ends no blocker (#5998): no check ran, so nothing
   was proven fixed. The gate and the session read retire a record whose file
   changed on disk (#5932); the gate first refuses once and names the re-check
