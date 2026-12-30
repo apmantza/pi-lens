@@ -176,6 +176,8 @@ describe("oxlint runner", () => {
 			// #6105: the touch declined the file and asked no language server.
 			"outside-project-root",
 			"paused-after-timeout",
+			"not-compiled",
+			"build-failed",
 		]);
 		const valid: RunnerResult = {
 			status: "skipped",

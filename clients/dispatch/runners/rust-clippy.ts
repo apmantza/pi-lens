@@ -6,7 +6,14 @@
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as fs from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	normalize,
+	resolve,
+} from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { rustClient } from "../../rust-client.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -139,7 +146,7 @@ const rustClippyRunner: RunnerDefinition = {
 
 		// Parse JSON output. span.file is relative to the package root, so pass
 		// the cargo dir to resolve diagnostics to absolute paths for filtering.
-		const artifacts: string[] = [];
+		const artifacts: CargoArtifact[] = [];
 		const { diagnostics: allDiagnostics, report } = readReport(
 			raw,
 			(output, sink) =>
@@ -212,46 +219,69 @@ const rustClippyRunner: RunnerDefinition = {
 		// for the edited file is clean: cargo printed its message stream above (or
 		// findings for crate-mates only).
 		if (!hasEntries(diagnostics)) {
-			// #6733: a file no compiled target read (no `mod` names it, or its
-			// target failed to build) was not analysed.
-			return compiledFile(artifacts, absEdited, outcome.status === 0)
-				? cleanResult()
-				: skipped("no-files-matched");
+			// #6733: a file no compiled target read was not analysed.
+			const succeeded = outcome.status === 0;
+			if (compiledFile(artifacts, absEdited, succeeded)) return cleanResult();
+			return succeeded ? skipped("not-compiled") : skipped("build-failed");
 		}
 		return findingsResult(diagnostics, { status: "succeeded", semantic });
 	},
 };
 
+/** A `compiler-artifact` record: the unit's root source and what it built. */
+interface CargoArtifact {
+	source: string | undefined;
+	files: readonly string[];
+}
+
+/** The dep-info rustc wrote beside `built`, if it is there. */
+function depInfoOf(built: string): string | undefined {
+	const dir = dirname(built);
+	const name = basename(built).replace(/\.[^.]+$/, "");
+	// A build script is `build-script-build` in `<pkg>-<hash>/`; its dep-info
+	// is `build_script_build-<hash>.d`. A library is `lib<name>-<hash>`.
+	const stem = name.startsWith("build-script-")
+		? `${name.replaceAll("-", "_")}-${basename(dir).split("-").at(-1)}`
+		: name.replace(/^lib/, "");
+	const depInfo = join(dir, `${stem}.d`);
+	return fs.existsSync(depInfo) ? depInfo : undefined;
+}
+
 /**
- * Whether rustc read `file` in this run, from the dep-info (`<name>-<hash>.d`)
- * it writes beside each artifact cargo names, a cached unit's included. Source
- * paths there are relative to the workspace root, so the match is by suffix.
- * With no dep-info to read, a successful run is taken at its word and a failed
- * one is not.
+ * Whether rustc read `file` in this run, from the dep-info it writes beside
+ * each artifact cargo names, a cached unit's included. Its relative paths are
+ * relative to the workspace root, which is what is left of the unit's root
+ * source once the entry that names it is taken off. With no dep-info to read,
+ * a successful run is taken at its word and a failed one is not.
  */
 function compiledFile(
-	artifacts: readonly string[],
+	artifacts: readonly CargoArtifact[],
 	file: string,
 	succeeded: boolean,
 ): boolean {
-	const target = file.replaceAll("\\", "/");
-	const sources = artifacts.flatMap((artifact) => {
-		const name = basename(artifact)
-			.replace(/^lib/, "")
-			.replace(/\.[^.]+$/, "");
-		const depInfo = join(dirname(artifact), `${name}.d`);
-		if (!fs.existsSync(depInfo)) return [];
-		// Each source also stands alone as `path:`, spaces unescaped.
-		return fs
-			.readFileSync(depInfo, "utf8")
-			.split("\n")
-			.filter((line) => line.endsWith(":"))
-			.map((line) => line.slice(0, -1).replaceAll("\\", "/"));
-	});
-	if (sources.length === 0) return succeeded;
-	return sources.some(
-		(source) => target === source || target.endsWith(`/${source}`),
-	);
+	let read = false;
+	for (const artifact of artifacts) {
+		for (const built of artifact.files) {
+			const depInfo = depInfoOf(built);
+			if (!depInfo || !artifact.source) continue;
+			// Each source also stands alone as `path:`, spaces unescaped.
+			const sources = fs
+				.readFileSync(depInfo, "utf8")
+				.split("\n")
+				.filter((line) => line.endsWith(":"))
+				.map((line) => normalize(line.slice(0, -1)).replaceAll("\\", "/"));
+			const unit = artifact.source.replaceAll("\\", "/");
+			const own = sources
+				.filter((source) => unit === source || unit.endsWith(`/${source}`))
+				.sort((a, b) => b.length - a.length)[0];
+			if (own === undefined) continue;
+			read = true;
+			const root = unit.slice(0, unit.length - own.length) || ".";
+			if (sources.some((source) => pathsEqual(resolve(root, source), file)))
+				return true;
+		}
+	}
+	return !read && succeeded;
 }
 
 /**
@@ -262,6 +292,7 @@ const CARGO_RECORD = {
 	fields: {
 		reason: { optional: "unknown" },
 		filenames: { optional: { list: "string" } },
+		target: { optional: { fields: { src_path: { optional: "string" } } } },
 	},
 } as const satisfies ReportShape;
 
@@ -388,7 +419,7 @@ export function parseClippyOutput(
 	fallbackPath: string,
 	cargoDir: string | undefined,
 	sink: ReportSink,
-	artifacts: string[] = [],
+	artifacts: CargoArtifact[] = [],
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	let cargoLines = 0;
@@ -398,7 +429,10 @@ export function parseClippyOutput(
 		if (typeof entry.reason !== "string") continue;
 		if (CARGO_REASONS.has(entry.reason)) cargoLines += 1;
 		if (entry.reason === "compiler-artifact")
-			artifacts.push(...(entry.filenames ?? []));
+			artifacts.push({
+				source: entry.target?.src_path ?? undefined,
+				files: entry.filenames ?? [],
+			});
 		if (entry.reason !== "compiler-message") continue;
 		const msg = sink.json(line, CLIPPY_MESSAGE);
 		// A compiler-message the owner rejected makes the whole stream unreadable

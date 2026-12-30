@@ -874,7 +874,7 @@ const CLAIMS: Record<string, string> = {
 		LANE_TREE_SITTER,
 	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:e22f70cb": SIBLING,
 	"clients/dispatch/runners/helm-render.ts#summarize:677076b5": PARSED_RUN,
-	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:738fedc5":
+	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:689dc160":
 		PARSED_RUN,
 	"clients/dispatch/runners/spotbugs.ts#verdictOf:677076b5": PARSED_RUN,
 };

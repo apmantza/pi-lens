@@ -647,6 +647,8 @@ export const RUNNER_SKIP_REASONS = [
 	"runtime-missing",
 	"outside-project-root",
 	"paused-after-timeout",
+	"not-compiled",
+	"build-failed",
 ] as const;
 export type RunnerSkipReason = (typeof RUNNER_SKIP_REASONS)[number];
 
@@ -726,8 +728,11 @@ export const SKIP_REASON_PHRASE: Record<RunnerSkipReason, string> = {
 	"runtime-missing": "a runtime it needs is not installed",
 	"outside-project-root":
 		"the file is outside this session's project and no language server was asked",
-	"paused-after-timeout":
-		"its spawn timed out earlier this session, so it is paused",
+	"paused-after-timeout": "its run timed out this session, so it is paused",
+	// Also true for a `cfg` or feature that is off on this host (#6733).
+	"not-compiled":
+		"no compiled target includes this file (a `mod` line is missing, or a `cfg` or feature leaves it out here)",
+	"build-failed": "the build failed before this file was checked",
 };
 
 /**
@@ -921,6 +926,8 @@ export interface RunnerResult {
 	 * jedi's `compile` verdict). A drop only the ledger knows about reads as a
 	 * clean edit, so the dispatcher renders this inline beside the blocker output.
 	 */
+	/** #6733: the run's own spawn timed out and left no usable result. */
+	spawnTimedOut?: true;
 	withheldNotice?: string;
 	/**
 	 * #4484 round 2: the run reached no verdict although it returned no

@@ -22,7 +22,10 @@ import clippyRunner from "../../../clients/dispatch/runners/rust-clippy.js";
 import ruffRunner from "../../../clients/dispatch/runners/ruff.js";
 import sqlfluffRunner from "../../../clients/dispatch/runners/sqlfluff.js";
 import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
-import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
+import {
+	cleanResult,
+	type RunnerDefinition,
+} from "../../../clients/dispatch/types.js";
 import {
 	noteSpawnTimeout,
 	resetSpawnTimeoutCooldowns,
@@ -61,6 +64,13 @@ describe.skipIf(process.platform === "win32")(
 				{ mode: 0o755 },
 			);
 		}
+
+		const answersClean = (id: string): RunnerDefinition => ({
+			id,
+			appliesTo: [],
+			priority: 1,
+			run: async () => cleanResult(),
+		});
 
 		function write(relative: string, content: string): string {
 			const file = path.join(env.tmpDir, relative);
@@ -163,13 +173,24 @@ describe.skipIf(process.platform === "win32")(
 			},
 		);
 
-		/** A cargo whose one unit read `source`, printing `messages` first. */
-		function cargo(source: string, messages: string[] = []) {
-			const out = path.join(env.tmpDir, "out");
-			write("out/small-abc.d", `x.d: ${source}\n\n${source}:\n`);
+		/** A cargo whose one unit read `sources`, printing `messages` first. */
+		function cargo(
+			sources: string[],
+			messages: string[] = [],
+			{ exit = 0, src = "src/lib.rs", name = "libsmall-abc.rmeta" } = {},
+		) {
+			const out = path.join(env.tmpDir, "out", "small-abc");
+			const depName = name.startsWith("build-script-")
+				? "build_script_build-abc.d"
+				: "small-abc.d";
+			write(
+				`out/small-abc/${depName}`,
+				`x.d: ${sources.join(" ")}\n\n${sources.map((s) => `${s}:`).join("\n")}\n`,
+			);
 			const artifact = JSON.stringify({
 				reason: "compiler-artifact",
-				filenames: [path.join(out, "libsmall-abc.rmeta")],
+				target: { src_path: path.join(env.tmpDir, src) },
+				filenames: [path.join(out, name)],
 			});
 			const stream = write(
 				"out/stream.jsonl",
@@ -179,24 +200,48 @@ describe.skipIf(process.platform === "win32")(
 				`echo "$*" >> '${path.join(env.tmpDir, "cargo-args")}'`,
 				'case "$*" in',
 				"  *--version*) echo clippy 0.1.100 ;;",
-				`  *) cat '${stream}' ;;`,
+				`  *) cat '${stream}'; exit ${exit} ;;`,
 				"esac",
 			]);
 			write("Cargo.toml", '[package]\nname = "small"\n');
 		}
 
-		const warning = JSON.stringify({
-			reason: "compiler-message",
-			message: {
-				code: { code: "clippy::needless_return" },
-				level: "warning",
-				message: "unneeded `return` statement",
-				spans: [{ file_name: "tests/it.rs", line_start: 1, column_start: 37 }],
-			},
-		});
+		const message = (level: string, file: string) =>
+			JSON.stringify({
+				reason: "compiler-message",
+				message: {
+					code: { code: "clippy::needless_return" },
+					level,
+					message: "unneeded `return` statement",
+					spans: [{ file_name: file, line_start: 1, column_start: 37 }],
+				},
+			});
+
+		/** The clippy runner beside a server that answered clean. */
+		async function dispatchBesideLsp(file: string) {
+			const ctx = createDispatchContext(
+				file,
+				env.tmpDir,
+				{ getFlag: () => false },
+				new FactStore(),
+			);
+			const registry = new RunnerRegistry();
+			registry.register(clippyRunner);
+			registry.register(answersClean("lsp"));
+			const result = await dispatchForFile(
+				ctx,
+				[{ mode: "all", runnerIds: ["lsp", clippyRunner.id] }],
+				registry,
+			);
+			const row = result.latencyReport?.runners.find(
+				(r) => r.runnerId === clippyRunner.id,
+			);
+			return { result, row };
+		}
 
 		it("clippy checks test targets and reports their twice-printed finding once", async () => {
-			cargo("tests/it.rs", [warning, warning]);
+			const twice = message("warning", "tests/it.rs");
+			cargo(["tests/it.rs"], [twice, twice], { src: "tests/it.rs" });
 			const { row } = await dispatch(
 				write("tests/it.rs", "fn a() {}\n"),
 				clippyRunner,
@@ -207,18 +252,103 @@ describe.skipIf(process.platform === "win32")(
 			expect(row?.diagnosticCount).toBe(1);
 		});
 
-		it("clippy skips a file no target compiled, and reads a compiled one clean", async () => {
-			cargo("src/lib.rs");
-			const orphan = await dispatch(
-				write("src/orphan.rs", "fn a() {}\n"),
-				clippyRunner,
-			);
-			expect(orphan.row?.skipReason).toBe("no-files-matched");
+		it("clippy says a file no compiled target includes, also beside a clean server", async () => {
+			cargo(["src/lib.rs"]);
+			const file = write("src/orphan.rs", "fn a() {}\n");
+			const first = await dispatchBesideLsp(file);
+			const second = await dispatchBesideLsp(file);
+			expect(first.row?.skipReason).toBe("not-compiled");
+			expect(first.result.output).toContain("no compiled target includes");
+			expect(second.result.output).not.toContain("no compiled target includes");
 			const lib = await dispatch(
 				write("src/lib.rs", "fn a() {}\n"),
 				clippyRunner,
 			);
 			expect(lib.row?.status).toBe("succeeded");
+		});
+
+		it("clippy says the build failed when it never reached the file", async () => {
+			cargo(["src/lib.rs"], [message("error", "src/lib.rs")], { exit: 101 });
+			const { row } = await dispatch(
+				write("tests/it.rs", "fn a() {}\n"),
+				clippyRunner,
+			);
+			expect(row?.skipReason).toBe("build-failed");
+		});
+
+		it.each([
+			[
+				"a `#[path]` module",
+				["src/lib.rs", "src/../other/p.rs"],
+				"other/p.rs",
+				{},
+			],
+			[
+				"a build script's module",
+				["build.rs", "helper.rs"],
+				"helper.rs",
+				{ src: "build.rs", name: "build-script-build" },
+			],
+		] as const)(
+			"clippy reads %s as compiled",
+			async (_, sources, file, opts) => {
+				cargo([...sources], [], opts);
+				const { row } = await dispatch(
+					write(file, "fn a() {}\n"),
+					clippyRunner,
+				);
+				expect(row?.status).toBe("succeeded");
+			},
+		);
+
+		it("clippy does not read a same-named file elsewhere as compiled", async () => {
+			cargo(["src/lib.rs"]);
+			const { row } = await dispatch(
+				write("vendor/src/lib.rs", "fn a() {}\n"),
+				clippyRunner,
+			);
+			expect(row?.skipReason).toBe("not-compiled");
+		});
+
+		it("says a timed-out linter did not run, once, beside a clean primary", async () => {
+			const started = path.join(env.tmpDir, "ruff-started");
+			stub("ruff", [
+				'case "$*" in',
+				"  *--version*) echo ruff 9.9.9 ;;",
+				`  *) : > '${started}'; exec sleep 30 ;;`,
+				"esac",
+			]);
+			const file = write("a.py", "a = 1\n");
+			const run = async () => {
+				const ctx = createDispatchContext(
+					file,
+					env.tmpDir,
+					{ getFlag: () => false },
+					new FactStore(),
+				);
+				const registry = new RunnerRegistry();
+				registry.register({ ...ruffRunner, timeoutMs: 120_000 });
+				registry.register(answersClean("pyright"));
+				return dispatchForFile(
+					ctx,
+					[{ mode: "all", runnerIds: ["pyright", ruffRunner.id] }],
+					registry,
+				);
+			};
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const pending = run();
+				await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
+					timeout: 10_000,
+				});
+				await vi.advanceTimersByTimeAsync(31_000);
+				const first = await pending;
+				const second = await run();
+				expect(first.output).toContain("ruff-lint: its run timed out");
+				expect(second.output).not.toContain("its run timed out");
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("says a paused linter did not run, once, and reasons every skip", async () => {
@@ -233,10 +363,8 @@ describe.skipIf(process.platform === "win32")(
 			const second = await dispatch(file, yamllintRunner);
 			expect(first.row?.skipReason).toBe("paused-after-timeout");
 			expect(second.row?.skipReason).toBe("paused-after-timeout");
-			expect(first.result.output).toContain("yamllint: its spawn timed out");
-			expect(second.result.output).not.toContain(
-				"yamllint: its spawn timed out",
-			);
+			expect(first.result.output).toContain("yamllint: its run timed out");
+			expect(second.result.output).not.toContain("yamllint: its run timed out");
 		});
 	},
 );

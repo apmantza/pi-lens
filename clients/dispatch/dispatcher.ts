@@ -827,6 +827,8 @@ export interface RunnerLatency {
 	disabledPrimaryServerIds?: readonly string[];
 	/** #4638 r3 (N2): the runner's own `withheldNotice`, rendered inline. */
 	withheldNotice?: string;
+	/** #6733: the runner's own `spawnTimedOut`. */
+	spawnTimedOut?: true;
 }
 
 export interface DispatchLatencyReport {
@@ -1357,9 +1359,10 @@ function primaryCoverageNotice(
 }
 
 /**
- * #6733: a linter paused after its spawn timed out did not run, whichever other
- * checker answered. The agent hears it once per session and linter; the verdict
- * stays `checkedVerdict`'s.
+ * #6733: a linter that did not check the file for a reason only the agent can
+ * act on, whichever other checker answered. A timed-out or paused linter is
+ * said once per session and linter; a file no target compiles, once per file.
+ * The verdict stays `checkedVerdict`'s.
  */
 function buildCoverageNotice(
 	ctx: DispatchContext,
@@ -1367,32 +1370,27 @@ function buildCoverageNotice(
 	dedupe: boolean,
 ): CoverageNotice {
 	const result = buildRefusedCoverageNotice(ctx, runnerLatencies, dedupe);
-	const paused = [
-		...new Set(
-			runnerLatencies
-				.filter((r) => r.skipReason === "paused-after-timeout")
-				.map((r) => r.runnerId),
-		),
-	];
-	const unheard = paused.filter((id) => {
-		const key = `${ctx.sessionId ?? ""}\0paused:${id}`;
-		if (dedupe && coverageNoticeSeen.has(key)) return false;
+	const unsaid: string[] = [];
+	for (const row of runnerLatencies) {
+		const timedOut =
+			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
+		if (!timedOut && row.skipReason !== "not-compiled") continue;
+		const reason = timedOut ? "paused-after-timeout" : "not-compiled";
+		const key = `${ctx.sessionId ?? ""}\0${reason}:${timedOut ? row.runnerId : ctx.filePath}`;
+		if (dedupe && coverageNoticeSeen.has(key)) continue;
 		if (dedupe) coverageNoticeSeen.add(key);
-		return true;
-	});
-	const unnamed = unheard.filter(
-		(id) => !result.notice?.message.includes(`${id}: `),
-	);
-	if (unnamed.length === 0) return result;
-	const line = `${unnamed
-		.map((id) => `${id}: ${SKIP_REASON_PHRASE["paused-after-timeout"]}`)
-		.join("; ")}. It did not run (not a clean result).`;
+		// The primary notice may already state it for this runner.
+		const stated = `${row.runnerId}: ${SKIP_REASON_PHRASE[reason]}`;
+		if (!result.notice?.message.includes(stated)) unsaid.push(stated);
+	}
+	if (unsaid.length === 0) return result;
+	const line = `${unsaid.join("; ")}. It did not check this file (not a clean result).`;
 	return {
 		...result,
 		notice: result.notice
 			? { ...result.notice, message: `${result.notice.message} ${line}` }
 			: {
-					id: `coverage-paused:${coverageLabel(ctx)}:${unnamed.join(",")}`,
+					id: `coverage-skipped:${coverageLabel(ctx)}:${path.basename(ctx.filePath)}`,
 					message: `Pi-lens ${coverageLabel(ctx)} analysis — ${line}`,
 					filePath: ctx.filePath,
 					severity: "warning",
@@ -2158,6 +2156,7 @@ async function runGroup(
 			...(result.disabledPrimaryServerIds !== undefined && {
 				disabledPrimaryServerIds: result.disabledPrimaryServerIds,
 			}),
+			...(result.spawnTimedOut && { spawnTimedOut: true as const }),
 			...(result.withheldNotice !== undefined && {
 				withheldNotice: result.withheldNotice,
 			}),
@@ -3565,7 +3564,11 @@ async function runRunner(
 	let announced = false;
 	// A child timeout that left no usable result says what happens next, on the
 	// inline notice channel and in the turn-end failure note.
-	const noteTimeout = (result: RunnerResult): RunnerResult => {
+	const noteTimeout = (run: RunnerResult): RunnerResult => {
+		const result: RunnerResult =
+			childTimedOut && !hasUsableResult(run)
+				? { ...run, spawnTimedOut: true }
+				: run;
 		const note = options.retry
 			? RETRY_EXHAUSTED_NOTE
 			: reserved && RETRY_PENDING_NOTE;
@@ -3576,6 +3579,7 @@ async function runRunner(
 			diagnostics: result.diagnostics,
 			semantic: result.semantic,
 			failureKind: "timeout",
+			spawnTimedOut: true,
 			failureMessage: note,
 			withheldNotice: `${runner.id}: ${note}`,
 		};
