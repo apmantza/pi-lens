@@ -19,7 +19,7 @@ import type {
 } from "../types.js";
 import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
+import { resolveRunnerCwdWithReason, resolveToolCwd } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import { classifyRunOutcome } from "./utils/spawn-outcome.js";
@@ -102,6 +102,13 @@ const rustClippyRunner: RunnerDefinition = {
 	appliesTo: ["rust"],
 	priority: PRIORITY.SPECIALIZED_ANALYSIS,
 	timeoutMs: 90_000,
+	// The same marker walk `run()` gates on, so `effective_config` names no
+	// clippy that would only skip.
+	requiresConfig: (cwd) =>
+		resolveToolCwd("runner", "rust-clippy", join(cwd, "lib.rs"), {
+			cwd,
+			suppressTelemetry: true,
+		}).marker === "Cargo.toml",
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Resolve cargo path using platform-aware lookup (handles ~/.cargo/bin on Windows)
