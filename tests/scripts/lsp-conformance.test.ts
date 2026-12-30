@@ -2857,6 +2857,7 @@ describe("per-flag evidence (#6279)", () => {
 			replyOrdering: true,
 			resendRecheck: true,
 			createdFileNotice: true,
+			timedOutPull: true,
 		};
 		const infoFlags = [
 			"echoesOwnNotice",

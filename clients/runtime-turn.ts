@@ -206,6 +206,7 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import {
 	absorbLatePrimaryBlockers,
+	hasStoredLateAnswer,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
 	startLateReads,
@@ -1528,6 +1529,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// the ordinary freshness gate and delivery cache can run. Max-cycle cleanup
 	// below intentionally remains a terminal reset; its pending work stays in
 	// the bounded handoff store for the next eligible turn.
+	// #6162: set when only a stored late answer keeps a quiet turn going; that
+	// turn reads it and sends no request of its own.
+	let storedLateOnly = false;
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -1562,8 +1566,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
-		)
-			return;
+		) {
+			const storedPeekSignal = deps.signal;
+			const stored = await bounded(hasStoredLateAnswer(), {
+				ms: HOOK_WALL_BUDGET_MS.turn_end,
+				signal: storedPeekSignal,
+				hook: "turn_end",
+				label: "stored-late-answer-peek",
+			});
+			if (stored !== true) return;
+			storedLateOnly = true;
+		}
 	}
 
 	// #5700 (B3): an edit turn restarts the idle window instead of cancelling
@@ -1984,20 +1997,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6560: a blocker of an unchanged file whose import changed is checked
 	// again first, so the drain below settles the answer in this turn.
 	const recheckSignal = deps.signal;
-	await bounded(
-		recheckBlockersOfChangedImports(runtime, cwd, {
-			pi: { getFlag },
-			sessionId,
-			deliverySessionId,
-			sessionGeneration: holdScope,
-		}),
-		{
-			ms: IMPORT_RECHECK_WAIT_MS,
-			signal: recheckSignal,
-			hook: "turn_end",
-			label: "recheckBlockersOfChangedImports",
-		},
-	);
+	// #6162: a stored-only turn starts no tool and sends no server request.
+	if (!storedLateOnly)
+		await bounded(
+			recheckBlockersOfChangedImports(runtime, cwd, {
+				pi: { getFlag },
+				sessionId,
+				deliverySessionId,
+				sessionGeneration: holdScope,
+			}),
+			{
+				ms: IMPORT_RECHECK_WAIT_MS,
+				signal: recheckSignal,
+				hook: "turn_end",
+				label: "recheckBlockersOfChangedImports",
+			},
+		);
 	// Turn-end delivery is deliberately non-blocking. Collect already-settled
 	// results and requeue the rest; the edit path already paid the deferral
 	// decision, so another 2s wait would charge every turn while a runner is
@@ -2578,13 +2593,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: absorb late primaries AFTER the sweep (which would demote them), BEFORE
-	// the snapshot. AbsorbSignal keys this bounded() apart from the scanner's.
+	// CR J3: absorb AFTER the sweep (it would demote), BEFORE the snapshot.
 	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
 		runtime,
 		cwd,
 		sessionId,
 		lateRequested,
+		storedLateOnly,
 	);
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
@@ -4149,7 +4164,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			durationMs: Date.now() - startedAt,
 			metadata,
 		});
-	if (runtime.isStartupScanInFlight("knip")) {
+	if (storedLateOnly) {
+		dbg("turn_end: skipping knip (stored late answers only)");
+	} else if (runtime.isStartupScanInFlight("knip")) {
 		dbg("turn_end: skipping knip (startup scan still in flight)");
 		logKnipRow(cwd, Date.now(), { skipped: true });
 	} else {
@@ -4441,7 +4458,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		try {
 			// #4168 F1: the entry scope, never one read after the knip await.
 			const lateScans = lateDeadCodeScansOf(turnScope);
-			for (const client of deadCodeClients) {
+			for (const client of storedLateOnly ? [] : deadCodeClients) {
 				if (!client.detect(cwd)) {
 					reasons.push(`${client.id}:not_detected`);
 					continue;
@@ -4960,6 +4977,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// `lens_diagnostics` extractor. Enabled with `--lens-turn-end-madge` /
 	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
 	if (
+		!storedLateOnly &&
 		getFlag("lens-turn-end-madge") &&
 		!(await admission.refusal("madge", cwd)) &&
 		(await bounded(depChecker.ensureAvailable(), {
@@ -6249,7 +6267,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	}
 	let reverify: PersistentReverifyResult | undefined;
-	if (getFlag("lens-actionable-warnings")) {
+	if (!storedLateOnly && getFlag("lens-actionable-warnings")) {
 		// #3170: re-verify carried deferred findings before the advisory
 		// assembles — a finding whose file is unchanged re-serves from the
 		// persisted report without ever being re-observed; root-cause-fixed-
@@ -6759,6 +6777,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					confirmBy: lateConfirmBy,
 					signal: deps.signal,
 					requested: lateRequested,
+					storedOnly: storedLateOnly,
 				}),
 			);
 			for (const [lateAuxPath, pairs] of byFile) {
@@ -6889,6 +6908,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						const recoveryContent = readLateAuxContent();
 						const recoveryReadStamp = lateAuxContentReadStamp;
 						if (
+							!storedLateOnly &&
 							recoveryContent !== undefined &&
 							recoveryReadStamp !== undefined
 						) {
@@ -6935,7 +6955,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// empty probe: the scanner is demonstrably alive, just slow.
 						const settled = settleLateAux(pair);
 						countLateAuxSettlement(settled);
-						if (isPrimaryPair && (settled === "rearmed" || settled === "kept"))
+						if (
+							!storedLateOnly &&
+							isPrimaryPair &&
+							(settled === "rearmed" || settled === "kept")
+						)
 							void service.reconcilePendingPrimaryOpen(
 								lateAuxPath,
 								pair.serverId,
@@ -7645,7 +7669,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// copies those, and a reminder brings them back after a compaction).
 		const told =
 			transcript === undefined
-				? sameAsLast
+				? // #6162: a quiet turn has no file set to set two messages apart;
+					// a late row it prints is news, as below.
+					sameAsLast && !(storedLateOnly && printedRows.length > 0)
 				: // #6623: a late row it prints is news, though the words are the same:
 					// its file was written since they were told.
 					printedRows.length === 0 &&

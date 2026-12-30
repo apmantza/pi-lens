@@ -56,6 +56,11 @@ export const RubyServer: LSPServerInfo = {
 		images: ["ruby.exe"],
 	},
 	id: "ruby",
+	// #6162: ruby-lsp 0.26.11 parses on receipt and applies didChange later, so
+	// a pull read together with the edit answers 0 items and caches them. Left
+	// open past our limit, the next pull stayed empty; cancelled, it returned
+	// the 3 errors (server stopped while both were sent).
+	timedOutPull: "cancel",
 	idleEviction: "unmeasured",
 	role: "language",
 	deviations: {
