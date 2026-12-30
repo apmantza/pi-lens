@@ -5017,6 +5017,7 @@ async function pullDiagnosticSource(
 			asked,
 			pullOutcome.report,
 			pullOutcome.attempt.statusAtSend,
+			false,
 		) ?? { status: "unavailable" }
 	);
 }
@@ -5053,6 +5054,7 @@ function storePullReport(
 	asked: PullAsked,
 	report: PullReport,
 	statusAtSend: LSPClientState["serverStatus"],
+	late: boolean,
 ): PullSourceOutcome | undefined {
 	const {
 		filePath,
@@ -5126,6 +5128,7 @@ function storePullReport(
 						relatedNormalized,
 						identifier,
 						asked.sentSerial,
+						late,
 					)
 				)
 					continue;
@@ -5221,6 +5224,7 @@ function storeLatePullReply(
 						asked,
 						report as PullReport,
 						attempt.statusAtSend,
+						true,
 					)
 				: undefined;
 			recordLatePullAnswer({

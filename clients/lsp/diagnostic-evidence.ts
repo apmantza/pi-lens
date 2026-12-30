@@ -505,21 +505,23 @@ export function takeAnswerSerial(): number {
 }
 
 /** #6162: whether a report sent at `sentSerial` is too old for a path it did
- *  not ask about: the path was resynced or closed since, or the same source has
- *  a newer answer for it. A push or another source never counts: their findings
- *  are stored beside this source's, not over them. */
+ *  not ask about: the path was resynced or closed since. A `late` report, one
+ *  past our limit, also yields to an answer the same source gave after the send;
+ *  in time, the last answer wins. A push or another source never counts: their
+ *  findings are stored beside this source's, not over them. */
 export function movedSinceSerial(
 	state: LSPClientState,
 	normalizedPath: string,
 	identifier: string | undefined,
 	sentSerial: number,
+	late: boolean,
 ): boolean {
 	const answered = dataOf(state).pullAnswerSerials?.get(
 		pullSourceKey(normalizedPath, identifier),
 	);
 	return (
 		pullGenerationFor(state, normalizedPath) > sentSerial ||
-		(answered ?? 0) > sentSerial
+		(late && (answered ?? 0) > sentSerial)
 	);
 }
 
