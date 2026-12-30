@@ -1,20 +1,17 @@
 /**
- * `languages.php.lint {tools:[phpstan], mode:"all"}` runs phpstan (#195, #5838
- * r6 G1).
+ * phpstan runs beside a clean `php -l` (#6742), and `languages.php.lint`
+ * (#195) keeps its meaning.
  *
- * RECURRENCE THIS PREVENTS: PHP's plan holds `lsp`, `php-lint` and `phpstan`
- * in one fallback group, and `lsp`/`php-lint` are not selectable linters, so
- * a clean `php -l` (or a clean language server) ended the group before
- * `phpstan` started: `lint.mode: "all"` ("runs every listed linter") never ran
- * the one linter the operator listed. `orderLintFallback` now lifts a listed
- * linter that sits behind a non-selectable runner into its own `all` group.
+ * RECURRENCE THIS PREVENTS: PHP's plan held `lsp`, `php-lint` and `phpstan`
+ * in one fallback group, so a clean `php -l` (or a clean language server)
+ * ended the group before `phpstan` started, on every file that parses. A
+ * configured phpstan project reported nothing.
  *
  * Production path: the real `dispatchLintDetailed`, the real `php-lint` and
  * `phpstan` runners, real config files on disk; `php` and `phpstan` are fake
  * executables on PATH that log every call, so the log is the independent
- * witness of what ran. Language servers are off (`--no-lsp`), which makes
- * `php-lint` the group's first runner, as it is whenever no PHP server is
- * installed.
+ * witness of what ran. Language servers are off (`--no-lsp`); the group
+ * split with them on is pinned in plan-exposure.test.ts.
  */
 
 import * as fs from "node:fs";
@@ -89,51 +86,62 @@ async function lintPhp(): Promise<{
 	};
 }
 
-describe("languages.php.lint mode all reaches a listed linter behind php-lint (#5838 r6 G1)", () => {
+describe("phpstan on a PHP file that parses (#6742)", () => {
 	beforeEach(() => {
 		installFakeBinaries();
-		fx.writeFile("phpstan.neon", "parameters:\n  level: 1\n");
 	});
 	afterEach(() => {
 		callLog = "";
 	});
 
-	// G1a: the no-policy control. A clean php-lint ends the group and phpstan
-	// stays unrun, as on master; the arm also proves the fake `php` is reached.
-	it("no policy: a clean php -l ends the group; phpstan does not run", async () => {
+	const withConfig = () =>
+		fx.writeFile("phpstan.neon", "parameters:\n  level: 1\n");
+
+	it("no policy: a clean php -l does not stop phpstan", async () => {
+		withConfig();
 		const { runners, output } = await lintPhp();
 		expect(runners).toContain("php-lint:succeeded");
-		expect(calls("php")).toBeGreaterThan(0);
+		expect(calls("phpstan")).toBe(1);
+		expect(output).toContain("PHPSTAN-FINDING");
+	}, 30_000);
+
+	it("no phpstan config: phpstan is not spawned and says nothing", async () => {
+		const { runners, output } = await lintPhp();
+		expect(runners).toContain("phpstan:skipped");
 		expect(calls("phpstan")).toBe(0);
-		expect(output).not.toContain("PHPSTAN-FINDING");
+		expect(output).not.toContain("phpstan");
 	}, 30_000);
 
-	// G1b: the default mode is `all`.
-	it("tools [phpstan] (default mode all): php-lint and phpstan both run", async () => {
-		fx.writeProject({ languages: { php: { lint: { tools: ["phpstan"] } } } });
-		const { runners, output } = await lintPhp();
-		expect(runners).toContain("php-lint:succeeded");
-		expect(calls("phpstan")).toBe(1);
-		expect(output).toContain("PHPSTAN-FINDING");
-	}, 30_000);
+	it.each([undefined, "all"])(
+		"tools [phpstan] mode %s: php-lint and phpstan both run",
+		async (mode) => {
+			withConfig();
+			fx.writeProject({
+				languages: { php: { lint: { tools: ["phpstan"], mode } } },
+			});
+			const { runners, output } = await lintPhp();
+			expect(runners).toContain("php-lint:succeeded");
+			expect(calls("phpstan")).toBe(1);
+			expect(output).toContain("PHPSTAN-FINDING");
+		},
+		30_000,
+	);
 
-	// G1c
-	it("tools [phpstan] mode all: phpstan runs", async () => {
-		fx.writeProject({
-			languages: { php: { lint: { tools: ["phpstan"], mode: "all" } } },
-		});
-		const { output } = await lintPhp();
-		expect(calls("phpstan")).toBe(1);
-		expect(output).toContain("PHPSTAN-FINDING");
-	}, 30_000);
-
-	// G1d: the documented workaround stays as it was.
-	it("tools [phpstan] mode fallback: phpstan runs, as before", async () => {
+	it("tools [phpstan] mode fallback: phpstan runs", async () => {
+		withConfig();
 		fx.writeProject({
 			languages: { php: { lint: { tools: ["phpstan"], mode: "fallback" } } },
 		});
 		const { output } = await lintPhp();
 		expect(calls("phpstan")).toBe(1);
 		expect(output).toContain("PHPSTAN-FINDING");
+	}, 30_000);
+
+	// An empty list runs no linter (#195): the new group is governed too.
+	it("tools []: phpstan is not spawned", async () => {
+		withConfig();
+		fx.writeProject({ languages: { php: { lint: { tools: [] } } } });
+		await lintPhp();
+		expect(calls("phpstan")).toBe(0);
 	}, 30_000);
 });
