@@ -34,9 +34,11 @@
  * The cap is shared by auxiliaries and by every primary that missed a wait
  * (#6094 slice 3), by every primary whose answer an edit's touch received
  * (the server may still replace it), and by every dependent file a cascade could
- * not confirm (#6745, {@link oweDependentAnswer}). Past it the oldest pair that owes nothing
- * and told nothing leaves first; then the oldest pair. An evicted primary that
- * still owed an answer, or held one nobody was told, is counted as `late-primary-pair-evicted`.
+ * not confirm (#6745, {@link oweDependentAnswer}). Past it the oldest pair that
+ * owes nothing and told nothing leaves first, then the oldest pair, also when
+ * every pair told an error: its commit hold then ends with the next edit's
+ * answer. An evicted primary that still owed an answer, or held one nobody was
+ * told, is counted as `late-primary-pair-evicted`.
  * Keys fold through `normalizeEphemeralMapKey`: this is a hot single-process
  * index whose keys are produced by this same process's touch path, so the
  * cheap ephemeral normalizer is the lifetime-appropriate choice per the
@@ -69,6 +71,7 @@ import {
 	lateFindingKey,
 } from "../dispatch/utils/lsp-diagnostics.js";
 import type { LSPDiagnostic } from "./client.js";
+import { demoteEnvironmentGapDiagnostics } from "./environment-gap.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
 export const MAX_PENDING_AUX_ENTRIES = 50;
@@ -176,7 +179,7 @@ export interface PendingAuxCoverageEntry {
 	readonly lastRearmedAtMs?: number;
 	/**
 	 * #6745: when a later edit of another file asked the same question about
-	 * the same bytes ({@link oweDependentAnswer}). `markedAtMs` stays.
+	 * the same bytes. `markedAtMs` stays. Read through {@link questionAskedAt}.
 	 */
 	readonly askedAgainAtMs?: number;
 	readonly rearmCount?: number;
@@ -210,6 +213,35 @@ export interface PendingAuxCoverageEntry {
 	 * starts with what its touch returned inline, empty for a clean (#6094).
 	 */
 	readonly toldKeys?: ReadonlySet<string>;
+}
+
+/**
+ * #6745: when the question a publication answers was asked: the latest one
+ * asked before it, or the latest of all when no publication is named. Every
+ * reader that compares a time with the pair's question asks here. `markedAtMs`
+ * alone is the baseline of what was told ({@link hasNewerLatePublication}): an
+ * untold answer to the first of two questions must still be told. A mark newer
+ * than `askedAgainAtMs` is a later question, about newer text.
+ */
+export function questionAskedAt(
+	pair: PendingAuxCoverageEntry,
+	publishedAt = Number.POSITIVE_INFINITY,
+): number {
+	const again = pair.askedAgainAtMs ?? 0;
+	return again > pair.markedAtMs && publishedAt > again
+		? again
+		: pair.markedAtMs;
+}
+
+/** #6094: the keys of the rows a language server's answer tells the agent. */
+export function primaryFindingKeys(
+	diags: readonly LSPDiagnostic[],
+	filePath: string,
+): string[] {
+	return convertLspDiagnostics(
+		demoteEnvironmentGapDiagnostics([...diags], { filePath }),
+		filePath,
+	).map(lateFindingKey);
 }
 
 /** One delivered answer: the findings it held, and its publication time. */
@@ -540,7 +572,8 @@ function evictOnePair(): void {
 		pairs.find(
 			(candidate) =>
 				!candidate.carried &&
-				(candidate.noAnswerDue || candidate.toldKeys?.size === 0),
+				!candidate.toldKeys?.size &&
+				(candidate.noAnswerDue || candidate.toldKeys),
 		) ?? pairs[0];
 	if (!pair) return;
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
@@ -897,6 +930,32 @@ export function oweDependentAnswer(
 }
 
 /**
+ * #6745: an edit asked about `filePath` again, and its cascade told the answer
+ * in time. A pair an earlier edit left keeps waiting for the answer that
+ * releases its blocker; without the new time, the error the cascade just told
+ * reads as older than this edit. No pair, nothing owed.
+ */
+export function dependentAnswered(
+	filePath: string,
+	askedAtMs: number,
+	sessionId: string | undefined,
+): void {
+	const file = normalizeEphemeralMapKey(filePath);
+	// Collected first: storing a pair again puts it last in the map.
+	const asked = [...pending].filter(
+		([, pair]) =>
+			pair.role === "primary" &&
+			(pair.sessionId ?? sessionId) === sessionId &&
+			normalizeEphemeralMapKey(pair.filePath) === file,
+	);
+	for (const [key, pair] of asked)
+		storeEntry(
+			key,
+			clonePendingPair(pair, () => ({ ...pair, askedAgainAtMs: askedAtMs })),
+		);
+}
+
+/**
  * #6094: the client is about to clear its answer for this file, because new
  * text goes out. Keep what it published and nobody was told on the pair: a
  * server that does not publish an unchanged set again never repeats it. Every
@@ -920,9 +979,7 @@ export function carryUntoldFindings(
 	for (const [key, pair] of pairs) {
 		const { carried: _older, ...rest } = pair;
 		const untold = diags.filter((d) =>
-			convertLspDiagnostics([d], filePath).some(
-				(finding) => !pair.toldKeys?.has(lateFindingKey(finding)),
-			),
+			primaryFindingKeys([d], filePath).some((key) => !pair.toldKeys?.has(key)),
 		);
 		storeEntry(
 			key,

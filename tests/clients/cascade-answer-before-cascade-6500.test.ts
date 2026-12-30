@@ -25,12 +25,15 @@ import {
 import { resetLateDelta } from "../../clients/dispatch/late-delta.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import { hashContentBytes } from "../../clients/content-stamp.js";
+import { MTIME_DRIFT_TOLERANCE_MS } from "../../clients/freshness.js";
 import { getFormatService } from "../../clients/format-service.js";
 import { resolvePiLensFlag } from "../../clients/lens-config.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
 import { LSPService } from "../../clients/lsp/index.js";
 import { launchLSP } from "../../clients/lsp/launch.js";
 import {
+	MAX_PENDING_AUX_ENTRIES,
+	oweDependentAnswer,
 	peekLatePrimaryPairsToSettle,
 	resetPendingAuxiliaryCoverage,
 } from "../../clients/lsp/pending-aux-coverage.js";
@@ -44,6 +47,7 @@ import {
 import {
 	absorbLatePrimaryBlockers,
 	collectSettledLateAnswers,
+	hasStoredLateAnswer,
 	reconcileLateAnswer,
 } from "../../clients/late-answer-drain.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
@@ -58,6 +62,10 @@ import { RUNTIME_CONFIG } from "../../clients/runtime-config.js";
 import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import { dispatchEditedLine } from "../support/late-delta-dispatch.js";
 import { installLspService } from "../support/lsp-service-seam.js";
+import {
+	clearWidgetState,
+	getFileDiagnostics,
+} from "../../clients/widget-state.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 vi.mock("../../clients/dispatch/integration.js", async (importOriginal) => ({
@@ -93,6 +101,7 @@ afterEach(async () => {
 	resetCascadePendingNeighbors();
 	resetLateDelta();
 	resetPendingAuxiliaryCoverage();
+	clearWidgetState();
 	env.cleanup();
 });
 
@@ -868,3 +877,81 @@ it("waits for no answer from a server that is gone (#6745)", async () => {
 	expect(owners(importer)).toEqual([]);
 	expect(await endTurn()).toBe("");
 });
+
+// Longer than the freshness gate forgives, so the order of two steps shows.
+const gap = () =>
+	new Promise((resolve) => setTimeout(resolve, 3 * MTIME_DRIFT_TOLERANCE_MS));
+
+it("an error the second edit's cascade told in time is not told again as stale (#6745)", async () => {
+	const { change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	await change(AFTER_AGAIN, undefined, undefined, () => say(BROKEN));
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	// The commit is held, so the next turn says the blocker once, as current.
+	expect(await commit()).toBe(true);
+	const next = await endTurn();
+	expect(next).not.toContain(STALE_LINE_MARKER);
+	expect(next).toContain("STOP");
+	expect(await endTurn()).toBe("");
+}, 20_000);
+
+it("a new error is current at its first telling after the dependent's text changed (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	await change(AFTER_AGAIN);
+	await gap();
+	fs.appendFileSync(importer, "// written outside pi\n");
+	await gap();
+	await change(AFTER_AGAIN + "\n", undefined, undefined, () => say([]));
+	await endTurn();
+	await gap();
+	await say(BROKEN);
+	expect(await commit()).toBe(true);
+	const told = await endTurn();
+	expect(told).toContain(ERROR);
+	expect(told).not.toContain(STALE_LINE_MARKER);
+}, 20_000);
+
+it("a late clean answer ends the panel's row of an error a cascade told in time (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	await change(AFTER_AGAIN, undefined, undefined, () => say(BROKEN));
+	await endTurn();
+	expect(getFileDiagnostics(importer)).toHaveLength(1);
+	await gap();
+	await change(BEFORE);
+	await endTurn();
+	await gap();
+	await say([]);
+	await endTurn();
+	expect(getFileDiagnostics(importer)).toEqual([]);
+}, 20_000);
+
+it("releases the commit when the repair is told after 50 other dependents were asked about (#6745)", async () => {
+	const { change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await say(BROKEN);
+	await endTurn();
+	for (let i = 0; i < MAX_PENDING_AUX_ENTRIES; i += 1)
+		oweDependentAnswer(
+			path.join(env.tmpDir, `other${i}.go`),
+			"scripted",
+			Date.now(),
+			"session-6745",
+		);
+	expect(await commit()).toBe(true);
+	await gap();
+	await say([]);
+	expect(await commit()).toBe(false);
+}, 20_000);
+
+it("a stored answer to another session is no reason to read on a quiet turn (#6745)", async () => {
+	const { change, say } = await lateDependent();
+	await change(AFTER, "other-6745");
+	await say(BROKEN);
+	expect(await hasStoredLateAnswer("session-6745")).toBe(false);
+	expect(await hasStoredLateAnswer("other-6745")).toBe(true);
+}, 20_000);

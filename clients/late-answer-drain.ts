@@ -29,12 +29,15 @@ import {
 } from "./dispatch/utils/lsp-diagnostics.js";
 import { testGateRole } from "./file-role.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
+import { demoteEnvironmentGapDiagnostics } from "./lsp/environment-gap.js";
 import {
 	type DeliveredLateAnswer,
 	type PendingAuxCoverageEntry,
 	consumeSettledPendingPair,
 	hasDeliveredAnswer,
 	hasNewerLatePublication,
+	isForeignDrainedPair,
+	questionAskedAt,
 	peekLatePrimaryPairsToSettle,
 	isStoredPendingAuxiliaryPair,
 	isAuxBacklogPublished,
@@ -221,7 +224,7 @@ function recordJudgedAnswer(
 		pair.serverId,
 		verdict.kind === "answered" && !aboutOther ? verdict.kept : [],
 		{
-			readAtMs: pair.markedAtMs,
+			readAtMs: questionAskedAt(pair, entry?.publishedAt),
 			proven:
 				diskHash !== undefined &&
 				answer !== undefined &&
@@ -252,7 +255,7 @@ function judgeAnswer(args: {
 		// later mark belongs to the missing generation.
 		return !isPrimaryPair &&
 			entry.demotedAt !== undefined &&
-			pair.markedAtMs <= entry.demotedAt
+			questionAskedAt(pair) <= entry.demotedAt
 			? { kind: "demoted" }
 			: { kind: "gone" };
 	}
@@ -284,6 +287,7 @@ function judgeAnswer(args: {
 		...judgeLateFindings({
 			...args,
 			diags: entry.diags,
+			publishedAt: entry.publishedAt,
 			partial: partial || entry.unconfirmed === true,
 		}),
 		aboutHash: entry.aboutHash,
@@ -348,7 +352,8 @@ function latePrimaryAnswerUnsettled(
 	const { progressBeginGraceMs: grace, workDoneProgress } = getStrategy(
 		pair.serverId,
 	);
-	if (grace !== undefined && Date.now() - pair.markedAtMs < grace) return true;
+	if (grace !== undefined && Date.now() - questionAskedAt(pair) < grace)
+		return true;
 	return (
 		workDoneProgress === true &&
 		entry.diags.length === 0 &&
@@ -360,13 +365,18 @@ function latePrimaryAnswerUnsettled(
 function judgeLateFindings(args: {
 	pair: PendingAuxCoverageEntry;
 	diags: LSPDiagnostic[];
+	publishedAt?: number | undefined;
 	cwd: string;
 	readContent: () => string | undefined;
 	quiet?: boolean;
 	partial: boolean;
 }): LateAnswerJudged {
-	const { pair, diags: rawDiags, cwd, readContent, partial } = args;
+	const { pair, cwd, readContent, partial } = args;
 	const isPrimaryPair = pair.role === "primary";
+	// #4532: a missing install blocks no more here than in time.
+	const rawDiags = isPrimaryPair
+		? demoteEnvironmentGapDiagnostics(args.diags, { filePath: pair.filePath })
+		: args.diags;
 	const nothing = (missing: number, stale: number, auxSuppressed: number) => ({
 		kind: stale > 0 ? ("stale" as const) : ("answered" as const),
 		live: 0,
@@ -405,7 +415,7 @@ function judgeLateFindings(args: {
 		sources: {
 			[source]: {
 				findings: retained,
-				scannedAt: pair.markedAtMs,
+				scannedAt: questionAskedAt(pair, args.publishedAt),
 				citedPath: () => pair.filePath,
 			},
 		},
@@ -454,21 +464,6 @@ export function untoldLateFindings(
 	kept: readonly Diagnostic[],
 ): Diagnostic[] {
 	return kept.filter((d) => !pair.toldKeys?.has(lateFindingKey(d)));
-}
-
-/**
- * When the question this answer is to was asked. #6745: a later edit can ask
- * a pair's question again; an answer published after that has read the edit, so
- * the edit is no change after it.
- */
-function questionAskedAt(
-	pair: PendingAuxCoverageEntry,
-	publishedAt: number | undefined,
-): number {
-	const again = pair.askedAgainAtMs;
-	return again !== undefined && (publishedAt ?? 0) > again
-		? again
-		: pair.markedAtMs;
 }
 
 /** The record of a delivered answer that {@link untoldLateFindings} reads. */
@@ -1646,8 +1641,7 @@ export async function dependentsAnsweredSince(
 					new Set([pair.serverId]),
 				)
 			).get(pair.serverId);
-			const askedAt = pair.askedAgainAtMs ?? pair.markedAtMs;
-			if (!((entry?.publishedAt ?? 0) > askedAt)) return;
+			if (!((entry?.publishedAt ?? 0) > questionAskedAt(pair))) return;
 			const bytes = readBytes(pair.filePath);
 			const { deliveredAnswerAtMs: _told, ...untold } = pair;
 			const verdict = judgeAnswer({
@@ -1671,12 +1665,16 @@ export async function dependentsAnsweredSince(
 }
 
 /**
- * #6162, #6745: is a stored answer waiting that this turn could tell? A turn
+ * #6162, #6745: is a stored answer waiting that this session could tell? A turn
  * that edited nothing returns early unless one is. Reads the client's cache
  * only; with no pair it costs one map walk.
  */
-export async function hasStoredLateAnswer(): Promise<boolean> {
-	const pairs = peekLatePrimaryPairsToSettle();
+export async function hasStoredLateAnswer(
+	sessionId: string | undefined,
+): Promise<boolean> {
+	const pairs = peekLatePrimaryPairsToSettle().filter(
+		(pair) => !isForeignDrainedPair(pair, sessionId),
+	);
 	if (pairs.length === 0) return false;
 	const service = peekOwnedLspService<LateAnswerService>();
 	if (!service) return false;

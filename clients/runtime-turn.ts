@@ -827,7 +827,7 @@ async function composeTurnEnd(
 					?.sessionId !== quietSessionId)
 		) {
 			const storedPeekSignal = deps.signal;
-			const stored = await bounded(hasStoredLateAnswer(), {
+			const stored = await bounded(hasStoredLateAnswer(quietSessionId), {
 				ms: HOOK_WALL_BUDGET_MS.turn_end,
 				signal: storedPeekSignal,
 				hook: "turn_end",

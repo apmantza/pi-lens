@@ -125,7 +125,10 @@ import {
 	serverCanBeAskedAgain,
 	isTierAwareCascadeEnabled,
 } from "../lsp/cascade-tier.js";
-import { oweDependentAnswer } from "../lsp/pending-aux-coverage.js";
+import {
+	dependentAnswered,
+	oweDependentAnswer,
+} from "../lsp/pending-aux-coverage.js";
 import { statFindingPath } from "../freshness.js";
 import type { CascadeCapture } from "../runtime-coordinator.js";
 import {
@@ -2266,6 +2269,12 @@ export async function computeCascadeForFile(
 		// #4487: the selected neighbours freshly observed by this run, clean
 		// or not (`CascadeRun.observedNeighborPaths`).
 		const observedPaths: string[] = [];
+		/** This run has the neighbour's answer to the edit. */
+		const noteObserved = (neighborPath: string): void => {
+			observedPaths.push(neighborPath);
+			if (sessionOwner?.scope.isLive() !== false)
+				dependentAnswered(neighborPath, editSentAt, options.sessionId);
+		};
 		// #4485: selected neighbours the run does not cover, by the server asked
 		// and by WHY (`CascadeRun.unconfirmed`).
 		const unconfirmedByServer = new Map<
@@ -2448,7 +2457,7 @@ export async function computeCascadeForFile(
 				const diags = cascadeDisplay(entry.diags, neighborPath);
 				producedLspData = true;
 				passiveSnapshotHits++;
-				observedPaths.push(neighborPath);
+				noteObserved(neighborPath);
 				const durationMs = Date.now() - neighborStart;
 
 				logCascade({
@@ -2638,7 +2647,7 @@ export async function computeCascadeForFile(
 												content,
 											);
 											producedLspData = true;
-											observedPaths.push(neighborPath);
+											noteObserved(neighborPath);
 											const durationMs = Date.now() - neighborStart;
 											logCascade({
 												phase: "neighbor_touch",
@@ -3058,7 +3067,7 @@ export async function computeCascadeForFile(
 
 						// #1899: the A5 same-write cache write stood here.
 						if (coldLoadingServerIds.length === 0) producedLspData = true;
-						if (confirmed) observedPaths.push(neighborPath);
+						if (confirmed) noteObserved(neighborPath);
 
 						logCascade({
 							phase: "neighbor_touch",

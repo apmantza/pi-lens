@@ -44,10 +44,6 @@ import {
 	isOptInAuxiliaryServerId,
 	dropExcludedServers,
 } from "../dispatch/auxiliary-lsp.js";
-import {
-	convertLspDiagnostics,
-	lateFindingKey,
-} from "../dispatch/utils/lsp-diagnostics.js";
 import { publishDiskChangeChunked } from "../disk-changes.js";
 import { emitBounded } from "../bounded-telemetry.js";
 import { logLatency } from "../latency-logger.js";
@@ -97,6 +93,7 @@ import {
 	pendingPairGivenUpReason,
 	pendingPairServed,
 	peekLatePrimaryPairsToSettle,
+	primaryFindingKeys,
 } from "./pending-aux-coverage.js";
 import { readBoundedFileAsync } from "../bounded-file-read.js";
 import {
@@ -7776,9 +7773,7 @@ export class LSPService {
 										entry.client.hasActiveProgress?.() === true
 											? undefined
 											: inline.publishedAt,
-									keys: convertLspDiagnostics(inline.diags, filePath).map(
-										lateFindingKey,
-									),
+									keys: primaryFindingKeys(inline.diags, filePath),
 								},
 						entry.client.getDocumentChangedAtMs?.(filePath),
 						{

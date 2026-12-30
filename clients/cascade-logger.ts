@@ -78,10 +78,10 @@ export interface CascadeLogEntry {
 /**
  * #2219 (the #2141 class): call sites across `dispatch/integration.ts`,
  * `runtime-turn.ts`, and `runtime-coordinator.ts` feed a mix of raw
- * `filePath`/`cwd` params and the `"<quiet-window>"` sentinel. Normalize once here, the single emit seam —
- * same pattern as `review-graph-logger.ts`'s `logReviewGraph`, guarded via
- * `normalizeLoggedPath` so the non-path sentinel passes through unchanged
- * instead of being resolved against the process cwd.
+ * `filePath`/`cwd` params and the `"<quiet-window>"` sentinel. Normalize once
+ * here, the single emit seam: same pattern as `review-graph-logger.ts`'s
+ * `logReviewGraph`, guarded via `normalizeLoggedPath` so the non-path sentinel
+ * passes through unchanged instead of being resolved against the process cwd.
  */
 export function logCascade(entry: CascadeLogEntry): void {
 	if (isTestMode()) {

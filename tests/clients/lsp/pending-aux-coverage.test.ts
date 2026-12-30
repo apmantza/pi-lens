@@ -911,6 +911,29 @@ describe("the answer a dependent's server owes (#6745)", () => {
 	const DEPENDENT = "/p/user.go";
 	const pairs = () => peekLatePrimaryPairsToSettle();
 
+	// Recurrence (#6769 review F4): the pair behind a live blocker went first,
+	// and the server's clean answer no longer released the commit.
+	it("evicts a pair that told an error after those that told and owe nothing", () => {
+		const files = () => pairs().map((pair) => pair.filePath);
+		const tell = (file: string) => {
+			oweDependentAnswer(file, "gopls", 100, "s1", 50);
+			keepSettledPrimaryPair(pairs().at(-1)!, {
+				publishedAtMs: 200,
+				keys: ["k"],
+			});
+		};
+		tell("/p/told-0.go");
+		for (let i = 1; i <= MAX_PENDING_AUX_ENTRIES; i += 1)
+			oweDependentAnswer(`/p/owed-${i}.go`, "gopls", 100, "s1", 50);
+		expect(files()).toContain("/p/told-0.go");
+		expect(files()).not.toContain("/p/owed-1.go");
+		for (let i = 1; i <= MAX_PENDING_AUX_ENTRIES; i += 1)
+			tell(`/p/told-${i}.go`);
+		expect(files()).toHaveLength(MAX_PENDING_AUX_ENTRIES);
+		expect(files()).not.toContain("/p/told-0.go");
+		expect(files()).toContain("/p/told-1.go");
+	});
+
 	it("keeps the first question's mark, and starts its time limit again", () => {
 		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
 		oweDependentAnswer(DEPENDENT, "gopls", 900, "s1", 50);
