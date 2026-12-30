@@ -474,6 +474,8 @@ describe.skipIf(process.platform === "win32")(
 				clippyRunner,
 			);
 			expect(row?.skipReason).toBe("build-failed");
+			// A failed plain run is not widened.
+			expect(cargoRuns()).toHaveLength(1);
 		});
 
 		it.each([

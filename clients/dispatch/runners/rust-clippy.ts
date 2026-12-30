@@ -131,9 +131,7 @@ const rustClippyRunner: RunnerDefinition = {
 		// with a `#[panic_handler]` fails it with E0152), so it runs only for a
 		// file a successful plain run did not compile.
 		const widened =
-			pass.diagnostics.length === 0 &&
 			pass.outcome.status === 0 &&
-			pass.report.kind !== "not-a-report" &&
 			!compiledFile(pass.artifacts, absEdited, true);
 		if (widened) {
 			const left = CLIPPY_BUDGET_MS - (Date.now() - started);
