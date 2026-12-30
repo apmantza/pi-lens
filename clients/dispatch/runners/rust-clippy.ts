@@ -88,6 +88,15 @@ function refreshClippyProbe(cargoExe: string) {
 	return created;
 }
 
+/** Session fact: this crate's test build ran out of time. It says how slow a
+ *  crate is, never whether clippy is available. */
+const slowTestBuildFact = (cargoDir: string) =>
+	`session.clippyWideTimedOut:${cargoDir}`;
+
+function noteSlowTestBuild(ctx: DispatchContext, cargoDir: string): void {
+	ctx.facts.setSessionFact(slowTestBuildFact(cargoDir), true);
+}
+
 const rustClippyRunner: RunnerDefinition = {
 	id: "rust-clippy",
 	appliesTo: ["rust"],
@@ -208,12 +217,14 @@ const rustClippyRunner: RunnerDefinition = {
 			const left = CLIPPY_BUDGET_MS - (Date.now() - started);
 			// #6735: the test build's own timeout pauses nothing. A slow crate is
 			// remembered instead, and the plain run keeps working.
-			const slow = `session.clippyWideTimedOut:${cargoDir}`;
-			if (left < CLIPPY_WIDEN_MIN_MS || ctx.facts.hasSessionFact(slow))
+			if (
+				left < CLIPPY_WIDEN_MIN_MS ||
+				ctx.facts.hasSessionFact(slowTestBuildFact(cargoDir))
+			)
 				return skipped("not-tried");
 			pass = await runClippy(["--all-targets"], left, false);
 			if (pass.result.failure === "timeout") {
-				ctx.facts.setSessionFact(slow, true);
+				noteSlowTestBuild(ctx, cargoDir);
 				if (pass.diagnostics.length === 0) return skipped("not-tried");
 			}
 		}
