@@ -704,7 +704,10 @@ import {
 } from "../clients/cascade-format.js";
 import { getDegradationSummary } from "../clients/degradation-ledger.js";
 import { HOOK_WALL_BUDGET_MS } from "../clients/hook-budgets.js";
-import { exportWidgetState } from "../clients/widget-state.js";
+import {
+	exportWidgetState,
+	getFileDiagnostics,
+} from "../clients/widget-state.js";
 import { removeTempDirSync } from "./clients/test-utils.js";
 import {
 	makeContextWithSystemEvent,
@@ -5298,13 +5301,17 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 				const quiet = await s.write(c.silenced + "\n");
 				expect(quiet).not.toContain("🔴 STOP");
 				expect(await s.commitBlocked()).toBe(true);
+				// One problem, one row: the server's held-back copy is that blocker.
+				expect(getFileDiagnostics(s.target)).toHaveLength(1);
 				expect(
 					await s.write(c.silenced + "\nexport const b = 2;\n"),
 				).not.toContain("🔴 STOP");
 				expect(await s.commitBlocked()).toBe(true);
 				// The server not answering is not the server going quiet.
 				boundary.lsp.mode = "inconclusive";
-				await s.write(c.silenced + "\nexport const b = 3;\n");
+				expect(await s.write(c.silenced + "\nexport const b = 3;\n")).toContain(
+					"typescript gave no verdict",
+				);
 				expect(await s.commitBlocked()).toBe(true);
 				boundary.lsp.mode = "answer";
 				await s.write("export const ok = 1;\n");
@@ -5359,7 +5366,6 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		await s.write("ERR_ME();\n");
 		boundary.linters.severity = 2;
 		const quiet = await s.write("ERR_ME(); // ts-quiet\n");
-		console.error("QUIET", quiet, await s.commitBlocked());
 		expect(quiet).toContain("🔴 STOP — 1 issue(s)");
 		expect(quiet).not.toContain("still unfixed");
 	});

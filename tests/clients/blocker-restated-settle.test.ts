@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import { inlineBlockerSourceOf } from "../../clients/inline-blocker-fields.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 
 describe("#6603: a settled run and a restated blocker", () => {
@@ -48,5 +49,29 @@ describe("#6603: a settled run and a restated blocker", () => {
 		expect(settleSilent([{ ...row, restatedBy: { runnerId: "eslint" } }])).toBe(
 			0,
 		);
+	});
+
+	it("keeps a restated row when the server's own check reads clean", () => {
+		const restated = { ...row, restatedBy: { runnerId: "eslint" } };
+		const retire = (d: Diagnostic) => {
+			const runtime = new RuntimeCoordinator();
+			const source = inlineBlockerSourceOf(d);
+			runtime.blockers.recordInlineBlockers(
+				"/p/a.ts",
+				"STOP",
+				1,
+				[source],
+				[1],
+				{ size: 1, sha256: "h" },
+				[d],
+			);
+			return runtime.blockers.retireInlineBlockerOnConfirmedClean(
+				"/p/a.ts",
+				undefined,
+				[source],
+			);
+		};
+		expect(retire(row)).toBe(true);
+		expect(retire(restated)).toBe(false);
 	});
 });

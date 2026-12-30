@@ -1711,7 +1711,12 @@ export class BlockerLedger {
 		// not resolve to "an LSP check can clear it".
 		if (!existing.sources || existing.sources.length === 0) return false;
 		const covered = new Set(coveredSources ?? []);
-		if (existing.sources.every((source) => covered.has(source))) {
+		// #6603: a row another tool still reports outlives one tool's clean check.
+		const restated = (d: Diagnostic) => d.restatedBy !== undefined;
+		if (
+			existing.sources.every((source) => covered.has(source)) &&
+			!existing.diagnostics?.some(restated)
+		) {
 			// #3218 criterion 2: this retire is a resolution — name it at turn end.
 			this.noteResolvedBlockerFile(existing, undefined, true);
 			this._pendingInlineBlockers.delete(key);
@@ -1722,7 +1727,8 @@ export class BlockerLedger {
 		const diagnostics = existing.diagnostics;
 		if (!diagnostics || diagnostics.length === 0) return false;
 		const kept = diagnostics.filter(
-			(diagnostic) => !covered.has(inlineBlockerSourceOf(diagnostic)),
+			(diagnostic) =>
+				restated(diagnostic) || !covered.has(inlineBlockerSourceOf(diagnostic)),
 		);
 		if (kept.length === diagnostics.length) return false;
 		if (kept.length === 0) {
