@@ -358,13 +358,13 @@ export async function runScannerEvents(
 			...spec.project,
 			[file]: "export {};\n",
 		};
+		// The skip in question is the secret search's, so a scanner that also
+		// reads dependencies plants its secret here, not its lockfile (#6772).
+		const secret = spec.also?.secret;
 		await see(
 			`planted:${at.split("/")[0]}`,
-			{
-				...base,
-				[at]: spec.project[file] ?? spec.also.secret.files["config.js"],
-			},
-			{ file: at },
+			{ ...base, [at]: secret?.files["config.js"] ?? spec.project[file] },
+			{ file: at, ...(secret && { rule: secret.rule }) },
 		);
 	}
 	await see("awkward", spec.project, { ...planted(file), sub: AWKWARD_ROOT });
