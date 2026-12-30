@@ -26,6 +26,8 @@ export interface LateOptions {
 	severity?: "error" | "warning" | "hint" | "info";
 	/** The rule code a turn-end summary counts a warning under. */
 	code?: string;
+	/** Whether an error of this server may hold the commit gate here. */
+	mayBlock?: boolean;
 	newFile?: boolean;
 	unknownLine?: (count: number, listsOthers: boolean) => string;
 }
@@ -51,6 +53,8 @@ export function driveLateDelivery(options: {
 	wanted: string;
 	severity?: LateOptions["severity"];
 	code?: string;
+	/** The helper server the finding comes from; absent for a primary. */
+	auxiliaryServerId?: string;
 	flags?: string[];
 	freeze?: boolean;
 	workspace?: string;

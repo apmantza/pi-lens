@@ -236,6 +236,34 @@ describe("judgeLateDelivery", () => {
 		expect(seen).toEqual([[false, ["lens-fallow"]]]);
 	});
 
+	// Recurrence (#6475): zizmor's error was expected to hold the commit gate
+	// in a project without its own config, where pi-lens only advises.
+	it.each([
+		["zizmor", undefined, "pass"],
+		["zizmor", "zizmor.yml", "fail"],
+		["ast-grep", undefined, "fail"],
+		[undefined, undefined, "fail"],
+	])(
+		"expects the gate of a late %s error (config: %s) as production would",
+		async (auxiliaryServerId, config, state) => {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-test-"));
+			tmpDirs.push(dir);
+			if (config) fs.writeFileSync(path.join(dir, config), "rules: {}\n");
+			const result = await driveLateDelivery({
+				repoRoot: ROOT,
+				dirtyText: "x",
+				wanted: WANTED,
+				auxiliaryServerId,
+				run: async () => ({
+					messages: [edit, write, finding],
+					gate: "[main 1a2b] wip",
+				}),
+				prepare: () => ({ workspace: dir, file: path.join(dir, "bad.py") }),
+			});
+			expect(result.state).toBe(state);
+		},
+	);
+
 	it("skips, never passes, an inline answer it cannot freeze", async () => {
 		const run = async () => ({
 			messages: [edit, { ...write, text: `bad.py:2:14 ${WANTED}` }],

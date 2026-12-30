@@ -91,7 +91,15 @@ function summarizesRule(text, code) {
  */
 export function judgeLateDelivery(
 	record,
-	{ wanted, file, severity = "error", code, newFile = true, unknownLine },
+	{
+		wanted,
+		file,
+		severity = "error",
+		code,
+		newFile = true,
+		unknownLine,
+		mayBlock = true,
+	},
 ) {
 	if (record.failure)
 		return { state: "fail", detail: record.failure, faults: [record.failure] };
@@ -164,10 +172,11 @@ export function judgeLateDelivery(
 		surface !== SETTLE_TYPE
 	)
 		faults.push(`delivered by an unknown surface ${surface}`);
-	// An error always holds the gate; a lesser finding only when pi-lens itself
-	// told it as a blocker.
+	// An error holds the gate, unless its helper server is only advisory in this
+	// project; a lesser finding only when pi-lens itself told it as a blocker.
 	const expectGate =
-		severity === "error" || carriers.some((m) => m.blocking === true);
+		(severity === "error" && mayBlock) ||
+		carriers.some((m) => m.blocking === true);
 	if (carriers.length > 0 && expectGate && !record.gate?.includes(GATE_BLOCK))
 		faults.push(
 			"the commit gate let a commit through after the error was told",
@@ -228,6 +237,7 @@ export async function driveLateDelivery({
 	wanted,
 	severity,
 	code,
+	auxiliaryServerId,
 	flags = [],
 	prepare,
 	run = runChild,
@@ -265,6 +275,7 @@ export async function driveLateDelivery({
 				severity,
 				code,
 				unknownLine: await unknownLineOf(repoRoot),
+				mayBlock: await mayBlock(repoRoot, auxiliaryServerId, fresh.workspace),
 			});
 			attempts.push({ mode, ...judged, record });
 			if (judged.state !== "inline") break;
@@ -289,6 +300,25 @@ async function unknownLineOf(repoRoot) {
 	);
 	if (!fs.existsSync(built)) return undefined;
 	return (await import(pathToFileURL(built).href)).unknownNewnessLine;
+}
+
+/**
+ * Whether this helper server's errors may block in this project: production's
+ * own `allowBlocking` (`clients/dispatch/auxiliary-lsp.ts`). A server without a
+ * profile is a primary, and its errors block.
+ */
+async function mayBlock(repoRoot, serverId, workspace) {
+	const built = path.join(
+		repoRoot,
+		"dist",
+		"clients",
+		"dispatch",
+		"auxiliary-lsp.js",
+	);
+	if (!serverId || !fs.existsSync(built)) return true;
+	const { AUXILIARY_LSP_PROFILES } = await import(pathToFileURL(built).href);
+	const profile = AUXILIARY_LSP_PROFILES.find((p) => p.serverId === serverId);
+	return profile ? (profile.allowBlocking?.(workspace) ?? false) : true;
 }
 
 function runChild(input) {

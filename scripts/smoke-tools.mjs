@@ -7076,6 +7076,7 @@ export async function runLspLateDelivery({
 				wanted,
 				severity: fx.finding?.severity,
 				code: fx.finding?.code,
+				auxiliaryServerId: fx.auxiliaryServerIds?.[0],
 				flags: fx.lateFlags,
 				prepare: async () => {
 					const made = await (
