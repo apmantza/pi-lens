@@ -1,6 +1,5 @@
 // flake-shape: real-process-spawn — a clean-tree HEAD move exists only in a real repository that git checks out, rebases or resets; a stubbed git could not rewrite the files the language server holds.
 // flake-shape: in-process-mock — a project lsp.json cannot declare an auxiliary server (its role is reserved and inert), so the role lookup (getServerById) answers for the auxiliary fake the config setter's selection adds for the repositories registered here (#4476); every server is still a real child process on a real stdio wire
-// flake-shape: ungoverned-wait-for — #4528 r1 F3 joins a dependency restart that runs between real server processes and ends after the bounded tool_call hook returns; nothing in it is awaitable.
 /**
  * #4476: a change pi-lens sees only on disk reaches the servers and the cache.
  * Split out of `head-move-resync-4493.test.ts` for #3801; the shared harness is
@@ -20,12 +19,10 @@ import {
 	vi,
 } from "vitest";
 import { REAL_CHILD_SPEED, startFastClock } from "../support/fast-clock.js";
-import { workspaceFileCreatedAtFor } from "../../clients/lsp/workspace-diagnostics-session.js";
 import {
 	auxiliaries,
 	type Repo,
 	makeRepo,
-	lspService,
 	hold,
 	holdWithAuxiliary,
 	traceLines,
@@ -393,107 +390,6 @@ describe("a change pi-lens sees only on disk reaches the servers and the cache (
 		expect(await outOfBandRows(repo)).toMatchObject([
 			{ result: "install", metadata: { trigger: "tool_call", restarted: 1 } },
 		]);
-	}, 60_000);
-
-	// Recurrence: #4528 r1 F3, refuted and pinned. The install moves the cache
-	// clock, then the restart waits on the spawn gate (here behind another
-	// root's restart, whose server ignores shutdown). A project-wide pull
-	// started in that wait reads the old server's view, with a stamp newer
-	// than the clock; the read after the restart must still not serve it.
-	// (lsp_diagnostics' own per-file pulls take their leases through the same
-	// gate, behind the restart, so they get the new server.)
-	it("refuses an entry the old server answered while the restart waited for the spawn gate", async () => {
-		const previousPull = process.env.PI_LENS_LSP_WORKSPACE_PULL;
-		process.env.PI_LENS_LSP_WORKSPACE_PULL = "1";
-		try {
-			const slow = await makeRepo(
-				{
-					...IGNORE,
-					"b.ts": "export {};\n",
-					"pnpm-lock.yaml": "v: 1\n",
-					...NOTES[0],
-				},
-				NOTES[1],
-				[],
-				{ FAKE_LSP_IGNORE_SHUTDOWN: "1" },
-			);
-			const repo = await makeRepo(
-				{
-					...IGNORE,
-					"a.ts": USES_DEP,
-					"node_modules/dep/index.d.ts": "export type Cfg = { a: string };\n",
-					"node_modules/.package-lock.json": '{"v":1}\n',
-					...NOTES[0],
-				},
-				NOTES[1],
-				[],
-				{
-					...CHECKER,
-					FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "0",
-					FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
-				},
-			);
-			await hold(slow, ["b.ts"]);
-			const first = session(slow, "s-4528-f3-slow");
-			const second = session(repo, "s-4528-f3");
-			expect(await diagnose(repo, repo.file("a.ts"))).toContain(
-				"has no exported member 'Cfg2'",
-			);
-			await first.read(slow.file("b.ts"));
-			await second.read(repo.file("a.ts"));
-
-			fs.writeFileSync(slow.file("pnpm-lock.yaml"), "v: 2\n");
-			fs.writeFileSync(
-				repo.file("node_modules/dep/index.d.ts"),
-				"export type Cfg2 = { b: number };\n",
-			);
-			fs.writeFileSync(
-				repo.file("node_modules/.package-lock.json"),
-				'{"v":2}\n',
-			);
-			// The slow root's restart holds the spawn gate through its shutdown.
-			const slowLook = first.read(slow.file("b.ts"));
-			await vi.waitFor(() =>
-				expect(traceLines(slow)).toContain("recv shutdown"),
-			);
-			const clock = () =>
-				workspaceFileCreatedAtFor(
-					() => false,
-					() => false,
-				);
-			const before = clock();
-			const look = second.read(repo.file("a.ts"));
-			await vi.waitFor(() => expect(clock()).toBeGreaterThan(before));
-			// The install is noted; the restart waits behind the slow one.
-			const service = await lspService();
-			const sweep = async () =>
-				JSON.stringify(
-					(
-						await service.runWorkspaceDiagnostics(repo.dir, {
-							files: [repo.file("a.ts")],
-						})
-					).map((result) => result.diagnostics.map((d) => d.message)),
-				);
-			const during = await sweep();
-			await Promise.all([slowLook, look]);
-			// The hooks bound their looks; the restarts finish after them.
-			await vi.waitFor(
-				async () =>
-					expect(await outOfBandRows(repo)).toMatchObject([
-						{ result: "install", metadata: { restarted: 1 } },
-					]),
-				{ timeout: 15_000 },
-			);
-
-			expect(during).toContain("no exported member");
-			expect(await diagnose(repo, repo.file("a.ts"))).not.toContain(
-				"no exported member",
-			);
-		} finally {
-			if (previousPull === undefined)
-				delete process.env.PI_LENS_LSP_WORKSPACE_PULL;
-			else process.env.PI_LENS_LSP_WORKSPACE_PULL = previousPull;
-		}
 	}, 60_000);
 
 	// Recurrence: the walk's cost at every tool_call. Within the interval a

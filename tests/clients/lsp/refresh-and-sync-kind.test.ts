@@ -16,7 +16,6 @@ import { unchangedCacheContext } from "../../support/unchanged-cache-context.js"
 
 import {
 	killProcessTree,
-	clientRequestWorkspaceDiagnostics,
 	closeDocument,
 	createLSPClient,
 	getLspDocumentTextRetentionSnapshot,
@@ -52,14 +51,9 @@ const TEST_FILE = "/project/app.ts";
 const TEST_KEY = normalizeMapKey(TEST_FILE);
 
 describe("workspace/diagnostic/refresh handler (#1669)", () => {
-	it("registers a handler that replies null and clears workspacePullResultCache", async () => {
+	it("registers a handler that replies null", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-refresh-"));
 		const state = createMockState({ root });
-		_evidenceStateForTests(state).workspacePullResultCache.set(TEST_KEY, {
-			uri: `file://${TEST_FILE}`,
-			resultId: "stale-result-id",
-			diagnostics: [],
-		});
 		setupIncomingHandlers(state, {});
 
 		const calls = vi.mocked(state.connection.onRequest).mock
@@ -74,7 +68,6 @@ describe("workspace/diagnostic/refresh handler (#1669)", () => {
 
 		const reply = await registered![1]();
 		expect(reply).toBeNull();
-		expect(state.evidence.workspacePullResultCache.size).toBe(0);
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -1244,9 +1237,7 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		await handler!();
 
 		// #1104 basis dropped — same fields `clearDiagnosticsForPath` drops for
-		// a normal resync. Pre-fix, only `workspacePullResultCache` (handled
-		// separately, above) was cleared; these all stayed stale. Checked
-		// BEFORE the deferred re-pull runs (it legitimately re-populates
+		// a normal resync; pre-fix these all stayed stale. Checked BEFORE the deferred re-pull runs (it legitimately re-populates
 		// `pullResultIds` with a fresh basis) — the clear itself is
 		// synchronous, inside the handler's own execution, not behind
 		// `setImmediate`.
@@ -1450,188 +1441,6 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 			.mocked(state.connection.sendRequest)
 			.mock.calls.find((c) => c[0] === "textDocument/diagnostic");
 		expect(pullCall).toBeUndefined();
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics: unchanged report with no cached basis (#1669 review F4)", () => {
-	it("falls back to a per-file pull instead of silently dropping the file as clean", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "documentDiagnosticProvider",
-			},
-		});
-		// No workspacePullResultCache entry — simulates right after a refresh
-		// cleared it, then a sweep's `workspace/diagnostic` pull runs before
-		// this file has a fresh basis again.
-		vi.mocked(state.connection.sendRequest).mockImplementation(
-			async (method: unknown) => {
-				if (method === "workspace/diagnostic") {
-					return {
-						items: [
-							{
-								uri: pathToFileURL(TEST_FILE).href,
-								kind: "unchanged",
-								resultId: "r2",
-							},
-						],
-					};
-				}
-				if (method === "textDocument/diagnostic") {
-					return {
-						kind: "full",
-						resultId: "r3",
-						items: [
-							{
-								message: "fresh finding",
-								severity: 1,
-								range: {
-									start: { line: 0, character: 0 },
-									end: { line: 0, character: 1 },
-								},
-							},
-						],
-					};
-				}
-				return undefined;
-			},
-		);
-
-		const out = await clientRequestWorkspaceDiagnostics(state, 5000);
-
-		expect(
-			out,
-			"workspace/diagnostic pull must not fail outright",
-		).toBeDefined();
-		const entry = out!.find((r) => normalizeMapKey(r.filePath) === TEST_KEY);
-		// Pre-fix, `continue` on a missing `prior` basis dropped this file from
-		// `out` entirely — indistinguishable from a genuinely clean file to
-		// every caller (`runWorkspaceDiagnosticsSwept`'s doc comment: "a file
-		// absent from the result is clean").
-		expect(entry, "file must not silently drop out as clean").toBeDefined();
-		expect(entry!.diagnostics).toHaveLength(1);
-		const fallbackPullCall = vi
-			.mocked(state.connection.sendRequest)
-			.mock.calls.find((c) => c[0] === "textDocument/diagnostic");
-		expect(fallbackPullCall, "fell back to a real per-file pull").toBeDefined();
-	});
-
-	it("stays absent when the fallback pull is genuinely clean", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "documentDiagnosticProvider",
-			},
-		});
-		vi.mocked(state.connection.sendRequest).mockImplementation(
-			async (method: unknown) => {
-				if (method === "workspace/diagnostic") {
-					return {
-						items: [
-							{
-								uri: pathToFileURL(TEST_FILE).href,
-								kind: "unchanged",
-								resultId: "r2",
-							},
-						],
-					};
-				}
-				if (method === "textDocument/diagnostic") {
-					return { kind: "full", resultId: "r3", items: [] };
-				}
-				return undefined;
-			},
-		);
-
-		const out = await clientRequestWorkspaceDiagnostics(state, 5000);
-
-		expect(out).toBeDefined();
-		expect(
-			out!.find((r) => normalizeMapKey(r.filePath) === TEST_KEY),
-		).toBeUndefined();
-	});
-});
-
-describe("clientRequestWorkspaceDiagnostics unchanged-fallback shares ONE deadline (#1669 review N1)", () => {
-	it("does not grant the full call budget to a SECOND file's fallback pull once the first has already exhausted it", async () => {
-		const state = createMockState({
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "documentDiagnosticProvider",
-			},
-		});
-		const file1 = "/project/file1.ts";
-		const file2 = "/project/file2.ts";
-		const uri1 = pathToFileURL(file1).href;
-		const uri2 = pathToFileURL(file2).href;
-
-		// A controllable clock: Date.now() reads `baseTime + elapsedOffset`.
-		// `elapsedOffset` only moves when the test explicitly bumps it (inside
-		// file1's mocked response, below) — deterministic regardless of how
-		// many incidental Date.now() calls happen around it.
-		const baseTime = 1_700_000_000_000;
-		let elapsedOffset = 0;
-		const dateNowSpy = vi
-			.spyOn(Date, "now")
-			.mockImplementation(() => baseTime + elapsedOffset);
-
-		vi.mocked(state.connection.sendRequest).mockImplementation(
-			async (method: unknown, params?: unknown) => {
-				if (method === "workspace/diagnostic") {
-					return {
-						items: [
-							{ uri: uri1, kind: "unchanged", resultId: "r1" },
-							{ uri: uri2, kind: "unchanged", resultId: "r2" },
-						],
-					};
-				}
-				if (method === "textDocument/diagnostic") {
-					const uri = (params as { textDocument?: { uri?: string } })
-						?.textDocument?.uri;
-					if (uri === uri1) {
-						// Pre-fix, file2 would still get the FULL 100ms budget next —
-						// budgets were re-granted per file, never shared. Blow the
-						// whole shared budget here to prove the fix shares it.
-						elapsedOffset = 10_000;
-						return { kind: "full", resultId: "r1b", items: [] };
-					}
-					// file2 must never reach here once the shared deadline is fixed.
-					return { kind: "full", resultId: "r2b", items: [] };
-				}
-				return undefined;
-			},
-		);
-
-		try {
-			const out = await clientRequestWorkspaceDiagnostics(state, 100);
-
-			expect(out).toBeDefined();
-			const pullCalls = vi
-				.mocked(state.connection.sendRequest)
-				.mock.calls.filter((c) => c[0] === "textDocument/diagnostic");
-			// Pre-fix: 2 calls, each granted the full 100ms budget serially.
-			// Post-fix: only file1's call — file2 bails once the SHARED deadline
-			// (exhausted by file1) leaves it nothing to spend.
-			expect(pullCalls).toHaveLength(1);
-			expect(
-				(pullCalls[0][1] as { textDocument?: { uri?: string } })?.textDocument
-					?.uri,
-			).toBe(uri1);
-			// file2 must not silently read as clean either — it was never asked.
-			expect(
-				out!.find(
-					(r) => normalizeMapKey(r.filePath) === normalizeMapKey(file2),
-				),
-			).toBeUndefined();
-		} finally {
-			dateNowSpy.mockRestore();
-		}
 	});
 });
 
@@ -2033,8 +1842,6 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 				FAKE_LSP_SYNC_KIND: "2", // Incremental
 				FAKE_LSP_ECHO_DID_CHANGE: "1",
 				FAKE_LSP_REFRESH_ON_OPEN: "1",
-				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
-				FAKE_LSP_WORKSPACE_DIAGNOSTIC_DELAY_MS: "400",
 			},
 		});
 		const client = await createLSPClient({
@@ -2080,29 +1887,6 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 						0) >= 1,
 				{ timeoutMs: 5000 },
 			);
-			// #6322 F1: a pull that times out records timed-out on the inner
-			// request promise, then transitions when the late answer arrives.
-			await client.requestWorkspaceDiagnostics(100);
-			const timedOut = wireSummaryFor(client.connection).methods[
-				"workspace/diagnostic"
-			];
-			expect(timedOut?.["outbound.request.timed-out"]).toBe(1);
-			expect(
-				timedOut?.["outbound.request.late-answer-discarded"],
-			).toBeUndefined();
-			await waitFor(
-				() =>
-					wireSummaryFor(client.connection).methods["workspace/diagnostic"] ??
-					{},
-				(methods) =>
-					(methods["outbound.request.late-answer-discarded"] ?? 0) >= 1,
-				{ timeoutMs: 5000 },
-			);
-			expect(
-				wireSummaryFor(client.connection).methods["workspace/diagnostic"]?.[
-					"outbound.request.timed-out"
-				],
-			).toBeUndefined();
 			await client.shutdown();
 			const summaryRecords = getRecentLoggedPhases(5).filter(
 				(record) =>

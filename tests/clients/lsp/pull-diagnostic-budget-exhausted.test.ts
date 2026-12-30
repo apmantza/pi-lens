@@ -8,23 +8,14 @@
  * still dispatches), skip the dispatch entirely and emit a distinct
  * `lsp_pull_skipped_budget_exhausted` record instead, counted in the ledger
  * under `lsp-pull-skipped-budget-exhausted` (review round: a repeatedly
- * budget-exhausted caller is worth seeing in aggregate too). TWO entry points
- * had this clamp independently — `pullDiagnosticSource` (the
- * `lens_diagnostics_full` fan-out) and `clientRequestWorkspaceDiagnostics`
- * (the `workspace/diagnostic` round) — both fixed and both covered below,
- * per live dogfood evidence naming both as sources of the artifact.
+ * budget-exhausted caller is worth seeing in aggregate too).
  *
- * #1774: a pull timeout arms a telemetry-only continuation on the abandoned
- * request (`armLateAnswerTelemetry`). It already saw late RESOLUTIONS
- * (`lsp_pull_late_answer_discarded`), but the rejection branch was silent, so
+ * #1774: a server's rejection of an already abandoned pull was silent, so
  * "timeout then silence" and "timeout then server rejection" read identically
- * in latency.log. Fix: the rejection path now emits a bounded
+ * in latency.log. The rejection path emits a bounded
  * `lsp_pull_late_rejection` record (error code, server, elapsed-since-
- * timeout) while still swallowing the rejection — behavior on that path is
- * otherwise unchanged. Review round: the ledger subject is prefixed with the
- * server (matching the timeout kind's own `server::file` shape), because the
- * workspace call site's subject is the bare `WORKSPACE_PULL_SCOPE` constant —
- * without the prefix two servers' rejections would collapse into one.
+ * timeout) while still swallowing the rejection. The ledger subject is
+ * prefixed with the server (the timeout kind's own `server::file` shape).
  *
  * #1771: `lsp_pull_diagnostic_timeout` (a genuine, dispatched-then-abandoned
  * pull) was emitted with no `ledgerKind`, so it counted nothing in the
@@ -58,7 +49,6 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import {
-	clientRequestWorkspaceDiagnostics,
 	clientWaitForDiagnostics,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -370,95 +360,6 @@ describe("#1774 a late server rejection after a pull timeout is a bounded, trace
 		} finally {
 			process.off("unhandledRejection", onUnhandledRejection);
 		}
-	});
-});
-
-describe("#1773 class sweep: workspace/diagnostic shares the same budget-exhausted skip", () => {
-	function workspacePullState(): LSPClientState {
-		return createMockState({
-			serverId: "typescript",
-			root: "/project",
-			workspaceDiagnosticsSupport: {
-				advertised: true,
-				mode: "pull",
-				workspaceDiagnostics: true,
-				diagnosticProviderKind: "static",
-			},
-		});
-	}
-
-	it("budgetMs <= 0: no workspace/diagnostic dispatch, one skip record, undefined result", async () => {
-		const state = workspacePullState();
-		const sendRequest = installSendRequest(state, (method) =>
-			method !== "workspace/diagnostic"
-				? Promise.resolve(undefined)
-				: Promise.resolve({ items: [] }),
-		);
-
-		const result = await clientRequestWorkspaceDiagnostics(state, 0);
-
-		const workspaceCalls = sendRequest.mock.calls.filter(
-			([method]) => method === "workspace/diagnostic",
-		);
-		expect(workspaceCalls).toHaveLength(0);
-		expect(result).toBeUndefined();
-		expect(skipEvents()).toHaveLength(1);
-		expect(timeoutEvents()).toHaveLength(0);
-		expect(skipEvents()[0].metadata).toMatchObject({
-			server: "typescript",
-			remainingBudgetMs: 0,
-		});
-
-		const group = getDegradationSummary().find(
-			(g) => g.kind === "lsp-pull-skipped-budget-exhausted",
-		);
-		expect(group).toBeDefined();
-		expect(group?.latestReasons[0]?.subject).toBe("typescript::*workspace*");
-	});
-
-	it("above the floor still dispatches a real workspace/diagnostic request", async () => {
-		const state = workspacePullState();
-		const sendRequest = installSendRequest(
-			state,
-			(method) =>
-				method !== "workspace/diagnostic"
-					? Promise.resolve(undefined)
-					: new Promise(() => {}), // never resolves -> times out, not skipped
-		);
-
-		await clientRequestWorkspaceDiagnostics(state, 20);
-
-		const workspaceCalls = sendRequest.mock.calls.filter(
-			([method]) => method === "workspace/diagnostic",
-		);
-		expect(workspaceCalls).toHaveLength(1);
-		expect(skipEvents()).toHaveLength(0);
-		expect(timeoutEvents()).toHaveLength(1);
-	});
-
-	// #1774 review: the workspace call site's late-rejection `subject` is the
-	// bare `WORKSPACE_PULL_SCOPE` constant, unlike the per-file site's
-	// path-based subject — the exact case F4 named where two servers'
-	// rejections would otherwise collapse into one ledger entry.
-	it("a late workspace-pull rejection is also prefixed with the server", async () => {
-		const state = workspacePullState();
-		installSendRequest(state, async (method) => {
-			if (method !== "workspace/diagnostic") return undefined;
-			await wait(80);
-			const err = new Error("request failed") as Error & { code: number };
-			err.code = -32803;
-			throw err;
-		});
-
-		await clientRequestWorkspaceDiagnostics(state, 20);
-		await wait(120);
-
-		expect(rejectionEvents()).toHaveLength(1);
-		const group = getDegradationSummary().find(
-			(g) => g.kind === "lsp-pull-late-rejection",
-		);
-		expect(group).toBeDefined();
-		expect(group?.latestReasons[0]?.subject).toBe("typescript::*workspace*");
 	});
 });
 
