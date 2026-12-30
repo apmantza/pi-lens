@@ -1482,10 +1482,12 @@ export const CACHE_FOLDERS = {
 	mypy: {
 		".mypy_cache": "mypy's cache, written by hand too",
 		".ruff_cache": "written by ruff, which pi-lens runs beside mypy",
+		"pkg/.ruff_cache": "the same, of the `above` row's nested project",
 	},
 	pyright: {
 		".mypy_cache": "written by mypy, which pi-lens runs beside pyright",
 		".ruff_cache": "written by ruff, which pi-lens runs beside pyright",
+		"pkg/.ruff_cache": "the same, of the `above` row's nested project",
 	},
 	"dotnet-build": {
 		bin: "`dotnet build`'s output",
