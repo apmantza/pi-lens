@@ -721,6 +721,164 @@ const FIXTURES = [
 		tools: [],
 		expectDiagnostic: true,
 	},
+	{
+		lang: "actionlint",
+		dir: "tests/fixtures/tool-smoke/actionlint",
+		file: ".github/workflows/ci.yml",
+		targets: ["actionlint"],
+		tools: ["actionlint"],
+		expectDiagnostic: true,
+		// actionlint reads .github/actionlint.yaml only inside a git repository.
+		setup: "git init -q",
+	},
+	{
+		lang: "biome-check",
+		dir: "tests/fixtures/tool-smoke/biome-check",
+		file: "bad.js",
+		targets: ["biome-check-json"],
+		tools: ["biome"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "cpp-check",
+		dir: "tests/fixtures/tool-smoke/cpp",
+		file: "main.cpp",
+		targets: ["cpp-check"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "credo",
+		dir: "tests/fixtures/tool-smoke/credo",
+		file: "lib/bad.ex",
+		targets: ["credo"],
+		tools: [],
+		expectDiagnostic: true,
+		setup: "mix deps.get",
+	},
+	{
+		lang: "detekt",
+		dir: "tests/fixtures/tool-smoke/detekt",
+		file: "Bad.kt",
+		targets: ["detekt"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "eslint",
+		dir: "tests/fixtures/tool-smoke/eslint",
+		file: "bad.js",
+		targets: ["eslint"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "fish-indent",
+		dir: "tests/fixtures/tool-smoke/fish-indent",
+		file: "unformatted.fish",
+		targets: ["fish-indent"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "golangci-lint",
+		dir: "tests/fixtures/tool-smoke/golangci-lint",
+		file: "bad.go",
+		targets: ["golangci-lint"],
+		tools: ["golangci-lint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "helm-render",
+		dir: "tests/fixtures/tool-smoke/helm-render",
+		file: "templates/bad.yaml",
+		targets: ["helm-render"],
+		tools: ["helm"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "mypy",
+		dir: "tests/fixtures/tool-smoke/python-types",
+		file: "bad.py",
+		targets: ["mypy"],
+		tools: ["mypy"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "phpstan",
+		dir: "tests/fixtures/tool-smoke/phpstan",
+		file: "bad.php",
+		targets: ["phpstan"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "prisma-validate",
+		dir: "tests/fixtures/tool-smoke/prisma",
+		file: "schema.prisma",
+		targets: ["prisma-validate"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "pyright",
+		dir: "tests/fixtures/tool-smoke/python-types",
+		file: "bad.py",
+		targets: ["pyright"],
+		tools: ["pyright"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "spellcheck",
+		dir: "tests/fixtures/tool-smoke/typos-aux",
+		file: "notes.md",
+		targets: ["spellcheck"],
+		tools: [],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "spotbugs",
+		dir: "tests/fixtures/tool-smoke/spotbugs",
+		file: "Bad.java",
+		targets: ["spotbugs"],
+		tools: ["spotbugs"],
+		expectDiagnostic: true,
+		// The runner reads classes, not source: build them from the row's file.
+		setup: "javac -d target/classes Bad.java",
+		flags: ["lens-spotbugs"],
+	},
+	{
+		lang: "swiftlint",
+		dir: "tests/fixtures/tool-smoke/swiftlint",
+		file: "bad.swift",
+		targets: ["swiftlint"],
+		tools: ["swiftlint"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "terragrunt",
+		dir: "tests/fixtures/tool-smoke/terragrunt",
+		file: "terragrunt.hcl",
+		targets: ["terragrunt"],
+		tools: ["terragrunt"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "trivy-config",
+		dir: "tests/fixtures/tool-smoke/trivy-config",
+		file: "bad.yaml",
+		targets: ["trivy-config"],
+		tools: ["trivy"],
+		expectDiagnostic: true,
+	},
+	{
+		lang: "vale",
+		dir: "tests/fixtures/tool-smoke/vale",
+		file: "bad.md",
+		targets: ["vale"],
+		tools: ["vale"],
+		expectDiagnostic: true,
+	},
 ];
 
 /**
@@ -3343,6 +3501,7 @@ const AUTOFIX_FIXTURES = [
 	{
 		// biome is the smart-default JS/TS autofix (eslint only with .eslintrc).
 		lang: "javascript",
+		expected: "const x = 1;\nconsole.log(x);\n",
 		dir: "tests/fixtures/autofix-smoke/javascript",
 		file: "messy.js",
 		tool: "biome",
@@ -3404,6 +3563,7 @@ const AUTOFIX_FIXTURES = [
 		// (eslint.config.js here). semi fixes the missing semicolons. eslint is
 		// not auto-installed, so it must be on PATH.
 		lang: "javascript-eslint",
+		expected: "const x = 1;\nconsole.log(x);\n",
 		dir: "tests/fixtures/autofix-smoke/javascript-eslint",
 		file: "messy.js",
 		tool: "eslint",
@@ -3412,6 +3572,7 @@ const AUTOFIX_FIXTURES = [
 	{
 		// golangci-lint is config-first (.golangci.yml); the gofmt fixer reformats.
 		lang: "go",
+		expected: "package main\n\nfunc main() {\n\tx := 1\n\t_ = x\n}\n",
 		dir: "tests/fixtures/autofix-smoke/go",
 		file: "main.go",
 		tool: "golangci-lint",
@@ -9349,8 +9510,18 @@ async function dispatchRow(
 			);
 			process.chdir(decoy);
 		}
+		// A row whose tool reads built output (classes, fetched deps) builds it
+		// after the overlay. Without its build the row says nothing of the linter.
+		if (fixture.setup) {
+			const built = runFixtureSetup(fixture.setup, workspace, false);
+			if (!built.ok) throw new Error(built.detail);
+		}
 		// Disable delta filtering so every applicable runner reports its full output.
-		const flags = lsp ? ["no-delta"] : ["no-delta", "no-lsp"];
+		const flags = [
+			"no-delta",
+			...(lsp ? [] : ["no-lsp"]),
+			...(fixture.flags ?? []),
+		];
 		const pi = { getFlag: (flag) => (flags.includes(flag) ? true : undefined) };
 		const ran = await dispatchLintDetailed(
 			absFile,
@@ -9479,6 +9650,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 	// without it autofix and `elixirc` refuse to run project config.
 	await adoptFixtureProjectTrust({ repoRoot });
 	const autofix = await loadAutofix();
+	const ledger = await distClient("degradation-ledger.js");
 	const ensureTool = install ? await loadEnsureTool() : undefined;
 
 	const rows = liveRows();
@@ -9503,6 +9675,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			});
 		const see = async (fixture, event, files, context) => {
 			expected.push({ lang: linter, runner: event });
+			ledger.resetDegradationLedger();
 			try {
 				return await dispatchRow(
 					dispatchLintDetailed,
@@ -9511,7 +9684,13 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 					({ runners }) => {
 						if (verbose) logRunners(`${linter} ${event}`, runners);
 						const seen = runners.find((r) => r.runnerId === linter)?.result;
-						push(event, judgeEvent(event.split(":")[0], seen, context));
+						const notRun = ledger
+							.getDegradationSummary()
+							.find((g) => g.kind === "runner-empty-result")
+							?.latestReasons.map((r) => r.reason)
+							.join("\n");
+						const name = event.split(":")[0];
+						push(event, judgeEvent(name, seen, { ...context, notRun }));
 						return seen;
 					},
 					// #6475: the linter layer starts no language server.

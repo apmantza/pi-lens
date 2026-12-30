@@ -11,7 +11,7 @@
  * `prisma` already pair the LSP with their linter via `mode:"all"`; this test
  * enforces that consistency for every smart-default linter.
  *
- * Type-checker/compiler pairs (php lsp+phpstan, java lsp+javac, etc.) are
+ * Type-checker/compiler pairs (csharp lsp+dotnet-build, java lsp+javac, etc.) are
  * intentionally fallback — running two type-checkers is redundant. Each one is
  * a row in LSP_FALLBACK_PEERS with its reason; every other non-lsp id in an
  * LSP fallback group reds (fail closed). The derived smart-default set alone
@@ -59,8 +59,6 @@ const SMART_DEFAULT_LINTERS = new Set(
 const LSP_FALLBACK_PEERS: Record<string, string> = {
 	"php:php-lint":
 		"`php -l` syntax check; the PHP language server reports the same parse errors, so it runs only without the server.",
-	"php:phpstan":
-		"Config-first type checker; the fallback group stops at the first succeeded runner, so it runs only when the PHP language server does not answer.",
 	"csharp:dotnet-build":
 		"Compiler build; the C# language server reports the same compiler diagnostics, so it runs only without the server.",
 	"java:javac":

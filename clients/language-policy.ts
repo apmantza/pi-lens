@@ -163,7 +163,7 @@ const PRIMARY_DISPATCH_GROUPS: Partial<Record<FileKind, RunnerGroup>> = {
 	},
 	php: {
 		mode: "fallback",
-		runnerIds: ["lsp", "php-lint", "phpstan"],
+		runnerIds: ["lsp", "php-lint"],
 		filterKinds: ["php"],
 	},
 	powershell: {

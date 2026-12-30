@@ -460,6 +460,11 @@ const PATH_IDENTITY: Kernel = {
 			],
 			reason: FOREIGN_CHECKOUT_FAIL_CLOSED,
 		}, // :306, :327, :328, :343 (:327 and :328 are the calls; :306 and :343 are the gap record's `realpath` label)
+		"clients/tool-config-presence.ts#hand-rolled-upward-walk": {
+			sites: ["configIgnoresFiles:a710b5e0"],
+			reason:
+				"follows a yamllint config's `extends` chain from file to base, not a climb to the root",
+		},
 		"clients/workspace-topology.ts#path-resolve-keyed": {
 			sites: [
 				"getDirectoryMarkers:25f07579",
@@ -570,6 +575,10 @@ const PROJECT_JSON_READ: Kernel = {
 		"clients/dispatch/runners/trivy-config.ts#json-parse-of-file-text": {
 			sites: ["parseTrivyConfigOutput:f9c5acee"],
 			reason: NOT_A_FILE + " (trivy config stdout)",
+		},
+		"clients/dispatch/runners/utils/tool-failure.ts#json-parse-of-file-text": {
+			sites: ["readReport:35a08267"],
+			reason: NOT_A_FILE + " (a tool's printed report)",
 		},
 		"clients/durable-store.ts#json-parse-of-file-text": {
 			sites: ["parseJsonObjectStore:26fd7127"],

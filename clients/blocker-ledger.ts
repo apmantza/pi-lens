@@ -1990,6 +1990,15 @@ export class BlockerLedger {
 			: records;
 	}
 
+	/**
+	 * Every record, one of a missing file too, and nothing is dropped (#6746).
+	 * For a reader inside a disk change: a later publication of the same change
+	 * may still carry a missing file's record to where the file went.
+	 */
+	peekInlineBlockers(): InlineBlockerRecord[] {
+		return [...this._pendingInlineBlockers.values()];
+	}
+
 	consumeInlineBlockers(): InlineBlockerRecord[] {
 		const entries = this.getInlineBlockersSnapshot();
 		this._pendingInlineBlockers.clear();
