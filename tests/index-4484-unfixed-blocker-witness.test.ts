@@ -5256,16 +5256,12 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 	const cases = [
 		{
 			name: "eslint",
-			title:
-				"keeps it after the eslint rule is silenced, until no tool reports it",
 			config: "eslint.config.js",
 			bad: "const unusedVar = 1;",
 			silenced: "const unusedVar = 1; // eslint-disable-line",
 		},
 		{
 			name: "biome private member",
-			title:
-				"keeps it after the biome private member rule is silenced, until no tool reports it",
 			config: "biome.json",
 			bad: "class A { #unusedMember = 1; }",
 			silenced: "class A { #unusedMember = 1; } // biome-disable-line",
@@ -5273,52 +5269,62 @@ describe("#6603: a recorded blocker stands while another tool reports it", () =>
 		{
 			// Not an unused value: the server's row is held back as a plain note.
 			name: "eslint no-unreachable",
-			title:
-				"keeps it after the eslint no-unreachable rule is silenced, until no tool reports it",
 			config: "eslint.config.js",
 			bad: "const x = WARN_ME;",
 			silenced: "const x = WARN_ME; // eslint-disable-line",
 		},
 	];
-	for (const [index, c] of cases.entries())
-		it(c.title, async () => {
-			boundary.lsp.enabled = true;
-			boundary.linters.present = true;
-			onTestFinished(() => {
-				boundary.linters.present = false;
-				boundary.linters.severity = 2;
-			});
-			const dir = "p6603-" + index;
-			fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
-			fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
-			fs.writeFileSync(path.join(tmpDir, dir, c.config), "{}\n");
-			const s = await openSession(
-				"6603-" + index,
-				dir + "/a.ts",
-				"export const ok = 1;\n",
-			);
-			await s.write("export const ok = 1;\n");
-			expect(await s.write(c.bad + "\n")).toContain("🔴 STOP");
-			expect(await s.commitBlocked()).toBe(true);
-			const quiet = await s.write(c.silenced + "\n");
-			expect(quiet).not.toContain("🔴 STOP");
-			expect(await s.commitBlocked()).toBe(true);
-			// One problem, one row: the server's held-back copy is that blocker.
-			expect(getFileDiagnostics(s.target)).toHaveLength(1);
-			expect(
-				await s.write(c.silenced + "\nexport const b = 2;\n"),
-			).not.toContain("🔴 STOP");
-			expect(await s.commitBlocked()).toBe(true);
-			// The server not answering is not the server going quiet.
-			boundary.lsp.mode = "inconclusive";
-			expect(await s.write(c.silenced + "\nexport const b = 3;\n")).toContain(
-				"typescript gave no verdict",
-			);
-			expect(await s.commitBlocked()).toBe(true);
-			boundary.lsp.mode = "answer";
-			await s.write("export const ok = 1;\n");
-			expect(await s.commitBlocked()).toBe(false);
+	const silencedCase = (index: number) => async () => {
+		const c = cases[index];
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+			boundary.linters.severity = 2;
 		});
+		const dir = "p6603-" + index;
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, c.config), "{}\n");
+		const s = await openSession(
+			"6603-" + index,
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write(c.bad + "\n")).toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		const quiet = await s.write(c.silenced + "\n");
+		expect(quiet).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		// One problem, one row: the server's held-back copy is that blocker.
+		expect(getFileDiagnostics(s.target)).toHaveLength(1);
+		expect(await s.write(c.silenced + "\nexport const b = 2;\n")).not.toContain(
+			"🔴 STOP",
+		);
+		expect(await s.commitBlocked()).toBe(true);
+		// The server not answering is not the server going quiet.
+		boundary.lsp.mode = "inconclusive";
+		expect(await s.write(c.silenced + "\nexport const b = 3;\n")).toContain(
+			"typescript gave no verdict",
+		);
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.mode = "answer";
+		await s.write("export const ok = 1;\n");
+		expect(await s.commitBlocked()).toBe(false);
+	};
+	it(
+		"keeps it after the eslint rule is silenced, until no tool reports it",
+		silencedCase(0),
+	);
+	it(
+		"keeps it after the biome private member rule is silenced, until no tool reports it",
+		silencedCase(1),
+	);
+	it(
+		"keeps it after the eslint no-unreachable rule is silenced, until no tool reports it",
+		silencedCase(2),
+	);
 
 	// The mirror: the server's row is recorded and the linter still reports it.
 	it("keeps the server's blocker while the linter still reports it as a warning", async () => {
