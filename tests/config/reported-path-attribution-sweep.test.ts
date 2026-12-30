@@ -490,7 +490,7 @@ export function countLocationParsersWithoutPathsEqual(source: string): number {
 	return parseMarkersIn(source).length > 0 &&
 		stampsDispatchPathOnDiagnostic(source) &&
 		// The sink's `isTarget` is the shared predicate (#6761).
-		!/\b(?:pathsEqual|isTarget)\s*\(/.test(stripped)
+		!/\b(?:pathsEqual|sink\.isTarget)\s*\(/.test(stripped)
 		? 1
 		: 0;
 }
@@ -932,6 +932,19 @@ describe("runner reported-path attribution single-source-of-truth (#3278)", () =
 			),
 			"a comment copy AND a string copy of `pathsEqual` must not self-excuse",
 		).toBe(1);
+	});
+
+	// RECURRENCE GUARDED (#6771 review): any `isTarget(` counted as the shared
+	// predicate, so a local string compare under that name escaped the census.
+	it("accepts the sink's isTarget, not a local function of that name", () => {
+		const parser = (call: string) =>
+			"const parsed = JSON.parse(raw);\n" +
+			`if (${call}(cwd, parsed.file, filePath))\n` +
+			"  out.push({ id: parsed.id, filePath, tool: 'x' });";
+		expect(countLocationParsersWithoutPathsEqual(parser("isTarget"))).toBe(1);
+		expect(countLocationParsersWithoutPathsEqual(parser("sink.isTarget"))).toBe(
+			0,
+		);
 	});
 
 	it("does not flag a parser that attributes to the path the tool reported", () => {
