@@ -366,6 +366,20 @@ describe("what a finished batch stores", () => {
 		expect(degraded("test-run-no-completed-result")).toHaveLength(1);
 	});
 
+	// Recurrence (#6165): the first cut of this module read the flag for every
+	// batch, so a reload in the middle of one lost the record below.
+	it("a run without a result is recorded, though the flags are gone by then", async () => {
+		const turn = primaryTurn(async () => {
+			turn.turn.getFlag = () => {
+				throw new Error("the extension context is stale");
+			};
+			return { passed: 0, failed: 0, error: "Test file not found" };
+		});
+		await turn.end([sourceWithTest("a")]);
+		await turn.batchStored;
+		expect(degraded("test-run-no-completed-result")).toHaveLength(1);
+	});
+
 	it("a rejected run is reported, never dropped", async () => {
 		const turn = primaryTurn(async () => {
 			throw new Error("spawn broke");

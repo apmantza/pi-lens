@@ -1346,7 +1346,10 @@ function publishClean(batch: TestBatch, verdict: BatchVerdict): void {
 		},
 	});
 	announce(batch, false);
-	if (movesCommitGate(batch)) liftCommitBlock(batch, passed);
+	// The flag read throws once pi has replaced the extension context, so only a
+	// pass asks for it.
+	if (passed.length > 0 && movesCommitGate(batch))
+		liftCommitBlock(batch, passed);
 	if (passed.length === 0) {
 		recordDegradationOnce({
 			kind: "test-run-no-completed-result",
