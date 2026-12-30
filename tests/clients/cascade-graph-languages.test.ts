@@ -387,20 +387,179 @@ describe("every Dart directive that names a file gives an edge (#6706)", () => {
 			}),
 		).toEqual([]);
 	});
+});
 
-	it("selects a barrel, one hop, as the importer of what it exports", async () => {
+// Recurrence: #6729 review F2, only a JS/TS re-export passed a change on, so a
+// Dart barrel, a header or a required file that includes another read clean.
+describe("every directive that passes a file's names on carries the change (#3811)", () => {
+	const dart = {
+		"pubspec.yaml": "name: app\n",
+		"lib/a.dart": "int foo() => 1;\n",
+		"lib/s.dart": "int foo() => 0;\n",
+	};
+
+	it.each<[string, Record<string, string>, string, string[]]>([
+		[
+			"a Dart export chain",
+			{
+				...dart,
+				"lib/index.dart": "export 'a.dart';\n",
+				"lib/idx2.dart": "export 'index.dart' show foo;\n",
+				"lib/main.dart": "import 'idx2.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/index.dart", "lib/idx2.dart", "lib/main.dart"],
+		],
+		[
+			"a Dart conditional export",
+			{
+				...dart,
+				"lib/index.dart": "export 's.dart' if (dart.library.io) 'a.dart';\n",
+				"lib/main.dart": "import 'index.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/index.dart", "lib/main.dart"],
+		],
+		[
+			"a Dart part",
+			{
+				...dart,
+				"lib/l.dart": "part 'a.dart';\n",
+				"lib/main.dart": "import 'l.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/l.dart", "lib/main.dart"],
+		],
+		[
+			"a C header",
+			{
+				"a.h": "int foo(void);\n",
+				"b.h": '#include "a.h"\n',
+				"c.c": '#include "b.h"\n',
+			},
+			"a.h",
+			["b.h", "c.c"],
+		],
+		[
+			"a C++ header",
+			{
+				"a.hpp": "int foo();\n",
+				"b.hpp": '#include "a.hpp"\n',
+				"c.cpp": '#include "b.hpp"\n',
+			},
+			"a.hpp",
+			["b.hpp", "c.cpp"],
+		],
+		[
+			"an include cycle",
+			{
+				"a.h": '#include "b.h"\nint foo(void);\n',
+				"b.h": '#include "a.h"\n',
+				"c.c": '#include "b.h"\n',
+			},
+			"a.h",
+			["b.h", "c.c"],
+		],
+		[
+			"a Ruby require",
+			{
+				"a.rb": "def foo\n  1\nend\n",
+				"b.rb": "require_relative 'a'\n",
+				"c.rb": "require_relative 'b'\nfoo\n",
+			},
+			"a.rb",
+			["b.rb", "c.rb"],
+		],
+		[
+			"a shell source",
+			{
+				"a.sh": "foo() { :; }\n",
+				"b.sh": "source ./a.sh\n",
+				"c.sh": ". ./b.sh\n",
+			},
+			"a.sh",
+			["b.sh", "c.sh"],
+		],
+	])("%s", async (_label, files, exporter, expected) => {
+		expect(
+			await neighbours({ files, exporter, importers: [], sorted: false }),
+		).toEqual(expected);
+	});
+
+	it("gives a conditional export one edge for each file it names", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				...dart,
+				"lib/index.dart": "export 's.dart' if (dart.library.io) 'a.dart';\n",
+			});
+			const a = path.join(dir, "lib/a.dart");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			expect(
+				graph.edges.filter((edge) => edge.kind === "imports"),
+			).toHaveLength(2);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("gives a system header no edge", async () => {
 		expect(
 			await neighbours({
 				files: {
-					"lib/a.dart": "int foo() => 1;\n",
-					"lib/index.dart": "export 'a.dart';\n",
-					"lib/main.dart": "import 'index.dart';\n",
+					"a.h": "int foo(void);\n",
+					"b.h": "#include <a.h>\n",
+					"c.c": '#include "b.h"\n',
 				},
-				exporter: "lib/a.dart",
+				exporter: "a.h",
 				importers: [],
 			}),
-		).toEqual(["lib/index.dart"]);
+		).toEqual([]);
 	});
+
+	// The library also uses its part, but "*" already lists every importer of
+	// the library, so the walk has nothing further to expand.
+	it("lists a part's library and its importers in the transitive walk", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				...dart,
+				"lib/l.dart": "part 'a.dart';\nint wrap() => foo();\n",
+				"lib/main.dart": "import 'l.dart';\n",
+			});
+			const a = path.join(dir, "lib/a.dart");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const { hits } = computeTransitiveImpact(graph, a, { maxDepth: 1 });
+			expect(
+				names(
+					dir,
+					hits.map((hit) => hit.file),
+				),
+			).toEqual(["lib/l.dart", "lib/main.dart"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("lists every direct includer of a wide header before those behind one", async () => {
+		const files: Record<string, string> = {
+			"a.h": "int foo(void);\n",
+			"all.h": '#include "a.h"\n',
+			"z.c": '#include "a.h"\n',
+		};
+		for (let i = 0; i < 300; i += 1)
+			files["c" + String(i).padStart(3, "0") + ".c"] = '#include "all.h"\n';
+		const found = await neighbours({
+			files,
+			exporter: "a.h",
+			importers: [],
+			sorted: false,
+		});
+		expect(found.slice(0, 2)).toEqual(["all.h", "z.c"]);
+		expect(found).toHaveLength(302);
+	}, 60_000);
 });
 
 // Recurrence: #6706 review F2, implementers and record users were not asked.
@@ -899,47 +1058,10 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 			"src/a.rs",
 			["src/c.rs"],
 		],
-		[
-			"dart",
-			{
-				"pubspec.yaml": "name: app\n",
-				"lib/a.dart": "int foo(int x) => x;\n",
-				"lib/index.dart": "export 'a.dart';\n",
-				"lib/main.dart": "import 'index.dart';\n",
-			},
-			"lib/a.dart",
-			["lib/index.dart"],
-		],
 	])("leaves %s as it was", async (_kind, files, exporter, expected) => {
 		expect(await neighbours({ files, exporter, importers: [] })).toEqual(
 			expected,
 		);
-	});
-
-	// Dart's `export` is a plain import edge: the second hop reaches the
-	// barrel's importers, as before.
-	it("still walks past a Dart barrel", async () => {
-		const env = setupTestEnvironment("cascade-reexport-");
-		try {
-			const dir = fs.realpathSync(env.tmpDir);
-			write(dir, {
-				"pubspec.yaml": "name: app\n",
-				"lib/a.dart": "int foo(int x) => x;\n",
-				"lib/index.dart": "export 'a.dart';\n",
-				"lib/main.dart": "import 'index.dart';\n",
-			});
-			const a = path.join(dir, "lib/a.dart");
-			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
-			const { hits } = computeTransitiveImpact(graph, a, { maxDepth: 2 });
-			expect(
-				names(
-					dir,
-					hits.map((hit) => hit.file),
-				),
-			).toEqual(["lib/index.dart", "lib/main.dart"]);
-		} finally {
-			env.cleanup();
-		}
 	});
 
 	// Recurrence: an edge only a cold build has leaves a session's graph blind.

@@ -173,7 +173,8 @@ import {
 // v12 (#6706): .vue script blocks and Dart own-package imports now give
 // edges; a v11 snapshot would keep the missing importers for unchanged files.
 // v13 (#3811): JS/TS re-exports give `imports` edges, and import edges carry the
-// names they ask for; a v12 snapshot has neither for unchanged files.
+// names they ask for; a v12 snapshot has neither for unchanged files. Dart
+// export/part, C/C++ include, Ruby require and shell source edges carry them too.
 export const REVIEW_GRAPH_VERSION = "v13";
 const MAIN_KINDS = new Set([
 	"jsts",
@@ -4626,7 +4627,11 @@ function addTreeSitterFile(
 					from: fileNodeId,
 					to: toNode,
 					kind: "imports",
-					metadata: { line: imp.line, source: imp.source },
+					metadata: {
+						line: imp.line,
+						source: imp.source,
+						...(imp.carried && { reexported: "*" }),
+					},
 				});
 			}
 			continue;
@@ -4819,7 +4824,8 @@ function addCxxIncludeEdges(
 			from: fromNode,
 			to: toNode,
 			kind: "imports",
-			metadata: { source },
+			// #3811: an include passes the header's names on.
+			metadata: { source, reexported: "*" },
 		});
 	}
 }
