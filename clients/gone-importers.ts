@@ -69,10 +69,11 @@ export function movedToAmong(
 	return ({ filePath, recordedHash, recordedSize }) => {
 		if (recordedHash === undefined) return [];
 		const key = normalizeMapKey(filePath);
-		const inside =
-			gone
-				.map((dir) => relativeInside(normalizeMapKey(dir), key))
-				.find((relative) => relative !== undefined) ?? "";
+		const inside = gone
+			.map((dir) => relativeInside(normalizeMapKey(dir), key))
+			.find((relative) => relative !== undefined);
+		// Another change took this file away: equal bytes are no move of it.
+		if (inside === undefined) return [];
 		const places = new Set<string>();
 		for (const place of arrived)
 			for (const candidate of [place, path.join(place, inside)])
@@ -287,8 +288,9 @@ export async function markImportersOfGone(
 			!set.keys.some((goneKey) => isWithinForm(key, goneKey))
 		);
 	};
-	const byLsp = (blockers?.getInlineBlockersSnapshot() ?? []).filter(
+	const byLsp = (blockers?.peekInlineBlockers() ?? []).filter(
 		(blocked) =>
+			nodeFs.existsSync(blocked.filePath) &&
 			blocked.sources !== undefined &&
 			blocked.sources.length > 0 &&
 			blocked.sources.every((source) => source === "lsp") &&

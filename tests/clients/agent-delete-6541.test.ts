@@ -1090,6 +1090,44 @@ describe("#6746: a git checkout reaches the records of a gone file", () => {
 		expect(commit().block).toBe(true);
 	});
 
+	// Recurrence (review F1): the deleted declaration file was published first,
+	// and its importer pass dropped the moved file's record before the move was
+	// seen, so the commit gate opened on an error that is still there.
+	it.each([
+		["a checkout", "git checkout -q other"],
+		["an agent command", "mv a.ts b.ts && rm types.d.ts"],
+	])(
+		"%s that also deletes a declaration file keeps the moved block",
+		async (_name, command) => {
+			write("types.d.ts", "declare const G: number;\n");
+			blocked("a.ts", "bad();\n", "lsp");
+			branch(() => {
+				fs.renameSync(at("a.ts"), at("b.ts"));
+				fs.rmSync(at("types.d.ts"));
+			});
+			await bash(command);
+			expect(blockedFiles()).toEqual(["b.ts"]);
+			expect(commit().block).toBe(true);
+		},
+	);
+
+	// Recurrence (review F2): a record of a file some other change removed moved
+	// onto an unrelated new file with the same bytes.
+	it("a record outside the change is not moved onto equal bytes", async () => {
+		const other = blocked("other/m.ts", "bad();\n", "lsp");
+		write("gone.ts");
+		fs.rmSync(other);
+		write("n.ts", "bad();\n");
+		await publishAgentDeletes({
+			root,
+			gone: [at("gone.ts")],
+			arrived: [at("n.ts")],
+			source: "workspace-edit",
+			runtime,
+		});
+		expect(blockedFiles()).toEqual([]);
+	});
+
 	it("a checkout that deletes a file leaves its clean importer unchecked", async () => {
 		write("gone.ts");
 		const app = clean("app.ts", 'import { x } from "./gone";\nx;\n');
