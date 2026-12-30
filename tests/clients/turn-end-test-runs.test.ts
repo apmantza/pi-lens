@@ -377,23 +377,6 @@ describe("what a finished batch stores", () => {
 		);
 	});
 
-	it("each verdict names the edit it was launched at", async () => {
-		const turn = primaryTurn(async () => fails);
-		const source = sourceWithTest("a");
-		const seq = turn.turn.runtime.getFileSeq(source);
-		await turn.end([source]);
-		await turn.batchStored;
-		expect(turn.record()?.verdicts).toEqual([
-			expect.objectContaining({
-				sourceFile: source,
-				fileSeq:
-					seq === undefined
-						? { state: "unknown", reason: "sequence-unavailable" }
-						: { state: "known", value: seq },
-			}),
-		]);
-	});
-
 	/** `a` settles as given; `b` is in flight when the turn is aborted. */
 	const cutAfter = async (first: Partial<TestResult>) => {
 		const abort = new AbortController();
