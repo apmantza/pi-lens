@@ -523,7 +523,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 
 | Concern | Owner | Never re-derive |
 | --- | --- | --- |
-| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`); whether a root may run its own code: `clients/project-code-admission.ts` (`projectCodeAdmission`); whether a file's own project may run its code: the same file (`fileProjectTrust`; `runInFileProject` for the edit work, which it runs with a refused project's spawns refused) | A trust read, latch, or install/spawn refusal of your own. |
+| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`); whether a root may run its own code: `clients/project-code-admission.ts` (`projectCodeAdmission`, and for one file's own project `fileProjectTrust`, or `runInFileProject` to run edit work with a refused project's spawns refused) | A trust read, latch, or install/spawn refusal of your own. |
 | May these bytes answer a command or path lookup under pi trust? | `clients/session-repository.ts` (`isUntrustedProjectPath`, `isRefusedCommandPath`, `trustedProjectRoot`) | A project-path test of your own, or a caller-threaded root. |
 | Generations | `clients/generation-guard.ts` (`createGenerationSource`, `createGenerationMap`, `GenerationHandle`) | A hand-rolled epoch or counter that rejects late work. |
 | Session role decision | `clients/session-lifecycle.ts` (`decideSessionStart`) | A per-host re-derivation of primary, replacement, or secondary. |
