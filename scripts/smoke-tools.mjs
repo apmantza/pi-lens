@@ -59,7 +59,7 @@
  * Requires a built dist/ (run `npm run build:dist` first).
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
@@ -9937,6 +9937,66 @@ async function observeAbsent(linter, hidden) {
 	}
 }
 
+/** How many linters run at once: one child each, with its own ledger and cwd. */
+const LINTER_SHARDS = 2;
+/** A shard child writes its rows here instead of reporting them. */
+const LINTER_SHARD_OUT = "PI_LENS_SMOKE_LINTER_OUT";
+
+/** Run `linters` in one child of this script; a child that dies reds each. */
+async function runLinterShard(linters, verbose) {
+	const root = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
+	const out = path.join(root, "rows.json");
+	try {
+		const error = await new Promise((resolve) => {
+			const child = execFile(
+				process.execPath,
+				[
+					path.join(repoRoot, "scripts", "smoke-tools.mjs"),
+					"--linters",
+					...(verbose ? ["--verbose"] : []),
+					...linters,
+				],
+				{
+					env: { ...process.env, [LINTER_SHARD_OUT]: out },
+					maxBuffer: 64 * 1024 * 1024,
+				},
+				resolve,
+			);
+			child.stdout.pipe(process.stdout, { end: false });
+			child.stderr.pipe(process.stderr, { end: false });
+		});
+		if (fs.existsSync(out)) return JSON.parse(fs.readFileSync(out, "utf8"));
+		const detail = `FAIL the run died: ${error?.message ?? "it wrote no rows"}`;
+		return {
+			rows: linters.map((lang) => ({
+				lang,
+				runner: "shard",
+				diags: 0,
+				state: "fail",
+				detail,
+			})),
+			expected: [],
+		};
+	} finally {
+		safeRm(root);
+	}
+}
+
+/** Report the rows of a whole run, judged against what it was asked for. */
+function reportLinterRows(selected, rows, expected, minPass) {
+	const failures = report(rows, "Linter events", {
+		expected: [
+			...expected,
+			...selected
+				.filter((lang) => !expected.some((e) => e.lang === lang))
+				.map((lang) => ({ lang })),
+		],
+	});
+	const floorBreach = passFloorBreach(rows, minPass);
+	if (floorBreach) console.error(floorBreach);
+	return failures > 0 || floorBreach ? 1 : 0;
+}
+
 /**
  * The linter layer (#6475): every linter with a row through the shared events
  * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
@@ -9949,6 +10009,37 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			`no linter is named ${unknown.join(", ")}; there are ${linterNames().join(", ")}`,
 		);
 		return 2;
+	}
+	if (!process.env[LINTER_SHARD_OUT] && selected.length > 1) {
+		// Installs are prefetched here: two children must not install at once.
+		if (install) {
+			const ensureTool = await loadEnsureTool();
+			const rows = [
+				...FIXTURES.filter((f) => f.targets.some((t) => selected.includes(t))),
+				...selected.flatMap((name) => {
+					const lang = LINTER_EVENTS[name].autofix.row;
+					return lang ? [AUTOFIX_FIXTURES.find((f) => f.lang === lang)] : [];
+				}),
+			];
+			for (const fx of rows) {
+				await installTools(ensureTool, fx.lang, fx.tools, verbose);
+			}
+		}
+		const shards = await Promise.all(
+			Array.from({ length: LINTER_SHARDS }, (_, shard) =>
+				runLinterShard(
+					selected.filter((_, i) => i % LINTER_SHARDS === shard),
+					verbose,
+				),
+			),
+		);
+		const order = (row) => selected.indexOf(row.lang);
+		return reportLinterRows(
+			selected,
+			shards.flatMap((s) => s.rows).sort((a, b) => order(a) - order(b)),
+			shards.flatMap((s) => s.expected),
+			minPass,
+		);
 	}
 	const { dispatchLintDetailed } = await distClient(
 		"dispatch",
@@ -10136,17 +10227,12 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 		push("folder", judgeFolder([...changes]));
 	}
 
-	const failures = report(rows, "Linter events", {
-		expected: [
-			...expected,
-			...selected
-				.filter((lang) => !expected.some((e) => e.lang === lang))
-				.map((lang) => ({ lang })),
-		],
-	});
-	const floorBreach = passFloorBreach(rows, minPass);
-	if (floorBreach) console.error(floorBreach);
-	return failures > 0 || floorBreach ? 1 : 0;
+	const out = process.env[LINTER_SHARD_OUT];
+	if (out) {
+		fs.writeFileSync(out, JSON.stringify({ rows, expected }));
+		return 0;
+	}
+	return reportLinterRows(selected, rows, expected, minPass);
 }
 
 /**

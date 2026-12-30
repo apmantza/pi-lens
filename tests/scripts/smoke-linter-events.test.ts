@@ -421,7 +421,21 @@ describe("the planted, awkward and above events", () => {
 			expected,
 			proven: false,
 		});
-		expect(judged.kind).toBe("skip");
+		expect(judged.kind).toBe("wrong");
+	});
+
+	// SpotBugs under `[1]` wrote an empty report, and a skip cannot be listed
+	// as a known defect.
+	it.each([
+		["awkward", "wrong"],
+		["planted", "skip"],
+	])("takes an unreadable report on %s as %s", (event, kind) => {
+		const seen: Observation = {
+			status: "skipped",
+			skipFault: "report-unreadable",
+			diagnostics: [],
+		};
+		expect(judgeEvent(event as "awkward", seen).kind).toBe(kind);
 	});
 
 	// A row added without a stated line or a root config would be asked nothing.

@@ -1457,6 +1457,7 @@ export const KNOWN_DEFECTS = {
 	"shfmt/awkward": 6475,
 	"shfmt/planted": 6475,
 	"sqlfluff/awkward": 6475,
+	"spotbugs/awkward": 6475,
 	"sqlfluff/planted": 6475,
 	"trivy-config/awkward": 6475,
 	"psscriptanalyzer/broken": 6735,
@@ -1653,6 +1654,11 @@ export function judgeEvent(
 			? verdict("ok", said)
 			: verdict("wrong", `expected skipped (not-installed); got ${said}`);
 	}
+	// The tool passed `planted`; a report it could not write in the awkward
+	// folder is the path's doing.
+	const unreadable =
+		event === "awkward" && seen?.skipFault === "report-unreadable";
+	if (unreadable) return verdict("wrong", `the path cost the answer: ${said}`);
 	if (!answered(seen, didNotRun, notRun))
 		return verdict("skip", notRun ? `${said}: ${notRun}` : said);
 	const linted =
@@ -1662,7 +1668,7 @@ export function judgeEvent(
 		seen.diagnostics.some((d) => rule === undefined || d.rule === rule);
 	if (event === "above" && !proven)
 		return verdict(
-			"skip",
+			"wrong",
 			"without the root config the rule it turns off was not told, so this proves nothing",
 		);
 	if (event === "planted" || event === "awkward" || event === "above") {
