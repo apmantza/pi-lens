@@ -457,14 +457,14 @@ export const KNOWN_DEFECTS = {
 	"yamllint/ignored": 6733,
 	"sqlfluff/ignored": 6733,
 	"rust-clippy/planted:test-target": 6733,
-	"rust-clippy/broken": "NEW-1",
-	"cue-vet/broken": "NEW-2",
-	"htmlhint/broken": "NEW-3",
-	"dart-analyze/broken": "NEW-4",
-	"elixir-check/planted": "NEW-5",
-	"hadolint/broken": "NEW-6",
-	"taplo/broken": "NEW-7",
-	"ktlint/ignored": "NEW-8",
+	"rust-clippy/broken": 6735,
+	"cue-vet/broken": 6735,
+	"htmlhint/broken": 6735,
+	"dart-analyze/broken": 6735,
+	"elixir-check/planted": 6735,
+	"hadolint/broken": 6735,
+	"taplo/broken": 6735,
+	"ktlint/ignored": 6735,
 };
 
 /** The linter names `--linters=` takes. */
