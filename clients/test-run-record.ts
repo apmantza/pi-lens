@@ -2,8 +2,9 @@
  * The one writer of the `test-runner-findings` record (#6208).
  *
  * The record is written by three actors: the turn end that launches a test
- * batch and the batch that publishes its outcome (`runtime-turn.ts`), the
- * idle delivery that marks a result eligible and re-queues stale verdicts
+ * batch and the batch that publishes its outcome
+ * (`turn-end/test-runs.ts`), the idle
+ * delivery that marks a result eligible and re-queues stale verdicts
  * (`test-runner-delivery.ts`), and the consumer that retires a delivered
  * result (`runtime-context.ts`). Each used to spread the whole record itself,
  * so each restated which fields survive its write. They now name a

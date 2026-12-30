@@ -279,10 +279,33 @@ export function strictAnchorSpan(
 	content: string | undefined,
 	line: number | undefined,
 ): string | undefined {
-	if (content === undefined || line === undefined) return undefined;
-	const lines = content.split(/\r?\n/);
-	if (line < 1 || line > lines.length) return undefined;
-	return lineContentHash(lines[line - 1] ?? "");
+	return strictSpans(content).at(line);
+}
+
+/** The strict spans of one content snapshot, for one request. */
+export interface StrictSpans {
+	/** {@link strictAnchorSpan} of this content. */
+	at(line: number | undefined): string | undefined;
+	/** {@link strictAnchorSpansIn} of this content. */
+	all(): Set<string>;
+}
+
+/**
+ * Splits `content` at most once, on the first question that needs a line
+ * (#1649). Request-local on purpose: the content changes under any longer cache.
+ */
+export function strictSpans(content: string | undefined): StrictSpans {
+	let lines: string[] | undefined;
+	let every: Set<string> | undefined;
+	const split = () => (lines ??= (content ?? "").split(/\r?\n/));
+	return {
+		at(line) {
+			if (content === undefined || line === undefined) return undefined;
+			if (line < 1 || line > split().length) return undefined;
+			return lineContentHash(split()[line - 1] ?? "");
+		},
+		all: () => (every ??= new Set(split().map((l) => lineContentHash(l)))),
+	};
 }
 
 /**
@@ -291,13 +314,14 @@ export function strictAnchorSpan(
  * still exist in this file", wherever it has since moved to.
  */
 export function strictAnchorSpansIn(content: string): Set<string> {
-	const spans = new Set<string>();
-	for (const line of content.split(/\r?\n/)) spans.add(lineContentHash(line));
-	return spans;
+	return strictSpans(content).all();
 }
 
 /** Site-specific anchor — see module doc. Used only for false-positive. */
-export function computeStrictAnchor(args: DispositionAnchorArgs): string {
+export function computeStrictAnchor(
+	args: DispositionAnchorArgs,
+	spans = strictSpans(args.content),
+): string {
 	return stableFindingId("dd:", {
 		cwd: args.cwd,
 		filePath: args.filePath,
@@ -309,18 +333,29 @@ export function computeStrictAnchor(args: DispositionAnchorArgs): string {
 			// pre-#3183 `lines[args.line - 1] ?? ""` fallback did: stable, but less
 			// resistant to a same-file/rule/message collision (see
 			// `DispositionAnchorArgs.content`).
-			strictAnchorSpan(args.content, args.line) ?? lineContentHash(""),
+			spans.at(args.line) ?? lineContentHash(""),
 		],
 	});
 }
 
 /** Intent-level anchor — see module doc. Used for defer/flagged/suppress. */
-function computeWeakAnchor(args: DispositionAnchorArgs): string {
+function computeWeakAnchor(
+	args: Omit<DispositionAnchorArgs, "content">,
+): string {
 	return stableFindingId("ddw:", {
 		cwd: args.cwd,
 		filePath: args.filePath,
 		parts: [args.tool ?? "", args.rule ?? "", normalizeMessage(args.message)],
 	});
+}
+
+/** The WEAK anchor alone, for a reader that needs no line of the file. */
+export function weakAnchorForDiagnostic(
+	cwd: string,
+	filePath: string,
+	diagnostic: DispositionCandidate,
+): string {
+	return computeWeakAnchor({ ...diagnostic, cwd, filePath });
 }
 
 /** Both anchors a stored/filtered diagnostic would compute — the one shared
@@ -332,6 +367,7 @@ export function anchorsForDiagnostic(
 	filePath: string,
 	diagnostic: DispositionCandidate,
 	content: string,
+	spans = strictSpans(content),
 ): { strict: string; weak: string } {
 	const args: DispositionAnchorArgs = {
 		cwd,
@@ -342,7 +378,10 @@ export function anchorsForDiagnostic(
 		line: diagnostic.line,
 		content,
 	};
-	return { strict: computeStrictAnchor(args), weak: computeWeakAnchor(args) };
+	return {
+		strict: computeStrictAnchor(args, spans),
+		weak: computeWeakAnchor(args),
+	};
 }
 
 function statePath(cwd: string): string {
@@ -965,6 +1004,7 @@ export function matchedDispositions<T extends DispositionCandidate>(
 	cwd: string,
 	filePath: string,
 	content: string,
+	spans = strictSpans(content),
 ): Map<T, DispositionMatch> {
 	const matched = new Map<T, DispositionMatch>();
 	if (!diagnostics.length) return matched;
@@ -991,6 +1031,7 @@ export function matchedDispositions<T extends DispositionCandidate>(
 				filePath,
 				message === d.message ? d : { ...d, message },
 				content,
+				spans,
 			);
 			if (dispositions?.[strict]?.disposition === "false-positive") {
 				addDispositionMatch(matched, d, strict, "false-positive");

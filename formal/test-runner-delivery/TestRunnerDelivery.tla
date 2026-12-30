@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* Automatic test-runner delivery (clients/test-runner-delivery.ts) over  *)
 (* the `test-runner-findings` record that turn_end writes                 *)
-(* (clients/runtime-turn.ts). Issue #5259.                                *)
+(* (clients/turn-end/test-runs.ts). Issue #5259.                          *)
 (*                                                                         *)
 (* Three views of one fact: the in-memory pending delivery (generation,   *)
 (* eligible), the persisted `deliveryEligible` marker, and the record's   *)

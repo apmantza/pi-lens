@@ -3,7 +3,7 @@
  *
  * Lived in `dependency-checker.ts` (its first caller) and was exported from
  * there for `dispatch/runners/biome-check.ts`. #2504 added a third caller,
- * `runtime-turn.ts`'s bounded test-runner batch — and runtime-turn must not
+ * the turn end's bounded test-runner batch — and the turn end must not
  * drag an ANALYZER client into its eager import graph for a 15-line helper
  * (that is exactly the eager-bootstrap cost #2467 removed). So the value moved
  * to this zero-dependency leaf and `dependency-checker.ts` re-exports it: every

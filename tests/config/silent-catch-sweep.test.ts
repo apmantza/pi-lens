@@ -1106,11 +1106,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "7e87862df80a8a1e",
 		reason: SHARP_TOOL_RESULT,
 	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes)
+	// 20 -> 13 (#6165): the test runs' seven moved to
+	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
 	"clients/runtime-turn.ts": {
-		silent: 20,
-		sites: "9fe1407e5764a1ad",
+		silent: 13,
+		sites: "93a7a0bab09f713e",
 		reason: PRE_RULE,
-	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
+	}, // :555, :630, :642, :715, :1086, :4329, :4335, :4341, :4947, :5081, :5502, :5541, :5908
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
 	// 19 -> 18 (#5985 F9): runner teardown's own `kill(pgid, 0)` probe and its
@@ -1253,6 +1255,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "85c2292adf3feb59",
 		reason: PRE_RULE,
 	}, // :141
+	"clients/turn-end/test-runs.ts": {
+		silent: 5,
+		sites: "def589b68b45f48d",
+		reason: PRE_RULE,
+	}, // :235, :255, :280, :895, :1205
 	"clients/user-notify.ts": {
 		silent: 1,
 		sites: "9b6367dea1c9e96d",
@@ -1411,7 +1418,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
 // 1111 -> 1109 (#6425): direct message_end/agent_settled registration removed
 // two silent handlers.
-const PINNED_TOTAL = 1105;
+// 1105 -> 1103 (#6165): the test runs' three copies of the delivery callback's
+// handler are one, in `clients/turn-end/test-runs.ts`.
+const PINNED_TOTAL = 1103;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;
