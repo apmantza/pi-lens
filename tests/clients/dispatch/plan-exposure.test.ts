@@ -124,6 +124,13 @@ describe("dispatch plan exposure", () => {
 			"phpstan",
 			"tree-sitter",
 		]);
+		// #6742: phpstan shares no fallback group with a runner that can end it,
+		// language server on or off.
+		expect(TOOL_PLANS.php?.groups.map((group) => group.runnerIds)).toEqual([
+			["lsp", "php-lint"],
+			["phpstan"],
+			["tree-sitter"],
+		]);
 		expect(flattenRunnerIds(TOOL_PLANS.prisma)).toEqual([
 			"lsp",
 			"prisma-validate",
