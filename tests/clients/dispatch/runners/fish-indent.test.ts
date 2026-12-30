@@ -565,6 +565,38 @@ describe("fish-indent runner", () => {
 		}
 	});
 
+	// #6761: `--check` names no line, so the finding named line 1 whatever was
+	// misformatted.
+	it("names the first line fish_indent would change", async () => {
+		const env = setupTestEnvironment("pi-lens-fish-indent-");
+		try {
+			const filePath = path.join(env.tmpDir, "x.fish");
+			const content = "if true\n    echo a\n      echo b\nend\n";
+			fs.writeFileSync(filePath, content);
+			safeSpawnAsync.mockImplementation((...args: unknown[]) => {
+				const argv = args[1] as string[];
+				if (argv.includes("--no-execute")) return Promise.resolve(OK);
+				return Promise.resolve(
+					argv.includes("--check")
+						? { ...OK, status: 1, stderr: filePath + "\n" }
+						: {
+								...OK,
+								stdout: "if true\n    echo a\n    echo b\nend\n",
+							},
+				);
+			});
+			const runner = (
+				await import("../../../../clients/dispatch/runners/fish-indent.js")
+			).default;
+			const ctx = createFishCtx(filePath, env.tmpDir);
+			ctx.facts.setFileFact(filePath, "file.content", content);
+			const result = await runner.run(ctx as never);
+			expect(result.diagnostics[0]?.line).toBe(3);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	// Recurrence: fish echoes the offending source line after its header, so a
 	// file whose bad line reads like a header forged a second blocking finding
 	// with its own text (#4475 verify r2). Only fish's first header counts.
