@@ -1765,12 +1765,6 @@ export type DegradationKind =
 	 */
 	| "lsp-warm-client-missing"
 	/**
-	 * `review-graph-manifest-unreadable`: #6706: a `pubspec.yaml` the review
-	 * graph could not read or parse, so `package:` imports of that package
-	 * stay external. Subject is the manifest path, once per session.
-	 */
-	| "review-graph-manifest-unreadable"
-	/**
 	 * `lsp-watch-pattern-unreadable`: #5961: a server registered a
 	 * `workspace/didChangeWatchedFiles` watcher whose pattern the client cannot
 	 * read, so the watcher counts as covering every file. Subject is the server
@@ -2366,6 +2360,12 @@ export type DegradationKind =
 	 * is the file; the reason names the error code.
 	 */
 	| "review-graph-file-unreadable"
+	/**
+	 * `review-graph-manifest-unreadable`: #6706: a `pubspec.yaml` the review
+	 * graph could not read or parse, so `package:` imports of that package
+	 * stay external. Subject is the manifest path, once per session.
+	 */
+	| "review-graph-manifest-unreadable"
 	/**
 	 * `review-graph-memory-cap`: #3071: the live review graph exceeded its element/byte cap
 	 * (`clients/review-graph/builder.ts`) and centrality selection had to trim
