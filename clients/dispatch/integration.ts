@@ -1120,6 +1120,14 @@ const CASCADE_TRANSITIVE_DEPTH = positiveIntEnv(
 // (clients/mcp/analyze.ts, #536) can gate its own buildOrUpdateGraph call on
 // the SAME file-kind eligibility this cascade path uses — one source of truth
 // for "does this language get graph nodes at all", never a second hardcoded copy.
+// #6706, the rule: a kind joins when the real graph ties an importer to the
+// file it imports, by an `imports` edge or (rust, csharp: no file-path import)
+// by a reference to a uniquely named symbol, AND its server can be asked about
+// that importer again. tests/clients/cascade-graph-languages.test.ts builds a
+// two-file fixture for every member. Kotlin stays out: after an exporter edit
+// kotlin-language-server answers an unchanged importer with an empty list, and
+// that must never read as clean. `.svelte` is a jsts file that stays out for
+// the same reason (`isSfcFile`, clients/sfc-script.ts).
 export const CASCADE_GRAPH_KINDS = new Set([
 	"jsts",
 	"python",
@@ -1128,6 +1136,8 @@ export const CASCADE_GRAPH_KINDS = new Set([
 	"ruby",
 	"cxx",
 	"java",
+	"csharp",
+	"dart",
 ]);
 
 /**

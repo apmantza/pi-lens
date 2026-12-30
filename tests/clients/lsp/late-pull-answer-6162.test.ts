@@ -134,7 +134,8 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 			collectDiagnostics: true,
 			clientScope: "primary",
 			source: "dispatch",
-			maxClientWaitMs: WRITE_BUDGET_MS,
+			// Covers the server's start, which the write budget does not (#4909).
+			maxClientWaitMs: 10_000,
 			maxDiagnosticsWaitMs: WRITE_BUDGET_MS,
 		});
 	}
