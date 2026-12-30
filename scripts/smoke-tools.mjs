@@ -7055,14 +7055,15 @@ export async function runLspLateDelivery({
 				tookMs,
 			});
 		};
-		if (census[fx.lang]?.state !== "pass") {
-			push("skip", "unavailable (handshake did not complete)");
-			return;
-		}
 		// `told`: the words production prints, where `message` is a rule code.
 		const wanted = fx.finding?.told ?? fx.finding?.message ?? fx.finding?.code;
+		// First: a server with no diagnostics never has a `pass` row either.
 		if (fx.noDiagnostics || !wanted) {
 			push("no-diagnostics", "no seeded finding to deliver");
+			return;
+		}
+		if (census[fx.lang]?.state !== "pass") {
+			push("skip", "unavailable (handshake did not complete)");
 			return;
 		}
 		let setupFailed;

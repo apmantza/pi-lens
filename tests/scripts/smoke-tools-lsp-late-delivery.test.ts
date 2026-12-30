@@ -29,13 +29,18 @@ afterEach(() => {
 
 function run(
 	drive: (options: { wanted: string }) => Promise<unknown>,
-	more: { minPass?: number; census?: object; parallel?: number } = {},
+	more: {
+		minPass?: number;
+		census?: object;
+		parallel?: number;
+		population?: typeof fixtures;
+	} = {},
 ) {
 	return runLspLateDelivery({
 		minPass: more.minPass,
 		parallel: more.parallel,
 		deps: {
-			population: fixtures,
+			population: more.population ?? fixtures,
 			census: more.census ?? census,
 			driveLateDelivery: drive,
 		},
@@ -63,6 +68,21 @@ describe("runLspLateDelivery", () => {
 		});
 		expect(drive).toHaveBeenCalledTimes(2);
 		expect(printed).toContain("handshake did not complete");
+	});
+
+	// Recurrence: cmake read as a broken start, though its server has no
+	// diagnostics and its handshake row says so.
+	it("names a server without diagnostics as such, whatever its handshake row", async () => {
+		const drive = vi.fn(answering("pass"));
+		await run(drive, {
+			population: productionBudgetPopulation().filter(
+				(f) => f.lang === "cmake",
+			),
+			census: { cmake: { state: "no-diagnostics" } },
+		});
+		expect(drive).not.toHaveBeenCalled();
+		expect(printed).toContain("no seeded finding to deliver");
+		expect(printed).not.toContain("handshake did not complete");
 	});
 
 	it("reds a driver that threw, and keeps the other servers' rows", async () => {
