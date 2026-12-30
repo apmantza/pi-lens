@@ -1951,6 +1951,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 					args: unknown[],
 				) => Promise<unknown>,
 				advertised: string[] = ["typescript.tsserverRequest"],
+				clientScope: "all" | "primary" = "all",
 			) {
 				const rows = captureRows([
 					"lsp_tsserver_sync_confirm",
@@ -1964,7 +1965,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				const service = new LSPService();
 				const touch = async (content: string) => {
 					const done = service.touchFile(FILE, content, {
-						clientScope: "all",
+						clientScope,
 						collectDiagnostics: true,
 						diagnostics: "document",
 						source: "test-6547-all-silence",
@@ -1979,16 +1980,21 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 
 			// 112 errors in 12 large files read clean this way (a 597-file
 			// project against `tsc`): the check outlasted the silence budget.
-			it("a server that can be asked and does not answer is never read clean from its silence", async () => {
-				const { result, rows } = await touchHeldSilent(
-					vi.fn(async () => {
-						throw new Error("tsserver busy");
-					}),
-				);
-				expect(rows).toEqual([]);
-				expect(result?.inconclusive).toBe(true);
-				expect(result?.confirmation).toBeUndefined();
-			});
+			it.each(["all", "primary"] as const)(
+				"a server that can be asked and does not answer is never read clean from its silence (%s)",
+				async (clientScope) => {
+					const { result, rows } = await touchHeldSilent(
+						vi.fn(async () => {
+							throw new Error("tsserver busy");
+						}),
+						undefined,
+						clientScope,
+					);
+					expect(rows).toEqual([]);
+					expect(result?.inconclusive).toBe(true);
+					expect(result?.confirmation).toBeUndefined();
+				},
+			);
 
 			it("an answer that outlasts the race is taken from the request at the end of the wait", async () => {
 				const answer = makeSyncResponse({

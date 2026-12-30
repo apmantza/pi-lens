@@ -158,8 +158,8 @@ export type SilenceCheck =
 
 /**
  * True when the silence of these still-outstanding primaries may read clean.
- * The one answer for every clean-confirm gate in `LSPService.touchFile` (#799
- * primary, #814 all, #5775 with-auxiliary); each gate passes a non-empty set.
+ * `confirmSilence` (silence-gate.ts) decides the tier for the touch's scope and
+ * passes a non-empty set.
  *
  * A silent-on-clean server (marksman, lua-language-server) publishes only when
  * a document's diagnostic set CHANGES, the dirty set included (measured, #6055),
