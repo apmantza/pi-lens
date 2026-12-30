@@ -43,7 +43,11 @@
  * one root share it. It is bounded by construction (one entry per registered
  * consumer id; publishing grows nothing).
  */
-import type { BlockerLedger } from "./blocker-ledger.js";
+import type {
+	BlockerLedger,
+	FileGone,
+	InlineBlockerRecord,
+} from "./blocker-ledger.js";
 import type { ContentStamp } from "./content-stamp.js";
 import type { GonePath } from "./gone-importers.js";
 import {
@@ -97,6 +101,11 @@ export interface DiskRecordEvidence {
 	gone?: readonly GonePath[];
 	/** Files and folders this change created or wrote. */
 	arrived?: readonly string[];
+	/**
+	 * For a gone file whose bytes are at no arrived path, what the commit gate
+	 * has to say about it. Read only beside `gone`; omitted, nothing.
+	 */
+	uncarried?: (blocked: InlineBlockerRecord) => FileGone | undefined;
 }
 
 /** A path's typed change, in the detector's own spelling. */

@@ -776,6 +776,13 @@ export type DegradationKind =
 	 */
 	| "gone-importers-incomplete"
 	/**
+	 * `gone-blocker-unplaced`: #6746: a blocked file left the disk and git could not say
+	 * whether it was moved (`publishGoneBlockedFiles`). The commit gate says so
+	 * once, except outside a git checkout, where nothing can be committed.
+	 * Subject: the file.
+	 */
+	| "gone-blocker-unplaced"
+	/**
 	 * `gradle-ktlint-scan-budget-exceeded`: #3071: the Gradle build-logic ownership scan (`tool-policy.ts`) exceeded
 	 * its entry budget, so ownership could not be established and ktlint
 	 * autofix is declined for that scan rather than guessed at.

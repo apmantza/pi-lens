@@ -493,8 +493,7 @@ async function lspSubscriber(change: DiskChange): Promise<unknown> {
 /**
  * #6746: the path-keyed records of a file that is gone. A blocker follows its
  * bytes to the file that now holds them, and every importer of the gone file
- * needs a new check, whoever moved or deleted it. A population nobody could
- * list is left to the ledger's own missing-file reconcile.
+ * needs a new check, whoever moved or deleted it.
  */
 async function movedRecordsSubscriber(
 	change: DiskChange,
@@ -515,14 +514,16 @@ async function movedRecordsSubscriber(
 	const arrived =
 		change.records?.arrived ??
 		listed.filter((filePath) => nodeFs.existsSync(filePath));
-	// First: any read of the ledger drops the record of a missing file.
-	if (arrived.length > 0)
-		ledger?.carryMovedBlockers(
-			movedToAmong(
-				arrived,
-				gone.map(({ filePath }) => filePath),
-			),
-		);
+	// A publisher that names its gone files knows what became of them. One that
+	// only lists a population does not: the records it cannot carry wait for
+	// `publishGoneBlockedFiles` to ask git.
+	ledger?.carryMovedBlockers(
+		movedToAmong(
+			arrived,
+			gone.map(({ filePath }) => filePath),
+		),
+		change.records?.gone && (change.records.uncarried ?? (() => undefined)),
+	);
 	return markImportersOfGone(change.root, gone, ledger);
 }
 

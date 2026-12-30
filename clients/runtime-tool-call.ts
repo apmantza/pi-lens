@@ -9,6 +9,7 @@ import { isTestFileName } from "./file-role.js";
 import { noteDeleteOperands } from "./agent-delete.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import {
+	adoptMissingRecordBlockers,
 	evaluateGitGuard,
 	isGitCommitOrPushAttempt,
 	resolveCommitScope,
@@ -108,6 +109,7 @@ import {
 	tryCorrectIndentationMismatchFromContent,
 } from "./read-guard-tool-lines.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
+import { publishGoneBlockedFiles } from "./out-of-band-changes.js";
 import { resyncHeadMove, resyncHeadMovesAt } from "./runtime-tool-result.js";
 import { isSubagentSession } from "./subagent-mode.js";
 import {
@@ -700,6 +702,23 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				label: "head-move-resync",
 			},
 		);
+	// #6746: after the HEAD look, which carries what a checkout moved.
+	const commits =
+		getFlag("lens-guard") && isGitCommitOrPushAttempt(toolName, event.input);
+	if (commits)
+		adoptMissingRecordBlockers(
+			runtime,
+			cacheManager,
+			ctx.cwd ?? runtime.projectRoot,
+			deps.sessionId,
+		);
+	if (headRoot)
+		await bounded(publishGoneBlockedFiles(headRoot, runtime), {
+			ms: HOOK_WALL_BUDGET_MS.tool_result_read_only,
+			signal: ctx.signal,
+			hook: "tool_call",
+			label: "gone-blocked-files",
+		});
 	// #5553: every writer but a classified host `write` or `edit` that names a
 	// file it is about to change takes the pre-edit seed here, before the write
 	// and before the baselines below, so the files a capture may create (a
@@ -937,10 +956,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	}
 	retireAstGrepApplyTargets(toolName, event, runtime, ctx, deps.sessionId);
 
-	if (
-		getFlag("lens-guard") &&
-		isGitCommitOrPushAttempt(toolName, event.input)
-	) {
+	if (commits) {
 		// #6094: a primary error published after its clean verdict sits in
 		// the LSP client cache, not in any store the (synchronous) guard
 		// reads. Absorb it here — the async caller, before the guard —

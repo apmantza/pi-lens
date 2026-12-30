@@ -60,20 +60,20 @@ export interface GonePath {
  * Where the bytes a finding is about may be now: each arrived file, or file at
  * the same place under an arrived folder, that holds them. The recorded hash
  * decides, so `cp` then `rm` is found as `mv` is. Two moved files with the same
- * bytes cannot be told apart, so each destination is named.
+ * bytes cannot be told apart, so each destination is named. `undefined`:
+ * another change took this file away, and equal bytes are no move of it.
  */
 export function movedToAmong(
 	arrived: readonly string[],
 	gone: readonly string[],
-): (blocked: InlineBlockerRecord) => string[] {
+): (blocked: InlineBlockerRecord) => string[] | undefined {
 	return ({ filePath, recordedHash, recordedSize }) => {
-		if (recordedHash === undefined) return [];
 		const key = normalizeMapKey(filePath);
 		const inside = gone
 			.map((dir) => relativeInside(normalizeMapKey(dir), key))
 			.find((relative) => relative !== undefined);
-		// Another change took this file away: equal bytes are no move of it.
-		if (inside === undefined) return [];
+		if (inside === undefined) return undefined;
+		if (recordedHash === undefined) return [];
 		const places = new Set<string>();
 		for (const place of arrived)
 			for (const candidate of [place, path.join(place, inside)])
@@ -81,7 +81,7 @@ export function movedToAmong(
 					const stat = nodeFs.statSync(candidate);
 					if (
 						stat.isFile() &&
-						stat.size === recordedSize &&
+						(recordedSize === undefined || stat.size === recordedSize) &&
 						hashContentBytes(nodeFs.readFileSync(candidate)) === recordedHash
 					)
 						places.add(candidate);
@@ -89,6 +89,27 @@ export function movedToAmong(
 					// none: not this one, it is gone again or not readable.
 				}
 		return [...places];
+	};
+}
+
+/**
+ * #6746: the files of `created` that may be a blocked file moved and edited:
+ * its language, on disk since the verdict, and not checked since. An older
+ * scratch file is none, so a plain deletion holds no commit (#5950 B1).
+ */
+export function uncheckedAmong(
+	created: readonly string[],
+): (blocked: InlineBlockerRecord) => string[] {
+	const checked = new Set(listWidgetCheckedFiles().map(normalizeMapKey));
+	return ({ filePath, recordedAtMs = 0 }) => {
+		const kind = detectFileKind(filePath);
+		return created.filter((file) => {
+			if (detectFileKind(file) !== kind || checked.has(normalizeMapKey(file)))
+				return false;
+			const stat = nodeFs.statSync(file, { throwIfNoEntry: false });
+			// ctime: a rename keeps the mtime and moves this one.
+			return stat?.isFile() === true && stat.ctimeMs >= recordedAtMs;
+		});
 	};
 }
 
