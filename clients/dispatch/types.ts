@@ -161,7 +161,7 @@ export interface Diagnostic {
 	 */
 	serverId?: string;
 	/**
-	 * #6691 r1 finding 4: the publishing server's own `source` spelling
+	 * The publishing server's own `source` spelling
 	 * (`convertLspDiagnostics` stamps the diagnostic's own source), preserved
 	 * by the widget store's normalization so a stored session row canonicalizes
 	 * to the same rule identity as its raw LSP row (`ts` + code 2345 ->

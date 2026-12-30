@@ -1576,6 +1576,61 @@ describe("lens_diagnostics mode=delta", () => {
 		}
 	});
 
+	it("mode=delta filtered-empty result still carries details.projectDiagnostics", async () => {
+		const cwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-diag-delta-filtered-"),
+		);
+		try {
+			const filePath = path.join(cwd, "src", "knip.ts");
+			fs.mkdirSync(path.dirname(filePath), { recursive: true });
+			fs.writeFileSync(filePath, "export const x = 1;\n");
+			const generatedAt = new Date(Date.now() + 60_000).toISOString();
+			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue(
+				undefined,
+			);
+			projectDiagnosticsMocks.loadProjectDiagnosticsDeltaReport.mockReturnValue(
+				{
+					version: 1,
+					cwd,
+					generatedAt,
+					sessionId: "session-1",
+					turnIndex: 3,
+					diagnostics: [
+						{
+							filePath,
+							line: 12,
+							severity: "error",
+							semantic: "blocking",
+							tool: "knip",
+							runner: "knip",
+							rule: "knip:unlisted",
+							message: "Unlisted dependency lodash",
+							source: "project-scan",
+						},
+					],
+					sources: ["knip"],
+				},
+			);
+			const tool = makeTool();
+			const result = await run(
+				tool,
+				{ mode: "delta", excludeRules: ["knip:*"] },
+				cwd,
+			);
+			expect(result.details).toMatchObject({ projectDiagnostics: 1 });
+			const rendered = (
+				tool.renderResult!(result, { expanded: false }, {} as Theme, {
+					args: { mode: "delta", excludeRules: ["knip:*"] },
+				}) as any
+			)
+				.render(220)
+				.join("\n");
+			expect(rendered).not.toContain("no new findings");
+		} finally {
+			removeTempDirSync(cwd);
+		}
+	});
+
 	it("#1634 review round R3: demotes a project-diagnostics-delta finding whose file was edited after the report was generated", async () => {
 		const cwd = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-diag-delta-stale-"),
@@ -7021,7 +7076,41 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		);
 	});
 
-	it("mode=delta summarizes auxiliary warnings and keeps pre-plan counts", async () => {
+	it("mode=delta lists a new auxiliary warning with its file and line", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/doc.md",
+						warnings: [
+							{
+								line: 7,
+								rule: "MD032",
+								tool: "markdownlint",
+								severity: "warning",
+								message: "lists should be surrounded by blank lines",
+							},
+						],
+					},
+				],
+				summary: { warnings: 1 },
+			},
+		});
+		const result = await run(tool, { mode: "delta" });
+		const text = String(result.content[0].text);
+		expect(text).toContain("doc.md");
+		expect(text).toContain("L7");
+		expect(text).toContain("MD032");
+		expect(text).toContain("lists should be surrounded by blank lines");
+		expect(text).not.toContain("markdownlint:MD032 [warning]");
+		expect(result.details).toMatchObject({
+			mode: "delta",
+			actionableWarnings: 1,
+			auxiliaryMode: "summary",
+		});
+	});
+
+	it("mode=delta lists auxiliary warnings with file and line and keeps pre-plan counts", async () => {
 		const tool = makeTool({
 			"actionable-warnings": {
 				files: [
@@ -7051,17 +7140,19 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		const result = await run(tool, { mode: "delta" });
 		const text = String(result.content[0].text);
 		expect(text).toContain("x is unused");
-		expect(text).not.toContain("tree sitter finding");
-		expect(text).toContain("tree-sitter:runner-rule [warning] ×1");
+		expect(text).toContain("tree sitter finding");
+		expect(text).toContain("foo.ts");
+		expect(text).toContain("L10");
+		expect(text).not.toContain("tree-sitter:runner-rule [warning]");
 		expect(result.details).toMatchObject({
 			mode: "delta",
 			actionableWarnings: 2,
 			auxiliaryMode: "summary",
-			auxiliaryOmittedCount: 1,
+			auxiliaryOmittedCount: 0,
 		});
 	});
 
-	it("mode=delta with only a summarized auxiliary warning does not claim the delta is empty (#6691 r1 finding 7)", async () => {
+	it("mode=delta with only a new auxiliary warning lists it and does not claim the delta is empty", async () => {
 		const tool = makeTool({
 			"actionable-warnings": {
 				files: [
@@ -7084,14 +7175,16 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		const result = await run(tool, { mode: "delta" });
 		const text = String(result.content[0].text);
 		expect(text).not.toContain("No new findings in the current turn delta.");
-		expect(text).toContain("tree-sitter:runner-rule [warning] \u00d71");
+		expect(text).toContain("foo.ts");
+		expect(text).toContain("L10");
+		expect(text).toContain("tree sitter finding");
 		expect(result.details).toMatchObject({ actionableWarnings: 1 });
 	});
 
-	// #6691 r2 finding 2: the summarized/empty delta branch disclosed only
+	// The summarized/empty delta branch disclosed only
 	// the all-filtered case; a partial exclusion beside a summarized row
 	// vanished from the text while details carried the count.
-	it("mode=delta summarized branch discloses a partial rule exclusion beside the summarized row", async () => {
+	it("mode=delta discloses a partial rule exclusion beside the listed warning", async () => {
 		const tool = makeTool({
 			"actionable-warnings": {
 				files: [
@@ -7123,10 +7216,11 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 			excludeRules: ["ast-grep:excluded-rule"],
 		});
 		const text = String(result.content[0].text);
-		expect(text).toContain("tree-sitter:runner-rule [warning]");
+		expect(text).toContain("tree sitter finding");
+		expect(text).toContain("L10");
 		expect(text).not.toContain("excluded finding");
 		expect(text).toContain(
-			"1 finding excluded by the active rule filters (includeRules/excludeRules); 1 matched and are shown.",
+			"1 finding excluded by the active rule filters (includeRules/excludeRules); 1 matched.",
 		);
 		expect(text).not.toContain(
 			"No diagnostics matched the active rule filters",
@@ -7134,7 +7228,7 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		expect(result.details).toMatchObject({ ruleFilteredOutCount: 1 });
 	});
 
-	it("mode=delta keeps the file header and scanned-age label for a stale file whose warnings are all summarized (#6691 r1 finding 6)", async () => {
+	it("mode=delta keeps the file header and scanned-age label for a stale file with a listed auxiliary warning", async () => {
 		const cwd = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6691-delta-stale-"),
 		);
@@ -7170,13 +7264,13 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 			expect(text.replace(/\\/g, "/")).toContain("src/a.ts");
 			expect(text).toContain("(scanned");
 			expect(text).not.toContain("No new findings in the current turn delta.");
-			expect(text).toContain("tree-sitter:runner-rule [warning] \u00d71");
+			expect(text).toContain("stale tree sitter finding");
 		} finally {
 			removeTempDirSync(cwd);
 		}
 	});
 
-	it("mode=all discloses a partial rule exclusion beside the surviving findings (#6691 r1 finding 9)", async () => {
+	it("mode=all discloses a partial rule exclusion beside the surviving findings", async () => {
 		mockSummaries.push(
 			sum(
 				"/proj/src/a.ts",
@@ -7215,7 +7309,7 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		expect(result.details).toMatchObject({ ruleFilteredOutCount: 1 });
 	});
 
-	it("mode=all prioritizes a later file's primary warning over an early file's auxiliary rows at the char cut (#6691 r1 finding 8)", async () => {
+	it("mode=all prioritizes a later file's primary warning over an early file's auxiliary rows at the char cut", async () => {
 		const pad = "y".repeat(300);
 		const auxRow = (i: number) => ({
 			severity: "warning",
@@ -7254,7 +7348,7 @@ describe("lens_diagnostics auxiliary presentation (#6680)", () => {
 		expect(text).toContain("LATE PRIMARY WARNING");
 	});
 
-	it("mode=delta prioritizes a later file's primary warning over an early file's auxiliary rows at the char cut (#6691 r1 finding 8)", async () => {
+	it("mode=delta prioritizes a later file's primary warning over an early file's auxiliary rows at the char cut", async () => {
 		const pad = "y".repeat(200);
 		const tool = makeTool({
 			"actionable-warnings": {

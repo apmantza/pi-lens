@@ -39,7 +39,7 @@ describe("convertLspDiagnostics — scan-provenance identity (#692)", () => {
 		expect(scanned[0].rule).toBe(perEdit[0].rule);
 	});
 
-	it("carries the diagnostic's own `source` onto the converted row (#6691 r1 finding 4)", () => {
+	it("carries the diagnostic's own `source` onto the converted row", () => {
 		const converted = convertLspDiagnostics(
 			[
 				astGrepDiag({

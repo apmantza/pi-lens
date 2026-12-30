@@ -87,7 +87,7 @@ export function convertLspDiagnostics(
 				// #4484 r2: the publishing server, so a run that leaves it
 				// unconfirmed keeps its recorded blockers. Never identity.
 				...(d.serverId !== undefined && { serverId: d.serverId }),
-				// #6691 r1 finding 4: the diagnostic's OWN source spelling, so the
+				// The diagnostic's OWN source spelling, so the
 				// widget store can preserve it and a stored session row shares the
 				// raw row's canonical rule key (`ts:2345`, not `typescript:ts:2345`).
 				// Only the diagnostic's own source — never the `tool` fallback,

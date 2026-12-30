@@ -150,7 +150,7 @@ describe("mode=delta project-diagnostics row order (#3196 round 2, L1)", () => {
 	});
 });
 
-describe("mode=delta project-diagnostics rule filters (#6691 r1 finding 5)", () => {
+describe("mode=delta project-diagnostics rule filters", () => {
 	it("applies includeRules/excludeRules to project-delta findings and counts the excluded, keeping the unfiltered population for the verdict", async () => {
 		const filePath = path.join(tmp, "src", "b.ts");
 		fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -203,7 +203,7 @@ describe("mode=delta project-diagnostics rule filters (#6691 r1 finding 5)", () 
 		const text = result.content.map((p) => p.text).join("\n");
 		expect(text).not.toContain("Unlisted dependency lodash");
 		expect(text).toContain("Other project finding");
-		// #6691 r2 finding 3: totals/report population is the unfiltered gated
+		// Totals/report population is the unfiltered gated
 		// count (2, like the pre-plan aw/cq totals); only rendered rows are
 		// filtered, and the exclusion rides ruleFilteredOutCount.
 		expect(result.details.ruleFilteredOutCount).toBe(1);

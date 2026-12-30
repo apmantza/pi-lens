@@ -176,6 +176,7 @@ import {
 import { logExtension } from "../clients/extension-log.js";
 import { recordDegradationOnce } from "../clients/degradation-ledger.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
+import { LSP_SEVERITY_NAMES } from "../clients/lsp/severity-names.js";
 import {
 	auxiliaryNotRunSentences,
 	auxiliaryServersNotRun,
@@ -187,6 +188,7 @@ import {
 	assembleAuxiliaryReport,
 	AUXILIARY_TIER_BLOCK_KINDS,
 	auxiliaryOmittedLine,
+	auxiliarySeverityName,
 	buildAuxiliarySummary,
 	buildAuxiliarySummaryBlock,
 	buildTieredListingBlocks,
@@ -1166,7 +1168,7 @@ function appendProjectDiagnosticsDeltaLines(
 	report: ProjectDiagnosticsDeltaReport | undefined,
 	severity: string,
 	includeFile: (filePath: string) => boolean,
-	// #6691 r1 finding 5: the caller's parsed auxiliary params, so the
+	// The caller's parsed auxiliary params, so the
 	// rule filters govern this tier too instead of bypassing them.
 	auxParams: ParsedAuxiliaryParams,
 ): {
@@ -1200,7 +1202,7 @@ function appendProjectDiagnosticsDeltaLines(
 	// of its bucket below (rather than each diagnostic's original report
 	// order) — cosmetic only, findings are neither dropped nor duplicated.
 	const gatedDiagnostics = [...gated.live, ...gated.stale];
-	// #6691 r1 finding 5: rule filters apply here too. The gated (but
+	// Rule filters apply here too. The gated (but
 	// unfiltered) population stays the count of record for verdicts/header
 	// choice; only rendering and the shown count use the filtered set, and
 	// the excluded rows join the caller's ruleFilteredOutCount.
@@ -1600,7 +1602,7 @@ interface DeltaFileGroup {
 	 * auxiliary rows that actually survived. */
 	readonly actionableOwners: unknown[];
 	readonly qualityOwners: unknown[];
-	/** #6691 r1 finding 8: parallel to `projectLines`, so a priority-tiered
+	/** Parallel to `projectLines`, so a priority-tiered
 	 * rebuild can rank project rows (the line text alone carries no severity). */
 	readonly projectOwners: unknown[];
 	staleRow?: { staleAsOf: string | undefined };
@@ -1771,15 +1773,35 @@ function formatDeltaMode(
 		auxParams,
 		cwd,
 	);
+	// Delta mode lists new auxiliary warnings with file and line: the delta
+	// population is what this turn added, so a warning there renders inline
+	// under its file group instead of only as a summary count. Other
+	// severities stay summarized.
+	const deltaListedWarningItems = new Set(
+		(auxParams.effectiveMode === "summary"
+			? deltaPartition.rest.filter(
+					(entry) => auxiliarySeverityName(entry.severity) === "warning",
+				)
+			: []
+		).map((entry) => entry.item),
+	);
 	const deltaKeptItems = new Set(
 		auxParams.effectiveMode === "full"
 			? deltaRuleFiltered.kept.map((entry) => entry.item)
-			: [...deltaPartition.primary, ...deltaPartition.promoted].map(
-					(entry) => entry.item,
-				),
+			: [
+					...deltaPartition.primary,
+					...deltaPartition.promoted,
+					...deltaPartition.rest.filter((entry) =>
+						deltaListedWarningItems.has(entry.item),
+					),
+				].map((entry) => entry.item),
 	);
 	const deltaSummaryRows =
-		auxParams.effectiveMode === "summary" ? deltaPartition.rest : [];
+		auxParams.effectiveMode === "summary"
+			? deltaPartition.rest.filter(
+					(entry) => !deltaListedWarningItems.has(entry.item),
+				)
+			: [];
 	const deltaAuxiliarySummary = buildAuxiliarySummary(deltaSummaryRows);
 	const deltaSummaryBlock = buildAuxiliarySummaryBlock(
 		deltaSummaryRows,
@@ -1793,7 +1815,7 @@ function formatDeltaMode(
 	const deltaAuxiliaryOmittedCount =
 		deltaRuleFiltered.kept.filter((entry) => isAuxiliaryRow(entry)).length -
 		deltaAuxiliaryShownCount;
-	// #6691 r1 finding 5: `deltaAuxDetails` is built after the project tier
+	// `deltaAuxDetails` is built after the project tier
 	// below appends, so its ruleFilteredOutCount spans both tiers.
 	const deltaKeptActionableFiles = filteredActionableFiles
 		.map((file) => ({
@@ -1814,7 +1836,7 @@ function formatDeltaMode(
 	// own header, wherever that header ends up in the final buffer.
 	const groups = new Map<string, DeltaFileGroup>();
 
-	// #6691 r1 finding 6: seed each pre-presentation file's group facts (age
+	// Seed each pre-presentation file's group facts (age
 	// label / re-verify gap) BEFORE the kept-only loops below, so a stale
 	// file whose warnings are all summarized away still renders its header
 	// and `(scanned ... ago)` label instead of vanishing from the report.
@@ -1876,7 +1898,7 @@ function formatDeltaMode(
 	}
 
 	const {
-		// #6691 r2 finding 3: `shownCount` is the post-rule-filter rendered
+		// `shownCount` is the post-rule-filter rendered
 		// population; totals (`projectGatedCount`) stay pre-filter.
 		shownCount: projectDeltaShownCount,
 		filteredOutCount: projectFilteredOutCount,
@@ -1962,7 +1984,7 @@ function formatDeltaMode(
 	);
 
 	if (lines.length === 0) {
-		// #6691 r1 finding 7: the empty-delta claim is chosen from the
+		// The empty-delta claim is chosen from the
 		// PRE-presentation population (post-severity actionable/quality plus
 		// the project tier's gated count), never from inline listing length —
 		// a delta whose rows were all summarized or filtered is not empty.
@@ -2019,7 +2041,7 @@ function formatDeltaMode(
 		if (deltaAllRuleFiltered) {
 			emptyAfterLines.push(ruleFilteredOutLine(deltaCombinedFilteredOutCount));
 		} else if (deltaPartialRuleFiltered) {
-			// #6691 r2 finding 2: a partial exclusion beside summarized rows
+			// A partial exclusion beside summarized rows
 			// is disclosed here too, not only in the listing branch.
 			emptyAfterLines.push(
 				partialRuleFilteredOutLine(
@@ -2058,6 +2080,7 @@ function formatDeltaMode(
 				actionableWarnings: aw,
 				qualityIssues: cq,
 				warnings: aw + cq,
+				projectDiagnostics: projectGatedCount,
 				...deltaAuxDetails,
 				truncatedByChars: emptyAssembled.truncatedByChars,
 				...(emptyAssembled.truncatedByChars
@@ -2094,7 +2117,7 @@ function formatDeltaMode(
 	if (deltaAllRuleFiltered) {
 		deltaAfterLines.push(ruleFilteredOutLine(deltaCombinedFilteredOutCount));
 	} else if (deltaPartialRuleFiltered) {
-		// #6691 r1 finding 9: a partial exclusion is counted beside the
+		// A partial exclusion is counted beside the
 		// survivors, not hidden until every row is filtered out.
 		deltaAfterLines.push(
 			partialRuleFilteredOutLine(
@@ -2118,7 +2141,7 @@ function formatDeltaMode(
 			(deltaSummaryBlock.rowLines.length > 0 ? 1 : 0) +
 			deltaSummaryBlock.headerLines.length,
 	};
-	// #6691 r1 finding 8: only when the file-ordered listing would be cut
+	// Only when the file-ordered listing would be cut
 	// does it regroup into priority tiers (primary errors, other primary,
 	// promoted auxiliary, other auxiliary), so an early file's auxiliary
 	// rows cannot push a later file's primary row out of the budget. An
@@ -2213,7 +2236,7 @@ function formatDeltaMode(
 	const deltaSurvivingEntries: Array<DeltaLineEntry | undefined> =
 		useDeltaPriorityBlocks
 			? deltaTierBlocks.flatMap((block, tierIndex) =>
-					// #6691 r2 finding 1: `keptRowCounts` counts real rows only;
+					// `keptRowCounts` counts real rows only;
 					// `lineEntries` is line-aligned, so slice by surviving lines.
 					block.lineEntries.slice(
 						0,
@@ -2496,9 +2519,9 @@ function bySeverityThenLine(a: WidgetDiagnostic, b: WidgetDiagnostic): number {
 function lspSeverityName(
 	severity: LSPDiagnostic["severity"],
 ): Diagnostic["severity"] {
-	if (severity === 1) return "error";
-	if (severity === 2) return "warning";
-	if (severity === 3) return "info";
+	const name = LSP_SEVERITY_NAMES[severity];
+	if (name === "error" || name === "warning") return name;
+	if (name === "information") return "info";
 	return "hint";
 }
 
@@ -4839,7 +4862,7 @@ async function formatAllMode(
 			ruleFilteredOutLine(auxRuleFiltered.filteredOutCount),
 		);
 	} else if (auxRuleFiltered.filteredOutCount > 0) {
-		// #6691 r1 finding 9: partial exclusions are counted beside the
+		// Partial exclusions are counted beside the
 		// survivors on this surface too (mode=all/full share it).
 		auxDisclosureLines.push(
 			partialRuleFilteredOutLine(
@@ -5157,7 +5180,7 @@ async function formatAllMode(
 		error: boolean;
 	};
 	const listingEntries: ListingEntry[] = [];
-	// #6691 r1 finding 8: the same per-file listing, collected by group so a
+	// The same per-file listing, collected by group so a
 	// char-cut report can regroup into priority tiers (see the assembly).
 	const promotedAuxRows = new Set(
 		auxPartition.promoted.map((entry) => entry.row),
@@ -5336,7 +5359,7 @@ async function formatAllMode(
 	}
 	afterLines.push(...splitPiece(suppressedNote));
 	afterLines.push(...splitPiece(auxiliary?.trailingText ?? ""));
-	// #6691 r1 finding 8: only when the file-ordered listing would be cut
+	// Only when the file-ordered listing would be cut
 	// does it regroup into priority tiers, so an early file's auxiliary rows
 	// cannot push a later file's primary row out of the budget (the files
 	// already sort blocking-first, but within a tier file order still let
@@ -5392,7 +5415,7 @@ async function formatAllMode(
 	// omitted is every filtered auxiliary row that did not.
 	const survivingEntries: Array<ListingEntry | undefined> = usePriorityBlocks
 		? tierBlocks.flatMap((block, tierIndex) =>
-				// #6691 r2 finding 1: slice line-aligned entries by surviving
+				// Slice line-aligned entries by surviving
 				// lines; `keptRowCounts` counts real rows only.
 				block.lineEntries.slice(
 					0,
