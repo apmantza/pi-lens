@@ -130,6 +130,13 @@ async function fullScan(tool, root) {
  */
 export function observe(scan, { event, root, file }) {
 	const refusal = scan.refused;
+	// Without both, a normal scan or a tool that never started reads as broken.
+	if (event === "crash" && !(scan.shimRan && refusal))
+		throw new Error(
+			scan.shimRan
+				? "the planted binary died and the scan did not say it failed"
+				: "the planted binary never ran",
+		);
 	if (refusal && !(scan.diagnostics.length && refusal.startsWith("partial"))) {
 		const answers = event === "broken" || event === "crash";
 		return {
@@ -234,11 +241,13 @@ async function crashed(tool, root) {
 	const spec = SCANNER_EVENTS[tool];
 	const scratch = claimScratchDir(SCRATCH_DIR_ROOT, "pi-lens-smoke-scan-");
 	try {
-		const shim = path.join(scratch, "shim");
-		fs.mkdirSync(shim);
+		// The npm global bin `absentEnv` points at: a client that looks past PATH
+		// for a global install (jscpd) finds the dying binary there too.
+		const shim = path.join(scratch, "npm", "bin");
+		fs.mkdirSync(shim, { recursive: true });
 		fs.writeFileSync(
 			path.join(shim, spec.crash),
-			'#!/bin/sh\ncase "$1" in --version|-version|version|-v) echo 99.0.0; exit 0;; esac\necho "crashed on purpose" >&2\nexit 139\n',
+			'#!/bin/sh\ncase "$1" in --version|-version|version|-v) echo 99.0.0; exit 0;; esac\n: > "$0.ran"\necho "crashed on purpose" >&2\nexit 139\n',
 			{ mode: 0o755 },
 		);
 		const hidden = absentEnv(
@@ -257,7 +266,10 @@ async function crashed(tool, root) {
 			stdio: ["ignore", "ignore", "pipe"],
 			timeout: 300_000,
 		});
-		return JSON.parse(fs.readFileSync(out, "utf8"));
+		return {
+			...JSON.parse(fs.readFileSync(out, "utf8")),
+			shimRan: fs.existsSync(path.join(shim, `${spec.crash}.ran`)),
+		};
 	} finally {
 		safeRm(scratch);
 	}
@@ -309,6 +321,8 @@ export async function runScannerEvents(
 					? await crashed(tool, made.root)
 					: await fullScan(tool, made.root);
 			compared += 1;
+			if (event === "crash" && verbose)
+				console.error(`[${tool} crash] ran=${scan.shimRan} ${scan.refused}`);
 			for (const change of changedPaths(
 				before,
 				snapshotTree(made.scratch),
@@ -358,13 +372,13 @@ export async function runScannerEvents(
 			...spec.project,
 			[file]: "export {};\n",
 		};
+		// The skip in question is the secret search's, so a scanner that also
+		// reads dependencies plants its secret here, not its lockfile (#6772).
+		const secret = spec.also?.secret;
 		await see(
 			`planted:${at.split("/")[0]}`,
-			{
-				...base,
-				[at]: spec.project[file] ?? spec.also.secret.files["config.js"],
-			},
-			{ file: at },
+			{ ...base, [at]: secret?.files["config.js"] ?? spec.project[file] },
+			{ file: at, ...(secret && { rule: secret.rule }) },
 		);
 	}
 	await see("awkward", spec.project, { ...planted(file), sub: AWKWARD_ROOT });

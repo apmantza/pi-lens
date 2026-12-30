@@ -28,6 +28,7 @@ import {
 	NOT_LINTERS,
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
+import { observe } from "../../scripts/lib/smoke-scanner-run.mjs";
 import {
 	AUTOFIX_FIXTURES,
 	FIXTURES,
@@ -361,6 +362,27 @@ describe("a hidden command, spawned by its full path", () => {
 			{ encoding: "utf8" },
 		);
 		expect(out.stdout).toBe(expected);
+	});
+});
+
+// #6475 (CodeRabbit on #6773): a scan that never started the planted dying
+// binary, or that answered as usual, passed the `crash` row.
+describe("a scanner's crash row", () => {
+	const scan = { text: "", ran: false, diagnostics: [] };
+	const see = (extra: object) => () =>
+		observe({ ...scan, ...extra }, { event: "crash", root: "/p" });
+
+	it("counts the failure the planted binary caused", () => {
+		expect(see({ shimRan: true, refused: "failed: exit 139" })()).toMatchObject(
+			{ status: "failed" },
+		);
+	});
+
+	it.each([
+		["a refusal without it", { shimRan: false, refused: "cold" }, "never ran"],
+		["a normal scan", { shimRan: true }, "did not say it failed"],
+	])("refuses %s", (_name, extra, detail) => {
+		expect(see(extra)).toThrow(detail);
 	});
 });
 
