@@ -191,14 +191,11 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 	let cleanup: () => void;
 	let srcDir: string;
 	let mainRs: string;
-	let previousDebounce: string | undefined;
 
 	beforeEach(async () => {
 		notices = [];
 		resetDegradationLedger();
 		_resetAgentNudgeForTests();
-		previousDebounce = process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-		process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = "0";
 		// `{ rootMarker: false }`: this describe drives the real `runPipeline` and
 		// `handleToolResult`, so a fixture that carries the shared `.git` marker is
 		// a *project root* to the LSP seam, and every case booted the auxiliary
@@ -251,9 +248,6 @@ describe("whole-package fixer restores agent edits (#3598)", () => {
 		fake.clippy = undefined;
 		fake.dartFix = undefined;
 		fake.dartFixCalls.length = 0;
-		if (previousDebounce === undefined)
-			delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-		else process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounce;
 		cleanup();
 	});
 

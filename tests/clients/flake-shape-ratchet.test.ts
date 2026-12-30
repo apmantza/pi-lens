@@ -142,7 +142,7 @@ const FROZEN_BASELINE_PATH = "tests/support/flake-shape-baseline-frozen.json";
 
 /** sha256 of the mint's canonical JSON (formatting and line endings do not count). */
 const FROZEN_BASELINE_DIGEST =
-	"406a80c14aa52bfc18be6170e013e4bee876c9058e40f059cd1073e55cee5ce5";
+	"8800ceb5f206e138dab620c2c310e97b50ac2aecc3fcefa7148e6cd16def3807";
 
 const FROZEN_BASELINE_SOURCE = fs.readFileSync(
 	path.join(repoRoot, FROZEN_BASELINE_PATH),

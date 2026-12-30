@@ -1362,9 +1362,6 @@ describe("every diagnostics route under every server-selecting switch (#4403)", 
 						},
 						ctx,
 					);
-					const { flushDebouncedToolResults } =
-						await import("../../clients/runtime-tool-result.js");
-					await flushDebouncedToolResults();
 					pi.setFlag("no-lsp", false);
 					pi.setFlag("lens-actionable-warnings", true);
 					pi.setFlag("lens-actionable-warning-actions", true);

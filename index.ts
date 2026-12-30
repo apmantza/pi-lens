@@ -315,7 +315,6 @@ import {
 } from "./clients/session-lifecycle.js";
 import {
 	clearLastAnalyzedStateCache,
-	flushDebouncedToolResults,
 	handleToolExecutionEnd,
 	handleToolResult,
 	publishSettledSweepDrift,
@@ -2359,9 +2358,6 @@ function activateExtension(
 			cacheManager,
 			() => runtime.projectRoot,
 			undefined,
-			// Flush pending per-edit dispatches before reporting so fixes made
-			// earlier this turn are reflected (not the stale pre-fix state) (#190).
-			() => flushDebouncedToolResults(),
 			// #571: reconcile mode=full's fresh, confirmed results into the footer
 			// (widget-state's allDiagnostics) using the SAME write-ordering token
 			// source pipeline.ts's per-edit recordDiagnostics calls draw from, so
@@ -4187,24 +4183,13 @@ function activateExtension(
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous pi event ctx shapes
 	const onAgentEnd = async (_event: any, ctx: any) => {
 		if (!lensEnabled) return;
-		// Esc/abort during the debounce flush kills in-flight children. The
-		// deferred-format/autofix drain no longer runs from this handler at
-		// all (#1654 — see the module comment above); its own abort/requeue
-		// handling is wired at the `agent_settled` registration below instead.
+		// The deferred-format/autofix drain does not run from this handler
+		// (#1654 — see the module comment above); its own abort/requeue handling
+		// is wired at the `agent_settled` registration below.
 		try {
-			// Inside the try so the `finally` below covers it: reading
-			// `ctx.signal` is itself a guarded SDK accessor that can throw when a
-			// session replacement lands after the guard's pre-dispatch probe
+			// Inside the try: `ctx.ui` is a guarded SDK accessor that can throw when
+			// a session replacement lands after the guard's pre-dispatch probe
 			// (#1925).
-			setAmbientAbortSignal((ctx as { signal?: AbortSignal })?.signal);
-			// Ensure any pipeline still queued in the debounce window finishes
-			// before agent_end runs — otherwise project change-log entries and
-			// modified ranges this turn produced may not be reflected yet. This
-			// is per-turn bookkeeping for edits the agent already made, not the
-			// once-per-run deferred-format/autofix drain (#1654: that moved to
-			// `agent_settled` below, since — unlike this flush — running it here
-			// can fire mid-run, between auto-retries).
-			await flushDebouncedToolResults();
 			if (ctx.ui) updateLspStatus(ctx.ui.setStatus, ctx.ui.theme);
 		} catch (agentEndErr) {
 			// The stale-ctx class has ONE classifier and one record, in
@@ -4213,8 +4198,6 @@ function activateExtension(
 			// crash (#1925).
 			if (isStaleExtensionCtxError(agentEndErr)) throw agentEndErr;
 			surfaceHandlerCrash("agent_end", agentEndErr, { dbg });
-		} finally {
-			setAmbientAbortSignal(undefined);
 		}
 	};
 	pi.on("agent_end", wrapSessionEventHandler("agent_end", onAgentEnd, { dbg }));
@@ -4228,10 +4211,12 @@ function activateExtension(
 			sessionLookupKey(getStableSessionId(ctx), ownedSessionRole),
 			Date.now(),
 		);
-		// Esc/abort during the turn-end flush (knip/madge/tests + debounced
-		// dispatch) kills in-flight children instead of waiting out their timeout.
+		// Esc/abort during the turn-end work (knip/madge/tests) kills in-flight
+		// children instead of waiting out their timeout.
 		try {
-			// Inside the try for the same reason as `agent_end` above (#1925).
+			// Inside the try so the `finally` below covers it: reading `ctx.signal`
+			// is a guarded SDK accessor that can throw when a session replacement
+			// lands after the guard's pre-dispatch probe (#1925).
 			setAmbientAbortSignal((ctx as { signal?: AbortSignal })?.signal);
 			const repaintLspStatus = captureLspStatusRepaint(ctx);
 			// Persist every event-loop block over the floor to latency.log,
@@ -4389,9 +4374,6 @@ function activateExtension(
 				}
 			}
 
-			// Drain any tool_result still in the debounce window so turn_end
-			// reads consistent state (cache, modified ranges, change-log).
-			await flushDebouncedToolResults();
 			const reader = entryReader(ctx);
 			const { knipClient, deadCodeClients, depChecker, testRunnerClient } =
 				await loadBootstrapClients();

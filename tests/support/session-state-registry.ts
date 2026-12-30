@@ -2448,7 +2448,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"runtime-tool-result.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"inFlightPipelines, lastAnalyzedStateByFile and debouncedPipelines are keyed by file path with no session in the key, so two live sessions editing one file share a pipeline flight, a last-analyzed turn index and a debounce slot",
+			"inFlightPipelines and lastAnalyzedStateByFile are keyed by file path with no session in the key, so two live sessions editing one file share a pipeline flight and a last-analyzed turn index",
 		reason: "in-flight pipeline and last-analyzed memo, per file and per call",
 	},
 	"security-scan-client.ts": {
@@ -3042,7 +3042,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"runtime-coordinator.ts": 23,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
-	"runtime-tool-result.ts": 3,
+	"runtime-tool-result.ts": 2,
 	// #2455 fix round 4, F2: the twin of `go-client.ts` above — the process's
 	// ONE `RustClient` plus `resetRustAvailability`, moved off
 	// `dispatch/runners/rust-clippy.ts`. That file keeps

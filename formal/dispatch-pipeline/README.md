@@ -391,7 +391,6 @@ Not modelled:
   `formal/lsp-server-content` covers it;
 - turn and session boundaries (`sessionGeneration`, the latch's
   `turnIndex`);
-- the debounce: its default is 0;
 - the deferred `agent_end` format/autofix drain (the code runs it inside the
   same queue; the tests replay it);
 - collect-later runners: they share `formal/late-aux-drain`'s freshness-gate
