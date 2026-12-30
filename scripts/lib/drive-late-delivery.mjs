@@ -85,9 +85,9 @@ function summarizesRule(text, code) {
  * Judge one attempt's record by the finding's own severity. An error (the
  * default) is named once and holds the commit gate. A warning is named once, or
  * counted under its rule in the turn end's summary, or, where pi-lens cannot
- * tell the file is new, counted in the announced "cannot tell" line. A hint or info owes nothing inline. `inline` is a named
- * third state: the answer was in the write's own result, so nothing about late
- * delivery was observed.
+ * tell the file is new, counted in the announced "cannot tell" line. A hint or
+ * info owes nothing inline. `inline` is a named third state: the answer was in
+ * the write's own result, so nothing about late delivery was observed.
  */
 export function judgeLateDelivery(
 	record,
