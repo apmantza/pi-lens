@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { evaluatePostFilter } from "../../clients/tree-sitter-post-filters.js";
 import { TreeSitterQueryLoader } from "../../clients/tree-sitter-query-loader.js";
 import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
 import { removeTempDirSync } from "./test-utils.js";
@@ -33,18 +34,27 @@ afterAll(() => {
 	for (const dir of tmpDirs) removeTempDirSync(dir);
 });
 
+/** Asks the real entry: it reports a name it has no filter for. */
+function isImplemented(postFilter: string): boolean {
+	let implemented = true;
+	evaluatePostFilter(postFilter, undefined, {}, undefined, undefined, {
+		navigator: {} as never,
+		reportFailure: () => {},
+		reportMissing: () => {
+			implemented = false;
+		},
+		reportWasmAbort: () => false,
+	});
+	return implemented;
+}
+
 describe("post-filter repairs (#879)", () => {
 	it("has an implementation for every shipped post_filter reference", () => {
-		const source = fs.readFileSync(
-			path.join(process.cwd(), "clients", "tree-sitter-post-filters.ts"),
-			"utf8",
-		);
-		const implemented = new Set(
-			[...source.matchAll(/case\s+"([^"]+)"\s*:/g)].map((match) => match[1]),
-		);
+		expect(isImplemented("no_such_post_filter")).toBe(false);
 		const ruleRoot = path.join(process.cwd(), "rules", "tree-sitter-queries");
 		const pending = [ruleRoot];
 		const unknown: string[] = [];
+		let checked = 0;
 		while (pending.length > 0) {
 			const directory = pending.pop();
 			if (!directory) break;
@@ -58,11 +68,14 @@ describe("post-filter repairs (#879)", () => {
 				const match = fs
 					.readFileSync(file, "utf8")
 					.match(/^post_filter:\s*["']?([^\s"'#]+)/m);
-				if (match && !implemented.has(match[1])) {
+				if (!match) continue;
+				checked++;
+				if (!isImplemented(match[1])) {
 					unknown.push(`${path.relative(ruleRoot, file)}: ${match[1]}`);
 				}
 			}
 		}
+		expect(checked).toBeGreaterThan(0);
 		expect(unknown.sort()).toEqual([]);
 	});
 

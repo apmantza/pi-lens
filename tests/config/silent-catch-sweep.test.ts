@@ -1221,10 +1221,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
 	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep
 	// their handler identity; `has_react_context`'s changed with `this.reportWasmAbort`
-	// -> `env.reportWasmAbort` (506c78bc -> 60a17f77).
+	// -> `env.reportWasmAbort` (506c78bc -> 60a17f77). The ten handlers are
+	// unchanged since; each now sits in the filter's own table entry.
 	"clients/tree-sitter-post-filters.ts": {
 		silent: 10,
-		sites: "2a9d63bdb9854b52",
+		sites: "6a0846736540749f",
 		reason: PRE_RULE,
 	}, // :885, :902, :912, :983, :1006, :1027, :1071, :1111, :1123, :1182
 	"clients/tree-sitter-query-loader.ts": {
