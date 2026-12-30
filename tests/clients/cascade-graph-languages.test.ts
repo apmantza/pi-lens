@@ -891,8 +891,9 @@ describe("an edit checks the importers behind a re-export (#3811)", () => {
 				return graph.edges
 					.filter((edge) => edge.kind === "imports")
 					.map((edge) =>
+						// Node ids hold forward slashes on Windows too.
 						JSON.stringify([edge.from, edge.to, edge.metadata]).replaceAll(
-							root,
+							root.replaceAll("\\", "/"),
 							"",
 						),
 					)
