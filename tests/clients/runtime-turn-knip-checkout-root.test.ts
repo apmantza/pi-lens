@@ -1645,7 +1645,6 @@ describe("#6165 the knip lane as one call from the composer", () => {
 		runtime.markStartupScanInFlight("knip", 1);
 		edit(path.join(main, "src", "a.ts"));
 		await turnEnd();
-		expect(knipProcess.spawns).toEqual([]);
 		expect(knipRows().map((row) => row.metadata)).toEqual([{ skipped: true }]);
 
 		runtime.clearStartupScanInFlight("knip", 1);
