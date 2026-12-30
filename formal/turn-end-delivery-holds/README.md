@@ -170,7 +170,8 @@ while the old turn was in flight.
   for items 2 and 3 (`Owner` gives them to session 1 by construction); both
   are lane M4's. The one store the activation's scope owns, the late-scan
   cell, is lane M2's (`turn-end-late-scan`, whose settle reads `ended`).
-- **The late scan family.** `runtime-turn.ts` `LateDeadCodeScan` is lane M2.
+- **The late scan family.** `turn-end/lanes/dead-code.ts` `LateDeadCodeScan`
+  is lane M2.
 
 ## Replay on the real code
 

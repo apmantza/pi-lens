@@ -18,9 +18,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { stripCommentsAndStrings } from "../support/session-state-scan.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
-const GUARDED_FILES = ["clients/runtime-turn.ts", "clients/widget-state.ts"];
+const GUARDED_FILES = [
+	"clients/runtime-turn.ts",
+	"clients/widget-state.ts",
+	// From disk: the turn end's scanners moved into these (#6758).
+	...turnEndModules(REPO_ROOT),
+];
 // F11: the bare identifier is the population — an alias import or a
 // value binding must red as surely as a direct call (shape 69 plants).
 const DIRECT_CALL = /\bfindingPathFreshness\b/;
@@ -30,7 +36,7 @@ function directCalls(source: string): boolean {
 }
 
 describe("widget freshness reads its owner (#6146 r6)", () => {
-	it("neither guarded file calls findingPathFreshness directly", () => {
+	it("no guarded file calls findingPathFreshness directly", () => {
 		for (const rel of GUARDED_FILES) {
 			const source = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
 			expect(

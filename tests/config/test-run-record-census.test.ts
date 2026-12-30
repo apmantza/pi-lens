@@ -70,9 +70,10 @@ const ADMITTED: Readonly<Record<string, string>> = {
 	"clients/project-diagnostics/fresh-fetch.ts scannerKey x1": JSCPD,
 	"clients/runtime-session.ts cacheKey x1": DEAD_CODE,
 	"clients/runtime-session.ts scannerKey x1": JSCPD,
-	"clients/runtime-turn.ts cacheKey x2": DEAD_CODE,
 	"clients/test-run-record.ts RECORD x1":
 		"the owner's one write, `commitTestRunRecord`",
+	"clients/turn-end/project-scan.ts cacheKey x1":
+		"the turn-end knip and dead-code lanes' scanner cache, keyed `knip` or `dead-code-<client id>` by its two callers",
 };
 
 /**

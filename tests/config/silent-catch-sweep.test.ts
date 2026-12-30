@@ -1110,11 +1110,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes; 7 -> 6, #6758: the debounce flush's catch went with the debounce)
 	// 20 -> 13 (#6165): the test runs' seven moved to
 	// `clients/turn-end/test-runs.ts`, three of them folded onto one there.
+	// 13 -> 9 (#6165): the dead-code lane's four moved with it.
 	"clients/runtime-turn.ts": {
-		silent: 13,
-		sites: "93a7a0bab09f713e",
+		silent: 9,
+		sites: "630be26eccdb974c",
 		reason: PRE_RULE,
-	}, // :555, :630, :642, :715, :1086, :4329, :4335, :4341, :4947, :5081, :5502, :5541, :5908
+	}, // :338, :350, :423, :791, :3789, :3923, :4343, :4382, :4749
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
 	// store through `heldChildren()` (it moved onto the process singleton).
 	// 19 -> 18 (#5985 F9): runner teardown's own `kill(pgid, 0)` probe and its
@@ -1257,6 +1258,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "85c2292adf3feb59",
 		reason: PRE_RULE,
 	}, // :141
+	"clients/turn-end/lanes/dead-code.ts": {
+		silent: 4,
+		sites: "b8d2f7b229c24105",
+		reason: PRE_RULE,
+	}, // :152, :220, :277, :283
 	"clients/turn-end/test-runs.ts": {
 		silent: 5,
 		sites: "def589b68b45f48d",

@@ -2,9 +2,8 @@
 
 A TLA+ model of the dead-code lane's late scan: a vulture scan that misses the
 `turn_end` budget is parked, writes its baseline row where it settles, and has
-its delta delivered by a later `turn_end` (`clients/runtime-turn.ts`
-`parkLateDeadCodeScan`, `lateDeadCodeScansOf`, the dead-code block of
-`handleTurnEnd`; #4117 round 2, PR #4120). Every config here states its
+its delta delivered by a later `turn_end` (`clients/turn-end/lanes/dead-code.ts`
+`parkLateDeadCodeScan`, `lateDeadCodeScansOf`, `runTurnEndDeadCode`; #4117 round 2, PR #4120). Every config here states its
 expected verdict on its first line, and the `TLA+ models` CI job
 (`node scripts/check-tla-models.mjs`) checks them all.
 
@@ -12,7 +11,8 @@ Issues: #3803 (the lane that wrote this family), #4117 (the late scan and the
 back-off), #4120 (the PR), #4154 (V1 and J1 below, fixed). The knip memo (#3893, #3903, #4116) is mapped to this
 family but not modelled; see "What the model cannot see".
 
-Source line numbers in `LateScan.tla` are at master `b73d4ceaf`. The symbol next
+Source line numbers here and in `LateScan.tla` are at master `b73d4ceaf`, when
+the lane was in `clients/runtime-turn.ts` (moved out in #6165). The symbol next
 to each is the stable anchor.
 
 ## What the model covers
@@ -24,8 +24,8 @@ One lane is one (client, root). The model keeps:
 - **The vulture process** with the client's single flight
   (`clients/dead-code-client.ts` `analyze`): a second `analyze` while one runs
   JOINS it and gets the older result.
-- **The awaiting handler** (`await bounded(scan, ...)`, `runtime-turn.ts`
-  `handleTurnEnd`): it finishes inside the budget (`InlineFinish`) or gives up
+- **The awaiting handler** (`awaitScan`, `lanes/dead-code.ts`
+  `scanClient`): it finishes inside the budget (`InlineFinish`) or gives up
   (`Abandon`, which parks).
 - **The parked entries** and the per-session cell that holds them
   (`lateDeadCodeScansOf`).
@@ -165,8 +165,8 @@ V1 and J1 were filed as #4154 and are fixed there.
 
 - **Time.** `Expire` is a nondeterministic step; the 30 minute mark and the
   cache age are not measured.
-- **The knip lane.** Its late result is dropped by design (`runtime-turn.ts`
-  knip block: "never written or delivered here"); the two-sample floor
+- **The knip lane.** Its late result is dropped by design (`lanes/knip.ts`
+  `scanCheckout`: "never written or delivered here"); the two-sample floor
   (`KnipClient.scanFloorMs`) and the 1 ms grace are arithmetic over a clock, and
   the memo (`completedByProject`, keyed by `projectSeq`) is read only by a call
   with the same `projectSeq`. The one state they share with this lane is

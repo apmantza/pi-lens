@@ -42,6 +42,7 @@ import {
 } from "../support/literal-sites.js";
 import { expectPlantedStaleRow } from "../support/baseline-staleness.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+import { turnEndModules } from "../support/turn-end-modules.js";
 
 const REPO_ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -120,6 +121,10 @@ const EXEMPT: Record<string, string> = {
 	// does). Keyed by its path under clients/, not by basename, so this
 	// exemption cannot silently cover a future unrelated `secrets.ts`.
 	"turn-end/lanes/secrets.ts":
+		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
+	"turn-end/lanes/knip.ts":
+		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
+	"turn-end/lanes/trivy.ts":
 		"turn-end lane; sections delivered by runtime-turn.ts (registered)",
 };
 
@@ -339,7 +344,8 @@ const CENSUS_FILES = [
 	"mcp/analyze-cli.ts",
 	"clients/pipeline.ts",
 	"clients/runtime-turn.ts",
-	"clients/turn-end/test-runs.ts",
+	// From disk: a clean claim in any turn-end module is censused (#6758).
+	...turnEndModules(path.resolve(import.meta.dirname, "../..")),
 	"clients/runtime-tool-result.ts",
 ];
 // 34: #6520's retry outcome line decides "checked clean" from the runner's own
