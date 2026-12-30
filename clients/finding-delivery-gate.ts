@@ -776,10 +776,10 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["gateFindingsByPathFreshness"],
 		["gitleaksGate,", "trivySecretsGate,"],
 	),
-	// The evidence below is the literal header FRAGMENT including the
-	// interpolation — proves the label is actually rendered, not merely
-	// computed and discarded (review round F1's "deleted the age
-	// interpolations" attack).
+	// The evidence below is the call of the lane that renders the sections. That
+	// the age label reaches the text (review round F1's "deleted the age
+	// interpolations" attack) is proved by `runtime-turn-session.test.ts`, which
+	// reads it in all three delivered sections.
 	"runtime-turn:trivy-critical-blocker": labeled(
 		RUNTIME_TURN_FILE,
 		"Turn-end 🔴 CRITICAL dependency CVE blocker (trivy).",
@@ -797,7 +797,7 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 			"positive finding never reaches this render, so the age label and the " +
 			"disposition filter compose rather than substitute for each other.",
 		"TrivyResult.scannedAt",
-		["CRITICAL dependency CVEs (trivy, ${trivyAgeLabel}"],
+		["renderTrivySections(cwd, trivyCacheEntry"],
 	),
 	"runtime-turn:trivy-cve-advisory": labeled(
 		RUNTIME_TURN_FILE,
@@ -805,14 +805,14 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		"Same package-pinned shape and #1625 disposition composition as the " +
 			"CRITICAL blocker above.",
 		"TrivyResult.scannedAt",
-		["Dependency CVEs (trivy, ${trivyAgeLabel}"],
+		["renderTrivySections(cwd, trivyCacheEntry"],
 	),
 	"runtime-turn:trivy-license-advisory": labeled(
 		RUNTIME_TURN_FILE,
 		"Turn-end 📜 dependency license-risk advisory (trivy).",
 		"Same package-pinned shape as the CRITICAL blocker above.",
 		"TrivyResult.scannedAt",
-		["Dependency license risk (trivy, ${trivyAgeLabel}"],
+		["renderTrivySections(cwd, trivyCacheEntry"],
 	),
 	"runtime-turn:dead-code-advisory": labeled(
 		RUNTIME_TURN_FILE,

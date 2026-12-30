@@ -54,16 +54,12 @@ import {
 } from "./path-utils.js";
 import { compareOrdinal } from "./string-utils.js";
 
-import type {
-	DependencyChecker,
-	MadgeBatchStats,
-} from "./dependency-checker.js";
+import type { DependencyChecker } from "./dependency-checker.js";
 import {
 	resolveRunnerPath,
 	toRunnerDisplayPath,
 } from "./dispatch/runner-context.js";
 import { displayedMessage } from "./finding-identity.js";
-import { getKnipIgnorePatterns } from "./file-utils.js";
 import {
 	admitBlockerReplay,
 	admitsProjectWideFindings,
@@ -77,16 +73,19 @@ import {
 	SWEEP_IDLE_SAFETY_MARGIN_MS,
 } from "./lsp/workspace-sweep-hold.js";
 import { isTestRoleCollateral } from "./collateral-test-role.js";
-import { trivyEvidenceFiles } from "./trivy-client.js";
 import type { TrivyResult } from "./trivy-client.js";
 import { isSecretWarning, secretLocationKey } from "./secret-findings.js";
+import { runTurnEndDeadCode } from "./turn-end/lanes/dead-code.js";
 import { govulncheckLane } from "./turn-end/lanes/govulncheck.js";
+import { runTurnEndKnip } from "./turn-end/lanes/knip.js";
+import { checkTurnEndCircularImports } from "./turn-end/lanes/madge.js";
 import { secretsLane } from "./turn-end/lanes/secrets.js";
+import { renderTrivySections } from "./turn-end/lanes/trivy.js";
+import type { ProjectScanTurn } from "./turn-end/project-scan.js";
 import {
 	type ComposedPart,
 	type DeliveryHold,
 	planDeliveryHolds,
-	stillReportedParked,
 } from "./turn-end/delivery-holds.js";
 import {
 	settleTurn,
@@ -96,38 +95,14 @@ import {
 } from "./turn-end/settle.js";
 import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
-import { isHardFailureSummary } from "./hard-failure-summary.js";
-import type { KnipClient, KnipIssue, KnipResult } from "./knip-client.js";
-import {
-	MAX_KNIP_ROOTS_PER_TURN,
-	resolveKnipScanRoots,
-} from "./knip-scan-roots.js";
-import type {
-	DeadCodeClient,
-	DeadCodeIssue,
-	DeadCodeResult,
-} from "./dead-code-client.js";
-import {
-	DEAD_CODE_DELTA_MAX_SHOWN,
-	deadCodeIssueKey,
-	deadCodeIssues,
-	formatDeadCodeDelta,
-	stableFindingKey,
-} from "./dead-code-client.js";
-import { logDeadCodeScan } from "./dead-code-logger.js";
-import {
-	type SessionScope,
-	nextOrderTurn,
-	scopeCell,
-} from "./session-scope.js";
+import type { KnipClient } from "./knip-client.js";
+import type { DeadCodeClient } from "./dead-code-client.js";
+import { type SessionScope, nextOrderTurn } from "./session-scope.js";
 import {
 	PROJECT_DIAGNOSTICS_CACHE_VERSION,
 	writeProjectDiagnosticsDeltaReport,
 } from "./project-diagnostics/cache.js";
-import { deadCodeIssueToProjectDiagnostic } from "./project-diagnostics/runner-adapters/dead-code.js";
-import { trivyFindingToProjectDiagnostic } from "./project-diagnostics/runner-adapters/trivy.js";
 import { projectCodeAdmission } from "./project-code-admission.js";
-import { knipIssuesToProjectDiagnostics } from "./project-diagnostics/runner-adapters/knip.js";
 import type { ProjectDiagnostic } from "./project-diagnostics/types.js";
 import { logLatency } from "./latency-logger.js";
 import {
@@ -343,273 +318,6 @@ interface TurnEndDeps {
 	 * the same content.
 	 */
 	transcript?: TranscriptView;
-}
-
-/**
- * Would writing `next` over `prev` throw away a good scan for a failed one?
- *
- * A failed run carries no findings. Writing it evicts the last good result, and
- * every later reader then serves the failure as the answer — a 194-byte "not
- * available" record replaced 149 KB of real findings in every dogfood project
- * (#925, #1467). Callers keep the previous cache when this returns true.
- */
-function wouldPoisonCache(
-	prev: { data: { success: boolean } } | null | undefined,
-	next: { success: boolean },
-): boolean {
-	return !next.success && prev?.data.success === true;
-}
-
-/**
- * A dead-code scan that missed the turn_end budget and is still running, or
- * has finished since (#4117). `bounded()` abandons the await, not the process,
- * and vulture keeps no disk cache, so what the abandoned scan computes is
- * written and delivered by the entry below instead of being thrown away: the
- * scan lands its baseline row where it settles, and the next turn_end that
- * reaches the lane delivers its delta. One entry per (client, root) on the
- * cell of the session scope whose turn parked it (#4154): the primary's, a
- * concurrent secondary's own, or a replaced session's new one. Park, take,
- * carry and the settle's liveness check all ask that one scope, so a session
- * never sees another's entry, and a scan that settles after its session ended
- * is dropped. While an entry exists no second scan starts, so the settle
- * handler is the session's only writer of the baseline row.
- */
-interface LateDeadCodeScan {
-	/** Resolved paths of the files edited in the turn the scan was started for. */
-	files: ReadonlySet<string>;
-	/** The baseline row the scan was started against; absent when there was none. */
-	previousScan: DeadCodeResult | undefined;
-	/** Resolved paths edited while the scan ran: the next scan covers them. */
-	carry: Set<string>;
-	/** The scan's result once it succeeded; null while it runs. */
-	settled: DeadCodeResult | null;
-	/** When the lane asked for the scan (`joinedEarlierScan`). */
-	askedAt: number;
-}
-
-const LATE_DEAD_CODE_SCANS = "dead-code-late-scans";
-
-function lateDeadCodeScansOf(
-	scope: SessionScope,
-): Map<string, LateDeadCodeScan> {
-	return scopeCell(
-		scope,
-		LATE_DEAD_CODE_SCANS,
-		() => new Map<string, LateDeadCodeScan>(),
-	) as Map<string, LateDeadCodeScan>;
-}
-
-/**
- * #4154 J1: did `analyze()` hand back a scan that was already running when the
- * lane asked at `askedAt`? The client's single flight is process-wide, so the
- * scan may be another session's, a subagent's, or a fresh fetch's, started
- * before this turn's edits: it read the tree before them and cannot cover
- * them. `scannedAt` is the initiator's read stamp, which a joiner inherits
- * (#3600); a result without one never reached a scan.
- */
-function joinedEarlierScan(
-	result: { scannedAt?: string },
-	askedAt: number,
-): boolean {
-	return (
-		result.scannedAt !== undefined && Date.parse(result.scannedAt) < askedAt
-	);
-}
-
-const KNIP_CARRIED_FILES = "knip-carried-files";
-
-/**
- * #4166: per scan root, the files of the last turn that joined a knip scan
- * already running when the lane asked (J1's rule, as the dead-code lane
- * applies it). The joined scan may have read the tree before those edits, so
- * the root's next scan attributes them with its own turn's files. A scan the
- * lane started itself clears the entry once it succeeds. Lives on the session
- * scope, so a replaced session starts with none.
- */
-function knipCarriedFilesOf(scope: SessionScope): Map<string, Set<string>> {
-	return scopeCell(
-		scope,
-		KNIP_CARRIED_FILES,
-		() => new Map<string, Set<string>>(),
-	) as Map<string, Set<string>>;
-}
-
-/**
- * #4154 V1: a scan's result, with the row a FAILED result is judged against
- * before it is written: the row on disk once the scan settled, not the one
- * read before it started. Another writer (another pi-lens process on the same
- * project) may have stored a good row meanwhile, and the failure must not
- * replace it. A success needs no row, and a good `startRow` is kept either way,
- * so only the cold path reads; it reads through `readCacheAsync`, so an inline
- * caller's `bounded()` still covers the read.
- */
-function withRowForFailureWrite<R extends { success: boolean }>(
-	scan: Promise<R>,
-	cacheManager: CacheManager,
-	cacheKey: string,
-	cwd: string,
-	startRow: { data: { success: boolean } } | null,
-): Promise<{ result: R; row: { data: { success: boolean } } | null }> {
-	return scan.then((result) =>
-		result.success || startRow?.data.success === true
-			? { result, row: startRow }
-			: cacheManager
-					.readCacheAsync<{ success: boolean }>(cacheKey, cwd)
-					.then((row) => ({ result, row })),
-	);
-}
-
-/** One finished scan and what it is compared with, for the dead-code delta. */
-interface DeadCodeDeltaSource {
-	result: DeadCodeResult;
-	previousScan: DeadCodeResult | undefined;
-	/** Resolved paths of the files whose new findings are attributable to the agent. */
-	modified: ReadonlySet<string>;
-}
-
-function lateDeadCodeScanKey(client: DeadCodeClient, cwd: string): string {
-	return `${client.id}\0${cwd}`;
-}
-
-/** The one `dead-code.log` event a cross-file scan produces, inline or late. */
-function deadCodeScanEvent(
-	client: DeadCodeClient,
-	cwd: string,
-	result: DeadCodeResult,
-	durationMs: number,
-): Parameters<typeof logDeadCodeScan>[0] {
-	return {
-		language: client.language,
-		root: cwd,
-		success: result.success,
-		cached: false,
-		unusedExports: result.unusedExports.length,
-		unusedFiles: result.unusedFiles.length,
-		unusedDeps: result.unusedDeps.length,
-		unlistedDeps: result.unlistedDeps.length,
-		durationMs: result.durationMs ?? durationMs,
-		...(result.excludedWorktrees !== undefined && {
-			excludedWorktrees: result.excludedWorktrees,
-		}),
-		...(!result.success && { reason: result.summary }),
-	};
-}
-
-/**
- * Remove a late scan that will not be used, and count why. Only `entry` goes:
- * two turns of one session that reach the lane before either parks both park
- * under the one key, and the older entry's drop must not take the newer one
- * (the client's own `inFlight` release is guarded the same way, #1968).
- */
-function dropLateDeadCodeScan(
-	scans: Map<string, LateDeadCodeScan>,
-	key: string,
-	entry: LateDeadCodeScan,
-	client: DeadCodeClient,
-	reason: string,
-): void {
-	if (scans.get(key) === entry) scans.delete(key);
-	incrementDegradationCount({
-		kind: "dead-code-late-scan-dropped",
-		subject: client.id,
-		reason,
-	});
-}
-
-/**
- * Keep a dead-code scan that missed the turn_end budget (#4117 F1), or one
- * that joined a scan older than this turn's edits (#4154 J1). Where it settles
- * it writes the baseline row (a failure never replaces the good row on disk
- * then, #925, #4154 V1) and its `dead-code.log` event, and a successful result
- * waits in the entry for the next turn_end of the same session that reaches
- * the lane. A result for a session that has ended is dropped and counted, and
- * so is a settle that throws (a baseline write the disk refuses).
- */
-function parkLateDeadCodeScan(args: {
-	scope: SessionScope;
-	cacheManager: CacheManager;
-	client: DeadCodeClient;
-	cwd: string;
-	cacheKey: string;
-	scan: Promise<DeadCodeResult>;
-	startedAt: number;
-	files: ReadonlySet<string>;
-	previousScan: DeadCodeResult | undefined;
-}): void {
-	const { scope, cacheManager, client, cwd, cacheKey, startedAt } = args;
-	const scans = lateDeadCodeScansOf(scope);
-	const key = lateDeadCodeScanKey(client, cwd);
-	const entry: LateDeadCodeScan = {
-		files: args.files,
-		previousScan: args.previousScan,
-		carry: new Set(),
-		settled: null,
-		askedAt: startedAt,
-	};
-	scans.set(key, entry);
-	const watch = withRowForFailureWrite(
-		args.scan,
-		cacheManager,
-		cacheKey,
-		cwd,
-		entry.previousScan ? { data: entry.previousScan } : null,
-	).then(
-		({ result, row }) => {
-			if (!scope.isLive()) {
-				dropLateDeadCodeScan(scans, key, entry, client, "session-ended");
-				return;
-			}
-			const durationMs = Date.now() - startedAt;
-			const cacheKept = wouldPoisonCache(row, result);
-			if (!cacheKept) {
-				try {
-					cacheManager.writeCache(cacheKey, result, cwd, {
-						scanDurationMs: durationMs,
-					});
-				} catch (err) {
-					// The write can fail partway; the computed result is still good, so
-					// only the on-disk baseline is lost (review of #4663, F1).
-					incrementDegradationCount({
-						kind: "dead-code-baseline-write-failed",
-						subject: client.id,
-						reason: String(err),
-					});
-				}
-			}
-			logDeadCodeScan({
-				...deadCodeScanEvent(client, cwd, result, durationMs),
-				...(cacheKept && { cacheKept }),
-			});
-			if (!result.success) {
-				dropLateDeadCodeScan(
-					scans,
-					key,
-					entry,
-					client,
-					`scan-failed: ${result.summary}`,
-				);
-				return;
-			}
-			entry.settled = result;
-		},
-		(err: unknown) =>
-			dropLateDeadCodeScan(scans, key, entry, client, `scan-threw: ${err}`),
-	);
-	// No caller awaits `watch`, so a throw from its settle branch (the baseline
-	// write's mkdir and rename throw on a full or read-only disk) would be an
-	// unhandled rejection, which ends the host under Node's default, and would
-	// leave the entry parked so no later turn starts a scan. Drop it and count
-	// it, as a scan that throws is.
-	void watch.catch((err: unknown) => {
-		// none: dropLateDeadCodeScan counts it as dead-code-late-scan-dropped
-		dropLateDeadCodeScan(
-			scans,
-			key,
-			entry,
-			client,
-			`scan-settle-threw: ${err}`,
-		);
-	});
 }
 
 // LSP idle reset scheduling — prevents thrashing by delaying shutdown
@@ -1060,9 +768,6 @@ async function composeTurnEnd(
 		dbg,
 		runtime,
 		cacheManager,
-		knipClient,
-		deadCodeClients,
-		depChecker,
 		testRunnerClient,
 		sessionId,
 		host = "pi",
@@ -3608,759 +3313,40 @@ async function composeTurnEnd(
 		},
 	});
 
-	type KnipTurnMeta = {
-		skipped?: boolean;
-		/** `deferred`: the scan outlived the turn_end budget and runs on, off-hook (#3872). */
-		execution?: "executed" | "cache" | "deferred";
-		success?: boolean;
-		totalIssues?: number;
-		newIssues?: number;
-		/** #3901: items re-offered because the cap cut them on the previous turn. */
-		reOffered?: number;
-		blockerIssues?: number;
-		/** #3248: findings dropped by a stored disposition before rendering. */
-		dispositionSuppressed?: number;
-		reason?: string;
-		/** Set when the failure was an availability verdict, not a knip run. */
-		failureKind?: string;
-		/** True when a failed run left the previous good cache in place (#1467). */
-		cacheKept?: boolean;
-		/** The hook's own signal fired while the scan was awaited (Escape). */
-		aborted?: boolean;
-		/** #3872: this root's last two scans both outlasted the budget left (this is the shorter), so it was not awaited. */
-		scanFloorMs?: number;
-		/** #3872: linked worktrees nested under the root, which knip walks as project files. */
-		nestedWorktrees?: number;
-		/** #3872: files with issues dropped from the result for living in one. */
-		nestedFilesDropped?: number;
-		/** #4166: the scan joined was already running when the lane asked; its delta was delivered and the turn's files carried. */
-		joined?: boolean;
-		/** #4166: files now carried for the root's next scan. */
-		carried?: number;
-	};
-	// #4166: the entry scope, never one read after the knip await.
-	const knipCarried = knipCarriedFilesOf(turnScope);
-	// #3872: knip runs in the checkout that owns each edit. A linked worktree is
-	// its own project; the session root would walk it as a nested copy of the
-	// whole tree (live: +300 issues per worktree, a 7 s scan past a 3 s budget).
-	const knipScan = resolveKnipScanRoots(cwd, files);
 	const admission = projectCodeAdmission(cwd);
-	for (const root of knipScan.overCap) {
-		incrementDegradationCount({
-			kind: "turn-end-knip-root-skipped",
-			subject: "root-cap",
-			reason: `${toRunnerDisplayPath(cwd, root)} not scanned: more than ${MAX_KNIP_ROOTS_PER_TURN} checkouts edited this turn`,
-		});
-	}
-	/**
-	 * What a root whose last scan outlasted the budget is still given to answer:
-	 * one timer tick, which a memo hit (microtasks) beats and a real scan loses to.
-	 */
-	const KNOWN_SLOW_KNIP_GRACE_MS = 1;
-	/** Issues each knip section names; a cut section parks exactly these (#3901). */
-	const KNIP_MAX_SHOWN = 5;
-	/**
-	 * One checkout's finished scan: cache write, delta, delivery. `scanRoot ===
-	 * cwd` is the session checkout. `joined`: a successful scan that was already
-	 * running when the lane asked (#4166).
-	 */
-	const applyKnipResult = (
-		scanRoot: string,
-		prevKnip: CacheEntry<KnipResult> | null,
-		knipResult: KnipResult,
-		rowNow: { data: { success: boolean } } | null,
-		joined: boolean,
-	): KnipTurnMeta => {
-		// Never overwrite a good scan with a failure (#925, #1467): the last
-		// good result stays until a new successful scan replaces it. `rowNow` is
-		// the row on disk once the scan settled, not `prevKnip` (#4154 V1).
-		const knipWouldPoison = wouldPoisonCache(rowNow, knipResult);
-		if (knipWouldPoison) {
-			dbg(
-				`turn_end: keeping last good knip cache; this run failed: ${knipResult.summary}`,
-			);
-		} else {
-			cacheManager.writeCache("knip", knipResult, scanRoot);
-		}
-		const knipMeta: KnipTurnMeta = {
-			execution: knipResult.execution ?? "executed",
-			success: knipResult.success,
-			totalIssues: knipResult.issues.length,
-			newIssues: 0,
-			blockerIssues: 0,
-			// #3248: bounded per-turn, on the row this lane already writes —
-			// never one record per finding.
-			dispositionSuppressed: 0,
-			...(!knipResult.success && { reason: knipResult.summary }),
-			...(knipResult.failureKind && { failureKind: knipResult.failureKind }),
-			...(knipResult.nestedWorktrees !== undefined && {
-				nestedWorktrees: knipResult.nestedWorktrees,
-				nestedFilesDropped: knipResult.nestedFilesDropped,
-			}),
-			...(knipWouldPoison && { cacheKept: true }),
-		};
-
-		// #3901: items the cap cut on the previous turn. A scan that did not
-		// succeed leaves them parked for the next one; a successful scan takes
-		// them (offered once) and re-checks each below.
-		// One lane per part kind: both parts of one scan are cut together (the cap
-		// that cuts a blocker always cuts the advisory behind it), and a park
-		// REPLACES its lane's entry (review r1 F1).
-		const knipBlockerLane = carryLane("knip", scanRoot, "blocker");
-		const knipAdvisoryLane = carryLane("knip", scanRoot, "advisory");
-		const parkedKnip = knipResult.success
-			? [
-					...takeParked<KnipIssue>(knipBlockerLane),
-					...takeParked<KnipIssue>(knipAdvisoryLane),
-				]
-			: [];
-		if (knipResult.success && knipResult.issues.length > 0) {
-			// Deliberately excludes the line number — see stableFindingKey's
-			// doc comment (#1483: mirrors the dead-code fix in #1477).
-			const issueKey = (i: KnipIssue) =>
-				stableFindingKey(i.type, i.file, i.name, i.package);
-			const prevKeys = new Set((prevKnip?.data?.issues ?? []).map(issueKey));
-			const modifiedSet = new Set(
-				[...files, ...(knipCarried.get(scanRoot) ?? [])].map((f) =>
-					resolveRunnerPath(cwd, f),
-				),
-			);
-
-			const newIssues = knipResult.issues.filter((issue) => {
-				if (prevKeys.has(issueKey(issue))) return false;
-				if (!issue.file) return false;
-				const abs = resolveRunnerPath(scanRoot, issue.file);
-				return modifiedSet.has(abs);
-			});
-			knipMeta.newIssues = newIssues.length;
-			// #3901: a parked item is offered again only while this scan still
-			// reports it (a fixed one is not re-announced), as this scan's own
-			// record of it. It bypasses the baseline and the edited-file gate: the
-			// cut turn overwrote the one and may have retired the other.
-			const reOffered = stillReportedParked(
-				parkedKnip,
-				knipResult.issues,
-				issueKey,
-				new Set(newIssues.map(issueKey)),
-			);
-			const reOfferedKeys = new Set(reOffered.map(issueKey));
-			if (reOffered.length > 0) knipMeta.reOffered = reOffered.length;
-			if (newIssues.length > 0) {
-				projectDiagnosticsDelta.push(
-					...knipIssuesToProjectDiagnostics(scanRoot, newIssues),
-				);
-				projectDiagnosticsSources.add("knip");
-			}
-
-			// #3248: what the agent READS goes through the same stored-
-			// disposition filter every other findings surface applies, keyed off
-			// knip's OWN `ProjectDiagnostic` adapter — the identity
-			// `lens_diagnostics` surfaces and `lens_diagnostic_mark` anchors
-			// against — so a marked finding stops re-reporting here. The
-			// `projectDiagnosticsDelta` push above deliberately keeps the
-			// UNFILTERED set: that record is what the scan found, and its reader
-			// (`lens_diagnostics`) applies dispositions on read, so filtering it
-			// here would apply the same policy twice on one lane.
-			// Paired through `flatMap` rather than indexing the adapter's array:
-			// `knipIssuesToProjectDiagnostics` is a straight `issues.map(...)`
-			// (one diagnostic per issue, never empty), so this keeps the pairing
-			// total while staying honest under `noUncheckedIndexedAccess`.
-			const knipPaired = [...newIssues, ...reOffered].flatMap((issue) =>
-				knipIssuesToProjectDiagnostics(scanRoot, [issue]).map((diagnostic) => ({
-					issue,
-					diagnostic,
-				})),
-			);
-			const knipFiltered = filterFindingsByDisposition(
-				knipPaired,
-				cwd,
-				(pair) => pair.diagnostic,
-			);
-			const knipDeliverable = {
-				kept: knipFiltered.kept.map((pair) => pair.issue),
-				suppressed: knipFiltered.suppressed,
-			};
-			knipMeta.dispositionSuppressed = knipDeliverable.suppressed;
-			// Issue files are relative to the scan root; the agent reads paths
-			// relative to the session.
-			const displayPath = (issue: KnipIssue): string =>
-				issue.file
-					? toDisplayPath(
-							toRunnerDisplayPath(cwd, resolveRunnerPath(scanRoot, issue.file)),
-						)
-					: "(unknown)";
-
-			const blockerIssues = knipDeliverable.kept.filter(
-				(i) => i.type === "unlisted" || i.type === "bin",
-			);
-			knipMeta.blockerIssues = blockerIssues.length;
-			if (blockerIssues.length > 0) {
-				let report =
-					"🔴 New unresolved imports/deps in modified code (Knip):\n";
-				let firstPath: string | null = null;
-				for (const issue of blockerIssues.slice(0, KNIP_MAX_SHOWN)) {
-					const display = displayPath(issue);
-					if (!firstPath && display !== "(unknown)") firstPath = display;
-					report += `  ${display}${issue.line ? `:${issue.line}` : ""} — ${issue.type}: ${issue.name}\n`;
-				}
-				if (firstPath) {
-					report += `  First location: ${firstPath}\n`;
-				}
+	// Both scans run BEFORE the projectDiagnosticsDelta write below, or a turn
+	// with only their findings would persist nothing.
+	const scanTurn: ProjectScanTurn = {
+		runtime,
+		cacheManager,
+		dbg,
+		signal: deps.signal,
+		cwd,
+		files,
+		startedAt: turnEndStart,
+		storedLateOnly,
+		scope: turnScope,
+		admission,
+		takeParked,
+		deliver: ({ tier, family, part, cites, lane, shown, isReOffer }) => {
+			if (tier === "blocker") {
 				// @delivery-surface: runtime-turn:knip-blocker
-				blockerParts.push(report);
-				// #4617: the rows name these files (their issue paths), which a
-				// no-write turn did not edit. The "and N more" set is reported too.
-				citePart(
-					report,
-					blockerIssues.flatMap((issue) =>
-						issue.file ? [resolveRunnerPath(scanRoot, issue.file)] : [],
-					),
-				);
-				deliveryHolds.push(
-					cutAdvisoryHold(
-						"knip",
-						knipBlockerLane,
-						report,
-						blockerIssues.slice(0, KNIP_MAX_SHOWN),
-						(issue) => reOfferedKeys.has(issueKey(issue)),
-					),
-				);
-			}
-
-			// Turn-end injects only this turn's HIGH-CONFIDENCE, ATTRIBUTABLE
-			// delta: symbols in files the agent just edited that became unused
-			// (weren't flagged in the previous scan) — low-volume and actionable
-			// now. The FULL project-wide dead-code picture is deliberately NOT
-			// injected per turn (hundreds of mostly-pre-existing findings would
-			// drown the blockers and burn context every turn); it's available
-			// on demand via lens_diagnostics. The delta also feeds the session-slop
-			// record (`projectDiagnosticsDelta`) above.
-			const unusedExportDelta = knipDeliverable.kept.filter(
-				(i) => i.type === "export" || i.type === "enumMember",
-			);
-			if (unusedExportDelta.length > 0) {
-				let report =
-					"⚠️ Newly unused exports in files you edited — check if callers need updating (Knip):\n";
-				for (const issue of unusedExportDelta.slice(0, KNIP_MAX_SHOWN)) {
-					const display = displayPath(issue);
-					report += `  ${display}${issue.line ? `:${issue.line}` : ""} — ${issue.name}\n`;
-				}
-				// @delivery-surface: runtime-turn:knip-advisory
-				advisoryParts.push(report);
-				// #4617: same subject rule as the blocker above.
-				citePart(
-					report,
-					unusedExportDelta.flatMap((issue) =>
-						issue.file ? [resolveRunnerPath(scanRoot, issue.file)] : [],
-					),
-				);
-				deliveryHolds.push(
-					cutAdvisoryHold(
-						"knip",
-						knipAdvisoryLane,
-						report,
-						unusedExportDelta.slice(0, KNIP_MAX_SHOWN),
-						(issue) => reOfferedKeys.has(issueKey(issue)),
-					),
-				);
-			}
-		}
-		// #4166 J1: a joined scan's delta is delivered above, against the row
-		// read when the lane asked, as for any scan. It may have read the tree
-		// before this turn's edits, so they are carried to the root's next scan;
-		// the row written above keeps that scan from re-delivering this delta.
-		// A carry this replaces needs no keeping: its files were edited before
-		// an earlier join settled, and the single flight (one scan per root)
-		// started this scan after that, so it read them and attributed them.
-		if (joined) {
-			const carry = new Set(files);
-			knipCarried.set(scanRoot, carry);
-			knipMeta.joined = true;
-			knipMeta.carried = carry.size;
-		} else if (knipResult.success) knipCarried.delete(scanRoot);
-		return knipMeta;
-	};
-	const logKnipRow = (
-		root: string,
-		startedAt: number,
-		metadata: KnipTurnMeta,
-	): void =>
-		logLatency({
-			type: "phase",
-			toolName: "turn_end",
-			filePath: root,
-			phase: "knip",
-			durationMs: Date.now() - startedAt,
-			metadata,
-		});
-	if (storedLateOnly) {
-		dbg("turn_end: skipping knip (stored late answers only)");
-	} else if (runtime.isStartupScanInFlight("knip")) {
-		dbg("turn_end: skipping knip (startup scan still in flight)");
-		logKnipRow(cwd, Date.now(), { skipped: true });
-	} else {
-		let budgetSpent = false;
-		for (const scanRoot of knipScan.roots) {
-			if (budgetSpent) {
-				incrementDegradationCount({
-					kind: "turn-end-knip-root-skipped",
-					subject: "budget",
-					reason: `${toRunnerDisplayPath(cwd, scanRoot)} not scanned: an earlier knip scan spent the turn_end budget`,
-				});
-				continue;
-			}
-			const startedAt = Date.now();
-			// Let KnipClient resolve/validate a real JS project root before probing or
-			// auto-installing knip. Non-JS repos (for example Unity projects) should not
-			// run tool checks every turn. Also back off after a timeout/kill so every
-			// agent turn does not spend 30s launching another heavyweight knip process.
-			const prevKnip = cacheManager.readCache<KnipResult>("knip", scanRoot);
-			// An availability failure is NOT a hard knip failure: knip never ran, so
-			// there is nothing to back off from, and backing off would make an
-			// expiring probe verdict permanent again (#1467).
-			const previousFailedHard =
-				prevKnip &&
-				!prevKnip.data.success &&
-				!prevKnip.data.failureKind &&
-				isHardFailureSummary(prevKnip.data.summary);
-			// #3872: an abandoned scan that later timed out wrote no cache row, so the
-			// client that saw it settle is asked as well (optional: test doubles).
-			const abandonedFailure = previousFailedHard
-				? null
-				: (knipClient.recentHardFailure?.(scanRoot) ?? null);
-			let metadata: KnipTurnMeta;
-			const refusal = await admission.refusal("knip", scanRoot);
-			if (refusal) {
-				metadata = { skipped: true, reason: refusal };
-			} else if (previousFailedHard || abandonedFailure !== null) {
-				const reason = previousFailedHard
-					? prevKnip.data.summary
-					: (abandonedFailure ?? "");
-				dbg(`turn_end: skipping knip after recent failure: ${reason}`);
-				metadata = { skipped: true, reason };
+				blockerParts.push(part);
+				citePart(part, cites);
 			} else {
-				// #3872: the scan is awaited under the turn_end budget that is LEFT,
-				// and the hook's signal. `bounded()` abandons the await, never the
-				// process: knip keeps its own 30 s timeout and single-flight slot, so
-				// the scan finishes off-hook and warms knip's own cache for the next
-				// turn. Its late result is never written or delivered here -- the turn
-				// it was computed for has already ended.
-				//
-				// A root whose last TWO scans both took longer than the budget left
-				// is not awaited again (one cold scan is not a measurement): the wait would end in the same deferral, three
-				// seconds later on every turn (live clone with six unignored
-				// worktrees: the handler sat at 3000 ms on each of three turns). The
-				// scan is still started, so a root that became fast is noticed on the
-				// next turn, and the grace below still answers a memo hit, which
-				// resolves in microtasks.
-				const remainingMs = Math.max(
-					0,
-					HOOK_WALL_BUDGET_MS.turn_end - (Date.now() - turnEndStart),
-				);
-				const scanFloorMs = knipClient.scanFloorMs?.(scanRoot);
-				const knownSlow =
-					scanFloorMs !== undefined && scanFloorMs > remainingMs;
-				const scanned = await bounded(
-					withRowForFailureWrite(
-						knipClient.analyze(scanRoot, getKnipIgnorePatterns(), {
-							projectSeq: runtime.projectSeq,
-						}),
-						cacheManager,
-						"knip",
-						scanRoot,
-						prevKnip,
-					),
-					{
-						ms: knownSlow ? KNOWN_SLOW_KNIP_GRACE_MS : remainingMs,
-						signal: deps.signal,
-						hook: "turn_end",
-						label: "knip",
-					},
-				);
-				if (scanned === undefined) {
-					dbg(`turn_end: knip for ${scanRoot} outlived the turn_end budget`);
-					const aborted = deps.signal?.aborted === true;
-					const nestedWorktrees = knipClient.nestedWorktrees?.(scanRoot) ?? 0;
-					metadata = {
-						execution: "deferred",
-						aborted,
-						...(knownSlow && {
-							reason: "scan-exceeds-budget",
-							scanFloorMs,
-						}),
-						...(nestedWorktrees > 0 && { nestedWorktrees }),
-					};
-					// The cause, once per root and counted (the root's rows carry the
-					// per-turn number): knip walks these worktrees because the project
-					// never ignored them, and only the project can stop that. A turn the
-					// user cancelled is not a degradation.
-					if (nestedWorktrees > 0 && !aborted) {
-						incrementDegradationCount({
-							kind: "turn-end-knip-nested-worktrees",
-							subject: toRunnerDisplayPath(cwd, scanRoot),
-							reason: `${nestedWorktrees} linked worktree(s) nested under the scan root: knip walks them as project files and the scan did not fit the turn_end budget; add their directory (for example /.worktrees/) to .gitignore to drop the cost`,
-						});
-					}
-				} else {
-					// #4166: the single flight is process-wide, so the scan joined may
-					// have read the tree before this turn's edits (the previous turn's
-					// deferred scan, a fresh fetch). A memo hit is no join: its
-					// project sequence says nothing changed. A failure carries
-					// `scannedAt` too, but it attributes nothing.
-					const joined =
-						scanned.result.success &&
-						scanned.result.execution !== "cache" &&
-						joinedEarlierScan(scanned.result, startedAt);
-					metadata = applyKnipResult(
-						scanRoot,
-						prevKnip,
-						scanned.result,
-						scanned.row,
-						joined,
-					);
-				}
+				// @delivery-surface: runtime-turn:knip-advisory,runtime-turn:dead-code-advisory
+				advisoryParts.push(part);
+				citePart(part, cites);
 			}
-			// A root that was not awaited spent none of the budget: the next
-			// checkout still gets its scan (an Escape ends the loop either way).
-			budgetSpent =
-				metadata.execution === "deferred" &&
-				(metadata.scanFloorMs === undefined || metadata.aborted === true);
-			logKnipRow(scanRoot, startedAt, metadata);
-		}
-	}
-
-	// Cross-file dead-code (#127) for non-JS/TS languages, on knip's contract:
-	// re-scan only when this turn touched a file the client owns, then inject the
-	// ATTRIBUTABLE delta — symbols in those files that became unused because of
-	// the edit. The project-wide list is deliberately NOT injected per turn (the
-	// same reasoning as knip above) and stays available via lens_diagnostics.
-	// MUST run before the projectDiagnosticsDelta write below, or a dead-code-only
-	// turn would persist nothing.
-	const tDeadCode = Date.now();
-	const deadCodeMeta: {
-		skipped?: boolean;
-		success?: boolean;
-		totalIssues?: number;
-		newIssues?: number;
-		/** #3248: findings dropped by a stored disposition before rendering. */
-		dispositionSuppressed?: number;
-		/** Why this turn produced no delta — the five states are otherwise identical. */
-		reason?: string;
-		/** True when a failed run left the previous good cache in place (#1467). */
-		cacheKept?: boolean;
-		/** #4117: `deferred` when a scan outlived the turn_end budget and was abandoned. */
-		execution?: "deferred";
-		/** #4117: the abandonment was the hook's own signal (Escape), not the clock. */
-		aborted?: boolean;
-		/** #4117: linked worktrees the scan was told to leave out. */
-		excludedWorktrees?: number;
-	} = {};
-	if (runtime.isStartupScanInFlight("dead-code")) {
-		dbg("turn_end: skipping dead-code (startup scan still in flight)");
-		deadCodeMeta.skipped = true;
-		deadCodeMeta.reason = "startup_scan_in_flight";
-	} else if (deadCodeClients.length === 0) {
-		deadCodeMeta.reason = "no_clients";
-	} else if (await admission.refusal("dead-code", cwd)) {
-		deadCodeMeta.skipped = true;
-		deadCodeMeta.reason = "project_not_trusted";
-	} else {
-		// The modified-file set costs a resolveRunnerPath per file, and that walks
-		// every ancestor to the filesystem root on a miss. Build it lazily, only
-		// once a client has actually claimed this project, so an all-JS repo with
-		// no dead-code client pays nothing per turn. Knip does the same.
-		let modifiedSet: Set<string> | null = null;
-		const modifiedFiles = (): Set<string> =>
-			(modifiedSet ??= new Set(files.map((f) => resolveRunnerPath(cwd, f))));
-		let newIssueTotal = 0;
-		/** #3248: bounded per-turn on this lane's own row, never per finding. */
-		let deadCodeDispositionSuppressed = 0;
-		const reasons: string[] = [];
-		/**
-		 * The attributable delta of finished scans: what became unused in the files
-		 * each source's `modified` names, against that source's `baseline` (the row
-		 * its scan was compared with). A source is a scan that finished inside this
-		 * turn, or one that missed an earlier turn's budget and settled since
-		 * (#4117 F1); the last source is the newest and gives the totals and the
-		 * re-offered cut items.
-		 */
-		const deliverDeadCodeDelta = (
-			client: DeadCodeClient,
-			sources: readonly DeadCodeDeltaSource[],
-		): void => {
-			const latest = sources.at(-1);
-			if (latest === undefined) return;
-			const result = latest.result;
-			// #3901: items the cap cut on the previous turn. A failed scan
-			// leaves them parked; a successful one takes them (offered once).
-			const deadCodeLane = carryLane("dead-code", client.id);
-			const parkedDeadCode = takeParked<DeadCodeIssue>(deadCodeLane);
-			deadCodeMeta.totalIssues =
-				(deadCodeMeta.totalIssues ?? 0) + deadCodeIssues(result).length;
-			// No baseline means every finding looks new. Report nothing rather
-			// than blame the edit for the whole project's pre-existing debt.
-			if (!sources.some((source) => source.previousScan?.success)) {
-				reasons.push(`${client.id}:no_previous_scan`);
-				return;
-			}
-			const newIssues: DeadCodeIssue[] = [];
-			for (const source of sources) {
-				if (!source.previousScan?.success) continue;
-				const prevKeys = new Set(
-					deadCodeIssues(source.previousScan).map(deadCodeIssueKey),
-				);
-				for (const issue of deadCodeIssues(source.result)) {
-					if (prevKeys.has(deadCodeIssueKey(issue)) || !issue.file) continue;
-					if (source.modified.has(resolveRunnerPath(cwd, issue.file))) {
-						newIssues.push(issue);
-					}
-				}
-			}
-			// #3901: a parked item is offered again only while this scan still
-			// reports it, as this scan's own record of it; it bypasses the
-			// baseline and the edited-file gate the cut turn overwrote.
-			const reOffered = stillReportedParked(
-				parkedDeadCode,
-				deadCodeIssues(result),
-				deadCodeIssueKey,
-				new Set(newIssues.map(deadCodeIssueKey)),
-			);
-			if (newIssues.length === 0 && reOffered.length === 0) {
-				reasons.push(`${client.id}:clean`);
-				return;
-			}
-			newIssueTotal += newIssues.length;
-			if (newIssues.length > 0) {
-				projectDiagnosticsDelta.push(
-					...newIssues.map((issue) =>
-						deadCodeIssueToProjectDiagnostic(cwd, issue, result.language),
-					),
-				);
-				projectDiagnosticsSources.add("dead-code");
-			}
-			// #3248: the rendered advisory takes the stored-disposition
-			// filter, keyed off this lane's OWN adapter. The delta record
-			// above keeps the unfiltered set — its reader applies the policy
-			// on read, so filtering both would double-apply on one lane.
-			const deadCodeDeliverable = filterFindingsByDisposition(
-				[...newIssues, ...reOffered],
-				cwd,
-				(issue) =>
-					deadCodeIssueToProjectDiagnostic(cwd, issue, result.language),
-			);
-			deadCodeDispositionSuppressed += deadCodeDeliverable.suppressed;
-			// Every finding on this scan was marked: a PUSH surface stays
-			// silent rather than re-announcing that the mark is working; the
-			// count rides this lane's bounded per-turn row.
-			if (deadCodeDeliverable.kept.length === 0) {
-				reasons.push(`${client.id}:all_disposed`);
-				return;
-			}
-			const deadCodePart = formatDeadCodeDelta(
-				deadCodeDeliverable.kept,
-				result.language,
-			);
-			// @delivery-surface: runtime-turn:dead-code-advisory
-			advisoryParts.push(deadCodePart);
-			// #4617: the rows name the file each unused symbol lives in (its "and N
-			// more" line stands for the rest of the kept set).
-			citePart(
-				deadCodePart,
-				deadCodeDeliverable.kept.flatMap((issue) =>
-					issue.file ? [resolveRunnerPath(cwd, issue.file)] : [],
-				),
-			);
-			const reOfferedKeys = new Set(reOffered.map(deadCodeIssueKey));
-			deliveryHolds.push(
-				cutAdvisoryHold(
-					"dead-code",
-					deadCodeLane,
-					deadCodePart,
-					deadCodeDeliverable.kept.slice(0, DEAD_CODE_DELTA_MAX_SHOWN),
-					(issue) => reOfferedKeys.has(deadCodeIssueKey(issue)),
-				),
-			);
-		};
-		// A malformed client or deps object must never abort turn_end. Before the
-		// per-turn delta this block only read a cache; now it iterates and awaits,
-		// so the whole thing needs the guard, not just `client.analyze`.
-		try {
-			// #4168 F1: the entry scope, never one read after the knip await.
-			const lateScans = lateDeadCodeScansOf(turnScope);
-			for (const client of storedLateOnly ? [] : deadCodeClients) {
-				if (!client.detect(cwd)) {
-					reasons.push(`${client.id}:not_detected`);
-					continue;
-				}
-				const cacheKey = `dead-code-${client.id}`;
-				const lateKey = lateDeadCodeScanKey(client, cwd);
-				const sources: DeadCodeDeltaSource[] = [];
-				// A scan an earlier turn abandoned at its budget (#4117 F1): its
-				// session may be over; if it finished, its delta is delivered now
-				// and the files edited meanwhile join this turn's scan; if it still
-				// runs, nothing else starts and this turn's files wait for it.
-				const late = lateScans.get(lateKey);
-				let carried: ReadonlySet<string> = new Set();
-				if (late?.settled) {
-					lateScans.delete(lateKey);
-					sources.push({
-						result: late.settled,
-						previousScan: late.previousScan,
-						modified: late.files,
-					});
-					carried = late.carry;
-					reasons.push(`${client.id}:late_scan`);
-					// #4154 J1: a scan that was already running when the lane asked read
-					// the tree before the files it was parked for were edited. Its delta
-					// still shows what it saw; the next scan covers those files too.
-					if (joinedEarlierScan(late.settled, late.askedAt)) {
-						carried = new Set([...late.carry, ...late.files]);
-						reasons.push(`${client.id}:joined`);
-					}
-				}
-				try {
-					if (late && !late.settled) {
-						for (const file of modifiedFiles()) late.carry.add(file);
-						reasons.push(`${client.id}:in_flight`);
-						continue;
-					}
-					const scanFiles = new Set([...modifiedFiles(), ...carried]);
-					if (![...scanFiles].some((f) => client.owns(f))) {
-						reasons.push(`${client.id}:no_owned_files`);
-						continue;
-					}
-					const prev = cacheManager.readCache<DeadCodeResult>(cacheKey, cwd);
-					// Back off after a timeout/kill so an unresponsive scanner cannot cost
-					// every later turn its full analysis budget (mirrors knip). #4117: a
-					// scan abandoned at the budget that later timed out wrote no row, so
-					// the client that saw it settle is asked as well (optional: doubles).
-					const previousFailedHard =
-						prev &&
-						!prev.data.success &&
-						isHardFailureSummary(prev.data.summary);
-					const abandonedFailure = previousFailedHard
-						? null
-						: (client.recentHardFailure?.(cwd) ?? null);
-					if (previousFailedHard || abandonedFailure !== null) {
-						const failure = previousFailedHard
-							? prev.data.summary
-							: (abandonedFailure ?? "");
-						dbg(`turn_end: skipping dead-code after failure: ${failure}`);
-						deadCodeMeta.skipped = true;
-						reasons.push(`${client.id}:backoff:${failure}`);
-						continue;
-					}
-					const startMs = Date.now();
-					// #4117: awaited under the turn_end budget that is LEFT and the
-					// hook's signal, as knip is (#3872). `bounded()` abandons the await,
-					// never the process: vulture keeps its own 30 s timeout and
-					// single-flight slot, and a scan that misses the budget is parked
-					// (`parkLateDeadCodeScan`) so its row is written where it settles and
-					// its delta delivered by a later turn. No further client starts once
-					// the budget is spent. A failure's row is re-read inside the same
-					// bound (#4154 V1).
-					const scan = client.analyze(cwd);
-					const settled = await bounded(
-						withRowForFailureWrite(scan, cacheManager, cacheKey, cwd, prev),
-						{
-							signal: deps.signal,
-							hook: "turn_end",
-							label: "dead-code",
-							ms: Math.max(
-								0,
-								HOOK_WALL_BUDGET_MS.turn_end - (Date.now() - turnEndStart),
-							),
-						},
-					);
-					// #4154 J1: a joined scan that predates this turn's edits is not
-					// their answer even when it finishes in time: parked like a late
-					// one, its delta lands next turn and its files join the next scan.
-					const joined =
-						settled !== undefined && joinedEarlierScan(settled.result, startMs);
-					if (settled === undefined || joined) {
-						if (joined) {
-							reasons.push(`${client.id}:joined`);
-						} else {
-							dbg(`turn_end: dead-code(${client.id}) outlived the budget`);
-							deadCodeMeta.execution = "deferred";
-							deadCodeMeta.aborted = deps.signal?.aborted === true;
-							reasons.push(`${client.id}:deferred`);
-						}
-						parkLateDeadCodeScan({
-							scope: turnScope,
-							cacheManager,
-							client,
-							cwd,
-							cacheKey,
-							scan,
-							startedAt: startMs,
-							files: scanFiles,
-							previousScan: prev?.data,
-						});
-						if (joined) continue;
-						break;
-					}
-					const { result } = settled;
-					const durationMs = Date.now() - startMs;
-					// Never overwrite a good scan with a failure (#925, #1467): a
-					// vulture timeout on one .py turn would otherwise evict the
-					// session_start scan, and the backoff above would then latch
-					// off the poisoned record. The good row is the one on disk now.
-					if (wouldPoisonCache(settled.row, result)) {
-						dbg(
-							`turn_end: keeping last good dead-code(${client.id}) cache; this run failed: ${result.summary}`,
-						);
-						deadCodeMeta.cacheKept = true;
-					} else {
-						cacheManager.writeCache(cacheKey, result, cwd, {
-							scanDurationMs: durationMs,
-						});
-					}
-					// One event per cross-file scan (AGENTS.md) — the per-turn scan is
-					// now the primary path, so dead-code.log must see it too.
-					logDeadCodeScan(deadCodeScanEvent(client, cwd, result, durationMs));
-					deadCodeMeta.success = result.success;
-					if (result.excludedWorktrees !== undefined) {
-						deadCodeMeta.excludedWorktrees =
-							(deadCodeMeta.excludedWorktrees ?? 0) + result.excludedWorktrees;
-					}
-					if (!result.success) {
-						reasons.push(`${client.id}:scan_failed:${result.summary}`);
-						continue;
-					}
-					sources.push({
-						result,
-						previousScan: prev?.data,
-						modified: scanFiles,
-					});
-				} catch (err) {
-					dbg(`turn_end: dead-code(${client.id}) failed: ${err}`);
-					reasons.push(`${client.id}:threw`);
-				} finally {
-					try {
-						deliverDeadCodeDelta(client, sources);
-					} catch (err) {
-						dbg(`turn_end: dead-code(${client.id}) delivery failed: ${err}`);
-						reasons.push(`${client.id}:threw`);
-					}
-				}
-			}
-		} catch (err) {
-			dbg(`turn_end: dead-code block failed: ${err}`);
-			reasons.push("block_threw");
-		}
-		deadCodeMeta.newIssues = newIssueTotal;
-		deadCodeMeta.dispositionSuppressed = deadCodeDispositionSuppressed;
-		if (reasons.length > 0) deadCodeMeta.reason = reasons.join(",");
-	}
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "dead-code",
-		durationMs: Date.now() - tDeadCode,
-		metadata: deadCodeMeta,
-	});
+			deliveryHolds.push(cutAdvisoryHold(family, lane, part, shown, isReOffer));
+		},
+		recordDelta: (source, diagnostics) => {
+			projectDiagnosticsDelta.push(...diagnostics);
+			projectDiagnosticsSources.add(source);
+		},
+	};
+	await runTurnEndKnip(scanTurn, deps.knipClient);
+	await runTurnEndDeadCode(scanTurn, deps.deadCodeClients);
 
 	// #1617: running total of findings this turn's advisory/blocker sections
 	// dropped because an agent/user marked them false-positive/won't-fix —
@@ -4371,11 +3357,15 @@ async function composeTurnEnd(
 	// the suppressing.
 	let dispositionSuppressedTotal = 0;
 	const dispositionSuppressedByLane: Record<string, number> = {};
-	function recordDispositionSuppressed(lane: string, count: number): void {
-		if (count <= 0) return;
-		dispositionSuppressedTotal += count;
-		dispositionSuppressedByLane[lane] =
-			(dispositionSuppressedByLane[lane] ?? 0) + count;
+	function recordDispositionSuppressed(
+		byLane: Readonly<Record<string, number>> = {},
+	): void {
+		for (const [store, count] of Object.entries(byLane)) {
+			if (count <= 0) continue;
+			dispositionSuppressedTotal += count;
+			dispositionSuppressedByLane[store] =
+				(dispositionSuppressedByLane[store] ?? 0) + count;
+		}
 	}
 
 	// #1892: ONE read per scanner store per turn_end. The inline lanes got this
@@ -4515,11 +3505,7 @@ async function composeTurnEnd(
 				laneCtx,
 			)
 		: {};
-	for (const [store, count] of Object.entries(
-		govDelivery.dispositionSuppressed ?? {},
-	)) {
-		recordDispositionSuppressed(store, count);
-	}
+	recordDispositionSuppressed(govDelivery.dispositionSuppressed);
 	// #4617: the lane hands back each section with the files it reports, so the
 	// stamp's subject is registered here — one seam for every lane part.
 	for (const lanePart of govDelivery.advisoryParts ?? []) {
@@ -4555,11 +3541,7 @@ async function composeTurnEnd(
 				laneCtx,
 			)
 		: {};
-	for (const [store, count] of Object.entries(
-		secretsDelivery.dispositionSuppressed ?? {},
-	)) {
-		recordDispositionSuppressed(store, count);
-	}
+	recordDispositionSuppressed(secretsDelivery.dispositionSuppressed);
 	const secretBlockedLocations =
 		secretsDelivery.deliveredLocationKeys ?? new Set<string>();
 	for (const lanePart of secretsDelivery.blockerParts ?? []) {
@@ -4573,108 +3555,20 @@ async function composeTurnEnd(
 		staleSecretParts.push(lanePart.part);
 	}
 
-	// trivy — surface session_start-cached dependency CVEs (#131, Phase 1).
-	// CRITICAL is a blocker (a known-exploitable CVE in a shipped dep is real
-	// production risk); HIGH/MEDIUM/LOW are advisory. The agent gets the upgrade
-	// target as a hint and decides — we never auto-edit lockfiles.
-	//
-	// #1634: these three trivy reports (critical blocker, non-critical
-	// advisory, license advisory below) name a PACKAGE, not a file:line — there
-	// is no cited path for `gateFindingsByPathFreshness` to stat, so unlike the
-	// secrets/govulncheck stores above this store cannot be freshness-GATED.
-	// It is the delivery gate's explicit-label escape hatch instead
-	// (`clients/finding-delivery-gate.ts`, surfaces `runtime-turn:trivy-*`):
-	// the session_start cache can be arbitrarily old, so its age is stated
-	// plainly rather than presenting a CRITICAL blocker as if it were current.
-	// This runs on top of (not instead of) #1625's disposition filter below —
-	// a suppressed finding never reaches this render at all, so the two only
-	// ever compose.
-	const trivyAgeLabel = formatCacheAgeLabel(trivyCacheEntry?.data?.scannedAt);
-	// #4617: a CVE or license row names a package, not a file:line, so the file
-	// stamp had nothing to stat for these three tiers. The scan's evidence IS the
-	// dependency declaration it read, so each report cites the targets its own
-	// rows name — `trivyEvidenceFiles` resolves them against the scan root, which
-	// covers a nested lockfile a root-only list misses (review F1). Empty when the
-	// declaration is gone, which leaves the tiers unaccounted (fail closed).
-	const trivyFindingsFiltered = filterFindingsByDisposition(
-		trivyCacheEntry?.data?.findings ?? [],
-		cwd,
-		(f) => trivyFindingToProjectDiagnostic(cwd, f),
-	);
-	recordDispositionSuppressed("trivy", trivyFindingsFiltered.suppressed);
-	if (trivyFindingsFiltered.kept.length) {
-		const all = trivyFindingsFiltered.kept;
-		const critical = all.filter((f) => f.severity === "CRITICAL");
-		const advisory = all.filter((f) => f.severity !== "CRITICAL");
-		const fmt = (f: TrivyResult["findings"][number]): string => {
-			const pkg = f.installedVersion
-				? `${f.pkgName}@${f.installedVersion}`
-				: f.pkgName;
-			const fix = f.fixedVersion
-				? ` — upgrade to ${f.fixedVersion} or later`
-				: " — no fix yet, track upstream";
-			return `  ${f.vulnerabilityId} (${pkg})${fix}\n`;
-		};
-		if (critical.length) {
-			const shown = critical.slice(0, 5);
-			let report = `🔴 STOP — CRITICAL dependency CVEs (trivy, ${trivyAgeLabel}). Upgrade before shipping:\n`;
-			for (const f of shown) report += fmt(f);
-			if (critical.length > shown.length) {
-				report += `  … and ${critical.length - shown.length} more\n`;
-			}
-			// @delivery-surface: runtime-turn:trivy-critical-blocker
-			blockerParts.push(report);
-			citePart(
-				report,
-				trivyEvidenceFiles(
-					cwd,
-					shown.map((f) => f.target),
-				),
-			);
-		}
-		if (advisory.length) {
-			const shown = advisory.slice(0, 5);
-			let report = `🛡️ Dependency CVEs (trivy, ${trivyAgeLabel}) — upgrade where possible:\n`;
-			for (const f of shown) report += fmt(f);
-			if (advisory.length > shown.length) {
-				report += `  … and ${advisory.length - shown.length} more\n`;
-			}
-			// @delivery-surface: runtime-turn:trivy-cve-advisory
-			advisoryParts.push(report);
-			citePart(
-				report,
-				trivyEvidenceFiles(
-					cwd,
-					shown.map((f) => f.target),
-				),
-			);
-		}
+	// The trivy lane (`clients/turn-end/lanes/trivy.ts`) states each section's
+	// age instead of taking part in the freshness pass (#1634). It is not
+	// project-wide-gated: every session role is told.
+	const trivyDelivery = renderTrivySections(cwd, trivyCacheEntry?.data);
+	recordDispositionSuppressed(trivyDelivery.dispositionSuppressed);
+	for (const lanePart of trivyDelivery.blockerParts ?? []) {
+		registerLanePart(lanePart);
+		// @delivery-surface: runtime-turn:trivy-critical-blocker
+		blockerParts.push(lanePart.part);
 	}
-
-	// trivy — dependency license risk (#131 Mode 4). Advisory only: a copyleft /
-	// restricted license in a proprietary tree is a compliance signal, not a
-	// build break. Surfaced from the same cached `trivy fs` pass — same #1634
-	// explicit-label rationale as the CVE reports above (no cited path to gate).
-	const licenses = trivyCacheEntry?.data?.licenses ?? [];
-	if (licenses.length) {
-		const shown = licenses.slice(0, 5);
-		let report = `📜 Dependency license risk (trivy, ${trivyAgeLabel}) — review for compliance:\n`;
-		for (const l of shown) {
-			const cat = l.category ? `, ${l.category}` : "";
-			report += `  ${l.pkgName} — ${l.license} (${l.severity}${cat})\n`;
-		}
-		if (licenses.length > shown.length) {
-			report += `  … and ${licenses.length - shown.length} more\n`;
-		}
-		// @delivery-surface: runtime-turn:trivy-license-advisory
-		advisoryParts.push(report);
-		citePart(
-			report,
-			trivyEvidenceFiles(
-				cwd,
-				shown.map((l) => l.filePath),
-			),
-		);
+	for (const lanePart of trivyDelivery.advisoryParts ?? []) {
+		registerLanePart(lanePart);
+		// @delivery-surface: runtime-turn:trivy-cve-advisory,runtime-turn:trivy-license-advisory
+		advisoryParts.push(lanePart.part);
 	}
 
 	// #1616 suppressed-bucket rule: surface the running disposition-drop total
@@ -4698,62 +3592,12 @@ async function composeTurnEnd(
 		markFilelessPart(suppressedNotice);
 	}
 
-	const t3 = Date.now();
-	let madgeStats: MadgeBatchStats | undefined;
-	const madgeAvailabilitySignal = deps.signal;
-	// Off by default (#766): this pass only writes debug output, and user-facing
-	// madge diagnostics come from the session-start `madge` cache + the
-	// `lens_diagnostics` extractor. Enabled with `--lens-turn-end-madge` /
-	// `turnEnd.madge.enabled=true` for those who want the per-edit circular note.
-	if (
-		!storedLateOnly &&
-		getFlag("lens-turn-end-madge") &&
-		!(await admission.refusal("madge", cwd)) &&
-		(await bounded(depChecker.ensureAvailable(), {
-			ms: HOOK_WALL_BUDGET_MS.turn_end,
-			signal: madgeAvailabilitySignal,
-			hook: "turn_end",
-			label: "madge.ensureAvailable",
-		}))
-	) {
-		const madgeFiles = cacheManager.getFilesForMadge(cwd, turnStateSessionId);
-		if (madgeFiles.length > 0) {
-			dbg(
-				`turn_end: madge checking ${madgeFiles.length} file(s) for circular deps`,
-			);
-			// Checked concurrently (bounded) rather than one `await` per file —
-			// the shared circular-dep state update is deferred/folded inside
-			// checkFilesBatch so concurrent spawns can't clobber each other (#766).
-			const absFiles = madgeFiles.map((file) => path.resolve(cwd, file));
-			const batch = await depChecker.checkFilesBatch(absFiles, cwd);
-			const depResults = batch.results;
-			madgeStats = batch.stats;
-			for (const file of madgeFiles) {
-				const absPath = path.resolve(cwd, file);
-				const depResult = depResults.get(absPath);
-				if (!depResult) continue;
-				if (depResult.hasCircular && depResult.circular.length > 0) {
-					// Whole-project circular deps are surfaced in lens_diagnostics via the
-					// session-start `madge` cache + extractor; this per-file turn-end pass
-					// only logs (blockers-only mode suppresses circular-dep notes).
-					dbg(
-						`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`,
-					);
-				}
-			}
-		}
-	}
-
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "madge",
-		durationMs: Date.now() - t3,
-		// A ~0ms entry with no metadata is indistinguishable from "ran and was
-		// fast" when re-analyzing the #766 tail — mark the skipped case.
-		metadata: madgeStats ?? { skipped: true },
-	});
+	await checkTurnEndCircularImports(
+		scanTurn,
+		deps.depChecker,
+		turnStateSessionId,
+		getFlag,
+	);
 
 	// --- Tests of this turn's edits: fired once, after all edits are done ---
 	await startTurnEndTests(deps, { cwd, files, cascadeResults, admission });
@@ -4775,7 +3619,7 @@ async function composeTurnEnd(
 
 	// Call-graph impact analysis — surface WillBreak/MayBreak callers for modified
 	// symbols. MUST run BEFORE the writeProjectDiagnosticsDeltaReport serialization
-	// below: it is a delta contributor (like knip above), pushing into
+	// below: it is a delta contributor (like the knip lane), pushing into
 	// projectDiagnosticsDelta / projectDiagnosticsSources. If it ran after the
 	// single write, a call-graph-only turn would persist nothing and a mixed turn
 	// would drop the call-graph entries — so lens_diagnostics (which only reads the
@@ -5200,10 +4044,9 @@ async function composeTurnEnd(
 						.filter(
 							(file): file is NonNullable<typeof file> => file !== undefined,
 						);
-					recordDispositionSuppressed(
-						"actionable-warnings",
-						dispositionSuppressed,
-					);
+					recordDispositionSuppressed({
+						"actionable-warnings": dispositionSuppressed,
+					});
 					actionableNamedFiles = files.map((file) => file.filePath);
 					return { files, suppressed: dispositionSuppressed };
 				},

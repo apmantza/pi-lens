@@ -1279,11 +1279,6 @@
  },
  "clients/runtime-turn.ts": {
   "claim": {
-   "`${client.id}:clean`": {
-    "count": 1,
-    "producer": "own",
-    "why": "dead-code turn reason when Knip found nothing new; debug metadata"
-   },
    "\" confirmed clean\"": {
     "count": 1,
     "producer": "own",
@@ -1316,8 +1311,6 @@
    }
   },
   "finding": [
-   "\"dead-code-baseline-write-failed\"",
-   "`scan-failed: ${result.summary}`",
    "`pi-lens LSP idle reset error reporter failed: ${reportErr}`",
    "\"PI_LENS_LSP_IDLE_RESET_REPORTER_FAILED\"",
    "\"inline_blocker_policy\"",
@@ -1346,25 +1339,7 @@
    "`but ${bucket.reason === \"binding-rejected\" ? \"the answer was bound to different bytes\" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`",
    "\"unconfirmed\"",
    "\"cascade_unconfirmed_rendered\"",
-   "\"turn-end-knip-root-skipped\"",
-   "`turn_end: keeping last good knip cache; this run failed: ${knipResult.summary}`",
-   "\"blocker\"",
-   "\"🔴 New unresolved imports/deps in modified code (Knip):\\n\"",
-   "` ${display}${issue.line ? `:${issue.line}` : \"\"} — ${issue.type}: ${issue.name}\\n`",
-   "\"⚠️ Newly unused exports in files you edited — check if callers need updating (Knip):\\n\"",
-   "` ${display}${issue.line ? `:${issue.line}` : \"\"} — ${issue.name}\\n`",
-   "`turn_end: skipping knip after recent failure: ${reason}`",
-   "`${nestedWorktrees} linked worktree(s) nested under the scan root: knip walks them as project files and the scan did not fit the turn_end budget; add their directory (for example /.worktrees/) to .gitignore to drop the cost`",
-   "`turn_end: skipping dead-code after failure: ${failure}`",
-   "`${client.id}:backoff:${failure}`",
-   "`turn_end: keeping last good dead-code(${client.id}) cache; this run failed: ${result.summary}`",
-   "`${client.id}:scan_failed:${result.summary}`",
-   "`turn_end: dead-code(${client.id}) failed: ${err}`",
-   "`turn_end: dead-code(${client.id}) delivery failed: ${err}`",
-   "`turn_end: dead-code block failed: ${err}`",
-   "`🔴 STOP — CRITICAL dependency CVEs (trivy, ${trivyAgeLabel}). Upgrade before shipping:\\n`",
    "`suppressed by disposition: ${dispositionSuppressedTotal} finding(s) `",
-   "`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`",
    "\"turn_end: marking error debt check for next session\"",
    "\"errorDebt\"",
    "\"Call-graph impact was not emitted because call-graph extraction coverage is incomplete; \"",
@@ -1393,17 +1368,11 @@
    "`${observation.silentServerIds.join(\", \")} silent`",
    "`${incompleteParts.join(\", \")} (diagnostics are incomplete)`",
    "`${settledReason}: ${incompleteReason}`",
-   "` … and ${critical.length - shown.length} more\\n`",
-   "` … and ${advisory.length - shown.length} more\\n`",
-   "` … and ${licenses.length - shown.length} more\\n`",
    "`${countDrivenFileSet}::${ composedParts.every((part) => part.text === part.raw) ? content : capTurnEndMessage( composedParts .map((part) => replayedBlockers.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`"
   ],
   "neutral": [
    "\"gave up\"",
    "\"recheckBlockersOfChangedImports\"",
-   "\"budget\"",
-   "\"dead-code-late-scans\"",
-   "\"knip-carried-files\"",
    "\"deferred-runner-note-dropped\"",
    "\"failed\"",
    "\"skipped\"",
@@ -1411,11 +1380,6 @@
    "`the cap cut a deferred runner ${label} note for ${pending.runnerId}${cause ? `: ${cause}` : \"\"} and its owner can no longer replay it`",
    "`turn-end:deferred-skip-cause-ack:${deliveryAddress}`",
    "`${pending.runnerId}\\0${skipCause ?? \"\"}`",
-   "`${client.id}\\0${cwd}`",
-   "\"dead-code-late-scan-dropped\"",
-   "\"session-ended\"",
-   "`scan-threw: ${err}`",
-   "`scan-settle-threw: ${err}`",
    "\"\\n\"",
    "`${n}th`",
    "`${n}st`",
@@ -1506,57 +1470,13 @@
    "`${cause}\\n • ${serverId}: ${capped(paths, 5)}`",
    "\"cascade_carry_rendered\"",
    "\"cascade_merge\"",
-   "\"root-cap\"",
-   "`${toRunnerDisplayPath(cwd, root)} not scanned: more than ${MAX_KNIP_ROOTS_PER_TURN} checkouts edited this turn`",
-   "\"knip\"",
-   "\"executed\"",
-   "\"advisory\"",
-   "\"(unknown)\"",
-   "` First location: ${firstPath}\\n`",
-   "\"turn_end: skipping knip (startup scan still in flight)\"",
-   "\"turn_end: skipping knip (stored late answers only)\"",
-   "`${toRunnerDisplayPath(cwd, scanRoot)} not scanned: an earlier knip scan spent the turn_end budget`",
-   "`turn_end: knip for ${scanRoot} outlived the turn_end budget`",
-   "\"deferred\"",
-   "\"scan-exceeds-budget\"",
-   "\"turn-end-knip-nested-worktrees\"",
-   "\"dead-code\"",
-   "\"turn_end: skipping dead-code (startup scan still in flight)\"",
-   "\"startup_scan_in_flight\"",
-   "\"project_not_trusted\"",
-   "\"no_clients\"",
-   "`${client.id}:no_previous_scan`",
-   "`${client.id}:all_disposed`",
-   "`${client.id}:not_detected`",
-   "`dead-code-${client.id}`",
-   "`${client.id}:late_scan`",
-   "`${client.id}:joined`",
-   "`${client.id}:in_flight`",
-   "`${client.id}:no_owned_files`",
-   "`turn_end: dead-code(${client.id}) outlived the budget`",
-   "`${client.id}:deferred`",
-   "`${client.id}:threw`",
-   "\"block_threw\"",
-   "\",\"",
    "`readScannerCache:${scanner}`",
    "\"trivy\"",
    "\"scanner_cache_read_abandoned\"",
    "\"+\"",
-   "`${f.pkgName}@${f.installedVersion}`",
-   "` — upgrade to ${f.fixedVersion} or later`",
-   "\" — no fix yet, track upstream\"",
-   "` ${f.vulnerabilityId} (${pkg})${fix}\\n`",
-   "`🛡️ Dependency CVEs (trivy, ${trivyAgeLabel}) — upgrade where possible:\\n`",
-   "`📜 Dependency license risk (trivy, ${trivyAgeLabel}) — review for compliance:\\n`",
-   "`, ${l.category}`",
-   "` ${l.pkgName} — ${l.license} (${l.severity}${cat})\\n`",
    "`${lane} ${count}`",
    "`dropped from this turn's gitleaks/govulncheck/trivy sections (${byLane}) `",
    "\"(marked false-positive or won't-fix).\"",
-   "\"lens-turn-end-madge\"",
-   "\"madge.ensureAvailable\"",
-   "`turn_end: madge checking ${madgeFiles.length} file(s) for circular deps`",
-   "\"madge\"",
    "\"unknown\"",
    "\"the affected files may have unreported callers.\"",
    "\"call-graph\"",
@@ -1603,6 +1523,115 @@
    "`turn_end: late-auxiliary recovery failed: ${recovery.error}`",
    "\"late-auxiliary-unattributed-publication-at-rearm-ceiling\"",
    "\"retry\""
+  ]
+ },
+ "clients/turn-end/lanes/dead-code.ts": {
+  "claim": {
+   "\"clean\"": {
+    "count": 1,
+    "producer": "own",
+    "why": "dead-code turn reason when the scan found nothing new; debug metadata"
+   }
+  },
+  "finding": [
+   "\"dead-code-baseline-write-failed\"",
+   "`scan-failed: ${result.summary}`",
+   "`turn_end: dead-code block failed: ${err}`",
+   "`turn_end: dead-code(${client.id}) failed: ${err}`",
+   "`turn_end: dead-code(${client.id}) delivery failed: ${err}`",
+   "`turn_end: skipping dead-code after failure: ${last.backoff}`",
+   "`backoff:${last.backoff}`",
+   "`turn_end: keeping last good dead-code(${client.id}) cache; this run failed: ${result.summary}`",
+   "`scan_failed:${result.summary}`"
+  ],
+  "neutral": [
+   "\"dead-code-late-scans\"",
+   "`${client.id}\\0${cwd}`",
+   "`dead-code-${client.id}`",
+   "\"dead-code-late-scan-dropped\"",
+   "\"session-ended\"",
+   "`scan-threw: ${err}`",
+   "`scan-settle-threw: ${err}`",
+   "\"dead-code\"",
+   "\"turn_end: skipping dead-code (startup scan still in flight)\"",
+   "\"startup_scan_in_flight\"",
+   "\"no_clients\"",
+   "\"project_not_trusted\"",
+   "\"block_threw\"",
+   "\",\"",
+   "`${client.id}:${reason}`",
+   "\"not_detected\"",
+   "\"late_scan\"",
+   "\"joined\"",
+   "\"in_flight\"",
+   "\"no_owned_files\"",
+   "\"threw\"",
+   "`turn_end: dead-code(${client.id}) outlived the budget`",
+   "\"deferred\"",
+   "\"budget-spent\"",
+   "`dead-code:${client.id}`",
+   "\"no_previous_scan\"",
+   "\"all_disposed\"",
+   "\"advisory\""
+  ]
+ },
+ "clients/turn-end/lanes/knip.ts": {
+  "claim": {},
+  "finding": [
+   "\"turn-end-knip-root-skipped\"",
+   "`${toRunnerDisplayPath(cwd, root)} not scanned: ${why}`",
+   "`turn_end: skipping knip after recent failure: ${last.backoff}`",
+   "`${nestedWorktrees} linked worktree(s) nested under the scan root: knip walks them as project files and the scan did not fit the turn_end budget; add their directory (for example /.worktrees/) to .gitignore to drop the cost`",
+   "`turn_end: keeping last good knip cache; this run failed: ${result.summary}`",
+   "\"blocker\"",
+   "` ${where}${issue.line ? `:${issue.line}` : \"\"} — ${describe(issue)}\\n`",
+   "` First location: ${displayPath(first)}\\n`",
+   "\"🔴 New unresolved imports/deps in modified code (Knip):\"",
+   "\"⚠️ Newly unused exports in files you edited — check if callers need updating (Knip):\""
+  ],
+  "neutral": [
+   "\"knip-carried-files\"",
+   "`more than ${MAX_KNIP_ROOTS_PER_TURN} checkouts edited this turn`",
+   "\"root-cap\"",
+   "\"turn_end: skipping knip (stored late answers only)\"",
+   "\"knip\"",
+   "\"turn_end: skipping knip (startup scan still in flight)\"",
+   "\"an earlier knip scan spent the turn_end budget\"",
+   "\"budget\"",
+   "`turn_end: knip for ${root} outlived the turn_end budget`",
+   "\"turn-end-knip-nested-worktrees\"",
+   "\"deferred\"",
+   "\"scan-exceeds-budget\"",
+   "\"executed\"",
+   "\"advisory\"",
+   "`knip:${root}:${tier}`",
+   "`${header}\\n`",
+   "\"(unknown)\"",
+   "\"unlisted\"",
+   "\"bin\"",
+   "`${issue.type}: ${issue.name}`",
+   "\"export\"",
+   "\"enumMember\""
+  ]
+ },
+ "clients/turn-end/lanes/trivy.ts": {
+  "claim": {},
+  "finding": [
+   "` … and ${rows.length - shown.length} more\\n`",
+   "`${f.vulnerabilityId} (${f.pkgName}${installed}) — ${fix}`",
+   "`${l.pkgName} — ${l.license} (${risk})`",
+   "`🔴 STOP — CRITICAL dependency CVEs (trivy, ${cacheAge}). Upgrade before shipping:`",
+   "`🛡️ Dependency CVEs (trivy, ${cacheAge}) — upgrade where possible:`",
+   "`📜 Dependency license risk (trivy, ${cacheAge}) — review for compliance:`"
+  ],
+  "neutral": [
+   "`${header}\\n`",
+   "` ${row.text}\\n`",
+   "`@${f.installedVersion}`",
+   "\"\"",
+   "`upgrade to ${f.fixedVersion} or later`",
+   "\"no fix yet, track upstream\"",
+   "`${l.severity}${l.category ? `, ${l.category}` : \"\"}`"
   ]
  },
  "clients/turn-end/test-runs.ts": {
@@ -1951,5 +1980,98 @@
    "\"shown\"",
    "`${output}\\n\\n${told}`"
   ]
- }
+ },
+	"clients/turn-end/delivery-holds.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": []
+	},
+	"clients/turn-end/lane.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": []
+	},
+	"clients/turn-end/lanes/govulncheck.ts": {
+		"claim": {},
+		"finding": [
+			"\"🛡️ Go CVEs reachable from this code (govulncheck) — upgrade where possible:\\n\"",
+			"`${toRunnerDisplayPath(ctx.cwd, callSite.filename)}${!stale && callSite.line ? `:${callSite.line}` : \"\"}${stale ? ` ${STALE_LINE_MARKER}` : \"\"}`",
+			"` — upgrade to ${f.fixedVersion} or later`",
+			"\" — no fix yet, track upstream\"",
+			"` ${f.osv} (${where})${fix}\\n`",
+			"` … and ${kept.findings.length - findings.length} more\\n`"
+		],
+		"neutral": [
+			"\"govulncheck\"",
+			"\"demote\"",
+			"\"(module)\""
+		]
+	},
+	"clients/turn-end/lanes/madge.ts": {
+		"claim": {},
+		"finding": [
+			"`turn_end: circular dependency note for ${file} (suppressed in blockers-only mode)`"
+		],
+		"neutral": [
+			"\"lens-turn-end-madge\"",
+			"\"madge\"",
+			"\"turn_end\"",
+			"\"madge.ensureAvailable\"",
+			"`turn_end: madge checking ${files.length} file(s) for circular deps`"
+		]
+	},
+	"clients/turn-end/lanes/secrets.ts": {
+		"claim": {},
+		"finding": [
+			"\"🔴 STOP — hardcoded secrets detected. Rotate the credentials and remove them from source:\\n\"",
+			"`${toRunnerDisplayPath(ctx.cwd, f.file)}:${f.line}`",
+			"` ${where} — ${f.rule} [${f.sources.join(\" + \")}]${f.description ? `: ${f.description}` : \"\"}\\n`",
+			"` … and ${enriched.length - shown.length} more\\n`",
+			"`🔑 ACTION NEEDED — secrets were flagged in files that changed after the scan. ${STALE_LINE_MARKER}\\n`",
+			"\"The cached line numbers are no longer trustworthy, so they are withheld. Re-run a secrets scan to confirm or clear these:\\n\"",
+			"` ${entry.file} — ${entry.rule} [${entry.source}]\\n`",
+			"` … and ${staleSecrets.length - shown.length} more\\n`"
+		],
+		"neutral": [
+			"\"turn_end\"",
+			"\"classifyAndFilterFindings\"",
+			"\"gitleaks_classification_timeout\"",
+			"\"gitleaks classification exceeded the turn_end budget; retained raw findings to fail open\"",
+			"\"gitleaks\"",
+			"\"trivy\"",
+			"`${e.file}|${e.rule}|${e.source}`"
+		]
+	},
+	"clients/turn-end/message-cap.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": [
+			"`... (truncated; ${held} held for the next turn)`",
+			"\"... (truncated)\"",
+			"\"\\n\"",
+			"`${kept}\\n${marker}`",
+			"\"\""
+		]
+	},
+	"clients/turn-end/project-scan.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": [
+			"\"phase\"",
+			"\"turn_end\""
+		]
+	},
+	"clients/turn-end/settle.ts": {
+		"claim": {},
+		"finding": [],
+		"neutral": [
+			"\"turn_end: delivery hold failed: \"",
+			"\"turn-end-sections-held\"",
+			"\"turn-end-throw\"",
+			"\"the turn end threw before its message was final: \"",
+			"`${held} section(s) handed back to their stores, ${dropped} dropped`",
+			"`turn_end: retaining newer turn state (dispatch=${turnIndex}, current=${runtime.turnIndex})`",
+			"\"lens-guard\""
+		]
+	}
 }

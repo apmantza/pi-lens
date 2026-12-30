@@ -439,10 +439,6 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["drainAgentEnd:1ade65b2", "drainAgentEnd:bcfa813a"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :562, :812
-		"clients/runtime-turn.ts#path-resolve-keyed": {
-			sites: ["composeTurnEnd:0adf6aff"],
-			reason: RUN_LOCAL_ITERATED,
-		}, // :3811
 		"clients/skills-resolver.ts#raw-file-uri": {
 			sites: ["resolveSkillPaths:fa7b3f76"],
 			reason: MODULE_LOCATION,
@@ -464,6 +460,10 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["configIgnoresFiles:a710b5e0"],
 			reason:
 				"follows a yamllint config's `extends` chain from file to base, not a climb to the root",
+		},
+		"clients/turn-end/lanes/madge.ts#path-resolve-keyed": {
+			sites: ["checkTurnEndCircularImports:ddbece4c"],
+			reason: RUN_LOCAL_ITERATED,
 		},
 		"clients/workspace-topology.ts#path-resolve-keyed": {
 			sites: [
