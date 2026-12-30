@@ -184,8 +184,9 @@ export const LINTER_EVENTS = {
 		},
 		planted: {
 			line: 3,
-			severity: "error",
-			source: "`markdownlint-cli2` 0.25: `bad.md:3 error MD025`",
+			severity: "warning",
+			source:
+				"`markdownlint-cli2` 0.25: `bad.md:3 error MD025`; every rule is an error by default, so a style rule stays a warning",
 		},
 		row: "markdown",
 		rule: "MD025",
@@ -372,8 +373,9 @@ export const LINTER_EVENTS = {
 		},
 		planted: {
 			line: 3,
-			severity: "error",
-			source: '`sqlfluff lint -f json`: "warning": false, so it fails the run',
+			severity: "warning",
+			source:
+				'`sqlfluff lint -f json`: "warning": false for every rule by default, so a style rule stays a warning',
 		},
 		row: "sql",
 		rule: "LT09",
@@ -1448,18 +1450,14 @@ export const DECLARED_SKIPS = {
  * `<linter>/planted:<row>`. A listed event that passes reds as stale.
  */
 export const KNOWN_DEFECTS = {
-	"fish-indent/awkward": 6475,
-	"fish-indent/planted": 6475,
-	"helm-render/awkward": 6475,
-	"markdownlint/awkward": 6475,
-	"markdownlint/planted": 6475,
-	"rust-clippy/above": 6475,
-	"shfmt/awkward": 6475,
-	"shfmt/planted": 6475,
-	"sqlfluff/awkward": 6475,
-	"spotbugs/awkward": 6475,
-	"sqlfluff/planted": 6475,
-	"trivy-config/awkward": 6475,
+	"fish-indent/awkward": 6761,
+	"fish-indent/planted": 6761,
+	"helm-render/awkward": 6761,
+	"rust-clippy/above": 6761,
+	"shfmt/awkward": 6761,
+	"shfmt/planted": 6761,
+	"spotbugs/awkward": 6761,
+	"trivy-config/awkward": 6761,
 	"psscriptanalyzer/broken": 6735,
 	"swiftlint/broken": 6735,
 };
