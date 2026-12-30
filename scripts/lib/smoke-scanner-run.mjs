@@ -246,6 +246,7 @@ function crashed(tool, root) {
 		env.PATH = `${shim}${path.delimiter}${env.PATH}`;
 		const out = path.join(scratch, "seen.json");
 		execFileSync(process.execPath, [self, tool, root, out], {
+			cwd: root,
 			env,
 			stdio: ["ignore", "ignore", "pipe"],
 			timeout: 300_000,
@@ -274,7 +275,9 @@ export async function runScannerEvents(
 			runner: event,
 			diags: 0,
 			...declare(tool, event, judged, {
-				skips: process.env.GITHUB_ACTIONS ? {} : SCANNER_SKIPS,
+				skips: Object.hasOwn(SCANNER_SKIPS, `/`)
+					? { [tool]: SCANNER_SKIPS[`/`] }
+					: {},
 				known: SCANNER_DEFECTS,
 			}),
 		});
@@ -286,10 +289,14 @@ export async function runScannerEvents(
 		});
 	/** Scan a fresh project, note what it changed, judge `event`. */
 	const see = async (event, files, context = {}) => {
-		const { sub, file, judgeAs, ...judging } = context;
+		const { sub, file, judgeAs, after, elsewhere, ...judging } = context;
+		const home = process.cwd();
 		let made;
 		try {
 			made = project(spec, files, sub);
+			if (after) write(made.root, after);
+			// pi runs in the project it scans.
+			if (!elsewhere) process.chdir(made.root);
 			const before = snapshotTree(made.scratch);
 			const scan =
 				event === "crash"
@@ -322,6 +329,7 @@ export async function runScannerEvents(
 			threw(event, err);
 			return false;
 		} finally {
+			process.chdir(home);
 			if (made) safeRm(made.scratch);
 		}
 	};
@@ -354,6 +362,12 @@ export async function runScannerEvents(
 		);
 	}
 	await see("awkward", spec.project, { ...planted(file), sub: AWKWARD_ROOT });
+	if (spec.elsewhere) {
+		await see("planted:elsewhere", spec.project, {
+			...planted(file),
+			elsewhere: true,
+		});
+	}
 	const corrected = { ...spec.project, ...spec.fixed };
 	const proven = await see("fixed", corrected);
 	if (!spec.ignored.none) {
@@ -369,11 +383,12 @@ export async function runScannerEvents(
 	}
 	for (const event of ["broken", "crash"]) {
 		if (event === "broken" && spec.broken.none) continue;
-		await see(
-			event,
-			event === "broken" ? { ...corrected, ...spec.broken } : spec.project,
-			{ proven, rule: want.rule },
-		);
+		// The broken config goes in after `setup`, which would reject it too.
+		await see(event, event === "broken" ? corrected : spec.project, {
+			after: event === "broken" ? spec.broken : undefined,
+			proven,
+			rule: want.rule,
+		});
 	}
 	if (!spec.turn.none) await turnRows(spec, { push, threw, tool });
 	push("folder", judgeFolder([...changes], compared));
@@ -391,9 +406,11 @@ const silent = (proven, seen) =>
 /** The turn-end rows: an old problem is not new, a told one is told once. */
 async function turnRows(spec, { push, threw, tool }) {
 	let made;
+	const home = process.cwd();
 	try {
 		if (spec.turn.cached) {
 			made = project(spec, spec.project);
+			process.chdir(made.root);
 			await fullScan(tool, made.root);
 			const session = await turnSession(made.root);
 			const first = await session.turn({ "note.txt": "one\n" });
@@ -406,6 +423,7 @@ async function turnRows(spec, { push, threw, tool }) {
 		}
 		const { start, edit, add } = spec.turn;
 		made = project(spec, start);
+		process.chdir(made.root);
 		const session = await turnSession(made.root);
 		const before = await session.turn(edit);
 		const added = await session.turn(add);
@@ -418,6 +436,7 @@ async function turnRows(spec, { push, threw, tool }) {
 	} catch (err) {
 		threw("turn", err);
 	} finally {
+		process.chdir(home);
 		if (made) safeRm(made.scratch);
 	}
 }

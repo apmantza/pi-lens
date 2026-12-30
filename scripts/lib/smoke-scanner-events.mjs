@@ -194,6 +194,8 @@ export const SCANNER_EVENTS = {
 				'[project]\nname = "scan-fixture"\nversion = "1.0.0"\n\n[tool.vulture]\nexclude = ["lib.py"]\n',
 		},
 		broken: { "pyproject.toml": "[tool.vulture\n" },
+		// Also scanned from a working directory that is not the project.
+		elsewhere: true,
 		crash: "vulture",
 		turn: {
 			start: {
@@ -273,12 +275,32 @@ export const scannerNames = () => Object.keys(SCANNER_EVENTS);
 /** Every name `--linters` takes: the linters, then the whole-project tools. */
 export const nightlyNames = () => [...linterNames(), ...scannerNames()];
 
-/** Skips that are honest on a developer machine; GitHub takes none. */
-export const SCANNER_SKIPS = {};
+/**
+ * Rows that cannot be judged, keyed `<tool>/<event>`: each is blocked by a
+ * defect below, which turns stale and fails when it is fixed.
+ */
+export const SCANNER_SKIPS = {
+	"govulncheck/turn-once":
+		"the lane has no finding to repeat while the parser reads none",
+};
+
+/** govulncheck prints indented JSON; its parser reads one object per line. */
+const UNREAD = { issue: 6475, got: "clean" };
+/** The secret and dependency scan's `--skip-dirs` drops build and vendor. */
+const SKIPPED_DIRS = { issue: 6475, got: "clean" };
 
 /** Wrong answers known, in `KNOWN_DEFECTS`'s form (`<tool>/<event>`). */
 export const SCANNER_DEFECTS = {
 	// madge runs only when a source file sits in the project root; a `src/`
 	// layout is skipped and the report says madge was fetched fresh.
 	"madge/planted:src": { issue: 6475, got: "clean" },
+	// vulture's relative paths are resolved against pi-lens's own working
+	// directory, so a run from any other directory loses the finding.
+	"dead-code/planted:elsewhere": { issue: 6475, got: "clean" },
+	"govulncheck/planted": UNREAD,
+	"govulncheck/awkward": UNREAD,
+	"govulncheck/turn-told": UNREAD,
+	"trivy/planted:dist": SKIPPED_DIRS,
+	"trivy/planted:build": SKIPPED_DIRS,
+	"trivy/planted:vendor": SKIPPED_DIRS,
 };
