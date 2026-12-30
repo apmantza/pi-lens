@@ -45,7 +45,7 @@ import {
 	LATE_AUX_SETTLE_BOUND_MS,
 	LATE_CONFIRM_BUDGET_MS,
 	reconcileLateAnswer,
-	recordLatePrimaryBlockers,
+	recordLateAnswerBlockers,
 } from "../../../clients/late-answer-drain.js";
 import {
 	getDegradationSummary,
@@ -1822,7 +1822,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			const spelling = `${env.tmpDir}${path.sep}nested${path.sep}..${path.sep}${path.basename(file)}`;
 			const recorded = convertLspDiagnostics(lateError() as any, file);
 			expect(
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					runtime,
 					file,
 					"rust",
@@ -2126,7 +2126,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				file,
 			);
 			expect(
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					runtime,
 					file,
 					"ruff",
@@ -2207,7 +2207,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				file,
 			);
 			expect(
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					runtime,
 					file,
 					"ruff",
@@ -2839,7 +2839,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		it("another server's blocker on the file does not hold the pair", async () => {
 			const t = await held("pi-lens-f6-other-server-");
 			try {
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					t.runtime,
 					t.file,
 					"other-server",
@@ -2861,7 +2861,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		it("another session's blocker does not hold the pair", async () => {
 			const t = await held("pi-lens-f6-other-session-");
 			try {
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					t.runtime,
 					t.file,
 					"rust",
@@ -2905,7 +2905,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			const t = await held("pi-lens-f6-other-file-");
 			try {
 				fs.writeFileSync(path.join(t.env.tmpDir, "other.rs"), DIRTY);
-				recordLatePrimaryBlockers(
+				recordLateAnswerBlockers(
 					t.runtime,
 					path.join(t.env.tmpDir, "other.rs"),
 					"rust",
@@ -2966,7 +2966,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				readCachedDiagnosticsForServers.mockImplementation(async () => {
 					reads += 1;
 					if (reads === 2)
-						recordLatePrimaryBlockers(
+						recordLateAnswerBlockers(
 							t.runtime,
 							t.file,
 							"rust",
@@ -3094,7 +3094,11 @@ interface ReplayStep {
  */
 function simReplayServer(
 	steps: ReplayStep[],
-	{ versionless, syncCommand }: { versionless: boolean; syncCommand: boolean },
+	{
+		versionless,
+		syncCommand,
+		source = "sim",
+	}: { versionless: boolean; syncCommand: boolean; source?: string },
 ) {
 	let open: { text: string; at: number; published: Promise<void> } | undefined;
 	const stepFor = (text: string) =>
@@ -3114,7 +3118,7 @@ function simReplayServer(
 				...(!versionless && { version }),
 				diagnostics: messages.map((message, line) => ({
 					severity: message.startsWith("WARN") ? 2 : 1,
-					source: "sim",
+					source,
 					code: "1",
 					message,
 					range: {
@@ -4185,9 +4189,8 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			});
 			const aboutHash = createHash("sha256").update(FIXED).digest("hex");
 			const read = vi.fn(async (_file: string, asked: ReadonlySet<string>) =>
-				// Only the drain asks for the helper: the absorb before it reads
-				// too early for either answer.
-				asked.has("ast-grep")
+				// The first read is the absorb's: too early for either answer.
+				asked.has("ast-grep") && read.mock.calls.length > 1
 					? new Map([
 							["ast-grep", { ...entry, answerRecoveryOwed: true }],
 							[serverId, { ...entry, aboutHash }],
@@ -4198,6 +4201,9 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 				readCachedDiagnosticsForServers: read,
 				recoverUnattributedAnswer: resend,
 			});
+			// The gate's absorb only peeks at a built service: build it, so the
+			// absorb always makes the first read.
+			getLSPService();
 			await turnEnd();
 			expect(resend).toHaveBeenCalledOnce();
 			expect(rows()).toEqual(blocked ? ["lsp/typescript: ERR-ONE"] : []);
@@ -4352,24 +4358,25 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		it.each([
 			["it did not cover the file", { notCovered: true }],
 			["its bytes are not known", { aboutHash: undefined }],
-			[
-				"it still reports a blocking error",
-				{
-					diags: [
-						{
-							severity: 1,
-							message: "AUX-TWO",
-							code: "no-eval",
-							range: {
-								start: { line: 0, character: 0 },
-								end: { line: 0, character: 1 },
-							},
-						},
-					],
-				},
-			],
 		])("keeps the row when %s", async (_case, entry) => {
 			expect(await answered(entry)).toEqual(["lsp/ast-grep: AUX"]);
+		});
+
+		// Recurrence (#3897): the late error was recorded nowhere, so the old row
+		// stayed in its place.
+		it("replaces the row with the blocking error it still reports", async () => {
+			const error = {
+				severity: 1,
+				message: "AUX-TWO",
+				code: "no-eval",
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 1 },
+				},
+			};
+			expect(await answered({ diags: [error] })).toEqual([
+				"ast-grep/ast-grep: AUX-TWO",
+			]);
 		});
 	});
 
@@ -4467,6 +4474,210 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			],
 		])("keeps the row on %s", (_name, answer) => {
 			expect(retireAfter([own], answer)).toEqual(["lsp/typescript: ROW-0"]);
+		});
+	});
+
+	// Recurrence (#3897): an extra server's error that arrived after the edit
+	// result was told as an advisory and recorded nowhere, so `git commit` went
+	// through while the same error on time blocks.
+	describe("an extra server's late error holds the commit gate (#3897)", () => {
+		/** `'x'` holds the error; `= 2` is fixed; `= 3` is still broken. */
+		const SOURCES: Record<string, string> = {
+			"ast-grep": "ast-grep",
+			opengrep: "Semgrep",
+		};
+		function serveAux(auxId: string, steps: ReplayStep[]) {
+			const specs = [
+				{
+					id: "typescript",
+					steps: [{ when: "const", atMs: 5, messages: [] }],
+					source: "typescript",
+				},
+				{
+					id: auxId,
+					// Published once before the late answer, so ast-grep's in-process
+					// fallback stands down as it does after a server's first scan.
+					steps: [{ when: "= 1", atMs: 5, messages: [] }, ...steps],
+					source: SOURCES[auxId]!,
+					role: "auxiliary",
+				},
+			].map(({ id, steps, source, role }) => {
+				const sim = simReplayServer(steps, {
+					versionless: false,
+					syncCommand: false,
+					source,
+				});
+				servers.push(sim);
+				return {
+					id,
+					name: "fake-" + id,
+					extensions: [".ts"],
+					...(role && { role }),
+					idleEviction: "resident" as const,
+					root: async () => env.tmpDir,
+					spawn: sim.spawn,
+				};
+			});
+			getServersForFileWithConfig.mockImplementation((fp: string) =>
+				fp.endsWith(".ts") ? specs : [],
+			);
+		}
+		const auxRows = () =>
+			(runtime.blockers.getInlineBlockerDiagnostics(file) ?? []).map(
+				(d) => d.serverId + ": " + d.message,
+			);
+		/** Spawn both, then fake the clock the late answers run on. */
+		async function start(auxId: string, steps: ReplayStep[]) {
+			serveAux(auxId, steps);
+			fs.writeFileSync(file, "export const a = 0;\n");
+			expect(await clocked(service.getClientForFile(file))).toBeDefined();
+			await warmPipeline();
+			fakeClock();
+		}
+		/** Until the client holds the answer the aux pair is still owed. */
+		async function release() {
+			const pair = pairStore
+				.peekLatePrimaryPairsToSettle(() => true)
+				.find((candidate) => candidate.role !== "primary")!;
+			let publishedAt = 0;
+			const read = async () => {
+				const cached = await service.readCachedDiagnosticsForServers(
+					file,
+					new Set([pair.serverId]),
+				);
+				publishedAt = cached.get(pair.serverId)?.publishedAt ?? 0;
+			};
+			expect(
+				await clocked(
+					until(() => {
+						void read();
+						return publishedAt > pair.markedAtMs;
+					}, 15_000),
+				),
+			).toBe(true);
+		}
+		const late = (when: string, messages: string[]): ReplayStep => ({
+			when,
+			atMs: LATE_MS,
+			messages,
+		});
+
+		it("refuses the commit on a late ast-grep error, and tells it once", async () => {
+			await start("ast-grep", [late("'x'", ["ERR-ONE"])]);
+			expect(await edit(BROKEN)).not.toContain("ERR-ONE");
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+			const told = await turnEnd();
+			expect(told.split("ERR-ONE")).toHaveLength(2);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+		});
+
+		it("records and tells the error at turn end when no commit asked first", async () => {
+			await start("ast-grep", [late("'x'", ["ERR-ONE"])]);
+			await edit(BROKEN);
+			await release();
+			const told = await turnEnd();
+			expect(told.split("ERR-ONE")).toHaveLength(2);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+			expect(await commitBlocked()).toBe(true);
+		});
+
+		it("records the error at settle", async () => {
+			await start("ast-grep", [late("'x'", ["ERR-ONE"])]);
+			await edit(BROKEN);
+			await release();
+			await clocked(
+				collectSettledLateAnswers({
+					cwd: env.tmpDir,
+					sessionId: "s6417",
+					signal: undefined,
+					isCurrent: () => true,
+					runtime,
+					cacheManager,
+					lensGuardEnabled: true,
+				}),
+			);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+			expect(await commitBlocked()).toBe(true);
+		});
+
+		it("does not hold the commit while the answer has not arrived", async () => {
+			await start("ast-grep", [late("'x'", ["ERR-ONE"])]);
+			await edit(BROKEN);
+			expect(await commitBlocked()).toBe(false);
+		});
+
+		it.each([
+			["without a project config", false],
+			["with a project config", true],
+		])("holds for opengrep %s: %s", async (_name, configured) => {
+			if (configured)
+				fs.writeFileSync(path.join(env.tmpDir, ".opengrep.yml"), "rules: []\n");
+			await start("opengrep", [late("'x'", ["ERR-ONE"])]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(configured);
+		});
+
+		it.each([
+			["a clean answer", []],
+			["a warning-only answer", ["WARN-ONE"]],
+		])("releases the commit on %s", async (_name, messages) => {
+			await start("ast-grep", [
+				late("'x'", ["ERR-ONE"]),
+				late("= 2", messages),
+			]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			await edit(FIXED);
+			await release();
+			expect(await commitBlocked()).toBe(false);
+			expect(auxRows()).toEqual([]);
+		});
+
+		it("replaces the old error with the late answer's new one", async () => {
+			await start("ast-grep", [
+				late("'x'", ["ERR-ONE"]),
+				late("= 3", ["ERR-TWO"]),
+			]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			await edit("export const a: number = 3;\n");
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			expect(auxRows()).toEqual(["ast-grep: ERR-TWO"]);
+		});
+
+		it("keeps one row for an error told on time and then late", async () => {
+			await start("ast-grep", [
+				{ when: "'x'", atMs: 5, messages: ["ERR-ONE"] },
+				late("'y'", ["ERR-ONE"]),
+			]);
+			expect(await edit(BROKEN)).toContain("ERR-ONE");
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+			await edit("export const a: number = 'y';\n");
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			const told = await turnEnd();
+			expect(told.split("ERR-ONE")).toHaveLength(2);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+		});
+
+		it("retires a late row on a later on-time clean answer", async () => {
+			await start("ast-grep", [
+				late("'x'", ["ERR-ONE"]),
+				{ when: "= 2", atMs: 5, messages: [] },
+			]);
+			await edit(BROKEN);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			await edit(FIXED);
+			expect(auxRows()).toEqual([]);
+			await turnEnd();
+			expect(await commitBlocked()).toBe(false);
 		});
 	});
 });

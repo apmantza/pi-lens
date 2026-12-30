@@ -3817,7 +3817,9 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 						cellRow("B", 2, { chars: 870 }),
 						cellRow("C", 3, { chars: 870 }),
 					];
-					const servers = ["opengrep", "ast-grep", "zizmor"] as const;
+					// Advisory with no project config: a late blocker (`ast-grep`) is told
+					// by the blocker replay, not as one of these parts (#3897).
+					const servers = ["opengrep", "typos", "zizmor"] as const;
 					const bound = servers.length;
 					const told: string[] = [];
 					for (let turn = 1; turn <= bound; turn++) {

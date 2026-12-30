@@ -881,8 +881,8 @@ export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
 /**
  * Every primary pair a newer answer can settle, without draining: the
  * pending ones and (#6206) the delivered blockers kept for their release.
- * #6417: and an auxiliary pair whose server recorded a blocker on the file
- * (`holdsRow`). The commit-gate absorb's read; turn end still owns delivery.
+ * #6417: and an auxiliary pair `holdsRow` admits; the commit-gate absorb
+ * (#3897) admits every one. Turn end still owns delivery.
  */
 export function peekLatePrimaryPairsToSettle(
 	holdsRow?: (pair: PendingAuxCoverageEntry) => boolean,

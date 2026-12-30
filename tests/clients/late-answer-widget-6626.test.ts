@@ -959,7 +959,12 @@ describe("the note belongs to the write that made it (#6626)", () => {
 				lateAbout = "unnamed";
 			}
 			gone = how === "loses its client";
-			duringRead = writeMeanwhile(newSession);
+			// The turn end reads twice: the gate's absorb, then its drain (#3897).
+			// The write lands while the drain, which holds the older pair, waits.
+			const write = writeMeanwhile(newSession);
+			duringRead = () => {
+				duringRead = write;
+			};
 			await end();
 			expect(note()).toBe(deferred);
 		},

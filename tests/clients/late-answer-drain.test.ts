@@ -42,7 +42,7 @@ import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
-	recordLatePrimaryBlockers,
+	recordLateAnswerBlockers,
 } from "../../clients/late-answer-drain.js";
 import { convertLspDiagnostics } from "../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
@@ -235,7 +235,7 @@ describe("settlement late-answer drain", () => {
 		const t1 = t0 + 1000;
 		const t2 = t0 + 2000;
 		const t3 = t0 + 3000;
-		recordLatePrimaryBlockers(
+		recordLateAnswerBlockers(
 			args.runtime,
 			args.file,
 			"rust-analyzer",
@@ -2445,7 +2445,7 @@ describe("settlement late-answer drain", () => {
 			new Map([
 				["rust-analyzer", { diags, publishedAt, answerRecoveryOwed: false }],
 			]);
-		recordLatePrimaryBlockers(
+		recordLateAnswerBlockers(
 			args.runtime,
 			fileA,
 			"rust-analyzer",
@@ -2454,7 +2454,7 @@ describe("settlement late-answer drain", () => {
 			fs.readFileSync(fileA),
 			sessionId,
 		);
-		recordLatePrimaryBlockers(
+		recordLateAnswerBlockers(
 			args.runtime,
 			fileC,
 			"rust-analyzer",
