@@ -572,20 +572,20 @@ describe("a known defect", () => {
 	};
 
 	it.each([
-		["planted", at(1), "known-defect"],
-		["planted", at(2), "fail"],
-		["planted", at(1, "error"), "fail"],
-		["planted", clean, "fail"],
-		["planted", absent, "fail"],
-		["planted", undefined, "fail"],
-		["planted", at(4), "fail"],
-		["planted", twoLines, "fail"],
-		["awkward", clean, "known-defect"],
-		["awkward", at(1), "fail"],
-		["awkward", crashed, "fail"],
-		["awkward", otherRule, "fail"],
-		["awkward", skippedWith("probe-rejected"), "fail"],
-	] as const)("%s on %o is %s", (event, seen, expectedState) => {
+		["planted", "its line", at(1), "known-defect"],
+		["planted", "another line", at(2), "fail"],
+		["planted", "another severity", at(1, "error"), "fail"],
+		["planted", "no finding", clean, "fail"],
+		["planted", "an absent tool", absent, "fail"],
+		["planted", "no run", undefined, "fail"],
+		["planted", "the right answer", at(4), "fail"],
+		["planted", "two lines", twoLines, "fail"],
+		["awkward", "no finding", clean, "known-defect"],
+		["awkward", "a finding", at(1), "fail"],
+		["awkward", "a crash", crashed, "fail"],
+		["awkward", "another rule", otherRule, "fail"],
+		["awkward", "a skip", skippedWith("probe-rejected"), "fail"],
+	] as const)("%s with %s", (event, _name, seen, expectedState) => {
 		expect(state(event, seen)).toBe(expectedState);
 	});
 
