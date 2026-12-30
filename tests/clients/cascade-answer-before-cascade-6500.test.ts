@@ -110,7 +110,7 @@ afterEach(async () => {
 
 /** Both files open and clean on a real server that reports `importer.go`
  * once, when the exporter it is sent contains BROKEN. */
-async function setup(importerText = IMPORTER) {
+async function setup(importerText = IMPORTER, serverId = "scripted") {
 	const exporter = path.join(
 		env.tmpDir,
 		importerText === IMPORTS_P ? "p" : "",
@@ -140,8 +140,8 @@ async function setup(importerText = IMPORTER) {
 	);
 	_setServersForFileForTests(() => [
 		{
-			id: "scripted",
-			name: "scripted",
+			id: serverId,
+			name: serverId,
 			idleEviction: "resident",
 			role: "language",
 			extensions: [".go"],
@@ -541,8 +541,9 @@ it("keeps the replayed row when the resolved line would push the cascade past th
 
 /** #6745: the cascade could not confirm `importer.go`, and its server says
  * something about it later, whenever the test makes it. */
-async function lateDependent(session = "session-6745") {
-	const files = await setup(IMPORTS_P);
+async function lateDependent(serverId?: string) {
+	const session = "session-6745";
+	const files = await setup(IMPORTS_P, serverId);
 	const { exporter, importer, control, client } = files;
 	const script = JSON.parse(fs.readFileSync(control, "utf8"));
 	const setScript = (next: Record<string, unknown>) =>
@@ -959,4 +960,112 @@ it("a stored answer to another session is no reason to read on a quiet turn (#67
 	await say(BROKEN);
 	expect(await hasStoredLateAnswer("session-6745")).toBe(false);
 	expect(await hasStoredLateAnswer("other-6745")).toBe(true);
+}, 20_000);
+
+/** The next cascade read of `file` ends when the test says so, answer and all. */
+function holdNextTouch(file: string) {
+	const real = LSPService.prototype.touchFile;
+	let release = () => {};
+	let arrive = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	const reached = new Promise<void>((resolve) => (arrive = resolve));
+	let taken = false;
+	vi.spyOn(LSPService.prototype, "touchFile").mockImplementation(
+		async function (this: LSPService, ...args) {
+			const hold = !taken && pathsEqual(args[0], file);
+			if (hold) taken = true;
+			const result = await real.apply(this, args);
+			if (hold) {
+				arrive();
+				await held;
+			}
+			return result;
+		},
+	);
+	return { reached, release: () => release() };
+}
+
+// Recurrence (#6745 r3): the older of two running cascades finished last and
+// moved the dependent's question back before the newer edit.
+it("an older cascade that finishes last does not make a newer edit's answer old (#6745)", async () => {
+	const { importer, change, say, endTurn, commit } = await lateDependent();
+	await change(AFTER);
+	await gap();
+	const touch = holdNextTouch(importer);
+	const older = change(AFTER_AGAIN);
+	await touch.reached;
+	await gap();
+	await change(AFTER_AGAIN + "\n");
+	touch.release();
+	await older;
+	await gap();
+	await say(BROKEN);
+	expect(times(await endTurn(), ERROR)).toBe(1);
+	expect(await commit()).toBe(true);
+	expect(await endTurn()).not.toContain(STALE_LINE_MARKER);
+}, 20_000);
+
+// Recurrence (#6745 r3): the dependent's own check started before the edit and
+// ended after its cascade, and its mark dropped the edit's later question.
+it("a dependent's own check that ends last does not make a newer edit's answer old (#6745)", async () => {
+	const { importer, control, client, change, say, endTurn, commit } =
+		await lateDependent();
+	const text = IMPORTS_P + "// own edit\n";
+	fs.writeFileSync(importer, text);
+	// Neither check gets an answer, so the cascade owes one.
+	const script = JSON.parse(fs.readFileSync(control, "utf8"));
+	fs.writeFileSync(control, JSON.stringify({ ...script, silent: true }));
+	const wait = client.waitForDiagnostics.bind(client);
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	vi.spyOn(client, "waitForDiagnostics").mockImplementationOnce(
+		async (...args) => {
+			const outcome = await wait(...args);
+			await held;
+			return outcome;
+		},
+	);
+	const own = service.touchFile(importer, text, {
+		diagnostics: "document",
+		collectDiagnostics: true,
+		clientScope: "primary",
+		source: "dispatch",
+		sessionId: "session-6745",
+	});
+	await gap();
+	await change(AFTER);
+	release();
+	await own;
+	await gap();
+	await say(BROKEN);
+	expect(await endTurn()).toContain(ERROR);
+	expect(await commit()).toBe(true);
+	expect(await endTurn()).not.toContain(STALE_LINE_MARKER);
+}, 20_000);
+
+// Recurrence (#6745 r3): a server that is silent when a file is clean is read
+// from the client itself, and its row named no server; no later answer of that
+// server ended it.
+it("a late clean answer ends the panel's row a silent server's cascade told (#6745)", async () => {
+	const { importer, change, say, endTurn } = await lateDependent("marksman");
+	const real = LSPService.prototype.touchFile;
+	let answer: Promise<void> | undefined;
+	vi.spyOn(LSPService.prototype, "touchFile").mockImplementation(
+		async function (this: LSPService, ...args) {
+			const result = await real.apply(this, args);
+			if (!answer && pathsEqual(args[0], importer)) answer = say(BROKEN);
+			return result;
+		},
+	);
+	const run = await change(AFTER);
+	await answer;
+	expect(run?.result?.formatted).toContain(ERROR);
+	expect(getFileDiagnostics(importer)).toHaveLength(1);
+	await gap();
+	await change(BEFORE);
+	await endTurn();
+	await gap();
+	await say([]);
+	await endTurn();
+	expect(getFileDiagnostics(importer)).toEqual([]);
 }, 20_000);

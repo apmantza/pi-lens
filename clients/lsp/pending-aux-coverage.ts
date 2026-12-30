@@ -554,6 +554,25 @@ export function questionAskedAt(
 		: pair.markedAtMs;
 }
 
+/**
+ * #6745: ask the pair's question again at `askedAtMs`. The one writer of the
+ * question's time, and the wait's limit starts again with it. A question not
+ * later than the pair's own returns the same pair: checks run side by side and
+ * the older one can end last. After a clock set back, the pair keeps its later
+ * time, so an answer reads as not given yet and is never taken for a newer one.
+ */
+function askAgain(
+	pair: PendingAuxCoverageEntry,
+	askedAtMs: number,
+): PendingAuxCoverageEntry {
+	if (askedAtMs <= questionAskedAt(pair)) return pair;
+	return clonePendingPair(pair, () => ({
+		...pair,
+		askedAgainAtMs: askedAtMs,
+		lastRearmedAtMs: Math.max(pair.lastRearmedAtMs ?? 0, askedAtMs),
+	}));
+}
+
 /** #6094: the keys of the rows a language server's answer tells the agent. */
 export function primaryFindingKeys(
 	diags: readonly LSPDiagnostic[],
@@ -712,23 +731,26 @@ export function markPendingAuxiliaryCoverage(
 			const nowServed = rearmedAtMs === undefined && served === true;
 			const entry =
 				rearmedAtMs === undefined
-					? withDelivered(
-							{
-								filePath,
-								serverId,
-								markedAtMs,
-								...((role ?? existing.role)
-									? { role: role ?? existing.role }
-									: {}),
-								...((sessionId ?? existing.sessionId)
-									? { sessionId: sessionId ?? existing.sessionId }
-									: {}),
-								...(mergedIntent && { intent: mergedIntent }),
-								...(backlog && { backlog }),
-								...(noAnswerDue && { noAnswerDue }),
-								...(existing.carried && { carried: existing.carried }),
-							},
-							told,
+					? askAgain(
+							withDelivered(
+								{
+									filePath,
+									serverId,
+									markedAtMs,
+									...((role ?? existing.role)
+										? { role: role ?? existing.role }
+										: {}),
+									...((sessionId ?? existing.sessionId)
+										? { sessionId: sessionId ?? existing.sessionId }
+										: {}),
+									...(mergedIntent && { intent: mergedIntent }),
+									...(backlog && { backlog }),
+									...(noAnswerDue && { noAnswerDue }),
+									...(existing.carried && { carried: existing.carried }),
+								},
+								told,
+							),
+							questionAskedAt(existing),
 						)
 					: clonePendingPair(existing, () => ({
 							filePath,
@@ -900,32 +922,33 @@ export function oweDependentAnswer(
 	const unowned = pairKey(filePath, serverId);
 	const existing = pending.get(key) ?? pending.get(unowned);
 	pending.delete(unowned);
-	if (
-		existing === undefined ||
+	const fresh: PendingAuxCoverageEntry = {
+		filePath,
+		serverId,
+		role: "primary",
+		markedAtMs: askedAtMs,
+		...(sessionId && { sessionId }),
+		noAnswerDue: true,
+	};
+	if (existing === undefined) {
+		storeEntry(key, fresh);
+		return;
+	}
+	const textChanged =
 		freshnessFromMtime({
 			mtimeMs: textChangedAtMs,
 			referenceMs: existing.markedAtMs,
-		}).verdict === "stale"
-	) {
-		storeEntry(key, {
-			filePath,
-			serverId,
-			role: "primary",
-			markedAtMs: askedAtMs,
-			...(sessionId && { sessionId }),
-			noAnswerDue: true,
-		});
-		return;
-	}
+		}).verdict === "stale";
+	const asked = askAgain(existing, askedAtMs);
 	storeEntry(
 		key,
-		clonePendingPair(existing, () => ({
-			...existing,
-			...(sessionId && { sessionId }),
-			askedAgainAtMs: askedAtMs,
-			lastRearmedAtMs: askedAtMs,
-			rearmCount: 0,
-		})),
+		textChanged
+			? askAgain(fresh, questionAskedAt(existing))
+			: clonePendingPair(asked, () => ({
+					...asked,
+					...(sessionId && { sessionId }),
+					...(asked !== existing && { rearmCount: 0 }),
+				})),
 	);
 }
 
@@ -946,14 +969,9 @@ export function dependentAnswered(
 		([, pair]) =>
 			pair.role === "primary" &&
 			(pair.sessionId ?? sessionId) === sessionId &&
-			questionAskedAt(pair) < askedAtMs &&
 			normalizeEphemeralMapKey(pair.filePath) === file,
 	);
-	for (const [key, pair] of asked)
-		storeEntry(
-			key,
-			clonePendingPair(pair, () => ({ ...pair, askedAgainAtMs: askedAtMs })),
-		);
+	for (const [key, pair] of asked) storeEntry(key, askAgain(pair, askedAtMs));
 }
 
 /**

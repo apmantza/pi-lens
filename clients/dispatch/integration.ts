@@ -134,6 +134,7 @@ import type { CascadeCapture } from "../runtime-coordinator.js";
 import {
 	type BoundToCurrentDisk,
 	type TouchFileResult,
+	attributeDiagnostics,
 	bindingStateLabel,
 	hashDiagnosticContent,
 	readBoundToCurrentDisk,
@@ -2635,7 +2636,10 @@ export async function computeCascadeForFile(
 										const published =
 											touchedClient.getDiagnosticsVersionForPath(neighborPath) >
 											versionBefore
-												? touchedClient.getDiagnostics(neighborPath)
+												? attributeDiagnostics(
+														touchedClient.serverId,
+														touchedClient.getDiagnostics(neighborPath),
+													)
 												: undefined;
 										if (published) {
 											// A publish for this file after the touch: a confirmed

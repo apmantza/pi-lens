@@ -978,6 +978,27 @@ describe("the answer a dependent's server owes (#6745)", () => {
 		);
 	});
 
+	// Recurrence (#6745 r3): the older of two cascades ended last, and the
+	// question, or the time limit a turn end had moved, went back.
+	it.each([
+		["the same text", 50],
+		["text changed after the mark", 500_000],
+	])("an older question never moves the pair back (%s)", (_name, changedAt) => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100_000, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 300_000, "s1", 50);
+		oweDependentAnswer(DEPENDENT, "gopls", 200_000, "s1", changedAt);
+		oweDependentAnswer(DEPENDENT, "gopls", 300_000, "s1", changedAt);
+		expect(questionAskedAt(pairs()[0]!)).toBe(300_000);
+	});
+
+	it("a newer question asked before a turn end's re-arm keeps the later time limit", () => {
+		oweDependentAnswer(DEPENDENT, "gopls", 100, "s1", 50);
+		expect(rearmPendingAuxiliaryCoverage(pairs()[0]!, 900)).toBe(true);
+		oweDependentAnswer(DEPENDENT, "gopls", 500, "s1", 50);
+		expect(questionAskedAt(pairs()[0]!)).toBe(500);
+		expect(pairs()).toMatchObject([{ lastRearmedAtMs: 900, rearmCount: 0 }]);
+	});
+
 	it("asks anew once the dependent's own text changed", () => {
 		oweDependentAnswer(DEPENDENT, "gopls", 100_000, "s1", 50);
 		oweDependentAnswer(DEPENDENT, "gopls", 900_000, "s1", 500_000);

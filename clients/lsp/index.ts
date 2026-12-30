@@ -123,6 +123,7 @@ import {
 } from "./notify-delivery.js";
 import { recordLspMutation, type LspMutationContext } from "../lsp-mutation.js";
 import {
+	attributeDiagnostics,
 	auxiliaryCoverageGap,
 	auxiliaryPublicationEvidence,
 	type AuxiliaryWaitOutcome,
@@ -745,13 +746,6 @@ function mergeLspDiagnostics(
 		merged.push(diagnostic);
 	}
 	return merged;
-}
-
-function attributeDiagnostics(
-	serverId: string,
-	diagnostics: import("./client.js").LSPDiagnostic[],
-): import("./client.js").LSPDiagnostic[] {
-	return diagnostics.map((diagnostic) => ({ ...diagnostic, serverId }));
 }
 
 export type LSPDiagnosticsMode = "none" | "document" | "full";
@@ -8731,7 +8725,10 @@ export class LSPService {
 		let answeredCount = 0;
 		for (const entry of perServerFull) {
 			if (entry.answered) answeredCount++;
-			for (const diagnostic of entry.diagnostics) {
+			for (const diagnostic of attributeDiagnostics(
+				entry.serverId,
+				entry.diagnostics,
+			)) {
 				const key = [
 					diagnostic.range.start.line,
 					diagnostic.range.start.character,
@@ -8739,7 +8736,7 @@ export class LSPService {
 				].join(":");
 				if (seen.has(key)) continue;
 				seen.add(key);
-				merged.push({ ...diagnostic, serverId: entry.serverId });
+				merged.push(diagnostic);
 			}
 		}
 
