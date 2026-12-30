@@ -19,11 +19,49 @@ const GATE_CLOSED = 2;
 const GATE_WAIT_MS = 1_000;
 const hostGates = new WeakMap<Worker, Int32Array>();
 
+/** An idle persist worker is stopped within twice this long; the next persist starts one. */
+const IDLE_STOP_MS = 30_000;
+
+export interface GzipStageWorkerHost {
+	/** Whether a request to the current worker is still unanswered. */
+	isBusy(): boolean;
+	/** How many requests were ever posted: a change means it was in use. */
+	requestCount(): number;
+	/** Forget the worker: it is idle and about to be stopped. */
+	release(): void;
+}
+
+/**
+ * Stop `worker` once a whole {@link IDLE_STOP_MS} passed without a request. A
+ * running worker holds its host's listeners, so an idle one kept every module
+ * copy a `/reload` replaced, and its own thread, for the rest of the process
+ * (#6749).
+ */
+function stopWhenIdle(worker: Worker, host: GzipStageWorkerHost): void {
+	let seen = host.requestCount();
+	const timer = setInterval(() => {
+		const count = host.requestCount();
+		if (host.isBusy() || count !== seen) {
+			seen = count;
+			return;
+		}
+		clearInterval(timer);
+		host.release();
+		void stopGzipStageWorker(worker);
+	}, IDLE_STOP_MS);
+	timer.unref?.();
+	worker.once("exit", () => clearInterval(timer));
+}
+
 /** Start a persist worker that {@link stopGzipStageWorker} can stop safely. */
-export function startGzipStageWorker(workerPath: string): Worker {
+export function startGzipStageWorker(
+	workerPath: string,
+	host: GzipStageWorkerHost,
+): Worker {
 	const gate = new Int32Array(new SharedArrayBuffer(4));
 	const worker = new Worker(workerPath, { workerData: { zlibGate: gate } });
 	hostGates.set(worker, gate);
+	stopWhenIdle(worker, host);
 	return worker;
 }
 

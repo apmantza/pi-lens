@@ -446,6 +446,7 @@ owner to call and extend even where its concern also appears under
 | One run shared by callers that ask for the same work at once | `clients/single-flight.ts` (`createSingleFlight`) | A private in-flight promise, or a map of them, that callers join. |
 | Did this caller stop waiting, or did the shared work fail? | `clients/single-flight.ts` (`isCallerRelease`, `unlessReleased`) | An `AbortError` name check, or a catch that records a caller's own cancel as a failed tool or server. |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
+| An idle-eviction timer or an exit flush, in a process that loads pi-lens again at every `/reload` | `clients/module-copy-hooks.ts` (`setIdleTimer`, `onProcessExit`); one hook for every copy: `clients/process-singletons.ts` (`getProcessSingleton`) | A minutes-long `setTimeout` or a `process.once("exit", …)` per module copy: the process then keeps the whole replaced copy (#6749). |
 | How is a probe that reads no project spawned? | `clients/tool-probe.ts` (`probeToolAsync`, `untrustedProbeOptions`) | A probe that reads no project spawned through raw `safeSpawnAsync`. A probe that reads the project keeps its `cwd` and is not this row. |
 
 ### Stores, caches and records
