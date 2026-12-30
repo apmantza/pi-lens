@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { _resetProcessSingletonsForTests } from "../../../clients/process-singletons.js";
 import {
 	resetDegradationLedger,
 	getDegradationSummary,
@@ -284,12 +285,18 @@ describe("opengrep private root (#6506)", () => {
 
 /** The wrapper alone, both streams scripted: orderings a server cannot be
  *  made to produce on demand. */
-function harness(options: { folders?: boolean; root?: string } = {}) {
+function harness(
+	options: {
+		folders?: boolean;
+		root?: string;
+		wrap?: typeof opengrepPrivateRoot;
+	} = {},
+) {
 	const sent: any[] = [];
 	const got: any[] = [];
 	let server: (message: unknown) => void = () => {};
 	const kill = vi.fn();
-	const wrapped = opengrepPrivateRoot({
+	const wrapped = (options.wrap ?? opengrepPrivateRoot)({
 		reader: {
 			listen: (callback: (message: unknown) => void) => {
 				server = callback;
@@ -544,6 +551,28 @@ describe("opengrep private root ordering (#6506)", () => {
 			await new Promise(setImmediate);
 		h.wrapped.dispose();
 		await new Promise((wake) => setTimeout(wake, 1_000));
+		expect(readdirSync(base)).toEqual([]);
+	});
+
+	// Drift this catches (#6749): the exit hook is shared by every module copy,
+	// so a missing registration would leave private source copies on disk.
+	it("removes the live private folder at process exit", async () => {
+		const before = process.listeners("exit");
+		_resetProcessSingletonsForTests();
+		vi.resetModules();
+		const { opengrepPrivateRoot: wrap } =
+			await import("../../../clients/lsp/opengrep-private-root.js");
+		const h = harness({ wrap });
+		await h.start();
+		const base = path.join(home, "opengrep-roots");
+		expect(readdirSync(base)).toHaveLength(1);
+		const added = process
+			.listeners("exit")
+			.filter((listener) => !before.includes(listener));
+		for (const listener of added) {
+			listener(0);
+			process.removeListener("exit", listener);
+		}
 		expect(readdirSync(base)).toEqual([]);
 	});
 

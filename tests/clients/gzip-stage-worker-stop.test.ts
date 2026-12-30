@@ -98,3 +98,25 @@ it("stops a worker nobody used for a whole interval, and none that is in use", a
 		vi.useRealTimers();
 	}
 });
+
+// Drift this catches (#6749): `release` drops the module's current worker, so a
+// look that outlived a crashed worker would drop the one that replaced it.
+it("stops looking once the worker is gone", async () => {
+	const { tmpDir } = setupTestEnvironment(PREFIX);
+	const script = path.join(tmpDir, "crash.mjs");
+	fs.writeFileSync(script, "process.exit(3);");
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	try {
+		const release = vi.fn();
+		const worker = startGzipStageWorker(script, {
+			isBusy: () => false,
+			requestCount: () => 0,
+			release,
+		});
+		await new Promise((resolve) => worker.once("exit", resolve));
+		vi.advanceTimersByTime(60_000);
+		expect(release).not.toHaveBeenCalled();
+	} finally {
+		vi.useRealTimers();
+	}
+});
