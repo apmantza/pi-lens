@@ -459,7 +459,7 @@ export function _setDispositionStatForTests(
  * Project-scoped on BOTH halves (#4701 F1). The defer half used to be a
  * process-wide container size, so one `defer` recorded in any project made
  * every project look marked; the read-only turn's cost guard
- * (`resyncCommitGateForReadOnlyTurn`, clients/runtime-turn.ts) is the first
+ * (`resyncCommitGateForReadOnlyTurn`, clients/turn-end/blockers.ts) is the first
  * caller whose answer is load-bearing for a hot path, and it paid the whole
  * policy pass in projects that hold no mark at all.
  */

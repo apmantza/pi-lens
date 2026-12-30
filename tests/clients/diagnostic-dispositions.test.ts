@@ -990,7 +990,7 @@ describe("F3 (#1625 review round): deferredThisSession is scoped per-project, no
 
 	it("hasAnyDispositionMarks answers for its OWN project (#4701 F1)", () => {
 		// #4701 review F1: the probe is the read-only turn's cost guard
-		// (`resyncCommitGateForReadOnlyTurn`, clients/runtime-turn.ts). Its defer
+		// (`resyncCommitGateForReadOnlyTurn`, clients/turn-end/blockers.ts). Its defer
 		// half read the process-wide anchor Set, so one `defer` in ANY project —
 		// in any session of the process's life — made every project look marked
 		// and every quiet turn in that project paid the whole policy pass. The

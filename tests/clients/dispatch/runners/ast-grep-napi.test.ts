@@ -1072,12 +1072,37 @@ describe("ast-grep-napi runner — napiFallbackCoveredSince producer pin (#2324 
 			const result = await mod.default.run(
 				createCtx(filePath, { hasTool: async () => false }) as any,
 			);
-			expect(result.status).toBe("skipped");
+			expect(result).toMatchObject({
+				status: "skipped",
+				skipReason: "file-too-large",
+			});
 			expect(pendingAux.napiFallbackCoveredSince(filePath, before)).toBe(false);
 		} finally {
 			env.cleanup();
 		}
 	});
+
+	// #6759: a type with no napi grammar is a verdict, not a gap. It never
+	// reaches the server gate, so no napi blocker exists for such a path.
+	it.each(["a.vue", "a.svelte", "a.scss", "a.less"])(
+		"states no grammar for %s",
+		async (name) => {
+			const env = setupTestEnvironment("pi-lens-ast-grep-dialect-");
+			try {
+				const filePath = path.join(env.tmpDir, name);
+				fs.writeFileSync(filePath, "\n");
+				const mod =
+					await import("../../../../clients/dispatch/runners/ast-grep-napi.js");
+				const result = await mod.default.run(createCtx(filePath) as any);
+				expect(result).toMatchObject({
+					status: "skipped",
+					skipReason: "dialect-unsupported",
+				});
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 
 	it("ARM B6: does not record coverage when readFileSync throws", async () => {
 		const env = setupTestEnvironment("pi-lens-ast-grep-r3b-");

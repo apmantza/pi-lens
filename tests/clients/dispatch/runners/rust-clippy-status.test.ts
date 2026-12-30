@@ -399,3 +399,36 @@ describe("rust-clippy status is the execution outcome (#3751)", () => {
 		}
 	});
 });
+
+// #6759: a `.rs` file with no Cargo.toml (one just deleted too) states why. The
+// skip still reads no verdict, so a recorded clippy blocker is kept.
+describe("rust-clippy outside a Cargo project", () => {
+	beforeEach(() => {
+		safeSpawnAsync.mockReset();
+		resetDispatchAvailabilityState();
+	});
+
+	it("skips as not configured, with no verdict", async () => {
+		const env = setupTestEnvironment("pi-lens-clippy-lone-");
+		try {
+			const filePath = writeCrate(env.tmpDir);
+			const runner = (
+				await import("../../../../clients/dispatch/runners/rust-clippy.js")
+			).default;
+			// effective_config asks this predicate, so it names no runner that
+			// would only skip.
+			expect(runner.requiresConfig?.(env.tmpDir)).toBe(true);
+			fs.unlinkSync(path.join(env.tmpDir, "Cargo.toml"));
+			expect(runner.requiresConfig?.(env.tmpDir)).toBe(false);
+			safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
+			const { observed, result } = await dispatchClippy(env.tmpDir, filePath);
+			expect(observed).toMatchObject({
+				status: "skipped",
+				skipReason: "not-configured",
+			});
+			expect(result.inconclusiveSources?.runnerIds).toContain("rust-clippy");
+		} finally {
+			env.cleanup();
+		}
+	});
+});

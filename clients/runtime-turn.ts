@@ -61,9 +61,7 @@ import {
 } from "./dispatch/runner-context.js";
 import { displayedMessage } from "./finding-identity.js";
 import {
-	admitBlockerReplay,
 	admitsProjectWideFindings,
-	DEPENDENCY_DRIFT_MAX_DELIVERIES,
 	formatCacheAgeLabel,
 } from "./finding-delivery-gate.js";
 import {
@@ -95,6 +93,14 @@ import {
 } from "./turn-end/settle.js";
 import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { startTurnEndTests, type TestRunTurn } from "./turn-end/test-runs.js";
+import {
+	liveReplayPart,
+	type ReplayPart,
+	resyncCommitGateForReadOnlyTurn,
+	retireRenderedWidgetDemotions,
+	settleRecordedBlockers,
+	sweepRecordedBlockers,
+} from "./turn-end/blockers.js";
 import type { KnipClient } from "./knip-client.js";
 import type { DeadCodeClient } from "./dead-code-client.js";
 import { type SessionScope, nextOrderTurn } from "./session-scope.js";
@@ -112,7 +118,7 @@ import {
 import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
-import { type BlockerSection, blockerSection } from "./open-blockers.js";
+import { type BlockerSection } from "./open-blockers.js";
 import {
 	type LateFindingsPart,
 	type SplitRows,
@@ -131,11 +137,7 @@ import {
 	turnEndKeptChars,
 } from "./turn-end/message-cap.js";
 import { isSubagentSession } from "./subagent-mode.js";
-import type {
-	BlockerLedger,
-	InlineBlockerRecord,
-	ResolvedBlockerFile,
-} from "./blocker-ledger.js";
+import type { ResolvedBlockerFile } from "./blocker-ledger.js";
 import { recordedFindingKey } from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
@@ -149,8 +151,6 @@ import {
 } from "./advisory-provenance.js";
 import { detectFileKind } from "./file-kinds.js";
 import { primaryGroupFor } from "./dispatch/primary-group.js";
-import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
-import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService, isGone } from "./lsp/capabilities.js";
 import {
@@ -169,7 +169,6 @@ import {
 	type PendingAuxCoverageEntry,
 } from "./lsp/pending-aux-coverage.js";
 import {
-	absorbLatePrimaryBlockers,
 	hasStoredLateAnswer,
 	LATE_CONFIRM_BUDGET_MS,
 	readLateAnswers,
@@ -231,11 +230,7 @@ import {
 	IMPORT_RECHECK_WAIT_MS,
 	recheckBlockersOfChangedImports,
 } from "./blocker-recheck.js";
-import {
-	applyInlineBlockerPolicy,
-	type InlineBlockerPolicyTallyEntry,
-	summarizeInlineBlockerPolicy,
-} from "./inline-blocker-dispositions.js";
+import { applyInlineBlockerPolicy } from "./inline-blocker-dispositions.js";
 import {
 	drainPendingRunnerFindings,
 	dropStaleRunnerFindings,
@@ -249,26 +244,16 @@ import { lateFindingKey } from "./dispatch/utils/lsp-diagnostics.js";
 // (widget-state.ts) can use the marker without importing this orchestrator —
 // see clients/stale-marker.ts's doc comment.
 import { incrementDegradationCount } from "./degradation-ledger.js";
-import { hasAnyDispositionMarks } from "./diagnostic-dispositions.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
-import {
-	formatDeliveryCapNote,
-	formatRetirementNote,
-} from "./demoted-finding-render.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import { bounded } from "./deadline-utils.js";
 import { timerDelay } from "./env-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 
 import {
-	drainRenderedDependencyDriftFilePaths,
-	getWidgetBlockingFilesForSweep,
 	getWidgetDeferredCoverageOwed,
-	incrementWidgetDependencyDriftDelivery,
-	markWidgetFileBlockersStale,
 	recordDeferredRunnerOutcome,
 	recordRunner,
-	retireWidgetDependencyDriftBlockers,
 	settleOwedServer,
 } from "./widget-state.js";
 
@@ -606,149 +591,6 @@ function formatWriteOrdinal(n: number): string {
 	}
 }
 
-/**
- * #4698: the commit-gate latch's own re-judge on a turn that wrote no file.
- *
- * The latch is reconciled with the turn-end disposition policy
- * (`applyInlineBlockerPolicyVerdicts`) at the point a file's post-policy
- * survivor set is final, and that point sits strictly BELOW the
- * `files.length === 0` early return: a `lens_diagnostic_mark` made on a turn
- * that wrote nothing took effect — the PULL surfaces that honour a mark
- * immediately (`lens_diagnostics`, the widget footer) stopped reporting the
- * finding — while the LATCH kept counting the marked record, so `--lens-guard`
- * refused the next `git commit` and quoted the marked finding back. The
- * turn-end banner is not evidence either way: `consumeTurnEndFindings` is a
- * one-shot delivery, so it is silent after the turn that raised the finding
- * whether or not a later turn marks it (probe B1 on #4701: 291 chars on the
- * first delivery, 0 on every later read). The disagreement is gate versus pull
- * surfaces about one disposition; this is the gate's half, taken on the turn
- * that made the mark.
- *
- * What it reads, and what it deliberately does not:
- * - `record.stale` is the freshness sweep's OWN demotion. A demoted record is
- *   rendered as a `[stale — re-run to confirm]` advisory, and since #4990 the
- *   edit turn's policy pass judges it exactly like a live record (the mark is
- *   the agent's decision about the finding, not a claim that the bytes are
- *   clean). This pass therefore judges it the same way, so a mark made on a
- *   file-less turn reaches the demoted arm and the latch without waiting for an
- *   edit turn. A file whose bytes moved OUTSIDE dispatch is still caught by the
- *   gate's own content check below, which is what keeps demote-not-open.
- * - Bytes that move OUTSIDE dispatch after a suppression verdict are the
- *   commit gate's own check (`firstExpiredSuppressionVerdict`, #3248 round 2),
- *   which is the one place a verdict may OPEN a commit. This pass re-derives
- *   the verdict; it never re-confirms content.
- *
- * Cost: one flag read and one boolean on every turn that writes no file, which
- * is the common quiet turn, plus one disposition-store probe
- * (`hasAnyDispositionMarks`, measured 5.5 µs warm) while the gate is closed. The
- * policy pass itself needs BOTH a closed gate and at least one mark in the
- * project, because a mark is the only thing a file-less turn can change: with no
- * marks IN THIS PROJECT no read-only turn can turn a survivor into a suppressed
- * record. The probe answers per project (#4701 F1) — a `defer` recorded in
- * another project cannot turn this pass on.
- * That second condition is load-bearing on cost, not cosmetic —
- * `applyInlineBlockerPolicy` pays `loadProjectRulePolicy` per record
- * (measured 1.39 ms p50, the same price an edit turn already pays for this
- * population), so without it a blocked but unmarked session would re-read every
- * live blocker's file on every reply.
- */
-function resyncCommitGateForReadOnlyTurn(args: {
-	runtime: RuntimeCoordinator;
-	cwd: string;
-	lensGuardEnabled: boolean;
-	/** #4921: the turn's session; its pass judges only its own records. */
-	sessionId: string | undefined;
-}): void {
-	if (!args.lensGuardEnabled) return;
-	if (!args.runtime.gitGuardHasBlockers) return;
-	if (!hasAnyDispositionMarks(args.cwd)) return;
-	const inlinePolicyEntries: InlineBlockerPolicyTallyEntry[] = [];
-	const policySuppressedPaths: string[] = [];
-	const inlinePolicyStart = Date.now();
-	for (const entry of args.runtime.blockers.getInlineBlockersSnapshot({
-		sessionId: args.sessionId,
-	})) {
-		const tally = {
-			displayPath: toRunnerDisplayPath(args.cwd, entry.filePath),
-			sources: entry.sources,
-		};
-		const policy = applyInlineBlockerPolicy(entry, args.cwd);
-		inlinePolicyEntries.push({
-			...tally,
-			stale: entry.stale === true,
-			outcome: policy,
-		});
-		if (policy.body === undefined) policySuppressedPaths.push(entry.filePath);
-	}
-	// No live record is a population this pass has no verdict about (#3248's
-	// scope pin): a latch set by a dispatch whose record the map has since
-	// reconciled away is not this pass's to move, and there is nothing to report.
-	if (inlinePolicyEntries.length === 0) return;
-	const guardLatchBefore = args.runtime.gitGuardHasBlockers;
-	// The gate reads the store when it asks (#5999), so the verdicts are all
-	// it needs.
-	args.runtime.blockers.applyInlineBlockerPolicyVerdicts(
-		policySuppressedPaths,
-		{
-			sessionId: args.sessionId,
-		},
-	);
-	// The SAME per-turn record the edit turn's pass writes, through the same
-	// summarizer and with the same guard fields: one phase literal carries one
-	// semantic — the turn-end disposition policy pass, on either turn shape — so
-	// a reader of `latency.log` explains a latch flip without first having to
-	// find out which branch produced the row.
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: args.cwd,
-		phase: "inline_blocker_policy",
-		durationMs: Date.now() - inlinePolicyStart,
-		metadata: {
-			...summarizeInlineBlockerPolicy(inlinePolicyEntries),
-			guardFilesSuppressed: policySuppressedPaths.length,
-			guardLatchCleared: guardLatchBefore && !args.runtime.gitGuardHasBlockers,
-		},
-	});
-}
-
-/**
- * #1950/#4990: a demotion's own drift axis, if it has one. `past-eof` retires
- * after its own single delivery (#1944) and has no count, and a record a
- * sibling gate demoted has no axis here.
- */
-function driftAxisOf(
-	staleReason: string | undefined,
-): "dependency-drift" | "self-drift" | undefined {
-	return staleReason === "dependency-drift" || staleReason === "self-drift"
-		? staleReason
-		: undefined;
-}
-
-/**
- * #1950/#4990: a drift demotion is recoverable (its coordinates are still in
- * bounds), so it does not retire after one delivery like the past-EOF case;
- * the delivery gate's cap stops the repeat re-serve of a record that never
- * heals, and this is the note on the delivery that reaches it. The count is a
- * PEEK (fix-round F1): the hold's `onDelivered` commits it only once the
- * content reaches the agent, so a suppressed turn or a part the cap cut never
- * advances it.
- */
-function driftCapNote(
-	blockers: Pick<BlockerLedger, "peekInlineBlockerStaleDeliveryCount">,
-	bPath: string,
-	axis: "dependency-drift" | "self-drift",
-): string | undefined {
-	const staleDeliveries = blockers.peekInlineBlockerStaleDeliveryCount(bPath);
-	return admitBlockerReplay({
-		surface: "turn-end-demoted",
-		axis,
-		staleDeliveries,
-	}).shown === "retire-note"
-		? formatDeliveryCapNote(staleDeliveries + 1)
-		: undefined;
-}
-
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	await settleTurn(deps, composeTurnEnd);
 }
@@ -922,49 +764,8 @@ async function composeTurnEnd(
 		});
 	};
 
-	/**
-	 * #2275: widget-footer sibling of #1950's inline-blocker cap, for the
-	 * widget store's OWN dependency-drift demotion
-	 * (`markWidgetFileBlockersStale`, driven by the freshness sweep further
-	 * down this function) — a completely separate store from
-	 * `RuntimeCoordinator`'s inline-blocker map, so it needed its own
-	 * delivery count (`WidgetDiagnostic.staleDeliveryCount`) rather than
-	 * inheriting one.
-	 *
-	 * Review F1: the population is what the footer RENDERED since the last
-	 * turn end, drained here — not every file that merely holds a demoted
-	 * row. The footer draws one record per pass (`withBlocking[0]`, its top
-	 * five entries) and may not be drawn at all, so a per-turn walk of the
-	 * whole store charged deliveries the agent never received and retired a
-	 * delivery early. This is the widget-surface analogue of the inline
-	 * loop's own `pendingDependencyDriftDeliveries` deferral below: both
-	 * commit a delivery only once the surface has actually served it. Every
-	 * `deliveryCount` reported to the ledger is therefore a count of RENDERS.
-	 *
-	 * Fix-round 3 (#2275 review F1): this drain/charge MUST run before the
-	 * `files.length === 0` early return below — a read-only turn (no
-	 * modified files) still repaints the footer and can draw a demoted row,
-	 * so a cap that only charged deliveries below the early return silently
-	 * starved on quiet turns: the footer re-rendered the same demoted row
-	 * every turn while the delivery count never advanced. The drain is a
-	 * Set.take() plus one map lookup per drained file — cheap enough to run
-	 * unconditionally on every turn end.
-	 */
-	let widgetDemotedFindingsRetired = 0;
-	for (const wPath of drainRenderedDependencyDriftFilePaths()) {
-		const deliveryCount = incrementWidgetDependencyDriftDelivery(wPath);
-		if (deliveryCount >= DEPENDENCY_DRIFT_MAX_DELIVERIES) {
-			const capRetired = retireWidgetDependencyDriftBlockers(wPath);
-			if (capRetired) {
-				widgetDemotedFindingsRetired += 1;
-				incrementDegradationCount({
-					kind: "demoted-finding-retired",
-					subject: `widget-blocker:${toRunnerDisplayPath(cwd, wPath)}`,
-					reason: `capped after ${deliveryCount} deliveries with no re-run; hidden from the pi-lens footer, still listed by lens_diagnostics mode=all — re-run can still confirm`,
-				});
-			}
-		}
-	}
+	// Before the read-only return: a quiet turn repaints the footer too.
+	const widgetDemotedFindingsRetired = retireRenderedWidgetDemotions(cwd);
 
 	// R1 (#1443 follow-up): a read-only turn (no files touched) must not take
 	// the fast idle-reset path while a carried cascade run — or one still
@@ -1880,329 +1681,47 @@ async function composeTurnEnd(
 		},
 	});
 
-	// #5020: a row of a record that names a file since deleted has nothing left
-	// to fix and no dispatch will re-take it. The gate reads the store, and the
-	// persisted record is rewritten by the composer below from the survivors,
-	// as for every other retire. Only this turn session's records: the composer
-	// persists this session's survivors into this cwd, so another session's row
-	// is its own turn end's to retire, against its own cwd (#4921; PR #5033
-	// round 3 F1).
-	runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId });
-
-	// #1641: past-EOF gate. Runs BEFORE the dependency-drift sweep below — a
-	// cheap statSync per cited file is worth paying first so the pricier
-	// import-parsing sweep can skip anything already taken out of the
-	// authoritative channel this turn (see blocker-past-eof.ts's module doc
-	// for the full composition rule with #1631's gate).
-	const blockerPastEofStart = Date.now();
-	// #4921: this turn session's records only; another session's are swept
-	// at its own turn end, against its own cwd.
-	const blockerPastEof = sweepInlineBlockerPastEof(runtime, cwd, {
-		sessionId,
-	});
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "blocker_past_eof_sweep",
-		durationMs: Date.now() - blockerPastEofStart,
-		metadata: {
-			total: blockerPastEof.total,
-			checked: blockerPastEof.checked,
-			demoted: blockerPastEof.demoted,
-			// #1944 review F3: `healed` is gone. Retirement makes the falling edge
-			// unreachable on this store, so the field could only ever log zero —
-			// see `BlockerPastEofCounts`.
-		},
-	});
-
-	/** #1944/#1950: demotions retired after their delivery limit. */
-	let demotedFindingsRetired = 0;
-	/**
-	 * The two inline-blocker commits a hold runs once its advisory reached the
-	 * message. The past-EOF retire is #1944's "after this ONE delivery"; the
-	 * drift count is the cap for the demotion's own axis (#1950's
-	 * `DEPENDENCY_DRIFT_MAX_DELIVERIES`, #4990's `SELF_DRIFT_MAX_DELIVERIES`).
-	 */
-	const retirePastEofOnDelivery =
-		(bPath: string, deadLines: readonly number[], displayPath: string) =>
-		(): void => {
-			if (!runtime.blockers.retireDemotedPastEofBlocker(bPath, deadLines))
-				return;
-			demotedFindingsRetired += 1;
-			// Bounded by the ledger's own per-kind/subject tally, and the subject
-			// keeps the discriminating identity (which store, which file).
-			incrementDegradationCount({
-				kind: "demoted-finding-retired",
-				subject: `inline-blocker:${displayPath}`,
-				reason: `file shrank past cited line(s) ${deadLines.join(", ")}; retired after one degraded delivery`,
-			});
-		};
 	const writtenFileSet = files
 		.slice()
 		.sort((a, b) => compareOrdinal(a, b))
 		.join("|");
-	/** #6623: the counts of the notes this turn end leaves out. */
-	const silentDriftCounts: (() => void)[] = [];
-	const countDriftDeliveryOnDelivery =
-		(
-			bPath: string,
-			displayPath: string,
-			reason: "dependency-drift" | "self-drift",
-		) =>
-		(): void => {
-			const deliveryCount =
-				runtime.blockers.incrementInlineBlockerStaleDelivery(
-					bPath,
-					writtenFileSet,
-				);
-			// The gate's rule, asked about the delivery just counted.
-			if (
-				admitBlockerReplay({
-					surface: "turn-end-demoted",
-					axis: reason,
-					staleDeliveries: deliveryCount - 1,
-				}).shown !== "retire-note"
-			)
-				return;
-			if (!runtime.blockers.retireDemotedDriftBlocker(bPath, reason)) return;
-			demotedFindingsRetired += 1;
-			incrementDegradationCount({
-				kind: "demoted-finding-retired",
-				subject: `inline-blocker:${displayPath}`,
-				reason: `capped after ${deliveryCount} deliveries of a ${reason} advisory with no re-run; re-run can still confirm`,
-			});
-		};
-
-	// #1631: freshness gate. A cached blocker is a verdict about the file AND
-	// everything it imports; before re-serving it, sweep for out-of-band drift of
-	// the file or its forward imports and demote drifted entries to a
-	// `[stale — re-run to confirm]` advisory instead of re-asserting them at full
-	// authority (#1419 demote-not-drop).
-	const blockerFreshnessStart = Date.now();
-	// #6162: the late absorb and drain below send one request between them.
+	// #6162: the late absorb and drain send one request between them.
 	const lateRequested = new Set<string>();
-	// #1790: widen the sweep's population with widget-store rows a cache-served
-	// replay populated without ever touching RuntimeCoordinator's inline-blocker
-	// map — see blocker-freshness.ts's `WidgetSweepBlockerEntry` doc for why this
-	// is injected here rather than imported by blocker-freshness.ts itself.
-	const blockerFreshness = await sweepInlineBlockerFreshness(runtime, cwd, {
-		// #2982: the hook's own signal, so the self axis's filesystem work is
-		// bounded by the same abort everything else in this handler honours.
-		...(deps.signal === undefined ? {} : { signal: deps.signal }),
-		sessionId,
-		additionalEntries: getWidgetBlockingFilesForSweep().map((row) => ({
-			filePath: row.filePath,
-			recordedAtMs: row.recordedAtMs,
-			demote: () =>
-				markWidgetFileBlockersStale(row.filePath, "dependency-drift"),
-		})),
-	});
-	logLatency({
-		type: "phase",
-		toolName: "turn_end",
-		filePath: cwd,
-		phase: "blocker_freshness_sweep",
-		durationMs: Date.now() - blockerFreshnessStart,
-		metadata: {
-			total: blockerFreshness.total,
-			kept: blockerFreshness.kept,
-			revalidated: blockerFreshness.revalidated,
-			alreadyStale: blockerFreshness.alreadyStale,
-			truncatedImports: blockerFreshness.truncatedImports,
-			selfHealed: blockerFreshness.selfHealed,
-			selfUnverifiable: blockerFreshness.selfUnverifiable,
-			hashBudgetExhausted: blockerFreshness.hashBudgetExhausted,
-		},
-	});
-
-	// CR J3: absorb AFTER the sweep (it would demote), BEFORE the snapshot.
-	const latePrimaryAbsorb = absorbLatePrimaryBlockers(
-		runtime,
+	const deadLinesByPath = await sweepRecordedBlockers({
+		deps,
 		cwd,
-		sessionId,
 		lateRequested,
 		storedLateOnly,
-	);
-	const absorbSignal = deps.signal;
-	await bounded(latePrimaryAbsorb, {
-		ms: HOOK_WALL_BUDGET_MS.turn_end,
-		signal: absorbSignal,
-		hook: "turn_end",
-		label: "late-primary-absorb",
 	});
-
-	/**
-	 * Adds a live (not demoted) blocker's section: the snapshot loop below, and the
-	 * late-primary drain when it changes a record after that snapshot (#6094 r13 E8).
-	 */
-	const pushLiveReplayPart = (
-		blocker: InlineBlockerRecord,
-		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
-		at = blockerParts.length,
-	): void => {
-		const { filePath: bPath } = blocker;
-		const section = blockerSection(cwd, blocker, policy, host, deps.transcript);
-		const { whole: replayPart } = section;
-		// @delivery-surface: runtime-turn:unresolved-inline-blocker
-		blockerParts.splice(at, 0, replayPart);
-		// #4617: the replay is about this file, which a no-write turn did not
-		// edit; a late runner's blocking survivor is pending, not resolved.
-		citePart(replayPart, [bPath]);
+	const recorded = settleRecordedBlockers({
+		deps,
+		cwd,
+		writtenFileSet,
+		deadLinesByPath,
+	});
+	const unresolvedBlockers = recorded.remaining;
+	/** Puts one replay part in its tier; a live one goes `at` its place. */
+	const addReplayPart = (entry: ReplayPart, at = blockerParts.length): void => {
+		const { part, said, demoted, hold } = entry;
+		// #4617: the part is about this file, which a no-write turn did not edit; a
+		// late runner's blocking survivor is pending, not resolved.
+		if (demoted) {
+			// @delivery-surface: runtime-turn:unresolved-inline-blocker
+			advisoryParts.push(part);
+			citePart(part, [said.filePath]);
+		} else {
+			// @delivery-surface: runtime-turn:unresolved-inline-blocker
+			blockerParts.splice(at, 0, part);
+			citePart(part, [said.filePath]);
+		}
 		// #6599: the blockers the transcript still shows in full, from the tool
 		// result that raised them or an earlier entry, are one line here. The part
-		// stays in `blockerParts` whole: it is the commit gate's blocker text and
-		// the key of the stamp's citations. The MCP host has no transcript to ask.
-		replayedBlockers.set(replayPart, { filePath: bPath, ...section });
+		// stays whole: it is the commit gate's blocker text and the key of the
+		// stamp's citations. The MCP host has no transcript to ask.
+		replayedBlockers.set(part, said);
+		if (hold) deliveryHolds.push(hold);
 	};
-
-	// Re-surface inline blockers from this turn that the agent didn't fix.
-	// These were shown inline during write/edit but the agent moved on without resolving them.
-	// #4921: only this turn session's: a concurrent in-process session shares
-	// the coordinator's map, and its blockers are its own turn end's to say.
-	const unresolvedBlockers = runtime.blockers.getInlineBlockersSnapshot({
-		sessionId,
-	});
-	/** #3246: one bounded record per TURN for the policy pass, never per finding. */
-	const inlinePolicyEntries: InlineBlockerPolicyTallyEntry[] = [];
-	/**
-	 * #3248: files whose EVERY blocker this pass suppressed — the post-policy
-	 * survivor set, emptied per file. The commit gate is recomputed from it
-	 * below, once, after the loop.
-	 */
-	const policySuppressedPaths: string[] = [];
-	const inlinePolicyStart = Date.now();
-	for (const record of unresolvedBlockers) {
-		const { filePath: bPath, stale, staleReason, staleCountedFiles } = record;
-		const displayPath = toRunnerDisplayPath(cwd, bPath);
-		const tally = { displayPath, sources: record.sources };
-		if (stale) {
-			// #1631: demoted — out of the authoritative blocker channel and into the
-			// advisory channel with a stale marker, so the agent is told to re-run
-			// rather than pressured by a verdict that may already be resolved.
-			//
-			// #1944: the CHANNEL change is not enough. Until this call the advisory
-			// embedded the blocker body verbatim, so the agent read "🔴 STOP — 11
-			// issue(s) must be fixed" with dead line numbers under a hedge line it
-			// ignored. Degrade the body itself, and — when the file shrank past the
-			// cited lines, so no re-run can ever confirm it — retire the record
-			// after this ONE delivery instead of re-serving it for the rest of the
-			// session.
-			//
-			// #4990 gap 2: the demoted channel runs the SAME policy stack as the
-			// live one (#3246), so a mark silences it too; an empty survivor set
-			// drops the part and hands the file to the gate resync below.
-			const policy = applyInlineBlockerPolicy(record, cwd);
-			inlinePolicyEntries.push({ ...tally, stale: true, outcome: policy });
-			if (policy.body === undefined) {
-				policySuppressedPaths.push(bPath);
-				continue;
-			}
-			const deadLines = blockerPastEof.deadLinesByPath.get(bPath) ?? [];
-			// #3813: asked, not retired. The retire runs once the cap has let
-			// this part through (the hold below); a cut part leaves it pending.
-			const retires = runtime.blockers.wouldRetireDemotedPastEofBlocker(
-				bPath,
-				deadLines,
-			);
-			const driftAxis = driftAxisOf(staleReason);
-			let retirementNote: string | undefined;
-			if (retires) {
-				retirementNote = formatRetirementNote(deadLines);
-			} else if (driftAxis !== undefined) {
-				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
-			}
-			const section = blockerSection(
-				cwd,
-				record,
-				{ ...policy, body: policy.body },
-				host,
-				deps.transcript,
-				deadLines,
-			);
-			// #6623: the transcript shows the note, so the agent is not told again.
-			// The turn still counts towards the cap that ends the record, unless it
-			// wrote the files of the last one counted: such a repeat never did. A
-			// past-EOF note is always composed: that is what ends its record.
-			if (!section.untold && driftAxis !== undefined) {
-				if (staleCountedFiles !== writtenFileSet)
-					silentDriftCounts.push(
-						countDriftDeliveryOnDelivery(bPath, displayPath, driftAxis),
-					);
-				continue;
-			}
-			const advisoryPart =
-				(driftAxis === undefined ? section.whole : section.text) +
-				(retirementNote ? `\n${retirementNote}` : "");
-			replayedBlockers.set(advisoryPart, { filePath: bPath, ...section });
-			// @delivery-surface: runtime-turn:unresolved-inline-blocker
-			advisoryParts.push(advisoryPart);
-			// #4617: the demoted advisory is about this file, which a no-write turn
-			// did not edit; the body's line numbers were already degraded against it.
-			citePart(advisoryPart, [bPath]);
-			if (retires) {
-				deliveryHolds.push({
-					part: advisoryPart,
-					onDelivered: retirePastEofOnDelivery(bPath, deadLines, displayPath),
-				});
-			} else if (driftAxis !== undefined) {
-				deliveryHolds.push({
-					part: advisoryPart,
-					onDelivered: countDriftDeliveryOnDelivery(
-						bPath,
-						displayPath,
-						driftAxis,
-					),
-					skipOnSuppressed: true,
-				});
-			}
-		} else {
-			// #3246: the agent may have marked one of these blockers
-			// `false-positive` AFTER the record was written, via
-			// `lens_diagnostic_mark` — which every other findings surface honors.
-			// Re-derive the body from the record's structured diagnostics through
-			// the shared `dispatch/finding-policy.ts` stack against the file's
-			// CURRENT bytes, exactly as the late-auxiliary lane below does.
-			const policy = applyInlineBlockerPolicy(record, cwd);
-			inlinePolicyEntries.push({ ...tally, stale: false, outcome: policy });
-			if (policy.body === undefined) {
-				// Every blocker on this file was suppressed. This is a PUSH
-				// surface: silence after a mark is the mark working, not a clean
-				// verdict, so the count rides the bounded per-turn record below
-				// instead of announcing the suppression on every later turn.
-				policySuppressedPaths.push(bPath);
-				continue;
-			}
-			pushLiveReplayPart(record, { ...policy, body: policy.body });
-		}
-	}
-	// #3248: the post-policy survivor set per file is FINAL here. The commit
-	// gate counts a record only while the policy has not suppressed it whole,
-	// so a file whose every blocker was just suppressed must carry that verdict
-	// before the gate next asks. The persisted record is rewritten or cleared
-	// further down by the writer that already owns it, from the same survivor
-	// set, and that clear reads the gate's view as it stands after this.
-	const guardLatchBefore = runtime.gitGuardHasBlockers;
-	runtime.blockers.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
-		sessionId,
-	});
-	if (inlinePolicyEntries.length > 0) {
-		logLatency({
-			type: "phase",
-			toolName: "turn_end",
-			filePath: cwd,
-			phase: "inline_blocker_policy",
-			durationMs: Date.now() - inlinePolicyStart,
-			metadata: {
-				...summarizeInlineBlockerPolicy(inlinePolicyEntries),
-				// #3248: one row per TURN for the gate outcome, never per finding
-				// — the flip is the event a reader needs to explain why a commit
-				// that was blocked is now allowed.
-				guardFilesSuppressed: policySuppressedPaths.length,
-				guardLatchCleared: guardLatchBefore && !runtime.gitGuardHasBlockers,
-			},
-		});
-	}
+	for (const entry of recorded.replay) addReplayPart(entry);
 
 	// Drain the deferred cascade computes kicked off this turn (#450). They ran
 	// concurrently off the write hot path; wait a bounded time for them here so
@@ -4246,9 +3765,14 @@ async function composeTurnEnd(
 		if (held && policy?.body !== undefined) {
 			// The new part takes the old one's place: behind the cascade section
 			// the message cap would cut it.
-			pushLiveReplayPart(
-				held,
-				{ ...policy, body: policy.body },
+			addReplayPart(
+				liveReplayPart(
+					cwd,
+					held,
+					{ ...policy, body: policy.body },
+					host,
+					deps.transcript,
+				),
 				at < 0 ? undefined : at,
 			);
 		} else if (
@@ -5117,7 +4641,7 @@ async function composeTurnEnd(
 				// the turn had nothing to report or dropped something. This counter
 				// answers that from latency.log even when the payload is empty, and
 				// the payload itself carries the retirement note when it is not.
-				demotedFindingsRetired,
+				demotedFindingsRetired: recorded.retiredCount(),
 				// #2275: the widget-footer store's own dependency-drift retirements —
 				// a separate surface/counter from `demotedFindingsRetired` above,
 				// since a widget retirement never touches `advisoryParts` or the
@@ -5129,7 +4653,7 @@ async function composeTurnEnd(
 			},
 		});
 	};
-	for (const count of silentDriftCounts) count();
+	recorded.commitSilentCounts();
 	if (findingParts.length > 0) {
 		dbg(
 			`turn_end: ${blockerParts.length} blocker section(s), ${advisoryParts.length} advisory section(s) found, persisting for next context`,
@@ -5592,7 +5116,7 @@ async function composeTurnEnd(
 		blockers: blockerParts.length > 0,
 		otherSections:
 			advisoryParts.length + staleSecretParts.length + resolvedParts.length > 0,
-		findingsRetired: demotedFindingsRetired > 0,
+		findingsRetired: recorded.retiredCount() > 0,
 		deliveryAddress,
 	};
 }

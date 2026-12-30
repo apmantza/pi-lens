@@ -534,7 +534,13 @@ export function hookHelperModules(repoRoot) {
 	const handlers = hookPathFiles(repoRoot);
 	const handlerSet = new Set(handlers);
 	const helpers = new Set();
-	for (const handler of handlers) {
+	// The turn end's blocker rules are the composer's own code in a second file:
+	// what they import is still one hop from the handler.
+	const importers = [
+		...handlers,
+		path.join(repoRoot, "clients/turn-end/blockers.ts"),
+	];
+	for (const handler of importers) {
 		for (const target of localImportTargets(handler)) {
 			if (handlerSet.has(target)) continue;
 			if (!target.startsWith(repoRoot)) continue;

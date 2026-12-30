@@ -74,6 +74,7 @@ import {
 	LARGE_SETTLE_MS,
 	LARGE_WARM_DEADLINE_MS,
 	requestsBehindWaits,
+	importerRows,
 	writeLargeProject,
 } from "./lib/cascade-large-project.mjs";
 import {
@@ -6460,6 +6461,7 @@ async function runLargeProject(
 		touchOptions,
 		driveEdit,
 		cascade,
+		readCascadeLog,
 		verbose,
 	},
 ) {
@@ -6506,12 +6508,19 @@ async function runLargeProject(
 			startedMs: cascadeAt - wroteAt,
 			cascadeMs: Date.now() - cascadeAt,
 			...classifyCascadeRun(run, { ...fx, neighbours }, workspace, edit),
-			...requestsBehindWaits(await driveEdit.rows.since(mark), neighbours),
+			...requestsBehindWaits(
+				await driveEdit.rows.since(mark),
+				neighbours,
+				// This step's rows alone: an earlier cascade's snapshot answers nothing.
+				importerRows(await readCascadeLog(), workspace, neighbours).filter(
+					({ row }) => Date.parse(row.ts) >= cascadeAt,
+				),
+			),
 		};
 		edits.push(step);
 		if (verbose)
 			console.error(
-				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length}`,
+				`[${fx.lang}] large ${edit} +${step.startedMs} ms: ${step.state} in ${step.cascadeMs} ms (${step.detail}) waits=${step.waits.length} cut=${step.cut.length} unlogged=${step.unlogged.length} snapshot=${step.snapshot.length}`,
 			);
 	}
 	return judgeLargeEdits(edits, { expected: fx.large.mode, modes });
@@ -6809,6 +6818,7 @@ export async function runLspCascade({
 					touchOptions,
 					driveEdit,
 					cascade,
+					readCascadeLog,
 					verbose,
 				});
 			if (fx.rename && measured.concluded.state === "conclusive") {
