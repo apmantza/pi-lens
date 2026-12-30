@@ -23,6 +23,7 @@ import {
 	positiveIntEnv,
 } from "./env-utils.js";
 import { createFileTime, type FileTime } from "./file-time.js";
+import { setIdleTimer } from "./module-copy-hooks.js";
 import { normalizeToLF } from "./host-edit-normalize.js";
 import { hashContentBytes, hashFileBytes } from "./content-stamp.js";
 import { normalizeEphemeralMapKey, normalizeFilePath } from "./path-utils.js";
@@ -1201,7 +1202,7 @@ export class ReadGuard {
 		if (this.reads.has(filePath) && !this.consumedReadFiles.has(filePath))
 			return;
 		const stamp = now;
-		const timer = setTimeout(() => {
+		const timer = setIdleTimer(() => {
 			if (this.fileLastUsed.get(filePath) !== stamp) return;
 			// Never turn an outstanding read into a zero-read block through idle
 			// eviction. Only consumed reads and rebuildable edit history may expire.
@@ -1214,7 +1215,6 @@ export class ReadGuard {
 			// pilens_health on every healthy session. See evictFile's doc comment.
 			this.evictFile(filePath, "idle-timeout");
 		}, this.idleEvictMs());
-		timer.unref?.();
 		this.fileIdleTimers.set(filePath, timer);
 	}
 

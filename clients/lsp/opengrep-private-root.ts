@@ -41,6 +41,7 @@ import type {
 } from "../deps/vscode-jsonrpc.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import { logLatency } from "../latency-logger.js";
+import { onProcessExit } from "../module-copy-hooks.js";
 import {
 	normalizeMapKey,
 	pathToUri,
@@ -121,7 +122,6 @@ interface Scan {
 }
 
 const liveSessionDirs = new Set<string>();
-let exitHookArmed = false;
 
 /** Remove the copies of dead processes; `rm` never follows a symlink. */
 async function removeStaleSessions(base: string): Promise<void> {
@@ -132,6 +132,12 @@ async function removeStaleSessions(base: string): Promise<void> {
 		if ((await lstat(entry)).isSymbolicLink()) await unlink(entry);
 		else await rm(entry, { recursive: true, force: true });
 	}
+}
+
+/** The server process whose folder is live keeps this copy alive. */
+function removeLiveSessionDirs(): void {
+	for (const live of liveSessionDirs)
+		rmSync(live, { recursive: true, force: true });
 }
 
 /** The private folder of one server process, or undefined when unsafe. */
@@ -153,13 +159,7 @@ async function createSessionDir(
 	);
 	await mkdir(dir, { mode: 0o700 });
 	liveSessionDirs.add(dir);
-	if (!exitHookArmed) {
-		exitHookArmed = true;
-		process.once("exit", () => {
-			for (const live of liveSessionDirs)
-				rmSync(live, { recursive: true, force: true });
-		});
-	}
+	onProcessExit(removeLiveSessionDirs);
 	return dir;
 }
 

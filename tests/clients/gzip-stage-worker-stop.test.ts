@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
 	createZlibUnderGate,
 	startGzipStageWorker,
@@ -47,7 +47,11 @@ it("lets the worker finish creating its zlib stream before it stops it", async (
 			"",
 		].join("\n"),
 	);
-	const worker = startGzipStageWorker(script);
+	const worker = startGzipStageWorker(script, {
+		isBusy: () => true,
+		requestCount: () => 0,
+		release: () => {},
+	});
 	await waitFor(() => fs.existsSync(entered), Boolean);
 
 	await stopGzipStageWorker(worker);
@@ -60,4 +64,37 @@ it("refuses to create a stream once the host closed the gate", () => {
 	expect(() => createZlibUnderGate(closed, () => "stream")).toThrow(
 		"persist worker is stopping",
 	);
+});
+
+// Recurrence (#6749): a persist worker ran from its first request to process
+// exit, and its listeners kept the module copy that a `/reload` had replaced.
+it("stops a worker nobody used for a whole interval, and none that is in use", async () => {
+	const { tmpDir } = setupTestEnvironment(PREFIX);
+	const script = path.join(tmpDir, "idle.mjs");
+	fs.writeFileSync(script, "setInterval(() => {}, 1000);");
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	try {
+		let requests = 0;
+		let busy = true;
+		const release = vi.fn();
+		const worker = startGzipStageWorker(script, {
+			isBusy: () => busy,
+			requestCount: () => requests,
+			release,
+		});
+		const exited = new Promise((resolve) => worker.once("exit", resolve));
+
+		vi.advanceTimersByTime(30_000);
+		expect(release, "a request is unanswered").not.toHaveBeenCalled();
+		busy = false;
+		requests += 1;
+		vi.advanceTimersByTime(30_000);
+		expect(release, "used since the last look").not.toHaveBeenCalled();
+		vi.advanceTimersByTime(30_000);
+		expect(release).toHaveBeenCalledTimes(1);
+		await exited;
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
 });

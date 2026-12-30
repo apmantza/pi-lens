@@ -323,3 +323,28 @@ describe("review-graph worker result without stagePath (#4400)", () => {
 		await expectStagesGone(sentStagePaths);
 	});
 });
+
+// Recurrence (#6749): the worker is stopped when idle, so a reload can free the
+// copy that started it. A stop read as a worker death would move every later
+// persist of the session to the main thread.
+it("starts a new worker for the first persist after an idle stop", async () => {
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	try {
+		const { workers } = observeWorker();
+		await buildOrUpdateGraph(makeRoot(), [], new FactStore());
+		await waitForReviewGraphPersistsForTests();
+		const exited = new Promise((resolve) => workers[0]?.once("exit", resolve));
+		vi.advanceTimersByTime(60_000);
+		await exited;
+
+		const next = makeRoot();
+		await buildOrUpdateGraph(next, [], new FactStore());
+		await waitForReviewGraphPersistsForTests();
+
+		expect(workers).toHaveLength(2);
+		expect(getReviewGraphWorkerFallbackReasonForTests()).toBeUndefined();
+		expect(fs.existsSync(reviewGraphCachePath(next))).toBe(true);
+	} finally {
+		vi.useRealTimers();
+	}
+});

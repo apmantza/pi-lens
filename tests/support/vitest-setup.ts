@@ -55,6 +55,13 @@ import {
 // when a test's own `process.once("exit")` handler fires at fork teardown.
 installKillGuard();
 
+// #6749: open the drain registry (`clients/background-write-drains.ts`) before
+// any module with a deferred writer loads. Real hosts never open
+// it, so no product code registers there.
+Object.assign(globalThis, {
+	[Symbol.for("pi-lens.background-write-drains.v3")]: new Map(),
+});
+
 // The review-graph persist is debounced in production (#260 circuit-breaker) so
 // a burst of edits collapses to one write. In tests that would race disk-snapshot
 // assertions, so default the debounce to 0 (synchronous write, the pre-#260
