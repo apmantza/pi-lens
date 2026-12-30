@@ -284,6 +284,7 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 			extra: string[] = [],
 			env: NodeJS.ProcessEnv = {},
 			probeMain: boolean | "undrained" = false,
+			build = false,
 		) =>
 			spawnSync(
 				process.execPath,
@@ -295,7 +296,7 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 						]
 					: [
 							path.join(scriptDir, "pre-push-targeted-tests.mjs"),
-							"--skip-build",
+							...(build ? [] : ["--skip-build"]),
 							...extra,
 						],
 				{
@@ -864,7 +865,7 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 	])(
 		"runs knip for %s (knip exit %s) before the build (#5182)",
 		(file, exit, ran, status) => {
-			const { commit } = gitFixture();
+			const { commit, hook } = gitFixture();
 			write(
 				"package.json",
 				JSON.stringify({
@@ -877,20 +878,12 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 				}),
 			);
 			const head = commit(file, "export const first = false;\n");
-			const result = spawnSync(
-				process.execPath,
-				[
-					path.join(
-						fixtureDir as string,
-						"scripts/pre-push-targeted-tests.mjs",
-					),
-				],
-				{
-					cwd: fixtureDir,
-					encoding: "utf8",
-					input: ref(head, zero),
-					env: { ...process.env, KNIP_EXIT: exit },
-				},
+			const result = hook(
+				ref(head, zero),
+				[],
+				{ KNIP_EXIT: exit },
+				false,
+				true,
 			);
 			expect(result.status).toBe(status);
 			expect(result.stdout.includes("knip-ran")).toBe(ran);

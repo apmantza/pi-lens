@@ -85,7 +85,7 @@ fence at 20 lines (#5003).
    the route (verify-class and description-class: merge-policy step 3). The orchestrator applies a description-class fold as a
    trailing commit or a body edit, then merges on green with no verify. A
    verify-class fold costs one verify by the same reviewer, as Round routing
-   requires, and a
+   requires (trivial follow-up: step 3), and a
    gate-file fold needs that verify before it lands. A fix round for such a record
    needs `--force-round "<why>"`. This is an explicit exception to the
    mechanical-only verdict below, which sends a finding that changes what code means
@@ -99,6 +99,11 @@ fence at 20 lines (#5003).
    and a prescribed-remedy round that makes a verify-class change. A round
    whose only change is description-class lands on green with no verify. This
    step is the only list of both classes; other sites point here.
+   A trivial follow-up to a merge-ready review needs no verify: at most 10
+   changed code lines in 3 files, summed over all commits since that review.
+   It touches no gate file and cannot change behaviour, and the orchestrator
+   gives that reason at landing. A change to a guard, condition or limit is
+   never trivial, however short.
    Do not take the fixer's word; do not swap reviewers mid-PR. A reviewer's
    worktree is an `agent-*` tree too, so once its report lands the tree is
    clean+pushed and `SubagentStop` reaps it exactly like a fixer's — a
@@ -261,7 +266,7 @@ Before filing a review follow-up, apply the standing fold rule: fold same-seam
 or same-file items that are about one commit and need no maintainer decision
 into the same PR (verify-class and description-class: merge-policy step 3). Description-class folds are trailing commits that
 land on green with no verify; small code folds carry a red-first test, and
-every verify-class fold gets one verify by the same reviewer. File only different-seam, blocked,
+every verify-class fold gets one verify by the same reviewer (trivial follow-up: step 3). File only different-seam, blocked,
 decision-dependent, untouched pre-existing, or risk-class-changing items, as one consolidated issue per PR.
 
 Folds also decide the issue list itself, one step earlier than a review
@@ -427,7 +432,8 @@ operator's private notes, so a different orchestrator can run the same train.
 - **Round routing.** Verify-class and description-class: merge-policy step 3. A round whose only change is
   description-class merges on green (CI read on the exact head, required PR
   rollup, mergeable state) with no verify. Every round that makes a
-  verify-class change after a review gets one verify by the same reviewer: a
+  verify-class change after a review gets one verify by the same reviewer
+  (trivial follow-up: step 3): a
   fix round, a verify-class trailing fold, and a
   prescribed-remedy round that makes such a change. Classify the round by its
   worst change, not its count: one verify-class change makes it a verify round,
@@ -450,14 +456,15 @@ operator's private notes, so a different orchestrator can run the same train.
   print `failure` while the verdict is green, and on 2026-09-07 that stopped
   the #2692 loop on a green PR.
 - **Maintainer trailing commits** with no verify are for description-class
-  deltas only (verify-class and description-class: merge-policy step 3). A verify-class delta, even an intent-free one, gets one
+  deltas and trivial follow-ups (all three: merge-policy step 3). Any other verify-class delta, even an intent-free one, gets one
   verify by the same reviewer; anything that changes what
   code MEANS goes through a fix round.
 - **Mechanical-only verdict (2026-09-07).** When EVERY finding in a review or
   verify is description-class (verify-class and description-class: merge-policy step 3), the orchestrator applies them as
   trailing commits and merges on green: no fixer resume, no verify.
   That is one resume saved per such PR. One finding whose remedy is
-  verify-class, however small, gets the same-reviewer verify, and one
+  verify-class, however small, gets the same-reviewer verify (trivial
+  follow-up: step 3), and one
   that changes what code means makes it a fix round; a fix round that exists anyway
   carries the mechanical findings with it (#2693 r2 carried F3–F5). Borrowed
   from the auto-fix-mechanical rule in aromanarguello/roman-skills
@@ -693,7 +700,8 @@ operator's private notes, so a different orchestrator can run the same train.
     review, fix and verify for small cleanups (#5836, #5841 to #5844).
   In every tier, a prescribed-remedy round merges on green only when its
   change is description-class; a verify-class one gets the same-reviewer
-  verify (verify-class and description-class: merge-policy step 3).
+  verify (trivial follow-up, verify-class and description-class: merge-policy
+  step 3).
 - **Same-seam siblings batch into the open PR (2026-09-06).** When a review
   finds a sibling of the same shape on the same seam, it goes into the current
   PR as another round — reusing the fixer's context and the reviewer's probes
