@@ -48,7 +48,7 @@
  *   node scripts/smoke-tools.mjs --lsp [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
- *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
+ *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--cascade-step=N] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
  *   node scripts/smoke-tools.mjs --lens-full [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --format [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --resolution [--verbose]
@@ -3495,6 +3495,7 @@ function parseArgs(argv) {
 	let lspGate = false;
 	let opengrepEdits = false;
 	let lspCascade = false;
+	let cascadeStep = null;
 	let timesOut = null;
 	let lensFull = false;
 	let format = false;
@@ -3517,6 +3518,8 @@ function parseArgs(argv) {
 		else if (arg === "--lsp-gate") lspGate = true;
 		else if (arg === "--opengrep-edits") opengrepEdits = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
+		else if (arg.startsWith("--cascade-step="))
+			cascadeStep = Number(arg.slice("--cascade-step=".length));
 		else if (arg.startsWith("--times-out="))
 			timesOut = arg.slice("--times-out=".length);
 		else if (arg === "--lens-full") lensFull = true;
@@ -3546,6 +3549,7 @@ function parseArgs(argv) {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		cascadeStep,
 		timesOut,
 		lensFull,
 		format,
@@ -6299,6 +6303,7 @@ export async function runLspCascade({
 	langs = [],
 	install,
 	verbose,
+	cascadeStep = null,
 	timesOut = null,
 	minPass = null,
 	deps,
@@ -6356,7 +6361,9 @@ export async function runLspCascade({
 		adopt: deps?.adoptProjectTrustFromContext,
 	});
 	const selected = (deps?.fixtures ?? CASCADE_FIXTURES).filter(
-		(f) => !langs.length || langs.includes(f.lang),
+		(f) =>
+			(!langs.length || langs.includes(f.lang)) &&
+			(cascadeStep === null || (f.step ?? 1) === cascadeStep),
 	);
 	if (selected.length === 0) {
 		console.error(`No cascade fixtures matched: ${langs.join(", ")}`);
@@ -9554,6 +9561,7 @@ async function main() {
 		lspGate,
 		opengrepEdits,
 		lspCascade,
+		cascadeStep,
 		timesOut,
 		lensFull,
 		format,
@@ -9611,6 +9619,7 @@ async function main() {
 			langs,
 			install,
 			verbose,
+			cascadeStep,
 			timesOut,
 			minPass,
 		})) > 0

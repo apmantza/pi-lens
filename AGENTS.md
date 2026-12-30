@@ -427,6 +427,7 @@ owner to call and extend even where its concern also appears under
 | Analysis-root classification | `clients/analysis-root.ts` (`classifyAnalysisRoot`, `resolveSessionConfigRoot`) | A second classifier for session, linked-worktree, adopted, or none files. |
 | Data directories | `clients/file-utils.ts` (`getProjectDataDir`, `getGlobalPiLensDir`) | A spelled-out project-data or machine-state path. |
 | Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |
+| The script blocks of a markup file (`.vue`; the reader takes `.svelte` too), and whether the import graph reads one | `clients/sfc-script.ts` (`readSfcScript`, `isSfcFile`) | A regex over the open markup, or a second script extractor. |
 | File-kind extensions | `clients/file-kinds.ts` (`KIND_EXTENSIONS`) | A private extension-to-kind or extension-to-language map beside this table. |
 | Is this file a test, generated, config or migration file? | `clients/file-role.ts` (`detectFileRole`, `testGateRole`, `isTestRolePath`, `isTestFileName` for the name alone); `clients/file-utils.ts` (`isTestFile`, the wider skip gate that adds fixtures, mocks and test utilities); `clients/generated-artifacts.ts` (`classifyGeneratedOrArtifactDetailed`, `isGeneratedOrArtifact`) | A private test-name or generated-file check. |
 | Which trees does an external directory-walking scanner skip? | `clients/scratch-tree-policy.ts` (`getScratchTreeGlobPatterns`, `getScratchTreeDirNames`, `getScratchTreeFnmatchPatterns` for vulture, whose patterns are anchored at the project root, `nestedWorktreeOffsets` for linked worktrees, and for a secret scanner only `getSecretsLaneAllowlistPaths` and `isUnderSecretsLaneScratchTree`) | A private scratch or cache exclude list, or the broad list on a secret scanner. |
@@ -516,6 +517,7 @@ conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
 | Is the pi host new enough for a feature? | `clients/host-version.ts` (`isHostAtLeast`, `checkHostVersionFloor`) | A second semver or host-version read. |
 | Language identity | `clients/language-registry.ts` (`LANGUAGES`, `resolveLanguage`, `resolveFilenameLanguage`) | A language table or extension map beside the registry. |
 | Config resolution | `clients/config-core/index.ts` (`resolveConfig`) | A second config loader, merge, or layering rule. |
+| What does pi or pi-lens already decide a tool writes? | `clients/tool-config.ts` (`declaredToolWrites`) | A second list of pi's or pi-lens's tool names, or a learner or scan that judges a declared tool itself. |
 | Tool registry and activation | `clients/tool-config.ts` (`readToolConfig`, `resolveLensToolEnabled`) | A tool-name list or activation check of your own. |
 | Config presence (which config file and directory a tool reads) | `clients/tool-config-presence.ts` (`findToolConfig`, `hasToolConfig`) | A per-tool walk of config tiers or presence beside this seam. |
 | Ast-grep rule sources | `clients/sgconfig.ts` (`getAstGrepRuleSources`, `resolveBaselineSgconfig`) | A runner-private rule-directory list beside this seam. |
@@ -634,10 +636,11 @@ write is stamped with its turn's session (`deps.sessionId`, else the
 coordinator's), in the change log, the pipeline's log rows and the collect-later
 answer it defers; `telemetrySessionId` is for coordinator-owned records.
 
-Tier-4 mutation attribution is only for third-party tool names. Names in
-`clients/tool-config.ts`'s `PI_LENS_TOOL_NAMES` projection are never learned or
-observed as generic edits, because one pi-lens tool may mix write and read-only
-operations (for example `lsp_navigation`). MCP-only registry names remain
+Tier-4 mutation attribution is only for third-party tool names. A name pi or
+pi-lens decides (`declaredToolWrites` in `clients/tool-config.ts`) is never
+learned or observed as a generic edit: the table there says what pi's built-ins
+write (its names are checked against pi's types), and one pi-lens tool may mix
+write and read-only operations (for example `lsp_navigation`). MCP-only registry names remain
 third-party names on pi and retain the bounded observation path. A provider's
 display-only replay (`isProviderReplayCall` in `clients/mutating-tool.ts`,
 keyed on the `cursor-replay-` id prefix) is neither armed for observation,

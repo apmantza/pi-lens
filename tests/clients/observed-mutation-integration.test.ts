@@ -1401,6 +1401,107 @@ describe("#2430 acceptance 2 — persistence is reachable on the PRODUCTION path
 	});
 });
 
+describe("#6721 pi's own tools are never learned", () => {
+	// RECURRENCE GUARDED: #6721. Another program changed a file while a pi
+	// `grep` of it ran, the net credited the change to `grep`, and the next
+	// `grep` of an unread file was refused "Edit without read". Two such changes
+	// saved the name for later sessions.
+	it.each(["read", "grep", "find", "ls"])(
+		"does not learn %s from another program's changes",
+		async (toolName) => {
+			const env = setupTestEnvironment(`pi-lens-6721-${toolName}-`);
+			const previousDataDir = process.env.PILENS_DATA_DIR;
+			process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+			try {
+				const { runtime, cacheManager } = newSession(env.tmpDir);
+				const eventFor = (filePath: string, id: string) => ({
+					toolName,
+					toolCallId: `call-6721-${toolName}-${id}`,
+					input: { path: filePath, pattern: "const" },
+					content: [{ type: "text", text: "const a = 1;" }],
+				});
+				const call = (event: Record<string, unknown>) =>
+					runHandlerExpectingNoThrow(() =>
+						handleToolCall(
+							toolCallDeps({ event, cwd: env.tmpDir, runtime, cacheManager }),
+						),
+					);
+				const filePath = path.join(env.tmpDir, "changed.ts");
+				fs.writeFileSync(filePath, SOURCE);
+				for (const suffix of ["one", "two"]) {
+					const event = eventFor(filePath, suffix);
+					await call(event);
+					// The other program's write, while the call is running.
+					fs.writeFileSync(filePath, `${SOURCE}const ${suffix} = 1;\n`);
+					await handleToolResult(
+						toolResultDeps({ event, runtime, cacheManager }),
+					);
+				}
+
+				const unread = path.join(env.tmpDir, "unread.ts");
+				fs.writeFileSync(unread, SOURCE);
+				expect(await call(eventFor(unread, "three"))).toBeUndefined();
+				expect(classifyMutatingTool(eventFor(unread, "four"))).toBeUndefined();
+				expect(readChangesSince(env.tmpDir, 0)).toEqual([]);
+				expect(
+					fs.existsSync(
+						path.join(getProjectDataDir(env.tmpDir), MUTATION_ATTRIBUTION_FILE),
+					),
+				).toBe(false);
+			} finally {
+				if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+				else process.env.PILENS_DATA_DIR = previousDataDir;
+				env.cleanup();
+			}
+		},
+	);
+
+	it("ignores a saved read entry in a new session, and still adopts an unknown tool's", async () => {
+		const env = setupTestEnvironment("pi-lens-6721-saved-");
+		const previousDataDir = process.env.PILENS_DATA_DIR;
+		process.env.PILENS_DATA_DIR = path.join(env.tmpDir, "data");
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		try {
+			const dataDir = getProjectDataDir(env.tmpDir);
+			fs.mkdirSync(dataDir, { recursive: true });
+			fs.copyFileSync(
+				new URL(
+					"../fixtures/mutation-attribution/observed-mutating-tools-v1-pi-builtin.json",
+					import.meta.url,
+				),
+				path.join(dataDir, MUTATION_ATTRIBUTION_FILE),
+			);
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			primePersistedMutationAttribution(env.tmpDir);
+			const filePath = path.join(env.tmpDir, "plain.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const event = {
+				toolName: "read",
+				toolCallId: "call-6721-saved-read",
+				input: { path: filePath },
+				content: [{ type: "text", text: SOURCE }],
+			};
+			vi.mocked(runPipeline).mockClear();
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(
+					toolCallDeps({ event, cwd: env.tmpDir, runtime, cacheManager }),
+				),
+			);
+			await handleToolResult(toolResultDeps({ event, runtime, cacheManager }));
+
+			// The read changed nothing, so nothing is recorded or analysed.
+			expect(readChangesSince(env.tmpDir, 0)).toEqual([]);
+			expect(runPipeline).not.toHaveBeenCalled();
+			// The same saved file still names a tool nobody declares.
+			expect(lookupLearnedMutatingTool("patch_file")).toBe("persisted");
+		} finally {
+			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+});
+
 describe("#2449 review round 3 — one receipt per physical edit", () => {
 	it("records a provisionally-learned tool once, not once per half", async () => {
 		// S2. A tool learned from ONE observation is classified by NAME from the
@@ -1483,14 +1584,18 @@ describe("#2449 review round 3 — the async settle never reorders registration"
 			const { runPipeline } = await import("../../clients/pipeline.js");
 			vi.mocked(runPipeline).mockClear();
 
-			await armObservedMutation({
-				toolCallId: "call-race-a",
-				toolName: "edit",
-				targetPath: watched,
-				cwd: env.tmpDir,
-				sessionGeneration: runtime.sessionGeneration,
-				turnIndex: runtime.turnIndex,
-			});
+			// #6721: `edit` is never watched, so an unknown name arms; the settle
+			// finds the baseline by call id. Unarmed, nothing yields and no race runs.
+			expect(
+				await armObservedMutation({
+					toolCallId: "call-race-a",
+					toolName: "patch_file",
+					targetPath: watched,
+					cwd: env.tmpDir,
+					sessionGeneration: runtime.sessionGeneration,
+					turnIndex: runtime.turnIndex,
+				}),
+			).toMatchObject({ armed: true });
 
 			const editEvent = (toolCallId: string): Record<string, unknown> => ({
 				toolName: "edit",

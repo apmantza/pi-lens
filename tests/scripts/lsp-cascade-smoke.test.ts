@@ -515,6 +515,7 @@ describe("cascade fixtures (#1712)", () => {
 			"java",
 			"csharp",
 			"svelte",
+			"vue",
 		]);
 	});
 
@@ -564,24 +565,26 @@ describe("cascade fixtures (#1712)", () => {
 		},
 	);
 
-	it("sets the nightly's pass floor so that at most two rows may be unavailable", () => {
+	it("sets each step's pass floor so that a night of declared defects alone reds", () => {
 		// Recurrence: #6707 round 1, declared-defect rows count as work done, so
 		// the old --min-pass=3 let a night with no working server read green.
 		const workflow = fs.readFileSync(
 			path.join(REPO_ROOT, ".github/workflows/tool-smoke.yml"),
 			"utf8",
 		);
-		const floor = Number(
-			/--lsp-cascade [^\n]*--min-pass=(\d+)/.exec(workflow)?.[1],
-		);
-		expect(floor).toBe(CASCADE_FIXTURES.length - 2);
-		const declared = CASCADE_FIXTURES.filter((f) => f.expectDefect).map(
-			(f) => ({
-				state: "known-defect" as const,
-				lang: f.lang,
-			}),
-		);
-		expect(passFloorBreach(declared, floor)).not.toBeNull();
+		for (const step of [1, 2]) {
+			const rows = CASCADE_FIXTURES.filter((f) => (f.step ?? 1) === step);
+			const floor = Number(
+				new RegExp(`--cascade-step=${step} [^\\n]*--min-pass=(\\d+)`).exec(
+					workflow,
+				)?.[1],
+			);
+			const declared = rows
+				.filter((f) => f.expectDefect)
+				.map((f) => ({ state: "known-defect" as const, lang: f.lang }));
+			expect(floor).toBe(Math.max(rows.length - 2, declared.length + 1));
+			expect(passFloorBreach(declared, floor)).not.toBeNull();
+		}
 	});
 
 	it("lists every fixture's language in the cascade graph unless it declares the skip", () => {
@@ -600,6 +603,7 @@ describe("cascade fixtures (#1712)", () => {
 			java: "java",
 			csharp: "csharp",
 			svelte: "jsts",
+			vue: "jsts",
 		};
 		for (const f of CASCADE_FIXTURES) {
 			const kind = graphKind[f.lang];
@@ -690,6 +694,7 @@ describe("runLspCascade (#1712)", () => {
 
 	async function runLane(opts: {
 		fixture?: Partial<CascadeFixture>;
+		cascadeStep?: number;
 		census?: string;
 		answers?: boolean;
 		launchVariant?: string;
@@ -838,6 +843,7 @@ describe("runLspCascade (#1712)", () => {
 			verbose: false,
 			timesOut,
 			minPass: opts.minPass ?? null,
+			cascadeStep: opts.cascadeStep ?? null,
 			deps,
 		});
 		const times = fs.existsSync(timesOut)
@@ -853,6 +859,23 @@ describe("runLspCascade (#1712)", () => {
 				path.join(workspace, "src/c.ts"),
 			],
 		});
+
+	it.each([
+		[1, 1],
+		[2, 0],
+	])(
+		"runs under --cascade-step=%i the rows of that step alone",
+		async (cascadeStep, ran) => {
+			// Recurrence: #6706, a step that ran every row would blow its time cap.
+			const { failures, deps } = await runLane({
+				census: "pass",
+				run: concludes,
+				cascadeStep,
+			});
+			expect(deps.computeCascadeForFile).toHaveBeenCalledTimes(ran);
+			expect(failures).toBe(ran === 1 ? 0 : 1);
+		},
+	);
 
 	it("passes and records the time when both importers conclude", async () => {
 		const { failures, times, output, deps } = await runLane({
