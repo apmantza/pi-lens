@@ -232,7 +232,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 	// fence at that first send, in the same tick.
 	it.each([
 		{
-			branch: "the change path's didChange (updateFile)",
+			branch: "the change path's didChange",
 			open: true,
 			serverId: "yaml",
 			send: (s: LSPClientState) => handleNotifyChange(s, FILE, "content 1"),

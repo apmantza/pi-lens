@@ -2350,7 +2350,6 @@ describe("lens_diagnostics mode=full", () => {
 			makeCacheManager({}) as any,
 			() => "/proj",
 			() => lspService as any,
-			async () => {},
 			undefined,
 			capture,
 		);
@@ -2400,7 +2399,6 @@ describe("lens_diagnostics mode=full", () => {
 			makeCacheManager({}) as any,
 			() => "/proj",
 			() => lspService as any,
-			undefined,
 			() => (drawn += 1),
 		);
 		await run(tool, { mode: "full" });
@@ -2476,7 +2474,6 @@ describe("lens_diagnostics mode=full", () => {
 			makeCacheManager({}) as any,
 			() => "/proj",
 			() => lspService as any,
-			undefined,
 			() => 1,
 		);
 		await run(tool, { mode: "full" });
@@ -2499,7 +2496,6 @@ describe("lens_diagnostics mode=full", () => {
 			makeCacheManager({}) as any,
 			() => "/proj",
 			() => lspService as any,
-			undefined,
 			() => 1,
 		);
 		await run(tool, { mode: "full" });
@@ -4563,26 +4559,6 @@ describe("lens_diagnostics mode=all", () => {
 		} finally {
 			realWS.clearWidgetState();
 		}
-	});
-
-	it("flushes pending dispatches before reading (so just-fixed files refresh)", async () => {
-		const flush = vi.fn(async () => {});
-		const tool = createLensDiagnosticsTool(
-			makeCacheManager({}) as any,
-			() => "/proj",
-			undefined,
-			flush,
-		);
-		await tool.execute(
-			"1",
-			{ mode: "all" },
-			new AbortController().signal,
-			null,
-			{
-				cwd: "/proj",
-			},
-		);
-		expect(flush).toHaveBeenCalledOnce();
 	});
 
 	it("returns clean message when all files have zero issues", async () => {

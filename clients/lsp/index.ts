@@ -68,6 +68,7 @@ import {
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
 	positiveIntEnv,
+	timerDelay,
 } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
@@ -222,12 +223,11 @@ import {
 	readEnvAuxGraceMs,
 	DEFAULT_AUX_GRACE_CEILING_MS,
 } from "./auxiliary-lifecycle.js";
-import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
 import { serverReportsNoDiagnostics } from "./wait-policy/no-diagnostics.js";
+import { confirmSilence } from "./wait-policy/silence-gate.js";
 import {
 	classifyServerWaitTier,
 	getStrategy,
-	judgeSilence,
 	measuredQuietWindowMs,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
@@ -346,7 +346,6 @@ export interface LSPState {
 	 * only `client-registry.ts` writes them.
 	 */
 	clients: Map<string, LSPClientInfo>; // key: "serverId:root"
-	servers: Map<string, LSPServerInfo>;
 	broken: Map<string, number>; // servers that failed to initialize with retry-at timestamp
 	inFlight: Map<string, Promise<SpawnedServer | undefined>>; // prevent duplicate spawns
 	clientSpawnedAt: Map<string, number>; // key: "serverId:root" → epoch ms of last successful spawn
@@ -1267,7 +1266,6 @@ export class LSPService {
 		this.notifyPacer = new AuxNotifyPacer(this.clientRegistry);
 		this.state = {
 			clients: this.clientRegistry.clients,
-			servers: new Map(),
 			broken: this.clientRegistry.broken,
 			inFlight: this.clientRegistry.inFlight,
 			clientSpawnedAt: this.clientRegistry.clientSpawnedAt,
@@ -2385,7 +2383,7 @@ export class LSPService {
 				new Promise<typeof timeoutSentinel>((resolve) => {
 					waitTimer = setTimeout(
 						() => resolve(timeoutSentinel),
-						effectiveMaxWaitMs,
+						timerDelay(effectiveMaxWaitMs),
 					);
 				}),
 			]);
@@ -4873,16 +4871,6 @@ export class LSPService {
 	}
 
 	/**
-	 * Update file content (sends textDocument/didChange)
-	 */
-	async updateFile(filePath: string, content: string): Promise<void> {
-		if (this.checkDestroyed()) return;
-		await this.withClientForFileUse(filePath, undefined, undefined, (spawned) =>
-			spawned.client.notify.change(filePath, content),
-		);
-	}
-
-	/**
 	 * Touch a file like OpenCode's LSP flow: ensure document is open/synced,
 	 * and optionally collect diagnostics with explicit scope.
 	 */
@@ -5721,8 +5709,8 @@ export class LSPService {
 					(id) => !primaryServerIds.has(id),
 				);
 			};
-			// #6055: the facts `judgeSilence` reads for one outstanding primary, the
-			// same for every clean-confirm gate below. Each gate decides only the tier.
+			// #6055: the facts `judgeSilence` reads for one outstanding primary.
+			// `confirmSilence` decides only the tier.
 			const silentServerOf = (
 				entry: SpawnedServer,
 				tier3Silent: boolean,
@@ -5815,6 +5803,48 @@ export class LSPService {
 			// #6547: the race asked the primary and got no answer. What the server
 			// published, or did not, is then no proof of a clean file.
 			let askUnanswered = false;
+			/** #6547: the primary was asked, did not answer, and published no error. */
+			const onlyAskSettles = (entry: (typeof spawned)[number]): boolean =>
+				askUnanswered &&
+				entry === primaryEntries[0] &&
+				publicationLeavesErrorsOpen(entry.client.getDiagnostics(filePath));
+			// The one silent-clean confirm of this touch. `confirmSilence` decides; no
+			// macrotask sits between its last read and the commit here, so no publish
+			// can land in between.
+			const silenceReadsClean = async (): Promise<boolean> => {
+				if (!diagnosticsTimedOut || primaryNotifyWriteTimedOut) return false;
+				const serverIds = await confirmSilence({
+					clientScope,
+					filePath,
+					primaries: primaryEntries,
+					answered: (entry) =>
+						entry.client.getAllDiagnostics().has(normalizedPath),
+					superseded: (entry) => supersededServerIds.includes(entry.info.id),
+					onlyAskSettles,
+					snapshots: () => this.getCapabilitySnapshots(filePath),
+					cascadeTier: (snapshots) =>
+						classifyCascadeLaneTier(this, filePath, snapshots),
+					silentServerOf,
+				});
+				if (!serverIds) return false;
+				diagnosticsTimedOut = false;
+				retractPrimaryTimeoutAttribution();
+				logLatency({
+					type: "phase",
+					phase: "lsp_silent_clean_confirm",
+					filePath: normalizedPath,
+					durationMs: Date.now() - startedAt,
+					metadata: {
+						source,
+						clientScope,
+						diagnosticsMode,
+						...(clientScope === "primary"
+							? { serverId: serverIds[0] }
+							: { aggregate: true, serverIds }),
+					},
+				});
+				return true;
+			};
 			let diagnosticsUnsupportedServerIds: string[] = [];
 			let noDiagnosticsServerIds: string[] = [];
 			if (diagnosticsMode !== "none") {
@@ -6241,11 +6271,6 @@ export class LSPService {
 				// ends, so that auxiliary is still latched as on master (#5911 state
 				// table row 9, R-auxlatch).
 				const firstContactUnmeasuredServerIds = new Set<string>();
-				/** #6547: the primary was asked, did not answer, and published no error. */
-				const onlyAskSettles = (entry: (typeof spawned)[number]): boolean =>
-					askUnanswered &&
-					entry === primaryEntries[0] &&
-					publicationLeavesErrorsOpen(entry.client.getDiagnostics(filePath));
 				const answeredForThisTouch = (
 					entry: (typeof spawned)[number],
 				): boolean => {
@@ -7326,203 +7351,10 @@ export class LSPService {
 					}
 				}
 
-				// #814: capability-aware AGGREGATE wait — generalize #799's
-				// single-server (`clientScope === "primary" && spawned.length === 1`)
-				// silent-clean confirm to multi-server `clientScope: "all"` touches
-				// (`lens_diagnostics` mode=full per-file sweep, `lsp_diagnostics`
-				// `serverScope: "all"`). #799's gate never fires here (it's scoped to
-				// the primary hot path), so a scope-"all" touch where every OTHER
-				// spawned server already answered but one push-only `silentOnClean`
-				// server (marksman on a clean markdown file) never publishes still
-				// reported the WHOLE touch `inconclusive`/`diagnosticsTimedOut` even
-				// though the "silence" is exactly what that server's own known
-				// clean-behavior predicts — not an unresolved question.
-				//
-				// A spawned server counts as "still outstanding" when nothing landed
-				// in its per-file diagnostics cache for THIS touch — `getAllDiagnostics`
-				// is keyed by file and `clearDiagnosticsForPath` (`client.ts`) deletes
-				// that file's entry as part of the didOpen/didChange this touch just
-				// sent, so a present entry can only be a FRESH answer (found or a real
-				// confirmed-empty push/pull), never a stale one bleeding through from
-				// an earlier touch. This is the same "did anything publish for this
-				// file since we asked" signal `cascade-tier.ts`'s Tier-3 reconcile
-				// already trusts (#240 doctrine) — reused here, not reinvented.
-				//
-				// The touch stays inconclusive unless EVERY still-outstanding server
-				// is classified `tier3-silent` (push-only + `silentOnClean`, the same
-				// `classifyServerWaitTier` rule the single-server gate below and the
-				// cascade lane use) — one ordinary push-only straggler (still
-				// genuinely analyzing) or a pull-capable server that never answered
-				// keeps the touch cautious, matching #799's "err toward caution"
-				// posture for partial timeouts. `!notifyWriteTimedOut` (touch-wide)
-				// plus the per-server re-check below are the same "the notify write
-				// must have actually landed" conservatism #799 established — a
-				// server's silence is only evidence of "clean" when we know it saw
-				// the new content.
-				//
-				// #1549: both the gate and its "still outstanding" set are PRIMARY-scoped.
-				// An auxiliary is never asked to prove itself tier3-silent here, because an
-				// auxiliary that never reported is already named as a coverage gap — and
-				// requiring it to was the second half of the touch-wide conflation: a clean
-				// markdown file whose marksman silence IS the answer stayed inconclusive
-				// purely because an opengrep scan beside it had not finished. The auxiliary's
-				// absence still costs the touch its full confirmation (`partial`); what it no
-				// longer does is erase the primary's answer.
-				if (
-					diagnosticsTimedOut &&
-					!primaryNotifyWriteTimedOut &&
-					clientScope === "all"
-				) {
-					try {
-						const outstanding = primaryEntries.filter(
-							(entry) =>
-								!notifyWriteTimedOutServerIds.includes(entry.info.id) &&
-								!entry.client.getAllDiagnostics().has(normalizedPath),
-						);
-						if (outstanding.length > 0) {
-							const snapshots = await this.getCapabilitySnapshots(filePath);
-							// Each outstanding server is classified on its own capabilities;
-							// `judgeSilence` (#6055) decides whether the silence is clean.
-							const silent = outstanding.map((entry) => {
-								const capabilities = snapshots.find(
-									(s) => s.serverId === entry.client.serverId,
-								);
-								return silentServerOf(
-									entry,
-									// #6547: a primary that can be asked is never read from its
-									// silence; the end-of-wait request below asks once more.
-									!onlyAskSettles(entry) &&
-										classifyServerWaitTier(
-											entry.client.serverId,
-											capabilities,
-										) === "tier3-silent",
-									capabilities,
-								);
-							});
-							if (await judgeSilence(silent)) {
-								diagnosticsTimedOut = false;
-								retractPrimaryTimeoutAttribution(); // #1549
-								logLatency({
-									type: "phase",
-									phase: "lsp_silent_clean_confirm",
-									filePath: normalizedPath,
-									durationMs: Date.now() - startedAt,
-									metadata: {
-										source,
-										clientScope,
-										diagnosticsMode,
-										aggregate: true,
-										serverIds: outstanding.map(
-											(entry) => entry.client.serverId,
-										),
-									},
-								});
-							}
-						}
-					} catch {
-						// Fail-safe: leave `diagnosticsTimedOut` as-is — today's
-						// inconclusive behavior, exactly like the single-server gate.
-					}
-				}
-
-				// The with-auxiliary PER-EDIT path, kept separate from the `all` sweep gate
-				// above so neither contract is restated by the other.
-				//
-				// `clients/dispatch`'s lsp runner runs every edit as
-				// `clientScope: "with-auxiliary"` as soon as any auxiliary is enabled for
-				// the language, and #799's gate wants `primary` while #814's wants `all` —
-				// so neither ever applied here. Markdown always has an auxiliary (typos),
-				// which is why a clean markdown edit on 4.5.2 logged
-				// `lsp_diagnostics_timeout unansweredServerIds ["marksman"]
-				// attributedToPrimary true` and `inconclusiveReason "diagnostics-wait"`
-				// with no `lsp_silent_clean_confirm` row, then reported the file to the
-				// agent as "not fully checked (a language tool is missing, timed out, or
-				// failed to run)".
-				//
-				// The verdict here comes from the CASCADE class, not from the capability
-				// tier the sweep gate reads. `silentOnClean` is only a capability fact
-				// ("publishes nothing on a clean transition"); typescript carries it too,
-				// and its cold project load can outlast any per-edit budget — which is why
-				// #707/#1095 gave it a sync round-trip and the cascade calls it
-				// `command-pull` rather than `tier3-silent`. Confirming on the capability
-				// tier alone would certify a still-loading TypeScript project clean on
-				// every edit, so this path asks the class that already encodes "can this
-				// server still be asked?" — and only `tier3-silent` (serve a file, reply
-				// to a liveness ping, publish nothing: the whole answer is silence) is
-				// confirmed.
-				if (
-					diagnosticsTimedOut &&
-					!primaryNotifyWriteTimedOut &&
-					clientScope === "with-auxiliary"
-				) {
-					try {
-						const outstanding = primaryEntries.filter(
-							(entry) =>
-								!notifyWriteTimedOutServerIds.includes(entry.info.id) &&
-								// #5775 review F7: a write that resolved `false` was SUPERSEDED (#3481),
-								// so the server does not hold this content and its silence answers a
-								// question it was never asked. An unchanged-content skip is not in this
-								// list: the server already holds those bytes.
-								!supersededServerIds.includes(entry.info.id) &&
-								!entry.client.getAllDiagnostics().has(normalizedPath),
-						);
-						if (outstanding.length > 0) {
-							const snapshots = await this.getCapabilitySnapshots(filePath);
-							const primaryClass = classifyCascadeLaneTier(
-								this,
-								filePath,
-								snapshots,
-							);
-							// `classifyCascadeLaneTier` answers about the server serving
-							// the file (`resolvePrimaryServerForWaitPolicy`, #6709), so the
-							// verdict describes that one server. This path was measured to spawn
-							// exactly one non-auxiliary server per file, so the id check below is
-							// defensive rather than load-bearing — but a second outstanding server
-							// would otherwise have its silence confirmed by a verdict about a
-							// different server, which is the unsound direction this gate exists to
-							// avoid, and failing closed costs only today's inconclusive verdict.
-							const classifiedServerId = getServersForFileWithConfig(
-								filePath,
-							).find((server) => !isAuxiliary(server))?.id;
-							// #6055: `judgeSilence` holds the rest of this gate's soundness (a
-							// client inherited by the touch, no unwithdrawn push finding read
-							// before and after the probe, a probeable server that answers).
-							// No await sits between its last read and the commit below: its
-							// return resumes this frame as a microtask, before any publish.
-							const silent = outstanding.map((entry) =>
-								silentServerOf(
-									entry,
-									classifiedServerId !== undefined &&
-										primaryClass === "tier3-silent",
-									snapshots.find((s) => s.serverId === entry.client.serverId),
-								),
-							);
-							if (await judgeSilence(silent)) {
-								diagnosticsTimedOut = false;
-								retractPrimaryTimeoutAttribution(); // #1549
-								logLatency({
-									type: "phase",
-									phase: "lsp_silent_clean_confirm",
-									filePath: normalizedPath,
-									durationMs: Date.now() - startedAt,
-									metadata: {
-										source,
-										clientScope,
-										diagnosticsMode,
-										aggregate: true,
-										serverIds: outstanding.map(
-											(entry) => entry.client.serverId,
-										),
-									},
-								});
-							}
-						}
-					} catch {
-						// none: this gate can only narrow a touch that is already inconclusive, so
-						// leaving `diagnosticsTimedOut` as it stands IS the pre-existing verdict
-						// and there is no second decision to report.
-					}
-				}
+				// #1549: an auxiliary that never reported is a coverage gap, so only the
+				// primaries are asked for. The `primary` scope asks after the last
+				// tsserver request, below.
+				if (clientScope !== "primary") await silenceReadsClean();
 			}
 
 			// #6094 r4/r5: a diagnostic query (`explicitQuery`, or
@@ -7791,99 +7623,17 @@ export class LSPService {
 				}
 			}
 
-			// #799: generalize the "silent-clean push-only" confirm beyond
-			// typescript's active sync-command race above. That mechanism is
-			// TS-specific (`attemptTsserverSyncDiagnostics` races an actual
-			// `typescript.tsserverRequest` — no equivalent protocol exists for
-			// e.g. marksman) and is asked only of a server that advertises it
-			// (see the gate above), so it never fires for another
-			// `silentOnClean` server. This is the generic fallback for those
-			// servers: if the wait ran its full budget with a successful notify
-			// write and nothing published, and the live capability snapshot
-			// classifies this touch as tier3-silent (push-only + `silentOnClean`,
-			// #458's `classifyCascadeWaitTier`), that is not "still working" —
-			// `silentOnClean` means by definition this server publishes NOTHING
-			// on a clean transition, so a timeout under those conditions IS the
-			// confirmed-clean answer. `!tsserverSyncEligible` keeps this from
-			// ever double-deciding typescript's own touches — when the sync race
-			// was attempted and failed/was unavailable, typescript's existing
-			// "falls through to inconclusive, unchanged" contract (#707) is
-			// preserved exactly for a COLLECTING touch; #3187 re-admits the
-			// non-collecting warm-up, which has no end-of-wait retry to fall
-			// through to (see the exclusion's own comment below). Scoped
-			// to `clientScope === "primary"`/`spawned.length === 1` exactly like
-			// the sync-eligible gate above (and like `ensureWarmForSweep`'s own
-			// `clientScope: "primary"` warm-up touch) so a multi-server
-			// with-auxiliary/all touch — where a partial timeout must stay
-			// cautious per the doc below — is never affected.
-			//
-			// #814: this is now a SPECIAL CASE of the more general per-server gate
-			// above (the `clientScope === "all"` block right before the diagnostics-
-			// wait `if` closes) — for `spawned.length === 1`, "every still-outstanding
-			// server is tier3-silent" collapses to exactly this single-server check.
-			// Left in place unchanged (rather than deleted/rewritten to delegate to
-			// the new gate) per #814's scope: a future cleanup could fold this block
-			// into the general one once both have soaked, but that's a separate,
-			// lower-risk follow-up, not bundled into this fix.
+			// #799: a server with no request to answer has only its silence. One
+			// that was asked and failed above stays inconclusive (#707); the warm-up
+			// collects nothing, so it was never asked again and keeps this fallback
+			// (#3187). The confirmed answer is empty whatever the merge took.
 			if (
-				diagnosticsTimedOut &&
-				// #1549: primary-scoped, like the aggregate gate. `spawned.length === 1`
-				// below means the one server IS the primary, so this is the same condition
-				// written in the vocabulary the rest of the merge now uses.
-				!primaryNotifyWriteTimedOut &&
-				// #3187: the warm-up is sync-ELIGIBLE now, and eligibility alone must
-				// not cost it this fallback. For a collecting touch the exclusion is
-				// #707's contract (the end-of-wait retry above is typescript's second
-				// chance, and failing it stays inconclusive); the warm-up collects
-				// nothing, so that retry's `collected !== undefined` precondition can
-				// never hold for it and the exclusion would leave a server whose
-				// `typescript.tsserverRequest` is unavailable stranded inconclusive —
-				// a #744 warm-up failure, its retry, and a SKIPPED sweep group, where
-				// today it is certified clean. Reaching here at all means the race
-				// produced no answer, so this decides nothing the sync already decided.
-				(!tsserverSyncEligible || isWarmupTouch) &&
 				clientScope === "primary" &&
-				spawned.length === 1 &&
-				getStrategy(
-					spawned[0].client.serverId,
-					spawned[0].client.getLaunchVariant?.(),
-				).silentOnClean === true
-			) {
-				try {
-					const snapshots = await this.getCapabilitySnapshots(filePath);
-					// #6055: the same verdict as the aggregate gates above, so an edit
-					// that keeps a published error is never read clean from silence.
-					const [primary] = spawned;
-					const silent =
-						primary &&
-						silentServerOf(
-							primary,
-							classifyCascadeWaitTier(this, filePath, snapshots) ===
-								"tier3-silent",
-							snapshots.find((s) => s.serverId === primary.client.serverId),
-						);
-					if (silent && (await judgeSilence([silent]))) {
-						diagnosticsTimedOut = false;
-						retractPrimaryTimeoutAttribution(); // #1549
-						if (collected !== undefined) collected = mergeLspDiagnostics([]);
-						logLatency({
-							type: "phase",
-							phase: "lsp_silent_clean_confirm",
-							filePath: normalizedPath,
-							durationMs: Date.now() - startedAt,
-							metadata: {
-								source,
-								clientScope,
-								diagnosticsMode,
-								serverId: primary?.client.serverId,
-							},
-						});
-					}
-				} catch {
-					// Fail-safe: leave `diagnosticsTimedOut` as-is — today's inconclusive
-					// behavior.
-				}
-			}
+				(!tsserverSyncEligible || isWarmupTouch) &&
+				(await silenceReadsClean()) &&
+				collected !== undefined
+			)
+				collected = mergeLspDiagnostics([]);
 
 			// #1549: a touch is inconclusive when a PRIMARY's notify write or the
 			// diagnostics wait hit their deadline. Both inputs are primary-scoped now.
@@ -9135,54 +8885,56 @@ export class LSPService {
 	}
 
 	/**
-	 * Navigation: go to definition
+	 * One navigation request to the file's server. `noClient` is the answer when
+	 * none runs; a server that does not advertise the operation throws
+	 * `__UNSUPPORTED__`, which callers match.
 	 */
-	async definition(filePath: string, line: number, character: number) {
+	private async navigate<T>(
+		filePath: string,
+		operation: keyof LSPOperationSupport | "prepareCallHierarchy",
+		noClient: T,
+		ask: (client: LSPClientInfo) => Promise<T>,
+	): Promise<T> {
 		const spawned = await this.getClientForFile(
 			filePath,
 			NAV_CLIENT_WAIT_TIMEOUT_MS,
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().definition) {
+		if (!spawned) return noClient;
+		const capability =
+			operation === "prepareCallHierarchy" ? "callHierarchy" : operation;
+		if (!spawned.client.getOperationSupport()[capability]) {
 			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for definition",
+				`__UNSUPPORTED__ Active LSP server does not advertise support for ${operation}`,
 			);
 		}
-		return spawned.client.definition(filePath, line, character);
+		return ask(spawned.client);
+	}
+
+	/**
+	 * Navigation: go to definition
+	 */
+	async definition(filePath: string, line: number, character: number) {
+		return this.navigate(filePath, "definition", [], (client) =>
+			client.definition(filePath, line, character),
+		);
 	}
 
 	/**
 	 * Navigation: go to the type definition of the symbol at a position
 	 */
 	async typeDefinition(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "typeDefinition", [], (client) =>
+			client.typeDefinition(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().typeDefinition) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for typeDefinition",
-			);
-		}
-		return spawned.client.typeDefinition(filePath, line, character);
 	}
 
 	/**
 	 * Navigation: go to the declaration of the symbol at a position
 	 */
 	async declaration(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "declaration", [], (client) =>
+			client.declaration(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().declaration) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for declaration",
-			);
-		}
-		return spawned.client.declaration(filePath, line, character);
 	}
 
 	/**
@@ -9194,21 +8946,8 @@ export class LSPService {
 		character: number,
 		includeDeclaration = true,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
-		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().references) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for references",
-			);
-		}
-		return spawned.client.references(
-			filePath,
-			line,
-			character,
-			includeDeclaration,
+		return this.navigate(filePath, "references", [], (client) =>
+			client.references(filePath, line, character, includeDeclaration),
 		);
 	}
 
@@ -9216,51 +8955,27 @@ export class LSPService {
 	 * Navigation: hover info
 	 */
 	async hover(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "hover", null, (client) =>
+			client.hover(filePath, line, character),
 		);
-		if (!spawned) return null;
-		if (!spawned.client.getOperationSupport().hover) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for hover",
-			);
-		}
-		return spawned.client.hover(filePath, line, character);
 	}
 
 	/**
 	 * Navigation: signature help at cursor position
 	 */
 	async signatureHelp(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "signatureHelp", null, (client) =>
+			client.signatureHelp(filePath, line, character),
 		);
-		if (!spawned) return null;
-		if (!spawned.client.getOperationSupport().signatureHelp) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for signatureHelp",
-			);
-		}
-		return spawned.client.signatureHelp(filePath, line, character);
 	}
 
 	/**
 	 * Navigation: symbols in document
 	 */
 	async documentSymbol(filePath: string) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "documentSymbol", [], (client) =>
+			client.documentSymbol(filePath),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().documentSymbol) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for documentSymbol",
-			);
-		}
-		return spawned.client.documentSymbol(filePath);
 	}
 
 	/**
@@ -9597,7 +9312,6 @@ export class LSPService {
 				root: client.root,
 				operationSupport: client.getOperationSupport(),
 				workspaceDiagnosticsSupport: client.getWorkspaceDiagnosticsSupport(),
-				customServer: this.state.servers.get(serverId)?.custom,
 				diagnosticsPublished: this.state.diagnosticsPublished.has(serverId),
 				diagnosticsUnsupported: this.state.diagnosticsUnsupported.has(serverId),
 				advertisedCommands: client.getAdvertisedCommands(),
@@ -9648,24 +9362,10 @@ export class LSPService {
 		endLine: number,
 		endCharacter: number,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
-		);
 		// #5554 r2 F6: no client to ask (none for the file, or the service is
 		// destroyed) is no answer, never an empty list of actions.
-		if (!spawned) return undefined;
-		if (!spawned.client.getOperationSupport().codeAction) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for codeAction",
-			);
-		}
-		return spawned.client.codeAction(
-			filePath,
-			line,
-			character,
-			endLine,
-			endCharacter,
+		return this.navigate(filePath, "codeAction", undefined, (client) =>
+			client.codeAction(filePath, line, character, endLine, endCharacter),
 		);
 	}
 
@@ -9678,17 +9378,9 @@ export class LSPService {
 		character: number,
 		newName: string,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "rename", null, (client) =>
+			client.rename(filePath, line, character, newName),
 		);
-		if (!spawned) return null;
-		if (!spawned.client.getOperationSupport().rename) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for rename",
-			);
-		}
-		return spawned.client.rename(filePath, line, character, newName);
 	}
 
 	async renameFile(
@@ -10105,17 +9797,9 @@ export class LSPService {
 	 * Navigation: go to implementation
 	 */
 	async implementation(filePath: string, line: number, character: number) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "implementation", [], (client) =>
+			client.implementation(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().implementation) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for implementation",
-			);
-		}
-		return spawned.client.implementation(filePath, line, character);
 	}
 
 	/**
@@ -10126,17 +9810,9 @@ export class LSPService {
 		line: number,
 		character: number,
 	) {
-		const spawned = await this.getClientForFile(
-			filePath,
-			NAV_CLIENT_WAIT_TIMEOUT_MS,
+		return this.navigate(filePath, "prepareCallHierarchy", [], (client) =>
+			client.prepareCallHierarchy(filePath, line, character),
 		);
-		if (!spawned) return [];
-		if (!spawned.client.getOperationSupport().callHierarchy) {
-			throw new Error(
-				"__UNSUPPORTED__ Active LSP server does not advertise support for prepareCallHierarchy",
-			);
-		}
-		return spawned.client.prepareCallHierarchy(filePath, line, character);
 	}
 
 	/**
@@ -10390,18 +10066,9 @@ export class LSPService {
 	}
 
 	/**
-	 * Check whether an LSP client is already alive for a file.
-	 * Lightweight — does not spawn or wait for a client.
-	 */
-	async hasWarmLSP(filePath: string): Promise<boolean> {
-		const spawned = await this.getWarmClientForFile(filePath);
-		return Boolean(spawned);
-	}
-
-	/**
 	 * Check if LSP is available for a file.
-	 * May spawn a client; prefer supportsLSP()/hasWarmLSP() when you only need
-	 * a capability or warm-state check.
+	 * May spawn a client; prefer supportsLSP()/getWarmClientForFile() when you
+	 * only need a capability or warm-state check.
 	 */
 	async hasLSP(filePath: string): Promise<boolean> {
 		const spawned = await this.getClientForFile(filePath);

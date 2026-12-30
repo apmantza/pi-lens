@@ -163,8 +163,6 @@
 (*                       is ignored (the deferral takes the current one)   *)
 (*   "deferAboveSkip"    #3705 round 3: it queues nothing instead          *)
 (*   "deferResetClear"   resetForSession clears the deferral queue         *)
-(*   "debounceEntryCapture" S3 row 16: the debounce re-entry keeps the     *)
-(*                       session its handler entered in                    *)
 (*   "stateWBranchFence" a rejected alternative: the S3 non-read-guard     *)
 (*                       writers fenced at branch level                    *)
 (*   "parkSessionKey"    #4112 r2: a parked lane is keyed by the turn's    *)
@@ -198,7 +196,7 @@ CONSTANTS
                     \*    "McpStage","McpTake"}
     Writers,        \* the writers in play, a subset of
                     \*   {"read","secRead","heartbeat","lsp","widget",
-                    \*    "advisory","activate","stateW","debounce",
+                    \*    "advisory","activate","stateW",
                     \*    "bridge","park"}
     FixParts,       \* see the header
     FileLess,       \* the conversations whose sessions have no session file
@@ -315,7 +313,7 @@ Entries == 1..4
 Facts   == [e : Entries, o : Tickets]
 \* The M4 writers keep their own slots (`mw`), so the generic flight writers
 \* below stay as they were.
-M4Writers == {"stateW", "debounce", "bridge", "park"}
+M4Writers == {"stateW", "bridge", "park"}
 FlightIds == Writers \ ({"widget", "activate"} \cup M4Writers)
 
 InitBranch(f) ==
@@ -406,7 +404,7 @@ VARIABLES
                              \* their shutdown forwarded, it stashed nothing
     preScope,                \* of those, the ones interrupted before the start
                              \* held its scope (verify r4 V6: W0-W2)
-    mw,                      \* M4: in-flight stateW/debounce/bridge/park writers
+    mw,                      \* M4: in-flight stateW/bridge/park writers
     co,                      \* M4: generation -> the coordinator's work records
                              \*   [k: store, o: producing scope]
     dq,                      \* M4: generation -> the deferral queue's pairs
@@ -1652,7 +1650,7 @@ SlotKinds  == {"staged"}
 \* scope (another process on the same project cache). Not a ticket.
 Mcp == 0
 
-M4Kinds(x) == IF x \in {"stateW", "debounce"} THEN StateKinds ELSE {"-"}
+M4Kinds(x) == IF x = "stateW" THEN StateKinds ELSE {"-"}
 
 \* A writer begins once in a live scope, after the hook's entry captured the
 \* handle, and lands at any later step. `hs` is the coordinator's scope when
@@ -1675,17 +1673,12 @@ M4Begin(x) ==
 \* (`runtime.updateGitGuardStatus`, `syncGitGuardRecord`,
 \* `markGitGuardCacheUnknown`) after the pipeline's awaits, each behind
 \* `writeSession.guardedWrite`, the handle `handleToolResult` captured at
-\* entry. A debounced call re-enters `handleToolResult` from the timer
-\* (`scheduleDebounced`); the re-entry keeps the entry's handle through
-\* `_sessionGeneration` ("debounceEntryCapture", #3596 G), and without it
-\* captures at timer time. The fence is the scope's session: a `/tree` moves no
+\* entry. The fence is the scope's session: a `/tree` moves no
 \* worklist, so "stateWBranchFence" drops a live scope's own record (I3).
 LandState(x) ==
-    /\ x \in {"stateW", "debounce"} /\ x \in Writers /\ mw[x].pc = "flight"
+    /\ x = "stateW" /\ x \in Writers /\ mw[x].pc = "flight"
     /\ LET w == mw[x]
-           captured == IF x = "debounce" THEN Has("debounceEntryCapture")
-                       ELSE Has("entryCapture")
-           hs == IF captured THEN w.s ELSE last
+           hs == IF Has("entryCapture") THEN w.s ELSE last
            ok == st[hs] = "live" /\ (Has("stateWBranchFence") => ep[hs] = w.ep)
        IN
        /\ co' = IF ok THEN [co EXCEPT ![last] = @ \cup {[k |-> w.k, o |-> w.s]}]
@@ -1955,7 +1948,7 @@ Next ==
     \/ LandAdvisory /\ UNCHANGED <<r2V, m4V>>
     \/ (\E t \in Tickets : RegLand(t) /\ UNCHANGED r2V) /\ UNCHANGED m4V
     \/ \E x \in M4Writers : x \in Writers /\ M4Begin(x)
-    \/ \E x \in {"stateW", "debounce"} : LandState(x)
+    \/ \E x \in {"stateW"} : LandState(x)
     \/ LandBridge
     \/ LandPark
     \/ DeferOwn

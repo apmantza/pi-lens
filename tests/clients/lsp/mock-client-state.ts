@@ -64,7 +64,6 @@ export function createMockState(
 		shutdownOptions: undefined,
 		exitedAt: undefined,
 		connectionDisposed: false,
-		lastError: undefined,
 		connection: createMockConnection(),
 		// #6234: the evidence fields, built as createLSPClient builds them.
 		get evidence() {

@@ -1466,16 +1466,3 @@ export async function launchViaNode(
 ): Promise<LSPProcess> {
 	return launchLSP(process.execPath, [scriptPath, ...args], options);
 }
-
-/**
- * Spawn via Python module
- */
-export async function launchViaPython(
-	moduleName: string,
-	args: string[] = [],
-	options: SpawnOptions = {},
-): Promise<LSPProcess> {
-	// On Windows, prefer 'py' launcher, fall back to 'python'
-	const pythonCmd = process.platform === "win32" ? "py" : "python3";
-	return launchLSP(pythonCmd, ["-m", moduleName, ...args], options);
-}

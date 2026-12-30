@@ -1371,6 +1371,15 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"notes the absence.",
 		owner: "#2523 slice 2",
 	},
+	"clients/runtime-tool-call.ts#handleToolCallImpl:d02155c8~70c4d835": {
+		family: "hook-await",
+		site: "unbudgeted-hook",
+		reason:
+			"`lookForGoneBlockedFiles` (#6746) is one `bounded()` call under the " +
+			"read-only tool_result budget and the call's signal; it is a function " +
+			"of its own so that its bound has its own key beside the HEAD look's.",
+		owner: "#6746",
+	},
 	"clients/runtime-tool-call.ts#handleToolCallImpl:d7b23cdc~630803e2": {
 		family: "hook-await",
 		site: "unbudgeted-hook",
@@ -1402,17 +1411,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"which is 3x the edit budget on its own.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-tool-result.ts#flushDebouncedToolResults:f0b9e5ad~07c5adfc":
-		{
-			family: "hook-await",
-			site: "tool_result_edit",
-			reason:
-				"`flushDebouncedToolResults` joins every debounced pipeline " +
-				"with `Promise.all` and no aggregate bound. It is awaited from " +
-				"agent_end (index.ts:2670) and turn_end (index.ts:2872) as " +
-				"well, so its cost lands in three budgets.",
-			owner: "#2523 slice 2",
-		},
 	"clients/runtime-tool-result.ts#handleToolResult:3558e68d~2dc0b6be": {
 		family: "hook-await",
 		site: "tool_result_edit",
@@ -1931,24 +1929,6 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`readSessionHeaderId` (#3521, moved by #3612): the parent session " +
 			"file's header line, read only when the hand-off falls back to the " +
 			"parent's sidecar; the same file I/O as the `adoptHandoff` entry.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:69dd02da~0e26f7e0": {
-		family: "hook-await",
-		site: "agent_end",
-		reason:
-			"`flushDebouncedToolResults` — #2523's agent_end entry " +
-			"(index.ts:2670): it re-enters the full pipeline unbounded, and " +
-			"agent_end's measured p90 is 10043ms against a 1000ms budget.",
-		owner: "#2523 slice 2",
-	},
-	"index.ts#activateExtension:69dd02da~a84dc9db": {
-		family: "hook-await",
-		site: "turn_end",
-		reason:
-			"`flushDebouncedToolResults` on the turn_end path: the same " +
-			"unbounded pipeline re-entry as the agent_end copy, under the " +
-			"3000ms turn_end budget.",
 		owner: "#2523 slice 2",
 	},
 	"index.ts#activateExtension:6cb74f81~1f6fe236": {
@@ -3045,6 +3025,15 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"of its own, so the look borrows the read-only tool_result budget " +
 			"(500 ms); that wall bound is always live.",
 	},
+	"call:clients/runtime-tool-call.ts#lookForGoneBlockedFiles:6ec6083f~a6535d16":
+		{
+			work: "outlives:publishGoneBlockedFiles publish (a cut look still carries the record; the gate refuses once meanwhile)",
+			signal:
+				"The look for missing blocked files (#6746) takes the tool_call's " +
+				"ctx.signal, absent only in a harness. #2523 gives tool_call no budget " +
+				"of its own, so the look borrows the read-only tool_result budget " +
+				"(500 ms); that wall bound is always live.",
+		},
 	"call:clients/runtime-tool-result.ts#ensureToolResultClients:2b57f8b9~b4f8a98d":
 		{
 			work: "outlives:bootstrap singleton load",

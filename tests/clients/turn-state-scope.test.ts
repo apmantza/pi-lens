@@ -24,10 +24,7 @@ import {
 	cascadeCellFor,
 	RuntimeCoordinator,
 } from "../../clients/runtime-coordinator.js";
-import {
-	flushDebouncedToolResults,
-	handleToolResult,
-} from "../../clients/runtime-tool-result.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import {
 	beginScope,
@@ -79,11 +76,8 @@ describe("#6296 slice 2 turn state belongs to its session scope", () => {
 	let cacheManager: CacheManager;
 	let secondary: SessionScope;
 	let contentSeq = 0;
-	let previousDebounce: string | undefined;
 
 	beforeEach(async () => {
-		previousDebounce = process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-		process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = "0";
 		env = setupTestEnvironment("pi-lens-6296-s2-");
 		resetDegradationLedger();
 		runtime = new RuntimeCoordinator();
@@ -98,10 +92,6 @@ describe("#6296 slice 2 turn state belongs to its session scope", () => {
 	});
 
 	afterEach(async () => {
-		await flushDebouncedToolResults();
-		if (previousDebounce === undefined)
-			delete process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS;
-		else process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = previousDebounce;
 		retireScope(secondary, "test");
 		env.cleanup();
 	});

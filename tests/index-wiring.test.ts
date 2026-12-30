@@ -1466,9 +1466,18 @@ describe("hook handler crash surfacing (#2884)", () => {
 		const pi = createPiMock();
 		extension(pi.asExtensionAPI());
 
-		await expect(
-			pi.emit("agent_end", { messages: [] }, makeCtxWhoseSignalCrashes("ae")),
-		).rejects.toThrow("probe: ae boom");
+		// `agent_end` reads no `signal`; its guarded read is `ui`.
+		const ctx = makeCtx({ cwd: tmp, sessionId: "ae" });
+		Object.defineProperty(ctx, "ui", {
+			configurable: true,
+			get() {
+				throw new Error("probe: ae boom");
+			},
+		});
+
+		await expect(pi.emit("agent_end", { messages: [] }, ctx)).rejects.toThrow(
+			"probe: ae boom",
+		);
 
 		expectCrashRecorded("agent_end");
 	});

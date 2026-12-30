@@ -478,7 +478,6 @@ describe("#1590 post-autofix instruction has one author", () => {
 					runtime,
 					fixingBiome(() => "const a = 1;\n"),
 				),
-				_bypassDebounce: true,
 				_autofixMode: "immediate",
 				event: {
 					toolName: "edit",
