@@ -108,7 +108,11 @@ import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { handleToolResult } from "../../../clients/runtime-tool-result.js";
 import { HOOK_WALL_BUDGET_MS } from "../../../clients/hook-budgets.js";
-import { reconcileScanDiagnostics } from "../../../clients/widget-state.js";
+import {
+	getFileDiagnostics,
+	isBlocking,
+	reconcileScanDiagnostics,
+} from "../../../clients/widget-state.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -3072,6 +3076,8 @@ interface ReplayStep {
 	when: string;
 	atMs: number;
 	messages: string[];
+	/** The one 0-based span every message is at; else message N is on line N. */
+	at?: { line: number; endLine: number };
 	/** A second publication for the same text, after a progress that begins
 	 *  with the title `notice`. */
 	then?: { atMs: number; messages: string[]; notice?: string };
@@ -3116,14 +3122,14 @@ function simReplayServer(
 			void peer.sendNotification("textDocument/publishDiagnostics", {
 				uri,
 				...(!versionless && { version }),
-				diagnostics: messages.map((message, line) => ({
+				diagnostics: messages.map((message, row) => ({
 					severity: message.startsWith("WARN") ? 2 : 1,
 					source,
 					code: "1",
 					message,
 					range: {
-						start: { line, character: 0 },
-						end: { line, character: 1 },
+						start: { line: step.at?.line ?? row, character: 0 },
+						end: { line: step.at?.endLine ?? row, character: 1 },
 					},
 				})),
 			});
@@ -3243,19 +3249,26 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 	const clocked = <T>(step: Promise<T>): Promise<T> =>
 		vi.isFakeTimers() ? onFakedClock(step) : step;
 
-	async function edit(content: string): Promise<string> {
+	async function edit(content: string, changed?: number[]): Promise<string> {
 		// The faked clock runs ahead of the disk: give the write its time, past
 		// what the freshness gate forgives, as a real write leaves it.
 		if (vi.isFakeTimers())
 			await vi.advanceTimersByTimeAsync(MTIME_DRIFT_TOLERANCE_MS + 10);
 		fs.writeFileSync(file, content);
 		if (vi.isFakeTimers()) fs.utimesSync(file, new Date(), new Date());
+		// A write names the whole file; an edit names `changed` (1-based).
+		const lines = content.split("\n");
 		const returned = await clocked(
 			handleToolResult({
 				event: {
-					toolName: "write",
+					toolName: changed ? "edit" : "write",
 					input: { path: file, content },
 					content: [{ type: "text", text: "ok" }],
+					...(changed && {
+						details: {
+							diff: changed.map((n) => `+  ${n} ${lines[n - 1]}`).join("\n"),
+						},
+					}),
 				},
 				getFlag: (name: string) => noDelta && name === "no-delta",
 				dbg: () => {},
@@ -4313,9 +4326,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			expect(await answered({})).toEqual([]);
 			// The gate leaves the pair to turn end, which counts and consumes it.
 			if (read === commitBlocked)
-				expect(pairStore.peekLatePrimaryPairsToSettle(() => true)).toHaveLength(
-					1,
-				);
+				expect(pairStore.peekLatePrimaryPairsToSettle(true)).toHaveLength(1);
 			expect(await commitBlocked()).toBe(false);
 		});
 
@@ -4537,7 +4548,7 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 		/** Until the client holds the answer the aux pair is still owed. */
 		async function release() {
 			const pair = pairStore
-				.peekLatePrimaryPairsToSettle(() => true)
+				.peekLatePrimaryPairsToSettle(true)
 				.find((candidate) => candidate.role !== "primary")!;
 			let publishedAt = 0;
 			const read = async () => {
@@ -4649,6 +4660,66 @@ describe("a late answer settles the error an edit recorded (#6417)", () => {
 			await release();
 			expect(await commitBlocked()).toBe(true);
 			expect(auxRows()).toEqual(["ast-grep: ERR-TWO"]);
+		});
+
+		// Recurrence (#3897, #4481): a late `ast-grep` error on a line the write
+		// did not change held the commit, which the same error on time does not.
+		const lines = (b: string) =>
+			`export const a: number = 'x';\nexport const b = ${b};\nexport const c = 0;\n`;
+		const spanned = (line: number, endLine = line): ReplayStep => ({
+			...late("'x'", ["ERR-ONE"]),
+			at: { line, endLine },
+		});
+
+		it.each([
+			["an untouched line", spanned(0), [2], false],
+			["an edited line", spanned(0), [1], true],
+			["a match the edit sits inside", spanned(0, 2), [2], true],
+		])(
+			"asks the edit-scope rule of a late ast-grep error on %s",
+			async (_name, step, changed, held) => {
+				await start("ast-grep", [step]);
+				await edit(lines("7"), changed);
+				await release();
+				expect(await commitBlocked()).toBe(held);
+				expect(auxRows()).toEqual(held ? ["ast-grep: ERR-ONE"] : []);
+				expect(await turnEnd()).toContain("ERR-ONE");
+				expect(await commitBlocked()).toBe(held);
+			},
+		);
+
+		it("counts the lines of every write the answer is still owed for", async () => {
+			// Else the in-process scan stands in at the second write and drops the
+			// pair; it does not for a language ast-grep's server has and it lacks.
+			fs.writeFileSync(
+				path.join(env.tmpDir, ".pi-lens.json"),
+				JSON.stringify({ dispatch: { disabledRunners: ["ast-grep-napi"] } }),
+			);
+			await start("ast-grep", [spanned(0)]);
+			await edit(lines("7"), [1]);
+			await edit(lines("8"), [2]);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+		});
+
+		it("keeps a recorded error that a later answer reports outside the edit", async () => {
+			await start("ast-grep", [
+				{ when: "b = 7", atMs: 5, messages: ["ERR-ONE", "ERR-TWO"] },
+				late("b = 8", ["ERR-ONE"]),
+			]);
+			await edit(lines("7"), [1, 2]);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE", "ast-grep: ERR-TWO"]);
+			await edit(lines("8"), [3]);
+			await release();
+			expect(await commitBlocked()).toBe(true);
+			expect(auxRows()).toEqual(["ast-grep: ERR-ONE"]);
+			// The footer's row stays the blocker: the advisory copy is not its
+			// replacement.
+			expect(
+				getFileDiagnostics(file)
+					?.filter(isBlocking)
+					.map((d) => d.message),
+			).toEqual(["ERR-ONE"]);
 		});
 
 		it("keeps one row for an error told on time and then late", async () => {

@@ -45,8 +45,12 @@ import {
 } from "./lsp/pending-aux-coverage.js";
 import type { DeferredBlockerRecording } from "./deferred-runner-blockers.js";
 import { hashContentBytes } from "./content-stamp.js";
-import { markLateAnswerRows, startsRequest } from "./dispatch/late-delta.js";
-import type { Diagnostic } from "./dispatch/types.js";
+import {
+	changedLinesFor,
+	markLateAnswerRows,
+	startsRequest,
+} from "./dispatch/late-delta.js";
+import { type Diagnostic, isOutsideEditScope } from "./dispatch/types.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { stampLineHashes } from "./line-alignment.js";
 import { normalizeMapKey, pathsEqual, toDisplayPath } from "./path-utils.js";
@@ -148,6 +152,11 @@ interface LateAnswerFindings {
 	aboutHash?: string | undefined;
 	/** #6094: found before the last edit, with nothing published since. */
 	carried?: boolean;
+	/**
+	 * #3897: blockers the edit-scope rule withheld. `kept` holds them as
+	 * advisory errors; here they are still observed, so a recorded one stays.
+	 */
+	outOfEditScope?: Diagnostic[];
 }
 
 /**
@@ -363,6 +372,8 @@ function judgeLateFindings(args: {
 		normalizeMapKey(pair.filePath),
 		isPrimaryPair ? undefined : { tool: pair.serverId },
 	);
+	// Conversion maps 1:1, and the re-tag keeps the objects.
+	const rangeOf = new Map(converted.map((d, i) => [d, anchored[i]?.range]));
 	const retained = isPrimaryPair
 		? converted
 		: retagAuxiliaryDiagnostics(converted, anchored, content ?? "", {
@@ -393,10 +404,24 @@ function judgeLateFindings(args: {
 		filePath: pair.filePath,
 		content,
 	});
+	const changedLines = changedLinesFor(pair.filePath, content ?? "");
+	const outOfEditScope = kept.filter((d) =>
+		isOutsideEditScope(d, rangeOf.get(d), changedLines),
+	);
 	return {
 		kind: "answered",
 		live: gate.live.length,
-		kept,
+		kept: kept.map((d) =>
+			outOfEditScope.includes(d)
+				? {
+						...d,
+						semantic: "warning" as const,
+						severity: "warning" as const,
+						reportedSeverity: "error" as const,
+					}
+				: d,
+		),
+		...(outOfEditScope.length > 0 && { outOfEditScope }),
 		suppressed,
 		auxSuppressed,
 		missing,
@@ -632,7 +657,10 @@ function mayRetireRecorded(
 export function reconcileLateAnswer(
 	runtime: RuntimeCoordinator,
 	pair: PendingAuxCoverageEntry,
-	answer: Pick<LateAnswerFindings, "kept" | "partial" | "aboutHash">,
+	answer: Pick<
+		LateAnswerFindings,
+		"kept" | "partial" | "aboutHash" | "outOfEditScope"
+	>,
 	sessionId?: string,
 ): { recorded: number; retired: number } {
 	const { filePath, serverId, markedAtMs } = pair;
@@ -657,17 +685,14 @@ export function reconcileLateAnswer(
 		.find((entry) => pathsEqual(entry.filePath, filePath))?.writeOrder;
 	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
 		serverId,
-		observed: kept.flatMap((d) =>
-			d.semantic === "blocking"
-				? [
-						{
-							...d,
-							runnerId: d.runnerId ?? serverId,
-							serverId: d.serverId ?? serverId,
-						},
-					]
-				: [],
-		),
+		observed: [
+			...kept.filter((d) => d.semantic === "blocking"),
+			...(answer.outOfEditScope ?? []),
+		].map((d) => ({
+			...d,
+			runnerId: d.runnerId ?? serverId,
+			serverId: d.serverId ?? serverId,
+		})),
 		markedAtMs,
 		sha256: diskHash,
 	});
@@ -675,16 +700,21 @@ export function reconcileLateAnswer(
 	// answer replaces this server's rows there, as a write of the edit whose
 	// record it narrowed: a later scan or neighbor check stands. A record a late
 	// answer started has no order, and never reached the widget.
+	const withheld = new Set(answer.outOfEditScope?.map(lateFindingKey));
 	if (retired > 0 && writeOrder !== undefined)
 		recordDeferredRunnerOutcome(
 			filePath,
 			"lsp",
-			kept.map((d) => ({ ...d, runnerId: "lsp", serverId })),
+			// As on time: a withheld blocker is no incoming row, only observed.
+			kept
+				.filter((d) => !withheld.has(lateFindingKey(d)))
+				.map((d) => ({ ...d, runnerId: "lsp", serverId })),
 			writeOrder,
 			"keep",
 			{
 				replaceRunnerRows: false,
 				answeredServerIds: [serverId],
+				outOfEditScope: answer.outOfEditScope,
 				finishSnapshot: false,
 				observedAt: markedAtMs,
 			},
@@ -886,7 +916,7 @@ export async function absorbLatePrimaryBlockers(
 		retiredFiles: string[];
 	}
 > {
-	const pairs = peekLatePrimaryPairsToSettle(() => true);
+	const pairs = peekLatePrimaryPairsToSettle(true);
 	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
 	const service = peekOwnedLspService<LateAnswerService>();
 	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };

@@ -881,14 +881,14 @@ export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
 /**
  * Every primary pair a newer answer can settle, without draining: the
  * pending ones and (#6206) the delivered blockers kept for their release.
- * #6417: and an auxiliary pair `holdsRow` admits; the commit-gate absorb
- * (#3897) admits every one. Turn end still owns delivery.
+ * With `includeAuxiliary` (#3897, the
+ * commit-gate absorb) every auxiliary pair too. Turn end still owns delivery.
  */
 export function peekLatePrimaryPairsToSettle(
-	holdsRow?: (pair: PendingAuxCoverageEntry) => boolean,
+	includeAuxiliary = false,
 ): PendingAuxCoverageEntry[] {
 	return [...pending.values()].filter(
-		(pair) => pair.role === "primary" || holdsRow?.(pair) === true,
+		(pair) => includeAuxiliary || pair.role === "primary",
 	);
 }
 
