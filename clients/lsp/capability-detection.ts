@@ -7,6 +7,7 @@ import { lstat } from "node:fs/promises";
 import { minimatch } from "../deps/minimatch.js";
 import { decodeFileUri, toPosix } from "../path-utils.js";
 import type {
+	DynamicRegistration,
 	LSPOperationSupport,
 	LSPWorkspaceDiagnosticsSupport,
 } from "./client.js";
@@ -301,4 +302,77 @@ async function probeRenameEntityKind(
 		}
 	}
 	return undefined;
+}
+
+// Methods that can be registered dynamically and map to operationSupport keys
+const DYNAMIC_OPERATION_METHOD_MAP: Record<string, keyof LSPOperationSupport> =
+	{
+		"textDocument/definition": "definition",
+		"textDocument/typeDefinition": "typeDefinition",
+		"textDocument/declaration": "declaration",
+		"textDocument/references": "references",
+		"textDocument/hover": "hover",
+		"textDocument/signatureHelp": "signatureHelp",
+		"textDocument/documentSymbol": "documentSymbol",
+		"workspace/symbol": "workspaceSymbol",
+		"textDocument/codeAction": "codeAction",
+		"textDocument/rename": "rename",
+		"textDocument/implementation": "implementation",
+		"textDocument/prepareCallHierarchy": "callHierarchy",
+	};
+
+/**
+ * What the registrations standing now change. `support` is set only when the
+ * diagnostics support is replaced, `startsPull` when it moved to pull.
+ */
+export function readDynamicCapabilities(
+	registrations: readonly DynamicRegistration[],
+	current: LSPWorkspaceDiagnosticsSupport,
+	staticDiagnosticsMode: LSPWorkspaceDiagnosticsSupport["mode"],
+): {
+	support?: LSPWorkspaceDiagnosticsSupport;
+	startsPull: boolean;
+	operations: (keyof LSPOperationSupport)[];
+} {
+	const registeredMethods = new Set(registrations.map((r) => r.method));
+
+	const hasDynamicPull =
+		registeredMethods.has("textDocument/diagnostic") ||
+		registeredMethods.has("workspace/diagnostic");
+
+	let support: LSPWorkspaceDiagnosticsSupport | undefined;
+	if (hasDynamicPull) {
+		support = {
+			advertised: true,
+			mode: "pull",
+			// #1667: the spec declares workspace pull as
+			// `registerOptions.workspaceDiagnostics` on a `textDocument/diagnostic`
+			// registration; the method name is a fallback for servers that register
+			// it anyway. pi-lens sends no workspace pull: the nightly matrix
+			// reports this.
+			workspaceDiagnostics:
+				registrations.some((r) => r.workspaceDiagnostics === true) ||
+				registeredMethods.has("workspace/diagnostic"),
+			diagnosticProviderKind: "dynamic",
+		};
+	} else if (
+		staticDiagnosticsMode === "push-only" &&
+		current.diagnosticProviderKind === "dynamic"
+	) {
+		// Was only dynamically registered, now unregistered — revert to push-only
+		support = {
+			advertised: false,
+			mode: "push-only",
+			workspaceDiagnostics: false,
+			diagnosticProviderKind: "none",
+		};
+	}
+
+	return {
+		...(support ? { support } : {}),
+		startsPull: hasDynamicPull && current.mode !== "pull",
+		operations: Object.entries(DYNAMIC_OPERATION_METHOD_MAP)
+			.filter(([method]) => registeredMethods.has(method))
+			.map(([, key]) => key),
+	};
 }

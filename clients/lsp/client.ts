@@ -177,6 +177,7 @@ import {
 	detectOperationSupport,
 	detectWorkspaceDiagnosticsSupport,
 	fileOperationFiltersMatch,
+	readDynamicCapabilities,
 	type LSPFileOperationFilter,
 	readFileOperationRegistrations,
 	readRawCapabilityKeys,
@@ -2759,65 +2760,15 @@ function buildContentChanges(
 	];
 }
 
-// Methods that can be registered dynamically and map to operationSupport keys
-const DYNAMIC_OPERATION_METHOD_MAP: Record<string, keyof LSPOperationSupport> =
-	{
-		"textDocument/definition": "definition",
-		"textDocument/typeDefinition": "typeDefinition",
-		"textDocument/declaration": "declaration",
-		"textDocument/references": "references",
-		"textDocument/hover": "hover",
-		"textDocument/signatureHelp": "signatureHelp",
-		"textDocument/documentSymbol": "documentSymbol",
-		"workspace/symbol": "workspaceSymbol",
-		"textDocument/codeAction": "codeAction",
-		"textDocument/rename": "rename",
-		"textDocument/implementation": "implementation",
-		"textDocument/prepareCallHierarchy": "callHierarchy",
-	};
-
 export function applyDynamicCapabilities(state: LSPClientState): void {
-	const registrations = [...state.dynamicRegistrations.values()];
-	const registeredMethods = new Set(registrations.map((r) => r.method));
-
-	const hasDynamicPull =
-		registeredMethods.has("textDocument/diagnostic") ||
-		registeredMethods.has("workspace/diagnostic");
-
-	if (hasDynamicPull) {
-		const wasPull = state.workspaceDiagnosticsSupport.mode === "pull";
-		state.workspaceDiagnosticsSupport = {
-			advertised: true,
-			mode: "pull",
-			// #1667: the spec declares workspace pull as
-			// `registerOptions.workspaceDiagnostics` on a `textDocument/diagnostic`
-			// registration; the method name is a fallback for servers that register
-			// it anyway. pi-lens sends no workspace pull: the nightly matrix
-			// reports this.
-			workspaceDiagnostics:
-				registrations.some((r) => r.workspaceDiagnostics === true) ||
-				registeredMethods.has("workspace/diagnostic"),
-			diagnosticProviderKind: "dynamic",
-		};
-		if (!wasPull) state.diagnosticEmitter.emit(PULL_REGISTERED);
-	} else if (
-		state.staticDiagnosticsMode === "push-only" &&
-		state.workspaceDiagnosticsSupport.diagnosticProviderKind === "dynamic"
-	) {
-		// Was only dynamically registered, now unregistered — revert to push-only
-		state.workspaceDiagnosticsSupport = {
-			advertised: false,
-			mode: "push-only",
-			workspaceDiagnostics: false,
-			diagnosticProviderKind: "none",
-		};
-	}
-
-	for (const [method, key] of Object.entries(DYNAMIC_OPERATION_METHOD_MAP)) {
-		if (registeredMethods.has(method)) {
-			state.operationSupport[key] = true;
-		}
-	}
+	const read = readDynamicCapabilities(
+		[...state.dynamicRegistrations.values()],
+		state.workspaceDiagnosticsSupport,
+		state.staticDiagnosticsMode,
+	);
+	if (read.support) state.workspaceDiagnosticsSupport = read.support;
+	if (read.startsPull) state.diagnosticEmitter.emit(PULL_REGISTERED);
+	for (const key of read.operations) state.operationSupport[key] = true;
 }
 
 /**
