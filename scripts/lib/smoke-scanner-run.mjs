@@ -449,6 +449,10 @@ async function turnRows(spec, { push, threw, tool }) {
 
 if (isMainModule(import.meta.url)) {
 	const [tool, root, out] = process.argv.slice(2);
+	if (!SCANNER_EVENTS[tool]) {
+		console.error("usage: smoke-scanner-run.mjs <tool> <root> <out.json>");
+		process.exit(2);
+	}
 	await adoptFixtureProjectTrust({ repoRoot });
 	fs.writeFileSync(out, JSON.stringify(await fullScan(tool, root)));
 	process.exit(0);
