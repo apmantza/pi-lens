@@ -39,6 +39,7 @@ import { CHECKED_BY_FIXTURE } from "../support/dispatch-verdict.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hashContentBytes } from "../../clients/content-stamp.js";
 import { CacheManager } from "../../clients/cache-manager.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { formatDiagnostics } from "../../clients/dispatch/utils/format-utils.js";
@@ -392,7 +393,11 @@ describe("#4733 r2: the pipeline marks a whole-file verdict only for a dispatch 
 			],
 		];
 		const kept: Array<[string, boolean]> = [];
-		for (const [label, dispatch] of dispatches) {
+		const settled: string[] = [];
+		for (const [label, dispatch, carried] of [
+			...dispatches.map((cell) => [...cell, false] as const),
+			...dispatches.map((cell) => [...cell, true] as const),
+		]) {
 			const { runtime, cacheManager } = newSession();
 			cacheManager.writeCache(
 				"turn-end-findings",
@@ -411,6 +416,20 @@ describe("#4733 r2: the pipeline marks a whole-file verdict only for a dispatch 
 				},
 				tmpDir,
 			);
+			// #6746: a blocker only that record knew, carried to this path. It names
+			// no runner, so only the whole-file verdict may end it.
+			if (carried) {
+				const gone = path.join(tmpDir, "gone.yaml");
+				runtime.blockers.adoptMissingBlocker(
+					{
+						filePath: gone,
+						summary: "held a blocker",
+						recordedHash: hashContentBytes(Buffer.from("replicas: 2\n")),
+					},
+					undefined,
+				);
+				runtime.blockers.carryMovedBlockers(() => [edited]);
+			}
 			vi.mocked(dispatchLintWithResult).mockResolvedValue(dispatch as never);
 			// Each cell writes the same bytes; index.ts' turn_start clears the
 			// already-analysed latch that would otherwise skip the dispatch.
@@ -425,6 +444,10 @@ describe("#4733 r2: the pipeline marks a whole-file verdict only for a dispatch 
 					content: [{ type: "text", text: "base" }],
 				},
 			} as never);
+			if (carried) {
+				if (!runtime.blockers.hasInlineBlocker(edited)) settled.push(label);
+				continue;
+			}
 			kept.push([
 				label,
 				cacheManager.readCache<{ blockerContent?: string }>(
@@ -440,5 +463,6 @@ describe("#4733 r2: the pipeline marks a whole-file verdict only for a dispatch 
 			["no primary checked the file", true],
 			["every running runner answered", false],
 		]);
+		expect(settled).toEqual(["every running runner answered"]);
 	});
 });

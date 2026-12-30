@@ -1530,6 +1530,24 @@ export async function captureGitDirtyPaths(
 }
 
 /**
+ * #6746: where a file that left the checkout can be now, by `git status`: every
+ * path that differs from HEAD, and of those the ones HEAD does not have.
+ * `undefined` when git could not answer, which is no evidence of a deletion.
+ */
+export async function listGitArrivals(
+	root: string,
+): Promise<{ changed: string[]; created: string[] } | undefined> {
+	const read = await readGitStatusEntries({ cwd: root });
+	if (read.verdict === "unknown") return undefined;
+	return {
+		changed: read.entries.map((entry) => entry.absPath),
+		created: read.entries.flatMap(({ status, absPath }) =>
+			/[?ARC]/.test(status) ? [absPath] : [],
+		),
+	};
+}
+
+/**
  * The paths that were dirty before a command and are clean after it (#4502):
  * the files a same-HEAD discard reverted. `undefined` when git could not answer
  * now, so the caller resyncs nothing rather than guessing.
