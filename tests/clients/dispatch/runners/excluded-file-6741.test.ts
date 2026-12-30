@@ -475,8 +475,9 @@ describe("a refused exclude flag never costs the format (#6741)", () => {
 		expect(ran.result).toMatchObject({ outcome: "formatted" });
 		expect(ran.bytes).toBe("x = 1\n");
 		expect(ran.runs).toBe(2);
+		expect(JSON.stringify(getDegradationSummary())).toContain("formatter-skip");
 		expect(JSON.stringify(getDegradationSummary())).toContain(
-			`the run with  failed; formatted without it`,
+			`the run with ${row[1]} failed; formatted without it`,
 		);
 	});
 

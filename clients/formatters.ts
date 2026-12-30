@@ -199,7 +199,7 @@ export interface FormatterInfo {
 	 * completes and fails is run once more without it, and that answer counts
 	 * (#6741). An excluded file exits 0 with it and is never run again.
 	 */
-	excludeFlag?: string;
+	excludeArg?: string;
 	/**
 	 * True when an exit-0 run's stderr says it read no file (#6558); `undefined`
 	 * when it does not say, which asks the formatter once more (#6735).
@@ -1215,7 +1215,7 @@ export const ruffFormatter: FormatterInfo = {
 	// --force-exclude: a file named here is rewritten past ruff's `exclude`
 	// without it (#6741). The other flags below of the same kind say the same.
 	command: ["ruff", "format", "--force-exclude", "$FILE"],
-	excludeFlag: "--force-exclude",
+	excludeArg: "--force-exclude",
 	extensions: [".py", ".pyi"],
 	// Strict (the #1337 default): `ruff format` exits 0 on a successful in-place
 	// rewrite and 2 on argument rejection / syntax error (verified, ruff 0.x:
@@ -1567,7 +1567,7 @@ export const terragruntHclFormatter: FormatterInfo = {
 export const phpCsFixerFormatter: FormatterInfo = {
 	name: "php-cs-fixer",
 	command: ["php-cs-fixer", "fix", "--path-mode=intersection", "$FILE"],
-	excludeFlag: "--path-mode=intersection",
+	excludeArg: "--path-mode=intersection",
 	extensions: [".php"],
 	// #2472: php-cs-fixer does NOT walk up parent directories looking for its
 	// own config the way prettier/biome/eslint do (verified against upstream
@@ -1676,7 +1676,7 @@ export const swiftformatFormatter: FormatterInfo = {
 export const styluaFormatter: FormatterInfo = {
 	name: "stylua",
 	command: ["stylua", "--respect-ignores", "$FILE"],
-	excludeFlag: "--respect-ignores",
+	excludeArg: "--respect-ignores",
 	extensions: [".lua"],
 	resolveCommand: managedFormatterResolver(
 		"stylua",
@@ -2721,22 +2721,22 @@ export async function formatFile(
 						: {}),
 				});
 			let spawned = await spawn();
-			const flag = formatter.excludeFlag;
+			const excludeArg = formatter.excludeArg;
 			// A timeout, abort or missing tool is cut short: no second run.
 			if (
-				flag &&
+				excludeArg &&
 				!processCutShort(spawned) &&
 				!okStatuses.includes(spawned.status as number)
 			) {
-				spawned = await spawn(cmd.slice(1).filter((arg) => arg !== flag));
+				spawned = await spawn(cmd.slice(1).filter((arg) => arg !== excludeArg));
 				if (
 					!processCutShort(spawned) &&
 					okStatuses.includes(spawned.status as number)
 				)
 					recordDegradationOnce({
 						kind: "formatter-skip",
-						subject: `formatter:`,
-						reason: `the run with  failed; formatted without it`,
+						subject: `formatter:${formatter.name}`,
+						reason: `the run with ${excludeArg} failed; formatted without it`,
 					});
 			}
 			if (
