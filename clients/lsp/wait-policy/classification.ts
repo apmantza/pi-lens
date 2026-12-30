@@ -9,6 +9,7 @@
 import { getServersForFileWithConfig } from "../config.js";
 import { isAuxiliary } from "../server-traits.js";
 import type { LSPService } from "../index.js";
+import type { LSPServerInfo } from "../server.js";
 import { getStrategy } from "./strategies.js";
 import type { LSPCapabilitySnapshot } from "./capability-snapshot.js";
 
@@ -67,27 +68,34 @@ export function classifyServerWaitTier(
 }
 
 /**
- * Resolve `filePath`'s PRIMARY (non-auxiliary) server id and its live
- * capability snapshot, or `undefined` when the file has no primary server
- * configured. The single place that decides what "this file's server" means
- * for wait-policy purposes — shared by {@link classifyCascadeWaitTier} and the
- * cascade-lane wrapper in `clients/lsp/cascade-tier.ts`, which needs the same
- * id/snapshot pair to apply its one cascade-only override.
+ * The language server that serves `filePath` now, with its live capability
+ * snapshot: the first non-auxiliary candidate that has one (#6708: an earlier
+ * candidate that cannot start has none, and a later one serves). With no live
+ * server yet, the first non-auxiliary candidate and no snapshot. `undefined`
+ * when the file has no language server configured. The single place that
+ * decides what "this file's server" means for the wait policy and the cascade.
  */
 export function resolvePrimaryServerForWaitPolicy(
 	filePath: string,
 	snapshots: Awaited<ReturnType<LSPService["getCapabilitySnapshots"]>>,
 ):
-	| { serverId: string; snapshot: LSPCapabilitySnapshot | undefined }
+	| {
+			serverId: string;
+			server: LSPServerInfo;
+			snapshot: LSPCapabilitySnapshot | undefined;
+	  }
 	| undefined {
 	const servers = getServersForFileWithConfig(filePath).filter(
 		(s) => !isAuxiliary(s),
 	);
-	const primary = servers[0];
+	const snapshotOf = (server: LSPServerInfo) =>
+		snapshots.find((s) => s.serverId === server.id);
+	const primary = servers.find(snapshotOf) ?? servers[0];
 	if (!primary) return undefined;
 	return {
 		serverId: primary.id,
-		snapshot: snapshots.find((s) => s.serverId === primary.id),
+		server: primary,
+		snapshot: snapshotOf(primary),
 	};
 }
 

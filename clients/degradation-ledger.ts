@@ -322,7 +322,8 @@ export type DegradationKind =
 	 * exporter edit does not need a new kind to be visible. #5675: the cascade
 	 * now re-sends the document once first; the record is still written when
 	 * that re-touch left the answer pre-edit or did not conclude, and its reason
-	 * says so.
+	 * says so. #6708: also counted when the capability read that says whether a
+	 * server can be asked again fails.
 	 */
 	| "cascade-pre-edit-answer"
 	/**

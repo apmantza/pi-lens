@@ -19,7 +19,9 @@ neighbour's server follows one publish model, chosen at Init from Models:
 
 Freshness is an epoch, not a clock: `epoch` counts the primary's edits, and
 a cache entry stamped with the current epoch was published after the edit
-the run is about (integration.ts `isPostEditObservation`, `ts > editSentAt` for an error, `ts > cascadeStart` for a clean answer).
+the run is about (integration.ts `isPostEditObservation`: `ts > cascadeStart`, and, for a server that cannot be
+asked again, an error with `ts > editSentAt`, #6708). Not modelled: an earlier edit's publish arriving after this
+edit was sent.
 
 Actions:
  - Edit: the primary's write and notify. Every neighbour's verdict may flip;

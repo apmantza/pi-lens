@@ -211,6 +211,7 @@ import {
 	resetLspLaunchAvailabilityGeneration,
 } from "./server.js";
 import {
+	answersUnchangedResend,
 	isAuxiliary,
 	type LspLaunchVariant,
 	serverTraits,
@@ -798,9 +799,9 @@ export interface LSPTouchFileOptions {
 	 * answer predates the edit: such a server republishes a dependent when its
 	 * own model changes, not when asked, and a re-sent document is the only
 	 * request it takes. Honoured per server, and only for a server declared
-	 * `resendRecheck: "rechecks"` (#4782): one that publishes nothing for
-	 * unchanged bytes would lose its cached answer with none coming. Honoured by a
-	 * touch that waits for diagnostics only; the whole-call skip of a
+	 * `resendRecheck` `rechecks` or `when-forced` (#4782, #6708): another may publish nothing for
+	 * unchanged bytes, and would lose its cached answer with none coming.
+	 * Honoured by a touch that waits for diagnostics only; the whole-call skip of a
 	 * `diagnostics: "none"` touch does not read it.
 	 */
 	resendUnchanged?: boolean;
@@ -5068,7 +5069,7 @@ export class LSPService {
 			const sendDecidedAt = Date.now();
 			const wantsResend = (entry: (typeof spawned)[number]): boolean =>
 				options.resendUnchanged === true &&
-				serverTraits(entry.info).resendRecheck === "rechecks";
+				answersUnchangedResend(serverTraits(entry.info).resendRecheck);
 			const sendsUnderWay = new Set(
 				spawned
 					.map((entry) => entry.client)
@@ -7263,8 +7264,8 @@ export class LSPService {
 								filePath,
 								snapshots,
 							);
-							// `classifyCascadeLaneTier` answers about THE file's primary
-							// (`getServersForFileWithConfig`'s first non-auxiliary entry), so the
+							// `classifyCascadeLaneTier` answers about the server serving
+							// the file (`resolvePrimaryServerForWaitPolicy`, #6709), so the
 							// verdict describes that one server. This path was measured to spawn
 							// exactly one non-auxiliary server per file, so the id check below is
 							// defensive rather than load-bearing — but a second outstanding server
@@ -8255,7 +8256,9 @@ export class LSPService {
 						reusedAnswer = {
 							serverId: entry.info.id,
 							publishedAt,
-							...(serverTraits(entry.info).resendRecheck === "rechecks" && {
+							...(answersUnchangedResend(
+								serverTraits(entry.info).resendRecheck,
+							) && {
 								rechecks: true as const,
 							}),
 						};
@@ -9350,7 +9353,13 @@ export class LSPService {
 				const client = this.state.clients.get(
 					`${server.id}:${normalizeMapKey(root)}`,
 				);
-				if (!client?.isAlive()) continue;
+				// #6709: a live client that declines this document does not serve it,
+				// as in `getWarmClientForFile` (#5957).
+				if (
+					!client?.isAlive() ||
+					!this.clientRegistry.servesDocument(server, filePath, client)
+				)
+					continue;
 				snapshots.push({
 					serverId: server.id,
 					root,
