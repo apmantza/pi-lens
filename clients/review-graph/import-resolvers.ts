@@ -135,7 +135,20 @@ function resolveDartPackage(
 	const [name, ...rest] = source.slice("package:".length).split("/");
 	for (const dir of walkUpDirs(path.dirname(filePath))) {
 		const manifest = path.join(dir, "pubspec.yaml");
-		if (!isFile(manifest)) continue;
+		if (!isFile(manifest)) {
+			// Only an absent manifest lets the walk go on (#6706); what is there
+			// but is no file fails the read below, on the record.
+			try {
+				if (!fs.statSync(manifest, { throwIfNoEntry: false })) continue;
+			} catch (err) {
+				recordDegradationOnce({
+					kind: "review-graph-manifest-unreadable",
+					subject: manifest,
+					reason: err instanceof Error ? err.message : String(err),
+				});
+				return [];
+			}
+		}
 		return pubspecName(manifest) === name
 			? firstExistingFile(cwd, [path.join(dir, "lib", ...rest)])
 			: [];

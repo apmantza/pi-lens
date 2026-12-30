@@ -337,6 +337,115 @@ describe("an unreadable pubspec.yaml (#6706)", () => {
 	});
 });
 
+// Recurrence: #6706 review F1, only a plain `import` gave a Dart edge.
+describe("every Dart directive that names a file gives an edge (#6706)", () => {
+	it.each([
+		["export", "export 'a.dart';\n"],
+		["conditional export", "export 's.dart' if (dart.library.io) 'a.dart';\n"],
+		["part", "part 'a.dart';\n"],
+		["deferred import", "import 'a.dart' deferred as d;\n"],
+		[
+			"conditional alternate",
+			"import 's.dart' if (dart.library.io) 'a.dart';\n",
+		],
+	])("%s", async (_name, source) => {
+		expect(
+			await neighbours({
+				files: {
+					"lib/a.dart": "int foo() => 1;\n",
+					"lib/s.dart": "int foo() => 0;\n",
+					"lib/b.dart": source,
+				},
+				exporter: "lib/a.dart",
+				importers: [],
+			}),
+		).toEqual(["lib/b.dart"]);
+	});
+
+	it("gives `part of` no edge back to its library", async () => {
+		expect(
+			await neighbours({
+				files: {
+					"lib/l.dart": "part 'a.dart';\n",
+					"lib/a.dart": "part of 'l.dart';\n",
+				},
+				exporter: "lib/l.dart",
+				importers: [],
+			}),
+		).toEqual([]);
+	});
+
+	it("selects a barrel, one hop, as the importer of what it exports", async () => {
+		expect(
+			await neighbours({
+				files: {
+					"lib/a.dart": "int foo() => 1;\n",
+					"lib/index.dart": "export 'a.dart';\n",
+					"lib/main.dart": "import 'index.dart';\n",
+				},
+				exporter: "lib/a.dart",
+				importers: [],
+			}),
+		).toEqual(["lib/index.dart"]);
+	});
+});
+
+// Recurrence: #6706 review F2, implementers and record users were not asked.
+describe("C# base lists and records are references (#6706)", () => {
+	it.each([
+		["class Base {}", "class D : Base {}"],
+		["interface IThing {}", "class E : IThing {}"],
+		["interface IThing {}", "struct S : IThing {}"],
+		["class Base<T> {}", "class D : Base<int> {}"],
+		["class Base {}", "class D : App.Base {}"],
+		["record Base(int X);", "record D(int Y) : Base(Y);"],
+		["record Rec(int X);", "class U { object o = new Rec(1); }"],
+	])("%s is used by %s", async (declared, use) => {
+		expect(
+			await neighbours({
+				files: {
+					"A.cs": `namespace App { ${declared} }\n`,
+					"B.cs": `namespace App { ${use} }\n`,
+				},
+				exporter: "A.cs",
+				importers: [],
+			}),
+		).toEqual(["B.cs"]);
+	});
+});
+
+// Recurrence: #6706 review A, a manifest that is no file was walked past.
+describe("a pubspec.yaml that is not a readable file (#6706)", () => {
+	it.each([
+		["directory", (at: string) => fs.mkdirSync(at)],
+		["symlink loop", (at: string) => fs.symlinkSync(at, at)],
+	])("stops the walk at a %s and records it", async (_name, block) => {
+		resetDegradationLedger();
+		const env = setupTestEnvironment("cascade-languages-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"pubspec.yaml": "name: app\n",
+				"lib/a.dart": "int foo() => 1;\n",
+				"pkg/bin/c.dart": "import 'package:app/a.dart';\n",
+			});
+			block(path.join(dir, "pkg", "pubspec.yaml"));
+			const exporter = path.join(dir, "lib/a.dart");
+			const graph = await buildOrUpdateGraph(
+				dir,
+				[exporter],
+				new FactStore("t"),
+			);
+			expect(computeImpactCascade(graph, exporter).neighborFiles).toEqual([]);
+			expect(getDegradationSummary().map((group) => group.kind)).toContain(
+				"review-graph-manifest-unreadable",
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
 describe("readSfcScript (#6706)", () => {
 	it("keeps every script at its line and column and blanks the rest", async () => {
 		const source =
