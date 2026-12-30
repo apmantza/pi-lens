@@ -661,7 +661,7 @@ function readJsonValues(stream: string): unknown[] | null {
 	let start = 0;
 	let inString = false;
 	for (let i = 0; i < stream.length; i++) {
-		const ch = stream[i];
+		const ch = stream.charAt(i);
 		if (inString) {
 			if (ch === "\\") i++;
 			else if (ch === '"') inString = false;

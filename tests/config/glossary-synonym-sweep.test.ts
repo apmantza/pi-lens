@@ -675,6 +675,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/cache/rule-cache.ts": 3,
 		"clients/call-graph.ts": 4,
 		"clients/codebase-model.ts": 3,
+		// #6772: govulncheck's own trace-frame field (a module's release).
+		"clients/govulncheck-client.ts": 5,
 		"clients/grammar-source.ts": 5,
 		// #6362: reads the host package manifest's literal version field and its
 		// host-floor release string; not a pi-lens generation identity.
