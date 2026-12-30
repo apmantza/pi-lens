@@ -1139,7 +1139,7 @@ function primaryCoverageNotice(
 
 	// These fallback runners provide type coverage when the primary group is
 	// unavailable. Keep this explicit until runner metadata owns this capability.
-	const TYPE_CAPABLE_FALLBACK_RUNNERS = new Set(["mypy"]);
+	const TYPE_CAPABLE_FALLBACK_RUNNERS = new Set(["mypy", "phpstan"]);
 	const fallbackChecked = checkedVerdict(
 		"fallback",
 		runnerLatencies.filter(

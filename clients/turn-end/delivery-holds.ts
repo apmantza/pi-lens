@@ -137,10 +137,6 @@ export function planDeliveryHolds(args: {
 			let delivered = 0;
 			let held = 0;
 			let dropped = 0;
-			// A session replaced mid-turn owns none of this state any more. Two
-			// callbacks are not owned state: an onHeld restore that carries its own
-			// captured-cell fence, and an onDropped loss record, which is process
-			// observability and must still be written.
 			const live = isCurrentSession();
 			for (const { hold, reached, keeps } of settled) {
 				if (reached) delivered += 1;
@@ -152,22 +148,55 @@ export function planDeliveryHolds(args: {
 						suppressed && hold.skipOnSuppressed ? undefined : hold.onDelivered;
 				else if (keeps) run = hold.onHeld;
 				else run = hold.onDropped;
-				if (
-					!live &&
-					run !== hold.onDropped &&
-					!(run === hold.onHeld && hold.onHeldSelfFenced)
-				)
-					continue;
-				if (!run) continue;
-				try {
-					run();
-				} catch (cause) {
-					onFault(cause);
-				}
+				runHold(hold, run, live, onFault);
 			}
 			return { delivered, held, dropped };
 		},
 	};
+}
+
+/**
+ * A session replaced mid-turn owns none of the held state any more. Two
+ * callbacks are not owned state: an `onHeld` restore that carries its own
+ * captured-cell fence, and an `onDropped` loss record, which is process
+ * observability and must still be written.
+ */
+function runHold(
+	hold: DeliveryHold,
+	run: (() => void) | undefined,
+	live: boolean,
+	onFault: (cause: unknown) => void,
+): void {
+	if (
+		!live &&
+		run !== hold.onDropped &&
+		!(run === hold.onHeld && hold.onHeldSelfFenced)
+	)
+		return;
+	try {
+		run?.();
+	} catch (cause) {
+		onFault(cause);
+	}
+}
+
+/**
+ * #6225: the turn end threw before its message was final, so none of its parts
+ * was told: every hold is held, or dropped when it cannot be kept or its
+ * session is gone.
+ */
+export function putBackDeliveryHolds(
+	holds: readonly DeliveryHold[],
+	live: boolean,
+	onFault: (cause: unknown) => void,
+): { held: number; dropped: number } {
+	let held = 0;
+	for (const hold of holds) {
+		const keeps = hold.canHold?.() ?? true;
+		if (keeps && (live || hold.onHeldSelfFenced)) held += 1;
+		runHold(hold, keeps ? hold.onHeld : hold.onDropped, live, onFault);
+	}
+	return { held, dropped: holds.length - held };
 }
 
 /**

@@ -45,6 +45,7 @@ import {
 } from "../lsp-document-symbols.js";
 import { isLspRequestTimeoutError } from "../lsp/request-timeout-error.js";
 import type { LSPSymbol } from "../lsp/client.js";
+import { onProcessExit, setIdleTimer } from "../module-copy-hooks.js";
 import {
 	isAtOrAboveHomeDir,
 	isUnderDir,
@@ -385,7 +386,7 @@ function scheduleWorkspaceGraphEviction(
 ): void {
 	clearWorkspaceGraphTimer(entry);
 	const epoch = workspaceCacheEpoch(key);
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		entry.idleTimer = undefined;
 		if (
 			_workspaceGraphCache.get(key) !== entry ||
@@ -394,7 +395,6 @@ function scheduleWorkspaceGraphEviction(
 			return;
 		evictWorkspaceGraph(key, entry);
 	}, reviewGraphIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 function touchWorkspaceGraph(key: string): void {
@@ -2814,7 +2814,15 @@ function getPersistWorker(): Worker | undefined {
 			handleWorkerDeath("persist worker script not found in any layout");
 			return undefined;
 		}
-		const worker = startGzipStageWorker(workerPath);
+		const worker = startGzipStageWorker(workerPath, {
+			isBusy: () =>
+				_workerRequests.size > 0 || _checkpointWorkerRequests.size > 0,
+			requestCount: () => _persistWorkerRequestId,
+			release: () => {
+				_persistWorker = undefined;
+				_persistWorkerHeapStatistics = null;
+			},
+		});
 		worker.on("message", handleWorkerMessage);
 		worker.on("error", (err: Error) => handleWorkerDeath(err.message));
 		worker.on("exit", (code) => {
@@ -2887,7 +2895,6 @@ function writePending(key: string): void {
 // Flush any pending writes synchronously at process teardown so a debounced
 // snapshot isn't lost. Sync writes only (no child spawn — see the teardown
 // libuv hazard); best-effort.
-let _persistExitHookInstalled = false;
 function flushPendingReviewGraphPersistsAtExit(): void {
 	const keys = new Set([
 		..._pendingPersist.keys(),
@@ -2908,12 +2915,6 @@ function flushPendingReviewGraphPersistsAtExit(): void {
 /** Test-only seam for the exit-hook ordering/durability contract. */
 export function flushReviewGraphPersistsForExitForTests(): void {
 	flushPendingReviewGraphPersistsAtExit();
-}
-
-function ensurePersistExitHook(): void {
-	if (_persistExitHookInstalled) return;
-	_persistExitHookInstalled = true;
-	process.once("exit", flushPendingReviewGraphPersistsAtExit);
 }
 
 // #950 review F3: a process that dies between a worker's staged write and its
@@ -3123,7 +3124,7 @@ function persistGraph(
 			persistence: persistenceMetadata,
 		},
 	});
-	ensurePersistExitHook();
+	onProcessExit(flushPendingReviewGraphPersistsAtExit);
 
 	const debounce = graphPersistDebounceMs();
 	const existing = _persistTimers.get(key);
@@ -3301,7 +3302,7 @@ function writeReviewGraphCheckpoint(
 		return;
 	}
 	sweepStaleStageFiles(cacheDir);
-	ensurePersistExitHook();
+	onProcessExit(flushPendingReviewGraphPersistsAtExit);
 	const id = ++_persistWorkerRequestId;
 	const stagePath = `${checkpointPath}.stage-${process.pid}-${generation}`;
 	_checkpointWorkerRequests.set(id, {

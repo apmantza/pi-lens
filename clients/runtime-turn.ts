@@ -93,6 +93,12 @@ import {
 	planDeliveryHolds,
 	stillReportedParked,
 } from "./turn-end/delivery-holds.js";
+import {
+	settleTurn,
+	type TakenByTurn,
+	type TurnExit,
+	type TurnWorklist,
+} from "./turn-end/settle.js";
 import type { TurnEndLaneContext, TurnEndLanePart } from "./turn-end/lane.js";
 import { isHardFailureSummary } from "./hard-failure-summary.js";
 import type { KnipClient, KnipIssue, KnipResult } from "./knip-client.js";
@@ -244,7 +250,7 @@ import {
 	cascadeStillPresentSince,
 	composeCascadeSection,
 	forgetCascadePendingNeighbor,
-	settleCascadePendingAfterWrite,
+	settleCascadeWrites,
 	formatCascadeNeighborDiagnostics,
 	listCascadePendingNeighbors,
 	markCascadeUnansweredPrimariesDelivered,
@@ -1293,6 +1299,17 @@ function driftCapNote(
 }
 
 export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
+	await settleTurn(deps, composeTurnEnd);
+}
+
+/**
+ * Read the turn's findings, compose its message and stage it. Every way out
+ * returns the exit it took; what that exit cleans up is `settleTurn`'s.
+ */
+async function composeTurnEnd(
+	deps: TurnEndDeps,
+	taken: TakenByTurn,
+): Promise<TurnExit> {
 	const {
 		ctxCwd,
 		getFlag,
@@ -1304,30 +1321,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		depChecker,
 		testRunnerClient,
 		sessionId,
-		sessionScope,
 		host = "pi",
 		owner,
 		resetLSPService,
-		resetFormatService,
 	} = deps;
-	const turnIndexAtDispatch = runtime.turnIndex;
-	const clearOwnedTurnState = (): void => {
-		if (runtime.turnIndex !== turnIndexAtDispatch) {
-			dbg(
-				`turn_end: retaining newer turn state (dispatch=${turnIndexAtDispatch}, current=${runtime.turnIndex})`,
-			);
-			return;
-		}
-		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
-	};
-	// #6226: this turn's own session's fixed marks. One coordinator serves
-	// concurrent sessions, and a secondary's turn end used to drop the
-	// primary's marks, so its next edit of the same file re-ran the autofix.
-	// A turn end with no session scope (the MCP route) clears every mark.
-	const clearOwnFixedThisTurn = (): void => {
-		if (sessionScope) runtime.fixedThisTurn.clear(sessionScope.scopeId);
-		else runtime.fixedThisTurn.clearAll();
-	};
 
 	// #449 slice 1: piggyback the instance-registry heartbeat on this existing
 	// per-turn touchpoint rather than adding a new timer/interval. Cheap (reads
@@ -1423,7 +1420,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		(turnState.files || turnState.owner || turnState.sessionId)
 	) {
 		dbg("turn_end: evicting stale turn-state owner");
-		clearOwnedTurnState();
+		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
 		turnState = cacheManager.readTurnState(cwd, turnStateSessionId);
 	}
 
@@ -1434,6 +1431,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// A secondary with no partition has no turn work. It must not borrow the
 	// legacy primary list merely because both activations share a project.
 	const files = ownFiles;
+	const worklist: TurnWorklist = {
+		cwd,
+		files: files.map((file) => path.resolve(cwd, file)),
+		owner: currentOwner,
+		sessionId: turnStateSessionId,
+	};
 
 	/**
 	 * Arm the session's LSP idle reset from this turn end: after a quiet turn
@@ -1532,6 +1535,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// #6162: set when only a stored late answer keeps a quiet turn going; that
 	// turn reads it and sends no request of its own.
 	let storedLateOnly = false;
+	// #5700 (B3): every turn end restarts the idle window. An edit turn used to
+	// cancel it and nothing armed it again, so a session whose last turn wrote a
+	// file kept its whole fleet; a read-only turn that delivered a carried
+	// cascade run armed nothing either (#6225). Re-arming replaces the pending
+	// timer and any rearm parked behind a workspace sweep (#1618), so a parked
+	// rearm cannot fire early against a session that went back to editing.
+	// #5737 (thread Q): a secondary session re-arms nothing.
+	if (!isSecondarySession) armLspIdleReset();
 	if (files.length === 0 && !runtime.hasCascadeRuns() && !isSecondarySession) {
 		// #4698: the one action this turn may still have taken is a disposition
 		// mark, and the policy pass that reconciles the commit-gate latch with it
@@ -1548,8 +1559,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (getFlag("lens-guard") && !runtime.gitGuardHasBlockers) {
 			retireSettledGitGuardRecord(runtime, cacheManager, cwd, sessionId);
 		}
-		armLspIdleReset();
-		resetFormatService();
 		// #3218 criterion 2: a retirement nobody has reported (a
 		// `lens_diagnostics` confirmation lands on exactly this turn) falls
 		// through to the composer like a carried runner finding.
@@ -1574,51 +1583,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				hook: "turn_end",
 				label: "stored-late-answer-peek",
 			});
-			if (stored !== true) return;
+			if (stored !== true) return { kind: "read-only" };
 			storedLateOnly = true;
 		}
 	}
-
-	// #5700 (B3): an edit turn restarts the idle window instead of cancelling
-	// it. It used to cancel and nothing armed it again, so a session whose last
-	// turn wrote a file kept its whole fleet. Re-arming replaces the pending
-	// timer and any rearm parked behind a workspace sweep (#1618), so a parked
-	// rearm cannot fire early against a session that went back to editing.
-	// #5737 (thread Q): a secondary session re-arms nothing, as the quiet path does.
-	if (files.length > 0 && !isSecondarySession) armLspIdleReset();
 
 	dbg(
 		`turn_end: ${files.length} file(s) modified, cycles: ${turnState.turnCycles}/${turnState.maxCycles}, access: ${access}, owner: ${gateOwnerLabel}`,
 	);
 
-	/**
-	 * #5804: settle each write on the worklist against the cascade record, on
-	 * every turn_end that holds one. A write a language server answered for
-	 * drops the file's record (its own dispatch reports what is left); an
-	 * unanswered one keeps it, stamped `at`. The record this turn_end builds
-	 * for a `carried` file takes that stamp too, so pi's own write never reads
-	 * as an edit outside pi once the worklist is cleared (#5812 verify F4).
-	 */
-	const settleWorklistWrites = (at: number) => {
-		const answered = new Set<string>();
-		const carried = new Set<string>();
-		for (const file of files) {
-			const absolute = path.resolve(cwd, file);
-			const key = normalizeMapKey(absolute);
-			if (settleCascadePendingAfterWrite(absolute, at)) answered.add(key);
-			else carried.add(key);
-		}
-		return { answered, carried };
-	};
-
 	if (cacheManager.isMaxCyclesExceeded(cwd, turnStateSessionId)) {
 		dbg("turn_end: max cycles exceeded, clearing state and forcing through");
-		// The forced turn_end drops the worklist too, so it settles it first.
-		settleWorklistWrites(Date.now());
-		clearOwnedTurnState();
-		clearOwnFixedThisTurn();
-		resetFormatService();
-		return;
+		return { kind: "max-cycles", worklist };
 	}
 
 	const turnEndStart = Date.now();
@@ -1741,6 +1717,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * computes instead of restoring them to the primary.
 	 */
 	const holdScope = runtime.captureSessionGeneration();
+	taken.unsettled = { holds: deliveryHolds, fence: holdScope };
 	const turnScopeFence = turnScope.capture();
 	const turnCascade = runtime.captureCascadeCell(turnScope) ?? turnScope;
 	/**
@@ -2945,10 +2922,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// keeps none for it. #5804: only when a language server answered for that
 	// write. A write with no answer (inconclusive, crashed, timed out,
 	// superseded, never dispatched) says nothing about the errors the record
-	// holds, so they stay, carried to this turn_end (`settleWorklistWrites`).
+	// holds, so they stay, carried to this turn_end (`settleCascadeWrites`).
 	const settleAt = Date.now();
-	const { answered: editedKeys, carried: carriedKeys } =
-		settleWorklistWrites(settleAt);
+	const { answered: editedKeys, carried: carriedKeys } = settleCascadeWrites(
+		worklist.files,
+		settleAt,
+	);
 	// The latest result per primary (last writer wins).
 	const seen = new Map<string, CascadeResult>();
 	for (const result of cascadeResults) {
@@ -7593,6 +7572,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			return key === undefined ? [] : [key];
 		});
 		const settleHolds = (suppressed: boolean): void => {
+			// From here on a hold has said what became of its part.
+			taken.unsettled = undefined;
 			const outcome = holdPlan.settle({
 				suppressed,
 				isCurrentSession: () => holdScope.isCurrent(),
@@ -7720,8 +7701,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					last: { signature, sessionId: deliverySessionId },
 				});
 				emitTurnFindings();
-				runtime.clearActionableWarnings(sessionId);
-				runtime.clearCodeQualityWarnings(sessionId);
 			}
 			if (getFlag("lens-guard")) {
 				// #4738: read whatever its age; another session's sections ride along.
@@ -7791,11 +7770,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					turnScopeFence,
 				);
 			settleHolds(true);
-			clearOwnedTurnState();
-			clearOwnFixedThisTurn();
 			logTurnEndRow("duplicate");
-			resetFormatService();
-			return;
+			return { kind: "duplicate", worklist };
 		}
 		// #1950 fix-round F1: this turn's content is confirmed NOT suppressed —
 		// it is about to reach the agent — so NOW settle the holds: commit the
@@ -8030,38 +8006,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		logCarriedDrops(cwd, dropped);
 		emitTurnFindings();
 	}
-	if (blockerParts.length === 0) {
-		clearOwnedTurnState();
-
-		// `staleSecretParts` counts here too (#1622 review M2): clearing the
-		// findings record while a stale secret is still unverified would drop the
-		// only surviving trace of it.
-		if (
-			getFlag("lens-guard") &&
-			advisoryParts.length === 0 &&
-			staleSecretParts.length === 0 &&
-			// #3218 criterion 2: a resolved line is content worth delivering,
-			// so it must not be erased by the no-blockers clean-up. The
-			// reader clears it after delivery because `hasBlockers` is false.
-			resolvedParts.length === 0 &&
-			!runtime.gitGuardHasBlockers
-		) {
-			retireSettledGitGuardRecord(runtime, cacheManager, cwd, sessionId);
-		}
-	}
-
-	clearOwnFixedThisTurn();
-	// #3613: only this turn's session's records; a concurrent session drains
-	// its own at its own turn end.
-	runtime.clearActionableWarnings(sessionId);
-	runtime.clearCodeQualityWarnings(sessionId);
-	if (demotedFindingsRetired > 0) {
-		// #1944: the retired payload must not survive as a SUPPRESSION key.
-		// The slot's `last` holds a content signature used to silence a duplicate
-		// re-prompt, so it can silence a genuinely new report of content the store
-		// no longer holds. Drop it with the record it describes.
-		updateDeliverySlot(cwd, deliveryAddress, { last: undefined });
-	}
 	logTurnEndRow();
-	resetFormatService();
+	return {
+		kind: "end",
+		worklist,
+		blockers: blockerParts.length > 0,
+		otherSections:
+			advisoryParts.length + staleSecretParts.length + resolvedParts.length > 0,
+		findingsRetired: demotedFindingsRetired > 0,
+		deliveryAddress,
+	};
 }

@@ -166,6 +166,9 @@ export const LANGUAGE_CAPABILITY_MATRIX: Record<
 		capabilities: ["types", "lint"],
 		writeGroups: [
 			primary("php"),
+			// #6742: its own group. A clean language server or `php -l` ends the
+			// group above, and phpstan has rules neither of them checks.
+			{ mode: "fallback", runnerIds: ["phpstan"], filterKinds: ["php"] },
 			{ mode: "all", runnerIds: ["tree-sitter"], filterKinds: ["php"] },
 		],
 	},

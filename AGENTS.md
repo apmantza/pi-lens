@@ -446,6 +446,7 @@ owner to call and extend even where its concern also appears under
 | One run shared by callers that ask for the same work at once | `clients/single-flight.ts` (`createSingleFlight`) | A private in-flight promise, or a map of them, that callers join. |
 | Did this caller stop waiting, or did the shared work fail? | `clients/single-flight.ts` (`isCallerRelease`, `unlessReleased`) | An `AbortError` name check, or a catch that records a caller's own cancel as a failed tool or server. |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
+| An idle-eviction timer or an exit flush, in a process that loads pi-lens again at every `/reload` | `clients/module-copy-hooks.ts` (`setIdleTimer`, `onProcessExit`); one hook for every copy: `clients/process-singletons.ts` (`getProcessSingleton`) | A minutes-long `setTimeout` or a `process.once("exit", …)` per module copy: the process then keeps the whole replaced copy (#6749). |
 | How is a probe that reads no project spawned? | `clients/tool-probe.ts` (`probeToolAsync`, `untrustedProbeOptions`) | A probe that reads no project spawned through raw `safeSpawnAsync`. A probe that reads the project keeps its `cwd` and is not this row. |
 
 ### Stores, caches and records
@@ -478,6 +479,7 @@ owner to call and extend even where its concern also appears under
 | Edit scope of a blocking `ast-grep` server finding | `clients/dispatch/types.ts` (`isOutsideEditScope`); `clients/dispatch/late-delta.ts` (`changedLinesFor`) | An on-time or late path testing the finding's span against the changed lines itself, or keeping its own copy of a write's changed lines. |
 | Which rows of an answer that arrives after the write are old, new or unknown? | `clients/dispatch/late-delta.ts` (`lateDeltaAnswer`, `isOld`); `clients/dispatch/earlier-look.ts` (`pairMovedRows`, for a row the write moved) | A second old/new split of rows. The inline run's split is `filterDelta` in `clients/dispatch/dispatcher.ts`: extend it there. |
 | Which findings does a capped list keep? | `clients/findings-cap.ts` (`capFindings`) | A local select-and-slice by rank. |
+| What does a turn end clean up, and on which exit? | `clients/turn-end/settle.ts` (`settleTurn`) | A cleanup list written at one `return` of the turn-end composer; a new exit is a `TurnExit` and its rule goes in the owner. |
 | How is the turn-end message cut to size? | `clients/turn-end/message-cap.ts` (`capTurnEndMessage`, `turnEndKeptChars`) | A second character cut of turn-end text. |
 | Which delivery slot holds an addressee's turn-end message? | `clients/turn-end-deliveries.ts` (`updateDeliverySlot`, `readDeliverySlot`, `deliveryId`) | A write of turn-end deliveries outside the slot. |
 | Slow runner that answers after the edit (which runners wait, and one queued rerun per file) | `clients/dispatch/collect-later-tier.ts` (`classifyObservedRunner`, `runCollectLater`) | A per-linter background run, slow-tool list, or rerun queue. |

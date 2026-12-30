@@ -77,6 +77,7 @@ import {
 } from "../../clients/word-index.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { suspendAt, waitFor } from "./interleaving-kit.js";
+import { observeWorker } from "./worker-message-kit.js";
 
 function withProjectDataDir<T>(fn: (cwd: string) => T): T {
 	const env = setupTestEnvironment("project-snapshot-");
@@ -2111,6 +2112,42 @@ describe("project snapshot worker persist (#958)", () => {
 			expect(loadProjectSnapshot(cwd)?.seq).toBe(8);
 
 			await waitForProjectSnapshotPersistsForTests();
+		}));
+
+	// Recurrence (#6749): the worker is stopped when idle, so a reload can free
+	// the copy that started it. A stop read as a worker death would move every
+	// later persist of the session to the main thread.
+	it("starts a new worker for the first persist after an idle stop", async () =>
+		withProjectDataDirAsync(async (cwd) => {
+			resetProjectSnapshotPersistWorkerForTests();
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			try {
+				const { workers } = observeWorker();
+				for (const seq of [7, 8]) {
+					const runtime = new RuntimeCoordinator();
+					runtime.seedProjectSequence(seq);
+					runtime.cachedExports.set("e" + seq, path.join(cwd, "a.ts"));
+					saveProjectSnapshot(
+						cwd,
+						buildProjectSnapshotFromRuntime({ cwd, runtime }),
+					);
+					await waitForProjectSnapshotPersistsForTests();
+					const worker = workers.at(-1);
+					const exited = new Promise((resolve) =>
+						worker?.once("exit", resolve),
+					);
+					vi.advanceTimersByTime(60_000);
+					await exited;
+				}
+				expect(workers).toHaveLength(2);
+				expect(
+					getProjectSnapshotPersistStateForTests(cwd).workerBodyWrites,
+				).toBe(2);
+				expect(getProjectSnapshotPersistErrorForTests()).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+				vi.restoreAllMocks();
+			}
 		}));
 
 	it("worker death degrades to a logged main-thread persist (honesty, #533)", async () =>

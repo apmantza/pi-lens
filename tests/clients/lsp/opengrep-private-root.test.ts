@@ -10,6 +10,7 @@
  * Everything on the client side is production code.
  */
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -24,6 +25,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { _resetProcessSingletonsForTests } from "../../../clients/process-singletons.js";
 import {
 	resetDegradationLedger,
 	getDegradationSummary,
@@ -284,12 +286,18 @@ describe("opengrep private root (#6506)", () => {
 
 /** The wrapper alone, both streams scripted: orderings a server cannot be
  *  made to produce on demand. */
-function harness(options: { folders?: boolean; root?: string } = {}) {
+function harness(
+	options: {
+		folders?: boolean;
+		root?: string;
+		wrap?: typeof opengrepPrivateRoot;
+	} = {},
+) {
 	const sent: any[] = [];
 	const got: any[] = [];
 	let server: (message: unknown) => void = () => {};
 	const kill = vi.fn();
-	const wrapped = opengrepPrivateRoot({
+	const wrapped = (options.wrap ?? opengrepPrivateRoot)({
 		reader: {
 			listen: (callback: (message: unknown) => void) => {
 				server = callback;
@@ -546,6 +554,53 @@ describe("opengrep private root ordering (#6506)", () => {
 		await new Promise((wake) => setTimeout(wake, 1_000));
 		expect(readdirSync(base)).toEqual([]);
 	});
+
+	// Drift this catches (#6749): the exit hook is shared by every module copy,
+	// so a missing registration would leave private source copies on disk.
+	it("removes the live private folder at process exit", async () => {
+		const before = process.listeners("exit");
+		_resetProcessSingletonsForTests();
+		vi.resetModules();
+		const { opengrepPrivateRoot: wrap } =
+			await import("../../../clients/lsp/opengrep-private-root.js");
+		const h = harness({ wrap });
+		await h.start();
+		const base = path.join(home, "opengrep-roots");
+		expect(readdirSync(base)).toHaveLength(1);
+		const added = process
+			.listeners("exit")
+			.filter((listener) => !before.includes(listener));
+		for (const listener of added) {
+			listener(0);
+			process.removeListener("exit", listener);
+		}
+		expect(readdirSync(base)).toEqual([]);
+	});
+
+	// Recurrence: the review of #6751. After a failed removal nothing holds the
+	// module copy once a reload replaced it, and the shared exit hook skips a
+	// collected copy, so the sources stayed on disk. POSIX: a read-only parent
+	// is what makes the removal fail, and root ignores it.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"keeps its own exit hook for a folder it could not remove",
+		async () => {
+			const h = harness();
+			await h.start();
+			const base = path.join(home, "opengrep-roots");
+			const before = process.listeners("exit");
+			chmodSync(base, 0o500);
+			h.wrapped.dispose();
+			chmodSync(base, 0o700);
+			expect(readdirSync(base)).toHaveLength(1);
+			const added = process
+				.listeners("exit")
+				.filter((listener) => !before.includes(listener));
+			expect(added).toHaveLength(1);
+			added[0]!(0);
+			process.removeListener("exit", added[0]!);
+			expect(readdirSync(base)).toEqual([]);
+		},
+	);
 
 	// Recurrence: #6512 F6, the server root spelled as Windows' 8.3 short name
 	// (or a symlink, macOS /var) read every file as outside it, so quiet.

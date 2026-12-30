@@ -47,6 +47,7 @@ import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { FRESHNESS_CADENCE_MS } from "./freshness-cadence.js";
 import { MTIME_DRIFT_TOLERANCE_MS, freshnessFromMtime } from "./freshness.js";
 import { logLatency } from "./latency-logger.js";
+import { setIdleTimer } from "./module-copy-hooks.js";
 import { nameMatchesMarkerGlob, walkUpDirs } from "./path-utils.js";
 
 /** Depth cap on any upward marker walk — mirrors `findNearestMarkerRoot`'s bound. */
@@ -146,22 +147,20 @@ function touchDirMarker(key: string, entry: DirCacheEntry): void {
 	entry.lastUsedAt = Date.now();
 	if (entry.idleTimer) clearTimeout(entry.idleTimer);
 	const stamp = entry.lastUsedAt;
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		if (dirMarkerCache.get(key) === entry && entry.lastUsedAt === stamp)
 			deleteDirMarker(key);
 	}, topologyIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 function touchWalk(key: string, entry: WalkCacheEntry): void {
 	entry.lastUsedAt = Date.now();
 	if (entry.idleTimer) clearTimeout(entry.idleTimer);
 	const stamp = entry.lastUsedAt;
-	entry.idleTimer = setTimeout(() => {
+	entry.idleTimer = setIdleTimer(() => {
 		if (walkCache.get(key) === entry && entry.lastUsedAt === stamp)
 			deleteWalk(key);
 	}, topologyIdleEvictMs());
-	entry.idleTimer.unref?.();
 }
 
 export function resetWorkspaceTopology(): void {

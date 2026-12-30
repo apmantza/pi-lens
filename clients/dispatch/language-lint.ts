@@ -192,19 +192,13 @@ export function endsLintFallbackWhenDeferred(
  * sequential group (plan groups run in parallel, so `ruff-lint` then
  * `mypy` can only fall back inside one group). Linters in a group that sets
  * a `semantic` stay put, since moving them would change what their findings
- * mean. Emptied groups drop.
- *
- * For `mode: "all"`: a listed linter behind a runner that is not a selectable
- * linter in a fallback group (`lsp`, `php-lint`) lifts into its own `all`
- * group, because that runner succeeding ends the group before the listed
- * linter starts and `all` runs every listed linter (#5838 r6). A plan with
- * no such linter, and every call without a policy, returns unchanged.
+ * mean. Emptied groups drop. Every other mode, and every call without a
+ * policy, returns the groups unchanged.
  */
 export function orderLintFallback(
 	groups: readonly RunnerGroup[],
 	lint: ConfiguredLint | undefined,
 ): RunnerGroup[] {
-	if (lint?.mode === "all") return liftBehindNonLinters(groups, lint);
 	if (lint?.mode !== "fallback" || lint.tools.length === 0) return [...groups];
 	const movable = new Map<string, RunnerGroup>();
 	for (const group of groups) {
@@ -237,42 +231,4 @@ export function orderLintFallback(
 				: { filterKinds: first.filterKinds }),
 		},
 	];
-}
-
-/**
- * `mode: "all"`: splits each non-`semantic` fallback group at its first
- * runner that is not a selectable linter, lifting the listed linters behind
- * it into a trailing `all` group of their own (`filterKinds` kept).
- */
-function liftBehindNonLinters(
-	groups: readonly RunnerGroup[],
-	lint: ConfiguredLint,
-): RunnerGroup[] {
-	const kept: RunnerGroup[] = [];
-	const lifted: RunnerGroup[] = [];
-	for (const group of groups) {
-		const gate = group.runnerIds.findIndex((id) => !isSelectableLinterId(id));
-		if (group.mode !== "fallback" || group.semantic !== undefined || gate < 0) {
-			kept.push(group);
-			continue;
-		}
-		const stays = group.runnerIds.slice(0, gate + 1);
-		const behind: string[] = [];
-		for (const id of group.runnerIds.slice(gate + 1))
-			if (lint.tools.includes(id)) behind.push(id);
-			else stays.push(id);
-		if (behind.length === 0) {
-			kept.push(group);
-			continue;
-		}
-		kept.push({ ...group, runnerIds: stays });
-		lifted.push({
-			mode: "all",
-			runnerIds: behind,
-			...(group.filterKinds === undefined
-				? {}
-				: { filterKinds: group.filterKinds }),
-		});
-	}
-	return [...kept, ...lifted];
 }
