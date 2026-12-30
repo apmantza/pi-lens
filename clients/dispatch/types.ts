@@ -980,7 +980,6 @@ export interface RejectedConfigNotice {
 	key: string;
 	line: string;
 	said(): boolean;
-	markSaid(): void;
 }
 
 /** A config the tool itself refused (#6735): the facts the notice is built from. */

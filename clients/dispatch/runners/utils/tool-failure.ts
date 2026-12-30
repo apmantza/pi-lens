@@ -3,8 +3,8 @@
  * that emits it to the degradation ledger (#1816).
  */
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { readBoundedFile } from "../../../bounded-file-read.js";
 import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { truncateForLedger } from "../../../ledger-bounds.js";
 import type { SpawnResult } from "../../../safe-spawn.js";
@@ -845,14 +845,10 @@ function rejectedConfigFacts(
 	{ file, detail }: ConfigRejection,
 ): RejectedConfig {
 	const line = firstOutputLine(detail, 200) || "no detail";
-	let content = `${tool}\0${line}`;
-	if (file) {
-		try {
-			content = fs.readFileSync(path.resolve(cwd, file), "utf8");
-		} catch {
-			// none: the tool named a file we cannot read; its own words identify it.
-		}
-	}
+	// A file we cannot read, or a huge one: the tool's own words identify it.
+	const content =
+		(file ? readBoundedFile(path.resolve(cwd, file)).text : undefined) ??
+		`${tool}\0${line}`;
 	const key = createHash("sha1").update(content).digest("hex");
 	incrementDegradationCount({
 		kind: "runner-empty-result",

@@ -2049,6 +2049,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const runnerFindingsDeliveredIds: string[] = [];
 	/** #6105 F3 / #6145: one skip line per runner and cause per turn at compose; the session mark commits at ack (#6368 T6). */
 	const skipNoticedThisTurn = new Set<string>();
+	const skipNoticed = (key: string): boolean =>
+		skipNoticedThisTurn.has(key) || hasDeferredSkipNoticed(turnScope, key);
 	const skipKeyByPart = new Map<string, string>();
 	// #6368 T3/T5: one hold predicate for both fileless notes. A held note is
 	// replayed only when a later turn can deliver it: this activation's scope is
@@ -2214,7 +2216,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 		// The note names no file, so no file stamp can vouch for it (#4617
 		// population B), same as the failure note above.
-		const sayNote = (note: string): void => {
+		// The key goes with the staged message and counts once it is read (#6368 T6).
+		const sayNote = (note: string, key: string): void => {
+			skipKeyByPart.set(note, key);
 			if ((pending.carriedFromTurnKey ?? deliveryTurnOrder) < deliveryTurnOrder)
 				markCarriedPart(note);
 			else markFilelessPart(note);
@@ -2223,15 +2227,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		};
 		// #6735: a deferred run tells a refused config as an inline one does.
 		const refused = result.rejectedNotice;
-		if (refused && !refused.said() && !skipNoticedThisTurn.has(refused.key)) {
+		if (refused && !refused.said() && !skipNoticed(refused.key)) {
 			skipNoticedThisTurn.add(refused.key);
 			const kept = { ...result, diagnostics: [] };
 			const cause = result.skipReason ?? "";
-			deliveryHolds.push({
-				...cutNoteHold(pending, kept, cause, "skipped", refused.line),
-				onDelivered: refused.markSaid,
-			});
-			sayNote(refused.line);
+			deliveryHolds.push(
+				cutNoteHold(pending, kept, cause, "skipped", refused.line),
+			);
+			sayNote(refused.line, refused.key);
 		}
 		// #6105 F3: a deferred runner that settled skipped names itself and its
 		// cause, once per runner per turn; the edit had promised a report at turn
@@ -2240,21 +2243,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const skipCause =
 			result.status === "skipped" ? skippedCause(result) : undefined;
 		const skipKey = `${pending.runnerId}\0${skipCause ?? ""}`;
-		if (
-			result.status === "skipped" &&
-			!skipNoticedThisTurn.has(skipKey) &&
-			!hasDeferredSkipNoticed(turnScope, skipKey)
-		) {
+		if (result.status === "skipped" && !skipNoticed(skipKey)) {
 			skipNoticedThisTurn.add(skipKey);
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
-			skipKeyByPart.set(skipNote, skipKey);
 			// #3813: a note the cap cuts goes back for the next turn end, which
 			// stamps it carried (#4617, #6368 T4). #6368 T6: the session cause mark
 			// rides the staged record to acknowledgement.
 			deliveryHolds.push(
 				cutNoteHold(pending, result, skipCause ?? "", "skipped", skipNote),
 			);
-			sayNote(skipNote);
+			sayNote(skipNote, skipKey);
 		}
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;

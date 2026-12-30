@@ -29,6 +29,7 @@ import psaRunner, {
 } from "../../../clients/dispatch/runners/psscriptanalyzer.js";
 import clippyRunner from "../../../clients/dispatch/runners/rust-clippy.js";
 import ruffRunner from "../../../clients/dispatch/runners/ruff.js";
+import { PROJECT_FILE_MAX_BYTES } from "../../../clients/bounded-file-read.js";
 import taploRunner from "../../../clients/dispatch/runners/taplo.js";
 import yamllintRunner from "../../../clients/dispatch/runners/yamllint.js";
 import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
@@ -181,6 +182,12 @@ describe.skipIf(process.platform === "win32")(
 			expect(await run()).not.toContain("taplo rejected");
 			fs.writeFileSync(config, "a = = 2\n");
 			expect(await run()).toContain(`taplo rejected ${config}`);
+			// #6735 round 3: a config over the read limit is not read whole, so it
+			// is known by the tool's words.
+			fs.writeFileSync(config, "#".repeat(PROJECT_FILE_MAX_BYTES + 1));
+			expect(await run()).toContain(`taplo rejected ${config}`);
+			fs.appendFileSync(config, "#");
+			expect(await run()).not.toContain("taplo rejected");
 		});
 
 		it.each(["a.html", "[id].html"])(

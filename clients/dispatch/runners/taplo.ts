@@ -256,7 +256,12 @@ const taploRunner: RunnerDefinition = {
 						env: TAPLO_ENV,
 						cooldown: false,
 					}),
-					(answer) => classifyRunOutcome({ result: answer }).kind === "ran",
+					(answer) =>
+						classifyRunOutcome({
+							result: answer,
+							output: answer.stderr,
+							exitCodes: TAPLO_EXIT_CODES,
+						}).kind === "ran",
 				) ?? result;
 
 		// taplo reports on stderr and leaves stdout empty, so the

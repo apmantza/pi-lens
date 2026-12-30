@@ -1382,7 +1382,6 @@ function rejectedConfigNotice(
 		key,
 		line: `${runnerId} rejected ${rejected.file ?? "its config"}: "${rejected.detail}". ${effect}`,
 		said: () => coverageNoticeSeen.has(key),
-		markSaid: () => void coverageNoticeSeen.add(key),
 	};
 }
 
@@ -1457,7 +1456,7 @@ function buildCoverageNotice(
 			rejected,
 		);
 		if (dedupe && notice.said()) continue;
-		if (dedupe) notice.markSaid();
+		if (dedupe) coverageNoticeSeen.add(notice.key);
 		lines.push(notice.line);
 	}
 	if (lines.length === 0) return result;
