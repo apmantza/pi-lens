@@ -247,7 +247,7 @@ export const LINTER_EVENTS = {
 				"go.mod": "not a module file\n",
 			},
 			// go vet exits 1 with prose and no diagnostic line.
-			didNotRun: true,
+			didNotRun: "exited 1 with no output: go: errors parsing go.mod",
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -614,8 +614,8 @@ export const LINTER_EVENTS = {
 					'"""Clean."""\n\n\ndef greet(name: str) -> str:\n    return "hello " + name\n\n\ngreet("x")\n',
 				"mypy.ini": "[mypy]\nplugins = no_such_plugin\n",
 			},
-			// mypy stops before checking: the runner says it did not run.
-			didNotRun: true,
+			// mypy stops before checking.
+			didNotRun: 'Error importing plugin "no_such_plugin"',
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -634,7 +634,7 @@ export const LINTER_EVENTS = {
 				"phpstan.neon":
 					"parameters:\n    level: 5\n    excludePaths:\n        - bad.php\n",
 			},
-			didNotRun: true,
+			didNotRun: "exited 1 with no output: Note: Using configuration file",
 		},
 		// phpstan exits 1 with prose and no report.
 		broken: {
@@ -643,7 +643,7 @@ export const LINTER_EVENTS = {
 					"<?php\nfunction greet(string $name): string\n{\n    return $name;\n}\n\necho greet('world');\n",
 				"phpstan.neon": "parameters: [\n",
 			},
-			didNotRun: true,
+			didNotRun: "exited 1 with no output: Note: Using configuration file",
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -782,7 +782,7 @@ export const LINTER_EVENTS = {
 					"# Tool-smoke fixture\n\nRun the command and read the output.\n",
 				".vale.ini": "StylesPath = missing\n[*.md\n",
 			},
-			didNotRun: true,
+			didNotRun: "exited 2 with no output: {",
 		},
 		autofix: { none: "the tool has no autofix in pi-lens" },
 	},
@@ -874,11 +874,12 @@ const ANSWERS = {
 };
 
 /**
- * Whether one observation is an answer from the tool. A row whose tool ends
- * without a word on a broken config declares `didNotRun`; a timeout then passes
- * that row too, because both read `did-not-run`.
+ * Whether one observation is an answer from the tool. A tool that stops before
+ * it checks reads `did-not-run`, as a killed one does. Its row declares in
+ * `didNotRun` the words the tool prints then; `notRun` is what pi-lens recorded
+ * of this event, with the first line of the tool's output.
  */
-function answered(seen, mayNotRun) {
+function answered(seen, didNotRun, notRun = "") {
 	if (!seen) return false;
 	if (seen.status === "succeeded") return !seen.inconclusive;
 	const cause =
@@ -886,7 +887,9 @@ function answered(seen, mayNotRun) {
 			? (seen.skipFault ?? seen.skipReason)
 			: seen.failureKind;
 	return (
-		(mayNotRun && cause === "did-not-run") ||
+		(didNotRun !== undefined &&
+			cause === "did-not-run" &&
+			notRun.includes(didNotRun)) ||
 		(ANSWERS[seen.status]?.has(cause) ?? false)
 	);
 }
@@ -899,10 +902,11 @@ function answered(seen, mayNotRun) {
 export function judgeEvent(
 	event,
 	seen,
-	{ rule, proven = true, didNotRun = false, sameRule = false } = {},
+	{ rule, proven = true, didNotRun, notRun, sameRule = false } = {},
 ) {
 	const said = describeObservation(seen);
-	if (!answered(seen, didNotRun)) return verdict("skip", said);
+	if (!answered(seen, didNotRun, notRun))
+		return verdict("skip", notRun ? `${said}: ${notRun}` : said);
 	const linted =
 		seen.status === "succeeded" || seen.failureKind === "blocking_diagnostics";
 	const foundPlanted =

@@ -804,6 +804,8 @@ const FIXTURES = [
 		tools: ["mypy"],
 		expectDiagnostic: true,
 	},
+	// Its .pi-lens.json lists phpstan beside php-lint; without it phpstan never
+	// runs (#6742). Drop that file when #6742 is fixed.
 	{
 		lang: "phpstan",
 		dir: "tests/fixtures/tool-smoke/phpstan",
@@ -9511,10 +9513,10 @@ async function dispatchRow(
 			process.chdir(decoy);
 		}
 		// A row whose tool reads built output (classes, fetched deps) builds it
-		// after the overlay. A failed build is not hidden: the event is judged on
-		// what the runner then says.
+		// after the overlay. Without its build the row says nothing of the linter.
 		if (fixture.setup) {
-			runFixtureSetup(fixture.setup, workspace, false);
+			const built = runFixtureSetup(fixture.setup, workspace, false);
+			if (!built.ok) throw new Error(built.detail);
 		}
 		// Disable delta filtering so every applicable runner reports its full output.
 		const flags = [
@@ -9650,6 +9652,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 	// without it autofix and `elixirc` refuse to run project config.
 	await adoptFixtureProjectTrust({ repoRoot });
 	const autofix = await loadAutofix();
+	const ledger = await distClient("degradation-ledger.js");
 	const ensureTool = install ? await loadEnsureTool() : undefined;
 
 	const rows = liveRows();
@@ -9674,6 +9677,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 			});
 		const see = async (fixture, event, files, context) => {
 			expected.push({ lang: linter, runner: event });
+			ledger.resetDegradationLedger();
 			try {
 				return await dispatchRow(
 					dispatchLintDetailed,
@@ -9682,7 +9686,13 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 					({ runners }) => {
 						if (verbose) logRunners(`${linter} ${event}`, runners);
 						const seen = runners.find((r) => r.runnerId === linter)?.result;
-						push(event, judgeEvent(event.split(":")[0], seen, context));
+						const notRun = ledger
+							.getDegradationSummary()
+							.find((g) => g.kind === "runner-empty-result")
+							?.latestReasons.map((r) => r.reason)
+							.join("\n");
+						const name = event.split(":")[0];
+						push(event, judgeEvent(name, seen, { ...context, notRun }));
 						return seen;
 					},
 					// #6475: the linter layer starts no language server.
