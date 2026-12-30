@@ -278,7 +278,14 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 			undefined,
 			{ cwd },
 		);
-		expect(JSON.stringify(listed.content)).toContain("late finding");
+		// #6680: the mode=all listing presents the settled auxiliary row
+		// through the default summary; its exact header and rule line pin
+		// the same record `summaryOf` pinned message-exact above.
+		const listedText = JSON.stringify(listed.content);
+		expect(listedText).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(listedText).toContain("- opengrep:rule-1 [warning] \u00d71");
 		expect(drainTurnEndText()).toContain(" found ");
 	});
 

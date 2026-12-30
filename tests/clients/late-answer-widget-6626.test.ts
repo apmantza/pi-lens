@@ -334,7 +334,16 @@ describe("a late scanner answer and the widget record (#6626)", () => {
 		late = [row("late row")];
 		await turnEnd();
 		expect(messages()).toEqual(["late row", "typed row"]);
-		expect(await listed()).toContain("late row");
+		// #6680: the mode=all listing presents the auxiliary row through the
+		// default summary; the ×1 count on the replacement's rule key is the
+		// listing-side proof the earlier row is gone (the record itself is
+		// pinned exactly by `messages()` above).
+		const listedText = await listed();
+		expect(listedText).toContain(
+			"Auxiliary summary (1 remaining \u2014 1 warning across 1 file):",
+		);
+		expect(listedText).toContain("- opengrep:rule-late [warning] \u00d71");
+		expect(listedText).not.toContain("earlier row");
 		// The footer counts the same record.
 		expect(getWidgetSummary().totalWarnings).toBe(2);
 	});
