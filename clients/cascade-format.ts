@@ -891,6 +891,27 @@ export function settleCascadePendingAfterWrite(
 	return false;
 }
 
+/**
+ * #5804: {@link settleCascadePendingAfterWrite} for every write of a turn end's
+ * worklist. The record the turn end builds for a `carried` file takes the stamp
+ * `at` too, so pi's own write never reads as an edit outside pi once the
+ * worklist is cleared (#5812 verify F4). Both sets hold map keys.
+ */
+export function settleCascadeWrites(
+	files: readonly string[],
+	at: number,
+): { answered: Set<string>; carried: Set<string> } {
+	const answered = new Set<string>();
+	const carried = new Set<string>();
+	for (const file of files) {
+		const settled = settleCascadePendingAfterWrite(file, at)
+			? answered
+			: carried;
+		settled.add(normalizeMapKey(file));
+	}
+	return { answered, carried };
+}
+
 /** The record, oldest-written first. */
 export function listCascadePendingNeighbors(): ReadonlyArray<{
 	filePath: string;

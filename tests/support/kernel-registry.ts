@@ -440,7 +440,7 @@ const PATH_IDENTITY: Kernel = {
 			reason: RUN_LOCAL_ITERATED,
 		}, // :562, :812
 		"clients/runtime-turn.ts#path-resolve-keyed": {
-			sites: ["handleTurnEnd:0adf6aff"],
+			sites: ["composeTurnEnd:0adf6aff"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :3811
 		"clients/skills-resolver.ts#raw-file-uri": {

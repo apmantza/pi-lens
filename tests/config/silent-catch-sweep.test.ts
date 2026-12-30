@@ -1108,7 +1108,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :602, :1232, :1327, :1522, :2342, :4334 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite; 8 -> 7, #6541: the bash delete's notify catch went with its fold onto publishAgentDeletes)
 	"clients/runtime-turn.ts": {
 		silent: 20,
-		sites: "cf090aac0d2d543c",
+		sites: "9fe1407e5764a1ad",
 		reason: PRE_RULE,
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
@@ -1247,7 +1247,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :37
 	"clients/turn-end/delivery-holds.ts": {
 		silent: 1,
-		sites: "7e42870f96b6e6f6",
+		sites: "85c2292adf3feb59",
 		reason: PRE_RULE,
 	}, // :141
 	"clients/user-notify.ts": {
