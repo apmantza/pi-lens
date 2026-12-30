@@ -290,7 +290,6 @@ export async function markImportersOfGone(
 	};
 	const byLsp = (blockers?.peekInlineBlockers() ?? []).filter(
 		(blocked) =>
-			nodeFs.existsSync(blocked.filePath) &&
 			blocked.sources !== undefined &&
 			blocked.sources.length > 0 &&
 			blocked.sources.every((source) => source === "lsp") &&
