@@ -32,6 +32,10 @@ export const GoServer: LSPServerInfo = launchedServer({
 	id: "go",
 	idleEviction: "unmeasured",
 	role: "language",
+	// #6712: gopls 0.25.0 registers didCreate, and after the message never
+	// publishes a fresh answer for a file that uses the new one (through
+	// pi-lens: stale 2 of 2 with it, clean 5 of 5 without).
+	createdFileNotice: "leaves-stale",
 	name: "gopls",
 	extensions: KIND_EXTENSIONS["go"],
 	root: serverRoot("go"),
@@ -52,6 +56,11 @@ export const RubyServer: LSPServerInfo = {
 		images: ["ruby.exe"],
 	},
 	id: "ruby",
+	// #6162: ruby-lsp 0.26.11 parses on receipt and applies didChange later, so
+	// a pull read together with the edit answers 0 items and caches them. Left
+	// open past our limit, the next pull stayed empty; cancelled, it returned
+	// the 3 errors (server stopped while both were sent).
+	timedOutPull: "cancel",
 	idleEviction: "unmeasured",
 	role: "language",
 	deviations: {

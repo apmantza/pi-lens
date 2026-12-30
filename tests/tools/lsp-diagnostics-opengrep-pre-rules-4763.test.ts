@@ -279,8 +279,12 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 
 		const { text } = await diagnose(workspace, file);
 
-		expect(text).toContain("Auxiliary findings (1)");
-		expect(text).toContain(FINDING);
+		// #6680: the delivered row renders through the default summary; the
+		// latency outcome below pins the published row itself.
+		expect(text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(text).toContain("- opengrep:P3310 [error] ×1");
 		expect(text).not.toContain("No auxiliary findings.");
 		// R5: the row says how many diagnostics opengrep published for the touch.
 		expect(opengrepOutcomes()).toEqual([
@@ -369,7 +373,8 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		// wait, gap, notice or finding for the file.
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(true);
 		const { cacheManager, runtime } = await turnEnd(workspace);
-		expect(reads()).toBe(2);
+		// Turn end reads the cache twice: the gate's absorb (#3897), then its drain.
+		expect(reads()).toBe(3);
 		spy.mockRestore();
 		expect(hasPendingAuxiliaryCoverage(file, "opengrep", SESSION)).toBe(false);
 		expect(cacheManager.readCache("turn-end-findings", workspace)).toBeFalsy();
@@ -469,8 +474,10 @@ describe("#4763 opengrep's empty publish before its rules load", () => {
 		fs.writeFileSync(file, '{"a": 2}\n');
 		const edited = await diagnose(workspace, file);
 
-		expect(edited.text).toContain("Auxiliary findings (1)");
-		expect(edited.text).toContain(FINDING);
+		expect(edited.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(edited.text).toContain("- opengrep:P3310 [error] ×1");
 		expect(opengrepOutcomes()).toEqual([
 			expect.objectContaining({ outcome: "answered", publishedCount: 1 }),
 		]);

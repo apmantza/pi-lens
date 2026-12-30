@@ -105,9 +105,10 @@ beforeEach(() => {
 		});
 		// cargo prints its JSON stream on a clean build (fixture rust-clippy/real,
 		// clean run); empty output is no cargo report (#6205 F11).
-		if (args?.[1] === "--message-format=json")
+		if (args?.includes("--message-format=json"))
 			return {
-				stdout: '{"reason":"build-finished","success":true}\n',
+				stdout:
+					'{"reason":"compiler-artifact"}\n{"reason":"build-finished","success":true}\n',
 				stderr: "",
 				status: 0,
 			};
@@ -211,8 +212,8 @@ describe("#2894 root seam: a hand-derived package root resolves through resolveT
 
 		await runner.run(makeRunnerCtx(filePath, root, { kind: "rust" }) as never);
 
-		const clippy = spawned.find(
-			(call) => call.args[1] === "--message-format=json",
+		const clippy = spawned.find((call) =>
+			call.args.includes("--message-format=json"),
 		);
 		expect(clippy, "cargo clippy spawned").toBeDefined();
 		expect(clippy?.cwd).toBe(path.join(root, "crates", "engine"));
@@ -241,7 +242,7 @@ describe("#2894 root seam: a hand-derived package root resolves through resolveT
 
 		expect(result.status).toBe("skipped");
 		expect(
-			spawned.filter((call) => call.args[1] === "--message-format=json"),
+			spawned.filter((call) => call.args.includes("--message-format=json")),
 		).toEqual([]);
 	});
 
@@ -284,7 +285,7 @@ describe("#2894 root seam: a hand-derived package root resolves through resolveT
 
 		expect(
 			spawned
-				.filter((call) => call.args[1] === "--message-format=json")
+				.filter((call) => call.args.includes("--message-format=json"))
 				.map((call) => call.cwd),
 		).toEqual([root, crateRoot]);
 	});
@@ -348,7 +349,7 @@ describe("#2894 root seam: a hand-derived package root resolves through resolveT
 		);
 		expect(second.status).toBe("succeeded");
 		expect(
-			spawned.filter((call) => call.args[1] === "--message-format=json"),
+			spawned.filter((call) => call.args.includes("--message-format=json")),
 		).toHaveLength(1);
 	});
 });

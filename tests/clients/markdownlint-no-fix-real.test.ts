@@ -16,7 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import markdownlintRunner from "../../clients/dispatch/runners/markdownlint.js";
-import { markdownlintNoFixInvocation } from "../../clients/dispatch/runners/utils/markdownlint-api.js";
+import { readOnlyChildInvocation } from "../../clients/dispatch/runners/utils/read-only-check.js";
 import { runAutofix } from "../../clients/pipeline.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
@@ -588,11 +588,15 @@ describe.skipIf(!hasCli2)(
 				"# Title\n\ntext   \n\n\n\n## Sub\n* item\n- item\nno newline at end",
 			);
 
-			const invocation = markdownlintNoFixInvocation({
+			const invocation = await readOnlyChildInvocation({
+				tool: "markdownlint",
 				command: path.join(cwd, "node_modules", ".bin", "markdownlint-cli2"),
 				cwd,
 				args: [doc],
 			});
+			if (invocation.kind !== "spawn") {
+				throw new Error(`not checked: ${invocation.reason}`);
+			}
 			const api = await safeSpawnAsync(invocation.command, invocation.args, {
 				timeout: 15000,
 				cwd,

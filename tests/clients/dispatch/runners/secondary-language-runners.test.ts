@@ -118,8 +118,15 @@ async function dispatchOutcome(
 
 		mockRunnerHelpers(() => options.available ?? true);
 		if (options.available ?? true)
-			safeSpawnAsync.mockResolvedValue(
-				typeof spawnResult === "function" ? spawnResult(filePath) : spawnResult,
+			safeSpawnAsync.mockImplementation(
+				async (_command: string, args: string[]) => {
+					// The `elixirc_paths` question an empty mix run asks (#6735).
+					if (args[0] === "eval")
+						return { error: null, status: 0, stdout: "lib\n", stderr: "" };
+					return typeof spawnResult === "function"
+						? spawnResult(filePath)
+						: spawnResult;
+				},
 			);
 		const { createDispatchContext, dispatchForFile, RunnerRegistry } =
 			await import("../../../../clients/dispatch/dispatcher.js");

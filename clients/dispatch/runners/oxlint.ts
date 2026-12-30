@@ -31,6 +31,7 @@ import type {
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
+import { readOnlyCheckInvocation } from "./utils/read-only-check.js";
 import {
 	EMPTY_REPORT,
 	finishParsedRun,
@@ -172,7 +173,13 @@ const oxlintRunner: RunnerDefinition = {
 		}
 
 		// Run oxlint (or Vite+'s vp lint wrapper) on the file.
-		const result = await safeSpawnAsync(cmd, args, {
+		const invocation = await readOnlyCheckInvocation({
+			tool: "oxlint",
+			command: cmd,
+			cwd,
+			args,
+		});
+		const result = await safeSpawnAsync(invocation.command, invocation.args, {
 			cwd,
 			timeout: 30000,
 			maxOutputBytes: MAX_OXLINT_OUTPUT_BYTES,
@@ -235,23 +242,6 @@ const oxlintRunner: RunnerDefinition = {
 		);
 		if (parsedRun.skipped) return parsedRun.skipped;
 
-		if (parsedRun.diagnostics.includes(OXLINT_NO_FILES)) {
-			// Real captured bytes show oxlint exits
-			// 1 with "No files found" + number_of_files: 0 when a config excludes
-			// the target, so "nonzero exit" alone cannot mean "unreadable report
-			// of problems" until the no-files shape is ruled out.
-			// Read BEFORE reporting "succeeded" — a config (root's or a nested
-			// one nearer the file, per oxlint's own discovery) that ignores this
-			// file reports the same empty diagnostics array a clean file does.
-			// "succeeded"/"none" would say "we checked, it's clean"; this file
-			// was never checked at all.
-			return {
-				status: "skipped",
-				diagnostics: [],
-				semantic: "none",
-				skipReason: "no-files-matched",
-			};
-		}
 		if (parsedRun.diagnostics.includes(OXLINT_NO_FILES_UNCONFIRMED)) {
 			const reason =
 				noFilesDecision.kind === "unconfirmed-no-files"
@@ -297,6 +287,10 @@ const oxlintRunner: RunnerDefinition = {
 			// `number_of_files: 0` report) is no proof of a clean file: the owner
 			// reads that `nothing` at a nonzero exit as a parse error (#6205).
 			report: parsedRun.report,
+			// Real captured bytes: oxlint exits 1 with "No files found" and
+			// `number_of_files: 0` when a config (root's or a nested one) excludes
+			// the target, so the run read nothing.
+			analysed: !parsedRun.diagnostics.includes(OXLINT_NO_FILES),
 			classify: (diagnostics) => {
 				const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 				return {

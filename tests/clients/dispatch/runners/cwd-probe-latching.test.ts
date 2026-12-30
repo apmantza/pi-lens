@@ -516,7 +516,9 @@ describe("rust-clippy runner: a stalled probe does not disable the runner (#1494
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
 			args.includes("--version")
 				? okResult()
-				: okResult('{"reason":"build-finished","success":true}\n'),
+				: okResult(
+						'{"reason":"compiler-artifact"}\n{"reason":"build-finished","success":true}\n',
+					),
 		);
 		expect((await runner.run(ctx)).status).toBe("succeeded");
 		expect(versionProbeCalls()).toHaveLength(1);
@@ -560,7 +562,8 @@ describe("rust-clippy runner: a message line it cannot read is no clean crate (#
 		fs.writeFileSync(path.join(cwd, "Cargo.toml"), "[package]\nname='a'\n");
 		const filePath = path.join(cwd, "a.rs");
 		fs.writeFileSync(filePath, "fn main() {}\n");
-		const finished = '{"reason":"build-finished","success":true}';
+		const finished =
+			'{"reason":"compiler-artifact"}\n{"reason":"build-finished","success":true}';
 		let stream = "";
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
 			args.includes("--version") ? okResult() : okResult(stream),

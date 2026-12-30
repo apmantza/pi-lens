@@ -1,8 +1,12 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { hasToolConfig } from "../../tool-config-presence.js";
+import {
+	hasToolConfig,
+	yamllintConfigIgnoresFiles,
+} from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual, relativeInside } from "../../path-utils.js";
-import { safeSpawnAsync } from "../../safe-spawn.js";
+import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
+import { classifyRunOutcome } from "./utils/spawn-outcome.js";
 import { logRunnerAdvisoryOnce, resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
@@ -18,8 +22,8 @@ import {
 	type ReportAnswer,
 	REPORT_LINE,
 } from "./utils/tool-failure.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { finishParsedRun, secondAnswer } from "./utils/tool-failure.js";
+import { semanticFor, skipped } from "../types.js";
 
 /**
  * `null` is "this output is no yamllint report" (#5258, #6205): no line of it
@@ -54,6 +58,9 @@ function parseYamllintParsable(
 		};
 	});
 }
+
+/** Session fact: this yamllint has no `--list-files`. */
+const noListingFact = (cmd: string) => `session.yamllint.no-list-files:${cmd}`;
 
 const yamllintRunner: RunnerDefinition = {
 	id: "yamllint",
@@ -134,12 +141,55 @@ const yamllintRunner: RunnerDefinition = {
 		if (run.skipped) return run.skipped;
 
 		const diagnostics = run.diagnostics;
+		// #6733: an `ignore:` in the project's config prints nothing at exit 0,
+		// like a clean file. `--list-files` names the file only when yamllint
+		// would lint it. It also filters by `yaml-files`, so it is asked only for
+		// a name the default pattern lists.
+		let analysed: boolean | undefined;
+		if (
+			hasConfig &&
+			diagnostics.length === 0 &&
+			classifyRunOutcome({ result: result }).kind === "ran" &&
+			/\.ya?ml$/.test(ctx.filePath) &&
+			!ctx.facts.hasSessionFact(noListingFact(cmd))
+		) {
+			// yamllint before 1.29 refuses the option. There is then no listing to
+			// ask, so the file's own run decides.
+			const refused = (answer: SpawnResult) =>
+				answer.status === 2 &&
+				answer.stderr.includes("unrecognized arguments: --list-files");
+			const listing = secondAnswer(
+				"yamllint",
+				await safeSpawnAsync(cmd, ["--list-files", "--", targetRel], {
+					cwd,
+					timeout: 15000,
+					cooldown: false,
+				}),
+				refused,
+			);
+			if (!listing) return skipped("read-unconfirmed");
+			if (refused(listing)) ctx.facts.setSessionFact(noListingFact(cmd), true);
+			else analysed = listing.stdout.trim() !== "";
+		}
+		// #6735: with no listing to ask, an empty run under an `ignore` key proves
+		// nothing about this file.
+		if (
+			diagnostics.length === 0 &&
+			classifyRunOutcome({ result }).status === 0 &&
+			ctx.facts.hasSessionFact(noListingFact(cmd)) &&
+			yamllintConfigIgnoresFiles(
+				path.dirname(path.resolve(cwd, ctx.filePath)),
+				cwd,
+			)
+		)
+			return skipped("read-unconfirmed");
 		return finishParsedRun({
 			tool: "yamllint",
 			ctx,
 			result,
 			diagnostics,
 			report: run.report,
+			analysed,
 		});
 	},
 };

@@ -166,6 +166,38 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 		).toBeUndefined();
 	});
 
+	// #6175: the warm re-wrap carries the primary fact and the auxiliary answer
+	// beside it; the no-diagnostics primary stays unconfirmed and uncached.
+	it("keeps the primary fact and auxiliary answer from a warm incumbent (#6175)", async () => {
+		const file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "const x = 1;\n");
+		tryWarmAttachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: {
+				binding: { boundToCurrentDisk: true },
+				diagnostics: [],
+				primaryNoDiagnostics: true,
+				primaryAnswered: false,
+				answeredServerIds: ["typos"],
+			},
+		});
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const [result] = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			files: [file],
+		});
+
+		expect(result?.timedOut).toBe(true);
+		expect(result?.unconfirmedReason).toBe("primary_no_diagnostics");
+		expect(result?.primaryNoDiagnostics).toBe(true);
+		expect(result?.answeredServerIds).toEqual(["typos"]);
+		const { cacheKeyFor, loadWorkspaceDiagnosticsCache } =
+			await import("../../../clients/lsp/workspace-diagnostics-cache.js");
+		expect(
+			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(file)],
+		).toBeUndefined();
+	});
+
 	// #6083 review F1: a legacy incumbent missing the verdict field (and
 	// carrying no confirmation either) fails closed on the warm sweep route.
 	it("does not cache a legacy warm incumbent missing primaryAnswered (#6083)", async () => {

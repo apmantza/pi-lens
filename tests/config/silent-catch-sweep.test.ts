@@ -153,10 +153,10 @@ const SHARP_HOST =
  */
 const BASELINE: Readonly<Record<string, Admission>> = {
 	"clients/actionable-warnings.ts": {
-		silent: 4,
-		sites: "57020207eac7a4be",
+		silent: 3,
+		sites: "09f2f38c8d623ac8",
 		reason: PRE_RULE,
-	}, // :1178, :1357, :2086, :2300 (#5983 removed the two catch-to-empty readers)
+	}, // :1177, :1360, :2302 (#5983 removed the two catch-to-empty readers, #6382 the history append)
 	"clients/advisory-provenance.ts": {
 		silent: 3,
 		sites: "9b103100799abbd8",
@@ -257,11 +257,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "5b3e0cc2b4626e61",
 		reason: PRE_RULE,
 	}, // :50, :185, :200, :207
-	"clients/code-quality-warnings.ts": {
-		silent: 1,
-		sites: "bc3ea41936d8f1b4",
-		reason: PRE_RULE,
-	}, // :361
 	"clients/codebase-model.ts": {
 		silent: 2,
 		sites: "78e8593b696101c4",
@@ -362,7 +357,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :193, :207
 	"clients/dispatch/dispatcher.ts": {
 		silent: 6,
-		sites: "3c8156751cbc1de0",
+		sites: "e88c067ba98d90a9",
 		reason: PRE_RULE,
 	}, // :229, :235, :1201, :1927, :1935, :2192 (#5410 removed the hasTool probe's catch)
 	"clients/dispatch/facts/file-content.ts": {
@@ -675,9 +670,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// #6247 slice 3: the workspace/applyEdit handler's catch moved to
 	// edits.ts's `answerWorkspaceEdit`; client.ts's row dropped it and
 	// edits.ts's gained it, so the total is unchanged.
+	// #6162: the document pull's late-rejection catch moved into
+	// `recordLatePullRejection`, so the total is unchanged.
 	"clients/lsp/client.ts": {
 		silent: 29,
-		sites: "fbd9e905c76124e3",
+		sites: "367a78b90393a2ce",
 		reason: PRE_RULE,
 	}, // 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {
@@ -1154,10 +1151,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :183, :219, :416, :435, :458, :487, :491 (8 -> 7, #6385: owner walk reports or rethrows read errors)
 	"clients/single-flight.ts": {
-		silent: 1,
-		sites: "323b6e99c61f2f5f",
-		reason: PRE_RULE,
-	}, // :218
+		silent: 2,
+		sites: "cc4da8b761706d1e",
+		reason:
+			"the flight settlement handler, and unlessReleased (#5097), which rethrows all but the caller's own release",
+	}, // :261, :294
 	"clients/slow-fs.ts": {
 		silent: 2,
 		sites: "3fc6ed346e525631",
@@ -1411,7 +1409,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
 // 1111 -> 1109 (#6425): direct message_end/agent_settled registration removed
 // two silent handlers.
-const PINNED_TOTAL = 1107;
+const PINNED_TOTAL = 1105;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;

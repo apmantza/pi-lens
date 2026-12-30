@@ -487,6 +487,19 @@ type Classification = { delivers: string[] } | { noFindings: string };
  * surfaces whose output reaches the agent through this file's sink.
  */
 const SINK_FILES: Record<string, Classification> = {
+	"clients/dispatch/auxiliary-summary.ts": {
+		// #6680: the one presentation seam for auxiliary findings. Its only
+		// agent-facing sink is the fail-closed parameter refusal
+		// (`parseAuxiliaryParams`), which both diagnostics tools return
+		// verbatim at their entry; the summary/report text it assembles is
+		// embedded by those same surfaces' own result sinks.
+		delivers: [
+			"lsp-diagnostics:tool-output",
+			"lens-diagnostics:mode-full",
+			"lens-diagnostics:mode-all",
+			"lens-diagnostics:mode-delta",
+		],
+	},
 	"clients/gzip-stage-write.ts": {
 		noFindings: "`Atomics.notify` between two threads, not a host notification",
 	},

@@ -58,6 +58,7 @@ import {
 	selectTargetedTests,
 	resolveBaseRef,
 	resolveDiffRange,
+	resolveFollowUpRanges,
 	ensurePrePushTmpRoot,
 	resolvePrePushTmpRoot,
 	readPrePushRecord,
@@ -283,6 +284,7 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 			extra: string[] = [],
 			env: NodeJS.ProcessEnv = {},
 			probeMain: boolean | "undrained" = false,
+			build = false,
 		) =>
 			spawnSync(
 				process.execPath,
@@ -294,7 +296,7 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 						]
 					: [
 							path.join(scriptDir, "pre-push-targeted-tests.mjs"),
-							"--skip-build",
+							...(build ? [] : ["--skip-build"]),
 							...extra,
 						],
 				{
@@ -699,6 +701,216 @@ describe("resolveDiffRange — pre-push ref population (#3661)", () => {
 		);
 		expect(record?.base).toBe("origin/master");
 	});
+
+	// #5182: deleting one unused export on #6736 re-ran 4,414 local tests,
+	// because every push diffed the whole branch.
+	const FIRST = "  - tests/clients/first.test.ts";
+	const SECOND = "  - tests/clients/second.test.ts";
+	const ref = (head: string, remote: string) =>
+		`refs/heads/main ${head} refs/heads/main ${remote}\n`;
+	const commonDir = () => path.join(fixtureDir as string, ".git");
+
+	// `tested` changed clients/first.ts and passed a full-range push.
+	function testedFixture() {
+		const fx = gitFixture();
+		const tested = fx.commit(
+			"clients/first.ts",
+			"export const first = false;\n",
+		);
+		expect(fx.hook(ref(tested, zero)).status).toBe(0);
+		const followUp = () =>
+			fx.commit("clients/second.ts", "export const second = false;\n");
+		return { ...fx, tested, followUp };
+	}
+
+	function rewriteRecord(sha: string, change: Record<string, unknown>) {
+		const record = readPrePushRecord(commonDir(), sha);
+		fs.writeFileSync(
+			path.join(commonDir(), "pi-lens-prepush", `${sha}.json`),
+			JSON.stringify({ ...record, ...change }),
+		);
+	}
+
+	it("selects only the delta of a follow-up push, and chains on the full run (#5182)", () => {
+		const { commit, hook, tested, followUp } = testedFixture();
+		const next = followUp();
+		const second = hook(ref(next, tested));
+		expect(second.status).toBe(0);
+		expect(second.stdout).toContain(`range: ${tested}..${next} (follow-up`);
+		expect(second.stdout).toContain(SECOND);
+		expect(second.stdout).not.toContain(FIRST);
+		expect(readPrePushRecord(commonDir(), next)).toMatchObject({
+			range: `${tested}..${next}`,
+			fullHead: tested,
+		});
+
+		const third = commit("clients/first.ts", "export const first = 0;\n");
+		const chained = hook(ref(third, next));
+		expect(chained.stdout).toContain(`range: ${next}..${third} (follow-up`);
+		expect(chained.stdout).not.toContain(SECOND);
+		expect(readPrePushRecord(commonDir(), third)?.fullHead).toBe(tested);
+	});
+
+	it.each([
+		["a tip with no record", "no passing tree-bound record", { head: "x" }],
+		[
+			"a failed outcome",
+			"no passing tree-bound record",
+			{ outcome: "tests-failed" },
+		],
+		[
+			"an unbound record",
+			"no passing tree-bound record",
+			{ treeBound: undefined },
+		],
+		[
+			"a failing vitest exit",
+			"no passing tree-bound record",
+			{ vitestExitCode: 1 },
+		],
+		["a record against another base", "diffed another base", { base: zero }],
+	])("keeps the branch range for %s (#5182)", (_name, reason, change) => {
+		const { hook, tested, followUp } = testedFixture();
+		if ("head" in change)
+			fs.rmSync(path.join(commonDir(), "pi-lens-prepush", `${tested}.json`));
+		else rewriteRecord(tested, change);
+		const result = hook(ref(followUp(), tested));
+		expect(result.stdout).toContain(reason);
+		expect(result.stdout).toContain(FIRST);
+		expect(result.stdout).toContain(SECOND);
+	});
+
+	it("keeps the branch range for a rewritten tip (#5182)", () => {
+		const { git, hook, tested, followUp } = testedFixture();
+		git(["commit", "--quiet", "--amend", "-m", "rewritten"]);
+		const result = hook(ref(followUp(), tested));
+		expect(result.stdout).toContain("is not an ancestor");
+		expect(result.stdout).toContain(FIRST);
+	});
+
+	it("keeps the branch range after a master merge (#5182)", () => {
+		const { git, base, commit, hook, tested } = testedFixture();
+		git(["switch", "--quiet", "--detach", base]);
+		const master = commit("docs.md", "master\n");
+		git(["update-ref", "refs/remotes/origin/master", master]);
+		git(["switch", "--quiet", "main"]);
+		git(["merge", "--quiet", "--no-edit", master]);
+		const result = hook(ref(git(["rev-parse", "HEAD"]), tested));
+		expect(result.stdout).toContain("the merge base moved");
+		expect(result.stdout).toContain(FIRST);
+	});
+
+	it.each([
+		["a new branch", "new branch", (sha: string) => ref(sha, zero)],
+		[
+			"an unreadable ref line",
+			"unreadable ref line",
+			(_sha: string, tested: string) => `junk\n${ref(_sha, tested)}`,
+		],
+	])(
+		"keeps the branch range when one ref is %s (#5182)",
+		(_n, reason, line) => {
+			const { hook, tested, followUp } = testedFixture();
+			const next = followUp();
+			const result = hook(ref(next, tested) + line(next, tested));
+			expect(result.stdout).toContain(`(full: ${reason})`);
+			expect(result.stdout).toContain(FIRST);
+		},
+	);
+
+	// lane:check runs the hook with no ref lines: reading that as "every ref
+	// qualified" would test nothing and pass.
+	it("keeps the branch range when no ref line arrives (#5182)", () => {
+		const { hook, followUp } = testedFixture();
+		followUp();
+		const result = hook("");
+		expect(result.stdout).toContain("(full: no pushed ref lines)");
+		expect(result.stdout).toContain(FIRST);
+	});
+
+	// A follow-up record proves its delta only, even when the branch selects the
+	// same files.
+	it("never lets a follow-up pass skip a full-range push of that head (#5182)", () => {
+		const { commit, hook, tested } = testedFixture();
+		const next = commit("clients/first.ts", "export const first = 0;\n");
+		expect(hook(ref(next, tested)).status).toBe(0);
+		expect(hook(ref(next, tested)).stdout).toContain("already passed");
+		const full = hook(ref(next, zero));
+		expect(full.stdout).not.toContain("already passed");
+		expect(full.stdout).toContain("1 passed");
+	});
+
+	const fixtureRecord = (name: string) =>
+		fs.readFileSync(
+			path.join(repoRoot, "tests/fixtures/pre-push-records", `${name}.json`),
+			"utf8",
+		);
+
+	it.each([
+		["tree-bound-4726", true],
+		["unbound-4034", false],
+	])("reads the older record %s, which has no range (#5182)", (name, proof) => {
+		const { commit, git, base } = gitFixture();
+		const head = commit("clients/first.ts", "export const first = false;\n");
+		fs.mkdirSync(path.join(commonDir(), "pi-lens-prepush"));
+		fs.writeFileSync(
+			path.join(commonDir(), "pi-lens-prepush", `${base}.json`),
+			fixtureRecord(name),
+		);
+		expect(readPrePushRecord(commonDir(), base)?.range).toBeUndefined();
+		const result = resolveFollowUpRanges(
+			ref(head, base),
+			"origin/master",
+			commonDir(),
+		);
+		expect(result.links?.get(head)?.fullHead).toBe(proof ? base : undefined);
+		expect(git(["rev-parse", "HEAD"])).toBe(head);
+	});
+
+	// Recurrence: #6736 reached CI with a `npm run knip` red.
+	it.each([
+		["clients/first.ts", "0", true, 0],
+		["clients/first.ts", "1", true, 1],
+		["index.ts", "1", true, 1],
+		["tests/clients/other.test.ts", "1", true, 1],
+		["package.json.md", "1", false, 0],
+		["docs.md", "1", false, 0],
+	])(
+		"runs knip for %s (knip exit %s) before the build (#5182)",
+		(file, exit, ran, status) => {
+			const { commit, hook } = gitFixture();
+			write(
+				"package.json",
+				JSON.stringify({
+					type: "module",
+					scripts: {
+						knip: "node -e \"console.log('knip-ran'); process.exit(Number(process.env.KNIP_EXIT))\"",
+						build: "node -e \"console.log('build-ran')\"",
+						"astgrep:self-scan": 'node -e ""',
+					},
+				}),
+			);
+			const head = commit(file, "export const first = false;\n");
+			const result = hook(
+				ref(head, zero),
+				[],
+				{ KNIP_EXIT: exit },
+				false,
+				true,
+			);
+			expect(result.status).toBe(status);
+			expect(result.stdout.includes("knip-ran")).toBe(ran);
+			expect(result.stdout).toContain("build-ran");
+			if (ran)
+				expect(result.stdout.indexOf("knip-ran")).toBeLessThan(
+					result.stdout.indexOf("build-ran"),
+				);
+			if (status !== 0)
+				expect(readPrePushRecord(commonDir(), head)?.outcome).toBe(
+					"knip-failed",
+				);
+		},
+	);
 
 	// Recurrence (#4047 review H3): `lane:check` was blind to a grant-none lane,
 	// whose whole deliverable is uncommitted tracked edits plus new files; the
@@ -2347,6 +2559,7 @@ describe("pre-push ast-grep self-scan (#3886)", () => {
 							? 'node -e "process.exit(8)"'
 							: "node -e \"require('node:fs').mkdirSync('dist/clients/lsp',{recursive:true}); require('node:fs').writeFileSync('dist/clients/lsp/server-traits.js','1')\"",
 					"astgrep:self-scan": "node scan.mjs",
+					knip: 'node -e "process.exit(0)"',
 				},
 			}),
 		);
@@ -2501,6 +2714,7 @@ describe("pre-push ast-grep self-scan (#3886)", () => {
 				scripts: {
 					build: 'node -e "process.exit(0)"',
 					"astgrep:self-scan": "node scripts/run-astgrep-pi-lens.mjs",
+					knip: 'node -e "process.exit(0)"',
 				},
 			}),
 		);

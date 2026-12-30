@@ -56,6 +56,10 @@ export const CASCADE_RENAME_EXTRA_DEADLINES = 2;
  * the files all of them need. The lane then edits the exporter in quick
  * succession and judges the first cascade after each edit.
  *
+ * `step: 2` puts the row in the nightly's second cascade step
+ * (`--cascade-step=2`); a row without it runs in the first. Each step has its
+ * own time cap and pass floor in tool-smoke.yml.
+ *
  * `expectDefect: { skipReason, reason }` declares a known defect of the cascade
  * for this fixture, with its cause. The row is then a `known-defect` (its own
  * state, never `skip`, which means "unavailable"), and only while the cascade
@@ -172,6 +176,89 @@ export const CASCADE_FIXTURES = [
 		},
 		warmDeadlineMs: 180_000,
 		provisionedBy: "JDTLS_PATH",
+	},
+	{
+		// #3811: the importers reach the exporter through `src/index.ts`.
+		lang: "typescript",
+		step: 2,
+		dir: "tests/fixtures/lsp-cascade/typescript",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/b.ts", "src/c.ts"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/large${n}.ts`,
+			line: (i) => `function f${i}(x: number): number { return x + ${i}; }`,
+			source: (n, body) =>
+				`import { foo } from "./index";\n${body}\nexport const used: number = foo(${n});\n`,
+		},
+	},
+	{
+		lang: "csharp",
+		step: 2,
+		dir: "tests/fixtures/lsp-cascade/csharp",
+		file: "Lib.cs",
+		symbol: "foo",
+		neighbours: ["B.cs", "C.cs"],
+		edit: { from: "int foo(int x)", to: "string foo(string x)" },
+		expectFindings: "cannot convert|Cannot implicitly convert",
+		// Warm-up: measured warmMs 4660 (measurements.json). Three times that is
+		// under the floor: 45 s, the smallest budget of an older row (python),
+		// leaves room for a cold GitHub runner, where these have no measurement.
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "pull",
+			importer: (n) => `Large${n}.cs`,
+			line: (i) => `    static int F${i}(int x) { return x + ${i}; }`,
+			source: (n, body) =>
+				`public static class Large${n}\n{\n${body}\n    public static int Used = Lib.foo(${n});\n}\n`,
+		},
+	},
+	{
+		lang: "svelte",
+		step: 2,
+		dir: "tests/fixtures/lsp-cascade/svelte",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/B.svelte", "src/C.svelte"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		// Warm-up: measured warmMs 2785 (measurements.json). Three times that is
+		// under the floor: 45 s, the smallest budget of an older row (python),
+		// leaves room for a cold GitHub runner, where these have no measurement.
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/Large${n}.svelte`,
+			line: (i) => `  function f${i}(x: number): number { return x + ${i}; }`,
+			source: (n, body) =>
+				`<script lang="ts">\n  import { foo } from "./a";\n\n${body}\n  const used: number = foo(${n});\n</script>\n\n<div>{used}</div>\n`,
+		},
+	},
+	{
+		lang: "vue",
+		step: 2,
+		dir: "tests/fixtures/lsp-cascade/vue",
+		file: "src/a.ts",
+		symbol: "foo",
+		neighbours: ["src/B.vue", "src/C.vue"],
+		edit: { from: "(x: number): number", to: "(x: string): string" },
+		expectFindings: "is not assignable",
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+		large: {
+			mode: "push-only",
+			importer: (n) => `src/Large${n}.vue`,
+			line: (i) => `function f${i}(x: number): number { return x + ${i}; }`,
+			source: (n, body) =>
+				`<script setup lang="ts">\nimport { foo } from "./a";\n\n${body}\nconst used: number = foo(${n});\n</script>\n\n<template><div>{{ used }}</div></template>\n`,
+		},
 	},
 ];
 

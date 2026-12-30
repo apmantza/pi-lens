@@ -48,6 +48,15 @@ export function isWindowsPath(filePath: string): boolean {
 }
 
 /**
+ * Whether a path names a network location by shape: a UNC spelling
+ * (`\\server\share` or `//server/share`). The shape is refused before any
+ * filesystem call so a remote stat storm cannot reach the edit hot path.
+ */
+export function isUncPath(filePath: string): boolean {
+	return filePath.startsWith("\\\\") || toPosix(filePath).startsWith("//");
+}
+
+/**
  * The last segment of a path, read with the separators ITS OWN spelling uses
  * (AGENTS.md shape 2): a Windows-SHAPED path (`isWindowsPath`) is parsed with
  * `path.win32` on every host, anything else with the host's `path`. The
@@ -558,6 +567,97 @@ function posixPathIdentity(spelled: string): string {
  */
 export function realpathOrResolve(filePath: string): string {
 	return kernelRealPath(filePath, path) ?? path.resolve(filePath);
+}
+
+/**
+ * The kernel-real path of an existing path, or `undefined` when the kernel
+ * cannot resolve it. Unlike {@link realpathOrResolve}, this never invents an
+ * ancestor-plus-tail answer: a caller that must fail closed on an unresolvable
+ * path (an outside folder admission) reads the missing answer as refusal.
+ */
+export function existingRealPath(filePath: string): string | undefined {
+	if (isUncPath(filePath)) return undefined;
+	try {
+		return realpathSync.native(filePath);
+	} catch {
+		// none: an unresolvable path is refused by the caller.
+		return undefined;
+	}
+}
+
+/** Whether the path is absent, as opposed to unreadable. */
+export function isGone(filePath: string): boolean {
+	try {
+		return statSync(filePath, { throwIfNoEntry: false }) === undefined;
+	} catch {
+		// none: unreadable is not absent.
+		return false;
+	}
+}
+
+/**
+ * Join `relativePath` (slash-separated) under `base`, using the path shape of
+ * `base` so a Windows-shaped registration spelling is joined with win32 rules
+ * and a POSIX-shaped spelling with posix rules on every host.
+ */
+export function joinPathForShape(base: string, relativePath: string): string {
+	const p = isWindowsPath(base) ? win32 : path.posix;
+	if (relativePath.length === 0) return base;
+	return p.join(base, ...relativePath.split("/").filter(Boolean));
+}
+
+/**
+ * The wire path for a file under an outside folder (#6637): the registered
+ * spelling is kept when it is an alias that preserves identity, but a
+ * registered spelling carrying `.` or `..` segments is never joined lexically
+ * (a `..` after a symlink names a different file); the resolved identity is
+ * joined instead.
+ */
+export function outsideWirePath(
+	registeredDir: string,
+	resolvedDir: string,
+	relativePath: string,
+): string {
+	const hasDotSegment = pathShapeText(registeredDir)
+		.split("/")
+		.some((segment) => segment === "." || segment === "..");
+	return joinPathForShape(
+		hasDotSegment ? resolvedDir : registeredDir,
+		relativePath,
+	);
+}
+
+/**
+ * #6637: whether a path is a server-install or toolchain folder (a
+ * `node_modules` segment, a package-manager cache, a language toolchain
+ * directory, or a virtualenv). Such folders are never watched as outside
+ * folders: a broad watcher on them says nothing about a dependency, and a
+ * plain project must keep confirmed answers.
+ */
+const TOOLCHAIN_SEGMENTS = new Set([
+	"node_modules",
+	".npm",
+	".pnpm-store",
+	".yarn",
+	".cargo",
+	".rustup",
+	".nvm",
+	".pyenv",
+	".rbenv",
+	".sdkman",
+	".gradle",
+	".m2",
+	".nuget",
+	".cache",
+	"site-packages",
+	".venv",
+	"venv",
+]);
+
+export function isToolchainPath(filePath: string): boolean {
+	return pathShapeText(filePath)
+		.split("/")
+		.some((segment) => TOOLCHAIN_SEGMENTS.has(segment.toLowerCase()));
 }
 
 /**
@@ -1516,6 +1616,34 @@ function containmentForm(value: string): string {
  */
 export function isWithinPathForm(child: string, parent: string): boolean {
 	return isWithinForm(containmentForm(child), containmentForm(parent));
+}
+
+/**
+ * #6637: the comparison text of a path's SHAPE — backslashes folded to forward
+ * slashes and trailing separators dropped (a lone root `/` stays). Pure string
+ * text, no filesystem call; the caller folds case when the path is
+ * Windows-shaped.
+ */
+export function pathShapeText(filePath: string): string {
+	const slashed = toPosix(filePath);
+	return slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
+}
+
+/**
+ * `child` at or under `parent` by path SHAPE, not host (#6637 outside-folder
+ * admission). Both operands are read on the one shape axis:
+ * {@link pathShapeText} folds separators and trailing slashes, and a
+ * Windows-shaped operand on either side folds case on both. An empty parent
+ * contains nothing.
+ */
+export function isWithinPathShape(child: string, parent: string): boolean {
+	const windows = isWindowsPath(child) || isWindowsPath(parent);
+	const childText = pathShapeText(child);
+	const parentText = pathShapeText(parent);
+	if (parentText === "") return false;
+	return windows
+		? isWithinForm(childText.toLowerCase(), parentText.toLowerCase())
+		: isWithinForm(childText, parentText);
 }
 
 /**

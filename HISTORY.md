@@ -1,5 +1,17 @@
 # HISTORY
 
+## 2026-12-29 — names pi or pi-lens decide are never learned (shape 88)
+
+#6721: another program changed a file while a pi `grep` of it ran, the net
+credited `grep`, and the next `grep` of an unread file was refused "Edit
+without read"; a saved `read` sent plain reads through the edit path. The
+learner exempted pi-lens's registry names but not pi's own tools, though the
+opaque scan already held a table of them. Both now ask `declaredToolWrites`.
+Maintainer decision on the issue: this is not the third carve-out the
+2026-11-01 entry names, because the table is the known answer for pi's own
+tools and not one more tool the learner got wrong. The next wrong guess about
+any other tool is the redesign trigger.
+
 ## 2026-12-17 — skipped touch skips the diagnostic wait (shape 98)
 
 Source: the read-only dogfood of the 4.6.3 candidate (#6294). After #6289,

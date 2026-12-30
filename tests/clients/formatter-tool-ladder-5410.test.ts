@@ -1003,3 +1003,70 @@ describe("reviewed ladder preservation (#5783)", () => {
 		expect((await client.getBiomeBinary(root)).cmd).toBe(project);
 	});
 });
+
+describe("taplo fmt and glob-like names (#6558)", () => {
+	const run = async (
+		name: string,
+		fmt: { stderr: string; writes?: string },
+	) => {
+		plant(path.join(pathDir, "taplo"), GOOD);
+		fs.writeFileSync(path.join(root, "taplo.toml"), "");
+		const file = path.join(root, name);
+		fs.writeFileSync(file, "a=1\n");
+		const base = safeSpawnAsync.getMockImplementation();
+		safeSpawnAsync.mockImplementation(async (cmd, args = []) => {
+			if (args[0] !== "fmt") return base!(cmd, args);
+			spawnCalls.push({ cmd: String(cmd), args });
+			if (fmt.writes) fs.writeFileSync(file, fmt.writes);
+			return { error: null, status: 0, stdout: "", stderr: fmt.stderr };
+		});
+		try {
+			const { formatFile, taploFormatter } =
+				await import("../../clients/formatters.js");
+			const result = await formatFile(file, taploFormatter);
+			const target = spawnCalls.find((c) => c.args[0] === "fmt")?.args.at(-1);
+			const ledger = await import("../../clients/degradation-ledger.js");
+			return { result, target, summary: ledger.getDegradationSummary() };
+		} finally {
+			safeSpawnAsync.mockImplementation(base!);
+		}
+	};
+
+	it("escapes the brackets in the argument", async () => {
+		const { target } = await run("[id].toml", { stderr: "" });
+		expect(target).toBe(path.join(fs.realpathSync(root), "[[]id[]].toml"));
+	});
+
+	it.each([
+		["[id].toml", "found files total=1 excluded=1", "skipped"],
+		["[id].toml", "", "skipped"],
+		["[id].toml", "found files total=1 excluded=0", "unchanged"],
+		["plain.toml", "found files total=1 excluded=1", "skipped"],
+		// #6735: no count line proves nothing, on an ordinary name too.
+		["plain.toml", "", "skipped"],
+	])("reads %s with '%s' as %s", async (name, stderr, outcome) => {
+		const { result, summary } = await run(name, { stderr });
+		expect(result.outcome).toBe(outcome);
+		const skips = summary.filter((entry) => entry.kind === "formatter-skip");
+		expect(skips.length).toBe(outcome === "skipped" ? 1 : 0);
+		expect(skips[0]?.latestReasons[0]).toEqual(
+			outcome === "skipped"
+				? expect.objectContaining({
+						subject: "formatter:taplo",
+						reason: stderr
+							? "read no file"
+							: "did not say whether it read the file",
+					})
+				: undefined,
+		);
+		expect(result).toMatchObject({ success: true, changed: false });
+	});
+
+	it("keeps a rewrite that printed no count line as formatted", async () => {
+		const { result } = await run("[id].toml", {
+			stderr: "",
+			writes: "a = 1\n",
+		});
+		expect(result.outcome).toBe("formatted");
+	});
+});

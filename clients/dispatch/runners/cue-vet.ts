@@ -362,6 +362,29 @@ export function filterToTouchedFile(
 	return diagnostics;
 }
 
+/** cue 0.18.1's one module refusal that names no position. */
+const CUE_NO_VERSION = "no language version declared in module.cue;";
+
+/** The error that says `cue.mod/module.cue` itself was refused, if one does. */
+function moduleRejection(
+	errors: readonly CueVetError[],
+	vetCwd: string,
+): { file?: string; detail: string } | undefined {
+	for (const error of errors) {
+		const at = error.locations
+			.map((location) => path.resolve(vetCwd, location.file))
+			.find(
+				(file) =>
+					path.basename(file) === "module.cue" &&
+					path.basename(path.dirname(file)) === "cue.mod",
+			);
+		if (at) return { file: at, detail: error.message };
+		if (error.message.startsWith(CUE_NO_VERSION))
+			return { detail: error.message };
+	}
+	return undefined;
+}
+
 const cueVetRunner: RunnerDefinition = {
 	id: "cue-vet",
 	appliesTo: ["cue"],
@@ -473,6 +496,19 @@ const cueVetRunner: RunnerDefinition = {
 		// #4130: a vet cut short after it printed is a fault whatever it printed.
 		const cutShort = faultIfCutShort(result, filtered ?? []);
 		if (cutShort) return cutShort;
+
+		// #6735: a module file cue cannot load leaves every file of the module
+		// unchecked, though no error names the touched one.
+		const refused = moduleRejection(errors, fileDir);
+		if (refused && !hasEntries(filtered ?? []))
+			return finishParsedRun({
+				tool: "cue-vet",
+				ctx,
+				result,
+				diagnostics: [],
+				report: readReport(raw, () => null).report,
+				rejectedConfig: refused,
+			});
 
 		if (filtered === undefined) {
 			// Nonzero exit, some output, but nothing in it could be attributed to

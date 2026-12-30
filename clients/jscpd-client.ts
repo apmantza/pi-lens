@@ -42,6 +42,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolBinaryVerdict,
 } from "./dispatch/runners/utils/runner-helpers.js";
+import { unlessReleased } from "./single-flight.js";
 import { nestedWorktreeOffsets } from "./scratch-tree-policy.js";
 import { parseReportJson, runReportScan } from "./report-scan.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
@@ -65,6 +66,8 @@ export interface JscpdResult extends AnalysedRootSignal {
 	duplicatedLines: number;
 	totalLines: number;
 	percentage: number;
+	/** Set only on a cancelled scan; other failures are told by the ledger. */
+	summary?: string;
 	/**
 	 * #3600: the wall-clock time this run READ the bytes its clones were
 	 * computed from, stamped at the top of `runScan` before the spawn. A caller
@@ -347,9 +350,11 @@ export class JscpdClient {
 			return { ...EMPTY_RESULT, success: true };
 		}
 
-		if (!(await this.ensureAvailable(targetDir))) {
-			return { ...EMPTY_RESULT };
+		const available = await unlessReleased(this.ensureAvailable(targetDir));
+		if (available === undefined) {
+			return { ...EMPTY_RESULT, summary: "jscpd scan cancelled" };
 		}
+		if (!available) return { ...EMPTY_RESULT };
 
 		const key = `${targetDir}:${minLines}:${minTokens}:${isTsProject}`;
 		const existing = this.inFlight.get(key);

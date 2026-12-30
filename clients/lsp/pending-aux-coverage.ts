@@ -445,6 +445,53 @@ let claimedPairs = new WeakSet<PendingAuxCoverageEntry>();
 let capEvictedCount = 0;
 
 /**
+ * #6162: how many late requests a file's server was sent about the held bytes
+ * with this hash. Kept per file and server, not on a pair: every session's pair
+ * asks the same question. `requestOwedAnswers` (late-answer-drain.ts) is the
+ * one writer. Other bytes start at none, and so does a session reset or a server
+ * that has answered since (`answerSerial`).
+ */
+const lateRequests = new BoundedFifoMap<
+	string,
+	{
+		readonly hash: string;
+		readonly count: number;
+		/** The server's latest answer when the request was counted. */
+		readonly answerSerial: number;
+	}
+>(MAX_PENDING_AUX_ENTRIES);
+
+/** The identity of a late request: the file and server, whichever session waits. */
+export function lateRequestKey(filePath: string, serverId: string): string {
+	return pairKey(filePath, serverId);
+}
+
+/**
+ * The requests with no answer about these bytes. Any answer the server gave
+ * since the last one ends its silence, whichever session or reader looks. By
+ * serial, not by time: an answer and a request can share a millisecond, and a
+ * later send clears the answer's time.
+ */
+export function lateRequestsSent(
+	key: string,
+	hash: string,
+	answerSerial = 0,
+): number {
+	const sent = lateRequests.get(key);
+	if (sent?.hash !== hash) return 0;
+	return answerSerial > sent.answerSerial ? 0 : sent.count;
+}
+
+export function setLateRequestsSent(
+	key: string,
+	hash: string,
+	count: number,
+	answerSerial = 0,
+): void {
+	lateRequests.set(key, { hash, count, answerSerial });
+}
+
+/**
  * #6206: the one place an entry enters the map. Frozen, so a caller holding
  * a peeked or drained entry cannot change the stored record; a write moves
  * the key to the newest position and counts what the cap evicted.
@@ -834,14 +881,14 @@ export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
 /**
  * Every primary pair a newer answer can settle, without draining: the
  * pending ones and (#6206) the delivered blockers kept for their release.
- * #6417: and an auxiliary pair whose server recorded a blocker on the file
- * (`holdsRow`). The commit-gate absorb's read; turn end still owns delivery.
+ * With `includeAuxiliary` (#3897, the
+ * commit-gate absorb) every auxiliary pair too. Turn end still owns delivery.
  */
 export function peekLatePrimaryPairsToSettle(
-	holdsRow?: (pair: PendingAuxCoverageEntry) => boolean,
+	includeAuxiliary = false,
 ): PendingAuxCoverageEntry[] {
 	return [...pending.values()].filter(
-		(pair) => pair.role === "primary" || holdsRow?.(pair) === true,
+		(pair) => includeAuxiliary || pair.role === "primary",
 	);
 }
 
@@ -1281,4 +1328,5 @@ export function resetPendingAuxiliaryCoverage(): void {
 	pairHeld = new WeakMap();
 	capEvictedCount = 0;
 	napiFallbackCoverage.clear();
+	lateRequests.clear();
 }

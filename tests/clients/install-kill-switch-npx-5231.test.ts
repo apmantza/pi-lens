@@ -172,6 +172,28 @@ describe("PI_LENS_DISABLE_TOOL_INSTALL reaches the npx probe (#5231 H1)", () => 
 		expect(child?.offline).toBe("true");
 	});
 
+	// lane: Unit tests (Linux/macOS); a POSIX script named npx.com exercises the
+	// suffix predicate, while Windows cannot run a script under .com.
+	it("sets npm_config_offline for the .com package-runner spelling (#6670)", async (ctx) => {
+		if (process.platform === "win32") ctx.skip();
+		const comDir = path.join(path.dirname(outFile), "fake-npx-com");
+		fs.mkdirSync(comDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(comDir, "npx.com"),
+			`#!${process.execPath}\n${CHILD_SCRIPT}`,
+			{ mode: 0o755 },
+		);
+		restores.push(withEnv({ PI_LENS_DISABLE_TOOL_INSTALL: "1", PATH: comDir }));
+		await probeToolAsync("npx.com", ["@biomejs/biome", "--version"]);
+
+		const [child] = fs
+			.readFileSync(outFile, "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as ChildRecord);
+		expect(child?.offline).toBe("true");
+	});
+
 	it("leaves the child online when the switch is off (positive control)", async () => {
 		// Not through BiomeClient: with the switch off its install path would run
 		// the real installer. The seam alone shows the variable is the switch's.

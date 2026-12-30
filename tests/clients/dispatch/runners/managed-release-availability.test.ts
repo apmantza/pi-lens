@@ -81,7 +81,11 @@ let cwd = "";
  * name on win32), so one fixture covers both lanes without a platform skip.
  */
 function writeManagedBinary(): string {
-	const binPath = path.join(tmpHome, "bin", "actionlint");
+	const binPath = path.join(
+		tmpHome,
+		"bin",
+		process.platform === "win32" ? "actionlint.exe" : "actionlint",
+	);
 	fs.mkdirSync(path.dirname(binPath), { recursive: true });
 	fs.writeFileSync(binPath, "#!/bin/sh\nexit 0\n");
 	fs.chmodSync(binPath, 0o755);
@@ -212,7 +216,7 @@ describe("availability probe: pi-lens's own managed bin dir (#2140)", () => {
 			outcome: "success",
 			// Which directory answered, in the record a log reader already reads:
 			// `binary` present IS a managed hit, absent is PATH/venv.
-			evidence: { binary: "actionlint", source: "github-release" },
+			evidence: { binary: path.basename(managed), source: "github-release" },
 		});
 	});
 

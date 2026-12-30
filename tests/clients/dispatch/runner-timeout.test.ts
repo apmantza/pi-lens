@@ -8,7 +8,6 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { observeTimerRelease } from "../../support/timer-release.js";
 import {
 	clearCoverageNoticeState,
 	clearLatencyReports,
@@ -18,9 +17,10 @@ import {
 	dispatchForFile as runDispatchForFile,
 } from "../../../clients/dispatch/dispatcher.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
-import type {
-	RunnerGroup,
-	RunnerResult,
+import {
+	checkedWholeFile,
+	type RunnerGroup,
+	type RunnerResult,
 } from "../../../clients/dispatch/types.js";
 import {
 	getCurrentPhase,
@@ -28,7 +28,10 @@ import {
 	type PhaseWindowAttribution,
 	resetCurrentPhaseForSession,
 } from "../../../clients/latency-logger.js";
+import { createSingleFlight } from "../../../clients/single-flight.js";
+import { spawnAbortScope } from "../../../clients/spawn-abort-scope.js";
 import { asRunner } from "../../support/runner-double.js";
+import { observeTimerRelease } from "../../support/timer-release.js";
 
 describe("runRunner timeout behavior", () => {
 	let registry: RunnerRegistry;
@@ -77,6 +80,152 @@ describe("runRunner timeout behavior", () => {
 		expect(result.diagnostics).toHaveLength(0);
 		expect(result.hasBlockers).toBe(false);
 	}, 500);
+
+	// #5097 round 3: a shared probe releases a cancelled caller by rejecting.
+	// The catch logged that as a broken runner.
+	const answering = (id: string, result: RunnerResult) =>
+		registry.register(
+			asRunner({
+				id,
+				appliesTo: ["jsts"],
+				priority: 5,
+				async run(): Promise<RunnerResult> {
+					return result;
+				},
+			}),
+		);
+	const answered: RunnerResult = {
+		status: "succeeded",
+		diagnostics: [],
+		semantic: "none",
+	};
+
+	it("reports a runner released by its caller's abort as skipped, not failed", async () => {
+		const flight = createSingleFlight<string>({ releaseAbortedCallers: true });
+		let answer: (value: string) => void = () => {};
+		let entered: () => void = () => {};
+		const started = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const answers: string[] = [];
+		registry.register(
+			asRunner({
+				id: "probing",
+				appliesTo: ["jsts"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					answers.push(
+						await flight.run("tool", () => {
+							entered();
+							return new Promise<string>((resolve) => {
+								answer = resolve;
+							});
+						}),
+					);
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
+		answering("lsp", answered);
+		const groups: RunnerGroup[] = [
+			{ mode: "all", runnerIds: ["lsp", "probing"] },
+		];
+		const lines: string[] = [];
+		const cancelledCtx = createMockContext("test.ts");
+		cancelledCtx.log = (line: string) => lines.push(line);
+		const esc = new AbortController();
+
+		const cancelled = spawnAbortScope.run(esc.signal, () =>
+			dispatchForFile(cancelledCtx, groups),
+		);
+		await started;
+		const joined = dispatchForFile(createMockContext("other.ts"), groups);
+		esc.abort();
+		// #6701 F6: a cancelled runner read nothing, so the run that lost it did
+		// not check the whole file (the commit gate drops blockers on such a run).
+		const result = await cancelled;
+		expect(checkedWholeFile(result)).toBe(false);
+		// The flag changes that answer only: same coverage, same output.
+		expect(result).toMatchObject({ coverage: "primary", output: "" });
+		const row = getLatencyReports()
+			.at(-1)
+			?.runners.find((runner) => runner.runnerId === "probing");
+		expect(row).toMatchObject({ status: "skipped", inconclusive: true });
+		expect(row?.failureKind).toBeUndefined();
+		expect(lines.join("\n")).not.toContain("failed");
+
+		answer("/opt/tool");
+		await joined;
+		expect(answers).toEqual(["/opt/tool"]);
+	});
+
+	it("keeps a runner's own timeout a timeout when its caller has aborted", async () => {
+		let finish: (result: RunnerResult) => void = () => {};
+		registry.register(
+			asRunner({
+				id: "slow-tool",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 30,
+				async run(): Promise<RunnerResult> {
+					return new Promise((resolve) => {
+						finish = resolve;
+					});
+				},
+			}),
+		);
+		const esc = new AbortController();
+		esc.abort();
+		await spawnAbortScope.run(esc.signal, () =>
+			dispatchForFile(createMockContext("test.ts"), [
+				{ mode: "all", runnerIds: ["slow-tool"] },
+			]),
+		);
+		const [row] = getLatencyReports().at(-1)?.runners ?? [];
+		expect(row).toMatchObject({ status: "failed", failureKind: "timeout" });
+		finish({ status: "succeeded", diagnostics: [], semantic: "none" });
+	});
+
+	it("still counts a not-configured skip toward a whole-file check", async () => {
+		// Recurrence: #6701 F6's refusal must not reach ordinary skips, or no run
+		// with an unconfigured linter would ever count as whole-file.
+		answering("lsp", answered);
+		answering("absent", {
+			status: "skipped",
+			diagnostics: [],
+			semantic: "none",
+		});
+		const result = await dispatchForFile(createMockContext("test.ts"), [
+			{ mode: "all", runnerIds: ["lsp", "absent"] },
+		]);
+		expect(checkedWholeFile(result)).toBe(true);
+	});
+
+	it("keeps a crash after the caller's abort a logged failure", async () => {
+		// Recurrence: #6701 F7: any throw after Esc read as a cancel, so a real
+		// crash left no record.
+		registry.register(
+			asRunner({
+				id: "crashing",
+				appliesTo: ["jsts"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					throw new TypeError("boom");
+				},
+			}),
+		);
+		const lines: string[] = [];
+		const ctx = createMockContext("test.ts");
+		ctx.log = (line: string) => lines.push(line);
+		const esc = new AbortController();
+		esc.abort();
+		await spawnAbortScope.run(esc.signal, () =>
+			dispatchForFile(ctx, [{ mode: "all", runnerIds: ["crashing"] }]),
+		);
+		const [row] = getLatencyReports().at(-1)?.runners ?? [];
+		expect(row).toMatchObject({ status: "failed", failureKind: "exception" });
+		expect(lines.join("\n")).toContain("Runner crashing failed: TypeError");
+	});
 
 	it("does not cut off a runner that finishes before its timeoutMs", async () => {
 		registry.register(

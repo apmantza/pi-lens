@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CacheManager } from "./cache-manager.js";
 import type { Diagnostic } from "./dispatch/types.js";
@@ -7,6 +6,7 @@ import { displayProjectDataPath, getProjectDataDir } from "./file-utils.js";
 import { normalizeMessage, stableFindingId } from "./finding-identity.js";
 import { normalizeMapKey } from "./path-utils.js";
 import { resolveLensToolName, type LensToolHost } from "./tool-config.js";
+import { appendWarningHistory } from "./warning-history-log.js";
 
 export interface CodeQualityWarningRecord {
 	id: string;
@@ -154,6 +154,7 @@ export function recordFromCodeQualityDiagnostic(
 	if (diagnostic.semantic !== "warning" && diagnostic.semantic !== "none")
 		return undefined;
 	if (diagnostic.severity === "error") return undefined;
+	if (diagnostic.coverageNotice) return undefined;
 	if (
 		diagnostic.fixable ||
 		diagnostic.fixSuggestion ||
@@ -334,17 +335,7 @@ export function appendCodeQualityWarningsHistory(
 		})),
 	);
 	if (warnings.length === 0) return;
-	const historyPath = getCodeQualityWarningsHistoryPath(cwd);
-	try {
-		fs.mkdirSync(path.dirname(historyPath), { recursive: true });
-		fs.appendFileSync(
-			historyPath,
-			`${warnings.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-			"utf8",
-		);
-	} catch {
-		// Non-fatal — history write failure should never surface to the agent.
-	}
+	appendWarningHistory(getCodeQualityWarningsHistoryPath(cwd), warnings);
 }
 
 /**

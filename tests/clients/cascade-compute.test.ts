@@ -1,8 +1,17 @@
 // flake-shape: service-double — #4485: the silent-push wait reads a language-server client's per-file publish version and waits on it; a real server cannot be made to publish, or stay silent, inside the wait on demand
+import type { LSPServerInfo } from "../../clients/lsp/server.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import type {
 	ImpactCascadeResult,
 	ReviewGraph,
@@ -146,6 +155,22 @@ function impact(filePath: string, neighbors: string[]): ImpactCascadeResult {
 		neighborFiles: neighbors,
 		riskFlags: [],
 	};
+}
+
+/**
+ * #6708: the real registry with no declared `resendRecheck`, so a server can be
+ * asked only through the capabilities a case's double advertises (typescript
+ * declares `rechecks`). Returns the restore. Call after `vi.resetModules()`.
+ */
+async function undeclaredResendTraits(): Promise<() => void> {
+	const config = await import("../../clients/lsp/config.js");
+	config._setServersForFileForTests((filePath) =>
+		config
+			.explainServersForFile(filePath)
+			.filter((entry) => entry.selected)
+			.map((entry) => ({ ...entry.server, resendRecheck: undefined })),
+	);
+	return () => config._setServersForFileForTests(undefined);
 }
 
 describe("computeCascadeForFile", () => {
@@ -591,6 +616,65 @@ describe("computeCascadeForFile", () => {
 			// reject timer) — the exact handle that would keep a one-shot
 			// process alive after this call resolves.
 			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			env.cleanup();
+			vi.useRealTimers();
+		}
+	});
+
+	it("gives up on references() after 750 ms and finishes the cascade (#6387)", async () => {
+		vi.useFakeTimers();
+		const env = setupTestEnvironment("cascade-lsp-refs-timeout-");
+		try {
+			const primary = path.join(env.tmpDir, "src", "primary.ts");
+			fs.mkdirSync(path.dirname(primary), { recursive: true });
+			fs.writeFileSync(primary, "export function changed() { return 1; }\n");
+			const graph = emptyGraph();
+			const normalizedPrimary = primary.split(path.sep).join("/");
+			const symbolId = `${normalizedPrimary}:changed`;
+			graph.symbolNodesByFile.set(normalizedPrimary, [symbolId]);
+			graph.nodes.set(symbolId, {
+				id: symbolId,
+				kind: "symbol",
+				language: "jsts",
+				filePath: normalizedPrimary,
+				symbolName: "changed",
+				symbolKind: "function",
+				metadata: { line: 1, column: 17 },
+			});
+			mocks.buildOrUpdateGraph.mockResolvedValue(graph);
+			mocks.computeImpactCascade.mockReturnValue({
+				...impact(primary, []),
+				changedSymbols: ["changed"],
+			});
+			let askedAt = 0;
+			const references = vi.fn(() => {
+				askedAt = Date.now();
+				return new Promise<never>(() => {});
+			});
+			installLspService({
+				...makeLspServiceDouble(),
+				getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+				touchFile: vi.fn(),
+				getDiagnostics: vi.fn(),
+				references,
+			});
+
+			const { computeCascadeForFile } =
+				await import("../../clients/dispatch/integration.js");
+			let finishedAt: number | undefined;
+			const run = computeCascadeForFile(primary, env.tmpDir, {
+				turnSeq: 1,
+				writeSeq: 1,
+			}).then((result) => {
+				finishedAt = Date.now();
+				return result;
+			});
+			await vi.advanceTimersByTimeAsync(2_000);
+
+			expect(references).toHaveBeenCalledTimes(1);
+			expect(finishedAt).toBe(askedAt + 750);
+			expect((await run)?.result?.impact.neighborFiles ?? []).toEqual([]);
 		} finally {
 			env.cleanup();
 			vi.useRealTimers();
@@ -5451,6 +5535,10 @@ describe("computeCascadeForFile", () => {
 	// edit before this one (review H1). One case per reader, so a reader that
 	// goes back to the cascade's start reds on its own.
 	describe("answers published between the send and the cascade (#6500)", () => {
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
+
 		const EDITED = "export const x = 2;\n";
 		const SENT = () => Date.now() - 60_000;
 		const BETWEEN = () => Date.now() - 30_000;
@@ -5460,6 +5548,7 @@ describe("computeCascadeForFile", () => {
 			env: { tmpDir: string },
 			neighborNames: string[],
 			service: (neighbors: string[]) => Record<string, unknown>,
+			options: Record<string, unknown> = {},
 		) {
 			const primary = path.join(env.tmpDir, "main.ts");
 			fs.writeFileSync(primary, EDITED);
@@ -5478,12 +5567,15 @@ describe("computeCascadeForFile", () => {
 					}),
 				}),
 			);
+			const restore = await undeclaredResendTraits();
+			onTestFinished(restore);
 			const { computeCascadeForFile } =
 				await import("../../clients/dispatch/integration.js");
 			const run = await computeCascadeForFile(primary, env.tmpDir, {
 				turnSeq: 1,
 				writeSeq: 1,
 				fileContent: EDITED,
+				...options,
 			});
 			return { run, neighbors, changedAtMs };
 		}
@@ -5577,6 +5669,189 @@ describe("computeCascadeForFile", () => {
 				expect(checkedAt).toBeLessThan(before + ANSWER_LATER_MS);
 			}));
 
+		// #6708 round 2: one more re-send for an importer whose first ran out,
+		// after every importer's first round. `lost.py` answers on the second.
+		async function reaskRun(
+			env: { tmpDir: string },
+			between: (service: Record<string, unknown>) => void = () => {},
+			options: Record<string, unknown> = {},
+			lost: string[] = ["lost.py"],
+			stalled: string[] = [],
+		) {
+			const sent = new Map<string, number>();
+			const service: Record<string, unknown> = makeLspServiceDouble({});
+			service.touchFile = vi.fn(
+				async (
+					file: string,
+					_content: string,
+					opts: { resendUnchanged?: boolean },
+				) => {
+					if (!opts.resendUnchanged) return reused([], true);
+					const name = path.basename(file);
+					sent.set(name, (sent.get(name) ?? 0) + 1);
+					if (stalled.includes(name))
+						return {
+							diags: [],
+							inconclusive: true,
+							inconclusiveReason: "notify-write",
+							inconclusiveServerIds: ["double"],
+						};
+					if (!lost.includes(name) || sent.get(name) !== 1)
+						return { diags: [], confirmation: "confirmed" };
+					between(service);
+					return {
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["double"],
+					};
+				},
+			);
+			const { run } = await cascadeAfterSend(
+				env,
+				["lost.py", "kept.py"],
+				() => service,
+				options,
+			);
+			const metadata = mocks.logCascade.mock.calls
+				.map((call) => call[0])
+				.find((row) => row.phase === "cascade_result")?.metadata;
+			return { run, sent, metadata };
+		}
+
+		it("re-sends an unanswered importer once more and says so", () =>
+			withEnv(async (env) => {
+				const { run, sent, metadata } = await reaskRun(env);
+
+				expect(Object.fromEntries(sent)).toEqual({
+					"lost.py": 2,
+					"kept.py": 1,
+				});
+				expect(run.unconfirmed).toBeUndefined();
+				expect(metadata).toMatchObject({ reasked: 1, reaskAnswered: 1 });
+			}));
+
+		// Recurrence (#6709): two warm waits take about 3.1 s of the default 5 s
+		// settle window, and a second ask that wanted a whole 2 s never fired.
+		it.each([
+			[3100, 2],
+			[4100, 1],
+		])(
+			"gives the second ask what is left of the default window (%i ms spent: %i sends)",
+			(spentMs, sends) =>
+				withEnv(async (env) => {
+					let touches: ReturnType<typeof vi.fn> | undefined;
+					const now = Date.now.bind(Date);
+					try {
+						const { sent } = await reaskRun(env, (service) => {
+							touches = service.touchFile as ReturnType<typeof vi.fn>;
+							vi.spyOn(Date, "now").mockImplementation(() => now() + spentMs);
+						});
+						expect(sent.get("lost.py")).toBe(sends);
+					} finally {
+						vi.mocked(Date.now).mockRestore();
+					}
+					const waits = touches?.mock.calls
+						.filter(
+							([file, , opts]) =>
+								path.basename(file) === "lost.py" && opts.resendUnchanged,
+						)
+						.map(([, , opts]) => opts.maxClientWaitMs);
+					expect(waits).toHaveLength(sends);
+					if (sends === 1) return;
+					expect(waits?.[1]).toBeLessThanOrEqual(5000 - spentMs);
+					expect(waits?.[1]).toBeGreaterThanOrEqual(1000);
+				}),
+		);
+
+		// Recurrence: a second round that outlives its run would send after the
+		// service is gone, over a newer exporter write, or past turn_end's wait.
+		it.each([
+			[
+				"the service is destroyed",
+				(service: Record<string, unknown>) => {
+					service.checkDestroyed = () => true;
+				},
+			],
+			[
+				"a newer exporter write landed",
+				(service: Record<string, unknown>) => {
+					service.getTrackedContent = () => ({ hash: "newer" });
+				},
+			],
+			[
+				"the settle window is spent",
+				() => {
+					vi.stubEnv("PI_LENS_CASCADE_SETTLE_WAIT_MS", "0");
+				},
+			],
+		])("sends nothing more when %s between the rounds", (_, between) =>
+			withEnv(async (env) => {
+				const { run, sent, metadata } = await reaskRun(env, between);
+
+				expect(sent.get("lost.py")).toBe(1);
+				expect(run.unconfirmed?.count).toBe(1);
+				expect(metadata).not.toHaveProperty("reasked");
+			}),
+		);
+
+		it("sends nothing more when the session was replaced", () =>
+			withEnv(async (env) => {
+				const { sent } = await reaskRun(env, () => {}, {
+					sessionOwner: {
+						scope: { isLive: () => false },
+						cell: { blockedExporters: new Map() },
+					},
+				});
+
+				expect(sent.get("lost.py")).toBe(1);
+			}));
+
+		// Recurrence: a silent or hung server would cost a second whole budget.
+		it("sends nothing more to a server that answered no re-send", () =>
+			withEnv(async (env) => {
+				const { sent } = await reaskRun(env, () => {}, {}, [
+					"lost.py",
+					"kept.py",
+				]);
+
+				expect(Object.fromEntries(sent)).toEqual({
+					"lost.py": 1,
+					"kept.py": 1,
+				});
+			}));
+
+		// Recurrence (#6709): a stalled write counted as an answer, so a server
+		// that answered nothing was asked a second time.
+		it("does not count a stalled write as an answer", () =>
+			withEnv(async (env) => {
+				// Stalls whichever neighbour is asked first (#6725 review N2).
+				const { sent, run } = await reaskRun(env, undefined, {}, undefined, [
+					"kept.py",
+				]);
+
+				expect(Object.fromEntries(sent)).toEqual({
+					"lost.py": 1,
+					"kept.py": 1,
+				});
+				expect(run.unconfirmed?.count).toBe(2);
+			}));
+
+		it("never re-sends to a server that is asked by pull", () =>
+			withEnv(async (env) => {
+				const touchFile = vi.fn().mockResolvedValue({
+					diags: [],
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["double"],
+				});
+				await cascadeAfterSend(env, ["dep.py"], () =>
+					makeLspServiceDouble({ touchFile }),
+				);
+
+				expect(touchFile).toHaveBeenCalledTimes(1);
+			}));
+
 		it("shows a fallback server's error beside an unavailable primary", () =>
 			withEnv(async (env) => {
 				const { run } = await cascadeAfterSend(env, ["dep.py"], () =>
@@ -5664,5 +5939,232 @@ describe("computeCascadeForFile", () => {
 				// between the read and the answer (#6521 review F1).
 				expect(checkedAt).toBeLessThan(before + ANSWER_LATER_MS);
 			}));
+	});
+	// #6708. Recurrence: tsserver published the PREVIOUS exporter's error for an
+	// importer 3 ms after the repair was sent; `isPostEditObservation` (#6500)
+	// took it as this edit's answer and the cascade reported a repaired error.
+	describe("an answer from before the check, on a server that can be asked (#6708)", () => {
+		const OLD = "stale importer error";
+		async function run(options: {
+			commands: string[];
+			mode?: "pull" | "push-only";
+			capabilityRead?: () => Promise<never>;
+			/** Keep typescript's declared `resendRecheck`. */
+			declared?: boolean;
+			/** The configured list, built from the registry's typescript entry. */
+			configured?: (typescript: LSPServerInfo) => LSPServerInfo[];
+			/** The servers holding a live client; typescript by default. */
+			live?: string[];
+			/** The importer's published diagnostics; the old error by default. */
+			passive?: unknown[];
+			touch: () => Promise<unknown>;
+		}) {
+			const env = setupTestEnvironment("cascade-6708-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.ts");
+				const neighbor = path.join(env.tmpDir, "src", "neighbor.ts");
+				const content = "export const x = 1;\n";
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, content);
+				fs.writeFileSync(neighbor, "import { x } from './primary';\n");
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				const editSentAt = Date.now() - 1_000;
+				const touchFile = vi.fn(options.touch);
+				const capabilityRead =
+					options.capabilityRead ??
+					vi.fn().mockResolvedValue(
+						(options.live ?? ["typescript"]).map((serverId) => ({
+							serverId,
+							root: env.tmpDir,
+							operationSupport: {},
+							workspaceDiagnosticsSupport: {
+								mode: options.mode ?? "push-only",
+							},
+							advertisedCommands: options.commands,
+							rawCapabilityKeys: [],
+						})),
+					);
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(
+						new Map([
+							[
+								neighbor.split(path.sep).join("/"),
+								{
+									diags: options.passive ?? [lspError(OLD)],
+									ts: editSentAt + 1,
+								},
+							],
+						]),
+					),
+					getTrackedContent: vi.fn().mockReturnValue({
+						hash: hashDiagnosticContent(content),
+						changedAtMs: editSentAt,
+					}),
+					getCapabilitySnapshots: capabilityRead,
+					touchFile,
+				});
+				if (options.configured) {
+					const config = await import("../../clients/lsp/config.js");
+					const typescript = config
+						.getServersForFileWithConfig(neighbor)
+						.find((server) => server.id === "typescript")!;
+					const list = options.configured(typescript);
+					config._setServersForFileForTests(() => list);
+					onTestFinished(() => config._setServersForFileForTests(undefined));
+				} else if (!options.declared) {
+					onTestFinished(await undeclaredResendTraits());
+				}
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const result = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+					fileContent: content,
+				});
+				return { result, neighbor, touchFile, capabilityRead };
+			} finally {
+				env.cleanup();
+			}
+		}
+		const ASK = ["typescript.tsserverRequest"];
+
+		it("asks, and reports the importer clean without the old error", async () => {
+			const r = await run({
+				commands: ASK,
+				touch: async () => ({ diags: [], confirmation: "confirmed" }),
+			});
+			expect(r.touchFile).toHaveBeenCalledTimes(1);
+			// One read serves the gate and the wait tier.
+			expect(r.capabilityRead).toHaveBeenCalledTimes(1);
+			expect(r.result?.observedNeighborPaths).toEqual([r.neighbor]);
+			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
+			expect(r.result?.unconfirmed).toBeUndefined();
+		});
+
+		it.each([
+			["a diagnostic pull", { commands: [], mode: "pull" as const }],
+			["a declared re-send", { commands: [], declared: true }],
+		])("asks a server that can be asked by %s", async (_how, options) => {
+			const r = await run({
+				...options,
+				touch: async () => ({ diags: [], confirmation: "confirmed" }),
+			});
+			expect(r.touchFile).toHaveBeenCalledTimes(1);
+			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
+		});
+
+		it("keeps the #6500 rule, and counts it, when the capability read fails", async () => {
+			const r = await run({
+				commands: ASK,
+				capabilityRead: async () => {
+					throw new Error("no snapshot");
+				},
+				touch: async () => ({ diags: [] }),
+			});
+			const { getDegradationSummary } =
+				await import("../../clients/degradation-ledger.js");
+			expect(r.result?.result?.formatted).toContain(OLD);
+			expect(
+				getDegradationSummary().find(
+					(group) => group.kind === "cascade-pre-edit-answer",
+				)?.latestReasons[0]?.subject,
+			).toBe("typescript:capability-read");
+		});
+
+		it("still shows the error of a server that cannot be asked (#6500)", async () => {
+			const r = await run({ commands: [], touch: async () => ({ diags: [] }) });
+			expect(r.touchFile).not.toHaveBeenCalled();
+			expect(r.result?.result?.formatted).toContain(OLD);
+		});
+
+		// Recurrence (#6709 review): the first CONFIGURED server was read for the
+		// SERVING one.
+		const custom = (from: LSPServerInfo): LSPServerInfo => ({
+			...from,
+			id: "my-lsp",
+			resendRecheck: undefined,
+		});
+
+		it("judges the serving server, not a configured one that cannot start", async () => {
+			const r = await run({
+				commands: [],
+				configured: (typescript) => [typescript, custom(typescript)],
+				live: ["my-lsp"],
+				touch: async () => ({ diags: [] }),
+			});
+			expect(r.touchFile).not.toHaveBeenCalled();
+			expect(r.result?.result?.formatted).toContain(OLD);
+		});
+
+		it.each([
+			["a live", ["my-lsp"], ASK],
+			["no live", [], []],
+		])(
+			"never names an auxiliary as unanswered, with %s server",
+			async (_has, live, commands) => {
+				const r = await run({
+					commands,
+					live,
+					configured: (typescript) => [
+						{ ...typescript, id: "ast-grep", role: "auxiliary" },
+						{
+							...custom(typescript),
+							resendRecheck: live.length ? undefined : "rechecks",
+						},
+					],
+					touch: async () => undefined,
+				});
+				expect(r.result?.unconfirmed?.servers.map((s) => s.serverId)).toEqual([
+					"my-lsp",
+				]);
+			},
+		);
+
+		// Recurrence: an empty read kept from before the touch started the
+		// server would judge it as one that cannot be asked.
+		it("reads again once the touch has started the server", async () => {
+			const capabilityRead = vi.fn().mockResolvedValueOnce([]);
+			capabilityRead.mockResolvedValue([
+				{
+					serverId: "typescript",
+					workspaceDiagnosticsSupport: { mode: "pull" },
+					advertisedCommands: [],
+				},
+			]);
+			const r = await run({
+				commands: [],
+				passive: [],
+				capabilityRead,
+				touch: async () => undefined,
+			});
+			expect(r.result?.unconfirmed?.servers[0]?.serverId).toBe("typescript");
+		});
+
+		it.each([
+			[
+				"times out",
+				async () => ({
+					diags: [lspError(OLD)],
+					inconclusive: true,
+					inconclusiveServerIds: ["typescript"],
+					inconclusiveReason: "diagnostics-wait",
+					reusedAnswer: { serverId: "typescript", publishedAt: 1 },
+				}),
+			],
+			[
+				"throws",
+				async () => {
+					throw new Error("ask failed");
+				},
+			],
+			["answers nothing", async () => undefined],
+		])("names the importer unconfirmed when asking %s", async (_how, touch) => {
+			const r = await run({ commands: ASK, touch });
+			expect(r.result?.unconfirmed?.servers[0]?.paths).toEqual([r.neighbor]);
+			expect(r.result?.observedNeighborPaths).toBeUndefined();
+			expect(r.result?.result?.formatted ?? "").not.toContain(OLD);
+			expect(r.result?.skipReason).not.toBe("clean");
+		});
 	});
 });

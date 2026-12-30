@@ -110,37 +110,84 @@ export function primaryFromRows(rows, { source, offsetMs, profiles }) {
 	};
 }
 
-/** The rows the latency log gained since `mark()`, for `file` or for every file. */
+// Bytes before the mark that tell its file from a new one under the same name.
+const MARK_TAIL_BYTES = 256;
+
+/** The `length` bytes of `file` that end at `end`; undefined when it is shorter. */
+function bytesBefore(file, end, length) {
+	let fd;
+	try {
+		fd = fs.openSync(file, "r");
+	} catch (error) {
+		if (error.code === "ENOENT") return undefined;
+		throw error;
+	}
+	try {
+		if (fs.fstatSync(fd).size < end) return undefined;
+		const bytes = Buffer.alloc(length);
+		fs.readSync(fd, bytes, 0, length, end - length);
+		return bytes;
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
+const tailAt = (file, size) =>
+	bytesBefore(file, size, Math.min(size, MARK_TAIL_BYTES));
+
+/**
+ * The rows the latency log gained since `mark()`, for `file` or for every file.
+ * The mark survives one rollover to `latency.log.1` (ndjson-logger); when the
+ * marked file is gone, `since` throws, so a lost row never reads as absent.
+ */
 export function latencyRows(latency) {
-	const size = async () => {
+	const flushed = async () => {
 		await latency.flushLatencyLog();
-		const log = latency.getLatencyLogPath();
-		return fs.existsSync(log) ? fs.statSync(log).size : 0;
+		return latency.getLatencyLogPath();
 	};
 	return {
-		mark: size,
-		async since(offset, file) {
-			// A rotated log is shorter than the mark, and is read whole.
-			const from = (await size()) >= offset ? offset : 0;
-			const log = latency.getLatencyLogPath();
-			if (!fs.existsSync(log)) return [];
+		async mark() {
+			const log = await flushed();
+			const backup = `${log}.1`;
+			const size = sizeOf(log);
+			return {
+				size,
+				tail: size > 0 ? tailAt(log, size) : undefined,
+				// An empty log has no bytes to find again: a changed backup is
+				// then the only trace of a rollover.
+				backup: size > 0 ? undefined : tailAt(backup, sizeOf(backup)),
+			};
+		},
+		async since({ size, tail, backup }, file) {
+			const log = await flushed();
+			const rolled = `${log}.1`;
+			const holds = (path) =>
+				bytesBefore(path, size, tail.length)?.equals(tail) === true;
+			const read = (path, from) =>
+				fs.existsSync(path) ? fs.readFileSync(path).subarray(from) : "";
+			let text;
+			if (size === 0) {
+				const now = tailAt(rolled, sizeOf(rolled));
+				const changed = now && !(backup && now.equals(backup));
+				text = `${changed ? read(rolled, 0) : ""}${read(log, 0)}`;
+			} else if (holds(log)) text = `${read(log, size)}`;
+			else if (holds(rolled)) text = `${read(rolled, size)}${read(log, 0)}`;
+			else
+				throw new Error(
+					"the latency log rolled over past the mark: cannot tell which rows followed it",
+				);
 			const subject = file && latency.normalizeLoggedPath(file);
-			return fs
-				.readFileSync(log)
-				.subarray(from)
-				.toString("utf8")
-				.split("\n")
-				.flatMap((line) => {
-					try {
-						const row = JSON.parse(line);
-						return row.pid === process.pid &&
-							(!file || row.filePath === subject)
-							? [row]
-							: [];
-					} catch {
-						return [];
-					}
-				});
+			return text.split("\n").flatMap((line) => {
+				try {
+					const row = JSON.parse(line);
+					return row.pid === process.pid && (!file || row.filePath === subject)
+						? [row]
+						: [];
+				} catch {
+					return [];
+				}
+			});
 		},
 	};
 }

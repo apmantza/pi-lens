@@ -45,7 +45,7 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
-import { isPiLensToolName } from "./tool-config.js";
+import { declaredToolWrites } from "./tool-config.js";
 
 /** Persisted-file schema version. A file of any other version is ignored. */
 const MUTATION_ATTRIBUTION_FILE_VERSION = 1;
@@ -248,11 +248,14 @@ export function primePersistedMutationAttribution(
  * `"session"` or `"persisted"` when this tool has been attributed as mutating,
  * `undefined` otherwise. This is the lookup `classifyMutatingTool` consults for
  * its `provenance: "learned"` branch.
+ *
+ * A name pi or pi-lens decides is never learned, and an entry an older build
+ * saved for one is ignored here (#4139, #6721).
  */
 export function lookupLearnedMutatingTool(
 	toolName: string,
 ): LearnedMutationSource | undefined {
-	if (isPiLensToolName(toolName)) return undefined;
+	if (declaredToolWrites(toolName) !== undefined) return undefined;
 	const current = state();
 	if ((current.session.get(toolName)?.mutating ?? 0) > 0) return "session";
 	return current.fromDisk?.has(toolName) === true ? "persisted" : undefined;
@@ -297,7 +300,7 @@ export function isProvisionalLearnedAttribution(toolName: string): boolean {
  *    re-proving that on every call is the hot-path cost this latch removes).
  */
 export function shouldArmObservationForTool(toolName: string): boolean {
-	if (isPiLensToolName(toolName)) return false;
+	if (declaredToolWrites(toolName) !== undefined) return false;
 	const observation = state().session.get(toolName);
 	if ((observation?.mutating ?? 0) > 0)
 		return isProvisionalLearnedAttribution(toolName);
