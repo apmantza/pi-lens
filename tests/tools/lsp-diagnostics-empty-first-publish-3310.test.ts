@@ -373,4 +373,62 @@ describe("#3310 empty first publish from an indexing push server", () => {
 			}
 		});
 	});
+
+	/**
+	 * #6722: `lake serve` publishes `[]` before it has checked the file. These
+	 * cells replay recorded runs through the same handler, service and wire.
+	 */
+	describe("#6722 Lean's empty publish before it checks a file", () => {
+		const recorded = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../fixtures/lsp-wait-measurements/lean-6722.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as { cells: Record<string, Array<Array<Record<string, unknown>>>> };
+
+		async function check(name: string, cell: string): Promise<string> {
+			const workspace = path.join(root, name);
+			fs.mkdirSync(path.join(workspace, ".pi-lens"), { recursive: true });
+			fs.writeFileSync(path.join(workspace, "lakefile.lean"), "import Lake\n");
+			const stepsFile = path.join(workspace, "trace.json");
+			// The recorded versions are the recorder's; the replay uses the send's.
+			const events = recorded.cells[cell]?.[0]?.map(
+				({ version: _recorded, ...event }) => event,
+			);
+			fs.writeFileSync(stepsFile, JSON.stringify([events]));
+			const shim = path.join(workspace, "lean-server.mjs");
+			fs.writeFileSync(
+				shim,
+				[
+					'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
+					`process.env.FAKE_LSP_REPLAY_TRACE = ${JSON.stringify(stepsFile)};`,
+					`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
+					"",
+				].join("\n"),
+			);
+			fs.writeFileSync(
+				path.join(workspace, ".pi-lens", "lsp.json"),
+				JSON.stringify({
+					serverOverrides: { lean: { command: [process.execPath, shim] } },
+				}),
+			);
+			const file = path.join(workspace, "Main.lean");
+			fs.writeFileSync(file, "def wrong : Nat := 1\n");
+			return (await runDiagnostics(workspace, file, 5000)).text;
+		}
+
+		it("a cold open with a type error reports it", async () => {
+			const text = await check("lean-broken", "cold broken: open broken");
+			expect(text).toContain("Primary LSP (lean): 1 diagnostic.");
+			expect(text).not.toContain("confirmed clean");
+		});
+
+		it("a cold open of a clean file reads clean on the check's end", async () => {
+			const text = await check("lean-clean", "cold clean: open clean");
+			expect(text).toContain("Primary LSP (lean): confirmed clean.");
+		});
+	});
 });

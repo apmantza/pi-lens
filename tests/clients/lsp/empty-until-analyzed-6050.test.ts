@@ -165,14 +165,17 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		expect(normalizeMapKey(uriToPath(OTHER_URI))).not.toBe(KEY);
 	});
 
-	it("is declared by fsharp alone, and a command override keeps it", () => {
+	it("is declared by fsharp and lean, and a command override keeps it", () => {
 		// Recurrence: a marker on a server that never sends the notification
 		// turns every clean file into a wait to the budget.
 		expect(
 			Object.entries(SERVER_DIAGNOSTIC_STRATEGIES)
 				.filter(([, strategy]) => strategy.emptyUntilAnalyzed !== undefined)
 				.map(([id, strategy]) => [id, strategy.emptyUntilAnalyzed]),
-		).toEqual([["fsharp", "fsharp/documentAnalyzed"]]);
+		).toEqual([
+			["fsharp", "fsharp/documentAnalyzed"],
+			["lean", "$/lean/fileProgress"],
+		]);
 		expect(getStrategy("fsharp", "override").emptyUntilAnalyzed).toBe(
 			"fsharp/documentAnalyzed",
 		);
@@ -471,4 +474,109 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 			expect(state.evidence.analyzedVersions).toBeUndefined();
 		},
 	);
+});
+
+const lean = JSON.parse(
+	fs.readFileSync(
+		new URL(
+			"../../fixtures/lsp-wait-measurements/lean-6722.json",
+			import.meta.url,
+		),
+		"utf8",
+	),
+) as {
+	cells: Record<
+		string,
+		Array<
+			Array<{
+				atMs: number;
+				version: number;
+				publish?: number;
+				processing?: number[][];
+			}>
+		>
+	>;
+};
+
+/**
+ * #6722: `lake serve` publishes `[]` while it is still processing the file.
+ * pi-lens stored it and a cold write of a type error read "Lean 4 clean".
+ * Replays every recorded run (lean-6722.json) through the production handlers.
+ */
+describe("#6722 an empty Lean publish counts once nothing is processing", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		resetDegradationLedger();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		resetDegradationLedger();
+	});
+
+	const progress = (
+		harness: ReturnType<typeof arm>,
+		processing: number[][],
+		version: number,
+	) =>
+		harness.handlers.get("$/lean/fileProgress")?.({
+			textDocument: { uri: URI, version },
+			processing,
+		});
+
+	const steps = Object.entries(lean.cells).flatMap(([cell, runs]) =>
+		runs.map((events, run) => ({ cell, run: run + 1, events })),
+	);
+
+	it.each(steps)(
+		"$cell (run $run): never stands empty before the check ends",
+		async ({ events }) => {
+			const version = events[0].version;
+			const harness = arm("lean", version);
+			const expected = events
+				.filter((e) => e.publish !== undefined)
+				.at(-1)?.publish;
+			let now = 0;
+			let checked = false;
+			for (const event of events) {
+				await vi.advanceTimersByTimeAsync(event.atMs - now);
+				now = event.atMs;
+				if (event.processing) {
+					checked = event.processing.length === 0;
+					progress(harness, event.processing, event.version);
+				} else harness.publish(event.publish ?? 0);
+				if (!checked)
+					expect(answer(harness.state) || undefined).toBeUndefined();
+			}
+			await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+			expect(answer(harness.state)).toBe(expected);
+		},
+	);
+
+	it("a finding stands while ranges are still processing", async () => {
+		const harness = arm("lean", 1);
+		progress(harness, [[0, 4]], 1);
+		harness.publish(1);
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(answer(harness.state)).toBe(1);
+	});
+
+	it("a new check under the same version holds the empty set again", async () => {
+		// #4782's case: the server says it is processing before it publishes.
+		const harness = arm("lean", 1);
+		progress(harness, [], 1);
+		harness.publish(0);
+		await vi.advanceTimersByTimeAsync(QUIET_MS * 2);
+		expect(answer(harness.state)).toBe(0);
+		progress(harness, [[0, 4]], 1);
+		expect(answer(harness.state)).toBeUndefined();
+	});
+
+	it("a server that never sends the notice reads unanswered, never clean", async () => {
+		const harness = arm("lean", 1);
+		const result = wait(harness.state);
+		harness.publish(0);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		expect(result.outcome).toBe("deadline-expired");
+		expect(answer(harness.state)).toBeUndefined();
+	});
 });

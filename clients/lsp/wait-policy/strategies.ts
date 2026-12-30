@@ -354,9 +354,10 @@ export interface DiagnosticStrategy {
 	 * A closed union, not `string`: the client registers a handler for this
 	 * method, and the LSP method census (`tests/config/lsp-method-census.test.ts`,
 	 * #6247) resolves that handler through this type. A new server's notice joins
-	 * the union and its rule row in `clients/lsp/spec-contract.ts`.
+	 * {@link AnalyzedNotice}, its {@link ANALYZED_NOTICES} row and its rule row in
+	 * `clients/lsp/spec-contract.ts`.
 	 */
-	emptyUntilAnalyzed?: "fsharp/documentAnalyzed";
+	emptyUntilAnalyzed?: AnalyzedNotice;
 	/**
 	 * #3484 — the MEASURED order in which a push server that publishes WITHOUT
 	 * a version answers a `textDocument/documentSymbol` request sent in the
@@ -436,6 +437,52 @@ export interface DiagnosticStrategy {
 	 * for sibling files.
 	 */
 	skipUnopenedCreatedWatch?: boolean;
+}
+
+export type AnalyzedNotice = "fsharp/documentAnalyzed" | "$/lean/fileProgress";
+
+interface AnalyzedNoticeRule {
+	/** What one notice says about one document version. */
+	read(params: unknown): {
+		uri?: unknown;
+		version?: unknown;
+		/** False: the server is checking this version, or checking it again. */
+		checked: boolean;
+	};
+	/** A publish after the notice starts a check the notice does not cover. A
+	 *  server that reports the start of a check itself needs no such guess. */
+	publishOutdatesNotice: boolean;
+}
+
+/** How each {@link AnalyzedNotice} is read. */
+export const ANALYZED_NOTICES: Record<AnalyzedNotice, AnalyzedNoticeRule> = {
+	// Sent once, after the last publish of every check (#6050).
+	"fsharp/documentAnalyzed": {
+		read: (params) => ({ ...noticeDocument(params), checked: true }),
+		publishOutdatesNotice: true,
+	},
+	// #6722, measured (tests/fixtures/lsp-wait-measurements/lean-6722.json):
+	// an open publishes `[]` while ranges are processing, and an empty
+	// `processing` ends the check, after the publishes on an open and in the
+	// same millisecond before them on an edit.
+	"$/lean/fileProgress": {
+		read: (params) => {
+			const processing = (params as { processing?: unknown } | undefined)
+				?.processing;
+			return {
+				...noticeDocument(params),
+				checked: Array.isArray(processing) && processing.length === 0,
+			};
+		},
+		publishOutdatesNotice: false,
+	},
+};
+
+function noticeDocument(params: unknown): { uri?: unknown; version?: unknown } {
+	return (
+		(params as { textDocument?: { uri?: unknown; version?: unknown } })
+			?.textDocument ?? {}
+	);
 }
 
 /** @public — loaded by scripts/probe-clean-signal.mjs through a dynamic import wrapper knip cannot see. */
@@ -950,6 +997,17 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// makes fsautocomplete re-check a dependent file, whose publish a
 			// later source=lsp read of that file reports.
 			didSaveOvertakesChange: true,
+		},
+		// #6722: Lean publishes `[]` before it has checked a file. The budgets are
+		// DEFAULT_STRATEGY's: the check of the fixture ends about 0.4 s after a
+		// cold didOpen (lean-6722.json), and a longer one reads unconfirmed.
+		lean: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			emptyUntilAnalyzed: "$/lean/fileProgress",
 		},
 		// deno (the typescript alternate) is a PULL server (`mode=pull`,
 		// docs/lsp-capability-matrix.md) that answers every cold touch, but the

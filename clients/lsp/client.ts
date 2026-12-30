@@ -116,6 +116,7 @@ import {
 import type { RuleId, ServerDeviations } from "./spec-contract.js";
 import {
 	FIRST_EMPTY_ANSWER_HOLD_MS,
+	ANALYZED_NOTICES,
 	getStrategy,
 } from "./wait-policy/index.js";
 import {
@@ -3519,6 +3520,13 @@ export function setupIncomingHandlers(
 	initialization: Record<string, unknown> | undefined,
 	onDiagnosticsPublished?: (serverId: string) => void,
 ): void {
+	const analyzedNotification = getStrategy(
+		state.serverId,
+		state.launchVariant,
+	).emptyUntilAnalyzed;
+	const analyzedRule =
+		analyzedNotification && ANALYZED_NOTICES[analyzedNotification];
+
 	state.connection.onNotification(
 		"textDocument/publishDiagnostics",
 		(params: {
@@ -3890,8 +3898,10 @@ export function setupIncomingHandlers(
 			// #3482: the replaced receipt is a scan that answered and will never
 			// be stored; count it so the backlog is not left one short.
 			dropPendingReceipt(state, normalizedPath);
-			// #6050: a new publish is a new check: the last notice is not about it.
-			forgetAnalyzedVersion(state, normalizedPath);
+			// #6050: a new publish is a new check, unless the server reports the
+			// start of one itself (#6722).
+			if (analyzedRule?.publishOutdatesNotice)
+				forgetAnalyzedVersion(state, normalizedPath);
 
 			const timer = setTimeout(() => {
 				takePendingReceipt(state, normalizedPath);
@@ -3933,29 +3943,21 @@ export function setupIncomingHandlers(
 			});
 		},
 	);
-	const analyzedNotification = getStrategy(
-		state.serverId,
-		state.launchVariant,
-	).emptyUntilAnalyzed;
-	if (analyzedNotification) {
-		state.connection.onNotification(
-			analyzedNotification,
-			(
-				params:
-					| { textDocument?: { uri?: string; version?: number } }
-					| undefined,
-			) => {
-				const uri = params?.textDocument?.uri;
-				const analyzed = params?.textDocument?.version;
-				if (typeof uri !== "string" || typeof analyzed !== "number") return;
-				const normalizedPath = normalizeMapKey(uriToPath(uri));
-				// A closed document has no version, so its late notice drops here too.
-				if (state.documentVersions.get(normalizedPath) !== analyzed) return;
-				noteAnalyzedVersion(state, normalizedPath, analyzed);
-				// An empty set stored before this notice answers a wait only now.
-				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
-			},
-		);
+	if (analyzedNotification && analyzedRule) {
+		state.connection.onNotification(analyzedNotification, (params: unknown) => {
+			const { uri, version, checked } = analyzedRule.read(params);
+			if (typeof uri !== "string" || typeof version !== "number") return;
+			const normalizedPath = normalizeMapKey(uriToPath(uri));
+			// A closed document has no version, so its late notice drops here too.
+			if (state.documentVersions.get(normalizedPath) !== version) return;
+			if (!checked) {
+				forgetAnalyzedVersion(state, normalizedPath);
+				return;
+			}
+			noteAnalyzedVersion(state, normalizedPath, version);
+			// An empty set stored before this notice answers a wait only now.
+			state.diagnosticEmitter.emit("diagnostics", normalizedPath);
+		});
 	}
 
 	state.connection.onRequest("workspace/workspaceFolders", () => [
