@@ -68,6 +68,7 @@ import {
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
 	positiveIntEnv,
+	timerDelay,
 } from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
@@ -2385,7 +2386,7 @@ export class LSPService {
 				new Promise<typeof timeoutSentinel>((resolve) => {
 					waitTimer = setTimeout(
 						() => resolve(timeoutSentinel),
-						effectiveMaxWaitMs,
+						timerDelay(effectiveMaxWaitMs),
 					);
 				}),
 			]);
