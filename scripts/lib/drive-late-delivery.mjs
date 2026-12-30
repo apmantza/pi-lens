@@ -280,6 +280,7 @@ export async function driveLateDelivery({
 			attempts.push({ mode, ...judged, record });
 			if (judged.state !== "inline") break;
 		} finally {
+			fs.rmSync(agentDirOf(fresh.workspace), { recursive: true, force: true });
 			await fresh.cleanup?.();
 		}
 	}
@@ -321,6 +322,29 @@ async function mayBlock(repoRoot, serverId, workspace) {
 	return profile ? (profile.allowBlocking?.(workspace) ?? false) : true;
 }
 
+/** Where the child keeps its pi agent files: beside the workspace. */
+const agentDirOf = (workspace) => `${workspace}-agent`;
+
+/**
+ * The child's record from what it printed. A child that printed its record and
+ * then failed or hung while it shut down is a failed attempt too.
+ */
+export function readChildResult(error, stdout, stderr) {
+	const line = String(stdout)
+		.split("\n")
+		.find((row) => row.startsWith(RESULT_PREFIX));
+	const record = line
+		? JSON.parse(line.slice(RESULT_PREFIX.length))
+		: { messages: [] };
+	if (line && !error) return record;
+	const why = error?.signal ?? error?.code ?? "exit 0";
+	const what = line ? "shutdown failed after the result" : "no result line";
+	return {
+		...record,
+		failure: `${what} (${why}) ${String(stderr).slice(-400)}`,
+	};
+}
+
 function runChild(input) {
 	return new Promise((resolve) => {
 		const child = execFile(
@@ -335,17 +359,8 @@ function runChild(input) {
 					PI_LENS_COLD_START_QUICK: "0",
 				},
 			},
-			(error, stdout, stderr) => {
-				const line = String(stdout)
-					.split("\n")
-					.find((row) => row.startsWith(RESULT_PREFIX));
-				if (line) return resolve(JSON.parse(line.slice(RESULT_PREFIX.length)));
-				const why = error?.signal ?? error?.code ?? "exit 0";
-				resolve({
-					messages: [],
-					failure: "no result line (" + why + ") " + String(stderr).slice(-400),
-				});
-			},
+			(error, stdout, stderr) =>
+				resolve(readChildResult(error, stdout, stderr)),
 		);
 		child.stdin.end(JSON.stringify(input));
 	});
@@ -353,9 +368,16 @@ function runChild(input) {
 
 // --- the child ---
 
-function descendants(pid) {
+export function descendants(pid) {
 	const found = [];
-	for (const task of fs.readdirSync(`/proc/${pid}/task`)) {
+	let tasks;
+	try {
+		tasks = fs.readdirSync(`/proc/${pid}/task`);
+	} catch {
+		// none: the process ended before the walk reached it
+		return found;
+	}
+	for (const task of tasks) {
 		let children = "";
 		try {
 			children = fs.readFileSync(`/proc/${pid}/task/${task}/children`, "utf8");
@@ -382,9 +404,10 @@ function signalAll(pids, signal) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Whether turn end's own late-answer read kept a pair waiting. */
-async function turnEndWaited() {
+async function turnEndWaited(repoRoot) {
 	const home = process.env.PI_LENS_HOME ?? path.join(os.homedir(), ".pi-lens");
-	await sleep(500);
+	const logger = path.join(repoRoot, "dist", "clients", "latency-logger.js");
+	await (await import(pathToFileURL(logger).href)).flushLatencyLog();
 	const rows = ["latency.log.1", "latency.log"].flatMap((name) => {
 		const log = path.join(home, name);
 		return fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n") : [];
@@ -435,9 +458,8 @@ async function childMain() {
 	const call = (name, args) =>
 		ai.fauxAssistantMessage([ai.fauxToolCall(name, args)]);
 
-	const agentDir = fs.mkdtempSync(
-		path.join(os.tmpdir(), "pi-lens-late-agent-"),
-	);
+	const agentDir = agentDirOf(workspace);
+	fs.mkdirSync(agentDir, { recursive: true });
 	const modelRuntime = await pi.ModelRuntime.create({
 		modelsPath: null,
 		refreshOnCreate: false,
@@ -471,7 +493,8 @@ async function childMain() {
 	});
 	const errors = [];
 	await session.bindExtensions({
-		onError: (error) => errors.push(String(error)),
+		onError: (failed) =>
+			errors.push(`${failed.event}: ${failed.error ?? failed}`),
 	});
 
 	const messages = () =>
@@ -535,7 +558,7 @@ async function childMain() {
 	const record = {
 		messages: seen,
 		gate: seen.filter((m) => m.tool === "bash").at(-1)?.text ?? "",
-		turnEndWaited: await turnEndWaited(),
+		turnEndWaited: await turnEndWaited(repoRoot),
 		errors,
 	};
 	process.stdout.write(`${RESULT_PREFIX}${JSON.stringify(record)}\n`);

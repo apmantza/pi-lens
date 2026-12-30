@@ -7121,6 +7121,10 @@ export async function runLspLateDelivery({
 				console.log(
 					`LSP_LATE_DELIVERY ${fx.lang} ${attempt.mode} ${JSON.stringify(read)}`,
 				);
+				for (const error of attempt.record.errors ?? [])
+					console.log(
+						`LSP_LATE_DELIVERY ${fx.lang} ${attempt.mode} extension error: ${error}`,
+					);
 			}
 		} catch (err) {
 			if (setupFailed !== undefined) push("setup-failed", setupFailed);

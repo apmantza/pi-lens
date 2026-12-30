@@ -14,11 +14,13 @@ import {
 	tally,
 } from "../../scripts/lib/local-nightly.mjs";
 import {
+	descendants,
 	driveLateDelivery,
 	GATE_BLOCK,
 	judgeLateDelivery,
 	type LateMessage,
 	type LateRecord,
+	readChildResult,
 } from "../../scripts/lib/drive-late-delivery.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -295,6 +297,30 @@ describe("judgeLateDelivery", () => {
 		expect(judge({ messages: [], failure: "timed out" }).detail).toBe(
 			"timed out",
 		);
+	});
+
+	// Recurrence: the record is printed before the session shuts down, so a
+	// shutdown that threw or hung still read as a pass.
+	it("fails a child that did not end well after its record", () => {
+		const record = { messages: [edit, write, finding], gate: GATE_BLOCK };
+		const out = `noise\nLATE_DELIVERY_RESULT ${JSON.stringify(record)}\n`;
+		expect(judge(readChildResult(null, out, "")).state).toBe("pass");
+		for (const error of [{ code: 1 }, { signal: "SIGTERM" }]) {
+			const judged = judge(readChildResult(error, out, "boom"));
+			expect(judged.state).toBe("fail");
+			expect(judged.detail).toContain("shutdown failed after the result");
+			expect(judged.detail).toContain("boom");
+		}
+		expect(readChildResult({ code: 1 }, "", "boom").failure).toBe(
+			"no result line (1) boom",
+		);
+	});
+
+	// Recurrence: a server that ended during the walk threw out of the watchdog
+	// before it had killed the stopped ones.
+	it("finds no children for a process that has ended", () => {
+		// Above the kernel's highest pid, so no process has it.
+		expect(descendants(2 ** 22 + 1)).toEqual([]);
 	});
 
 	it("does not count a warm-up's clean line", () => {

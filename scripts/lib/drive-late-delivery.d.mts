@@ -46,6 +46,12 @@ export function judgeLateDelivery(
 	options: LateOptions,
 ): LateVerdict;
 export function canFreeze(): boolean;
+export function readChildResult(
+	error: { signal?: string | null; code?: string | number | null } | null,
+	stdout: string,
+	stderr: string,
+): LateRecord;
+export function descendants(pid: number): number[];
 export function driveLateDelivery(options: {
 	repoRoot: string;
 	dirtyText: string;

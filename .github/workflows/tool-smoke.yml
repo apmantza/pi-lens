@@ -272,7 +272,10 @@ jobs:
     # linking dune from the same switch adds no install time, and downloads
     # plus Elixir pre-install keep the bound at 25 min; 51m19s + 25 min + 55
     # min = 131m19s, and 140 keeps the existing 8m41s margin.
-    timeout-minutes: 140
+    # #6706 and #6475: the second cascade step (up to 18 min) and the late
+    # delivery step (15 min) run before the conformance matrix: 131m19s + 33
+    # min = 164m19s, and 173 keeps the 8m41s margin.
+    timeout-minutes: 173
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.

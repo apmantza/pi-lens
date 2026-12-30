@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 function run(
-	drive: (options: { wanted: string }) => Promise<unknown>,
+	drive: (options: { wanted: string; dirtyText: string }) => Promise<unknown>,
 	more: {
 		minPass?: number;
 		census?: object;
@@ -96,6 +96,20 @@ describe("runLspLateDelivery", () => {
 		expect(printed).toContain("2 passed · 1 failed");
 	});
 
+	it("prints a failed attempt's extension errors", async () => {
+		await run(async () => ({
+			state: "fail",
+			detail: "lost",
+			attempts: [
+				{
+					mode: "frozen",
+					record: { messages: [], errors: ["turn_end: boom"] },
+				},
+			],
+		}));
+		expect(printed).toContain("frozen extension error: turn_end: boom");
+	});
+
 	// Recurrence: an unbounded pool starts every server at once on the runner.
 	it("drives at most the given number of servers at once", async () => {
 		let live = 0;
@@ -114,15 +128,20 @@ describe("runLspLateDelivery", () => {
 
 	it("drives the seeded file's own text and finding", async () => {
 		const seen: string[] = [];
+		const texts: string[] = [];
 		await run(async (options) => {
 			seen.push(options.wanted);
+			texts.push(options.dirtyText);
 			return { state: "pass", detail: "ok", attempts: [] };
 		});
 		expect(seen.sort()).toEqual(
 			fixtures.map((f) => f.finding?.message ?? f.finding?.code).sort(),
 		);
-		for (const f of fixtures)
-			expect(fs.existsSync(path.join(f.dir, f.file))).toBe(true);
+		expect(texts.sort()).toEqual(
+			fixtures
+				.map((f) => fs.readFileSync(path.join(f.dir, f.file), "utf8"))
+				.sort(),
+		);
 	});
 
 	// Recurrence (#6475): a code-only finding could never match the inline
