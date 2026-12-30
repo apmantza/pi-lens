@@ -607,8 +607,8 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 	});
 
 	it("releases a deleted file's latch at the delete, and a turn end judging nothing writes nothing", async () => {
-		// The blocker map's snapshot drops entries whose file no longer exists
-		// (#1245 `reconcileInlineBlockers`). Before #5950's B1 the commit gate's
+		// The blocker map's snapshot leaves out entries whose file no longer
+		// exists (#1245). Before #5950's B1 the commit gate's
 		// latch kept such a blocker, so `git commit` stayed refused for a file
 		// with nothing left to fix, and this cell pinned that the turn end left
 		// it set. A deleted file unblocks (maintainer, 2026-12-09): the drop

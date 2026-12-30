@@ -52,7 +52,9 @@ import {
 	statSync,
 } from "node:fs";
 import * as os from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { isSessionBookkeepingRoot } from "./analysis-root.js";
+import type { InlineBlockerRecord } from "./blocker-ledger.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import {
 	incrementDegradationCount,
@@ -75,7 +77,9 @@ import {
 	getProjectIgnoreMatcher,
 	isExcludedDirName,
 } from "./file-utils.js";
+import { movedToAmong, uncheckedAmong } from "./gone-importers.js";
 import { logLatency } from "./latency-logger.js";
+import { listGitArrivals } from "./opaque-mutation-scan.js";
 import {
 	existingRealPath,
 	homeRelativePath,
@@ -108,6 +112,7 @@ import {
 	readProjectDiskStamp,
 } from "./project-disk-stamp.js";
 import { PROJECT_VENV_DIR_NAMES } from "./python-environment.js";
+import { resolveGitCheckout } from "./review-graph/git-identity.js";
 import { createSingleFlight } from "./single-flight.js";
 import { compareOrdinal } from "./string-utils.js";
 
@@ -2478,4 +2483,119 @@ async function lookOnce(
 		},
 	});
 	return outsideReport;
+}
+
+/** The `source` of a {@link publishGoneBlockedFiles} publish. */
+export const GONE_BLOCKED_FILE_SOURCE = "blocked-file-gone";
+
+const goneBlockedLooks = createSingleFlight<void>();
+
+/**
+ * #6746: a blocked file that is missing, and that no agent delete or HEAD move
+ * accounted for, is a disk change like any other: publish it, with what git
+ * lists as new or changed, so the `moved-records` subscriber carries its blocker
+ * and marks its importers. The ledger is what notices; nothing is watched.
+ *
+ * Runs at a `tool_call`, never at a bash `tool_result`: there the command's own
+ * delete is still unpublished and would read as another program's. Git is asked
+ * only while a record waits, once per checkout, and one `git status` bounds the
+ * cost. Tool calls in parallel share one look; a file that goes missing during
+ * it waits for the next one.
+ */
+export function publishGoneBlockedFiles(
+	projectRoot: string,
+	runtime: DiskChangeRuntime,
+): Promise<void> {
+	return goneBlockedLooks.run(
+		`${normalizeMapKey(projectRoot)}:${runtime.sessionGeneration ?? 0}`,
+		async () => {
+			const byCheckout = new Map<string | undefined, InlineBlockerRecord[]>();
+			for (const blocker of runtime.blockers?.unaskedMissingBlockers() ?? []) {
+				const checkout = resolveGitCheckout(
+					dirname(blocker.filePath),
+				)?.spelledRoot;
+				const group = byCheckout.get(checkout);
+				if (group) group.push(blocker);
+				else byCheckout.set(checkout, [blocker]);
+			}
+			await Promise.all(
+				[...byCheckout].map(([checkout, blockers]) =>
+					publishGoneFrom(checkout, blockers, projectRoot, runtime),
+				),
+			);
+		},
+	);
+}
+
+async function publishGoneFrom(
+	checkout: string | undefined,
+	blockers: readonly InlineBlockerRecord[],
+	projectRoot: string,
+	runtime: DiskChangeRuntime,
+): Promise<void> {
+	const started = Date.now();
+	const arrivals = checkout ? await listGitArrivals(checkout) : undefined;
+	if (!arrivals)
+		for (const { filePath } of blockers)
+			recordDegradationOnce({
+				kind: "gone-blocker-unplaced",
+				subject: normalizeMapKey(filePath),
+				reason: checkout
+					? "a file with a blocker left the disk and git status could not be read, so whether it was moved is not known; the commit gate says so once"
+					: "a file with a blocker left the disk outside a git checkout, so whether it was moved is not known",
+			});
+	const gone = blockers.map(({ filePath }) => filePath);
+	const arrived = arrivals?.changed ?? [];
+	const movedTo = movedToAmong(arrived, gone);
+	const destinations = new Set(
+		blockers.flatMap((blocker) => movedTo(blocker) ?? []),
+	);
+	const unchecked = uncheckedAmong(arrivals?.created ?? []);
+	// The project's own root resolves its aliases; a checkout nested in it, or
+	// one outside it, is a tree of its own.
+	const root =
+		checkout === undefined || isUnderDir(projectRoot, checkout)
+			? projectRoot
+			: checkout;
+	ensureDiskChangeSubscribers();
+	await publishDiskChange(
+		{
+			root,
+			origin: "out-of-band",
+			sources: [GONE_BLOCKED_FILE_SOURCE],
+			paths: [...gone, ...destinations],
+			pathChanges: [
+				...gone.map((filePath) => ({ filePath, type: "deleted" as const })),
+				...[...destinations].map((filePath) => ({
+					filePath,
+					type: "created" as const,
+				})),
+			],
+			records: {
+				ledger: runtime.blockers,
+				gone: gone.map((filePath) => ({ filePath, files: [filePath] })),
+				arrived: [...destinations],
+				uncarried: (blocked) => {
+					// Nothing can be committed outside a checkout.
+					if (!checkout) return "deleted";
+					if (!arrivals) return "unknown";
+					const files = unchecked(blocked);
+					return files.length > 0 ? { unchecked: files } : "deleted";
+				},
+			},
+		},
+		isSessionBookkeepingRoot(root, projectRoot) ? runtime : undefined,
+	);
+	logLatency({
+		type: "phase",
+		phase: "blocked_file_gone",
+		filePath: root,
+		durationMs: Date.now() - started,
+		result: arrivals
+			? `moved:${destinations.size}`
+			: checkout
+				? "git-failed"
+				: "no-checkout",
+		metadata: { gone: gone.length, listed: arrived.length },
+	});
 }
