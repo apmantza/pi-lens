@@ -415,6 +415,7 @@ describe("one console guard for every module copy (#6749)", () => {
 
 		child.uninstallConsoleGuard();
 		parent.runInConsoleCaptureWindow(() => console.log("still captured"));
+		await parent.flushExtensionLog();
 		expect(seen).toEqual([]);
 
 		parent.uninstallConsoleGuard();
@@ -430,6 +431,23 @@ describe("one console guard for every module copy (#6749)", () => {
 		expect(parent.isConsoleCaptureActive()).toBe(true);
 		parent.closeModuleLoadConsoleWindow();
 		expect(child.isConsoleCaptureActive()).toBe(false);
+	});
+
+	it("captures what a later copy prints while it loads", async () => {
+		const parent = await loadSink();
+		parent.installConsoleGuard();
+		const child = await loadSink();
+		child.installConsoleGuard();
+		child.openModuleLoadConsoleWindow();
+		console.log("dependency init noise");
+		child.closeModuleLoadConsoleWindow();
+		console.log("host");
+		await parent.flushExtensionLog();
+
+		expect(captured(parent)).toEqual(["dependency init noise"]);
+		expect(seen).toEqual([["host"]]);
+		child.uninstallConsoleGuard();
+		parent.uninstallConsoleGuard();
 	});
 
 	it("leaves an older build's wrapper below its own, passed through once", async () => {

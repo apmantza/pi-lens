@@ -348,3 +348,19 @@ it("starts a new worker for the first persist after an idle stop", async () => {
 		vi.useRealTimers();
 	}
 });
+
+// Recurrence (#6749): each copy of the module that persisted a graph left an
+// exit listener of its own, and with it the whole copy a `/reload` replaced.
+it("adds no exit listener when a second copy of the module persists", async () => {
+	const counts: number[] = [];
+	for (let i = 0; i < 2; i += 1) {
+		vi.resetModules();
+		const copy = await import("../../clients/review-graph/builder.js");
+		const facts = await import("../../clients/dispatch/fact-store.js");
+		await copy.buildOrUpdateGraph(makeRoot(), [], new facts.FactStore());
+		await copy.waitForReviewGraphPersistsForTests();
+		await copy.terminateReviewGraphPersistWorkerForTests();
+		counts.push(process.listenerCount("exit"));
+	}
+	expect(counts[1]).toBe(counts[0]);
+});
