@@ -318,6 +318,7 @@
     "clients/availability-latching-siblings.test.ts": 2,
     "clients/biome-client-dedupe.test.ts": 1,
     "clients/bounded-hook-await.test.ts": 2,
+    "clients/cascade-answer-before-cascade-6500.test.ts": 1,
     "clients/child-unref.test.ts": 1,
     "clients/deadline-utils.test.ts": 4,
     "clients/debug-handles.test.ts": 1,

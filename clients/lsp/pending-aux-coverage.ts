@@ -215,35 +215,6 @@ export interface PendingAuxCoverageEntry {
 	readonly toldKeys?: ReadonlySet<string>;
 }
 
-/**
- * #6745: when the question a publication answers was asked: the latest one
- * asked before it, or the latest of all when no publication is named. Every
- * reader that compares a time with the pair's question asks here. `markedAtMs`
- * alone is the baseline of what was told ({@link hasNewerLatePublication}): an
- * untold answer to the first of two questions must still be told. A mark newer
- * than `askedAgainAtMs` is a later question, about newer text.
- */
-export function questionAskedAt(
-	pair: PendingAuxCoverageEntry,
-	publishedAt = Number.POSITIVE_INFINITY,
-): number {
-	const again = pair.askedAgainAtMs ?? 0;
-	return again > pair.markedAtMs && publishedAt > again
-		? again
-		: pair.markedAtMs;
-}
-
-/** #6094: the keys of the rows a language server's answer tells the agent. */
-export function primaryFindingKeys(
-	diags: readonly LSPDiagnostic[],
-	filePath: string,
-): string[] {
-	return convertLspDiagnostics(
-		demoteEnvironmentGapDiagnostics([...diags], { filePath }),
-		filePath,
-	).map(lateFindingKey);
-}
-
 /** One delivered answer: the findings it held, and its publication time. */
 export interface DeliveredLateAnswer {
 	/** Undefined while the check that published it still runs. */
@@ -563,6 +534,35 @@ export function owesAnswer(pair: PendingAuxCoverageEntry): boolean {
  */
 export function hasDeliveredAnswer(pair: PendingAuxCoverageEntry): boolean {
 	return pair.deliveredAnswerAtMs !== undefined && pair.toldKeys !== undefined;
+}
+
+/**
+ * #6745: when the question a publication answers was asked: the latest one
+ * asked before it, or the latest of all when no publication is named. Every
+ * reader that compares a time with the pair's question asks here. `markedAtMs`
+ * alone is the baseline of what was told ({@link hasNewerLatePublication}): an
+ * untold answer to the first of two questions must still be told. A mark newer
+ * than `askedAgainAtMs` is a later question, about newer text.
+ */
+export function questionAskedAt(
+	pair: PendingAuxCoverageEntry,
+	publishedAt = Number.POSITIVE_INFINITY,
+): number {
+	const again = pair.askedAgainAtMs ?? 0;
+	return again > pair.markedAtMs && publishedAt > again
+		? again
+		: pair.markedAtMs;
+}
+
+/** #6094: the keys of the rows a language server's answer tells the agent. */
+export function primaryFindingKeys(
+	diags: readonly LSPDiagnostic[],
+	filePath: string,
+): string[] {
+	return convertLspDiagnostics(
+		demoteEnvironmentGapDiagnostics([...diags], { filePath }),
+		filePath,
+	).map(lateFindingKey);
 }
 
 /** The one eviction at the cap; see the file's "Bounds". */

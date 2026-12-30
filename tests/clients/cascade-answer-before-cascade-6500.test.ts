@@ -4,6 +4,9 @@
 // flake-shape: in-process-mock — the dispatch runners stand in as one slow
 // runner; the pipeline, the review graph, the LSP service, the client and the
 // cascade are the production code.
+// flake-shape: raw-timer-wait — #6745: edits, publishes and file times are real
+// stamps, and their order shows only past the freshness gate's tolerance; no
+// event marks that moment and a fake clock does not move the child or the disk.
 /**
  * #6500: an edit breaks an importer, the server says so while a slow dispatch
  * runner is still going, and the cascade starts afterwards. The cascade judged

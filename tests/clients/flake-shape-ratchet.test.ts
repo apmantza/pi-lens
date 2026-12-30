@@ -868,6 +868,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the interrupt witness must hold a real child open until SIGINT; replacing the wait with a settled promise would erase the lifecycle under test",
 	},
+	// #6745: which of two questions an answer is to is read from real stamps, so
+	// the steps are held apart by the freshness gate's own tolerance.
+	"raw-timer-wait:clients/cascade-answer-before-cascade-6500.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"the server's publish stamps and the file times are real and compared past the freshness gate's tolerance; a fake clock moves neither the child nor the disk",
+	},
 	// #5452 r2 F2: the abort lands 200 ms into a real child's run, the one
 	// timed wait the abort case needs. Sorted before clients/lsp/.
 	"raw-timer-wait:clients/dispatch/runner-spawn-timeout-cooldown.test.ts": {
