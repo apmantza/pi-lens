@@ -481,6 +481,13 @@ first night characterize-lsp did not measure the server, kept until it does.
   `scripts/smoke-tools.mjs` witnesses it each night: its `appears` cell reds if
   the early `[]` reads clean again, and its `confirmedClean` cell reds if the
   notification stops coming.
+- **Lean publishes an empty set before it has checked a file (#6722).** An open
+  publishes `[]` while `$/lean/fileProgress` lists processing ranges. An empty
+  `processing` ends the check: after the publishes on an open, in the same
+  millisecond before them on an edit (Lean 4.37.1, five runs a cell,
+  `tests/fixtures/lsp-wait-measurements/lean-6722.json`). The `lean` row declares
+  it as `emptyUntilAnalyzed`; `ANALYZED_NOTICES` in `strategies.ts` says how each
+  notice is read.
 - **typescript's clean behavior is diagnostic-set-dependent (major probe finding).**
   On a DIRTY file it re-publishes (version-lessly) after every change — the dirty
   fixture measures 2\*. On a genuinely CLEAN file (the `typescript-clean` fixture)

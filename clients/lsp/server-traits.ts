@@ -188,9 +188,10 @@ export type LspReplyOrdering =
  * (+260..265 ms), and one sent with nothing pending 3/3.
  *
  * #5675: the cascade's one re-send of a dependent whose only answer predates
- * the edit (`resendUnchanged`, clients/lsp/index.ts) reads the same trait, so a
- * `rechecks` server is asked again and every other one is left as it was.
- * jdtls 1.63.0 is one (JavaServer carries the measurement).
+ * the edit (`resendUnchanged`, clients/lsp/index.ts) reads this trait through
+ * {@link answersUnchangedResend}: a `rechecks` or `when-forced` server is asked
+ * again and every other one is left as it was. jdtls 1.63.0 is one
+ * `rechecks` server (JavaServer carries the measurement).
  *
  * `"silent"` (#6574) = it publishes nothing when a clean document's bytes come
  * again, and it checks its open documents itself after a watched-file event.
@@ -204,7 +205,10 @@ export type LspReplyOrdering =
  *
  * `"when-forced"` (#6574) = it publishes nothing for the same bytes while no
  * file it includes changed, unless the didChange carries clangd's `forceRebuild`
- * and `wantDiagnostics`. The client adds both to each re-send of the same bytes.
+ * and `wantDiagnostics`. The client adds both to each re-send of the same bytes,
+ * so the cascade asks it again (#6708). The bash-write phase does not: each of
+ * its documents is saved, which makes clangd re-check its dependents (#4535),
+ * and a forced rebuild per document would add a build for nothing.
  *
  * `"unmeasured"` = the default: the bash-write phase and the cascade send no
  * unchanged bytes again. After a file is created or changed elsewhere
@@ -217,6 +221,11 @@ export type LspResendRecheck =
 	| "silent"
 	| "when-forced"
 	| "unmeasured";
+
+/** Does sending a server the bytes it already holds get an answer? */
+export function answersUnchangedResend(trait: LspResendRecheck): boolean {
+	return trait === "rechecks" || trait === "when-forced";
+}
 
 /** The fail-safe default: an answer older than a change is not kept. */
 export const DEFAULT_RESEND_RECHECK: LspResendRecheck = "unmeasured";

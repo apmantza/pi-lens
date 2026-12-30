@@ -118,6 +118,7 @@ import {
 	FIRST_EMPTY_ANSWER_HOLD_MS,
 	getStrategy,
 } from "./wait-policy/index.js";
+import { ANALYZED_NOTICES } from "./wait-policy/strategies.js";
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
@@ -197,6 +198,7 @@ import {
 	publicationCountsForPath,
 	pullDiagnosticSources,
 	pullGenerationFor,
+	pullSentSince,
 	pullSourceDiagnostics,
 	pullSourceKey,
 	readingAnswers,
@@ -772,6 +774,8 @@ export interface LSPClientInfo {
 	/** #6041: see {@link answerBacklogForPath}. Optional so a client double
 	 *  that predates it keeps the stamp rule. */
 	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
+	/** #6162: the serial of the path's latest stored answer, about any bytes. */
+	getAnswerSerial?(filePath: string): number | undefined;
 	/** #6417: see {@link noteSilenceReadClean}. Optional as above. */
 	noteSilenceReadClean?(filePath: string): void;
 	/** #5775: whether this server pushed findings for the path that it has not
@@ -793,9 +797,11 @@ export interface LSPClientInfo {
 	 *  since it started? Until then nothing says it will ever answer. */
 	hasSpoken?(): boolean;
 	/**
-	 * #6162: send this document's `textDocument/diagnostic` once, through the
-	 * ordinary pull path, so its answer is stored like any other. `false` when
-	 * nothing went out. Optional: a double without it is never asked.
+	 * #6162: request this document's diagnostics through the ordinary pull
+	 * path, so its answer is stored like any other. `false` when nothing went
+	 * out, or when the server says it is still loading: that is returned at once,
+	 * because every commit gate and turn end would otherwise wait for it, and the
+	 * next one asks. Optional: a double without it is never asked.
 	 */
 	requestDocumentPull?(
 		filePath: string,
@@ -3529,6 +3535,13 @@ export function setupIncomingHandlers(
 	initialization: Record<string, unknown> | undefined,
 	onDiagnosticsPublished?: (serverId: string) => void,
 ): void {
+	const analyzedNotification = getStrategy(
+		state.serverId,
+		state.launchVariant,
+	).emptyUntilAnalyzed;
+	const analyzedRule =
+		analyzedNotification && ANALYZED_NOTICES[analyzedNotification];
+
 	state.connection.onNotification(
 		"textDocument/publishDiagnostics",
 		(params: {
@@ -3900,8 +3913,10 @@ export function setupIncomingHandlers(
 			// #3482: the replaced receipt is a scan that answered and will never
 			// be stored; count it so the backlog is not left one short.
 			dropPendingReceipt(state, normalizedPath);
-			// #6050: a new publish is a new check: the last notice is not about it.
-			forgetAnalyzedVersion(state, normalizedPath);
+			// #6050: a new publish is a new check, unless the server reports the
+			// start of one itself (#6722).
+			if (analyzedRule?.publishOutdatesNotice)
+				forgetAnalyzedVersion(state, normalizedPath);
 
 			const timer = setTimeout(() => {
 				takePendingReceipt(state, normalizedPath);
@@ -3943,29 +3958,23 @@ export function setupIncomingHandlers(
 			});
 		},
 	);
-	const analyzedNotification = getStrategy(
-		state.serverId,
-		state.launchVariant,
-	).emptyUntilAnalyzed;
-	if (analyzedNotification) {
-		state.connection.onNotification(
-			analyzedNotification,
-			(
-				params:
-					| { textDocument?: { uri?: string; version?: number } }
-					| undefined,
-			) => {
-				const uri = params?.textDocument?.uri;
-				const analyzed = params?.textDocument?.version;
-				if (typeof uri !== "string" || typeof analyzed !== "number") return;
-				const normalizedPath = normalizeMapKey(uriToPath(uri));
-				// A closed document has no version, so its late notice drops here too.
-				if (state.documentVersions.get(normalizedPath) !== analyzed) return;
-				noteAnalyzedVersion(state, normalizedPath, analyzed);
-				// An empty set stored before this notice answers a wait only now.
-				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
-			},
-		);
+	if (analyzedNotification && analyzedRule) {
+		state.connection.onNotification(analyzedNotification, (params: unknown) => {
+			const { uri, documentVersion, checked } = analyzedRule.read(params);
+			if (typeof uri !== "string" || typeof documentVersion !== "number")
+				return;
+			const normalizedPath = normalizeMapKey(uriToPath(uri));
+			// A closed document has no version, so its late notice drops here too.
+			if (state.documentVersions.get(normalizedPath) !== documentVersion)
+				return;
+			if (!checked) {
+				forgetAnalyzedVersion(state, normalizedPath);
+				return;
+			}
+			noteAnalyzedVersion(state, normalizedPath, documentVersion);
+			// An empty set stored before this notice answers a wait only now.
+			state.diagnosticEmitter.emit("diagnostics", normalizedPath);
+		});
 	}
 
 	state.connection.onRequest("workspace/workspaceFolders", () => [
@@ -10179,6 +10188,11 @@ export async function createLSPClient(options: {
 			return publicationCountsForPath(state, normalizeMapKey(filePath));
 		},
 
+		getAnswerSerial(filePath) {
+			return state.evidence.sendLedgers.get(normalizeMapKey(filePath))
+				?.answerSerial;
+		},
+
 		getAnswerBacklogForPath(filePath) {
 			return answerBacklogForPath(state, normalizeMapKey(filePath));
 		},
@@ -10357,13 +10371,16 @@ export async function createLSPClient(options: {
 		},
 
 		async requestDocumentPull(filePath, budgetMs, abortSignal) {
-			const outcome = await clientRequestPullDiagnostics(
+			if (state.serverStatus?.quiescent === false) return false;
+			const before = state.evidence.lastPullRequestSequence ?? 0;
+			await pullDiagnosticsWhenReady(
 				state,
 				filePath,
 				budgetMs,
+				Date.now() + budgetMs,
 				abortSignal,
 			);
-			return !(outcome.status === "unavailable" && outcome.unsent);
+			return pullSentSince(state, normalizeMapKey(filePath), before);
 		},
 
 		async waitForDiagnostics(

@@ -448,11 +448,17 @@ let capEvictedCount = 0;
  * #6162: how many late requests a file's server was sent about the held bytes
  * with this hash. Kept per file and server, not on a pair: every session's pair
  * asks the same question. `requestOwedAnswers` (late-answer-drain.ts) is the
- * one writer. Other bytes start at none, and so does a session reset.
+ * one writer. Other bytes start at none, and so does a session reset or a server
+ * that has answered since (`answerSerial`).
  */
 const lateRequests = new BoundedFifoMap<
 	string,
-	{ readonly hash: string; readonly count: number }
+	{
+		readonly hash: string;
+		readonly count: number;
+		/** The server's latest answer when the request was counted. */
+		readonly answerSerial: number;
+	}
 >(MAX_PENDING_AUX_ENTRIES);
 
 /** The identity of a late request: the file and server, whichever session waits. */
@@ -460,17 +466,29 @@ export function lateRequestKey(filePath: string, serverId: string): string {
 	return pairKey(filePath, serverId);
 }
 
-export function lateRequestsSent(key: string, hash: string): number {
+/**
+ * The requests with no answer about these bytes. Any answer the server gave
+ * since the last one ends its silence, whichever session or reader looks. By
+ * serial, not by time: an answer and a request can share a millisecond, and a
+ * later send clears the answer's time.
+ */
+export function lateRequestsSent(
+	key: string,
+	hash: string,
+	answerSerial = 0,
+): number {
 	const sent = lateRequests.get(key);
-	return sent?.hash === hash ? sent.count : 0;
+	if (sent?.hash !== hash) return 0;
+	return answerSerial > sent.answerSerial ? 0 : sent.count;
 }
 
 export function setLateRequestsSent(
 	key: string,
 	hash: string,
 	count: number,
+	answerSerial = 0,
 ): void {
-	lateRequests.set(key, { hash, count });
+	lateRequests.set(key, { hash, count, answerSerial });
 }
 
 /**

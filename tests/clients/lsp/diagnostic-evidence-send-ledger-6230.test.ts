@@ -20,6 +20,8 @@ import {
 	hasUnwithdrawnPushFinding,
 	recordPublicationReceipt,
 	readStoredAnswer,
+	retirePullSource,
+	storePullSourceDiagnostics,
 } from "../../../clients/lsp/diagnostic-evidence.js";
 import { TSSERVER_REQUEST_COMMAND } from "../../../clients/lsp/tsserver-sync.js";
 import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
@@ -87,6 +89,36 @@ describe("#6230 L2 send ledger", () => {
 		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS);
 		await vi.advanceTimersByTimeAsync(WAIT_MS);
 		expect(await wait).toBe("deadline-expired");
+	});
+
+	// Recurrence (#6717 bot review): the serial was stamped by the shared version
+	// bump, so a source the server withdrew read as an answer from it.
+	it("numbers a publication as an answer, but not a retired pull source", async () => {
+		const { state, publish } = harness();
+		await open(state, "a");
+		const serial = () => state.evidence.sendLedgers.get(KEY)?.answerSerial;
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		const published = serial();
+		expect(published ?? 0).toBeGreaterThan(0);
+		storePullSourceDiagnostics(state, KEY, "types", [FINDING]);
+		retirePullSource(state, "types");
+		expect(serial()).toBe(published);
+	});
+
+	// Recurrence (#6717 bot review): the counter started over in a reloaded
+	// module copy, so its answers read as older than the requests before them.
+	it("a second module evaluation continues the answer serial", async () => {
+		const { state, publish } = harness();
+		await open(state, "a");
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		const first = state.evidence.sendLedgers.get(KEY)?.answerSerial ?? 0;
+		vi.resetModules();
+		const second = await import("../../../clients/lsp/diagnostic-evidence.js");
+		second.storePullSourceDiagnostics(state, KEY, undefined, [FINDING]);
+		second.datePullAnswer(state, KEY, undefined, Date.now(), undefined);
+		expect(state.evidence.sendLedgers.get(KEY)?.answerSerial).toBe(first + 1);
 	});
 
 	it("settles a dirty send's wait on its own publish after a silent clean send", async () => {

@@ -879,7 +879,13 @@ function checkEveryOpenDocument(changedUri, saved = false) {
 // (identical bytes included) republishes every open importer 50 ms later, like
 // jdtls revalidating on a didChange. `FAKE_LSP_JDTLS_REVALIDATE=0` turns that
 // second rule off: the server then never answers a re-ask.
+// #6708: jdtls drops documents from a validation batch that a later change
+// cancels. A change to a basename in `FAKE_LSP_JDTLS_DROP` publishes nothing
+// the first time and answers the next; one in `FAKE_LSP_JDTLS_NEVER` is never
+// answered. Both publish only the changed document, so no other change
+// answers for them.
 const JDTLS_LIKE = process.env.FAKE_LSP_JDTLS_LIKE === "1";
+const jdtlsDropped = new Set();
 function jdtlsPublish(uris) {
 	for (const uri of uris)
 		if (openDocuments.has(uri))
@@ -907,6 +913,16 @@ function jdtlsOnChange(uri) {
 		return;
 	}
 	if (process.env.FAKE_LSP_JDTLS_REVALIDATE === "0") return;
+	const drop = process.env.FAKE_LSP_JDTLS_DROP;
+	if (drop) {
+		if (base(uri) === process.env.FAKE_LSP_JDTLS_NEVER) return;
+		if (base(uri) === drop && !jdtlsDropped.has(uri)) {
+			jdtlsDropped.add(uri);
+			return;
+		}
+		setTimeout(() => jdtlsPublish([uri]), 50).unref?.();
+		return;
+	}
 	setTimeout(
 		() => jdtlsPublish([...openDocuments.keys()].filter((u) => base(u) !== exporter)),
 		50,
@@ -1157,7 +1173,8 @@ function publishSequenceFor(uri) {
 // #6050: replay a recorded publish trace. `FAKE_LSP_REPLAY_TRACE` names a JSON
 // file holding a list of steps; each didOpen or didChange plays the next one for
 // its document and version. A step is a list of `{ atMs, publish: <count> }` and
-// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`);
+// `{ atMs, analyzed: true }` events (fsautocomplete's `fsharp/documentAnalyzed`)
+// or `{ atMs, processing: [[startLine, endLine]] }` (Lean's `$/lean/fileProgress`);
 // `version` overrides the event's version and `uri` its document.
 const REPLAY_STEPS = process.env.FAKE_LSP_REPLAY_TRACE
 	? JSON.parse(fs.readFileSync(process.env.FAKE_LSP_REPLAY_TRACE, "utf8"))
@@ -1172,6 +1189,23 @@ function replayTraceFor(uri, version) {
 					jsonrpc: "2.0",
 					method: "fsharp/documentAnalyzed",
 					params: { textDocument: target },
+				});
+				return;
+			}
+			if (event.processing) {
+				send({
+					jsonrpc: "2.0",
+					method: "$/lean/fileProgress",
+					params: {
+						textDocument: target,
+						processing: event.processing.map(([start, end]) => ({
+							range: {
+								start: { line: start, character: 0 },
+								end: { line: end, character: 0 },
+							},
+							kind: 1,
+						})),
+					},
 				});
 				return;
 			}

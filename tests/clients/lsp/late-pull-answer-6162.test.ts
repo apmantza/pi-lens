@@ -364,6 +364,70 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		expect(unconfirmed()).toBe(0);
 	}, 30_000);
 
+	// Recurrence (#6717 verify): answered requests spent the limit too, so an
+	// error written back a third time was never asked for.
+	it("an answered request does not count toward the limit", async () => {
+		register(silentFrom(1, 2));
+		await write(BROKEN);
+		await turns(2);
+		expect(requests()).toBe(3);
+		markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(4);
+		expect(rows()).toHaveLength(1);
+	}, 30_000);
+
+	// Recurrence (#6717 bot review): a report that nothing changed is an answer,
+	// yet it counted as silence, so the third wait sent no request.
+	it("an unchanged report does not count toward the limit", async () => {
+		register({
+			FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ pulls: ["finding", "unchanged"] }),
+		});
+		await write(BROKEN);
+		for (let i = 0; i < 4; i++) {
+			const before = requests();
+			markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+			await absorbLatePrimaryBlockers(runtime, tmp);
+			expect(requests()).toBe(before + 1);
+		}
+	}, 30_000);
+
+	// Recurrence (#6717 bot review): a loading server's empty replies are
+	// refused (#5487), yet each spent one of the two requests, so its error was
+	// never asked for once it was ready.
+	it("a server that is still loading spends no request", async () => {
+		register({ FAKE_LSP_LOADING_MS: "5000" });
+		await write(BROKEN);
+		const before = requests();
+		for (let i = 0; i < 3; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		// Recurrence (#6717 review F7): the request waited for the load to end, so
+		// every commit gate paid its whole budget. With time to spare for the
+		// load, a wait would come back with a request sent.
+		const roomy = Date.now() + 30_000;
+		expect(
+			await service.confirmCachedAnswer(main, "request-only", roomy),
+		).not.toBe("requested");
+		expect(requests()).toBe(before);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		await sleep(5000);
+		const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(absorbed.recorded).toBe(1);
+		expect(requests()).toBe(before + 1);
+		expect(unconfirmed()).toBe(0);
+	}, 30_000);
+
+	it("a workspace that failed to load is still asked at most twice", async () => {
+		register({ FAKE_LSP_LOADING_MS: "50", FAKE_LSP_LOADING_HEALTH: "error" });
+		await write(BROKEN);
+		await sleep(200);
+		for (let i = 0; i < 4; i++) await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(unconfirmed()).toBe(1);
+		expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+		const spent = requests();
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(spent);
+	}, 30_000);
+
 	it("an answer that arrives by itself after the limit is delivered", async () => {
 		register({
 			...silentFrom(1),
@@ -378,6 +442,50 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		runtime.beginTurn();
 		expect(await turnEnd()).toContain("finding after a multibyte glyph");
 		expect(requests()).toBe(3);
+		// Recurrence (#6717 bot review): that answer left the count at its limit,
+		// so the same bytes were never asked about again.
+		markPendingLatePrimaryCoverage(main, ["request-only"], Date.now());
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(4);
+	}, 30_000);
+
+	// Recurrence (#6717 bot review): the next send cleared the answer's time, so
+	// the old count held again once the file was changed back.
+	it("an answer after the limit counts once the file is changed back", async () => {
+		register({
+			...silentFrom(1),
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:0",
+			FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: "4000",
+		});
+		await write(BROKEN);
+		await turns(2);
+		expect(unconfirmed()).toBe(1);
+		await sleep(3000);
+		await write(BROKEN + "let b = 2;\n");
+		await write(BROKEN);
+		// The write's own request is still closing.
+		await sleep(100);
+		const before = requests();
+		await absorbLatePrimaryBlockers(runtime, tmp);
+		expect(requests()).toBe(before + 1);
+	}, 30_000);
+
+	// Recurrence (#6717 bot review): a client that owes a refresh reported a
+	// request it never sent, which spent one of the two.
+	it("a request cancelled while a refresh is owed reports none", async () => {
+		register({ FAKE_LSP_REFRESH_GATE_MS: "never" }, "swift");
+		// Only a package root owes the refresh.
+		fs.writeFileSync(path.join(tmp, "Package.swift"), "");
+		await write(CLEAN);
+		const before = requests();
+		const sent = await service.confirmCachedAnswer(
+			main,
+			"swift",
+			Date.now() + 750,
+			AbortSignal.abort(),
+		);
+		expect(sent).toBeUndefined();
+		expect(requests()).toBe(before);
 	}, 30_000);
 
 	it("a new session asks again about the same bytes", async () => {
@@ -412,6 +520,31 @@ describe("a late answer to a diagnostic request is requested again (#6162)", () 
 		await absorbLatePrimaryBlockers(runtime, tmp);
 		expect(requests()).toBe(2);
 		expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
+	}, 30_000);
+
+	// Settle reads one session's pairs, the commit gate every session's.
+	it("one session's old answer does not lift the limit for another's wait", async () => {
+		register(silentFrom(2));
+		await write(BROKEN);
+		resetPendingAuxiliaryCoverage();
+		const mark = (at: number, session: string) =>
+			markPendingLatePrimaryCoverage(
+				main,
+				["request-only"],
+				at,
+				undefined,
+				session,
+			);
+		const old = Date.now() - 60_000;
+		mark(old, "s6162");
+		mark(Date.now(), "two");
+		for (let i = 0; i < 4; i++) {
+			await absorbLatePrimaryBlockers(runtime, tmp);
+			mark(old, "s6162");
+			await settle();
+			await sleep(100);
+		}
+		expect(requests()).toBe(3);
 	}, 30_000);
 
 	it("nothing is requested about other bytes than the disk's", async () => {
