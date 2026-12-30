@@ -19,10 +19,14 @@ import { CASCADE_GRAPH_KINDS } from "../../clients/dispatch/integration.js";
 import { FactStore } from "../../clients/dispatch/fact-store.js";
 import {
 	buildOrUpdateGraph,
+	getLastGraphBuildInfo,
 	flushReviewGraphPersistsForTests,
 	waitForReviewGraphPersistsForTests,
 } from "../../clients/review-graph/builder.js";
-import { computeImpactCascade } from "../../clients/review-graph/query.js";
+import {
+	computeImpactCascade,
+	computeTransitiveImpact,
+} from "../../clients/review-graph/query.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { readSfcScript } from "../../clients/sfc-script.js";
 import { getSharedTreeSitterClient } from "../../clients/tree-sitter-shared.js";
@@ -39,6 +43,8 @@ interface Pair {
 	files: Record<string, string>;
 	exporter: string;
 	importers: string[];
+	/** False keeps the cascade's own order. */
+	sorted?: boolean;
 }
 
 const TS_EXPORTER = "export function foo(x: number): number { return x; }\n";
@@ -164,7 +170,10 @@ async function neighbours(pair: Pair): Promise<string[]> {
 		write(dir, pair.files);
 		const exporter = path.join(dir, pair.exporter);
 		const graph = await buildOrUpdateGraph(dir, [exporter], new FactStore("t"));
-		return names(dir, computeImpactCascade(graph, exporter).neighborFiles);
+		const found = computeImpactCascade(graph, exporter).neighborFiles;
+		return pair.sorted === false
+			? found.map((f) => path.relative(dir, f))
+			: names(dir, found);
 	} finally {
 		env.cleanup();
 	}
@@ -587,4 +596,251 @@ describe("computeCascadeForFile asks the importers (#6706)", () => {
 			env.cleanup();
 		}
 	});
+});
+
+// #3811: a re-export gave no edge, so an edit behind an index.ts checked
+// nothing and read clean.
+describe("an edit checks the importers behind a re-export (#3811)", () => {
+	const USE = 'import { foo } from "./index";\nfoo(1);\n';
+	const behind = async (files: Record<string, string>, exporter = "a.ts") =>
+		neighbours({
+			files: { [exporter]: TS_EXPORTER, ...files },
+			exporter,
+			importers: [],
+		});
+
+	it.each([
+		["export *", 'export * from "./a";\n', USE],
+		["export { } from", 'export { foo } from "./a";\n', USE],
+		[
+			"export type { } from",
+			'export type { Foo } from "./a";\n',
+			'import type { Foo } from "./index";\nexport type X = Foo;\n',
+		],
+		[
+			"import then export",
+			'import { foo } from "./a";\nexport { foo };\n',
+			USE,
+		],
+		[
+			"export default of an import",
+			'import { foo } from "./a";\nexport default foo;\n',
+			'import run from "./index";\nrun(1);\n',
+		],
+		[
+			"export * as",
+			'export * as ns from "./a";\n',
+			'import { ns } from "./index";\nns.foo(1);\n',
+		],
+		[
+			"an alias",
+			'export { foo as baz } from "./a";\n',
+			'import { baz as b } from "./index";\nb(1);\n',
+		],
+		[
+			"a namespace import",
+			'export { foo } from "./a";\n',
+			'import * as all from "./index";\nall.foo(1);\n',
+		],
+		[
+			"a default import behind export *",
+			'export * from "./a";\n',
+			'import d from "./index";\nd();\n',
+		],
+	])("%s", async (_label, index, main) => {
+		expect(await behind({ "index.ts": index, "main.ts": main })).toEqual([
+			"index.ts",
+			"main.ts",
+		]);
+	});
+
+	it("does the same in JavaScript", async () => {
+		expect(
+			await behind(
+				{ "index.js": 'export * from "./a";\n', "main.js": USE },
+				"a.js",
+			),
+		).toEqual(["index.js", "main.js"]);
+	});
+
+	it.each([
+		["a name the re-export does not pass", 'export { foo } from "./a";\n'],
+		["a name an alias hides", 'export { bar as baz } from "./a";\n'],
+	])("leaves out %s", async (_label, index) => {
+		expect(
+			await behind({
+				"index.ts": index,
+				"main.ts": 'import { bar } from "./index";\nbar();\n',
+			}),
+		).toEqual(["index.ts"]);
+	});
+
+	it("follows a renamed chain and ends a cycle", async () => {
+		expect(
+			await behind({
+				"index.ts":
+					'export { foo as baz } from "./a";\nexport * from "./top";\n',
+				"top.ts": 'export { baz as qux } from "./index";\n',
+				"main.ts": 'import { qux } from "./top";\nqux(1);\n',
+				"other.ts": 'import { foo } from "./top";\nfoo(1);\n',
+			}),
+		).toEqual(["index.ts", "main.ts", "top.ts"]);
+	});
+
+	// The cascade cap cuts the end of this list.
+	it("lists direct importers before those behind a re-export", async () => {
+		expect(
+			await neighbours({
+				files: {
+					"a.ts": TS_EXPORTER,
+					"index.ts": 'export * from "./a";\n',
+					"b.ts": USE,
+					"z.ts": 'import { foo } from "./a";\nfoo(1);\n',
+				},
+				exporter: "a.ts",
+				importers: [],
+				sorted: false,
+			}),
+		).toEqual(["index.ts", "z.ts", "b.ts"]);
+	});
+
+	// A barrel is not a dependency of its importers' other names: the second
+	// hop must not select them all.
+	it("keeps the transitive walk to the names the barrel passes on", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			write(dir, {
+				"a.ts": TS_EXPORTER,
+				"index.ts": 'export { foo } from "./a";\nexport * from "./c";\n',
+				"c.ts": "export const bar = 1;\n",
+				"main.ts": USE,
+				"deep.ts": 'import "./main";\n',
+				"other.ts": 'import { bar } from "./index";\n',
+				// Uses foo itself, so its own importers still depend on a.ts.
+				"wrap.ts":
+					'import { foo } from "./a";\nexport { foo as raw } from "./a";\nexport const w = () => foo(1);\n',
+				"user.ts": 'import { w } from "./wrap";\nw();\n',
+			});
+			const a = path.join(dir, "a.ts");
+			const graph = await buildOrUpdateGraph(dir, [a], new FactStore("t"));
+			const hits = computeTransitiveImpact(graph, a, {
+				maxDepth: 2,
+				relations: ["imports"],
+			}).hits;
+			expect(
+				names(
+					dir,
+					hits.map((hit) => hit.file),
+				),
+			).toEqual(["deep.ts", "index.ts", "main.ts", "user.ts", "wrap.ts"]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it.each([
+		[
+			"python",
+			{
+				"a.py": "def foo(x):\n    return x\n",
+				"__init__.py": "from .a import foo\n",
+				"main.py": "from . import foo\nfoo(1)\n",
+			},
+			"a.py",
+			["__init__.py", "main.py"],
+		],
+		[
+			"rust",
+			{
+				"src/a.rs": "pub fn foo() -> i32 { 1 }\n",
+				"src/b.rs": "pub use crate::a::foo;\n",
+				"src/c.rs": "use crate::b::foo;\npub fn bar() -> i32 { foo() }\n",
+			},
+			"src/a.rs",
+			["src/c.rs"],
+		],
+		[
+			"dart",
+			{
+				"pubspec.yaml": "name: app\n",
+				"lib/a.dart": "int foo(int x) => x;\n",
+				"lib/index.dart": "export 'a.dart';\n",
+				"lib/main.dart": "import 'index.dart';\n",
+			},
+			"lib/a.dart",
+			["lib/index.dart"],
+		],
+	])("leaves %s as it was", async (_kind, files, exporter, expected) => {
+		expect(await neighbours({ files, exporter, importers: [] })).toEqual(
+			expected,
+		);
+	});
+
+	// Recurrence: an edge only a cold build has leaves a session's graph blind.
+	it("gives the incremental build the edges of a cold build", async () => {
+		const env = setupTestEnvironment("cascade-reexport-");
+		const cold = setupTestEnvironment("cascade-reexport-");
+		try {
+			const dir = fs.realpathSync(env.tmpDir);
+			const files: Record<string, string> = {
+				"a.ts": TS_EXPORTER,
+				"index.ts": "export const own = 1;\n",
+				"main.ts": USE,
+			};
+			write(dir, files);
+			const facts = new FactStore("t");
+			const edges = async (root: string, changed: string) => {
+				const graph = await buildOrUpdateGraph(
+					root,
+					[path.join(root, changed)],
+					facts,
+				);
+				return graph.edges
+					.filter((edge) => edge.kind === "imports")
+					.map((edge) =>
+						JSON.stringify([edge.from, edge.to, edge.metadata]).replaceAll(
+							root,
+							"",
+						),
+					)
+					.sort();
+			};
+			await edges(dir, "a.ts");
+			const step = async (changed: string, text: string | null) => {
+				if (text === null) {
+					delete files[changed];
+					fs.rmSync(path.join(dir, changed));
+				} else {
+					files[changed] = text;
+					write(dir, { [changed]: text });
+				}
+				const warm = await edges(dir, changed);
+				const mode = getLastGraphBuildInfo().mode;
+				const fresh = fs.mkdtempSync(path.join(cold.tmpDir, "s-"));
+				const root = fs.realpathSync(fresh);
+				write(root, files);
+				const built = await edges(root, "main.ts");
+				return { warm, built, mode };
+			};
+			const modes: string[] = [];
+			for (const [changed, text] of [
+				["index.ts", 'export * from "./a";\n'],
+				["index.ts", 'export { foo } from "./a";\n'],
+				["index.ts", "export const own = 2;\n"],
+				["index.ts", 'export * from "./a";\n'],
+				["a.ts", null],
+				["a.ts", TS_EXPORTER],
+			] as const) {
+				const { warm, built, mode } = await step(changed, text);
+				modes.push(mode);
+				expect(warm).toEqual(built);
+			}
+			// The delete rebuilds; every edit of a re-exporter is incremental.
+			expect(modes.slice(0, 4)).toEqual(Array(4).fill("incremental"));
+		} finally {
+			env.cleanup();
+			cold.cleanup();
+		}
+	}, 30_000);
 });

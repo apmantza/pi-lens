@@ -40,6 +40,111 @@ function collectIncomingEdges(
 	return edges;
 }
 
+interface ImportDependent {
+	nodeId: string;
+	/** 0 for a direct importer, else the re-exporting files passed through. */
+	hops: number;
+	/** It only re-exports: its own importers are listed here by name. */
+	carrierOnly: boolean;
+}
+
+/** The names of one module a reader can ask for; "all" when unknown. */
+type Offered = "all" | ReadonlySet<string>;
+
+function offeredThrough(
+	reexported: "*" | ReadonlyArray<readonly [string, string]>,
+	offered: Offered,
+): Offered {
+	if (reexported === "*") return offered;
+	return new Set(
+		reexported.flatMap(([source, exported]) =>
+			offered === "all" || source === "*" || offered.has(source)
+				? [exported]
+				: [],
+		),
+	);
+}
+
+/**
+ * #3811: the one answer to "which files depend on this file through imports":
+ * its direct importers, then the importers of every file that re-exports it,
+ * followed to the end, nearest first. A file behind a re-export counts when it
+ * asks for a name the re-export passes on, or when the names are unknown.
+ */
+function importDependents(
+	graph: ReviewGraph,
+	fileNodeId: string,
+): ImportDependent[] {
+	const found = new Map<string, ImportDependent>();
+	const seen = new Map<string, Offered>([[fileNodeId, "all"]]);
+	let layer = new Set([fileNodeId]);
+	for (let hops = 0; layer.size > 0; hops += 1) {
+		const next = new Set<string>();
+		const fresh: ImportDependent[] = [];
+		for (const target of layer) {
+			const offered = seen.get(target) as Offered;
+			for (const edge of graph.edgesByTo.get(target) ?? []) {
+				if (edge.kind !== "imports" || edge.from === fileNodeId) continue;
+				const reexported = edge.metadata?.reexported as
+					| "*"
+					| Array<[string, string]>
+					| undefined;
+				let passed: Offered | undefined;
+				if (reexported) {
+					passed = offeredThrough(reexported, offered);
+					if (passed !== "all" && passed.size === 0) continue;
+				} else {
+					const asked = edge.metadata?.importedNames as string[] | undefined;
+					if (
+						offered !== "all" &&
+						asked &&
+						!asked.some((name) => offered.has(name))
+					)
+						continue;
+				}
+				let dependent = found.get(edge.from);
+				if (!dependent) {
+					dependent = { nodeId: edge.from, hops, carrierOnly: true };
+					found.set(edge.from, dependent);
+					fresh.push(dependent);
+				}
+				if (!passed) {
+					dependent.carrierOnly = false;
+					continue;
+				}
+				// Offered names only grow, so a cycle of re-exports ends.
+				const before = seen.get(edge.from);
+				if (before === "all") continue;
+				const merged =
+					passed === "all" ? passed : new Set([...(before ?? []), ...passed]);
+				if (merged !== "all" && merged.size === before?.size) continue;
+				seen.set(edge.from, merged);
+				next.add(edge.from);
+			}
+		}
+		layer = next;
+	}
+	return [...found.values()].sort(
+		(a, b) =>
+			a.hops - b.hops ||
+			(filePathFromNode(graph, a.nodeId) ?? "").localeCompare(
+				filePathFromNode(graph, b.nodeId) ?? "",
+			),
+	);
+}
+
+/** {@link importDependents} as file paths, nearest first. */
+export function importDependentFiles(
+	graph: ReviewGraph,
+	filePath: string,
+): string[] {
+	const fileNodeId = graph.fileNodes.get(normalizeMapKey(filePath));
+	if (!fileNodeId) return [];
+	return importDependents(graph, fileNodeId).flatMap(
+		({ nodeId }) => filePathFromNode(graph, nodeId) ?? [],
+	);
+}
+
 interface ImpactHit {
 	/** Empty for a file-level dependent (e.g. an importer reached via an `imports` edge). */
 	symbol: string;
@@ -98,7 +203,23 @@ export function computeTransitiveImpact(
 	for (let depth = 0; depth < maxDepth && frontier.length > 0; depth += 1) {
 		const next: Array<{ id: string; depth: number }> = [];
 		for (const node of frontier) {
-			for (const edge of graph.edgesByTo.get(node.id) ?? []) {
+			// #3811: who imports a file is `importDependents`' answer, which
+			// follows re-exports; the other relations are the node's own edges.
+			const incoming = (graph.edgesByTo.get(node.id) ?? [])
+				.filter((edge) => edge.kind !== "imports")
+				.map((edge) => ({
+					from: edge.from,
+					kind: edge.kind,
+					carrierOnly: false,
+				}))
+				.concat(
+					importDependents(graph, node.id).map((dependent) => ({
+						from: dependent.nodeId,
+						kind: "imports" as const,
+						carrierOnly: dependent.carrierOnly,
+					})),
+				);
+			for (const edge of incoming) {
 				if (!relations.has(edge.kind)) continue;
 				if (visited.has(edge.from)) continue;
 				if (hits.length >= maxHits) {
@@ -119,7 +240,7 @@ export function computeTransitiveImpact(
 					depth: hitDepth,
 					relation: edge.kind,
 				});
-				next.push({ id: edge.from, depth: hitDepth });
+				if (!edge.carrierOnly) next.push({ id: edge.from, depth: hitDepth });
 			}
 		}
 		frontier = next;
@@ -243,10 +364,15 @@ export function computeImpactCascade(
 			? symbolNodeIds
 			: (graph.symbolNodesByFile.get(normalizedFile) ?? []);
 
-	const importerFiles = dedupe(
-		(graph.edgesByTo.get(fileNodeId) ?? [])
-			.filter((edge) => edge.kind === "imports")
-			.flatMap((edge) => filePathFromNode(graph, edge.from) ?? []),
+	// Nearest first, so the caller's cap drops the files farthest away.
+	const dependents = importDependents(graph, fileNodeId);
+	const importerFiles = dependents.flatMap(
+		({ nodeId }) => filePathFromNode(graph, nodeId) ?? [],
+	);
+	const behindReexport = new Set(
+		dependents
+			.filter((dependent) => dependent.hops > 0)
+			.flatMap(({ nodeId }) => filePathFromNode(graph, nodeId) ?? []),
 	);
 
 	let callerFiles = dedupe(
@@ -275,6 +401,10 @@ export function computeImpactCascade(
 		...callerFiles,
 		...referenceFiles,
 	]).filter((candidate) => normalizeMapKey(candidate) !== normalizedFile);
+	neighborFiles = [
+		...neighborFiles.filter((file) => !behindReexport.has(file)),
+		...importerFiles.filter((file) => behindReexport.has(file)),
+	];
 
 	// #5055: a reference whose bare name has 2+ definitions (or whose import
 	// hint did not narrow it) stays on its `symbol-name:` placeholder, so none

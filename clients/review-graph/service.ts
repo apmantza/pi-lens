@@ -131,3 +131,5 @@ export function recordEntitySnapshotDiff(
 	facts.setBoundedSessionFact(changedSymbolsKey, changedSymbols);
 	return { added, removed, modified };
 }
+
+export { importDependentFiles } from "./query.js";

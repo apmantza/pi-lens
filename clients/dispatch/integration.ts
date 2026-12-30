@@ -181,6 +181,7 @@ import {
 	buildOrUpdateGraph,
 	computeImpactCascade,
 	computeTransitiveImpact,
+	importDependentFiles,
 	formatImpactCascade,
 } from "../review-graph/service.js";
 import { clearModuleGraphCache } from "../review-graph/workspace-modules.js";
@@ -1961,12 +1962,13 @@ export async function computeCascadeForFile(
 				.flatMap((file) => {
 					const cap = MAX_FILES * 2;
 					// One past the cap, so a cut is seen and reported.
-					const importers = getAffectedFilesFromIndex(
-						reverseDepsIndex,
-						file,
-						1,
-						cap + 1,
-					);
+					// The index has direct imports only; the graph follows re-exports.
+					const importers = [
+						...new Set([
+							...getAffectedFilesFromIndex(reverseDepsIndex, file, 1, cap + 1),
+							...importDependentFiles(graph, file),
+						]),
+					];
 					if (importers.length > cap) transitiveTruncated = true;
 					return importers.slice(0, cap);
 				});
