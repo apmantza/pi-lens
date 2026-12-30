@@ -4,15 +4,18 @@
  * found the error, so an excluded or unconfigured file read checked and clean.
  */
 import { describe, expect, it } from "vitest";
+import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
+import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
 import { parseOptions, UsageError } from "../../scripts/lib/local-nightly.mjs";
 import {
-	declare,
 	DECLARED_SKIPS,
+	declare,
 	judgeAutofix,
 	judgeEvent,
 	KNOWN_DEFECTS,
 	LINTER_EVENTS,
 	linterNames,
+	NOT_LINTERS,
 	type Observation,
 } from "../../scripts/lib/smoke-linter-events.mjs";
 import { AUTOFIX_FIXTURES, FIXTURES } from "../../scripts/smoke-tools.mjs";
@@ -92,6 +95,19 @@ describe("the rows", () => {
 		const targets = new Set(FIXTURES.flatMap((f) => f.targets ?? []));
 		targets.delete("lsp");
 		expect([...targets].sort()).toEqual(linterNames().sort());
+	});
+
+	// #6475: a new runner must not arrive without events, or its clean verdict
+	// is never asked for. Events for a name no runner has would never run.
+	it("has events or a stated reason for every registered runner", () => {
+		const registry = new RunnerRegistry();
+		registerDefaultRunners(registry);
+		const registered = registry.list().map((runner) => runner.id);
+		const covered = [...linterNames(), ...Object.keys(NOT_LINTERS)];
+		expect([...covered].sort()).toEqual([...registered].sort());
+		for (const reason of Object.values(NOT_LINTERS)) {
+			expect(reason).not.toBe("");
+		}
 	});
 
 	it("names a fixture row and an autofix row that exist", () => {

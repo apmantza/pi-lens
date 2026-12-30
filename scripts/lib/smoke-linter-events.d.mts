@@ -15,6 +15,7 @@ export const LINTER_EVENTS: Record<string, LinterSpec>;
 export const DECLARED_SKIPS: Record<string, string>;
 export const KNOWN_DEFECTS: Record<string, string | number>;
 export function linterNames(): string[];
+export const NOT_LINTERS: Record<string, string>;
 export interface Observation {
 	status: string;
 	failureKind?: string;

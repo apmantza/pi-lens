@@ -500,9 +500,10 @@ jobs:
           status=0
           node scripts/smoke-tools.mjs --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --test-runners --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
-          # The autofix row for eslint needs a binary on PATH.
-          npm install --global --prefix "$RUNNER_TEMP/eslint" eslint@9 --no-audit --no-fund || status=1
-          export PATH="$RUNNER_TEMP/eslint/bin:$PATH"
+          # The linter rows' tools that pi-lens does not install (eslint's
+          # autofix row needs its binary too).
+          bash scripts/provision-linters.sh "$RUNNER_TEMP/linters" || status=1
+          export PATH="$RUNNER_TEMP/linters/bin:$PATH"
           node scripts/smoke-tools.mjs --linters --install --verbose --min-pass=80 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           node scripts/smoke-tools.mjs --autofix --install --verbose --min-pass=12 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-tool-layer.log" || status=1
           exit "$status"

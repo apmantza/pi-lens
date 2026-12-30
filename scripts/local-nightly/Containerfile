@@ -63,6 +63,10 @@ RUN userdel --remove ubuntu 2>/dev/null; useradd --create-home --uid 1000 --user
   && chown runner:runner /opt/rust /cache /work /out \
   && chmod 755 /opt/dl/rustup-init
 
+# The linters pi-lens does not install, for `--linters`.
+COPY provision-linters.sh /opt/local-nightly/
+RUN PATH=/opt/node/bin:$PATH /opt/local-nightly/provision-linters.sh /opt/linters && chmod -R a+rX /opt/linters
+
 # NIX_IGNORE_SYMLINK_STORE: /nix is a link into the volume, so nixd is kept.
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \
   JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 \
@@ -73,7 +77,7 @@ ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo \
   GEM_HOME=/cache/home/gems \
   HOME=/cache/home PI_LENS_HOME=/cache/pi-lens PILENS_DATA_DIR=/cache/pi-lens \
   npm_config_fetch_retries=5 npm_config_fetch_retry_maxtimeout=120000 \
-  PATH=/cache/pi-lens/bin:/cache/home/gems/bin:/opt/rust/cargo/bin:/opt/node/bin:/opt/go/bin:/opt/zig:/opt/dart-sdk/bin:/opt/pwsh:/opt/otp/bin:/opt/elixir/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  PATH=/cache/pi-lens/bin:/cache/home/gems/bin:/opt/linters/bin:/opt/rust/cargo/bin:/opt/node/bin:/opt/go/bin:/opt/zig:/opt/dart-sdk/bin:/opt/pwsh:/opt/otp/bin:/opt/elixir/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER runner
 RUN /opt/dl/rustup-init -y --no-modify-path --profile minimal \
