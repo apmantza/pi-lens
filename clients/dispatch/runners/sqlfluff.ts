@@ -1,8 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import {
-	hasSqlfluffIgnoreSetting,
-	hasToolConfig,
-} from "../../tool-config-presence.js";
+import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -239,12 +236,11 @@ const sqlfluffRunner: RunnerDefinition = {
 			result,
 			diagnostics,
 			report: run.report,
-			// #6733: sqlfluff's JSON lists every file it linted, so an empty list
-			// under an ignore setting is a file it never read. Without one, the
-			// list is left alone: sqlfluff 2 omits clean files.
-			analysed: !(
-				run.report.kind === "nothing" &&
-				hasSqlfluffIgnoreSetting(ctx.filePath, cwd)
+			// #6733: sqlfluff says so on stderr when an ignore setting excluded
+			// the file it was given (4.6.0: `.sqlfluffignore` and `ignore_paths`
+			// alike), and answers `[]` at exit 0.
+			analysed: !result.stderr.includes(
+				"was given but it was ignored by an ignore pattern",
 			),
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});

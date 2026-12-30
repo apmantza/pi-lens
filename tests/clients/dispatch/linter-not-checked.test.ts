@@ -90,12 +90,12 @@ describe.skipIf(process.platform === "win32")(
 		}
 
 		/** `lint` answers a lint run; `list` answers the second, listing run. */
-		function linter(name: string, lint: string, list: string) {
+		function linter(name: string, lint: string, list: string, warn = "") {
 			stub(name, [
 				`case "$*" in`,
 				`  *--version*) echo '${name} 9.9.9' ;;`,
 				`  *--list-files*|*--show-files*) printf '%s' '${list}' ;;`,
-				`  *) printf '%s' '${lint}' ;;`,
+				`  *) printf '%s' '${warn}' >&2; printf '%s' '${lint}' ;;`,
 				"esac",
 			]);
 		}
@@ -110,13 +110,21 @@ describe.skipIf(process.platform === "win32")(
 				"",
 			],
 			["ruff", ruffRunner, "ruff.toml", "force-exclude = true\n", "a.py", "[]"],
-			["sqlfluff", sqlfluffRunner, ".sqlfluffignore", "a.sql\n", "a.sql", "[]"],
+			[
+				"sqlfluff",
+				sqlfluffRunner,
+				".sqlfluffignore",
+				"a.sql\n",
+				"a.sql",
+				"[]",
+				"WARNING    Exact file path a.sql was given but it was ignored by an ignore pattern set in .sqlfluff",
+			],
 			["biome", biomeRunner, "biome.json", "{}\n", "a.js", BIOME_IGNORED],
 		] as const)(
 			"%s: an ignored file is skipped, not clean",
-			async (tool, runner, config, configBody, name, lint) => {
+			async (tool, runner, config, configBody, name, lint, warn?: string) => {
 				write(config, configBody);
-				linter(tool, lint, "");
+				linter(tool, lint, "", warn);
 				const { result, row } = await dispatch(write(name, "a\n"), runner);
 				expect(row?.skipReason).toBe("no-files-matched");
 				expect(result.verdict.checked).toBe(false);
@@ -134,11 +142,22 @@ describe.skipIf(process.platform === "win32")(
 				"",
 			],
 			["ruff", ruffRunner, "ruff.toml", "force-exclude = true\n", "a.py", "[]"],
+			// Without the warning, an empty report under an ignore file is clean.
+			["sqlfluff", sqlfluffRunner, ".sqlfluffignore", "b.sql\n", "a.sql", "[]"],
+			// yamllint's `yaml-files` lists lower case only, so it is not asked.
+			[
+				"yamllint",
+				yamllintRunner,
+				".yamllint",
+				"extends: default\n",
+				"a.YAML",
+				"",
+			],
 		] as const)(
-			"%s: a file the listing names stays clean",
+			"%s: a file the run analysed stays clean",
 			async (tool, runner, config, configBody, name, lint) => {
 				write(config, configBody);
-				linter(tool, lint, name);
+				linter(tool, lint, name.endsWith(".YAML") ? "" : name);
 				const { row } = await dispatch(write(name, "a\n"), runner);
 				expect(row?.status).toBe("succeeded");
 			},

@@ -1074,37 +1074,6 @@ function climbForSpec(
 	return undefined;
 }
 
-/** The files sqlfluff reads `ignore_paths` from, beside `.sqlfluffignore`. */
-const IGNORE_PATH_CONFIGS = [
-	".sqlfluff",
-	"pyproject.toml",
-	"setup.cfg",
-	"tox.ini",
-];
-
-/**
- * Whether the project can make sqlfluff ignore this file. It only decides
- * whether an empty report needs explaining, so a mention of `ignore_paths` in a
- * config is enough.
- */
-export function hasSqlfluffIgnoreSetting(
-	filePath: string,
-	cwd: string,
-): boolean {
-	for (const dir of walkUpDirs(path.dirname(path.resolve(cwd, filePath)))) {
-		if (fs.existsSync(path.join(dir, ".sqlfluffignore"))) return true;
-		for (const name of IGNORE_PATH_CONFIGS) {
-			const config = path.join(dir, name);
-			if (
-				fs.statSync(config, { throwIfNoEntry: false })?.isFile() &&
-				fs.readFileSync(config, "utf8").includes("ignore_paths")
-			)
-				return true;
-		}
-	}
-	return false;
-}
-
 /** Whether `tool` is configured for `startDir`: {@link findToolConfig} as a boolean. */
 export function hasToolConfig(
 	tool: ToolConfigId,
