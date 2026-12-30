@@ -791,6 +791,9 @@ const ROOT_MARKER_NAMES: ReadonlySet<string> = new Set(
 	Object.values(ROOT_RULES).flatMap((rule) => flatMarkers(rule)),
 );
 
+const CARGO_MEMBER =
+	"an existence check for a Cargo.toml above the crate, asking only whether `cargo locate-project` must name the workspace root; the root itself is cargo's answer (#6761)";
+
 const PROJECT_ROOT: Kernel = {
 	id: "project-root",
 	owner: "clients/tool-cwd.ts",
@@ -856,6 +859,14 @@ const PROJECT_ROOT: Kernel = {
 		"clients/dispatch/runners/helm-render.ts#root-climb": {
 			sites: ["939136d9", "helmRenderRunner:aeec8334"],
 			reason: HELM_CHART_ROOT,
+		},
+		"clients/dispatch/runners/rust-clippy.ts#marker-list": {
+			sites: ["rustClippyRunner:a0260fbf"],
+			reason: CARGO_MEMBER,
+		},
+		"clients/dispatch/runners/rust-clippy.ts#root-climb": {
+			sites: ["6aa1e83e", "rustClippyRunner:a0260fbf"],
+			reason: CARGO_MEMBER,
 		},
 		"clients/dispatch/runners/utils/read-only-check.ts#root-climb": {
 			sites: ["f8dc371e", "packageDirsBeside:74e594fd"],

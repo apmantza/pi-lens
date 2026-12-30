@@ -33,7 +33,6 @@ vi.mock("../../../clients/latency-logger.js", async (importActual) => ({
 
 import {
 	clientWaitForDiagnostics,
-	handleNotifyChange,
 	diagnosticsVersionForPath,
 	handleNotifyOpen,
 	isConnectionBusy,
@@ -235,14 +234,16 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 			branch: "the change path's didChange",
 			open: true,
 			serverId: "yaml",
-			send: (s: LSPClientState) => handleNotifyChange(s, FILE, "content 1"),
+			send: (s: LSPClientState) =>
+				handleNotifyOpen(s, FILE, "content 1", "typescript"),
 			first: "textDocument/didChange",
 		},
 		{
 			branch: "the change path's fallback didOpen",
 			open: false,
 			serverId: "yaml",
-			send: (s: LSPClientState) => handleNotifyChange(s, FILE, "content 1"),
+			send: (s: LSPClientState) =>
+				handleNotifyOpen(s, FILE, "content 1", "typescript"),
 			first: "textDocument/didOpen",
 		},
 		{

@@ -96,6 +96,23 @@ describe("shfmt runner — format-diff warning is .editorconfig-gated (#211)", (
 		}
 	});
 
+	// #6761, shfmt -d 3.x bytes: the hunk starts three context lines above the
+	// change, and the finding named the hunk start.
+	it("names the first changed line, not the hunk's first context line", async () => {
+		fs.writeFileSync(path.join(env.tmpDir, ".editorconfig"), "[*.sh]\n");
+		safeSpawnAsync.mockResolvedValue({
+			error: null,
+			status: 1,
+			stdout: "@@ -3,5 +3,5 @@\n a\n b\n c\n-d\n+D\n e\n",
+			stderr: "",
+		});
+		try {
+			expect((await run()).diagnostics[0]?.line).toBe(6);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("warns on an unformatted file when .editorconfig opts in", async () => {
 		fs.writeFileSync(
 			path.join(env.tmpDir, ".editorconfig"),

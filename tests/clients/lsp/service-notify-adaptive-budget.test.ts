@@ -122,7 +122,6 @@ function makeScanner(
 					await new Promise((resolve) => setTimeout(resolve, writeDelayMs));
 				}
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(
@@ -159,7 +158,6 @@ function makePrimary(serverId: string) {
 		pingLiveness: vi.fn(async () => true),
 		notify: {
 			open: vi.fn(async () => {}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(

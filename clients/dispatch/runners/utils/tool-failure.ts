@@ -3,10 +3,12 @@
  * that emits it to the degradation ledger (#1816).
  */
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { readBoundedFile } from "../../../bounded-file-read.js";
 import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { truncateForLedger } from "../../../ledger-bounds.js";
+import { pathsEqual } from "../../../path-utils.js";
 import type { SpawnResult } from "../../../safe-spawn.js";
 import {
 	cleanResult,
@@ -332,7 +334,7 @@ declare class OwnedReading {
  *   in a run over more than the target, for another file ({@link ReportSink}).
  */
 export type ReportReading = OwnedReading & {
-	readonly kind: "not-a-report" | "nothing" | "entries";
+	readonly kind: "not-a-report" | "nothing" | "entries" | "unplaced";
 };
 
 function reading(kind: ReportReading["kind"]): ReportReading {
@@ -525,6 +527,14 @@ export interface ReportSink {
 	 * (#6205 F32).
 	 */
 	otherFile(finding: OtherFileFinding): void;
+	/**
+	 * Is `reported`, a path as the tool printed it, the file `target`? `base` is
+	 * the folder that tool resolves its paths against (#6761). The one answer to
+	 * "is this finding about this file" for every runner: when it kept no
+	 * finding and no path it turned away names a file, the reading is
+	 * `unplaced`, a run without an answer and never a clean file.
+	 */
+	isTarget(base: string, reported: string, target: string): boolean;
 }
 
 /**
@@ -572,6 +582,7 @@ export function readReport<D>(
 		};
 	let otherFiles = 0;
 	let malformed = false;
+	const elsewhere: string[] = [];
 	const parsed = parse(output, {
 		json<const S extends ReportShape>(
 			text: string,
@@ -596,7 +607,20 @@ export function readReport<D>(
 		otherFile: (finding) => {
 			if (conforms(finding, OTHER_FILE_FINDING)) otherFiles += 1;
 		},
+		isTarget: (base, reported, target) => {
+			const named = path.resolve(base, reported);
+			if (pathsEqual(named, path.resolve(base, target))) return true;
+			elsewhere.push(named);
+			return false;
+		},
 	});
+	// #6761: the disk is asked only when nothing was kept.
+	if (
+		(parsed === null || parsed === EMPTY_REPORT || parsed.length === 0) &&
+		elsewhere.length > 0 &&
+		!elsewhere.some((named) => existsSync(named))
+	)
+		return { diagnostics: [], report: reading("unplaced") };
 	// #6216: a malformed record makes the report unreadable, whatever the
 	// parser answers for the rest. Findings it read from another form of the
 	// output still stand.
@@ -887,7 +911,7 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 		// #6205: no reading is no report. A status-verdict runner's blank output
 		// at a nonzero exit is a parse error, never the clean file it read as.
 		const kind = input.report?.kind ?? "not-a-report";
-		if (status !== 0 && (kind === "not-a-report" || kind === "nothing")) {
+		if (status !== 0 && kind !== "entries") {
 			const message =
 				kind === "nothing"
 					? `${input.tool} exited ${status} but its report named no finding`
@@ -908,7 +932,11 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 		// silent tool's blank output (`silentWhenClean`), or a tool whose status
 		// alone is the answer.
 		// A nonzero exit with no report returned above, so this is exit 0.
-		if (kind === "not-a-report" && !input.statusIsVerdict) {
+		// #6761: `unplaced` is no answer whatever the exit status says.
+		if (
+			kind === "unplaced" ||
+			(kind === "not-a-report" && !input.statusIsVerdict)
+		) {
 			recordParsedNothing({
 				tool: input.tool,
 				status,

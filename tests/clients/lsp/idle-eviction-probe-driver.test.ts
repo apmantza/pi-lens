@@ -42,7 +42,6 @@ function fakeClient(pid: number) {
 		getProcessPid: () => pid,
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		diagnosticsVersion: 0,
 		getWorkspaceDiagnosticsSupport: vi.fn(() => ({

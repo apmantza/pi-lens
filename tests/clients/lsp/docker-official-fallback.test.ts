@@ -86,7 +86,6 @@ function makeClient(serverId: string) {
 		checkAlive: () => undefined,
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		getDiagnostics: vi.fn(() => []),
 		getAllDiagnostics: vi.fn(() => new Map()),

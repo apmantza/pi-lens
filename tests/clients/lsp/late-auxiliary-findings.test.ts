@@ -72,7 +72,6 @@ import {
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import {
 	closeDocument,
-	handleNotifyChange,
 	handleNotifyOpen,
 	publicationCountsForPath,
 	setupIncomingHandlers,
@@ -1391,7 +1390,6 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 		// lifetime (or a store for a path never opened) under-counts the backlog.
 		const scanner = armOpengrep("/project");
 		const file = "/project/src/counted.ts";
-		const other = "/project/src/fallback.ts";
 		const counts = (target: string) =>
 			publicationCountsForPath(scanner.state, normalizeMapKey(target));
 
@@ -1399,7 +1397,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		try {
-			scanner.receive(file, []); // a store before any open (e.g. a workspace pull)
+			scanner.receive(file, []); // a store before any open (a publish for a workspace file)
 			vi.advanceTimersByTime(300);
 			expect(counts(file)).toEqual({ sent: 0, published: 0 });
 			// A receipt still pending when the first open clears it belongs to no
@@ -1428,12 +1426,6 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			await closeDocument(scanner.state, file);
 			expect(counts(file)).toEqual({ sent: 2, published: 2 });
 			expect(scanner.state.evidence.sendLedgers.has(key)).toBe(true);
-
-			// The didChange fallback open starts a lifetime too.
-			scanner.receive(other, []);
-			vi.advanceTimersByTime(300);
-			await handleNotifyChange(scanner.state, other, "x");
-			expect(counts(other)).toEqual({ sent: 1, published: 0 });
 		} finally {
 			vi.useRealTimers();
 		}

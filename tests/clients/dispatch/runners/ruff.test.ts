@@ -1,3 +1,4 @@
+import { FILE_SINK } from "../../../support/finding-sink.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -205,6 +206,7 @@ describe("ruff findings keep their rule id (#5412)", () => {
 			"a.py:3:1: F401 `os` imported but unused\n",
 			"/proj/a.py",
 			"/proj",
+			FILE_SINK,
 		);
 		expect(diags).toHaveLength(1);
 		expect(diags[0]?.rule).toBe("F401");

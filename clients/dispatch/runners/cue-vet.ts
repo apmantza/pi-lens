@@ -105,7 +105,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import {
 	resolveToolCommandWithInstallFallback,
@@ -129,6 +128,8 @@ import {
 	faultIfCutShort,
 	finishParsedRun,
 	readReport,
+	type ReportSink,
+	EMPTY_REPORT,
 } from "./utils/tool-failure.js";
 import { PRIORITY } from "../priorities.js";
 
@@ -260,10 +261,11 @@ export function hasPackageClause(content: string): boolean {
  */
 function locationMatchesFile(
 	location: CueVetLocation,
-	absTarget: string,
+	fileName: string,
 	vetCwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): boolean {
-	return pathsEqual(path.resolve(vetCwd, location.file), absTarget);
+	return sink.isTarget(vetCwd, location.file, fileName);
 }
 
 function toDiagnostic(
@@ -319,11 +321,11 @@ export function filterToTouchedFile(
 	errors: CueVetError[],
 	fileName: string,
 	vetCwd: string,
+	sink: Pick<ReportSink, "isTarget">,
 ): Diagnostic[] | undefined {
 	if (errors.length === 0) return undefined;
 	// `cue vet` always runs in the touched file's own directory, so the vet cwd
 	// joined with the bare file name IS the dispatched file.
-	const absTarget = path.resolve(vetCwd, fileName);
 	const withLocation = errors.filter((error) => error.locations.length > 0);
 	const unattributable = errors.filter((error) => error.locations.length === 0);
 	if (withLocation.length === 0) return undefined;
@@ -331,7 +333,7 @@ export function filterToTouchedFile(
 	const diagnostics: Diagnostic[] = [];
 	for (const error of withLocation) {
 		const match = error.locations.find((location) =>
-			locationMatchesFile(location, absTarget, vetCwd),
+			locationMatchesFile(location, fileName, vetCwd, sink),
 		);
 		if (!match) continue; // sibling-only finding — surfaces when that file is touched
 		diagnostics.push(
@@ -491,7 +493,11 @@ const cueVetRunner: RunnerDefinition = {
 		// the directory-scoped path — one code path, and a single-file run
 		// that somehow fails with no location at all still gets the same
 		// never-silently-clean `undefined` fallback as the directory path.
-		const filtered = filterToTouchedFile(errors, fileName, fileDir);
+		let filtered: Diagnostic[] | undefined;
+		const { report } = readReport(raw, (_output, sink) => {
+			filtered = filterToTouchedFile(errors, fileName, fileDir, sink);
+			return filtered && hasEntries(filtered) ? filtered : EMPTY_REPORT;
+		});
 
 		// #4130: a vet cut short after it printed is a fault whatever it printed.
 		const cutShort = faultIfCutShort(result, filtered ?? []);
@@ -528,6 +534,16 @@ const cueVetRunner: RunnerDefinition = {
 				},
 			);
 		}
+
+		// #6761: no location named a file, so nothing vouches for this one.
+		if (report.kind === "unplaced")
+			return finishParsedRun({
+				tool: "cue-vet",
+				ctx,
+				result,
+				diagnostics: [],
+				report,
+			});
 
 		if (!hasEntries(filtered)) {
 			// The package has real errors, but none of them implicate the touched

@@ -122,7 +122,6 @@ async function realClient() {
 				vi.advanceTimersByTime(150);
 				publish({ uri: URI, diagnostics: [finding("STOP-v2")], version: 1 });
 			},
-			change: async () => {},
 			close: async () => {},
 		},
 		pingLiveness: vi.fn().mockResolvedValue(true),

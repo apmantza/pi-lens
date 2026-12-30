@@ -1,6 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -47,11 +46,10 @@ function parseHadolintOutput(
 	const parsed = sink.json(raw, HADOLINT_REPORT);
 	if (!parsed) return null;
 
-	const absTarget = path.resolve(cwd, filePath);
 	const diagnostics = parsed.flatMap((item): Diagnostic[] => {
 		// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
 		// own `file`.
-		if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+		if (item.file && !sink.isTarget(cwd, item.file, filePath)) {
 			return [];
 		}
 		const severity = item.level === "error" ? "error" : "warning";

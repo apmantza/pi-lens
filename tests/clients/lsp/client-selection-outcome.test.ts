@@ -37,7 +37,6 @@ function fakeClient(alive: { value: boolean }) {
 		getExitedAt: vi.fn(() => undefined),
 		notify: {
 			open: vi.fn(async () => undefined),
-			change: vi.fn(async () => undefined),
 		},
 		diagnosticsVersion: 0,
 		getWorkspaceDiagnosticsSupport: vi.fn(() => ({

@@ -102,7 +102,6 @@ function makeClient(
 				sent.set(filePath, { hash: hashDiagnosticContent(content) });
 				return Promise.resolve();
 			}),
-			change: vi.fn(async () => {}),
 			close: vi.fn(async () => {}),
 		},
 		waitForDiagnostics: vi.fn(async () => undefined),
@@ -299,7 +298,6 @@ describe("#743 — per-server notify-write deadlines", () => {
 				open: vi.fn(() =>
 					stall ? new Promise<void>(() => {}) : Promise.resolve(),
 				),
-				change: vi.fn(async () => {}),
 				close: vi.fn(async () => {}),
 			},
 			waitForDiagnostics: vi.fn(async () => undefined),

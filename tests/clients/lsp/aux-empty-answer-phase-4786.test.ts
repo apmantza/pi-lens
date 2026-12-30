@@ -35,7 +35,6 @@ import {
 } from "../../../clients/latency-logger.js";
 import {
 	closeDocument,
-	handleNotifyChange,
 	handleNotifyOpen,
 	handleNotifySave,
 	publicationCountsForPath,
@@ -212,7 +211,7 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 		expect((state.evidence.pushDiagnostics.get(DOC_KEY) ?? []).length).toBe(1);
 
 		await closeDocument(state, DOC);
-		await handleNotifyChange(state, DOC, "b");
+		await handleNotifyOpen(state, DOC, "b", "typescript");
 		expect(state.documentVersions.get(DOC_KEY)).toBe(0);
 		publish({ uri: DOC_URI, diagnostics: [] });
 		vi.advanceTimersByTime(SETTLE_MS);

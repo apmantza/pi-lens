@@ -222,7 +222,7 @@ describe("a pull left open past its limit (#6162)", () => {
 
 	it("is cancelled when the text changes, and its reply is not stored", async () => {
 		const pull = await openedPull();
-		await pull.client.notify.change(pull.file, "v2\n");
+		await pull.client.notify.open(pull.file, "v2\n", "typescript");
 		await pull.drain();
 		expect(pull.seen.cancels).toBe(1);
 		await pull.answer([FINDING]);
@@ -242,7 +242,7 @@ describe("a pull left open past its limit (#6162)", () => {
 	// will be refused: a repeat ask must not wait its limit out on it.
 	it("is not waited on after a resync of the same text", async () => {
 		const pull = await openedPull();
-		await pull.client.notify.change(pull.file, "v1\n");
+		await pull.client.notify.open(pull.file, "v1\n", "typescript");
 		await pull.drain();
 		let ended: boolean | undefined;
 		void pull.client.requestDocumentPull?.(pull.file, 30_000).then((asked) => {
@@ -288,11 +288,11 @@ describe("a pull left open past its limit (#6162)", () => {
 	// one of the source's two slots, or every ceiling would add another.
 	it("stays counted after the ceiling when the server ignores the cancel", async () => {
 		const pull = await openedPull();
-		await pull.run(pull.client.notify.change(pull.file, "v2\n"));
+		await pull.run(pull.client.notify.open(pull.file, "v2\n", "typescript"));
 		await pull.run(pull.client.requestDocumentPull?.(pull.file, 100));
 		await vi.advanceTimersByTimeAsync(CEILING_MS + 200);
 		await pull.drain();
-		await pull.run(pull.client.notify.change(pull.file, "v3\n"));
+		await pull.run(pull.client.notify.open(pull.file, "v3\n", "typescript"));
 		await pull.run(pull.client.requestDocumentPull?.(pull.file, 100));
 		expect(pull.seen.pulls).toBe(2);
 	}, 30_000);
@@ -300,7 +300,8 @@ describe("a pull left open past its limit (#6162)", () => {
 	// Its text moved before the limit, when no open pull existed to cancel.
 	it("is cancelled at our limit when the text moved while it was on the wire", async () => {
 		const pull = await openedPull(undefined, {
-			beforeLimit: (client, file) => client.notify.change(file, "v2\n"),
+			beforeLimit: (client, file) =>
+				client.notify.open(file, "v2\n", "typescript"),
 		});
 		expect(pull.seen.cancels).toBe(1);
 		await pull.answer([FINDING]);
@@ -321,7 +322,7 @@ describe("a pull left open past its limit (#6162)", () => {
 		[
 			"changed",
 			(p: Awaited<ReturnType<typeof openedPull>>) =>
-				p.client.notify.change(p.other, "w2\n"),
+				p.client.notify.open(p.other, "w2\n", "typescript"),
 		],
 		[
 			"closed",
@@ -375,7 +376,7 @@ describe("a pull left open past its limit (#6162)", () => {
 		const pull = await openedPull(undefined, {
 			beforeLimit: async (client, file, answer) => {
 				const other = path.join(path.dirname(file), "other.ts");
-				await client.notify.change(other, "w2\n");
+				await client.notify.open(other, "w2\n", "typescript");
 				await answer([FINDING], [OLD]);
 			},
 		});

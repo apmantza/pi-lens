@@ -310,9 +310,10 @@ it.each([
 				expect((await service.getDiagnostics(filePath)).length).toBeGreaterThan(
 					0,
 				);
-				await client.notify.change(
+				await client.notify.open(
 					filePath,
 					mode === "pull-cleared" ? "fake-lsp-clean" : "const x = 2;",
+					"typescript",
 				);
 			}
 			expect(await service.getDiagnostics(filePath)).toEqual([]);
@@ -407,7 +408,7 @@ it.each([false, true])(
 				);
 				fs.writeFileSync(filePath, "fake-lsp-clean");
 				for (const client of clients)
-					await client.notify.change(filePath, "fake-lsp-clean");
+					await client.notify.open(filePath, "fake-lsp-clean", "typescript");
 			}
 			await service.getDiagnostics(filePath);
 			expect(service.getDiagnosticsHealth(filePath)?.failureKind).toBe(

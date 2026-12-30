@@ -149,7 +149,7 @@ export interface WorkspaceDiagnosticsCacheEntry {
 	 * `lookup` surface a content `binding` — catching the case where a file's
 	 * bytes changed but its mtime did not (the exact-mtime freshness gate would
 	 * still consider such an entry fresh). Absent when the recorder had no
-	 * content (e.g. the workspace pull sweep) → binding "unknown".
+	 * content → binding "unknown".
 	 */
 	contentHash?: string;
 	/**
@@ -744,12 +744,6 @@ export interface WorkspaceDiagnosticsCacheContext {
 		 *  `scannedAt`. Omit to stamp now. */
 		scannedAt?: number,
 	): void;
-	/**
-	 * #3505 (b): drop `filePath`'s entry. For a confirmed answer the sweep may
-	 * not persist (a workspace pull not bound to bytes pi-lens sent): the entry
-	 * it supersedes must not stay behind to be replayed.
-	 */
-	forget(filePath: string): void;
 	/** Best-effort disk write of everything recorded so far. Swallows any
 	 * write failure — a failed cache write should never fail the sweep that
 	 * produced the data. Safe to call more than once (subsequent calls are a
@@ -1163,10 +1157,6 @@ export function createWorkspaceDiagnosticsCacheContext(
 				...(sizeBytes !== undefined && { sizeBytes }),
 				...(diskStamp !== undefined && { diskStamp: diskStamp.digest }),
 			};
-			dirty = true;
-		},
-		forget(filePath) {
-			delete entries[cacheKeyFor(filePath)];
 			dirty = true;
 		},
 		persist() {

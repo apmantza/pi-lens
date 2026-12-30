@@ -910,21 +910,6 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 		});
 	});
 
-	// Recurrence: #6014 review r1 F4. A project-wide `workspace/diagnostic`
-	// timeout is no document pull: the matrix claims what the document pulls
-	// did, so it must not read `failed` for a server that was never asked one.
-	it("a timed-out workspace pull leaves the document pull outcome unread", async () => {
-		const client = await startClient({
-			FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
-			FAKE_LSP_HANG_METHODS: "workspace/diagnostic",
-		});
-
-		const result = await client.requestWorkspaceDiagnostics(600);
-
-		expect(result).toBeUndefined();
-		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
-	});
-
 	it("a server whose pulls only time out keeps mode pull and reads failed", async () => {
 		const client = await startClient({
 			FAKE_LSP_HANG_METHODS: "textDocument/diagnostic",
@@ -1035,45 +1020,6 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 
 		expect(outcome).toBe("answered");
 		expect(sent).toHaveLength(2);
-		expect(
-			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
-		).toBeUndefined();
-	});
-
-	// #6232 F3: LSP 3.18 DiagnosticServerCancellationData applies to
-	// workspace/diagnostic too; one retrigger rule serves both pull sites.
-	async function startWorkspaceCancelled(workspacePulls: string[]) {
-		resetDegradationLedger();
-		const target = path.join(process.cwd(), "workspace-retrigger.ts");
-		const client = await startClient(
-			{
-				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
-				FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI: pathToFileURL(target).href,
-				FAKE_LSP_ECHO_REQUEST_METHODS: "1",
-				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ workspacePulls }),
-			},
-			"typescript",
-		);
-		const sent: string[] = [];
-		client.connection.onNotification(
-			"$/test/requestReceived",
-			(params: { method: string }) => {
-				if (params.method === "workspace/diagnostic") sent.push(params.method);
-			},
-		);
-		return { client, sent, target };
-	}
-
-	it("re-asks a workspace pull cancelled with retriggerRequest true and stores the report", async () => {
-		const { client, sent, target } = await startWorkspaceCancelled([
-			"cancel",
-			"finding",
-		]);
-
-		const result = await client.requestWorkspaceDiagnostics(3_000);
-
-		expect(sent).toHaveLength(2);
-		expect(result?.map((entry) => entry.filePath)).toEqual([target]);
 		expect(
 			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
 		).toBeUndefined();
@@ -1576,7 +1522,7 @@ describe("LSP Client Integration — stale navigation drop (#276)", () => {
 	beforeEach(async () => {
 		filePath = path.join(process.cwd(), "stale-nav.ts");
 		// The fake holds its definition reply for 300ms so we can land a
-		// notify.change (which bumps the client's documentVersions) mid-request.
+		// notify.open (which bumps the client's documentVersions) mid-request.
 		proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
 			env: { ...process.env, FAKE_LSP_DEFINITION_DELAY_MS: "300" },
@@ -1614,7 +1560,11 @@ describe("LSP Client Integration — stale navigation drop (#276)", () => {
 		// it replies.
 		const pending = client!.definition(filePath, 0, 6);
 		await settle();
-		await client!.notify.change(filePath, "const x = 2;\nconst y = 3;");
+		await client!.notify.open(
+			filePath,
+			"const x = 2;\nconst y = 3;",
+			"typescript",
+		);
 		const locations = await pending;
 		// The in-flight result referred to the pre-edit document → dropped.
 		expect(locations).toEqual([]);
@@ -1632,7 +1582,11 @@ describe("LSP Client Integration — stale navigation drop (#276)", () => {
 		await client!.notify.open(filePath, "const x = 1;", "typescript");
 		const pending = client!.definition(filePath, 0, 6);
 		await settle();
-		await client!.notify.change(filePath, "const x = 2;\nconst y = 3;");
+		await client!.notify.open(
+			filePath,
+			"const x = 2;\nconst y = 3;",
+			"typescript",
+		);
 		const locations = await pending;
 		// Kill-switch off → the (now-stale) result is still returned.
 		expect(locations.length).toBeGreaterThanOrEqual(1);

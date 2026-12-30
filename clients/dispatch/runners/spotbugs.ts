@@ -264,7 +264,9 @@ const spotbugsRunner: RunnerDefinition = {
 				"-longBugCodes",
 				"-output",
 				tmpXml,
-				classesDir,
+				// Relative: SpotBugs 4.x opens nothing for an absolute path holding
+				// `[1]` (#6761, "No files to analyze could be opened").
+				path.relative(cwd, classesDir) || ".",
 			],
 			{ cwd, timeout: 120000 },
 		);

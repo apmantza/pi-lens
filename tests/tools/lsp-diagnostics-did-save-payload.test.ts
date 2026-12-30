@@ -139,7 +139,6 @@ describe("#3405 M3406-1 — didSave payload from the explicit lsp_diagnostics qu
 						silent,
 						saved,
 					),
-				change: vi.fn(async () => {}),
 				close: vi.fn(async () => {}),
 			},
 			pingLiveness: vi.fn().mockResolvedValue(true),

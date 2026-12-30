@@ -226,15 +226,6 @@ export const TEST_ENV_RESTORE_ADMISSIONS: Readonly<
 		reason:
 			"master's #4532 test pins the debounce before its dynamic imports in vi.hoisted; no hook restores the original value",
 	},
-	"tests/clients/lsp/workspace-diagnostics-per-server.test.ts": {
-		mechanism: "teardown",
-		reason: "one case restores in a finally; the rest set it in a case body",
-	},
-	"tests/clients/lsp/workspace-diagnostics-suppression.test.ts": {
-		mechanism: "teardown",
-		reason:
-			"the beforeEach deletes it, which resets the next case but does not undo the last one",
-	},
 	"tests/clients/module-report-call-graph.test.ts": {
 		mechanism: "teardown",
 		reason:

@@ -52,7 +52,6 @@ import {
 } from "./utils/tool-failure.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { pathsEqual } from "../../path-utils.js";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -170,9 +169,14 @@ export function parseTrivyConfigOutput(
 	if (report.Results === null) return null;
 
 	const diagnostics: Diagnostic[] = [];
-	const absTarget = path.resolve(cwd, filePath);
+	// trivy names its Target relative to the folder of the file it was given
+	// (measured on the nightly's trivy), whatever folder it ran in.
+	const targetDir = path.dirname(path.resolve(cwd, filePath));
 	for (const resultEntry of report.Results) {
-		if (!pathsEqual(path.resolve(cwd, resultEntry.Target), absTarget)) continue;
+		if (
+			!sink.isTarget(targetDir, resultEntry.Target, path.resolve(cwd, filePath))
+		)
+			continue;
 		for (const m of resultEntry.Misconfigurations ?? []) {
 			const id = m.ID;
 			const startLine = m.CauseMetadata?.StartLine;

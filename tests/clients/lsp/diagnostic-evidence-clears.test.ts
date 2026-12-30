@@ -65,9 +65,8 @@ const K: Row = {
 
 /**
  * What each clear does to path P's entry in each field. Q is open for the
- * resync and retraction and closed for the refresh; its only changes are the
- * refresh's whole-map drop of `workspacePullResultCache` and the client-wide
- * `toldRevision` (asserted below).
+ * resync and retraction and closed for the refresh; its only change is the
+ * client-wide `toldRevision` (asserted below).
  * The WeakMaps are keyed by the answer object, so they keep their entry and
  * it goes with the answer.
  */
@@ -104,7 +103,6 @@ const ROWS: Readonly<Record<string, Row>> = {
 	lastPullRequestSequence: K,
 	abandonedPullRequests: K,
 	toldRevision: { ...K, refresh: "bump" },
-	workspacePullResultCache: { ...K, resync: "drop", refresh: "drop" },
 	pullAnswerVersions: K,
 	documentPullOutcome: K,
 	documentPullRequestedPaths: { ...K, resync: "drop", refresh: "drop" },
@@ -192,11 +190,6 @@ function seed(options: { openQ: boolean }): Seeded {
 		(evidence.abandonedPullRequests ??= new Map()).set(p, [
 			{ told: 0, request: Promise.resolve() },
 		]);
-		evidence.workspacePullResultCache.set(p, {
-			uri: `file://${p}`,
-			resultId: "w",
-			diagnostics: pull,
-		});
 		(evidence.pullAnswerVersions ??= new WeakMap()).set(pull, 3);
 		(evidence.documentPullRequestedPaths ??= new Set()).add(p);
 		evidence.diagnosticsVersionsByPath.set(p, 5);
@@ -381,11 +374,7 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 				want[f] = ROWS[f]?.[clear] ?? "keep";
 				gotQ[f] = effectOf(bq, view(seeded, f, Q));
 				wantQ[f] =
-					clear === "refresh" && f === "workspacePullResultCache"
-						? "drop"
-						: clear === "refresh" && f === "toldRevision"
-							? "bump"
-							: "keep";
+					clear === "refresh" && f === "toldRevision" ? "bump" : "keep";
 			}
 			expect(got).toEqual(want);
 			expect(gotQ).toEqual(wantQ);

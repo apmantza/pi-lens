@@ -10024,6 +10024,7 @@ export async function runLinterEvents(
 		rows,
 		expected,
 		absent = observeAbsent,
+		autofixed = autofixRow,
 	},
 ) {
 	const spec = LINTER_EVENTS[linter];
@@ -10175,7 +10176,7 @@ export async function runLinterEvents(
 			if (ensureTool) {
 				await installTools(ensureTool, fx.lang, fx.tools, verbose);
 			}
-			const { after, result, trees } = await autofixRow(autofix, fx, verbose);
+			const { after, result, trees } = await autofixed(autofix, fx, verbose);
 			note("autofix", trees, [fx.file]);
 			push(
 				"autofix",
