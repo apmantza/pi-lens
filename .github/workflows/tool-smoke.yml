@@ -944,12 +944,12 @@ jobs:
 
       # #6706: the rows of `CASCADE_FIXTURES` with `step: 2`, under their own
       # time cap so that neither step's worst case eats the other's.
-      # `--min-pass=2` (of csharp, svelte, vue; svelte declares a known defect)
+      # `--min-pass=2` (of typescript, csharp, svelte, vue; svelte declares a known defect)
       # still asks for one working server.
-      - name: Second LSP cascade layer (C#, Svelte, Vue importers conclude)
+      - name: Second LSP cascade layer (TypeScript, C#, Svelte, Vue importers conclude)
         id: lsp_cascade_second
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        timeout-minutes: 16
+        timeout-minutes: 18
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --lsp-cascade --cascade-step=2 --install --verbose --min-pass=2 --times-out="$RUNNER_TEMP/tool-smoke-lsp-cascade-second-times.json" 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-cascade-second.log"
