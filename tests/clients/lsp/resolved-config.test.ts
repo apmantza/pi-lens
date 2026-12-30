@@ -1,203 +1,153 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { resolvePiLensConfig } from "../../../clients/config-resolve.js";
 import {
 	registerRunnerId,
 	resetRunnerIdentityForTests,
 } from "../../../clients/dispatch/known-runner-ids.js";
 import {
+	loadLSPConfig,
+	registerLSPConfig,
+} from "../../../clients/lsp/config.js";
+import {
+	newLspConfigProblems,
 	resolveLspConfig,
-	type ResolvedLspConfig,
 } from "../../../clients/lsp/resolved-config.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
+import { useConfigPath } from "../../support/global-config.js";
+import { removeTempDirSync } from "../test-utils.js";
 
-const project = (value: unknown) => ({
-	tier: "project" as const,
-	file: "/workspace/.pi-lens.json",
-	value,
+const setConfigPath = useConfigPath();
+const dirs: string[] = [];
+
+afterEach(() => {
+	resetRunnerIdentityForTests();
+	resetProjectTrust();
+	for (const dir of dirs.splice(0)) removeTempDirSync(dir);
 });
 
-afterEach(() => resetRunnerIdentityForTests());
-
-describe("ResolvedLspConfig compatibility normalizer (#2416)", () => {
-	it("defaults an omitted canonical name from the server id", () => {
-		const result = resolveLspConfig({
-			sources: [
-				project({
-					lsp: { servers: { rust: { command: ["rust-analyzer"] } } },
-				}),
-			],
+/** A project root with its global config, both real files. */
+function workspace(global: unknown, project: unknown) {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-model-"));
+	dirs.push(home);
+	const globalConfigPath = path.join(home, ".pi-lens", "config.json");
+	const cwd = path.join(home, "proj");
+	const projectFile = path.join(cwd, ".pi-lens.json");
+	for (const [file, value] of [
+		[globalConfigPath, global],
+		[projectFile, project],
+	] as const) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, JSON.stringify(value));
+	}
+	setConfigPath(globalConfigPath);
+	const resolve = () =>
+		resolvePiLensConfig({
+			cwd,
+			homeDir: home,
+			globalDir: path.dirname(globalConfigPath),
+			globalConfigPath,
 		});
-		expect(result.value.servers.rust.name).toBe("rust");
-		expect(result.value.servers.rust.command).toEqual(["rust-analyzer"]);
+	return { home, cwd, projectFile, globalConfigPath, resolve };
+}
+
+describe("resolveLspConfig, the one reader of the LSP settings (#2372)", () => {
+	it("keeps each server entry's keys, with the resolution's file and tier", () => {
+		const { resolve, projectFile, globalConfigPath } = workspace(
+			{ lsp: { servers: { g: { command: "g-lsp", bogus: 1 } } } },
+			{ lsp: { servers: { p: { command: ["p-lsp"] } } } },
+		);
+		const model = resolveLspConfig(resolve());
+
+		// The trust gate iterates an entry's keys, so the model must not drop one.
+		expect(model.servers?.g).toEqual({ command: "g-lsp", bogus: 1 });
+		const source = (id: string) =>
+			model.__provenance?.get(["/lsp/servers", id, "command"].join("/"));
+		expect(source("g")).toMatchObject({
+			tier: "global",
+			file: globalConfigPath,
+		});
+		expect(source("p")).toMatchObject({ tier: "project", file: projectFile });
+		expect(Object.keys(model)).toEqual(["servers"]);
 	});
 
-	it("keeps reserved server fields inert in the normalized model", () => {
-		const result = resolveLspConfig({
-			sources: [
-				project({
-					lsp: {
-						servers: {
-							rust: {
-								command: ["rust-analyzer"],
-								reservedFutureField: "must-not-become-runtime-state",
-							},
+	it("drops only unknown covers claims and reports the refusal", () => {
+		registerRunnerId("shellcheck");
+		const { resolve } = workspace(
+			{},
+			{
+				lsp: {
+					servers: {
+						rust: {
+							command: ["rust-analyzer"],
+							covers: ["shellcheck", "unknown-runner"],
 						},
 					},
-				}),
-			],
-		});
-		expect(result.value.servers.rust).not.toHaveProperty("reservedFutureField");
-	});
+				},
+			},
+		);
+		const problems = newLspConfigProblems();
+		const model = resolveLspConfig(resolve(), problems);
 
-	it("normalizes legacy string command plus args to identical argv", () => {
-		const result = resolveLspConfig({
-			sources: [
-				project({
-					servers: { rust: { command: "rust-analyzer", args: ["--stdio"] } },
-				}),
-			],
+		expect(model.servers?.rust).toEqual({
+			command: ["rust-analyzer"],
+			covers: ["shellcheck"],
 		});
-		expect(result.value.servers.rust.command).toEqual([
-			"rust-analyzer",
-			"--stdio",
+		expect(problems.refusals).toEqual([
+			{ serverId: "rust", declaredCount: 2, keptCount: 1 },
 		]);
 	});
 
-	it("keeps a commandless disabled built-in entry as an override", () => {
-		const result = resolveLspConfig({
-			sources: [project({ lsp: { servers: { rust: { enabled: false } } } })],
-		});
-		expect(result.value.servers.rust.kind).toBe("override");
-		expect(result.value.servers.rust.enabled).toBe(false);
+	it("drops and reports a disabled id that names no server", () => {
+		const { resolve } = workspace(
+			{ lsp: { disabledServers: ["rust"], servers: { mine: {} } } },
+			{ lsp: { disabledServers: ["mine", "ghost"], warmFiles: ["a.rs"] } },
+		);
+		const problems = newLspConfigProblems();
+		const model = resolveLspConfig(resolve(), problems);
+
+		expect(model.disabledServers).toEqual(["rust", "mine"]);
+		expect(model.warmFiles).toEqual(["a.rs"]);
+		expect(problems.unknownDisabled.map((entry) => entry.id)).toEqual([
+			"ghost",
+		]);
 	});
 
-	it("canonical layout wins a root collision and records one migration row", () => {
-		const result = resolveLspConfig({
-			sources: [
-				project({
-					servers: { rust: { command: "legacy" } },
-					lsp: { servers: { rust: { command: ["canonical"] } } },
-				}),
-			],
-		});
-		expect(result.value.servers.rust.command).toEqual(["canonical"]);
-		expect(
-			result.records.filter((record) => record.code === "PILENS_CFG_0002"),
-		).toHaveLength(1);
-	});
-
-	it("rejects malformed process fields before a runtime registration seam", () => {
-		const result = resolveLspConfig({
-			sources: [
-				project({
-					lsp: {
-						servers: {
-							bad: {
-								command: [],
-								extensions: [42],
-								rootMarkers: [false],
-								env: { TOKEN: 42 },
-								initializationOptions: [],
-							},
-						},
-					},
-				}),
-			],
-		});
-		expect(result.value.servers.bad).toBeUndefined();
-		expect(
-			result.records.filter((record) => record.code === "PILENS_CFG_0005")
-				.length,
-		).toBeGreaterThanOrEqual(1);
-	});
-
-	it("does not let project input clear global disabled servers", () => {
-		const result = resolveLspConfig({
-			sources: [
-				{
-					...project({ lsp: { disabledServers: ["rust"] } }),
-					tier: "global" as const,
-					file: "/home/.pi-lens/config.json",
-				},
-				project({ lsp: { disabledServers: [] } }),
-			],
-		});
-		expect(result.value.disabledServers).toEqual(["rust"]);
-	});
-
-	it("drops only unknown covers claims and retains the server", () => {
+	// Recurrence: the documented example stops working with the registry.
+	it("compiles the example in docs/configuration.md", async () => {
+		const docs = fs.readFileSync(
+			path.resolve(import.meta.dirname, "../../../docs/configuration.md"),
+			"utf8",
+		);
+		const example = docs
+			.split("```jsonc")
+			.map((part) => part.split("```")[0])
+			.find((part) => part.includes('"my-server"'));
+		const written = JSON.parse(example as string);
 		registerRunnerId("shellcheck");
-		const result = resolveLspConfig({
-			sources: [
-				project({
-					lsp: {
-						servers: {
-							rust: {
-								command: ["rust-analyzer"],
-								covers: ["shellcheck", "unknown-runner"],
-							},
-						},
-					},
-				}),
-			],
-		});
-		expect(result.value.servers.rust).toMatchObject({
-			command: ["rust-analyzer"],
-		});
-		expect(result.value.servers.rust.covers).toEqual(["shellcheck"]);
-	});
+		setProjectTrustState("trusted");
+		const { cwd, home } = workspace({}, written);
 
-	it("uses the legacy-file migration code and canonical destination", () => {
-		const result = resolveLspConfig({
-			sources: [
-				{
-					tier: "project",
-					file: "/workspace/.pi-lens/lsp.json",
-					value: { servers: { rust: { command: ["rust-analyzer"] } } },
-				},
-			],
-		});
-		expect(result.records).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					code: "PILENS_CFG_0003",
-					key: "servers",
-					canonicalKey: "lsp.servers",
-				}),
-			]),
-		);
-		expect(result.records).not.toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ code: "PILENS_CFG_0002", key: "servers" }),
-			]),
-		);
-	});
+		const registry = registerLSPConfig(await loadLSPConfig(cwd, home));
 
-	it("bounds normalizer records with the requested cap", () => {
-		const servers = Object.fromEntries(
-			Array.from({ length: 30 }, (_, index) => [
-				`bad${index}`,
-				{ command: [] },
-			]),
-		);
-		const result = resolveLspConfig({
-			sources: [project({ lsp: { servers } })],
-			maxRecords: 1,
+		expect(registry.customServers).toMatchObject([
+			{
+				id: "my-server",
+				name: "My Custom LSP",
+				extensions: [".myext"],
+				command: "my-lsp-server",
+				covers: ["shellcheck"],
+			},
+		]);
+		expect([...registry.disabledServerIds]).toEqual(["typos"]);
+		expect(registry.serverOverrides.get("rust")).toEqual({
+			initializationOptions: { check: { command: "clippy" } },
 		});
-		expect(result.records).toHaveLength(1);
-	});
-
-	it("sanitizes a control-bearing server id in diagnostic records", () => {
-		const id = "bad\nghp_abcdefghijklmnopqrst";
-		const result = resolveLspConfig({
-			sources: [project({ lsp: { servers: { [id]: { command: [] } } } })],
-		});
-		const record = result.records.find(
-			(entry) => entry.code === "PILENS_CFG_0005",
-		);
-		expect(record?.key).toBe(
-			"/lsp/servers/bad [REDACTED:github-token]/command",
-		);
-		expect(record?.subject).not.toContain("\n");
-		expect(record?.subject).not.toContain("ghp_abcdefghijklmnopqrst");
 	});
 
 	it("publishes a tiered schema artifact matching the runtime schema", async () => {
@@ -218,5 +168,3 @@ describe("ResolvedLspConfig compatibility normalizer (#2416)", () => {
 		expect(artifact).toEqual(PI_LENS_CONFIG_SCHEMA);
 	});
 });
-
-void (undefined as unknown as ResolvedLspConfig);

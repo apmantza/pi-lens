@@ -176,7 +176,7 @@ function lspServerEntryNode(): ConfigSchemaNode {
 				[STABILITY_TIER_KEY]: "experimental",
 			},
 			// `command` accepts string here solely for the compatibility window;
-			// ResolvedLspConfig makes argv the only canonical output.
+			// argv is the canonical form.
 			command: { [STABILITY_TIER_KEY]: "experimental" },
 			args: {
 				type: "array",

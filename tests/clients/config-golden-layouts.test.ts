@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — the launcher is the child-process boundary and the record report is the notice sink; the loader, registry compile and spawn closures are real.
 /**
  * Golden projections of the three config loaders, per on-disk layout (#2426).
  *
@@ -279,7 +280,7 @@ const ENUMERATED_DELTAS: Readonly<
 	"global-and-project.lsp": {
 		why:
 			"Same `lsp`-section projection: `.pi-lens.json`'s `ignore` is a project " +
-			"config key and no longer leaks into `LSPConfig`. Everything else in " +
+			"config key and no longer leaks into `ResolvedLspConfig`. Everything else in " +
 			"this layout — the field-wise `servers` merge across global and " +
 			"project, `serverOverrides`, `disabledServers`, `warmFiles` — is " +
 			"unchanged, which is the point of keeping the layout in the set.",
@@ -417,7 +418,7 @@ describe("config loader golden projections (#2426)", () => {
  * Recurrence: a move that drops a trust refusal, a record's file or tier, or a
  * launch input.
  */
-const at = (global: object, project: object): Layout["files"] => ({
+const at = (global: unknown, project: unknown): Layout["files"] => ({
 	".pi-lens/config.json": { lsp: global },
 	"proj/.pi-lens.json": { lsp: project },
 });
@@ -438,7 +439,7 @@ const BASE = {
 	disabledServers: ["typos"],
 };
 const P = { name: "P", extensions: [".p"], command: "p-lsp" };
-const TRUST_ROWS: Readonly<Record<string, object>> = {
+const TRUST_ROWS: Readonly<Record<string, unknown>> = {
 	"global-only": {},
 	"new-server": { servers: { p: P } },
 	name: { servers: { g: { name: "Renamed" } } },
