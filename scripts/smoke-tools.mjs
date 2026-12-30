@@ -9633,15 +9633,19 @@ async function autofixRow(
 }
 
 /** One linter's `absent` event: its row in a process that cannot find it. */
-function observeAbsent(linter, hidden) {
+async function observeAbsent(linter, hidden) {
 	const root = claimScratchDir(SCRATCH_DIR_ROOT, TMP_PREFIX);
 	try {
+		const { mergeWindowsEnvironment } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "safe-spawn.js"))
+				.href
+		);
 		const out = path.join(root, "seen.json");
 		execFileSync(
 			process.execPath,
 			[path.join(repoRoot, "scripts", "smoke-absent-child.mjs"), linter, out],
 			{
-				env: absentEnv(process.env, hidden, root),
+				env: absentEnv(process.env, hidden, root, mergeWindowsEnvironment),
 				stdio: ["ignore", "ignore", "pipe"],
 				timeout: 120_000,
 			},
@@ -9760,7 +9764,7 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 		if (spec.absent.hide) {
 			expected.push({ lang: linter, runner: "absent" });
 			try {
-				const seen = observeAbsent(linter, spec.absent.hide);
+				const seen = await observeAbsent(linter, spec.absent.hide);
 				if (verbose)
 					console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
 				push("absent", judgeEvent("absent", seen));

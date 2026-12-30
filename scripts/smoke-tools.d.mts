@@ -742,3 +742,10 @@ export function runBudgetIssues(
 		fetchState?: (issueNumber: number) => Promise<string>;
 	},
 ): Promise<number>;
+export function dispatchRow(
+	dispatchLintDetailed: unknown,
+	fixture: SmokeFixture,
+	files: Record<string, string>,
+	inspect: (result: never, workspace: string) => unknown,
+	options?: { lsp?: boolean },
+): Promise<unknown>;

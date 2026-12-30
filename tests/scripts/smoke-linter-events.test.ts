@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
 import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
+import { mergeWindowsEnvironment } from "../../clients/safe-spawn.js";
 import { shouldAutoInstallTool } from "../../clients/tool-policy.js";
 import { parseOptions, UsageError } from "../../scripts/lib/local-nightly.mjs";
 import { absentEnv } from "../../scripts/lib/smoke-absent.mjs";
@@ -297,6 +298,7 @@ describe("the absent event", () => {
 					{ PATH: bin, HOME: "/h" },
 					["typos"],
 					path.join(env.tmpDir, "root"),
+					mergeWindowsEnvironment,
 				);
 				expect(fs.readdirSync(child.PATH)).toEqual(["node"]);
 				expect(fs.readdirSync(bin).sort()).toEqual(["node", "typos"]);

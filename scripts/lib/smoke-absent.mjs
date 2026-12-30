@@ -44,18 +44,14 @@ export function hiddenPath(searchPath, hidden, shadowRoot) {
  * The child's environment: the hidden names off `PATH`; an empty home, pi-lens
  * home and package-manager prefix, so no global or managed bin dir holds them.
  */
-export function absentEnv(env, hidden, root) {
+export function absentEnv(env, hidden, root, merge) {
 	const dir = (name) => {
 		const made = path.join(root, name);
 		fs.mkdirSync(made, { recursive: true });
 		return made;
 	};
-	const out = { ...env };
-	for (const key of Object.keys(out)) {
-		if (key.toUpperCase() === "PATH") delete out[key];
-	}
-	return {
-		...out,
+	// `merge` is `mergeWindowsEnvironment`: one spelling of each name survives.
+	return merge(env, {
 		PATH: hiddenPath(env.PATH ?? env.Path ?? "", hidden, dir("path")),
 		HOME: dir("home"),
 		USERPROFILE: dir("home"),
@@ -68,5 +64,5 @@ export function absentEnv(env, hidden, root) {
 		GOPATH: dir("go"),
 		CARGO_HOME: dir("cargo"),
 		PI_LENS_DISABLE_TOOL_INSTALL: "1",
-	};
+	});
 }

@@ -1910,7 +1910,7 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 	"scripts/smoke-psscriptanalyzer-classification.mjs":
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:3]",
 	"scripts/smoke-tools.mjs":
-		"execFileSync throws on a nonzero exit, and at execFileSync@224, execFileSync@2027, execFileSync@2124, execFileSync@2146 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [open-sites:4]",
+		"execFileSync throws on a nonzero exit, and at execFileSync@224, execFileSync@2027, execFileSync@2124, execFileSync@2146 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); the absent child's throw is recorded as that event's `threw` row (#6744); #1737 [swallowed] [open-sites:5]",
 	"scripts/strictness-report.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/stryker-diff.mjs":

@@ -8,4 +8,8 @@ export function absentEnv(
 	env: Record<string, string | undefined>,
 	hidden: readonly string[],
 	root: string,
+	merge: (
+		base: Record<string, string | undefined>,
+		overrides: Record<string, string>,
+	) => Record<string, string | undefined>,
 ): Record<string, string>;
