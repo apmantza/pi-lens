@@ -7070,13 +7070,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
 					}
-					// CR J3: the replay above delivers blocking survivors; a
-					// primary pair's advisory carries only the rest. #6206 (6249 F1),
-					// #6471: of a kept pair's newer publication, only what is new.
-					const untold = untoldLateFindings(pair, lateAuxKept);
-					const advisoryKept = isPrimaryPair
-						? untold.filter((f) => f.semantic !== "blocking")
-						: untold;
+					// CR J3: the replay above delivers blocking survivors; the
+					// advisory carries only the rest. #6206 (6249 F1), #6471: of a
+					// kept pair's newer publication, only what is new.
+					const advisoryKept = untoldLateFindings(pair, lateAuxKept).filter(
+						(f) => f.semantic !== "blocking",
+					);
 					const split = splitLate(
 						markLateAnswerRows(lateAuxPath, advisoryKept),
 						displayLateAuxPath,

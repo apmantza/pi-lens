@@ -58,6 +58,29 @@ export function spanOverlapsModifiedRanges(
 	return ranges.some((r) => startLine <= r.end && endLine >= r.start);
 }
 
+/**
+ * #4481, #3897: the one edit-scope rule of a blocking `ast-grep` finding, for
+ * the on-time runner and the late answer: it blocks only when its span overlaps
+ * the lines the write changed. No known lines means the whole file.
+ */
+export function isOutsideEditScope(
+	d: Pick<Diagnostic, "tool" | "semantic">,
+	/** The match's LSP range (0-based lines). */
+	range: { start: { line: number }; end?: { line: number } } | undefined,
+	changedLines: ReadonlyArray<ModifiedRange> | undefined,
+): boolean {
+	return (
+		d.tool === "ast-grep" &&
+		d.semantic === "blocking" &&
+		range !== undefined &&
+		!spanOverlapsModifiedRanges(
+			range.start.line + 1,
+			(range.end?.line ?? range.start.line) + 1,
+			changedLines,
+		)
+	);
+}
+
 // --- API Interface ---
 
 export interface PiAgentAPI {
@@ -162,6 +185,15 @@ export interface Diagnostic {
 	 * keeps that server's recorded blockers. Never part of identity.
 	 */
 	serverId?: string;
+	/**
+	 * The publishing server's own `source` spelling
+	 * (`convertLspDiagnostics` stamps the diagnostic's own source), preserved
+	 * by the widget store's normalization so a stored session row canonicalizes
+	 * to the same rule identity as its raw LSP row (`ts` + code 2345 ->
+	 * `ts:2345` on both surfaces). The row's `rule` already derives from this
+	 * value; the field itself participates in no dedup identity.
+	 */
+	source?: string;
 	/**
 	 * #4484 round 5: the content hash (`lineContentHash`, as a number) of this
 	 * finding's own line in the bytes it was observed in, stamped when it

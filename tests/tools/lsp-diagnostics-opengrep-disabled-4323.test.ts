@@ -408,7 +408,11 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		const result = await diagnose({ path: probe });
 
 		expect(opengrepStarts()).toBeGreaterThan(0);
-		expect(result.text).toContain(OPENGREP_FINDING);
+		// #6680: the finding renders through the default summary.
+		expect(result.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(result.text).toContain("- opengrep:FAKE1001 [error] ×1");
 	});
 
 	it("shows Opengrep's finding through lsp_navigation when no switch is set", async () => {
@@ -439,13 +443,18 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 	it("does not serve an Opengrep finding from a batch cached before the switch", async () => {
 		// Without the switch, the batch caches Opengrep's finding for both files.
 		const before = await diagnose({ paths: [probe, secondProbe] });
-		expect(before.text).toContain(OPENGREP_FINDING);
+		expect(before.text).toContain(
+			"Auxiliary summary (2 remaining — 2 errors across 2 files):",
+		);
+		expect(before.text).toContain("- opengrep:FAKE1001 [error] ×2");
 
 		// Opengrep is warm now; the switch must still keep it out, and the
 		// cached all-server answer must not stand in for the narrower check.
 		const after = await diagnose({ paths: [probe, secondProbe] }, noOpengrep);
 
 		expect(after.text).not.toContain(OPENGREP_FINDING);
+		// #6680: the switched-off row must not reappear through the summary either.
+		expect(after.text).not.toContain("opengrep:FAKE1001");
 	});
 
 	// The YAML server never starts, so the cases below reach the clientless
@@ -453,7 +462,10 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 	// there, which records its finding as the file's last known answer.
 	it("does not show a warm Opengrep's last answer through the primary-only fallback", async () => {
 		const before = await diagnose({ path: yamlProbe, serverScope: "primary" });
-		expect(before.text).toContain(OPENGREP_FINDING);
+		expect(before.text).toContain(
+			"Auxiliary summary (1 remaining — 1 error across 1 file):",
+		);
+		expect(before.text).toContain("- opengrep:FAKE1001 [error] ×1");
 
 		// With the switch the read acquires no client at all; the last known
 		// answer it falls back to must not carry Opengrep's rows.
@@ -463,6 +475,8 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		);
 
 		expect(after.text).not.toContain(OPENGREP_FINDING);
+		// #6680: the switched-off row must not reappear through the summary either.
+		expect(after.text).not.toContain("opengrep:FAKE1001");
 	});
 
 	it("does not serve a primary-only batch cached before the switch", async () => {
@@ -472,7 +486,10 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 			paths: [yamlProbe, secondYamlProbe],
 			serverScope: "primary",
 		});
-		expect(before.text).toContain(OPENGREP_FINDING);
+		expect(before.text).toContain(
+			"Auxiliary summary (2 remaining — 2 errors across 2 files):",
+		);
+		expect(before.text).toContain("- opengrep:FAKE1001 [error] ×2");
 
 		const after = await diagnose(
 			{ paths: [yamlProbe, secondYamlProbe], serverScope: "primary" },
@@ -480,6 +497,8 @@ describe("an explicit LSP check with Opengrep switched off (#4323)", () => {
 		);
 
 		expect(after.text).not.toContain(OPENGREP_FINDING);
+		// #6680: the switched-off row must not reappear through the summary either.
+		expect(after.text).not.toContain("opengrep:FAKE1001");
 		// No-drop: both files are still checked.
 		expect(after.text).toContain("Files checked: 2");
 	});

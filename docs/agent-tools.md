@@ -122,7 +122,19 @@ alone.
   `workspace`; explicit `paths` always win over `scope`). `severity` is a
   threshold, not an exact filter: `error` shows only errors; `warning` adds
   warnings; `information` adds information; `hint`/`all` (default) show every
-  tier. `source=lsp` reads a file's on-disk content and will not sync it to a
+  tier. `auxiliary` controls how auxiliary (cross-cutting scanner) findings
+  render: `summary` (default) groups non-blocking auxiliary rows by
+  `tool:rule` with counts and file counts, `full` renders them inline, and
+  `none` omits them with a counted disclosure; genuinely blocking or flagged
+  auxiliary rows render inline in every mode except `none`.
+  `includeRules`/`excludeRules` are case-insensitive `tool:rule`, bare-rule,
+  or `tool:*` lists applied to primary and auxiliary rows alike (exclude
+  wins); a non-empty `includeRules` without an explicit `auxiliary` renders
+  auxiliaries inline. `ruleOffset` pages the auxiliary summary, paired with
+  the `nextRuleOffset` the rendered text reports when the 16,000-character
+  output budget (`MAX_OUTPUT_CHARS`) cuts it. Hiding rows this way never
+  reads as clean: verdicts and counts still speak for the hidden findings.
+  `source=lsp` reads a file's on-disk content and will not sync it to a
   language server past **2 MiB or 5000 lines** (`clients/runtime-config.ts`
   `pipeline.lspMaxFileBytes`/`lspMaxFileLines`, checked in
   `clients/lsp/content-limits.ts`) — not env-tunable. A file over that

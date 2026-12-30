@@ -112,6 +112,8 @@ export interface WidgetDiagnostic {
 	col?: number;
 	rule?: string;
 	tool?: string;
+	/** The reporting server's own `source` spelling, preserved so a session row canonicalizes to the same rule identity as its raw LSP row (#6680). */
+	source?: string;
 	/** The runner's own word that it can fix this; `pilens:diagnostics` sends it. */
 	fixable?: boolean;
 	uri?: string;
@@ -1418,6 +1420,8 @@ export function recordDiagnostics(
 		filePath?: string;
 		runnerId?: string;
 		serverId?: string;
+		/** Preserved onto the stored row by `normalizeDiagnostics`. */
+		source?: string;
 		unconfirmedBy?: string;
 		recheckRunning?: true;
 		fixable?: boolean;
@@ -1665,6 +1669,8 @@ function asChanged(d: WidgetDiagnostic): WidgetDiagnostic {
 /** The raw diagnostic shape callers hand the store (a dispatch `Diagnostic` fits). */
 interface RawWidgetDiagnostic {
 	tool?: string;
+	/** The reporting server's own source spelling, preserved onto the stored row (see `WidgetDiagnostic.source`). */
+	source?: string;
 	rule?: string;
 	id?: string;
 	message?: string;
@@ -1720,6 +1726,9 @@ function normalizeDiagnostics(
 				}),
 			}),
 			...(d.serverId !== undefined && { serverId: d.serverId }),
+			// Preserved so the stored row canonicalizes to
+			// the same rule identity as its raw LSP row.
+			...(d.source !== undefined && { source: d.source }),
 			// #6146 thread 5: the producing runner's identity, so a later
 			// settle of that runner replaces exactly its own rows.
 			...(d.runnerId !== undefined && { runnerId: d.runnerId }),

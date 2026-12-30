@@ -859,6 +859,10 @@ export function getSymbolQueryLanguages(): readonly string[] {
 // (importFactProvider) and cxx #include edges from its own line-regex path, and
 // neither reaches this query, so there's no double-count.
 //
+// #3811: a directive that also passes the named file's names on to this file's
+// own importers captures as @carriedSource. C and C++ includes are not marked
+// here: the graph reads them with its own line path (`addCxxIncludeEdges`).
+//
 // Call/builtin-based languages (ruby/zig/elixir/bash) express imports as
 // ordinary function/macro calls, so their queries use a `#match?` predicate to
 // keep only the import call out of every call in the file. web-tree-sitter 0.25's
@@ -925,9 +929,10 @@ const IMPORT_QUERIES: Record<string, string> = {
 	dart: `
       (import_specification (configurable_uri (uri (string_literal) @importSource)))
       (import_specification (uri (string_literal) @importSource))
-      (configuration_uri (uri (string_literal) @importSource))
-      (library_export (configurable_uri (uri (string_literal) @importSource)))
-      (part_directive (uri (string_literal) @importSource))
+      (import_specification (configurable_uri (configuration_uri (uri (string_literal) @importSource))))
+      (library_export (configurable_uri (uri (string_literal) @carriedSource)))
+      (library_export (configurable_uri (configuration_uri (uri (string_literal) @carriedSource))))
+      (part_directive (uri (string_literal) @carriedSource))
     `,
 	// local x = require("mod.a") — a plain function call, not a statement. The
 	// pulled @tree-sitter-grammars grammar (#255) names it function_call.
@@ -941,7 +946,7 @@ const IMPORT_QUERIES: Record<string, string> = {
 	ruby: `
       (call
         method: (identifier) @_m
-        (argument_list (string (string_content) @importSource))
+        (argument_list (string (string_content) @carriedSource))
         (#match? @_m "^require"))
     `,
 	// @import("std") — a builtin call, not a statement.
@@ -959,7 +964,7 @@ const IMPORT_QUERIES: Record<string, string> = {
 	// source ./x.sh and . ./x.sh — the two POSIX file-include builtins.
 	bash: `
       (command (command_name (word) @_m)
-        (word) @importSource
+        (word) @carriedSource
         (#match? @_m "^(source|\\.)$"))
     `,
 	// import a.b.C / import static a.b.C.m / import a.b.* — `name:` is the
@@ -988,6 +993,8 @@ export interface ImportRef {
 	source: string;
 	/** 1-based line of the import. */
 	line: number;
+	/** The directive passes the file's names on to this file's importers. */
+	carried?: true;
 }
 
 export interface ExtractedSymbols {
@@ -1024,11 +1031,16 @@ function parseImportMatch(match: any): ImportRef[] {
 			}
 			continue;
 		}
-		if (capture.name !== "importSource") continue;
+		const carried = capture.name === "carriedSource";
+		if (capture.name !== "importSource" && !carried) continue;
 		const raw = String(capture.node.text ?? "").trim();
 		const source = raw.replace(/^["'`]+|["'`]+$/g, ""); // NOSONAR S8786: one import specifier, bounded only by the file size; quadratic on a long quote run after a non-quote (#6253)
 		if (!source) continue;
-		imports.push({ source, line: capture.node.startPosition.row + 1 });
+		imports.push({
+			source,
+			line: capture.node.startPosition.row + 1,
+			...(carried && { carried }),
+		});
 	}
 	return imports;
 }
