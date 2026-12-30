@@ -408,6 +408,14 @@ describe("the planted, awkward and above events", () => {
 		expect(judged.kind).toBe("wrong");
 	});
 
+	it("takes another line's finding under a turned-off line", () => {
+		const judged = judgeEvent("above", told(finding), {
+			expected,
+			off: { line: 9 },
+		});
+		expect(judged.kind).toBe("ok");
+	});
+
 	it("proves nothing above a root config the rule was not told without", () => {
 		const judged = judgeEvent("above", told(finding), {
 			expected,
