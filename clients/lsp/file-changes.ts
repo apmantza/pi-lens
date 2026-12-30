@@ -14,6 +14,7 @@ import {
 	FILE_CREATED,
 	FILE_DELETED,
 	registeredOutsideRoots,
+	type OutsideWatchRoot,
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import {
@@ -121,6 +122,29 @@ export interface FileChangesHost {
 	): Promise<string | undefined>;
 	activeClientsForCwd(root: string): ReadonlyArray<{ client: LSPClientInfo }>;
 	serversWithLiveReaderRoots(filePath: string): LSPServerInfo[];
+}
+
+/** A live primary client that asked to be told of closed files' changes. */
+export interface ClosedFileWatcher {
+	client: LSPClientInfo;
+	/** The client's root, as `normalizeMapKey` spells it. */
+	root: string;
+	launchedAt: number;
+	/** Whether its server handles files of this type. */
+	serves(filePath: string): boolean;
+	/**
+	 * Whether it is told of `filePath` ({@link LSPService.clientIsTold}); `type`
+	 * narrows a watched-only file by the registration's `WatchKind`.
+	 */
+	wants(filePath: string, type?: number): boolean;
+	/**
+	 * #6637: outside folders the server registered to watch, in the spelling
+	 * the server used. A registration names the folder; only folders outside
+	 * the project reach the outside look.
+	 */
+	outsideRoots?: readonly OutsideWatchRoot[];
+	/** Older doubles/tests spell the same list `registrationRoots`. */
+	registrationRoots?: readonly string[];
 }
 
 /**
@@ -899,5 +923,56 @@ export class FileChanges {
 		return seen.sha256 === undefined || seen.sha256 !== stamp.sha256
 			? "changed"
 			: "none";
+	}
+
+	/**
+	 * #4535: the live primary clients whose server registered watched-files
+	 * patterns: the ones pi-lens owes an event for a closed file another program
+	 * changed. A server that registered none watches the disk itself.
+	 */
+	closedFileWatchers(): ClosedFileWatcher[] {
+		if (this.host.checkDestroyed()) return [];
+		const watchers: ClosedFileWatcher[] = [];
+		for (const [key, client] of this.host.clients()) {
+			if (!client.isAlive()) continue;
+			const serverId = client.serverId;
+			if (isAuxiliary(getServerById(serverId))) continue;
+			const covers = client.watchedFileMatcher?.();
+			if (!covers) continue;
+			// A pattern may cover every file (pyright registers `**`), so the
+			// server's own file types bound it. Asked once per extension.
+			const served = new Map<string, boolean>();
+			const serves = (filePath: string) => {
+				const name = path.basename(filePath);
+				const type = path.extname(name).toLowerCase() || name;
+				let known = served.get(type);
+				if (known === undefined) {
+					known = getServersForFileWithConfig(filePath).some(
+						(server) => server.id === serverId,
+					);
+					served.set(type, known);
+				}
+				return known;
+			};
+			const outsideRoots: OutsideWatchRoot[] = registeredOutsideRoots({
+				outsideRoots: client.watchedFileRoots?.() ?? [],
+			}).map(({ registeredDir, unreadable }) =>
+				unreadable === undefined
+					? registeredDir
+					: { registeredDir, unreadable },
+			);
+			watchers.push({
+				client,
+				root: normalizeMapKey(client.root),
+				launchedAt: this.host.launchedAt(key),
+				serves,
+				wants: (filePath, type) =>
+					serves(filePath)
+						? covers(path.basename(filePath))
+						: this.watcherIsOwed(client, filePath, type),
+				...(outsideRoots.length > 0 ? { outsideRoots } : {}),
+			});
+		}
+		return watchers;
 	}
 }
