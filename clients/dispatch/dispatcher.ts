@@ -1376,6 +1376,9 @@ function buildCoverageNotice(
 		const timedOut =
 			row.spawnTimedOut || row.skipReason === "paused-after-timeout";
 		if (!timedOut && row.skipReason !== "not-compiled") continue;
+		// Its own notice already says the retry is pending, not that it is paused.
+		if (row.withheldNotice === `${row.runnerId}: ${RETRY_PENDING_NOTE}`)
+			continue;
 		const reason = timedOut ? "paused-after-timeout" : "not-compiled";
 		const key = `${ctx.sessionId ?? ""}\0${reason}:${timedOut ? row.runnerId : ctx.filePath}`;
 		if (dedupe && coverageNoticeSeen.has(key)) continue;

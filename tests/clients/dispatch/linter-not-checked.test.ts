@@ -173,38 +173,137 @@ describe.skipIf(process.platform === "win32")(
 			},
 		);
 
-		/** A cargo whose one unit read `sources`, printing `messages` first. */
-		function cargo(
-			sources: string[],
-			messages: string[] = [],
-			{ exit = 0, src = "src/lib.rs", name = "libsmall-abc.rmeta" } = {},
-		) {
-			const out = path.join(env.tmpDir, "out", "small-abc");
-			const depName = name.startsWith("build-script-")
-				? "build_script_build-abc.d"
-				: "small-abc.d";
-			write(
-				`out/small-abc/${depName}`,
-				`x.d: ${sources.join(" ")}\n\n${sources.map((s) => `${s}:`).join("\n")}\n`,
+		/** yamllint before 1.29: argparse refuses the listing option. */
+		function oldYamllint(listing: string[]) {
+			stub("yamllint", [
+				'case "$*" in',
+				"  *--version*) echo 'yamllint 1.28.0' ;;",
+				`  *--list-files*) echo x >> '${path.join(env.tmpDir, "listings")}'`,
+				...listing,
+				"  *) : ;;",
+				"esac",
+			]);
+		}
+
+		async function lintTwice(file: string) {
+			const facts = new FactStore();
+			const registry = new RunnerRegistry();
+			registry.register(yamllintRunner);
+			const rows = [];
+			for (let edit = 0; edit < 2; edit++) {
+				const result = await dispatchForFile(
+					createDispatchContext(
+						file,
+						env.tmpDir,
+						{ getFlag: () => false },
+						facts,
+					),
+					[{ mode: "all", runnerIds: [yamllintRunner.id] }],
+					registry,
+				);
+				rows.push({
+					output: result.output,
+					row: result.latencyReport?.runners[0],
+				});
+			}
+			const listings = fs
+				.readFileSync(path.join(env.tmpDir, "listings"), "utf8")
+				.trim()
+				.split("\n").length;
+			return { rows, listings };
+		}
+
+		it("lets yamllint without `--list-files` decide by its own run, asking once", async () => {
+			write(".yamllint", "extends: default\n");
+			oldYamllint([
+				"    echo 'usage: yamllint' >&2",
+				"    echo 'yamllint: error: unrecognized arguments: --list-files' >&2",
+				"    exit 2 ;;",
+			]);
+			const { rows, listings } = await lintTwice(write("a.yaml", "a: 1\n"));
+			expect(rows.map((r) => r.row?.status)).toEqual([
+				"succeeded",
+				"succeeded",
+			]);
+			expect(rows.map((r) => r.output).join("")).not.toContain(
+				"analysis unavailable",
 			);
-			const artifact = JSON.stringify({
-				reason: "compiler-artifact",
-				target: { src_path: path.join(env.tmpDir, src) },
-				filenames: [path.join(out, name)],
-			});
-			const stream = write(
-				"out/stream.jsonl",
-				[...messages, artifact, '{"reason":"build-finished"}', ""].join("\n"),
+			expect(listings).toBe(1);
+		});
+
+		it("keeps any other listing failure not checked", async () => {
+			write(".yamllint", "extends: default\n");
+			oldYamllint(["    echo 'invalid config' >&2; exit 2 ;;"]);
+			const { rows, listings } = await lintTwice(write("a.yaml", "a: 1\n"));
+			expect(rows.map((r) => r.row?.status)).not.toContain("succeeded");
+			expect(listings).toBe(2);
+		});
+
+		/** What one cargo run prints: a unit that read `sources`. */
+		interface CargoPass {
+			sources: string[];
+			messages?: string[];
+			exit?: number;
+			src?: string;
+			name?: string;
+		}
+
+		/** `plain` answers `cargo clippy`; `wide` answers `--all-targets`. */
+		function cargo(plain: CargoPass, wide: CargoPass = plain) {
+			const stream = (tag: string, pass: CargoPass) => {
+				const {
+					sources,
+					messages = [],
+					src = "src/lib.rs",
+					name = "libsmall-abc.rmeta",
+				} = pass;
+				const out = path.join(env.tmpDir, "out", tag, "small-abc");
+				const depName = name.startsWith("build-script-")
+					? "build_script_build-abc.d"
+					: "small-abc.d";
+				// rustc escapes each space in a dep-info path, phony lines too.
+				const escaped = sources.map((s) => s.replaceAll(" ", "\\ "));
+				write(
+					`out/${tag}/small-abc/${depName}`,
+					`x.d: ${escaped.join(" ")}\n\n${escaped.map((s) => `${s}:`).join("\n")}\n`,
+				);
+				const artifact = JSON.stringify({
+					reason: "compiler-artifact",
+					target: { src_path: path.join(env.tmpDir, src) },
+					filenames: [path.join(out, name)],
+				});
+				return write(
+					`out/${tag}.jsonl`,
+					[...messages, artifact, '{"reason":"build-finished"}', ""].join("\n"),
+				);
+			};
+			stubCargo(
+				stream("plain", plain),
+				stream("wide", wide),
+				plain.exit,
+				wide.exit,
 			);
+		}
+
+		function stubCargo(plain: string, wide: string, exit = 0, wideExit = 0) {
 			stub("cargo", [
+				'case "$*" in',
+				"  *--version*) echo clippy 0.1.100; exit 0 ;;",
+				"esac",
 				`echo "$*" >> '${path.join(env.tmpDir, "cargo-args")}'`,
 				'case "$*" in',
-				"  *--version*) echo clippy 0.1.100 ;;",
-				`  *) cat '${stream}'; exit ${exit} ;;`,
+				`  *--all-targets*) cat '${wide}'; exit ${wideExit} ;;`,
+				`  *) cat '${plain}'; exit ${exit} ;;`,
 				"esac",
 			]);
 			write("Cargo.toml", '[package]\nname = "small"\n');
 		}
+
+		const cargoRuns = () =>
+			fs
+				.readFileSync(path.join(env.tmpDir, "cargo-args"), "utf8")
+				.trim()
+				.split("\n");
 
 		const message = (level: string, file: string) =>
 			JSON.stringify({
@@ -239,21 +338,118 @@ describe.skipIf(process.platform === "win32")(
 			return { result, row };
 		}
 
-		it("clippy checks test targets and reports their twice-printed finding once", async () => {
+		it("clippy widens to test targets only for a file the plain run skipped", async () => {
 			const twice = message("warning", "tests/it.rs");
-			cargo(["tests/it.rs"], [twice, twice], { src: "tests/it.rs" });
+			cargo(
+				{ sources: ["src/lib.rs"] },
+				{
+					sources: ["tests/it.rs"],
+					messages: [twice, twice],
+					src: "tests/it.rs",
+				},
+			);
 			const { row } = await dispatch(
 				write("tests/it.rs", "fn a() {}\n"),
 				clippyRunner,
 			);
-			expect(
-				fs.readFileSync(path.join(env.tmpDir, "cargo-args"), "utf8"),
-			).toContain("--all-targets");
+			expect(cargoRuns()).toEqual([
+				"clippy --message-format=json -q",
+				"clippy --all-targets --message-format=json -q",
+			]);
 			expect(row?.diagnosticCount).toBe(1);
 		});
 
+		// A test unit of a `no_std` crate links std, so `--all-targets` fails a
+		// clean file with E0152. The streams are cargo 1.99.1's own.
+		it("clippy does not widen a `no_std` file the plain run compiled", async () => {
+			const recorded = (name: string) =>
+				write(
+					`out/${name}.jsonl`,
+					fs
+						.readFileSync(
+							path.join("tests/fixtures/rust-clippy-no-std", `${name}.jsonl`),
+							"utf8",
+						)
+						.replaceAll("/probe/ns", env.tmpDir),
+				);
+			stubCargo(recorded("plain"), recorded("all-targets"), 0, 101);
+			const { row } = await dispatch(
+				write("src/main.rs", "#![no_std]\n"),
+				clippyRunner,
+			);
+			expect(row?.status).toBe("succeeded");
+			expect(row?.diagnosticCount).toBe(0);
+			expect(cargoRuns()).toHaveLength(1);
+		});
+
+		it("clippy says the build failed when only the test build errors elsewhere", async () => {
+			cargo(
+				{ sources: ["src/lib.rs"] },
+				{
+					sources: ["tests/it.rs"],
+					src: "tests/it.rs",
+					messages: [message("error", "src/lib.rs")],
+					exit: 101,
+				},
+			);
+			const { row } = await dispatch(
+				write("tests/it.rs", "fn a() {}\n"),
+				clippyRunner,
+			);
+			expect(row?.skipReason).toBe("build-failed");
+			expect(row?.diagnosticCount).toBe(0);
+		});
+
+		it("clippy gives the test build only what is left of its budget", async () => {
+			cargo({ sources: ["src/lib.rs"] });
+			const realNow = Date.now.bind(Date);
+			const ran = path.join(env.tmpDir, "cargo-args");
+			// The plain run takes 58 of the 60 seconds.
+			vi.spyOn(Date, "now").mockImplementation(
+				() => realNow() + (fs.existsSync(ran) ? 58_000 : 0),
+			);
+			try {
+				const { row } = await dispatch(
+					write("tests/it.rs", "fn a() {}\n"),
+					clippyRunner,
+				);
+				expect(row?.skipReason).toBe("not-compiled");
+				expect(cargoRuns()).toHaveLength(1);
+			} finally {
+				vi.mocked(Date.now).mockRestore();
+			}
+		});
+
+		it.each([
+			[
+				"a compiled file in a spaced folder",
+				["src/lib.rs", "src/sp ace/c.rs"],
+				"src/lib.rs",
+				"src/sp ace/c.rs",
+				undefined,
+			],
+			[
+				"an orphan in a spaced package",
+				["my crate/src/lib.rs"],
+				"my crate/src/lib.rs",
+				"my crate/src/orphan.rs",
+				"not-compiled",
+			],
+		] as const)(
+			"clippy reads %s",
+			async (_, sources, src, file, skipReason) => {
+				// The dep-info names its sources relative to the workspace root.
+				cargo({ sources: [...sources], src });
+				const { row } = await dispatch(
+					write(file, "fn a() {}\n"),
+					clippyRunner,
+				);
+				expect(row?.skipReason).toBe(skipReason);
+			},
+		);
+
 		it("clippy says a file no compiled target includes, also beside a clean server", async () => {
-			cargo(["src/lib.rs"]);
+			cargo({ sources: ["src/lib.rs"] });
 			const file = write("src/orphan.rs", "fn a() {}\n");
 			const first = await dispatchBesideLsp(file);
 			const second = await dispatchBesideLsp(file);
@@ -268,7 +464,11 @@ describe.skipIf(process.platform === "win32")(
 		});
 
 		it("clippy says the build failed when it never reached the file", async () => {
-			cargo(["src/lib.rs"], [message("error", "src/lib.rs")], { exit: 101 });
+			cargo({
+				sources: ["src/lib.rs"],
+				messages: [message("error", "src/lib.rs")],
+				exit: 101,
+			});
 			const { row } = await dispatch(
 				write("tests/it.rs", "fn a() {}\n"),
 				clippyRunner,
@@ -292,7 +492,7 @@ describe.skipIf(process.platform === "win32")(
 		] as const)(
 			"clippy reads %s as compiled",
 			async (_, sources, file, opts) => {
-				cargo([...sources], [], opts);
+				cargo({ sources: [...sources], ...opts });
 				const { row } = await dispatch(
 					write(file, "fn a() {}\n"),
 					clippyRunner,
@@ -308,7 +508,7 @@ describe.skipIf(process.platform === "win32")(
 		);
 
 		it("clippy does not read a same-named file elsewhere as compiled", async () => {
-			cargo(["src/lib.rs"]);
+			cargo({ sources: ["src/lib.rs"] });
 			const { row } = await dispatch(
 				write("vendor/src/lib.rs", "fn a() {}\n"),
 				clippyRunner,
@@ -353,6 +553,48 @@ describe.skipIf(process.platform === "win32")(
 				expect(first.output).toContain("ruff-lint: its run timed out");
 				expect(second.output).not.toContain("its run timed out");
 			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("does not call a linter paused while its retry is pending", async () => {
+			const started = path.join(env.tmpDir, "yamllint-started");
+			stub("yamllint", [
+				'case "$*" in',
+				"  *--version*) echo yamllint 9.9.9 ;;",
+				`  *) : > '${started}'; exec sleep 30 ;;`,
+				"esac",
+			]);
+			const file = write("a.yaml", "a: 1\n");
+			const ctx = createDispatchContext(
+				file,
+				env.tmpDir,
+				{ getFlag: () => false },
+				new FactStore(),
+				false,
+				undefined,
+				undefined,
+				1,
+			);
+			const registry = new RunnerRegistry();
+			registry.register({ ...yamllintRunner, timeoutMs: 120_000 });
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const pending = dispatchForFile(
+					ctx,
+					[{ mode: "all", runnerIds: [yamllintRunner.id] }],
+					registry,
+				);
+				await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
+					timeout: 10_000,
+				});
+				await vi.advanceTimersByTimeAsync(16_000);
+				const { output } = await pending;
+				expect(output).toContain("one background retry is pending");
+				expect(output).not.toContain("so it is paused");
+			} finally {
+				// The reserved retry runs the stub again; end it too.
+				await vi.advanceTimersByTimeAsync(31_000);
 				vi.useRealTimers();
 			}
 		});

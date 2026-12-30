@@ -56,6 +56,9 @@ function parseYamllintParsable(
 	});
 }
 
+/** Session fact: this yamllint has no `--list-files`. */
+const noListingFact = (cmd: string) => `session.yamllint.no-list-files:${cmd}`;
+
 const yamllintRunner: RunnerDefinition = {
 	id: "yamllint",
 	appliesTo: ["yaml"],
@@ -144,16 +147,26 @@ const yamllintRunner: RunnerDefinition = {
 			hasConfig &&
 			diagnostics.length === 0 &&
 			classifyRunOutcome({ result: result }).kind === "ran" &&
-			/\.ya?ml$/.test(ctx.filePath)
+			/\.ya?ml$/.test(ctx.filePath) &&
+			!ctx.facts.hasSessionFact(noListingFact(cmd))
 		) {
 			const listing = await safeSpawnAsync(
 				cmd,
 				["--list-files", "--", targetRel],
 				{ cwd, timeout: 15000 },
 			);
-			const unread = skipUnlessToolRan("yamllint", { result: listing });
-			if (unread) return unread;
-			analysed = listing.stdout.trim() !== "";
+			// yamllint before 1.29 refuses the option. There is then no listing to
+			// ask, so the file's own run decides.
+			if (
+				listing.status === 2 &&
+				listing.stderr.includes("unrecognized arguments: --list-files")
+			) {
+				ctx.facts.setSessionFact(noListingFact(cmd), true);
+			} else {
+				const unread = skipUnlessToolRan("yamllint", { result: listing });
+				if (unread) return unread;
+				analysed = listing.stdout.trim() !== "";
+			}
 		}
 		return finishParsedRun({
 			tool: "yamllint",

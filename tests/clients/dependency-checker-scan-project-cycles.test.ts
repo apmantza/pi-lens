@@ -278,11 +278,9 @@ describe("DependencyChecker.scanProject reads madge's cycle array (#3428)", () =
 		const checker = new DependencyChecker();
 		const scan = await checker.scanProject(tmp);
 		expect(scan.analyzed).toBeUndefined();
-		const edited = await checker.checkFilesBatch(
-			[path.join(tmp, "src", "a.ts")],
-			tmp,
-		);
-		expect(JSON.stringify(edited)).not.toContain('"analyzed":true');
+		const file = path.join(tmp, "src", "a.ts");
+		const edited = await checker.checkFilesBatch([file], tmp);
+		expect(edited.results.get(file)?.checked).toBe(false);
 	});
 
 	it("leaves a malformed-JSON scan unanalysed rather than calling it cycle-free", async () => {
