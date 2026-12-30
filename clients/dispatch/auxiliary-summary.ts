@@ -988,8 +988,9 @@ interface TieredListingGroup<E> {
 }
 
 /**
- * Regroup a file-ordered listing into priority-tier blocks (* finding 8): within a tier, groups keep their original order and each
- * group repeats its header once per tier it appears in; trailer lines ride
+ * Regroup a file-ordered listing into priority-tier blocks: within a
+ * tier, groups keep their original order and each group repeats its
+ * header once per tier it appears in; trailer lines ride
  * the group's first tier. A group with no entries (e.g. a stale-age label
  * whose rows were all summarized) keeps its header and trailer in the
  * other-primary tier instead of vanishing. Callers use this only when the
@@ -1137,9 +1138,9 @@ export function assembleAuxiliaryReport(
 	const realRowCountOf = (block: AuxiliaryReportBlockSpec<any>): number =>
 		block.rows.reduce((count, row) => count + (row === undefined ? 0 : 1), 0);
 	const summaryIndex = blocks.findIndex((block) => block.kind === "summary");
-	// (assembler side): cumulative error counts per block,
-	// so the disclosure re-derived on each deficit pop reads O(1) per block
-	// instead of re-scanning every omitted row.
+	// Cumulative error counts per block, so the disclosure
+	// re-derived on each deficit pop reads O(1) per block instead of
+	// re-scanning every omitted row.
 	const errorPrefixByBlock: number[][] = blocks.map((block) => {
 		const prefix = [0];
 		for (const row of block.rows) {

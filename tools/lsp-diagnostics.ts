@@ -3969,11 +3969,11 @@ async function runBatchFileDiagnostics(
 				isErrorRow: (d) => d.severity === 1,
 			},
 			{
-				// Budgeted (lowest priority) with the
-				// assembler's counted omission clause when cut. :
-				// the heading is this block's protected prefix (never popped,
-				// counted first), so it renders immediately before its rows
-				// and still renders when every row is popped.
+				// Budgeted (lowest priority) with the assembler's counted
+				// omission clause when cut: the heading is this block's
+				// protected prefix (never popped, counted first), so it
+				// renders immediately before its rows and still renders
+				// when every row is popped.
 				kind: "fileErrors",
 				lines: fileErrors.length > 0 ? ["", "File errors:", ...fileErrors] : [],
 				rows: fileErrors,

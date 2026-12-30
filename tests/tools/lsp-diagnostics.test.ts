@@ -4483,15 +4483,21 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			path.join(os.tmpdir(), "pi-lens-6680-order-"),
 		);
 		const tsFile = path.join(tmpDir, "a.ts");
-		const mdFile = path.join(tmpDir, "b.md");
+		const secondFile = path.join(tmpDir, "b.ts");
 		fs.writeFileSync(tsFile, "export const a = 1;\n");
-		fs.writeFileSync(mdFile, "# Title\n");
-		// Padded like the paths-batch case above: the char-budget cut this
-		// case pins must not depend on the host tmpdir path length.
+		fs.writeFileSync(secondFile, "export const b = 2;\n");
+		// Directory mode below renders fixed relative names (a.ts/b.ts),
+		// so each auxiliary row line is a fixed 459 chars (29-char
+		// "a.ts:1:1: warning[ast-grep]: " prefix + 430-char padded
+		// message) regardless of the host tmpdir length; only the
+		// one-line Directory header carries that length, a swing far
+		// below one row. Padding to 430 leaves ~296 chars of slack
+		// after the pinned count fits, so the cut count is the same
+		// on a short (/tmp) and a long (macOS) tmpdir.
 		const auxWarnings = Array.from({ length: 200 }, (_, index) =>
-			diag(2, `aux warning ${index}`.padEnd(60, "-"), "ast-grep"),
+			diag(2, `aux warning ${index}`.padEnd(430, "-"), "ast-grep"),
 		);
-		const mdRows = [
+		const secondRows = [
 			diag(1, "marksman primary error", "marksman"),
 			diag(2, "marksman primary warning", "marksman"),
 			diag(1, "ast-grep aux error", "ast-grep"),
@@ -4500,12 +4506,12 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			const key = normalizeMapKey(filePath);
 			if (key === normalizeMapKey(tsFile))
 				return { diags: auxWarnings, confirmation: "confirmed" };
-			if (key === normalizeMapKey(mdFile))
-				return { diags: mdRows, confirmation: "confirmed" };
+			if (key === normalizeMapKey(secondFile))
+				return { diags: secondRows, confirmation: "confirmed" };
 			return { diags: [], confirmation: "confirmed" };
 		});
 		try {
-			const result = await runTool({ paths: [tsFile, mdFile] }, tmpDir);
+			const result = await runTool({ path: tmpDir }, tmpDir);
 			const text = String(result.content?.[0]?.text ?? "");
 			expect(text).toContain("Primary findings (2):");
 			expect(text).toContain("marksman primary error");
@@ -4527,34 +4533,32 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 			const auxShown = messages.filter((m: string) =>
 				m.startsWith("aux warning"),
 			);
-			// Explicit expected rows, written out from the fixture alone: the
-			// shown aux warnings are exactly the leading fixture rows
-			// ("aux warning 0" padded to 60 chars, then 1, 2, ... in order),
-			// followed by the three pinned tail rows. The count stops where
-			// the 16,000-char budget cuts, which varies with the host tmpdir
-			// path length the batch lines carry, so the expectation is the
-			// fixture prefix itself plus literal first/last rows — never a
-			// list filtered from the rendered text under test.
-			const expectedAuxShown = auxWarnings
-				.slice(0, auxShown.length)
-				.map((row: any) => row.message);
+			// Explicit expected rows, pinned from the fixture alone: 33 is
+			// a literal count, computed from the fixed 459-char row
+			// length and the 16,000-char budget above (one more row,
+			// 460 chars with its newline, cannot fit; 33 rows leave
+			// ~296 chars slack, more than any host tmpdir swing in the
+			// single Directory header line). The expected list is
+			// built from that literal and the fixture's own message
+			// template — never from the rendered output's length — so
+			// an under-cap cut, an over-cap cut, or a reordering each
+			// redden this assertion.
+			const EXPECTED_AUX_SHOWN = 33;
+			const expectedAuxShown = Array.from(
+				{ length: EXPECTED_AUX_SHOWN },
+				(_, index) => `aux warning ${index}`.padEnd(430, "-"),
+			);
 			expect(auxShown).toEqual(expectedAuxShown);
-			expect(auxShown.length).toBeGreaterThan(0);
-			expect(auxShown.length).toBeLessThan(197);
-			expect(auxShown[0]).toBe("aux warning 0".padEnd(60, "-"));
-			expect(auxShown[1]).toBe("aux warning 1".padEnd(60, "-"));
-			expect(auxShown.at(-1)).toBe(
-				`aux warning ${auxShown.length - 1}`.padEnd(60, "-"),
-			);
-			expect(result.details?.diagnostics.length).toBe(
-				expectedAuxShown.length + 3,
-			);
+			expect(auxShown.length).toBe(33);
+			expect(auxShown[0]).toBe("aux warning 0".padEnd(430, "-"));
+			expect(auxShown[32]).toBe("aux warning 32".padEnd(430, "-"));
+			expect(result.details?.diagnostics.length).toBe(36);
 			expect(messages.slice(-3)).toEqual([
 				"marksman primary error",
 				"marksman primary warning",
 				"ast-grep aux error",
 			]);
-			expect(messages).not.toContain("aux warning 199");
+			expect(messages).not.toContain("aux warning 199".padEnd(430, "-"));
 		} finally {
 			removeTempDirSync(tmpDir);
 		}
@@ -4811,9 +4815,9 @@ describe("lsp_diagnostics cap ordering (#6680)", () => {
 		}
 	});
 
-	// (heading order): with surviving file-error rows the
-	// "File errors:" heading must sit immediately before its rows, not after
-	// every block as a reserved after-line.
+	// With surviving file-error rows the "File errors:" heading must
+	// sit immediately before its rows, not after every block as a
+	// reserved after-line.
 	it("The File errors heading renders before its surviving rows", async () => {
 		const tmpDir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-6691-ferr-order-"),
