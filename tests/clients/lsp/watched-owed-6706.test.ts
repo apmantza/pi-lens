@@ -18,6 +18,7 @@ import {
 	resetProjectTrust,
 	setProjectTrustState,
 } from "../../../clients/project-trust.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { waitFor } from "../interleaving-kit.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -349,4 +350,118 @@ describe("a watched file of another type (#6706)", () => {
 
 		expect(told("watcher", p.root, p.at("a.dep"))).toEqual([]);
 	}, 30_000);
+
+	/** A write by pi, as `tool_result` touches it. */
+	const touch = async (file: string, text: string, silent = false) => {
+		write(file, text);
+		await service.touchFile(file, text, {
+			diagnostics: "none",
+			source: "lsp_sync",
+			saved: true,
+			silent,
+		});
+	};
+
+	/** What the closed-file walk does with one file it found. */
+	const walk = async (root: string, filePath: string) => {
+		const { size, mtimeMs } = fs.statSync(filePath);
+		await service.syncClosedFiles(
+			normalizeMapKey(root),
+			[{ filePath, key: normalizeMapKey(filePath), size, mtimeMs }],
+			service
+				.closedFileWatchers()
+				.filter((w) => w.root === normalizeMapKey(root)),
+		);
+	};
+
+	// Recurrence: #6731 r2, the siblings' record of a silent touch swallowed the
+	// write that followed it.
+	it("tells the watcher of a save after a silent touch of the same bytes", async () => {
+		const p = await project("silent-first", DEP);
+
+		await touch(p.at("a.dep"), "export const S = 1;\n", true);
+		await touch(p.at("a.dep"), "export const S = 1;\n");
+		await p.sync();
+		await touch(p.at("a.dep"), "export const S = 1;\n");
+		await p.sync();
+
+		expect(told("watcher", p.root, p.at("a.dep"))).toEqual(["2"]);
+	}, 30_000);
+
+	// Recurrence: #6731 r2, A, B, A: the save that restores A was held back
+	// although the watcher had since been told of B.
+	it.each([
+		[
+			"another program",
+			async (p: Project) => {
+				write(p.at("a.dep"), "export const BB = 22;\n");
+				service.notifyOutOfBandFileChanges([
+					{ filePath: p.at("a.dep"), type: 2 },
+				]);
+			},
+			["2", "2", "2"],
+		],
+		[
+			"a deletion",
+			async (p: Project) => {
+				fs.rmSync(p.at("a.dep"));
+				service.sendDeletedFiles([p.at("a.dep")]);
+			},
+			["2", "3", "1"],
+		],
+		[
+			"the closed-file walk",
+			async (p: Project) => {
+				write(p.at("a.dep"), "export const BB = 22;\n");
+				await walk(p.root, p.at("a.dep"));
+			},
+			["2", "2", "2"],
+		],
+	] as const)(
+		"tells the watcher of a restored text after %s told it of another",
+		async (route, other, expected) => {
+			const p = await project(`aba-${route.replaceAll(" ", "-")}`, DEP);
+			await touch(p.at("a.dep"), "export const AA = 1;\n");
+			await p.sync();
+			await other(p);
+			await p.sync();
+
+			await touch(p.at("a.dep"), "export const AA = 1;\n");
+			await p.sync();
+
+			expect(told("watcher", p.root, p.at("a.dep"))).toEqual(expected);
+		},
+		30_000,
+	);
+
+	// Recurrence: #6731 r2, a born or returned file reached a watcher as a type
+	// it had not registered for.
+	it.each([
+		["delete-only", 4, [], ["3"]],
+		["change-only", 2, ["2"], ["2"]],
+		["create-only", 1, ["1"], ["1"]],
+	] as const)(
+		"sends a born and a returned file to a %s watcher as it asked",
+		async (name, kind, born, returned) => {
+			const p = await project(name, [{ globPattern: "**/*.dep", kind }]);
+			write(p.at("new.dep"), "export const N = 1;\n");
+			service.announceCreatedFiles([p.at("new.dep")]);
+			await p.sync();
+			// Announced once: not born to the watcher again.
+			service.announceCreatedFiles([p.at("new.dep")]);
+			write(p.at("walked.dep"), "export const W = 1;\n");
+			await walk(p.root, p.at("walked.dep"));
+			fs.rmSync(p.at("a.dep"));
+			service.sendDeletedFiles([p.at("a.dep")]);
+			await p.sync();
+			write(p.at("a.dep"), "export const A = 1;\n");
+			await service.notifyExternalFileChange(p.at("a.dep"), 1);
+			await p.sync();
+
+			expect(told("watcher", p.root, p.at("new.dep"))).toEqual(born);
+			expect(told("watcher", p.root, p.at("walked.dep"))).toEqual(born);
+			expect(told("watcher", p.root, p.at("a.dep"))).toEqual(returned);
+		},
+		30_000,
+	);
 });

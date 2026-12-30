@@ -544,6 +544,16 @@ export interface ServerReadinessBlock {
 	detail?: string;
 }
 
+/**
+ * A file that exists, for `notify.announceCreated`; `bornAs` is the type a new
+ * one takes for a watcher that accepts no Created (#6706).
+ */
+export interface CreatedEntry {
+	filePath: string;
+	stat: BirthStat;
+	bornAs?: number;
+}
+
 export interface LSPClientInfo {
 	serverId: string;
 	root: string;
@@ -703,9 +713,7 @@ export interface LSPClientInfo {
 		 * and not yet announced to it, then send any waiting Created now. A read
 		 * that follows is then answered by a server that has heard of the path.
 		 */
-		announceCreated(
-			entries: ReadonlyArray<{ filePath: string; stat: BirthStat }>,
-		): void;
+		announceCreated(entries: ReadonlyArray<CreatedEntry>): void;
 		/**
 		 * #6660: deliver one watched-files event per path after the service saw
 		 * it absent and now present. Bypasses the per-client announced mark and
@@ -7209,11 +7217,11 @@ function handleAnnounceReturned(
 
 async function handleAnnounceCreated(
 	state: LSPClientState,
-	entries: ReadonlyArray<{ filePath: string; stat: BirthStat }>,
+	entries: ReadonlyArray<CreatedEntry>,
 ): Promise<void> {
 	if (!isClientAlive(state)) return;
 	const didCreateUris: string[] = [];
-	for (const { filePath, stat: info } of entries) {
+	for (const { filePath, stat: info, bornAs = FILE_CREATED } of entries) {
 		const normalizedPath = normalizeMapKey(filePath);
 		if (watchedTypeForExisting(state, normalizedPath, info) !== FILE_CREATED) {
 			continue;
@@ -7223,10 +7231,16 @@ async function handleAnnounceCreated(
 			state,
 			normalizedPath,
 			uri,
-			FILE_CREATED,
+			bornAs,
 			true,
 			pathBirthtimeMs(info, normalizedPath),
 		);
+		// #6706: told as Changed, it is still announced: not born to it again.
+		if (bornAs !== FILE_CREATED) {
+			const id = (state.nextCreationId ?? 0) + 1;
+			state.nextCreationId = id;
+			state.createdAnnounced?.set(normalizedPath, id);
+		}
 		// The filters come from the predicate that derives
 		// operationSupport.didCreateFiles (isFileOperationRegistrationOptions),
 		// so a match implies the capability, as for didRenameFiles.
