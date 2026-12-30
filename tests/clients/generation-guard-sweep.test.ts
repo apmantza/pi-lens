@@ -86,7 +86,7 @@ const HAND_ROLLED_GENERATION_GUARDS: Readonly<Record<string, string>> = {
 		"the workspace-cache epoch this primitive was modelled on, plus checkpoint and persist generations that gate post-await promotions (see the `_persistGenerations.get(key) !== result.generation` guard). A GenerationMap candidate; migrating a file this size is real work, not a rider on #1754's proof-of-two",
 	"project-snapshot.ts":
 		"per-key snapshot generations gating a post-await stage promotion and the exit-hook drain — a superseded save must not promote over a fresher body. Same GenerationMap shape as review-graph/builder.ts, deferred with it",
-	"runtime-turn.ts":
+	"turn-end/test-runs.ts":
 		"the turn_end test-runner path captures testRunGeneration before awaiting the runners and re-reads the persisted generation before writing failures, so this IS the guarded-write shape. Deferred because the generation lives in a persisted cache entry rather than an in-process counter, which the primitive does not model yet",
 	"runtime-coordinator.ts":
 		"clearStartupScanInFlight guards a DELETE on the in-flight map with the generation that owns the entry — the eviction direction, the same guard #1674's F5 round added by hand. A GenerationSource candidate, deferred so #1754 lands with two migrations rather than five",

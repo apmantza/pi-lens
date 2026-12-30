@@ -6,9 +6,7 @@
  * `runtime-turn.ts`'s one writer. #2542 ask 3 needs a second caller — the
  * delivery seam re-queues a run for a file whose delivered verdict is stale —
  * so the rule lives here and both writers ask this owner instead of
- * re-deriving the key, the merge, or the bound. The constants moved with it;
- * `runtime-turn.ts` re-exports `TEST_RUNNER_MAX_PERSISTED_TARGETS` for its
- * existing callers.
+ * re-deriving the key, the merge, or the bound. The constants moved with it.
  */
 
 import * as path from "node:path";

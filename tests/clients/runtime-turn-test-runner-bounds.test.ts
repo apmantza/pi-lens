@@ -53,15 +53,15 @@ import {
 } from "../../clients/latency-logger.js";
 import { peekTestFindings } from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { TEST_RUNNER_MAX_PERSISTED_TARGETS } from "../../clients/deferred-test-targets.js";
+import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import {
 	TEST_RUNNER_BATCH_BUDGET_MS,
 	TEST_RUNNER_BATCH_CONCURRENCY,
 	TEST_RUNNER_MAX_DEFERRALS,
-	TEST_RUNNER_MAX_PERSISTED_TARGETS,
 	TEST_RUNNER_MAX_TARGETS,
-	handleTurnEnd,
 	runTestTargetsBounded,
-} from "../../clients/runtime-turn.js";
+} from "../../clients/turn-end/test-runs.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
 const EMPTY_KNIP_RESULT = {
