@@ -16,8 +16,6 @@
  * copy of the fixture; `ignored` and `broken` pair their config with a file.
  */
 
-export const EVENTS = ["planted", "fixed", "ignored", "broken", "autofix"];
-
 /** Step 2 adds a linter by adding one entry here and one fixture row. */
 export const LINTER_EVENTS = {
 	yamllint: {

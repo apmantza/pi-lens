@@ -1,5 +1,4 @@
 export type Event = "planted" | "fixed" | "ignored" | "broken" | "autofix";
-export const EVENTS: readonly Event[];
 export type EventSpec = { none: string } | { files: Record<string, string> };
 export interface LinterSpec {
 	row: string;
