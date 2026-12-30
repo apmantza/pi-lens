@@ -187,6 +187,55 @@ describe("toMemoryProcessUsage (pure reshape)", () => {
 });
 
 describe("settled heap through the production GC observer (#4129)", () => {
+	it("gives a copy loaded later the figures the process already has", async () => {
+		// Recurrence (#6749): each copy observed the GC for itself, which kept
+		// every copy a `/reload` replaced. One observer must serve them all, so a
+		// copy that loads after the GC reads it, and one GC counts once.
+		const samplerUrl = pathToFileURL(
+			path.join(import.meta.dirname, "../../clients/memory-sampler.js"),
+		).href;
+		const source = `
+			const { parentPort, workerData } = require("node:worker_threads");
+			const v8 = require("node:v8");
+			const vm = require("node:vm");
+			(async () => {
+				const read = (sampler) => {
+					const usage = sampler.toMemoryProcessUsage(process.memoryUsage());
+					return [usage.heapSettledBytes, usage.heapSettledMajorGcCount];
+				};
+				const first = await import(workerData);
+				v8.setFlagsFromString("--expose-gc");
+				vm.runInNewContext("gc")();
+				for (let i = 0; i < 50 && read(first)[1] === 0; i += 1)
+					await new Promise((resolve) => setImmediate(resolve));
+				const later = await import(workerData + "?copy=2");
+				parentPort.postMessage({
+					distinct: later !== first,
+					first: read(first),
+					later: read(later),
+				});
+			})().catch((error) => parentPort.postMessage({ error: String(error) }));
+		`;
+		const worker = new Worker(source, { eval: true, workerData: samplerUrl });
+		try {
+			const result = await new Promise<{
+				distinct?: boolean;
+				first?: [number | null, number];
+				later?: [number | null, number];
+				error?: string;
+			}>((resolve, reject) => {
+				worker.once("message", resolve);
+				worker.once("error", reject);
+			});
+			expect(result.error).toBeUndefined();
+			expect(result.distinct).toBe(true);
+			expect(result.first?.[1]).toBe(1);
+			expect(result.later).toEqual(result.first);
+		} finally {
+			await worker.terminate();
+		}
+	});
+
 	it("moves from null to a reading after one real major GC in a fresh isolate", async () => {
 		// Recurrence (VERIFY_4129 M3): the observer's `observe()`, its callback
 		// and the major-kind filter were each mutable without a red, because the
