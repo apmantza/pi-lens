@@ -83,6 +83,8 @@ import {
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	pendingPairServed,
+	keepSettledPrimaryPair,
+	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -1721,6 +1723,10 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				undefined,
 				"session-a",
 			);
+			keepSettledPrimaryPair(peekLatePrimaryPairsToSettle()[0]!, {
+				publishedAtMs: mark + 1,
+				keys: ["told before"],
+			});
 			cacheManager.addModifiedRange(
 				file,
 				{ start: 1, end: 1 },
@@ -1748,6 +1754,10 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect(probeCalls).toBe(2);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			// #6745: the server took the error back, so it is news if it returns.
+			expect(
+				peekLatePrimaryPairsToSettle().map((p) => [...(p.toldKeys ?? [])]),
+			).toEqual([[]]);
 			expect(
 				runtime.blockers.getInlineBlockerDiagnostics?.(file),
 			).toBeUndefined();

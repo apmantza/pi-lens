@@ -811,7 +811,10 @@ it("still tells an answer that came just before its time limit (#6745)", async (
 	await change(AFTER);
 	await say(BROKEN);
 	vi.stubEnv("PI_LENS_LATE_AUX_REARM_TTL_MS", "1");
-	expect(await endTurn()).toContain(ERROR);
+	const told = await endTurn();
+	expect(told).toContain(ERROR);
+	// The server answered, so the dependent is not "not covered".
+	expect(told).not.toContain(NOT_COVERED);
 	expect(owners(importer)).toHaveLength(1);
 });
 
