@@ -47,6 +47,9 @@
 // by hoping the heuristic stays narrow (#4489; before it, a capped selection
 // kept the registries alone and dropped the change's own tests).
 //
+// A follow-up push diffs `<remote tip>..<sha>` instead of the whole branch
+// when the remote tip already passed here (#5182, `resolveFollowUpRanges`).
+//
 // If nothing matches (docs-only / non-.ts changes, or a changed file with no
 // covering test), this builds only and skips the test run — never silently
 // skips the build too.
@@ -80,6 +83,9 @@ import { loadHistorySelection } from "./lib/test-history-selection.mjs";
 import { isEntryPoint, quoteForWindowsCmd } from "./with-test-lock.mjs";
 
 export const MAX_SELECTED_TESTS = 25;
+// Where a pushed change can strand an export (`npm run knip`, 3.8 s on
+// 2026-12-30; #6736 reached CI with one).
+const KNIP_ROOTS = ["clients/", "tools/", "scripts/", "mcp/"];
 // The only scripts/ import of dist/ used by governance currently resolves to
 // this bundled client module (clean-signal and idle-eviction probe).
 export const DIST_IMPORTS = [
@@ -572,6 +578,59 @@ export function resolveDiffRange(
 	return [`${base}...HEAD`];
 }
 
+// #5182: a follow-up push tests only what is new since the remote tip, when
+// that tip passed here as a clean checkout, the pushed sha builds on it, and
+// neither a master merge nor a rebase moved the merge base. Every ref must
+// qualify, else the whole push diffs the branch. A tip that was itself a
+// follow-up stands on the run at its `fullHead`: each link ran the selection
+// of its own delta on an unmoved merge base, so the chain covers the branch
+// as far as the selection covers any one delta.
+export function resolveFollowUpRanges(input, base, commonDir) {
+	const git = (args) =>
+		execFileSync("git", args, {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+	const mergeBases = (sha) =>
+		git(["merge-base", "--all", base, sha]).split("\n").sort().join();
+	const links = new Map();
+	for (const line of input.split("\n").filter((row) => row.trim())) {
+		const [, head, , remote] = line.trim().split(/\s+/);
+		if (!head || !remote) return { reason: "unreadable ref line" };
+		if (/^0+$/.test(head)) continue;
+		if (/^0+$/.test(remote)) return { reason: "new branch" };
+		const short = remote.slice(0, 9);
+		const record = readPrePushRecord(commonDir, remote);
+		if (
+			record?.outcome !== "tests-complete" ||
+			record.treeBound !== true ||
+			record.vitestExitCode !== 0
+		)
+			return { reason: `no passing tree-bound record for ${short}` };
+		// A run against another base (the remote-tip fallback) proves only its
+		// own range.
+		if (record.base !== base)
+			return { reason: `the record for ${short} diffed another base` };
+		try {
+			git(["merge-base", "--is-ancestor", remote, head]);
+		} catch {
+			return { reason: `${short} is not an ancestor of the pushed sha` };
+		}
+		try {
+			if (mergeBases(remote) !== mergeBases(head))
+				return { reason: `the merge base moved since ${short}` };
+		} catch {
+			return { reason: `no merge base with ${base}` };
+		}
+		links.set(head, {
+			range: `${remote}..${head}`,
+			fullHead: record.fullHead ?? remote,
+		});
+	}
+	if (links.size === 0) return { reason: "no pushed ref lines" };
+	return { links };
+}
+
 // The gate's own temp root (#5439). Inheriting the caller's TMPDIR is what reds
 // path-sensitive tests on a macOS default root, whose `/private/var/folders/...`
 // spelling is long and reaches fixtures through a `/var` symlink. Each run
@@ -888,6 +947,8 @@ export function writePrePushRecord({
 	wallTimeMs,
 	outcome = "tests-not-started",
 	treeBound = false,
+	range,
+	fullHead,
 }) {
 	const dir = recordDir(commonDir);
 	mkdirSync(dir, { recursive: true });
@@ -915,6 +976,10 @@ export function writePrePushRecord({
 		// Present only when the tests ran in a clean tree at exactly this head:
 		// the one mark `alreadyPassed` trusts (#4726 F1).
 		...(treeBound ? { treeBound: true } : {}),
+		// The diff this head's selection came from, and, on a follow-up only,
+		// the fully tested ancestor it stands on (#5182).
+		...(range ? { range } : {}),
+		...(fullHead ? { fullHead } : {}),
 	};
 	const target = path.join(dir, `${head}.json`);
 	const temporary = path.join(dir, `.${head}.${process.pid}.${Date.now()}.tmp`);
@@ -970,6 +1035,7 @@ export function parseVitestCounts(output) {
 // a record the hook marked `treeBound` counts: the tests run in the working
 // tree, so a pass says nothing about a sha that was not that clean tree
 // (#4726 F1).
+// A follow-up record (`fullHead`) proves only its own range (#5182).
 // Returns each head's record timestamp, or null when any head lacks one.
 function alreadyPassed(heads, selected) {
 	if (heads.length === 0) return null;
@@ -985,11 +1051,12 @@ function alreadyPassed(heads, selected) {
 		)
 		.join("\n");
 	const timestamps = [];
-	for (const { head } of heads) {
+	for (const { head, range } of heads) {
 		const record = readPrePushRecord(commonDir, head);
 		if (
 			record?.outcome !== "tests-complete" ||
 			record.treeBound !== true ||
+			(record.fullHead !== undefined && record.range !== range) ||
 			record.selected
 				.map(({ file }) => file)
 				.sort((a, b) =>
@@ -1062,6 +1129,8 @@ function writeHeadRecords(heads, values, before = null) {
 				commonDir,
 				head: entry.head,
 				base: entry.base,
+				range: entry.range,
+				fullHead: entry.fullHead,
 				...values,
 				treeBound: passed,
 			});
@@ -1339,8 +1408,20 @@ async function runGate(prePushTmpRoot, lifecycle) {
 		console.log("[pre-push] deletion-only push; skipping build and tests.");
 		return 0;
 	}
+	let followUp = { reason: "no pushed ref lines" };
+	try {
+		followUp = resolveFollowUpRanges(input, base, gitCommonDir());
+	} catch (error) {
+		followUp = { reason: `records unavailable: ${error.message}` };
+	}
 	// Each record names the comparison base its selection diffed (#4726 F3).
-	let heads = pushHeads(input).map((head) => ({ ...head, base }));
+	let heads = pushHeads(input).map((head) => ({
+		...head,
+		base,
+		range: `${base}...${head.head}`,
+		...followUp.links?.get(head.head),
+	}));
+	if (followUp.links) ranges = heads.map(({ range }) => range);
 	let changed = unionChanged(ranges);
 	if (changed === null) {
 		// An unresolvable base range (no origin/master ref, an upstream with no
@@ -1350,12 +1431,22 @@ async function runGate(prePushTmpRoot, lifecycle) {
 			`[pre-push] could not diff against ${base}; falling back to the remote-tip range.`,
 		);
 		ranges = resolveDiffRange(input, base, { remoteTip: true });
-		heads = pushHeads(input).map((head) => ({
-			...head,
-			base: /^0+$/.test(head.base) ? "origin/master" : head.base,
-		}));
+		heads = pushHeads(input).map((head) => {
+			const isNew = /^0+$/.test(head.base);
+			return {
+				...head,
+				base: isNew ? "origin/master" : head.base,
+				range: isNew ? "origin/master...HEAD" : `${head.base}...${head.head}`,
+			};
+		});
 		changed = unionChanged(ranges);
 	}
+	const fullHeads = heads.flatMap(({ fullHead }) =>
+		fullHead ? [fullHead.slice(0, 9)] : [],
+	);
+	console.log(
+		`[pre-push] range: ${ranges.join(" ")} (${fullHeads.length > 0 ? `follow-up: the remote tip passed here, on the full run at ${fullHeads.join(", ")}` : `full: ${followUp.reason ?? "the follow-up diff failed"}`})`,
+	);
 	if (changed !== null && process.argv.includes("--include-worktree")) {
 		const uncommitted = worktreeChangedFiles();
 		if (uncommitted === null) changed = null;
@@ -1456,6 +1547,19 @@ async function runGate(prePushTmpRoot, lifecycle) {
 	});
 
 	let preparationFailure = null;
+	// knip deletes the compiled twins it would otherwise read, so it runs before
+	// the build that recreates them, and not on a tree nobody will rebuild.
+	if (
+		!skipBuild &&
+		changed?.some((file) => KNIP_ROOTS.some((root) => file.startsWith(root)))
+	) {
+		try {
+			console.log("[pre-push] running knip...");
+			runInherit("npm", ["run", "knip"], { needsShimShell: true });
+		} catch (error) {
+			preparationFailure = { outcome: "knip-failed", error };
+		}
+	}
 	if (skipBuild) {
 		console.log(
 			"[pre-push] build already completed; skipping duplicate build.",
