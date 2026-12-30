@@ -813,6 +813,11 @@ export const KNOWN_DEFECTS = {
 	"taplo/broken": 6735,
 	"ktlint/ignored": 6735,
 	"psscriptanalyzer/broken": 6735,
+	"swiftlint/broken": 6735,
+	"credo/ignored": 6741,
+	"golangci-lint/ignored": 6741,
+	"pyright/ignored": 6741,
+	"trivy-config/ignored": 6741,
 };
 
 /**
