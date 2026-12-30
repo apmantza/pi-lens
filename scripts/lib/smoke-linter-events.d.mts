@@ -46,7 +46,7 @@ export interface LinterSpec {
 }
 export const LINTER_EVENTS: Record<string, LinterSpec>;
 export const DECLARED_SKIPS: Record<string, string>;
-export const KNOWN_DEFECTS: Record<string, string | number>;
+export const KNOWN_DEFECTS: Record<string, { issue: number; got: Answer }>;
 export function linterNames(): string[];
 export const NOT_LINTERS: Record<string, string>;
 export interface Observation {
@@ -65,7 +65,12 @@ export interface Observation {
 export interface Judgement {
 	kind: "ok" | "wrong" | "skip" | "threw";
 	detail: string;
+	got?: Answer;
 }
+export type Answer =
+	| "clean"
+	| "unreadable"
+	| { line: number; severity: string };
 export function describeObservation(seen: Observation | undefined): string;
 export function readsClean(seen: Observation | undefined): boolean;
 export function judgeEvent(
@@ -81,7 +86,7 @@ export function judgeEvent(
 		off?: { rule?: string; line?: number };
 	},
 ): Judgement;
-export function judgeFolder(changes: string[]): Judgement;
+export function judgeFolder(changes: string[], compared: number): Judgement;
 export const CACHE_FOLDERS: Record<string, Record<string, string>>;
 export function changedPaths(
 	before: Map<string, string>,
@@ -101,6 +106,6 @@ export function declare(
 	judged: Judgement,
 	lists?: {
 		skips?: Record<string, string>;
-		known?: Record<string, string | number>;
+		known?: Record<string, { issue: number; got: Answer }>;
 	},
 ): { state: string; detail: string };

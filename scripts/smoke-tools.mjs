@@ -9998,6 +9998,194 @@ function reportLinterRows(selected, rows, expected, minPass) {
 }
 
 /**
+ * Every event of one linter, its rows pushed onto `rows` and the asked ones
+ * onto `expected`. `dispatch` and the other tools are the caller's.
+ */
+export async function runLinterEvents(
+	linter,
+	{
+		dispatchLintDetailed,
+		autofix,
+		ledger,
+		ensureTool,
+		verbose,
+		rows,
+		expected,
+		absent = observeAbsent,
+	},
+) {
+	const spec = LINTER_EVENTS[linter];
+	const fixtures = FIXTURES.filter((f) => f.targets.includes(linter));
+	const main = fixtures.find((f) => f.lang === spec.row);
+	if (ensureTool) {
+		for (const fx of fixtures) {
+			await installTools(ensureTool, fx.lang, fx.tools, verbose);
+		}
+	}
+	const push = (event, judged) =>
+		rows.push({
+			lang: linter,
+			runner: event,
+			diags: 0,
+			...declare(linter, event, judged, {
+				skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
+			}),
+		});
+	const changes = new Set();
+	let compared = 0;
+	const note = (event, { before, after }, allowed) => {
+		compared += 1;
+		for (const change of changedPaths(before, after, linter, allowed))
+			changes.add(`${change} (${event})`);
+	};
+	const see = async (
+		fixture,
+		event,
+		files,
+		context,
+		{ row = true, awkward } = {},
+	) => {
+		if (row) expected.push({ lang: linter, runner: event });
+		ledger.resetDegradationLedger();
+		try {
+			return await dispatchRow(
+				dispatchLintDetailed,
+				fixture,
+				files,
+				({ runners }, _workspace, trees) => {
+					note(event, trees);
+					if (verbose) logRunners(`${linter} ${event}`, runners);
+					const seen = runners.find((r) => r.runnerId === linter)?.result;
+					const notRun = ledger
+						.getDegradationSummary()
+						.find((g) => g.kind === "runner-empty-result")
+						?.latestReasons.map((r) => r.reason)
+						.join("\n");
+					const name = event.split(":")[0];
+					if (row) push(event, judgeEvent(name, seen, { ...context, notRun }));
+					return seen;
+				},
+				// #6475: the linter layer starts no language server.
+				{ lsp: false, awkward },
+			);
+		} catch (err) {
+			push(event, {
+				kind: "threw",
+				detail: `dispatch threw: ${err?.message ?? err}`,
+			});
+		}
+	};
+
+	for (const fx of fixtures) {
+		const main = fx.lang === spec.row;
+		await see(
+			fx,
+			main ? "planted" : `planted:${fx.lang}`,
+			{},
+			{
+				rule: fx.expectRule ?? (main ? spec.rule : undefined),
+				expected: main ? spec.planted : spec.otherPlanted?.[fx.lang],
+			},
+		);
+	}
+	for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
+		await see({ ...main, file: extra.file }, `planted:${label}`, extra.files, {
+			rule: spec.rule,
+			expected: extra.planted,
+		});
+	}
+	await see(
+		main,
+		"awkward",
+		{},
+		{ rule: main.expectRule ?? spec.rule, expected: spec.planted },
+		{ awkward: spec.awkward ?? {} },
+	);
+	const { above } = spec;
+	if (above.files) {
+		const nested = { ...main, file: above.file, cwd: undefined };
+		// The same files with the root config leaving the rule on: without
+		// that telling it, its absence with the config proves nothing.
+		const control = await see(
+			nested,
+			"above-control",
+			{ ...above.files, ...above.control },
+			{},
+			{ row: false },
+		);
+		await see(nested, "above", above.files, {
+			rule: above.rule,
+			off: above.off,
+			proven: Boolean(
+				control?.diagnostics.some(
+					(d) =>
+						(above.off.rule === undefined || d.rule === above.off.rule) &&
+						(above.off.line === undefined || d.line === above.off.line),
+				),
+			),
+		});
+	}
+	let proven = false;
+	if (spec.fixed.files) {
+		proven = readsClean(await see(main, "fixed", spec.fixed.files));
+	}
+	for (const event of ["ignored", "broken"]) {
+		if (spec[event].files) {
+			await see(main, event, spec[event].files, {
+				proven,
+				rule: spec.rule,
+				didNotRun: spec[event].didNotRun,
+				sameRule: spec[event].sameRule,
+			});
+		}
+	}
+	if (spec.absent.hide) {
+		expected.push({ lang: linter, runner: "absent" });
+		try {
+			const { seen, trees } = await absent(linter, spec.absent.hide);
+			note("absent", {
+				before: new Map(trees.before),
+				after: new Map(trees.after),
+			});
+			if (verbose) console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
+			push("absent", judgeEvent("absent", seen));
+		} catch (err) {
+			push("absent", {
+				kind: "threw",
+				detail: `absent run threw: ${err?.message ?? err}`,
+			});
+		}
+	}
+	if (spec.autofix.row) {
+		expected.push({ lang: linter, runner: "autofix" });
+		const fx = AUTOFIX_FIXTURES.find((f) => f.lang === spec.autofix.row);
+		try {
+			if (ensureTool) {
+				await installTools(ensureTool, fx.lang, fx.tools, verbose);
+			}
+			const { after, result, trees } = await autofixRow(autofix, fx, verbose);
+			note("autofix", trees, [fx.file]);
+			push(
+				"autofix",
+				judgeAutofix({
+					attempted: result.attemptedTools.includes(fx.tool),
+					after,
+					expected: fx.expected,
+					skipReason: result.skipReason,
+				}),
+			);
+		} catch (err) {
+			push("autofix", {
+				kind: "threw",
+				detail: `autofix threw: ${err?.message ?? err}`,
+			});
+		}
+	}
+	expected.push({ lang: linter, runner: "folder" });
+	push("folder", judgeFolder([...changes], compared));
+}
+
+/**
  * The linter layer (#6475): every linter with a row through the shared events
  * of `scripts/lib/smoke-linter-events.mjs`, on real tools and real dispatch.
  */
@@ -10055,176 +10243,15 @@ async function runLinterSmoke({ langs, install, verbose, minPass }) {
 	const rows = liveRows();
 	const expected = [];
 	for (const linter of tracked(selected, String)) {
-		const spec = LINTER_EVENTS[linter];
-		const fixtures = FIXTURES.filter((f) => f.targets.includes(linter));
-		const main = fixtures.find((f) => f.lang === spec.row);
-		if (ensureTool) {
-			for (const fx of fixtures) {
-				await installTools(ensureTool, fx.lang, fx.tools, verbose);
-			}
-		}
-		const push = (event, judged) =>
-			rows.push({
-				lang: linter,
-				runner: event,
-				diags: 0,
-				...declare(linter, event, judged, {
-					skips: process.env.GITHUB_ACTIONS ? {} : DECLARED_SKIPS,
-				}),
-			});
-		const changes = new Set();
-		const note = (event, { before, after }, allowed) => {
-			for (const change of changedPaths(before, after, linter, allowed))
-				changes.add(`${change} (${event})`);
-		};
-		const see = async (
-			fixture,
-			event,
-			files,
-			context,
-			{ row = true, awkward } = {},
-		) => {
-			if (row) expected.push({ lang: linter, runner: event });
-			ledger.resetDegradationLedger();
-			try {
-				return await dispatchRow(
-					dispatchLintDetailed,
-					fixture,
-					files,
-					({ runners }) => {
-						if (verbose) logRunners(`${linter} ${event}`, runners);
-						const seen = runners.find((r) => r.runnerId === linter)?.result;
-						const notRun = ledger
-							.getDegradationSummary()
-							.find((g) => g.kind === "runner-empty-result")
-							?.latestReasons.map((r) => r.reason)
-							.join("\n");
-						const name = event.split(":")[0];
-						if (row)
-							push(event, judgeEvent(name, seen, { ...context, notRun }));
-						return seen;
-					},
-					// #6475: the linter layer starts no language server.
-					{ lsp: false, awkward },
-				);
-			} catch (err) {
-				push(event, {
-					kind: "threw",
-					detail: `dispatch threw: ${err?.message ?? err}`,
-				});
-			}
-		};
-
-		for (const fx of fixtures) {
-			const main = fx.lang === spec.row;
-			await see(
-				fx,
-				main ? "planted" : `planted:${fx.lang}`,
-				{},
-				{
-					rule: fx.expectRule ?? (main ? spec.rule : undefined),
-					expected: main ? spec.planted : spec.otherPlanted?.[fx.lang],
-				},
-			);
-		}
-		for (const [label, extra] of Object.entries(spec.alsoPlanted ?? {})) {
-			await see(
-				{ ...main, file: extra.file },
-				`planted:${label}`,
-				extra.files,
-				{ rule: spec.rule, expected: extra.planted },
-			);
-		}
-		await see(
-			main,
-			"awkward",
-			{},
-			{ rule: main.expectRule ?? spec.rule, expected: spec.planted },
-			{ awkward: spec.awkward ?? {} },
-		);
-		const { above } = spec;
-		if (above.files) {
-			const nested = { ...main, file: above.file, cwd: undefined };
-			// The same files with the root config leaving the rule on: without
-			// that telling it, its absence with the config proves nothing.
-			const control = await see(
-				nested,
-				"above-control",
-				{ ...above.files, ...above.control },
-				{},
-				{ row: false },
-			);
-			await see(nested, "above", above.files, {
-				rule: above.rule,
-				off: above.off,
-				proven: Boolean(
-					control?.diagnostics.some(
-						(d) =>
-							(above.off.rule === undefined || d.rule === above.off.rule) &&
-							(above.off.line === undefined || d.line === above.off.line),
-					),
-				),
-			});
-		}
-		let proven = false;
-		if (spec.fixed.files) {
-			proven = readsClean(await see(main, "fixed", spec.fixed.files));
-		}
-		for (const event of ["ignored", "broken"]) {
-			if (spec[event].files) {
-				await see(main, event, spec[event].files, {
-					proven,
-					rule: spec.rule,
-					didNotRun: spec[event].didNotRun,
-					sameRule: spec[event].sameRule,
-				});
-			}
-		}
-		if (spec.absent.hide) {
-			expected.push({ lang: linter, runner: "absent" });
-			try {
-				const { seen, trees } = await observeAbsent(linter, spec.absent.hide);
-				note("absent", {
-					before: new Map(trees.before),
-					after: new Map(trees.after),
-				});
-				if (verbose)
-					console.error(`[${linter} absent] ${JSON.stringify(seen)}`);
-				push("absent", judgeEvent("absent", seen));
-			} catch (err) {
-				push("absent", {
-					kind: "threw",
-					detail: `absent run threw: ${err?.message ?? err}`,
-				});
-			}
-		}
-		if (spec.autofix.row) {
-			expected.push({ lang: linter, runner: "autofix" });
-			const fx = AUTOFIX_FIXTURES.find((f) => f.lang === spec.autofix.row);
-			try {
-				if (ensureTool) {
-					await installTools(ensureTool, fx.lang, fx.tools, verbose);
-				}
-				const { after, result, trees } = await autofixRow(autofix, fx, verbose);
-				note("autofix", trees, [fx.file]);
-				push(
-					"autofix",
-					judgeAutofix({
-						attempted: result.attemptedTools.includes(fx.tool),
-						after,
-						expected: fx.expected,
-						skipReason: result.skipReason,
-					}),
-				);
-			} catch (err) {
-				push("autofix", {
-					kind: "threw",
-					detail: `autofix threw: ${err?.message ?? err}`,
-				});
-			}
-		}
-		expected.push({ lang: linter, runner: "folder" });
-		push("folder", judgeFolder([...changes]));
+		await runLinterEvents(linter, {
+			dispatchLintDetailed,
+			autofix,
+			ledger,
+			ensureTool,
+			verbose,
+			rows,
+			expected,
+		});
 	}
 
 	const out = process.env[LINTER_SHARD_OUT];

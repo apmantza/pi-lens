@@ -29,6 +29,7 @@ import {
 import {
 	AUTOFIX_FIXTURES,
 	FIXTURES,
+	runLinterEvents,
 	snapshotTree,
 } from "../../scripts/smoke-tools.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
@@ -225,10 +226,17 @@ describe("judging an event", () => {
 });
 
 describe("declaring a row", () => {
-	const wrong = { kind: "wrong", detail: "reads clean" } as const;
+	const wrong = {
+		kind: "wrong",
+		detail: "reads clean",
+		got: "clean",
+	} as const;
 	const ok = { kind: "ok", detail: "found" } as const;
 	const skip = { kind: "skip", detail: "not installed" } as const;
-	const lists = { known: { "a/broken": 1 }, skips: { b: "no toolchain" } };
+	const lists = {
+		known: { "a/broken": { issue: 1, got: "clean" as const } },
+		skips: { b: "no toolchain" },
+	};
 
 	it("passes, fails or marks a known defect", () => {
 		expect(declare("a", "fixed", ok, lists).state).toBe("pass");
@@ -486,11 +494,11 @@ describe("the folder event", () => {
 		["file removed", new Map([["a.py", "1"]]), ["removed b.py"]],
 	])("%s", (_cell, after, changes) => {
 		expect(changedPaths(tree(), after, "ruff-lint")).toEqual(changes);
-		expect(judgeFolder(changes).kind).toBe(changes.length ? "wrong" : "ok");
+		expect(judgeFolder(changes, 1).kind).toBe(changes.length ? "wrong" : "ok");
 	});
 
 	it("reds a rewritten file", () => {
-		expect(judgeFolder(["rewritten a.py"]).kind).toBe("wrong");
+		expect(judgeFolder(["rewritten a.py"], 1).kind).toBe("wrong");
 	});
 
 	it("lets autofix change only its file", () => {
@@ -531,5 +539,98 @@ describe("the folder event", () => {
 		} finally {
 			env.cleanup();
 		}
+	});
+});
+
+// #6761 recurrence: a known defect covered any wrong answer of its row, so a
+// linter that found nothing stayed green.
+describe("a known defect", () => {
+	const known = {
+		"a/planted": { issue: 7, got: { line: 1, severity: "warning" } },
+		"a/awkward": { issue: 7, got: "clean" as const },
+		"a/above": { issue: 7, got: "clean" as const },
+	};
+	const at = (line: number, severity = "warning"): Observation => ({
+		status: "succeeded",
+		diagnostics: [{ rule: "R", line, severity, semantic: "warning" }],
+	});
+	const expected = { line: 4 };
+	const state = (event: string, seen: Observation | undefined) =>
+		declare("a", event, judgeEvent(event, seen, { rule: "R", expected }), {
+			known,
+			skips: {},
+		}).state;
+
+	it.each([
+		["planted", at(1), "known-defect"],
+		["planted", at(2), "fail"],
+		["planted", at(1, "error"), "fail"],
+		["planted", clean, "fail"],
+		["planted", absent, "fail"],
+		["planted", undefined, "fail"],
+		["planted", at(4), "fail"],
+		["awkward", clean, "known-defect"],
+		["awkward", at(1), "fail"],
+		["awkward", crashed, "fail"],
+		["awkward", skippedWith("probe-rejected"), "fail"],
+	] as const)("%s on %o is %s", (event, seen, expectedState) => {
+		expect(state(event, seen)).toBe(expectedState);
+	});
+
+	it("never covers an above whose control told nothing", () => {
+		const judged = judgeEvent("above", clean, { proven: false });
+		expect(declare("a", "above", judged, { known, skips: {} }).state).toBe(
+			"fail",
+		);
+	});
+
+	it("names an answer for every listed row", () => {
+		for (const [key, entry] of Object.entries(KNOWN_DEFECTS)) {
+			expect(entry.got, key).toBeTruthy();
+			expect(entry.issue, key).toBeGreaterThan(0);
+		}
+	});
+});
+
+// The folder row once saw only the absent and autofix runs: a linter that wrote
+// into the project on any other event passed it.
+describe("the folder row of a linter's runs", () => {
+	const run = async (write: number) => {
+		const rows: Parameters<typeof runLinterEvents>[1]["rows"] = [];
+		let calls = 0;
+		await runLinterEvents("yamllint", {
+			dispatchLintDetailed: async (_file, cwd) => {
+				if (calls++ === write) fs.writeFileSync(path.join(cwd, "PLANTED"), "x");
+				return { runners: [] };
+			},
+			ledger: {
+				resetDegradationLedger: () => {},
+				getDegradationSummary: () => [],
+			},
+			rows,
+			expected: [],
+			absent: async () => ({
+				seen: undefined,
+				trees: { before: [], after: [] },
+			}),
+		});
+		return { calls, folder: rows.find((r) => r.runner === "folder") };
+	};
+
+	it("reds a file written on any one dispatch, the control included", async () => {
+		const clean = await run(-1);
+		expect(clean.folder?.state).toBe("pass");
+		expect(clean.calls).toBeGreaterThan(4);
+		for (let at = 0; at < clean.calls; at += 1) {
+			const { folder } = await run(at);
+			expect(folder?.detail, `dispatch ${at}`).toContain(
+				"the run changed added ",
+			);
+			expect(folder?.state).toBe("fail");
+		}
+	});
+
+	it("does not pass a folder nothing was compared in", () => {
+		expect(judgeFolder([], 0).kind).toBe("skip");
 	});
 });

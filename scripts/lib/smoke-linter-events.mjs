@@ -496,23 +496,20 @@ export const LINTER_EVENTS = {
 	"rust-clippy": {
 		awkward: { at: "src/main.rs" },
 		above: {
-			control: {
-				"Cargo.toml":
-					'[workspace]\nmembers = ["pkg"]\nresolver = "2"\n\n[workspace.lints.clippy]\nneedless_return = "warn"\n',
-			},
+			// A nested package of its own: a workspace member's findings are all
+			// lost (#6761), so a member could not show what the config does.
+			control: { "clippy.toml": "" },
 			file: "pkg/src/main.rs",
 			rule: "unused_variables",
-			off: { rule: "clippy::needless_return" },
+			off: { rule: "clippy::too_many_arguments" },
 			files: {
-				"Cargo.toml":
-					'[workspace]\nmembers = ["pkg"]\nresolver = "2"\n\n[workspace.lints.clippy]\nneedless_return = "allow"\n',
-				"src/main.rs": "",
+				"clippy.toml": "too-many-arguments-threshold = 20\n",
 				"pkg/Cargo.toml":
-					'[package]\nname = "pkg"\nversion = "0.1.0"\nedition = "2021"\n\n[lints]\nworkspace = true\n',
+					'[package]\nname = "pkg"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n',
 				"pkg/src/main.rs":
-					'fn value() -> i32 {\n    return 1;\n}\n\nfn main() {\n    let unused = 2;\n    println!("{}", value());\n}\n',
+					"fn sum(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 {\n    a + b + c + d + e + f + g + h\n}\n\nfn main() {\n    let unused = 2;\n    sum(1, 2, 3, 4, 5, 6, 7, 8);\n}\n",
 			},
-			from: "Cargo reads [workspace.lints] from the workspace root above the member",
+			from: "clippy looks for clippy.toml from the package directory upwards",
 		},
 		planted: {
 			line: 3,
@@ -556,8 +553,8 @@ export const LINTER_EVENTS = {
 			rule: "CS0029",
 			off: { rule: "CS0168" },
 			files: {
-				"Program.cs":
-					"class Program\n{\n    static void Main()\n    {\n    }\n}\n",
+				"pkg/Nested.csproj":
+					'<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n',
 				"Directory.Build.props":
 					"<Project>\n  <PropertyGroup>\n    <NoWarn>CS0168</NoWarn>\n  </PropertyGroup>\n</Project>\n",
 				"pkg/Nested.cs":
@@ -1258,8 +1255,8 @@ export const LINTER_EVENTS = {
 			rule: "typo",
 			off: { line: 4 },
 			files: {
-				"_typos.toml": '[default.extend-words]\nsentance = "sentance"\n',
-				"pkg/notes.md": "# Notes\n\nWe recieve it.\nOne sentance.\n",
+				"_typos.toml": '[default.extend-words]\nsentance = "sentance"\n', // spellchecker:disable-line
+				"pkg/notes.md": "# Notes\n\nWe recieve it.\nOne sentance.\n", // spellchecker:disable-line
 			},
 			from: "typos reads the config files in the parent directories of each path",
 		},
@@ -1360,9 +1357,10 @@ export const LINTER_EVENTS = {
 		},
 		planted: {
 			line: 7,
+			severity: "warning",
 			rule: "KSV-0017",
 			source:
-				'`trivy config -f json`: KSV-0017 "StartLine": 7, severity HIGH, which is no error level',
+				'`trivy config -f json`: KSV-0017 "StartLine": 7, severity HIGH; only CRITICAL is an error',
 		},
 		row: "trivy-config",
 		fixed: {
@@ -1447,19 +1445,20 @@ export const DECLARED_SKIPS = {
 
 /**
  * Defects the nightly knows. Keyed `<linter>/<event>`, or
- * `<linter>/planted:<row>`. A listed event that passes reds as stale.
+ * `<linter>/planted:<row>`. `got` is the one wrong answer known: `"clean"` (no
+ * finding), `"unreadable"` (a report pi-lens could not read) or the finding's
+ * line and severity. Any other answer is red, and so is an event that passes.
  */
 export const KNOWN_DEFECTS = {
-	"fish-indent/awkward": 6761,
-	"fish-indent/planted": 6761,
-	"helm-render/awkward": 6761,
-	"rust-clippy/above": 6761,
-	"shfmt/awkward": 6761,
-	"shfmt/planted": 6761,
-	"spotbugs/awkward": 6761,
-	"trivy-config/awkward": 6761,
-	"psscriptanalyzer/broken": 6735,
-	"swiftlint/broken": 6735,
+	"fish-indent/awkward": { issue: 6761, got: { line: 1, severity: "warning" } },
+	"fish-indent/planted": { issue: 6761, got: { line: 1, severity: "warning" } },
+	"helm-render/awkward": { issue: 6761, got: { line: 1, severity: "error" } },
+	"shfmt/awkward": { issue: 6761, got: { line: 3, severity: "warning" } },
+	"shfmt/planted": { issue: 6761, got: { line: 3, severity: "warning" } },
+	"spotbugs/awkward": { issue: 6761, got: "unreadable" },
+	"trivy-config/awkward": { issue: 6761, got: "clean" },
+	"psscriptanalyzer/broken": { issue: 6735, got: "clean" },
+	"swiftlint/broken": { issue: 6735, got: "clean" },
 };
 
 /**
@@ -1474,14 +1473,22 @@ export const NOT_LINTERS = {
 };
 
 /**
- * Folders a tool keeps its own cache in, matched by exact name, per linter. Any
+ * Folders and lock files a tool writes when run by hand, matched by exact name,
+ * per linter under test (its companions run in the same dispatch). Any
  * other added, removed or rewritten file is a change to the project.
  */
 export const CACHE_FOLDERS = {
 	"ruff-lint": {
 		".ruff_cache": "ruff's lint cache, written beside the config",
 	},
-	"rust-clippy": { target: "cargo's build directory" },
+	"rust-clippy": {
+		target: "cargo's build directory",
+		"Cargo.lock": "cargo writes it on any build, by hand too",
+	},
+	mypy: { ".mypy_cache": "mypy's cache, written by hand too" },
+	pyright: {
+		".mypy_cache": "written by mypy, which pi-lens runs beside pyright",
+	},
 };
 
 /** The paths of two snapshots (path to content digest) that differ. */
@@ -1524,7 +1531,14 @@ export function describeObservation(seen) {
 	return `${status}${why ? ` (${why})` : ""}${seen.inconclusive ? ", inconclusive" : ""}, ${diagnostics.length} findings${rules ? ` [${rules}]` : ""}`;
 }
 
-const verdict = (kind, detail) => ({ kind, detail });
+/** `got` is the wrong answer in the form a known defect states it. */
+const verdict = (kind, detail, got) => ({ kind, detail, ...(got && { got }) });
+
+/** The one line and severity every one of these findings carries, if any. */
+const answerOf = ([first, ...rest]) =>
+	rest.every((d) => d.line === first.line && d.severity === first.severity)
+		? { line: first.line, severity: first.severity }
+		: undefined;
 
 /** A finding as one row of a red names it. */
 const told = (d) =>
@@ -1555,11 +1569,13 @@ function judgeFindings(seen, { rule, expected, off }, said) {
 		return verdict(
 			"wrong",
 			`expected ${expected?.rule ?? rule ?? "a finding"}; got ${said}`,
+			readsClean(seen) ? "clean" : undefined,
 		);
 	if (expected && !found.some((d) => meets(d, expected)))
 		return verdict(
 			"wrong",
 			`expected line ${expected.line} ${expected.severity ?? "(no level)"}; got ${found.slice(0, 4).map(told).join(", ")}`,
+			answerOf(found),
 		);
 	const dropped = off
 		? seen.diagnostics.filter(
@@ -1577,7 +1593,9 @@ function judgeFindings(seen, { rule, expected, off }, said) {
 }
 
 /** A lint pass may change nothing in the project. */
-export function judgeFolder(changes) {
+export function judgeFolder(changes, compared) {
+	if (compared === 0)
+		return verdict("skip", "no run of the linter was compared");
 	return changes.length === 0
 		? verdict("ok", "no file of the project changed")
 		: verdict("wrong", `the run changed ${changes.slice(0, 8).join(", ")}`);
@@ -1656,7 +1674,8 @@ export function judgeEvent(
 	// folder is the path's doing.
 	const unreadable =
 		event === "awkward" && seen?.skipFault === "report-unreadable";
-	if (unreadable) return verdict("wrong", `the path cost the answer: ${said}`);
+	if (unreadable)
+		return verdict("wrong", `the path cost the answer: ${said}`, "unreadable");
 	if (!answered(seen, didNotRun, notRun))
 		return verdict("skip", notRun ? `${said}: ${notRun}` : said);
 	const linted =
@@ -1686,7 +1705,9 @@ export function judgeEvent(
 			"wrong",
 			`the tool dropped the broken config and used its defaults: ${said}`,
 		);
-	return readsClean(seen) ? verdict("wrong", said) : verdict("ok", said);
+	return readsClean(seen)
+		? verdict("wrong", said, "clean")
+		: verdict("ok", said);
 }
 
 /** Judge an autofix run: the file must hold exactly the expected bytes. */
@@ -1704,6 +1725,11 @@ export function judgeAutofix({ attempted, after, expected, skipReason }) {
 	);
 }
 
+const sameAnswer = (known, got) =>
+	typeof known === "string"
+		? got === known
+		: got?.line === known.line && got?.severity === known.severity;
+
 /** The row state of a judgement, after the declared skips and known defects. */
 export function declare(
 	linter,
@@ -1720,18 +1746,24 @@ export function declare(
 		return { state: "fail", detail: `FAIL skipped: ${judged.detail}` };
 	}
 	const key = `${linter}/${event}`;
-	const issue = Object.hasOwn(known, key) ? known[key] : undefined;
-	if (issue === undefined)
+	const listed = Object.hasOwn(known, key) ? known[key] : undefined;
+	if (listed === undefined)
 		return judged.kind === "ok"
 			? { state: "pass", detail: judged.detail }
 			: { state: "fail", detail: `FAIL ${judged.detail}` };
-	return judged.kind === "wrong"
+	const { issue, got } = listed;
+	if (judged.kind === "ok")
+		return {
+			state: "fail",
+			detail: `FAIL stale: known defect #${issue} now passes; remove the entry`,
+		};
+	return sameAnswer(got, judged.got)
 		? {
 				state: "known-defect",
 				detail: `known defect #${issue}: ${judged.detail}`,
 			}
 		: {
 				state: "fail",
-				detail: `FAIL stale: known defect #${issue} now passes; remove the entry`,
+				detail: `FAIL not the answer known as #${issue}: ${judged.detail}`,
 			};
 }
