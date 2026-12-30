@@ -36,6 +36,7 @@ import {
 	describe,
 	expect,
 	it,
+	onTestFinished,
 	vi,
 } from "vitest";
 import { waitFor } from "./clients/interleaving-kit.js";
@@ -170,6 +171,18 @@ const boundary = vi.hoisted(() => {
 							range,
 						},
 					];
+				// #6603: an unreachable-code error, which a linter rates a warning.
+				if (line.includes("ERR_ME") && !line.includes("ts-quiet"))
+					return [
+						{
+							severity: 1,
+							message: "Unreachable code detected.",
+							code: 7027,
+							source: "ts",
+							serverId: "typescript",
+							range,
+						},
+					];
 				// #5910: a plain warning, which `--lens-warnings-as-errors` promotes.
 				if (line.includes("WARN_ME"))
 					return [
@@ -177,6 +190,18 @@ const boundary = vi.hoisted(() => {
 							severity: 2,
 							message: "Unreachable code detected.",
 							code: 7027,
+							source: "ts",
+							serverId: "typescript",
+							range,
+						},
+					];
+				if (line.includes("#unusedMember"))
+					return [
+						{
+							severity: 2,
+							message:
+								"'#unusedMember' is declared but its value is never read.",
+							code: 6133,
 							source: "ts",
 							serverId: "typescript",
 							range,
@@ -478,7 +503,35 @@ const boundary = vi.hoisted(() => {
 	const isHelm = (c: string) => /(^|[\\/])helm(\.exe)?$/i.test(c);
 	/** Round 8 (P39): shellcheck and the bash server are present too. */
 	const isDoubled = (c: string) =>
-		isHelm(c) || /(^|[\\/])(shellcheck|bash-language-server)(\.exe)?$/i.test(c);
+		isHelm(c) ||
+		/(^|[\\/])(shellcheck|bash-language-server)(\.exe)?$/i.test(c) ||
+		(linters.present && /(^|[\\/])(eslint|biome)(\.exe)?$/i.test(c));
+	/** #6603: ESLint and Biome are present for its cells only. */
+	const linters = { present: false, severity: 2 };
+	/** #6603: a linter that restates TypeScript's unused value on a line, silent
+	 *  under a disable comment on that line. */
+	function lintedLines(file: string): { line: number; rule: string }[] {
+		const fs = (
+			process as unknown as {
+				getBuiltinModule: (m: "node:fs") => typeof import("node:fs");
+			}
+		).getBuiltinModule("node:fs");
+		const rules: [string, string][] = [
+			["WARN_ME", "no-unreachable"],
+			["ERR_ME", "no-unreachable"],
+			["unusedVar", "no-unused-vars"],
+			["#unusedMember", "no-unused-vars"],
+		];
+		return fs
+			.readFileSync(file, "utf8")
+			.split("\n")
+			.flatMap((l, i) => {
+				const rule = l.includes("-disable-line")
+					? undefined
+					: rules.find(([marker]) => l.includes(marker))?.[1];
+				return rule ? [{ line: i + 1, rule }] : [];
+			});
+	}
 	/** shellcheck's JSON: SC1072 on each `BAD_SH` line of the named file. */
 	function shellcheckJson(file: string, text: string) {
 		const items = text.split("\n").flatMap((l, i) =>
@@ -537,6 +590,45 @@ const boundary = vi.hoisted(() => {
 				fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "",
 			);
 		}
+		if (
+			linters.present &&
+			/eslint/.test(command) &&
+			args.includes("--format")
+		) {
+			const file = args[args.length - 1] ?? "";
+			const lines = lintedLines(file);
+			return {
+				stdout: JSON.stringify([
+					{
+						filePath: file,
+						messages: lines.map(({ line, rule }) => ({
+							ruleId: rule,
+							severity: linters.severity,
+							message: rule + " on this line.",
+							line,
+							column: 1,
+						})),
+					},
+				]),
+				stderr: "",
+				status: lines.length ? 1 : 0,
+			};
+		}
+		if (linters.present && /biome/.test(command) && args[0] === "lint") {
+			const lines = lintedLines(args[args.length - 1] ?? "");
+			return {
+				stdout: JSON.stringify({
+					diagnostics: lines.map(({ line }) => ({
+						severity: "error",
+						category: "lint/correctness/noUnusedPrivateClassMembers",
+						message: "This private member is unused.",
+						location: { start: { line, column: 1 } },
+					})),
+				}),
+				stderr: "",
+				status: lines.length ? 1 : 0,
+			};
+		}
 		// The fixture's `.git` is an empty directory, which real git answers with
 		// "not a git repository" (the commit gate's staged-delta read, #5553).
 		if (command === "git")
@@ -573,7 +665,7 @@ const boundary = vi.hoisted(() => {
 			status: 0,
 		};
 	}
-	return { lsp, helm, isHelm, isDoubled, run, ag, sh, git };
+	return { lsp, helm, isHelm, isDoubled, run, ag, sh, git, linters };
 });
 
 vi.mock("../clients/safe-spawn.js", async (importOriginal) => ({
@@ -5152,4 +5244,123 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		boundary.lsp.mode = "answer";
 		await fixAndDrain(s);
 	}, 120_000);
+});
+
+// Recurrence (#6603): the linter alone went silent on a problem TypeScript
+// still reported on the same line, its row was held back as already known, and
+// the recorded blocker retired: nothing pending, commit gate open.
+describe("#6603: a recorded blocker stands while another tool reports it", () => {
+	const cases = [
+		{
+			name: "eslint",
+			config: "eslint.config.js",
+			bad: "const unusedVar = 1;",
+			silenced: "const unusedVar = 1; // eslint-disable-line",
+		},
+		{
+			name: "biome private member",
+			config: "biome.json",
+			bad: "class A { #unusedMember = 1; }",
+			silenced: "class A { #unusedMember = 1; } // biome-disable-line",
+		},
+		{
+			// Not an unused value: the server's row is held back as a plain note.
+			name: "eslint no-unreachable",
+			config: "eslint.config.js",
+			bad: "const x = WARN_ME;",
+			silenced: "const x = WARN_ME; // eslint-disable-line",
+		},
+	];
+	for (const [index, c] of cases.entries())
+		it(
+			"keeps it after the " +
+				c.name +
+				" rule is silenced, until no tool reports it",
+			async () => {
+				boundary.lsp.enabled = true;
+				boundary.linters.present = true;
+				onTestFinished(() => {
+					boundary.linters.present = false;
+					boundary.linters.severity = 2;
+				});
+				const dir = "p6603-" + index;
+				fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+				fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+				fs.writeFileSync(path.join(tmpDir, dir, c.config), "{}\n");
+				const s = await openSession(
+					"6603-" + index,
+					dir + "/a.ts",
+					"export const ok = 1;\n",
+				);
+				await s.write("export const ok = 1;\n");
+				expect(await s.write(c.bad + "\n")).toContain("🔴 STOP");
+				expect(await s.commitBlocked()).toBe(true);
+				const quiet = await s.write(c.silenced + "\n");
+				expect(quiet).not.toContain("🔴 STOP");
+				expect(await s.commitBlocked()).toBe(true);
+				expect(
+					await s.write(c.silenced + "\nexport const b = 2;\n"),
+				).not.toContain("🔴 STOP");
+				expect(await s.commitBlocked()).toBe(true);
+				// The server not answering is not the server going quiet.
+				boundary.lsp.mode = "inconclusive";
+				await s.write(c.silenced + "\nexport const b = 3;\n");
+				expect(await s.commitBlocked()).toBe(true);
+				boundary.lsp.mode = "answer";
+				await s.write("export const ok = 1;\n");
+				expect(await s.commitBlocked()).toBe(false);
+			},
+		);
+
+	// The mirror: the server's row is recorded and the linter still reports it.
+	it("keeps the server's blocker while the linter still reports it as a warning", async () => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		boundary.linters.severity = 1;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+			boundary.linters.severity = 2;
+		});
+		const dir = "p6603-mirror";
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-mirror",
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		expect(await s.write("ERR_ME();\n")).toContain("🔴 STOP");
+		const quiet = await s.write("ERR_ME(); // ts-quiet\n");
+		expect(quiet).not.toContain("🔴 STOP");
+		expect(await s.commitBlocked()).toBe(true);
+		await s.write("export const ok = 1;\n");
+		expect(await s.commitBlocked()).toBe(false);
+	});
+
+	it("records one row when the linter's error takes the server's place", async () => {
+		boundary.lsp.enabled = true;
+		boundary.linters.present = true;
+		onTestFinished(() => {
+			boundary.linters.present = false;
+		});
+		const dir = "p6603-takeover";
+		fs.mkdirSync(path.join(tmpDir, dir), { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, dir, "package.json"), "{}");
+		fs.writeFileSync(path.join(tmpDir, dir, "eslint.config.js"), "{}\n");
+		const s = await openSession(
+			"6603-takeover",
+			dir + "/a.ts",
+			"export const ok = 1;\n",
+		);
+		await s.write("export const ok = 1;\n");
+		boundary.linters.severity = 1;
+		await s.write("ERR_ME();\n");
+		boundary.linters.severity = 2;
+		const quiet = await s.write("ERR_ME(); // ts-quiet\n");
+		console.error("QUIET", quiet, await s.commitBlocked());
+		expect(quiet).toContain("🔴 STOP — 1 issue(s)");
+		expect(quiet).not.toContain("still unfixed");
+	});
 });

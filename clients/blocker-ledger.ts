@@ -973,6 +973,8 @@ export class BlockerLedger {
 		// whose line is from older bytes; it matches its identity anywhere.
 		const unanswered = (d: Diagnostic) =>
 			!ownsRow(run, d) ||
+			// #6603: one runner's settled run cannot say the other tool went quiet.
+			d.restatedBy !== undefined ||
 			(d.serverId !== undefined && unconfirmed.has(d.serverId)) ||
 			(run.answeredServerIds !== undefined &&
 				(d.serverId === undefined || !answered.has(d.serverId)));

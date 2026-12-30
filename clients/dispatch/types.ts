@@ -213,6 +213,12 @@ export interface Diagnostic {
 	 */
 	positionStale?: true;
 	/**
+	 * #6603: a recorded blocker whose own tool went silent while another tool
+	 * still reports the problem on a row that blocks nothing: that tool. The
+	 * blocker stays until that tool answers without it.
+	 */
+	restatedBy?: { runnerId?: string; serverId?: string };
+	/**
 	 * #5784: a recorded blocker this write kept because its source gave no
 	 * verdict for it (`carryRecordedBlockers`' `keepUnobserved` arm): the id of
 	 * that language server, else that runner. Only a carry sets it, so an

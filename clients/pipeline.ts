@@ -64,6 +64,7 @@ import {
 	recordedFindingsStillReported,
 	retainRecordedFindings,
 } from "./finding-identity.js";
+import { reportsSameProblem } from "./dispatch/rule-id-normalize.js";
 import { type AnalysisAnchor, stampLineHashes } from "./line-alignment.js";
 import { anchorToPriorAnalysis } from "./prior-analysis-anchor.js";
 import { loadDispatchIntegration } from "./dispatch/lazy.js";
@@ -2361,14 +2362,21 @@ function buildEnrichedBlockerOutput(
  * now, and `reported` maps each carried promoted row to the advisory copy it
  * stands for. G1 (PR #5909 verify): the copy must sit at the row's own
  * position, so an identical warning on another line never keeps it.
+ * #6603: silence from one tool clears nothing another still says. A row this
+ * would retire stays while any row of the whole run, held-back ones included,
+ * states its problem (`reportsSameProblem`). When that row is itself an
+ * observed blocker it takes the record; else the recorded row stays, at that
+ * row's place, until its tool answers without it (`restatedBy`).
  */
 function carryRecordedBlockers(
 	prior: readonly Diagnostic[],
 	observed: readonly Diagnostic[],
 	dispatchResult: Pick<
 		DispatchResult,
+		| "diagnostics"
 		| "stillObserved"
 		| "heldBackPromoted"
+		| "heldBackNotes"
 		| "inconclusiveSources"
 		| "editScopedRunnerIds"
 	>,
@@ -2403,7 +2411,7 @@ function carryRecordedBlockers(
 	const answered = dispatchResult.inconclusiveSources?.answeredServerIds;
 	// #5727: a runner with no verdict keeps its recorded blockers, except one
 	// whose own server answered these bytes all the same: that answer judges it.
-	const runnerKeeps = (d: Diagnostic) =>
+	const runnerKeeps = (d: { runnerId?: string; serverId?: string }) =>
 		d.runnerId !== undefined &&
 		runnerIds.has(d.runnerId) &&
 		(d.serverId === undefined ||
@@ -2422,16 +2430,23 @@ function carryRecordedBlockers(
 		...(dispatchResult.stillObserved ?? []),
 		...(dispatchResult.heldBackPromoted ?? []),
 	];
-	const { kept } = retainRecordedFindings(prior, [...observed, ...stillHeld], {
-		positionOf,
-		matchesAnywhere,
-		keepUnobserved: (d) =>
-			runnerKeeps(d) ||
-			(d.serverId !== undefined && serverIds.has(d.serverId)) ||
-			(d.runnerId !== undefined &&
-				editScoped.has(d.runnerId) &&
-				!insideEdit(d)),
-	});
+	const noVerdict = (source: { runnerId?: string; serverId?: string }) =>
+		runnerKeeps(source) ||
+		(source.serverId !== undefined && serverIds.has(source.serverId));
+	const { kept, retired } = retainRecordedFindings(
+		prior,
+		[...observed, ...stillHeld],
+		{
+			positionOf,
+			matchesAnywhere,
+			keepUnobserved: (d) =>
+				noVerdict(d) ||
+				(d.restatedBy !== undefined && noVerdict(d.restatedBy)) ||
+				(d.runnerId !== undefined &&
+					editScoped.has(d.runnerId) &&
+					!insideEdit(d)),
+		},
+	);
 	const matched = new Set(kept.flatMap((d) => (observedNow.has(d) ? [d] : [])));
 	const carried = kept.flatMap((d) => {
 		if (observedNow.has(d)) return [];
@@ -2443,8 +2458,9 @@ function carryRecordedBlockers(
 		// it on its own, so it is marked as running, not as needing a probe.
 		// A marker from an earlier carry is this write's to restate, not keep.
 		const { recheckRunning: _earlier, ...row } = d;
+		const source = d.restatedBy && !noVerdict(d) ? d.restatedBy : d;
 		const marker = {
-			unconfirmedBy: d.serverId ?? d.runnerId ?? "unknown",
+			unconfirmedBy: source.serverId ?? source.runnerId ?? "unknown",
 			...(d.runnerId !== undefined &&
 				rechecking.has(d.runnerId) && { recheckRunning: true as const }),
 		};
@@ -2468,10 +2484,44 @@ function carryRecordedBlockers(
 				"a recorded blocker's source reached no verdict on this write, so the blocker stays pending (#4484)",
 		});
 	}
+	const wholeRun = [
+		...observed,
+		...stillHeld,
+		...dispatchResult.diagnostics,
+		...(dispatchResult.heldBackNotes ?? []),
+	];
+	// The recorded rows that stand or were taken over.
+	const keptRecorded = new Set(kept);
+	for (const d of retired) {
+		const at = positionOf(d);
+		// An edited line has no position; the delta compares line numbers too.
+		const here = { ...d, line: typeof at === "number" ? at : d.line };
+		const copy = wholeRun.find((other) => reportsSameProblem(here, other));
+		if (copy === undefined) continue;
+		keptRecorded.add(d);
+		if (observedNow.has(copy)) {
+			matched.add(copy);
+			continue;
+		}
+		const {
+			recheckRunning: _recheck,
+			unconfirmedBy: _unconfirmed,
+			positionStale: _stale,
+			lineHash: _hash,
+			...row
+		} = here;
+		carried.push({
+			...row,
+			...(copy.column !== undefined && { column: copy.column }),
+			restatedBy: {
+				...(copy.runnerId !== undefined && { runnerId: copy.runnerId }),
+				...(copy.serverId !== undefined && { serverId: copy.serverId }),
+			},
+		});
+	}
 	// V1 (PR #5909 verify): a recorded row the keepUnobserved path kept is this
 	// same warning, so its stillPromoted push would count it twice. `reported`
 	// below still drops the advisory copy.
-	const keptRecorded = new Set(kept);
 	for (const { recorded: row, observed: copy } of stillPromoted) {
 		if (keptRecorded.has(row)) continue;
 		const {
@@ -2956,7 +3006,7 @@ async function analysePipeline(
 			return kept?.some(
 				(b) =>
 					b.tool !== d.tool || foldSpace(b.message) === foldSpace(d.message),
-			)
+			) || keptBlockers.some((b) => reportsSameProblem(b, d))
 				? []
 				: [d];
 		}),

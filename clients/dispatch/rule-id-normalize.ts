@@ -298,6 +298,14 @@ const TRIVY_HADOLINT_PAIRS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Whether two rows, from two tools, state one problem, whichever of them stands.
+ * The delta and the recorded-blocker carry ask this (#6603).
+ */
+export function reportsSameProblem(a: Diagnostic, b: Diagnostic): boolean {
+	return restatesFinding(a, b) || restatesFinding(b, a);
+}
+
+/**
  * True when `standing` (a language server's finding, or hadolint's) states the
  * problem `copy` states, on the same line of the same file. Severity is the
  * caller's decision.
