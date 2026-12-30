@@ -7058,19 +7058,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							refreshLatePrimaryReplay(lateAuxPath);
 					}
 					// CR J3: the replay above delivers blocking survivors; the
-					// advisory carries only the rest. #6734: a file whose record is
+					// advisory carries only the rest. #6734: a file whose entry is
 					// stale has no live replay, so only what the turn's replay
 					// already read stays out. #6206 (6249 F1), #6471: of a kept
 					// pair's newer publication, only what is new.
-					const onFile = (record: { filePath: string }): boolean =>
-						pathsEqual(record.filePath, lateAuxPath);
+					const onFile = (row: { filePath: string }): boolean =>
+						pathsEqual(row.filePath, lateAuxPath);
 					const liveReplay = runtime.blockers
 						.getInlineBlockersSnapshot({ sessionId })
-						.some((record) => !record.stale && onFile(record));
+						.some((row) => !row.stale && onFile(row));
 					const replayed = new Set(
 						unresolvedBlockers
 							.filter(onFile)
-							.flatMap((record) => record.diagnostics ?? [])
+							.flatMap((row) => row.diagnostics ?? [])
 							.map(recordedFindingKey),
 					);
 					// A replaced session records nothing, so it replays nothing.

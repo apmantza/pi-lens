@@ -961,7 +961,7 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 		id: "late-delta:byFile",
 		module: "dispatch/late-delta.ts",
 		state:
-			"byFile, deltaSession, requestOldErrorFixes, answeredErrors, unreadWarnings",
+			"byFile, deltaSession, running, requestOldErrorFixes, answeredErrors, unreadWarnings",
 		policy: "session_start",
 		ownerKey: "session",
 		sessionSeamException:
@@ -2708,7 +2708,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dispatch/known-runner-ids.ts": 1,
 	// #6625, #6623: the late-delta closures and the rows owed in full,
 	// registered above and reset by resetDispatchBaselines.
-	"dispatch/late-delta.ts": 3,
+	// #6734 added `running` (3 → 4), reset by `resetLateDelta`.
+	"dispatch/late-delta.ts": 4,
 	"dispatch/rule-id-normalize.ts": 1,
 	"dispatch/runners/ast-grep-literal-anchors.ts": 1,
 	// #2215 added the language matrix's two derived lookups
