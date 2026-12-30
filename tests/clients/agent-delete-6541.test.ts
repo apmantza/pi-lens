@@ -1824,6 +1824,18 @@ describe("#6746: a blocked file another program moved or deleted", () => {
 		expect(run.blockers.peekInlineBlockers()).toEqual([]);
 	});
 
+	// The gate reads a record of an older project state as stale; so does adoption.
+	it("resumed: a record of an older project state is not adopted", async () => {
+		blocked("src/bad.ts", "bad();\n", "lsp", { sessionId });
+		store(sessionId);
+		restamp({ projectSeqEnd: 41 });
+		gitInit();
+		fs.rmSync(at("src/bad.ts"));
+		const run = resumed();
+		await answersOf(run, 1);
+		expect(run.blockers.peekInlineBlockers()).toEqual([]);
+	});
+
 	// Recurrence (R2): a change outside the project does not move its sequence,
 	// so the stored copy was adopted, and refused for, at every commit.
 	it.each(["edited", "moved and checked"])(
