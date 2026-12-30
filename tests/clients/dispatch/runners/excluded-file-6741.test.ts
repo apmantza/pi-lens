@@ -448,6 +448,14 @@ describe("golangci-lint judges the package (#6775)", () => {
 		expect(workArgs().filter((args) => args[0] === "list")).toEqual([]);
 	});
 
+	it("names no package for a file outside the module", async () => {
+		const { goPackageArg } = await import("../../../../clients/go-client.js");
+		const root = path.join(env.tmpDir, "mod");
+		expect(goPackageArg(root, path.join(env.tmpDir, "out.go"))).toBeUndefined();
+		expect(goPackageArg(root, path.join(root, "main.go"))).toBe(".");
+		expect(goPackageArg(root, path.join(root, "a", "b", "c.go"))).toBe("./a/b");
+	});
+
 	// A copy beside the file is a second declaration to a package run
 	// ("F redeclared"), and the disk does not hold the staged bytes.
 	it("says it did not judge staged bytes, and writes no copy", async () => {
@@ -465,7 +473,13 @@ describe("golangci-lint judges the package (#6775)", () => {
 		);
 		expect(result).toMatchObject({
 			outcome: "ran",
-			unanswered: [{ runnerId: "golangci-lint", accepts: "not-on-disk" }],
+			unanswered: [
+				{
+					runnerId: "golangci-lint",
+					accepts: "not-on-disk",
+					text: "golangci-lint (it checks the whole package on disk, which does not hold these bytes)",
+				},
+			],
 		});
 		expect(linted()).toEqual([]);
 		expect(
