@@ -302,11 +302,10 @@ export function rememberLateDelta(
 	joinEarlier = false,
 ): void {
 	deltaSession = ctx.deltaMode;
-	const key = normalizeMapKey(ctx.filePath);
-	const earlier = byFile.get(key);
+	const earlier = byFile.get(ctx.filePath);
 	if (joinEarlier && earlier && place.scope)
 		place.scope = joinChangedLines(earlier.scope, place.scope);
-	byFile.set(key, place);
+	byFile.set(ctx.filePath, place);
 }
 
 function joinChangedLines(

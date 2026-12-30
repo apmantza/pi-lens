@@ -24,6 +24,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import "../support/trusted-project.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 
@@ -3493,7 +3494,8 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		};
 		/**
 		 * The late-answer mark a real dispatch leaves: rows off the edit's named
-		 * lines are `unknown` (hidden unless unread), rows on them are new.
+		 * lines are `unknown` (hidden unless unread), rows on them are new. A real
+		 * context carries its path already normalized (#2016).
 		 */
 		const markLateAnswer = (
 			file: string,
@@ -3501,7 +3503,7 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 		) =>
 			rememberLateDelta(
 				{
-					filePath: file,
+					filePath: normalizeMapKey(file),
 					deltaMode: true,
 					...(ranges ? { modifiedRanges: ranges } : {}),
 				} as DispatchContext,
@@ -3532,7 +3534,10 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 			const file = path.join(rig.cwd, "run.ts");
 			if (options.noDelta)
 				rememberLateDelta(
-					{ filePath: file, deltaMode: false } as DispatchContext,
+					{
+						filePath: normalizeMapKey(file),
+						deltaMode: false,
+					} as DispatchContext,
 					(result) => result,
 				);
 			else
@@ -3827,7 +3832,10 @@ describe("a duplicate turn end tells nothing twice and loses nothing untold", ()
 						const file = path.join(rig.cwd, "run.ts");
 						if (noDelta)
 							rememberLateDelta(
-								{ filePath: file, deltaMode: false } as DispatchContext,
+								{
+									filePath: normalizeMapKey(file),
+									deltaMode: false,
+								} as DispatchContext,
 								(result) => result,
 							);
 						else markLateAnswer(file, [{ start: 1, end: 1 }]);

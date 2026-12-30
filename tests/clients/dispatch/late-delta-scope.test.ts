@@ -14,8 +14,8 @@ import type { DispatchContext } from "../../../clients/dispatch/types.js";
 const FIRST = "a\nb\nc\nd\n";
 let files = 0;
 
-function writer(folder = "/project") {
-	const filePath = `${folder}/scope-${++files}.ts`;
+function writer() {
+	const filePath = `/project/scope-${++files}.ts`;
 	return {
 		filePath,
 		write(
@@ -53,16 +53,6 @@ describe("changedLinesFor (#3897)", () => {
 		file.write(FIRST, first);
 		file.write(FIRST, second, true);
 		expect(changedLinesFor(file.filePath, FIRST)).toBeUndefined();
-	});
-
-	// Recurrence: stored under the path as given, read under its map key, so a
-	// native Windows path was never found and its late rows stayed unplaced.
-	it("finds a file stored under another spelling of its path", () => {
-		const file = writer("/project/lib/..");
-		file.write(FIRST, [{ start: 2, end: 2 }]);
-		expect(
-			changedLinesFor(file.filePath.replace("/lib/..", ""), FIRST),
-		).toEqual([{ start: 2, end: 2 }]);
 	});
 
 	it("is unknown for text no write read, such as after a shell edit", () => {
