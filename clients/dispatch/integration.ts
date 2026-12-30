@@ -2776,15 +2776,18 @@ export async function computeCascadeForFile(
 						let rawDiags = firstTouch;
 						if (retouchedAnswer !== undefined) {
 							asks = 1;
-							const ranOut = async (answer: TouchFileResult) =>
-								(await isPreEditAnswer(answer, neighborPath, editWindow)) ||
-								(readInconclusive(answer) &&
-									(answer?.inconclusiveReason ?? "diagnostics-wait") ===
-										"diagnostics-wait");
+							const answered = async (answer: TouchFileResult) =>
+								!readInconclusive(answer) &&
+								!(await isPreEditAnswer(answer, neighborPath, editWindow));
 							let again = await touchNeighbor(true);
-							if (again && !(await ranOut(again))) {
+							if (again && (await answered(again))) {
 								resendAnswered.add(retouchedAnswer.serverId);
-							} else if (again) {
+							} else if (
+								again &&
+								(again.inconclusiveReason ?? "diagnostics-wait") ===
+									"diagnostics-wait"
+							) {
+								// Only a wait that ran out: a write that stalled asked nothing.
 								await endOfFirstRound();
 								// A server that answered no re-send at all is silent or
 								// hung, and another round would only spend the budget. The
@@ -2804,7 +2807,7 @@ export async function computeCascadeForFile(
 									asks = 2;
 									reasked++;
 									again = await touchNeighbor(true, Math.min(budgetMs, leftMs));
-									if (again && !(await ranOut(again))) reaskAnswered++;
+									if (again && (await answered(again))) reaskAnswered++;
 								}
 							}
 							rawDiags = again ?? firstTouch;

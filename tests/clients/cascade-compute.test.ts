@@ -5813,6 +5813,39 @@ describe("computeCascadeForFile", () => {
 				});
 			}));
 
+		// Recurrence (#6709): a stalled write counted as an answer, so a server
+		// that answered nothing was asked a second time.
+		it("does not count a stalled write as an answer", () =>
+			withEnv(async (env) => {
+				const { sent, run } = await reaskRun(env, (service) => {
+					const lostTouch = service.touchFile as (
+						...args: unknown[]
+					) => Promise<unknown>;
+					service.touchFile = async (...args: unknown[]) => {
+						const answer = await lostTouch(...args);
+						const [file, , opts] = args as [
+							string,
+							string,
+							{ resendUnchanged?: boolean },
+						];
+						return path.basename(file) === "kept.py" && opts.resendUnchanged
+							? {
+									diags: [],
+									inconclusive: true,
+									inconclusiveReason: "notify-write",
+									inconclusiveServerIds: ["double"],
+								}
+							: answer;
+					};
+				});
+
+				expect(Object.fromEntries(sent)).toEqual({
+					"lost.py": 1,
+					"kept.py": 1,
+				});
+				expect(run.unconfirmed?.count).toBe(2);
+			}));
+
 		it("never re-sends to a server that is asked by pull", () =>
 			withEnv(async (env) => {
 				const touchFile = vi.fn().mockResolvedValue({
